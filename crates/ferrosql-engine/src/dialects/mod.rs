@@ -10616,7 +10616,10 @@ fn expand_table_queries(
     let statement_start = |i: usize| i == 0 || tokens[i - 1].token_type == T::Semicolon;
     let is_query = |i: usize| {
         let named = tokens.get(i + 1).is_some_and(|next| {
-            matches!(next.token_type, T::Var | T::Identifier | T::QuotedIdentifier)
+            matches!(
+                next.token_type,
+                T::Var | T::Identifier | T::QuotedIdentifier
+            )
         });
         if tokens[i].token_type != T::Table || !named {
             return false;
@@ -10627,7 +10630,11 @@ fn expand_table_queries(
         match tokens[i - 1].token_type {
             T::Union | T::Intersect | T::Except => true,
             T::All | T::Distinct => {
-                i >= 2 && matches!(tokens[i - 2].token_type, T::Union | T::Intersect | T::Except)
+                i >= 2
+                    && matches!(
+                        tokens[i - 2].token_type,
+                        T::Union | T::Intersect | T::Except
+                    )
             }
             // `CREATE TABLE t AS TABLE u`
             T::As => i >= 3 && tokens[i - 3].token_type == T::Table,

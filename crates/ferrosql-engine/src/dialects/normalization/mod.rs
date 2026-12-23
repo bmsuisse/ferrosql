@@ -4243,8 +4243,7 @@ pub(super) fn prepare_source_formats(
             && f.args.len() == 2
             && ((source == DialectType::MySQL && f.name.eq_ignore_ascii_case("DATE_FORMAT"))
                 || (source != DialectType::MySQL && f.name.eq_ignore_ascii_case("TO_CHAR"))
-                || (source == DialectType::Snowflake
-                    && f.name.eq_ignore_ascii_case("TO_VARCHAR")));
+                || (source == DialectType::Snowflake && f.name.eq_ignore_ascii_case("TO_VARCHAR")));
         if applicable {
             if let Expression::Literal(l) = &f.args[1] {
                 if let Literal::String(format) = l.as_ref() {

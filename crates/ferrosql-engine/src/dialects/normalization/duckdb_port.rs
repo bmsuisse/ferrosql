@@ -196,6 +196,24 @@ pub(super) fn write(
             function(f, &f.name.to_ascii_uppercase(), source)
         }
         Expression::TruncFunc(f) => date_trunc(&f.this, f.decimals.as_ref()?, source),
+        // py: generator.py::mod_sql (MySQL returns NULL for a zero divisor)
+        Expression::Mod(op) if source == DialectType::MySQL => {
+            let mut op = op.clone();
+            op.right = null_if(op.right, 0);
+            Some(Expression::Mod(op))
+        }
+        // py: generators/duckdb.py::unicode_sql
+        Expression::Unicode(_) if source == DialectType::SQLite => Some(null_if(e.clone(), -1)),
+        Expression::GroupConcat(f) if source == DialectType::SQLite => {
+            let mut f = f.clone();
+            f.separator = Some(coalesce_separator(f.separator.as_ref()?)?);
+            Some(Expression::GroupConcat(f))
+        }
+        Expression::StringAgg(f) if source == DialectType::SQLite => {
+            let mut f = f.clone();
+            f.separator = Some(coalesce_separator(f.separator.as_ref()?)?);
+            Some(Expression::StringAgg(f))
+        }
         _ => None,
     }
 }
@@ -242,14 +260,23 @@ fn function(f: &Function, name: &str, source: DialectType) -> Option<Expression>
             };
             array_insert(this, int(position)?, element, offset)
         }
-        ("ARRAY_REMOVE_AT", [this, position])
-            if matches!(source, D::Generic | D::Snowflake) =>
-        {
+        ("ARRAY_REMOVE_AT", [this, position]) if matches!(source, D::Generic | D::Snowflake) => {
             Some(array_remove_at(this, int(position)?))
         }
         ("TRUNC" | "TRUNCATE", [this, unit]) => date_trunc(this, unit, source),
         _ => None,
     }
+}
+
+fn null_if(value: Expression, when: i64) -> Expression {
+    call("NULLIF", vec![value, signed(when)])
+}
+
+// py: generators/duckdb.py::groupconcat_sql
+fn coalesce_separator(separator: &Expression) -> Option<Expression> {
+    string_literal(separator)
+        .is_none()
+        .then(|| call("COALESCE", vec![separator.clone(), Expression::string("")]))
 }
 
 fn int(e: &Expression) -> Option<i64> {
@@ -324,10 +351,7 @@ fn array_slice(this: &Expression, start: &Expression, length: &Expression) -> Ex
             } else {
                 start.clone()
             };
-            Expression::Sub(binary(
-                Expression::Add(binary(left, length)),
-                signed(1),
-            ))
+            Expression::Sub(binary(Expression::Add(binary(left, length)), signed(1)))
         }
     };
     call("ARRAY_SLICE", vec![this.clone(), start, end])

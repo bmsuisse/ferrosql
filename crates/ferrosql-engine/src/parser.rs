@@ -1247,6 +1247,16 @@ impl Parser {
             return self.fallback_to_command(self.current);
         }
 
+        // py: parsers/duckdb.py::STATEMENT_PARSERS (CONNECT, DISCONNECT)
+        if matches!(
+            self.config.dialect,
+            Some(crate::dialects::DialectType::DuckDB)
+        ) && (self.peek_text().eq_ignore_ascii_case("CONNECT")
+            || self.peek_text().eq_ignore_ascii_case("DISCONNECT"))
+        {
+            return self.fallback_to_command(self.current);
+        }
+
         match self.peek().token_type {
             TokenType::Select => self.parse_select(),
             TokenType::With => self.parse_with(),

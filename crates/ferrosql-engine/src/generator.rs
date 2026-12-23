@@ -28758,6 +28758,7 @@ impl Generator {
                         | Some(DialectType::Athena)
                         | Some(DialectType::ClickHouse)
                         | Some(DialectType::Drill)
+                        | Some(DialectType::DuckDB)
                         | Some(DialectType::Exasol)
                 );
 
