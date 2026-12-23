@@ -6,7 +6,7 @@
 //! Ported from sqlglot's optimizer/qualify_tables.py
 
 use crate::dialects::DialectType;
-use crate::expressions::{Expression, Identifier, Null, Select, Star, Subquery, TableRef};
+use crate::expressions::{Expression, Identifier, Null, Select, Star, Subquery, TableRef, With};
 use crate::helper::name_sequence;
 use crate::optimizer::normalize_identifiers::{
     get_normalization_strategy, normalize_identifier, NormalizationStrategy,
@@ -136,7 +136,7 @@ pub fn qualify_tables(expression: Expression, options: &QualifyTablesOptions) ->
     };
     let mut next_alias = unused_aliases(&expression, alias_prefix, strategy);
 
-    qualify_tables_inner(expression, options, strategy, &mut next_alias)
+    qualify_tables_inner(expression, options, strategy, &mut next_alias, &Names::new())
 }
 
 /// Generate the aliases `<prefix>0`, `<prefix>1`, ..., skipping every source
@@ -177,115 +177,272 @@ pub(crate) fn unused_aliases(
     }
 }
 
+type Names = HashSet<String>;
+
 fn qualify_tables_inner(
     expression: Expression,
     options: &QualifyTablesOptions,
     strategy: NormalizationStrategy,
     next_alias: &mut impl FnMut() -> String,
+    ctes: &Names,
 ) -> Expression {
     crate::guard::with_optimizer_stack(|| {
-        qualify_tables_node(expression, options, strategy, next_alias)
+        qualify_tables_node(expression, options, strategy, next_alias, ctes)
     })
 }
 
-fn qualify_tables_node(
-    expression: Expression,
+fn qualify_in_place(
+    expression: &mut Expression,
     options: &QualifyTablesOptions,
     strategy: NormalizationStrategy,
     next_alias: &mut impl FnMut() -> String,
+    ctes: &Names,
+) {
+    let taken = std::mem::replace(expression, Expression::Null(Null));
+    *expression = qualify_tables_inner(taken, options, strategy, next_alias, ctes);
+}
+
+/// Qualify the CTE bodies and return the names visible after them.
+fn qualify_with(
+    with: &mut Option<With>,
+    options: &QualifyTablesOptions,
+    strategy: NormalizationStrategy,
+    next_alias: &mut impl FnMut() -> String,
+    ctes: &Names,
+) -> Names {
+    let mut ctes = ctes.clone();
+    for cte in with.iter_mut().flat_map(|w| &mut w.ctes) {
+        ctes.insert(cte.alias.name.clone());
+        qualify_in_place(&mut cte.this, options, strategy, next_alias, &ctes);
+    }
+    ctes
+}
+
+fn qualify_tables_node(
+    mut expression: Expression,
+    options: &QualifyTablesOptions,
+    strategy: NormalizationStrategy,
+    next_alias: &mut impl FnMut() -> String,
+    ctes: &Names,
 ) -> Expression {
     match expression {
         Expression::Select(select) => {
             if options.normalize_set_operation_subqueries {
                 if let Some(set_operation) = unwrap_set_operation_from_passthrough_select(&select) {
-                    return qualify_tables_inner(set_operation, options, strategy, next_alias);
+                    return qualify_tables_inner(set_operation, options, strategy, next_alias, ctes);
                 }
             }
 
-            let qualified = qualify_select(*select, options, strategy, next_alias);
+            let qualified = qualify_select(*select, options, strategy, next_alias, ctes);
             Expression::Select(Box::new(qualified))
         }
         Expression::Union(mut union) => {
-            let left = std::mem::replace(&mut union.left, Expression::Null(Null));
-            union.left = qualify_set_operation_operand(left, options, strategy, next_alias);
-            let right = std::mem::replace(&mut union.right, Expression::Null(Null));
-            union.right = qualify_set_operation_operand(right, options, strategy, next_alias);
+            let ctes = qualify_with(&mut union.with, options, strategy, next_alias, ctes);
+            for side in [&mut union.left, &mut union.right] {
+                let taken = std::mem::replace(side, Expression::Null(Null));
+                *side = qualify_set_operation_operand(taken, options, strategy, next_alias, &ctes);
+            }
             Expression::Union(union)
         }
         Expression::Intersect(mut intersect) => {
-            let left = std::mem::replace(&mut intersect.left, Expression::Null(Null));
-            intersect.left = qualify_set_operation_operand(left, options, strategy, next_alias);
-            let right = std::mem::replace(&mut intersect.right, Expression::Null(Null));
-            intersect.right = qualify_set_operation_operand(right, options, strategy, next_alias);
+            let ctes = qualify_with(&mut intersect.with, options, strategy, next_alias, ctes);
+            for side in [&mut intersect.left, &mut intersect.right] {
+                let taken = std::mem::replace(side, Expression::Null(Null));
+                *side = qualify_set_operation_operand(taken, options, strategy, next_alias, &ctes);
+            }
             Expression::Intersect(intersect)
         }
         Expression::Except(mut except) => {
-            let left = std::mem::replace(&mut except.left, Expression::Null(Null));
-            except.left = qualify_set_operation_operand(left, options, strategy, next_alias);
-            let right = std::mem::replace(&mut except.right, Expression::Null(Null));
-            except.right = qualify_set_operation_operand(right, options, strategy, next_alias);
+            let ctes = qualify_with(&mut except.with, options, strategy, next_alias, ctes);
+            for side in [&mut except.left, &mut except.right] {
+                let taken = std::mem::replace(side, Expression::Null(Null));
+                *side = qualify_set_operation_operand(taken, options, strategy, next_alias, &ctes);
+            }
             Expression::Except(except)
         }
-        _ => expression,
+        _ => {
+            crate::ast_children::for_each_child_mut(&mut expression, |child| {
+                qualify_in_place(child, options, strategy, next_alias, ctes);
+            });
+            expression
+        }
     }
 }
 
-/// Qualify a SELECT expression
+/// `(a JOIN b) AS j` becomes `(SELECT * FROM a JOIN b) AS j`.
+// py: optimizer/qualify_tables.py::_expand_join_construct
+fn expand_join_construct(source: &mut Expression) {
+    let (joined, alias) = match source {
+        Expression::JoinedTable(joined) if joined.alias.is_some() => {
+            let alias = joined.alias.take();
+            (std::mem::replace(source, Expression::Null(Null)), alias)
+        }
+        Expression::Subquery(subquery) if subquery.alias.is_some() => {
+            let mut inner = &mut subquery.this;
+            while let Expression::Paren(paren) = inner {
+                inner = &mut paren.this;
+            }
+            if !matches!(inner, Expression::JoinedTable(_) | Expression::Table(_)) {
+                return;
+            }
+            let joined = std::mem::replace(inner, Expression::Null(Null));
+            (joined, subquery.alias.take())
+        }
+        _ => return,
+    };
+    let mut select = Select::new().column(plain_star_expression());
+    match joined {
+        Expression::JoinedTable(joined) => {
+            select = select.from(joined.left);
+            select.joins = joined.joins;
+            select.lateral_views = joined.lateral_views;
+        }
+        table => select = select.from(table),
+    }
+    let query = Expression::Select(Box::new(select));
+    match source {
+        Expression::Subquery(subquery) => {
+            subquery.this = query;
+            subquery.alias = alias;
+        }
+        _ => {
+            *source = Expression::Subquery(Box::new(Subquery {
+                this: query,
+                alias,
+                column_aliases: Vec::new(),
+                alias_explicit_as: true,
+                alias_keyword: None,
+                order_by: None,
+                limit: None,
+                offset: None,
+                distribute_by: None,
+                sort_by: None,
+                cluster_by: None,
+                lateral: false,
+                modifiers_inside: false,
+                trailing_comments: Vec::new(),
+                inferred_type: None,
+            }))
+        }
+    }
+}
+
+/// Visit the relations of a FROM clause or join, looking through parenthesized join groups.
+fn for_each_source(source: &mut Expression, visit: &mut impl FnMut(&mut Expression)) {
+    match source {
+        Expression::Paren(paren) => for_each_source(&mut paren.this, visit),
+        Expression::JoinedTable(joined) => {
+            for_each_source(&mut joined.left, visit);
+            for join in &mut joined.joins {
+                for_each_source(&mut join.this, visit);
+            }
+        }
+        Expression::Subquery(subquery) if matches!(subquery.this, Expression::JoinedTable(_)) => {
+            for_each_source(&mut subquery.this, visit)
+        }
+        _ => visit(source),
+    }
+}
+
+fn for_each_select_source(select: &mut Select, mut visit: impl FnMut(&mut Expression)) {
+    for source in select.from.iter_mut().flat_map(|f| &mut f.expressions) {
+        for_each_source(source, &mut visit);
+    }
+    for join in &mut select.joins {
+        for_each_source(&mut join.this, &mut visit);
+    }
+}
+
+/// Qualify a SELECT expression. Nested queries come first, then the aliases of this query's
+/// derived tables, then those of its tables, which is the order sqlglot numbers them in.
+// py: optimizer/qualify_tables.py::qualify_tables
 fn qualify_select(
     mut select: Select,
     options: &QualifyTablesOptions,
     strategy: NormalizationStrategy,
     next_alias: &mut impl FnMut() -> String,
+    ctes: &Names,
 ) -> Select {
-    // Collect CTE names to avoid qualifying them
-    let cte_names: HashSet<String> = select
-        .with
-        .as_ref()
-        .map(|w| w.ctes.iter().map(|c| c.alias.name.clone()).collect())
-        .unwrap_or_default();
+    let ctes = qualify_with(&mut select.with, options, strategy, next_alias, ctes);
 
-    // Track canonical aliases if needed
-    let mut canonical_aliases: HashMap<String, String> = HashMap::new();
-
-    // Qualify CTEs first
-    if let Some(ref mut with) = select.with {
-        for cte in &mut with.ctes {
-            cte.this = qualify_tables_inner(cte.this.clone(), options, strategy, next_alias);
-        }
+    for source in select.from.iter_mut().flat_map(|f| &mut f.expressions) {
+        expand_join_construct(source);
     }
-
-    // Qualify tables in FROM clause
-    if let Some(ref mut from) = select.from {
-        for expr in &mut from.expressions {
-            *expr = qualify_table_expression(
-                expr.clone(),
-                options,
-                strategy,
-                &cte_names,
-                &mut canonical_aliases,
-                next_alias,
-            );
-        }
-    }
-
-    // Qualify tables in JOINs
     for join in &mut select.joins {
-        join.this = qualify_table_expression(
-            join.this.clone(),
-            options,
-            strategy,
-            &cte_names,
-            &mut canonical_aliases,
-            next_alias,
-        );
+        expand_join_construct(&mut join.this);
+    }
+
+    for_each_select_source(&mut select, |source| match source {
+        Expression::Table(_) => {}
+        Expression::Subquery(subquery) => {
+            qualify_in_place(&mut subquery.this, options, strategy, next_alias, &ctes)
+        }
+        other => qualify_in_place(other, options, strategy, next_alias, &ctes),
+    });
+
+    // The other clauses, with the relations and CTEs that were handled above set aside.
+    let with = select.with.take();
+    let from = select.from.take();
+    let mut joins = std::mem::take(&mut select.joins);
+    let mut rest = Expression::Select(Box::new(select));
+    crate::ast_children::for_each_child_mut(&mut rest, |child| {
+        qualify_in_place(child, options, strategy, next_alias, &ctes);
+    });
+    let Expression::Select(rest) = rest else {
+        unreachable!("the node was built as a SELECT")
+    };
+    let mut select = *rest;
+    for join in &mut joins {
+        if let Some(on) = &mut join.on {
+            qualify_in_place(on, options, strategy, next_alias, &ctes);
+        }
+    }
+    select.with = with;
+    select.from = from;
+    select.joins = joins;
+
+    let mut canonical_aliases: HashMap<String, String> = HashMap::new();
+    for tables in [false, true] {
+        for_each_select_source(&mut select, |source| {
+            if matches!(source, Expression::Table(_)) == tables {
+                let taken = std::mem::replace(source, Expression::Null(Null));
+                *source = qualify_table_expression(
+                    taken,
+                    options,
+                    strategy,
+                    &ctes,
+                    &mut canonical_aliases,
+                    next_alias,
+                );
+            }
+        });
     }
 
     // Update column references if using canonical aliases
     if options.canonicalize_table_aliases && !canonical_aliases.is_empty() {
-        select = update_column_references(select, &canonical_aliases);
+        let mut expression = Expression::Select(Box::new(select));
+        rename_column_tables(&mut expression, &canonical_aliases);
+        let Expression::Select(renamed) = expression else {
+            unreachable!("the node was built as a SELECT")
+        };
+        return *renamed;
     }
 
     select
+}
+
+/// Rename `t.c` to `_0.c`, including correlated references from nested queries.
+fn rename_column_tables(expression: &mut Expression, aliases: &HashMap<String, String>) {
+    if let Expression::Column(column) = expression {
+        if let Some(table) = &mut column.table {
+            if let Some(canonical) = aliases.get(&table.name) {
+                table.name = canonical.clone();
+            }
+        }
+    }
+    crate::ast_children::for_each_child_mut(expression, |child| {
+        rename_column_tables(child, aliases)
+    });
 }
 
 /// Qualify a table expression (Table, Subquery, etc.)
@@ -302,7 +459,7 @@ fn qualify_table_expression(
             let table_name = table.name.name.clone();
 
             // Don't qualify CTEs
-            if cte_names.contains(&table_name) {
+            if table.schema.is_none() && cte_names.contains(&table_name) {
                 // Still ensure it has an alias
                 ensure_table_alias(&mut table, strategy, canonical_aliases, next_alias, options);
                 return Expression::Table(table);
@@ -332,9 +489,6 @@ fn qualify_table_expression(
             Expression::Table(table)
         }
         Expression::Subquery(mut subquery) => {
-            // Qualify the inner query
-            subquery.this = qualify_tables_inner(subquery.this, options, strategy, next_alias);
-
             // Ensure the subquery has an alias
             ensure_subquery_alias(
                 &mut subquery,
@@ -346,17 +500,6 @@ fn qualify_table_expression(
 
             Expression::Subquery(subquery)
         }
-        Expression::Paren(mut paren) => {
-            paren.this = qualify_table_expression(
-                paren.this,
-                options,
-                strategy,
-                cte_names,
-                canonical_aliases,
-                next_alias,
-            );
-            Expression::Paren(paren)
-        }
         _ => expression,
     }
 }
@@ -366,12 +509,13 @@ fn qualify_set_operation_operand(
     options: &QualifyTablesOptions,
     strategy: NormalizationStrategy,
     next_alias: &mut impl FnMut() -> String,
+    ctes: &Names,
 ) -> Expression {
     match expression {
         Expression::Subquery(mut subquery)
             if is_plain_unaliased_subquery(&subquery) && !is_set_operation(&subquery.this) =>
         {
-            subquery.this = qualify_tables_inner(subquery.this, options, strategy, next_alias);
+            qualify_in_place(&mut subquery.this, options, strategy, next_alias, ctes);
             let mut canonical_aliases = HashMap::new();
             ensure_subquery_alias(
                 &mut subquery,
@@ -386,7 +530,7 @@ fn qualify_set_operation_operand(
                 .from(Expression::Subquery(subquery));
             Expression::Select(Box::new(select))
         }
-        other => qualify_tables_inner(other, options, strategy, next_alias),
+        other => qualify_tables_inner(other, options, strategy, next_alias, ctes),
     }
 }
 
@@ -544,173 +688,6 @@ fn is_set_operation(expression: &Expression) -> bool {
         expression,
         Expression::Union(_) | Expression::Intersect(_) | Expression::Except(_)
     )
-}
-
-/// Update column references to use canonical aliases
-fn update_column_references(
-    mut select: Select,
-    canonical_aliases: &HashMap<String, String>,
-) -> Select {
-    // Update SELECT expressions
-    select.expressions = select
-        .expressions
-        .into_iter()
-        .map(|e| update_column_in_expression(e, canonical_aliases))
-        .collect();
-
-    // Update WHERE
-    if let Some(mut where_clause) = select.where_clause {
-        where_clause.this = update_column_in_expression(where_clause.this, canonical_aliases);
-        select.where_clause = Some(where_clause);
-    }
-
-    // Update GROUP BY
-    if let Some(mut group_by) = select.group_by {
-        group_by.expressions = group_by
-            .expressions
-            .into_iter()
-            .map(|e| update_column_in_expression(e, canonical_aliases))
-            .collect();
-        select.group_by = Some(group_by);
-    }
-
-    // Update HAVING
-    if let Some(mut having) = select.having {
-        having.this = update_column_in_expression(having.this, canonical_aliases);
-        select.having = Some(having);
-    }
-
-    // Update ORDER BY
-    if let Some(mut order_by) = select.order_by {
-        order_by.expressions = order_by
-            .expressions
-            .into_iter()
-            .map(|mut o| {
-                o.this = update_column_in_expression(o.this, canonical_aliases);
-                o
-            })
-            .collect();
-        select.order_by = Some(order_by);
-    }
-
-    // Update JOIN ON conditions
-    for join in &mut select.joins {
-        if let Some(on) = &mut join.on {
-            *on = update_column_in_expression(on.clone(), canonical_aliases);
-        }
-    }
-
-    select
-}
-
-/// Update column references in an expression
-fn update_column_in_expression(
-    expression: Expression,
-    canonical_aliases: &HashMap<String, String>,
-) -> Expression {
-    match expression {
-        Expression::Column(mut col) => {
-            if let Some(ref table) = col.table {
-                if let Some(canonical) = canonical_aliases.get(&table.name) {
-                    col.table = Some(Identifier {
-                        name: canonical.clone(),
-                        quoted: table.quoted,
-                        trailing_comments: table.trailing_comments.clone(),
-                        span: None,
-                    });
-                }
-            }
-            Expression::Column(col)
-        }
-        Expression::And(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::And(bin)
-        }
-        Expression::Or(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::Or(bin)
-        }
-        Expression::Eq(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::Eq(bin)
-        }
-        Expression::Neq(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::Neq(bin)
-        }
-        Expression::Lt(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::Lt(bin)
-        }
-        Expression::Lte(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::Lte(bin)
-        }
-        Expression::Gt(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::Gt(bin)
-        }
-        Expression::Gte(mut bin) => {
-            bin.left = update_column_in_expression(bin.left, canonical_aliases);
-            bin.right = update_column_in_expression(bin.right, canonical_aliases);
-            Expression::Gte(bin)
-        }
-        Expression::Not(mut un) => {
-            un.this = update_column_in_expression(un.this, canonical_aliases);
-            Expression::Not(un)
-        }
-        Expression::Paren(mut paren) => {
-            paren.this = update_column_in_expression(paren.this, canonical_aliases);
-            Expression::Paren(paren)
-        }
-        Expression::Alias(mut alias) => {
-            alias.this = update_column_in_expression(alias.this, canonical_aliases);
-            Expression::Alias(alias)
-        }
-        Expression::Function(mut func) => {
-            func.args = func
-                .args
-                .into_iter()
-                .map(|a| update_column_in_expression(a, canonical_aliases))
-                .collect();
-            Expression::Function(func)
-        }
-        Expression::AggregateFunction(mut agg) => {
-            agg.args = agg
-                .args
-                .into_iter()
-                .map(|a| update_column_in_expression(a, canonical_aliases))
-                .collect();
-            Expression::AggregateFunction(agg)
-        }
-        Expression::Case(mut case) => {
-            case.operand = case
-                .operand
-                .map(|o| update_column_in_expression(o, canonical_aliases));
-            case.whens = case
-                .whens
-                .into_iter()
-                .map(|(w, t)| {
-                    (
-                        update_column_in_expression(w, canonical_aliases),
-                        update_column_in_expression(t, canonical_aliases),
-                    )
-                })
-                .collect();
-            case.else_ = case
-                .else_
-                .map(|e| update_column_in_expression(e, canonical_aliases));
-            Expression::Case(case)
-        }
-        _ => expression,
-    }
 }
 
 #[cfg(test)]

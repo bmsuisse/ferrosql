@@ -1578,6 +1578,14 @@ fn qualify_columns_in_expression(
     let first_error: RefCell<Option<QualifyColumnsError>> = RefCell::new(None);
     let resolver_cell: RefCell<&mut Resolver> = RefCell::new(resolver);
 
+    // Lambda parameters are variables of the lambda, not columns.
+    let mut variables: HashSet<String> = HashSet::new();
+    for node in expr.find_all(|e| matches!(e, Expression::Lambda(_))) {
+        if let Expression::Lambda(lambda) = node {
+            variables.extend(lambda.parameters.iter().map(|p| p.name.clone()));
+        }
+    }
+
     let transformed = transform_in_scope(expr.clone(), |node| {
         if first_error.borrow().is_some() {
             return Ok(node);
@@ -1585,6 +1593,9 @@ fn qualify_columns_in_expression(
 
         match node {
             Expression::Column(mut col) => {
+                if variables.contains(&col.table.as_ref().unwrap_or(&col.name).name) {
+                    return Ok(Expression::Column(col));
+                }
                 let partial = allow_partial
                     || (col.table.is_none() && keep.contains(&col.name.name));
                 if let Err(err) = qualify_single_column(
@@ -3228,9 +3239,36 @@ fn pushdown_cte_alias_columns_with(with: &mut With) {
 // ============================================================================
 
 /// Get all column references in a scope
+// py: optimizer/scope.py::Scope.columns
 fn get_scope_columns(scope: &Scope) -> Vec<ColumnRef> {
     let mut columns = Vec::new();
-    collect_columns(&scope.expression, &mut columns);
+    let Expression::Select(select) = &*scope.expression else {
+        collect_columns(&scope.expression, &mut columns);
+        return columns;
+    };
+    // Unqualified names in these clauses may refer to a projection, so they are not columns.
+    let names: HashSet<String> = select
+        .expressions
+        .iter()
+        .filter_map(get_output_name)
+        .collect();
+    let mut select = select.clone();
+    let having = select.having.take();
+    let qualify = select.qualify.take();
+    let order_by = select.order_by.take();
+    collect_columns(&Expression::Select(select), &mut columns);
+    let start = columns.len();
+    for clause in having.iter().map(|h| &h.this).chain(qualify.iter().map(|q| &q.this)) {
+        collect_columns(clause, &mut columns);
+    }
+    for ordered in order_by.iter().flat_map(|o| &o.expressions) {
+        collect_columns(&ordered.this, &mut columns);
+    }
+    let mut index = 0;
+    columns.retain(|c| {
+        index += 1;
+        index <= start || c.table.is_some() || !names.contains(&c.name)
+    });
     columns
 }
 
@@ -3241,115 +3279,26 @@ struct ColumnRef {
     name: String,
 }
 
-/// Recursively collect column references from an expression
+/// Collect the column references of one scope; queries nested in it are scopes of their own.
 fn collect_columns(expr: &Expression, columns: &mut Vec<ColumnRef>) {
-    match expr {
-        Expression::Column(col) => {
-            columns.push(ColumnRef {
-                table: col.table.as_ref().map(|t| t.name.clone()),
-                name: col.name.name.clone(),
-            });
-        }
-        Expression::Select(select) => {
-            for e in &select.expressions {
-                collect_columns(e, columns);
-            }
-            if let Some(from) = &select.from {
-                for e in &from.expressions {
-                    collect_columns(e, columns);
-                }
-            }
-            if let Some(where_clause) = &select.where_clause {
-                collect_columns(&where_clause.this, columns);
-            }
-            if let Some(group_by) = &select.group_by {
-                for e in &group_by.expressions {
-                    collect_columns(e, columns);
-                }
-            }
-            if let Some(having) = &select.having {
-                collect_columns(&having.this, columns);
-            }
-            if let Some(order_by) = &select.order_by {
-                for o in &order_by.expressions {
-                    collect_columns(&o.this, columns);
-                }
-            }
-            for join in &select.joins {
-                collect_columns(&join.this, columns);
-                if let Some(on) = &join.on {
-                    collect_columns(on, columns);
-                }
-            }
-        }
-        Expression::Alias(alias) => {
-            collect_columns(&alias.this, columns);
-        }
-        Expression::Function(func) => {
-            for arg in &func.args {
-                collect_columns(arg, columns);
-            }
-        }
-        Expression::AggregateFunction(agg) => {
-            for arg in &agg.args {
-                collect_columns(arg, columns);
-            }
-        }
-        Expression::And(bin)
-        | Expression::Or(bin)
-        | Expression::Eq(bin)
-        | Expression::Neq(bin)
-        | Expression::Lt(bin)
-        | Expression::Lte(bin)
-        | Expression::Gt(bin)
-        | Expression::Gte(bin)
-        | Expression::Add(bin)
-        | Expression::Sub(bin)
-        | Expression::Mul(bin)
-        | Expression::Div(bin) => {
-            collect_columns(&bin.left, columns);
-            collect_columns(&bin.right, columns);
-        }
-        Expression::Not(unary) | Expression::Neg(unary) => {
-            collect_columns(&unary.this, columns);
-        }
-        Expression::Paren(paren) => {
-            collect_columns(&paren.this, columns);
-        }
-        Expression::Case(case) => {
-            if let Some(operand) = &case.operand {
-                collect_columns(operand, columns);
-            }
-            for (when, then) in &case.whens {
-                collect_columns(when, columns);
-                collect_columns(then, columns);
-            }
-            if let Some(else_) = &case.else_ {
-                collect_columns(else_, columns);
-            }
-        }
-        Expression::Cast(cast) => {
-            collect_columns(&cast.this, columns);
-        }
-        Expression::In(in_expr) => {
-            collect_columns(&in_expr.this, columns);
-            for e in &in_expr.expressions {
-                collect_columns(e, columns);
-            }
-            if let Some(query) = &in_expr.query {
-                collect_columns(query, columns);
-            }
-        }
-        Expression::Between(between) => {
-            collect_columns(&between.this, columns);
-            collect_columns(&between.low, columns);
-            collect_columns(&between.high, columns);
-        }
-        Expression::Subquery(subquery) => {
-            collect_columns(&subquery.this, columns);
-        }
-        _ => {}
+    if let Expression::Column(col) = expr {
+        columns.push(ColumnRef {
+            table: col.table.as_ref().map(|t| t.name.clone()),
+            name: col.name.name.clone(),
+        });
     }
+    crate::ast_children::for_each_child(expr, |_, child| {
+        if !matches!(
+            child,
+            Expression::Select(_)
+                | Expression::Union(_)
+                | Expression::Intersect(_)
+                | Expression::Except(_)
+                | Expression::Subquery(_)
+        ) {
+            collect_columns(child, columns);
+        }
+    });
 }
 
 /// Get unqualified columns in a scope
