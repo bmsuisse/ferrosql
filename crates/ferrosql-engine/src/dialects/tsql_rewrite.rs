@@ -181,7 +181,10 @@ fn date_diff(mut f: Box<Function>, target: DialectType) -> Expression {
         }
     };
     for arg in &mut f.args[1..] {
-        if target == DialectType::ClickHouse || !is_cast_to(arg, "DATETIME2") {
+        // SQLite writes the time string as it is, without a cast.
+        if target != DialectType::SQLite
+            && (target == DialectType::ClickHouse || !is_cast_to(arg, "DATETIME2"))
+        {
             let value = std::mem::replace(arg, null());
             *arg = cast(value, to());
         }
