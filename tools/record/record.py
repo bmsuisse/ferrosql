@@ -51,6 +51,7 @@ def main(argv: list[str]) -> int:
     from sqlglot import exp
     from sqlglot import schema as sqlglot_schema
     from sqlglot.dialects.dialect import Dialect, Dialects
+    from sqlglot.jsonpath import JSONPathTokenizer
     from sqlglot.tokens import Tokenizer
 
     recorded_errors = (sqlglot_errors.SqlglotError, ValueError)
@@ -118,7 +119,7 @@ def main(argv: list[str]) -> int:
             return value.__name__
         if isinstance(value, exp.DataType):
             if value.args.get("nullable") is False:
-                return {"sql": value.sql(), "nullable": False}
+                return {"$datatype": {"sql": value.sql(), "nullable": False}}
             return value.sql()
         if isinstance(value, exp.Expr):
             try:
@@ -127,10 +128,12 @@ def main(argv: list[str]) -> int:
                 return repr(value)
         if isinstance(value, sqlglot_schema.Schema):
             if hasattr(value, "mapping"):
-                mapping = _to_jsonable(value.mapping)
+                body = {"mapping": _to_jsonable(value.mapping)}
+                if value.visible:
+                    body["visible"] = _to_jsonable(value.visible)
                 if value.dialect is not None:
-                    return {"mapping": mapping, "dialect": _norm_dialect(value.dialect)}
-                return mapping
+                    body["dialect"] = _norm_dialect(value.dialect)
+                return {"$schema": body}
             return repr(value)
         if isinstance(value, dict):
             return {
@@ -147,6 +150,12 @@ def main(argv: list[str]) -> int:
         if callable(value):
             return _func_name(value)
         return repr(value)
+
+    def _tree_field(value) -> dict:
+        # Inputs that are already expression trees also keep their serialized tree.
+        if isinstance(value, exp.Expr):
+            return {"input_tree": value.dump()}
+        return {}
 
     def _token_to_dict(token) -> dict:
         return {
@@ -212,10 +221,12 @@ def main(argv: list[str]) -> int:
             write: str | None,
             opts: dict,
             expect: dict,
+            extra: dict | None = None,
         ) -> None:
             test_name = _get_current_test()
             if test_name is None:
                 return
+            extra = extra or {}
             payload = json.dumps(
                 {
                     "op": op,
@@ -224,6 +235,7 @@ def main(argv: list[str]) -> int:
                     "write": write,
                     "opts": opts,
                     "expect": expect,
+                    **extra,
                 },
                 sort_keys=True,
                 ensure_ascii=False,
@@ -245,6 +257,7 @@ def main(argv: list[str]) -> int:
                 "write": write,
                 "opts": opts,
                 "expect": expect,
+                **extra,
             }
             out_file.write(json.dumps(entry, ensure_ascii=False))
             out_file.write("\n")
@@ -362,7 +375,7 @@ def main(argv: list[str]) -> int:
                         input_val=_to_jsonable(sql),
                         read=_norm_dialect(getattr(self, "dialect", None)),
                         write=None,
-                        opts={},
+                        opts={"tokenizer": "jsonpath"} if isinstance(self, JSONPathTokenizer) else {},
                         expect={"error": type(exc).__name__},
                     )
                 raise
@@ -375,7 +388,7 @@ def main(argv: list[str]) -> int:
                     input_val=_to_jsonable(sql),
                     read=_norm_dialect(getattr(self, "dialect", None)),
                     write=None,
-                    opts={},
+                    opts={"tokenizer": "jsonpath"} if isinstance(self, JSONPathTokenizer) else {},
                     expect={"tokens": [_token_to_dict(t) for t in tokens]},
                 )
             return tokens
@@ -539,7 +552,7 @@ def main(argv: list[str]) -> int:
                         read=dialect,
                         write=dialect,
                         opts={**base_opts, "parse_only": True},
-                        expect={"sql": sql},
+                        expect={"parses": True},
                     )
             return result
 
@@ -636,6 +649,7 @@ def main(argv: list[str]) -> int:
                     write=norm,
                     opts={"transform": _func_name(transform)},
                     expect={"sql": target},
+                    extra=_tree_field(sql),
                 )
             return result
 
@@ -705,6 +719,10 @@ def main(argv: list[str]) -> int:
                         "func": _func_name(func),
                         "title": title,
                     }
+                    if isinstance(func, functools.partial):
+                        # Keywords bound with partial() (e.g. rules=[...]) are part of the call.
+                        for k, v in func.keywords.items():
+                            opts[k] = _to_jsonable(v)
                     if pretty:
                         opts["pretty"] = pretty
                     if string_to_bool(fixture_execute):
