@@ -792,6 +792,8 @@ pub(super) fn rewrite(
                                         all_args,
                                     ))));
                                 }
+                                DialectType::PostgreSQL if args.is_empty() => "CARDINALITY",
+                                DialectType::Redshift if args.is_empty() => "GET_ARRAY_LENGTH",
                                 DialectType::PostgreSQL
                                 | DialectType::Redshift
                                 | DialectType::TSQL
@@ -8251,8 +8253,20 @@ pub(super) fn rewrite(
                                         },
                                     )))
                                 }
+                                // Only the postgres family keeps DATE_PART there, DATEPART
+                                // is written as EXTRACT
                                 _ => Ok(Expression::Function(Box::new(Function::new(
-                                    "DATE_PART".to_string(),
+                                    if matches!(
+                                        target,
+                                        DialectType::PostgreSQL | DialectType::Redshift
+                                    ) && !matches!(
+                                        source,
+                                        DialectType::PostgreSQL | DialectType::Redshift
+                                    ) {
+                                        "DATEPART".to_string()
+                                    } else {
+                                        "DATE_PART".to_string()
+                                    },
                                     f.args,
                                 )))),
                             }

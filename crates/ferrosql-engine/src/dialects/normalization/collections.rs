@@ -174,13 +174,15 @@ pub(super) fn rewrite(
                     DialectType::DuckDB => Ok(Expression::ArrayLength(Box::new(
                         crate::expressions::UnaryFunc::new(arg),
                     ))),
-                    DialectType::PostgreSQL | DialectType::Redshift => {
-                        // PostgreSQL ARRAY_LENGTH requires dimension arg
-                        Ok(Expression::Function(Box::new(Function::new(
-                            "ARRAY_LENGTH".to_string(),
-                            vec![arg, Expression::number(1)],
-                        ))))
-                    }
+                    // ARRAY_LENGTH(arr, 1) is NULL for an empty array, CARDINALITY is 0
+                    DialectType::PostgreSQL => Ok(Expression::Function(Box::new(Function::new(
+                        "CARDINALITY".to_string(),
+                        vec![arg],
+                    )))),
+                    DialectType::Redshift => Ok(Expression::Function(Box::new(Function::new(
+                        "GET_ARRAY_LENGTH".to_string(),
+                        vec![arg],
+                    )))),
                     DialectType::Snowflake => Ok(Expression::ArraySize(Box::new(
                         crate::expressions::UnaryFunc::new(arg),
                     ))),
@@ -832,8 +834,16 @@ pub(super) fn rewrite(
                         let start = maybe_cast_timestamp(start);
                         let end = maybe_cast_timestamp(end);
 
-                        // For PostgreSQL/Redshift target, keep as GENERATE_SERIES
-                        if matches!(target, DialectType::PostgreSQL | DialectType::Redshift) {
+                        // Table-position series stay as they are; statements::normalize_root
+                        // unnests projected ones for DuckDB.
+                        if matches!(
+                            target,
+                            DialectType::PostgreSQL
+                                | DialectType::Redshift
+                                | DialectType::DuckDB
+                                | DialectType::MySQL
+                                | DialectType::Generic
+                        ) {
                             let mut gs_args = vec![start, end];
                             if let Some(step) = step {
                                 gs_args.push(step);
@@ -841,22 +851,6 @@ pub(super) fn rewrite(
                             return Ok(Expression::Function(Box::new(Function::new(
                                 "GENERATE_SERIES".to_string(),
                                 gs_args,
-                            ))));
-                        }
-
-                        // For DuckDB target: wrap in UNNEST(GENERATE_SERIES(...))
-                        if matches!(target, DialectType::DuckDB) {
-                            let mut gs_args = vec![start, end];
-                            if let Some(step) = step {
-                                gs_args.push(step);
-                            }
-                            let gs = Expression::Function(Box::new(Function::new(
-                                "GENERATE_SERIES".to_string(),
-                                gs_args,
-                            )));
-                            return Ok(Expression::Function(Box::new(Function::new(
-                                "UNNEST".to_string(),
-                                vec![gs],
                             ))));
                         }
 

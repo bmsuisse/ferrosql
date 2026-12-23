@@ -3302,7 +3302,16 @@ pub(super) fn normalize(
                         )
                         && matches!(&f.path, Expression::Literal(lit) if matches!(lit.as_ref(), Literal::String(s) if s.starts_with('$'))) =>
                 {
-                    Action::Json(json::Action::JsonExtractToGetJsonObject)
+                    Action::Json(json::Action::JsonExtractToPath)
+                }
+                // DuckDB paths were parsed into keys, which postgres writes as arguments
+                Expression::JsonExtract(ref f) | Expression::JsonExtractScalar(ref f)
+                    if source == DialectType::DuckDB
+                        && matches!(target, DialectType::PostgreSQL | DialectType::Redshift)
+                        && (matches!(&f.path, Expression::JSONPath(_))
+                            || matches!(&f.path, Expression::Literal(lit) if matches!(lit.as_ref(), Literal::String(s) if !s.starts_with('/') && s.trim().parse::<i128>().is_err()))) =>
+                {
+                    Action::Json(json::Action::JsonExtractToPath)
                 }
                 // JSON_EXTRACT -> GET_JSON_OBJECT for Hive/Spark
                 Expression::JsonExtract(_)

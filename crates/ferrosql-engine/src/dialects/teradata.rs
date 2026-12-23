@@ -183,6 +183,14 @@ impl TeradataDialect {
     fn transform_function(&self, f: Function) -> Result<Expression> {
         let name_upper = f.name.to_uppercase();
         match name_upper.as_str() {
+            // CHARACTERS is Teradata's LENGTH
+            "CHARACTERS" if f.args.len() == 1 => {
+                let mut args = f.args;
+                Ok(Expression::Length(Box::new(
+                    crate::expressions::UnaryFunc::new(args.remove(0)),
+                )))
+            }
+
             // IFNULL -> COALESCE
             "IFNULL" if f.args.len() == 2 => Ok(Expression::Coalesce(Box::new(VarArgFunc {
                 original_name: None,

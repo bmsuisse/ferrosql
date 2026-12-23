@@ -737,7 +737,8 @@ impl Parser {
     /// The original SQL text is stored so that `Command` expressions (unparsed
     /// dialect-specific statements) can preserve the exact source verbatim.
     pub fn with_source(tokens: Vec<Token>, config: ParserConfig, source: String) -> Self {
-        let (tokens, eof_followed_by) = Self::split_terminator(tokens);
+        let (mut tokens, eof_followed_by) = Self::split_terminator(tokens);
+        Self::expand_table_queries(&mut tokens, config.dialect);
         Self {
             tokens,
             eof_followed_by,
@@ -762,7 +763,8 @@ impl Parser {
     ) -> Self {
         // Already `ParserToken`s, from the tokenizer, which never emits the variant --
         // normalized anyway so that no constructor is the one that forgets.
-        let (tokens, eof_followed_by) = Self::split_parser_terminator(tokens);
+        let (mut tokens, eof_followed_by) = Self::split_parser_terminator(tokens);
+        Self::expand_table_queries(&mut tokens, config.dialect);
         Self {
             tokens,
             eof_followed_by,
@@ -796,6 +798,74 @@ impl Parser {
     /// Anything *after* a terminator is a stream built wrongly rather than input. Its token
     /// type is returned so that `ensure_complexity_guards` can refuse it before any grammar
     /// runs -- a constructor cannot, having no way to fail.
+    // py: parser.py::Parser._is_table_query
+    /// Rewrites the Postgres shorthand `TABLE t [*]` into `SELECT * FROM t` wherever a query can start.
+    fn expand_table_queries(
+        tokens: &mut Vec<ParserToken>,
+        dialect: Option<crate::dialects::DialectType>,
+    ) {
+        use crate::dialects::DialectType;
+        use TokenType as T;
+        if !matches!(
+            dialect,
+            Some(DialectType::PostgreSQL | DialectType::Redshift | DialectType::DuckDB)
+        ) {
+            return;
+        }
+        let is_name = |t: T| matches!(t, T::Var | T::Identifier | T::QuotedIdentifier);
+        let mut at = 0;
+        let mut statement = 0;
+        while at < tokens.len() {
+            let kind = tokens[at].token_type;
+            if kind == T::Semicolon {
+                statement = at + 1;
+            }
+            let follows = kind == T::Table
+                && tokens
+                    .get(at + 1)
+                    .is_some_and(|next| is_name(next.token_type) || next.token_type == T::Only);
+            let before = |n: usize| at.checked_sub(n).map(|i| tokens[i].token_type);
+            let starts_query = follows
+                && match before(1) {
+                    None | Some(T::Semicolon | T::LParen | T::As) => true,
+                    Some(T::Union | T::Intersect | T::Except) => true,
+                    Some(T::All | T::Distinct) => {
+                        matches!(before(2), Some(T::Union | T::Intersect | T::Except))
+                    }
+                    Some(T::RParen) => {
+                        matches!(tokens[statement].token_type, T::With | T::Insert)
+                    }
+                    Some(last) => is_name(last) && tokens[statement].token_type == T::Insert,
+                };
+            if !starts_query {
+                at += 1;
+                continue;
+            }
+            let span = tokens[at].span;
+            let synthetic =
+                |token_type: T, text: &str| ParserToken::from(Token::new(token_type, text, span));
+            let mut select = synthetic(T::Select, "SELECT");
+            select.comments = std::mem::take(&mut tokens[at].comments);
+            tokens[at] = select;
+            tokens.splice(
+                at + 1..at + 1,
+                [synthetic(T::Star, "*"), synthetic(T::From, "FROM")],
+            );
+            let mut end = at + 3;
+            if tokens.get(end).is_some_and(|t| t.token_type == T::Only) {
+                end += 1;
+            }
+            end += 1;
+            while tokens.get(end).is_some_and(|t| t.token_type == T::Dot) {
+                end += 2;
+            }
+            if tokens.get(end).is_some_and(|t| t.token_type == T::Star) {
+                tokens.remove(end);
+            }
+            at = end;
+        }
+    }
+
     fn split_terminator(tokens: Vec<Token>) -> (Vec<ParserToken>, Option<(TokenType, Span)>) {
         Self::split_parser_terminator(tokens.into_iter().map(ParserToken::from).collect())
     }
@@ -18387,6 +18457,7 @@ impl Parser {
                     col_def.primary_key_order = Some(SortOrder::Desc);
                 }
                 col_def.constraint_order.push(ConstraintType::PrimaryKey);
+                self.parse_postgres_column_index_parameters(&mut col_def)?;
             } else if self.match_token(TokenType::Constraint) {
                 // Inline CONSTRAINT name ... (e.g., CONSTRAINT fk_name REFERENCES ...)
                 let constraint_name = if self.config.dialect
@@ -18417,6 +18488,7 @@ impl Parser {
                         col_def.unique_nulls_not_distinct = true;
                     }
                     col_def.constraint_order.push(ConstraintType::Unique);
+                    self.parse_postgres_column_index_parameters(&mut col_def)?;
                 } else if self.match_keywords(&[TokenType::Not, TokenType::Null]) {
                     col_def.nullable = Some(false);
                     col_def.not_null_constraint_name = constraint_name;
@@ -18449,6 +18521,7 @@ impl Parser {
                     col_def.unique_nulls_not_distinct = true;
                 }
                 col_def.constraint_order.push(ConstraintType::Unique);
+                self.parse_postgres_column_index_parameters(&mut col_def)?;
             } else if self.match_token(TokenType::Check) {
                 // Standalone CHECK (expr) constraint (without CONSTRAINT name)
                 if self.match_token(TokenType::LParen) {
@@ -20817,10 +20890,93 @@ impl Parser {
         })
     }
 
+    // py: parser.py::Parser._parse_index_params
+    /// PostgreSQL `[WITH (k=v, ...)] [USING INDEX TABLESPACE name]`, as it is written back.
+    fn parse_postgres_index_parameters(&mut self) -> Result<Option<String>> {
+        if !matches!(
+            self.config.dialect,
+            Some(crate::dialects::DialectType::PostgreSQL | crate::dialects::DialectType::Redshift)
+        ) {
+            return Ok(None);
+        }
+        let mut parts = Vec::new();
+        if self.check(TokenType::With) && self.check_next(TokenType::LParen) {
+            self.skip();
+            self.skip();
+            let mut options = Vec::new();
+            loop {
+                let mut option = self.expect_identifier_or_keyword()?;
+                if self.match_token(TokenType::Eq) {
+                    option.push('=');
+                    if self.check(TokenType::String) {
+                        option.push_str(&format!("'{}'", self.peek_text().replace('\'', "''")));
+                        self.skip();
+                    } else {
+                        option.push_str(&self.advance_text()?);
+                    }
+                }
+                options.push(option);
+                if !self.match_token(TokenType::Comma) {
+                    break;
+                }
+            }
+            self.expect(TokenType::RParen)?;
+            parts.push(format!("WITH ({})", options.join(", ")));
+        }
+        if self.match_text_seq(&["USING", "INDEX", "TABLESPACE"]) {
+            let name = self.expect_identifier_or_keyword_with_quoted()?;
+            let name = if name.quoted {
+                format!("\"{}\"", name.name.replace('"', "\"\""))
+            } else {
+                name.name
+            };
+            parts.push(format!("USING INDEX TABLESPACE {name}"));
+        }
+        Ok((!parts.is_empty()).then(|| parts.join(" ")))
+    }
+
+    /// The same after a column constraint, with its `[NOT] DEFERRABLE [INITIALLY ...]` timing.
+    fn parse_postgres_column_index_parameters(&mut self, col_def: &mut ColumnDef) -> Result<()> {
+        let Some(mut text) = self.parse_postgres_index_parameters()? else {
+            return Ok(());
+        };
+        if self.match_text_seq(&["NOT", "DEFERRABLE"]) {
+            text.push_str(" NOT DEFERRABLE");
+        } else if self.match_text_seq(&["DEFERRABLE"]) {
+            text.push_str(" DEFERRABLE");
+        }
+        if self.match_text_seq(&["INITIALLY", "DEFERRED"]) {
+            text.push_str(" INITIALLY DEFERRED");
+        } else if self.match_text_seq(&["INITIALLY", "IMMEDIATE"]) {
+            text.push_str(" INITIALLY IMMEDIATE");
+        }
+        col_def
+            .constraint_order
+            .push(ConstraintType::Stored(col_def.constraints.len()));
+        col_def
+            .constraints
+            .push(ColumnConstraint::IndexParameters(text));
+        Ok(())
+    }
+
     /// Parse constraint modifiers like ENFORCED, DEFERRABLE, NORELY, USING, etc.
     fn parse_constraint_modifiers(&mut self) -> ConstraintModifiers {
         let mut modifiers = ConstraintModifiers::default();
         loop {
+            // A malformed list is left for the WITH branch below
+            let saved = self.current;
+            match self.parse_postgres_index_parameters() {
+                Ok(Some(text)) => {
+                    let all = modifiers.index_parameters.get_or_insert_with(String::new);
+                    if !all.is_empty() {
+                        all.push(' ');
+                    }
+                    all.push_str(&text);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(_) => self.current = saved,
+            }
             if self.match_token(TokenType::Not) {
                 // NOT ENFORCED, NOT DEFERRABLE, NOT VALID
                 if self.match_identifier("ENFORCED") {
@@ -33389,6 +33545,7 @@ impl Parser {
             } else {
                 expr
             };
+            let expr = Self::parenthesize_predicate_operands(expr);
             let needs_sqlite_range_parens = matches!(
                 self.config.dialect,
                 Some(crate::dialects::DialectType::SQLite)
@@ -33419,6 +33576,89 @@ impl Parser {
                 expr
             };
         }
+    }
+
+    // py: parser.py::Parser._build_predicate
+    fn parenthesize_predicate_operands(expr: Expression) -> Expression {
+        use Expression as E;
+        fn is_test(e: &E) -> bool {
+            matches!(
+                e,
+                E::Is(_)
+                    | E::IsNull(_)
+                    | E::IsTrue(_)
+                    | E::IsFalse(_)
+                    | E::NullSafeEq(_)
+                    | E::NullSafeNeq(_)
+            )
+        }
+        fn negates_or_compares(e: &E) -> bool {
+            matches!(
+                e,
+                E::And(_)
+                    | E::Or(_)
+                    | E::Xor(_)
+                    | E::Not(_)
+                    | E::Eq(_)
+                    | E::Neq(_)
+                    | E::Lt(_)
+                    | E::Lte(_)
+                    | E::Gt(_)
+                    | E::Gte(_)
+                    | E::NullSafeEq(_)
+                    | E::NullSafeNeq(_)
+            )
+        }
+        fn paren(e: &mut E, needed: fn(&E) -> bool) {
+            if needed(e) {
+                let this = std::mem::replace(e, E::Null(Null));
+                *e = E::Paren(Box::new(Paren {
+                    this,
+                    trailing_comments: Vec::new(),
+                }));
+            }
+        }
+        let is_rhs: fn(&E) -> bool = |e| {
+            negates_or_compares(e)
+                || is_test(e)
+                || matches!(
+                    e,
+                    E::Like(_)
+                        | E::ILike(_)
+                        | E::In(_)
+                        | E::Between(_)
+                        | E::Exists(_)
+                        | E::Any(_)
+                        | E::All(_)
+                        | E::Glob(_)
+                        | E::SimilarTo(_)
+                        | E::RegexpLike(_)
+                        | E::RegexpILike(_)
+                )
+        };
+        let comparison_operand: fn(&E) -> bool = |e| match e {
+            E::Not(op) => is_test(&op.this),
+            other => is_test(other),
+        };
+        let mut expr = expr;
+        match &mut expr {
+            E::IsNull(op) => paren(&mut op.this, negates_or_compares),
+            E::IsTrue(op) | E::IsFalse(op) => paren(&mut op.this, negates_or_compares),
+            E::Is(op) => {
+                paren(&mut op.left, negates_or_compares);
+                paren(&mut op.right, is_rhs);
+            }
+            E::NullSafeEq(op) | E::NullSafeNeq(op) => {
+                paren(&mut op.left, |e| negates_or_compares(e) || is_test(e));
+                paren(&mut op.right, is_rhs);
+            }
+            E::Eq(op) | E::Neq(op) | E::Lt(op) | E::Lte(op) | E::Gt(op) | E::Gte(op) => {
+                paren(&mut op.left, comparison_operand);
+                paren(&mut op.right, comparison_operand);
+            }
+            _ => {}
+        }
+        expr
     }
 
     /// Parse bitwise OR expressions (|)
@@ -45402,7 +45642,34 @@ impl Parser {
         }
 
         // Now parse the optional unit
+        let unit_start = self.current;
         let mut unit = self.try_parse_interval_unit()?;
+
+        let is_postgres = matches!(
+            self.config.dialect,
+            Some(crate::dialects::DialectType::PostgreSQL | crate::dialects::DialectType::Redshift)
+        );
+        let mut value = value;
+        if is_postgres {
+            if let Some(Expression::Literal(lit)) = &value {
+                if let Literal::String(s) = lit.as_ref() {
+                    if let Some((number, name)) = Self::split_postgres_interval(s) {
+                        // The unit came from the string, so what was read after it is not one
+                        self.current = unit_start;
+                        // py: fraction_in_string. A plain Var unit marks a fraction that
+                        // came from the string, which DuckDB writes back as one string
+                        unit = Some(if number.contains('.') {
+                            IntervalUnitSpec::Expr(Box::new(Expression::Var(Box::new(Var {
+                                this: name,
+                            }))))
+                        } else {
+                            Self::interval_unit_spec(&name)
+                        });
+                        value = Some(Expression::Literal(Box::new(Literal::String(number))));
+                    }
+                }
+            }
+        }
 
         // Split compound interval strings like '1 day' into value '1' and unit DAY
         // This matches Python sqlglot's INTERVAL_STRING_RE behavior
@@ -45514,10 +45781,16 @@ impl Parser {
         // another string or number (without INTERVAL keyword), recursively parsing
         // and creating an Add expression.
         let before_plus = self.current;
-        let has_plus = self.match_token(TokenType::Plus);
+        let has_plus = !is_postgres && self.match_token(TokenType::Plus);
 
         // Check if followed by a STRING or NUMBER (potential chained interval)
-        if self.check(TokenType::String) || self.check(TokenType::Number) {
+        if (self.check(TokenType::String) || self.check(TokenType::Number))
+            && (!is_postgres
+                || self.peek_nth(1).is_some_and(|next| {
+                    let text = next.text(self.source.as_deref().unwrap_or_default());
+                    Self::parse_interval_unit_from_string(&text.to_ascii_uppercase()).is_some()
+                }))
+        {
             // Recursively parse the chained interval without the INTERVAL keyword
             if let Some(next_interval) = self.try_parse_interval_internal(false)? {
                 return Ok(Some(Expression::Add(Box::new(BinaryOp::new(
@@ -45533,6 +45806,99 @@ impl Parser {
         }
 
         Ok(Some(interval))
+    }
+
+    // py: parsers/postgres.py::PostgresParser._parse_interval_span and expressions INTERVAL_STRING_RE
+    /// Splits `'1 day'` or `'PT1.5H'` into the number and the upper-case unit.
+    fn split_postgres_interval(text: &str) -> Option<(String, String)> {
+        let is_number = |n: &str| {
+            !n.is_empty()
+                && !n.starts_with('.')
+                && !n.ends_with('.')
+                && n.matches('.').count() <= 1
+                && n.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        };
+        if let Some(iso) = text.strip_prefix('P') {
+            let (time, iso) = match iso.strip_prefix('T') {
+                Some(rest) => (true, rest),
+                None => (false, iso),
+            };
+            let unit = iso.chars().last()?;
+            let number = &iso[..iso.len() - unit.len_utf8()];
+            let digits = number.strip_prefix('-').unwrap_or(number);
+            let units = if time { "HMS" } else { "YMWD" };
+            if !units.contains(unit) || !is_number(digits.strip_suffix('.').unwrap_or(digits)) {
+                return None;
+            }
+            let name = match unit {
+                'H' => "HOUR",
+                'M' if time => "MINUTE",
+                'M' => "MONTH",
+                'S' => "SECOND",
+                'Y' => "YEAR",
+                'W' => "WEEK",
+                _ => "DAY",
+            };
+            let number = number.strip_suffix('.').unwrap_or(number);
+            return Some((number.to_string(), name.to_string()));
+        }
+        let rest = text.trim();
+        let rest = rest.strip_prefix('@').map_or(rest, str::trim_start);
+        let (negative, rest) = match rest.strip_prefix(['+', '-']) {
+            Some(tail) => (rest.starts_with('-'), tail.trim_start()),
+            None => (false, rest),
+        };
+        let split = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        let (number, unit) = (&rest[..split], rest[split..].trim_start());
+        if !is_number(number) || unit.is_empty() || !unit.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        let unit = unit.to_ascii_uppercase();
+        let unit = match unit.as_str() {
+            "D" => "DAY",
+            "H" => "HOUR",
+            "M" => "MINUTE",
+            "MS" => "MILLISECOND",
+            "NS" => "NANOSECOND",
+            "Q" => "QUARTER",
+            "S" => "SECOND",
+            "US" => "MICROSECOND",
+            "W" => "WEEK",
+            "Y" => "YEAR",
+            other => other,
+        };
+        let sign = if negative { "-" } else { "" };
+        Some((format!("{sign}{number}"), unit.to_string()))
+    }
+
+    /// A structured unit for the full unit names, otherwise the word as written.
+    fn interval_unit_spec(name: &str) -> IntervalUnitSpec {
+        let singular = name.strip_suffix('S').unwrap_or(name);
+        let full = matches!(
+            singular,
+            "YEAR"
+                | "QUARTER"
+                | "MONTH"
+                | "WEEK"
+                | "DAY"
+                | "HOUR"
+                | "MINUTE"
+                | "SECOND"
+                | "MILLISECOND"
+                | "MICROSECOND"
+                | "NANOSECOND"
+        );
+        match Self::parse_interval_unit_from_string(singular) {
+            Some(unit) if full => IntervalUnitSpec::Simple {
+                unit,
+                use_plural: singular != name,
+            },
+            _ => IntervalUnitSpec::Expr(Box::new(Expression::Var(Box::new(Var {
+                this: name.to_string(),
+            })))),
+        }
     }
 
     /// Check if current token is a valid interval unit

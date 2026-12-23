@@ -8615,6 +8615,8 @@ impl ColumnDef {
 /// Column-level constraint
 #[derive(polyglot_sql_ast_derive::AstNode, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ColumnConstraint {
+    /// PostgreSQL text following a column PRIMARY KEY or UNIQUE, from WITH to INITIALLY
+    IndexParameters(String),
     MaskingPolicy(MaskingPolicyColumnConstraint),
     RowGuidCol,
     MaskedWith {
@@ -8714,6 +8716,9 @@ pub struct ConstraintModifiers {
     pub norely: bool,
     /// RELY (Oracle)
     pub rely: bool,
+    /// PostgreSQL index parameters: WITH (...) USING INDEX TABLESPACE name
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_parameters: Option<String>,
     /// USING index type (MySQL): BTREE or HASH
     #[serde(default)]
     pub using: Option<String>,
