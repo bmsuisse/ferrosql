@@ -3940,6 +3940,9 @@ impl Dialect {
                         expr
                     };
 
+                let normalized =
+                    tsql_rewrite::rewrite_after_source(normalized, self.dialect_type, target)?;
+
                 // Snowflake source to non-Snowflake target: CURRENT_TIME -> LOCALTIME.
                 // Preserve precision for ClickHouse's Time64 lowering; retain the existing
                 // precision-less LOCALTIME compatibility output for other targets.

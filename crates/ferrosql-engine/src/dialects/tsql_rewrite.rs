@@ -75,7 +75,11 @@ fn is_cast_to(expr: &Expression, name: &str) -> bool {
         return false;
     };
     match &cast.to {
-        DataType::Custom { name: found } => found.eq_ignore_ascii_case(name),
+        // A precision, as in `DATETIME2(6)`, does not change the type.
+        DataType::Custom { name: found } => found
+            .split('(')
+            .next()
+            .is_some_and(|found| found.eq_ignore_ascii_case(name)),
         DataType::Date => name == "DATE",
         DataType::Timestamp {
             timezone: false, ..
@@ -387,6 +391,34 @@ fn to_tsql_ddl(node: Expression) -> Expression {
     }
 }
 
+/// Rewrites that must see the tree after the source dialect's own transform.
+pub(super) fn rewrite_after_source(
+    expr: Expression,
+    source: DialectType,
+    target: DialectType,
+) -> Result<Expression> {
+    let truncates = matches!(source, DialectType::Oracle | DialectType::Teradata);
+    if !is_tsql(target) || !(truncates || source == DialectType::Exasol) {
+        return Ok(expr);
+    }
+    crate::traversal::transform_all(expr, &|node| {
+        let rewritten = match &node {
+            Expression::Function(f) if source == DialectType::Exasol => exasol_date_function(f),
+            Expression::Function(f) if f.name.eq_ignore_ascii_case("TRUNC") => f
+                .args
+                .split_first()
+                .and_then(|(this, rest)| date_trunc(this, rest.first())),
+            Expression::TruncFunc(f) if truncates => date_trunc(&f.this, f.decimals.as_ref()),
+            Expression::MonthsBetween(f) if source == DialectType::Exasol => Some(function(
+                "DATEDIFF",
+                vec![var("MONTH"), f.expression.clone(), f.this.clone()],
+            )),
+            _ => None,
+        };
+        Ok(rewritten.unwrap_or(node))
+    })
+}
+
 fn to_tsql(node: Expression, source: DialectType) -> Expression {
     let node = to_tsql_ddl(node);
     if is_tsql(source) {
@@ -396,11 +428,6 @@ fn to_tsql(node: Expression, source: DialectType) -> Expression {
         Expression::Function(f) if f.qualified_name.is_empty() => {
             match (f.name.to_ascii_uppercase().as_str(), f.args.as_slice()) {
                 ("SPLIT_PART", [this, delimiter, index]) => split_part(this, delimiter, index),
-                ("TRUNC", [this, rest @ ..])
-                    if matches!(source, DialectType::Oracle | DialectType::Teradata) =>
-                {
-                    date_trunc(this, rest.first())
-                }
                 ("MAKETIME" | "TIME_FROM_PARTS", [hour, minute, second]) => Some(function(
                     "TIMEFROMPARTS",
                     vec![
@@ -416,14 +443,8 @@ fn to_tsql(node: Expression, source: DialectType) -> Expression {
                     parts.push(Expression::number(0));
                     Some(function("DATETIMEFROMPARTS", parts))
                 }
-                _ if source == DialectType::Exasol => exasol_date_function(f),
                 _ => None,
             }
-        }
-        Expression::TruncFunc(f)
-            if matches!(source, DialectType::Oracle | DialectType::Teradata) =>
-        {
-            date_trunc(&f.this, f.decimals.as_ref())
         }
         // py: generators/tsql.py::TSQLGenerator.left_sql drops the cast its parser adds.
         Expression::Left(f) if is_cast_to_text(&f.this) => {
