@@ -1,8 +1,7 @@
 //! Python module `ferrosql`. The goal is sqlglot's API; today it offers parsing and printing SQL.
 
-mod errors;
+mod ported;
 
-use std::collections::HashMap;
 use std::panic::catch_unwind;
 
 use ::ferrosql::transpile::{TranspileError, transpile as fallback};
@@ -170,17 +169,11 @@ mod ferrosql {
     use super::{ErrorLevel, ParseError, SqlglotError, TokenError, UnsupportedError};
 
     #[pymodule_export]
-    use super::errors::highlight_sql;
+    use super::ported::{Tokenizer, format_time, highlight_sql, subsecond_precision};
 
-    // py: sqlglot/time.py::format_time
-    #[pyfunction]
-    #[pyo3(signature = (string, mapping))]
-    fn format_time(string: &str, mapping: HashMap<String, String>) -> Option<String> {
-        let mapping = mapping
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect();
-        ferrosql_engine::time::format_time(string, &mapping, None)
+    #[pymodule_init]
+    fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add("TokenType", super::ported::token_types(m.py())?)
     }
 
     /// A parsed statement. It keeps the source text; the tree is not exposed yet.

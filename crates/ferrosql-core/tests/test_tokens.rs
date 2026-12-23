@@ -1,6 +1,7 @@
 //! Port of tests/test_tokens.py (the cases that need no parser).
 
 use ferrosql_core::errors::TokenError;
+use ferrosql_core::time::subsecond_precision;
 use ferrosql_core::tokenizer_core::{TokenizerCore, tokenize};
 use ferrosql_core::tokens::{Token, TokenType, TokenizerConfig};
 
@@ -304,4 +305,17 @@ fn test_unicode_identifiers() {
             .map(|t| t.text.as_str()),
         Some("café")
     );
+}
+
+// Not in the Python suite: expected values recorded from sqlglot.
+#[test]
+fn partial_tokens_of_unterminated_comments_and_fractions_without_seconds() {
+    for (sql, texts) in [("@/*", vec!["@"]), ("show /*", vec!["show"])] {
+        let mut tokenizer = TokenizerCore::_init_core(&TokenizerConfig::default());
+        assert!(tokenizer.tokenize(sql).is_err());
+        let found: Vec<_> = tokenizer.tokens().iter().map(|t| &t.text).collect();
+        assert_eq!(found, texts);
+        assert!(tokenizer.tokens().iter().all(|t| t.comments.is_empty()));
+    }
+    assert_eq!(subsecond_precision("2023-01-01 12:13.5"), 0);
 }

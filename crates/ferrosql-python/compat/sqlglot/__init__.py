@@ -14,10 +14,13 @@ from ferrosql import (
     ParseError,
     SqlglotError,
     TokenError,
+    Tokenizer,
+    TokenType,
     UnsupportedError,
     format_time,
     highlight_sql,
     parse_one,
+    subsecond_precision,
     transpile,
 )
 
@@ -72,7 +75,10 @@ errors.highlight_sql = highlight_sql
 errors.ANSI_UNDERLINE, errors.ANSI_RESET = "\033[4m", "\033[0m"
 
 time = sys.modules["sqlglot.time"] = _Module("sqlglot.time")
-time.format_time = format_time
+time.format_time, time.subsecond_precision = format_time, subsecond_precision
+
+tokens = sys.modules["sqlglot.tokens"] = _Module("sqlglot.tokens")
+tokens.Tokenizer, tokens.TokenType = Tokenizer, TokenType
 
 
 def __getattr__(name):

@@ -597,6 +597,10 @@ impl TokenizerCore {
             let start = self._current;
             let count = self.tokens.len();
             self._scan(true)?;
+            // Python's IndexError unwinds from the nested scan, leaving its tokens in place.
+            if self._index_error.is_some() {
+                return Ok(());
+            }
             self.tokens.truncate(count);
             let text = py_strip(&py_slice(&self.sql, start as isize, self._current as isize));
             if !text.is_empty() {
@@ -744,6 +748,11 @@ impl TokenizerCore {
                     -(comment_end_size as isize) + 1,
                 ));
                 self._advance(comment_end_size as isize - 1, false);
+                // Python raises IndexError here, before the comment reaches any token.
+                if self._index_error.is_some() {
+                    self._comments.clear();
+                    return Ok(true);
+                }
             }
             None => {
                 let mut _peek = self._peek;

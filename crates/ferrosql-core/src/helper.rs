@@ -704,7 +704,8 @@ fn parse_time(t: &[u8]) -> Option<u32> {
         p += 2;
         let c = t.get(p).copied();
         p += 1;
-        if matches!(c, Some(b'.' | b',')) {
+        // A fraction follows seconds only.
+        if i == 2 && matches!(c, Some(b'.' | b',')) {
             frac = Some(p);
             break;
         }
