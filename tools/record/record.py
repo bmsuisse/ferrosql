@@ -4,13 +4,15 @@
 Usage:
     python tools/record/record.py <sqlglot-checkout> <output.jsonl>
 
-Writes one JSON line per recorded check to <output.jsonl>, writes
-uncaptured.json next to it listing test functions that produced no record,
-and prints counts per op and failed tests. Never modifies the checkout.
+Writes one JSON line per recorded check to <output.jsonl>, and next to it
+uncaptured.json (tests whose own assertions are not all recorded, grouped by the
+missing op) and manifest.json (counts and hashes). Prints counts per op and failed
+tests. Never modifies the checkout.
 """
 
 from __future__ import annotations
 
+import ast
 import enum
 import functools
 import hashlib
@@ -18,6 +20,7 @@ import inspect
 import json
 import os
 import sys
+import textwrap
 import threading
 import unittest
 from collections import Counter
@@ -44,6 +47,10 @@ def main(argv: list[str]) -> int:
 
     # Never write __pycache__ / .pyc files into the checkout.
     sys.dont_write_bytecode = True
+    # sqlglot iterates sets, so the order of some errors and lineage nodes varies by seed.
+    if os.environ.get("PYTHONHASHSEED") != "0":
+        os.environ["PYTHONHASHSEED"] = "0"
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
     sys.path.insert(0, checkout)
 
     import sqlglot
@@ -54,13 +61,21 @@ def main(argv: list[str]) -> int:
     from sqlglot.jsonpath import JSONPathTokenizer
     from sqlglot.tokens import Tokenizer
 
+    sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import common
+    from common import capture_logs, error_dict, token_dict, tree
+    from subsystems import Tracer
+
     recorded_errors = (sqlglot_errors.SqlglotError, ValueError)
     state = threading.local()
     state.depth = 0
     state.current_test = None
+    state.errors = 0
+    state.logged = []
 
     dialect_enum_by_cls_name = {
-        member_name: member.value for member_name, member in Dialects.__members__.items()
+        member_name: member.value
+        for member_name, member in Dialects.__members__.items()
     }
 
     def _func_name(func) -> str:
@@ -82,7 +97,9 @@ def main(argv: list[str]) -> int:
             return val or None if isinstance(val, str) else str(val)
         if isinstance(dialect, Dialect):
             cls = type(dialect)
-            base_name = dialect_enum_by_cls_name.get(cls.__name__.upper(), cls.__name__.lower())
+            base_name = dialect_enum_by_cls_name.get(
+                cls.__name__.upper(), cls.__name__.lower()
+            )
             parts: list[str] = []
             if dialect.version != (sys.maxsize, 0, 0):
                 major, minor, patch = dialect.version
@@ -102,7 +119,9 @@ def main(argv: list[str]) -> int:
                 return ", ".join([base_name, *parts])
             return base_name
         if isinstance(dialect, type) and issubclass(dialect, Dialect):
-            name = dialect_enum_by_cls_name.get(dialect.__name__.upper(), dialect.__name__.lower())
+            name = dialect_enum_by_cls_name.get(
+                dialect.__name__.upper(), dialect.__name__.lower()
+            )
             return name or None
         return str(dialect)
 
@@ -133,6 +152,10 @@ def main(argv: list[str]) -> int:
                     body["visible"] = _to_jsonable(value.visible)
                 if value.dialect is not None:
                     body["dialect"] = _norm_dialect(value.dialect)
+                if value.normalize is False:
+                    body["normalize"] = False
+                if value.udf_mapping:
+                    body["udf_mapping"] = _to_jsonable(value.udf_mapping)
                 return {"$schema": body}
             return repr(value)
         if isinstance(value, dict):
@@ -156,17 +179,6 @@ def main(argv: list[str]) -> int:
         if isinstance(value, exp.Expr):
             return {"input_tree": value.dump()}
         return {}
-
-    def _token_to_dict(token) -> dict:
-        return {
-            "token_type": token.token_type.name,
-            "text": token.text,
-            "line": token.line,
-            "col": token.col,
-            "start": token.start,
-            "end": token.end,
-            "comments": list(token.comments),
-        }
 
     def _extract_parse_one(bound):
         args_map = bound.arguments
@@ -200,6 +212,24 @@ def main(argv: list[str]) -> int:
             opts["schema"] = _to_jsonable(schema)
         return sql, read_arg, effective_write, opts
 
+    functions_abs = sqlglot.parser.Parser.FUNCTIONS["ABS"]
+
+    def _environment() -> str | None:
+        """Process state a test has patched, which a replay has to patch too."""
+        if sqlglot.pretty:
+            return "pretty"
+        if sqlglot.parser.Parser.FUNCTIONS["ABS"] is not functions_abs:
+            return "abs_recursion"
+        snowflake = Dialect.get_or_raise("snowflake")
+        if snowflake.parser_class.__name__ == "CustomSnowflakeParser":
+            return "snowflake_my_custom_func"
+        from sqlglot.parsers.snowflake import SnowflakeParser
+
+        if udf := SnowflakeParser.FUNCTIONS.get("SPECIAL_UDF"):
+            var_args = "expressions" in udf.__self__.arg_types
+            return "special_udf_varargs" if var_args else "special_udf"
+        return None
+
     def _get_depth() -> int:
         return getattr(state, "depth", 0)
 
@@ -210,6 +240,39 @@ def main(argv: list[str]) -> int:
     captured_tests: set[str] = set()
     seen_tests: set[str] = set()
     op_counts: Counter[str] = Counter()
+
+    def _failed(exc, logs) -> dict:
+        return _logged(error_dict(exc), logs)
+
+    def _logged(expect: dict, logs: list) -> dict:
+        return {**expect, "logs": logs} if logs else expect
+
+    def _write_name(dialect) -> str | None:
+        # write="" means the base dialect; None would let `identity` substitute `read`.
+        return "" if dialect == "" else _norm_dialect(dialect)
+
+    def _tokenizer_dialect(tokenizer) -> str | None:
+        cls = type(tokenizer)
+        if type(tokenizer.dialect) is Dialect and cls not in (
+            Tokenizer,
+            JSONPathTokenizer,
+        ):
+            for name in Dialects:
+                if (
+                    name.value
+                    and Dialect.get_or_raise(name.value).tokenizer_class is cls
+                ):
+                    return name.value
+        return _norm_dialect(tokenizer.dialect)
+
+    def _passes(func) -> list[str]:
+        """The sqlglot calls a test-file optimizer wrapper makes, as written."""
+        body = ast.parse(textwrap.dedent(inspect.getsource(func))).body[0]
+        calls = [n for n in ast.walk(body) if isinstance(n, ast.Call)]
+        return [
+            ast.unparse(n)
+            for n in sorted(calls, key=lambda n: (n.lineno, n.col_offset))
+        ]
 
     with open(out_path, "w", encoding="utf-8") as out_file:
 
@@ -226,7 +289,12 @@ def main(argv: list[str]) -> int:
             test_name = _get_current_test()
             if test_name is None:
                 return
-            extra = extra or {}
+            if "error" in expect:
+                state.errors += 1
+            state.logged += [m for _, m in expect.get("logs", [])]
+            extra = dict(extra or {})
+            if env := _environment():
+                extra["env"] = env
             payload = json.dumps(
                 {
                     "op": op,
@@ -243,10 +311,10 @@ def main(argv: list[str]) -> int:
             )
             digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
             record_id = f"{test_name}:{digest}"
+            captured_tests.add(test_name)
             if record_id in seen_ids:
                 return
             seen_ids.add(record_id)
-            captured_tests.add(test_name)
             op_counts[op] += 1
             entry = {
                 "id": record_id,
@@ -264,6 +332,15 @@ def main(argv: list[str]) -> int:
 
         # 1. Patch public sqlglot entry points BEFORE importing test modules,
         # so `from sqlglot import parse_one, transpile` binds the wrappers.
+        tracer = Tracer(
+            checkout=checkout,
+            state=state,
+            record=record,
+            to_jsonable=_to_jsonable,
+            norm_dialect=_norm_dialect,
+        )
+        tracer.patch()
+
         orig_parse_one = sqlglot.parse_one
         parse_one_sig = inspect.signature(orig_parse_one)
 
@@ -273,7 +350,8 @@ def main(argv: list[str]) -> int:
             is_outer = depth == 0
             state.depth = depth + 1
             try:
-                result = orig_parse_one(*args, **kwargs)
+                with capture_logs() as logs:
+                    result = orig_parse_one(*args, **kwargs)
             except recorded_errors as exc:
                 if is_outer and _get_current_test() is not None:
                     bound = parse_one_sig.bind_partial(*args, **kwargs)
@@ -285,7 +363,7 @@ def main(argv: list[str]) -> int:
                         read=_norm_dialect(read_arg),
                         write=None,
                         opts=opts,
-                        expect={"error": type(exc).__name__},
+                        expect=_failed(exc, logs),
                     )
                 raise
             finally:
@@ -296,22 +374,29 @@ def main(argv: list[str]) -> int:
                 bound.apply_defaults()
                 sql, read_arg, opts = _extract_parse_one(bound)
                 if isinstance(result, exp.Expr):
+                    expect = {"tree": tree(result)}
+                    # Left at this depth on purpose: what the generator parses lazily is a case too.
                     try:
-                        sql_out = result.sql(
-                            dialect=read_arg,
-                            unsupported_level=sqlglot_errors.ErrorLevel.IGNORE,
-                        )
-                    except Exception:
-                        sql_out = None
-                    if sql_out is not None:
-                        record(
-                            op="parse_one",
-                            input_val=_to_jsonable(sql),
-                            read=_norm_dialect(read_arg),
-                            write=None,
-                            opts=opts,
-                            expect={"sql": sql_out},
-                        )
+                        with capture_logs() as generated:
+                            expect["sql"] = result.sql(
+                                dialect=read_arg,
+                                unsupported_level=sqlglot_errors.ErrorLevel.IGNORE,
+                            )
+                    except Exception as exc:
+                        expect["sql_error"] = error_dict(exc)
+                    if logs or generated:
+                        expect["logs"] = logs + generated
+                    record(
+                        op="parse_one",
+                        input_val=_to_jsonable(sql),
+                        read=_norm_dialect(read_arg),
+                        write=None,
+                        opts=opts,
+                        expect=expect,
+                    )
+                    tracer.track_parsed(
+                        result, _to_jsonable(sql), _norm_dialect(read_arg), opts
+                    )
             return result
 
         sqlglot.parse_one = wrapped_parse_one
@@ -325,7 +410,8 @@ def main(argv: list[str]) -> int:
             is_outer = depth == 0
             state.depth = depth + 1
             try:
-                result = orig_transpile(*args, **kwargs)
+                with capture_logs() as logs:
+                    result = orig_transpile(*args, **kwargs)
             except recorded_errors as exc:
                 if is_outer and _get_current_test() is not None:
                     bound = transpile_sig.bind_partial(*args, **kwargs)
@@ -335,9 +421,9 @@ def main(argv: list[str]) -> int:
                         op="transpile",
                         input_val=_to_jsonable(sql),
                         read=_norm_dialect(read_arg),
-                        write=_norm_dialect(effective_write),
+                        write=_write_name(effective_write),
                         opts=opts,
-                        expect={"error": type(exc).__name__},
+                        expect=_failed(exc, logs),
                     )
                 raise
             finally:
@@ -351,10 +437,13 @@ def main(argv: list[str]) -> int:
                     op="transpile",
                     input_val=_to_jsonable(sql),
                     read=_norm_dialect(read_arg),
-                    write=_norm_dialect(effective_write),
+                    write=_write_name(effective_write),
                     opts=opts,
-                    expect={"sql": result[0] if len(result) == 1 else list(result)},
+                    expect=_logged(
+                        {"sql": result[0] if len(result) == 1 else list(result)}, logs
+                    ),
                 )
+                result = [tracer.traced(item) for item in result]
             return result
 
         sqlglot.transpile = wrapped_transpile
@@ -367,16 +456,22 @@ def main(argv: list[str]) -> int:
             is_outer = depth == 0
             state.depth = depth + 1
             try:
-                tokens = orig_tokenize(self, sql)
+                with capture_logs() as logs:
+                    tokens = orig_tokenize(self, sql)
             except recorded_errors as exc:
                 if is_outer and _get_current_test() is not None:
                     record(
                         op="tokenize",
                         input_val=_to_jsonable(sql),
-                        read=_norm_dialect(getattr(self, "dialect", None)),
+                        read=_tokenizer_dialect(self),
                         write=None,
-                        opts={"tokenizer": "jsonpath"} if isinstance(self, JSONPathTokenizer) else {},
-                        expect={"error": type(exc).__name__},
+                        opts={"tokenizer": "jsonpath"}
+                        if isinstance(self, JSONPathTokenizer)
+                        else {},
+                        expect={
+                            **_failed(exc, logs),
+                            "tokens": [token_dict(t) for t in self.tokens],
+                        },
                     )
                 raise
             finally:
@@ -386,11 +481,14 @@ def main(argv: list[str]) -> int:
                 record(
                     op="tokenize",
                     input_val=_to_jsonable(sql),
-                    read=_norm_dialect(getattr(self, "dialect", None)),
+                    read=_tokenizer_dialect(self),
                     write=None,
-                    opts={"tokenizer": "jsonpath"} if isinstance(self, JSONPathTokenizer) else {},
-                    expect={"tokens": [_token_to_dict(t) for t in tokens]},
+                    opts={"tokenizer": "jsonpath"}
+                    if isinstance(self, JSONPathTokenizer)
+                    else {},
+                    expect=_logged({"tokens": [token_dict(t) for t in tokens]}, logs),
                 )
+                tracer.track(tokens, *tokens)
             return tokens
 
         Tokenizer.tokenize = wrapped_tokenize
@@ -417,14 +515,15 @@ def main(argv: list[str]) -> int:
             is_outer = depth == 0
             state.depth = depth + 1
             try:
-                result = orig_validate_identity(
-                    self,
-                    sql,
-                    write_sql=write_sql,
-                    pretty=pretty,
-                    check_command_warning=check_command_warning,
-                    identify=identify,
-                )
+                with capture_logs() as logs:
+                    result = orig_validate_identity(
+                        self,
+                        sql,
+                        write_sql=write_sql,
+                        pretty=pretty,
+                        check_command_warning=check_command_warning,
+                        identify=identify,
+                    )
             except recorded_errors as exc:
                 if is_outer and _get_current_test() is not None:
                     dialect = _norm_dialect(self.dialect)
@@ -441,7 +540,7 @@ def main(argv: list[str]) -> int:
                         read=dialect,
                         write=dialect,
                         opts=opts,
-                        expect={"error": type(exc).__name__},
+                        expect=_failed(exc, logs),
                     )
                 raise
             finally:
@@ -456,7 +555,7 @@ def main(argv: list[str]) -> int:
                     opts["identify"] = identify
                 if check_command_warning:
                     opts["check_command_warning"] = True
-                expect = {"sql": write_sql or sql}
+                expect = _logged({"sql": write_sql or sql, "tree": tree(result)}, logs)
                 if check_command_warning:
                     expect["warning"] = f"'{sql[:100]}' contains unsupported syntax"
                 record(
@@ -467,6 +566,7 @@ def main(argv: list[str]) -> int:
                     opts=opts,
                     expect=expect,
                 )
+                tracer.track_parsed(result, _to_jsonable(sql), dialect, {})
             return result
 
         Validator.validate_identity = wrapped_validate_identity
@@ -474,7 +574,9 @@ def main(argv: list[str]) -> int:
         orig_validate_all = Validator.validate_all
 
         @functools.wraps(orig_validate_all)
-        def wrapped_validate_all(self, sql, read=None, write=None, pretty=False, identify=False):
+        def wrapped_validate_all(
+            self, sql, read=None, write=None, pretty=False, identify=False
+        ):
             depth = _get_depth()
             is_outer = depth == 0
             state.depth = depth + 1
@@ -501,7 +603,7 @@ def main(argv: list[str]) -> int:
                         read=dialect,
                         write=None,
                         opts=opts,
-                        expect={"error": type(exc).__name__},
+                        expect=error_dict(exc),
                     )
                 raise
             finally:
@@ -515,27 +617,59 @@ def main(argv: list[str]) -> int:
                 if identify:
                     base_opts["identify"] = identify
 
-                has_pairs = False
+                state.depth = depth + 1
+                try:
+                    with capture_logs() as logs:
+                        main = self.parse_one(sql)
+                    main_tree = tree(main)
+                    read_trees = {
+                        key: tree(orig_parse_one(value, read=key))
+                        for key, value in (read or {}).items()
+                    }
+                finally:
+                    state.depth = depth
+
                 for read_dialect, read_sql in (read or {}).items():
-                    has_pairs = True
-                    opts = {**base_opts, "direction": "read", "unsupported_level": "IGNORE"}
+                    opts = {
+                        **base_opts,
+                        "direction": "read",
+                        "unsupported_level": "IGNORE",
+                    }
                     record(
                         op="validate_all",
                         input_val=_to_jsonable(read_sql),
                         read=_norm_dialect(read_dialect),
                         write=dialect,
                         opts=opts,
-                        expect={"sql": sql},
+                        expect={"sql": sql, "tree": read_trees[read_dialect]},
                     )
 
                 for write_dialect, write_sql in (write or {}).items():
-                    has_pairs = True
                     if write_sql is sqlglot.UnsupportedError:
-                        opts = {**base_opts, "direction": "write", "unsupported_level": "RAISE"}
-                        expect = {"error": "UnsupportedError"}
+                        opts = {
+                            **base_opts,
+                            "direction": "write",
+                            "unsupported_level": "RAISE",
+                        }
+                        state.depth = depth + 1
+                        try:
+                            main.sql(
+                                write_dialect,
+                                unsupported_level=sqlglot_errors.ErrorLevel.RAISE,
+                            )
+                        except sqlglot.UnsupportedError as exc:
+                            expect = error_dict(exc)
+                        finally:
+                            state.depth = depth
                     else:
-                        opts = {**base_opts, "direction": "write", "unsupported_level": "IGNORE"}
+                        opts = {
+                            **base_opts,
+                            "direction": "write",
+                            "unsupported_level": "IGNORE",
+                        }
                         expect = {"sql": write_sql}
+                    if "error" not in expect:
+                        expect["tree"] = main_tree
                     record(
                         op="validate_all",
                         input_val=_to_jsonable(sql),
@@ -545,15 +679,14 @@ def main(argv: list[str]) -> int:
                         expect=expect,
                     )
 
-                if not has_pairs:
-                    record(
-                        op="validate_all",
-                        input_val=_to_jsonable(sql),
-                        read=dialect,
-                        write=dialect,
-                        opts={**base_opts, "parse_only": True},
-                        expect={"parses": True},
-                    )
+                record(
+                    op="validate_all",
+                    input_val=_to_jsonable(sql),
+                    read=dialect,
+                    write=dialect,
+                    opts={**base_opts, "parse_only": True},
+                    expect=_logged({"parses": True, "tree": main_tree}, logs),
+                )
             return result
 
         Validator.validate_all = wrapped_validate_all
@@ -566,14 +699,17 @@ def main(argv: list[str]) -> int:
             is_outer = depth == 0
             state.depth = depth + 1
             try:
-                result = orig_transpile_validate(self, sql, target, **kwargs)
+                with capture_logs() as logs:
+                    result = orig_transpile_validate(self, sql, target, **kwargs)
             except recorded_errors as exc:
                 if is_outer and _get_current_test() is not None:
                     read_arg = kwargs.get("read")
                     write_arg = kwargs.get("write")
                     identity = kwargs.get("identity", True)
                     effective_write = (
-                        (read_arg if write_arg is None else write_arg) if identity else write_arg
+                        (read_arg if write_arg is None else write_arg)
+                        if identity
+                        else write_arg
                     )
                     opts = {
                         k: _to_jsonable(v)
@@ -584,9 +720,9 @@ def main(argv: list[str]) -> int:
                         op="validate",
                         input_val=_to_jsonable(sql),
                         read=_norm_dialect(read_arg),
-                        write=_norm_dialect(effective_write),
+                        write=_write_name(effective_write),
                         opts=opts,
-                        expect={"error": type(exc).__name__},
+                        expect=_failed(exc, logs),
                     )
                 raise
             finally:
@@ -597,7 +733,9 @@ def main(argv: list[str]) -> int:
                 write_arg = kwargs.get("write")
                 identity = kwargs.get("identity", True)
                 effective_write = (
-                    (read_arg if write_arg is None else write_arg) if identity else write_arg
+                    (read_arg if write_arg is None else write_arg)
+                    if identity
+                    else write_arg
                 )
                 opts = {
                     k: _to_jsonable(v)
@@ -608,9 +746,9 @@ def main(argv: list[str]) -> int:
                     op="validate",
                     input_val=_to_jsonable(sql),
                     read=_norm_dialect(read_arg),
-                    write=_norm_dialect(effective_write),
+                    write=_write_name(effective_write),
                     opts=opts,
-                    expect={"sql": target},
+                    expect=_logged({"sql": target}, logs),
                 )
             return result
 
@@ -624,7 +762,9 @@ def main(argv: list[str]) -> int:
             is_outer = depth == 0
             state.depth = depth + 1
             try:
-                result = orig_transforms_validate(self, transform, sql, target, dialect=dialect)
+                result = orig_transforms_validate(
+                    self, transform, sql, target, dialect=dialect
+                )
             except recorded_errors as exc:
                 if is_outer and _get_current_test() is not None:
                     norm = _norm_dialect(dialect)
@@ -634,7 +774,7 @@ def main(argv: list[str]) -> int:
                         read=norm,
                         write=norm,
                         opts={"transform": _func_name(transform)},
-                        expect={"error": type(exc).__name__},
+                        expect=error_dict(exc),
                     )
                 raise
             finally:
@@ -658,7 +798,9 @@ def main(argv: list[str]) -> int:
         orig_check_file = TestOptimizer.check_file
 
         @functools.wraps(orig_check_file)
-        def wrapped_check_file(self, file, func, pretty=False, execute=None, only=None, **kwargs):
+        def wrapped_check_file(
+            self, file, func, pretty=False, execute=None, only=None, **kwargs
+        ):
             depth = _get_depth()
             is_outer = depth == 0
             state.depth = depth + 1
@@ -676,6 +818,7 @@ def main(argv: list[str]) -> int:
                 state.depth = depth
 
             if is_outer and _get_current_test() is not None:
+                state.depth = depth + 1
                 for i, (meta, sql, expected) in enumerate(
                     load_sql_fixture_pairs(f"optimizer/{file}.sql"), start=1
                 ):
@@ -732,6 +875,18 @@ def main(argv: list[str]) -> int:
                             continue
                         opts[k] = _to_jsonable(v)
 
+                    wrapper = func.func if isinstance(func, functools.partial) else func
+                    if wrapper.__module__.startswith("tests."):
+                        opts["passes"] = _passes(wrapper)
+                    expect = {"sql": expected, "tree_links": True}
+                    if opts.get("execute"):
+                        query = sqlglot.parse_one(sql, read=dialect)
+                        if not isinstance(query, (exp.Query, exp.Values)):
+                            query = exp.select(exp.alias_(query, "_col_0"))
+                        expect["rows"] = common.rows(
+                            self.conn, query.sql(dialect="duckdb")
+                        )
+
                     norm_dialect = _norm_dialect(dialect)
                     record(
                         op="check_file",
@@ -739,11 +894,13 @@ def main(argv: list[str]) -> int:
                         read=norm_dialect,
                         write=norm_dialect,
                         opts=opts,
-                        expect={"sql": expected},
+                        expect=expect,
                     )
+                state.depth = depth
             return result
 
         TestOptimizer.check_file = wrapped_check_file
+        tracer.patch_validator(Validator)
 
         # 3. Discover and run sqlglot's full unittest suite.
         loader = unittest.TestLoader()
@@ -759,27 +916,57 @@ def main(argv: list[str]) -> int:
                 test_id = test.id()
                 state.current_test = test_id
                 seen_tests.add(test_id)
+                tracer.start(test)
                 super().startTest(test)
 
             def stopTest(self, test):
                 super().stopTest(test)
+                tracer.stop(test.id())
                 state.current_test = None
+
+            def addSkip(self, test, reason):
+                tracer.skipped.add(test.id())
+                super().addSkip(test, reason)
 
         runner = unittest.TextTestRunner(resultclass=RecordingResult)
         test_result = runner.run(suite)
 
     combined_tests = set(all_test_ids) | seen_tests
-    uncaptured = sorted(test_id for test_id in combined_tests if test_id not in captured_tests)
+    captured = {t for t in combined_tests if tracer.is_captured(t, t in captured_tests)}
+    missing: dict[str, list[str]] = {}
+    for test_id in sorted(combined_tests - captured):
+        missing.setdefault(tracer.missing_op(test_id), []).append(test_id)
     with open(uncaptured_path, "w", encoding="utf-8") as uncaptured_file:
-        json.dump(uncaptured, uncaptured_file, indent=2, ensure_ascii=False)
+        json.dump(
+            dict(sorted(missing.items())), uncaptured_file, indent=2, ensure_ascii=False
+        )
         uncaptured_file.write("\n")
+
+    def digest(path):
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    manifest = {
+        "cases": sum(op_counts.values()),
+        "cases_sha256": digest(out_path),
+        "uncaptured_sha256": digest(uncaptured_path),
+    }
+    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
 
     print("\nCounts per op:")
     for op_name, count in sorted(op_counts.items()):
         print(f"  {op_name}: {count}")
     print(f"  total: {sum(op_counts.values())}")
-    print(f"Captured tests: {len(captured_tests)} / {len(combined_tests)}")
-    print(f"Uncaptured tests: {len(uncaptured)} ({uncaptured_path})")
+    uncaptured = combined_tests - captured
+    print(f"Captured tests: {len(captured)} / {len(combined_tests)}")
+    print(
+        f"Uncaptured tests: {len(uncaptured)}, of which {len(uncaptured & captured_tests)} have"
+        f" some cases ({uncaptured_path})"
+    )
+    for op_name, tests in sorted(missing.items(), key=lambda item: -len(item[1])):
+        print(f"  {op_name}: {len(tests)}")
 
     failed = [test.id() for test, _ in test_result.failures]
     errored = [test.id() for test, _ in test_result.errors]

@@ -1,12 +1,13 @@
 //! Scores ferrosql against the cases recorded from sqlglot's own test suite.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// One recorded check: one line of `conformance/cases.jsonl`.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,10 @@ pub struct Case {
     pub write: Option<String>,
     pub opts: Value,
     pub expect: Value,
+    /// Serialized input expression, when the test passed a tree that `input` cannot express.
+    pub input_tree: Option<Value>,
+    /// Process state the test had patched, which running the case needs too.
+    pub env: Option<String>,
 }
 
 /// Result of running one case through ferrosql.
@@ -44,6 +49,12 @@ pub enum Error {
         line: usize,
         name: &'static str,
     },
+    Duplicate {
+        line: usize,
+        id: String,
+    },
+    /// A conformance file differs from what `manifest.json` pins.
+    Manifest(String),
     Usage(String),
 }
 
@@ -53,6 +64,8 @@ impl fmt::Display for Error {
             Error::Io { path, source } => write!(f, "cannot read {}: {source}", path.display()),
             Error::Json { line, source } => write!(f, "line {line}: {source}"),
             Error::Field { line, name } => write!(f, "line {line}: missing or invalid `{name}`"),
+            Error::Duplicate { line, id } => write!(f, "line {line}: duplicate id `{id}`"),
+            Error::Manifest(message) => write!(f, "manifest.json: {message}"),
             Error::Usage(message) => f.write_str(message),
         }
     }
@@ -63,7 +76,10 @@ impl std::error::Error for Error {
         match self {
             Error::Io { source, .. } => Some(source),
             Error::Json { source, .. } => Some(source),
-            Error::Field { .. } | Error::Usage(_) => None,
+            Error::Field { .. }
+            | Error::Duplicate { .. }
+            | Error::Manifest(_)
+            | Error::Usage(_) => None,
         }
     }
 }
@@ -87,31 +103,89 @@ impl Case {
                 .map(str::to_owned)
                 .ok_or(Error::Field { line: number, name })
         };
-        let optional = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
+        // Absent and `null` mean none; any other non-string is a broken case.
+        let optional = |name: &'static str| match value.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(found)) => Ok(Some(found.clone())),
+            Some(_) => Err(Error::Field { line: number, name }),
+        };
         Ok(Case {
             id: text("id")?,
             test: text("test")?,
             op: text("op")?,
             input: field("input")?,
-            read: optional("read"),
-            write: optional("write"),
+            read: optional("read")?,
+            write: optional("write")?,
             opts: field("opts")?,
             expect: field("expect")?,
+            input_tree: value.get("input_tree").cloned(),
+            env: optional("env")?,
         })
     }
 }
 
-/// Loads every case from a JSONL file.
-pub fn load(path: &Path) -> Result<Vec<Case>, Error> {
-    let text = fs::read_to_string(path).map_err(|source| Error::Io {
+fn read(path: &Path) -> Result<String, Error> {
+    fs::read_to_string(path).map_err(|source| Error::Io {
         path: path.to_path_buf(),
         source,
-    })?;
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(index, line)| Case::parse(line, index + 1))
+    })
+}
+
+/// Loads every case from a JSONL file.
+pub fn load(path: &Path) -> Result<Vec<Case>, Error> {
+    parse_cases(&read(path)?)
+}
+
+fn parse_cases(text: &str) -> Result<Vec<Case>, Error> {
+    let mut seen = HashSet::new();
+    let mut cases = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let case = Case::parse(line, index + 1)?;
+        if !seen.insert(case.id.clone()) {
+            return Err(Error::Duplicate {
+                line: index + 1,
+                id: case.id,
+            });
+        }
+        cases.push(case);
+    }
+    Ok(cases)
+}
+
+fn sha256(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Loads the cases from a conformance directory, checking `cases.jsonl` and
+/// `uncaptured.json` against the counts and hashes pinned in `manifest.json`.
+pub fn load_pinned(dir: &Path) -> Result<Vec<Case>, Error> {
+    let manifest: Value = serde_json::from_str(&read(&dir.join("manifest.json"))?)
+        .map_err(|err| Error::Manifest(err.to_string()))?;
+    let pinned = |name: &str, text: &str| {
+        let key = format!("{name}_sha256");
+        if manifest[&key].as_str() == Some(sha256(text).as_str()) {
+            Ok(())
+        } else {
+            Err(Error::Manifest(format!("`{key}` does not match the file")))
+        }
+    };
+    let text = read(&dir.join("cases.jsonl"))?;
+    pinned("cases", &text)?;
+    pinned("uncaptured", &read(&dir.join("uncaptured.json"))?)?;
+    let cases = parse_cases(&text)?;
+    if manifest["cases"].as_u64() != u64::try_from(cases.len()).ok() {
+        return Err(Error::Manifest(format!(
+            "`cases` does not match the {} cases in the file",
+            cases.len()
+        )));
+    }
+    Ok(cases)
 }
 
 /// Runs one case through ferrosql. Ops without an implementation return `NotImplemented`.
@@ -182,21 +256,15 @@ pub fn score(cases: &[Case]) -> Report {
     report
 }
 
-/// Reads `passing.txt` (one id per line). A missing file means no ids are listed yet.
+/// Reads `passing.txt` (one id per line). A missing file is an error: it would
+/// switch the ratchet off.
 pub fn load_passing(path: &Path) -> Result<BTreeSet<String>, Error> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(text
-            .lines()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .collect()),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(source) => Err(Error::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
+    Ok(read(path)?
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 pub fn save_passing(path: &Path, ids: &BTreeSet<String>) -> Result<(), Error> {
@@ -255,6 +323,56 @@ mod tests {
         let report = score(&[case]);
         assert_eq!(report.by_op["parse_one"], Tally { pass: 0, total: 1 });
         assert!(report.passing.is_empty());
+    }
+
+    #[test]
+    fn non_string_dialect_is_rejected() {
+        let line = LINE.replace(r#""read":null"#, r#""read":1"#);
+        let err = Case::parse(&line, 1).unwrap_err();
+        assert!(err.to_string().contains("`read`"));
+    }
+
+    #[test]
+    fn duplicate_ids_are_rejected() {
+        let err = parse_cases(&format!("{LINE}\n{LINE}\n")).unwrap_err();
+        assert!(err.to_string().contains("line 2: duplicate id"));
+    }
+
+    #[test]
+    fn a_missing_ratchet_file_is_an_error() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-passing.txt");
+        assert!(matches!(load_passing(&path), Err(Error::Io { .. })));
+    }
+
+    // `cases.jsonl` is not committed, so this pins a directory of its own.
+    #[test]
+    fn a_pinned_directory_rejects_any_change() {
+        let dir = std::env::temp_dir().join(format!("ferrosql-pinned-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
+        let manifest = |count: usize| {
+            format!(
+                r#"{{"cases":{count},"cases_sha256":"{}","uncaptured_sha256":"{}"}}"#,
+                sha256(LINE),
+                sha256("{}")
+            )
+        };
+        write("cases.jsonl", LINE);
+        write("uncaptured.json", "{}");
+        write("manifest.json", &manifest(1));
+        assert_eq!(load_pinned(&dir).unwrap().len(), 1);
+        write("manifest.json", &manifest(2));
+        assert!(
+            load_pinned(&dir)
+                .unwrap_err()
+                .to_string()
+                .contains("`cases`")
+        );
+        write("manifest.json", &manifest(1));
+        write("cases.jsonl", "");
+        let err = load_pinned(&dir).unwrap_err().to_string();
+        assert!(err.contains("`cases_sha256`"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

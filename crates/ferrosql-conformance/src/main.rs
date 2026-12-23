@@ -5,10 +5,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use ferrosql_conformance::{
-    Error, Report, Tally, load, load_passing, regressions, save_passing, score, updated,
+    Error, Report, Tally, load_passing, load_pinned, regressions, save_passing, score, updated,
 };
 
-const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/cases.jsonl");
+const CONFORMANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance");
 const PASSING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/passing.txt");
 const PASSING_LABEL: &str = "conformance/passing.txt";
 
@@ -37,12 +37,24 @@ fn cli() -> Result<bool, Error> {
         }
     }
 
-    let cases = load(Path::new(CASES))?;
+    let cases = load_pinned(Path::new(CONFORMANCE))?;
     let report = score(&cases);
     print_report(&report, cases.len());
 
     let passing_path = Path::new(PASSING);
     let listed = load_passing(passing_path)?;
+    let regressed = regressions(&listed, &report.passing);
+    if !regressed.is_empty() {
+        println!(
+            "\nRatchet: {} listed id(s) no longer pass:",
+            regressed.len()
+        );
+        for id in &regressed {
+            println!("  {id}");
+        }
+        return Ok(false);
+    }
+
     let newly = report.passing.difference(&listed).count();
     if update {
         save_passing(passing_path, &updated(&listed, &report.passing))?;
@@ -50,20 +62,8 @@ fn cli() -> Result<bool, Error> {
     } else if newly > 0 {
         println!("\n{newly} passing id(s) not yet listed; run with --update to add them");
     }
-
-    let regressed = regressions(&listed, &report.passing);
-    if regressed.is_empty() {
-        println!("Ratchet: all {} listed id(s) still pass", listed.len());
-        return Ok(true);
-    }
-    println!(
-        "\nRatchet: {} listed id(s) no longer pass:",
-        regressed.len()
-    );
-    for id in &regressed {
-        println!("  {id}");
-    }
-    Ok(false)
+    println!("Ratchet: all {} listed id(s) still pass", listed.len());
+    Ok(true)
 }
 
 fn print_report(report: &Report, total: usize) {
