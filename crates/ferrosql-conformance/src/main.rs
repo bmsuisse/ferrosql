@@ -5,7 +5,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use ferrosql_conformance::{
-    Error, Report, Tally, load, load_passing, regressions, save_passing, score, updated,
+    Case, Error, Outcome, Report, Tally, load, load_passing, regressions, run, save_passing, score,
+    updated,
 };
 
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/cases.jsonl");
@@ -26,18 +27,29 @@ fn main() -> ExitCode {
 /// Returns `Ok(false)` when a listed id no longer passes.
 fn cli() -> Result<bool, Error> {
     let mut update = false;
-    for arg in std::env::args().skip(1) {
+    let mut dialect = None;
+    let mut failures = 0;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--update" => update = true,
+            "--dialect" => dialect = args.next(),
+            "--failures" => failures = args.next().and_then(|n| n.parse().ok()).unwrap_or(20),
             other => {
                 return Err(Error::Usage(format!(
-                    "unknown argument `{other}`; usage: ferrosql-conformance [--update]"
+                    "unknown argument `{other}`; usage: ferrosql-conformance [--update] [--dialect NAME [--failures N]]"
                 )));
             }
         }
     }
 
-    let cases = load(Path::new(CASES))?;
+    let mut cases = load(Path::new(CASES))?;
+    if let Some(name) = &dialect {
+        // A focused view for one dialect: no ratchet.
+        cases.retain(|case| [&case.read, &case.write].contains(&&Some(name.clone())));
+        print_failures(&cases, failures);
+        return Ok(true);
+    }
     let report = score(&cases);
     print_report(&report, cases.len());
 
@@ -64,6 +76,28 @@ fn cli() -> Result<bool, Error> {
         println!("  {id}");
     }
     Ok(false)
+}
+
+fn print_failures(cases: &[Case], limit: usize) {
+    let mut passed = 0;
+    let mut shown = 0;
+    for case in cases {
+        match run(case) {
+            Outcome::Pass => passed += 1,
+            Outcome::Fail(got) if shown < limit => {
+                shown += 1;
+                println!(
+                    "{} -> {}\n  in   {}\n  want {}\n  got  {got}",
+                    case.read.as_deref().unwrap_or(""),
+                    case.write.as_deref().unwrap_or(""),
+                    case.input,
+                    case.expect
+                );
+            }
+            Outcome::Fail(_) | Outcome::NotImplemented => {}
+        }
+    }
+    println!("{passed}/{} pass", cases.len());
 }
 
 fn print_report(report: &Report, total: usize) {

@@ -5,4 +5,4 @@ edition = "2024"
 description = "SQL parser and transpiler, inspired by sqlglot"
 
 [dependencies]
-sqlparser = "0.64"
+sqlparser = { version = "0.64", features = ["visitor"] }

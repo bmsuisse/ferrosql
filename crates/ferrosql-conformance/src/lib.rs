@@ -115,9 +115,38 @@ pub fn load(path: &Path) -> Result<Vec<Case>, Error> {
 }
 
 /// Runs one case through ferrosql. Ops without an implementation return `NotImplemented`.
-/// Wire each op here as ferrosql gains it.
-pub fn run(_case: &Case) -> Outcome {
-    Outcome::NotImplemented
+/// Error and warning expectations are not implemented, so that failing to parse never passes.
+pub fn run(case: &Case) -> Outcome {
+    let wired = matches!(
+        case.op.as_str(),
+        "validate_identity" | "validate_all" | "validate" | "parse_one" | "transpile"
+    );
+    let (Some(input), Some(want), true, None) = (
+        case.input.as_str(),
+        case.expect.get("sql").and_then(Value::as_str),
+        wired,
+        case.expect.get("warning"),
+    ) else {
+        return Outcome::NotImplemented;
+    };
+    let name = |dialect: &Option<String>| {
+        let text = dialect.as_deref().unwrap_or("");
+        text.split(',').next().unwrap_or(text).to_owned()
+    };
+    let read = name(&case.read);
+    let write = if case.write.is_some() {
+        name(&case.write)
+    } else if case.op == "parse_one" {
+        read.clone()
+    } else {
+        String::new()
+    };
+    match std::panic::catch_unwind(|| ferrosql::transpile::transpile(input, &read, &write)) {
+        Ok(Ok(out)) if out.join("; ") == want => Outcome::Pass,
+        Ok(Ok(out)) => Outcome::Fail(out.join("; ")),
+        Ok(Err(error)) => Outcome::Fail(format!("error: {error}")),
+        Err(_) => Outcome::Fail("panic".to_owned()),
+    }
 }
 
 /// `tests.dialects.test_athena.TestAthena.test_athena` -> `tests.dialects.test_athena`.
@@ -250,10 +279,11 @@ mod tests {
 
     #[test]
     fn unimplemented_ops_are_not_passes() {
-        let case = Case::parse(LINE, 1).unwrap();
+        let mut case = Case::parse(LINE, 1).unwrap();
+        case.op = "check_file".to_owned();
         assert_eq!(run(&case), Outcome::NotImplemented);
         let report = score(&[case]);
-        assert_eq!(report.by_op["parse_one"], Tally { pass: 0, total: 1 });
+        assert_eq!(report.by_op["check_file"], Tally { pass: 0, total: 1 });
         assert!(report.passing.is_empty());
     }
 
