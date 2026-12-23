@@ -487,6 +487,38 @@ pub struct TokenizerConfig {
 impl Default for TokenizerConfig {
     fn default() -> Self {
         let mut keywords = BTreeMap::new();
+        let single_tokens = BTreeMap::from([
+            ('(', TokenType::L_PAREN),
+            (')', TokenType::R_PAREN),
+            ('[', TokenType::L_BRACKET),
+            (']', TokenType::R_BRACKET),
+            ('{', TokenType::L_BRACE),
+            ('}', TokenType::R_BRACE),
+            (',', TokenType::COMMA),
+            ('.', TokenType::DOT),
+            ('-', TokenType::DASH),
+            ('+', TokenType::PLUS),
+            (':', TokenType::COLON),
+            (';', TokenType::SEMICOLON),
+            ('*', TokenType::STAR),
+            ('\\', TokenType::BACKSLASH),
+            ('/', TokenType::SLASH),
+            ('%', TokenType::MOD),
+            ('<', TokenType::LT),
+            ('>', TokenType::GT),
+            ('=', TokenType::EQ),
+            ('&', TokenType::AMP),
+            ('|', TokenType::PIPE),
+            ('^', TokenType::CARET),
+            ('~', TokenType::TILDE),
+            ('#', TokenType::HASH),
+            ('?', TokenType::PLACEHOLDER),
+            ('!', TokenType::NOT),
+            ('@', TokenType::PARAMETER),
+            ('\'', TokenType::UNKNOWN),
+            ('`', TokenType::UNKNOWN),
+            ('"', TokenType::UNKNOWN),
+        ]);
         keywords.insert("{%".into(), TokenType::BLOCK_START);
         keywords.insert("{%+".into(), TokenType::BLOCK_START);
         keywords.insert("{%-".into(), TokenType::BLOCK_START);
@@ -809,7 +841,7 @@ impl Default for TokenizerConfig {
         keywords.insert("USER-DEFINED".into(), TokenType::USERDEFINED);
         Self {
             keywords,
-            single_tokens: BTreeMap::new(),
+            single_tokens,
             quotes: BTreeMap::from([(char::from(39), char::from(39))]),
             identifiers: BTreeMap::from([(char::from(34), char::from(34))]),
             comments: BTreeMap::from([("--".into(), None), ("/*".into(), Some("*/".into()))]),
