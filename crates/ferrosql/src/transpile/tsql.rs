@@ -72,16 +72,16 @@ pub(super) fn finish(sql: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::transpile::transpile;
+    use crate::transpile::with_sqlparser;
 
     #[test]
     fn converts_current_time_and_schema_functions() {
         assert_eq!(
-            transpile("GETDATE()", "tsql", "").unwrap(),
+            with_sqlparser("GETDATE()", "tsql", "").unwrap(),
             ["CURRENT_TIMESTAMP()"]
         );
         assert_eq!(
-            transpile("CURRENT_SCHEMA()", "", "tsql").unwrap(),
+            with_sqlparser("CURRENT_SCHEMA()", "", "tsql").unwrap(),
             ["SCHEMA_NAME()"]
         );
     }
@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn converts_character_varying_type_name() {
         assert_eq!(
-            transpile("CAST(a AS CHARACTER VARYING(3))", "", "tsql").unwrap(),
+            with_sqlparser("CAST(a AS CHARACTER VARYING(3))", "", "tsql").unwrap(),
             ["CAST(a AS VARCHAR(3))"]
         );
     }
@@ -97,11 +97,11 @@ mod tests {
     #[test]
     fn maps_unbounded_string_types_to_varchar_max() {
         assert_eq!(
-            transpile("CAST(a AS TEXT)", "", "tsql").unwrap(),
+            with_sqlparser("CAST(a AS TEXT)", "", "tsql").unwrap(),
             ["CAST(a AS VARCHAR(MAX))"]
         );
         assert_eq!(
-            transpile("CAST(a AS STRING)", "", "tsql").unwrap(),
+            with_sqlparser("CAST(a AS STRING)", "", "tsql").unwrap(),
             ["CAST(a AS VARCHAR(MAX))"]
         );
     }
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn uppercases_tsql_dateparts() {
         assert_eq!(
-            transpile(
+            with_sqlparser(
                 "SELECT DATEADD(year, 1, d), DATEDIFF(month, a, b)",
                 "",
                 "tsql"
