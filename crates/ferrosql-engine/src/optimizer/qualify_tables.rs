@@ -136,7 +136,13 @@ pub fn qualify_tables(expression: Expression, options: &QualifyTablesOptions) ->
     };
     let mut next_alias = unused_aliases(&expression, alias_prefix, strategy);
 
-    qualify_tables_inner(expression, options, strategy, &mut next_alias, &Names::new())
+    qualify_tables_inner(
+        expression,
+        options,
+        strategy,
+        &mut next_alias,
+        &Names::new(),
+    )
 }
 
 /// Generate the aliases `<prefix>0`, `<prefix>1`, ..., skipping every source
@@ -229,7 +235,13 @@ fn qualify_tables_node(
         Expression::Select(select) => {
             if options.normalize_set_operation_subqueries {
                 if let Some(set_operation) = unwrap_set_operation_from_passthrough_select(&select) {
-                    return qualify_tables_inner(set_operation, options, strategy, next_alias, ctes);
+                    return qualify_tables_inner(
+                        set_operation,
+                        options,
+                        strategy,
+                        next_alias,
+                        ctes,
+                    );
                 }
             }
 

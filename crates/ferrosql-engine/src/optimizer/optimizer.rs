@@ -229,6 +229,10 @@ fn apply_rule(
 ) -> Expression {
     match rule {
         OptimizationRule::Qualify => {
+            // Without a schema, skip qualification.
+            let Some(schema) = config.schema else {
+                return expression;
+            };
             let options = super::qualify::QualifyOptions {
                 dialect: config.dialect,
                 db: config.db.as_deref(),
@@ -237,8 +241,6 @@ fn apply_rule(
                 quote_identifiers: false,
                 ..Default::default()
             };
-            let empty = crate::schema::MappingSchema::new();
-            let schema = config.schema.unwrap_or(&empty);
             let original = expression.clone();
             super::qualify::qualify(expression, schema, &options).unwrap_or(original)
         }

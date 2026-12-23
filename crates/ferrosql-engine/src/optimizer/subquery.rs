@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 use crate::expressions::{
     Alias, BinaryOp, Cte, Expression, Identifier, Null, Select, Subquery, TableRef, Where, With,
 };
-use crate::helper::find_new_name;
 use crate::scope::Scope;
 
 /// Merge derived tables into outer queries.
@@ -1068,159 +1067,216 @@ fn contains_aggregation(expr: &Expression) -> bool {
 ///
 /// # Returns
 /// The optimized expression with subqueries converted to CTEs
-pub fn eliminate_subqueries(expression: Expression) -> Expression {
-    match expression {
-        Expression::Select(mut outer) => {
-            let mut taken = collect_source_names(&Expression::Select(outer.clone()));
-            let mut seen_sql: HashMap<String, String> = HashMap::new();
-            let mut new_ctes: Vec<Cte> = Vec::new();
-
-            // Process FROM clause subqueries
-            if let Some(ref mut from) = outer.from {
-                from.expressions = from
-                    .expressions
-                    .drain(..)
-                    .map(|source| {
-                        extract_subquery_to_cte(source, &mut taken, &mut seen_sql, &mut new_ctes)
-                    })
-                    .collect();
-            }
-
-            // Process JOIN subqueries
-            outer.joins = outer
-                .joins
-                .drain(..)
-                .map(|mut join| {
-                    join.this = extract_subquery_to_cte(
-                        join.this,
-                        &mut taken,
-                        &mut seen_sql,
-                        &mut new_ctes,
-                    );
-                    join
-                })
-                .collect();
-
-            // Add new CTEs to the WITH clause
-            if !new_ctes.is_empty() {
-                match outer.with {
-                    Some(ref mut with) => {
-                        let mut combined = new_ctes;
-                        combined.extend(with.ctes.drain(..));
-                        with.ctes = combined;
-                    }
-                    None => {
-                        outer.with = Some(With {
-                            ctes: new_ctes,
-                            recursive: false,
-                            leading_comments: Vec::new(),
-                            search: None,
-                        });
-                    }
-                }
-            }
-
-            Expression::Select(outer)
-        }
-        other => other,
+pub fn eliminate_subqueries(mut expression: Expression) -> Expression {
+    if let Expression::Subquery(subquery) = &mut expression {
+        // A subquery at the root, e.g. `(SELECT * FROM x) LIMIT 1`
+        let this = std::mem::replace(&mut subquery.this, Expression::Null(Null));
+        subquery.this = eliminate_subqueries(this);
+        return expression;
     }
-}
-
-/// Collect all source names (table names, aliases, CTE names) from an expression.
-fn collect_source_names(expr: &Expression) -> HashSet<String> {
-    let mut names = HashSet::new();
-    match expr {
-        Expression::Select(s) => {
-            if let Some(ref from) = s.from {
-                for source in &from.expressions {
-                    collect_names_from_source(source, &mut names);
-                }
-            }
-            for join in &s.joins {
-                collect_names_from_source(&join.this, &mut names);
-            }
-            if let Some(ref with) = s.with {
-                for cte in &with.ctes {
-                    names.insert(cte.alias.name.clone());
-                }
-            }
-        }
-        _ => {}
+    if with_of(&mut expression).is_none() {
+        return expression;
     }
-    names
-}
 
-fn collect_names_from_source(source: &Expression, names: &mut HashSet<String>) {
-    match source {
-        Expression::Table(t) => {
-            names.insert(t.name.name.clone());
-            if let Some(ref alias) = t.alias {
-                names.insert(alias.name.clone());
-            }
+    let mut hoist = Hoist::default();
+    for node in crate::traversal::ExpressionWalk::dfs(&expression) {
+        if let Expression::Table(table) = node {
+            hoist.taken.insert(table.name.name.clone());
         }
-        Expression::Subquery(sub) => {
-            if let Some(ref alias) = sub.alias {
-                names.insert(alias.name.clone());
-            }
-        }
-        _ => {}
     }
-}
+    let with = with_of(&mut expression).and_then(Option::take);
+    let recursive = with.as_ref().is_some_and(|w| w.recursive);
+    let ctes = with.map(|w| w.ctes).unwrap_or_default();
+    for cte in &ctes {
+        hoist.taken.insert(cte.alias.name.clone());
+        hoist
+            .existing
+            .entry(subquery_identity_key(&cte.this))
+            .or_insert_with(|| cte.alias.name.clone());
+    }
+    for mut cte in ctes {
+        hoist.walk(&mut cte.this);
+        hoist.ctes.push(cte);
+    }
+    hoist.query(&mut expression);
 
-/// Extract a subquery from FROM/JOIN into a CTE, returning a table reference.
-fn extract_subquery_to_cte(
-    source: Expression,
-    taken: &mut HashSet<String>,
-    seen_sql: &mut HashMap<String, String>,
-    new_ctes: &mut Vec<Cte>,
-) -> Expression {
-    match source {
-        Expression::Subquery(sub) => {
-            let subquery_key = subquery_identity_key(&sub.this);
-            let alias_name = sub
-                .alias
-                .as_ref()
-                .map(|a| a.name.clone())
-                .unwrap_or_default();
-
-            // Check for duplicate subquery (reuse existing CTE)
-            if let Some(existing_name) = seen_sql.get(&subquery_key) {
-                let mut tref = TableRef::new(existing_name.as_str());
-                if !alias_name.is_empty() {
-                    tref.alias = Some(Identifier::new(&alias_name));
-                }
-                return Expression::Table(Box::new(tref));
-            }
-
-            // Generate a CTE name
-            let cte_name = if !alias_name.is_empty() && !taken.contains(&alias_name) {
-                alias_name.clone()
-            } else {
-                find_new_name(taken, "_cte")
-            };
-            taken.insert(cte_name.clone());
-            seen_sql.insert(subquery_key, cte_name.clone());
-
-            // Create CTE
-            new_ctes.push(Cte {
-                alias: Identifier::new(&cte_name),
-                this: sub.this,
-                columns: sub.column_aliases,
-                materialized: None,
-                key_expressions: Vec::new(),
-                alias_first: false,
-                comments: Vec::new(),
+    if !hoist.ctes.is_empty() {
+        if let Some(with) = with_of(&mut expression) {
+            *with = Some(With {
+                ctes: hoist.ctes,
+                recursive,
+                leading_comments: Vec::new(),
+                search: None,
             });
-
-            // Return table reference to the CTE
-            let mut tref = TableRef::new(&cte_name);
-            if !alias_name.is_empty() {
-                tref.alias = Some(Identifier::new(&alias_name));
-            }
-            Expression::Table(Box::new(tref))
         }
-        other => other,
     }
+    expression
+}
+
+fn with_of(expression: &mut Expression) -> Option<&mut Option<With>> {
+    match expression {
+        Expression::Select(query) => Some(&mut query.with),
+        Expression::Union(query) => Some(&mut query.with),
+        Expression::Intersect(query) => Some(&mut query.with),
+        Expression::Except(query) => Some(&mut query.with),
+        _ => None,
+    }
+}
+
+/// The CTEs hoisted to the root so far, and the names that are in use.
+#[derive(Default)]
+struct Hoist {
+    taken: HashSet<String>,
+    /// Body of a CTE -> its name, to share duplicates.
+    existing: HashMap<String, String>,
+    ctes: Vec<Cte>,
+}
+
+impl Hoist {
+    fn walk(&mut self, expression: &mut Expression) {
+        crate::guard::with_optimizer_stack(|| {
+            if with_of(expression).is_some() {
+                self.nested_ctes(expression);
+                self.query(expression);
+            } else {
+                crate::ast_children::for_each_child_mut(expression, |child| self.walk(child));
+            }
+        })
+    }
+
+    /// Hoist the derived tables below a query whose own CTEs are already dealt with.
+    fn query(&mut self, expression: &mut Expression) {
+        let Expression::Select(select) = expression else {
+            crate::ast_children::for_each_child_mut(expression, |child| self.walk(child));
+            return;
+        };
+        let mut from = select.from.take();
+        let mut joins = std::mem::take(&mut select.joins);
+        // Subqueries in expressions come before the derived tables of FROM and JOIN.
+        crate::ast_children::for_each_child_mut(expression, |child| self.walk(child));
+        for join in &mut joins {
+            if let Some(on) = &mut join.on {
+                self.walk(on);
+            }
+        }
+        for source in from.iter_mut().flat_map(|f| &mut f.expressions) {
+            self.source(source);
+        }
+        for join in &mut joins {
+            self.source(&mut join.this);
+        }
+        if let Expression::Select(select) = expression {
+            select.from = from;
+            select.joins = joins;
+        }
+    }
+
+    /// A relation of FROM or JOIN: a derived table becomes a reference to a CTE.
+    // py: optimizer/eliminate_subqueries.py::_eliminate_derived_table
+    fn source(&mut self, source: &mut Expression) {
+        match source {
+            Expression::Paren(paren) => self.source(&mut paren.this),
+            Expression::JoinedTable(joined) => {
+                self.source(&mut joined.left);
+                for join in &mut joined.joins {
+                    self.source(&mut join.this);
+                }
+            }
+            Expression::Subquery(subquery) => {
+                // Redundant parentheses belong to the derived table that they wrap.
+                while let Expression::Subquery(inner) = &mut subquery.this {
+                    if inner.alias.is_some() {
+                        break;
+                    }
+                    let this = std::mem::replace(&mut inner.this, Expression::Null(Null));
+                    subquery.this = this;
+                }
+                self.walk(&mut subquery.this);
+                if with_of(&mut subquery.this).is_none() || !subquery.column_aliases.is_empty() {
+                    return;
+                }
+                let alias = subquery.alias.take();
+                let body = std::mem::replace(&mut subquery.this, Expression::Null(Null));
+                let name = self.cte(body, alias.as_ref());
+                let mut table = TableRef::new(name.as_str());
+                table.alias = Some(alias.unwrap_or_else(|| Identifier::new(name)));
+                table.alias_explicit_as = true;
+                *source = Expression::Table(Box::new(table));
+            }
+            other => self.walk(other),
+        }
+    }
+
+    /// Move the CTEs of a nested query to the root, renaming the references to them.
+    // py: optimizer/eliminate_subqueries.py::_eliminate_cte
+    fn nested_ctes(&mut self, expression: &mut Expression) {
+        let Some(with) = with_of(expression).and_then(Option::take) else {
+            return;
+        };
+        for mut cte in with.ctes {
+            self.walk(&mut cte.this);
+            let old = cte.alias.name.clone();
+            let name = self.cte(cte.this, Some(&cte.alias));
+            rename_table_refs(expression, &old, &name);
+        }
+    }
+
+    /// Register `body` as a root CTE and return its name.
+    // py: optimizer/eliminate_subqueries.py::_new_cte
+    fn cte(&mut self, body: Expression, alias: Option<&Identifier>) -> String {
+        let key = subquery_identity_key(&body);
+        if let Some(name) = self.existing.get(&key) {
+            return name.clone();
+        }
+        let mut name = match alias {
+            Some(alias) => alias.name.clone(),
+            None => self.free_name("cte"),
+        };
+        if self.taken.contains(&name) {
+            name = self.free_name(&name);
+        }
+        self.taken.insert(name.clone());
+        self.existing.insert(key, name.clone());
+        self.ctes.push(Cte {
+            alias: match alias {
+                Some(alias) if alias.name == name => alias.clone(),
+                _ => Identifier::new(name.clone()),
+            },
+            this: body,
+            columns: Vec::new(),
+            materialized: None,
+            key_expressions: Vec::new(),
+            alias_first: false,
+            comments: Vec::new(),
+        });
+        name
+    }
+
+    // py: helper.py::find_new_name
+    fn free_name(&self, base: &str) -> String {
+        if !self.taken.contains(base) {
+            return base.to_owned();
+        }
+        let mut i = 2;
+        loop {
+            let name = format!("{base}_{i}");
+            if !self.taken.contains(&name) {
+                return name;
+            }
+            i += 1;
+        }
+    }
+}
+
+fn rename_table_refs(expression: &mut Expression, old: &str, new: &str) {
+    if let Expression::Table(table) = expression {
+        if table.schema.is_none() && table.name.name == old {
+            table.alias.get_or_insert_with(|| Identifier::new(old));
+            table.alias_explicit_as = true;
+            table.name = Identifier::new(new);
+        }
+    }
+    crate::ast_children::for_each_child_mut(expression, |child| rename_table_refs(child, old, new));
 }
 
 fn subquery_identity_key(expr: &Expression) -> String {

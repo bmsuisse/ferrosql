@@ -12,11 +12,11 @@ use crate::expressions::{
 };
 use crate::resolver::{Resolver, ResolverError};
 use crate::schema::{normalize_name, Schema};
-use crate::traversal::ExpressionWalk;
 use crate::scope::{
     build_scope_for_dialect, selected_reference_scope, traverse_scope, Scope, SourceInfo,
     SourceKind,
 };
+use crate::traversal::ExpressionWalk;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
@@ -1103,7 +1103,9 @@ fn drop_parens(this: &Expression, parent: Parent, left: bool) -> bool {
         || !is_binary(this)
         || (matches!(this, E::Add(_)) && parent.add && left)
         || match this {
-            E::Mul(op) => (parent.mul && (left || pure_mul_chain(&op.left))) || parent.add || parent.sub,
+            E::Mul(op) => {
+                (parent.mul && (left || pure_mul_chain(&op.left))) || parent.add || parent.sub
+            }
             _ => false,
         }
 }
@@ -1295,8 +1297,7 @@ fn positional_replacement(
         Expression::Literal(_) | Expression::Boolean(_) | Expression::Null(_) => {
             Expression::number(index as i64)
         }
-        _ if inner.contains(|e| matches!(e, Expression::Unnest(_) | Expression::Explode(_))) =>
-        {
+        _ if inner.contains(|e| matches!(e, Expression::Unnest(_) | Expression::Explode(_))) => {
             Expression::number(index as i64)
         }
         _ => projection,
@@ -1337,13 +1338,7 @@ fn expand_order_by_and_distinct_on(
         .order_by
         .iter_mut()
         .flat_map(|order| order.expressions.iter_mut().map(|o| (&mut o.this, true)))
-        .chain(
-            select
-                .distinct_on
-                .iter_mut()
-                .flatten()
-                .map(|e| (e, false)),
-        );
+        .chain(select.distinct_on.iter_mut().flatten().map(|e| (e, false)));
     for (expr, is_order) in targets {
         if let Some(index) = positional_reference(expr) {
             let Some(projection) = index.checked_sub(1).and_then(|i| projections.get(i)) else {
@@ -1368,10 +1363,15 @@ fn expand_order_by_and_distinct_on(
             inner = &paren.this;
         }
         let standalone = matches!(inner, Expression::Column(_));
-        let clause = if is_order { Clause::Order } else { Clause::Projection };
+        let clause = if is_order {
+            Clause::Order
+        } else {
+            Clause::Projection
+        };
         let prefer_column = !standalone
             && (prefers_source(dialect, clause)
-                || (!is_order && matches!(dialect, Some(DialectType::PostgreSQL | DialectType::DuckDB))));
+                || (!is_order
+                    && matches!(dialect, Some(DialectType::PostgreSQL | DialectType::DuckDB))));
         qualify_unaliased(expr, resolver, prefer_column);
 
         if grouped {
@@ -1596,14 +1596,11 @@ fn qualify_columns_in_expression(
                 if variables.contains(&col.table.as_ref().unwrap_or(&col.name).name) {
                     return Ok(Expression::Column(col));
                 }
-                let partial = allow_partial
-                    || (col.table.is_none() && keep.contains(&col.name.name));
-                if let Err(err) = qualify_single_column(
-                    &mut col,
-                    scope,
-                    &mut resolver_cell.borrow_mut(),
-                    partial,
-                ) {
+                let partial =
+                    allow_partial || (col.table.is_none() && keep.contains(&col.name.name));
+                if let Err(err) =
+                    qualify_single_column(&mut col, scope, &mut resolver_cell.borrow_mut(), partial)
+                {
                     *first_error.borrow_mut() = Some(err);
                 }
                 Ok(Expression::Column(col))
@@ -3256,13 +3253,17 @@ fn get_scope_columns(scope: &Scope) -> Vec<ColumnRef> {
     let having = select.having.take();
     let qualify = select.qualify.take();
     let order_by = select.order_by.take();
-    collect_columns(&Expression::Select(select), &mut columns);
+    collect_scope_columns(&Expression::Select(select), &mut columns);
     let start = columns.len();
-    for clause in having.iter().map(|h| &h.this).chain(qualify.iter().map(|q| &q.this)) {
-        collect_columns(clause, &mut columns);
+    for clause in having
+        .iter()
+        .map(|h| &h.this)
+        .chain(qualify.iter().map(|q| &q.this))
+    {
+        collect_scope_columns(clause, &mut columns);
     }
     for ordered in order_by.iter().flat_map(|o| &o.expressions) {
-        collect_columns(&ordered.this, &mut columns);
+        collect_scope_columns(&ordered.this, &mut columns);
     }
     let mut index = 0;
     columns.retain(|c| {
@@ -3279,8 +3280,119 @@ struct ColumnRef {
     name: String,
 }
 
-/// Collect the column references of one scope; queries nested in it are scopes of their own.
+/// Recursively collect column references from an expression
 fn collect_columns(expr: &Expression, columns: &mut Vec<ColumnRef>) {
+    match expr {
+        Expression::Column(col) => {
+            columns.push(ColumnRef {
+                table: col.table.as_ref().map(|t| t.name.clone()),
+                name: col.name.name.clone(),
+            });
+        }
+        Expression::Select(select) => {
+            for e in &select.expressions {
+                collect_columns(e, columns);
+            }
+            if let Some(from) = &select.from {
+                for e in &from.expressions {
+                    collect_columns(e, columns);
+                }
+            }
+            if let Some(where_clause) = &select.where_clause {
+                collect_columns(&where_clause.this, columns);
+            }
+            if let Some(group_by) = &select.group_by {
+                for e in &group_by.expressions {
+                    collect_columns(e, columns);
+                }
+            }
+            if let Some(having) = &select.having {
+                collect_columns(&having.this, columns);
+            }
+            if let Some(order_by) = &select.order_by {
+                for o in &order_by.expressions {
+                    collect_columns(&o.this, columns);
+                }
+            }
+            for join in &select.joins {
+                collect_columns(&join.this, columns);
+                if let Some(on) = &join.on {
+                    collect_columns(on, columns);
+                }
+            }
+        }
+        Expression::Alias(alias) => {
+            collect_columns(&alias.this, columns);
+        }
+        Expression::Function(func) => {
+            for arg in &func.args {
+                collect_columns(arg, columns);
+            }
+        }
+        Expression::AggregateFunction(agg) => {
+            for arg in &agg.args {
+                collect_columns(arg, columns);
+            }
+        }
+        Expression::And(bin)
+        | Expression::Or(bin)
+        | Expression::Eq(bin)
+        | Expression::Neq(bin)
+        | Expression::Lt(bin)
+        | Expression::Lte(bin)
+        | Expression::Gt(bin)
+        | Expression::Gte(bin)
+        | Expression::Add(bin)
+        | Expression::Sub(bin)
+        | Expression::Mul(bin)
+        | Expression::Div(bin) => {
+            collect_columns(&bin.left, columns);
+            collect_columns(&bin.right, columns);
+        }
+        Expression::Not(unary) | Expression::Neg(unary) => {
+            collect_columns(&unary.this, columns);
+        }
+        Expression::Paren(paren) => {
+            collect_columns(&paren.this, columns);
+        }
+        Expression::Case(case) => {
+            if let Some(operand) = &case.operand {
+                collect_columns(operand, columns);
+            }
+            for (when, then) in &case.whens {
+                collect_columns(when, columns);
+                collect_columns(then, columns);
+            }
+            if let Some(else_) = &case.else_ {
+                collect_columns(else_, columns);
+            }
+        }
+        Expression::Cast(cast) => {
+            collect_columns(&cast.this, columns);
+        }
+        Expression::In(in_expr) => {
+            collect_columns(&in_expr.this, columns);
+            for e in &in_expr.expressions {
+                collect_columns(e, columns);
+            }
+            if let Some(query) = &in_expr.query {
+                collect_columns(query, columns);
+            }
+        }
+        Expression::Between(between) => {
+            collect_columns(&between.this, columns);
+            collect_columns(&between.low, columns);
+            collect_columns(&between.high, columns);
+        }
+        Expression::Subquery(subquery) => {
+            collect_columns(&subquery.this, columns);
+        }
+        _ => {}
+    }
+}
+
+/// Collect the column references of one scope; queries nested in it are scopes of their own.
+fn collect_scope_columns(expr: &Expression, columns: &mut Vec<ColumnRef>) {
     if let Expression::Column(col) = expr {
         columns.push(ColumnRef {
             table: col.table.as_ref().map(|t| t.name.clone()),
@@ -3296,7 +3408,7 @@ fn collect_columns(expr: &Expression, columns: &mut Vec<ColumnRef>) {
                 | Expression::Except(_)
                 | Expression::Subquery(_)
         ) {
-            collect_columns(child, columns);
+            collect_scope_columns(child, columns);
         }
     });
 }
