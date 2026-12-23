@@ -528,39 +528,48 @@ impl Ast {
         self[id].args.insert(key, value);
     }
 
-    /// `self.set(key, value, index=index, overwrite=overwrite)`: edits one list entry.
-    /// [`Value::None`] removes it, a list is spliced in, and an entry that is absent or None is
-    /// left alone.
+    /// `self.set(key, value, index=index, overwrite=overwrite)`: edits one list entry. A negative
+    /// `index` counts from the end, as in Python. [`Value::None`] removes it, a list is spliced in,
+    /// and an entry that is absent or None is left alone.
     // py: expressions/core.py::Expression.set
     pub fn set_at(
         &mut self,
         id: NodeId,
         key: &'static str,
         value: impl Into<Value>,
-        index: usize,
+        index: isize,
         overwrite: bool,
     ) {
         self.invalidate_hash(id);
         let Some(Value::List(values)) = self[id].args.get_mut(key) else {
             return;
         };
-        if values.get(index).is_none_or(Value::is_none) {
+        let Some(at) = py_index(values.len(), index) else {
+            return;
+        };
+        if values[at].is_none() {
             return;
         }
         match value.into() {
             Value::None => {
-                values.remove(index);
-                let moved: Vec<_> = values[index..].iter().filter_map(Value::as_node).collect();
+                values.remove(at);
+                let start = py_start(values.len(), index);
+                let moved: Vec<_> = values[start..].iter().filter_map(Value::as_node).collect();
                 for node in moved {
                     self[node].index = self[node].index.and_then(|index| index.checked_sub(1));
                 }
                 return;
             }
             Value::List(items) => {
-                values.splice(index..=index, items);
+                values.remove(at);
+                let start = py_start(values.len(), index);
+                values.splice(start..start, items);
             }
-            value if overwrite => values[index] = value,
-            value => values.insert(index, value),
+            value if overwrite => values[at] = value,
+            value => {
+                let start = py_start(values.len(), index);
+                values.insert(start, value);
+            }
         }
         let values = Value::List(std::mem::take(values));
         self.set_parent(id, key, &values, None);
@@ -588,15 +597,16 @@ impl Ast {
     }
 
     /// Puts `value` where the node is: [`Value::None`] removes it, a list is spliced in. A list
-    /// that replaces a non-list arg replaces the parent instead.
+    /// that replaces a non-list arg replaces the parent instead. Returns `value`, as Python does.
     // py: expressions/core.py::Expression.replace
-    pub fn replace(&mut self, id: NodeId, value: impl Into<Value>) {
+    pub fn replace(&mut self, id: NodeId, value: impl Into<Value>) -> Value {
         let value = value.into();
+        let returned = value.clone();
         let Some(parent) = self[id]
             .parent
             .filter(|parent| value != Value::Node(*parent))
         else {
-            return;
+            return returned;
         };
         let is_self = value == Value::Node(id);
         if let Some(key) = self[id].arg_key {
@@ -607,7 +617,7 @@ impl Ast {
                     }
                 }
                 _ => match self[id].index {
-                    Some(index) => self.set_at(parent, key, value, index, true),
+                    Some(index) => self.set_at(parent, key, value, index as isize, true),
                     None => self.set(parent, key, value),
                 },
             }
@@ -618,6 +628,7 @@ impl Ast {
             node.arg_key = None;
             node.index = None;
         }
+        returned
     }
 
     /// Detaches the node from its parent. Python returns the node; here the id stays usable.
@@ -650,7 +661,7 @@ impl Ast {
                 root = new_node;
             } else if let (Some(parent), Some(key), false) = (parent, arg_key, is_same) {
                 match index {
-                    Some(index) => self.set_at(parent, key, new_node, index, true),
+                    Some(index) => self.set_at(parent, key, new_node, index as isize, true),
                     None => self.set(parent, key, new_node),
                 }
             }
@@ -830,4 +841,116 @@ fn hash_tuple(hashes: &[u64]) -> u64 {
     let mut hasher = DefaultHasher::new();
     hashes.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Python's `seq[index]` for a possibly negative `index`: the position, or `None` when out of range.
+fn py_index(len: usize, index: isize) -> Option<usize> {
+    let at = if index < 0 {
+        index + len as isize
+    } else {
+        index
+    };
+    usize::try_from(at).ok().filter(|at| *at < len)
+}
+
+/// Where Python's `seq[index:]` starts, or where `list.insert(index, _)` puts its item: `index`
+/// counted from the end when negative, clamped to `0..=len`.
+fn py_start(len: usize, index: isize) -> usize {
+    let at = if index < 0 {
+        (index + len as isize).max(0)
+    } else {
+        index.min(len as isize)
+    };
+    at as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn var(ast: &mut Ast, name: &str) -> NodeId {
+        ast.create(Kind::Var, [("this", name.into())])
+    }
+
+    /// `SELECT <names>` as the list arg `expressions`, with each child's index set.
+    fn select(ast: &mut Ast, names: &[&str]) -> (NodeId, Vec<NodeId>) {
+        let children: Vec<NodeId> = names.iter().map(|name| var(ast, name)).collect();
+        let list = children.iter().map(|id| Value::Node(*id)).collect();
+        let parent = ast.create(Kind::Select, [("expressions", Value::List(list))]);
+        (parent, children)
+    }
+
+    fn names(ast: &Ast, parent: NodeId) -> Vec<String> {
+        match ast.get(parent, "expressions") {
+            Value::List(values) => values
+                .iter()
+                .filter_map(Value::as_node)
+                .map(|id| match ast.get(id, "this") {
+                    Value::Str(name) => name.clone(),
+                    _ => String::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn indexes(ast: &Ast, parent: NodeId) -> Vec<Option<usize>> {
+        match ast.get(parent, "expressions") {
+            Value::List(values) => values
+                .iter()
+                .filter_map(Value::as_node)
+                .map(|id| ast[id].index)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn replace_returns_the_new_value_like_python() {
+        let mut ast = Ast::new();
+        let (parent, children) = select(&mut ast, &["a", "b"]);
+        let new = var(&mut ast, "c");
+        assert_eq!(ast.replace(children[0], new), Value::Node(new));
+        assert_eq!(names(&ast, parent), ["c", "b"]);
+        let list = Value::List(vec![Value::Node(new)]);
+        assert_eq!(ast.replace(children[1], list.clone()), list);
+    }
+
+    #[test]
+    fn set_at_negative_index_counts_from_the_end() {
+        let mut ast = Ast::new();
+        let (parent, _) = select(&mut ast, &["a", "b", "c"]);
+        let x = var(&mut ast, "x");
+        ast.set_at(parent, "expressions", x, -1, true);
+        assert_eq!(names(&ast, parent), ["a", "b", "x"]);
+        assert_eq!(indexes(&ast, parent), [Some(0), Some(1), Some(2)]);
+
+        let (parent, _) = select(&mut ast, &["a", "b", "c"]);
+        let x = var(&mut ast, "x");
+        ast.set_at(parent, "expressions", x, -1, false);
+        assert_eq!(names(&ast, parent), ["a", "b", "x", "c"]);
+        assert_eq!(indexes(&ast, parent), [Some(0), Some(1), Some(2), Some(3)]);
+
+        let (parent, _) = select(&mut ast, &["a", "b", "c"]);
+        ast.set_at(parent, "expressions", Value::None, -1, true);
+        assert_eq!(names(&ast, parent), ["a", "b"]);
+        // Python leaves the moved tail with index 0, since `expressions[-1:]` is the new last item.
+        assert_eq!(indexes(&ast, parent), [Some(0), Some(0)]);
+
+        let (parent, _) = select(&mut ast, &["a", "b", "c"]);
+        let (p, q) = (var(&mut ast, "p"), var(&mut ast, "q"));
+        ast.set_at(
+            parent,
+            "expressions",
+            Value::List(vec![Value::Node(p), Value::Node(q)]),
+            -2,
+            true,
+        );
+        assert_eq!(names(&ast, parent), ["p", "q", "a", "c"]);
+
+        let (parent, _) = select(&mut ast, &["a", "b", "c"]);
+        let x = var(&mut ast, "x");
+        ast.set_at(parent, "expressions", x, -4, true);
+        assert_eq!(names(&ast, parent), ["a", "b", "c"]);
+    }
 }

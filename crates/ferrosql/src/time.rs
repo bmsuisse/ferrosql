@@ -11,9 +11,10 @@ pub fn format_time(
         return None;
     }
     let owned;
+    // py: `trie or new_trie(mapping)`: an explicitly passed empty trie is falsy in Python too.
     let trie = match trie {
-        Some(t) => t,
-        None => {
+        Some(t) if t.terminal || !t.children.is_empty() => t,
+        _ => {
             owned = new_trie(mapping.keys());
             &owned
         }
@@ -675,9 +676,9 @@ pub static TIMEZONES: &[&str] = &[
     "zulu",
 ];
 
-/// Checks whether a timezone name is in the bundled IANA vocabulary, ignoring ASCII case.
+/// Checks whether a timezone name is in the bundled IANA vocabulary, lowercasing like Python's `str.lower`.
 pub fn is_timezone(name: &str) -> bool {
-    TIMEZONES.contains(&name.to_ascii_lowercase().as_str())
+    TIMEZONES.contains(&name.to_lowercase().as_str())
 }
 
 #[cfg(test)]
@@ -750,6 +751,23 @@ mod tests {
         assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.123456 +05:30"));
         assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.1234567 Z"));
         assert_eq!(3, subsecond_precision("2023-01-01T12:13:14.120000+05:30"));
+    }
+
+    #[test]
+    fn explicit_empty_trie_is_replaced_like_python() {
+        let mapping = map(&[("%Y", "YYYY")]);
+        let empty = Trie::default();
+        assert_eq!(
+            format_time("%Y", &mapping, Some(&empty)).as_deref(),
+            Some("YYYY")
+        );
+    }
+
+    #[test]
+    fn timezone_lookup_lowercases_like_python() {
+        assert!(is_timezone("Europe/Kiev"));
+        // U+212A KELVIN SIGN lowercases to ASCII 'k' in Python's str.lower and Rust's to_lowercase.
+        assert!(is_timezone("Europe/\u{212A}iev"));
     }
 
     #[test]
