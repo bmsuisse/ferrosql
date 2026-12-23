@@ -5,5 +5,5 @@ edition = "2024"
 description = "SQL parser and transpiler, inspired by sqlglot"
 
 [dependencies]
-polyglot-sql = { path = "../../vendor/polyglot-sql" }
+ferrosql-engine = { path = "../ferrosql-engine" }
 sqlparser = { version = "0.64", features = ["visitor"] }

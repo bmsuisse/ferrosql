@@ -1,5 +1,3 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Our copy of polyglot-sql; see vendor/README.md.
-exclude = ["vendor"]

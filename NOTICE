@@ -23,5 +23,5 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-vendor/polyglot-sql is a modified copy of polyglot-sql, MIT, Copyright (c) 2026 TobiLG.
-See vendor/polyglot-sql/LICENSE.
+crates/ferrosql-engine is derived from a copy of polyglot-sql, MIT, Copyright (c) 2026 TobiLG.
+See crates/ferrosql-engine/LICENSE.

@@ -1,4 +1,4 @@
-//! SQL in, SQL out. `polyglot-sql` does the work. When it cannot, `sqlparser` parses and prints,
+//! SQL in, SQL out. `ferrosql-engine` does the work. When it cannot, `sqlparser` parses and prints,
 //! with per-dialect rewrites in between.
 //!
 //! Each dialect file has the same four hooks. `read_*` normalizes the tree after parsing that
@@ -12,7 +12,7 @@ mod tsql;
 
 use std::ops::ControlFlow;
 
-use polyglot_sql::DialectType;
+use ferrosql_engine::DialectType;
 use sqlparser::ast::{Expr, Statement, visit_expressions_mut};
 use sqlparser::dialect::{self, Dialect};
 use sqlparser::parser::{Parser, ParserError};
@@ -115,7 +115,7 @@ fn polyglot(sql: &str, read: &str, write: &str) -> Option<Vec<String>> {
     };
     let (read, write) = (kind(read)?, kind(write)?);
     // A panic in the dependency must not take the caller down.
-    std::panic::catch_unwind(|| polyglot_sql::transpile(sql, read, write).ok())
+    std::panic::catch_unwind(|| ferrosql_engine::transpile(sql, read, write).ok())
         .ok()
         .flatten()
 }
