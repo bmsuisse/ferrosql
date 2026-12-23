@@ -3887,6 +3887,59 @@ impl Generator {
             }
 
             // DDL statements
+            Expression::CreateTable(ct) if ct.if_not_exists && self.is_tsql() => {
+                let mut table = ct.clone();
+                table.if_not_exists = false;
+                // CTEs go in front of the whole `SELECT ... INTO`.
+                if let Some(Expression::Select(query)) = &mut table.as_select {
+                    if let Some(mut with) = query.with.take() {
+                        crate::transforms::flatten_cte_bodies(&mut with);
+                        table.with_cte = Some(with);
+                    }
+                }
+                let name = &ct.name;
+                let filters: Vec<String> = [
+                    ("TABLE_NAME", Some(&name.name)),
+                    ("TABLE_SCHEMA", name.schema.as_ref()),
+                    ("TABLE_CATALOG", name.catalog.as_ref()),
+                ]
+                .into_iter()
+                .filter_map(|(column, part)| {
+                    part.map(|part| format!("{column} = '{}'", part.name.replace('\'', "''")))
+                })
+                .collect();
+                let condition = format!(
+                    "SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE {}",
+                    filters.join(" AND ")
+                );
+                self.generate_tsql_if_not_exists(&condition, &Expression::CreateTable(table))
+            }
+            Expression::CreateSchema(cs) if cs.if_not_exists && self.is_tsql() => {
+                let mut schema = cs.clone();
+                schema.if_not_exists = false;
+                let name: Vec<&str> = cs.name.iter().map(|part| part.name.as_str()).collect();
+                let condition = format!(
+                    "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{}'",
+                    name.join(".").replace('\'', "''")
+                );
+                self.generate_tsql_if_not_exists(&condition, &Expression::CreateSchema(schema))
+            }
+            Expression::CreateIndex(ci) if ci.if_not_exists && self.is_tsql() => {
+                let mut index = ci.clone();
+                index.if_not_exists = false;
+                let table: Vec<&str> = [&ci.table.catalog, &ci.table.schema]
+                    .into_iter()
+                    .flatten()
+                    .chain([&ci.table.name])
+                    .map(|part| part.name.as_str())
+                    .collect();
+                let condition = format!(
+                    "SELECT * FROM sys.indexes WHERE object_id = object_id('{}') AND name = '{}'",
+                    table.join(".").replace('\'', "''"),
+                    ci.name.name.replace('\'', "''")
+                );
+                self.generate_tsql_if_not_exists(&condition, &Expression::CreateIndex(index))
+            }
             Expression::CreateTable(ct) => self.generate_create_table(ct),
             Expression::DropTable(dt) => self.generate_drop_table(dt),
             Expression::Undrop(u) => self.generate_undrop(u),
@@ -6620,6 +6673,27 @@ impl Generator {
         self.generate_expression(&set)?;
         self.generate_query_tail(&tail)?;
         Ok(true)
+    }
+
+    fn is_tsql(&self) -> bool {
+        matches!(
+            self.config.dialect,
+            Some(DialectType::TSQL | DialectType::Fabric)
+        )
+    }
+
+    /// T-SQL has no `IF NOT EXISTS` on `CREATE`, so the statement runs through `EXEC`.
+    // py: generators/tsql.py::TSQLGenerator.create_sql
+    fn generate_tsql_if_not_exists(&mut self, condition: &str, create: &Expression) -> Result<()> {
+        let written = std::mem::take(&mut self.output);
+        let result = self.generate_expression(create);
+        let statement = std::mem::replace(&mut self.output, written);
+        result?;
+        self.write(&format!(
+            "IF NOT EXISTS ({condition}) EXEC('{}')",
+            statement.replace('\'', "''")
+        ));
+        Ok(())
     }
 
     /// Generate a single FOR XML option
@@ -13663,7 +13737,11 @@ impl Generator {
             self.write_keyword("OR ALTER");
         } else if cv.or_replace {
             self.write_space();
-            self.write_keyword("OR REPLACE");
+            self.write_keyword(if self.is_tsql() {
+                "OR ALTER"
+            } else {
+                "OR REPLACE"
+            });
         }
 
         if cv.temporary {

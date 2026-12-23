@@ -2447,7 +2447,7 @@ fn collect_nested_ctes(expr: &mut Expression, top: &mut Option<With>) {
 }
 
 /// Emit each CTE's dependencies before the CTE itself without cloning its subtree.
-fn flatten_cte_bodies(with: &mut With) {
+pub(crate) fn flatten_cte_bodies(with: &mut With) {
     if !with
         .ctes
         .iter()
