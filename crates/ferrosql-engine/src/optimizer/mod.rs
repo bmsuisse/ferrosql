@@ -25,6 +25,8 @@ pub mod optimizer;
 pub mod pushdown_predicates;
 /// Projection pushdown to eliminate unused columns
 pub mod pushdown_projections;
+/// Full table and column qualification
+pub mod qualify;
 /// Column qualification and star expansion
 pub mod qualify_columns;
 /// Table reference qualification with catalog and schema
@@ -65,6 +67,8 @@ pub use optimizer::{
 pub use pushdown_predicates::{pushdown_predicates, replace_aliases};
 /// Projection pushdown and default column selection
 pub use pushdown_projections::{default_selection, pushdown_projections};
+/// Full qualification pipeline
+pub use qualify::{identify_all, qualify, QualifyOptions};
 /// Column qualification, validation, output handling, and identifier quoting
 pub use qualify_columns::{
     qualify_columns, qualify_outputs, quote_identifiers, validate_qualify_columns,
