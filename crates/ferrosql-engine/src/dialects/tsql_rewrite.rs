@@ -4,8 +4,8 @@
 use super::DialectType;
 use crate::error::Result;
 use crate::expressions::{
-    Cast, DataType, Expression, Function, IntervalUnitSpec, Literal, UnaryFunc, UnaryOp,
-    Var,
+    Cast, DataType, Expression, Function, IntervalUnitSpec, Literal, OracleDataType,
+    OracleTimestampTimeZone, UnaryFunc, UnaryOp, Var,
 };
 
 fn is_tsql(dialect: DialectType) -> bool {
@@ -80,7 +80,17 @@ fn is_cast_to(expr: &Expression, name: &str) -> bool {
             .split('(')
             .next()
             .is_some_and(|found| found.eq_ignore_ascii_case(name)),
-        DataType::Date => name == "DATE",
+        DataType::Date
+        | DataType::Oracle {
+            oracle_type: OracleDataType::Date,
+        } => name == "DATE",
+        DataType::Oracle {
+            oracle_type:
+                OracleDataType::Timestamp {
+                    timezone: OracleTimestampTimeZone::None,
+                    ..
+                },
+        } => name == "DATETIME2",
         DataType::Timestamp {
             timezone: false, ..
         } => name == "DATETIME2",
@@ -341,7 +351,25 @@ fn date_trunc(this: &Expression, unit: Option<&Expression>) -> Option<Expression
         }
         None => "DAY",
     };
-    Some(function("DATETRUNC", vec![var(unit), this.clone()]))
+    let mut this = this.clone();
+    // Here Oracle's `DATE` and `TIMESTAMP` keep their plain spelling, without the precision
+    // they get elsewhere.
+    if let Expression::Cast(cast) = &mut this {
+        if let DataType::Oracle { oracle_type } = &cast.to {
+            match oracle_type {
+                OracleDataType::Date => cast.to = DataType::Date,
+                OracleDataType::Timestamp {
+                    precision: None, ..
+                } => {
+                    cast.to = DataType::Custom {
+                        name: "DATETIME2".to_string(),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(function("DATETRUNC", vec![var(unit), this]))
 }
 
 // py: generators/tsql.py::TSQLGenerator.splitpart_sql
