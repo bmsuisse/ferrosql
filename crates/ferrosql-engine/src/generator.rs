@@ -15789,6 +15789,11 @@ impl Generator {
                 }
                 self.generate_expression(default)?;
             }
+
+            if let (None, Some(text)) = (&param.mode, &param.mode_text) {
+                self.write_space();
+                self.write(text);
+            }
         }
 
         Ok(())

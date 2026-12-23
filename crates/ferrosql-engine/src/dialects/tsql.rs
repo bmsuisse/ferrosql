@@ -2419,6 +2419,18 @@ impl TSQLDialect {
                             DataType::Char { length: None }
                         }
                     }
+                    "BYTEINT" => DataType::Custom {
+                        name: "SMALLINT".to_string(),
+                    },
+                    "UTINYINT" => DataType::Custom {
+                        name: "TINYINT".to_string(),
+                    },
+                    "TIMESTAMPNTZ" | "TIMESTAMP_NTZ" => DataType::Custom {
+                        name: precision.map_or_else(
+                            || "DATETIME2".to_string(),
+                            |p| format!("DATETIME2({p})"),
+                        ),
+                    },
                     _ => dt,
                 }
             }

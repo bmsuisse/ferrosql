@@ -3,7 +3,10 @@
 
 use super::DialectType;
 use crate::error::Result;
-use crate::expressions::{Cast, DataType, Expression, Function, Literal, UnaryFunc, Var};
+use crate::expressions::{
+    Cast, DataType, Expression, Function, IntervalUnitSpec, Literal, UnaryFunc, UnaryOp,
+    Var,
+};
 
 fn is_tsql(dialect: DialectType) -> bool {
     matches!(dialect, DialectType::TSQL | DialectType::Fabric)
@@ -181,14 +184,14 @@ fn parsename(f: &Function) -> Option<Expression> {
     let (false, part) = numeric(part)? else {
         return None;
     };
-    let part: usize = part.parse().ok()?;
-    (count <= 4 && (1..=count).contains(&part)).then(|| {
+    let part: i64 = part.parse().ok()?;
+    (count <= 4).then(|| {
         function(
             "SPLIT_PART",
             vec![
                 this.clone(),
                 Expression::string("."),
-                Expression::number((count + 1 - part) as i64),
+                Expression::number(count as i64 + 1 - part),
             ],
         )
     })
@@ -222,6 +225,9 @@ fn from_tsql(node: Expression, target: DialectType) -> Expression {
                     let this = std::mem::replace(&mut f.args[0], null());
                     f.args[0] = date_part_of(this);
                     Expression::Function(f)
+                }
+                ("DATE_SUB", 2) if target == DialectType::Exasol => {
+                    exasol_date_sub(&f).unwrap_or(Expression::Function(f))
                 }
                 ("PARSENAME", _) if !is_tsql(target) => {
                     parsename(&f).unwrap_or(Expression::Function(f))
@@ -259,6 +265,52 @@ fn to_generic(name: &str, mut f: Box<Function>) -> Expression {
     Expression::Function(f)
 }
 
+const EXASOL_UNITS: &[&str] = &["YEAR", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"];
+
+// py: generators/exasol.py::_add_sql
+fn exasol_date_sub(f: &Function) -> Option<Expression> {
+    let [this, Expression::Interval(interval)] = f.args.as_slice() else {
+        return None;
+    };
+    let Some(IntervalUnitSpec::Simple { unit, .. }) = &interval.unit else {
+        return None;
+    };
+    let unit = format!("{unit:?}").to_ascii_uppercase();
+    EXASOL_UNITS.contains(&unit.as_str()).then_some(())?;
+    Some(function(
+        &format!("ADD_{unit}S"),
+        vec![
+            this.clone(),
+            Expression::Neg(Box::new(UnaryOp::new(interval.this.clone()?))),
+        ],
+    ))
+}
+
+// py: parsers/exasol.py::ExasolParser.FUNCTIONS
+fn exasol_date_function(f: &Function) -> Option<Expression> {
+    let name = f.name.to_ascii_uppercase();
+    let [first, second] = f.args.as_slice() else {
+        return None;
+    };
+    let unit = |plural: &str| {
+        EXASOL_UNITS
+            .iter()
+            .find(|unit| plural.strip_suffix('S') == Some(**unit))
+            .copied()
+    };
+    if let Some(unit) = name.strip_prefix("ADD_").and_then(unit) {
+        return Some(function(
+            "DATEADD",
+            vec![var(unit), second.clone(), first.clone()],
+        ));
+    }
+    let unit = name.strip_suffix("_BETWEEN").and_then(unit)?;
+    Some(function(
+        "DATEDIFF",
+        vec![var(unit), second.clone(), first.clone()],
+    ))
+}
+
 // Units accepted by Oracle's and Teradata's `TRUNC` on dates.
 const TRUNC_UNITS: &[(&str, &[&str])] = &[
     ("YEAR", &["YEAR", "YYYY", "YY"]),
@@ -271,12 +323,11 @@ const TRUNC_UNITS: &[(&str, &[&str])] = &[
     ("MINUTE", &["MI"]),
 ];
 
-fn date_trunc(f: &Function) -> Option<Expression> {
-    let this = f.args.first()?;
+fn date_trunc(this: &Expression, unit: Option<&Expression>) -> Option<Expression> {
     if !(is_cast_to(this, "DATE") || is_cast_to(this, "DATETIME2")) {
         return None;
     }
-    let unit = match f.args.get(1) {
+    let unit = match unit {
         Some(unit) => {
             let unit = string_value(unit)?.to_ascii_uppercase();
             TRUNC_UNITS
@@ -304,7 +355,40 @@ fn split_part(this: &Expression, delimiter: &Expression, index: &Expression) -> 
     })
 }
 
+fn is_cast_to_text(expr: &Expression) -> bool {
+    matches!(expr, Expression::Cast(cast) if matches!(cast.to, DataType::Text))
+}
+
+fn unwrap_cast(expr: &mut Expression) {
+    if let Expression::Cast(cast) = expr {
+        *expr = std::mem::replace(&mut cast.this, null());
+    }
+}
+
+// py: generators/tsql.py::TSQLGenerator.create_sql and drop_sql
+fn to_tsql_ddl(node: Expression) -> Expression {
+    match node {
+        Expression::CreateTable(mut table) if table.temporary => {
+            let name = &mut table.name.name.name;
+            if !name.starts_with('#') {
+                name.insert(0, '#');
+            }
+            table.temporary = false;
+            Expression::CreateTable(table)
+        }
+        Expression::DropView(mut view) => {
+            view.name.catalog = None;
+            for name in &mut view.additional_names {
+                name.catalog = None;
+            }
+            Expression::DropView(view)
+        }
+        other => other,
+    }
+}
+
 fn to_tsql(node: Expression, source: DialectType) -> Expression {
+    let node = to_tsql_ddl(node);
     if is_tsql(source) {
         return node;
     }
@@ -312,11 +396,45 @@ fn to_tsql(node: Expression, source: DialectType) -> Expression {
         Expression::Function(f) if f.qualified_name.is_empty() => {
             match (f.name.to_ascii_uppercase().as_str(), f.args.as_slice()) {
                 ("SPLIT_PART", [this, delimiter, index]) => split_part(this, delimiter, index),
-                ("TRUNC", _) if matches!(source, DialectType::Oracle | DialectType::Teradata) => {
-                    date_trunc(f)
+                ("TRUNC", [this, rest @ ..])
+                    if matches!(source, DialectType::Oracle | DialectType::Teradata) =>
+                {
+                    date_trunc(this, rest.first())
                 }
+                ("MAKETIME" | "TIME_FROM_PARTS", [hour, minute, second]) => Some(function(
+                    "TIMEFROMPARTS",
+                    vec![
+                        hour.clone(),
+                        minute.clone(),
+                        second.clone(),
+                        Expression::number(0),
+                        Expression::number(0),
+                    ],
+                )),
+                ("TIMESTAMP_FROM_PARTS", parts @ [_, _, _, _, _, _, ..]) => {
+                    let mut parts = parts[..6].to_vec();
+                    parts.push(Expression::number(0));
+                    Some(function("DATETIMEFROMPARTS", parts))
+                }
+                _ if source == DialectType::Exasol => exasol_date_function(f),
                 _ => None,
             }
+        }
+        Expression::TruncFunc(f)
+            if matches!(source, DialectType::Oracle | DialectType::Teradata) =>
+        {
+            date_trunc(&f.this, f.decimals.as_ref())
+        }
+        // py: generators/tsql.py::TSQLGenerator.left_sql drops the cast its parser adds.
+        Expression::Left(f) if is_cast_to_text(&f.this) => {
+            let mut f = f.clone();
+            unwrap_cast(&mut f.this);
+            Some(Expression::Left(f))
+        }
+        Expression::Right(f) if is_cast_to_text(&f.this) => {
+            let mut f = f.clone();
+            unwrap_cast(&mut f.this);
+            Some(Expression::Right(f))
         }
         Expression::SplitPart(f) => f
             .delimiter

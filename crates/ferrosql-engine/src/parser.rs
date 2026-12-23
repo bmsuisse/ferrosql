@@ -30399,6 +30399,19 @@ impl Parser {
                 None
             };
 
+            if mode.is_none()
+                && matches!(
+                    self.config.dialect,
+                    Some(crate::dialects::DialectType::TSQL | crate::dialects::DialectType::Fabric)
+                )
+                && ["OUT", "OUTPUT", "READONLY"]
+                    .iter()
+                    .any(|text| self.peek_text().eq_ignore_ascii_case(text))
+            {
+                // A mode text without a mode marks the trailing form.
+                mode_text = Some(self.advance_text()?);
+            }
+
             params.push(FunctionParameter {
                 name,
                 data_type,

@@ -2167,23 +2167,7 @@ pub fn eliminate_semi_and_anti_joins(expr: Expression) -> Result<Expression> {
                             };
 
                             let exists = Expression::Exists(Box::new(Exists {
-                                this: Expression::Subquery(Box::new(Subquery {
-                                    this: Expression::Select(Box::new(subquery_select)),
-                                    alias: None,
-                                    column_aliases: vec![],
-                                    alias_explicit_as: false,
-                                    alias_keyword: None,
-                                    order_by: None,
-                                    limit: None,
-                                    offset: None,
-                                    distribute_by: None,
-                                    sort_by: None,
-                                    cluster_by: None,
-                                    lateral: false,
-                                    modifiers_inside: false,
-                                    trailing_comments: vec![],
-                                    inferred_type: None,
-                                })),
+                                this: Expression::Select(Box::new(subquery_select)),
                                 not: false,
                             }));
 
@@ -2207,23 +2191,7 @@ pub fn eliminate_semi_and_anti_joins(expr: Expression) -> Result<Expression> {
 
                             // Use Exists with not: true for NOT EXISTS
                             let not_exists = Expression::Exists(Box::new(Exists {
-                                this: Expression::Subquery(Box::new(Subquery {
-                                    this: Expression::Select(Box::new(subquery_select)),
-                                    alias: None,
-                                    column_aliases: vec![],
-                                    alias_explicit_as: false,
-                                    alias_keyword: None,
-                                    order_by: None,
-                                    limit: None,
-                                    offset: None,
-                                    distribute_by: None,
-                                    sort_by: None,
-                                    cluster_by: None,
-                                    lateral: false,
-                                    modifiers_inside: false,
-                                    trailing_comments: vec![],
-                                    inferred_type: None,
-                                })),
+                                this: Expression::Select(Box::new(subquery_select)),
                                 not: true,
                             }));
 
