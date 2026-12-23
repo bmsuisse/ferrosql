@@ -12,6 +12,7 @@ use crate::expressions::*;
 #[derive(Debug)]
 pub(super) enum Action {
     ToIso8601DuckDB,
+    SubDayDateDelta,
     PostgresDatePartForTsql,
     SnowflakeCurrentToClickHouse,
     ConvertTimezoneToExpr,
@@ -61,6 +62,7 @@ pub(super) fn rewrite(
     let expression = (|| -> Result<Expression> {
         match action {
             Action::ToIso8601DuckDB => rewrite_to_iso8601_duckdb(e, context),
+            Action::SubDayDateDelta => Ok(rewrite_sub_day_date_delta(e, source, target)),
             Action::PostgresDatePartForTsql => rewrite_postgres_date_part_for_tsql(e),
             Action::SnowflakeCurrentToClickHouse => rewrite_snowflake_current_to_clickhouse(e),
             Action::ConvertTimezoneToExpr => {
@@ -2988,6 +2990,130 @@ fn prepare_iso8601_node(expression: Expression) -> Result<Expression> {
             Ok(wrap_cast(cast))
         }
         other => Ok(other),
+    }
+}
+
+/// The operand, amount, unit and direction of `DATE_ADD`/`DATE_SUB` by hours, minutes or seconds,
+/// when a Spark or Hive target spells it differently from the source.
+pub(super) fn sub_day_date_delta(
+    expression: &Expression,
+    source: DialectType,
+    target: DialectType,
+) -> Option<(&Expression, &Expression, IntervalUnit, bool)> {
+    use DialectType::{Databricks, Generic, Hive, Spark};
+    if !matches!(target, Hive | Spark) || matches!(source, Generic | Hive | Spark | Databricks) {
+        return None;
+    }
+    let (this, interval, subtract) = match expression {
+        Expression::Function(f) if f.args.len() == 2 => {
+            let subtract = f.name.eq_ignore_ascii_case("DATE_SUB");
+            if !subtract && !f.name.eq_ignore_ascii_case("DATE_ADD") {
+                return None;
+            }
+            (&f.args[0], &f.args[1], subtract)
+        }
+        _ => return None,
+    };
+    let Expression::Interval(interval) = interval else {
+        return None;
+    };
+    let Some(IntervalUnitSpec::Simple { unit, .. }) = &interval.unit else {
+        return None;
+    };
+    matches!(
+        unit,
+        IntervalUnit::Hour | IntervalUnit::Minute | IntervalUnit::Second
+    )
+    .then_some((this, interval.this.as_ref()?, *unit, subtract))
+}
+
+// py: generators/spark.py::dateadd_sql, generators/hive.py::dateadd_sql
+fn rewrite_sub_day_date_delta(
+    expression: Expression,
+    source: DialectType,
+    target: DialectType,
+) -> Expression {
+    let Some((this, amount, unit, subtract)) = sub_day_date_delta(&expression, source, target)
+    else {
+        return expression;
+    };
+    let (this, amount) = (this.clone(), amount.clone());
+    let call = |name: &str, args| Expression::Function(Box::new(Function::new(name, args)));
+    if target == DialectType::Spark {
+        let unit_name = match unit {
+            IntervalUnit::Hour => "HOUR",
+            IntervalUnit::Minute => "MINUTE",
+            _ => "SECOND",
+        };
+        let amount = match amount {
+            amount if !subtract => amount,
+            amount @ (Expression::Add(_) | Expression::Sub(_)) => {
+                Expression::Neg(Box::new(UnaryOp::new(Expression::Paren(Box::new(Paren {
+                    this: amount,
+                    trailing_comments: Vec::new(),
+                })))))
+            }
+            amount => Expression::Neg(Box::new(UnaryOp::new(amount))),
+        };
+        let unit = Expression::Identifier(Identifier::new(unit_name));
+        return call("TIMESTAMPADD", vec![unit, amount, this]);
+    }
+    hive_interval_delta(this, amount, unit, subtract)
+}
+
+// py: generators/hive.py::HiveGenerator.dateadd_sql
+pub(super) fn hive_interval_delta(
+    this: Expression,
+    amount: Expression,
+    unit: IntervalUnit,
+    subtract: bool,
+) -> Expression {
+    let call = |name: &str, args| Expression::Function(Box::new(Function::new(name, args)));
+    let mut this = cast_expr(
+        this,
+        DataType::Timestamp {
+            precision: None,
+            timezone: false,
+        },
+    );
+    let amount = match amount {
+        Expression::Literal(literal) => match literal.as_ref() {
+            Literal::Number(n) => Expression::string(n),
+            _ => Expression::Literal(literal),
+        },
+        amount => {
+            let tested = match &amount {
+                Expression::Add(_) | Expression::Sub(_) => Expression::Paren(Box::new(Paren {
+                    this: amount.clone(),
+                    trailing_comments: Vec::new(),
+                })),
+                _ => amount.clone(),
+            };
+            let is_null = Expression::IsNull(Box::new(IsNull {
+                this: tested,
+                not: false,
+                postfix_form: false,
+            }));
+            this = call("IF", vec![is_null, Expression::Null(Null), this]);
+            let zero = Expression::Literal(Box::new(Literal::Number("0".to_string())));
+            Expression::Paren(Box::new(Paren {
+                this: call("COALESCE", vec![amount, zero]),
+                trailing_comments: Vec::new(),
+            }))
+        }
+    };
+    let interval = Expression::Interval(Box::new(Interval {
+        this: Some(amount),
+        unit: Some(IntervalUnitSpec::Simple {
+            unit,
+            use_plural: false,
+        }),
+    }));
+    let op = BinaryOp::new(this, interval);
+    if subtract {
+        Expression::Sub(Box::new(op))
+    } else {
+        Expression::Add(Box::new(op))
     }
 }
 

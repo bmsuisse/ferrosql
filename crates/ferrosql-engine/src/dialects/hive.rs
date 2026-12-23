@@ -15,8 +15,8 @@
 use super::{DialectImpl, DialectType};
 use crate::error::Result;
 use crate::expressions::{
-    BinaryOp, CeilFunc, DateTimeField, Expression, ExtractFunc, Function, LikeOp, Literal, Paren,
-    UnaryFunc, VarArgFunc,
+    BinaryOp, Cast, CeilFunc, CurrentTimestamp, DataType, DateTimeField, Expression, ExtractFunc,
+    Function, LikeOp, Literal, Paren, UnaryFunc, VarArgFunc,
 };
 #[cfg(feature = "generate")]
 use crate::generator::GeneratorConfig;
@@ -172,6 +172,10 @@ impl DialectImpl for HiveDialect {
 #[cfg(feature = "transpile")]
 impl HiveDialect {
     fn transform_function(&self, f: Function) -> Result<Expression> {
+        let f = match family_function(f, DialectType::Hive) {
+            Ok(rewritten) => return Ok(rewritten),
+            Err(f) => f,
+        };
         let name_upper = f.name.to_uppercase();
         match name_upper.as_str() {
             // LOG(x) -> LN(x) in Hive (single-arg LOG is natural log)
@@ -611,6 +615,125 @@ impl HiveDialect {
             _ => Ok(Expression::AggregateFunction(f)),
         }
     }
+}
+
+/// Spellings sqlglot's generic dialect uses for calls read from Hive, Spark or Databricks.
+// py: generator.py::Generator (function_fallback_sql)
+pub(super) fn generic_spelling(expression: Expression) -> Expression {
+    let mut f = match expression {
+        Expression::Function(f) => f,
+        Expression::StrPosition(position) => {
+            let position = *position;
+            if position.occurrence.is_some() {
+                return Expression::StrPosition(Box::new(position));
+            }
+            let args = [Some(position.this), position.substr, position.position]
+                .into_iter()
+                .flatten()
+                .map(|arg| *arg)
+                .collect();
+            return Expression::Function(Box::new(Function::new("STR_POSITION".to_string(), args)));
+        }
+        other => return other,
+    };
+    if !f.quoted && f.qualified_name.is_empty() {
+        let name = f.name.to_ascii_uppercase();
+        match (name.as_str(), f.args.len()) {
+            ("SLICE", _) => f.name = "ARRAY_SLICE".to_string(),
+            ("STRPOS", 2..) => f.name = "STR_POSITION".to_string(),
+            ("LOCATE", 2..) => {
+                f.name = "STR_POSITION".to_string();
+                f.args.swap(0, 1);
+            }
+            ("GET_JSON_OBJECT", 2) => f.name = "JSON_EXTRACT_SCALAR".to_string(),
+            ("JSON_OBJECT_KEYS", 1) => f.name = "JSON_KEYS".to_string(),
+            _ => {}
+        }
+    }
+    Expression::Function(f)
+}
+
+/// Calls that Hive, Spark and Databricks all print differently. `Err` returns the call untouched.
+// py: parsers/spark2.py::build_as_cast, generators/hive.py::HiveGenerator
+pub(super) fn family_function(
+    mut f: Function,
+    dialect: DialectType,
+) -> std::result::Result<Expression, Function> {
+    if f.quoted || !f.qualified_name.is_empty() {
+        return Err(f);
+    }
+    let name = f.name.to_ascii_uppercase();
+    let number = |n: &str| Expression::Literal(Box::new(Literal::Number(n.to_string())));
+    let cast_to = match name.as_str() {
+        "BIGINT" => Some(DataType::BigInt { length: None }),
+        "BOOLEAN" => Some(DataType::Boolean),
+        "DATE" => Some(DataType::Date),
+        "DOUBLE" => Some(DataType::Double {
+            precision: None,
+            scale: None,
+        }),
+        "FLOAT" => Some(DataType::Float {
+            precision: None,
+            scale: None,
+            real_spelling: false,
+        }),
+        "INT" => Some(DataType::Int {
+            length: None,
+            integer_spelling: false,
+        }),
+        "STRING" => Some(DataType::Text),
+        // Hive itself keeps TIMESTAMP(x) as a call.
+        "TIMESTAMP" if dialect != DialectType::Hive => Some(DataType::Timestamp {
+            precision: None,
+            timezone: false,
+        }),
+        "TIMESTAMP_LTZ" | "TIMESTAMP_NTZ" => Some(DataType::Custom { name: name.clone() }),
+        _ => None,
+    };
+    if let (Some(to), [_], false) = (cast_to, f.args.as_slice(), f.distinct) {
+        return Ok(Expression::Cast(Box::new(Cast {
+            this: f.args.remove(0),
+            to,
+            trailing_comments: f.trailing_comments,
+            double_colon_syntax: false,
+            format: None,
+            default: None,
+            inferred_type: None,
+        })));
+    }
+    match (name.as_str(), f.args.len()) {
+        ("APPROX_PERCENTILE", _) => f.name = "PERCENTILE_APPROX".to_string(),
+        ("SHA1", 1) => f.name = "SHA".to_string(),
+        ("CHARACTERS", 1) => f.name = "LENGTH".to_string(),
+        // py: parsers/spark2.py TRUNC units are upper-cased
+        ("TRUNC", 2) => match &mut f.args[1] {
+            Expression::Literal(literal) => match literal.as_mut() {
+                Literal::String(unit) => unit.make_ascii_uppercase(),
+                _ => return Err(f),
+            },
+            _ => return Err(f),
+        },
+        ("SPACE", 1) => {
+            f.name = "REPEAT".to_string();
+            f.args.insert(0, Expression::string(" "));
+        }
+        ("LOG2", 1) => {
+            f.name = "LOG".to_string();
+            f.args.insert(0, number("2"));
+        }
+        ("LOG10", 1) => {
+            f.name = "LOG".to_string();
+            f.args.insert(0, number("10"));
+        }
+        ("UNIX_TIMESTAMP", 0) => f.args.push(Expression::CurrentTimestamp(CurrentTimestamp {
+            precision: None,
+            sysdate: false,
+        })),
+        ("SESSION_USER" | "LOCALTIMESTAMP", 0) => f.no_parens = true,
+        ("CURRENT_CATALOG", 0) if dialect != DialectType::Databricks => f.no_parens = true,
+        _ => return Err(f),
+    }
+    Ok(Expression::Function(Box::new(f)))
 }
 
 /// Convert an expression (string literal or identifier) to a DateTimeField for Hive

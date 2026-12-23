@@ -8409,7 +8409,38 @@ impl Parser {
             nesting_group += 1;
         }
 
+        self.add_join_on_true(&mut joins);
         Ok(joins)
+    }
+
+    // py: parser.py::Parser._parse_join (ADD_JOIN_ON_TRUE)
+    fn add_join_on_true(&self, joins: &mut [Join]) {
+        use crate::dialects::DialectType;
+        if !matches!(
+            self.config.dialect,
+            Some(
+                DialectType::Hive
+                    | DialectType::Spark
+                    | DialectType::Databricks
+                    | DialectType::SQLite
+            )
+        ) {
+            return;
+        }
+        for join in joins.iter_mut().filter(|join| {
+            join.on.is_none()
+                && join.using.is_empty()
+                && matches!(
+                    join.kind,
+                    JoinKind::Inner
+                        | JoinKind::Left
+                        | JoinKind::Right
+                        | JoinKind::Full
+                        | JoinKind::Outer
+                )
+        }) {
+            join.on = Some(Expression::Boolean(BooleanLiteral { value: true }));
+        }
     }
 
     /// Check if the current token starts a JOIN clause
@@ -16477,10 +16508,22 @@ impl Parser {
                 table_properties.push(options_property);
             }
         } else if self.match_identifier("OPTIONS") {
-            let options = self.parse_options_list()?;
-            table_properties.push(Expression::Properties(Box::new(Properties {
-                expressions: options,
-            })));
+            if matches!(
+                self.config.dialect,
+                Some(
+                    crate::dialects::DialectType::Hive
+                        | crate::dialects::DialectType::Spark
+                        | crate::dialects::DialectType::Databricks
+                )
+            ) {
+                let sql = format!("OPTIONS {}", self.parse_hive_options_list()?);
+                table_properties.push(Expression::Raw(Raw { sql }));
+            } else {
+                let options = self.parse_options_list()?;
+                table_properties.push(Expression::Properties(Box::new(Properties {
+                    expressions: options,
+                })));
+            }
         }
 
         // Doris/StarRocks: PROPERTIES ('key'='value', ...) - comes after column definitions
@@ -19773,6 +19816,14 @@ impl Parser {
                     break;
                 };
                 // Create FileFormatProperty WITHOUT hive_format to signal USING syntax
+                // py: generators/spark2.py::fileformatproperty_sql
+                let format = match format {
+                    Expression::Identifier(mut name) if !name.quoted => {
+                        name.name.make_ascii_uppercase();
+                        Expression::Identifier(name)
+                    }
+                    other => other,
+                };
                 properties.push(Expression::FileFormatProperty(Box::new(
                     FileFormatProperty {
                         this: Some(Box::new(format)),
@@ -23937,6 +23988,9 @@ impl Parser {
             let target = self.parse_table_ref()?;
             Ok(AlterTableAction::SwapWith(target))
         } else if self.match_token(TokenType::Set) {
+            if let Some(sql) = self.parse_hive_alter_set()? {
+                return Ok(AlterTableAction::Raw { sql });
+            }
             // TSQL: ALTER TABLE t SET (SYSTEM_VERSIONING=ON, DATA_DELETION=ON, ...)
             if self.check(TokenType::LParen) {
                 self.skip(); // consume (
@@ -31666,6 +31720,78 @@ impl Parser {
         })))
     }
 
+    // py: generators/hive.py::HiveGenerator.alterset_sql
+    fn parse_hive_alter_set(&mut self) -> Result<Option<String>> {
+        use crate::dialects::DialectType;
+        if !matches!(
+            self.config.dialect,
+            Some(DialectType::Hive | DialectType::Spark | DialectType::Databricks)
+        ) {
+            return Ok(None);
+        }
+        if self.match_identifier("TBLPROPERTIES") {
+            let list = self.parse_hive_property_list("=")?;
+            Ok(Some(format!("SET TBLPROPERTIES {list}")))
+        } else if self.match_identifier("SERDEPROPERTIES") {
+            let list = self.parse_hive_property_list("=")?;
+            Ok(Some(format!("SET SERDEPROPERTIES {list}")))
+        } else if self.match_identifier("TAGS") {
+            let list = self.parse_hive_property_list(" = ")?;
+            Ok(Some(format!("SET TAGS {list}")))
+        } else if self.match_identifier("SERDE") {
+            let class = self.parse_hive_property_token()?;
+            let mut sql = format!("SET SERDE {class}");
+            if self.match_token(TokenType::With) {
+                if !self.match_identifier("SERDEPROPERTIES") {
+                    return Err(self.parse_error("Expected SERDEPROPERTIES after WITH"));
+                }
+                let list = self.parse_hive_property_list("=")?;
+                sql.push_str(&format!(" WITH SERDEPROPERTIES {list}"));
+            }
+            Ok(Some(sql))
+        } else {
+            Ok(None)
+        }
+    }
+
+    // py: generators/spark2.py::optionsproperty_sql (keys are quoted, `=` is optional)
+    fn parse_hive_options_list(&mut self) -> Result<String> {
+        self.expect(TokenType::LParen)?;
+        let mut options = Vec::new();
+        loop {
+            let key = self.advance()?.text.replace('\'', "\\'");
+            self.match_token(TokenType::Eq);
+            let value = self.parse_hive_property_token()?;
+            options.push(format!("'{key}'={value}"));
+            if !self.match_token(TokenType::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenType::RParen)?;
+        Ok(format!("({})", options.join(", ")))
+    }
+
+    fn parse_hive_property_token(&mut self) -> Result<String> {
+        let token = self.advance()?;
+        Ok(self.raw_sql_token_text(&token))
+    }
+
+    fn parse_hive_property_list(&mut self, eq: &str) -> Result<String> {
+        self.expect(TokenType::LParen)?;
+        let mut properties = Vec::new();
+        loop {
+            let key = self.parse_hive_property_token()?;
+            self.expect(TokenType::Eq)?;
+            let value = self.parse_hive_property_token()?;
+            properties.push(format!("{key}{eq}{value}"));
+            if !self.match_token(TokenType::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenType::RParen)?;
+        Ok(format!("({})", properties.join(", ")))
+    }
+
     /// Parse TBLPROPERTIES key-value list: ('key1'='value1', 'key2'='value2', ...)
     fn parse_tblproperties_key_value_list(&mut self) -> Result<Vec<(String, String)>> {
         self.expect(TokenType::LParen)?;
@@ -37262,7 +37388,10 @@ impl Parser {
                         scale: None,
                         real_spelling: false,
                     },
-                    "DECIMAL" => decimal_literal_type(num_part)?,
+                    "DECIMAL" => decimal_literal_type(
+                        num_part,
+                        self.config.dialect == Some(crate::dialects::DialectType::Hive),
+                    )?,
                     _ => crate::expressions::DataType::Custom {
                         name: type_name.to_string(),
                     },
@@ -43175,7 +43304,19 @@ impl Parser {
             // Not when followed by comma or rparen — then DISTINCT is used as an identifier value
             self.skip(); // consume DISTINCT
             (self.parse_function_arguments_for(Some(name))?, true)
-        } else if is_known_agg && self.match_token(TokenType::All) {
+        } else if (is_known_agg
+            || matches!(
+                self.config.dialect,
+                Some(
+                    crate::dialects::DialectType::Hive
+                        | crate::dialects::DialectType::Spark
+                        | crate::dialects::DialectType::Databricks
+                )
+            ) && self.check(TokenType::All)
+                && !self.check_next(TokenType::Comma)
+                && !self.check_next(TokenType::RParen))
+            && self.match_token(TokenType::All)
+        {
             // ALL is the default quantifier, just consume it
             (self.parse_function_arguments_for(Some(name))?, false)
         } else {
@@ -44045,7 +44186,10 @@ impl Parser {
                         scale: None,
                         real_spelling: false,
                     },
-                    "DECIMAL" => decimal_literal_type(num_part)?,
+                    "DECIMAL" => decimal_literal_type(
+                        num_part,
+                        self.config.dialect == Some(crate::dialects::DialectType::Hive),
+                    )?,
                     _ => crate::expressions::DataType::Custom {
                         name: type_name.to_string(),
                     },
@@ -60522,7 +60666,10 @@ impl Parser {
                         scale: None,
                         real_spelling: false,
                     },
-                    "DECIMAL" => decimal_literal_type(num_part)?,
+                    "DECIMAL" => decimal_literal_type(
+                        num_part,
+                        self.config.dialect == Some(crate::dialects::DialectType::Hive),
+                    )?,
                     _ => crate::expressions::DataType::Custom {
                         name: type_name.to_string(),
                     },
@@ -73679,7 +73826,7 @@ fn factorial(expr: Expression) -> Expression {
 
 // HiveDecimal stores no fractional trailing zeroes; a bare DECIMAL would default
 // to scale zero and truncate a BD literal with a fractional value.
-fn decimal_literal_type(text: &str) -> Result<DataType> {
+fn decimal_literal_type(text: &str, normalize: bool) -> Result<DataType> {
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let exponent: i32 = exponent
         .parse()
@@ -73688,21 +73835,21 @@ fn decimal_literal_type(text: &str) -> Result<DataType> {
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let digits = format!("{whole}{fraction}");
     let significant = digits.trim_start_matches('0');
-    if significant.is_empty() {
-        return Ok(DataType::Decimal {
-            precision: Some(1),
-            scale: Some(0),
-        });
-    }
     let mut scale = (fraction.len() as i64)
         .checked_sub(i64::from(exponent))
         .ok_or_else(|| Error::unsupported("Decimal literal exponent", "parser"))?;
-    let fractional_zeroes = significant.len() - significant.trim_end_matches('0').len();
-    let removed = fractional_zeroes.min(scale.max(0) as usize);
-    scale -= removed as i64;
-    let precision = ((significant.len() - removed) as i64 - scale.min(0))
-        .max(scale)
-        .max(1);
+    let mut length = significant.len().max(1) as i64;
+    // py: parsers/hive.py::HiveParser.build_cast (only Hive normalizes)
+    if normalize {
+        if significant.is_empty() {
+            (length, scale) = (1, 0);
+        } else {
+            let zeroes = significant.len() - significant.trim_end_matches('0').len();
+            let removed = zeroes.min(scale.max(0) as usize) as i64;
+            (length, scale) = (length - removed, scale - removed);
+        }
+    }
+    let precision = (length - scale.min(0)).max(scale).max(1);
     if precision > 38 {
         return Err(Error::unsupported(
             "Decimal literal precision exceeds 38",

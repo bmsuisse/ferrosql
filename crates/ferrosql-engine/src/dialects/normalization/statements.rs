@@ -445,7 +445,19 @@ pub(super) fn normalize_root(expression: Expression, context: &NormalizationCont
                             span: None,
                         })];
                         new_select.from = Some(crate::expressions::From {
-                            expressions: vec![values_subquery],
+                            // Hive dialects take the VALUES clause as the source itself.
+                            expressions: vec![if matches!(
+                                target,
+                                DialectType::Hive | DialectType::Spark | DialectType::Databricks
+                            ) {
+                                let mut values = vals.clone();
+                                values
+                                    .alias
+                                    .get_or_insert_with(|| Identifier::new("_values"));
+                                Expression::Values(values)
+                            } else {
+                                values_subquery
+                            }],
                         });
                         cte.this = Expression::Select(Box::new(new_select));
                     }

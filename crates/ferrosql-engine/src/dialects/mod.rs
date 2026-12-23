@@ -4197,6 +4197,17 @@ impl Dialect {
                     ),
                 )?;
 
+                #[cfg(feature = "dialect-hive")]
+                let normalized = if matches!(
+                    self.dialect_type,
+                    DialectType::Hive | DialectType::Spark | DialectType::Databricks
+                ) && target == DialectType::Generic
+                {
+                    transform_recursive(normalized, &|e| Ok(hive::generic_spelling(e)))?
+                } else {
+                    normalized
+                };
+
                 let normalized = if matches!(target, DialectType::TSQL | DialectType::Fabric) {
                     Self::normalize_tsql_fetch_overlaps_date_bin(normalized)?
                 } else {

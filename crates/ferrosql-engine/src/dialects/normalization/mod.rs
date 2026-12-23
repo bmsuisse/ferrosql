@@ -1696,6 +1696,9 @@ pub(super) fn normalize(
             );
 
             match &e {
+                _ if temporal::sub_day_date_delta(&e, source, target).is_some() => {
+                    Action::Temporal(temporal::Action::SubDayDateDelta)
+                }
                 Expression::Subquery(subquery)
                     if matches!(target, DialectType::TSQL | DialectType::Fabric)
                         && subquery.alias.is_some()
@@ -2519,14 +2522,14 @@ pub(super) fn normalize(
                         || matches!(&wg.this, Expression::StringAgg(_))
                     {
                         Action::Aggregates(aggregates::Action::StringAggConvert)
-                    } else if matches!(
+                    } else if (matches!(
                         target,
                         DialectType::Presto
                             | DialectType::Trino
                             | DialectType::Athena
                             | DialectType::Spark
-                            | DialectType::Databricks
-                    ) && (matches!(&wg.this, Expression::Function(f) if f.name.eq_ignore_ascii_case("PERCENTILE_CONT") || f.name.eq_ignore_ascii_case("PERCENTILE_DISC"))
+                    ) || target == DialectType::Databricks && source == DialectType::Spark)
+                        && (matches!(&wg.this, Expression::Function(f) if f.name.eq_ignore_ascii_case("PERCENTILE_CONT") || f.name.eq_ignore_ascii_case("PERCENTILE_DISC"))
                         || matches!(&wg.this, Expression::AggregateFunction(af) if af.name.eq_ignore_ascii_case("PERCENTILE_CONT") || af.name.eq_ignore_ascii_case("PERCENTILE_DISC"))
                         || matches!(&wg.this, Expression::PercentileCont(_)))
                     {
@@ -3367,10 +3370,12 @@ pub(super) fn normalize(
                 }
                 // DAY_OF_WEEK -> dialect-specific
                 Expression::DayOfWeek(_)
-                    if matches!(
-                        target,
-                        DialectType::DuckDB | DialectType::Spark | DialectType::Databricks
-                    ) =>
+                    if matches!(target, DialectType::DuckDB)
+                        || matches!(target, DialectType::Spark | DialectType::Databricks)
+                            && !matches!(
+                                source,
+                                DialectType::Hive | DialectType::Spark | DialectType::Databricks
+                            ) =>
                 {
                     Action::Temporal(temporal::Action::DayOfWeekConvert)
                 }
