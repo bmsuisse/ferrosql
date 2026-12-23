@@ -1,0 +1,842 @@
+//! Expression operations, port of `Expression` in `sqlglot/expressions/core.py`.
+
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use super::{
+    Args, Ast, DType, Kind, Meta, Node, NodeId, UNABBREVIATED_UNIT_NAME, Value, Walk, is_space,
+};
+
+const SQLGLOT_META: &str = "sqlglot.meta";
+const POSITION_META_KEYS: [&str; 4] = ["line", "col", "start", "end"];
+
+impl Ast {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `kind()`: a detached node without args.
+    fn push(&mut self, kind: Kind) -> NodeId {
+        let id = NodeId(self.nodes.len() as u32);
+        self.nodes.push(Node {
+            kind,
+            args: Args::default(),
+            parent: None,
+            arg_key: None,
+            index: None,
+            comments: Vec::new(),
+            dtype: None,
+            meta: Meta::default(),
+            hash: Cell::new(None),
+        });
+        id
+    }
+
+    /// `kind(**args)`, including the unit normalisation of `TimeUnit` and `DateTrunc`.
+    // py: expressions/core.py::Expression.__init__
+    pub fn create(
+        &mut self,
+        kind: Kind,
+        args: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> NodeId {
+        let id = self.push(kind);
+        for (key, value) in args {
+            self[id].args.insert(key, value);
+        }
+        if kind.is_subclass(Kind::DateTrunc) {
+            self.init_date_trunc(id);
+        }
+        if !kind.info().is_primitive {
+            let args = std::mem::take(&mut self[id].args);
+            for (key, value) in &args.0 {
+                self.set_parent(id, key, value, None);
+            }
+            self[id].args = args;
+        }
+        if kind.is_subclass(Kind::TimeUnit) {
+            self.init_time_unit(id);
+        }
+        id
+    }
+
+    // py: expressions/core.py::TimeUnit.__init__
+    fn init_time_unit(&mut self, id: NodeId) {
+        let Some(unit) = self.child(id, "unit") else {
+            return;
+        };
+        let kind = self[unit].kind;
+        if matches!(kind, Kind::Column | Kind::Literal | Kind::Var) && !self.is_qualified(unit) {
+            let name = self.name(unit);
+            let name = unabbreviate(name).unwrap_or(name).to_uppercase();
+            let var = self.create(Kind::Var, [("this", name.into())]);
+            self[id].args.insert("unit", var);
+            self.set_parent(id, "unit", &var.into(), None);
+        } else if kind == Kind::Week {
+            let name = self.child(unit, "this").map_or("", |this| self.name(this));
+            let name = name.to_uppercase();
+            let var = self.create(Kind::Var, [("this", name.into())]);
+            self.set(unit, "this", var);
+        }
+    }
+
+    // py: expressions/temporal.py::DateTrunc.__init__
+    fn init_date_trunc(&mut self, id: NodeId) {
+        let args = &self[id].args;
+        let keep = args.contains_key("unabbreviate") && !args.get("unabbreviate").truthy();
+        self[id].args.remove("unabbreviate");
+        let Some(unit) = self.child(id, "unit") else {
+            return;
+        };
+        if self.is_any(unit, &[Kind::Column, Kind::Literal, Kind::Var]) && !self.is_qualified(unit)
+        {
+            let mut name = self.name(unit).to_uppercase();
+            if !keep && let Some(full) = unabbreviate(&name) {
+                name = full.to_owned();
+            }
+            let args = [("this", name.into()), ("is_string", true.into())];
+            let literal = self.create(Kind::Literal, args);
+            self[id].args.insert("unit", literal);
+        }
+    }
+
+    /// `isinstance(self, Column) and len(self.parts) != 1`.
+    fn is_qualified(&self, id: NodeId) -> bool {
+        let is_part = |key: &&str| self.get(id, key).truthy();
+        self.is(id, Kind::Column)
+            && ["catalog", "db", "table", "this"]
+                .iter()
+                .filter(|key| is_part(key))
+                .count()
+                != 1
+    }
+
+    /// Builds a function from positional arguments.
+    // py: expressions/core.py::Func.from_arg_list
+    pub fn from_arg_list(&mut self, kind: Kind, mut args: Vec<Value>) -> NodeId {
+        let info = kind.info();
+        let keys = info.arg_types.iter().map(|(key, _)| *key);
+        if !info.is_var_len_args {
+            return self.create(kind, keys.zip(args));
+        }
+        let fixed = keys.take_while(|key| *key != info.var_len_arg_key);
+        let split = fixed.clone().count().min(args.len());
+        let rest = Value::List(args.split_off(split));
+        self.create(kind, fixed.zip(args).chain([(info.var_len_arg_key, rest)]))
+    }
+
+    /// `isinstance(self, kind)`.
+    pub fn is(&self, id: NodeId, kind: Kind) -> bool {
+        self[id].kind.is_subclass(kind)
+    }
+
+    /// `isinstance(self, tuple(kinds))`.
+    pub fn is_any(&self, id: NodeId, kinds: &[Kind]) -> bool {
+        kinds.iter().any(|kind| self.is(id, *kind))
+    }
+
+    /// `self.args.get(key)`: an absent arg reads as [`Value::None`].
+    pub fn get(&self, id: NodeId, key: &str) -> &Value {
+        self[id].args.get(key)
+    }
+
+    /// `self.args.get(key)` when it is an expression.
+    pub fn child(&self, id: NodeId, key: &str) -> Option<NodeId> {
+        self.get(id, key).as_node()
+    }
+
+    // py: expressions/core.py::Expression.this
+    pub fn this(&self, id: NodeId) -> &Value {
+        self.get(id, "this")
+    }
+
+    // py: expressions/core.py::Expression.expression
+    pub fn expression(&self, id: NodeId) -> &Value {
+        self.get(id, "expression")
+    }
+
+    // py: expressions/core.py::Expression.expressions
+    pub fn expressions(&self, id: NodeId) -> &[Value] {
+        self.get(id, "expressions").items()
+    }
+
+    // py: expressions/core.py::Expression.text
+    pub fn text(&self, id: NodeId, key: &str) -> &str {
+        match self.get(id, key) {
+            Value::Str(text) => text,
+            Value::Node(field)
+                if self.is_any(*field, &[Kind::Identifier, Kind::Literal, Kind::Var]) =>
+            {
+                self.this(*field).as_str().unwrap_or("")
+            }
+            Value::Node(field) if self.is_any(*field, &[Kind::Star, Kind::Null]) => {
+                self.name(*field)
+            }
+            _ => "",
+        }
+    }
+
+    /// Dispatches over every override of `name`.
+    // py: expressions/core.py::Expression.name
+    pub fn name(&self, mut id: NodeId) -> &str {
+        loop {
+            let this = self.this(id);
+            let next = match self[id].kind.info().name_owner {
+                Kind::Null => return "NULL",
+                Kind::Star => return "*",
+                Kind::Placeholder => {
+                    let text = self.text(id, "this");
+                    return if text.is_empty() { "?" } else { text };
+                }
+                Kind::Anonymous if this.as_str().is_some() => return this.as_str().unwrap_or(""),
+                Kind::Table
+                    if this.as_node().is_some_and(|this| {
+                        self.is(this, Kind::Func) && !self.is(this, Kind::DynamicIdentifier)
+                    }) =>
+                {
+                    return "";
+                }
+                Kind::Dot => self.expression(id),
+                Kind::Expression | Kind::Expr => return self.text(id, "this"),
+                _ => this,
+            };
+            match next.as_node() {
+                Some(next) => id = next,
+                None => return "",
+            }
+        }
+    }
+
+    // py: expressions/core.py::Expression.alias
+    pub fn alias(&self, id: NodeId) -> &str {
+        match self.child(id, "alias") {
+            Some(alias) => self.name(alias),
+            None => self.text(id, "alias"),
+        }
+    }
+
+    // py: expressions/core.py::Expression.alias_column_names
+    pub fn alias_column_names(&self, id: NodeId) -> Vec<&str> {
+        let alias = self.child(id, "alias");
+        let columns = alias.map_or(&[][..], |alias| self.get(alias, "columns").items());
+        let columns = columns.iter().filter_map(Value::as_node);
+        columns.map(|column| self.name(column)).collect()
+    }
+
+    // py: expressions/core.py::Expression.alias_or_name
+    pub fn alias_or_name(&self, mut id: NodeId) -> &str {
+        while matches!(
+            self[id].kind.info().alias_or_name_owner,
+            Kind::From | Kind::Join
+        ) {
+            match self.child(id, "this") {
+                Some(this) => id = this,
+                None => return "",
+            }
+        }
+        match self.alias(id) {
+            "" => self.name(id),
+            alias => alias,
+        }
+    }
+
+    /// Dispatches over every override of `output_name`.
+    // py: expressions/core.py::Expression.output_name
+    pub fn output_name(&self, mut id: NodeId) -> &str {
+        loop {
+            let expressions = self.expressions(id);
+            let next = match self[id].kind.info().output_name_owner {
+                Kind::Expression | Kind::Expr => return "",
+                Kind::Alias | Kind::Subquery => return self.alias(id),
+                Kind::Agg | Kind::Paren => {
+                    return self.child(id, "this").map_or("", |this| self.name(this));
+                }
+                Kind::JSONPath => {
+                    let last = expressions.last().and_then(Value::as_node);
+                    return last.and_then(|last| self.this(last).as_str()).unwrap_or("");
+                }
+                Kind::Bracket if expressions.len() == 1 => &expressions[0],
+                Kind::Bracket => return "",
+                Kind::JSONExtract if !expressions.is_empty() => return "",
+                Kind::JSONExtract | Kind::JSONExtractScalar => self.expression(id),
+                Kind::FormatPhrase | Kind::TeradataConversion | Kind::TeradataTitle => {
+                    self.this(id)
+                }
+                _ => return self.name(id),
+            };
+            match next.as_node() {
+                Some(next) => id = next,
+                None => return "",
+            }
+        }
+    }
+
+    // py: expressions/core.py::Expression.is_string
+    pub fn is_string(&self, id: NodeId) -> bool {
+        self.is(id, Kind::Literal) && self.get(id, "is_string").truthy()
+    }
+
+    /// The literal below any number of `Neg`s, if it is numeric.
+    fn number_literal(&self, mut id: NodeId) -> Option<NodeId> {
+        while self.is(id, Kind::Neg) {
+            id = self.child(id, "this")?;
+        }
+        (self.is(id, Kind::Literal) && !self.is_string(id)).then_some(id)
+    }
+
+    // py: expressions/core.py::Expression.is_number
+    pub fn is_number(&self, id: NodeId) -> bool {
+        self.number_literal(id).is_some()
+    }
+
+    // py: expressions/core.py::Expression.is_int
+    pub fn is_int(&self, id: NodeId) -> bool {
+        let literal = self.number_literal(id);
+        literal.is_some_and(|literal| match self.this(literal) {
+            Value::Str(text) => is_int_literal(text),
+            value => matches!(value, Value::Int(_) | Value::Bool(_)),
+        })
+    }
+
+    /// Dispatches over every override of `is_star`.
+    // py: expressions/core.py::Expression.is_star
+    pub fn is_star(&self, id: NodeId) -> bool {
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            let this = self.child(id, "this");
+            match self[id].kind.info().is_star_owner {
+                Kind::Dot => stack.extend(self.child(id, "expression")),
+                Kind::Select => {
+                    stack.extend(self.expressions(id).iter().filter_map(Value::as_node));
+                }
+                Kind::SetOperation => {
+                    stack.extend(this);
+                    stack.extend(self.child(id, "expression"));
+                }
+                Kind::Subquery => stack.extend(this),
+                _ => {
+                    if self.is(id, Kind::Star)
+                        || (self.is(id, Kind::Column)
+                            && this.is_some_and(|this| self.is(this, Kind::Star)))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `self.type`, which data types and casts compute; `Node::dtype` is the raw `_type`.
+    // py: expressions/core.py::Expression.type
+    pub fn type_of(&self, id: NodeId) -> Option<NodeId> {
+        let info = self[id].kind.info();
+        if info.is_data_type {
+            return Some(id);
+        }
+        let to = || info.is_cast.then(|| self.child(id, "to")).flatten();
+        self[id].dtype.or_else(to)
+    }
+
+    /// `self.is_type(*dtypes)` for plain `DType` members.
+    // py: expressions/datatypes.py::DataType.is_type
+    pub fn is_type(&self, id: NodeId, dtypes: &[DType]) -> bool {
+        let mut data_type = id;
+        while !self[data_type].kind.info().is_data_type {
+            let next = match self[data_type].kind.info().is_cast {
+                true => self.child(data_type, "to"),
+                false => self[data_type].dtype,
+            };
+            match next {
+                Some(next) => data_type = next,
+                None => return false,
+            }
+        }
+        let this = self.this(data_type).as_dtype();
+        // USERDEFINED types compare structurally, against a DataType that has no other args
+        let is_bare = || {
+            let mut args = self[data_type].args.iter();
+            self[data_type].kind == Kind::DataType
+                && args.all(|(key, value)| {
+                    key == "this"
+                        || matches!(value, Value::None | Value::Bool(false))
+                        || matches!(value, Value::List(items) if items.is_empty())
+                })
+        };
+        dtypes
+            .iter()
+            .any(|dtype| this == Some(*dtype) && (*dtype != DType::USERDEFINED || is_bare()))
+    }
+
+    // py: expressions/core.py::Expression.is_leaf
+    pub fn is_leaf(&self, id: NodeId) -> bool {
+        !self[id]
+            .args
+            .iter()
+            .any(|(_, value)| matches!(value, Value::Node(_) | Value::List(_)) && value.truthy())
+    }
+
+    // py: expressions/core.py::Expression.unnest
+    // py: expressions/query.py::Subquery.unnest
+    pub fn unnest(&self, mut id: NodeId) -> NodeId {
+        let is_subquery = self.is(id, Kind::Subquery);
+        while if is_subquery {
+            self.is(id, Kind::Subquery)
+        } else {
+            self[id].kind == Kind::Paren
+        } {
+            match self.child(id, "this") {
+                Some(this) => id = this,
+                None => break,
+            }
+        }
+        id
+    }
+
+    // py: expressions/core.py::Expression.unalias
+    pub fn unalias(&self, id: NodeId) -> NodeId {
+        let this = self.child(id, "this");
+        this.filter(|_| self.is(id, Kind::Alias)).unwrap_or(id)
+    }
+
+    // py: expressions/core.py::Expression.unnest_operands
+    pub fn unnest_operands(&self, id: NodeId) -> Vec<NodeId> {
+        self.iter_expressions(id)
+            .map(|arg| self.unnest(arg))
+            .collect()
+    }
+
+    /// Deep copy into the same arena; the result is detached.
+    // py: expressions/core.py::Expression.__deepcopy__
+    pub fn copy(&mut self, id: NodeId) -> NodeId {
+        let root = self.push(self[id].kind);
+        let mut stack = vec![(id, root)];
+
+        while let Some((node, copy)) = stack.pop() {
+            self[copy].comments = self[node].comments.clone();
+            self[copy].dtype = self[node]
+                .dtype
+                .map(|dtype| self.copy_later(dtype, &mut stack));
+            let mut meta = self[node].meta.clone();
+            for (_, value) in &mut meta.0 {
+                self.copy_nodes(value, &mut stack);
+            }
+            self[copy].meta = meta;
+            let hash = self[node].hash.get();
+            self[copy].hash.set(hash);
+
+            for (key, value) in self[node].args.clone().0 {
+                match value {
+                    Value::Node(child) => {
+                        let child = self.copy_later(child, &mut stack);
+                        self.set(copy, key, child);
+                    }
+                    Value::List(values) => {
+                        self[copy].args.insert(key, Value::List(Vec::new()));
+                        for value in values {
+                            match value {
+                                Value::Node(child) => {
+                                    let child = self.copy_later(child, &mut stack);
+                                    self.append(copy, key, child);
+                                }
+                                value => self.append(copy, key, value),
+                            }
+                        }
+                    }
+                    value => self[copy].args.insert(key, value),
+                }
+            }
+        }
+        root
+    }
+
+    fn copy_later(&mut self, id: NodeId, stack: &mut Vec<(NodeId, NodeId)>) -> NodeId {
+        let copy = self.push(self[id].kind);
+        stack.push((id, copy));
+        copy
+    }
+
+    /// Replaces every node in a meta value by its copy.
+    fn copy_nodes(&mut self, value: &mut Value, stack: &mut Vec<(NodeId, NodeId)>) {
+        match value {
+            Value::Node(id) => *id = self.copy_later(*id, stack),
+            Value::List(values) => values.iter_mut().for_each(|v| self.copy_nodes(v, stack)),
+            _ => {}
+        }
+    }
+
+    // py: expressions/core.py::Expression.add_comments
+    pub fn add_comments(&mut self, id: NodeId, comments: &[String], prepend: bool) {
+        for comment in comments {
+            let mut parts = comment.split(SQLGLOT_META).skip(1).peekable();
+            if parts.peek().is_none() {
+                continue;
+            }
+            for pair in parts.collect::<String>().split(',') {
+                let mut pair = pair.split('=').map(|part| part.trim_matches(is_space));
+                let key = pair.next().unwrap_or("").to_owned();
+                let value = match pair.next() {
+                    None => Value::Bool(true),
+                    Some(value) => match value.to_lowercase().as_str() {
+                        "true" | "1" => Value::Bool(true),
+                        "false" | "0" => Value::Bool(false),
+                        _ => value.into(),
+                    },
+                };
+                self[id].meta.insert(Cow::Owned(key), value);
+            }
+        }
+        let position = if prepend { 0 } else { self[id].comments.len() };
+        self[id]
+            .comments
+            .splice(position..position, comments.iter().cloned());
+    }
+
+    // py: expressions/core.py::Expression.pop_comments
+    pub fn pop_comments(&mut self, id: NodeId) -> Vec<String> {
+        std::mem::take(&mut self[id].comments)
+    }
+
+    /// Clears the cached hash of the node and of its hashed ancestors.
+    fn invalidate_hash(&self, id: NodeId) {
+        let mut node = Some(id);
+        while let Some(id) = node.filter(|id| self[*id].hash.get().is_some()) {
+            self[id].hash.set(None);
+            node = self[id].parent;
+        }
+    }
+
+    /// Appends to a list arg, replacing any arg that is not a list.
+    // py: expressions/core.py::Expression.append
+    pub fn append(&mut self, id: NodeId, key: &'static str, value: impl Into<Value>) {
+        let value = value.into();
+        self.invalidate_hash(id);
+        let len = match self.get(id, key) {
+            Value::List(values) => values.len(),
+            _ => {
+                self[id].args.insert(key, Value::List(Vec::new()));
+                0
+            }
+        };
+        self.set_parent(id, key, &value, Some(len));
+        if let Some(Value::List(values)) = self[id].args.get_mut(key) {
+            values.push(value);
+        }
+    }
+
+    /// `self.set(key, value)`: [`Value::None`] removes the arg.
+    // py: expressions/core.py::Expression.set
+    pub fn set(&mut self, id: NodeId, key: &'static str, value: impl Into<Value>) {
+        let value = value.into();
+        self.invalidate_hash(id);
+        if value.is_none() {
+            self[id].args.remove(key);
+            return;
+        }
+        self.set_parent(id, key, &value, None);
+        self[id].args.insert(key, value);
+    }
+
+    /// `self.set(key, value, index=index, overwrite=overwrite)`: edits one list entry.
+    /// [`Value::None`] removes it, a list is spliced in, and an entry that is absent or None is
+    /// left alone.
+    // py: expressions/core.py::Expression.set
+    pub fn set_at(
+        &mut self,
+        id: NodeId,
+        key: &'static str,
+        value: impl Into<Value>,
+        index: usize,
+        overwrite: bool,
+    ) {
+        self.invalidate_hash(id);
+        let Some(Value::List(values)) = self[id].args.get_mut(key) else {
+            return;
+        };
+        if values.get(index).is_none_or(Value::is_none) {
+            return;
+        }
+        match value.into() {
+            Value::None => {
+                values.remove(index);
+                let moved: Vec<_> = values[index..].iter().filter_map(Value::as_node).collect();
+                for node in moved {
+                    self[node].index = self[node].index.and_then(|index| index.checked_sub(1));
+                }
+                return;
+            }
+            Value::List(items) => {
+                values.splice(index..=index, items);
+            }
+            value if overwrite => values[index] = value,
+            value => values.insert(index, value),
+        }
+        let values = Value::List(std::mem::take(values));
+        self.set_parent(id, key, &values, None);
+        self[id].args.insert(key, values);
+    }
+
+    // py: expressions/core.py::Expression._set_parent
+    fn set_parent(&mut self, id: NodeId, key: &'static str, value: &Value, index: Option<usize>) {
+        let mut link = |child: &Value, index| {
+            if let Value::Node(child) = child {
+                let child = &mut self[*child];
+                child.parent = Some(id);
+                child.arg_key = Some(key);
+                child.index = index;
+            }
+        };
+        match value {
+            Value::List(values) => {
+                for (index, value) in values.iter().enumerate() {
+                    link(value, Some(index));
+                }
+            }
+            value => link(value, index),
+        }
+    }
+
+    /// Puts `value` where the node is: [`Value::None`] removes it, a list is spliced in. A list
+    /// that replaces a non-list arg replaces the parent instead.
+    // py: expressions/core.py::Expression.replace
+    pub fn replace(&mut self, id: NodeId, value: impl Into<Value>) {
+        let value = value.into();
+        let Some(parent) = self[id]
+            .parent
+            .filter(|parent| value != Value::Node(*parent))
+        else {
+            return;
+        };
+        let is_self = value == Value::Node(id);
+        if let Some(key) = self[id].arg_key {
+            match (&value, self.child(parent, key)) {
+                (Value::List(_), Some(current)) => {
+                    if let Some(parent) = self[current].parent {
+                        self.replace(parent, value);
+                    }
+                }
+                _ => match self[id].index {
+                    Some(index) => self.set_at(parent, key, value, index, true),
+                    None => self.set(parent, key, value),
+                },
+            }
+        }
+        if !is_self {
+            let node = &mut self[id];
+            node.parent = None;
+            node.arg_key = None;
+            node.index = None;
+        }
+    }
+
+    /// Detaches the node from its parent. Python returns the node; here the id stays usable.
+    // py: expressions/core.py::Expression.pop
+    pub fn pop(&mut self, id: NodeId) {
+        self.replace(id, Value::None);
+    }
+
+    /// Applies `fun` to each node, depth first, skipping what it returns in place of a node.
+    /// Returning [`Value::None`] removes the node. The result is what `fun` made of the root.
+    /// Pass `ast.copy(id)` for Python's default `copy=True`.
+    // py: expressions/core.py::Expression.transform
+    pub fn transform(
+        &mut self,
+        id: NodeId,
+        mut fun: impl FnMut(&mut Ast, NodeId) -> Value,
+    ) -> Value {
+        let mut root = Value::None;
+        let mut walk = Walk::new(id, false);
+        while let Some(node) = walk.next(self) {
+            let Node {
+                parent,
+                arg_key,
+                index,
+                ..
+            } = self[node];
+            let new_node = fun(self, node);
+            let is_same = new_node == Value::Node(node);
+            if !root.truthy() {
+                root = new_node;
+            } else if let (Some(parent), Some(key), false) = (parent, arg_key, is_same) {
+                match index {
+                    Some(index) => self.set_at(parent, key, new_node, index, true),
+                    None => self.set(parent, key, new_node),
+                }
+            }
+            if !is_same {
+                walk.prune();
+            }
+        }
+        root
+    }
+
+    /// Messages for missing required args, and for too many positional ones when `args_len` tells
+    /// how many a function was called with.
+    // py: expressions/core.py::Expression.error_messages
+    pub fn error_messages(&self, id: NodeId, args_len: Option<usize>) -> Vec<String> {
+        let info = self[id].kind.info();
+        let is_missing = |key: &str| match self.get(id, key) {
+            Value::List(values) => values.is_empty(),
+            value => value.is_none(),
+        };
+        let mut errors: Vec<_> = info
+            .arg_types
+            .iter()
+            .filter(|(key, required)| *required && is_missing(key))
+            .map(|(key, _)| {
+                format!(
+                    "Required keyword: '{key}' missing for <class 'sqlglot.expressions.{}.{}'>",
+                    info.module, info.name
+                )
+            })
+            .collect();
+        let max = info.arg_types.len();
+        if let Some(len) = args_len.filter(|len| *len > max)
+            && self.is(id, Kind::Func)
+            && !info.is_var_len_args
+        {
+            errors.push(format!(
+                "The number of provided arguments ({len}) is greater than \
+                 the maximum number of supported arguments ({max})"
+            ));
+        }
+        errors
+    }
+
+    /// `self.update_positions(line=..., col=..., start=..., end=...)`, in that order.
+    // py: expressions/core.py::Expression.update_positions
+    pub fn update_positions(&mut self, id: NodeId, positions: [Option<i64>; 4]) {
+        for (key, position) in POSITION_META_KEYS.into_iter().zip(positions) {
+            self[id].meta.insert(Cow::Borrowed(key), position);
+        }
+    }
+
+    /// `self.update_positions(other)` for another expression.
+    // py: expressions/core.py::Expression.update_positions
+    pub fn copy_positions(&mut self, id: NodeId, other: NodeId) {
+        for key in POSITION_META_KEYS {
+            if self[other].meta.contains_key(key) {
+                let position = self[other].meta.get(key).clone();
+                self[id].meta.insert(Cow::Borrowed(key), position);
+            }
+        }
+    }
+
+    /// `self == other`: same class and same structural hash.
+    // py: expressions/core.py::Expression.__eq__
+    pub fn eq(&self, id: NodeId, other: NodeId) -> bool {
+        id == other || (self[id].kind == self[other].kind && self.hash(id) == self.hash(other))
+    }
+
+    /// Structural hash. It equates what Python's equates, but the numbers differ, since Python
+    /// salts string hashes per process. Stable across arenas of one build.
+    // py: expressions/core.py::Expression.__hash__
+    pub fn hash(&self, id: NodeId) -> u64 {
+        if let Some(hash) = self[id].hash.get() {
+            return hash;
+        }
+        let mut nodes = Vec::new();
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            nodes.push(id);
+            let children = self.iter_expressions(id);
+            stack.extend(children.filter(|child| self[*child].hash.get().is_none()));
+        }
+        // Reversed, this is a post-order
+        for id in nodes.iter().rev() {
+            self[*id].hash.set(Some(self.hash_node(*id)));
+        }
+        self[id].hash.get().unwrap_or_default()
+    }
+
+    /// Hash of one node whose children are already hashed.
+    fn hash_node(&self, id: NodeId) -> u64 {
+        let info = self[id].kind.info();
+        let mut hash = hash_str(info.key);
+        let mut args: Vec<_> = self[id].args.iter().collect();
+        args.sort_unstable_by_key(|(key, _)| *key);
+
+        for (key, value) in args {
+            let key = hash_str(key);
+            if info.hash_raw_args {
+                if value.truthy() {
+                    hash = hash_tuple(&[hash, key, self.hash_value(value)]);
+                }
+                continue;
+            }
+            let lowered = |value: &Value| match value {
+                Value::Str(text) => hash_str(&text.to_lowercase()),
+                value => self.hash_value(value),
+            };
+            match value {
+                Value::List(values) => {
+                    for value in values {
+                        hash = match value {
+                            Value::None | Value::Bool(false) => hash_tuple(&[hash, key]),
+                            value => hash_tuple(&[hash, key, lowered(value)]),
+                        };
+                    }
+                }
+                Value::None | Value::Bool(false) => {}
+                value => hash = hash_tuple(&[hash, key, lowered(value)]),
+            }
+        }
+        hash
+    }
+
+    /// `hash(value)`, keeping Python's coincidences: `True == 1`, and `""` hashes like `0`.
+    fn hash_value(&self, value: &Value) -> u64 {
+        match value {
+            Value::None => hash_tuple(&[]),
+            Value::Bool(value) => u64::from(*value),
+            Value::Int(value) => hash_int(*value),
+            Value::Str(value) => hash_str(value),
+            Value::DType(value) => hash_str(value.name()),
+            Value::Node(id) => self[*id].hash.get().unwrap_or_default(),
+            // Python raises TypeError for a list inside a list
+            Value::List(values) => {
+                let hashes: Vec<_> = values.iter().map(|value| self.hash_value(value)).collect();
+                hash_tuple(&hashes)
+            }
+        }
+    }
+}
+
+fn unabbreviate(unit: &str) -> Option<&'static str> {
+    let entry = UNABBREVIATED_UNIT_NAME
+        .iter()
+        .find(|(short, _)| *short == unit);
+    entry.map(|(_, full)| *full)
+}
+
+/// Whether Python's `int(text)` succeeds (ASCII digits only).
+fn is_int_literal(text: &str) -> bool {
+    let text = text.trim_matches(is_space);
+    let text = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let is_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    // CPython refuses to parse integers of more than 4300 digits
+    text.split('_').all(is_digits) && text.len() - text.matches('_').count() <= 4300
+}
+
+fn hash_int(value: i64) -> u64 {
+    const MODULUS: i64 = (1 << 61) - 1;
+    match value % MODULUS {
+        -1 => -2_i64 as u64,
+        hash => hash as u64,
+    }
+}
+
+fn hash_str(text: &str) -> u64 {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn hash_tuple(hashes: &[u64]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hashes.hash(&mut hasher);
+    hasher.finish()
+}
