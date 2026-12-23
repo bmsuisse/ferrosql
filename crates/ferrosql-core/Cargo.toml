@@ -1,0 +1,7 @@
+[package]
+name = "ferrosql-core"
+version = "0.0.1"
+edition = "2024"
+description = "sqlglot internals ported to Rust: expression tree, tokenizer, errors, helpers"
+
+[dependencies]

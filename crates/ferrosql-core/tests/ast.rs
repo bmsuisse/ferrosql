@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ferrosql::ast::{Ast, DType, FUNCTION_BY_NAME, KIND_INFO, Kind, NodeId, Value, Walk};
+use ferrosql_core::ast::{Ast, DType, FUNCTION_BY_NAME, KIND_INFO, Kind, NodeId, Value, Walk};
 
 const OPS: [&str; 15] = [
     "append",
@@ -311,7 +311,7 @@ fn matches_python() {
 /// or `is_star` does not dispatch on yet.
 #[test]
 fn property_overrides_are_known() {
-    let owners = |owner: fn(&ferrosql::ast::KindInfo) -> Kind| {
+    let owners = |owner: fn(&ferrosql_core::ast::KindInfo) -> Kind| {
         let owners: BTreeSet<_> = KIND_INFO
             .iter()
             .map(|info| owner(info).info().name)

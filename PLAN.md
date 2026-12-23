@@ -7,6 +7,23 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 - Mechanical translation goes to Codex CLI on `gpt-6-luna`, one piece at a time.
 - Pin: sqlglot `e43ff35` (just after v30.41.0).
 
+## Current direction (replaces the recommendations and milestones below where they differ)
+1. Build on `sqlparser` (apache/datafusion-sqlparser-rs) for parsing and printing. No hand-written parser; no polyglot.
+2. First: pass as many of sqlglot's tests as possible, starting with Postgres, T-SQL, Databricks, DuckDB.
+3. Then: the Python package covers sqlglot's API (likely by converting `sqlparser` trees into the ported
+   sqlglot tree in `ferrosql-core`; not yet proven).
+4. Publish as Rust crates.
+
+| Crate | Contents |
+|---|---|
+| `ferrosql` | Transpiler: `sqlparser` plus per-dialect rewrites in `src/transpile/` |
+| `ferrosql-core` | Parts of sqlglot ported function by function (tree, tokenizer, errors, helpers) |
+| `ferrosql-python` | PyO3 package `ferrosql` |
+| `ferrosql-conformance` | Scorer and ratchet |
+
+Score on 2026-12-23: 12,555 of 35,368 recorded cases (`cargo run -p ferrosql-conformance`).
+Risk: 100% is unlikely on this route (comments, formatting, optimizer, executor).
+
 ## Recommendations
 | Question | Recommendation |
 |---|---|

@@ -1,4 +1,4 @@
-"""Generate crates/ferrosql/src/ast/kinds.rs from sqlglot's live expression classes.
+"""Generate crates/ferrosql-core/src/ast/kinds.rs from sqlglot's live expression classes.
 
 Usage: python3 -I tools/gen_expressions.py SQLGLOT_CHECKOUT [OUTPUT]
 
@@ -16,7 +16,7 @@ sys.path.insert(0, sys.argv[1])
 from sqlglot import exp  # noqa: E402
 from sqlglot.expressions.core import TimeUnit  # noqa: E402
 
-OUTPUT = Path(__file__).parents[1] / "crates/ferrosql/src/ast/kinds.rs"
+OUTPUT = Path(__file__).parents[1] / "crates/ferrosql-core/src/ast/kinds.rs"
 
 # Properties that subclasses override: Rust dispatches on the class that defines them (the MRO).
 OVERRIDES = ("name", "output_name", "alias_or_name", "is_star")

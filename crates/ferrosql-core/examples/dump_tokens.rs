@@ -1,6 +1,6 @@
 //! Integrator-owned: do not edit. Reads one hex-encoded SQL string per line, prints its tokens.
 
-use ferrosql::{tokenizer_core::tokenize, tokens::TokenizerConfig};
+use ferrosql_core::{tokenizer_core::tokenize, tokens::TokenizerConfig};
 use std::{fmt::Write as _, io::BufRead};
 
 fn hex(s: &str) -> String {

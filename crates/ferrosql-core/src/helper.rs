@@ -409,7 +409,7 @@ pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + '_ {
 /// an error, as in Python.
 ///
 /// ```
-/// use ferrosql::helper::split_num_words;
+/// use ferrosql_core::helper::split_num_words;
 ///
 /// assert_eq!(
 ///     split_num_words("db.table", ".", 3, true).unwrap(),
@@ -465,7 +465,7 @@ pub fn to_bool(value: &str) -> BoolOrStr<'_> {
 /// Merges overlapping or touching `(low, high)` ranges, sorted by low end.
 ///
 /// ```
-/// use ferrosql::helper::merge_ranges;
+/// use ferrosql_core::helper::merge_ranges;
 ///
 /// assert_eq!(merge_ranges(&[(1, 3), (2, 6)]), vec![(1, 6)]);
 /// ```

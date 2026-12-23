@@ -5,6 +5,7 @@
 
 mod databricks;
 mod duckdb;
+mod generic;
 mod postgres;
 mod tsql;
 
@@ -128,7 +129,9 @@ pub fn transpile(sql: &str, read: &str, write: &str) -> Result<Vec<String>, Tran
                     (h.write_statement)(statement);
                     exprs(statement, h.write_expr);
                 }
-                finish(statement.to_string())
+                generic::statement(statement);
+                exprs(statement, generic::expr);
+                finish(generic::finish(statement.to_string()))
             })
             .collect(),
         Parsed::Expression(expr) => {
@@ -138,7 +141,8 @@ pub fn transpile(sql: &str, read: &str, write: &str) -> Result<Vec<String>, Tran
             if let Some(h) = &write {
                 exprs(expr.as_mut(), h.write_expr);
             }
-            vec![finish(expr.to_string())]
+            exprs(expr.as_mut(), generic::expr);
+            vec![finish(generic::finish(expr.to_string()))]
         }
     })
 }

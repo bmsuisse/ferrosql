@@ -39,7 +39,7 @@ def expected(sql):
 
 
 run = subprocess.run(
-    ["cargo", "run", "-q", "--release", "-p", "ferrosql", "--example", "dump_tokens"],
+    ["cargo", "run", "-q", "--release", "-p", "ferrosql-core", "--example", "dump_tokens"],
     input="".join(hx(c) + "\n" for c in cases),
     capture_output=True,
     text=True,

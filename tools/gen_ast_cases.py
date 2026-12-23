@@ -2,7 +2,7 @@
 
 Usage: python3 -I tools/gen_ast_cases.py SQLGLOT_CHECKOUT CASES SEED > cases.tsv
 
-crates/ferrosql/tests/ast.rs replays the output; it documents the line format. The checkout is
+crates/ferrosql-core/tests/ast.rs replays the output; it documents the line format. The checkout is
 only read. Regenerate the committed file with `60 1`; point FERROSQL_AST_CASES at a larger one
 to test more.
 """

@@ -1,8 +1,8 @@
 //! Port of tests/test_tokens.py (the cases that need no parser).
 
-use ferrosql::errors::TokenError;
-use ferrosql::tokenizer_core::{TokenizerCore, tokenize};
-use ferrosql::tokens::{Token, TokenType, TokenizerConfig};
+use ferrosql_core::errors::TokenError;
+use ferrosql_core::tokenizer_core::{TokenizerCore, tokenize};
+use ferrosql_core::tokens::{Token, TokenType, TokenizerConfig};
 
 fn tokens_of(sql: &str) -> Vec<Token> {
     tokenize(sql, &TokenizerConfig::default()).expect("tokenizes")
