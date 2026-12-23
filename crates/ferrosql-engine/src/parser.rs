@@ -19894,7 +19894,15 @@ impl Parser {
 
             // USING format_name (Databricks/Spark) e.g., USING DELTA, USING PARQUET
             // This is similar to STORED AS but uses different syntax
-            if self.match_token(TokenType::Using) {
+            // PostgreSQL's `USING method` is a table access method, read with its storage clauses.
+            if !matches!(
+                self.config.dialect,
+                Some(
+                    crate::dialects::DialectType::PostgreSQL
+                        | crate::dialects::DialectType::Redshift
+                )
+            ) && self.match_token(TokenType::Using)
+            {
                 // Parse the format name (e.g., DELTA, PARQUET, ICEBERG, etc.)
                 let format = if self.check(TokenType::String) {
                     Expression::Literal(Box::new(Literal::String(self.advance_text()?)))
