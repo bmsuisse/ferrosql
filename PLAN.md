@@ -22,7 +22,7 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 | `ferrosql-conformance` | Scorer and ratchet |
 
 Engine change (2026-12-23): `polyglot-sql` 0.14.11 answers first, `sqlparser` only when it fails.
-Score: 24,933 of 35,368 recorded cases (`cargo run -p ferrosql-conformance`). The ratchet baseline was
+Score: 24,933 of 47,817 recorded cases (the stricter recorder added 12,449) (`cargo run -p ferrosql-conformance`). The ratchet baseline was
 reset once for this: 399 cases that only the `sqlparser` route matched no longer pass.
 Risk: 100% is unlikely on this route (comments, formatting, optimizer, executor).
 
