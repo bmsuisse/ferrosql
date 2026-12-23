@@ -1,6 +1,8 @@
 //! databricks: parser choice and rewrites. See the module docs in `mod.rs`.
 
-use sqlparser::ast::{Expr, ObjectNamePart, Statement};
+use sqlparser::ast::{
+    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectNamePart, Statement,
+};
 use sqlparser::dialect::{DatabricksDialect, Dialect};
 
 pub(super) fn dialect() -> Box<dyn Dialect> {
@@ -36,14 +38,16 @@ fn rename_function(expr: &mut Expr, names: &[&str; 2]) {
     let Some(ObjectNamePart::Identifier(identifier)) = function.name.0.last_mut() else {
         return;
     };
-    if identifier.value.eq_ignore_ascii_case(names[0]) {
-        identifier.value = names[1].to_owned();
+    if !identifier.value.eq_ignore_ascii_case(names[0]) {
+        return;
     }
+    identifier.value = names[1].to_owned();
+    // sqlglot upper-cases the unit of `DATEADD(unit, n, value)`.
     if names[0] == "DATEADD"
-        && let sqlparser::ast::FunctionArguments::List(arguments) = &mut function.parameters
-        && let Some(sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(
-            Expr::Identifier(unit),
-        ))) = arguments.args.first_mut()
+        && let FunctionArguments::List(list) = &mut function.args
+        && list.args.len() == 3
+        && let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(unit)))) =
+            list.args.first_mut()
     {
         unit.value.make_ascii_uppercase();
     }

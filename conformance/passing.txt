@@ -1127,6 +1127,7 @@ tests.dialects.test_clickhouse.TestClickhouse.test_traverse_scope:89008487568b
 tests.dialects.test_databricks.TestDatabricks.test_add_date:103178765762
 tests.dialects.test_databricks.TestDatabricks.test_add_date:66d1af4eb3d4
 tests.dialects.test_databricks.TestDatabricks.test_add_date:916f67dd10b1
+tests.dialects.test_databricks.TestDatabricks.test_add_date:e433183f204e
 tests.dialects.test_databricks.TestDatabricks.test_analyze:003050b9c026
 tests.dialects.test_databricks.TestDatabricks.test_databricks:0632d90e8b35
 tests.dialects.test_databricks.TestDatabricks.test_databricks:0ca614478caa
@@ -4439,6 +4440,7 @@ tests.dialects.test_redshift.TestRedshift.test_redshift:371fb80566c7
 tests.dialects.test_redshift.TestRedshift.test_redshift:3ff7ed45bdb1
 tests.dialects.test_redshift.TestRedshift.test_redshift:5022dd0a2ebc
 tests.dialects.test_redshift.TestRedshift.test_redshift:5d411eb3b1f6
+tests.dialects.test_redshift.TestRedshift.test_redshift:60f250bea4ea
 tests.dialects.test_redshift.TestRedshift.test_redshift:6cb1f22b6ff8
 tests.dialects.test_redshift.TestRedshift.test_redshift:836f7028ade3
 tests.dialects.test_redshift.TestRedshift.test_redshift:8a7c58240932
