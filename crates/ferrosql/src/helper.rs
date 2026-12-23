@@ -3,7 +3,7 @@
 //! Skipped on purpose: `AutoName`, `subclasses`, `ensure_list`, `ensure_collection`,
 //! `is_type`, `is_iterable`, `flatten`, `dict_depth`, `first`, `object_to_dict`,
 //! `SingleValuedMapping`, `while_changing`, `is_date_unit`, `DATE_UNITS`,
-//! `is_iso_date`, `is_iso_datetime`, the mypyc shims and the logger and version constants.
+//! the mypyc shims and the logger and version constants.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
@@ -497,6 +497,336 @@ pub fn merge_ranges<T: Ord + Clone>(ranges: &[(T, T)]) -> Vec<(T, T)> {
 
 const CUTOFF: f64 = 0.6;
 
+// py: sqlglot/helper.py::is_iso_date
+/// Whether Python's `datetime.date.fromisoformat` accepts `text`.
+pub fn is_iso_date(text: &str) -> bool {
+    // CPython checks the length in UTF-8 bytes and ignores bytes past the date it reads.
+    let bytes = text.as_bytes();
+    matches!(bytes.len(), 7 | 8 | 10) && parse_date(bytes).is_some()
+}
+
+// py: sqlglot/helper.py::is_iso_datetime
+/// Whether Python's `datetime.datetime.fromisoformat` accepts `text`.
+pub fn is_iso_datetime(text: &str) -> bool {
+    iso_datetime_microsecond(text).is_some()
+}
+
+/// The microsecond field of `datetime.datetime.fromisoformat(text)`, or `None` when Python
+/// rejects `text`. This is the crate's only ISO datetime parser: `is_iso_datetime` and
+/// `time::subsecond_precision` both use it. It follows CPython 3.13 `Modules/_datetimemodule.c`.
+pub(crate) fn iso_datetime_microsecond(text: &str) -> Option<u32> {
+    let mut chars: Vec<char> = text.chars().collect();
+    if chars.len() < 7 {
+        return None;
+    }
+    // CPython replaces a non-ASCII separator at position 7, 8 or 10 with `T`. The rest is read
+    // as UTF-8 bytes.
+    if let Some(&pos) = [7, 8, 10]
+        .iter()
+        .find(|&&pos| chars.get(pos).is_some_and(|c| !c.is_ascii()))
+    {
+        chars[pos] = 'T';
+    }
+    let text: String = chars.into_iter().collect();
+    let bytes = text.as_bytes();
+    let sep = datetime_separator(bytes)?;
+    if sep >= bytes.len() {
+        parse_date(bytes)?;
+        return Some(0);
+    }
+    parse_date(&bytes[..sep])?;
+    parse_time(&bytes[sep + 1..])
+}
+
+/// Index of the character that separates date from time. Any character qualifies, so the
+/// answer depends only on the shape of the date. At or past the end means a date alone.
+fn datetime_separator(d: &[u8]) -> Option<usize> {
+    let n = d.len();
+    if n < 7 {
+        return None;
+    }
+    Some(if n == 7 {
+        7
+    } else if d[4] == b'-' {
+        if d[5] != b'W' {
+            10
+        } else if n == 8 {
+            8
+        } else if d[8] == b'-' {
+            if n == 9 {
+                return None;
+            }
+            if n > 10 && d[10].is_ascii_digit() {
+                8
+            } else {
+                10
+            }
+        } else {
+            8
+        }
+    } else if d[4] == b'W' {
+        // The digits after `W` are the week and possibly the day. Where they stop decides the
+        // separator: at 7 or 8 when they run on, by parity.
+        let end = (7..n).find(|&i| !d[i].is_ascii_digit()).unwrap_or(n);
+        if end < 9 {
+            end
+        } else if end % 2 == 0 {
+            7
+        } else {
+            8
+        }
+    } else {
+        8
+    })
+}
+
+/// Date forms CPython accepts: `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-Www-D`, `YYYYWwwD`, `YYYY-Www`
+/// and `YYYYWww`. Like CPython's `parse_isoformat_date`, this reads the components it needs and
+/// ignores anything after them, so `2023W01113` is the date `2023W011`.
+fn parse_date(d: &[u8]) -> Option<()> {
+    if !matches!(d.len(), 7 | 8 | 10) {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<u32> {
+        let part = d.get(range)?;
+        part.iter().try_fold(0u32, |acc, c| {
+            Some(acc * 10 + c.is_ascii_digit().then(|| u32::from(c - b'0'))?)
+        })
+    };
+    let uses_sep = d[4] == b'-';
+    let mut p = if uses_sep { 5 } else { 4 };
+    let year = num(0..4)?;
+    if d[p] == b'W' {
+        let week = num(p + 1..p + 3)?;
+        p += 3;
+        let day = if p < d.len() {
+            if uses_sep {
+                if d.get(p) != Some(&b'-') {
+                    return None;
+                }
+                p += 1;
+            }
+            num(p..p + 1)?
+        } else {
+            1
+        };
+        iso_week_date(year, week, day)
+    } else {
+        let month = num(p..p + 2)?;
+        p += 2;
+        if uses_sep {
+            if d.get(p) != Some(&b'-') {
+                return None;
+            }
+            p += 1;
+        }
+        ymd(year, month, num(p..p + 2)?)
+    }
+}
+
+fn ymd(year: u32, month: u32, day: u32) -> Option<()> {
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u32::from(is_leap(year)),
+        _ => return None,
+    };
+    ((1..=9999).contains(&year) && (1..=days).contains(&day)).then_some(())
+}
+
+/// ISO week date, checked the way CPython does: week 53 only in years that start on a Thursday,
+/// or on a Wednesday in a leap year. The result must fall within years 1 to 9999.
+fn iso_week_date(year: u32, week: u32, day: u32) -> Option<()> {
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    let year = i64::from(year);
+    let jan1_weekday = weekday(days_from_civil(year, 1, 1));
+    let leap = is_leap(year as u32);
+    let weeks = if jan1_weekday == 3 || (leap && jan1_weekday == 2) {
+        53
+    } else {
+        52
+    };
+    if !(1..=weeks).contains(&week) || !(1..=7).contains(&day) {
+        return None;
+    }
+    let jan4 = days_from_civil(year, 1, 4);
+    let monday_week1 = jan4 - weekday(jan4);
+    let days = monday_week1 + i64::from(week - 1) * 7 + i64::from(day - 1);
+    (days >= days_from_civil(1, 1, 1) && days <= days_from_civil(9999, 12, 31)).then_some(())
+}
+
+fn is_leap(year: u32) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
+/// Days since 1970-01-01 in the proleptic Gregorian calendar.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Monday is 0 and Sunday is 6. 1970-01-01 was a Thursday.
+fn weekday(days: i64) -> i64 {
+    (days + 3).rem_euclid(7)
+}
+
+/// The time after the separator, as CPython's `parse_isoformat_time` reads it. Returns the
+/// microsecond field. A `Z` followed by nothing or a NUL is the zone and comes before any sign.
+fn parse_time(t: &[u8]) -> Option<u32> {
+    let utc = t
+        .iter()
+        .enumerate()
+        .position(|(z, &b)| b == b'Z' && t.get(z + 1).is_none_or(|&n| n == 0));
+    let (body_end, zone) = match (utc, t.iter().position(|&b| b == b'+' || b == b'-')) {
+        (Some(z), _) => (z, Some(Zone::Utc)),
+        (None, Some(i)) => (i, Some(Zone::Offset(t[i] == b'-', &t[i + 1..]))),
+        (None, None) => (t.len(), None),
+    };
+    if t[..body_end]
+        .iter()
+        .any(|&b| matches!(b, b'Z' | b'+' | b'-'))
+    {
+        return None;
+    }
+    let mut vals = [0u32; 3];
+    let mut frac = None;
+    let mut sep = None;
+    let mut p = 0;
+    for (i, val) in vals.iter_mut().enumerate() {
+        *val = two_digits(t, p)?;
+        p += 2;
+        let c = t.get(p).copied();
+        p += 1;
+        if matches!(c, Some(b'.' | b',')) {
+            frac = Some(p);
+            break;
+        }
+        if p >= body_end {
+            // CPython takes one more character as the separator, even at the zone's start.
+            if zone.is_none() && c.is_some_and(|c| c != 0) {
+                return None;
+            }
+            break;
+        }
+        match c {
+            Some(b':') if i == 0 => sep = Some(true),
+            Some(b':') if i == 1 && sep == Some(true) => {}
+            Some(b':') if i == 2 && sep == Some(true) => {
+                frac = Some(p);
+                break;
+            }
+            Some(d) if d.is_ascii_digit() && i < 2 && sep != Some(true) => {
+                sep = Some(false);
+                p -= 1;
+            }
+            // Basic seconds followed by a digit: the digit starts the fraction.
+            Some(d) if d.is_ascii_digit() && sep == Some(false) => {
+                frac = Some(p - 1);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    let micro = frac.map_or(Some(0), |start| {
+        fraction(&t[start..body_end], zone.is_some())
+    })?;
+    let [hour, minute, second] = vals;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    if let Some(Zone::Offset(negative, tz)) = zone {
+        let total = parse_offset(tz)?;
+        let total = if negative { -total } else { total };
+        if total.abs() >= 86_400_000_000 {
+            return None;
+        }
+    }
+    Some(micro)
+}
+
+enum Zone<'a> {
+    Utc,
+    /// Sign (true when negative) and the bytes after the sign.
+    Offset(bool, &'a [u8]),
+}
+
+/// Offset magnitude in microseconds: `HH[:MM[:SS[.f]]]`, or the basic form without colons.
+/// Components are not range-checked, so `+05:99` is 6h39m, as in CPython.
+fn parse_offset(tz: &[u8]) -> Option<i64> {
+    let mut vals = [0u32; 3];
+    let mut frac = None;
+    let mut sep = None;
+    let mut p = 0;
+    for (i, val) in vals.iter_mut().enumerate() {
+        *val = two_digits(tz, p)?;
+        p += 2;
+        if p == tz.len() {
+            break;
+        }
+        let c = tz[p];
+        p += 1;
+        match c {
+            0 if p == tz.len() => break,
+            b':' if i == 0 => sep = Some(true),
+            b':' if i == 1 && sep == Some(true) => {}
+            b':' if i == 2 && sep == Some(true) => {
+                frac = Some(p);
+                break;
+            }
+            b'.' | b',' => {
+                frac = Some(p);
+                break;
+            }
+            d if d.is_ascii_digit() && i < 2 && sep != Some(true) => {
+                sep = Some(false);
+                p -= 1;
+            }
+            // Basic seconds followed by more digits: they start the fraction. A lone trailing
+            // digit is an error, because nothing consumes it here.
+            d if d.is_ascii_digit() && sep == Some(false) && p < tz.len() => {
+                frac = Some(p - 1);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    let micro = frac.map_or(Some(0), |start| fraction(&tz[start..], false))?;
+    let [hours, minutes, seconds] = vals.map(i64::from);
+    Some(((hours * 3600 + minutes * 60 + seconds) * 1_000_000) + i64::from(micro))
+}
+
+/// The first six digits are the value, padded to microseconds. Past those, a zone lets anything
+/// through, as CPython does. Without a zone the rest must be digits, up to a NUL.
+fn fraction(digits: &[u8], zone_follows: bool) -> Option<u32> {
+    let head = digits.len().min(6);
+    if head == 0 || !digits[..head].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    if !zone_follows {
+        let rest = digits[head..].split(|&c| c == 0).next().unwrap_or_default();
+        if !rest.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+    }
+    Some((0..6).fold(0, |acc, k| {
+        acc * 10 + digits.get(k).map_or(0, |d| u32::from(d - b'0'))
+    }))
+}
+
+fn two_digits(t: &[u8], p: usize) -> Option<u32> {
+    match t.get(p..p + 2)? {
+        [a @ b'0'..=b'9', b @ b'0'..=b'9'] => Some(u32::from(a - b'0') * 10 + u32::from(b - b'0')),
+        _ => None,
+    }
+}
+
 fn closest_match<'a, S: AsRef<str>>(word: &str, possibilities: &'a [S]) -> Option<&'a str> {
     let b: Vec<char> = word.chars().collect();
     let b2j = chain_b(&b);
@@ -711,6 +1041,62 @@ mod tests {
     }
 
     // py: tests/test_helper.py::TestHelper::test_merge_ranges
+    #[test]
+    fn test_is_iso_date() {
+        for text in [
+            "2023-01-01",
+            "20230101",
+            "2023-W01-1",
+            "2023W011",
+            "2023-W01",
+            "2023W01",
+            "2020-W53-7",
+            "2023W01113",
+        ] {
+            assert!(is_iso_date(text), "{text}");
+        }
+        for text in [
+            "2023-001",
+            "2023-01",
+            "2023",
+            "2021-W53",
+            "2023-02-29",
+            "2023-W01-8",
+            "2023-01-01T00:00",
+            "",
+            "39000330\u{a0}1",
+        ] {
+            assert!(!is_iso_date(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn test_is_iso_datetime() {
+        for text in [
+            "2023-01-01",
+            "2023-01-01 12:13:14.123Z",
+            "20230101 12:13:14.123",
+            "2023-01-01T12:13:14+05:30:15.5",
+            "2023-01-01T12:13:14:5",
+            "2023-W01-1x12",
+            "2023-01-01\u{1f600}12:13",
+            "2023-01-01T12:13:14.1234567890",
+        ] {
+            assert!(is_iso_datetime(text), "{text}");
+        }
+        for text in [
+            "2023-01-01T",
+            "2023-01-01 12:13:14 ",
+            "2023-01-01T12:13:14Z+05:30",
+            "2023-01-01T24:00",
+            "2023-01-01T12:13:14.+05",
+            "121314",
+            "2023-01-01T12:13:14+24",
+        ] {
+            assert!(!is_iso_datetime(text), "{text}");
+        }
+    }
+
     #[test]
     fn test_merge_ranges() {
         assert_eq!(merge_ranges::<i32>(&[]), vec![]);
