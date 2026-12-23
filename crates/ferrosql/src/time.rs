@@ -1,55 +1,204 @@
-use std::collections::HashMap;
 use crate::trie::{Trie, new_trie};
+use std::collections::HashMap;
 
 /// Converts a time format string using the supplied token mapping.
-pub fn format_time(string: &str, mapping: &HashMap<String, String>, trie: Option<&Trie>) -> Option<String> {
-    if string.is_empty() { return None; }
+pub fn format_time(
+    string: &str,
+    mapping: &HashMap<String, String>,
+    trie: Option<&Trie>,
+) -> Option<String> {
+    if string.is_empty() {
+        return None;
+    }
     let owned;
     let trie = match trie {
         Some(t) => t,
-        None => { owned = new_trie(mapping.keys()); &owned }
+        None => {
+            owned = new_trie(mapping.keys());
+            &owned
+        }
     };
     let chars: Vec<char> = string.chars().collect();
     let mut chunks: Vec<String> = Vec::new();
-    let mut start = 0;
-    while start < chars.len() {
-        let mut node = trie;
-        let mut end = start;
-        let mut matched_end = None;
-        while end < chars.len() {
-            match node.children.get(&chars[end]) {
-                Some(next) => {
-                    node = next;
-                    end += 1;
-                    if node.terminal { matched_end = Some(end); }
-                }
-                None => break,
+    let (mut start, mut end) = (0, 1);
+    let mut current = trie;
+    let mut sym: Option<String> = None;
+    while end <= chars.len() {
+        let character = chars[end - 1];
+        let next = current.children.get(&character);
+        let result = match next {
+            None => crate::trie::TrieResult::Failed,
+            Some(node) if node.terminal => crate::trie::TrieResult::Exists,
+            Some(_) => crate::trie::TrieResult::Prefix,
+        };
+        if result == crate::trie::TrieResult::Failed {
+            let chunk = if let Some(saved) = sym.take() {
+                end -= 1;
+                saved
+            } else {
+                end = start + 1;
+                chars[start].to_string()
+            };
+            start += chunk.chars().count();
+            chunks.push(chunk);
+            current = trie;
+        } else {
+            current = next.unwrap_or(trie);
+            if result == crate::trie::TrieResult::Exists {
+                sym = Some(chars[start..end].iter().collect());
             }
         }
-        if let Some(stop) = matched_end {
-            chunks.push(chars[start..stop].iter().collect());
-            start = stop;
-        } else {
-            chunks.push(chars[start].to_string());
-            start += 1;
+        end += 1;
+        if result != crate::trie::TrieResult::Failed && end > chars.len() {
+            chunks.push(chars[start..end - 1].iter().collect());
         }
     }
-    Some(chunks.into_iter().map(|chunk| mapping.get(&chunk).cloned().unwrap_or(chunk)).collect())
+    Some(
+        chunks
+            .into_iter()
+            .map(|chunk| mapping.get(&chunk).cloned().unwrap_or(chunk))
+            .collect(),
+    )
 }
 
 /// Returns 0, 3, or 6 according to the nonzero fractional precision in an ISO timestamp.
 pub fn subsecond_precision(timestamp_literal: &str) -> u8 {
-    let Some((_, rest)) = timestamp_literal.split_once(['T', ' ']) else { return 0; };
-    let Some((_, hour_rest)) = rest.split_once(':') else { return 0; };
-    let Some((_, sec_rest)) = hour_rest.split_once(':') else { return 0; };
-    let Some((seconds, fraction_with_zone)) = sec_rest.split_once('.') else { return 0; };
-    if seconds.len() != 2 || !seconds.chars().all(|c| c.is_ascii_digit()) { return 0; }
-    let fraction_len = fraction_with_zone.chars().take_while(|c| c.is_ascii_digit()).count();
-    if fraction_len == 0 { return 0; }
-    let digits: String = fraction_with_zone.chars().take(fraction_len.min(6)).collect();
-    let Ok(value) = digits.parse::<u32>() else { return 0; };
+    let time = if timestamp_literal.len() >= 6
+        && timestamp_literal
+            .get(..6)
+            .is_some_and(|prefix| prefix.chars().all(|c| c.is_ascii_digit()))
+        && !timestamp_literal.contains(['T', ' '])
+    {
+        timestamp_literal
+    } else if let Some((date, time)) = split_iso_datetime(timestamp_literal) {
+        if !valid_iso_date(date) {
+            return 0;
+        }
+        time
+    } else {
+        return 0;
+    };
+    let Some((hour, minute, second, fraction)) = parse_iso_time(time) else {
+        return 0;
+    };
+    if hour > 23 || minute > 59 || second > 59 {
+        return 0;
+    }
+    let Some(fraction) = fraction else {
+        return 0;
+    };
+    let digits: String = fraction.chars().take(6).collect();
+    let Ok(value) = digits.parse::<u32>() else {
+        return 0;
+    };
     let value = value * 10u32.pow((6 - digits.len()) as u32);
-    if value == 0 { 0 } else if !value.is_multiple_of(1000) { 6 } else { 3 }
+    if value == 0 {
+        0
+    } else if !value.is_multiple_of(1000) {
+        6
+    } else {
+        3
+    }
+}
+
+fn split_iso_datetime(value: &str) -> Option<(&str, &str)> {
+    let bytes = value.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if index > 0
+            && !byte.is_ascii_digit()
+            && *byte != b'-'
+            && *byte != b'+'
+            && index + 1 < bytes.len()
+            && value[..index].len() == index
+        {
+            return Some((&value[..index], &value[index + 1..]));
+        }
+    }
+    None
+}
+
+fn valid_iso_date(date: &str) -> bool {
+    let parts: Vec<&str> = date.split('-').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        parts[0].parse::<i32>(),
+        parts[1].parse::<u32>(),
+        parts[2].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    month > 0 && month <= 12 && day > 0 && day <= days[(month - 1) as usize]
+}
+
+fn parse_iso_time(time: &str) -> Option<(u32, u32, u32, Option<&str>)> {
+    let (clock, zone) = split_zone(time);
+    let (hour, minute, second, fraction) = if clock.contains(':') {
+        let pieces: Vec<&str> = clock.split(':').collect();
+        if pieces.len() != 3 {
+            return None;
+        }
+        let (sec, fraction) = split_fraction(pieces[2]);
+        (pieces[0], pieces[1], sec, fraction)
+    } else {
+        let (sec, fraction) = split_fraction(clock.get(4..)?);
+        (clock.get(..2)?, clock.get(2..4)?, sec, fraction)
+    };
+    let (Ok(hour), Ok(minute), Ok(second)) = (hour.parse(), minute.parse(), second.parse()) else {
+        return None;
+    };
+    if let Some(f) = fraction
+        && (f.is_empty() || !f.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    if !zone.is_empty() && !valid_zone(zone) {
+        return None;
+    }
+    Some((hour, minute, second, fraction))
+}
+
+fn split_fraction(value: &str) -> (&str, Option<&str>) {
+    match value.find(['.', ',']) {
+        Some(i) => (&value[..i], Some(&value[i + 1..])),
+        None => (value, None),
+    }
+}
+fn split_zone(value: &str) -> (&str, &str) {
+    value
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| *c == '+' || *c == '-')
+        .map_or((value, ""), |(i, _)| (&value[..i], &value[i..]))
+}
+fn valid_zone(zone: &str) -> bool {
+    let Some(signless) = zone.get(1..) else {
+        return false;
+    };
+    let (clock, _) = signless.split_once(['.', ',']).unwrap_or((signless, ""));
+    let digits: String = clock.chars().filter(|c| *c != ':').collect();
+    if !digits.chars().all(|c| c.is_ascii_digit()) || ![2, 4].contains(&digits.len()) {
+        return false;
+    }
+    let h = digits[..2].parse::<u32>().unwrap_or(99);
+    let m = digits.get(2..).unwrap_or("00").parse::<u32>().unwrap_or(99);
+    h <= 23 && m <= 59
 }
 
 pub static TIMEZONES: &[&str] = &[
@@ -661,7 +810,10 @@ mod tests {
     use super::*;
 
     fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     #[test]
@@ -671,8 +823,19 @@ mod tests {
         let mapping = map(&[("a", "b"), ("aa", "c")]);
         assert_eq!(format_time("a", &mapping, None).as_deref(), Some("b"));
         assert_eq!(format_time("aa", &mapping, None).as_deref(), Some("c"));
-        assert_eq!(format_time("aaada", &mapping, None).as_deref(), Some("cbdb"));
+        assert_eq!(
+            format_time("aaada", &mapping, None).as_deref(),
+            Some("cbdb")
+        );
         assert_eq!(format_time("da", &mapping, None).as_deref(), Some("db"));
+        for (mapping, input) in [
+            (map(&[("a", "X"), ("aaa", "Y")]), "aa"),
+            (map(&[("c", "X"), ("ccc", "Y")]), "cc"),
+            (map(&[("c", "X"), ("caa", "Y")]), "ca"),
+            (map(&[("b", "X"), ("cbb", "Y")]), "cb"),
+        ] {
+            assert_eq!(format_time(input, &mapping, None).as_deref(), Some(input));
+        }
     }
 
     #[test]
@@ -688,15 +851,27 @@ mod tests {
 
     #[test]
     fn subsecond_precision_python311() {
-        assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.123456789+00:00"));
+        assert_eq!(
+            6,
+            subsecond_precision("2023-01-01 12:13:14.123456789+00:00")
+        );
         assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.12345+00:00"));
         assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.1234+00:00"));
         assert_eq!(3, subsecond_precision("2023-01-01 12:13:14.12+00:00"));
         assert_eq!(3, subsecond_precision("2023-01-01 12:13:14.1+00:00"));
+        assert_eq!(3, subsecond_precision("121314.123"));
+        assert_eq!(3, subsecond_precision("2023-01-01 12:13:14,123"));
+        assert_eq!(0, subsecond_precision("2023-13-45 12:13:14.5"));
+        assert_eq!(0, subsecond_precision("2023-01-01 99:99:99.123"));
+        assert_eq!(0, subsecond_precision("x y:z:00.1"));
+        assert_eq!(0, subsecond_precision("2023-01-01 12:13:14.123junk"));
     }
 
     #[test]
     fn doctest_format_time() {
-        assert_eq!(format_time("%Y", &map(&[("%Y", "YYYY")]), None).as_deref(), Some("YYYY"));
+        assert_eq!(
+            format_time("%Y", &map(&[("%Y", "YYYY")]), None).as_deref(),
+            Some("YYYY")
+        );
     }
 }

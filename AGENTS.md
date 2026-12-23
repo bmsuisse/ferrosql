@@ -1,0 +1,25 @@
+# ferrosql: rules for every porting agent
+
+ferrosql is a Rust port of sqlglot at commit `e43ff35`, with PyO3 bindings. See `PLAN.md`.
+
+## Parity (wins over any style rule)
+- Behaviour matches sqlglot exactly, bugs and edge cases included. Keep the algorithm; do not substitute your own.
+- Keep the structure traceable: one Rust file per Python file, same function names, and a `// py: path::name` comment on each ported function. Upstream updates depend on this.
+- Port the tests first, one Rust test per Python test, assertions unchanged.
+- Passing tests is not enough: compare with the Python on extra edge-case and random inputs.
+
+## Rust (from Beautiful Rust, `rust-port` and `rust-best-practices`)
+- `Option` for absence, error enums implementing `Error` for failures; no `String` or `Box<dyn Error>` as a public error type.
+- Where dict insertion order is observable, use `Vec` or an ordered map, never `HashMap`.
+- Borrowed parameter types (`&str`, `&[T]`). No clones to silence the borrow checker.
+- No `unwrap`, `panic!` or `unsafe` outside tests. No `#[allow]` to hide a warning.
+
+## Lean code (from nanolize, `nano-coding`)
+- The smallest complete code. No builders, wrappers or traits without a second caller.
+- Derive repeated cases from one data table.
+- No unrequested features or dependencies.
+
+## Done
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` all pass.
+Never weaken, skip or delete a test. If a signature is wrong or a helper is missing, stop and report it.
+List every known difference from the Python.
