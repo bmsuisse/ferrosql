@@ -4823,6 +4823,9 @@ pub struct Update {
     /// Whether FROM clause appears before SET (Snowflake syntax)
     #[serde(default)]
     pub from_before_set: bool,
+    /// TSQL: trailing `OPTION(...)` query hints
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
 }
 
 /// DELETE statement

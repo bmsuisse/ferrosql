@@ -22,6 +22,7 @@
 mod generic; // Always compiled
 #[cfg(feature = "transpile")]
 mod normalization;
+mod tsql_rewrite;
 
 #[cfg(feature = "dialect-athena")]
 mod athena;
@@ -3920,6 +3921,7 @@ impl Dialect {
                 )?;
 
                 let expr = normalization::prepare_source_formats(expr, self.dialect_type, target)?;
+                let expr = tsql_rewrite::rewrite(expr, self.dialect_type, target)?;
 
                 // When source and target differ, first normalize the source dialect's
                 // AST constructs to standard SQL, so that the target dialect can handle them.

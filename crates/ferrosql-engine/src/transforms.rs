@@ -6083,6 +6083,9 @@ pub fn no_limit_order_by_union(expr: Expression) -> Result<Expression> {
                     rows: None,
                 });
 
+                // CTEs stay at the top level.
+                let with = u.with.take();
+
                 // Create a subquery from the Union
                 let subquery = Subquery {
                     this: Expression::Union(u),
@@ -6104,6 +6107,7 @@ pub fn no_limit_order_by_union(expr: Expression) -> Result<Expression> {
 
                 // Build SELECT * FROM (UNION) AS _l_0 ORDER BY ... LIMIT ...
                 let mut select = Select::default();
+                select.with = with;
                 select.expressions = vec![Expression::Star(Star {
                     ilike: None,
                     table: None,

@@ -5823,6 +5823,8 @@ pub(super) fn rewrite(
                                         DialectType::Spark
                                             | DialectType::Databricks
                                             | DialectType::Hive
+                                            | DialectType::TSQL
+                                            | DialectType::Fabric
                                     ) {
                                         Expression::Cast(Box::new(Cast {
                                             this: arg2,
