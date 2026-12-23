@@ -33,6 +33,8 @@ pub enum Value {
     None,
     Bool(bool),
     Int(i64),
+    /// An `int` beyond `i64`, as its canonical decimal digits.
+    BigInt(String),
     Str(String),
     DType(DType),
     Node(NodeId),
@@ -53,7 +55,7 @@ impl Value {
             Value::Bool(value) => *value,
             Value::Int(value) => *value != 0,
             Value::Str(value) => !value.is_empty(),
-            Value::DType(_) | Value::Node(_) => true,
+            Value::BigInt(_) | Value::DType(_) | Value::Node(_) => true,
             Value::List(values) => !values.is_empty(),
         }
     }

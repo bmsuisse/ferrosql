@@ -744,6 +744,10 @@ impl TokenizerCore {
                     -(comment_end_size as isize) + 1,
                 ));
                 self._advance(comment_end_size as isize - 1, false);
+                // Python's `_advance` raises here, before the comment reaches a token.
+                if self._index_error.is_some() {
+                    return Err(index_error());
+                }
             }
             None => {
                 let mut _peek = self._peek;

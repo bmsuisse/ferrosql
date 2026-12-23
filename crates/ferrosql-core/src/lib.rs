@@ -1,8 +1,12 @@
 //! Parts of sqlglot ported function by function.
 
 pub mod ast;
+pub mod athena;
+pub mod dialect_tokenizers;
 pub mod errors;
+pub mod generator;
 pub mod helper;
+pub mod jsonpath;
 pub mod time;
 pub mod tokenizer_core;
 pub mod tokens;

@@ -294,7 +294,7 @@ impl Ast {
         let literal = self.number_literal(id);
         literal.is_some_and(|literal| match self.this(literal) {
             Value::Str(text) => is_int_literal(text),
-            value => matches!(value, Value::Int(_) | Value::Bool(_)),
+            value => matches!(value, Value::Int(_) | Value::BigInt(_) | Value::Bool(_)),
         })
     }
 
@@ -792,7 +792,7 @@ impl Ast {
             Value::None => hash_tuple(&[]),
             Value::Bool(value) => u64::from(*value),
             Value::Int(value) => hash_int(*value),
-            Value::Str(value) => hash_str(value),
+            Value::Str(value) | Value::BigInt(value) => hash_str(value),
             Value::DType(value) => hash_str(value.name()),
             Value::Node(id) => self[*id].hash.get().unwrap_or_default(),
             // Python raises TypeError for a list inside a list

@@ -99,6 +99,7 @@ impl Replay {
             Value::None => "~".to_owned(),
             Value::Bool(value) => if *value { "T" } else { "F" }.to_owned(),
             Value::Int(value) => format!("i{value}"),
+            Value::BigInt(value) => format!("i{value}"),
             Value::Str(value) => format!("s{}", escape(value)),
             Value::DType(value) => format!("d{}", value.value()),
             Value::Node(id) => match self.numbers.get(id) {

@@ -84,6 +84,7 @@ name = "ferrosql-conformance"
 version = "0.0.1"
 dependencies = [
  "ferrosql",
+ "ferrosql-core",
  "serde_json",
  "sha2",
 ]
