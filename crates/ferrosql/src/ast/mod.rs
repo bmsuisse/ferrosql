@@ -1,10 +1,12 @@
 //! Syntax tree: an arena of uniform nodes, port of `sqlglot/expressions/core.py`.
 //!
 //! [`Ast`] owns every node; a [`NodeId`] stays valid, and keeps naming the same node, for the
-//! arena's whole life. Detaching a node never frees or moves it. As in Python, a node may be
+//! arena's whole life. Detaching a node never frees or moves it. A [`Handle`] also survives moves
+//! between arenas, and frees what becomes unreachable. As in Python, a node may be
 //! referenced from several parents while its own `parent` names only the last one that linked it.
 
 mod core;
+mod handle;
 #[rustfmt::skip]
 mod kinds;
 mod repr;
@@ -14,6 +16,7 @@ use std::borrow::{Borrow, Cow};
 use std::cell::Cell;
 use std::ops::{Index, IndexMut};
 
+pub use handle::{Handle, Session};
 pub use kinds::{
     DTYPES, DType, FUNCTION_BY_NAME, KIND_INFO, Kind, KindInfo, UNABBREVIATED_UNIT_NAME,
 };
@@ -88,6 +91,15 @@ impl Value {
         match self {
             Value::List(values) => values,
             _ => &[],
+        }
+    }
+
+    /// Visits every node id in the value.
+    fn each_node_mut(&mut self, fun: &mut impl FnMut(&mut NodeId)) {
+        match self {
+            Value::Node(id) => fun(id),
+            Value::List(values) => values.iter_mut().for_each(|v| v.each_node_mut(fun)),
+            _ => {}
         }
     }
 }

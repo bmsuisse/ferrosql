@@ -1,0 +1,460 @@
+//! Node references that survive moves between arenas, for callers that treat nodes as objects.
+//!
+//! A [`Handle`] is to a node what a Python variable is to an expression: it owns the tree it points
+//! into, and linking nodes of two trees first merges the smaller arena into the larger one. Merging
+//! and collecting renumber nodes and update every live handle, so a [`NodeId`] must not outlive the
+//! [`Handle::with`] call that supplied it. Code that owns its [`Ast`] needs none of this.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::mem;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use super::{Ast, Node, NodeId};
+
+/// Below this many nodes an arena is not worth collecting.
+const MIN_LIMIT: usize = 1024;
+
+/// A shared reference to one node. Handles are equal when they name the same node (`a is b`);
+/// use [`Ast::eq`] or [`Ast::hash`] for structure.
+#[derive(Clone, Debug)]
+pub struct Handle(Arc<Mutex<Place>>);
+
+/// Where a node lives now. Changes only while the lock of `tree` is held.
+#[derive(Debug)]
+struct Place {
+    tree: Arc<Mutex<Tree>>,
+    id: NodeId,
+}
+
+/// Lock order: trees by address, then places, one at a time.
+#[derive(Debug, Default)]
+struct Tree {
+    ast: Ast,
+    /// The one handle of each node that has any. These are the roots of a collection.
+    handles: HashMap<NodeId, Weak<Mutex<Place>>>,
+    /// Collect once the arena has more nodes than this.
+    limit: usize,
+}
+
+/// Exclusive access to an arena that handles point into.
+#[derive(Debug)]
+pub struct Session<'a> {
+    pub ast: &'a mut Ast,
+    handles: &'a mut HashMap<NodeId, Weak<Mutex<Place>>>,
+    tree: &'a Arc<Mutex<Tree>>,
+}
+
+impl Session<'_> {
+    /// The handle of a node: the existing one while any clone of it is alive.
+    pub fn handle(&mut self, id: NodeId) -> Handle {
+        if let Some(place) = self.handles.get(&id).and_then(Weak::upgrade) {
+            return Handle(place);
+        }
+        let tree = Arc::clone(self.tree);
+        let place = Arc::new(Mutex::new(Place { tree, id }));
+        self.handles.insert(id, Arc::downgrade(&place));
+        Handle(place)
+    }
+}
+
+impl Handle {
+    /// Hands an arena over to handles, starting with the one of `id`.
+    pub fn new(ast: Ast, id: NodeId) -> Self {
+        let mut tree = Tree {
+            ast,
+            ..Tree::default()
+        };
+        tree.set_limit();
+        let tree = Arc::new(Mutex::new(tree));
+        let Tree { ast, handles, .. } = &mut *lock(&tree);
+        let tree = &tree;
+        Session { ast, handles, tree }.handle(id)
+    }
+
+    /// Runs `fun` with the arena that holds this node and `others`, merging arenas as needed, and
+    /// with their current ids. `fun` must not use handles other than through its session: the arena
+    /// is locked, so [`Handle::with`] may deadlock. Nodes it leaves unreachable may be freed after.
+    pub fn with<R>(
+        &self,
+        others: &[Handle],
+        fun: impl FnOnce(&mut Session, NodeId, &[NodeId]) -> R,
+    ) -> R {
+        // Arenas never split, so what is merged here stays together
+        for other in others {
+            self.merge(other);
+        }
+        loop {
+            let tree = self.tree();
+            let mut guard = lock(&tree);
+            if !self.is_in(&tree) {
+                continue;
+            }
+            let ids: Vec<_> = others.iter().map(Self::id).collect();
+            let Tree { ast, handles, .. } = &mut *guard;
+            let tree = &tree;
+            let result = fun(&mut Session { ast, handles, tree }, self.id(), &ids);
+            if guard.ast.nodes.len() > guard.limit {
+                guard.collect();
+            }
+            return result;
+        }
+    }
+
+    /// Frees every node of the arena that no handle reaches. This happens by itself as an arena
+    /// grows; call it when trees were dropped but small parts of them are kept.
+    pub fn collect(&self) {
+        loop {
+            let tree = self.tree();
+            let mut guard = lock(&tree);
+            if self.is_in(&tree) {
+                return guard.collect();
+            }
+        }
+    }
+
+    fn id(&self) -> NodeId {
+        lock(&self.0).id
+    }
+
+    fn tree(&self) -> Arc<Mutex<Tree>> {
+        Arc::clone(&lock(&self.0).tree)
+    }
+
+    /// Another thread may have merged `tree` away before it was locked.
+    fn is_in(&self, tree: &Arc<Mutex<Tree>>) -> bool {
+        Arc::ptr_eq(&lock(&self.0).tree, tree)
+    }
+
+    /// Moves the smaller of the two arenas into the larger one.
+    fn merge(&self, other: &Self) {
+        loop {
+            let (a, b) = (self.tree(), other.tree());
+            if Arc::ptr_eq(&a, &b) {
+                return;
+            }
+            let is_ordered = Arc::as_ptr(&a) < Arc::as_ptr(&b);
+            let (first, second) = if is_ordered { (&a, &b) } else { (&b, &a) };
+            let (mut to, mut from) = ((first, lock(first)), (second, lock(second)));
+            if !self.is_in(&a) || !other.is_in(&b) {
+                continue;
+            }
+            if to.1.ast.nodes.len() < from.1.ast.nodes.len() {
+                mem::swap(&mut to, &mut from);
+            }
+            let Tree { ast, handles, .. } = mem::take(&mut *from.1);
+            let moved = to.1.ast.absorb(ast);
+            for (id, place) in handles {
+                if let Some(live) = place.upgrade() {
+                    let (tree, id) = (Arc::clone(to.0), moved(id));
+                    *lock(&live) = Place { tree, id };
+                    to.1.handles.insert(id, place);
+                }
+            }
+            return;
+        }
+    }
+}
+
+impl PartialEq for Handle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Handle {}
+
+impl Hash for Handle {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+impl Tree {
+    /// Collecting each time an arena has doubled keeps the cost per added node constant.
+    fn set_limit(&mut self) {
+        self.limit = MIN_LIMIT.max(2 * self.ast.nodes.len());
+    }
+
+    fn collect(&mut self) {
+        self.handles.retain(|_, place| place.strong_count() > 0);
+        let moved = self.ast.retain_reachable(self.handles.keys().copied());
+        let handles = mem::take(&mut self.handles).into_iter();
+        self.handles = handles
+            .filter_map(|(id, place)| {
+                let id = moved[id.0 as usize]?;
+                lock(&*place.upgrade()?).id = id;
+                Some((id, place))
+            })
+            .collect();
+        self.set_limit();
+    }
+}
+
+impl Ast {
+    /// Moves every node of `other` into this arena. Returns the map from its old ids to the new.
+    pub fn absorb(&mut self, mut other: Ast) -> impl Fn(NodeId) -> NodeId + use<> {
+        let offset = self.nodes.len() as u32;
+        let moved = move |id: NodeId| NodeId(id.0 + offset);
+        for node in &mut other.nodes {
+            node.each_node_mut(&mut |id| *id = moved(*id));
+        }
+        self.nodes.append(&mut other.nodes);
+        moved
+    }
+
+    /// Frees the nodes that Python would, given references to `roots` only: a node keeps its args,
+    /// type and meta alive, and its parent. Returns the new id of each old one that is left.
+    fn retain_reachable(&mut self, roots: impl Iterator<Item = NodeId>) -> Vec<Option<NodeId>> {
+        let mut is_live = vec![false; self.nodes.len()];
+        let mut stack: Vec<_> = roots.collect();
+        while let Some(id) = stack.pop() {
+            if !mem::replace(&mut is_live[id.0 as usize], true) {
+                self[id].each_node_mut(&mut |id| stack.push(*id));
+            }
+        }
+        let mut ids = (0..).map(NodeId);
+        let moved: Vec<_> = is_live
+            .iter()
+            .map(|is_live| is_live.then(|| ids.next()).flatten())
+            .collect();
+        let mut is_live = is_live.into_iter();
+        self.nodes.retain(|_| is_live.next().unwrap_or(false));
+        self.nodes.shrink_to_fit();
+        for node in &mut self.nodes {
+            node.each_node_mut(&mut |id| *id = moved[id.0 as usize].unwrap_or(*id));
+        }
+        moved
+    }
+}
+
+impl Node {
+    /// Visits every id the node holds.
+    fn each_node_mut(&mut self, fun: &mut impl FnMut(&mut NodeId)) {
+        self.parent.iter_mut().for_each(&mut *fun);
+        self.dtype.iter_mut().for_each(&mut *fun);
+        let args = self.args.0.iter_mut().map(|(_, value)| value);
+        let meta = self.meta.0.iter_mut().map(|(_, value)| value);
+        args.chain(meta).for_each(|value| value.each_node_mut(fun));
+    }
+}
+
+/// A panic inside [`Handle::with`] may leave its tree half edited, never this module's own state.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Kind, Value};
+    use super::*;
+
+    /// What the bindings' expression class does. `==` on it is Python's `is`.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Py(Handle);
+
+    impl Py {
+        /// `kind(this=this)`, in an arena of its own like every parse result.
+        fn new(kind: Kind, this: impl Into<Value>) -> Self {
+            let mut ast = Ast::new();
+            let id = ast.create(kind, [("this", this.into())]);
+            Self(Handle::new(ast, id))
+        }
+
+        /// `Paren(this=Var(this=name))`.
+        fn paren(name: &str) -> Self {
+            let paren = Self::new(Kind::Paren, Value::None);
+            paren.set("this", &Self::new(Kind::Var, name));
+            paren
+        }
+
+        fn get(&self, key: &str) -> Option<Self> {
+            self.0.with(&[], |tree, id, _| {
+                let child = tree.ast.child(id, key)?;
+                Some(Self(tree.handle(child)))
+            })
+        }
+
+        fn this(&self) -> Self {
+            self.get("this").unwrap()
+        }
+
+        fn parent(&self) -> Option<Self> {
+            self.0.with(&[], |tree, id, _| {
+                let parent = tree.ast[id].parent?;
+                Some(Self(tree.handle(parent)))
+            })
+        }
+
+        fn set(&self, key: &'static str, value: &Self) {
+            let others = [value.0.clone()];
+            self.0
+                .with(&others, |tree, id, others| tree.ast.set(id, key, others[0]));
+        }
+
+        fn replace(&self, value: &Self) {
+            let others = [value.0.clone()];
+            self.0
+                .with(&others, |tree, id, others| tree.ast.replace(id, others[0]));
+        }
+
+        fn name(&self) -> String {
+            self.0.with(&[], |tree, id, _| tree.ast.name(id).to_owned())
+        }
+
+        /// `list(self.iter_expressions(reverse=True))`.
+        fn children_reversed(&self) -> Vec<Self> {
+            self.0.with(&[], |tree, id, _| {
+                let children: Vec<_> = tree.ast.iter_expressions(id).rev().collect();
+                children
+                    .into_iter()
+                    .map(|id| Self(tree.handle(id)))
+                    .collect()
+            })
+        }
+
+        /// `self == other`, which must not merge the trees it compares.
+        fn equals(&self, other: &Self) -> bool {
+            let key = |node: &Self| {
+                node.0
+                    .with(&[], |tree, id, _| (tree.ast[id].kind, tree.ast.hash(id)))
+            };
+            key(self) == key(other)
+        }
+
+        fn arena_len(&self) -> usize {
+            lock(&self.0.tree()).ast.nodes.len()
+        }
+    }
+
+    /// Every assertion was checked against sqlglot, with `is` for `==`.
+    #[test]
+    fn nodes_move_between_trees_like_python_objects() {
+        let (a, b) = (Py::paren("a"), Py::paren("b"));
+        let (x, y) = (a.this(), b.this());
+        assert_eq!(a.this(), x);
+        assert!(!a.equals(&b) && !b.0.is_in(&a.0.tree()));
+
+        // `b.set("this", x)`: x now has parent b, but a still refers to it
+        b.set("this", &x);
+        assert_eq!((b.this(), a.this()), (x.clone(), x.clone()));
+        assert_eq!((x.parent(), y.parent()), (Some(b.clone()), Some(b.clone())));
+        assert_eq!(y.name(), "b");
+
+        // An edit through one reference shows through all of them
+        x.0.with(&[], |tree, id, _| tree.ast.set(id, "this", "z"));
+        assert_eq!((a.this().name(), b.this().name()), ("z".into(), "z".into()));
+        // sqlglot bug: a keeps the hash cached above, since x no longer names it as parent
+        assert!(!a.equals(&b) && a.equals(&Py::paren("a")));
+
+        // `z.replace(x)` into a third tree
+        let c = Py::paren("c");
+        let z = c.this();
+        z.replace(&x);
+        assert_eq!((c.this(), b.this()), (x.clone(), x.clone()));
+        assert_eq!((x.parent(), z.parent()), (Some(c.clone()), None));
+
+        // `w = Paren(this=c)`
+        let w = Py::new(Kind::Paren, Value::None);
+        w.set("this", &c);
+        assert_eq!(x.parent().and_then(|c| c.parent()), Some(w));
+    }
+
+    /// A traversal that is suspended while Python code runs must hold handles, not ids.
+    #[test]
+    fn walk_survives_a_graft() {
+        let root = Py::new(Kind::And, Value::None);
+        root.set("this", &Py::paren("p"));
+        root.set("expression", &Py::paren("q"));
+        // Large enough for `root` to be the arena that moves
+        let new = Py::paren("new");
+        new.0.with(&[], |tree, _, _| {
+            for _ in 0..50 {
+                tree.ast.create(Kind::Var, []);
+            }
+        });
+
+        let (mut stack, mut seen) = (vec![root.clone()], Vec::new());
+        while let Some(node) = stack.pop() {
+            seen.push(node.name());
+            if node == root.this() {
+                node.set("this", &new);
+            }
+            stack.extend(node.children_reversed());
+        }
+        assert_eq!(seen, ["", "p", "new", "new", "q", "q"]);
+        assert!(root.arena_len() > 50);
+    }
+
+    #[test]
+    fn a_reference_keeps_what_python_keeps() {
+        let root = Py::paren("a");
+        let leaf = root.this();
+        let dtype = Py::new(Kind::DataType, Value::None);
+        let others = [dtype.0, Py::new(Kind::Var, "m").0];
+        leaf.0.with(&others, |tree, id, others| {
+            tree.ast[id].dtype = Some(others[0]);
+            tree.ast[id].meta.insert("m".into(), vec![others[1]]);
+        });
+        drop((root, others));
+
+        // The parent, type and meta nodes are reachable from the leaf
+        leaf.0.collect();
+        assert_eq!(leaf.arena_len(), 4);
+        assert_eq!(leaf.parent().unwrap().this(), leaf);
+        leaf.0.with(&[], |tree, id, _| {
+            let Value::List(items) = tree.ast[id].meta.get("m").clone() else {
+                panic!("meta lost");
+            };
+            assert_eq!(tree.ast.name(items[0].as_node().unwrap()), "m");
+            let dtype = tree.ast[id].dtype.unwrap();
+            assert_eq!(tree.ast[dtype].kind, Kind::DataType);
+            tree.ast.pop(id);
+        });
+        leaf.0.collect();
+        assert_eq!((leaf.arena_len(), leaf.parent()), (3, None));
+        assert_eq!(leaf.name(), "a");
+    }
+
+    /// Replaced nodes do not pile up in a tree that is edited for ever.
+    #[test]
+    fn garbage_is_bounded() {
+        let root = Py::paren("a");
+        let first = root.this();
+        for i in 0..20_000 {
+            root.set("this", &Py::paren(&i.to_string()));
+            assert!(root.arena_len() <= MIN_LIMIT);
+        }
+        assert_eq!(root.this().this().name(), "19999");
+        assert_eq!(first.name(), "a");
+        root.0.collect();
+        // root, the last Paren and Var, and `first`, which still names its old parent
+        assert_eq!(root.arena_len(), 4);
+    }
+
+    /// Threads graft the same nodes in opposite directions: no deadlock, no lost node.
+    #[test]
+    fn concurrent_grafts() {
+        for _ in 0..200 {
+            let nodes: Vec<_> = (0..8).map(|i| Py::paren(&i.to_string())).collect();
+            std::thread::scope(|scope| {
+                for thread in 0..4 {
+                    let nodes = &nodes;
+                    scope.spawn(move || {
+                        for i in 0..8 {
+                            let (a, b) = (&nodes[(i + thread) % 8], &nodes[(thread + 8 - i) % 8]);
+                            a.0.with(std::slice::from_ref(&b.0), |tree, a, b| {
+                                assert_eq!(tree.ast[a].kind, Kind::Paren);
+                                assert_eq!(tree.ast[b[0]].kind, Kind::Paren);
+                            });
+                        }
+                    });
+                }
+            });
+            for (i, node) in nodes.iter().enumerate() {
+                assert_eq!(node.this().name(), i.to_string());
+                assert_eq!(node.this().parent().as_ref(), Some(node));
+            }
+        }
+    }
+}

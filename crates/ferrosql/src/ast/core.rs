@@ -419,7 +419,7 @@ impl Ast {
                 .map(|dtype| self.copy_later(dtype, &mut stack));
             let mut meta = self[node].meta.clone();
             for (_, value) in &mut meta.0 {
-                self.copy_nodes(value, &mut stack);
+                value.each_node_mut(&mut |id| *id = self.copy_later(*id, &mut stack));
             }
             self[copy].meta = meta;
             let hash = self[node].hash.get();
@@ -454,15 +454,6 @@ impl Ast {
         let copy = self.push(self[id].kind);
         stack.push((id, copy));
         copy
-    }
-
-    /// Replaces every node in a meta value by its copy.
-    fn copy_nodes(&mut self, value: &mut Value, stack: &mut Vec<(NodeId, NodeId)>) {
-        match value {
-            Value::Node(id) => *id = self.copy_later(*id, stack),
-            Value::List(values) => values.iter_mut().for_each(|v| self.copy_nodes(v, stack)),
-            _ => {}
-        }
     }
 
     // py: expressions/core.py::Expression.add_comments
