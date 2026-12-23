@@ -1247,6 +1247,16 @@ impl Parser {
             return self.fallback_to_command(self.current);
         }
 
+        // py: parsers/duckdb.py::STATEMENT_PARSERS (CONNECT, DISCONNECT)
+        if matches!(
+            self.config.dialect,
+            Some(crate::dialects::DialectType::DuckDB)
+        ) && (self.peek_text().eq_ignore_ascii_case("CONNECT")
+            || self.peek_text().eq_ignore_ascii_case("DISCONNECT"))
+        {
+            return self.fallback_to_command(self.current);
+        }
+
         match self.peek().token_type {
             TokenType::Select => self.parse_select(),
             TokenType::With => self.parse_with(),
@@ -32793,12 +32803,8 @@ impl Parser {
                         not,
                         postfix_form: false,
                     }));
-                    // ClickHouse: IS NULL :: Type — handle :: cast after IS NULL
-                    if matches!(
-                        self.config.dialect,
-                        Some(crate::dialects::DialectType::ClickHouse)
-                    ) && self.check(TokenType::DColon)
-                    {
+                    // py: parser.py::_parse_is (column ops apply to the whole predicate)
+                    if self.check(TokenType::DColon) {
                         self.skip(); // consume ::
                         let data_type = self.parse_data_type_for_cast()?;
                         Expression::Cast(Box::new(Cast {

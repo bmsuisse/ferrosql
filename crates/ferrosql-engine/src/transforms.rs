@@ -6211,10 +6211,26 @@ pub fn expand_like_any(expr: Expression) -> Result<Expression> {
     }
 
     fn or_combiner(a: Expression, b: Expression) -> Expression {
+        let a = if matches!(a, Expression::Or(_)) {
+            Expression::Paren(Box::new(Paren {
+                this: a,
+                trailing_comments: vec![],
+            }))
+        } else {
+            a
+        };
         Expression::Or(Box::new(BinaryOp::new(a, b)))
     }
 
     fn and_combiner(a: Expression, b: Expression) -> Expression {
+        let a = if matches!(a, Expression::And(_)) {
+            Expression::Paren(Box::new(Paren {
+                this: a,
+                trailing_comments: vec![],
+            }))
+        } else {
+            a
+        };
         Expression::And(Box::new(BinaryOp::new(a, b)))
     }
 

@@ -26487,6 +26487,11 @@ impl Generator {
             && f.style == ParameterStyle::At
         {
             ParameterStyle::Dollar
+        } else if self.config.dialect == Some(DialectType::DuckDB)
+            && f.style == ParameterStyle::Colon
+        {
+            // py: generators/duckdb.py::DuckDBGenerator.NAMED_PLACEHOLDER_TOKEN
+            ParameterStyle::Dollar
         } else {
             f.style
         };
@@ -45698,12 +45703,9 @@ impl Generator {
                                             self.write(", ");
                                         }
                                     }
-                                    // Strip MERGE target qualifiers from left side of UPDATE SET
-                                    if !self.merge_strip_qualifiers.is_empty() {
-                                        self.generate_merge_set_assignment(assignment)?;
-                                    } else {
-                                        self.generate_expression(assignment)?;
-                                    }
+                                    // Strips MERGE target qualifiers, and never
+                                    // parenthesizes the value as a comparison would.
+                                    self.generate_merge_set_assignment(assignment)?;
                                 }
                             } else {
                                 self.generate_expression(&elements[1])?;

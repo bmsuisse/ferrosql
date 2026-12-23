@@ -3263,7 +3263,27 @@ impl Dialect {
     ) -> Result<Vec<Expression>> {
         enforce_input(sql, &complexity_guard)?;
         let source: Arc<str> = Arc::from(sql);
-        let (tokens, token_guard_stats) = self.tokenizer.tokenize_for_parser(&source)?;
+        let (mut tokens, token_guard_stats) = self.tokenizer.tokenize_for_parser(&source)?;
+        if matches!(
+            self.dialect_type,
+            DialectType::Generic
+                | DialectType::DuckDB
+                | DialectType::PostgreSQL
+                | DialectType::Redshift
+                | DialectType::Materialize
+                | DialectType::RisingWave
+                | DialectType::CockroachDB
+                | DialectType::Presto
+                | DialectType::Trino
+                | DialectType::Athena
+                | DialectType::MySQL
+                | DialectType::Doris
+                | DialectType::StarRocks
+                | DialectType::TiDB
+                | DialectType::SingleStore
+        ) {
+            tokens = expand_table_queries(tokens);
+        }
         let config = crate::parser::ParserConfig {
             dialect: Some(self.dialect_type),
             complexity_guard,
@@ -3335,7 +3355,27 @@ impl Dialect {
             .unwrap_or_else(|| self.default_complexity_guard());
         enforce_input(sql, &complexity_guard)?;
         let source: Arc<str> = Arc::from(sql);
-        let (tokens, token_guard_stats) = self.tokenizer.tokenize_for_parser(&source)?;
+        let (mut tokens, token_guard_stats) = self.tokenizer.tokenize_for_parser(&source)?;
+        if matches!(
+            self.dialect_type,
+            DialectType::Generic
+                | DialectType::DuckDB
+                | DialectType::PostgreSQL
+                | DialectType::Redshift
+                | DialectType::Materialize
+                | DialectType::RisingWave
+                | DialectType::CockroachDB
+                | DialectType::Presto
+                | DialectType::Trino
+                | DialectType::Athena
+                | DialectType::MySQL
+                | DialectType::Doris
+                | DialectType::StarRocks
+                | DialectType::TiDB
+                | DialectType::SingleStore
+        ) {
+            tokens = expand_table_queries(tokens);
+        }
         let config = crate::parser::ParserConfig {
             dialect: Some(self.dialect_type),
             complexity_guard,
@@ -3667,12 +3707,14 @@ impl Dialect {
             #[cfg(feature = "dialect-sqlite")]
             DialectType::SQLite => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 Ok(expr)
             }
             // Trino doesn't support QUALIFY
             #[cfg(feature = "dialect-trino")]
             DialectType::Trino => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 let expr = transforms::explode_projection_to_unnest(expr, DialectType::Trino)?;
                 Ok(expr)
             }
@@ -3680,6 +3722,7 @@ impl Dialect {
             #[cfg(feature = "dialect-presto")]
             DialectType::Presto => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 let expr = transforms::eliminate_window_clause(expr)?;
                 let expr = transforms::explode_projection_to_unnest(expr, DialectType::Presto)?;
                 Ok(expr)
@@ -3702,6 +3745,7 @@ impl Dialect {
             // Redshift supports QUALIFY, but not WINDOW or GENERATE_DATE_ARRAY.
             #[cfg(feature = "dialect-redshift")]
             DialectType::Redshift => {
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 let expr = transforms::eliminate_window_clause(expr)?;
                 let expr = transforms::unnest_generate_date_array_using_recursive_cte(expr)?;
                 Ok(expr)
@@ -3733,14 +3777,14 @@ impl Dialect {
             #[cfg(feature = "dialect-oracle")]
             DialectType::Oracle => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 Ok(expr)
             }
-            // Drill - no special preprocessing needed
+            // Drill and Teradata lack SEMI and ANTI joins
             #[cfg(feature = "dialect-drill")]
-            DialectType::Drill => Ok(expr),
-            // Teradata - no special preprocessing needed
+            DialectType::Drill => transforms::eliminate_semi_and_anti_joins(expr),
             #[cfg(feature = "dialect-teradata")]
-            DialectType::Teradata => Ok(expr),
+            DialectType::Teradata => transforms::eliminate_semi_and_anti_joins(expr),
             // ClickHouse doesn't support ORDER BY/LIMIT directly on UNION
             #[cfg(feature = "dialect-clickhouse")]
             DialectType::ClickHouse => {
@@ -3920,6 +3964,7 @@ impl Dialect {
                 )?;
 
                 let expr = normalization::prepare_source_formats(expr, self.dialect_type, target)?;
+                let expr = normalization::duckdb_port::read(expr, self.dialect_type, target)?;
 
                 // When source and target differ, first normalize the source dialect's
                 // AST constructs to standard SQL, so that the target dialect can handle them.
@@ -10561,6 +10606,77 @@ impl Dialect {
     /// Uses the name `_POLYGLOT_TO_DATE` which is not recognized by the TO_DATE -> CAST logic.
     /// The Snowflake DATEDIFF handler converts these back to TO_DATE.
     const PRESERVED_TO_DATE: &'static str = "_POLYGLOT_TO_DATE";
+}
+
+/// `TABLE name` as a query is `SELECT * FROM name`.
+// py: parser.py::_is_table_query
+fn expand_table_queries(
+    tokens: Vec<crate::tokens::ParserToken>,
+) -> Vec<crate::tokens::ParserToken> {
+    use crate::tokens::{Token, TokenType as T};
+    if !tokens.iter().any(|t| t.token_type == T::Table) {
+        return tokens;
+    }
+    let statement_start = |i: usize| i == 0 || tokens[i - 1].token_type == T::Semicolon;
+    let is_query = |i: usize| {
+        let named = tokens.get(i + 1).is_some_and(|next| {
+            matches!(
+                next.token_type,
+                T::Var | T::Identifier | T::QuotedIdentifier
+            )
+        });
+        if tokens[i].token_type != T::Table || !named {
+            return false;
+        }
+        if statement_start(i) {
+            return true;
+        }
+        match tokens[i - 1].token_type {
+            T::Union | T::Intersect | T::Except => true,
+            T::All | T::Distinct => {
+                i >= 2
+                    && matches!(
+                        tokens[i - 2].token_type,
+                        T::Union | T::Intersect | T::Except
+                    )
+            }
+            // `CREATE TABLE t AS TABLE u`
+            T::As => i >= 3 && tokens[i - 3].token_type == T::Table,
+            T::LParen => {
+                statement_start(i - 1)
+                    || matches!(
+                        tokens[i - 2].token_type,
+                        T::LParen | T::Exists | T::Any | T::All | T::In | T::As | T::From | T::Select
+                    )
+                    // `INSERT INTO t (TABLE u)`
+                    || (i >= 3 && tokens[i - 3].token_type == T::Into)
+            }
+            _ => false,
+        }
+    };
+    let queries: Vec<bool> = (0..tokens.len()).map(is_query).collect();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut star = false;
+    for (token, query) in tokens.into_iter().zip(queries) {
+        // PostgreSQL's `TABLE t *` includes child tables, which sqlglot drops.
+        let skip = star && token.token_type == T::Star;
+        star = false;
+        if query {
+            for (token_type, text) in [(T::Select, "SELECT"), (T::Star, "*"), (T::From, "FROM")] {
+                let mut new = Token::new(token_type, text, token.span.clone());
+                if token_type == T::Select {
+                    new.comments = token.comments.iter().cloned().collect();
+                }
+                out.push(new.into());
+            }
+        } else if !skip {
+            star = out
+                .last()
+                .is_some_and(|t: &crate::tokens::ParserToken| t.token_type == T::From);
+            out.push(token);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

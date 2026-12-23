@@ -33,7 +33,12 @@ fn normalize_json_path(path: Expression) -> Expression {
             };
             // Skip paths that are already normalized (start with $ or /)
             // Also skip JSON pointer syntax and back-of-list syntax [#-i]
-            if s.starts_with('$') || s.starts_with('/') || s.contains("[#") || s.contains('\'') {
+            if s.starts_with('$')
+                || s.starts_with('/')
+                || s.contains("[#")
+                || s.contains('\'')
+                || s.trim().parse::<i64>().is_ok()
+            {
                 return path;
             }
             // Create JSONPath expression: $.key
