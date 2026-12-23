@@ -17243,7 +17243,10 @@ impl Parser {
         // Parse TSQL table-level WITH(SYSTEM_VERSIONING=ON(...)) after columns
         // This is different from the earlier WITH properties parsing.
         // TSQL uses WITH(...) after columns for system versioning.
-        table_properties.extend(self.parse_postgres_storage_properties()?);
+        // A leading TABLESPACE is read below, so that it keeps its place after ON COMMIT
+        if !self.check_identifier("TABLESPACE") {
+            table_properties.extend(self.parse_postgres_storage_properties()?);
+        }
         let post_table_properties = self.parse_post_table_properties()?;
         let tablespace = if self.config.dialect == Some(crate::DialectType::PostgreSQL)
             && self.match_identifier("TABLESPACE")

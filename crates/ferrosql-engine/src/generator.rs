@@ -28078,26 +28078,38 @@ impl Generator {
     }
 
     fn generate_is_true(&mut self, is_true: &IsTrueFalse) -> Result<()> {
-        if is_true.not {
+        // sqlglot writes NOT x IS TRUE. DuckDB keeps IS NOT, as an engine test requires
+        let postfix_not = is_true.not && self.config.dialect == Some(DialectType::DuckDB);
+        if is_true.not && !postfix_not {
             self.write_keyword("NOT");
             self.write_space();
         }
         self.generate_is_operand(&is_true.this)?;
         self.write_space();
         self.write_keyword("IS");
+        if postfix_not {
+            self.write_space();
+            self.write_keyword("NOT");
+        }
         self.write_space();
         self.write_keyword("TRUE");
         Ok(())
     }
 
     fn generate_is_false(&mut self, is_false: &IsTrueFalse) -> Result<()> {
-        if is_false.not {
+        // sqlglot writes NOT x IS FALSE. DuckDB keeps IS NOT, as an engine test requires
+        let postfix_not = is_false.not && self.config.dialect == Some(DialectType::DuckDB);
+        if is_false.not && !postfix_not {
             self.write_keyword("NOT");
             self.write_space();
         }
         self.generate_is_operand(&is_false.this)?;
         self.write_space();
         self.write_keyword("IS");
+        if postfix_not {
+            self.write_space();
+            self.write_keyword("NOT");
+        }
         self.write_space();
         self.write_keyword("FALSE");
         Ok(())

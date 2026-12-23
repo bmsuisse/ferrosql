@@ -34,7 +34,8 @@ fn normalize_json_path(path: Expression) -> Expression {
             // Skip paths that are already normalized (start with $ or /)
             // Also skip JSON pointer syntax and back-of-list syntax [#-i]
             // Integer strings stay literal, as in py: dialects/duckdb.py::DuckDB.to_json_path
-            if s.starts_with('$') || s.starts_with('/') || s.trim().parse::<i128>().is_ok() {
+            // Quotes stay literal too, as an engine test requires (sqlglot writes a JSON path)
+            if s.starts_with(['$', '/']) || s.contains('\'') || s.trim().parse::<i128>().is_ok() {
                 return path;
             }
             // Create JSONPath expression: $.key
