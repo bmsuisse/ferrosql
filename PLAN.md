@@ -8,7 +8,7 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 - Pin: sqlglot `e43ff35` (just after v30.41.0).
 
 ## Current direction (replaces the recommendations and milestones below where they differ)
-1. Build on `sqlparser` (apache/datafusion-sqlparser-rs) for parsing and printing. No hand-written parser; no polyglot.
+1. Build on `sqlparser` (apache/datafusion-sqlparser-rs) for parsing and printing. No hand-written parser. Item 1 is superseded by the engine change below.
 2. First: pass as many of sqlglot's tests as possible, starting with Postgres, T-SQL, Databricks, DuckDB.
 3. Then: the Python package covers sqlglot's API (likely by converting `sqlparser` trees into the ported
    sqlglot tree in `ferrosql-core`; not yet proven).
@@ -21,7 +21,9 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 | `ferrosql-python` | PyO3 package `ferrosql` |
 | `ferrosql-conformance` | Scorer and ratchet |
 
-Score on 2026-12-23: 12,555 of 35,368 recorded cases (`cargo run -p ferrosql-conformance`).
+Engine change (2026-12-23): `polyglot-sql` 0.14.11 answers first, `sqlparser` only when it fails.
+Score: 24,933 of 35,368 recorded cases (`cargo run -p ferrosql-conformance`). The ratchet baseline was
+reset once for this: 399 cases that only the `sqlparser` route matched no longer pass.
 Risk: 100% is unlikely on this route (comments, formatting, optimizer, executor).
 
 ## Recommendations

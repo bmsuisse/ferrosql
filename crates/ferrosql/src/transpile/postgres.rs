@@ -203,10 +203,12 @@ fn cast(
 
 #[cfg(test)]
 mod tests {
-    use crate::transpile::transpile;
+    use crate::transpile::with_sqlparser;
 
     fn pg(sql: &str) -> String {
-        transpile(sql, "", "postgres").expect("parses").remove(0)
+        with_sqlparser(sql, "", "postgres")
+            .expect("parses")
+            .remove(0)
     }
 
     #[test]

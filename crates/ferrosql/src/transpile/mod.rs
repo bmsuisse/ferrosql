@@ -1,4 +1,5 @@
-//! SQL in, SQL out: `sqlparser` parses and prints, per-dialect rewrites sit in between.
+//! SQL in, SQL out. `polyglot-sql` does the work. When it cannot, `sqlparser` parses and prints,
+//! with per-dialect rewrites in between.
 //!
 //! Each dialect file has the same four hooks. `read_*` normalizes the tree after parsing that
 //! dialect, `write_*` adapts it before printing for that dialect. `finish` adjusts printed text.
@@ -11,6 +12,7 @@ mod tsql;
 
 use std::ops::ControlFlow;
 
+use polyglot_sql::DialectType;
 use sqlparser::ast::{Expr, Statement, visit_expressions_mut};
 use sqlparser::dialect::{self, Dialect};
 use sqlparser::parser::{Parser, ParserError};
@@ -106,13 +108,32 @@ fn exprs<V: sqlparser::ast::VisitMut>(node: &mut V, hook: fn(&mut Expr)) {
     });
 }
 
+fn polyglot(sql: &str, read: &str, write: &str) -> Option<Vec<String>> {
+    let kind = |name: &str| match name {
+        "" => Some(DialectType::Generic),
+        other => other.parse::<DialectType>().ok(),
+    };
+    let (read, write) = (kind(read)?, kind(write)?);
+    // A panic in the dependency must not take the caller down.
+    std::panic::catch_unwind(|| polyglot_sql::transpile(sql, read, write).ok())
+        .ok()
+        .flatten()
+}
+
 /// Parses `sql` in the `read` dialect and prints it for the `write` dialect.
 ///
-/// An empty name means generic SQL. Comments are dropped.
+/// An empty name means generic SQL. The `sqlparser` fallback drops comments.
 ///
 /// # Errors
 /// Returns [`TranspileError`] for an unknown dialect or input that does not parse.
 pub fn transpile(sql: &str, read: &str, write: &str) -> Result<Vec<String>, TranspileError> {
+    match polyglot(sql, read, write) {
+        Some(out) => Ok(out),
+        None => with_sqlparser(sql, read, write),
+    }
+}
+
+fn with_sqlparser(sql: &str, read: &str, write: &str) -> Result<Vec<String>, TranspileError> {
     let mut parsed = parse(sql, parser_dialect(read)?.as_ref())?;
     parser_dialect(write)?;
     let (read, write) = (hooks(read), hooks(write));

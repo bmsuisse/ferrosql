@@ -136,11 +136,11 @@ fn with_default(info: &ExactNumberInfo, precision: u64, scale: i64) -> ExactNumb
 
 #[cfg(test)]
 mod tests {
-    use super::super::transpile;
+    use super::super::with_sqlparser;
     use crate::transpile::TranspileError;
 
     fn duck(sql: &str) -> Result<String, TranspileError> {
-        transpile(sql, "duckdb", "duckdb").map(|mut out| out.remove(0))
+        with_sqlparser(sql, "duckdb", "duckdb").map(|mut out| out.remove(0))
     }
 
     #[test]
