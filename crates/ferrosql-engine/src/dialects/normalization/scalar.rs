@@ -17465,6 +17465,25 @@ pub(super) fn normalize_source_functions(
             ));
         }
     }
+    // Oracle flashback is an extension over sqlglot: Databricks keeps the value zone-free.
+    if context.source == DialectType::Oracle && context.target == DialectType::Databricks {
+        if let Expression::Table(table) = e {
+            let mut table = table.clone();
+            if let Some(value) = table.version.as_mut().and_then(|v| v.expression.as_mut()) {
+                if let Expression::Literal(literal) = value.as_ref() {
+                    if let Literal::Timestamp(text) = literal.as_ref() {
+                        **value = operators::cast_expr(
+                            Expression::Literal(Box::new(Literal::String(text.clone()))),
+                            DataType::Custom {
+                                name: "TIMESTAMP_NTZ".to_string(),
+                            },
+                        );
+                        return Ok(Some(Expression::Table(table)));
+                    }
+                }
+            }
+        }
+    }
     if context.source == DialectType::TSQL
         && context.target == DialectType::DuckDB
         && matches!(e, Expression::JsonValue(_))

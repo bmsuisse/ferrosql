@@ -28762,7 +28762,8 @@ impl Generator {
                     Some(DialectType::Hive)
                         | Some(DialectType::Spark)
                         | Some(DialectType::Databricks)
-                ) {
+                ) && self.config.source_dialect != Some(DialectType::DataFusion)
+                {
                     // nulls_are_small: ASC + NULLS FIRST or DESC + NULLS LAST is default
                     is_asc == nulls_first
                 } else {
