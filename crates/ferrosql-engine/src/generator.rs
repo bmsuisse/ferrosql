@@ -2474,8 +2474,9 @@ impl Generator {
             Some(DialectType::StarRocks) => {
                 reserved_keywords::STARROCKS_RESERVED.contains(lower_ref)
             }
-            Some(DialectType::PostgreSQL)
-            | Some(DialectType::CockroachDB)
+            // py: generators/postgres.py has no RESERVED_KEYWORDS, so nothing is quoted
+            Some(DialectType::PostgreSQL) => false,
+            Some(DialectType::CockroachDB)
             | Some(DialectType::Materialize)
             | Some(DialectType::RisingWave) => {
                 reserved_keywords::POSTGRES_RESERVED.contains(lower_ref)
@@ -11155,6 +11156,10 @@ impl Generator {
                         self.write_space();
                         self.generate_string_literal(comment)?;
                     }
+                    ColumnConstraint::IndexParameters(text) => {
+                        self.write_space();
+                        self.write(text);
+                    }
                     ColumnConstraint::Path(path_expr) => {
                         self.write_space();
                         self.write_keyword("PATH");
@@ -11793,6 +11798,10 @@ impl Generator {
     }
 
     fn generate_constraint_modifiers(&mut self, modifiers: &ConstraintModifiers) {
+        if let Some(parameters) = &modifiers.index_parameters {
+            self.write_space();
+            self.write(parameters);
+        }
         // Output USING BTREE/HASH (MySQL) - comes first
         if let Some(using) = &modifiers.using {
             self.write_space();
@@ -11876,6 +11885,10 @@ impl Generator {
 
     /// Generate constraint modifiers without USING (for Index constraints where USING is handled separately)
     fn generate_constraint_modifiers_without_using(&mut self, modifiers: &ConstraintModifiers) {
+        if let Some(parameters) = &modifiers.index_parameters {
+            self.write_space();
+            self.write(parameters);
+        }
         // Output ENFORCED/NOT ENFORCED
         if let Some(enforced) = modifiers.enforced {
             self.write_space();
@@ -13402,6 +13415,12 @@ impl Generator {
         }
 
         // PostgreSQL WHERE clause for partial indexes
+        if let Some(tablespace) = &ci.tablespace {
+            self.write_space();
+            self.write_keyword("TABLESPACE");
+            self.write_space();
+            self.write(tablespace);
+        }
         if let Some(ref where_clause) = ci.where_clause {
             self.write_space();
             self.write_keyword("WHERE");
@@ -21772,12 +21791,48 @@ impl Generator {
             return Ok(());
         }
 
-        // PostgreSQL/Redshift: DATE_PART(part, value) -> EXTRACT(part FROM value)
+        // py: generators/postgres.py::PostgresGenerator.extract_sql
+        // DATE_PART keeps its spelling, with a bare part name quoted in lower case.
         if matches!(
             self.config.dialect,
             Some(DialectType::PostgreSQL) | Some(DialectType::Redshift)
-        ) && (func.name.eq_ignore_ascii_case("DATE_PART")
-            || func.name.eq_ignore_ascii_case("DATEPART"))
+        ) && func.name.eq_ignore_ascii_case("DATE_PART")
+            && func.args.len() == 2
+        {
+            let part = match &func.args[0] {
+                Expression::Literal(lit) => match lit.as_ref() {
+                    Literal::String(s) => Some(s),
+                    _ => None,
+                },
+                Expression::Identifier(id) => Some(&id.name),
+                Expression::Var(var) => Some(&var.this),
+                Expression::Column(col) if col.table.is_none() => Some(&col.name.name),
+                _ => None,
+            };
+            let is_name = |s: &str| {
+                !s.starts_with(|c: char| c.is_ascii_digit())
+                    && !s.is_empty()
+                    && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+            };
+            self.write_keyword("DATE_PART");
+            self.write("(");
+            match part {
+                Some(name) if is_name(name) => {
+                    self.generate_literal(&Literal::String(name.to_ascii_lowercase()))?
+                }
+                _ => self.generate_expression(&func.args[0])?,
+            }
+            self.write(", ");
+            self.generate_expression(&func.args[1])?;
+            self.write(")");
+            return Ok(());
+        }
+
+        // DATEPART(part, value) -> EXTRACT(part FROM value)
+        if matches!(
+            self.config.dialect,
+            Some(DialectType::PostgreSQL) | Some(DialectType::Redshift)
+        ) && func.name.eq_ignore_ascii_case("DATEPART")
             && func.args.len() == 2
         {
             self.write_keyword("EXTRACT");
@@ -22594,6 +22649,21 @@ impl Generator {
         // SINGLE_STRING_INTERVAL: combine value and unit into a single quoted string
         // e.g., INTERVAL '1' DAY -> INTERVAL '1 DAY'
         if self.config.single_string_interval {
+            if let (Some(Expression::Literal(lit)), Some(IntervalUnitSpec::Expr(unit))) =
+                (&interval.this, &interval.unit)
+            {
+                if let (Literal::String(val), Expression::Var(unit)) = (lit.as_ref(), unit.as_ref())
+                {
+                    self.write_keyword("INTERVAL");
+                    self.write_space();
+                    self.write("'");
+                    self.write(val);
+                    self.write(" ");
+                    self.write(&unit.this);
+                    self.write("'");
+                    return Ok(());
+                }
+            }
             if let (
                 Some(Expression::Literal(lit)),
                 Some(IntervalUnitSpec::Simple {
@@ -22613,6 +22683,22 @@ impl Generator {
                     self.write(&unit_str);
                     self.write("'");
                     return Ok(());
+                }
+            }
+        }
+
+        // py: generators/duckdb.py::DuckDBGenerator.interval_sql, a fraction stays with its unit
+        if self.config.dialect == Some(DialectType::DuckDB) {
+            if let (Some(Expression::Literal(lit)), Some(IntervalUnitSpec::Expr(unit))) =
+                (&interval.this, &interval.unit)
+            {
+                if let (Literal::String(val), Expression::Var(var)) = (lit.as_ref(), unit.as_ref())
+                {
+                    if val.contains('.') {
+                        self.write_keyword("INTERVAL");
+                        self.write(&format!(" '{val} {}'", var.this));
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -27590,6 +27676,8 @@ impl Generator {
         self.write_space();
         if matches!(self.config.dialect, Some(DialectType::MySQL)) {
             self.write("<=>");
+        } else if matches!(self.config.dialect, Some(DialectType::SQLite)) {
+            self.write_keyword("IS");
         } else {
             self.write_keyword("IS NOT DISTINCT FROM");
         }
@@ -27602,7 +27690,13 @@ impl Generator {
     fn generate_null_safe_neq(&mut self, op: &BinaryOp) -> Result<()> {
         self.generate_is_operand(&op.left)?;
         self.write_space();
-        self.write_keyword("IS DISTINCT FROM");
+        self.write_keyword(
+            if self.config.dialect == Some(crate::dialects::DialectType::SQLite) {
+                "IS NOT"
+            } else {
+                "IS DISTINCT FROM"
+            },
+        );
         self.write_space();
         self.generate_is_operand(&op.right)?;
         Ok(())
@@ -27750,8 +27844,14 @@ impl Generator {
         // - Infix:  a NOT IN (...)
         let is_generic =
             self.config.dialect.is_none() || self.config.dialect == Some(DialectType::Generic);
-        let use_prefix_not =
-            in_expr.not && is_generic && self.config.not_in_style == NotInStyle::Prefix;
+        // sqlglot holds this as Not(In), which the postgres family writes as a prefix too
+        let is_postgres = matches!(
+            self.config.dialect,
+            Some(DialectType::PostgreSQL | DialectType::Redshift)
+        );
+        let use_prefix_not = in_expr.not
+            && (is_generic || is_postgres || self.config.dialect == Some(DialectType::SQLite))
+            && self.config.not_in_style == NotInStyle::Prefix;
         if use_prefix_not {
             self.write_keyword("NOT");
             self.write_space();
@@ -27873,7 +27973,15 @@ impl Generator {
     fn generate_between(&mut self, between: &Between) -> Result<()> {
         // Generic mode: normalize NOT BETWEEN to prefix form: NOT a BETWEEN b AND c
         let use_prefix_not = between.not
-            && (self.config.dialect.is_none() || self.config.dialect == Some(DialectType::Generic));
+            && matches!(
+                self.config.dialect,
+                None | Some(
+                    DialectType::Generic
+                        | DialectType::PostgreSQL
+                        | DialectType::Redshift
+                        | DialectType::SQLite
+                )
+            );
         if use_prefix_not {
             self.write_keyword("NOT");
             self.write_space();
@@ -27975,10 +28083,16 @@ impl Generator {
     }
 
     fn generate_is_true(&mut self, is_true: &IsTrueFalse) -> Result<()> {
+        // sqlglot writes NOT x IS TRUE. DuckDB keeps IS NOT, as an engine test requires
+        let postfix_not = is_true.not && self.config.dialect == Some(DialectType::DuckDB);
+        if is_true.not && !postfix_not {
+            self.write_keyword("NOT");
+            self.write_space();
+        }
         self.generate_is_operand(&is_true.this)?;
         self.write_space();
         self.write_keyword("IS");
-        if is_true.not {
+        if postfix_not {
             self.write_space();
             self.write_keyword("NOT");
         }
@@ -27988,10 +28102,16 @@ impl Generator {
     }
 
     fn generate_is_false(&mut self, is_false: &IsTrueFalse) -> Result<()> {
+        // sqlglot writes NOT x IS FALSE. DuckDB keeps IS NOT, as an engine test requires
+        let postfix_not = is_false.not && self.config.dialect == Some(DialectType::DuckDB);
+        if is_false.not && !postfix_not {
+            self.write_keyword("NOT");
+            self.write_space();
+        }
         self.generate_is_operand(&is_false.this)?;
         self.write_space();
         self.write_keyword("IS");
-        if is_false.not {
+        if postfix_not {
             self.write_space();
             self.write_keyword("NOT");
         }
@@ -33431,6 +33551,7 @@ impl Generator {
                 }
                 self.write(")");
             }
+            ColumnConstraint::IndexParameters(text) => self.write(text),
             ColumnConstraint::Path(path_expr) => {
                 self.write_keyword("PATH");
                 self.write_space();
@@ -35566,9 +35687,14 @@ impl Generator {
             }
         } else if matches!(
             self.config.dialect,
-            Some(DialectType::Spark) | Some(DialectType::Databricks)
+            Some(
+                DialectType::Spark
+                    | DialectType::Databricks
+                    | DialectType::PostgreSQL
+                    | DialectType::Redshift
+            )
         ) {
-            // Spark/Databricks: USING format (e.g., USING DELTA)
+            // Spark/Databricks/Postgres: USING format (e.g., USING DELTA, USING heap)
             self.write_keyword("USING");
             self.write_space();
             if let Some(this) = &e.this {

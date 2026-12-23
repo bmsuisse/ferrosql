@@ -3830,102 +3830,78 @@ pub(super) fn date_trunc_to_mysql(unit: &str, expr: &Expression) -> Result<Expre
     }
 }
 
+// py: parsers/postgres.py::_build_generate_series
 pub(super) fn normalize_interval_string(expr: Expression, target: DialectType) -> Expression {
-    if let Expression::Literal(ref lit) = expr {
-        if let crate::expressions::Literal::String(ref s) = lit.as_ref() {
-            // Try to parse patterns like '1day', '1 day', '2 days', '  2   days  '
-            let trimmed = s.trim();
-
-            // Find where digits end and unit text begins
-            let digit_end = trimmed
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(trimmed.len());
-            if digit_end == 0 || digit_end == trimmed.len() {
-                return expr;
-            }
-            let num = &trimmed[..digit_end];
-            let unit_text = trimmed[digit_end..].trim().to_ascii_uppercase();
-            if unit_text.is_empty() {
-                return expr;
-            }
-
-            let known_units = [
-                "DAY", "DAYS", "HOUR", "HOURS", "MINUTE", "MINUTES", "SECOND", "SECONDS", "WEEK",
-                "WEEKS", "MONTH", "MONTHS", "YEAR", "YEARS",
-            ];
-            if !known_units.contains(&unit_text.as_str()) {
-                return expr;
-            }
-
-            let unit_str = unit_text.clone();
-            // Singularize
-            let unit_singular = if unit_str.ends_with('S') && unit_str.len() > 3 {
-                &unit_str[..unit_str.len() - 1]
-            } else {
-                &unit_str
-            };
-            let unit = unit_singular;
-
-            match target {
-                DialectType::Presto | DialectType::Trino | DialectType::Athena => {
-                    // INTERVAL '2' DAY
-                    let iu = match unit {
-                        "DAY" => crate::expressions::IntervalUnit::Day,
-                        "HOUR" => crate::expressions::IntervalUnit::Hour,
-                        "MINUTE" => crate::expressions::IntervalUnit::Minute,
-                        "SECOND" => crate::expressions::IntervalUnit::Second,
-                        "WEEK" => crate::expressions::IntervalUnit::Week,
-                        "MONTH" => crate::expressions::IntervalUnit::Month,
-                        "YEAR" => crate::expressions::IntervalUnit::Year,
-                        _ => return expr,
-                    };
-                    return Expression::Interval(Box::new(crate::expressions::Interval {
-                        this: Some(Expression::string(num)),
-                        unit: Some(crate::expressions::IntervalUnitSpec::Simple {
-                            unit: iu,
-                            use_plural: false,
-                        }),
-                    }));
-                }
-                DialectType::PostgreSQL | DialectType::Redshift | DialectType::DuckDB => {
-                    // INTERVAL '2 DAYS'
-                    let plural = if num != "1" && !unit_str.ends_with('S') {
-                        format!("{} {}S", num, unit)
-                    } else if unit_str.ends_with('S') {
-                        format!("{} {}", num, unit_str)
-                    } else {
-                        format!("{} {}", num, unit)
-                    };
-                    return Expression::Interval(Box::new(crate::expressions::Interval {
-                        this: Some(Expression::string(&plural)),
-                        unit: None,
-                    }));
-                }
-                _ => {
-                    // Spark/Databricks/Hive: INTERVAL '1' DAY
-                    let iu = match unit {
-                        "DAY" => crate::expressions::IntervalUnit::Day,
-                        "HOUR" => crate::expressions::IntervalUnit::Hour,
-                        "MINUTE" => crate::expressions::IntervalUnit::Minute,
-                        "SECOND" => crate::expressions::IntervalUnit::Second,
-                        "WEEK" => crate::expressions::IntervalUnit::Week,
-                        "MONTH" => crate::expressions::IntervalUnit::Month,
-                        "YEAR" => crate::expressions::IntervalUnit::Year,
-                        _ => return expr,
-                    };
-                    return Expression::Interval(Box::new(crate::expressions::Interval {
-                        this: Some(Expression::string(num)),
-                        unit: Some(crate::expressions::IntervalUnitSpec::Simple {
-                            unit: iu,
-                            use_plural: false,
-                        }),
-                    }));
-                }
-            }
-        }
+    let Expression::Literal(ref lit) = expr else {
+        return expr;
+    };
+    let Literal::String(ref text) = lit.as_ref() else {
+        return expr;
+    };
+    // [+-]? number unit, the shape of sqlglot's SIMPLE_INTERVAL_RE
+    let trimmed = text.trim();
+    let (sign, rest) = match trimmed.strip_prefix(['+', '-']) {
+        Some(rest) => (&trimmed[..1], rest.trim_start()),
+        None => ("", trimmed),
+    };
+    let split = rest
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(rest.len());
+    let (number, unit) = (&rest[..split], rest[split..].trim_start());
+    if !number.bytes().any(|b| b.is_ascii_digit())
+        || number.matches('.').count() > 1
+        || unit.is_empty()
+        || !unit.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return expr;
     }
-    // If it's already an INTERVAL expression, pass through
-    expr
+    let sign = if sign == "-" { "-" } else { "" };
+    let zero = if number.starts_with('.') { "0" } else { "" };
+    let number = format!("{sign}{zero}{number}");
+    let mut unit = unit.to_ascii_uppercase();
+    let single_string = match target {
+        DialectType::PostgreSQL
+        | DialectType::Redshift
+        | DialectType::Snowflake
+        | DialectType::Generic => true,
+        DialectType::DuckDB => number.contains('.'),
+        _ => false,
+    };
+    if single_string {
+        return Expression::Interval(Box::new(crate::expressions::Interval {
+            this: Some(Expression::string(format!("{number} {unit}"))),
+            unit: None,
+        }));
+    }
+    let singular_units = matches!(
+        target,
+        DialectType::Presto
+            | DialectType::Trino
+            | DialectType::Athena
+            | DialectType::MySQL
+            | DialectType::BigQuery
+    );
+    const PLURALS: [&str; 10] = [
+        "DAYS",
+        "HOURS",
+        "MICROSECONDS",
+        "MILLISECONDS",
+        "MINUTES",
+        "MONTHS",
+        "QUARTERS",
+        "SECONDS",
+        "WEEKS",
+        "YEARS",
+    ];
+    if singular_units && PLURALS.contains(&unit.as_str()) {
+        unit.pop();
+    }
+    Expression::Interval(Box::new(crate::expressions::Interval {
+        this: Some(Expression::string(number)),
+        unit: Some(crate::expressions::IntervalUnitSpec::Expr(Box::new(
+            Expression::Var(Box::new(crate::expressions::Var { this: unit })),
+        ))),
+    }))
 }
 
 pub(in crate::dialects) fn interval_unit_to_string(

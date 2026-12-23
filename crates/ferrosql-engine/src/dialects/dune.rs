@@ -28,7 +28,9 @@ impl DialectImpl for DuneDialect {
         let trino = TrinoDialect;
         // Dune supports hex strings with 0x prefix and X'...' syntax
         // This is handled at the tokenizer level
-        trino.tokenizer_config()
+        let mut config = trino.tokenizer_config();
+        config.hex_number_strings = true;
+        config
     }
 
     #[cfg(feature = "generate")]

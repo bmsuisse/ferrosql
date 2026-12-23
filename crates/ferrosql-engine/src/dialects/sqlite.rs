@@ -606,7 +606,11 @@ impl SQLiteDialect {
         }
     }
 
+    // py: generators/sqlite.py::SQLiteGenerator.cast_sql
     fn transform_cast(&self, c: Cast) -> Result<Expression> {
+        if matches!(c.to, DataType::Json | DataType::JsonB) {
+            return Ok(Self::function("JSON", vec![c.this]));
+        }
         Ok(Expression::Cast(Box::new(c)))
     }
 }

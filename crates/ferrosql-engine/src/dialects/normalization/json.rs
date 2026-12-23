@@ -28,6 +28,7 @@ pub(super) enum Action {
     JsonExtractToClickHouse,
     PostgresJsonExtractTextToClickHouse,
     JsonExtractScalarConvert,
+    JsonExtractToPath,
     JsonPathNormalize,
     JsonKeysConvert,
     ParseJsonStrip,
@@ -107,54 +108,83 @@ pub(super) fn rewrite(
                 }
                 _ => Ok(e),
             },
+            // py: generators/postgres.py::_json_extract_sql
+            Action::JsonExtractToPath => {
+                let (f, scalar) = match e {
+                    Expression::JsonExtract(f) => (f, false),
+                    Expression::JsonExtractScalar(f) => (f, true),
+                    other => return Ok(other),
+                };
+                let mut keys: Vec<Expression> = match f.path {
+                    Expression::Literal(lit) => match *lit {
+                        // A string without `$` is one key, dots and brackets included
+                        Literal::String(s) if !s.starts_with('$') => vec![Expression::string(&s)],
+                        Literal::String(s) => decompose_json_path(&s)
+                            .iter()
+                            .map(|k| Expression::string(k))
+                            .collect(),
+                        Literal::Number(n) => vec![Expression::string(&n)],
+                        other => vec![Expression::Literal(Box::new(other))],
+                    },
+                    Expression::JSONPath(path) => path
+                        .expressions
+                        .into_iter()
+                        .filter_map(|part| match part {
+                            Expression::JSONPathKey(key) => Some(*key.this),
+                            Expression::JSONPathSubscript(index) => match *index.this {
+                                Expression::Literal(lit) => match *lit {
+                                    Literal::Number(n) => Some(Expression::string(&n)),
+                                    other => Some(Expression::Literal(Box::new(other))),
+                                },
+                                other => Some(other),
+                            },
+                            _ => None,
+                        })
+                        .collect(),
+                    other => vec![other],
+                };
+                if keys.is_empty() {
+                    keys.push(Expression::Variadic(Box::new(
+                        crate::expressions::Variadic {
+                            this: Box::new(Expression::string("{}")),
+                        },
+                    )));
+                }
+                let func_name = if scalar || target == DialectType::Redshift {
+                    "JSON_EXTRACT_PATH_TEXT"
+                } else {
+                    "JSON_EXTRACT_PATH"
+                };
+                let mut args = vec![f.this];
+                args.extend(keys);
+                Ok(Expression::Function(Box::new(Function::new(
+                    func_name.to_string(),
+                    args,
+                ))))
+            }
+
             Action::JsonExtractToGetJsonObject => {
                 if let Expression::JsonExtract(f) = e {
-                    if matches!(target, DialectType::PostgreSQL | DialectType::Redshift) {
-                        // JSON_EXTRACT(x, '$.key') -> JSON_EXTRACT_PATH(x, 'key') for PostgreSQL
-                        // Use proper decomposition that handles brackets
-                        let keys: Vec<Expression> = if let Expression::Literal(lit) = f.path {
-                            if let Literal::String(ref s) = lit.as_ref() {
-                                let parts = decompose_json_path(s);
-                                parts.into_iter().map(|k| Expression::string(&k)).collect()
-                            } else {
-                                vec![]
-                            }
-                        } else {
-                            vec![f.path]
-                        };
-                        let func_name = if matches!(target, DialectType::Redshift) {
-                            "JSON_EXTRACT_PATH_TEXT"
-                        } else {
-                            "JSON_EXTRACT_PATH"
-                        };
-                        let mut args = vec![f.this];
-                        args.extend(keys);
-                        Ok(Expression::Function(Box::new(Function::new(
-                            func_name.to_string(),
-                            args,
-                        ))))
-                    } else {
-                        // GET_JSON_OBJECT(x, '$.path') for Hive/Spark
-                        // Convert bracket double quotes to single quotes
-                        let path = if let Expression::Literal(ref lit) = f.path {
-                            if let Literal::String(ref s) = lit.as_ref() {
-                                let normalized = bracket_to_single_quotes(s);
-                                if normalized != *s {
-                                    Expression::string(&normalized)
-                                } else {
-                                    f.path.clone()
-                                }
+                    // GET_JSON_OBJECT(x, '$.path') for Hive/Spark
+                    // Convert bracket double quotes to single quotes
+                    let path = if let Expression::Literal(ref lit) = f.path {
+                        if let Literal::String(ref s) = lit.as_ref() {
+                            let normalized = bracket_to_single_quotes(s);
+                            if normalized != *s {
+                                Expression::string(&normalized)
                             } else {
                                 f.path.clone()
                             }
                         } else {
                             f.path.clone()
-                        };
-                        Ok(Expression::Function(Box::new(Function::new(
-                            "GET_JSON_OBJECT".to_string(),
-                            vec![f.this, path],
-                        ))))
-                    }
+                        }
+                    } else {
+                        f.path.clone()
+                    };
+                    Ok(Expression::Function(Box::new(Function::new(
+                        "GET_JSON_OBJECT".to_string(),
+                        vec![f.this, path],
+                    ))))
                 } else {
                     Ok(e)
                 }
@@ -195,6 +225,8 @@ pub(super) fn rewrite(
                             vec![f.this, f.path],
                         ))))
                     }
+                    // PostgreSQL has its own JSON_VALUE
+                    DialectType::PostgreSQL if !is_query => Ok(Expression::JsonValue(f)),
                     DialectType::PostgreSQL | DialectType::Redshift => {
                         Ok(Expression::Function(Box::new(Function::new(
                             "JSON_EXTRACT_PATH_TEXT".to_string(),

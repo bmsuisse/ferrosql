@@ -1,5 +1,5 @@
 use super::{NormalizationContext, RewriteOutcome};
-use crate::dialects::{Dialect, DialectType};
+use crate::dialects::{transform_recursive, Dialect, DialectType};
 use crate::error::Result;
 use crate::expressions::*;
 
@@ -23,6 +23,75 @@ pub(super) fn normalize_root(expression: Expression, context: &NormalizationCont
     let source = context.source;
     let target = context.target;
     let expr = expression;
+
+    // py: generators/postgres.py::PostgresGenerator.hexstring_sql, X'..' there denotes bits
+    let expr = if matches!(target, DialectType::PostgreSQL | DialectType::Redshift)
+        && matches!(
+            source,
+            DialectType::MySQL
+                | DialectType::Presto
+                | DialectType::Trino
+                | DialectType::Dune
+                | DialectType::Snowflake
+                | DialectType::Spark
+                | DialectType::Databricks
+                | DialectType::SQLite
+                | DialectType::TSQL
+        ) {
+        let unchanged = expr.clone();
+        transform_recursive(expr, &|node| {
+            let digits = match &node {
+                Expression::Literal(literal) => match literal.as_ref() {
+                    Literal::HexString(digits) => digits,
+                    // SQLite reads 0x as an integer
+                    Literal::HexNumber(digits) if source != DialectType::SQLite => digits,
+                    _ => return Ok(node),
+                },
+                _ => return Ok(node),
+            };
+            let padding = if digits.len() % 2 == 1 { "0" } else { "" };
+            Ok(Expression::Function(Box::new(Function::new(
+                "DECODE".to_string(),
+                vec![
+                    Expression::string(format!("{padding}{digits}")),
+                    Expression::string("hex"),
+                ],
+            ))))
+        })
+        .unwrap_or(unchanged)
+    } else {
+        expr
+    };
+
+    // DuckDB needs UNNEST around a projected GENERATE_SERIES, at any query depth
+    let expr = if matches!(source, DialectType::PostgreSQL | DialectType::Redshift)
+        && target == DialectType::DuckDB
+    {
+        let unchanged = expr.clone();
+        transform_recursive(expr, &|node| match node {
+            Expression::Select(mut select) => {
+                for projection in &mut select.expressions {
+                    let slot = match projection {
+                        Expression::Alias(alias) => &mut alias.this,
+                        other => other,
+                    };
+                    if matches!(slot, Expression::Function(f) if f.name.eq_ignore_ascii_case("GENERATE_SERIES"))
+                    {
+                        let series = std::mem::replace(slot, Expression::Null(Null));
+                        *slot = Expression::Function(Box::new(Function::new(
+                            "UNNEST".to_string(),
+                            vec![series],
+                        )));
+                    }
+                }
+                Ok(Expression::Select(select))
+            }
+            other => Ok(other),
+        })
+        .unwrap_or(unchanged)
+    } else {
+        expr
+    };
 
     // PostgreSQL set-returning GENERATE_SERIES calls in the projection become
     // BigQuery UNNEST sources, preserving their projection aliases.
@@ -519,7 +588,9 @@ pub(super) fn normalize_root(expression: Expression, context: &NormalizationCont
     };
 
     // PostgreSQL CREATE INDEX: add NULLS FIRST to index columns that don't have nulls ordering
-    let expr = if matches!(target, DialectType::PostgreSQL) {
+    let expr = if matches!(target, DialectType::PostgreSQL)
+        && !matches!(source, DialectType::PostgreSQL | DialectType::Redshift)
+    {
         if let Expression::CreateIndex(mut ci) = expr {
             for col in &mut ci.columns {
                 if col.nulls_first.is_none() {
