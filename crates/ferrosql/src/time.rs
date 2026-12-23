@@ -62,143 +62,18 @@ pub fn format_time(
 }
 
 /// Returns 0, 3, or 6 according to the nonzero fractional precision in an ISO timestamp.
+// py: sqlglot/time.py::subsecond_precision
 pub fn subsecond_precision(timestamp_literal: &str) -> u8 {
-    let time = if timestamp_literal.len() >= 6
-        && timestamp_literal
-            .get(..6)
-            .is_some_and(|prefix| prefix.chars().all(|c| c.is_ascii_digit()))
-        && !timestamp_literal.contains(['T', ' '])
-    {
-        timestamp_literal
-    } else if let Some((date, time)) = split_iso_datetime(timestamp_literal) {
-        if !valid_iso_date(date) {
-            return 0;
-        }
-        time
-    } else {
+    let Some(microsecond) = crate::helper::iso_datetime_microsecond(timestamp_literal) else {
         return 0;
     };
-    let Some((hour, minute, second, fraction)) = parse_iso_time(time) else {
-        return 0;
-    };
-    if hour > 23 || minute > 59 || second > 59 {
-        return 0;
-    }
-    let Some(fraction) = fraction else {
-        return 0;
-    };
-    let digits: String = fraction.chars().take(6).collect();
-    let Ok(value) = digits.parse::<u32>() else {
-        return 0;
-    };
-    let value = value * 10u32.pow((6 - digits.len()) as u32);
-    if value == 0 {
-        0
-    } else if !value.is_multiple_of(1000) {
+    if microsecond % 1000 != 0 {
         6
-    } else {
+    } else if microsecond != 0 {
         3
-    }
-}
-
-fn split_iso_datetime(value: &str) -> Option<(&str, &str)> {
-    let bytes = value.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if index > 0
-            && !byte.is_ascii_digit()
-            && *byte != b'-'
-            && *byte != b'+'
-            && index + 1 < bytes.len()
-            && value[..index].len() == index
-        {
-            return Some((&value[..index], &value[index + 1..]));
-        }
-    }
-    None
-}
-
-fn valid_iso_date(date: &str) -> bool {
-    let parts: Vec<&str> = date.split('-').collect();
-    if parts.len() != 3 {
-        return false;
-    }
-    let (Ok(year), Ok(month), Ok(day)) = (
-        parts[0].parse::<i32>(),
-        parts[1].parse::<u32>(),
-        parts[2].parse::<u32>(),
-    ) else {
-        return false;
-    };
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    month > 0 && month <= 12 && day > 0 && day <= days[(month - 1) as usize]
-}
-
-fn parse_iso_time(time: &str) -> Option<(u32, u32, u32, Option<&str>)> {
-    let (clock, zone) = split_zone(time);
-    let (hour, minute, second, fraction) = if clock.contains(':') {
-        let pieces: Vec<&str> = clock.split(':').collect();
-        if pieces.len() != 3 {
-            return None;
-        }
-        let (sec, fraction) = split_fraction(pieces[2]);
-        (pieces[0], pieces[1], sec, fraction)
     } else {
-        let (sec, fraction) = split_fraction(clock.get(4..)?);
-        (clock.get(..2)?, clock.get(2..4)?, sec, fraction)
-    };
-    let (Ok(hour), Ok(minute), Ok(second)) = (hour.parse(), minute.parse(), second.parse()) else {
-        return None;
-    };
-    if let Some(f) = fraction
-        && (f.is_empty() || !f.chars().all(|c| c.is_ascii_digit()))
-    {
-        return None;
+        0
     }
-    if !zone.is_empty() && !valid_zone(zone) {
-        return None;
-    }
-    Some((hour, minute, second, fraction))
-}
-
-fn split_fraction(value: &str) -> (&str, Option<&str>) {
-    match value.find(['.', ',']) {
-        Some(i) => (&value[..i], Some(&value[i + 1..])),
-        None => (value, None),
-    }
-}
-fn split_zone(value: &str) -> (&str, &str) {
-    value
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '+' || *c == '-')
-        .map_or((value, ""), |(i, _)| (&value[..i], &value[i..]))
-}
-fn valid_zone(zone: &str) -> bool {
-    let Some(signless) = zone.get(1..) else {
-        return false;
-    };
-    let (clock, _) = signless.split_once(['.', ',']).unwrap_or((signless, ""));
-    let digits: String = clock.chars().filter(|c| *c != ':').collect();
-    if !digits.chars().all(|c| c.is_ascii_digit()) || ![2, 4].contains(&digits.len()) {
-        return false;
-    }
-    let h = digits[..2].parse::<u32>().unwrap_or(99);
-    let m = digits.get(2..).unwrap_or("00").parse::<u32>().unwrap_or(99);
-    h <= 23 && m <= 59
 }
 
 pub static TIMEZONES: &[&str] = &[
@@ -859,12 +734,22 @@ mod tests {
         assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.1234+00:00"));
         assert_eq!(3, subsecond_precision("2023-01-01 12:13:14.12+00:00"));
         assert_eq!(3, subsecond_precision("2023-01-01 12:13:14.1+00:00"));
-        assert_eq!(3, subsecond_precision("121314.123"));
+        assert_eq!(3, subsecond_precision("2023-01-01 121314.123"));
+        assert_eq!(0, subsecond_precision("121314.123"));
         assert_eq!(3, subsecond_precision("2023-01-01 12:13:14,123"));
         assert_eq!(0, subsecond_precision("2023-13-45 12:13:14.5"));
         assert_eq!(0, subsecond_precision("2023-01-01 99:99:99.123"));
         assert_eq!(0, subsecond_precision("x y:z:00.1"));
         assert_eq!(0, subsecond_precision("2023-01-01 12:13:14.123junk"));
+    }
+
+    #[test]
+    fn subsecond_precision_iso_variants() {
+        assert_eq!(3, subsecond_precision("20230101 12:13:14.123"));
+        assert_eq!(3, subsecond_precision("2023-01-01 12:13:14.123Z"));
+        assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.123456 +05:30"));
+        assert_eq!(6, subsecond_precision("2023-01-01 12:13:14.1234567 Z"));
+        assert_eq!(3, subsecond_precision("2023-01-01T12:13:14.120000+05:30"));
     }
 
     #[test]
