@@ -6,6 +6,7 @@
 use crate::dialects::{transform_recursive, DialectType};
 use crate::error::Result;
 use crate::expressions::*;
+use crate::transforms::eliminate_semi_and_anti_joins;
 
 /// Applies the rules that need the tree as the source parser built it.
 pub(in crate::dialects) fn read(
@@ -16,9 +17,7 @@ pub(in crate::dialects) fn read(
     use DialectType as D;
     match source {
         D::DuckDB => transform_recursive(expr, &|e| Ok(read_json_path(e))),
-        D::BigQuery | D::Snowflake if target == D::DuckDB => {
-            transform_recursive(expr, &|e| Ok(regexp_extract(e, source)))
-        }
+        D::BigQuery if target == D::DuckDB => transform_recursive(expr, &|e| Ok(regexp_extract(e))),
         _ => Ok(expr),
     }
 }
@@ -42,61 +41,30 @@ fn capture_groups(pattern: &str) -> usize {
     groups
 }
 
-// py: generators/duckdb.py::_regexp_extract_sql
-fn regexp_extract(e: Expression, source: DialectType) -> Expression {
+// py: generators/duckdb.py::_regexp_extract_sql, for BigQuery's arguments
+fn regexp_extract(e: Expression) -> Expression {
     let Expression::Function(f) = &e else {
         return e;
     };
-    let name = f.name.to_ascii_uppercase();
-    let snowflake = source == DialectType::Snowflake;
-    let matches_name = name == "REGEXP_SUBSTR" || (!snowflake && name == "REGEXP_EXTRACT");
-    if !matches_name || !f.qualified_name.is_empty() || !(2..=6).contains(&f.args.len()) {
+    let named = f.name.eq_ignore_ascii_case("REGEXP_EXTRACT")
+        || f.name.eq_ignore_ascii_case("REGEXP_SUBSTR");
+    if !named || !f.qualified_name.is_empty() || !(2..=4).contains(&f.args.len()) {
         return e;
     }
-    let arg = |i: usize| f.args.get(i);
-    let count = || arg(1).and_then(string_literal).map(capture_groups);
-    let params = if snowflake {
-        arg(4).and_then(string_literal)
-    } else {
-        None
-    };
-    let extracting = params.is_some_and(|p| p.contains('e'));
-    let group = match arg(5) {
-        Some(group) => Some(group.clone()),
-        None if snowflake => extracting.then(|| signed(i64::from(count() != Some(0)))),
-        None => (count() == Some(1)).then(|| signed(1)),
-    };
-    let flags: String = params
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| "cims".contains(*c))
-        .collect();
-    let group = group.filter(|g| !flags.is_empty() || int(g) != Some(0));
-
     let mut this = f.args[0].clone();
-    if let Some(position) = arg(2).filter(|p| int(p).is_none_or(|n| n > 1)) {
+    if let Some(position) = f.args.get(2).filter(|p| int(p).is_none_or(|n| n > 1)) {
         let substring = call("SUBSTRING", vec![this, position.clone()]);
         this = call("NULLIF", vec![substring, Expression::string("")]);
     }
     let mut args = vec![this, f.args[1].clone()];
-    let empty_if_missing = snowflake && group.as_ref().is_some_and(|g| int(g) != Some(0));
-    if !flags.is_empty() {
-        args.push(group.unwrap_or_else(|| signed(0)));
-        args.push(Expression::string(flags));
-    } else {
-        args.extend(group);
+    if string_literal(&f.args[1]).map(capture_groups) == Some(1) {
+        args.push(signed(1));
     }
-    let mut result = call("REGEXP_EXTRACT_ALL", args);
-    if empty_if_missing {
-        let x = Identifier::new("x");
-        let body = call(
-            "COALESCE",
-            vec![Expression::Identifier(x.clone()), Expression::string("")],
-        );
-        result = call("LIST_TRANSFORM", vec![result, lambda(vec![x], body)]);
-    }
-    let occurrence = arg(3).cloned().unwrap_or_else(|| signed(1));
-    call("ARRAY_EXTRACT", vec![result, occurrence])
+    let occurrence = f.args.get(3).cloned().unwrap_or_else(|| signed(1));
+    call(
+        "ARRAY_EXTRACT",
+        vec![call("REGEXP_EXTRACT_ALL", args), occurrence],
+    )
 }
 
 fn lambda(parameters: Vec<Identifier>, body: Expression) -> Expression {
@@ -297,7 +265,9 @@ fn canonical_path(path: Expression) -> Expression {
     let Some(text) = string_literal(&path) else {
         return path;
     };
-    let printed = if text.starts_with('$') {
+    let printed = if text.contains('\'') {
+        None
+    } else if text.starts_with('$') {
         segments(text).map(|s| print_path(&s))
     } else if text.is_empty() || text.starts_with('/') || text.trim().parse::<i64>().is_ok() {
         None
@@ -363,9 +333,58 @@ fn from_duckdb(e: &Expression, target: DialectType) -> Option<Expression> {
             };
             Some(call(name, f.args.clone()))
         }
+        Expression::Select(_)
+            if matches!(
+                target,
+                D::BigQuery
+                    | D::Drill
+                    | D::MySQL
+                    | D::Oracle
+                    | D::PostgreSQL
+                    | D::Presto
+                    | D::Redshift
+                    | D::Snowflake
+                    | D::SQLite
+                    | D::Teradata
+                    | D::Trino
+                    | D::TSQL
+            ) =>
+        {
+            semi_joins(e)
+        }
         _ if target == D::PostgreSQL => json_extract_path(e),
         _ => None,
     }
+}
+
+// py: transforms.py::eliminate_semi_and_anti_joins
+fn semi_joins(e: &Expression) -> Option<Expression> {
+    let Expression::Select(select) = e else {
+        return None;
+    };
+    let semi = |join: &Join| {
+        matches!(
+            join.kind,
+            JoinKind::Semi | JoinKind::LeftSemi | JoinKind::Anti | JoinKind::LeftAnti
+        )
+    };
+    if !select.joins.iter().any(semi) {
+        return None;
+    }
+    let lowered = eliminate_semi_and_anti_joins(e.clone()).ok()?;
+    // The shared transform wraps its query in a subquery, which prints a second pair of parentheses.
+    transform_recursive(lowered, &|node| {
+        Ok(match node {
+            Expression::Exists(mut exists) => {
+                if let Expression::Subquery(subquery) = exists.this {
+                    exists.this = subquery.this;
+                }
+                Expression::Exists(exists)
+            }
+            other => other,
+        })
+    })
+    .ok()
 }
 
 // py: generators/postgres.py::_json_extract_sql
