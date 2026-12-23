@@ -9406,6 +9406,9 @@ pub struct CreateIndex {
     /// TSQL ON filegroup or partition scheme (e.g., ON PRIMARY, ON X([y]))
     #[serde(default)]
     pub on_filegroup: Option<String>,
+    /// PostgreSQL TABLESPACE name, as written
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tablespace: Option<String>,
 }
 
 impl CreateIndex {
@@ -9424,6 +9427,7 @@ impl CreateIndex {
             include_columns: Vec::new(),
             with_options: Vec::new(),
             on_filegroup: None,
+            tablespace: None,
         }
     }
 }

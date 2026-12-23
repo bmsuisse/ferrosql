@@ -14913,7 +14913,8 @@ impl Parser {
         // Parse table name
         let name = self.parse_table_ref()?;
 
-        let oracle_properties = self.parse_oracle_table_properties()?;
+        let mut oracle_properties = self.parse_oracle_table_properties()?;
+        oracle_properties.extend(self.parse_postgres_storage_properties()?);
 
         // ClickHouse: CREATE TABLE t TO INNER UUID 'xxx' ... internal table syntax.
         if is_clickhouse
@@ -17242,6 +17243,7 @@ impl Parser {
         // Parse TSQL table-level WITH(SYSTEM_VERSIONING=ON(...)) after columns
         // This is different from the earlier WITH properties parsing.
         // TSQL uses WITH(...) after columns for system versioning.
+        table_properties.extend(self.parse_postgres_storage_properties()?);
         let post_table_properties = self.parse_post_table_properties()?;
         let tablespace = if self.config.dialect == Some(crate::DialectType::PostgreSQL)
             && self.match_identifier("TABLESPACE")
@@ -20890,8 +20892,82 @@ impl Parser {
         })
     }
 
+    /// `WITH (k=v, ...)` as it is written back.
+    fn parse_postgres_with_options(&mut self) -> Result<Option<String>> {
+        if !(self.check(TokenType::With) && self.check_next(TokenType::LParen)) {
+            return Ok(None);
+        }
+        self.skip();
+        self.skip();
+        let mut options = Vec::new();
+        loop {
+            let mut option = self.expect_identifier_or_keyword()?;
+            if self.match_token(TokenType::Eq) {
+                option.push('=');
+                if self.check(TokenType::String) {
+                    option.push_str(&format!("'{}'", self.peek_text().replace('\'', "''")));
+                    self.skip();
+                } else {
+                    option.push_str(&self.advance_text()?);
+                }
+            }
+            options.push(option);
+            if !self.match_token(TokenType::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenType::RParen)?;
+        Ok(Some(format!("WITH ({})", options.join(", "))))
+    }
+
+    fn parse_postgres_property_name(&mut self) -> Result<String> {
+        let name = self.expect_identifier_or_keyword_with_quoted()?;
+        Ok(if name.quoted {
+            format!("\"{}\"", name.name.replace('"', "\"\""))
+        } else {
+            name.name
+        })
+    }
+
+    // py: parser.py::Parser._parse_properties
+    /// PostgreSQL `USING method`, `WITH (...)`, `ON COMMIT ...` and `TABLESPACE name`, in the
+    /// written order. Only a run with USING or TABLESPACE is taken here.
+    fn parse_postgres_storage_properties(&mut self) -> Result<Option<Expression>> {
+        if self.config.dialect != Some(crate::dialects::DialectType::PostgreSQL)
+            || !(self.check_identifier("USING")
+                || self.check(TokenType::Using)
+                || self.check_identifier("TABLESPACE"))
+        {
+            return Ok(None);
+        }
+        let mut parts = Vec::new();
+        loop {
+            if self.match_text_seq(&["USING"]) {
+                parts.push(format!("USING {}", self.parse_postgres_property_name()?));
+            } else if self.match_text_seq(&["TABLESPACE"]) {
+                parts.push(format!(
+                    "TABLESPACE {}",
+                    self.parse_postgres_property_name()?
+                ));
+            } else if let Some(options) = self.parse_postgres_with_options()? {
+                parts.push(options);
+            } else if self.match_text_seq(&["ON", "COMMIT", "DELETE", "ROWS"]) {
+                parts.push("ON COMMIT DELETE ROWS".to_string());
+            } else if self.match_text_seq(&["ON", "COMMIT", "PRESERVE", "ROWS"]) {
+                parts.push("ON COMMIT PRESERVE ROWS".to_string());
+            } else if self.match_text_seq(&["ON", "COMMIT", "DROP"]) {
+                parts.push("ON COMMIT DROP".to_string());
+            } else {
+                break;
+            }
+        }
+        Ok(Some(Expression::Raw(Raw {
+            sql: parts.join(" "),
+        })))
+    }
+
     // py: parser.py::Parser._parse_index_params
-    /// PostgreSQL `[WITH (k=v, ...)] [USING INDEX TABLESPACE name]`, as it is written back.
+    /// PostgreSQL `[INCLUDE (c)] [WITH (k=v, ...)] [USING INDEX TABLESPACE name]`, as written.
     fn parse_postgres_index_parameters(&mut self) -> Result<Option<String>> {
         if !matches!(
             self.config.dialect,
@@ -20900,36 +20976,20 @@ impl Parser {
             return Ok(None);
         }
         let mut parts = Vec::new();
-        if self.check(TokenType::With) && self.check_next(TokenType::LParen) {
-            self.skip();
-            self.skip();
-            let mut options = Vec::new();
-            loop {
-                let mut option = self.expect_identifier_or_keyword()?;
-                if self.match_token(TokenType::Eq) {
-                    option.push('=');
-                    if self.check(TokenType::String) {
-                        option.push_str(&format!("'{}'", self.peek_text().replace('\'', "''")));
-                        self.skip();
-                    } else {
-                        option.push_str(&self.advance_text()?);
-                    }
-                }
-                options.push(option);
-                if !self.match_token(TokenType::Comma) {
-                    break;
-                }
+        if self.match_text_seq(&["INCLUDE"]) {
+            self.expect(TokenType::LParen)?;
+            let mut columns = vec![self.parse_postgres_property_name()?];
+            while self.match_token(TokenType::Comma) {
+                columns.push(self.parse_postgres_property_name()?);
             }
             self.expect(TokenType::RParen)?;
-            parts.push(format!("WITH ({})", options.join(", ")));
+            parts.push(format!("INCLUDE ({})", columns.join(", ")));
+        }
+        if let Some(options) = self.parse_postgres_with_options()? {
+            parts.push(options);
         }
         if self.match_text_seq(&["USING", "INDEX", "TABLESPACE"]) {
-            let name = self.expect_identifier_or_keyword_with_quoted()?;
-            let name = if name.quoted {
-                format!("\"{}\"", name.name.replace('"', "\"\""))
-            } else {
-                name.name
-            };
+            let name = self.parse_postgres_property_name()?;
             parts.push(format!("USING INDEX TABLESPACE {name}"));
         }
         Ok((!parts.is_empty()).then(|| parts.join(" ")))
@@ -21564,6 +21624,10 @@ impl Parser {
             None
         };
 
+        if materialized {
+            table_properties.extend(self.parse_postgres_storage_properties()?);
+        }
+
         // AS is optional - some dialects (e.g., Presto) allow SELECT without AS
         let has_as = self.match_token(TokenType::As);
         if !has_as && !self.check(TokenType::Select) && !self.check(TokenType::With) {
@@ -21909,6 +21973,14 @@ impl Parser {
             Vec::new()
         };
 
+        let tablespace = if self.config.dialect == Some(crate::dialects::DialectType::PostgreSQL)
+            && self.match_identifier("TABLESPACE")
+        {
+            Some(self.parse_postgres_property_name()?)
+        } else {
+            None
+        };
+
         // PostgreSQL: WHERE clause for partial indexes
         let where_clause = if self.match_token(TokenType::Where) {
             Some(Box::new(self.parse_expression()?))
@@ -21963,6 +22035,7 @@ impl Parser {
             include_columns,
             with_options,
             on_filegroup,
+            tablespace,
         })))
     }
 

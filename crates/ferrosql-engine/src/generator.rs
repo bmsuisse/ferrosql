@@ -2474,8 +2474,9 @@ impl Generator {
             Some(DialectType::StarRocks) => {
                 reserved_keywords::STARROCKS_RESERVED.contains(lower_ref)
             }
-            Some(DialectType::PostgreSQL)
-            | Some(DialectType::CockroachDB)
+            // py: generators/postgres.py has no RESERVED_KEYWORDS, so nothing is quoted
+            Some(DialectType::PostgreSQL) => false,
+            Some(DialectType::CockroachDB)
             | Some(DialectType::Materialize)
             | Some(DialectType::RisingWave) => {
                 reserved_keywords::POSTGRES_RESERVED.contains(lower_ref)
@@ -13414,6 +13415,12 @@ impl Generator {
         }
 
         // PostgreSQL WHERE clause for partial indexes
+        if let Some(tablespace) = &ci.tablespace {
+            self.write_space();
+            self.write_keyword("TABLESPACE");
+            self.write_space();
+            self.write(tablespace);
+        }
         if let Some(ref where_clause) = ci.where_clause {
             self.write_space();
             self.write_keyword("WHERE");
@@ -27838,7 +27845,7 @@ impl Generator {
             Some(DialectType::PostgreSQL | DialectType::Redshift)
         );
         let use_prefix_not = in_expr.not
-            && (is_generic || is_postgres)
+            && (is_generic || is_postgres || self.config.dialect == Some(DialectType::SQLite))
             && self.config.not_in_style == NotInStyle::Prefix;
         if use_prefix_not {
             self.write_keyword("NOT");
@@ -27963,7 +27970,12 @@ impl Generator {
         let use_prefix_not = between.not
             && matches!(
                 self.config.dialect,
-                None | Some(DialectType::Generic | DialectType::PostgreSQL | DialectType::Redshift)
+                None | Some(
+                    DialectType::Generic
+                        | DialectType::PostgreSQL
+                        | DialectType::Redshift
+                        | DialectType::SQLite
+                )
             );
         if use_prefix_not {
             self.write_keyword("NOT");

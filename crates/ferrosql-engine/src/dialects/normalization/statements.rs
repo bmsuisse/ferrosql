@@ -24,6 +24,45 @@ pub(super) fn normalize_root(expression: Expression, context: &NormalizationCont
     let target = context.target;
     let expr = expression;
 
+    // py: generators/postgres.py::PostgresGenerator.hexstring_sql, X'..' there denotes bits
+    let expr = if matches!(target, DialectType::PostgreSQL | DialectType::Redshift)
+        && matches!(
+            source,
+            DialectType::MySQL
+                | DialectType::Presto
+                | DialectType::Trino
+                | DialectType::Dune
+                | DialectType::Snowflake
+                | DialectType::Spark
+                | DialectType::Databricks
+                | DialectType::SQLite
+                | DialectType::TSQL
+        ) {
+        let unchanged = expr.clone();
+        transform_recursive(expr, &|node| {
+            let digits = match &node {
+                Expression::Literal(literal) => match literal.as_ref() {
+                    Literal::HexString(digits) => digits,
+                    // SQLite reads 0x as an integer
+                    Literal::HexNumber(digits) if source != DialectType::SQLite => digits,
+                    _ => return Ok(node),
+                },
+                _ => return Ok(node),
+            };
+            let padding = if digits.len() % 2 == 1 { "0" } else { "" };
+            Ok(Expression::Function(Box::new(Function::new(
+                "DECODE".to_string(),
+                vec![
+                    Expression::string(format!("{padding}{digits}")),
+                    Expression::string("hex"),
+                ],
+            ))))
+        })
+        .unwrap_or(unchanged)
+    } else {
+        expr
+    };
+
     // DuckDB needs UNNEST around a projected GENERATE_SERIES, at any query depth
     let expr = if matches!(source, DialectType::PostgreSQL | DialectType::Redshift)
         && target == DialectType::DuckDB
