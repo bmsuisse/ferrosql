@@ -253,6 +253,10 @@ impl SparkDialect {
     }
 
     fn transform_function(&self, f: Function) -> Result<Expression> {
+        let f = match super::hive::family_function(f, DialectType::Spark) {
+            Ok(rewritten) => return Ok(rewritten),
+            Err(f) => f,
+        };
         let name_upper = f.name.to_uppercase();
         match name_upper.as_str() {
             // IFNULL -> COALESCE

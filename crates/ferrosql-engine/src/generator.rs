@@ -17585,7 +17585,8 @@ impl Generator {
             | Some(DialectType::DuckDB)
             | Some(DialectType::Athena)
             | Some(DialectType::Drill)
-            | Some(DialectType::Teradata) => {
+            | Some(DialectType::Teradata)
+            | Some(DialectType::Databricks) => {
                 self.write("CAST('");
                 self.write(ts);
                 self.write("' AS TIMESTAMP)");
@@ -17595,12 +17596,6 @@ impl Generator {
                 self.write("CAST('");
                 self.write(ts);
                 self.write("' AS DATETIME)");
-            }
-            // Databricks: CAST('...' AS TIMESTAMP_NTZ)
-            Some(DialectType::Databricks) => {
-                self.write("CAST('");
-                self.write(ts);
-                self.write("' AS TIMESTAMP_NTZ)");
             }
             // Standard SQL: TIMESTAMP '...'
             _ => {
@@ -22053,8 +22048,10 @@ impl Generator {
         // If no_parens is true and there are no args, output just the function name
         // Unless the target dialect requires parens for this function
         let force_parens = func.no_parens && func.args.is_empty() && !func.distinct && {
-            let needs_parens = if func.name.eq_ignore_ascii_case("CURRENT_USER")
-                || func.name.eq_ignore_ascii_case("SESSION_USER")
+            let needs_parens = if func.name.eq_ignore_ascii_case("SESSION_USER") {
+                // py: generator.py::Generator.sessionuser_sql (only Snowflake adds parentheses)
+                matches!(self.config.dialect, Some(DialectType::Snowflake))
+            } else if func.name.eq_ignore_ascii_case("CURRENT_USER")
                 || func.name.eq_ignore_ascii_case("SYSTEM_USER")
             {
                 matches!(
@@ -23686,13 +23683,10 @@ impl Generator {
             self.generate_expression(&f.pattern)?;
         } else if matches!(
             self.config.dialect,
-            Some(DialectType::SingleStore)
-                | Some(DialectType::Spark)
-                | Some(DialectType::Hive)
-                | Some(DialectType::Databricks)
+            Some(DialectType::SingleStore) | Some(DialectType::Spark) | Some(DialectType::Hive)
         ) && f.flags.is_none()
         {
-            // SingleStore/Spark/Hive/Databricks use RLIKE infix operator
+            // SingleStore/Spark/Hive use RLIKE infix operator
             self.generate_expression(&f.this)?;
             self.write_keyword(" RLIKE ");
             self.generate_expression(&f.pattern)?;
@@ -28888,6 +28882,15 @@ impl Generator {
                 } else if is_nulls_are_last {
                     // For nulls_are_last: NULLS LAST is always default
                     !nulls_first
+                } else if matches!(
+                    self.config.dialect,
+                    Some(DialectType::Hive)
+                        | Some(DialectType::Spark)
+                        | Some(DialectType::Databricks)
+                ) && self.config.source_dialect != Some(DialectType::DataFusion)
+                {
+                    // nulls_are_small: ASC + NULLS FIRST or DESC + NULLS LAST is default
+                    is_asc == nulls_first
                 } else {
                     false
                 };
@@ -30374,6 +30377,10 @@ impl Generator {
                 precision,
                 timezone,
             } => {
+                // py: generators/databricks.py::datatype_sql
+                let precision = &precision.filter(|p| {
+                    self.config.dialect != Some(DialectType::Databricks) || (6..=9).contains(p)
+                });
                 // Dialect-specific timestamp type mappings
                 match self.config.dialect {
                     Some(DialectType::Snowflake) if *timezone => {
@@ -31049,6 +31056,26 @@ impl Generator {
                         match base_upper.as_str() {
                             // Embedded CAST/column types do not visit the
                             // dialect's standalone DataType transform.
+                            // py: generators/spark2.py::TYPE_MAPPING
+                            "TIMESTAMPNTZ" | "TIMESTAMPLTZ"
+                                if matches!(
+                                    self.config.dialect,
+                                    Some(
+                                        DialectType::Hive
+                                            | DialectType::Spark
+                                            | DialectType::Databricks
+                                    )
+                                ) =>
+                            {
+                                self.write_keyword(if base_upper == "TIMESTAMPNTZ" {
+                                    "TIMESTAMP_NTZ"
+                                } else {
+                                    "TIMESTAMP_LTZ"
+                                });
+                                if let Some(args) = _args_str {
+                                    self.write(args);
+                                }
+                            }
                             "TIMESTAMPNTZ" | "TIMESTAMP_NTZ"
                                 if self.config.dialect == Some(DialectType::DuckDB) =>
                             {

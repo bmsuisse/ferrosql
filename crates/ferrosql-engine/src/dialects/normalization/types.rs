@@ -534,7 +534,12 @@ pub(super) fn rewrite(
                     {
                         c.to = normalize_varchar_to_string(c.to);
                     }
-                    Ok(Expression::TryCast(c))
+                    // py: parsers/databricks.py::STRICT_CAST (Hive and Spark casts are lenient)
+                    Ok(if matches!(source, DialectType::Databricks) {
+                        Expression::Cast(c)
+                    } else {
+                        Expression::TryCast(c)
+                    })
                 } else {
                     Ok(e)
                 }

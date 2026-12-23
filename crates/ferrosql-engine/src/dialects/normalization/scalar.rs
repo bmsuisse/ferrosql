@@ -2966,7 +2966,9 @@ pub(super) fn rewrite(
                             } else {
                                 // SORT_ARRAY(x, TRUE) -> LIST_SORT(x) for DuckDB, ARRAY_SORT(x) for others
                                 match target {
-                                    DialectType::Hive => Ok(Expression::Function(f)),
+                                    DialectType::Hive
+                                    | DialectType::Spark
+                                    | DialectType::Databricks => Ok(Expression::Function(f)),
                                     DialectType::DuckDB => {
                                         Ok(Expression::Function(Box::new(Function::new(
                                             "LIST_SORT".to_string(),
@@ -5167,6 +5169,13 @@ pub(super) fn rewrite(
                         name @ ("DATEDIFF" | "DATE_DIFF" | "DATEDIFF_BIG")
                             if f.args.len() == 3
                                 && (name == "DATEDIFF"
+                                    || matches!(
+                                        source,
+                                        DialectType::TSQL | DialectType::Fabric
+                                    ) && matches!(
+                                        target,
+                                        DialectType::Spark | DialectType::Databricks
+                                    )
                                     || source == DialectType::SQLite
                                     || target == DialectType::SQLite) =>
                         {
@@ -5548,6 +5557,24 @@ pub(super) fn rewrite(
                                 },
                                 DialectType::Spark | DialectType::Databricks => {
                                     let unit = Expression::Identifier(Identifier::new(&unit_str));
+                                    // py: parsers/tsql.py::_build_date_delta (TimeStrToTime)
+                                    let (arg1, arg2) = if matches!(
+                                        source,
+                                        DialectType::TSQL | DialectType::Fabric
+                                    ) {
+                                        let timestamp = |arg| {
+                                            super::operators::cast_expr(
+                                                arg,
+                                                DataType::Timestamp {
+                                                    precision: None,
+                                                    timezone: false,
+                                                },
+                                            )
+                                        };
+                                        (timestamp(arg1), timestamp(arg2))
+                                    } else {
+                                        (arg1, arg2)
+                                    };
                                     Ok(Expression::Function(Box::new(Function::new(
                                         "DATEDIFF".to_string(),
                                         vec![unit, arg1, arg2],
@@ -6034,7 +6061,7 @@ pub(super) fn rewrite(
                                                     &unit_str,
                                                 ));
                                                 Ok(Expression::Function(Box::new(Function::new(
-                                                    "DATE_ADD".to_string(),
+                                                    spark_date_add_name(&unit_str),
                                                     vec![unit, arg1, arg2],
                                                 ))))
                                             }
@@ -6044,12 +6071,20 @@ pub(super) fn rewrite(
                                         let unit =
                                             Expression::Identifier(Identifier::new(&unit_str));
                                         Ok(Expression::Function(Box::new(Function::new(
-                                            "DATE_ADD".to_string(),
+                                            spark_date_add_name(&unit_str),
                                             vec![unit, arg1, arg2],
                                         ))))
                                     }
                                 }
                                 DialectType::Hive => match unit_str.as_str() {
+                                    "HOUR" | "MINUTE" | "SECOND" => {
+                                        Ok(temporal::hive_interval_delta(
+                                            arg2,
+                                            arg1,
+                                            temporal::parse_interval_unit_static(&unit_str),
+                                            false,
+                                        ))
+                                    }
                                     "MONTH" => Ok(Expression::Function(Box::new(Function::new(
                                         "ADD_MONTHS".to_string(),
                                         vec![arg2, arg1],
@@ -17444,6 +17479,25 @@ pub(super) fn normalize_source_functions(
             ));
         }
     }
+    // Oracle flashback is an extension over sqlglot: Databricks keeps the value zone-free.
+    if context.source == DialectType::Oracle && context.target == DialectType::Databricks {
+        if let Expression::Table(table) = e {
+            let mut table = table.clone();
+            if let Some(value) = table.version.as_mut().and_then(|v| v.expression.as_mut()) {
+                if let Expression::Literal(literal) = value.as_ref() {
+                    if let Literal::Timestamp(text) = literal.as_ref() {
+                        **value = operators::cast_expr(
+                            Expression::Literal(Box::new(Literal::String(text.clone()))),
+                            DataType::Custom {
+                                name: "TIMESTAMP_NTZ".to_string(),
+                            },
+                        );
+                        return Ok(Some(Expression::Table(table)));
+                    }
+                }
+            }
+        }
+    }
     if context.source == DialectType::TSQL
         && context.target == DialectType::DuckDB
         && matches!(e, Expression::JsonValue(_))
@@ -18570,4 +18624,12 @@ fn sqlite_date_difference(unit: &str, start: Expression, end: Expression) -> Res
         index(end)?,
         index(start)?,
     )))))
+}
+
+// py: generators/spark.py::dateadd_sql
+fn spark_date_add_name(unit: &str) -> &'static str {
+    match unit {
+        "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND" | "MICROSECOND" => "TIMESTAMPADD",
+        _ => "DATE_ADD",
+    }
 }
