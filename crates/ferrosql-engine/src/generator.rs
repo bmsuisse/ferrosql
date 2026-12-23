@@ -3890,13 +3890,6 @@ impl Generator {
             Expression::CreateTable(ct) if ct.if_not_exists && self.is_tsql() => {
                 let mut table = ct.clone();
                 table.if_not_exists = false;
-                // CTEs go in front of the whole `SELECT ... INTO`.
-                if let Some(Expression::Select(query)) = &mut table.as_select {
-                    if let Some(mut with) = query.with.take() {
-                        crate::transforms::flatten_cte_bodies(&mut with);
-                        table.with_cte = Some(with);
-                    }
-                }
                 let name = &ct.name;
                 let filters: Vec<String> = [
                     ("TABLE_NAME", Some(&name.name)),
@@ -6651,7 +6644,11 @@ impl Generator {
 
     /// T-SQL prints a set operation's FOR and OPTION clauses after its ORDER BY and OFFSET.
     /// Returns `false` when there is nothing to move.
-    fn generate_tsql_set_with_tail(&mut self, set: &Expression, right: &Expression) -> Result<bool> {
+    fn generate_tsql_set_with_tail(
+        &mut self,
+        set: &Expression,
+        right: &Expression,
+    ) -> Result<bool> {
         let Expression::Select(last) = right else {
             return Ok(false);
         };
@@ -7972,10 +7969,7 @@ impl Generator {
                 .any(|ordered| !Self::is_set_output(left, &ordered.this))
         });
 
-        (has_row_limit
-            || has_emulated_null_ordering
-            || has_unordered_offset
-            || has_computed_order)
+        (has_row_limit || has_emulated_null_ordering || has_unordered_offset || has_computed_order)
             && matches!(
                 self.config.dialect,
                 Some(DialectType::TSQL) | Some(DialectType::Fabric)

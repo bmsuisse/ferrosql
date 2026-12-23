@@ -2426,10 +2426,8 @@ impl TSQLDialect {
                         name: "TINYINT".to_string(),
                     },
                     "TIMESTAMPNTZ" | "TIMESTAMP_NTZ" => DataType::Custom {
-                        name: precision.map_or_else(
-                            || "DATETIME2".to_string(),
-                            |p| format!("DATETIME2({p})"),
-                        ),
+                        name: precision
+                            .map_or_else(|| "DATETIME2".to_string(), |p| format!("DATETIME2({p})")),
                     },
                     _ => dt,
                 }

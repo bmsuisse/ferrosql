@@ -4,8 +4,8 @@
 use super::DialectType;
 use crate::error::Result;
 use crate::expressions::{
-    Cast, DataType, Expression, Function, IntervalUnitSpec, Literal, OracleDataType,
-    OracleTimestampTimeZone, UnaryFunc, UnaryOp, Var,
+    Cast, DataType, DateTimeField, Expression, ExtractFunc, Function, IntervalUnitSpec, Literal,
+    OracleDataType, OracleTimestampTimeZone, UnaryFunc, UnaryOp, Var,
 };
 
 fn is_tsql(dialect: DialectType) -> bool {
@@ -235,6 +235,7 @@ fn from_tsql(node: Expression, target: DialectType) -> Expression {
             let name = f.name.to_ascii_uppercase();
             match (name.as_str(), f.args.len()) {
                 ("DATEDIFF" | "DATEDIFF_BIG", 3) => date_diff(f, target),
+                ("DATEADD", 3) if target == DialectType::PostgreSQL => quarters_as_months(f),
                 ("DAY" | "MONTH" | "YEAR", 1) if !is_tsql(target) => {
                     let this = std::mem::replace(&mut f.args[0], null());
                     f.args[0] = date_part_of(this);
@@ -254,6 +255,25 @@ fn from_tsql(node: Expression, target: DialectType) -> Expression {
     }
 }
 
+// Postgres has no quarter intervals.
+// py: generators/postgres.py::_date_add_sql
+fn quarters_as_months(mut f: Box<Function>) -> Expression {
+    let quarters = match &f.args[0] {
+        Expression::Var(unit) => unit.this.eq_ignore_ascii_case("QUARTER"),
+        Expression::Column(unit) => unit.name.name.eq_ignore_ascii_case("QUARTER"),
+        Expression::Identifier(unit) => unit.name.eq_ignore_ascii_case("QUARTER"),
+        _ => false,
+    };
+    if let (true, Some((negative, count))) = (quarters, numeric(&f.args[1])) {
+        if let Ok(count) = count.parse::<i64>() {
+            let months = if negative { -3 * count } else { 3 * count };
+            f.args[0] = var("MONTH");
+            f.args[1] = Expression::number(months);
+        }
+    }
+    Expression::Function(f)
+}
+
 /// T-SQL functions that sqlglot's default dialect names differently.
 fn to_generic(name: &str, mut f: Box<Function>) -> Expression {
     let renamed = match (name, f.args.len()) {
@@ -265,7 +285,6 @@ fn to_generic(name: &str, mut f: Box<Function>) -> Expression {
             f.args.insert(0, Expression::number(10));
             "LOG"
         }
-        ("LOG", 1) => "LN",
         ("CHARINDEX", 2 | 3) => {
             f.args.swap(0, 1);
             "STR_POSITION"
@@ -400,12 +419,24 @@ fn unwrap_cast(expr: &mut Expression) {
 // py: generators/tsql.py::TSQLGenerator.create_sql and drop_sql
 fn to_tsql_ddl(node: Expression) -> Expression {
     match node {
-        Expression::CreateTable(mut table) if table.temporary => {
-            let name = &mut table.name.name.name;
-            if !name.starts_with('#') {
-                name.insert(0, '#');
+        Expression::CreateTable(mut table) => {
+            if table.temporary {
+                let name = &mut table.name.name.name;
+                if !name.starts_with('#') {
+                    name.insert(0, '#');
+                }
+                table.temporary = false;
             }
-            table.temporary = false;
+            // CTEs go in front of the whole `SELECT ... INTO`.
+            let with = match &mut table.as_select {
+                Some(Expression::Select(query)) => query.with.take(),
+                Some(Expression::Union(query)) => query.with.take(),
+                _ => None,
+            };
+            if let Some(mut with) = with {
+                crate::transforms::flatten_cte_bodies(&mut with);
+                table.with_cte = Some(with);
+            }
             Expression::CreateTable(table)
         }
         Expression::DropView(mut view) => {
@@ -425,6 +456,9 @@ pub(super) fn rewrite_after_source(
     source: DialectType,
     target: DialectType,
 ) -> Result<Expression> {
+    if is_tsql(source) && !is_tsql(target) {
+        return crate::traversal::transform_all(expr, &|node| Ok(from_tsql_late(node, target)));
+    }
     let truncates = matches!(source, DialectType::Oracle | DialectType::Teradata);
     if !is_tsql(target) || !(truncates || source == DialectType::Exasol) {
         return Ok(expr);
@@ -445,6 +479,30 @@ pub(super) fn rewrite_after_source(
         };
         Ok(rewritten.unwrap_or(node))
     })
+}
+
+/// Renames of what the T-SQL transform itself produces.
+fn from_tsql_late(node: Expression, target: DialectType) -> Expression {
+    let extract =
+        |this: Expression, field| Expression::Extract(Box::new(ExtractFunc { this, field }));
+    let postgres = target == DialectType::PostgreSQL;
+    match node {
+        // py: generators/postgres.py transforms of exp.Day, exp.Month and exp.Year
+        Expression::Day(f) if postgres => extract(f.this, DateTimeField::Day),
+        Expression::Month(f) if postgres => extract(f.this, DateTimeField::Month),
+        Expression::Year(f) if postgres => extract(f.this, DateTimeField::Year),
+        Expression::Function(mut f) => {
+            let renamed = match (f.name.to_ascii_uppercase().as_str(), f.args.len()) {
+                ("IIF", 3) if target == DialectType::MySQL => "IF",
+                ("STUFF", 4) if target == DialectType::Snowflake => "INSERT",
+                ("LOG", 1) if target == DialectType::Generic => "LN",
+                _ => return Expression::Function(f),
+            };
+            f.name = renamed.to_string();
+            Expression::Function(f)
+        }
+        other => other,
+    }
 }
 
 fn to_tsql(node: Expression, source: DialectType) -> Expression {
