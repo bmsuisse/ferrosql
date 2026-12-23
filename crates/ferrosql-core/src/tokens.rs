@@ -1,4 +1,19 @@
 use std::collections::BTreeMap;
+/// The enum as written, plus `VARIANTS`: every variant in declaration order.
+macro_rules! token_types {
+    ($(#[$meta:meta])* pub enum $name:ident { $($(#[$doc:meta])* $variant:ident,)* }) => {
+        $(#[$meta])*
+        pub enum $name {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl $name {
+            pub const VARIANTS: &[Self] = &[$(Self::$variant,)*];
+        }
+    };
+}
+
+token_types! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[repr(u16)]
 #[expect(non_camel_case_types, reason = "names match sqlglot")]
@@ -458,6 +473,7 @@ pub enum TokenType {
     EXPORT,
     HIVE_TOKEN_STREAM,
     SENTINEL,
+}
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Token {
