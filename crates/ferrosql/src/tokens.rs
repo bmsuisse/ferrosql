@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[repr(u16)]
+#[expect(non_camel_case_types, reason = "names match sqlglot")]
 pub enum TokenType {
     L_PAREN,
     R_PAREN,
