@@ -3707,12 +3707,14 @@ impl Dialect {
             #[cfg(feature = "dialect-sqlite")]
             DialectType::SQLite => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 Ok(expr)
             }
             // Trino doesn't support QUALIFY
             #[cfg(feature = "dialect-trino")]
             DialectType::Trino => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 let expr = transforms::explode_projection_to_unnest(expr, DialectType::Trino)?;
                 Ok(expr)
             }
@@ -3720,6 +3722,7 @@ impl Dialect {
             #[cfg(feature = "dialect-presto")]
             DialectType::Presto => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 let expr = transforms::eliminate_window_clause(expr)?;
                 let expr = transforms::explode_projection_to_unnest(expr, DialectType::Presto)?;
                 Ok(expr)
@@ -3742,6 +3745,7 @@ impl Dialect {
             // Redshift supports QUALIFY, but not WINDOW or GENERATE_DATE_ARRAY.
             #[cfg(feature = "dialect-redshift")]
             DialectType::Redshift => {
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 let expr = transforms::eliminate_window_clause(expr)?;
                 let expr = transforms::unnest_generate_date_array_using_recursive_cte(expr)?;
                 Ok(expr)
@@ -3773,14 +3777,14 @@ impl Dialect {
             #[cfg(feature = "dialect-oracle")]
             DialectType::Oracle => {
                 let expr = transforms::eliminate_qualify(expr)?;
+                let expr = transforms::eliminate_semi_and_anti_joins(expr)?;
                 Ok(expr)
             }
-            // Drill - no special preprocessing needed
+            // Drill and Teradata lack SEMI and ANTI joins
             #[cfg(feature = "dialect-drill")]
-            DialectType::Drill => Ok(expr),
-            // Teradata - no special preprocessing needed
+            DialectType::Drill => transforms::eliminate_semi_and_anti_joins(expr),
             #[cfg(feature = "dialect-teradata")]
-            DialectType::Teradata => Ok(expr),
+            DialectType::Teradata => transforms::eliminate_semi_and_anti_joins(expr),
             // ClickHouse doesn't support ORDER BY/LIMIT directly on UNION
             #[cfg(feature = "dialect-clickhouse")]
             DialectType::ClickHouse => {
@@ -3960,7 +3964,7 @@ impl Dialect {
                 )?;
 
                 let expr = normalization::prepare_source_formats(expr, self.dialect_type, target)?;
-                let expr = normalization::duckdb_port::read(expr, self.dialect_type)?;
+                let expr = normalization::duckdb_port::read(expr, self.dialect_type, target)?;
 
                 // When source and target differ, first normalize the source dialect's
                 // AST constructs to standard SQL, so that the target dialect can handle them.

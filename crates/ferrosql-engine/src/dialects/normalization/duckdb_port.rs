@@ -7,12 +7,143 @@ use crate::dialects::{transform_recursive, DialectType};
 use crate::error::Result;
 use crate::expressions::*;
 
-/// Canonicalizes what only the DuckDB parser knows about.
-pub(in crate::dialects) fn read(expr: Expression, source: DialectType) -> Result<Expression> {
-    if source != DialectType::DuckDB {
-        return Ok(expr);
+/// Applies the rules that need the tree as the source parser built it.
+pub(in crate::dialects) fn read(
+    expr: Expression,
+    source: DialectType,
+    target: DialectType,
+) -> Result<Expression> {
+    use DialectType as D;
+    match source {
+        D::DuckDB => transform_recursive(expr, &|e| Ok(read_json_path(e))),
+        D::BigQuery | D::Snowflake if target == D::DuckDB => {
+            transform_recursive(expr, &|e| Ok(regexp_extract(e, source)))
+        }
+        _ => Ok(expr),
     }
-    transform_recursive(expr, &|e| Ok(read_json_path(e)))
+}
+
+// py: helper regexp_capture_group_count, for the patterns both engines accept
+fn capture_groups(pattern: &str) -> usize {
+    let mut groups = 0;
+    let mut in_class = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '(' if !in_class && chars.peek() != Some(&'?') => groups += 1,
+            _ => {}
+        }
+    }
+    groups
+}
+
+// py: generators/duckdb.py::_regexp_extract_sql
+fn regexp_extract(e: Expression, source: DialectType) -> Expression {
+    let Expression::Function(f) = &e else {
+        return e;
+    };
+    let name = f.name.to_ascii_uppercase();
+    let snowflake = source == DialectType::Snowflake;
+    let matches_name = name == "REGEXP_SUBSTR" || (!snowflake && name == "REGEXP_EXTRACT");
+    if !matches_name || !f.qualified_name.is_empty() || !(2..=6).contains(&f.args.len()) {
+        return e;
+    }
+    let arg = |i: usize| f.args.get(i);
+    let count = || arg(1).and_then(string_literal).map(capture_groups);
+    let params = if snowflake {
+        arg(4).and_then(string_literal)
+    } else {
+        None
+    };
+    let extracting = params.is_some_and(|p| p.contains('e'));
+    let group = match arg(5) {
+        Some(group) => Some(group.clone()),
+        None if snowflake => extracting.then(|| signed(i64::from(count() != Some(0)))),
+        None => (count() == Some(1)).then(|| signed(1)),
+    };
+    let flags: String = params
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| "cims".contains(*c))
+        .collect();
+    let group = group.filter(|g| !flags.is_empty() || int(g) != Some(0));
+
+    let mut this = f.args[0].clone();
+    if let Some(position) = arg(2).filter(|p| int(p).is_none_or(|n| n > 1)) {
+        let substring = call("SUBSTRING", vec![this, position.clone()]);
+        this = call("NULLIF", vec![substring, Expression::string("")]);
+    }
+    let mut args = vec![this, f.args[1].clone()];
+    let empty_if_missing = snowflake && group.as_ref().is_some_and(|g| int(g) != Some(0));
+    if !flags.is_empty() {
+        args.push(group.unwrap_or_else(|| signed(0)));
+        args.push(Expression::string(flags));
+    } else {
+        args.extend(group);
+    }
+    let mut result = call("REGEXP_EXTRACT_ALL", args);
+    if empty_if_missing {
+        let x = Identifier::new("x");
+        let body = call(
+            "COALESCE",
+            vec![Expression::Identifier(x.clone()), Expression::string("")],
+        );
+        result = call("LIST_TRANSFORM", vec![result, lambda(vec![x], body)]);
+    }
+    let occurrence = arg(3).cloned().unwrap_or_else(|| signed(1));
+    call("ARRAY_EXTRACT", vec![result, occurrence])
+}
+
+fn lambda(parameters: Vec<Identifier>, body: Expression) -> Expression {
+    Expression::Lambda(Box::new(LambdaExpr {
+        parameters,
+        body,
+        colon: false,
+        parameter_types: Vec::new(),
+    }))
+}
+
+// py: generators/duckdb.py::arrayall_sql
+fn array_all(this: &Expression, predicate: &Expression) -> Expression {
+    let (a, b) = (Identifier::new("_a"), Identifier::new("_b"));
+    let both = Expression::And(binary(
+        Expression::Identifier(a.clone()),
+        Expression::Identifier(b.clone()),
+    ));
+    let mapped = call("LIST_TRANSFORM", vec![this.clone(), predicate.clone()]);
+    call(
+        "LIST_REDUCE",
+        vec![
+            mapped,
+            lambda(vec![a, b], both),
+            Expression::Boolean(BooleanLiteral { value: true }),
+        ],
+    )
+}
+
+// py: dialects/dialect.py::remove_from_array_using_filter
+fn array_remove(this: &Expression, removed: &Expression, source: DialectType) -> Expression {
+    let id = Identifier::new("_u");
+    let keep = Expression::NullSafeNeq(binary(Expression::Identifier(id.clone()), removed.clone()));
+    let filter = call("LIST_FILTER", vec![this.clone(), lambda(vec![id], keep)]);
+    let propagates = !matches!(
+        source,
+        DialectType::Generic | DialectType::PostgreSQL | DialectType::DuckDB
+    );
+    let constant = matches!(
+        removed,
+        Expression::Literal(_) | Expression::Boolean(_) | Expression::ArrayFunc(_)
+    ) || int(removed).is_some();
+    if propagates && !constant {
+        null_propagating(removed, filter)
+    } else {
+        filter
+    }
 }
 
 fn extract(this: Expression, path: Expression, scalar: bool) -> Expression {
@@ -185,8 +316,8 @@ pub(super) fn write(
     source: DialectType,
     target: DialectType,
 ) -> Option<Expression> {
-    if source == DialectType::DuckDB && target == DialectType::PostgreSQL {
-        return json_extract_path(e);
+    if source == DialectType::DuckDB && target != DialectType::DuckDB {
+        return from_duckdb(e, target);
     }
     if target != DialectType::DuckDB {
         return None;
@@ -195,6 +326,8 @@ pub(super) fn write(
         Expression::Function(f) if f.qualified_name.is_empty() => {
             function(f, &f.name.to_ascii_uppercase(), source)
         }
+        Expression::ArrayRemove(f) => Some(array_remove(&f.this, &f.expression, source)),
+        Expression::ArrayAll(f) => Some(array_all(&f.this, &f.expression)),
         Expression::TruncFunc(f) => date_trunc(&f.this, f.decimals.as_ref()?, source),
         // py: generator.py::mod_sql (MySQL returns NULL for a zero divisor)
         Expression::Mod(op) if source == DialectType::MySQL => {
@@ -214,6 +347,23 @@ pub(super) fn write(
             f.separator = Some(coalesce_separator(f.separator.as_ref()?)?);
             Some(Expression::StringAgg(f))
         }
+        _ => None,
+    }
+}
+
+/// DuckDB constructs that another target spells differently.
+fn from_duckdb(e: &Expression, target: DialectType) -> Option<Expression> {
+    use DialectType as D;
+    match e {
+        Expression::Function(f) if f.name.eq_ignore_ascii_case("PRINTF") => {
+            let name = match target {
+                D::Spark | D::Databricks => "FORMAT_STRING",
+                D::Generic | D::BigQuery | D::SQLite | D::PostgreSQL => "FORMAT",
+                _ => return None,
+            };
+            Some(call(name, f.args.clone()))
+        }
+        _ if target == D::PostgreSQL => json_extract_path(e),
         _ => None,
     }
 }
@@ -264,6 +414,16 @@ fn function(f: &Function, name: &str, source: DialectType) -> Option<Expression>
             Some(array_remove_at(this, int(position)?))
         }
         ("TRUNC" | "TRUNCATE", [this, unit]) => date_trunc(this, unit, source),
+        ("ARRAY_REMOVE", [this, removed]) => Some(array_remove(this, removed, source)),
+        ("ARRAY_ALL", [this, predicate]) => Some(array_all(this, predicate)),
+        ("FORMAT", [_, ..])
+            if matches!(source, D::Generic | D::BigQuery | D::SQLite | D::PostgreSQL) =>
+        {
+            Some(call("PRINTF", f.args.clone()))
+        }
+        ("FORMAT_STRING", [_, ..]) if matches!(source, D::Spark | D::Databricks | D::Hive) => {
+            Some(call("PRINTF", f.args.clone()))
+        }
         _ => None,
     }
 }
