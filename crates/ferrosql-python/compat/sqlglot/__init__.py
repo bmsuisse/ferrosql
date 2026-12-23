@@ -8,7 +8,18 @@ import importlib.util
 import sys
 import types
 
-from ferrosql import Expression, ParseError, parse_one, transpile
+from ferrosql import (
+    ErrorLevel,
+    Expression,
+    ParseError,
+    SqlglotError,
+    TokenError,
+    UnsupportedError,
+    format_time,
+    highlight_sql,
+    parse_one,
+    transpile,
+)
 
 
 class _Missing(type):
@@ -53,6 +64,15 @@ class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
 
 sys.meta_path.insert(0, _Finder())
+
+errors = sys.modules["sqlglot.errors"] = _Module("sqlglot.errors")
+for _name in ("ErrorLevel", "ParseError", "SqlglotError", "TokenError", "UnsupportedError"):
+    setattr(errors, _name, globals()[_name])
+errors.highlight_sql = highlight_sql
+errors.ANSI_UNDERLINE, errors.ANSI_RESET = "\033[4m", "\033[0m"
+
+time = sys.modules["sqlglot.time"] = _Module("sqlglot.time")
+time.format_time = format_time
 
 
 def __getattr__(name):

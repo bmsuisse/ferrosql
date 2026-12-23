@@ -112,6 +112,7 @@ name = "ferrosql-python"
 version = "0.0.1"
 dependencies = [
  "ferrosql",
+ "ferrosql-engine",
  "pyo3",
  "pyo3-build-config",
 ]
