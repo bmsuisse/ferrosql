@@ -1,0 +1,725 @@
+//! Port of `sqlglot/helper.py`: the helpers that do not touch expression nodes.
+//!
+//! Skipped on purpose: `AutoName`, `subclasses`, `ensure_list`, `ensure_collection`,
+//! `is_type`, `is_iterable`, `flatten`, `dict_depth`, `first`, `object_to_dict`,
+//! `SingleValuedMapping`, `while_changing`, `is_date_unit`, `DATE_UNITS`,
+//! `is_iso_date`, `is_iso_datetime`, the mypyc shims and the logger and version constants.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
+use std::error::Error;
+use std::fmt;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HelperError {
+    /// Python `ValueError` raised by `suggest_closest_match_and_fail`. `suggestion` is empty when
+    /// there is none.
+    UnknownKind {
+        kind: String,
+        word: String,
+        suggestion: String,
+    },
+    EmptySeparator,
+    InvalidUnicodeEscape,
+    CodePointOutOfRange(u32),
+    InvalidUtf16,
+    CycleError,
+    IntegerTooLarge,
+}
+
+impl fmt::Display for HelperError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownKind {
+                kind,
+                word,
+                suggestion,
+            } => {
+                write!(f, "Unknown {kind} '{word}'.")?;
+                if !suggestion.is_empty() {
+                    write!(f, " Did you mean {suggestion}?")?;
+                }
+                Ok(())
+            }
+            Self::EmptySeparator => f.write_str("empty separator"),
+            Self::InvalidUnicodeEscape => f.write_str("Invalid Unicode escape"),
+            Self::CodePointOutOfRange(cp) => write!(f, "chr() arg not in range: {cp:#x}"),
+            Self::InvalidUtf16 => f.write_str("illegal UTF-16 surrogate"),
+            Self::CycleError => f.write_str("Cycle error"),
+            Self::IntegerTooLarge => f.write_str("integer does not fit in i128"),
+        }
+    }
+}
+
+impl Error for HelperError {}
+
+// py: sqlglot/helper.py::suggest_closest_match_and_fail
+pub fn suggest_closest_match_and_fail<S: AsRef<str>>(
+    kind: &str,
+    word: &str,
+    possibilities: &[S],
+) -> Result<Infallible, HelperError> {
+    let suggestion = closest_match(word, possibilities)
+        .unwrap_or_default()
+        .to_string();
+    Err(HelperError::UnknownKind {
+        kind: kind.to_string(),
+        word: word.to_string(),
+        suggestion,
+    })
+}
+
+// py: sqlglot/helper.py::seq_get
+/// Negative indices count from the end, as in Python. Out of range gives `None`.
+pub fn seq_get<T>(seq: &[T], index: isize) -> Option<&T> {
+    let idx = if index < 0 {
+        seq.len().checked_sub(index.unsigned_abs())?
+    } else {
+        index.unsigned_abs()
+    };
+    seq.get(idx)
+}
+
+// py: sqlglot/helper.py::csv
+pub fn csv<S: AsRef<str>>(args: &[S], sep: &str) -> String {
+    args.iter()
+        .map(AsRef::as_ref)
+        .filter(|arg| !arg.is_empty())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+// py: sqlglot/helper.py::camel_to_snake_case
+pub fn camel_to_snake_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, c) in name.chars().enumerate() {
+        if i > 0 && c.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(c);
+    }
+    out.to_uppercase()
+}
+
+// py: sqlglot/helper.py::decode_unicode_escapes
+/// Decodes `escape+XXXX`, `escape+XXXXXX` and doubled escapes. Lone surrogates are an error,
+/// as with Python's UTF-16 round trip. With `strict`, a bare escape is an error.
+pub fn decode_unicode_escapes(
+    text: &str,
+    escape: &str,
+    strict: bool,
+) -> Result<String, HelperError> {
+    let chars: Vec<char> = text.chars().collect();
+    let prefix: Vec<char> = escape.chars().collect();
+    let mut units: Vec<u16> = Vec::with_capacity(text.len());
+    let mut i = 0;
+    // Mirrors re.sub: an empty match copies one character and moves on.
+    while i <= chars.len() {
+        if let Some((end, decoded)) = escape_at(&chars, i, &prefix, strict)? {
+            match decoded {
+                Decoded::Code(cp) => push_code(&mut units, cp)?,
+                Decoded::Literal => units.extend(escape.encode_utf16()),
+            }
+            if end > i {
+                i = end;
+                continue;
+            }
+        }
+        if i < chars.len() {
+            push_char(&mut units, chars[i]);
+        }
+        i += 1;
+    }
+    String::from_utf16(&units).map_err(|_| HelperError::InvalidUtf16)
+}
+
+enum Decoded {
+    Code(u32),
+    Literal,
+}
+
+/// One match of `P(?:\+([0-9a-fA-F]{6})|([0-9a-fA-F]{4})|(P))` at `at`, where `P` is the
+/// escape. In strict mode the trailing group is optional, so a bare `P` is an error.
+fn escape_at(
+    chars: &[char],
+    at: usize,
+    prefix: &[char],
+    strict: bool,
+) -> Result<Option<(usize, Decoded)>, HelperError> {
+    if !matches_at(chars, at, prefix) {
+        return Ok(None);
+    }
+    let j = at + prefix.len();
+    if chars.get(j) == Some(&'+')
+        && let Some(cp) = hex_value(chars, j + 1, 6)
+    {
+        return Ok(Some((j + 7, Decoded::Code(cp))));
+    }
+    if let Some(cp) = hex_value(chars, j, 4) {
+        return Ok(Some((j + 4, Decoded::Code(cp))));
+    }
+    if matches_at(chars, j, prefix) {
+        return Ok(Some((j + prefix.len(), Decoded::Literal)));
+    }
+    if strict {
+        return Err(HelperError::InvalidUnicodeEscape);
+    }
+    Ok(None)
+}
+
+fn matches_at(chars: &[char], at: usize, pat: &[char]) -> bool {
+    chars.get(at..at + pat.len()) == Some(pat)
+}
+
+fn hex_value(chars: &[char], at: usize, len: usize) -> Option<u32> {
+    let digits = chars.get(at..at + len)?;
+    digits
+        .iter()
+        .try_fold(0u32, |acc, c| Some(acc * 16 + c.to_digit(16)?))
+}
+
+fn push_code(units: &mut Vec<u16>, cp: u32) -> Result<(), HelperError> {
+    if cp > 0x10FFFF {
+        return Err(HelperError::CodePointOutOfRange(cp));
+    }
+    match char::from_u32(cp) {
+        Some(c) => push_char(units, c),
+        // A surrogate code point: kept as a raw unit so that a pair can still form.
+        None => units.push(cp as u16),
+    }
+    Ok(())
+}
+
+fn push_char(units: &mut Vec<u16>, c: char) {
+    let mut buf = [0u16; 2];
+    units.extend_from_slice(c.encode_utf16(&mut buf));
+}
+
+// py: sqlglot/helper.py::while_changing
+// Skipped: Python compares `hash()` values of expression nodes, which has no Rust equivalent
+// until the expression types are ported.
+
+// py: sqlglot/helper.py::tsort
+/// Topological sort. Like the Python, it mutates `dag`, adding missing dependencies as empty
+/// nodes and emptying it on success. Each level is emitted in sorted order.
+pub fn tsort<T: Ord + Clone>(dag: &mut BTreeMap<T, BTreeSet<T>>) -> Result<Vec<T>, HelperError> {
+    let deps: Vec<T> = dag.values().flat_map(|d| d.iter().cloned()).collect();
+    for dep in deps {
+        dag.entry(dep).or_default();
+    }
+
+    let mut result = Vec::new();
+    while !dag.is_empty() {
+        let current: BTreeSet<T> = dag
+            .iter()
+            .filter(|(_, deps)| deps.is_empty())
+            .map(|(node, _)| node.clone())
+            .collect();
+        if current.is_empty() {
+            return Err(HelperError::CycleError);
+        }
+        for node in &current {
+            dag.remove(node);
+        }
+        for deps in dag.values_mut() {
+            deps.retain(|dep| !current.contains(dep));
+        }
+        result.extend(current);
+    }
+    Ok(result)
+}
+
+// py: sqlglot/helper.py::find_new_name
+pub fn find_new_name<S: AsRef<str>>(taken: &[S], base: &str) -> String {
+    let is_taken = |name: &str| taken.iter().any(|t| t.as_ref() == name);
+    if !is_taken(base) {
+        return base.to_string();
+    }
+    let mut i = 2;
+    loop {
+        let new = format!("{base}_{i}");
+        if !is_taken(&new) {
+            return new;
+        }
+        i += 1;
+    }
+}
+
+// py: sqlglot/helper.py::is_int
+/// Python `int(text)` succeeds: optional sign, digits with single underscores between them,
+/// at most 4300 digits. ASCII digits only; Unicode decimal digits are not accepted.
+pub fn is_int(text: &str) -> bool {
+    let s = text.trim_matches(is_int_space);
+    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
+    is_digit_group(body) && body.chars().filter(char::is_ascii_digit).count() <= 4300
+}
+
+// py: sqlglot/helper.py::is_float
+/// Python `float(text)` succeeds: the same underscore and whitespace rules as `int`, then a
+/// decimal or `inf`/`nan` literal. ASCII digits only.
+pub fn is_float(text: &str) -> bool {
+    let s = text.trim_matches(is_int_space);
+    let chars: Vec<char> = s.chars().collect();
+    let underscores_ok = chars.iter().enumerate().all(|(i, &c)| {
+        c != '_'
+            || (i > 0
+                && chars[i - 1].is_ascii_digit()
+                && chars.get(i + 1).is_some_and(char::is_ascii_digit))
+    });
+    underscores_ok && s.replace('_', "").parse::<f64>().is_ok()
+}
+
+fn is_digit_group(body: &str) -> bool {
+    let chars: Vec<char> = body.chars().collect();
+    let (Some(first), Some(last)) = (chars.first(), chars.last()) else {
+        return false;
+    };
+    first.is_ascii_digit()
+        && last.is_ascii_digit()
+        && chars.iter().enumerate().all(|(i, c)| {
+            c.is_ascii_digit()
+                || (*c == '_' && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit())
+        })
+}
+
+/// Whitespace that Python's `int()` and `float()` strip: ASCII whitespace except the file
+/// separators (`\x1c`-`\x1f`), plus the non-ASCII spaces.
+fn is_int_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\x0b' | '\x0c' | '\r' | ' ')
+        || matches!(
+            c,
+            '\u{85}' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+        )
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        )
+}
+
+/// Python's full `str.isspace` set, as used by `Decimal`.
+fn is_decimal_space(c: char) -> bool {
+    is_int_space(c) || matches!(c, '\x1c'..='\x1f')
+}
+
+// py: sqlglot/helper.py::to_int
+/// Returns the integer value of `value` if it is a finite integral decimal number with fewer
+/// than `max_digits` digits before the point. Otherwise `None`. Parsing follows
+/// `Decimal(str)`, so `"1e10"` is accepted and `"1e1000000000"` is rejected without building
+/// the number. `Err` only when the value is a valid integer but exceeds `i128`.
+pub fn to_int(value: &str, max_digits: usize) -> Result<Option<i128>, HelperError> {
+    decimal_to_int(value, i64::try_from(max_digits).unwrap_or(i64::MAX))
+}
+
+/// Exponent range of the combined literal (after the fraction digits are folded in) that
+/// libmpdec accepts, measured against CPython 3.15. Only zero can reach a result here.
+const DECIMAL_EXP_MIN: i128 = -1_999_999_999_999_999_997;
+const DECIMAL_EXP_MAX: i128 = 999_999_999_999_999_999;
+
+fn decimal_to_int(text: &str, max_digits: i64) -> Result<Option<i128>, HelperError> {
+    // Surrounding whitespace goes first, then libmpdec ignores underscores anywhere in the
+    // number (unlike int() and float()). Whitespace left in the middle is then an error.
+    let s = text.trim_matches(is_decimal_space);
+    let unescaped: String = s.chars().filter(|&c| c != '_').collect();
+    let s = unescaped.as_str();
+    let (negative, body) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (int_part, rest) = split_leading_digits(body);
+    let (frac, rest) = match rest.strip_prefix('.') {
+        Some(after) => split_leading_digits(after),
+        None => ("", rest),
+    };
+    if int_part.is_empty() && frac.is_empty() {
+        return Ok(None); // includes inf, nan and signalling NaN
+    }
+    let exp_lit = if rest.is_empty() {
+        0
+    } else {
+        let Some(exp_text) = rest.strip_prefix(['e', 'E']) else {
+            return Ok(None);
+        };
+        let (exp_neg, digits) = match exp_text.strip_prefix('-') {
+            Some(d) => (true, d),
+            None => (false, exp_text.strip_prefix('+').unwrap_or(exp_text)),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(None);
+        }
+        // Saturates: anything this large is out of range below anyway.
+        let magnitude = digits.bytes().fold(0i128, |acc, b| {
+            (acc * 10 + i128::from(b - b'0')).min(1_000_000_000_000_000_000_000_000_000)
+        });
+        if exp_neg { -magnitude } else { magnitude }
+    };
+    let exp = exp_lit - frac.len() as i128;
+    if !(DECIMAL_EXP_MIN..=DECIMAL_EXP_MAX).contains(&exp) {
+        return Ok(None);
+    }
+
+    let coefficient = format!("{int_part}{frac}");
+    let coefficient = coefficient.trim_start_matches('0');
+    // Python's Decimal.adjusted(): for zero it is the exponent alone.
+    let adjusted = if coefficient.is_empty() {
+        exp
+    } else {
+        exp + coefficient.len() as i128 - 1
+    };
+    if adjusted >= i128::from(max_digits) {
+        return Ok(None);
+    }
+    if coefficient.is_empty() {
+        return Ok(Some(0));
+    }
+    let digits = if exp >= 0 {
+        format!("{coefficient}{}", "0".repeat(exp as usize))
+    } else {
+        let k = exp.unsigned_abs() as usize;
+        let trailing = coefficient.len() - coefficient.trim_end_matches('0').len();
+        if trailing < k {
+            return Ok(None); // not integral
+        }
+        coefficient[..coefficient.len() - k].to_string()
+    };
+    let magnitude = digits
+        .parse::<i128>()
+        .map_err(|_| HelperError::IntegerTooLarge)?;
+    Ok(Some(if negative { -magnitude } else { magnitude }))
+}
+
+fn split_leading_digits(s: &str) -> (&str, &str) {
+    let end = s.bytes().take_while(u8::is_ascii_digit).count();
+    s.split_at(end)
+}
+
+// py: sqlglot/helper.py::name_sequence
+/// Returns a closure yielding `prefix0`, `prefix1`, and so on.
+pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + '_ {
+    let mut next = 0usize;
+    move || {
+        let name = format!("{prefix}{next}");
+        next += 1;
+        name
+    }
+}
+
+// py: sqlglot/helper.py::split_num_words
+/// Splits `value` on `sep` and pads with `None` to at least `min_num_words` items. Padding
+/// goes at the start when `fill_from_start` is set, otherwise at the end. An empty `sep` is
+/// an error, as in Python.
+///
+/// ```
+/// use ferrosql::helper::split_num_words;
+///
+/// assert_eq!(
+///     split_num_words("db.table", ".", 3, true).unwrap(),
+///     vec![None, Some("db"), Some("table")]
+/// );
+/// assert_eq!(
+///     split_num_words("db.table", ".", 3, false).unwrap(),
+///     vec![Some("db"), Some("table"), None]
+/// );
+/// assert_eq!(
+///     split_num_words("db.table", ".", 1, true).unwrap(),
+///     vec![Some("db"), Some("table")]
+/// );
+/// ```
+pub fn split_num_words<'a>(
+    value: &'a str,
+    sep: &str,
+    min_num_words: isize,
+    fill_from_start: bool,
+) -> Result<Vec<Option<&'a str>>, HelperError> {
+    if sep.is_empty() {
+        return Err(HelperError::EmptySeparator);
+    }
+    let words: Vec<Option<&str>> = value.split(sep).map(Some).collect();
+    let pad = usize::try_from(min_num_words)
+        .unwrap_or(0)
+        .saturating_sub(words.len());
+    let padding = std::iter::repeat_n(None, pad);
+    Ok(if fill_from_start {
+        padding.chain(words).collect()
+    } else {
+        words.into_iter().chain(padding).collect()
+    })
+}
+
+/// Result of `to_bool`: a boolean when the text is a truthy or falsy word, else the text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoolOrStr<'a> {
+    Bool(bool),
+    Str(&'a str),
+}
+
+// py: sqlglot/helper.py::to_bool
+pub fn to_bool(value: &str) -> BoolOrStr<'_> {
+    match value.to_lowercase().as_str() {
+        "true" | "1" => BoolOrStr::Bool(true),
+        "false" | "0" => BoolOrStr::Bool(false),
+        _ => BoolOrStr::Str(value),
+    }
+}
+
+// py: sqlglot/helper.py::merge_ranges
+/// Merges overlapping or touching `(low, high)` ranges, sorted by low end.
+///
+/// ```
+/// use ferrosql::helper::merge_ranges;
+///
+/// assert_eq!(merge_ranges(&[(1, 3), (2, 6)]), vec![(1, 6)]);
+/// ```
+pub fn merge_ranges<T: Ord + Clone>(ranges: &[(T, T)]) -> Vec<(T, T)> {
+    let mut sorted = ranges.to_vec();
+    sorted.sort();
+    let mut merged: Vec<(T, T)> = Vec::with_capacity(sorted.len());
+    for (start, end) in sorted {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            // Python's max() keeps the first argument on ties, so only a strictly larger end
+            // replaces the current one.
+            if end > last.1 {
+                last.1 = end;
+            }
+            continue;
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+// ---------------------------------------------------------------------------------------------
+// difflib.get_close_matches(word, possibilities, n=1, cutoff=0.6), specialised to n=1.
+// Only the parts that affect the ratio are kept: find_longest_match with autojunk, the
+// matching-block queue, quick_ratio and real_quick_ratio. No isjunk is ever given here, so
+// the junk extension loops of difflib cannot run.
+
+const CUTOFF: f64 = 0.6;
+
+fn closest_match<'a, S: AsRef<str>>(word: &str, possibilities: &'a [S]) -> Option<&'a str> {
+    let b: Vec<char> = word.chars().collect();
+    let b2j = chain_b(&b);
+    let mut best: Option<(f64, &str)> = None;
+    for x in possibilities {
+        let x = x.as_ref();
+        let a: Vec<char> = x.chars().collect();
+        let total = a.len() + b.len();
+        if ratio_of(a.len().min(b.len()), total) < CUTOFF {
+            continue;
+        }
+        if ratio_of(quick_matches(&a, &b), total) < CUTOFF {
+            continue;
+        }
+        let score = ratio_of(matching_chars(&a, &b, &b2j), total);
+        if score < CUTOFF {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((best_score, best_x)) => score > best_score || (score == best_score && x > best_x),
+        };
+        if better {
+            best = Some((score, x));
+        }
+    }
+    best.map(|(_, x)| x)
+}
+
+fn ratio_of(matches: usize, length: usize) -> f64 {
+    if length == 0 {
+        1.0
+    } else {
+        2.0 * matches as f64 / length as f64
+    }
+}
+
+/// `SequenceMatcher.__chain_b` with autojunk: characters occurring more than 1% of the time in
+/// sequences of 200 or more are dropped from the index.
+fn chain_b(b: &[char]) -> HashMap<char, Vec<usize>> {
+    let mut b2j: HashMap<char, Vec<usize>> = HashMap::new();
+    for (i, &c) in b.iter().enumerate() {
+        b2j.entry(c).or_default().push(i);
+    }
+    if b.len() >= 200 {
+        let ntest = b.len() / 100 + 1;
+        b2j.retain(|_, idxs| idxs.len() <= ntest);
+    }
+    b2j
+}
+
+/// `SequenceMatcher.quick_ratio` match count: the multiset intersection size of `a` and `b`.
+fn quick_matches(a: &[char], b: &[char]) -> usize {
+    let mut fullbcount: HashMap<char, isize> = HashMap::new();
+    for &c in b {
+        *fullbcount.entry(c).or_insert(0) += 1;
+    }
+    let mut avail: HashMap<char, isize> = HashMap::new();
+    let mut matches = 0;
+    for c in a {
+        let numb = match avail.get(c) {
+            Some(&n) => n,
+            None => fullbcount.get(c).copied().unwrap_or(0),
+        };
+        avail.insert(*c, numb - 1);
+        if numb > 0 {
+            matches += 1;
+        }
+    }
+    matches
+}
+
+/// Sum of the sizes of `SequenceMatcher.get_matching_blocks()`. Order of the blocks does not
+/// change the sum, so the final sort and merge are not needed.
+fn matching_chars(a: &[char], b: &[char], b2j: &HashMap<char, Vec<usize>>) -> usize {
+    let mut total = 0;
+    let mut queue = vec![(0, a.len(), 0, b.len())];
+    while let Some((alo, ahi, blo, bhi)) = queue.pop() {
+        let (i, j, k) = find_longest_match(a, b, b2j, (alo, ahi, blo, bhi));
+        if k > 0 {
+            total += k;
+            if alo < i && blo < j {
+                queue.push((alo, i, blo, j));
+            }
+            if i + k < ahi && j + k < bhi {
+                queue.push((i + k, ahi, j + k, bhi));
+            }
+        }
+    }
+    total
+}
+
+/// `SequenceMatcher.find_longest_match` with no junk. Ties keep the earliest match in `a`,
+/// then the earliest in `b`.
+fn find_longest_match(
+    a: &[char],
+    b: &[char],
+    b2j: &HashMap<char, Vec<usize>>,
+    (alo, ahi, blo, bhi): (usize, usize, usize, usize),
+) -> (usize, usize, usize) {
+    let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0);
+    let mut j2len: HashMap<usize, usize> = HashMap::new();
+    for (i, c) in a.iter().enumerate().take(ahi).skip(alo) {
+        let mut newj2len: HashMap<usize, usize> = HashMap::new();
+        for &j in b2j.get(c).map(Vec::as_slice).unwrap_or(&[]) {
+            if j < blo {
+                continue;
+            }
+            if j >= bhi {
+                break;
+            }
+            let prev = if j > 0 {
+                j2len.get(&(j - 1)).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let k = prev + 1;
+            newj2len.insert(j, k);
+            if k > bestsize {
+                besti = i + 1 - k;
+                bestj = j + 1 - k;
+                bestsize = k;
+            }
+        }
+        j2len = newj2len;
+    }
+    while besti > alo && bestj > blo && a[besti - 1] == b[bestj - 1] {
+        besti -= 1;
+        bestj -= 1;
+        bestsize += 1;
+    }
+    while besti + bestsize < ahi
+        && bestj + bestsize < bhi
+        && a[besti + bestsize] == b[bestj + bestsize]
+    {
+        bestsize += 1;
+    }
+    (besti, bestj, bestsize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dag<'a>(entries: &[(&'a str, &[&'a str])]) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+        entries
+            .iter()
+            .map(|(node, deps)| (*node, deps.iter().copied().collect()))
+            .collect()
+    }
+
+    // py: tests/test_helper.py::TestHelper::test_tsort
+    #[test]
+    fn test_tsort() {
+        assert_eq!(tsort(&mut dag(&[("a", &[])])).unwrap(), vec!["a"]);
+        assert_eq!(tsort(&mut dag(&[("a", &["b"])])).unwrap(), vec!["b", "a"]);
+        assert_eq!(
+            tsort(&mut dag(&[("a", &["c"]), ("b", &[]), ("c", &[])])).unwrap(),
+            vec!["b", "c", "a"]
+        );
+        assert_eq!(
+            tsort(&mut dag(&[
+                ("a", &["b", "c"]),
+                ("b", &["c"]),
+                ("c", &[]),
+                ("d", &["a"]),
+            ]))
+            .unwrap(),
+            vec!["c", "b", "a", "d"]
+        );
+        assert_eq!(
+            tsort(&mut dag(&[("a", &["b", "c"]), ("b", &["a"]), ("c", &[])])),
+            Err(HelperError::CycleError)
+        );
+    }
+
+    // py: tests/test_helper.py::TestHelper::test_name_sequence
+    #[test]
+    fn test_name_sequence() {
+        let mut s1 = name_sequence("a");
+        let mut s2 = name_sequence("b");
+
+        assert_eq!(s1(), "a0");
+        assert_eq!(s1(), "a1");
+        assert_eq!(s2(), "b0");
+        assert_eq!(s1(), "a2");
+        assert_eq!(s2(), "b1");
+        assert_eq!(s2(), "b2");
+    }
+
+    // py: tests/test_helper.py::TestHelper::test_to_int
+    // The Decimal and int inputs of the Python test are passed as their str() form.
+    #[test]
+    fn test_to_int() {
+        for (value, expected) in [
+            ("38", Some(38)),
+            ("-1e3", Some(-1000)),
+            ("2.0", Some(2)),
+            ("5", Some(5)),
+            ("2.5", None),
+            ("p", None),
+            ("NaN", None),
+            ("Infinity", None),
+            ("1e1000000000", None),
+            ("1e-1000000000", None),
+        ] {
+            assert_eq!(to_int(value, 4300).unwrap(), expected, "{value}");
+        }
+
+        assert_eq!(to_int("999", 3).unwrap(), Some(999));
+        assert_eq!(to_int("1000", 3).unwrap(), None);
+    }
+
+    // py: tests/test_helper.py::TestHelper::test_merge_ranges
+    #[test]
+    fn test_merge_ranges() {
+        assert_eq!(merge_ranges::<i32>(&[]), vec![]);
+        assert_eq!(merge_ranges(&[(0, 1)]), vec![(0, 1)]);
+        assert_eq!(merge_ranges(&[(0, 1), (2, 3)]), vec![(0, 1), (2, 3)]);
+        assert_eq!(merge_ranges(&[(0, 1), (1, 3)]), vec![(0, 3)]);
+        assert_eq!(
+            merge_ranges(&[(2, 3), (0, 1), (3, 4)]),
+            vec![(0, 1), (2, 4)]
+        );
+    }
+}
