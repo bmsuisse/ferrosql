@@ -1,0 +1,7 @@
+[package]
+name = "ferrosql"
+version = "0.0.1"
+edition = "2024"
+description = "SQL parser and transpiler, inspired by sqlglot"
+
+[dependencies]
