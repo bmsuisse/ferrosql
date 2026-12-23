@@ -1,459 +1,1512 @@
+//! Port of sqlglot/tokenizer_core.py. Every Python method keeps its name and control flow.
+//! Positions are character indexes. Python's `_char` and `_peek` are `Option<char>`, where
+//! `None` is Python's empty string.
+
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::errors::TokenError;
-use crate::tokens::{Token, TokenType, TokenizerConfig};
+use crate::helper::{decode_unicode_escapes, seq_get};
+use crate::tokens::{HeredocTagPattern, HexStringWhitespace, Token, TokenType, TokenizerConfig};
+use crate::trie::{Trie, new_trie};
 
-/// py: sqlglot.tokenizer_core::TokenizerCore::tokenize
+// py: sqlglot.tokenizer_core::tokenize (TokenizerCore built by tokens.py::Tokenizer._init_core)
 pub fn tokenize(sql: &str, config: &TokenizerConfig) -> Result<Vec<Token>, TokenError> {
-    Scanner::new(sql, config).scan()
+    TokenizerCore::_init_core(config).tokenize(sql)
 }
 
-struct Scanner<'a> {
+// py: sqlglot.tokenizer_core::TokenizerCore
+pub struct TokenizerCore {
+    single_tokens: BTreeMap<char, TokenType>,
+    keywords: BTreeMap<String, TokenType>,
+    quotes: BTreeMap<String, String>,
+    format_strings: BTreeMap<String, (String, TokenType)>,
+    identifiers: BTreeMap<String, String>,
+    comments: BTreeMap<String, Option<String>>,
+    string_escapes: BTreeSet<String>,
+    byte_string_escapes: BTreeSet<String>,
+    identifier_escapes: BTreeSet<String>,
+    commands: Vec<TokenType>,
+    command_prefix_tokens: Vec<TokenType>,
+    nested_comments: bool,
+    dash_comment_requires_boundary: bool,
+    comments_terminate_at_newline_only: bool,
+    hint_start: String,
+    tokens_preceding_hint: Vec<TokenType>,
+    has_bit_strings: bool,
+    has_hex_strings: bool,
+    hex_string_whitespace: Option<HexStringWhitespace>,
+    numeric_literals: BTreeMap<String, String>,
+    var_single_tokens: Vec<char>,
+    string_escapes_allowed_in_raw_strings: bool,
+    heredoc_tag_pattern: Option<HeredocTagPattern>,
+    heredoc_string_alternative: TokenType,
+    keyword_trie: Trie<char>,
+    numbers_can_be_underscore_separated: bool,
+    numbers_can_have_decimals: bool,
+    identifiers_can_start_with_digit: bool,
+    unescaped_sequences: BTreeMap<String, String>,
+    numeric_escapes: BTreeMap<String, (i64, usize, usize, i64)>,
+    drop_unknown_escapes: bool,
+    numeric_escapes_are_bytes: bool,
+    byte_strings_are_bytes: bool,
+    lone_surrogate_replacement: String,
+    unquoted_path_terminators: Vec<char>,
+
     sql: Vec<char>,
-    config: &'a TokenizerConfig,
-    pos: usize,
-    line: usize,
-    col: usize,
-    comments: Vec<String>,
+    size: usize,
     tokens: Vec<Token>,
+    _start: usize,
+    _current: usize,
+    _line: usize,
+    _col: usize,
+    _comments: Vec<String>,
+    _char: Option<char>,
+    _end: bool,
+    _peek: Option<char>,
+    _prev_token_line: Option<usize>,
+    _has_unicode_identifiers: bool,
+    /// Set when Python's `sql[self._current - 1]` in `_advance` would raise IndexError (the
+    /// position is recorded). Python aborts there; Rust keeps going and reports the error at the end.
+    _index_error: Option<usize>,
 }
 
-impl<'a> Scanner<'a> {
-    fn new(sql: &'a str, config: &'a TokenizerConfig) -> Self {
+// py: sqlglot/tokenizer_core.py::_CHAR_UPPER
+fn char_upper(c: char) -> char {
+    c.to_ascii_uppercase()
+}
+
+// py: str.isspace (Unicode White_Space plus the ASCII separators U+001C..U+001F)
+pub(crate) fn py_isspace(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+}
+
+// py: str.isalnum (approximated with Rust's Unicode alphanumeric test)
+fn py_isalnum(c: char) -> bool {
+    c.is_alphanumeric()
+}
+
+// py: str.isidentifier for one character (approximated with Rust's alphabetic test)
+fn py_isidentifier(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
+}
+
+// py: str.strip
+fn py_strip(s: &str) -> String {
+    s.trim_matches(py_isspace).to_owned()
+}
+
+// py: sql[start:end] with Python's clamping of out-of-range and negative indexes
+fn py_slice(s: &[char], start: isize, end: isize) -> String {
+    let n = s.len() as isize;
+    let norm = |i: isize| if i < 0 { (n + i).max(0) } else { i.min(n) };
+    let (a, b) = (norm(start), norm(end));
+    if a >= b {
+        String::new()
+    } else {
+        s[a as usize..b as usize].iter().collect()
+    }
+}
+
+// py: str.encode("utf-8").decode("latin-1")
+fn latin1_of_utf8(s: &str) -> String {
+    s.bytes().map(char::from).collect()
+}
+
+// py: `c in set` for a set of one-character strings
+fn has_char(set: &BTreeSet<String>, c: char) -> bool {
+    let mut buf = [0u8; 4];
+    set.contains(&*c.encode_utf8(&mut buf))
+}
+
+// py: `s == c` where `c` is a one-character string or None
+fn opt_eq(c: Option<char>, s: &str) -> bool {
+    let mut it = s.chars();
+    match (c, it.next()) {
+        (Some(a), Some(b)) => a == b && it.next().is_none(),
+        _ => false,
+    }
+}
+
+// py: TokenizerCore._add raising from a nested _scan, or any Python IndexError
+fn index_error() -> TokenError {
+    TokenError::new("list index out of range", None, None)
+}
+
+// py: sqlglot.tokens._convert_quotes
+fn pairs_to_map(pairs: &[(String, String)]) -> BTreeMap<String, String> {
+    pairs.iter().cloned().collect()
+}
+
+// py: int(text, base) accepts only these spellings (a sign, a base prefix, single underscores
+// between digits) and raises ValueError otherwise. Unicode decimal digits are not accepted here.
+fn py_int_valid(text: &str, base: u32) -> bool {
+    let t = text.trim_matches(py_isspace);
+    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let prefix = match base {
+        2 => "0b",
+        16 => "0x",
+        _ => "",
+    };
+    let mut rest = t;
+    let had_prefix = !prefix.is_empty()
+        && rest.len() >= 2
+        && rest.is_char_boundary(2)
+        && rest[..2].eq_ignore_ascii_case(prefix);
+    if had_prefix {
+        rest = &rest[2..];
+        rest = rest.strip_prefix('_').unwrap_or(rest);
+    }
+    let mut prev_digit = false;
+    if rest.is_empty() {
+        return false;
+    }
+    for c in rest.chars() {
+        if c == '_' {
+            if !prev_digit {
+                return false;
+            }
+            prev_digit = false;
+        } else if c.is_digit(base) {
+            prev_digit = true;
+        } else {
+            return false;
+        }
+    }
+    prev_digit
+}
+
+impl TokenizerCore {
+    // py: sqlglot/tokens.py::Tokenizer._init_core (with the __init_subclass__ derivations)
+    pub fn _init_core(config: &TokenizerConfig) -> Self {
+        let quotes = pairs_to_map(&config.quotes);
+        let identifiers = pairs_to_map(&config.identifiers);
+
+        let mut format_strings: BTreeMap<String, (String, TokenType)> = BTreeMap::new();
+        for (s, e) in &quotes {
+            for p in ["n", "N"] {
+                format_strings.insert(format!("{p}{s}"), (e.clone(), TokenType::NATIONAL_STRING));
+            }
+        }
+        let format_lists: [(&Vec<(String, String)>, TokenType); 8] = [
+            (&config.bit_strings, TokenType::BIT_STRING),
+            (&config.byte_strings, TokenType::BYTE_STRING),
+            (&config.hex_strings, TokenType::HEX_STRING),
+            (&config.national_raw_strings, TokenType::NATIONAL_RAW_STRING),
+            (&config.raw_strings, TokenType::RAW_STRING),
+            (&config.heredoc_strings, TokenType::HEREDOC_STRING),
+            (&config.unicode_strings, TokenType::UNICODE_STRING),
+            (&config.unicode_identifiers, TokenType::UNICODE_IDENTIFIER),
+        ];
+        for (pairs, token_type) in format_lists {
+            for (p, e) in pairs {
+                format_strings.insert(p.clone(), (e.clone(), token_type));
+            }
+        }
+
+        let mut comments: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for (c, end) in &config.comments {
+            comments.insert(c.clone(), end.clone());
+        }
+        comments.insert("{#".to_owned(), Some("#}".to_owned()));
+        if config.keywords.contains_key(&config.hint_start) {
+            comments.insert(config.hint_start.clone(), Some("*/".to_owned()));
+        }
+
+        let keyword_trie = new_trie(
+            config
+                .keywords
+                .keys()
+                .chain(comments.keys())
+                .chain(quotes.keys())
+                .chain(format_strings.keys())
+                .filter(|key| {
+                    key.contains(' ') || config.single_tokens.keys().any(|s| key.contains(*s))
+                })
+                .map(|key| key.to_uppercase()),
+        );
+
         Self {
-            sql: sql.chars().collect(),
-            config,
-            pos: 0,
-            line: 1,
-            col: 0,
-            comments: Vec::new(),
+            single_tokens: config.single_tokens.clone(),
+            keywords: config.keywords.clone(),
+            quotes,
+            format_strings,
+            identifiers,
+            comments,
+            string_escapes: config.string_escapes.iter().cloned().collect(),
+            byte_string_escapes: config.byte_string_escapes.iter().cloned().collect(),
+            identifier_escapes: config.identifier_escapes.iter().cloned().collect(),
+            commands: config.commands.clone(),
+            command_prefix_tokens: config.command_prefix_tokens.clone(),
+            nested_comments: config.nested_comments,
+            dash_comment_requires_boundary: config.dash_comment_requires_boundary,
+            comments_terminate_at_newline_only: config.comments_terminate_at_newline_only,
+            hint_start: config.hint_start.clone(),
+            tokens_preceding_hint: config.tokens_preceding_hint.clone(),
+            has_bit_strings: !config.bit_strings.is_empty(),
+            has_hex_strings: !config.hex_strings.is_empty(),
+            hex_string_whitespace: config.hex_string_whitespace,
+            numeric_literals: config.numeric_literals.clone(),
+            var_single_tokens: config.var_single_tokens.clone(),
+            string_escapes_allowed_in_raw_strings: config.string_escapes_allowed_in_raw_strings,
+            heredoc_tag_pattern: config.heredoc_tag_pattern.or(config
+                .heredoc_tag_is_identifier
+                .then_some(HeredocTagPattern::Identifier)),
+            heredoc_string_alternative: config.heredoc_string_alternative,
+            keyword_trie,
+            numbers_can_be_underscore_separated: config.numbers_can_be_underscore_separated,
+            numbers_can_have_decimals: config.numbers_can_have_decimals,
+            identifiers_can_start_with_digit: config.identifiers_can_start_with_digit,
+            unescaped_sequences: config.unescaped_sequences.clone(),
+            numeric_escapes: config.numeric_escapes.clone(),
+            drop_unknown_escapes: config.drop_unknown_escapes,
+            numeric_escapes_are_bytes: config.numeric_escapes_are_bytes,
+            byte_strings_are_bytes: config.byte_strings_are_bytes,
+            lone_surrogate_replacement: config.lone_surrogate_replacement.clone(),
+            unquoted_path_terminators: config.unquoted_path_terminators.clone(),
+            sql: Vec::new(),
+            size: 0,
             tokens: Vec::new(),
+            _start: 0,
+            _current: 0,
+            _line: 1,
+            _col: 0,
+            _comments: Vec::new(),
+            _char: None,
+            _end: false,
+            _peek: None,
+            _prev_token_line: None,
+            _has_unicode_identifiers: false,
+            _index_error: None,
         }
     }
 
-    /// py: sqlglot.tokenizer_core::TokenizerCore::tokenize
-    fn scan(mut self) -> Result<Vec<Token>, TokenError> {
-        while self.pos < self.sql.len() {
-            let start = self.pos;
-            let ch = self.sql[self.pos];
-            if ch == '{'
-                && self.sql.get(self.pos + 1) == Some(&'{')
-                && self.sql.get(self.pos + 2) == Some(&'#')
+    fn reset(&mut self) {
+        self.sql = Vec::new();
+        self.size = 0;
+        self.tokens = Vec::new();
+        self._start = 0;
+        self._current = 0;
+        self._line = 1;
+        self._col = 0;
+        self._comments = Vec::new();
+        self._char = None;
+        self._end = false;
+        self._peek = None;
+        self._prev_token_line = None;
+        self._has_unicode_identifiers = false;
+        self._index_error = None;
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore.tokenize
+    pub fn tokenize(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
+        self.reset();
+        self.sql = sql.chars().collect();
+        self.size = self.sql.len();
+
+        let failed_at = match (self._scan(false), self._index_error) {
+            (_, Some(position)) => Some(position),
+            (Ok(()), None) => None,
+            (Err(_), None) => Some(self._current),
+        };
+        let scanned = match failed_at {
+            None => Ok(()),
+            Some(current) => {
+                let start = current.saturating_sub(50);
+                let end = (current + 50).min(self.size.saturating_sub(1));
+                let context = py_slice(&self.sql, start as isize, end as isize);
+                Err(TokenError::new(
+                    &format!("Error tokenizing '{context}'"),
+                    Some(start as i64),
+                    Some(end as i64),
+                ))
+            }
+        };
+        // Python runs this in a `finally`, so its own error replaces the scan error.
+        if self._has_unicode_identifiers {
+            self._decode_unicode_identifiers()?;
+        }
+        scanned?;
+        Ok(self.tokens.clone())
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore.tokens (partial tokens survive an error)
+    pub fn tokens(&self) -> &[Token] {
+        &self.tokens
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._decode_unicode_identifiers
+    fn _decode_unicode_identifiers(&mut self) -> Result<(), TokenError> {
+        let mut tokens = std::mem::take(&mut self.tokens);
+        let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+        for i in 0..tokens.len() {
+            if tokens[i].token_type != TokenType::UNICODE_IDENTIFIER {
+                out.push(tokens[i].clone());
+                continue;
+            }
+
+            let mut escape = "\\".to_owned();
+            let keyword = seq_get(&tokens, (i + 1) as isize).cloned();
+            if let Some(keyword) = keyword
+                && keyword.token_type == TokenType::VAR
+                && keyword.text.to_uppercase() == "UESCAPE"
             {
-                return Err(TokenError::new(
-                    "Error tokenizing",
-                    Some(self.pos as i64),
-                    Some(self.pos as i64 + 2),
-                ));
-            }
-            if ch == ' ' || ch == '\t' {
-                self.advance(1);
-                continue;
-            }
-            if ch.is_whitespace() {
-                self.advance(1);
-                continue;
-            }
-            if self.scan_comment()? {
-                continue;
-            }
-            if ch.is_ascii_digit() {
-                self.scan_number();
-                continue;
-            }
-            if matches!(ch, 'n' | 'N')
-                && self
-                    .sql
-                    .get(self.pos + 1)
-                    .is_some_and(|q| self.config.quotes.contains_key(q))
-            {
-                let start = self.pos;
-                let line = self.line;
-                let quote = self.sql[self.pos + 1];
-                let end = self.config.quotes[&quote];
-                self.advance(2);
-                let mut text = String::new();
-                while self.pos < self.sql.len() && self.sql[self.pos] != end {
-                    text.push(self.sql[self.pos]);
-                    self.advance_content(1);
-                }
-                if self.pos == self.sql.len() {
+                let literal = seq_get(&tokens, (i + 2) as isize).cloned();
+                let Some(literal) = literal.filter(|l| {
+                    matches!(
+                        l.token_type,
+                        TokenType::STRING | TokenType::BYTE_STRING | TokenType::HEREDOC_STRING
+                    )
+                }) else {
                     return Err(TokenError::new(
-                        &format!("Missing {end} from {line}:{start}"),
-                        Some(start as i64),
-                        Some(self.pos as i64),
+                        "UESCAPE must be followed by a string literal",
+                        Some(keyword.start as i64),
+                        Some(keyword.end as i64 + 1),
+                    ));
+                };
+                escape = literal.text.clone();
+                let mut last_end = literal.end;
+                let mut j = i + 3;
+                while j < tokens.len() && tokens[j].token_type == TokenType::UESCAPE {
+                    last_end = tokens[j].end;
+                    escape.push_str(&tokens[j].text);
+                    j += 1;
+                }
+                let single = escape
+                    .chars()
+                    .next()
+                    .filter(|_| escape.chars().count() == 1);
+                let valid = single.is_some_and(|c| {
+                    c.is_ascii() && !c.is_ascii_hexdigit() && !"+'\" \t\n\r\u{b}\u{c}\0".contains(c)
+                });
+                if !valid {
+                    return Err(TokenError::new(
+                        "Invalid Unicode escape character",
+                        Some(literal.start as i64),
+                        Some(last_end as i64 + 1),
                     ));
                 }
-                self.advance_content(1);
-                self.add(TokenType::NATIONAL_STRING, Some(text), start, line);
-                continue;
+                tokens[i + 1].token_type = TokenType::UESCAPE;
+                tokens[i + 2].token_type = TokenType::UESCAPE;
             }
-            if let Some(end) = self.config.identifiers.get(&ch).copied() {
-                self.scan_identifier(end)?;
-                continue;
+
+            let mut token = tokens[i].clone();
+            let decoded = decode_unicode_escapes(&token.text, &escape, true);
+            match decoded {
+                Ok(text) if !text.is_empty() && !text.contains('\0') => token.text = text,
+                _ => {
+                    return Err(TokenError::new(
+                        "Invalid Unicode identifier",
+                        Some(token.start as i64),
+                        Some(token.end as i64 + 1),
+                    ));
+                }
             }
-            if let Some(end) = self.config.quotes.get(&ch).copied() {
-                self.scan_string(ch, end)?;
-                continue;
-            }
-            if self.scan_keyword_or_symbol()? {
-                continue;
-            }
-            self.scan_var()?;
-            if self.pos == start {
-                self.advance(1);
-            }
+            token.token_type = TokenType::IDENTIFIER;
+            out.push(token);
         }
-        if let Some(last) = self.tokens.last_mut() {
-            last.comments.append(&mut self.comments);
-        }
-        Ok(self.tokens)
+        self.tokens = out;
+        Ok(())
     }
 
-    fn advance(&mut self, count: usize) {
-        for _ in 0..count {
-            if self.pos >= self.sql.len() {
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan
+    fn _scan(&mut self, check_semicolon: bool) -> Result<(), TokenError> {
+        while self.size != 0 && !self._end {
+            let mut current = self._current;
+
+            // Skip spaces here rather than iteratively calling advance() for performance reasons
+            while current < self.size {
+                let c = self.sql[current];
+                if c == ' ' || c == '\t' {
+                    current += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let offset = if current > self._current {
+                (current - self._current) as isize
+            } else {
+                1
+            };
+
+            self._start = current;
+            self._advance(offset, false);
+
+            if !self._char.is_some_and(py_isspace) {
+                match self._char {
+                    Some(c) if c.is_ascii_digit() => self._scan_number()?,
+                    Some(c) if self.identifiers.contains_key(&c.to_string()) => {
+                        let end = self.identifiers[&c.to_string()].clone();
+                        self._scan_identifier(&end)?;
+                    }
+                    _ => self._scan_keywords()?,
+                }
+            }
+
+            if check_semicolon && self._peek == Some(';') {
                 break;
             }
-            let ch = self.sql[self.pos];
-            self.pos += 1;
-            if ch == '\n' || ch == '\r' {
-                if ch != '\r' || self.sql.get(self.pos) != Some(&'\n') {
-                    self.line += 1;
-                    self.col = 0;
+        }
+
+        if !self.tokens.is_empty() && !self._comments.is_empty() {
+            let comments = self._comments.clone();
+            if let Some(last) = self.tokens.last_mut() {
+                last.comments.extend(comments);
+            }
+        }
+        Ok(())
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._chars
+    fn _chars(&self, size: usize) -> String {
+        if size == 1 {
+            return self._char.map(String::from).unwrap_or_default();
+        }
+
+        let start = self._current.saturating_sub(1);
+        let end = start + size;
+
+        if end <= self.size {
+            self.sql[start..end].iter().collect()
+        } else {
+            String::new()
+        }
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._advance
+    fn _advance(&mut self, i: isize, alnum: bool) {
+        let char = self._char;
+
+        if char == Some('\n') || char == Some('\r') {
+            // Ensures we don't count an extra line if we get a \r\n line break sequence
+            if !(char == Some('\r') && self._peek == Some('\n')) {
+                self._col = i as usize;
+                self._line += 1;
+            }
+        } else {
+            self._col = self._col.wrapping_add_signed(i);
+        }
+
+        self._current = self._current.wrapping_add_signed(i);
+        self._end = self._current >= self.size;
+        if self._current > self.size {
+            self._index_error.get_or_insert(self._current);
+        }
+        self._char = self.sql.get(self._current.wrapping_sub(1)).copied();
+        self._peek = if self._end {
+            None
+        } else {
+            self.sql.get(self._current).copied()
+        };
+
+        if alnum && self._char.is_some_and(py_isalnum) {
+            // Cache to local variables instead of attributes for better performance
+            let mut col = self._col;
+            let mut current = self._current;
+            let mut end = self._end;
+            let mut peek = self._peek;
+
+            while peek.is_some_and(py_isalnum) {
+                col += 1;
+                current += 1;
+                end = current >= self.size;
+                peek = if end {
+                    None
+                } else {
+                    self.sql.get(current).copied()
+                };
+            }
+
+            self._col = col;
+            self._current = current;
+            self._end = end;
+            self._peek = peek;
+            self._char = self.sql.get(current - 1).copied();
+        }
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._text
+    fn _text(&self) -> String {
+        py_slice(&self.sql, self._start as isize, self._current as isize)
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._add
+    fn _add(&mut self, token_type: TokenType, text: Option<String>) -> Result<(), TokenError> {
+        self._prev_token_line = Some(self._line);
+
+        if !self._comments.is_empty()
+            && token_type == TokenType::SEMICOLON
+            && !self.tokens.is_empty()
+        {
+            let comments = std::mem::take(&mut self._comments);
+            if let Some(last) = self.tokens.last_mut() {
+                last.comments.extend(comments);
+            }
+        }
+
+        let mut token_type = token_type;
+        let mut text = text;
+        let merge = match self.tokens.last() {
+            Some(prev)
+                if (!self._comments.is_empty() || !prev.comments.is_empty())
+                    && !self.commands.contains(&prev.token_type) =>
+            {
+                let keyword = format!(
+                    "{} {}",
+                    py_slice(&self.sql, prev.start as isize, prev.end as isize + 1),
+                    self._text()
+                )
+                .to_uppercase();
+                self.keywords
+                    .get(&keyword)
+                    .copied()
+                    .map(|kt| (kt, keyword, prev.start))
+            }
+            _ => None,
+        };
+        if let Some((kt, keyword, prev_start)) = merge {
+            let mut prev = self.tokens.pop().ok_or_else(index_error)?;
+            prev.comments.extend(std::mem::take(&mut self._comments));
+            self._comments = prev.comments;
+            self._start = prev_start;
+            token_type = kt;
+            text = Some(keyword);
+        }
+
+        let text = text.unwrap_or_else(|| self._text());
+
+        self.tokens.push(Token {
+            token_type,
+            text,
+            line: self._line,
+            col: self._col,
+            start: self._start,
+            end: self._current.wrapping_sub(1),
+            comments: std::mem::take(&mut self._comments),
+        });
+
+        // If we have either a semicolon or a begin token before the command's token, we'll parse
+        // whatever follows the command's token as a string
+        if self.commands.contains(&token_type)
+            && self._peek != Some(';')
+            && (self.tokens.len() == 1
+                || self
+                    .command_prefix_tokens
+                    .contains(&self.tokens[self.tokens.len() - 2].token_type))
+        {
+            let start = self._current;
+            let count = self.tokens.len();
+            self._scan(true)?;
+            self.tokens.truncate(count);
+            let text = py_strip(&py_slice(&self.sql, start as isize, self._current as isize));
+            if !text.is_empty() {
+                self._add(TokenType::STRING, Some(text))?;
+            }
+        }
+        Ok(())
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_keywords
+    fn _scan_keywords(&mut self) -> Result<(), TokenError> {
+        let sql_size = self.size;
+        let mut size: usize = 0;
+        let mut word: Option<String> = None;
+        let mut chars: String = self._char.map(String::from).unwrap_or_default();
+        let mut char: Option<char> = self._char;
+        let mut prev_space = false;
+        let mut skip = false;
+        let mut trie: &Trie<char> = &self.keyword_trie;
+        let mut single_token = char.is_some_and(|c| self.single_tokens.contains_key(&c));
+
+        while !chars.is_empty() {
+            if !skip {
+                let Some(c) = char else { break };
+                let Some(sub) = trie.children.get(&char_upper(c)) else {
+                    break;
+                };
+                trie = sub;
+                if trie.terminal {
+                    word = Some(chars.clone());
+                }
+            }
+
+            let end = self._current + size;
+            size += 1;
+
+            if end < sql_size {
+                let c = self.sql[end];
+                char = Some(c);
+                single_token = single_token || self.single_tokens.contains_key(&c);
+                let is_space = py_isspace(c);
+
+                if !is_space || !prev_space {
+                    if is_space {
+                        char = Some(' ');
+                    }
+                    chars.push(char.unwrap_or(c));
+                    prev_space = is_space;
+                    skip = false;
+                } else {
+                    skip = true;
                 }
             } else {
-                self.col += 1;
-            }
-        }
-    }
-
-    fn advance_content(&mut self, count: usize) {
-        for _ in 0..count {
-            if self.pos >= self.sql.len() {
+                char = None;
                 break;
             }
-            let c = self.sql[self.pos];
-            self.pos += 1;
-            if c == '\n' {
-                self.line += 1;
-                self.col = 0;
-            } else {
-                self.col += 1;
+        }
+
+        if let Some(word) = word {
+            if self._scan_string(&word)? {
+                return Ok(());
+            }
+            if self._scan_comment(&word)? {
+                return Ok(());
+            }
+            if prev_space || single_token || char.is_none() {
+                let word = word.to_uppercase();
+                if let Some(token_type) = self.keywords.get(&word).copied() {
+                    self._advance(size as isize - 1, false);
+                    if matches!(token_type, TokenType::STAGE_PATH | TokenType::URI_START) {
+                        self._scan_unquoted_path(token_type)?;
+                    } else {
+                        self._add(token_type, Some(word))?;
+                    }
+                    return Ok(());
+                }
             }
         }
+
+        if let Some(c) = self._char
+            && let Some(token_type) = self.single_tokens.get(&c).copied()
+        {
+            self._add(token_type, Some(c.to_string()))?;
+            return Ok(());
+        }
+
+        self._scan_var()
     }
 
-    /// py: sqlglot.tokenizer_core::TokenizerCore::_add
-    fn add(&mut self, ty: TokenType, text: Option<String>, start: usize, _line: usize) {
-        let value = text.unwrap_or_else(|| self.sql[start..self.pos].iter().collect());
-        self.tokens.push(Token {
-            token_type: ty,
-            text: value,
-            line: self.line,
-            col: self.col,
-            start,
-            end: self.pos.saturating_sub(1),
-            comments: std::mem::take(&mut self.comments),
-        });
-    }
-
-    /// py: sqlglot.tokenizer_core::TokenizerCore::_scan_comment
-    fn scan_comment(&mut self) -> Result<bool, TokenError> {
-        let Some((prefix, end)) = self.config.comments.iter().find(|(p, _)| self.starts(p)) else {
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_comment
+    fn _scan_comment(&mut self, comment_start: &str) -> Result<bool, TokenError> {
+        let Some(comment_end) = self.comments.get(comment_start).cloned() else {
             return Ok(false);
         };
-        let prefix = prefix.clone();
-        let end = end.clone();
-        let start = self.pos;
-        let line = self.line;
-        self.advance(prefix.chars().count());
-        if let Some(ending) = end {
-            let mut depth = 1;
-            let mut body_end = self.pos;
-            while self.pos < self.sql.len() {
-                if self.starts(&ending) {
-                    depth -= 1;
-                    body_end = self.pos;
-                    self.advance(ending.chars().count());
-                    if depth == 0 {
-                        break;
-                    }
-                } else if self.config.nested_comments && self.starts(&prefix) {
-                    depth += 1;
-                    self.advance(prefix.chars().count());
-                } else {
-                    self.advance(1);
+
+        if comment_start == "--" && self.dash_comment_requires_boundary {
+            let boundary_index = self._current + 1;
+            if boundary_index < self.size {
+                let boundary_char = self.sql[boundary_index];
+                if !(py_isspace(boundary_char)
+                    || (boundary_char as u32) < 32
+                    || boundary_char as u32 == 127)
+                {
+                    return Ok(false);
                 }
             }
-            if depth != 0 {
+        }
+
+        let comment_start_line = self._line;
+        let comment_start_size = comment_start.chars().count();
+
+        match comment_end.filter(|end| !end.is_empty()) {
+            Some(comment_end) => {
+                // Skip the comment's start delimiter
+                self._advance(comment_start_size as isize, false);
+
+                let mut comment_count = 1;
+                let comment_end_size = comment_end.chars().count();
+                let nested_comments = self.nested_comments;
+
+                while !self._end {
+                    if self._chars(comment_end_size) == comment_end {
+                        comment_count -= 1;
+                        if comment_count == 0 {
+                            break;
+                        }
+                    }
+
+                    self._advance(1, true);
+
+                    // Nested comments are allowed by some dialects, e.g. databricks, duckdb, postgres
+                    if nested_comments
+                        && !self._end
+                        && self._chars(comment_end_size) == comment_start
+                    {
+                        self._advance(comment_start_size as isize, false);
+                        comment_count += 1;
+                    }
+                }
+
+                let text: Vec<char> = self._text().chars().collect();
+                self._comments.push(py_slice(
+                    &text,
+                    comment_start_size as isize,
+                    -(comment_end_size as isize) + 1,
+                ));
+                self._advance(comment_end_size as isize - 1, false);
+            }
+            None => {
+                let mut _peek = self._peek;
+                let terminates_at_carriage_return = !self.comments_terminate_at_newline_only;
+                while !self._end
+                    && _peek != Some('\n')
+                    && (!terminates_at_carriage_return || _peek != Some('\r'))
+                {
+                    self._advance(1, true);
+                    _peek = self._peek;
+                }
+                let text: Vec<char> = self._text().chars().collect();
+                self._comments
+                    .push(text[comment_start_size.min(text.len())..].iter().collect());
+            }
+        }
+
+        if comment_start == self.hint_start
+            && self
+                .tokens
+                .last()
+                .is_some_and(|token| self.tokens_preceding_hint.contains(&token.token_type))
+        {
+            self._add(TokenType::HINT, None)?;
+        }
+
+        // Leading comment is attached to the succeeding token, whilst trailing comment to the preceding.
+        // Multiple consecutive comments are preserved by appending them to the current comments list.
+        if self._prev_token_line == Some(comment_start_line) {
+            let comments = std::mem::take(&mut self._comments);
+            self.tokens
+                .last_mut()
+                .ok_or_else(index_error)?
+                .comments
+                .extend(comments);
+            self._prev_token_line = Some(self._line);
+        }
+
+        Ok(true)
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_number
+    fn _scan_number(&mut self) -> Result<(), TokenError> {
+        if self._char == Some('0') {
+            let peek = self._peek.map(char_upper);
+            if peek == Some('B') && self.has_bit_strings {
+                return self._scan_bits();
+            } else if peek == Some('X') {
+                return if self.has_hex_strings {
+                    self._scan_hex()
+                } else {
+                    self._add(TokenType::NUMBER, None)
+                };
+            }
+        }
+
+        let mut decimal = false;
+        let mut scientific = 0;
+        let numbers_can_be_underscore_separated = self.numbers_can_be_underscore_separated;
+        let identifiers_can_start_with_digit = self.identifiers_can_start_with_digit;
+
+        let mut is_underscore_separated = false;
+        let mut number_text = String::new();
+        let mut numeric_literal = String::new();
+        let mut numeric_type: Option<TokenType> = None;
+
+        loop {
+            if self._peek.is_some_and(|c| c.is_ascii_digit()) {
+                // Batch consecutive digits: scan ahead to find how many
+                let mut end = self._current + 1;
+                while end < self.size && self.sql[end].is_ascii_digit() {
+                    end += 1;
+                }
+                self._advance((end - self._current) as isize, false);
+            } else if self._peek == Some('.') && !decimal {
+                if self
+                    .tokens
+                    .last()
+                    .is_some_and(|t| t.token_type == TokenType::PARAMETER)
+                    || !self.numbers_can_have_decimals
+                {
+                    break;
+                }
+                decimal = true;
+                self._advance(1, false);
+            } else if matches!(self._peek, Some('-') | Some('+')) && scientific == 1 {
+                // Only consume +/- if followed by a digit
+                if self._current + 1 < self.size && self.sql[self._current + 1].is_ascii_digit() {
+                    scientific += 1;
+                    self._advance(1, false);
+                } else {
+                    break;
+                }
+            } else if self._peek.is_some_and(|c| char_upper(c) == 'E')
+                && scientific == 0
+                && !(numbers_can_be_underscore_separated
+                    && self._current + 1 < self.size
+                    && self.sql[self._current + 1] == '_')
+            {
+                scientific += 1;
+                self._advance(1, false);
+            } else if self._peek == Some('_')
+                && numbers_can_be_underscore_separated
+                && self._char.is_some_and(|c| c.is_ascii_digit())
+                && self._current + 1 < self.size
+                && self.sql[self._current + 1].is_ascii_digit()
+            {
+                is_underscore_separated = true;
+                self._advance(1, false);
+            } else if self._peek.is_some_and(py_isidentifier) {
+                number_text = self._text();
+
+                while let Some(c) = self
+                    ._peek
+                    .filter(|c| !py_isspace(*c) && !self.single_tokens.contains_key(c))
+                {
+                    numeric_literal.push(c);
+                    self._advance(1, false);
+                }
+
+                numeric_type = self
+                    .numeric_literals
+                    .get(&numeric_literal.to_uppercase())
+                    .and_then(|name| self.keywords.get(name))
+                    .copied();
+
+                if numeric_type.is_some() {
+                    break;
+                } else if identifiers_can_start_with_digit {
+                    return self._add(TokenType::VAR, None);
+                }
+
+                self._advance(-(numeric_literal.chars().count() as isize), false);
+                break;
+            } else {
+                break;
+            }
+        }
+
+        if number_text.is_empty() {
+            number_text = py_slice(&self.sql, self._start as isize, self._current as isize);
+        }
+
+        // Normalize inputs such as 100_000 to 100000
+        if is_underscore_separated {
+            number_text = number_text.replace('_', "");
+        }
+
+        self._add(TokenType::NUMBER, Some(number_text))?;
+
+        // Normalize inputs such as 123L to 123::BIGINT so that they're parsed as casts
+        if let Some(numeric_type) = numeric_type {
+            self._add(TokenType::DCOLON, Some("::".to_owned()))?;
+            self._add(numeric_type, Some(numeric_literal))?;
+        }
+        Ok(())
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_bits
+    fn _scan_bits(&mut self) -> Result<(), TokenError> {
+        self._advance(1, false);
+        let value = self._extract_value();
+        // If `value` can't be converted to a binary, fallback to tokenizing it as an identifier
+        if py_int_valid(&value, 2) {
+            self._add(TokenType::BIT_STRING, Some(value.chars().skip(2).collect()))
+        } else {
+            self._add(TokenType::IDENTIFIER, None)
+        }
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_hex
+    fn _scan_hex(&mut self) -> Result<(), TokenError> {
+        self._advance(1, false);
+        let value = self._extract_value();
+        // If `value` can't be converted to a hex, fallback to tokenizing it as an identifier
+        if py_int_valid(&value, 16) {
+            self._add(TokenType::HEX_STRING, Some(value.chars().skip(2).collect()))
+        } else {
+            self._add(TokenType::IDENTIFIER, None)
+        }
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._extract_value
+    fn _extract_value(&mut self) -> String {
+        loop {
+            let char = self._peek.filter(|c| !py_isspace(*c));
+            match char {
+                Some(c) if !self.single_tokens.contains_key(&c) => self._advance(1, true),
+                _ => break,
+            }
+        }
+
+        self._text()
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_string
+    fn _scan_string(&mut self, start: &str) -> Result<bool, TokenError> {
+        let mut base: Option<u32> = None;
+        let mut token_type = TokenType::STRING;
+        let mut escapes = self.string_escapes.clone();
+        let mut end: String;
+        let mut heredoc_tag: Option<String> = None;
+
+        if let Some(e) = self.quotes.get(start) {
+            end = e.clone();
+        } else if let Some((e, ty)) = self.format_strings.get(start).cloned() {
+            end = e;
+            token_type = ty;
+
+            match ty {
+                TokenType::UNICODE_IDENTIFIER => {
+                    self._has_unicode_identifiers = true;
+                    escapes = BTreeSet::from([end.clone()]);
+                }
+                TokenType::BYTE_STRING => escapes = self.byte_string_escapes.clone(),
+                TokenType::HEX_STRING => base = Some(16),
+                TokenType::BIT_STRING => base = Some(2),
+                TokenType::HEREDOC_STRING => {
+                    let tag = if self.heredoc_tag_pattern.is_some() {
+                        let tag = self._match_heredoc_tag(self._current);
+                        if !self._starts_with_at(&end, self._current + tag.chars().count()) {
+                            let alternative = self.heredoc_string_alternative;
+                            self._add(alternative, None)?;
+                            return Ok(true);
+                        }
+                        for _ in tag.chars() {
+                            self._advance(1, false);
+                        }
+                        self._advance(end.chars().count() as isize, false);
+                        tag
+                    } else {
+                        self._advance(1, false);
+                        if opt_eq(self._char, &end) {
+                            String::new()
+                        } else {
+                            let string_escapes = self.string_escapes.clone();
+                            self._extract_string(&end, &string_escapes, true, false)?
+                        }
+                    };
+                    heredoc_tag = Some(tag);
+                }
+                _ => {}
+            }
+            if let Some(tag) = heredoc_tag {
+                end = format!("{start}{tag}{end}");
+            }
+        } else {
+            return Ok(false);
+        }
+
+        self._advance(start.chars().count() as isize, false);
+        let raw_string = matches!(
+            token_type,
+            TokenType::RAW_STRING | TokenType::NATIONAL_RAW_STRING | TokenType::HEREDOC_STRING
+        );
+        let bytes_literal = token_type == TokenType::BYTE_STRING && self.byte_strings_are_bytes;
+        let mut text = self._extract_string(&end, &escapes, raw_string, bytes_literal)?;
+
+        if let Some(base) = base
+            && !text.is_empty()
+        {
+            if let Some(whitespace) = self.hex_string_whitespace.filter(|_| base == 16) {
+                text = text
+                    .chars()
+                    .filter(|c| !whitespace.is_removed(*c))
+                    .collect();
+                if text.len() % 2 != 0 || !text.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(TokenError::new(
+                        &format!(
+                            "Numeric string contains invalid characters from {}:{}",
+                            self._line, self._start
+                        ),
+                        None,
+                        None,
+                    ));
+                }
+            } else if !py_int_valid(&text, base) {
                 return Err(TokenError::new(
-                    "Missing */",
-                    Some(start as i64),
-                    Some(self.pos as i64),
+                    &format!(
+                        "Numeric string contains invalid characters from {}:{}",
+                        self._line, self._start
+                    ),
+                    None,
+                    None,
                 ));
             }
-            self.comments.push(
-                self.sql[start + prefix.chars().count()..body_end]
-                    .iter()
-                    .collect(),
-            );
-        } else {
-            while self.pos < self.sql.len()
-                && self.sql[self.pos] != '\n'
-                && (!self.config.comments_terminate_at_newline_only && self.sql[self.pos] != '\r')
-            {
-                self.advance(1);
-            }
-            self.comments.push(
-                self.sql[start + prefix.chars().count()..self.pos]
-                    .iter()
-                    .collect(),
-            );
         }
-        if prefix == self.config.hint_start && !self.tokens.is_empty() {
-            self.add(TokenType::HINT, None, start, line);
-        }
-        if self.tokens.last().is_some_and(|token| token.line == line) {
-            if let Some(token) = self.tokens.last_mut() {
-                token.comments.append(&mut self.comments);
+
+        self._add(token_type, Some(text.clone()))?;
+        let n = self.tokens.len();
+        if self._has_unicode_identifiers
+            && matches!(token_type, TokenType::STRING | TokenType::BYTE_STRING)
+            && n >= 3
+            && self.tokens[n - 3].token_type == TokenType::UNICODE_IDENTIFIER
+            && self.tokens[n - 2].token_type == TokenType::VAR
+            && self.tokens[n - 2].text.to_uppercase() == "UESCAPE"
+        {
+            // Bare continuations inherit the first literal's rules, including E-string escapes.
+            while let Some(match_end) = self._match_quote_continuation(self._current) {
+                while self._current < match_end {
+                    self._advance(1, false);
+                    if self._char == Some('-') {
+                        self._start = self._current - 1;
+                        self._scan_comment("--")?;
+                    }
+                }
+
+                self._start = self._current - 1;
+                self._advance(1, false);
+                let continuation = self._extract_string("'", &escapes, false, false)?;
+                self._add(TokenType::UESCAPE, Some(continuation))?;
             }
         }
         Ok(true)
     }
 
-    fn starts(&self, s: &str) -> bool {
+    // py: `self.heredoc_tag_pattern.match(self.sql, pos)`, returning `match[0]` or ""
+    fn _match_heredoc_tag(&self, pos: usize) -> String {
+        match self.heredoc_tag_pattern {
+            Some(pattern) => {
+                let rest = self.sql.get(pos..).unwrap_or_default();
+                rest[..pattern.match_len(rest)].iter().collect()
+            }
+            None => String::new(),
+        }
+    }
+
+    // py: sql.startswith(s, pos)
+    fn _starts_with_at(&self, s: &str, pos: usize) -> bool {
         let chars: Vec<char> = s.chars().collect();
-        self.sql[self.pos..].starts_with(&chars)
+        self.sql.get(pos..pos + chars.len()) == Some(chars.as_slice())
     }
 
-    /// py: sqlglot.tokenizer_core::TokenizerCore::_scan_number
-    fn scan_number(&mut self) {
-        let start = self.pos;
-        let line = self.line;
-        let mut decimal = false;
-        self.advance(1);
-        while self.pos < self.sql.len() {
-            let c = self.sql[self.pos];
-            if c.is_ascii_digit() || (c == '_' && self.config.var_single_tokens.contains(&'_')) {
-                self.advance(1);
-            } else if c == '.'
-                && !decimal
-                && self
-                    .tokens
-                    .last()
-                    .is_none_or(|t| t.token_type != TokenType::PARAMETER)
-            {
-                decimal = true;
-                self.advance(1);
-            } else if matches!(c, 'e' | 'E') {
-                self.advance(1);
-                if self.pos < self.sql.len() && matches!(self.sql[self.pos], '+' | '-') {
-                    self.advance(1);
+    /// The `_QUOTE_CONTINUATION` regex, matched at `pos`. Returns the end of the match.
+    // py: sqlglot/tokenizer_core.py::_QUOTE_CONTINUATION
+    fn _match_quote_continuation(&self, pos: usize) -> Option<usize> {
+        let at = |i: usize| self.sql.get(i).copied();
+        let is_blank = |c: Option<char>| matches!(c, Some(' ' | '\t' | '\u{c}' | '\u{b}'));
+        let is_line_char = |c: Option<char>| matches!(c, Some(c) if c != '\r' && c != '\n');
+        let mut p = pos;
+        while is_blank(at(p)) {
+            p += 1;
+        }
+        if at(p) == Some('-') && at(p + 1) == Some('-') {
+            p += 2;
+            while is_line_char(at(p)) {
+                p += 1;
+            }
+        }
+        if !matches!(at(p), Some('\r' | '\n')) {
+            return None;
+        }
+        p += 1;
+        loop {
+            match at(p) {
+                Some(' ' | '\t' | '\u{c}' | '\u{b}' | '\r' | '\n') => p += 1,
+                Some('-') if at(p + 1) == Some('-') => {
+                    p += 2;
+                    while is_line_char(at(p)) {
+                        p += 1;
+                    }
+                    if !matches!(at(p), Some('\r' | '\n')) {
+                        return None;
+                    }
+                    p += 1;
                 }
-            } else {
+                _ => break,
+            }
+        }
+        (at(p) == Some('\'')).then_some(p + 1)
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_identifier
+    fn _scan_identifier(&mut self, identifier_end: &str) -> Result<(), TokenError> {
+        self._advance(1, false);
+        let mut escapes = self.identifier_escapes.clone();
+        escapes.insert(identifier_end.to_owned());
+        let text = self._extract_string(identifier_end, &escapes, false, false)?;
+        self._add(TokenType::IDENTIFIER, Some(text))
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_unquoted_path
+    fn _scan_unquoted_path(&mut self, token_type: TokenType) -> Result<(), TokenError> {
+        while self
+            ._peek
+            .is_some_and(|c| !py_isspace(c) && !self.unquoted_path_terminators.contains(&c))
+        {
+            self._advance(1, true);
+        }
+
+        let text = self._text();
+        let token_type = if text == "@" {
+            TokenType::PARAMETER
+        } else {
+            token_type
+        };
+        self._add(token_type, Some(text))
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_var
+    fn _scan_var(&mut self) -> Result<(), TokenError> {
+        while let Some(peek) = self._peek {
+            if py_isspace(peek) {
                 break;
             }
-        }
-        self.add(TokenType::NUMBER, None, start, line);
-    }
-
-    /// py: sqlglot.tokenizer_core::TokenizerCore::_scan_identifier
-    fn scan_identifier(&mut self, end: char) -> Result<(), TokenError> {
-        let start = self.pos;
-        let line = self.line;
-        self.advance(1);
-        let mut value = String::new();
-        while self.pos < self.sql.len() && self.sql[self.pos] != end {
-            if self.sql[self.pos] == '\\' && self.pos + 1 < self.sql.len() {
-                self.advance(1);
-            }
-            value.push(self.sql[self.pos]);
-            self.advance_content(1);
-        }
-        if self.pos == self.sql.len() {
-            return Err(TokenError::new(
-                &format!("Missing {end} from {line}:{start}"),
-                Some(start as i64),
-                Some(self.pos as i64),
-            ));
-        }
-        self.advance_content(1);
-        self.add(TokenType::IDENTIFIER, Some(value), start, line);
-        Ok(())
-    }
-
-    /// py: sqlglot.tokenizer_core::TokenizerCore::_scan_string
-    fn scan_string(&mut self, _start_char: char, end: char) -> Result<(), TokenError> {
-        let start = self.pos;
-        let line = self.line;
-        self.advance_content(1);
-        let mut value = String::new();
-        while self.pos < self.sql.len() {
-            let c = self.sql[self.pos];
-            if c == end {
-                if self.sql.get(self.pos + 1) == Some(&end) {
-                    value.push(end);
-                    self.advance(2);
-                    continue;
-                }
-                self.advance_content(1);
-                self.add(TokenType::STRING, Some(value), start, line);
-                return Ok(());
-            }
-            if c == '\\'
-                && self.pos + 1 < self.sql.len()
-                && self.config.string_escapes.contains(&self.sql[self.pos + 1])
-            {
-                self.advance(1);
-            }
-            value.push(self.sql[self.pos]);
-            self.advance_content(1);
-        }
-        Err(TokenError::new(
-            &format!("Missing {end} from {line}:{start}"),
-            Some(start as i64),
-            Some(self.pos as i64),
-        ))
-    }
-
-    /// py: sqlglot.tokenizer_core::TokenizerCore::_scan_keywords
-    fn scan_keyword_or_symbol(&mut self) -> Result<bool, TokenError> {
-        let start = self.pos;
-        let line = self.line;
-        // Longest punctuation/space keyword that matches at this position.
-        let mut best: Option<(usize, TokenType, String)> = None;
-        for (word, ty) in &self.config.keywords {
-            let chars: Vec<char> = word.chars().collect();
-            let mut input = start;
-            let mut matched = true;
-            for expected in &chars {
-                if *expected == ' ' {
-                    if input >= self.sql.len() || !self.sql[input].is_whitespace() {
-                        matched = false;
-                        break;
-                    }
-                    while input < self.sql.len() && self.sql[input].is_whitespace() {
-                        input += 1;
-                    }
-                } else if self.sql.get(input) == Some(expected)
-                    || self
-                        .sql
-                        .get(input)
-                        .is_some_and(|c| c.eq_ignore_ascii_case(expected))
-                {
-                    input += 1;
-                } else {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched && best.as_ref().is_none_or(|b| input - start > b.0) {
-                best = Some((input - start, *ty, word.clone()));
-            }
-        }
-        if let Some((n, ty, word)) = best.filter(|(_, _, w)| {
-            w.chars()
-                .any(|c| !c.is_alphanumeric() && c != '_' && c != ' ')
-        }) {
-            self.advance(n);
-            self.add(ty, Some(word), start, line);
-            self.command_tail(ty)?;
-            return Ok(true);
-        }
-        if let Some(ty) = self.config.single_tokens.get(&self.sql[start]).copied() {
-            self.advance(1);
-            self.add(ty, None, start, line);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// py: sqlglot.tokenizer_core::TokenizerCore::_scan_var
-    fn scan_var(&mut self) -> Result<(), TokenError> {
-        let start = self.pos;
-        let line = self.line;
-        while self.pos < self.sql.len() {
-            let c = self.sql[self.pos];
-            if c.is_whitespace()
-                || (self.config.single_tokens.contains_key(&c)
-                    && !self.config.var_single_tokens.contains(&c))
-            {
+            if !self.var_single_tokens.contains(&peek) && self.single_tokens.contains_key(&peek) {
                 break;
             }
-            self.advance(1);
+            self._advance(1, true);
         }
-        let text: String = self.sql[start..self.pos].iter().collect();
-        let follows_parameter = self
+
+        let text = py_slice(&self.sql, self._start as isize, self._current as isize);
+        let token_type = if self
             .tokens
             .last()
-            .is_some_and(|token| token.token_type == TokenType::PARAMETER);
-        let ty = if follows_parameter {
+            .is_some_and(|token| token.token_type == TokenType::PARAMETER)
+        {
             TokenType::VAR
         } else {
-            self.config
-                .keywords
+            self.keywords
                 .get(&text.to_uppercase())
                 .copied()
                 .unwrap_or(TokenType::VAR)
         };
-        self.add(ty, None, start, line);
-        self.command_tail(ty)?;
-        Ok(())
+        self._add(token_type, None)
     }
 
-    fn command_tail(&mut self, ty: TokenType) -> Result<(), TokenError> {
-        if !matches!(
-            ty,
-            TokenType::COMMAND
-                | TokenType::EXECUTE
-                | TokenType::FETCH
-                | TokenType::SHOW
-                | TokenType::RENAME
-        ) || self.sql.get(self.pos) == Some(&';')
-            || (self.tokens.len() > 1
-                && !matches!(
-                    self.tokens[self.tokens.len() - 2].token_type,
-                    TokenType::SEMICOLON | TokenType::BEGIN
-                ))
-        {
-            return Ok(());
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._read_numeric_escape
+    fn _read_numeric_escape(
+        &self,
+        start: usize,
+        base: i64,
+        min_digits: usize,
+        max_digits: usize,
+        max_value: i64,
+    ) -> (i64, usize) {
+        let mut value: i64 = 0;
+        let mut end = start;
+        let limit = (start + max_digits).min(self.size);
+
+        while end < limit {
+            let digit = self.sql[end].to_digit(16).map_or(16, i64::from);
+            if digit >= base || value * base + digit > max_value {
+                break;
+            }
+            value = value * base + digit;
+            end += 1;
         }
-        let start = self.pos;
-        let line = self.line;
-        while self.pos < self.sql.len() && self.sql[self.pos] != ';' {
-            self.advance(1);
+
+        if end - start >= min_digits {
+            (value, end)
+        } else {
+            (-1, end)
         }
-        let text: String = self.sql[start..self.pos].iter().collect();
-        for quote in self
-            .config
-            .quotes
-            .keys()
-            .chain(self.config.identifiers.keys())
-        {
-            let count = text.chars().filter(|c| c == quote).count();
-            if count % 2 != 0 {
-                return Err(TokenError::new(
-                    "Unterminated command string",
-                    Some(start as i64),
-                    Some(self.pos as i64),
-                ));
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._read_byte_escape
+    fn _read_byte_escape(&self, pos: usize) -> (i64, usize) {
+        let peek = self.sql.get(pos + 1).copied();
+        let is_octal = peek.is_some_and(|c| "01234567".contains(c));
+        let key = if is_octal {
+            Some("0".to_owned())
+        } else {
+            peek.map(String::from)
+        };
+        let spec = key.and_then(|k| self.numeric_escapes.get(&k)).copied();
+        match spec {
+            Some((base, min_digits, max_digits, max_value)) if base == 8 || max_value <= 0xFF => {
+                let start = if is_octal { pos + 1 } else { pos + 2 };
+                let (value, end) =
+                    self._read_numeric_escape(start, base, min_digits, max_digits, max_value);
+                (if value >= 0 { value & 0xFF } else { value }, end)
+            }
+            _ => (-1, pos),
+        }
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_numeric_escape
+    fn _scan_numeric_escape(&mut self) -> String {
+        let start = self._current;
+        let peek = self._peek;
+
+        // Octal escapes start with a digit (e.g. \101), the others with a letter (e.g. \x41)
+        let is_octal = peek.is_some_and(|c| "01234567".contains(c));
+        let key = if is_octal {
+            Some("0".to_owned())
+        } else {
+            peek.map(String::from)
+        };
+        let Some((base, min_digits, max_digits, max_value)) =
+            key.and_then(|k| self.numeric_escapes.get(&k)).copied()
+        else {
+            return String::new();
+        };
+
+        let (mut value, mut end) = self._read_numeric_escape(
+            if is_octal { start } else { start + 1 },
+            base,
+            min_digits,
+            max_digits,
+            max_value,
+        );
+
+        // With byte semantics, octal and hex escapes encode a byte, so octal values wrap around,
+        // e.g. \541 is \x61
+        let is_byte = self.numeric_escapes_are_bytes && (base == 8 || max_value <= 0xFF);
+        if is_byte && value >= 0 {
+            value &= 0xFF;
+        }
+
+        // A UTF-16 surrogate is only valid as a high half (D800-DBFF) followed by an escaped
+        // low half (DC00-DFFF), e.g. \uD83D\uDE00 is U+1F600
+        if (0xD800..=0xDFFF).contains(&value) {
+            let mut low: i64 = -1;
+            let mut low_end = end;
+            let next: String = self.sql[end.min(self.size)..(end + 2).min(self.size)]
+                .iter()
+                .collect();
+            if value <= 0xDBFF && next == format!("\\{}", peek.unwrap_or_default()) {
+                (low, low_end) =
+                    self._read_numeric_escape(end + 2, base, min_digits, max_digits, max_value);
+            }
+
+            if (0xDC00..=0xDFFF).contains(&low) {
+                // Combine the two halves into a single code point (standard formula)
+                value = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00);
+                end = low_end;
+            } else if !self.lone_surrogate_replacement.is_empty() && end < self.size {
+                // A lone surrogate isn't a character, so some engines replace it (e.g. with ?)
+                self._advance((end - start + 1) as isize, false);
+                return self.lone_surrogate_replacement.clone();
+            } else {
+                // A lone surrogate isn't a character, so the escape isn't decoded
+                value = -1;
             }
         }
-        if text.matches("/*").count() > text.matches("*/").count() {
-            return Err(TokenError::new(
-                "Unterminated command comment",
-                Some(start as i64),
-                Some(self.pos as i64),
-            ));
+
+        // Decode one UTF-8 character at a time to avoid rescanning long invalid byte runs.
+        // Invalid UTF-8 falls back to decoding each byte as a code point. This first check
+        // detects whether the byte can start a multi-byte UTF-8 character.
+        if is_byte && (0xC2..=0xF4).contains(&value) {
+            let mut run: Vec<u8> = vec![value as u8];
+            let mut run_end = end;
+            let byte_count = if value < 0xE0 {
+                2
+            } else if value < 0xF0 {
+                3
+            } else {
+                4
+            };
+            while run.len() < byte_count && self.sql.get(run_end).copied() == Some('\\') {
+                let (byte, byte_end) = self._read_byte_escape(run_end);
+                if !(0x80..=0xBF).contains(&byte) {
+                    break;
+                }
+                run.push(byte as u8);
+                run_end = byte_end;
+            }
+
+            let decoded = String::from_utf8(run).unwrap_or_default();
+            if !decoded.is_empty() && run_end < self.size {
+                self._advance((run_end - start + 1) as isize, false);
+                return decoded;
+            }
         }
-        let text = text.trim();
-        if !text.is_empty() {
-            self.add(
-                TokenType::STRING,
-                Some(text.to_owned()),
-                self.pos.saturating_sub(1),
-                line,
-            );
+
+        // -1 means the escape isn't decoded, e.g. because it has too few digits. An escape at the
+        // end of the input is left to the caller, which reports the unterminated string
+        if value >= 0 && end < self.size {
+            // Move past the whole escape, from the backslash through its last digit
+            self._advance((end - start + 1) as isize, false);
+            return char::from_u32(value as u32)
+                .map(String::from)
+                .unwrap_or_default();
         }
-        Ok(())
+
+        String::new()
+    }
+
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._extract_string
+    fn _extract_string(
+        &mut self,
+        delimiter: &str,
+        escapes: &BTreeSet<String>,
+        raw_string: bool,
+        bytes_literal: bool,
+    ) -> Result<String, TokenError> {
+        let mut text = String::new();
+        let delim_size = delimiter.chars().count();
+
+        // use str.find() when the string is simple... no \ or other escapes
+        if delim_size == 1 {
+            let pos = self._current - 1;
+            let delim_char = delimiter.chars().next().unwrap_or_default();
+            let found = self.sql[pos.min(self.size)..]
+                .iter()
+                .position(|&c| c == delim_char)
+                .map(|i| i + pos);
+
+            if let Some(end) = found {
+                // the closing delimiter was found
+                // there's no doubled delimiter (e.g. '' escape), or the delimiter isn't an escape char
+                let doubled_escape = end + 1 < self.size
+                    && self.sql[end + 1] == delim_char
+                    && escapes.contains(delimiter);
+                // no backslash in the string that would need escape processing
+                let needs_backslash_check =
+                    !self.unescaped_sequences.is_empty() || escapes.contains("\\");
+                let has_backslash = self.sql[pos..end].contains(&'\\');
+                if !doubled_escape && !(needs_backslash_check && has_backslash) {
+                    let newlines = self.sql[pos..end].iter().filter(|&&c| c == '\n').count();
+                    if newlines > 0 {
+                        self._line += newlines;
+                        let last_newline = self.sql[pos..end]
+                            .iter()
+                            .rposition(|&c| c == '\n')
+                            .map_or(0, |i| i + pos);
+                        self._col = end - last_newline;
+                    } else {
+                        self._col += end - pos;
+                    }
+
+                    self._current = end + 1;
+                    self._end = self._current >= self.size;
+                    self._char = self.sql.get(end).copied();
+                    self._peek = if self._end {
+                        None
+                    } else {
+                        self.sql.get(self._current).copied()
+                    };
+                    text = py_slice(&self.sql, pos as isize, end as isize);
+                    if bytes_literal && !text.is_ascii() {
+                        text = latin1_of_utf8(&text);
+                    }
+                    return Ok(text);
+                }
+            }
+        }
+
+        loop {
+            let backslash_escape =
+                !raw_string && self._char == Some('\\') && has_char(escapes, '\\');
+
+            // Numeric escapes come first, since they may overlap fixed sequences (e.g. \000 vs \0)
+            if backslash_escape && !self.numeric_escapes.is_empty() {
+                let decoded = self._scan_numeric_escape();
+                if !decoded.is_empty() {
+                    text.push_str(&decoded);
+                    continue;
+                }
+            }
+
+            // An escape at the end of the input is left to the checks below, which report the
+            // unterminated string
+            if !raw_string
+                && !self.unescaped_sequences.is_empty()
+                && self._char.is_some_and(|c| has_char(escapes, c))
+                && self._current + 1 < self.size
+            {
+                let key: String = [self._char, self._peek].iter().flatten().collect();
+                if let Some(unescaped_sequence) = self.unescaped_sequences.get(&key).cloned() {
+                    // Advance one char at a time so that line numbers are updated for a newline
+                    if matches!(self._peek, Some('\n') | Some('\r')) {
+                        self._advance(1, false);
+                        self._advance(1, false);
+                    } else {
+                        self._advance(2, false);
+                    }
+                    text.push_str(&unescaped_sequence);
+                    continue;
+                }
+            }
+
+            // Not decoded: drop the backslash if configured, unless the string is unterminated
+            if backslash_escape && self.drop_unknown_escapes && self._current + 1 < self.size {
+                // Advance one char at a time so that line numbers are updated if `peek` is a newline
+                let peek = self._peek.unwrap_or_default();
+                self._advance(1, false);
+                self._advance(1, false);
+                if bytes_literal {
+                    text.push_str(&latin1_of_utf8(&peek.to_string()));
+                } else {
+                    text.push(peek);
+                }
+                continue;
+            }
+
+            // An escaped quote before the closing delimiter (e.g. \" in """a\"""") must be
+            // consumed here, otherwise it'd be picked up by the delimiter check below and
+            // terminate the string early. This is only relevant for multi-char delimiters
+            // made up of quote chars, e.g. it shouldn't apply to Snowflake's $$ strings
+            let peek_matches_delimiter = opt_eq(self._peek, delimiter);
+            let escaped_delimiter = peek_matches_delimiter
+                || (delim_size > 1
+                    && self._peek == delimiter.chars().next()
+                    && self
+                        ._peek
+                        .is_some_and(|c| self.quotes.contains_key(&c.to_string())));
+
+            let char_escapes = self._char.is_some_and(|c| has_char(escapes, c));
+            let peek_escapes = self._peek.is_some_and(|c| has_char(escapes, c));
+            let char_is_quote = self
+                ._char
+                .is_some_and(|c| self.quotes.contains_key(&c.to_string()));
+            if (self.string_escapes_allowed_in_raw_strings || !raw_string)
+                && char_escapes
+                && (escaped_delimiter || peek_escapes)
+                && (!char_is_quote || self._char == self._peek)
+            {
+                let (Some(c), Some(p)) = (self._char, self._peek) else {
+                    return Err(TokenError::new(
+                        &format!("Missing {delimiter} from {}:{}", self._line, self._current),
+                        None,
+                        None,
+                    ));
+                };
+                if escaped_delimiter {
+                    if raw_string {
+                        text.push(c);
+                    }
+                    text.push(p);
+                } else {
+                    text.push(c);
+                    text.push(p);
+                }
+
+                if self._current + 1 < self.size {
+                    self._advance(2, false);
+                } else {
+                    return Err(TokenError::new(
+                        &format!("Missing {delimiter} from {}:{}", self._line, self._current),
+                        None,
+                        None,
+                    ));
+                }
+            } else {
+                if self._chars(delim_size) == delimiter {
+                    if delim_size > 1 {
+                        for _ in 0..delim_size - 1 {
+                            self._advance(1, false);
+                        }
+                    }
+                    break;
+                }
+
+                if self._end {
+                    return Err(TokenError::new(
+                        &format!("Missing {delimiter} from {}:{}", self._line, self._start),
+                        None,
+                        None,
+                    ));
+                }
+
+                let current = self._current - 1;
+                self._advance(1, true);
+                let mut chunk = py_slice(&self.sql, current as isize, self._current as isize - 1);
+                if bytes_literal && !chunk.is_ascii() {
+                    chunk = latin1_of_utf8(&chunk);
+                }
+                text.push_str(&chunk);
+            }
+        }
+
+        Ok(text)
     }
 }

@@ -469,24 +469,65 @@ pub struct Token {
     pub end: usize,
     pub comments: Vec<String>,
 }
-#[derive(Clone, Debug)]
+/// Mirrors the class attributes of sqlglot/tokens.py::Tokenizer (and the dialect flags that
+/// `_init_core` reads from the dialect), i.e. every setting TokenizerCore receives.
+/// Pairs follow `_convert_quotes`: a plain string `"x"` is `("x", "x")`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct TokenizerConfig {
-    pub keywords: BTreeMap<String, TokenType>,
     pub single_tokens: BTreeMap<char, TokenType>,
-    pub quotes: BTreeMap<char, char>,
-    pub identifiers: BTreeMap<char, char>,
-    pub comments: BTreeMap<String, Option<String>>,
-    pub string_escapes: Vec<char>,
+    pub keywords: BTreeMap<String, TokenType>,
+    pub quotes: Vec<(String, String)>,
+    pub identifiers: Vec<(String, String)>,
+    pub bit_strings: Vec<(String, String)>,
+    pub byte_strings: Vec<(String, String)>,
+    pub hex_strings: Vec<(String, String)>,
+    /// Python `HEX_STRING_WHITESPACE`: the chars removed before hex decoding.
+    pub hex_string_whitespace: Option<HexStringWhitespace>,
+    pub national_raw_strings: Vec<(String, String)>,
+    pub raw_strings: Vec<(String, String)>,
+    pub heredoc_strings: Vec<(String, String)>,
+    pub unicode_strings: Vec<(String, String)>,
+    pub unicode_identifiers: Vec<(String, String)>,
+    pub string_escapes: Vec<String>,
+    pub byte_string_escapes: Vec<String>,
+    pub identifier_escapes: Vec<String>,
+    pub hint_start: String,
+    /// Python `COMMENTS`: `(start, None)` for line comments, `(start, Some(end))` for block ones.
+    pub comments: Vec<(String, Option<String>)>,
+    pub numeric_literals: BTreeMap<String, String>,
+    pub var_single_tokens: Vec<char>,
+    pub commands: Vec<TokenType>,
+    pub command_prefix_tokens: Vec<TokenType>,
+    pub tokens_preceding_hint: Vec<TokenType>,
+    /// Python `HEREDOC_TAG_PATTERN`: matches the tag at a position and returns its length.
+    pub heredoc_tag_pattern: Option<HeredocTagPattern>,
+    pub heredoc_tag_is_identifier: bool,
+    pub heredoc_string_alternative: TokenType,
+    pub string_escapes_allowed_in_raw_strings: bool,
+    /// Python `NUMERIC_ESCAPES`: char after a backslash (or "0" for octal) to
+    /// `(base, min digits, max digits, max value)`.
+    pub numeric_escapes: BTreeMap<String, (i64, usize, usize, i64)>,
+    pub drop_unknown_escapes: bool,
+    pub numeric_escapes_are_bytes: bool,
+    pub lone_surrogate_replacement: String,
     pub nested_comments: bool,
     pub dash_comment_requires_boundary: bool,
     pub comments_terminate_at_newline_only: bool,
-    pub hint_start: String,
-    pub numeric_literals: BTreeMap<String, String>,
-    pub var_single_tokens: Vec<char>,
+    pub unquoted_path_terminators: Vec<char>,
+    pub numbers_can_have_decimals: bool,
+    /// Dialect setting `NUMBERS_CAN_BE_UNDERSCORE_SEPARATED`.
+    pub numbers_can_be_underscore_separated: bool,
+    /// Dialect setting `IDENTIFIERS_CAN_START_WITH_DIGIT`.
+    pub identifiers_can_start_with_digit: bool,
+    /// Dialect setting `UNESCAPED_SEQUENCES`.
+    pub unescaped_sequences: BTreeMap<String, String>,
+    /// Dialect setting `BYTE_STRING_IS_BYTES_TYPE`.
+    pub byte_strings_are_bytes: bool,
 }
+
 impl Default for TokenizerConfig {
+    /// py: sqlglot/tokens.py::Tokenizer (base class attributes, default dialect)
     fn default() -> Self {
-        let mut keywords = BTreeMap::new();
         let single_tokens = BTreeMap::from([
             ('(', TokenType::L_PAREN),
             (')', TokenType::R_PAREN),
@@ -519,6 +560,7 @@ impl Default for TokenizerConfig {
             ('`', TokenType::UNKNOWN),
             ('"', TokenType::UNKNOWN),
         ]);
+        let mut keywords = BTreeMap::new();
         keywords.insert("{%".into(), TokenType::BLOCK_START);
         keywords.insert("{%+".into(), TokenType::BLOCK_START);
         keywords.insert("{%-".into(), TokenType::BLOCK_START);
@@ -840,18 +882,120 @@ impl Default for TokenizerConfig {
         keywords.insert("VACUUM".into(), TokenType::COMMAND);
         keywords.insert("USER-DEFINED".into(), TokenType::USERDEFINED);
         Self {
-            keywords,
             single_tokens,
-            quotes: BTreeMap::from([(char::from(39), char::from(39))]),
-            identifiers: BTreeMap::from([(char::from(34), char::from(34))]),
-            comments: BTreeMap::from([("--".into(), None), ("/*".into(), Some("*/".into()))]),
-            string_escapes: vec![char::from(39)],
+            keywords,
+            quotes: pairs(&["'"]),
+            identifiers: pairs(&["\""]),
+            bit_strings: vec![],
+            byte_strings: vec![],
+            hex_strings: vec![],
+            hex_string_whitespace: None,
+            national_raw_strings: vec![],
+            raw_strings: vec![],
+            heredoc_strings: vec![],
+            unicode_strings: vec![],
+            unicode_identifiers: vec![],
+            string_escapes: vec!["'".into()],
+            byte_string_escapes: vec!["'".into()],
+            identifier_escapes: vec![],
+            hint_start: "/*+".into(),
+            comments: vec![("--".into(), None), ("/*".into(), Some("*/".into()))],
+            numeric_literals: BTreeMap::new(),
+            var_single_tokens: vec![],
+            commands: vec![
+                TokenType::COMMAND,
+                TokenType::EXECUTE,
+                TokenType::FETCH,
+                TokenType::SHOW,
+                TokenType::RENAME,
+            ],
+            command_prefix_tokens: vec![TokenType::SEMICOLON, TokenType::BEGIN],
+            tokens_preceding_hint: vec![
+                TokenType::SELECT,
+                TokenType::INSERT,
+                TokenType::UPDATE,
+                TokenType::DELETE,
+            ],
+            heredoc_tag_pattern: None,
+            heredoc_tag_is_identifier: false,
+            heredoc_string_alternative: TokenType::VAR,
+            string_escapes_allowed_in_raw_strings: true,
+            numeric_escapes: BTreeMap::new(),
+            drop_unknown_escapes: false,
+            numeric_escapes_are_bytes: false,
+            lone_surrogate_replacement: String::new(),
             nested_comments: true,
             dash_comment_requires_boundary: false,
             comments_terminate_at_newline_only: false,
-            hint_start: "/*+".into(),
-            numeric_literals: BTreeMap::new(),
-            var_single_tokens: vec![],
+            unquoted_path_terminators: vec![],
+            numbers_can_have_decimals: true,
+            numbers_can_be_underscore_separated: false,
+            identifiers_can_start_with_digit: false,
+            unescaped_sequences: BTreeMap::new(),
+            byte_strings_are_bytes: false,
         }
     }
+}
+
+/// The regexes that dialects set as `HEREDOC_TAG_PATTERN` and `HEX_STRING_WHITESPACE`. Only the
+/// patterns sqlglot's dialects use are representable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeredocTagPattern {
+    /// py: sqlglot/tokenizer_core.py::_IDENTIFIER_HEREDOC_TAG
+    /// `[A-Za-z_\x80-\U0010ffff][A-Za-z_0-9\x80-\U0010ffff]*`
+    Identifier,
+    /// py: sqlglot/dialects/materialize.py::Tokenizer.HEREDOC_TAG_PATTERN `[^0-9$][^$]*`
+    Materialize,
+    /// py: sqlglot/dialects/risingwave.py::Tokenizer.HEREDOC_TAG_PATTERN `\w+`
+    Risingwave,
+}
+
+impl HeredocTagPattern {
+    /// Length of the tag matched at the start of `sql`, 0 when the pattern does not match.
+    pub fn match_len(self, sql: &[char]) -> usize {
+        let is_start = |c: char| c.is_ascii_alphabetic() || c == '_' || c as u32 >= 0x80;
+        match (self, sql.first()) {
+            (HeredocTagPattern::Identifier, Some(&first)) if is_start(first) => {
+                1 + sql[1..]
+                    .iter()
+                    .take_while(|&&c| is_start(c) || c.is_ascii_digit())
+                    .count()
+            }
+            (HeredocTagPattern::Materialize, Some(&first))
+                if !first.is_ascii_digit() && first != '$' =>
+            {
+                1 + sql[1..].iter().take_while(|&&c| c != '$').count()
+            }
+            (HeredocTagPattern::Risingwave, _) => sql
+                .iter()
+                .take_while(|&&c| c.is_alphanumeric() || c == '_')
+                .count(),
+            _ => 0,
+        }
+    }
+}
+
+/// py: sqlglot/dialects/trino.py::Tokenizer.HEX_STRING_WHITESPACE `[^\S\x1c-\x1f]`
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HexStringWhitespace {
+    Trino,
+}
+
+impl HexStringWhitespace {
+    /// Whether the regex removes this char.
+    pub fn is_removed(self, c: char) -> bool {
+        match self {
+            HexStringWhitespace::Trino => {
+                crate::tokenizer_core::py_isspace(c) && !matches!(c, '\u{1c}'..='\u{1f}')
+            }
+        }
+    }
+}
+
+/// py: sqlglot/tokens.py::_convert_quotes for plain strings
+fn pairs(items: &[&str]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|s| ((*s).to_owned(), (*s).to_owned()))
+        .collect()
 }
