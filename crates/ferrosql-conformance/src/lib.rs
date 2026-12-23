@@ -7,6 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+
+mod ops;
 use sha2::{Digest, Sha256};
 
 /// One recorded check: one line of `conformance/cases.jsonl`.
@@ -191,6 +193,12 @@ pub fn load_pinned(dir: &Path) -> Result<Vec<Case>, Error> {
 /// Runs one case through ferrosql. Ops without an implementation return `NotImplemented`.
 /// Error and warning expectations are not implemented, so that failing to parse never passes.
 pub fn run(case: &Case) -> Outcome {
+    match case.op.as_str() {
+        "tokenize" => return ops::tokens::run(case),
+        "check_file" | "annotate_types" => return ops::optimizer::run(case),
+        "jsonpath" | "diff" | "lineage" | "schema" => return ops::analysis::run(case),
+        _ => {}
+    }
     let wired = matches!(
         case.op.as_str(),
         "validate_identity" | "validate_all" | "validate" | "parse_one" | "transpile"
