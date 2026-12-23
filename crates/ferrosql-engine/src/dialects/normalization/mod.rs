@@ -9,6 +9,7 @@ use super::*;
 mod aggregates;
 mod collections;
 pub(in crate::dialects) mod duckdb;
+pub(in crate::dialects) mod duckdb_port;
 mod hana;
 mod json;
 mod operators;
@@ -105,6 +106,9 @@ pub(super) fn normalize(
             || matches!(&e, Expression::Function(f) if !f.qualified_name.is_empty())
         {
             return Ok(e);
+        }
+        if let Some(rewritten) = duckdb_port::write(&e, source, target) {
+            return Ok(rewritten);
         }
         let e = if matches!(source, DialectType::Vertica) && !matches!(target, DialectType::Vertica)
         {
@@ -4238,7 +4242,9 @@ pub(super) fn prepare_source_formats(
         let applicable = f.qualified_name.is_empty()
             && f.args.len() == 2
             && ((source == DialectType::MySQL && f.name.eq_ignore_ascii_case("DATE_FORMAT"))
-                || (source != DialectType::MySQL && f.name.eq_ignore_ascii_case("TO_CHAR")));
+                || (source != DialectType::MySQL && f.name.eq_ignore_ascii_case("TO_CHAR"))
+                || (source == DialectType::Snowflake
+                    && f.name.eq_ignore_ascii_case("TO_VARCHAR")));
         if applicable {
             if let Expression::Literal(l) = &f.args[1] {
                 if let Literal::String(format) = l.as_ref() {
