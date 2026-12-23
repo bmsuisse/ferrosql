@@ -27,6 +27,8 @@ pub mod pushdown_predicates;
 pub mod pushdown_projections;
 /// Column qualification and star expansion
 pub mod qualify_columns;
+/// Full table and column qualification
+pub mod qualify;
 /// Table reference qualification with catalog and schema
 pub mod qualify_tables;
 /// Internal relation-output typing, separate from scalar expression coercion.
@@ -70,6 +72,8 @@ pub use qualify_columns::{
     qualify_columns, qualify_outputs, quote_identifiers, validate_qualify_columns,
     QualifyColumnsError, QualifyColumnsOptions,
 };
+/// Full qualification pipeline
+pub use qualify::{identify_all, qualify, QualifyOptions};
 /// Table qualification with catalog and schema defaults
 pub use qualify_tables::{qualify_tables, QualifyTablesOptions};
 /// Expression simplification, constant evaluation, and truthiness checks

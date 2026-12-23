@@ -17,7 +17,6 @@ use super::normalize::normalize;
 use super::optimize_joins::optimize_joins;
 use super::pushdown_predicates::pushdown_predicates;
 use super::pushdown_projections::pushdown_projections;
-use super::qualify_columns::{qualify_columns, quote_identifiers};
 use super::simplify::simplify;
 use super::subquery::{merge_subqueries, unnest_subqueries};
 
@@ -230,18 +229,18 @@ fn apply_rule(
 ) -> Expression {
     match rule {
         OptimizationRule::Qualify => {
-            // Qualify columns with table references
-            if let Some(schema) = config.schema {
-                let options = super::qualify_columns::QualifyColumnsOptions {
-                    dialect: config.dialect,
-                    ..Default::default()
-                };
-                let original = expression.clone();
-                qualify_columns(expression, schema, &options).unwrap_or(original)
-            } else {
-                // Without schema, skip qualification
-                expression
-            }
+            let options = super::qualify::QualifyOptions {
+                dialect: config.dialect,
+                db: config.db.as_deref(),
+                catalog: config.catalog.as_deref(),
+                isolate_tables: config.isolate_tables,
+                quote_identifiers: false,
+                ..Default::default()
+            };
+            let empty = crate::schema::MappingSchema::new();
+            let schema = config.schema.unwrap_or(&empty);
+            let original = expression.clone();
+            super::qualify::qualify(expression, schema, &options).unwrap_or(original)
         }
         OptimizationRule::PushdownProjections => {
             pushdown_projections(expression, config.dialect, true)
@@ -255,12 +254,12 @@ fn apply_rule(
         OptimizationRule::PushdownPredicates => pushdown_predicates(expression, config.dialect),
         OptimizationRule::OptimizeJoins => optimize_joins(expression),
         OptimizationRule::EliminateSubqueries => eliminate_subqueries_opt(expression),
-        OptimizationRule::MergeSubqueries => merge_subqueries(expression, config.isolate_tables),
+        OptimizationRule::MergeSubqueries => merge_subqueries(expression, false),
         OptimizationRule::EliminateJoins => eliminate_joins(expression),
         OptimizationRule::EliminateCtes => eliminate_ctes(expression),
         OptimizationRule::QuoteIdentifiers => {
             if config.quote_identifiers {
-                quote_identifiers(expression, config.dialect)
+                super::qualify::identify_all(expression)
             } else {
                 expression
             }

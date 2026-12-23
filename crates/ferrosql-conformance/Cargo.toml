@@ -6,5 +6,6 @@ description = "Scores ferrosql against cases recorded from sqlglot's test suite"
 
 [dependencies]
 ferrosql = { version = "0.0.1", path = "../ferrosql" }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+ferrosql-engine = { version = "0.0.1", path = "../ferrosql-engine" }
 sha2 = "0.10"
