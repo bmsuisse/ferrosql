@@ -4,7 +4,7 @@
 //! `annotate_types` is not wired: its cases are sqlglot AST dumps and `repr` trees, and the
 //! engine has its own AST.
 
-use ferrosql_engine::expressions::Expression;
+use ferrosql_engine::expressions::{DataType, Expression};
 use ferrosql_engine::optimizer as opt;
 use ferrosql_engine::schema::{MappingSchema, Schema};
 use ferrosql_engine::{Dialect, DialectType};
@@ -236,9 +236,11 @@ fn add_tables(
                 .as_str()
                 .or_else(|| kind["$datatype"]["sql"].as_str())
                 .unwrap_or_default();
+            // sqlglot converts a type only when a column is looked up, so one that this
+            // dialect cannot parse must not fail the whole schema.
             let kind =
                 ferrosql_engine::parse_data_type(sql, dialect.unwrap_or(DialectType::Generic))
-                    .map_err(|error| error.to_string())?;
+                    .unwrap_or(DataType::Unknown);
             columns.push((column.clone(), kind));
         }
         schema

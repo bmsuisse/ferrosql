@@ -12,6 +12,7 @@ use crate::expressions::{
 };
 use crate::resolver::{Resolver, ResolverError};
 use crate::schema::{normalize_name, Schema};
+use crate::traversal::ExpressionWalk;
 use crate::scope::{
     build_scope_for_dialect, selected_reference_scope, traverse_scope, Scope, SourceInfo,
     SourceKind,
@@ -330,7 +331,11 @@ fn qualify_query_inner(
         select.joins = joins;
         let mut resolver = Resolver::new(&scope, schema, infer_schema).with_outer_scopes(outer);
         let output = expand_using(select, &mut resolver)?;
-        if options.expand_alias_refs {
+        let early = matches!(
+            dialect,
+            Some(DialectType::BigQuery | DialectType::ClickHouse)
+        );
+        if early && options.expand_alias_refs {
             expand_alias_refs(select, &mut resolver, dialect)?;
         }
         normalize_dotted_columns_in_scope(select, &scope, &mut resolver)?;
@@ -343,8 +348,12 @@ fn qualify_query_inner(
         if options.expand_stars {
             expand_stars(select, &mut resolver, &output)?;
         }
+        if options.expand_alias_refs {
+            expand_alias_refs(select, &mut resolver, dialect)?;
+        }
         qualify_outputs_select(select)?;
         expand_group_by(select, dialect)?;
+        expand_order_by_and_distinct_on(select, &mut resolver, dialect)?;
         select.with = with;
     } else {
         let (left, right) = match &mut expression {
@@ -904,104 +913,508 @@ pub(crate) fn normalize_dotted_columns_in_expression(
 }
 
 /// Qualify columns in a scope by adding table qualifiers
+// py: optimizer/qualify_columns.py::_qualify_columns
 fn qualify_columns_in_scope(
     select: &mut Select,
     scope: &Scope,
     resolver: &mut Resolver,
     allow_partial: bool,
 ) -> QualifyColumnsResult<()> {
+    let names: HashSet<String> = select
+        .expressions
+        .iter()
+        .filter_map(get_output_name)
+        .collect();
+    let mut qualify = |expr: &mut Expression, keep: &HashSet<String>, partial: bool| {
+        qualify_columns_in_expression(expr, scope, resolver, keep, partial)
+    };
+    // A name that may be an alias of a projection is not an error here; alias expansion
+    // and validation see it later.
+    let aliases: HashSet<String> = select
+        .expressions
+        .iter()
+        .filter_map(|e| match e {
+            Expression::Alias(alias) => Some(alias.alias.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let none = HashSet::new();
     for expr in &mut select.expressions {
-        qualify_columns_in_expression(expr, scope, resolver, allow_partial)?;
+        qualify(expr, &aliases, allow_partial)?;
     }
     if let Some(where_clause) = &mut select.where_clause {
-        qualify_columns_in_expression(&mut where_clause.this, scope, resolver, allow_partial)?;
+        qualify(&mut where_clause.this, &aliases, allow_partial)?;
     }
     if let Some(group_by) = &mut select.group_by {
         for expr in &mut group_by.expressions {
-            qualify_columns_in_expression(expr, scope, resolver, allow_partial)?;
+            qualify(expr, &aliases, allow_partial)?;
         }
     }
+    // Unqualified columns of HAVING and QUALIFY are resolved by alias expansion.
     if let Some(having) = &mut select.having {
-        qualify_columns_in_expression(&mut having.this, scope, resolver, allow_partial)?;
+        qualify(&mut having.this, &none, true)?;
     }
-    if let Some(qualify) = &mut select.qualify {
-        qualify_columns_in_expression(&mut qualify.this, scope, resolver, allow_partial)?;
+    if let Some(clause) = &mut select.qualify {
+        qualify(&mut clause.this, &none, true)?;
     }
     if let Some(order_by) = &mut select.order_by {
         for ordered in &mut order_by.expressions {
-            qualify_columns_in_expression(&mut ordered.this, scope, resolver, allow_partial)?;
+            if !matches!(&ordered.this, Expression::Column(c) if c.table.is_none() && names.contains(&c.name.name))
+            {
+                qualify(&mut ordered.this, &names, allow_partial)?;
+            }
         }
     }
     for join in &mut select.joins {
-        qualify_columns_in_expression(&mut join.this, scope, resolver, allow_partial)?;
+        qualify(&mut join.this, &none, allow_partial)?;
         if let Some(on) = &mut join.on {
-            qualify_columns_in_expression(on, scope, resolver, allow_partial)?;
+            qualify(on, &aliases, allow_partial)?;
         }
     }
     Ok(())
 }
 
-/// Expand alias references in a scope.
-///
-/// For example:
-/// `SELECT y.foo AS bar, bar * 2 AS baz FROM y`
-/// becomes:
-/// `SELECT y.foo AS bar, y.foo * 2 AS baz FROM y`
+/// Whether a clause prefers input columns over projection aliases of the same name.
+// py: dialects/dialect.py::Dialect.column_alias_precedence
+fn prefers_source(dialect: Option<DialectType>, clause: Clause) -> bool {
+    use DialectType as D;
+    let having = matches!(clause, Clause::Having);
+    let qualify = matches!(clause, Clause::Qualify);
+    match dialect {
+        Some(D::PostgreSQL | D::Redshift | D::Materialize | D::RisingWave | D::DuckDB) => {
+            having || qualify || matches!(clause, Clause::Order)
+        }
+        Some(D::Hive | D::Snowflake | D::SQLite | D::MySQL | D::StarRocks) => having || qualify,
+        Some(D::Spark | D::Databricks) => having || qualify,
+        Some(D::Presto | D::Trino | D::Athena) => having,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Clause {
+    Projection,
+    Where,
+    GroupBy,
+    Having,
+    Qualify,
+    Order,
+}
+
+/// What `simplify_parens` needs to know about the node that holds a parenthesis.
+#[derive(Clone, Copy, Default)]
+struct Parent {
+    /// A condition or binary operator, as opposed to a clause, an alias or nothing.
+    condition: bool,
+    predicate: bool,
+    keeps: bool,
+    add: bool,
+    mul: bool,
+    sub: bool,
+    paren: bool,
+    connector: bool,
+    binary: bool,
+}
+
+fn is_predicate(expr: &Expression) -> bool {
+    use Expression as E;
+    matches!(
+        expr,
+        E::Eq(_)
+            | E::Neq(_)
+            | E::Lt(_)
+            | E::Lte(_)
+            | E::Gt(_)
+            | E::Gte(_)
+            | E::Like(_)
+            | E::ILike(_)
+            | E::In(_)
+            | E::Between(_)
+            | E::IsNull(_)
+            | E::Is(_)
+            | E::Exists(_)
+    )
+}
+
+fn is_binary(expr: &Expression) -> bool {
+    use Expression as E;
+    matches!(
+        expr,
+        E::And(_)
+            | E::Or(_)
+            | E::Add(_)
+            | E::Sub(_)
+            | E::Mul(_)
+            | E::Div(_)
+            | E::Mod(_)
+            | E::Eq(_)
+            | E::Neq(_)
+            | E::Lt(_)
+            | E::Lte(_)
+            | E::Gt(_)
+            | E::Gte(_)
+            | E::Like(_)
+            | E::ILike(_)
+            | E::Concat(_)
+            | E::BitwiseAnd(_)
+            | E::BitwiseOr(_)
+            | E::BitwiseXor(_)
+    )
+}
+
+fn parent_of(expr: &Expression) -> Parent {
+    use Expression as E;
+    Parent {
+        condition: !matches!(expr, E::Alias(_) | E::Select(_)),
+        predicate: is_predicate(expr),
+        keeps: matches!(expr, E::Exists(_) | E::Any(_) | E::All(_) | E::Subscript(_)),
+        add: matches!(expr, E::Add(_)),
+        mul: matches!(expr, E::Mul(_)),
+        sub: matches!(expr, E::Sub(_)),
+        paren: matches!(expr, E::Paren(_)),
+        connector: matches!(expr, E::And(_) | E::Or(_)),
+        binary: is_binary(expr),
+    }
+}
+
+fn pure_mul_chain(mut expr: &Expression) -> bool {
+    use Expression as E;
+    loop {
+        match expr {
+            E::Mul(op) => expr = &op.left,
+            E::Div(_) | E::Mod(_) => return false,
+            _ => return true,
+        }
+    }
+}
+
+/// Whether a parenthesis around `this` can be dropped under `parent`.
+// py: optimizer/simplify.py::simplify_parens
+fn drop_parens(this: &Expression, parent: Parent, left: bool) -> bool {
+    use Expression as E;
+    if matches!(this, E::Select(_) | E::Subquery(_)) || parent.keeps {
+        return false;
+    }
+    if is_predicate(this) || matches!(this, E::Not(_)) {
+        return !(parent.predicate || (parent.binary && !parent.connector));
+    }
+    !parent.condition
+        || parent.paren
+        || !is_binary(this)
+        || (matches!(this, E::Add(_)) && parent.add && left)
+        || match this {
+            E::Mul(op) => (parent.mul && (left || pure_mul_chain(&op.left))) || parent.add || parent.sub,
+            _ => false,
+        }
+}
+
+struct AliasExpansion<'a, 'r> {
+    aliases: HashMap<String, (Expression, usize)>,
+    grouped: HashSet<(String, String)>,
+    resolver: &'a mut Resolver<'r>,
+    dialect: Option<DialectType>,
+}
+
+impl AliasExpansion<'_, '_> {
+    fn replace(
+        &mut self,
+        expr: &mut Expression,
+        clause: Clause,
+        parent: Parent,
+        left: bool,
+        in_aggregate: bool,
+    ) {
+        match expr {
+            Expression::Column(col) if col.table.is_none() => {
+                let name = col.name.name.clone();
+                let resolve = matches!(clause, Clause::Having | Clause::Qualify);
+                let alias = self.aliases.get(&name);
+                let table = if resolve {
+                    self.resolver.get_table(&name)
+                } else {
+                    None
+                };
+                let skip = alias.is_some_and(|(e, _)| {
+                    crate::traversal::contains_aggregate(e)
+                        && (clause == Clause::GroupBy || in_aggregate)
+                });
+                let grouped = clause == Clause::Having
+                    && matches!(
+                        self.dialect,
+                        Some(
+                            DialectType::DuckDB
+                                | DialectType::MySQL
+                                | DialectType::StarRocks
+                                | DialectType::Spark
+                                | DialectType::Databricks
+                        )
+                    );
+                let prefer_column = match &table {
+                    Some(table) if grouped => {
+                        in_aggregate || self.grouped.contains(&(table.clone(), name))
+                    }
+                    _ => prefers_source(self.dialect, clause),
+                };
+                match (table, alias) {
+                    (Some(table), alias) if alias.is_none() || skip || prefer_column => {
+                        col.table = Some(Identifier::new(table));
+                    }
+                    (_, Some((alias, index))) if !skip => {
+                        let constant = matches!(alias, Expression::Literal(_));
+                        if constant && (clause == Clause::GroupBy || resolve) {
+                            if clause == Clause::GroupBy {
+                                *expr = Expression::number(*index as i64);
+                            }
+                            return;
+                        }
+                        let mut alias = alias.clone();
+                        if resolve {
+                            self.qualify_spliced(&mut alias);
+                        }
+                        *expr = if drop_parens(&alias, parent, left) {
+                            alias
+                        } else {
+                            Expression::Paren(Box::new(Paren {
+                                this: alias,
+                                trailing_comments: vec![],
+                            }))
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            Expression::Select(_)
+            | Expression::Union(_)
+            | Expression::Intersect(_)
+            | Expression::Except(_)
+            | Expression::Subquery(_) => {}
+            _ => {
+                let here = parent_of(expr);
+                let in_aggregate = match expr {
+                    Expression::WindowFunction(_) => false,
+                    _ => in_aggregate || crate::traversal::is_aggregate(expr),
+                };
+                let mut first = true;
+                crate::ast_children::for_each_child_mut(expr, |child| {
+                    self.replace(child, clause, here, first, in_aggregate);
+                    first = false;
+                });
+            }
+        }
+    }
+
+    fn qualify_spliced(&mut self, expr: &mut Expression) {
+        match expr {
+            Expression::Column(col) if col.table.is_none() => {
+                if let Some(table) = self.resolver.get_table(&col.name.name) {
+                    col.table = Some(Identifier::new(table));
+                }
+            }
+            Expression::Select(_) | Expression::Subquery(_) => {}
+            _ => crate::ast_children::for_each_child_mut(expr, |child| self.qualify_spliced(child)),
+        }
+    }
+
+    fn clause(&mut self, expr: &mut Expression, clause: Clause) {
+        self.replace(expr, clause, Parent::default(), true, false);
+    }
+}
+
+/// Expand references to aliases: `SELECT y.foo AS bar, bar * 2 AS baz FROM y` becomes
+/// `SELECT y.foo AS bar, y.foo * 2 AS baz FROM y`.
+// py: optimizer/qualify_columns.py::_expand_alias_refs
 fn expand_alias_refs(
     select: &mut Select,
-    _resolver: &mut Resolver,
-    _dialect: Option<DialectType>,
+    resolver: &mut Resolver,
+    dialect: Option<DialectType>,
 ) -> QualifyColumnsResult<()> {
-    let mut alias_to_expression: HashMap<String, (Expression, usize)> = HashMap::new();
+    if dialect == Some(DialectType::Oracle) {
+        return Ok(());
+    }
+    let mut expansion = AliasExpansion {
+        aliases: HashMap::new(),
+        grouped: HashSet::new(),
+        resolver,
+        dialect,
+    };
 
     for (i, expr) in select.expressions.iter_mut().enumerate() {
-        replace_alias_refs_in_expression(expr, &alias_to_expression, false);
+        expansion.clause(expr, Clause::Projection);
         if let Expression::Alias(alias) = expr {
-            alias_to_expression.insert(alias.alias.name.clone(), (alias.this.clone(), i + 1));
+            expansion
+                .aliases
+                .insert(alias.alias.name.clone(), (alias.this.clone(), i + 1));
         }
     }
 
     if let Some(where_clause) = &mut select.where_clause {
-        replace_alias_refs_in_expression(&mut where_clause.this, &alias_to_expression, false);
+        expansion.clause(&mut where_clause.this, Clause::Where);
     }
     if let Some(group_by) = &mut select.group_by {
         for expr in &mut group_by.expressions {
-            replace_alias_refs_in_expression(expr, &alias_to_expression, true);
+            expansion.clause(expr, Clause::GroupBy);
+        }
+        for expr in &group_by.expressions {
+            let expr = match positional_reference(expr) {
+                Some(index) => match index.checked_sub(1).and_then(|i| select.expressions.get(i)) {
+                    Some(Expression::Alias(alias)) => &alias.this,
+                    Some(other) => other,
+                    None => continue,
+                },
+                None => expr,
+            };
+            if let Expression::Column(col) = expr {
+                if let Some(table) = &col.table {
+                    expansion
+                        .grouped
+                        .insert((table.name.clone(), col.name.name.clone()));
+                }
+            }
         }
     }
     if let Some(having) = &mut select.having {
-        replace_alias_refs_in_expression(&mut having.this, &alias_to_expression, false);
+        expansion.clause(&mut having.this, Clause::Having);
     }
     if let Some(qualify) = &mut select.qualify {
-        replace_alias_refs_in_expression(&mut qualify.this, &alias_to_expression, false);
-    }
-    if let Some(order_by) = &mut select.order_by {
-        for ordered in &mut order_by.expressions {
-            replace_alias_refs_in_expression(&mut ordered.this, &alias_to_expression, false);
-        }
+        expansion.clause(&mut qualify.this, Clause::Qualify);
     }
 
     Ok(())
 }
 
-/// Expand GROUP BY positional references.
-///
-/// For example:
-/// `SELECT a, b FROM t GROUP BY 1, 2`
-/// becomes:
-/// `SELECT a, b FROM t GROUP BY a, b`
-fn expand_group_by(select: &mut Select, _dialect: Option<DialectType>) -> QualifyColumnsResult<()> {
+fn positional_replacement(
+    projections: &[Expression],
+    index: usize,
+) -> QualifyColumnsResult<Expression> {
+    let projection = select_expression_at_position(projections, index)?;
+    let mut inner = &projection;
+    while let Expression::Paren(paren) = inner {
+        inner = &paren.this;
+    }
+    Ok(match inner {
+        Expression::Literal(_) | Expression::Boolean(_) | Expression::Null(_) => {
+            Expression::number(index as i64)
+        }
+        _ if inner.contains(|e| matches!(e, Expression::Unnest(_) | Expression::Explode(_))) =>
+        {
+            Expression::number(index as i64)
+        }
+        _ => projection,
+    })
+}
+
+/// Expand GROUP BY positional references: `GROUP BY 1, 2` becomes `GROUP BY a, b`.
+// py: optimizer/qualify_columns.py::_expand_group_by
+fn expand_group_by(select: &mut Select, dialect: Option<DialectType>) -> QualifyColumnsResult<()> {
+    if dialect == Some(DialectType::Hive) {
+        return Ok(());
+    }
     let projections = select.expressions.clone();
 
     if let Some(group_by) = &mut select.group_by {
         for group_expr in &mut group_by.expressions {
             if let Some(index) = positional_reference(group_expr) {
-                let replacement = select_expression_at_position(&projections, index)?;
-                *group_expr = replacement;
+                *group_expr = positional_replacement(&projections, index)?;
             }
         }
     }
     Ok(())
+}
+
+// py: optimizer/qualify_columns.py::_expand_order_by_and_distinct_on
+fn expand_order_by_and_distinct_on(
+    select: &mut Select,
+    resolver: &mut Resolver,
+    dialect: Option<DialectType>,
+) -> QualifyColumnsResult<()> {
+    let projections = select.expressions.clone();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for name in projections.iter().filter_map(get_output_name) {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    let grouped = select.group_by.is_some();
+    let targets = select
+        .order_by
+        .iter_mut()
+        .flat_map(|order| order.expressions.iter_mut().map(|o| (&mut o.this, true)))
+        .chain(
+            select
+                .distinct_on
+                .iter_mut()
+                .flatten()
+                .map(|e| (e, false)),
+        );
+    for (expr, is_order) in targets {
+        if let Some(index) = positional_reference(expr) {
+            let Some(projection) = index.checked_sub(1).and_then(|i| projections.get(i)) else {
+                return Err(QualifyColumnsError::UnknownOutputColumn(index.to_string()));
+            };
+            if let Expression::Alias(alias) = projection {
+                if counts.get(&alias.alias.name) == Some(&1) {
+                    *expr = Expression::Column(Box::new(Column {
+                        name: alias.alias.clone(),
+                        table: None,
+                        join_mark: false,
+                        trailing_comments: vec![],
+                        span: None,
+                        inferred_type: None,
+                    }));
+                }
+            }
+            continue;
+        }
+        let mut inner = &*expr;
+        while let Expression::Paren(paren) = inner {
+            inner = &paren.this;
+        }
+        let standalone = matches!(inner, Expression::Column(_));
+        let clause = if is_order { Clause::Order } else { Clause::Projection };
+        let prefer_column = !standalone
+            && (prefers_source(dialect, clause)
+                || (!is_order && matches!(dialect, Some(DialectType::PostgreSQL | DialectType::DuckDB))));
+        qualify_unaliased(expr, resolver, prefer_column);
+
+        if grouped {
+            let replacement = projections.iter().find_map(|p| match p {
+                Expression::Alias(alias)
+                    if alias.this == *expr && counts.get(&alias.alias.name) == Some(&1) =>
+                {
+                    Some(alias.alias.clone())
+                }
+                _ => None,
+            });
+            if let Some(name) = replacement {
+                *expr = Expression::Column(Box::new(Column {
+                    name,
+                    table: None,
+                    join_mark: false,
+                    trailing_comments: vec![],
+                    span: None,
+                    inferred_type: None,
+                }));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Qualify the columns of an ORDER BY expression that must name an input: all of them when
+/// the dialect prefers input columns, otherwise those inside aggregate functions.
+fn qualify_unaliased(expr: &mut Expression, resolver: &mut Resolver, qualify: bool) {
+    match expr {
+        Expression::Column(col) if col.table.is_none() && qualify => {
+            if let Some(table) = resolver.get_table(&col.name.name) {
+                col.table = Some(Identifier::new(table));
+            }
+        }
+        Expression::Select(_) | Expression::Subquery(_) => {}
+        _ => {
+            let qualify = qualify || crate::traversal::is_aggregate(expr);
+            crate::ast_children::for_each_child_mut(expr, |child| {
+                qualify_unaliased(child, resolver, qualify)
+            });
+        }
+    }
 }
 
 /// Expand star expressions to explicit column lists, with USING deduplication.
@@ -1159,6 +1572,7 @@ fn qualify_columns_in_expression(
     expr: &mut Expression,
     scope: &Scope,
     resolver: &mut Resolver,
+    keep: &HashSet<String>,
     allow_partial: bool,
 ) -> QualifyColumnsResult<()> {
     let first_error: RefCell<Option<QualifyColumnsError>> = RefCell::new(None);
@@ -1171,11 +1585,13 @@ fn qualify_columns_in_expression(
 
         match node {
             Expression::Column(mut col) => {
+                let partial = allow_partial
+                    || (col.table.is_none() && keep.contains(&col.name.name));
                 if let Err(err) = qualify_single_column(
                     &mut col,
                     scope,
                     &mut resolver_cell.borrow_mut(),
-                    allow_partial,
+                    partial,
                 ) {
                     *first_error.borrow_mut() = Some(err);
                 }
@@ -1257,32 +1673,6 @@ fn qualify_single_column(
 
 fn normalize_column_name(name: &str, dialect: Option<DialectType>) -> String {
     normalize_name(name, dialect, false, true)
-}
-
-fn replace_alias_refs_in_expression(
-    expr: &mut Expression,
-    alias_to_expression: &HashMap<String, (Expression, usize)>,
-    literal_index: bool,
-) {
-    let transformed: crate::Result<_> = transform_in_scope(expr.clone(), |node| match node {
-        Expression::Column(col) if col.table.is_none() => {
-            if let Some((alias_expr, index)) = alias_to_expression.get(&col.name.name) {
-                if literal_index && matches!(alias_expr, Expression::Literal(_)) {
-                    return Ok(Expression::number(*index as i64));
-                }
-                return Ok(Expression::Paren(Box::new(Paren {
-                    this: alias_expr.clone(),
-                    trailing_comments: vec![],
-                })));
-            }
-            Ok(Expression::Column(col))
-        }
-        other => Ok(other),
-    });
-
-    if let Ok(next) = transformed {
-        *expr = next;
-    }
 }
 
 fn positional_reference(expr: &Expression) -> Option<usize> {
@@ -3028,6 +3418,10 @@ fn get_output_name(expr: &Expression) -> Option<String> {
         Expression::Column(col) => Some(col.name.name.clone()),
         Expression::Alias(alias) => Some(alias.alias.name.clone()),
         Expression::Identifier(id) => Some(id.name.clone()),
+        Expression::Literal(literal) => match literal.as_ref() {
+            Literal::Number(text) | Literal::String(text) if !text.is_empty() => Some(text.clone()),
+            _ => None,
+        },
         _ => None,
     }
 }
