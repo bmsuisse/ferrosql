@@ -1,0 +1,288 @@
+//! Syntax tree: an arena of uniform nodes, port of `sqlglot/expressions/core.py`.
+//!
+//! [`Ast`] owns every node; a [`NodeId`] stays valid, and keeps naming the same node, for the
+//! arena's whole life. Detaching a node never frees or moves it. A [`Handle`] also survives moves
+//! between arenas, and frees what becomes unreachable. As in Python, a node may be
+//! referenced from several parents while its own `parent` names only the last one that linked it.
+
+mod core;
+mod handle;
+#[rustfmt::skip]
+mod kinds;
+mod repr;
+mod walk;
+
+use std::borrow::{Borrow, Cow};
+use std::cell::Cell;
+use std::ops::{Index, IndexMut};
+
+pub use handle::{Handle, Session};
+pub use kinds::{
+    DTYPES, DType, FUNCTION_BY_NAME, KIND_INFO, Kind, KindInfo, UNABBREVIATED_UNIT_NAME,
+};
+pub use walk::Walk;
+
+/// Identity of a node inside its [`Ast`]. Using it with another arena is a logic error.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct NodeId(u32);
+
+/// An argument or meta value: what sqlglot stores in `Expr.args` and `Expr.meta`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Value {
+    #[default]
+    None,
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    DType(DType),
+    Node(NodeId),
+    List(Vec<Value>),
+}
+
+static NONE: Value = Value::None;
+
+impl Value {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Value::None)
+    }
+
+    /// Python truthiness (`if value:`).
+    pub fn truthy(&self) -> bool {
+        match self {
+            Value::None => false,
+            Value::Bool(value) => *value,
+            Value::Int(value) => *value != 0,
+            Value::Str(value) => !value.is_empty(),
+            Value::DType(_) | Value::Node(_) => true,
+            Value::List(values) => !values.is_empty(),
+        }
+    }
+
+    pub fn as_node(&self) -> Option<NodeId> {
+        match self {
+            Value::Node(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Str(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Value::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub fn as_dtype(&self) -> Option<DType> {
+        match self {
+            Value::DType(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The items of a list; empty for anything else (`args.get(key) or []`).
+    pub fn items(&self) -> &[Value] {
+        match self {
+            Value::List(values) => values,
+            _ => &[],
+        }
+    }
+
+    /// Visits every node id in the value.
+    fn each_node_mut(&mut self, fun: &mut impl FnMut(&mut NodeId)) {
+        match self {
+            Value::Node(id) => fun(id),
+            Value::List(values) => values.iter_mut().for_each(|v| v.each_node_mut(fun)),
+            _ => {}
+        }
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Self {
+        Value::Bool(value)
+    }
+}
+
+impl From<i64> for Value {
+    fn from(value: i64) -> Self {
+        Value::Int(value)
+    }
+}
+
+impl From<&str> for Value {
+    fn from(value: &str) -> Self {
+        Value::Str(value.to_owned())
+    }
+}
+
+impl From<String> for Value {
+    fn from(value: String) -> Self {
+        Value::Str(value)
+    }
+}
+
+impl From<DType> for Value {
+    fn from(value: DType) -> Self {
+        Value::DType(value)
+    }
+}
+
+impl From<NodeId> for Value {
+    fn from(value: NodeId) -> Self {
+        Value::Node(value)
+    }
+}
+
+impl<T: Into<Value>> From<Vec<T>> for Value {
+    fn from(values: Vec<T>) -> Self {
+        Value::List(values.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Value::None, Into::into)
+    }
+}
+
+/// A small `dict[str, Value]` that keeps insertion order, as Python's does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dict<K>(Vec<(K, Value)>);
+
+pub type Args = Dict<&'static str>;
+pub type Meta = Dict<Cow<'static, str>>;
+
+impl<K> Default for Dict<K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: Borrow<str>> Dict<K> {
+    /// `dict.get(key)`: an absent key reads as [`Value::None`].
+    pub fn get(&self, key: &str) -> &Value {
+        self.iter()
+            .find(|(k, _)| *k == key)
+            .map_or(&NONE, |(_, value)| value)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.0
+            .iter_mut()
+            .find(|(k, _)| Borrow::<str>::borrow(k) == key)
+            .map(|(_, value)| value)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.iter().any(|(k, _)| k == key)
+    }
+
+    /// `dict[key] = value`: an existing key keeps its position.
+    pub fn insert(&mut self, key: K, value: impl Into<Value>) {
+        let value = value.into();
+        match self.get_mut(key.borrow()) {
+            Some(slot) => *slot = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
+    /// `dict.pop(key, None)`.
+    pub fn remove(&mut self, key: &str) -> Value {
+        let position = self.iter().position(|(k, _)| k == key);
+        match position {
+            Some(position) => self.0.remove(position).1,
+            None => Value::None,
+        }
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, &Value)> + ExactSizeIterator {
+        self.0.iter().map(|(key, value)| (key.borrow(), value))
+    }
+}
+
+/// One expression. Writing `args` directly skips parent links and hash invalidation, exactly like
+/// writing `node.args[...]` in Python; use [`Ast::set`] and [`Ast::append`] otherwise.
+#[derive(Debug)]
+pub struct Node {
+    pub kind: Kind,
+    pub args: Args,
+    pub parent: Option<NodeId>,
+    pub arg_key: Option<&'static str>,
+    pub index: Option<usize>,
+    pub comments: Vec<String>,
+    /// `_type`: the inferred DataType, a detached node. Read it through [`Ast::type_of`].
+    pub dtype: Option<NodeId>,
+    pub meta: Meta,
+    hash: Cell<Option<u64>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Ast {
+    nodes: Vec<Node>,
+}
+
+impl Index<NodeId> for Ast {
+    type Output = Node;
+
+    fn index(&self, id: NodeId) -> &Node {
+        &self.nodes[id.0 as usize]
+    }
+}
+
+impl IndexMut<NodeId> for Ast {
+    fn index_mut(&mut self, id: NodeId) -> &mut Node {
+        &mut self.nodes[id.0 as usize]
+    }
+}
+
+impl Kind {
+    pub fn info(self) -> &'static KindInfo {
+        &KIND_INFO[self as usize]
+    }
+
+    pub fn from_name(name: &str) -> Option<Kind> {
+        let position = KIND_INFO.binary_search_by_key(&name, |info| info.name);
+        position.ok().map(|position| KIND_INFO[position].kind)
+    }
+
+    /// `issubclass(self, other)`.
+    pub fn is_subclass(self, other: Kind) -> bool {
+        self == other || self.info().ancestors.contains(&other)
+    }
+
+    /// `FUNCTION_BY_NAME.get(name)`.
+    pub fn from_function_name(name: &str) -> Option<Kind> {
+        let position = FUNCTION_BY_NAME.binary_search_by_key(&name, |(name, _)| name);
+        position.ok().map(|position| FUNCTION_BY_NAME[position].1)
+    }
+}
+
+impl DType {
+    /// Member name, e.g. `TIMESTAMP_S`.
+    pub fn name(self) -> &'static str {
+        DTYPES[self as usize].1
+    }
+
+    /// Member value; differs from the name only for `USER-DEFINED`.
+    pub fn value(self) -> &'static str {
+        DTYPES[self as usize].2
+    }
+
+    /// `DType(value)`.
+    pub fn from_value(value: &str) -> Option<DType> {
+        let entry = DTYPES.iter().find(|(_, _, v)| *v == value);
+        entry.map(|(dtype, _, _)| *dtype)
+    }
+}
+
+/// `str.isspace` for one character; unlike Rust, Python counts the four ASCII separators.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
