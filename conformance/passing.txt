@@ -302,6 +302,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:47059cec5e83
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:48531c7b5327
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4920b996fa82
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4c8ea051f9d6
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4ce785f676e0
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4e865ac66bb6
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4f985fd3ea21
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:507bb8ec15d1
@@ -320,6 +321,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:5cfc32642655
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:5db6bfbf67eb
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:5e6d2088e771
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:60093159618c
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6705f3dcff3e
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:672697965814
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6862f3ba4e6a
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:69ff12d7f5c2
@@ -446,6 +448,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:d424f3d9a6ad
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:d4901d415798
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:d6a36382d70a
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:d87649a10c5e
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:d87b695e55ff
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:da59182fbddc
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:da65d9cff33e
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:dbd881caea5c
@@ -704,9 +707,15 @@ tests.dialects.test_bigquery.TestBigQuery.test_round:56e04032c71b
 tests.dialects.test_bigquery.TestBigQuery.test_round:72887464ccfa
 tests.dialects.test_bigquery.TestBigQuery.test_round:d170edd37394
 tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:41c0010a58d2
+tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:4541df1cb028
+tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:54e89b8506d3
 tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:6231ef683d6e
 tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:67c7116cf77b
+tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:82fb304520fb
+tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:89564806abb8
 tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:95ad14526c8e
+tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:e88d65df84bc
+tests.dialects.test_bigquery.TestBigQuery.test_safe_math_funcs:ff9228057269
 tests.dialects.test_bigquery.TestBigQuery.test_select_as_struct:8923a59f8380
 tests.dialects.test_bigquery.TestBigQuery.test_select_as_struct:ffefa8da35b6
 tests.dialects.test_bigquery.TestBigQuery.test_select_without_from:0212b8839d94
@@ -912,6 +921,7 @@ tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:a4df5e13d0eb
 tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:a66897cffd99
 tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:a756886eb746
 tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:a8ff294403cb
+tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:a96568f5dad8
 tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:ab1de862ae3c
 tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:ac388fdccf59
 tests.dialects.test_clickhouse.TestClickhouse.test_clickhouse:afb37365995c
@@ -1114,6 +1124,7 @@ tests.dialects.test_clickhouse.TestClickhouse.test_time_format_escaped_percent:5
 tests.dialects.test_clickhouse.TestClickhouse.test_to_start_of:c00c8764faae
 tests.dialects.test_clickhouse.TestClickhouse.test_to_start_of:ea18fc4b3ba7
 tests.dialects.test_clickhouse.TestClickhouse.test_traverse_scope:89008487568b
+tests.dialects.test_databricks.TestDatabricks.test_add_date:103178765762
 tests.dialects.test_databricks.TestDatabricks.test_add_date:66d1af4eb3d4
 tests.dialects.test_databricks.TestDatabricks.test_add_date:916f67dd10b1
 tests.dialects.test_databricks.TestDatabricks.test_analyze:003050b9c026
