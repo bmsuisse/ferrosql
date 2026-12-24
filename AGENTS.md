@@ -35,8 +35,8 @@ Never weaken, skip or delete a test. If a signature is wrong or a helper is miss
 List every known difference from the Python.
 
 ## ferrosql-engine
-Taken over from polyglot-sql. Change it in place. The Rust rules above apply to what we add, not to the
-code as we received it. Its tests must keep passing.
+Frozen: no new fixes or refactors, since the port replaces it. Keep it compiling and its ratchet holding
+until it is deleted. Port work must build and test without it.
 
 ## Workers
 - Each worker owns one area and keeps it: a quick fix now and the port of the same area later.

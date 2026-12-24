@@ -11,6 +11,9 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 Goal: 100% parity with sqlglot e43ff35 through PyO3, and 100% test coverage.
 - Rust first: a Rust program can do everything sqlglot does with the crate alone, no Python. Every feature
   is public Rust API; PyO3 and the Python layer only bind it.
+- ferrosql-engine is frozen (2026-12-24): no new fixes; all work goes into the port. It is deleted at stage 3.
+- sqlparser (datafusion-sqlparser-rs) stays, behind a cargo feature, as fallback for what the port cannot
+  parse yet. Parity always comes from the port's own parser.
 - Parity: the Python package is a drop-in for sqlglot. Its whole public API, its own tests unchanged, and
   user subclasses of Dialect, Parser and Generator, which Rust calls back into.
 - Coverage: all of sqlglot's tests run, and every ported line is executed by a test (measured with
