@@ -274,6 +274,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::WindowSpec => Generator::windowspec_sql,
         Kind::With => Generator::with_sql,
         Kind::WithinGroup => Generator::withingroup_sql,
+        Kind::ListStage => crate::generators::snowflake::liststage_sql,
+        Kind::Get | Kind::Put => crate::generators::snowflake::get_put_sql,
         Kind::JSONCast => Generator::cast_entry,
         Kind::Booland | Kind::Boolor => Generator::boolean_function_sql,
         Kind::All => Generator::all_sql,

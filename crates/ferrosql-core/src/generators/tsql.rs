@@ -816,7 +816,7 @@ fn is(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/tsql.py::TSQLGenerator.createable_sql
-fn createable(g: &mut Generator, id: NodeId) -> Sql {
+fn createable(g: &mut Generator, id: NodeId, _: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql {
     let sql = g.sql_key(id, "this")?;
     let start = g.dialect.identifier_start;
     let temporary = g.ast.child(id, "properties").is_some_and(|properties| {
