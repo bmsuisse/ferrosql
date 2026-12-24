@@ -8,6 +8,7 @@ from a subclass's `Parser` and `Generator`. A subclass that overrides the tokeni
 import sys
 import types
 from enum import Enum
+from importlib.metadata import entry_points
 
 
 class NormalizationStrategy(str, Enum):
@@ -54,6 +55,14 @@ class Parser(metaclass=_Class):
     # Only what users add: the core has sqlglot's own entries
     FUNCTIONS: dict = {}
 
+    def __init__(self, **opts):
+        self._opts, self.errors = opts, []
+
+    def expression(self, instance, token=None, comments=None):
+        """Validates a node; `errors` collects what the error level does not raise."""
+        self.errors.extend(expressions._validate(instance, self._spec, **self._opts))
+        return instance
+
 
 class _GeneratorClass(_Class, type(expressions._Generator)):
     pass
@@ -85,7 +94,31 @@ class _Tokenizer(_BaseTokenizer):
     __new__ = _tokenizer_new
 
 
+# py: dialects/dialect.py::_Dialect._try_load
+def _try_load(key):
+    """Registers the dialect `key`: a built in one, else a plugin's entry point."""
+    if key in _BUILTIN:
+        _CLASSES[key] = _BUILTIN[key]
+        return
+    try:
+        found = entry_points()
+        # Before Python 3.10 entry points are a dict
+        if hasattr(found, "select"):
+            plugins = found.select(group="sqlglot.dialects", name=key)
+        else:
+            plugins = [ep for ep in found.get("sqlglot.dialects", []) if ep.name == key]
+        for plugin in plugins:
+            loaded = plugin.load()
+            if isinstance(loaded, type) and issubclass(loaded, Dialect):
+                _CLASSES.setdefault(key, loaded)
+                return
+    except ImportError:
+        pass
+
+
 class _Dialect(type):
+    _classes = _CLASSES
+
     def __eq__(cls, other):
         if cls is other:
             return True
@@ -97,16 +130,22 @@ class _Dialect(type):
         return hash(cls.__name__.lower())
 
     def __getitem__(cls, key):
+        if key not in _CLASSES:
+            _try_load(key)
         return _CLASSES[key]
 
     def __getattr__(cls, name):
         return _attribute(cls, cls._spec, name)
 
     def get(cls, key, default=None):
+        if key not in _CLASSES:
+            _try_load(key)
         return _CLASSES.get(key, default)
 
     @property
     def classes(cls):
+        for key in _BUILTIN.keys() - _CLASSES.keys():
+            _try_load(key)
         return _CLASSES
 
 
@@ -194,7 +233,7 @@ class Dialect(metaclass=_Dialect):
             raise ValueError(f"Invalid dialect type for '{dialect}': '{type(dialect)}'.")
         spec = str.__str__(dialect)
         _settings(spec)
-        result = _CLASSES[spec.split(",")[0].strip() or "dialect"]()
+        result = Dialect[spec.split(",")[0].strip() or "dialect"]()
         result._spec = spec
         result.version, strategy = _settings(spec)
         result.normalization_strategy = _STRATEGIES[strategy.upper()]
@@ -234,6 +273,8 @@ for _name, _class_name in _dialects():
     _members["tokenizer_class"] = _members["Tokenizer"]
     globals()[_class_name] = type(_class_name, (Dialect,), _members)
     _module(f"parsers.{_name}", **{f"{_class_name}Parser": _members["Parser"]})
+
+_BUILTIN = dict(_CLASSES)
 
 Dialects = Enum(
     "Dialects",

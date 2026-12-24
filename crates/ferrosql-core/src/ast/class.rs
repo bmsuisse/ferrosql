@@ -45,6 +45,7 @@ impl Subclass {
             path: path.to_owned(),
             arg_types: arg_types.to_vec(),
             var_len_arg_key,
+            sql_name: None,
         }
     }
 

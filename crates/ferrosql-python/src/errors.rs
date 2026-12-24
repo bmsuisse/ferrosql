@@ -15,29 +15,16 @@ create_exception!(ferrosql, OptimizeError, SqlglotError);
 create_exception!(ferrosql, SchemaError, SqlglotError);
 create_exception!(ferrosql, ExecuteError, SqlglotError);
 
-/// `sqlglot.errors.ErrorLevel`.
-#[pyclass(eq, frozen, from_py_object, module = "ferrosql")]
-#[derive(Clone, Copy, PartialEq)]
-pub enum ErrorLevel {
-    #[pyo3(name = "IGNORE")]
-    Ignore,
-    #[pyo3(name = "WARN")]
-    Warn,
-    #[pyo3(name = "RAISE")]
-    Raise,
-    #[pyo3(name = "IMMEDIATE")]
-    Immediate,
-}
-
-impl From<ErrorLevel> for errors::ErrorLevel {
-    fn from(level: ErrorLevel) -> Self {
-        match level {
-            ErrorLevel::Ignore => Self::Ignore,
-            ErrorLevel::Warn => Self::Warn,
-            ErrorLevel::Raise => Self::Raise,
-            ErrorLevel::Immediate => Self::Immediate,
-        }
-    }
+/// The core's level of a `sqlglot.errors.ErrorLevel` member.
+pub fn level(value: &Bound<'_, PyAny>) -> PyResult<errors::ErrorLevel> {
+    let name: String = value.getattr("name")?.extract()?;
+    Ok(match name.as_str() {
+        "IGNORE" => errors::ErrorLevel::Ignore,
+        "WARN" => errors::ErrorLevel::Warn,
+        "RAISE" => errors::ErrorLevel::Raise,
+        "IMMEDIATE" => errors::ErrorLevel::Immediate,
+        _ => return Err(PyValueError::new_err(format!("unknown error level {name}"))),
+    })
 }
 
 // py: sqlglot/errors.py::highlight_sql
@@ -60,7 +47,15 @@ pub fn highlight_sql(
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    module.add_class::<ErrorLevel>()?;
+    // A Python `Enum`, so that the members can be iterated as sqlglot's can
+    let members = ["IGNORE", "WARN", "RAISE", "IMMEDIATE"].map(|name| (name, name));
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("module", "ferrosql")?;
+    let level = py.import("enum")?.getattr("Enum")?;
+    module.add(
+        "ErrorLevel",
+        level.call(("ErrorLevel", members), Some(&kwargs))?,
+    )?;
     module.add("SqlglotError", py.get_type::<SqlglotError>())?;
     module.add("ParseError", py.get_type::<ParseError>())?;
     module.add("TokenError", py.get_type::<TokenError>())?;
@@ -81,7 +76,11 @@ fn details<'py>(py: Python<'py>, errors: &[ErrorDetail]) -> PyResult<Vec<Bound<'
             dict.set_item("start_context", &error.start_context)?;
             dict.set_item("highlight", &error.highlight)?;
             dict.set_item("end_context", &error.end_context)?;
-            dict.set_item("into_expression", &error.into_expression)?;
+            let into = match &error.into_expression {
+                Some(name) => Some(py.import("ferrosql.expressions")?.getattr(name)?),
+                None => None,
+            };
+            dict.set_item("into_expression", into)?;
             Ok(dict)
         })
         .collect()
