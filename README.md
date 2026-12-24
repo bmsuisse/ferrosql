@@ -61,9 +61,9 @@ cd ferrosql
 ### Python (3.10 or later)
 
 ```sh
-python -m venv .venv
+uv venv
 source .venv/bin/activate
-pip install ./crates/ferrosql-python
+uv pip install ./crates/ferrosql-python
 ```
 
 ```python
@@ -120,7 +120,7 @@ Recorded checks (the case file is large and not committed, so record it first; t
 Python 3.13):
 
 ```sh
-pip install pandas duckdb numpy python-dateutil pytz typing_extensions
+uv pip install pandas duckdb numpy python-dateutil pytz typing_extensions
 mkdir -p target/record
 python tools/record/record.py ../sqlglot target/record/cases.jsonl
 cp target/record/cases.jsonl conformance/
