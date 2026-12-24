@@ -335,6 +335,75 @@ def patched(f, sql):
 SHARED = ("def ", "class ", "from ", " ", "@", "S = ", "names = ", "cls = ", "original = ", "a = importlib", "s = importlib", "j = importlib", "d = importlib", "ts = ", "a, b = ")
 
 
+TRANSFORM_TREES = """
+def T(names, x, read="", write=""):
+    fs = [getattr(transforms, n) for n in names.split()]
+    def go():
+        node = p(x, read=read) if isinstance(x, str) else x.copy()
+        for f in fs: node = f(node)
+        return node.sql(write), node
+    return err(go)
+[T("unnest_generate_date_array_using_recursive_cte", s) for s in ("SELECT * FROM UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01'))", "SELECT * FROM UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01', 1))", "SELECT * FROM UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01', INTERVAL 1 DAY)) AS t(d), UNNEST(GENERATE_DATE_ARRAY('2021-01-01', '2021-02-01', INTERVAL '2' MONTH))", "SELECT UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01', INTERVAL 1 DAY))")]
+[T("unnest_generate_series", x) for x in (e.table_("a"), e.Table(this=e.GenerateSeries(start=e.Literal.number(1), end=e.Literal.number(2))), e.Unnest(expressions=[e.column("a")]), e.Unnest(expressions=[e.GenerateSeries(start=e.Literal.number(1))]))]
+[T("eliminate_distinct_on", s) for s in ("SELECT DISTINCT ON (a) * FROM t", "SELECT DISTINCT ON (a) t.*, b FROM t", "SELECT DISTINCT ON (a) a + 1, b AS a, \\"C\\" FROM t ORDER BY a DESC", "SELECT DISTINCT a FROM t")]
+[T("eliminate_qualify", s, "snowflake") for s in ("SELECT a FROM t", "SELECT * FROM t QUALIFY ROW_NUMBER() OVER () = 1", "SELECT a, b AS x, 1 AS y FROM t QUALIFY x > 1 AND y = 1 AND z = SUM(x) OVER (PARTITION BY x)", "SELECT a.b FROM t QUALIFY b = 1")]
+[T("unqualify_columns", s) for s in ("SELECT a.b.c.d, t.x, e.f.* FROM t", "SELECT t.a FROM t WHERE t.a IN (SELECT u.a FROM u)")]
+[T("unqualify_unnest", s) for s in ("SELECT u.a, x.u.b FROM t, UNNEST(y) AS u", "SELECT a FROM UNNEST(y) AS u(a)")]
+[T("unqualify_pivot_fields", s) for s in ("SELECT * FROM t PIVOT (SUM(a) FOR t.b IN ('x', 'y'))", "SELECT * FROM t UNPIVOT (v FOR t.b IN (t.x))")]
+[T("unnest_to_explode", s) for s in ("SELECT * FROM UNNEST(x)", "SELECT * FROM UNNEST(x, y)", "SELECT * FROM UNNEST(x) AS t(a)", "SELECT * FROM UNNEST(x) WITH ORDINALITY AS t(a, b)", "SELECT * FROM t CROSS JOIN UNNEST(x)", "SELECT * FROM t CROSS JOIN UNNEST(x) AS u", "SELECT * FROM t CROSS JOIN UNNEST(x) AS u(a, b, c)", "SELECT * FROM t CROSS JOIN LATERAL UNNEST(x) AS u(a)", "SELECT * FROM t CROSS JOIN LATERAL (SELECT 1)", "SELECT * FROM t CROSS JOIN UNNEST(x, y) AS u(a, b)", "SELECT * FROM t LEFT JOIN u ON 1")]
+[T("add_within_group_for_percentiles", s) for s in ("SELECT PERCENTILE_CONT(x)", "SELECT PERCENTILE_CONT(x, 0.5)", "SELECT PERCENTILE_DISC(x, 0.5)")]
+[T("remove_within_group_for_percentiles", x) for x in ("SELECT SUM(a) WITHIN GROUP (ORDER BY b)", e.WithinGroup(this=e.PercentileCont(this=e.Literal.number(1))), e.WithinGroup(this=e.PercentileCont(this=e.Literal.number(1)), expression=e.column("a")))]
+[T("add_recursive_cte_column_names", x) for x in ("WITH RECURSIVE t AS (SELECT 1 AS a, 2 UNION SELECT 3), u(x) AS (SELECT 1), v AS (VALUES (1)) SELECT 1", e.With(recursive=True))]
+[T("pushdown_alias_column_names", x) for x in (e.CTE(alias=e.TableAlias(this=e.to_identifier("t"), columns=[e.to_identifier("a")])), e.CTE(this=e.column("x"), alias=e.TableAlias(columns=[e.to_identifier("a")])), e.CTE(this=e.select("*").from_("u"), alias=e.TableAlias(columns=[e.to_identifier("a")])), e.CTE(this=e.select("b", "c AS d"), alias=e.TableAlias(columns=[e.to_identifier("a")])))]
+[T("eliminate_semi_and_anti_joins eliminate_full_outer_join", s) for s in ("SELECT * FROM a SEMI JOIN b USING (x)", "SELECT * FROM a FULL JOIN b USING (x, y)", "SELECT * FROM a FULL JOIN b ON a.x = b.x FULL JOIN c ON 1", "SELECT 1 FULL JOIN b ON 1")]
+[T("move_ctes_to_top_level", s) for s in ("SELECT * FROM (WITH x AS (SELECT 1) SELECT * FROM x) AS y", "WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) SELECT * FROM a", "WITH z AS (SELECT 1) SELECT * FROM (WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x) AS y", "SELECT * FROM (WITH x AS (SELECT 1) SELECT 1) AS a, (WITH w AS (SELECT 1) SELECT 1) AS b")]
+[T("ensure_bools", s) for s in ("SELECT CASE WHEN 1 THEN 2 END, CASE x WHEN 1 THEN 2 END, IF(a, 1, 0), NOT b FROM t WHERE c AND CAST(d AS BOOLEAN) HAVING 0", "SELECT 1 WHERE EXISTS(SELECT 1) OR x IN (1)")]
+[T("move_schema_columns_to_partitioned_by", s, "hive") for s in ("CREATE TABLE t AS SELECT 1", "CREATE TABLE t (a INT) PARTITIONED BY (a)", "CREATE TABLE t (a INT) PARTITIONED BY (b INT)", "CREATE TABLE t (a INT)", "CREATE VIEW v (a, b) PARTITIONED BY (a) AS SELECT 1", "CREATE TABLE t (a INT) PARTITIONED BY x", "CREATE SCHEMA s")]
+[T("move_partitioned_by_to_schema_columns", s, "hive") for s in ("CREATE TABLE t (a INT) PARTITIONED BY (b INT)", "CREATE TABLE t PARTITIONED BY (b INT) AS SELECT 1", "CREATE TABLE t (a INT) PARTITIONED BY (b)", "CREATE TABLE t (a INT)", "CREATE TABLE t (a INT) PARTITIONED BY x")]
+[T("eliminate_join_marks", s, "oracle") for s in ("SELECT * FROM a, b WHERE a.x = b.y (+)", "SELECT * FROM a, b WHERE (a.x = b.y (+)) AND a.z = 1", "SELECT * FROM a, b, c WHERE a.x = b.y (+) AND a.x = c.y (+)", "SELECT * FROM a, b WHERE a.x (+) = b.y (+)", "SELECT * FROM a, b WHERE a.x (+) = 1 OR a.y = 2", "SELECT * FROM a WHERE a.x (+) = 1", "SELECT * FROM a, b WHERE b.x (+) = 1 AND b.y (+) = a.y", "SELECT * FROM a, b WHERE a.x (+) = b.x", "SELECT * FROM (SELECT 1 FROM a, b WHERE a.x = b.y (+)) AS s WHERE 1", "SELECT * FROM a JOIN b ON 1 WHERE a.x = b.y (+)")]
+[T("any_to_exists", s) for s in ("SELECT 1 FROM t WHERE a > ANY(x) AND b LIKE ANY(y) AND c = ANY(SELECT 1)", "SELECT 1")]
+[T("eliminate_window_clause", s) for s in ("SELECT SUM(a) OVER w, SUM(b) OVER (w ORDER BY c) FROM t WINDOW w AS (PARTITION BY b), v AS (w ROWS UNBOUNDED PRECEDING)", "SELECT SUM(a) OVER v FROM t WINDOW v AS (w), w AS (ORDER BY 1)")]
+[T("inherit_struct_field_names", s, "bigquery") for s in ("SELECT ARRAY(STRUCT(1 AS a, 2 AS b), STRUCT(3, 4), (5, 6), STRUCT(7), (8, 9, 10), STRUCT(11 AS c, 12), 13)", "SELECT ARRAY(STRUCT(1), STRUCT(2))")]
+[T("struct_kv_to_alias unnest_with_offset", x) for x in (e.Struct(expressions=[e.PropertyEQ(this=e.to_identifier("a"), expression=e.Literal.number(1)), e.Literal.number(2)]), e.Struct(expressions=[e.PropertyEQ(this=e.Literal.string("a"), expression=e.Literal.number(1))]))]
+"""
+
+
+DIALECT_HELPERS = """
+def H(sql, read, *writes, **opts):
+    return [err(lambda: sg.transpile(sql, read=read, write=w, **opts)) for w in writes]
+H("WITH RECURSIVE t AS (SELECT 1) SELECT * FROM t", "", "hive", "spark")
+H("SELECT SUM(a) FILTER (WHERE b > 1), COUNT(DISTINCT c) FILTER (WHERE d), COUNT(*) FILTER (WHERE d), ARRAY_AGG(a ORDER BY b) FILTER (WHERE c) FROM t", "duckdb", "snowflake", "tsql", "doris", "bigquery", "mysql")
+H("SELECT STRPOS(a, 'b'), LOCATE('b', a, 2), INSTR(a, 'b', 2, 3), CHARINDEX('b', a, 2)", "oracle", "snowflake", "mysql", "drill", "tsql", "oracle", "presto", "tableau", "sqlite", "hive", "exasol", "teradata", "duckdb", "clickhouse", "bigquery", "postgres")
+H("SELECT INSTR(a, 'b', -1, 2)", "bigquery", "mysql", "presto", "snowflake", "duckdb", "postgres")
+H("SELECT TIMESTAMP(x), TIMESTAMP(x, 'Europe/Paris'), TIMESTAMP('2020-01-01', y)", "bigquery", "postgres", "presto", "snowflake", "duckdb")
+H("SELECT COUNT_IF(a > 1), COUNT_IF(DISTINCT a > 1) FROM t", "", "singlestore", "postgres", "sqlite", "duckdb", "redshift")
+H("SELECT TRIM(LEADING 'x' FROM a COLLATE utf8), TRIM(BOTH FROM b), TRIM(c, 'y')", "postgres", "mysql", "trino", "hive", "postgres", "oracle", "duckdb", "clickhouse", "tsql")
+H("SELECT CONCAT(a, b), CONCAT(c), CONCAT_WS('-', a, b), CONCAT_WS(x, a) FROM t", "", "redshift")
+H("SELECT a || CONCAT(b, c), x * CONCAT(d, e)", "postgres", "redshift")
+H("SELECT CONCAT_WS()", "", "redshift")
+H("SELECT DATE_TRUNC('quarter', x), DATE_TRUNC(y, MONTH)", "bigquery", "mysql", "doris", "starrocks", "sqlite", "tsql", "oracle")
+H("SELECT DATE_ADD(x, INTERVAL 1 DAY), DATE_SUB(CAST(x AS DATE), 2, MONTH), TIMESTAMP_ADD(x, INTERVAL y HOUR), DATEADD(week, 1, x)", "bigquery", "duckdb", "postgres", "redshift", "materialize")
+H("SELECT LAST_DAY(x), LAST_DAY(x, WEEK(MONDAY)), DATE_DIFF(a, b, WEEK(SUNDAY)), DATE_TRUNC(x, ISOWEEK), DATE_TRUNC(x, WEEK)", "bigquery", "snowflake", "duckdb", "databricks", "redshift", "postgres", "presto")
+H("SELECT ARRAY(SELECT u FROM UNNEST(x) AS u WHERE u > 1), FILTER(x, a -> a > 1)", "bigquery", "postgres", "bigquery")
+H("SELECT FILTER(x, (a, i) -> i > 1), FILTER(x, y)", "spark", "postgres", "bigquery")
+H("SELECT REPEAT('a', 3), LPAD(x, 3), CAST(x AS VARCHAR), SHA2(x), SHA2(x, 512)", "snowflake", "bigquery", "duckdb", "redshift")
+H("SELECT SEQUENCE(1, 5), SEQUENCE(CAST('2020-01-01' AS DATE), CAST('2020-02-01' AS DATE), INTERVAL 1 WEEK), SEQUENCE(a, b, INTERVAL '1' DAY), SEQUENCE(CAST(a AS TIMESTAMP), b)", "spark", "presto", "hive", "spark", "trino")
+H("SELECT SEQUENCE(1, CAST(x AS DATE)), SEQUENCE(CURRENT_DATE, y)", "presto", "spark", "presto")
+H("SELECT EXPLODE(x) FROM t", "spark", "presto", "duckdb")
+H("SELECT * FROM t LATERAL VIEW EXPLODE(x) u AS a LATERAL VIEW POSEXPLODE(y) v AS p, q LATERAL VIEW OUTER INLINE(z) w AS c, d", "spark", "presto", "duckdb", "trino")
+H("SELECT * FROM t LATERAL VIEW INLINE(z) w", "spark", "presto", "duckdb")
+H("SELECT x -> '$.a[0]', x ->> 'b', x -> 1, JSON_EXTRACT_PATH(x, 'a', '2'), x #> '{a,1}'", "postgres", "postgres", "duckdb", "mysql", "redshift")
+H("SELECT TIMESTAMP_FROM_PARTS(d, t), TIMESTAMP_FROM_PARTS(1, 2, 3, 4, 5, 6), TIMESTAMP_NTZ_FROM_PARTS(d, t)", "snowflake", "snowflake", "duckdb")
+H("SELECT TO_CHAR(x), STR_TO_DATE(x, '%Y'), UNIX_TO_TIME(x), ANY_VALUE(x), MAX_BY(a, b), APPROX_QUANTILE(x, 0.5)", "", "hive", "postgres", "oracle")
+"""
+
+SETTINGS = """
+[err(lambda: sorted(sg.Dialect.get_or_raise("snowflake, " + v).settings.items())) for v in ("a=true", "a=false", "a", "a=x")]
+[err(lambda: sg.Dialect.get_or_raise(v).version) for v in ("duckdb, version=1", "duckdb, version=1.2.3.4", "duckdb, version=a.b", "duckdb, version=1, version=2")]
+[err(lambda: sg.transpile("SELECT 1; SELECT 2", read=v)) for v in ("mysql, normalization_strategy=CASE_INSENSITIVE", "mysql, normalization_strategy=nope")]
+"""
+
+
 def blocks(table):
     """One case per expression line, with the shared lines and the statement lines before it."""
     shared, own = [], []
@@ -390,6 +459,15 @@ class TestBindings(Cases, unittest.TestCase):
 
     def test_athena(self):
         self.check_all(ATHENA)
+
+    def test_transform_trees(self):
+        self.check_all(TRANSFORM_TREES)
+
+    def test_dialect_helpers(self):
+        self.check_all(DIALECT_HELPERS)
+
+    def test_settings(self):
+        self.check_all(SETTINGS)
 
     def test_dialect_arguments(self):
         self.check_all(DIALECT_ARGUMENTS)
