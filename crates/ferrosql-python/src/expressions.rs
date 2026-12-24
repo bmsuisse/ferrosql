@@ -1063,7 +1063,7 @@ impl Node {
         let found: PyResult<Vec<_>> = dtypes
             .iter()
             .map(|dtype| {
-                let parsed = builders::parse_type(&dtype, None, false)?;
+                let parsed = builders::parse_type(&dtype, None, true)?;
                 let dtype = parsed.map_or(dtype, Bound::into_any);
                 input(&dtype, Space::Args, &mut handles)
             })

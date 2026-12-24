@@ -1321,8 +1321,17 @@ pub fn unqualify_pivot_fields(ast: &mut Ast, expression: NodeId) -> Res {
     Ok(expression)
 }
 
+/// `assert isinstance(expression, exp.Create)`.
+fn assert_create(ast: &Ast, expression: NodeId) -> Res<()> {
+    match ast.is(expression, Kind::Create) {
+        true => Ok(()),
+        false => Err(SqlglotError::Value("Expected a Create".to_owned())),
+    }
+}
+
 // py: transforms.py::remove_unique_constraints
 pub fn remove_unique_constraints(ast: &mut Ast, expression: NodeId) -> Res {
+    assert_create(ast, expression)?;
     let constraints: Vec<_> = ast
         .find_all(expression, &[Kind::UniqueColumnConstraint], true)
         .collect();
@@ -1342,6 +1351,7 @@ pub fn ctas_with_tmp_tables_to_create_tmp_view(
     expression: NodeId,
     tmp_storage_provider: Transform,
 ) -> Res {
+    assert_create(ast, expression)?;
     let temporary = ast
         .child(expression, "properties")
         .is_some_and(|properties| {
@@ -1368,6 +1378,7 @@ pub fn ctas_with_tmp_tables_to_create_tmp_view(
 /// Turns the column names of PARTITIONED BY into a schema and takes them out of the table's.
 // py: transforms.py::move_schema_columns_to_partitioned_by
 pub fn move_schema_columns_to_partitioned_by(ast: &mut Ast, expression: NodeId) -> Res {
+    assert_create(ast, expression)?;
     let kind = ast.kind_name(expression);
     let Some(schema) = ast.child(expression, "this") else {
         return Ok(expression);
@@ -1403,6 +1414,7 @@ pub fn move_schema_columns_to_partitioned_by(ast: &mut Ast, expression: NodeId) 
 /// The reverse: the columns of the PARTITIONED BY schema move into the table's schema.
 // py: transforms.py::move_partitioned_by_to_schema_columns
 pub fn move_partitioned_by_to_schema_columns(ast: &mut Ast, expression: NodeId) -> Res {
+    assert_create(ast, expression)?;
     let Some(property) = ast.find(expression, &[Kind::PartitionedByProperty], true) else {
         return Ok(expression);
     };
