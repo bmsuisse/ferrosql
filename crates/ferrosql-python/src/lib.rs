@@ -25,8 +25,8 @@ mod ferrosql {
 
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        super::api::register(m)?;
         super::expressions::install(m)?;
+        super::api::register(m)?;
         m.add("TokenType", super::ported::token_types(m.py())?)
     }
 }

@@ -101,8 +101,11 @@ _module("anonymize", anonymize=ferrosql.anonymize, render=ferrosql.render)
 _module("tokens", Tokenizer=Tokenizer, TokenType=TokenType)
 
 # The core logs through `ferrosql.parser.logger`, which tests patch as `sqlglot.parser.logger`
-ferrosql.parser = _module("parser", logger=ferrosql.parser.logger)
-ferrosql.generator = _module("generator", logger=ferrosql.generator.logger)
+ferrosql.parser = _module("parser", logger=ferrosql.parser.logger, Parser=Dialect.Parser)
+ferrosql.generator = _module(
+    "generator", logger=ferrosql.generator.logger, Generator=Dialect.Generator
+)
+Parser, Generator = Dialect.Parser, Dialect.Generator
 
 
 def _alias(name, source):

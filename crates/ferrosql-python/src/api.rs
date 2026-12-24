@@ -14,6 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, ErrorLevel, ParseError, to_py};
+use crate::expressions::overrides;
 use crate::expressions::wrap_roots;
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
@@ -33,7 +34,11 @@ pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
             },
         },
     };
-    Dialect::get_or_raise(&spec).map_err(|error| to_py_attached(&error))
+    let mut found = Dialect::get_or_raise(&spec).map_err(|error| to_py_attached(&error))?;
+    if let Some(object) = dialect.filter(|d| !d.is_none() && d.cast::<PyString>().is_err()) {
+        overrides::attach(&mut found, object)?;
+    }
+    Ok(found)
 }
 
 fn to_py_attached(error: &SqlglotError) -> PyErr {
@@ -317,7 +322,13 @@ fn _settings(spec: &Bound<'_, PyAny>) -> PyResult<((i64, i64, i64), String)> {
 fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "ferrosql.dialects")?;
-    for name in ["_parse", "_dialects", "_settings", "Tokenizer"] {
+    for name in [
+        "_parse",
+        "_dialects",
+        "_settings",
+        "Tokenizer",
+        "expressions",
+    ] {
         module.add(name, parent.getattr(name)?)?;
     }
     let code = CString::new(include_str!("dialects.py"))?;

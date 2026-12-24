@@ -1,7 +1,8 @@
 """`ferrosql.dialects`: one class per dialect of the Rust core, which does all the work.
 
-A class or instance is, to the core, the string in `_spec`. A subclass that overrides the
-tokenizer, parser or generator has none: that is not ported, so using it fails.
+A class or instance is, to the core, the string in `_spec`, plus what `_overrides` collects
+from a subclass's `Parser` and `Generator`. A subclass that overrides the tokenizer has no
+`_spec`: that is not ported, so using it fails.
 """
 
 from enum import Enum
@@ -19,7 +20,15 @@ class NormalizationStrategy(str, Enum):
 # The core prints a strategy as its Rust variant name
 _STRATEGIES = {s.value.replace("_", ""): s for s in NormalizationStrategy}
 _CLASSES = {}
-_UNPORTED_OVERRIDES = {"Tokenizer", "Parser", "Generator", "JSONPathTokenizer"}
+_UNPORTED_OVERRIDES = {"Tokenizer", "JSONPathTokenizer"}
+
+
+class Parser:
+    FUNCTIONS: dict = {}
+
+
+class Generator(expressions._Generator):
+    TRANSFORMS: dict = {}
 
 
 class _Dialect(type):
@@ -43,6 +52,23 @@ class _Dialect(type):
 class Dialect(metaclass=_Dialect):
     name = ""
     _spec = ""
+    Parser = Parser
+    Generator = Generator
+
+    @classmethod
+    def _overrides(cls):
+        """What the core dispatches to Python, or `None` for a dialect of its own."""
+        parser, generator = cls.Parser, cls.Generator
+        if parser is Parser and generator is Generator:
+            return None
+        classes = [c for c in generator.__mro__ if issubclass(c, Generator) and c is not Generator]
+        methods = {
+            name[:-4]: value
+            for c in reversed(classes)
+            for name, value in vars(c).items()
+            if name.endswith("_sql")
+        }
+        return parser.FUNCTIONS, generator, generator.TRANSFORMS, methods
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

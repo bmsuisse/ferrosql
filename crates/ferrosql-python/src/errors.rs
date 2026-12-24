@@ -1,5 +1,6 @@
 //! `sqlglot.errors`: the exceptions, `ErrorLevel` and `highlight_sql`.
 
+use crate::expressions::overrides;
 use ferrosql_core::errors::{self, ErrorDetail, SqlglotError as Error};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyNotImplementedError, PyValueError};
@@ -88,6 +89,10 @@ fn details<'py>(py: Python<'py>, errors: &[ErrorDetail]) -> PyResult<Vec<Bound<'
 
 /// The Python exception sqlglot would raise.
 pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
+    // What an override raised comes out as it is
+    if let Some(raised) = overrides::take_pending() {
+        return raised;
+    }
     let message = error.to_string();
     match error {
         Error::Parse(parse) => {

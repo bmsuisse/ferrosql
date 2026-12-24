@@ -33,6 +33,8 @@ mod builders;
 mod modules;
 #[path = "optimizer.rs"]
 mod optimizer;
+#[path = "overrides.rs"]
+pub mod overrides;
 use crate::errors::to_py;
 
 /// The Python classes and objects of nodes. Never locked while Python code runs.
@@ -667,7 +669,15 @@ impl Node {
         let _ = copy;
         let dialect = resolve(dialect)?;
         let options = generator_options(opts)?;
-        let sql = handle(slf)?.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options));
+        // An override runs Python, so then the generator gets a copy outside the lock
+        let sql = match dialect.user.is_some() {
+            true => {
+                let mut ast = Ast::new();
+                let root = handle(slf)?.with(&[], |tree, id, _| ast.copy_from(tree.ast, id));
+                dialect.generate(&mut ast, root, options)
+            }
+            false => handle(slf)?.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options)),
+        };
         emit_logs(slf.py())?;
         sql.map_err(|error| to_py(slf.py(), &error))
     }
@@ -1365,6 +1375,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;
     module.add_function(wrap_pyfunction!(_build_data_type, &module)?)?;
     builders::register(&module)?;
+    module.add_class::<overrides::PyGenerator>()?;
     modules::register(&module)?;
     optimizer::register(&module)?;
 
