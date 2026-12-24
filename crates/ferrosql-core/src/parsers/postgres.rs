@@ -384,7 +384,8 @@ fn build_levenshtein_less_equal(p: &mut Parser, mut args: Vec<NodeId>) -> Res<No
 fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
     let text = p.find_sql(token, token);
     let node = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        Some(digits) => match u128::from_str_radix(digits, 16) {
+        // `int(text, 16)` also allows one underscore between digits and after the prefix
+        Some(digits) => match u128::from_str_radix(&ungrouped(digits), 16) {
             Ok(value) => p.ast.number(&value.to_string()),
             Err(_) => return Err(not_ported("PostgresParser._parse_hex_string int()")),
         },
@@ -397,6 +398,16 @@ fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
         ),
     };
     p.finish_at(node, token, Vec::new())
+}
+
+/// The digits without the underscores `int()` accepts, or as they are when it rejects them.
+fn ungrouped(digits: &str) -> String {
+    let body = digits.strip_prefix('_').unwrap_or(digits);
+    let grouped = !body.starts_with('_') && !body.ends_with('_') && !body.contains("__");
+    match grouped {
+        true => body.replace('_', ""),
+        false => digits.to_owned(),
+    }
 }
 
 /// The mode keywords a function parameter can start with.

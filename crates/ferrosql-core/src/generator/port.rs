@@ -345,6 +345,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::DayOfWeek => Generator::dayofweek_sql,
         Kind::OnCondition => Generator::oncondition_sql,
         Kind::XMLElement => Generator::xmlelement_sql,
+        Kind::XMLNamespace => Generator::xmlnamespace_sql,
         Kind::XMLTable => Generator::xmltable_sql,
         Kind::RecursiveWithSearch => Generator::recursivewithsearch_sql,
         Kind::ArraySize => Generator::arraysize_sql,

@@ -291,6 +291,20 @@ impl Generator {
         ))
     }
 
+    // py: generator.py::Generator.xmlnamespace_sql
+    pub fn xmlnamespace_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("xmlnamespace_sql");
+        let this = self.sql_key(id, "this")?;
+        let aliased = self
+            .ast
+            .child(id, "this")
+            .is_some_and(|node| self.ast.is(node, Kind::Alias));
+        Ok(match aliased {
+            true => this,
+            false => format!("DEFAULT {this}"),
+        })
+    }
+
     // py: generator.py::Generator.recursivewithsearch_sql
     pub fn recursivewithsearch_sql(&mut self, id: NodeId) -> Sql {
         self.reach("recursivewithsearch_sql");

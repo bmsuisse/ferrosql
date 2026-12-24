@@ -210,6 +210,7 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::Tuple => |p| p.parse_value(false),
         Kind::Where => |p| p.parse_where(false),
         Kind::Window => |p| p.parse_named_window(),
+        Kind::Returning => |p| p.parse_returning(),
         Kind::With => |p| p.parse_with(false),
         _ => return None,
     })

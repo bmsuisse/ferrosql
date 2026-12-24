@@ -13,7 +13,7 @@ use crate::parser::ParserOptions;
 use crate::transforms::{self, preprocess};
 
 pub const PORT: GeneratorPort = GeneratorPort {
-    ported: &["cast_sql", "with_properties"],
+    ported: &["cast_sql", "with_properties", "_native_dayofweek_sql"],
     hooks,
     method,
     transform,
@@ -22,6 +22,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
 fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.cast_sql = cast;
     hooks.query.with_properties = with_properties;
+    hooks.expr.native_dayofweek_sql = native_dayofweek;
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
@@ -781,6 +782,17 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     }
     let expression = g.ast.get(id, "expression").clone();
     g.func(name, &[part.into(), expression])
+}
+
+// py: generators/postgres.py::PostgresGenerator._native_dayofweek_sql
+fn native_dayofweek(g: &mut Generator, id: NodeId) -> Sql {
+    let part = g.ast.var(Name::Str("DOW"))?;
+    let expression = g.ast.get(id, "this").clone();
+    let extract = g.ast.create(
+        Kind::Extract,
+        [("this", part.into()), ("expression", expression)],
+    );
+    g.sql(extract)
 }
 
 // py: generators/postgres.py::PostgresGenerator.bytestring_sql

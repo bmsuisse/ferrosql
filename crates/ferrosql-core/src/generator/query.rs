@@ -235,8 +235,7 @@ impl Generator {
         let changes = spaced(self.sql_key(id, "changes")?);
         let rows_from = self.expressions(id, Expressions::key("rows_from"))?;
         if !rows_from.is_empty() {
-            // `self.wrap(str)`: a string has no `this`
-            return Err(not_ported("generator.py::Generator.table_sql ROWS FROM"));
+            table = format!("ROWS FROM {}", self.wrap_sql(&rows_from));
         }
         let indexed = match self.ast.get(id, "indexed") {
             Value::None => String::new(),
@@ -359,9 +358,12 @@ impl Generator {
         sql = self.prepend_ctes(id, sql)?;
 
         if self.flags.star_exclude_requires_derived_table && !exclude.is_empty() {
-            return Err(not_ported(
-                "generator.py::Generator.select_sql EXCLUDE through a derived table",
-            ));
+            self.ast.set(id, "exclude", Value::None);
+            let subquery = self.ast.subquery(id, None, false)?;
+            let star = self.ast.create(Kind::Star, [("except_", exclude.into())]);
+            let select = self.ast.select(&[star], true)?;
+            self.ast.from_(select, subquery, false);
+            sql = self.sql(select)?;
         }
 
         if !self.flags.supports_select_into
