@@ -219,14 +219,14 @@ impl fmt::Display for Number {
 
 /// The time part of a `datetime`: microseconds since midnight and the UTC offset.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Clock {
+pub struct Clock {
     pub micros: i64,
     pub offset: Option<i64>,
 }
 
 /// A `date` when `clock` is `None`, else a `datetime`.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Temporal {
+pub struct Temporal {
     pub days: i64,
     pub clock: Option<Clock>,
 }
@@ -306,7 +306,7 @@ impl Temporal {
     }
 
     /// `d + delta`; the error is the message of Python's `ValueError` or `OverflowError`.
-    pub fn add(self, delta: Delta) -> Result<Temporal, &'static str> {
+    pub(crate) fn add(self, delta: Delta) -> Result<Temporal, &'static str> {
         const OUT_OF_RANGE: &str = "date value out of range";
         // A delta with a time of day turns a date into a datetime
         let start = if delta.micros != 0 {
@@ -405,7 +405,7 @@ impl fmt::Display for Temporal {
 
 /// A `relativedelta`: calendar months, then days and microseconds.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Delta {
+pub(crate) struct Delta {
     pub months: i128,
     pub days: i128,
     pub micros: i128,

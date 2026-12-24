@@ -1,46 +1,12 @@
-//! Python names for the parts of sqlglot that `ferrosql-core` ports: tokenizer, time and error text.
+//! `Tokenizer`, `Token` and `TokenType` of `ferrosql-core`.
 
-use std::collections::HashMap;
-
-use ferrosql_core::errors;
-use ferrosql_core::time;
-use ferrosql_core::tokenizer_core::TokenizerCore;
+use ferrosql_core::tokenizer_core::{TokenizerCore, cached};
 use ferrosql_core::tokens;
-use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use super::TokenError;
-
-// py: sqlglot/errors.py::highlight_sql
-#[pyfunction]
-#[pyo3(signature = (sql, positions, context_length=100))]
-pub fn highlight_sql(
-    sql: &str,
-    positions: Vec<(i64, i64)>,
-    context_length: i64,
-) -> PyResult<(String, String, String, String)> {
-    let found = errors::highlight_sql(sql, &positions, context_length)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    Ok((
-        found.formatted_sql,
-        found.start_context,
-        found.highlight,
-        found.end_context,
-    ))
-}
-
-// py: sqlglot/time.py::format_time
-#[pyfunction]
-pub fn format_time(string: &str, mapping: HashMap<String, String>) -> Option<String> {
-    time::format_time(string, &mapping, None)
-}
-
-// py: sqlglot/time.py::subsecond_precision
-#[pyfunction]
-pub fn subsecond_precision(timestamp_literal: &str) -> u8 {
-    time::subsecond_precision(timestamp_literal)
-}
+use crate::api::resolve;
+use crate::errors::{TokenError, to_py};
 
 #[pyclass(frozen, eq, hash)]
 #[derive(PartialEq, Hash)]
@@ -66,7 +32,7 @@ pub fn token_types(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyclass(frozen)]
-struct Token(tokens::Token);
+pub struct Token(pub tokens::Token);
 
 #[pymethods]
 impl Token {
@@ -120,8 +86,8 @@ impl Token {
     }
 }
 
-/// `sqlglot.tokens.Tokenizer` of the default dialect.
-#[pyclass]
+/// `sqlglot.tokens.Tokenizer`; `ferrosql.dialects` has a subclass per dialect.
+#[pyclass(subclass)]
 pub struct Tokenizer(TokenizerCore);
 
 #[pymethods]
@@ -129,10 +95,11 @@ impl Tokenizer {
     #[new]
     #[pyo3(signature = (dialect=None))]
     fn new(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
-        if dialect.is_some() {
-            return Err(PyNotImplementedError::new_err("Tokenizer(dialect)"));
-        }
-        Ok(Self(TokenizerCore::_init_core(&Default::default())))
+        let dialect = resolve(dialect)?;
+        let config = dialect.tokenizer_config();
+        let config = config.map_err(|error| Python::attach(|py| to_py(py, &error)))?;
+        let name = dialect.data.name;
+        Ok(Self(cached(name, || config, |core| core.clone())))
     }
 
     fn tokenize(&mut self, py: Python<'_>, sql: &str) -> PyResult<Vec<Token>> {

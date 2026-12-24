@@ -3,3 +3,6 @@ py2rs/
 .python2rust/
 __pycache__/
 conformance/cases.jsonl
+conformance/executor_tpc.jsonl
+conformance/executor_tpcds.json
+conformance/executor_tpch.json

@@ -1,0 +1,54 @@
+//! The class attributes of `Dialect` and its `Generator` that callers read by name.
+
+use super::DialectData;
+use crate::ast::{DType, Kind};
+
+/// The value of a class attribute.
+#[derive(Debug, PartialEq)]
+pub enum Attribute {
+    Str(&'static str),
+    /// The keys of a `dict` keyed by data types, in insertion order.
+    DTypes(Vec<DType>),
+    /// A tuple of expression classes.
+    Kinds(&'static [Kind]),
+    /// A `dict` from a character to its code point.
+    Chars(&'static [(char, u8)]),
+}
+
+/// `getattr(cls, name)` on a dialect class, its generator or its module.
+///
+/// ```
+/// use ferrosql_core::dialects::{Attribute, Dialect, class_attribute};
+///
+/// let mysql = Dialect::get_or_raise("mysql")?;
+/// let start = class_attribute(mysql.data, "IDENTIFIER_START");
+/// assert_eq!(start, Some(Attribute::Str("`")));
+/// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
+/// ```
+pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
+    let dialect = data.flags;
+    let generator = data.generator.flags();
+    let keys = |map: Option<&'static [(DType, &'static str)]>| {
+        map.map(|map| Attribute::DTypes(map.iter().map(|&(key, _)| key).collect()))
+    };
+    Some(match name {
+        "IDENTIFIER_START" => Attribute::Str(dialect.identifier_start),
+        "IDENTIFIER_END" => Attribute::Str(dialect.identifier_end),
+        "QUOTE_START" => Attribute::Str(dialect.quote_start),
+        "QUOTE_END" => Attribute::Str(dialect.quote_end),
+        "INITCAP_DEFAULT_DELIMITER_CHARS" => {
+            Attribute::Str(dialect.initcap_default_delimiter_chars)
+        }
+        "CHAR_CAST_MAPPING" => keys(generator.char_cast_mapping)?,
+        "SIGNED_CAST_MAPPING" => keys(generator.signed_cast_mapping)?,
+        "STRING_TYPE_MAPPING" => keys(generator.string_type_mapping)?,
+        "IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS" => {
+            Attribute::Kinds(generator.ignore_respect_nulls_window_functions?)
+        }
+        // py: generators/duckdb.py::WS_CONTROL_CHARS_TO_DUCK
+        "WS_CONTROL_CHARS_TO_DUCK" if data.name == "duckdb" => {
+            Attribute::Chars(crate::generators::duckdb::WS_CONTROL_CHARS)
+        }
+        _ => return None,
+    })
+}

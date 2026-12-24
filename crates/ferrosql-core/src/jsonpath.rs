@@ -8,7 +8,7 @@ use crate::dialect_tokenizers::{
     json_path_single_dot_is_wildcard, jsonpath_tokenizer_config, jsonpath_var_tokens,
 };
 use crate::errors::{ParseError, TokenError};
-use crate::tokenizer_core::tokenize;
+use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -214,7 +214,12 @@ pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> 
     let mut p = Parser {
         ast: Ast::new(),
         path,
-        tokens: tokenize(path, &config).map_err(JsonPathError::Token)?,
+        tokens: cached(
+            &format!("jsonpath:{dialect}"),
+            || config,
+            |core| core.tokenize(path),
+        )
+        .map_err(JsonPathError::Token)?,
         var_tokens: jsonpath_var_tokens(dialect),
         i: 0,
     };

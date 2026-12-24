@@ -1,6 +1,9 @@
 //! Port of `sqlglot/generators/snowflake.py`.
 
 use super::GeneratorPort;
+
+mod unnest;
+
 use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
@@ -67,6 +70,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ToNumber => tonumber,
         Kind::TryCast => trycast,
         Kind::Undrop => undrop,
+        Kind::Unnest => unnest::unnest_sql,
         Kind::Uniform => uniform,
         Kind::Values => values,
         Kind::Window => window,
@@ -446,30 +450,6 @@ fn unqualify_pivot_columns(
     Ok(expression)
 }
 
-/// Only the unnest free cases of the three Snowflake steps are ported: the rest needs
-/// `optimizer/scope.py`.
-// py: generators/snowflake.py::_transform_generate_date_array
-// py: generators/snowflake.py::_qualify_unnested_columns
-// py: generators/snowflake.py::_eliminate_dot_variant_lookup
-fn unnest_steps(
-    ast: &mut crate::ast::Ast,
-    expression: NodeId,
-) -> Result<NodeId, SqlglotError> {
-    if !ast.is(expression, Kind::Select) {
-        return Ok(expression);
-    }
-    if ast
-        .find(expression, &[Kind::GenerateDateArray], true)
-        .is_some()
-    {
-        return Err(not_ported("generators/snowflake.py::_transform_generate_date_array"));
-    }
-    if transforms::find_in_scope(ast, expression, Kind::Unnest).is_some() {
-        return Err(not_ported("generators/snowflake.py::_qualify_unnested_columns"));
-    }
-    Ok(expression)
-}
-
 // py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn select(g: &mut Generator, id: NodeId) -> Sql {
     preprocess(
@@ -480,7 +460,9 @@ fn select(g: &mut Generator, id: NodeId) -> Sql {
             transforms::eliminate_distinct_on,
             |ast, id| transforms::explode_projection_to_unnest(ast, id, 0, false),
             transforms::eliminate_semi_and_anti_joins,
-            unnest_steps,
+            unnest::generate_date_array,
+            unnest::qualify_unnested_columns,
+            unnest::dot_variant_lookup,
         ],
         Some(select_statement),
     )
@@ -860,9 +842,30 @@ fn array(g: &mut Generator, id: NodeId) -> Sql {
         && g.ast.is(first, Kind::Select)
         && g.ast.text(first, "kind").eq_ignore_ascii_case("STRUCT")
     {
-        return Err(not_ported("generators/snowflake.py::SnowflakeGenerator.array_sql"));
+        return struct_array(g, first);
     }
     helpers::inline_array_sql(g, id)
+}
+
+/// `array_sql` of `ARRAY(SELECT AS STRUCT ...)`: an `ARRAY_AGG` of `OBJECT_CONSTRUCT`s.
+fn struct_array(g: &mut Generator, select: NodeId) -> Sql {
+    let mut pairs = Vec::new();
+    for expression in helpers::nodes(&g.ast, select, "expressions") {
+        let value = match g.ast.is(expression, Kind::Alias) {
+            true => g.ast.child(expression, "this").unwrap_or(expression),
+            false => expression,
+        };
+        let name = g.ast.alias_or_name(expression).to_owned();
+        let key = g.ast.string(&name);
+        let args = [("this", key.into()), ("expression", value.into())];
+        pairs.push(g.ast.create(Kind::PropertyEQ, args));
+    }
+    let object = g.ast.create(Kind::Struct, [("expressions", pairs.into())]);
+    let aggregate = g.ast.create(Kind::ArrayAgg, [("this", object.into())]);
+    g.ast.set(select, "kind", Value::None);
+    g.ast.set(select, "expressions", vec![aggregate]);
+    let subquery = g.ast.subquery(select, None, false)?;
+    g.sql(subquery)
 }
 
 // py: generators/snowflake.py::SnowflakeGenerator.arraydistinct_sql

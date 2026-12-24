@@ -17,7 +17,7 @@ pub mod optimize_joins;
 mod pipeline;
 pub mod pushdown_predicates;
 pub mod pushdown_projections;
-mod py_values;
+pub(crate) mod py_values;
 pub mod qualify;
 pub mod qualify_columns;
 pub mod qualify_tables;

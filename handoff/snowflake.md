@@ -19,16 +19,15 @@ Each ported function carries a `// py:` comment naming its sqlglot source.
 - generators/snowflake.py::createable_sql pops from `create_sql`'s locations; the
   `createable_sql` hook therefore takes them as `located`.
 
-## Open: parser
-- `SELECT ... START WITH (...) CONNECT BY PRIOR id = parent_id` fails to parse (11 cases); not
-  analysed.
+## Unnest rewrites
+`generators/snowflake/unnest.rs` holds `_transform_generate_date_array`, `_qualify_unnested_columns`,
+`_eliminate_dot_variant_lookup` and `unnest_sql`. Example: `SELECT * FROM UNNEST([1])`.
+- `walk_in_scope` has no `include_udtfs`; `columns_with_udtfs` walks into the skipped UDTFs.
+- `_parse_connect_with_prior`: the column fast path must also refuse `PRIOR` (`c = PRIOR d`).
 
-## Open: generator
-- Need `optimizer/scope.py`: _transform_generate_date_array, _unnest_generate_date_array,
-  _qualify_unnested_columns, _eliminate_dot_variant_lookup.
-- Not ported: unnest_sql, array_sql of `SELECT AS STRUCT`.
-- Need missing base methods: log_sql with a base, format_sql with `is_fmt`, VALUES as a union,
-  format_time.
+## Open
+- What the recorded cases still hit is base code, plus the `variant_extract_is_json_extract`
+  dialect setting (Presto, `dialects/mod.rs`).
 
 ## Known differences
 - `capture_groups` only counts parentheses: a pattern invalid for another reason (`a**`) counts.
