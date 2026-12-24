@@ -1,7 +1,7 @@
 //! `repr(expression)`, from `sqlglot/expressions/core.py`.
 
 use super::kinds::NON_PRINTABLE;
-use super::{Ast, Kind, NodeId, Value, is_space};
+use super::{Ast, Kind, NodeId, Value};
 
 impl Ast {
     // py: expressions/core.py::Expression.__repr__
@@ -115,7 +115,8 @@ fn is_printable(c: char) -> bool {
 
 /// `textwrap.dedent`.
 fn dedent(text: &str) -> String {
-    let is_blank = |line: &&str| line.chars().all(is_space);
+    // The cases are recorded with Python 3.13, which blanks only lines of spaces and tabs
+    let is_blank = |line: &&str| line.chars().all(|c| matches!(c, ' ' | '\t'));
     let lines = || text.split('\n');
     let first = lines().filter(|line| !is_blank(line)).min().unwrap_or("");
     let last = lines().filter(|line| !is_blank(line)).max().unwrap_or("");
