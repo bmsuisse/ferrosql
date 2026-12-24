@@ -24,6 +24,8 @@ hooks! { primary;
     parse_bracket => parse_bracket_base(this: Option<NodeId>) -> Res;
     parse_dcolon => parse_dcolon_base() -> Res;
     parse_column_def => parse_column_def_base(this: Option<NodeId>, computed_column: bool) -> Res;
+    parse_parameter => parse_parameter_base() -> Res;
+    parse_field_def => parse_field_def_base() -> Res;
 }
 
 /// One entry of an `OPTIONS_TYPE` table: the keywords which may follow an option.
@@ -869,7 +871,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_parameter
-    pub fn parse_parameter(&mut self) -> Res {
+    pub fn parse_parameter_base(&mut self) -> Res {
         self.reach("_parse_parameter");
         let mut this = self.parse_identifier()?;
         if this.is_none() {
@@ -1036,7 +1038,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_field_def
-    pub fn parse_field_def(&mut self) -> Res {
+    pub fn parse_field_def_base(&mut self) -> Res {
         self.reach("_parse_field_def");
         let field = self.parse_field(true, None, false)?;
         self.parse_column_def(field, true)
