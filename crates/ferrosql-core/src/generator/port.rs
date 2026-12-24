@@ -111,7 +111,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::IntervalSpan => interval_span,
         Kind::TableColumn => Generator::this_sql,
         Kind::VarMap => var_map,
-        _ => return from_table(kind),
+        _ => {
+            return super::ddl::transform(kind)
+                .or_else(|| super::properties::transform(kind))
+                .or_else(|| from_table(kind));
+        }
     })
 }
 
@@ -217,7 +221,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::JSONCast => Generator::cast_entry,
         Kind::JoinHint => join_hint,
         Kind::Semicolon => semicolon,
-        _ => return from_table(kind),
+        _ => {
+            return super::ddl::method(kind)
+                .or_else(|| super::dml::method(kind))
+                .or_else(|| super::properties::method(kind))
+                .or_else(|| from_table(kind));
+        }
     })
 }
 

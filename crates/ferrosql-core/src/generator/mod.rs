@@ -25,9 +25,12 @@ macro_rules! hooks {
     };
 }
 
+mod ddl;
+mod dml;
 mod expr;
 mod jsonpath;
 pub mod port;
+mod properties;
 mod query;
 mod types;
 
@@ -279,7 +282,7 @@ impl Generator {
         if self.ast.is(id, Kind::Func) {
             self.function_fallback_sql(id)
         } else if self.ast.is(id, Kind::Property) {
-            Err(not_ported("generator.py::Generator.property_sql"))
+            self.property_sql(id)
         } else {
             Err(SqlglotError::Value(format!(
                 "Unsupported expression type {}",
