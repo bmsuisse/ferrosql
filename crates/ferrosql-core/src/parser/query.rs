@@ -236,14 +236,23 @@ impl Parser {
                     && (meta(parent, "quoted_table") || !maybe_column))
                     || meta(identifier, "is_table")
             }
-            NormalizationStrategy::CaseInsensitive => false,
+            NormalizationStrategy::CaseInsensitive
+            | NormalizationStrategy::CaseInsensitiveUppercase => false,
             _ => self.ast.get(identifier, "quoted").truthy(),
         };
         let ascii = self.dialect.ascii_only_normalization;
         match (unchanged, strategy, ascii) {
             (true, ..) => name.to_owned(),
-            (false, NormalizationStrategy::Uppercase, true) => name.to_ascii_uppercase(),
-            (false, NormalizationStrategy::Uppercase, false) => name.to_uppercase(),
+            (
+                false,
+                NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase,
+                true,
+            ) => name.to_ascii_uppercase(),
+            (
+                false,
+                NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase,
+                false,
+            ) => name.to_uppercase(),
             (false, _, true) => name.to_ascii_lowercase(),
             (false, _, false) => name.to_lowercase(),
         }

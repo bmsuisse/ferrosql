@@ -38,10 +38,10 @@ use ferrosql_core::optimizer::unnest_subqueries::unnest_subqueries;
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyString};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
 use super::{Node, handle, wrap};
-use crate::api::resolve;
+use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
 type Object<'py> = Bound<'py, PyAny>;
@@ -67,6 +67,7 @@ fn rule<'py>(
         let new = fun(tree.ast, id)?;
         Ok::<_, SqlglotError>(tree.handle(new))
     });
+    emit_logs(py)?;
     wrap(py, &found.map_err(|error| to_py(py, &error))?)
 }
 
@@ -84,6 +85,17 @@ fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
     if let Ok(node) = value.cast::<Node>() {
         let copy = handle(node)?.with(&[], |tree, id, _| types.copy_from(tree.ast, id));
         return Ok(Mapping::DataType(copy));
+    }
+    // A collection of column names, as in `visible`: Python only takes `list()` of it
+    if value.is_instance_of::<PySet>()
+        || value.is_instance_of::<PyFrozenSet>()
+        || value.is_instance_of::<PyList>()
+        || value.is_instance_of::<PyTuple>()
+    {
+        let names = value
+            .try_iter()?
+            .map(|name| Ok((name?.str()?.to_string(), Mapping::Other)));
+        return Ok(Mapping::Dict(names.collect::<PyResult<_>>()?));
     }
     Ok(Mapping::Other)
 }
@@ -647,6 +659,7 @@ fn set_nodes(dict: &Bound<'_, PyDict>, name: &str, nodes: &[Handle]) -> PyResult
 fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let py = expression.py();
     let found = handle(node(expression)?)?.with(&[], |tree, id, _| snapshot(tree, id));
+    emit_logs(py)?;
     let found = found.map_err(|error| to_py(py, &error))?;
     found
         .into_iter()

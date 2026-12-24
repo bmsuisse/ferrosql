@@ -56,7 +56,9 @@ pub(super) fn with_logs(mut got: Value, case: &Case) -> Value {
                     let level = match source {
                         Source::ParserError => "error",
                         Source::BuilderInfo => "info",
-                        Source::ParserWarning | Source::GeneratorWarning => "warning",
+                        Source::ParserWarning
+                        | Source::GeneratorWarning
+                        | Source::ScopeWarning(_) => "warning",
                     };
                     json!([level, message])
                 })

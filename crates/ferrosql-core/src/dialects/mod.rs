@@ -130,6 +130,7 @@ pub enum NormalizationStrategy {
     Uppercase,
     CaseSensitive,
     CaseInsensitive,
+    CaseInsensitiveUppercase,
     CaseInsensitiveExceptTables,
 }
 
@@ -398,6 +399,7 @@ fn strategy_from(value: &str) -> Result<NormalizationStrategy, Error> {
         "UPPERCASE" => Uppercase,
         "CASE_SENSITIVE" => CaseSensitive,
         "CASE_INSENSITIVE" => CaseInsensitive,
+        "CASE_INSENSITIVE_UPPERCASE" => CaseInsensitiveUppercase,
         "CASE_INSENSITIVE_EXCEPT_TABLES" => CaseInsensitiveExceptTables,
         _ => {
             return Err(Error::Value(format!(

@@ -2,6 +2,7 @@
 
 import enum
 import inspect
+import logging
 
 ferrosql, exp = _parent, _parent.expressions
 
@@ -504,6 +505,7 @@ for _module_name, _functions in (
     ("simplify", (simplify, gen, flatten)),
 ):
     _module(f"optimizer.{_module_name}", *_functions)
+_module("optimizer.scope", logger=logging.getLogger("sqlglot"))
 
 _module("optimizer.optimizer", optimize, RULES=RULES)
 _module("optimizer", *_SCOPE, optimize, RULES=RULES)

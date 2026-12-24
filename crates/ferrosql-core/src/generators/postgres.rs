@@ -640,7 +640,9 @@ fn normalized(g: &mut Generator, identifier: Option<NodeId>) -> Result<Option<St
         NormalizationStrategy::Lowercase | NormalizationStrategy::CaseInsensitive => {
             name.to_lowercase()
         }
-        NormalizationStrategy::Uppercase => name.to_uppercase(),
+        NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase => {
+            name.to_uppercase()
+        }
         NormalizationStrategy::CaseInsensitiveExceptTables => {
             return Err(not_ported("dialects/dialect.py::Dialect.normalize_identifier"));
         }

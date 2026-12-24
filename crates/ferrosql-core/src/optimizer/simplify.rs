@@ -2548,9 +2548,17 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
                     }
                 }
                 _ => {
-                    return Err(SqlglotError::Value(
-                        "Anonymous.this expects a str or an Identifier".to_owned(),
-                    ));
+                    let class = match this {
+                        Value::None => "NoneType",
+                        Value::Bool(_) => "bool",
+                        Value::Int(_) | Value::BigInt(_) => "int",
+                        Value::List(_) => "list",
+                        Value::Node(id) => ast[*id].kind.info().name,
+                        _ => "object",
+                    };
+                    return Err(SqlglotError::Value(format!(
+                        "Anonymous.this expects a str or an Identifier, got '{class}'."
+                    )));
                 }
             };
             stack.extend([

@@ -6,8 +6,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::expressions::ExprError;
+use crate::log::Source as LogSource;
 
 type Res<T> = Result<T, SqlglotError>;
 
@@ -518,6 +520,8 @@ impl Scopes {
         } else if ast.is(expression, Kind::DML) {
             return self.traverse_dml(ast, id, out);
         } else {
+            let sql = Dialect::get_or_raise("")?.generate(ast, expression, Default::default())?;
+            crate::log::log(LogSource::ScopeWarning(ast[expression].kind), sql);
             return Ok(());
         }
         out.push(id);
