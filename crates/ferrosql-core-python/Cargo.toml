@@ -2,6 +2,7 @@
 name = "ferrosql-core-python"
 version = "0.0.1"
 edition = "2024"
+license = "MIT"
 description = "Python bindings for the line by line port in ferrosql-core"
 publish = false
 

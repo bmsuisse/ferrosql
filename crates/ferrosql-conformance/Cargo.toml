@@ -2,6 +2,7 @@
 name = "ferrosql-conformance"
 version = "0.0.1"
 edition = "2024"
+license = "MIT"
 description = "Scores ferrosql against cases recorded from sqlglot's test suite"
 
 [features]

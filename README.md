@@ -141,4 +141,4 @@ See [NOTICE](NOTICE) for the licence texts of included code.
 
 ## Licence
 
-No licence has been chosen for ferrosql yet. The notices above cover the third-party code only.
+ferrosql is MIT licensed, see [LICENSE](LICENSE). The notices above cover the third-party code.
