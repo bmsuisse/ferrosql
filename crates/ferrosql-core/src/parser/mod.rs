@@ -1,0 +1,672 @@
+//! Port of `sqlglot/parser.py`: token navigation, errors and the statement loop. The grammar is
+//! split by topic into the submodules; dialect differences live in [`crate::parsers`].
+
+/// Declares the overridable methods of one topic: a slot per method, the base implementation as
+/// its default, and the method that dispatches through the slot. A dialect overrides a slot in its
+/// `hooks` function, which is how a Python subclass overrides the method.
+macro_rules! hooks {
+    ($field:ident; $($name:ident => $base:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
+        #[derive(Clone, Copy)]
+        pub struct Hooks {
+            $(pub $name: fn(&mut Parser $(, $ty)*) -> $ret,)*
+        }
+
+        pub const HOOKS: Hooks = Hooks {
+            $($name: Parser::$base,)*
+        };
+
+        impl Parser {
+            $(pub fn $name(&mut self $(, $arg: $ty)*) -> $ret {
+                (self.hooks.$field.$name)(self $(, $arg)*)
+            })*
+        }
+    };
+}
+
+pub mod expr;
+pub mod functions;
+pub mod port;
+pub mod primary;
+pub mod query;
+pub mod statement;
+pub mod types;
+
+use std::rc::Rc;
+
+use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::{Dialect, Entry, ParserClass, ParserFlags, TokenSet};
+use crate::errors::{
+    ErrorDetail, ErrorLevel, ParseError, SqlglotError, concat_messages, highlight_sql, merge_errors,
+};
+use crate::overrides::Overrides;
+use crate::parsers::{Key, ParseFn, Table};
+use crate::tokens::{Token, TokenType};
+
+/// A parsing step: `None` is a Python method returning `None`.
+pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
+
+/// Beyond this nesting sqlglot hits Python's recursion limit and Rust would overflow its stack.
+const MAX_DEPTH: usize = 200;
+
+/// The keyword arguments of `Parser.__init__`.
+#[derive(Clone, Copy, Debug)]
+pub struct ParserOptions {
+    pub error_level: ErrorLevel,
+    pub error_message_context: i64,
+    pub max_errors: i64,
+    pub max_nodes: i64,
+}
+
+impl Default for ParserOptions {
+    fn default() -> Self {
+        Self {
+            error_level: ErrorLevel::Immediate,
+            error_message_context: 100,
+            max_errors: 3,
+            max_nodes: -1,
+        }
+    }
+}
+
+/// The overridable methods, one group per topic.
+#[derive(Clone, Copy)]
+pub struct ParserHooks {
+    pub statement: statement::Hooks,
+    pub query: query::Hooks,
+    pub expr: expr::Hooks,
+    pub primary: primary::Hooks,
+    pub functions: functions::Hooks,
+    pub types: types::Hooks,
+}
+
+impl ParserHooks {
+    pub const BASE: Self = Self {
+        statement: statement::HOOKS,
+        query: query::HOOKS,
+        expr: expr::HOOKS,
+        primary: primary::HOOKS,
+        functions: functions::HOOKS,
+        types: types::HOOKS,
+    };
+}
+
+// py: parser.py::Parser
+pub struct Parser {
+    pub dialect: Dialect,
+    pub class: ParserClass,
+    pub flags: &'static ParserFlags,
+    pub(crate) hooks: ParserHooks,
+    pub options: ParserOptions,
+    pub ast: Ast,
+    pub sql: String,
+    errors: Vec<ParseError>,
+    pub tokens: Vec<Token>,
+    pub index: isize,
+    pub prev_comments: Vec<String>,
+    chunks: Vec<Vec<Token>>,
+    chunk_index: usize,
+    node_count: i64,
+    /// `SENTINEL_NONE`, which every position outside the tokens reads as.
+    sentinel: Token,
+    depth: usize,
+    /// Python's subclass or table edits.
+    pub user: Option<Rc<dyn Overrides>>,
+}
+
+fn sentinel() -> Token {
+    Token {
+        token_type: TokenType::SENTINEL,
+        text: "SENTINEL".to_owned(),
+        line: 1,
+        col: 1,
+        start: 0,
+        end: 0,
+        comments: Vec::new(),
+    }
+}
+
+/// `dict.get(token_type)` of a token keyed table.
+pub(crate) fn token_get<V: Copy>(table: &[(TokenType, V)], token_type: TokenType) -> Option<V> {
+    let entry = table.iter().find(|(key, _)| *key == token_type);
+    entry.map(|(_, value)| *value)
+}
+
+impl Parser {
+    // py: parser.py::Parser.__init__
+    pub fn new(dialect: Dialect, options: ParserOptions) -> Res<Self> {
+        let class = dialect.data.parser;
+        let mut hooks = ParserHooks::BASE;
+        for class in class.lineage() {
+            (crate::parsers::port(*class).hooks)(&mut hooks);
+        }
+        Ok(Self {
+            flags: class.flags(),
+            dialect,
+            class,
+            hooks,
+            options,
+            ast: Ast::new(),
+            sql: String::new(),
+            errors: Vec::new(),
+            tokens: Vec::new(),
+            index: 0,
+            prev_comments: Vec::new(),
+            chunks: Vec::new(),
+            chunk_index: 0,
+            node_count: 0,
+            sentinel: sentinel(),
+            depth: 0,
+            user: None,
+        })
+    }
+
+    pub fn token(&self, index: isize) -> &Token {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.tokens.get(index))
+            .unwrap_or(&self.sentinel)
+    }
+
+    pub fn curr(&self) -> &Token {
+        self.token(self.index)
+    }
+
+    pub fn next_token(&self) -> &Token {
+        self.token(self.index + 1)
+    }
+
+    pub fn prev(&self) -> &Token {
+        self.token(self.index - 1)
+    }
+
+    pub fn curr_type(&self) -> TokenType {
+        self.curr().token_type
+    }
+
+    pub fn next_type(&self) -> TokenType {
+        self.next_token().token_type
+    }
+
+    pub fn prev_type(&self) -> TokenType {
+        self.prev().token_type
+    }
+
+    /// `if self._curr`.
+    pub fn has_curr(&self) -> bool {
+        self.curr_type() != TokenType::SENTINEL
+    }
+
+    pub fn has_next(&self) -> bool {
+        self.next_type() != TokenType::SENTINEL
+    }
+
+    pub fn curr_upper(&self) -> String {
+        self.curr().text.to_uppercase()
+    }
+
+    pub fn prev_upper(&self) -> String {
+        self.prev().text.to_uppercase()
+    }
+
+    pub fn prev_text(&self) -> String {
+        self.prev().text.clone()
+    }
+
+    // py: parser.py::Parser._advance
+    pub fn advance_by(&mut self, times: isize) {
+        self.index += times;
+        self.prev_comments = if self.index > 0 {
+            self.prev().comments.clone()
+        } else {
+            Vec::new()
+        };
+    }
+
+    pub fn advance(&mut self) {
+        self.advance_by(1);
+    }
+
+    // py: parser.py::Parser._advance_chunk
+    fn advance_chunk(&mut self) {
+        self.index = -1;
+        self.tokens = std::mem::take(&mut self.chunks[self.chunk_index]);
+        self.chunk_index += 1;
+        self.advance();
+    }
+
+    // py: parser.py::Parser._retreat
+    pub fn retreat(&mut self, index: isize) {
+        if index != self.index {
+            self.advance_by(index - self.index);
+        }
+    }
+
+    // py: parser.py::Parser._add_comments
+    pub fn add_comments(&mut self, expression: Option<NodeId>) {
+        if let Some(expression) = expression
+            && !self.prev_comments.is_empty()
+        {
+            let comments = std::mem::take(&mut self.prev_comments);
+            self.ast.add_comments(expression, &comments, false);
+        }
+    }
+
+    // py: parser.py::Parser._match
+    pub fn match_(&mut self, token_type: TokenType) -> bool {
+        self.match_expr(token_type, None)
+    }
+
+    pub fn match_expr(&mut self, token_type: TokenType, expression: Option<NodeId>) -> bool {
+        if self.curr_type() == token_type {
+            self.advance();
+            self.add_comments(expression);
+            return true;
+        }
+        false
+    }
+
+    /// `_match(token_type, advance=False)`.
+    pub fn peek(&self, token_type: TokenType) -> bool {
+        self.curr_type() == token_type
+    }
+
+    // py: parser.py::Parser._match_set
+    pub fn match_set(&mut self, types: &TokenSet) -> bool {
+        let matched = types.contains(self.curr_type());
+        if matched {
+            self.advance();
+        }
+        matched
+    }
+
+    /// `_match_set` over a few literal token types.
+    pub fn match_any(&mut self, types: &[TokenType]) -> bool {
+        let matched = types.contains(&self.curr_type());
+        if matched {
+            self.advance();
+        }
+        matched
+    }
+
+    // py: parser.py::Parser._match_pair
+    pub fn match_pair(&mut self, a: TokenType, b: TokenType) -> bool {
+        let matched = self.peek_pair(a, b);
+        if matched {
+            self.advance_by(2);
+        }
+        matched
+    }
+
+    pub fn peek_pair(&self, a: TokenType, b: TokenType) -> bool {
+        self.curr_type() == a && self.next_type() == b
+    }
+
+    fn curr_matches_text(&self) -> bool {
+        !self
+            .flags
+            .text_match_excluded_tokens
+            .contains(self.curr_type())
+    }
+
+    /// `_match_texts(texts, advance=False)`.
+    pub fn peek_texts(&self, texts: &[&str]) -> bool {
+        self.curr_matches_text() && texts.contains(&self.curr_upper().as_str())
+    }
+
+    // py: parser.py::Parser._match_texts
+    pub fn match_texts(&mut self, texts: &[&str]) -> bool {
+        let matched = self.peek_texts(texts);
+        if matched {
+            self.advance();
+        }
+        matched
+    }
+
+    /// `_match_text_seq(*texts, advance=False)`.
+    pub fn peek_text_seq(&mut self, texts: &[&str]) -> bool {
+        let index = self.index;
+        let matched = self.step_over(texts);
+        self.retreat(index);
+        matched
+    }
+
+    fn step_over(&mut self, texts: &[&str]) -> bool {
+        let index = self.index;
+        for text in texts {
+            if self.curr_matches_text() && self.curr_upper() == *text {
+                self.advance();
+            } else {
+                self.retreat(index);
+                return false;
+            }
+        }
+        true
+    }
+
+    // py: parser.py::Parser._match_text_seq
+    pub fn match_text_seq(&mut self, texts: &[&str]) -> bool {
+        let index = self.index;
+        if !self.step_over(texts) {
+            return false;
+        }
+        if texts.len() > 1 {
+            let matched = index.max(0) as usize..self.index.max(0) as usize;
+            let comments: Vec<String> = self.tokens[matched.clone()]
+                .iter()
+                .flat_map(|token| token.comments.iter().cloned())
+                .collect();
+            if !comments.is_empty() {
+                for token in &mut self.tokens[matched.clone()] {
+                    token.comments.clear();
+                }
+                if let Some(last) = matched.last() {
+                    self.tokens[last].comments = comments.clone();
+                }
+                self.prev_comments = comments;
+            }
+        }
+        true
+    }
+
+    // py: parser.py::Parser._is_connected
+    pub fn is_connected(&self) -> bool {
+        let (prev, curr) = (self.prev(), self.curr());
+        prev.token_type != TokenType::SENTINEL
+            && curr.token_type != TokenType::SENTINEL
+            && prev.end + 1 == curr.start
+    }
+
+    // py: parser.py::Parser._find_sql
+    pub fn find_sql(&self, start: &Token, end: &Token) -> String {
+        let length = (end.end + 1).saturating_sub(start.start);
+        self.sql.chars().skip(start.start).take(length).collect()
+    }
+
+    // py: parser.py::Parser._make_error
+    fn make_error(&self, message: &str, token: Option<&Token>) -> SqlglotError {
+        let token = [token, Some(self.curr()), Some(self.prev())]
+            .into_iter()
+            .flatten()
+            .find(|token| token.token_type != TokenType::SENTINEL);
+        let (start, end, line, col) = token.map_or((0, 0, 1, 1), |token| {
+            (token.start, token.end, token.line, token.col)
+        });
+        let highlight = match highlight_sql(
+            &self.sql,
+            &[(start as i64, end as i64)],
+            self.options.error_message_context,
+        ) {
+            Ok(highlight) => highlight,
+            Err(error) => return SqlglotError::Value(error.to_string()),
+        };
+        let formatted = format!(
+            "{message}. Line {line}, Col: {col}.\n  {}",
+            highlight.formatted_sql
+        );
+        let detail = ErrorDetail {
+            description: Some(message.to_owned()),
+            line: Some(line as i64),
+            col: Some(col as i64),
+            start_context: Some(highlight.start_context),
+            highlight: Some(highlight.highlight),
+            end_context: Some(highlight.end_context),
+            into_expression: None,
+        };
+        SqlglotError::Parse(ParseError::new(&formatted, detail))
+    }
+
+    // py: parser.py::Parser.raise_error
+    pub fn raise_error(&mut self, message: &str) -> Res<()> {
+        self.raise_at(message, None)
+    }
+
+    pub fn raise_at(&mut self, message: &str, token: Option<&Token>) -> Res<()> {
+        match self.make_error(message, token) {
+            SqlglotError::Parse(error) if self.options.error_level != ErrorLevel::Immediate => {
+                self.errors.push(error);
+                Ok(())
+            }
+            error => Err(error),
+        }
+    }
+
+    // py: parser.py::Parser.validate_expression
+    pub fn validate_expression(&mut self, id: NodeId, args_len: Option<usize>) -> Res<NodeId> {
+        if self.options.max_nodes > -1 {
+            self.node_count += 1;
+            if self.node_count > self.options.max_nodes {
+                let message = format!(
+                    "Maximum number of AST nodes ({}) exceeded",
+                    self.options.max_nodes
+                );
+                self.raise_error(&message)?;
+            }
+        }
+        if self.options.error_level != ErrorLevel::Ignore {
+            for message in self.ast.error_messages(id, args_len) {
+                self.raise_error(&message)?;
+            }
+        }
+        Ok(id)
+    }
+
+    /// `self._try_parse(parse_method, retreat)`; `ok` is Python's truthiness of the result.
+    // py: parser.py::Parser._try_parse
+    pub fn try_parse<T: Default>(
+        &mut self,
+        retreat: bool,
+        ok: impl Fn(&T) -> bool,
+        parse: impl FnOnce(&mut Self) -> Res<T>,
+    ) -> Res<T> {
+        let index = self.index;
+        let error_level = self.options.error_level;
+        self.options.error_level = ErrorLevel::Immediate;
+        let result = match parse(self) {
+            Err(SqlglotError::Parse(_)) => Ok(T::default()),
+            result => result,
+        };
+        if retreat || !result.as_ref().is_ok_and(&ok) {
+            self.retreat(index);
+        }
+        self.options.error_level = error_level;
+        result
+    }
+
+    /// `self.expression(kind(**args))`.
+    // py: parser.py::Parser.expression
+    pub fn expression<const N: usize>(
+        &mut self,
+        kind: Kind,
+        args: [(&'static str, Value); N],
+    ) -> Res<NodeId> {
+        let id = self.ast.create(kind, args);
+        self.finish(id, Vec::new())
+    }
+
+    /// `self.expression(instance, comments=comments)`.
+    pub fn finish(&mut self, id: NodeId, comments: Vec<String>) -> Res<NodeId> {
+        if comments.is_empty() {
+            self.add_comments(Some(id));
+        } else {
+            self.ast.add_comments(id, &comments, false);
+        }
+        if self.ast[id].kind.info().is_primitive {
+            return Ok(id);
+        }
+        self.validate_expression(id, None)
+    }
+
+    /// `self.expression(instance, token, comments)`.
+    pub fn finish_at(&mut self, id: NodeId, token: &Token, comments: Vec<String>) -> Res<NodeId> {
+        self.update_positions(id, token);
+        self.finish(id, comments)
+    }
+
+    pub fn update_positions(&mut self, id: NodeId, token: &Token) {
+        let positions = [token.line, token.col, token.start, token.end];
+        self.ast
+            .update_positions(id, positions.map(|position| Some(position as i64)));
+    }
+
+    /// Guards the recursive productions.
+    pub(crate) fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        if self.depth >= MAX_DEPTH {
+            return Err(self.make_error("Maximum recursion depth exceeded while parsing", None));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// `cls.TABLE.get(key)` of a table of `(self)` parsers.
+    pub(crate) fn parser_entry(
+        &self,
+        entry: Option<Entry<ParserClass>>,
+        table: Table,
+        key: Key,
+    ) -> Res<Option<ParseFn>> {
+        let found = match entry {
+            None | Some(Entry::Null) => return Ok(None),
+            Some(Entry::Ported(class)) => (crate::parsers::port(class).parser)(table, key),
+            Some(_) => None,
+        };
+        match found {
+            Some(parse) => Ok(Some(parse)),
+            None => Err(crate::parsers::not_ported(table, key)),
+        }
+    }
+
+    // py: parser.py::Parser.parse
+    pub fn parse(
+        self,
+        raw_tokens: Vec<Token>,
+        sql: &str,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+        self.run(Self::parse_statement, raw_tokens, sql)
+    }
+
+    // py: parser.py::Parser.parse_into
+    pub fn parse_into(
+        self,
+        kind: Kind,
+        raw_tokens: Vec<Token>,
+        sql: &str,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+        let key = Key::Kind(kind);
+        let entry = self.class.entry(|flags| flags.expression_parsers, &kind);
+        let Some(parse) = self.parser_entry(entry, Table::Expression, key)? else {
+            return Err(SqlglotError::Value(format!(
+                "No parser registered for {}",
+                kind.info().name
+            )));
+        };
+        let name = format!(
+            "<class 'sqlglot.expressions.{}.{}'>",
+            kind.info().module,
+            kind.info().name
+        );
+        match self.run(parse, raw_tokens, sql) {
+            Err(SqlglotError::Parse(mut error)) => {
+                if let Some(first) = error.errors.first_mut() {
+                    first.into_expression = Some(kind.info().name.to_owned());
+                }
+                let errors = merge_errors(std::slice::from_ref(&error));
+                Err(SqlglotError::Parse(ParseError::with_errors(
+                    &format!("Failed to parse '{sql}' into {name}"),
+                    errors.into_iter().cloned().collect(),
+                )))
+            }
+            result => result,
+        }
+    }
+
+    // py: parser.py::Parser.check_errors
+    fn check_errors(&mut self) -> Res<()> {
+        if self.options.error_level == ErrorLevel::Raise && !self.errors.is_empty() {
+            return Err(SqlglotError::Parse(ParseError::with_errors(
+                &concat_messages(&self.errors, self.options.max_errors),
+                merge_errors(&self.errors).into_iter().cloned().collect(),
+            )));
+        }
+        Ok(())
+    }
+
+    // py: parser.py::Parser._parse_batch_statements
+    pub(crate) fn parse_batch_statements(
+        &mut self,
+        parse_method: ParseFn,
+        sep_first_statement: bool,
+    ) -> Res<Vec<Option<NodeId>>> {
+        let mut expressions = Vec::new();
+        if sep_first_statement {
+            self.match_(TokenType::BEGIN);
+            expressions.push(parse_method(self)?);
+        }
+        while self.chunk_index < self.chunks.len() {
+            self.advance_chunk();
+            if self.peek(TokenType::ELSE) {
+                return Ok(expressions);
+            }
+            if !expressions.is_empty() && !self.has_next() && self.match_(TokenType::END) {
+                let end = self.ast.create(Kind::EndStatement, []);
+                expressions.push(Some(end));
+                continue;
+            }
+            expressions.push(parse_method(self)?);
+            if self.index < self.tokens.len() as isize {
+                self.raise_error("Invalid expression / Unexpected token")?;
+            }
+            self.check_errors()?;
+        }
+        Ok(expressions)
+    }
+
+    // py: parser.py::Parser._parse
+    fn run(
+        mut self,
+        parse_method: ParseFn,
+        raw_tokens: Vec<Token>,
+        sql: &str,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+        self.sql = sql.to_owned();
+        let total = raw_tokens.len();
+        let mut chunks: Vec<Vec<Token>> = vec![Vec::new()];
+        let mut tokens = raw_tokens.into_iter().enumerate().peekable();
+        while let Some((i, mut token)) = tokens.next() {
+            let last = chunks.len() - 1;
+            if token.token_type == TokenType::SEMICOLON {
+                if !token.comments.is_empty() {
+                    chunks.push(vec![token]);
+                }
+                if i + 1 < total {
+                    chunks.push(Vec::new());
+                }
+            } else if token.token_type == TokenType::UESCAPE && !chunks[last].is_empty() {
+                // One identifier covers the whole clause, including its comments
+                if let Some(identifier) = chunks[last].pop() {
+                    let mut comments = identifier.comments;
+                    comments.append(&mut token.comments);
+                    while let Some((_, next)) =
+                        tokens.next_if(|(_, next)| next.token_type == TokenType::UESCAPE)
+                    {
+                        token = next;
+                        comments.append(&mut token.comments);
+                    }
+                    chunks[last].push(Token {
+                        token_type: TokenType::IDENTIFIER,
+                        text: identifier.text,
+                        start: identifier.start,
+                        comments,
+                        ..token
+                    });
+                }
+            } else {
+                chunks[last].push(token);
+            }
+        }
+        self.chunks = chunks;
+        let statements = self.parse_batch_statements(parse_method, false)?;
+        Ok((self.ast, statements))
+    }
+}

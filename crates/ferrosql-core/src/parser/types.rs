@@ -1,0 +1,472 @@
+//! Data types.
+
+use super::{Parser, Res, token_get};
+use crate::ast::{DType, Kind, NodeId, Value};
+use crate::dialects::{Entry, TokenSet};
+use crate::not_ported;
+use crate::tokens::TokenType;
+
+hooks! { types;
+    parse_types => parse_types_base(check_func: bool, schema: bool, allow_identifiers: bool, with_collation: bool) -> Res;
+    parse_struct_types => parse_struct_types_base(type_required: bool) -> Res;
+}
+
+impl Parser {
+    // py: parser.py::Parser._parse_type_size
+    pub fn parse_type_size(&mut self) -> Res {
+        let Some(mut this) = self.parse_type(true, false)? else {
+            return Ok(None);
+        };
+        if self.ast.is(this, Kind::Column) && self.ast.text(this, "table").is_empty() {
+            let name = self.ast.name(this).to_uppercase();
+            this = self.ast.var(&name);
+        }
+        let expression = self.parse_var(true, None, false)?;
+        self.expression(
+            Kind::DataTypeParam,
+            [("this", this.into()), ("expression", expression.into())],
+        )
+        .map(Some)
+    }
+
+    /// `exp.DataType(this=dtype, ...)`, not validated.
+    fn new_data_type<const N: usize>(&mut self, args: [(&'static str, Value); N]) -> NodeId {
+        self.ast.create(Kind::DataType, args)
+    }
+
+    // py: parser.py::Parser._parse_types
+    pub fn parse_types_base(
+        &mut self,
+        check_func: bool,
+        schema: bool,
+        allow_identifiers: bool,
+        with_collation: bool,
+    ) -> Res {
+        self.nested(|parser| {
+            parser.parse_data_type(check_func, schema, allow_identifiers, with_collation)
+        })
+    }
+
+    fn parse_data_type(
+        &mut self,
+        check_func: bool,
+        schema: bool,
+        allow_identifiers: bool,
+        with_collation: bool,
+    ) -> Res {
+        let index = self.index;
+        let mut this = None;
+        let flags = self.flags;
+
+        let mut type_token = if self.match_set(&flags.type_tokens) {
+            self.prev_type()
+        } else {
+            let identifier = match allow_identifiers {
+                true => self.parse_id_var(false, Some(TokenSet::new(&[TokenType::VAR])))?,
+                false => None,
+            };
+            let Some(identifier) = identifier else {
+                return Ok(None);
+            };
+            if !self.ast.is(identifier, Kind::Identifier) {
+                return Ok(None);
+            }
+            let name = self.ast.name(identifier).to_owned();
+            if self.ast.get(identifier, "quoted").truthy()
+                && flags.quoted_types_to_preserve.contains(&name.as_str())
+            {
+                return Err(not_ported("expressions/datatypes.py::DataType.build"));
+            }
+            let tokens = self.dialect.tokenize(&name).ok();
+            let first = tokens.as_ref().and_then(|tokens| tokens.first());
+            match first.map(|token| token.token_type) {
+                Some(token) if flags.type_tokens.contains(token) => {
+                    if tokens.is_some_and(|tokens| tokens.len() > 1) {
+                        return Err(not_ported("expressions/datatypes.py::DataType.from_str"));
+                    }
+                    token
+                }
+                _ if self.dialect.supports_user_defined_types => {
+                    return Err(not_ported("parser.py::Parser._parse_user_defined_type"));
+                }
+                _ => {
+                    self.retreat(self.index - 1);
+                    return Ok(None);
+                }
+            }
+        };
+
+        if type_token == TokenType::PSEUDO_TYPE || type_token == TokenType::OBJECT_IDENTIFIER {
+            let kind = match type_token {
+                TokenType::PSEUDO_TYPE => Kind::PseudoType,
+                _ => Kind::ObjectIdentifier,
+            };
+            let name = self.prev_upper();
+            return self.expression(kind, [("this", name.into())]).map(Some);
+        }
+
+        // https://materialize.com/docs/sql/types/map/
+        if type_token == TokenType::MAP && self.match_(TokenType::L_BRACKET) {
+            let key_type = self.parse_types(check_func, schema, allow_identifiers, false)?;
+            if !self.match_(TokenType::FARROW) {
+                self.retreat(index);
+                return Ok(None);
+            }
+            let value_type = self.parse_types(check_func, schema, allow_identifiers, false)?;
+            if !self.match_(TokenType::R_BRACKET) {
+                self.retreat(index);
+                return Ok(None);
+            }
+            let expressions: Vec<Value> = vec![key_type.into(), value_type.into()];
+            return Ok(Some(self.new_data_type([
+                ("this", DType::MAP.into()),
+                ("expressions", expressions.into()),
+                ("nested", true.into()),
+            ])));
+        }
+
+        let nested = flags.nested_type_tokens.contains(type_token);
+        let is_struct = flags.struct_type_tokens.contains(type_token);
+        let is_aggregate = flags.aggregate_type_tokens.contains(type_token);
+        let mut expressions: Option<Vec<NodeId>> = None;
+        let mut maybe_func = false;
+
+        if self.match_(TokenType::L_PAREN) {
+            expressions = Some(if is_struct {
+                self.parse_csv(|parser| parser.parse_struct_types(true))?
+            } else if nested {
+                let parsed = self.parse_csv(|parser| {
+                    parser.parse_types(check_func, schema, allow_identifiers, false)
+                })?;
+                if type_token == TokenType::NULLABLE && parsed.len() == 1 {
+                    let inner = parsed[0];
+                    self.ast.set(inner, "nullable", true);
+                    self.match_r_paren(None)?;
+                    return Ok(Some(inner));
+                }
+                parsed
+            } else if flags.enum_type_tokens.contains(type_token) {
+                self.parse_csv(|parser| parser.parse_equality(true))?
+            } else if type_token == TokenType::REF {
+                let target = self.try_parse(false, Option::is_some, |parser| {
+                    parser.parse_table_parts(true, false, false)
+                })?;
+                let Some(target) = target else {
+                    self.retreat(index);
+                    return Ok(None);
+                };
+                vec![target]
+            } else if type_token == TokenType::JSON {
+                self.parse_csv(|parser| parser.parse_json_type_arg())?
+            } else if is_aggregate {
+                let mut first = self.parse_function(true, true, false)?;
+                if first.is_none() {
+                    let tokens = TokenSet::new(&[TokenType::VAR, TokenType::ANY]);
+                    first = self.parse_id_var(false, Some(tokens))?;
+                }
+                let Some(first) = first else {
+                    return Ok(None);
+                };
+                let mut parsed = vec![first];
+                if self.match_(TokenType::COMMA) {
+                    parsed.extend(self.parse_csv(|parser| {
+                        parser.parse_types(check_func, schema, allow_identifiers, false)
+                    })?);
+                }
+                parsed
+            } else {
+                let parsed = self.parse_csv(|parser| parser.parse_type_size())?;
+                if type_token == TokenType::VECTOR && parsed.len() == 2 {
+                    return Err(not_ported("parser.py::Parser._parse_vector_expressions"));
+                }
+                parsed
+            });
+
+            if !self.match_(TokenType::R_PAREN) {
+                self.retreat(index);
+                return Ok(None);
+            }
+
+            maybe_func = true;
+        }
+
+        let mut values: Option<Vec<NodeId>> = None;
+
+        if nested && self.match_(TokenType::LT) {
+            expressions = Some(if is_struct {
+                self.parse_csv(|parser| parser.parse_struct_types(true))?
+            } else {
+                self.parse_csv(|parser| {
+                    parser.parse_types(check_func, schema, allow_identifiers, true)
+                })?
+            });
+
+            if !self.match_(TokenType::GT) {
+                self.raise_error("Expecting >")?;
+            }
+
+            if self.match_any(&[TokenType::L_BRACKET, TokenType::L_PAREN]) {
+                let parsed = self.parse_csv(|parser| parser.parse_disjunction())?;
+                if parsed.is_empty() && is_struct {
+                    self.retreat(self.index - 1);
+                } else {
+                    values = Some(parsed);
+                    self.match_any(&[TokenType::R_BRACKET, TokenType::R_PAREN]);
+                }
+            }
+        }
+
+        if flags.timestamps.contains(type_token) {
+            let zoned = if self.match_text_seq(&["WITH", "TIME", "ZONE"]) {
+                Some(match flags.times.contains(type_token) {
+                    true => DType::TIMETZ,
+                    false => DType::TIMESTAMPTZ,
+                })
+            } else if self.match_text_seq(&["WITH", "LOCAL", "TIME", "ZONE"]) {
+                Some(DType::TIMESTAMPLTZ)
+            } else {
+                if self.match_text_seq(&["WITHOUT", "TIME", "ZONE"]) {
+                    maybe_func = false;
+                    if type_token == TokenType::TIMESTAMPTZ {
+                        type_token = TokenType::TIMESTAMPNTZ;
+                    }
+                }
+                None
+            };
+            if let Some(zoned) = zoned {
+                maybe_func = false;
+                this = Some(self.new_data_type([
+                    ("this", zoned.into()),
+                    ("expressions", expressions.clone().into()),
+                ]));
+            }
+        } else if type_token == TokenType::INTERVAL {
+            if self
+                .dialect
+                .valid_interval_units
+                .contains(&self.curr_upper().as_str())
+            {
+                let mut unit = self.parse_var(false, None, true)?;
+                if self.match_text_seq(&["TO"]) {
+                    let end = self.parse_var(false, None, true)?;
+                    unit = Some(self.ast.create(
+                        Kind::IntervalSpan,
+                        [("this", unit.into()), ("expression", end.into())],
+                    ));
+                }
+                let interval = self.expression(Kind::Interval, [("unit", unit.into())])?;
+                this = Some(self.expression(Kind::DataType, [("this", interval.into())])?);
+            } else {
+                this = Some(self.expression(Kind::DataType, [("this", DType::INTERVAL.into())])?);
+            }
+        } else if type_token == TokenType::VOID {
+            this = Some(self.new_data_type([("this", DType::NULL.into())]));
+        }
+
+        if maybe_func && check_func {
+            let index2 = self.index;
+            if self.parse_string()?.is_none() {
+                self.retreat(index);
+                return Ok(None);
+            }
+            self.retreat(index2);
+        }
+
+        let mut this = match this {
+            None => {
+                if self.match_text_seq(&["UNSIGNED"]) {
+                    let unsigned = token_get(flags.signed_to_unsigned_type_token, type_token);
+                    if unsigned.is_none() {
+                        let name = format!("{type_token:?}");
+                        self.raise_error(&format!("Cannot convert {name} to unsigned."))?;
+                    }
+                    type_token = unsigned.unwrap_or(type_token);
+                }
+
+                // NULLABLE without parentheses can be a column (Presto/Trino)
+                if type_token == TokenType::NULLABLE
+                    && expressions.as_ref().is_none_or(Vec::is_empty)
+                {
+                    self.retreat(index);
+                    return Ok(None);
+                }
+
+                let name = format!("{type_token:?}");
+                let Some(dtype) = DType::from_name(&name) else {
+                    return Err(crate::errors::SqlglotError::Value(format!(
+                        "KeyError: '{name}'"
+                    )));
+                };
+                let mut this = self.new_data_type([
+                    ("this", dtype.into()),
+                    ("expressions", expressions.into()),
+                    ("nested", nested.into()),
+                ]);
+
+                // Empty arrays/structs are allowed
+                if let Some(values) = values {
+                    let kind = if is_struct { Kind::Struct } else { Kind::Array };
+                    let constructor = self.ast.create(kind, [("expressions", values.into())]);
+                    let cast = self.ast.create(
+                        Kind::Cast,
+                        [("this", constructor.into()), ("to", this.into())],
+                    );
+                    let dtype = self.ast.copy(this);
+                    self.ast[cast].dtype = Some(dtype);
+                    this = cast;
+                }
+                this
+            }
+            Some(this) => {
+                if expressions.as_ref().is_some_and(|e| !e.is_empty()) {
+                    self.ast.set(this, "expressions", expressions);
+                }
+                this
+            }
+        };
+
+        // https://materialize.com/docs/sql/types/list/#type-name
+        while self.match_(TokenType::LIST) {
+            this = self.new_data_type([
+                ("this", DType::LIST.into()),
+                ("expressions", vec![this].into()),
+                ("nested", true.into()),
+            ]);
+        }
+
+        let index = self.index;
+
+        // Postgres supports the INT ARRAY[3] syntax as a synonym for INT[3]
+        let mut matched_array = self.match_(TokenType::ARRAY);
+
+        while self.has_curr() {
+            let datatype_token = self.prev_type();
+            let matched_l_bracket = self.match_(TokenType::L_BRACKET);
+
+            if (!matched_l_bracket && !matched_array)
+                || (datatype_token == TokenType::ARRAY && self.match_(TokenType::R_BRACKET))
+            {
+                // Postgres allows casting empty arrays such as ARRAY[]::INT[],
+                // which should not be confused with the fixed-size array parsing
+                break;
+            }
+
+            matched_array = false;
+            let parsed = self.parse_csv(|parser| parser.parse_disjunction())?;
+            let values = (!parsed.is_empty()).then_some(parsed);
+            if values.is_some()
+                && !schema
+                && (!self.dialect.supports_fixed_size_arrays
+                    || datatype_token == TokenType::ARRAY
+                    || !self.peek(TokenType::R_BRACKET))
+            {
+                // Retreating here means that we should not parse the following values as part of
+                // the data type, e.g. ARRAY[1][2] is a subscript of an array literal
+                self.retreat(index);
+                break;
+            }
+
+            this = self.new_data_type([
+                ("this", DType::ARRAY.into()),
+                ("expressions", vec![this].into()),
+                ("values", values.into()),
+                ("nested", true.into()),
+            ]);
+            self.match_(TokenType::R_BRACKET);
+        }
+
+        if let Some(dtype) = self.ast.this(this).as_dtype()
+            && let Some(entry) = self.class.entry(|flags| flags.type_converters, &dtype)
+            && entry != Entry::Null
+        {
+            return Err(not_ported("parser.py::Parser.TYPE_CONVERTERS"));
+        }
+
+        if with_collation && self.ast.is(this, Kind::DataType) && self.match_(TokenType::COLLATE) {
+            let mut collation = self.parse_identifier()?;
+            if collation.is_none() {
+                collation = self.parse_column()?;
+            }
+            self.ast.set(this, "collate", collation);
+        }
+
+        Ok(Some(this))
+    }
+
+    // py: parser.py::Parser._parse_json_type_arg
+    fn parse_json_type_arg(&mut self) -> Res {
+        if self.match_text_seq(&["SKIP"]) {
+            let regexp = self.match_(TokenType::RLIKE);
+            let mut argument = self.parse_column()?;
+            if let Some(column) = argument
+                && self.ast.is(column, Kind::Column)
+            {
+                argument = Some(self.ast.to_dot(column, true));
+            }
+            return self
+                .expression(
+                    Kind::SkipJSONColumn,
+                    [("regexp", regexp.into()), ("expression", argument.into())],
+                )
+                .map(Some);
+        }
+
+        let Some(column) = self.parse_column()? else {
+            return Ok(None);
+        };
+        if !self.ast.is(column, Kind::Column) {
+            return Ok(None);
+        }
+
+        if self.ast.parts(column).len() == 1 && self.match_(TokenType::EQ) {
+            let param = self.ast.name(column).to_owned();
+            let value = self.parse_primary()?;
+            let param = self.ast.var(&param);
+            return self
+                .expression(
+                    Kind::EQ,
+                    [("this", param.into()), ("expression", value.into())],
+                )
+                .map(Some);
+        }
+
+        let column = self.ast.to_dot(column, true);
+        let kind = self.parse_types(false, false, false, false)?;
+        self.expression(
+            Kind::ColumnDef,
+            [("this", column.into()), ("kind", kind.into())],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_struct_types
+    pub fn parse_struct_types_base(&mut self, type_required: bool) -> Res {
+        let index = self.index;
+
+        let this = if self.has_curr()
+            && self.has_next()
+            && self.flags.type_tokens.contains(self.curr_type())
+            && self.flags.type_tokens.contains(self.next_type())
+        {
+            // Takes care of special cases like `STRUCT<list ARRAY<...>>`
+            self.parse_id_var_default()?
+        } else {
+            match self.parse_type(false, true)? {
+                Some(this) => Some(this),
+                None => self.parse_id_var_default()?,
+            }
+        };
+
+        self.match_(TokenType::COLON);
+
+        if type_required
+            && !this.is_some_and(|this| self.ast.is(this, Kind::DataType))
+            && !self.flags.type_tokens.contains(self.curr_type())
+        {
+            self.retreat(index);
+            return self.parse_types(false, false, true, false);
+        }
+
+        self.parse_column_def(this, true)
+    }
+}

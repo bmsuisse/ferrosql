@@ -1,0 +1,136 @@
+//! Dialect parsers, one file per file of `sqlglot/parsers`. A class file exports a
+//! [`ParserPort`]: the functions behind the `Entry::Ported(class)` entries of the generated
+//! tables, and the methods the class overrides.
+
+use crate::ast::{Kind, NodeId};
+use crate::dialects::ParserClass;
+use crate::errors::SqlglotError;
+use crate::parser::{Parser, ParserHooks, Res};
+use crate::tokens::{Token, TokenType};
+
+/// `lambda self: ...`.
+pub type ParseFn = fn(&mut Parser) -> Res;
+/// `lambda self, token: ...`.
+pub type TokenFn = fn(&mut Parser, &Token) -> Res;
+/// A `FUNCTIONS` builder. The caller validates what it returns.
+pub type FunctionFn = fn(&mut Parser, Vec<NodeId>) -> Res<NodeId>;
+/// `lambda self, this: ...` of `RANGE_PARSERS`.
+pub type RangeFn = fn(&mut Parser, Option<NodeId>) -> Res;
+/// `QUERY_MODIFIER_PARSERS`: the argument name and its value.
+pub type ModifierFn = fn(&mut Parser) -> Res<(&'static str, crate::ast::Value)>;
+/// `lambda self, this, field: ...` of `COLUMN_OPERATORS`.
+pub type ColumnOperatorFn = fn(&mut Parser, Option<NodeId>, Option<NodeId>) -> Res;
+/// `lambda self, expressions: ...` of `LAMBDAS`.
+pub type LambdaFn = fn(&mut Parser, Vec<NodeId>) -> Res;
+
+/// The tables, to say which entry is missing.
+#[derive(Clone, Copy, Debug)]
+pub enum Table {
+    Statement,
+    Expression,
+    Unary,
+    Placeholder,
+    NoParenFunction,
+    FunctionParser,
+    Primary,
+    String,
+    Numeric,
+    Function,
+    Range,
+    QueryModifier,
+    ColumnOperator,
+    Lambda,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Key<'a> {
+    Str(&'a str),
+    Token(TokenType),
+    Kind(Kind),
+}
+
+pub fn not_ported(table: Table, key: Key) -> SqlglotError {
+    let key = match key {
+        Key::Str(name) => name.to_owned(),
+        Key::Token(token) => format!("{token:?}"),
+        Key::Kind(kind) => kind.info().name.to_owned(),
+    };
+    crate::not_ported(&format!("parser table {table:?}[{key}]"))
+}
+
+/// What the Rust file of one parser class provides.
+pub struct ParserPort {
+    /// The methods the class overrides, set on top of its bases'.
+    pub hooks: fn(&mut ParserHooks),
+    pub parser: fn(Table, Key) -> Option<ParseFn>,
+    pub token: fn(Table, TokenType) -> Option<TokenFn>,
+    pub function: fn(&str) -> Option<FunctionFn>,
+    pub range: fn(TokenType) -> Option<RangeFn>,
+    pub modifier: fn(TokenType) -> Option<ModifierFn>,
+    pub column_operator: fn(TokenType) -> Option<ColumnOperatorFn>,
+    pub lambda: fn(TokenType) -> Option<LambdaFn>,
+}
+
+impl ParserPort {
+    pub const NONE: Self = Self {
+        hooks: |_| {},
+        parser: |_, _| None,
+        token: |_, _| None,
+        function: |_| None,
+        range: |_| None,
+        modifier: |_| None,
+        column_operator: |_| None,
+        lambda: |_| None,
+    };
+}
+
+macro_rules! classes {
+    ($($module:ident: $($class:ident => $port:ident),+;)*) => {
+        $(pub mod $module;)*
+
+        /// The port of a class; `Root` is `parser.py` itself.
+        pub fn port(class: ParserClass) -> &'static ParserPort {
+            match class {
+                ParserClass::Root => &crate::parser::port::PORT,
+                $($(ParserClass::$class => &$module::$port,)+)*
+            }
+        }
+    };
+}
+
+classes! {
+    athena: AthenaTrino => ATHENA_TRINO, Athena => ATHENA;
+    base: Base => PORT;
+    bigquery: BigQuery => PORT;
+    clickhouse: ClickHouse => PORT;
+    databricks: Databricks => PORT;
+    dax: DAX => PORT;
+    doris: Doris => PORT;
+    dremio: Dremio => PORT;
+    drill: Drill => PORT;
+    druid: Druid => PORT;
+    duckdb: DuckDB => PORT;
+    dune: Dune => PORT;
+    exasol: Exasol => PORT;
+    fabric: Fabric => PORT;
+    hive: Hive => PORT;
+    materialize: Materialize => PORT;
+    mysql: MySQL => PORT;
+    oracle: Oracle => PORT;
+    postgres: Postgres => PORT;
+    presto: Presto => PORT;
+    prql: PRQL => PORT;
+    redshift: Redshift => PORT;
+    risingwave: RisingWave => PORT;
+    singlestore: SingleStore => PORT;
+    snowflake: Snowflake => PORT;
+    solr: Solr => PORT;
+    spark: Spark => PORT;
+    spark2: Spark2 => PORT;
+    sqlite: SQLite => PORT;
+    starrocks: StarRocks => PORT;
+    tableau: Tableau => PORT;
+    teradata: Teradata => PORT;
+    trino: Trino => PORT;
+    tsql: TSQL => PORT;
+}

@@ -5,11 +5,13 @@
 //! between arenas, and frees what becomes unreachable. As in Python, a node may be
 //! referenced from several parents while its own `parent` names only the last one that linked it.
 
+mod builders;
 mod core;
 mod handle;
 #[rustfmt::skip]
 mod kinds;
 mod repr;
+pub(crate) use repr::str_repr;
 mod walk;
 
 use std::borrow::{Borrow, Cow};
@@ -275,6 +277,12 @@ impl DType {
     /// Member value; differs from the name only for `USER-DEFINED`.
     pub fn value(self) -> &'static str {
         DTYPES[self as usize].2
+    }
+
+    /// `DType[name]`.
+    pub fn from_name(name: &str) -> Option<DType> {
+        let entry = DTYPES.iter().find(|(_, member, _)| *member == name);
+        entry.map(|(dtype, _, _)| *dtype)
     }
 
     /// `DType(value)`.

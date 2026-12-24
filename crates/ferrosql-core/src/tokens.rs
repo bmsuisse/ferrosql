@@ -14,7 +14,7 @@ macro_rules! token_types {
 }
 
 token_types! {
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[repr(u16)]
 #[expect(non_camel_case_types, reason = "names match sqlglot")]
 pub enum TokenType {

@@ -1,0 +1,839 @@
+//! Statements, SELECT, CTEs and set operations.
+
+use super::query::TableArgs;
+use super::{Parser, Res};
+use crate::ast::{Kind, NodeId, Value};
+use crate::parsers::{Key, Table};
+use crate::tokens::TokenType;
+
+hooks! { statement;
+    parse_statement => parse_statement_base() -> Res;
+    parse_cte => parse_cte_base() -> Res;
+    parse_projections => parse_projections_base() -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)>;
+    parse_wrapped_select => parse_wrapped_select_base(table: bool) -> Res;
+    parse_table_alias => parse_table_alias_base(alias_tokens: Option<crate::dialects::TokenSet>) -> Res;
+}
+
+/// `QUERY_MODIFIERS`.
+// py: expressions/core.py::QUERY_MODIFIERS
+const QUERY_MODIFIERS: [&str; 22] = [
+    "laterals",
+    "joins",
+    "connect",
+    "pivots",
+    "prewhere",
+    "where",
+    "group",
+    "having",
+    "qualify",
+    "windows",
+    "distribute",
+    "sort",
+    "cluster",
+    "order",
+    "limit",
+    "offset",
+    "locks",
+    "sample",
+    "settings",
+    "format",
+    "options",
+    "for_",
+];
+
+/// The keyword arguments of `_parse_select`.
+#[derive(Clone, Copy, Debug)]
+pub struct SelectArgs {
+    pub nested: bool,
+    pub table: bool,
+    pub parse_subquery_alias: bool,
+    pub parse_set_operation: bool,
+    pub consume_pipe: bool,
+}
+
+impl Default for SelectArgs {
+    fn default() -> Self {
+        Self {
+            nested: false,
+            table: false,
+            parse_subquery_alias: true,
+            parse_set_operation: true,
+            consume_pipe: true,
+        }
+    }
+}
+
+impl Parser {
+    // py: parser.py::Parser._parse_statement
+    pub fn parse_statement_base(&mut self) -> Res {
+        if !self.has_curr() {
+            return Ok(None);
+        }
+        let token_type = self.curr_type();
+        let entry = self
+            .class
+            .entry(|flags| flags.statement_parsers, &token_type);
+        if let Some(parse) = self.parser_entry(entry, Table::Statement, Key::Token(token_type))? {
+            self.advance();
+            let comments = self.prev_comments.clone();
+            let statement = parse(self)?;
+            if let Some(statement) = statement {
+                self.ast.add_comments(statement, &comments, true);
+            }
+            return Ok(statement);
+        }
+        if self
+            .dialect
+            .tokenizer_config()?
+            .commands
+            .contains(&token_type)
+        {
+            self.advance();
+            return self.parse_command().map(Some);
+        }
+        if self.match_text_seq(&["WHILE"]) {
+            return Err(crate::not_ported("parser.py::Parser._parse_whileblock"));
+        }
+        if self.is_table_query() {
+            return self.parse_select(SelectArgs::default());
+        }
+        let expression = self.parse_expression()?;
+        let expression = match expression {
+            Some(expression) => self.parse_set_operations(Some(expression))?,
+            None => self.parse_select(SelectArgs::default())?,
+        };
+        if self.peek(TokenType::PIPE_GT)
+            && expression.is_some_and(|e| self.ast.is(e, Kind::Subquery))
+        {
+            return Err(crate::not_ported(
+                "parser.py::Parser._parse_pipe_syntax_query",
+            ));
+        }
+        self.parse_query_modifiers(expression)
+    }
+
+    // py: parser.py::Parser._parse_command
+    pub fn parse_command(&mut self) -> Res<NodeId> {
+        let comments = self.prev_comments.clone();
+        let this = self.prev_upper();
+        let expression = self.parse_string()?;
+        let id = self.ast.create(
+            Kind::Command,
+            [("this", this.into()), ("expression", expression.into())],
+        );
+        self.finish(id, comments)
+    }
+
+    // py: parser.py::Parser._parse_projections
+    pub fn parse_projections_base(&mut self) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> {
+        Ok((self.parse_expressions()?, None))
+    }
+
+    // py: parser.py::Parser._parse_wrapped_select
+    pub fn parse_wrapped_select_base(&mut self, table: bool) -> Res {
+        if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
+            return Err(crate::not_ported(
+                "parser.py::Parser._parse_simplified_pivot",
+            ));
+        }
+        // Support parentheses for duckdb FROM-first syntax
+        let mut this = if table && !self.peek(TokenType::FROM) && !self.is_table_query() {
+            self.parse_table(TableArgs {
+                consume_pipe: true,
+                ..Default::default()
+            })?
+        } else {
+            self.parse_select(SelectArgs {
+                nested: true,
+                parse_set_operation: false,
+                ..Default::default()
+            })?
+        };
+        // Transform exp.Values into a exp.Table to pass through parse_query_modifiers
+        // in case a modifier (e.g. join) is following
+        if let Some(values) = this
+            && table
+            && self.ast.is(values, Kind::Values)
+            && !self.ast.alias(values).is_empty()
+            && let Some(alias) = self.ast.child(values, "alias")
+        {
+            self.ast.pop(alias);
+            this = Some(self.ast.create(
+                Kind::Table,
+                [("this", values.into()), ("alias", alias.into())],
+            ));
+        }
+        if let Some(relation) = this
+            && table
+            && !self.has_arg(relation, "joins")
+        {
+            this = Some(self.parse_table_joins(relation, None)?);
+        }
+        let this = self.parse_set_operations(this)?;
+        self.parse_query_modifiers(this)
+    }
+
+    /// `name in node.arg_types`.
+    pub(crate) fn has_arg(&self, id: NodeId, name: &str) -> bool {
+        self.ast[id]
+            .kind
+            .info()
+            .arg_types
+            .iter()
+            .any(|(key, _)| *key == name)
+    }
+
+    // py: parser.py::Parser._parse_select
+    pub fn parse_select(&mut self, args: SelectArgs) -> Res {
+        let query = self.nested(|parser| parser.parse_select_query(args))?;
+        if args.consume_pipe
+            && self.peek(TokenType::PIPE_GT)
+            && query.is_some_and(|query| self.ast.is(query, Kind::Query))
+        {
+            return Err(crate::not_ported(
+                "parser.py::Parser._parse_pipe_syntax_query",
+            ));
+        }
+        Ok(query)
+    }
+
+    // py: parser.py::Parser._parse_select_query
+    pub fn parse_select_query(&mut self, args: SelectArgs) -> Res {
+        if let Some(cte) = self.parse_with(false)? {
+            let Some(mut this) = self.parse_statement()? else {
+                self.raise_error("Failed to parse any statement following CTE")?;
+                return Ok(Some(cte));
+            };
+            while self.ast.is(this, Kind::Subquery)
+                && self.is_wrapper(this)
+                && let Some(inner) = self.ast.child(this, "this")
+            {
+                this = inner;
+            }
+            if self.has_arg(this, "with_") {
+                if let Some(inner) = self.ast.child(this, "with_") {
+                    let mut expressions = self.ast.expressions(cte).to_vec();
+                    expressions.extend_from_slice(self.ast.expressions(inner));
+                    self.ast.set(cte, "expressions", Value::List(expressions));
+                    if self.ast.get(inner, "recursive").truthy() {
+                        self.ast.set(cte, "recursive", true);
+                    }
+                }
+                self.ast.set(this, "with_", cte);
+            } else {
+                let key = self.ast[this].kind.info().key;
+                self.raise_error(&format!("{key} does not support CTE"))?;
+                this = cte;
+            }
+            return Ok(Some(this));
+        }
+
+        // duckdb supports leading with FROM x
+        let mut from = if self.peek(TokenType::FROM) {
+            self.parse_from(true, false, true)?
+        } else {
+            None
+        };
+        let mut laterals = Vec::new();
+        if from.is_some() {
+            while let Some(lateral) = self.parse_lateral()? {
+                laterals.push(lateral);
+            }
+        }
+
+        // Hive supports multi-table inserts: FROM x INSERT ... SELECT ... [INSERT ... SELECT ...]
+        if let Some(from) = from
+            && self.peek(TokenType::INSERT)
+        {
+            let source = self.ast.child(from, "this");
+            if let Some(source) = source {
+                let laterals = (!laterals.is_empty()).then(|| std::mem::take(&mut laterals));
+                self.ast.set(source, "laterals", laterals);
+            }
+            let mut inserts = Vec::new();
+            while self.peek(TokenType::INSERT) {
+                inserts.extend(self.parse_statement()?);
+            }
+            let comments = self.ast[from].comments.clone();
+            let id = self.ast.create(
+                Kind::MultitableInserts,
+                [("expressions", inserts.into()), ("source", source.into())],
+            );
+            return self.finish(id, comments).map(Some);
+        }
+
+        let this = if self.match_(TokenType::SELECT) {
+            let comments = self.prev_comments.clone();
+            let hint = self.parse_hint()?;
+            let (all, mut matched_distinct) =
+                if self.has_next() && self.next_type() != TokenType::DOT {
+                    let all = self.match_(TokenType::ALL);
+                    let flags = self.flags;
+                    (all, self.match_set(&flags.distinct_tokens))
+                } else {
+                    (false, false)
+                };
+            let kind = (self.match_(TokenType::ALIAS) && self.match_texts(&["STRUCT", "VALUE"]))
+                .then(|| self.prev_upper());
+            let mut distinct = self.parse_select_distinct(matched_distinct)?;
+
+            let mut operation_modifiers = Vec::new();
+            let flags = self.flags;
+            while self.has_curr() && self.match_texts(flags.operation_modifiers) {
+                let name = self.prev_upper();
+                operation_modifiers.push(self.ast.var(&name));
+            }
+
+            let limit = self.parse_limit(None, true, false)?;
+
+            let mut all = all;
+            // Some dialects (e.g. Redshift, T-SQL) allow SELECT TOP N DISTINCT ...
+            if limit.is_some() && !matched_distinct && !all {
+                matched_distinct = self.match_set(&flags.distinct_tokens);
+                if matched_distinct {
+                    distinct = self.parse_select_distinct(true)?;
+                } else {
+                    all = self.match_(TokenType::ALL);
+                }
+            }
+
+            if all && distinct.is_some() {
+                self.raise_error("Cannot specify both ALL and DISTINCT after SELECT")?;
+            }
+
+            let (projections, exclude) = self.parse_projections()?;
+
+            let this = self.expression(
+                Kind::Select,
+                [
+                    ("kind", kind.into()),
+                    ("hint", hint.into()),
+                    ("distinct", distinct.into()),
+                    ("expressions", projections.into()),
+                    ("limit", limit.into()),
+                    ("exclude", exclude.into()),
+                    (
+                        "operation_modifiers",
+                        (!operation_modifiers.is_empty())
+                            .then_some(operation_modifiers)
+                            .into(),
+                    ),
+                ],
+            )?;
+            self.ast[this].comments = comments;
+
+            if let Some(into) = self.parse_into_clause()? {
+                self.ast.set(this, "into", into);
+            }
+            if from.is_none() {
+                from = self.parse_from(false, false, false)?;
+            }
+            if let Some(from) = from {
+                self.ast.set(this, "from_", from);
+            }
+            self.parse_query_modifiers(Some(this))?
+        } else if !args.table && self.is_table_query() {
+            self.advance();
+            let comments = self.prev_comments.clone();
+            let only = self.match_(TokenType::ONLY);
+            let relation = self.parse_wrapped(true, |parser| parser.parse_table_parts_default())?;
+            if only && let Some(relation) = relation {
+                self.ast.set(relation, "only", true);
+            }
+            self.match_(TokenType::STAR);
+            let star = self.ast.create(Kind::Star, []);
+            let from = self.ast.create(Kind::From, [("this", relation.into())]);
+            let id = self.ast.create(
+                Kind::Select,
+                [("expressions", vec![star].into()), ("from_", from.into())],
+            );
+            let this = self.finish(id, comments)?;
+            self.parse_query_modifiers(Some(this))?
+        } else if (args.table || args.nested) && self.match_(TokenType::L_PAREN) {
+            let comments = self.prev_comments.clone();
+            let this = self.parse_wrapped_select(args.table)?;
+            if let Some(this) = this {
+                self.ast.add_comments(this, &comments, true);
+            }
+            // We return early here so that the UNION isn't attached to the subquery by the
+            // following call to _parse_set_operations, but instead becomes the parent node
+            self.match_r_paren(None)?;
+            return self.parse_subquery(this, args.parse_subquery_alias);
+        } else if self.peek(TokenType::VALUES) {
+            self.parse_derived_table_values(false)?
+        } else if let Some(from) = from {
+            let star = self.ast.create(Kind::Star, []);
+            let select = self
+                .ast
+                .create(Kind::Select, [("expressions", vec![star].into())]);
+            if let Some(source) = self.ast.child(from, "this") {
+                let from = self.ast.create(Kind::From, [("this", source.into())]);
+                self.ast.set(select, "from_", from);
+            }
+            self.parse_query_modifiers(Some(select))?
+        } else if self.match_(TokenType::SUMMARIZE) {
+            let table = self.match_(TokenType::TABLE);
+            let mut this = self.parse_select(SelectArgs::default())?;
+            if this.is_none() {
+                this = self.parse_string()?;
+            }
+            if this.is_none() {
+                this = self.parse_table(TableArgs::default())?;
+            }
+            return self
+                .expression(
+                    Kind::Summarize,
+                    [("this", this.into()), ("table", table.into())],
+                )
+                .map(Some);
+        } else if self.match_(TokenType::DESCRIBE) {
+            return Err(crate::not_ported("parser.py::Parser._parse_describe"));
+        } else {
+            None
+        };
+
+        if !laterals.is_empty()
+            && let Some(this) = this
+            && self.ast.is(this, Kind::Select)
+        {
+            let mut all: Vec<Value> = laterals.into_iter().map(Value::Node).collect();
+            all.extend_from_slice(self.ast.get(this, "laterals").items());
+            self.ast.set(this, "laterals", Value::List(all));
+        }
+
+        if args.parse_set_operation {
+            self.parse_set_operations(this)
+        } else {
+            Ok(this)
+        }
+    }
+
+    /// The `DISTINCT [ON (...)]` of `_parse_select_query`.
+    fn parse_select_distinct(&mut self, matched: bool) -> Res {
+        if !matched {
+            return Ok(None);
+        }
+        let on = if self.match_(TokenType::ON) {
+            self.parse_value(false)?
+        } else {
+            None
+        };
+        self.expression(Kind::Distinct, [("on", on.into())])
+            .map(Some)
+    }
+
+    /// `Subquery.is_wrapper`.
+    fn is_wrapper(&self, id: NodeId) -> bool {
+        self.ast[id]
+            .args
+            .iter()
+            .all(|(key, value)| key == "this" || value.is_none())
+    }
+
+    // py: parser.py::Parser._parse_with
+    pub fn parse_with(&mut self, skip_with_token: bool) -> Res {
+        if !skip_with_token && !self.match_(TokenType::WITH) {
+            return Ok(None);
+        }
+        let comments = self.prev_comments.clone();
+        let mut recursive = self.match_(TokenType::RECURSIVE);
+        let mut last_comments: Vec<String> = Vec::new();
+        let mut expressions = Vec::new();
+        let mut udfs = Vec::new();
+        loop {
+            if let Some(cte) = self.parse_cte()? {
+                if self.ast.is(cte, Kind::FunctionSpecification) {
+                    udfs.push(cte);
+                } else {
+                    expressions.push(cte);
+                }
+                if !last_comments.is_empty() {
+                    self.ast.add_comments(cte, &last_comments, false);
+                }
+            }
+            if !self.match_(TokenType::COMMA) && !self.match_(TokenType::WITH) {
+                break;
+            }
+            self.match_(TokenType::WITH);
+            recursive = self.match_(TokenType::RECURSIVE) || recursive;
+            last_comments = self.prev_comments.clone();
+        }
+        let search = self.parse_recursive_with_search()?;
+        // A SEARCH clause can be followed by a CYCLE clause
+        let cycle = match search {
+            Some(search)
+                if self.ast.text(search, "kind") != "CYCLE" && self.peek_text_seq(&["CYCLE"]) =>
+            {
+                self.parse_recursive_with_search()?
+            }
+            _ => None,
+        };
+        let id = self.ast.create(
+            Kind::With,
+            [
+                ("expressions", expressions.into()),
+                ("recursive", recursive.then_some(true).into()),
+                ("search", search.into()),
+                ("cycle", cycle.into()),
+                ("udfs", (!udfs.is_empty()).then_some(udfs).into()),
+            ],
+        );
+        self.finish(id, comments).map(Some)
+    }
+
+    // py: parser.py::Parser._parse_recursive_with_search
+    fn parse_recursive_with_search(&mut self) -> Res {
+        self.match_text_seq(&["SEARCH"]);
+        let flags = self.flags;
+        if !self.match_texts(flags.recursive_cte_search_kind) {
+            return Ok(None);
+        }
+        let kind = self.prev_upper();
+        self.match_text_seq(&["FIRST", "BY"]);
+        let this = self.parse_id_var_default()?;
+        let expression = match self.match_text_seq(&["SET"]) {
+            true => Value::from(self.parse_id_var_default()?),
+            false => false.into(),
+        };
+        let to = match self.match_text_seq(&["TO"]) {
+            true => Value::from(self.parse_bitwise()?),
+            false => false.into(),
+        };
+        let default = match self.match_(TokenType::DEFAULT) {
+            true => Value::from(self.parse_bitwise()?),
+            false => false.into(),
+        };
+        let using = match self.match_text_seq(&["USING"]) {
+            true => Value::from(self.parse_id_var_default()?),
+            false => false.into(),
+        };
+        self.expression(
+            Kind::RecursiveWithSearch,
+            [
+                ("kind", kind.into()),
+                ("this", this.into()),
+                ("expression", expression),
+                ("to", to),
+                ("default", default),
+                ("using", using),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_cte
+    pub fn parse_cte_base(&mut self) -> Res {
+        let index = self.index;
+        let flags = self.flags;
+        let alias = self.parse_table_alias(Some(flags.id_var_tokens))?;
+        if !alias.is_some_and(|alias| self.ast.this(alias).truthy()) {
+            self.raise_error("Expected CTE to have alias")?;
+        }
+        let key_expressions = if self.match_text_seq(&["USING", "KEY"]) {
+            Some(self.parse_wrapped_id_vars(false)?)
+        } else {
+            None
+        };
+        if !self.match_(TokenType::ALIAS) && !flags.optional_alias_token_cte {
+            self.retreat(index);
+            return Ok(None);
+        }
+        let comments = self.prev_comments.clone();
+        let materialized = if self.match_text_seq(&["NOT", "MATERIALIZED"]) {
+            Some(false)
+        } else {
+            self.match_text_seq(&["MATERIALIZED"]).then_some(true)
+        };
+        let this = self.parse_wrapped(false, |parser| parser.parse_statement())?;
+        let id = self.ast.create(
+            Kind::CTE,
+            [
+                ("this", this.into()),
+                ("alias", alias.into()),
+                ("materialized", materialized.into()),
+                ("key_expressions", key_expressions.into()),
+            ],
+        );
+        let cte = self.finish(id, comments)?;
+        if let Some(values) = self.ast.child(cte, "this")
+            && self.ast.is(values, Kind::Values)
+        {
+            let select = self.values_to_select(values);
+            self.ast.set(cte, "this", select);
+        }
+        Ok(Some(cte))
+    }
+
+    // py: parser.py::Parser._values_to_select
+    pub(crate) fn values_to_select(&mut self, values: NodeId) -> NodeId {
+        let star = self.ast.create(Kind::Star, []);
+        let select = self
+            .ast
+            .create(Kind::Select, [("expressions", vec![star].into())]);
+        for key in QUERY_MODIFIERS {
+            let modifier = self.ast.get(values, key).clone();
+            if modifier.truthy() {
+                self.ast.set(values, key, Value::None);
+                self.ast.set(select, key, modifier);
+            }
+        }
+        // Both `alias_` and `from_` copy
+        let mut source = self.ast.copy(values);
+        if self.ast.alias(values).is_empty() {
+            let name = self.ast.to_identifier("_values", None);
+            let alias = self.ast.create(Kind::TableAlias, [("this", name.into())]);
+            self.ast.set(source, "alias", alias);
+            source = self.ast.copy(source);
+        }
+        let from = self.ast.create(Kind::From, [("this", source.into())]);
+        self.ast.set(select, "from_", from);
+        select
+    }
+
+    // py: parser.py::Parser._parse_table_alias
+    pub fn parse_table_alias_base(
+        &mut self,
+        alias_tokens: Option<crate::dialects::TokenSet>,
+    ) -> Res {
+        // In some dialects, LIMIT and OFFSET can act as both identifiers and keywords (clauses)
+        // so this section tries to parse the clause version and if it fails, it treats the token
+        // as an identifier (alias)
+        if self.can_parse_limit_or_offset()? {
+            return Ok(None);
+        }
+        // START is never treated as an implicit alias when followed by WITH
+        if self.curr_upper() == "START" && self.next_token().text.to_uppercase() == "WITH" {
+            return Ok(None);
+        }
+        if self.can_parse_insert() {
+            return Ok(None);
+        }
+        let any_token = self.match_(TokenType::ALIAS);
+        let tokens = alias_tokens.unwrap_or(self.flags.table_alias_tokens);
+        let mut alias = self.parse_id_var(any_token, Some(tokens))?;
+        if alias.is_none() {
+            alias = self.parse_string_as_identifier();
+        }
+        let index = self.index;
+        let mut columns = None;
+        if self.match_(TokenType::L_PAREN) {
+            let parsed = self.parse_csv(|parser| parser.parse_function_parameter())?;
+            if parsed.is_empty() {
+                self.retreat(index);
+            } else {
+                self.match_r_paren(None)?;
+            }
+            columns = Some(parsed);
+        }
+        if alias.is_none() && columns.as_ref().is_none_or(Vec::is_empty) {
+            return Ok(None);
+        }
+        let table_alias = self.expression(
+            Kind::TableAlias,
+            [("this", alias.into()), ("columns", columns.into())],
+        )?;
+        // We bubble up comments from the Identifier to the TableAlias
+        if let Some(alias) = alias
+            && self.ast.is(alias, Kind::Identifier)
+        {
+            let comments = self.ast.pop_comments(alias);
+            self.ast.add_comments(table_alias, &comments, false);
+        }
+        Ok(Some(table_alias))
+    }
+
+    // py: parser.py::Parser._parse_subquery
+    pub fn parse_subquery(&mut self, this: Option<NodeId>, parse_alias: bool) -> Res {
+        let Some(this) = this else {
+            return Ok(None);
+        };
+        let pivots = self.parse_pivots()?;
+        let alias = match parse_alias {
+            true => self.parse_table_alias(None)?,
+            false => None,
+        };
+        let sample = self.parse_table_sample(false)?;
+        self.expression(
+            Kind::Subquery,
+            [
+                ("this", this.into()),
+                ("pivots", pivots.into()),
+                ("alias", alias.into()),
+                ("sample", sample.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser.parse_set_operation
+    pub fn parse_set_operation(
+        &mut self,
+        this: Option<NodeId>,
+        consume_pipe: bool,
+        intersect_only: bool,
+    ) -> Res {
+        let start = self.index;
+        let (_, side, kind) = self.parse_join_parts();
+        let side = side.map(|token| token.text);
+        let mut kind = kind.map(|token| token.text);
+        let flags = self.flags;
+        if !self.match_set(&flags.set_operations)
+            || (intersect_only && self.prev_type() != TokenType::INTERSECT)
+        {
+            self.retreat(start);
+            return Ok(None);
+        }
+        let operation = match self.prev_type() {
+            TokenType::UNION => Kind::Union,
+            TokenType::EXCEPT => Kind::Except,
+            _ => Kind::Intersect,
+        };
+        let comments = self.prev().comments.clone();
+        let distinct = if self.match_(TokenType::DISTINCT) {
+            Some(true)
+        } else if self.match_(TokenType::ALL) {
+            Some(false)
+        } else {
+            let distinct = self
+                .dialect
+                .set_op_distinct_by_default
+                .iter()
+                .find(|(kind, _)| *kind == operation)
+                .and_then(|(_, distinct)| *distinct);
+            if distinct.is_none() {
+                let name = operation.info().name;
+                self.raise_error(&format!("Expected DISTINCT or ALL for {name}"))?;
+            }
+            distinct
+        };
+        let mut by_name = (self.match_text_seq(&["BY", "NAME"])
+            || self.match_text_seq(&["STRICT", "CORRESPONDING"]))
+        .then_some(true);
+        if self.match_text_seq(&["CORRESPONDING"]) {
+            by_name = Some(true);
+            if side.is_none() && kind.is_none() {
+                kind = Some("INNER".to_owned());
+            }
+        }
+        let mut on = None;
+        if by_name.is_some() && self.match_texts(&["ON", "BY"]) {
+            on = Some(self.parse_wrapped_csv(false, |parser| parser.parse_column())?);
+        }
+        let mut expression = self.parse_select(SelectArgs {
+            nested: true,
+            parse_set_operation: false,
+            consume_pipe,
+            ..Default::default()
+        })?;
+        let mut this = this;
+        for operand in [&mut this, &mut expression] {
+            if let Some(values) = *operand
+                && self.ast.is(values, Kind::Values)
+            {
+                *operand = Some(self.values_to_select(values));
+            }
+        }
+        for operand in [this, expression].into_iter().flatten() {
+            if self.ast.is(operand, Kind::Subquery) {
+                let values = self.ast.unnest(operand);
+                if self.ast.is(values, Kind::Values)
+                    && let Some(wrapper) = self.ast[values].parent
+                {
+                    let select = self.values_to_select(values);
+                    self.ast.set(wrapper, "this", select);
+                }
+            }
+        }
+        if let Some(alias) = this
+            && self.ast.is(alias, Kind::Alias)
+            && let Some(subquery) = self.ast.child(alias, "this")
+            && self.ast.is(subquery, Kind::Subquery)
+        {
+            let name = self.ast.get(alias, "alias").clone();
+            let table_alias = self.ast.create(Kind::TableAlias, [("this", name)]);
+            self.ast.set(subquery, "alias", table_alias);
+            let comments = self.ast.pop_comments(alias);
+            self.ast.add_comments(subquery, &comments, false);
+            this = Some(subquery);
+        }
+        let id = self.ast.create(
+            operation,
+            [
+                ("this", this.into()),
+                ("distinct", distinct.into()),
+                ("by_name", by_name.into()),
+                ("expression", expression.into()),
+                ("side", side.into()),
+                ("kind", kind.into()),
+                ("on", on.into()),
+            ],
+        );
+        self.finish(id, comments).map(Some)
+    }
+
+    // py: parser.py::Parser._parse_set_operations
+    pub fn parse_set_operations(&mut self, this: Option<NodeId>) -> Res {
+        let intersect_binds_tighter = self.dialect.intersect_binds_tighter_than_union_and_except;
+        let mut this = this;
+        let mut last_setop = None;
+        while let Some(operand) = this {
+            let Some(setop) = self.parse_set_operation(Some(operand), false, false)? else {
+                break;
+            };
+            last_setop = Some(setop);
+            let is_intersect = self.ast.is(setop, Kind::Intersect);
+            if is_intersect
+                && !intersect_binds_tighter
+                && let Some(left) = self.ast.child(setop, "this")
+                && self.ast.is_any(left, &[Kind::Union, Kind::Except])
+            {
+                let subquery = self.ast.subquery(left, None);
+                self.ast.set(setop, "this", subquery);
+            } else if !is_intersect && intersect_binds_tighter {
+                let start = self.ast.child(setop, "expression");
+                let mut operand = start;
+                while let Some(intersect) = self.parse_set_operation(operand, false, true)? {
+                    last_setop = Some(intersect);
+                    operand = Some(intersect);
+                }
+                if operand != start
+                    && let Some(operand) = operand
+                {
+                    let subquery = self.ast.subquery(operand, None);
+                    self.ast.set(setop, "expression", subquery);
+                }
+            }
+            this = Some(setop);
+        }
+
+        if let Some(root) = this
+            && self.ast.is(root, Kind::SetOperation)
+            && self.flags.modifiers_attached_to_set_op
+        {
+            let expression = last_setop.and_then(|last| self.ast.child(last, "expression"));
+            if let Some(expression) = expression {
+                let flags = self.flags;
+                for arg in flags.set_op_modifiers {
+                    let Some(value) = self.ast.child(expression, arg) else {
+                        continue;
+                    };
+                    if !(*arg == "limit" && self.ast[value].meta.get("top").truthy()) {
+                        self.ast.set(expression, arg, Value::None);
+                        self.ast.set(root, arg, value);
+                    }
+                }
+            }
+            if self.peek_query_modifier() {
+                this = self.parse_query_modifiers(this)?;
+            }
+        }
+        Ok(this)
+    }
+
+    /// `_curr.token_type in QUERY_MODIFIER_PARSERS`.
+    pub(crate) fn peek_query_modifier(&self) -> bool {
+        self.class
+            .entry(|flags| flags.query_modifier_parsers, &self.curr_type())
+            .is_some()
+    }
+}

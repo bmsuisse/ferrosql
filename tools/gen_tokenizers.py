@@ -8,7 +8,7 @@ import sys
 sys.dont_write_bytecode = True
 ref, out = sys.argv[1], sys.argv[2]
 sys.path.insert(0, ref)
-from sqlglot.dialects import Dialects  # noqa: E402
+from sqlglot.dialects import DIALECTS  # noqa: E402
 from sqlglot.dialects.athena import _TrinoTokenizer  # noqa: E402
 from sqlglot.dialects.dialect import Dialect  # noqa: E402
 from sqlglot.tokens import Tokenizer  # noqa: E402
@@ -126,7 +126,7 @@ def body(k, d):
     return lines
 
 
-names = sorted({d.value for d in Dialects if d.value})
+names = sorted(name.lower() for name in DIALECTS)
 entries = {}  # function name -> (match patterns, lines)
 tables = {"tokenizer_config": {}, "jsonpath_tokenizer_config": {}}
 var_tokens, wildcard = {}, []

@@ -69,7 +69,7 @@ impl Ast {
 }
 
 /// `repr(str)`.
-fn str_repr(text: &str) -> String {
+pub(crate) fn str_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

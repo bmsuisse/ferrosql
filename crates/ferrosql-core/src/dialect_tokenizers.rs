@@ -1751,6 +1751,124 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
         }
+        "singlestore" => {
+            c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
+            c.identifiers = vec![("`".into(), "`".into())];
+            c.bit_strings = vec![
+                ("b'".into(), "'".into()),
+                ("B'".into(), "'".into()),
+                ("0b".into(), "".into()),
+            ];
+            c.byte_strings = vec![("e'".into(), "'".into()), ("E'".into(), "'".into())];
+            c.hex_strings = vec![
+                ("x'".into(), "'".into()),
+                ("X'".into(), "'".into()),
+                ("0x".into(), "".into()),
+            ];
+            c.string_escapes = vec!["'".into(), "\u{22}".into(), "\u{5c}".into()];
+            c.byte_string_escapes = vec!["'".into(), "\u{22}".into(), "\u{5c}".into()];
+            c.comments = vec![
+                ("--".into(), None),
+                ("#".into(), None),
+                ("/*".into(), Some("*/".into())),
+            ];
+            c.commands = vec![T::COMMAND, T::EXECUTE, T::FETCH, T::RENAME, T::REPLACE];
+            c.drop_unknown_escapes = true;
+            c.nested_comments = false;
+            c.dash_comment_requires_boundary = true;
+            c.comments_terminate_at_newline_only = true;
+            c.identifiers_can_start_with_digit = true;
+            c.keywords.extend([
+                ("<=>".into(), T::NULLSAFE_EQ),
+                ("BLOB".into(), T::BLOB),
+                ("EXPLAIN".into(), T::DESCRIBE),
+                ("CHARSET".into(), T::CHARACTER_SET),
+                ("DISTINCTROW".into(), T::DISTINCT),
+                ("FORCE".into(), T::FORCE),
+                ("IGNORE".into(), T::IGNORE),
+                ("KEY".into(), T::KEY),
+                ("LOCK TABLES".into(), T::COMMAND),
+                ("MEMBER OF".into(), T::MEMBER_OF),
+                ("MOD".into(), T::MOD),
+                ("SEPARATOR".into(), T::SEPARATOR),
+                ("SERIAL".into(), T::SERIAL),
+                ("SIGNED".into(), T::BIGINT),
+                ("SIGNED INTEGER".into(), T::BIGINT),
+                ("START".into(), T::BEGIN),
+                ("UNLOCK TABLES".into(), T::COMMAND),
+                ("UNSIGNED".into(), T::UBIGINT),
+                ("UNSIGNED INTEGER".into(), T::UBIGINT),
+                ("YEAR".into(), T::YEAR),
+                ("_ARMSCII8".into(), T::INTRODUCER),
+                ("_ASCII".into(), T::INTRODUCER),
+                ("_BIG5".into(), T::INTRODUCER),
+                ("_BINARY".into(), T::INTRODUCER),
+                ("_CP1250".into(), T::INTRODUCER),
+                ("_CP1251".into(), T::INTRODUCER),
+                ("_CP1256".into(), T::INTRODUCER),
+                ("_CP1257".into(), T::INTRODUCER),
+                ("_CP850".into(), T::INTRODUCER),
+                ("_CP852".into(), T::INTRODUCER),
+                ("_CP866".into(), T::INTRODUCER),
+                ("_CP932".into(), T::INTRODUCER),
+                ("_DEC8".into(), T::INTRODUCER),
+                ("_EUCJPMS".into(), T::INTRODUCER),
+                ("_EUCKR".into(), T::INTRODUCER),
+                ("_GB18030".into(), T::INTRODUCER),
+                ("_GB2312".into(), T::INTRODUCER),
+                ("_GBK".into(), T::INTRODUCER),
+                ("_GEOSTD8".into(), T::INTRODUCER),
+                ("_GREEK".into(), T::INTRODUCER),
+                ("_HEBREW".into(), T::INTRODUCER),
+                ("_HP8".into(), T::INTRODUCER),
+                ("_KEYBCS2".into(), T::INTRODUCER),
+                ("_KOI8R".into(), T::INTRODUCER),
+                ("_KOI8U".into(), T::INTRODUCER),
+                ("_LATIN1".into(), T::INTRODUCER),
+                ("_LATIN2".into(), T::INTRODUCER),
+                ("_LATIN5".into(), T::INTRODUCER),
+                ("_LATIN7".into(), T::INTRODUCER),
+                ("_MACCE".into(), T::INTRODUCER),
+                ("_MACROMAN".into(), T::INTRODUCER),
+                ("_SJIS".into(), T::INTRODUCER),
+                ("_SWE7".into(), T::INTRODUCER),
+                ("_TIS620".into(), T::INTRODUCER),
+                ("_UCS2".into(), T::INTRODUCER),
+                ("_UJIS".into(), T::INTRODUCER),
+                ("_UTF8".into(), T::INTRODUCER),
+                ("_UTF16".into(), T::INTRODUCER),
+                ("_UTF16LE".into(), T::INTRODUCER),
+                ("_UTF32".into(), T::INTRODUCER),
+                ("_UTF8MB3".into(), T::INTRODUCER),
+                ("_UTF8MB4".into(), T::INTRODUCER),
+                ("@@".into(), T::SESSION_PARAMETER),
+                ("BSON".into(), T::JSONB),
+                ("GEOGRAPHYPOINT".into(), T::GEOGRAPHYPOINT),
+                ("UTC_DATE".into(), T::UTC_DATE),
+                ("UTC_TIME".into(), T::UTC_TIME),
+                ("UTC_TIMESTAMP".into(), T::UTC_TIMESTAMP),
+                (":>".into(), T::COLON_GT),
+                ("!:>".into(), T::NCOLON_GT),
+                ("::$".into(), T::DCOLONDOLLAR),
+                ("::%".into(), T::DCOLONPERCENT),
+                ("::?".into(), T::DCOLONQMARK),
+                ("RECORD".into(), T::STRUCT),
+            ]);
+            c.unescaped_sequences.extend([
+                ("\u{5c}a".into(), "a".into()),
+                ("\u{5c}b".into(), "\u{8}".into()),
+                ("\u{5c}f".into(), "f".into()),
+                ("\u{5c}n".into(), "\u{a}".into()),
+                ("\u{5c}r".into(), "\u{d}".into()),
+                ("\u{5c}t".into(), "\u{9}".into()),
+                ("\u{5c}v".into(), "v".into()),
+                ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
+                ("\u{5c}0".into(), "\u{0}".into()),
+                ("\u{5c}Z".into(), "\u{1a}".into()),
+                ("\u{5c}%".into(), "\u{5c}%".into()),
+                ("\u{5c}_".into(), "\u{5c}_".into()),
+            ]);
+        }
         "snowflake" => {
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
             c.raw_strings = vec![("$$".into(), "$$".into())];
@@ -2456,7 +2574,7 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
         }
-        "doris" | "hive" | "mysql" | "spark" | "spark2" | "starrocks" => {
+        "doris" | "hive" | "mysql" | "singlestore" | "spark" | "spark2" | "starrocks" => {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];

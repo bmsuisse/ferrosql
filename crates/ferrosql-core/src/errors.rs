@@ -126,6 +126,10 @@ pub enum SqlglotError {
     Schema(String),
     // py: sqlglot/errors.py::ExecuteError
     Execute(String),
+    /// Python's `ValueError`, which the parser and generator raise.
+    Value(String),
+    /// The Python code at this place has no port yet.
+    NotPorted(String),
 }
 
 impl fmt::Display for SqlglotError {
@@ -134,7 +138,9 @@ impl fmt::Display for SqlglotError {
             SqlglotError::Unsupported(message)
             | SqlglotError::Optimize(message)
             | SqlglotError::Schema(message)
-            | SqlglotError::Execute(message) => f.write_str(message),
+            | SqlglotError::Execute(message)
+            | SqlglotError::Value(message) => f.write_str(message),
+            SqlglotError::NotPorted(place) => write!(f, "not ported: {place}"),
             SqlglotError::Parse(error) => fmt::Display::fmt(error, f),
             SqlglotError::Token(error) => fmt::Display::fmt(error, f),
         }
@@ -142,6 +148,13 @@ impl fmt::Display for SqlglotError {
 }
 
 impl Error for SqlglotError {}
+
+impl SqlglotError {
+    /// `ParseError(message)`, without any detail.
+    pub fn parse(message: String) -> Self {
+        Self::Parse(ParseError::with_errors(&message, Vec::new()))
+    }
+}
 
 impl From<ParseError> for SqlglotError {
     fn from(error: ParseError) -> Self {
