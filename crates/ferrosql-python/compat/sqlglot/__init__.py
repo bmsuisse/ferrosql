@@ -93,6 +93,7 @@ _module(
     ANSI_RESET="\033[0m",
 )
 _module("time", format_time=ferrosql.format_time, subsecond_precision=ferrosql.subsecond_precision)
+_module("anonymize", anonymize=ferrosql.anonymize, render=ferrosql.render)
 _module("tokens", Tokenizer=Tokenizer, TokenType=TokenType)
 
 # The port has one logger for all of sqlglot's modules

@@ -47,7 +47,7 @@ pub fn token_types(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyclass(frozen)]
-struct Token(tokens::Token);
+pub struct Token(pub tokens::Token);
 
 #[pymethods]
 impl Token {

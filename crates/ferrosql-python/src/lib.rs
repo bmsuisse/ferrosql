@@ -13,7 +13,9 @@ mod ferrosql {
     use super::*;
 
     #[pymodule_export]
-    use super::anonymize::{_anonymize, _anonymize_tokens, _render};
+    use super::anonymize::{
+        _anonymize, _anonymize_tokens, _render, public_anonymize, public_render,
+    };
 
     #[pymodule_export]
     use super::errors::highlight_sql;
