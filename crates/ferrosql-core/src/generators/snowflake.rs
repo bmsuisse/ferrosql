@@ -3,6 +3,7 @@
 use super::GeneratorPort;
 use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{DType, Kind, NodeId, Value};
+use crate::dialects::PropertiesLocation;
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
@@ -11,7 +12,15 @@ use crate::not_ported;
 use crate::transforms::{self, preprocess};
 
 pub const PORT: GeneratorPort = GeneratorPort {
-    ported: &["cast_sql", "select_sql"],
+    ported: &[
+        "altercolumn_sql",
+        "arrayagg_sql",
+        "cast_sql",
+        "createable_sql",
+        "describe_sql",
+        "select_sql",
+        "with_properties",
+    ],
     hooks,
     method,
     transform,
@@ -19,11 +28,16 @@ pub const PORT: GeneratorPort = GeneratorPort {
 
 fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.cast_sql = cast;
+    hooks.query.createable_sql = createable;
+    hooks.query.with_properties = with_properties;
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
     let method: SqlFn = match kind {
+        Kind::AlterColumn => altercolumn,
         Kind::AlterSet => alterset,
+        Kind::ArrayAgg => arrayagg,
+        Kind::Describe => describe,
         Kind::ApproxQuantile => approxquantile,
         Kind::Array => array,
         Kind::ArrayDistinct => array_distinct,
@@ -125,6 +139,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             helpers::groupconcat_sql(g, id, options)
         },
         Kind::If => |g, id| helpers::if_sql(g, id, "IFF", "NULL".into()),
+        Kind::RowAccessProperty => rowaccessproperty,
         Kind::InteractiveProperty => |_, _| Ok("INTERACTIVE".to_owned()),
         Kind::JSONArray => json_array,
         Kind::JSONExtractScalar => {
@@ -997,4 +1012,118 @@ fn format_call(g: &mut Generator, id: NodeId) -> Sql {
         return g.func("TO_CHAR", &[value]);
     }
     g.function_fallback_sql(id)
+}
+
+// py: generators/snowflake.py::SnowflakeGenerator.with_properties
+fn with_properties(g: &mut Generator, id: NodeId) -> Sql {
+    let prefix = g.sep("");
+    g.properties(id, &prefix, " ", false)
+}
+
+// py: generators/snowflake.py::SnowflakeGenerator.altercolumn_sql
+fn altercolumn(g: &mut Generator, id: NodeId) -> Sql {
+    let sql = g.altercolumn_sql(id)?;
+    // ALTER is written once for a list of columns
+    Ok(match sql.strip_prefix("ALTER ") {
+        Some(rest) if g.ast[id].index.is_some_and(|index| index > 0) => rest.to_owned(),
+        _ => sql,
+    })
+}
+
+// py: generators/snowflake.py::SnowflakeGenerator.describe_sql
+fn describe(g: &mut Generator, id: NodeId) -> Sql {
+    let mut kind = g.ast.text(id, "kind").to_owned();
+    if kind.is_empty() {
+        kind = "TABLE".to_owned();
+    }
+    if let Some(properties) = g.ast.child(id, "properties") {
+        let options = Expressions {
+            sep: " ",
+            ..Expressions::default()
+        };
+        kind = format!("{} {kind}", g.expressions(properties, options)?);
+    }
+    let this = g.sql_key(id, "this")?;
+    let expressions = g.expressions(id, Expressions::flat("expressions"))?;
+    let expressions = spaced(expressions);
+    Ok(format!("DESCRIBE {kind} {this}{expressions}"))
+}
+
+fn spaced(sql: String) -> String {
+    match sql.is_empty() {
+        true => sql,
+        false => format!(" {sql}"),
+    }
+}
+
+// py: generators/snowflake.py::SnowflakeGenerator.createable_sql
+fn createable(
+    g: &mut Generator,
+    id: NodeId,
+    located: &mut Vec<(PropertiesLocation, NodeId)>,
+) -> Sql {
+    let materialized = g.ast.find(id, &[Kind::MaterializedProperty], true);
+    let grants_kinds = [Kind::CopyGrantsProperty, Kind::IgnoreGrantsProperty];
+    let grants = g.ast.find(id, &grants_kinds, true);
+    let is_view = g.ast.text(id, "kind").eq_ignore_ascii_case("VIEW");
+    // Materialized views take COPY/IGNORE GRANTS before the column list
+    let (true, Some(_), Some(grants), Some(schema)) =
+        (is_view, materialized, grants, g.ast.child(id, "this"))
+    else {
+        return g.createable_sql_base(id, located);
+    };
+    located.retain(|&found| found != (PropertiesLocation::PostSchema, grants));
+    let this_name = g.sql_key(schema, "this")?;
+    let grants = g.sql(grants)?;
+    let mut columns = g.schema_columns_sql(schema)?;
+    if !columns.is_empty() {
+        columns = g.sep(" ") + &columns;
+    }
+    Ok(format!("{this_name}{}{grants}{columns}", g.sep(" ")))
+}
+
+// py: generators/snowflake.py::SnowflakeGenerator.arrayagg_sql
+fn arrayagg(g: &mut Generator, id: NodeId) -> Sql {
+    // ORDER BY moves from ARRAY_AGG to a WITHIN GROUP clause
+    let order = g
+        .ast
+        .child(id, "this")
+        .filter(|&this| g.ast.is(this, Kind::Order));
+    if let Some(order) = order
+        && let Some(inner) = g.ast.child(order, "this")
+    {
+        g.ast.set(order, "this", Value::None);
+        g.ast.set(id, "this", inner);
+    }
+    let sql = g.arrayagg_sql(id)?;
+    let Some(order) = order else {
+        return Ok(sql);
+    };
+    let args = [("this", sql.into()), ("expression", order.into())];
+    let within = g.ast.create(Kind::WithinGroup, args);
+    g.sql(within)
+}
+
+// py: generator.py::Generator.liststage_sql
+pub(crate) fn liststage_sql(g: &mut Generator, id: NodeId) -> Sql {
+    let mut pattern = g.sql_key(id, "pattern")?;
+    if !pattern.is_empty() {
+        pattern = format!(" PATTERN = {pattern}");
+    }
+    let this = g.sql_key(id, "this")?;
+    Ok(format!("LIST {this}{pattern}"))
+}
+
+// py: generator.py::Generator.get_put_sql
+pub(crate) fn get_put_sql(g: &mut Generator, id: NodeId) -> Sql {
+    let properties = match g.ast.child(id, "properties") {
+        Some(properties) => g.properties(properties, " ", " ", false)?,
+        None => String::new(),
+    };
+    let this = g.sql_key(id, "this")?;
+    let target = g.sql_key(id, "target")?;
+    Ok(match g.ast[id].kind {
+        Kind::Put => format!("PUT {this} {target}{properties}"),
+        _ => format!("GET {target} {this}{properties}"),
+    })
 }
