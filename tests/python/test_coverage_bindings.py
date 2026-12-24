@@ -363,7 +363,7 @@ def T(names, x, read="", write=""):
 [T("eliminate_join_marks", s, "oracle") for s in ("SELECT * FROM a, b WHERE a.x = b.y (+)", "SELECT * FROM a, b WHERE (a.x = b.y (+)) AND a.z = 1", "SELECT * FROM a, b, c WHERE a.x = b.y (+) AND a.x = c.y (+)", "SELECT * FROM a, b WHERE a.x (+) = b.y (+)", "SELECT * FROM a, b WHERE a.x (+) = 1 OR a.y = 2", "SELECT * FROM a WHERE a.x (+) = 1", "SELECT * FROM a, b WHERE b.x (+) = 1 AND b.y (+) = a.y", "SELECT * FROM a, b WHERE a.x (+) = b.x", "SELECT * FROM (SELECT 1 FROM a, b WHERE a.x = b.y (+)) AS s WHERE 1", "SELECT * FROM a JOIN b ON 1 WHERE a.x = b.y (+)")]
 [T("any_to_exists", s) for s in ("SELECT 1 FROM t WHERE a > ANY(x) AND b LIKE ANY(y) AND c = ANY(SELECT 1)", "SELECT 1")]
 [T("eliminate_window_clause", s) for s in ("SELECT SUM(a) OVER w, SUM(b) OVER (w ORDER BY c) FROM t WINDOW w AS (PARTITION BY b), v AS (w ROWS UNBOUNDED PRECEDING)", "SELECT SUM(a) OVER v FROM t WINDOW v AS (w), w AS (ORDER BY 1)")]
-[T("inherit_struct_field_names", s, "bigquery") for s in ("SELECT ARRAY(STRUCT(1 AS a, 2 AS b), STRUCT(3, 4), (5, 6), STRUCT(7), (8, 9, 10), STRUCT(11 AS c, 12), 13)", "SELECT ARRAY(STRUCT(1), STRUCT(2))")]
+[T("inherit_struct_field_names", s, "bigquery") for s in ("SELECT ARRAY(STRUCT(1 AS a, 2 AS b), STRUCT(3, 4), (5, 6), STRUCT(7), (8, 9, 10), STRUCT(11 AS c, 12), 13)", "SELECT ARRAY(STRUCT(1), STRUCT(2))", "SELECT ARRAY(STRUCT(1 AS a, 2 AS b), (5, 6), (7, 8, 9))")]
 [T("struct_kv_to_alias unnest_with_offset", x) for x in (e.Struct(expressions=[e.PropertyEQ(this=e.to_identifier("a"), expression=e.Literal.number(1)), e.Literal.number(2)]), e.Struct(expressions=[e.PropertyEQ(this=e.Literal.string("a"), expression=e.Literal.number(1))]))]
 """
 
