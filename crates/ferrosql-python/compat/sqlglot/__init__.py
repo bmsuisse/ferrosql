@@ -126,6 +126,8 @@ for _full in sorted(n for n in sys.modules if n.startswith("ferrosql.")):
 
 # The same for the warning of `optimizer/scope.py`
 ferrosql.optimizer.scope = sys.modules["sqlglot.optimizer.scope"]
+# `qualify` looks its `TypeAnnotator` up there, which tests patch
+sys.modules["ferrosql.optimizer.qualify_columns"] = sys.modules["sqlglot.optimizer.qualify_columns"]
 
 dialects = _module("dialects", **{k: v for k, v in vars(ferrosql.dialects).items() if k[0] != "_"})
 _dialect = _module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,
