@@ -112,6 +112,19 @@ tokenizer, `super()`, and `TRANSFORMS` removals. Named parser and generator meth
 overridable at one place, the `hooks!` macro, which can consult `Overrides` in the dispatching
 method it already generates.
 
+## Edit and check
+
+Debug builds, and `--no-default-features` so that the engine is never built:
+
+```sh
+cargo check -p ferrosql-core                                   # does it compile: under 1s
+cargo run -q -p ferrosql-conformance --no-default-features -- --dialect tsql --failures 10   # 2-6s
+cargo run -q -p ferrosql-conformance --no-default-features     # before handing back: ratchet, ~35s
+```
+
+Times are after a one line parser edit on a loaded 12 core machine, waiting for a build slot not
+counted.
+
 ## Tests and coverage
 
 The proof is at the Python level, with all code in Rust: sqlglot's tests and Python comparisons

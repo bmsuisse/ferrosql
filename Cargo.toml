@@ -1,3 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+
+# The scorer reads and hashes 48k recorded cases: unoptimised, that alone takes ten seconds.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.serde_json]
+opt-level = 3
