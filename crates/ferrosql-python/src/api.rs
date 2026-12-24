@@ -5,12 +5,13 @@ use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
 use ferrosql_core::dialects::{Dialect, Identify};
+use ferrosql_core::errors::{ParseError as CoreParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
-use ferrosql_core::log::Level;
+use ferrosql_core::log::Source;
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyType};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, ErrorLevel, ParseError, to_py};
 use crate::expressions::wrap_roots;
@@ -35,7 +36,7 @@ pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
     Dialect::get_or_raise(&spec).map_err(|error| to_py_attached(&error))
 }
 
-fn to_py_attached(error: &ferrosql_core::errors::SqlglotError) -> PyErr {
+fn to_py_attached(error: &SqlglotError) -> PyErr {
     Python::attach(|py| to_py(py, error))
 }
 
@@ -106,20 +107,36 @@ pub fn generator_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Generat
     Ok(options)
 }
 
-/// Hands what the core logged to Python's `logging`, once no tree is locked.
+/// Hands what the core logged to `ferrosql.parser.logger` and `ferrosql.generator.logger`, once no
+/// tree is locked.
 pub fn emit_logs(py: Python<'_>) -> PyResult<()> {
     let records = ferrosql_core::log::take();
     if records.is_empty() {
         return Ok(());
     }
+    let package = py.import("ferrosql")?;
+    for (source, message) in records {
+        let (module, method) = match source {
+            Source::ParserWarning => ("parser", "warning"),
+            Source::ParserError => ("parser", "error"),
+            Source::GeneratorWarning => ("generator", "warning"),
+        };
+        let logger = package.getattr(module)?.getattr("logger")?;
+        logger.call_method1(method, (message,))?;
+    }
+    Ok(())
+}
+
+/// `ferrosql.parser` and `ferrosql.generator`, which hold the loggers.
+fn install_loggers(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = parent.py();
     let logger = py.import("logging")?;
     let logger = logger.call_method1("getLogger", ("ferrosql",))?;
-    for (level, message) in records {
-        let method = match level {
-            Level::Warning => "warning",
-            Level::Error => "error",
-        };
-        logger.call_method1(method, (message,))?;
+    let namespace = py.import("types")?.getattr("SimpleNamespace")?;
+    for name in ["parser", "generator"] {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("logger", &logger)?;
+        parent.add(name, namespace.call((), Some(&kwargs))?)?;
     }
     Ok(())
 }
@@ -135,10 +152,33 @@ fn parsed(
     let options = parser_options(kwargs)?;
     let result = match into.filter(|into| !into.is_none()) {
         None => dialect.parse(sql, options),
-        Some(into) => dialect.parse_into(kind_of(into)?, sql, options),
+        Some(into) => match into.cast::<PyList>().is_ok() || into.cast::<PyTuple>().is_ok() {
+            true => parsed_into_any(sql, dialect, into, options)?,
+            false => dialect.parse_into(kind_of(into)?, sql, options),
+        },
     };
     Python::attach(emit_logs)?;
     result.map_err(|error| to_py_attached(&error))
+}
+
+/// The first of several classes that parses.
+// py: parser.py::Parser.parse_into
+fn parsed_into_any(
+    sql: &str,
+    dialect: &Dialect,
+    into: &Bound<'_, PyAny>,
+    options: ParserOptions,
+) -> PyResult<Result<Parsed, SqlglotError>> {
+    let mut errors = Vec::new();
+    for class in into.try_iter()? {
+        match dialect.parse_into(kind_of(&class?)?, sql, options) {
+            Err(SqlglotError::Parse(error)) => errors.extend(error.errors),
+            found => return Ok(found),
+        }
+    }
+    let message = format!("Failed to parse '{sql}' into {}", into.str()?);
+    let error = CoreParseError::with_errors(&message, errors);
+    Ok(Err(SqlglotError::Parse(error)))
 }
 
 /// The kind named by an `into` argument: a class or a class name.
@@ -209,7 +249,7 @@ fn either<'a, 'py>(
 // py: __init__.py::parse_one
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, dialect=None, into=None, **opts))]
-fn parse_one<'py>(
+pub fn parse_one<'py>(
     py: Python<'py>,
     sql: &str,
     read: Option<&Bound<'py, PyAny>>,
@@ -297,5 +337,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transpile, module)?)?;
     module.add_function(wrap_pyfunction!(_dialects, module)?)?;
     module.add_function(wrap_pyfunction!(_settings, module)?)?;
+    install_loggers(module)?;
     install_dialects(module)
 }

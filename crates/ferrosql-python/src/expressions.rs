@@ -26,6 +26,9 @@ use pyo3::types::{
 };
 
 use crate::api::{emit_logs, generator_options, resolve};
+
+#[path = "builders.rs"]
+mod builders;
 use crate::errors::to_py;
 
 /// The Python classes and objects of nodes. Never locked while Python code runs.
@@ -1039,7 +1042,11 @@ impl Node {
         let mut handles = Vec::new();
         let found: PyResult<Vec<_>> = dtypes
             .iter()
-            .map(|dtype| input(&dtype, Space::Args, &mut handles))
+            .map(|dtype| {
+                let parsed = builders::parse_type(&dtype, None, false)?;
+                let dtype = parsed.map_or(dtype, Bound::into_any);
+                input(&dtype, Space::Args, &mut handles)
+            })
             .collect();
         let found = found?;
         let outcome = handle(slf)?.with(&handles, |tree, id, ids| {
@@ -1259,8 +1266,6 @@ fn _build_data_type<'py>(
     copy: bool,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, Node>> {
-    // Only reading SQL would use the dialect
-    let _ = dialect;
     let py = cls.py();
     let invalid = || {
         let found = dtype.get_type().repr()?;
@@ -1268,9 +1273,14 @@ fn _build_data_type<'py>(
         Ok::<_, PyErr>(PyValueError::new_err(message))
     };
     let (_, subclass) = class_of(cls)?;
+    let parsed = builders::parse_type(dtype, dialect, udt)?;
     let mut handles = Vec::new();
-    let value = input(dtype, Space::Args, &mut handles)?;
-    let given = matches!(value, Input::Node(_));
+    let value = input(
+        parsed.as_ref().map_or(dtype, Bound::as_any),
+        Space::Args,
+        &mut handles,
+    )?;
+    let given = parsed.is_none() && matches!(value, Input::Node(_));
     let mut found = Vec::new();
     for (key, value) in kwargs.into_iter().flatten() {
         let key = intern(key.extract()?);
@@ -1350,6 +1360,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
     module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;
     module.add_function(wrap_pyfunction!(_build_data_type, &module)?)?;
+    builders::register(&module)?;
 
     let marker = py.import("builtins")?.getattr("object")?.call0()?;
     module.add("_LIST", &marker)?;

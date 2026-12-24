@@ -622,7 +622,7 @@ impl Parser {
     fn check_errors(&mut self) -> Res<()> {
         if self.options.error_level == ErrorLevel::Warn {
             for error in &self.errors {
-                crate::log::log(crate::log::Level::Error, error.to_string());
+                crate::log::log(crate::log::Source::ParserError, error.to_string());
             }
         }
         if self.options.error_level == ErrorLevel::Raise && !self.errors.is_empty() {

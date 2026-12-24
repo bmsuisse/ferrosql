@@ -139,7 +139,7 @@ impl Parser {
         let sql: String = self.find_sql(first, last).chars().take(context).collect();
         let message =
             format!("'{sql}' contains unsupported syntax. Falling back to parsing as a 'Command'.");
-        crate::log::log(crate::log::Level::Warning, message);
+        crate::log::log(crate::log::Source::ParserWarning, message);
     }
 
     // py: parser.py::Parser._parse_drop

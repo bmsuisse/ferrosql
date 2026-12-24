@@ -28,6 +28,9 @@ from ferrosql import (
 expressions = exp = ferrosql.expressions
 Expr, Expression = exp.Expr, exp.Expression
 
+# The names `sqlglot` gives the builders of `sqlglot.expressions`
+_ALIASES = {"alias": "alias_", "table": "table_"}
+
 
 class _Missing(type):
     def __getattr__(cls, name):
@@ -96,9 +99,10 @@ _module("time", format_time=ferrosql.format_time, subsecond_precision=ferrosql.s
 _module("anonymize", anonymize=ferrosql.anonymize, render=ferrosql.render)
 _module("tokens", Tokenizer=Tokenizer, TokenType=TokenType)
 
-# The port has one logger for all of sqlglot's modules
-for _name in ("generator", "parser", "helper"):
-    _module(_name, logger=logging.getLogger("ferrosql"))
+# The core logs through `ferrosql.parser.logger`, which tests patch as `sqlglot.parser.logger`
+ferrosql.parser = _module("parser", logger=ferrosql.parser.logger)
+ferrosql.generator = _module("generator", logger=ferrosql.generator.logger)
+_module("helper", logger=logging.getLogger("ferrosql"))
 
 dialects = _module("dialects", **{k: v for k, v in vars(ferrosql.dialects).items() if k[0] != "_"})
 _module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,
@@ -115,6 +119,6 @@ def tokenize(sql, read=None, dialect=None):
 def __getattr__(name):
     if name.startswith("__"):
         raise AttributeError(name)
-    if hasattr(exp, name):
-        return getattr(exp, name)
+    if hasattr(exp, _ALIASES.get(name, name)):
+        return getattr(exp, _ALIASES.get(name, name))
     return _missing(f"sqlglot.{name}")

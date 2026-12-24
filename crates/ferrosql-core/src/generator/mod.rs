@@ -205,7 +205,7 @@ impl Generator {
 
         if self.options.unsupported_level == ErrorLevel::Warn {
             for message in &self.unsupported_messages {
-                crate::log::log(crate::log::Level::Warning, message);
+                crate::log::log(crate::log::Source::GeneratorWarning, message);
             }
         }
         if self.options.unsupported_level == ErrorLevel::Raise
