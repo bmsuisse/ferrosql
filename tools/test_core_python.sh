@@ -10,8 +10,6 @@ export CARGO_INCREMENTAL=0
 if [ "${2:-}" = --coverage ]; then
     export RUSTC_WRAPPER=""
     eval "$(cargo llvm-cov show-env --sh)"
-    export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
-    export LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/ferrosql-%p-%16m.profraw"
     cargo llvm-cov clean --workspace >/dev/null 2>&1
 fi
 

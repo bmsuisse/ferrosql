@@ -1059,13 +1059,12 @@ impl Parser {
             return Ok(None);
         }
         let this = self.prev_upper();
-        let kind = if !self.match_(TokenType::L_PAREN) {
-            Value::None
-        } else if !self.match_texts(flags.historical_data_kind) {
-            Value::from(false)
-        } else {
-            Value::from(self.prev_upper())
-        };
+        let kind =
+            if self.match_(TokenType::L_PAREN) && self.match_texts(flags.historical_data_kind) {
+                Value::from(self.prev_upper())
+            } else {
+                Value::from(false)
+            };
         let expression = if self.match_(TokenType::FARROW) {
             self.parse_bitwise()?
         } else {
