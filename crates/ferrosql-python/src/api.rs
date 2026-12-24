@@ -6,11 +6,11 @@ use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
 use ferrosql_core::dialects::{Dialect, Identify, Setting, split_spec};
-use ferrosql_core::errors::{ParseError as CoreParseError, SqlglotError};
+use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
 use ferrosql_core::parser::schema::infer_types;
-use ferrosql_core::parser::{ParserOptions, class_repr};
+use ferrosql_core::parser::{ParserOptions, into_error};
 use ferrosql_core::serde::class_name;
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -172,14 +172,24 @@ fn parsed(
     let result = match into.filter(|into| !into.is_none()) {
         None => dialect.parse(sql, options),
         Some(into) => match into.cast::<PyList>().is_ok() || into.cast::<PyTuple>().is_ok() {
-            true => parsed_into_any(sql, dialect, into, options)?,
+            true => {
+                let classes = into.try_iter()?;
+                let kinds: PyResult<Vec<_>> = classes.map(|class| kind_of(&class?)).collect();
+                let tuple = into.cast::<PyTuple>().is_ok();
+                dialect.parse_into_any(&kinds?, tuple, sql, options)
+            }
             false => dialect.parse_into(kind_of(into)?, sql, options),
         },
     };
     Python::attach(emit_logs)?;
     let mut parsed = result.map_err(|error| to_py_attached(&error))?;
     if let Some(schema) = kwargs.and_then(|kwargs| kwargs.get_item("schema").transpose()) {
-        infer(sql, dialect, &schema?, &mut parsed, options.max_nodes)?;
+        // one class: `parse_into` wraps the schema's errors too
+        let into = match into.filter(|into| into.cast::<PyType>().is_ok()) {
+            Some(into) => Some(kind_of(into)?),
+            None => None,
+        };
+        infer(sql, dialect, &schema?, &mut parsed, options.max_nodes, into)?;
     }
     Ok(parsed)
 }
@@ -191,6 +201,7 @@ fn infer(
     schema: &Bound<'_, PyAny>,
     (ast, statements): &mut Parsed,
     max_nodes: i64,
+    into: Option<Kind>,
 ) -> PyResult<()> {
     if schema.is_none() {
         return Ok(());
@@ -205,35 +216,13 @@ fn infer(
     let mut schema = found.0.borrow_mut();
     let inferred = infer_types(ast, statements, dialect, &mut schema, sql, max_nodes);
     emit_logs(py)?;
-    inferred.map_err(|error| to_py(py, &error))
-}
-
-/// The first of several classes that parses.
-// py: parser.py::Parser.parse_into
-fn parsed_into_any(
-    sql: &str,
-    dialect: &Dialect,
-    into: &Bound<'_, PyAny>,
-    options: ParserOptions,
-) -> PyResult<Result<Parsed, SqlglotError>> {
-    let mut errors = Vec::new();
-    let mut names = Vec::new();
-    for class in into.try_iter()? {
-        let kind = kind_of(&class?)?;
-        names.push(class_repr(kind));
-        match dialect.parse_into(kind, sql, options) {
-            Err(SqlglotError::Parse(error)) if !error.is_recursion() => errors.extend(error.errors),
-            found => return Ok(found),
-        }
-    }
-    let names = names.join(", ");
-    let names = match into.cast::<PyTuple>().is_ok() {
-        true => format!("({names})"),
-        false => format!("[{names}]"),
-    };
-    let message = format!("Failed to parse '{sql}' into {names}");
-    let error = CoreParseError::with_errors(&message, errors);
-    Ok(Err(SqlglotError::Parse(error)))
+    inferred.map_err(|error| {
+        let error = match into {
+            Some(kind) => into_error(kind, sql, error),
+            None => error,
+        };
+        to_py(py, &error)
+    })
 }
 
 /// The kind named by an `into` argument: a class or a class name.
@@ -350,7 +339,7 @@ fn transpile(
         && let Some(schema) = opts.get_item("schema")?
     {
         opts.del_item("schema")?;
-        infer(sql, &read, &schema, &mut parsed, parser.max_nodes)?;
+        infer(sql, &read, &schema, &mut parsed, parser.max_nodes, None)?;
     }
     let (mut ast, statements) = parsed;
     let write = resolve(write)?;

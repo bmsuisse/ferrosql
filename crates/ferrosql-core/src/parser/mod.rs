@@ -123,6 +123,25 @@ impl ParserHooks {
     };
 }
 
+/// What `parse_into` makes of an error of `_parse`, which includes the schema's type inference.
+// py: parser.py::Parser.parse_into
+pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
+    let SqlglotError::Parse(mut error) = error else {
+        return error;
+    };
+    if let Some(first) = error.errors.first_mut() {
+        first.into_expression = Some(kind.info().name.to_owned());
+    }
+    if error.is_recursion() {
+        return SqlglotError::Parse(error);
+    }
+    let errors = merge_errors(std::slice::from_ref(&error));
+    SqlglotError::Parse(ParseError::with_errors(
+        &format!("Failed to parse '{sql}' into {}", class_repr(kind)),
+        errors.into_iter().cloned().collect(),
+    ))
+}
+
 // py: parser.py::Parser
 pub struct Parser {
     pub dialect: Dialect,
@@ -638,22 +657,8 @@ impl Parser {
                 kind.info().name
             )));
         };
-        match self.run(parse, raw_tokens, sql) {
-            Err(SqlglotError::Parse(mut error)) => {
-                if let Some(first) = error.errors.first_mut() {
-                    first.into_expression = Some(kind.info().name.to_owned());
-                }
-                if error.is_recursion() {
-                    return Err(SqlglotError::Parse(error));
-                }
-                let errors = merge_errors(std::slice::from_ref(&error));
-                Err(SqlglotError::Parse(ParseError::with_errors(
-                    &format!("Failed to parse '{sql}' into {}", class_repr(kind)),
-                    errors.into_iter().cloned().collect(),
-                )))
-            }
-            result => result,
-        }
+        let result = self.run(parse, raw_tokens, sql);
+        result.map_err(|error| into_error(kind, sql, error))
     }
 
     // py: parser.py::Parser.check_errors
