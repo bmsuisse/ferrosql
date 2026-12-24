@@ -86,6 +86,8 @@ impl Options {
                 "into" => into = Some(Kind::from_name(value.as_str()?)?),
                 // the recorded `read` and `write` say the rest
                 "direction" | "parse_only" => {}
+                // `transpile(identity=False)` leaves a missing `write` as the base dialect
+                "identity" if value == &Value::Bool(false) => {}
                 _ => return None,
             }
         }

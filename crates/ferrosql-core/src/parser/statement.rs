@@ -922,7 +922,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_set_item
     // py: parser.py::Parser.SET_PARSERS
-    fn parse_set_item(&mut self) -> Res {
+    pub(crate) fn parse_set_item(&mut self) -> Res {
         self.reach("_parse_set_item");
         let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
             return self.parse_set_item_assignment(None);
