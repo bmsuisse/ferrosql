@@ -1,7 +1,9 @@
 """`ferrosql.schema` and `ferrosql.optimizer`, over the functions of `ferrosql.expressions`."""
 
+import collections
 import enum
 import inspect
+import logging
 
 ferrosql, exp = _parent, _parent.expressions
 
@@ -233,9 +235,7 @@ def flatten(expression):
 
 
 def gen(expression, comments=False):
-    if comments:
-        raise NotImplementedError("gen(comments=True)")
-    return exp._gen(expression)
+    return exp._gen(expression, comments)
 
 
 def _name(value, dialect):
@@ -741,6 +741,11 @@ class Scope:
             raise self._error
         return found
 
+    def ref_count(self):
+        root, at, scopes = self._origin
+        found = exp._ref_count(root, at)
+        return collections.defaultdict(int, {id(scopes[i]): count for i, count in found})
+
     def walk(self, prune=None):
         return walk_in_scope(self.expression, prune)
 
@@ -900,6 +905,7 @@ for _module_name, _functions in (
     ("simplify", (simplify, gen, flatten)),
 ):
     _module(f"optimizer.{_module_name}", *_functions)
+_module("optimizer.scope", logger=logging.getLogger("sqlglot"))
 
 _module("optimizer.optimizer", optimize, RULES=RULES)
 _module("optimizer", *_SCOPE, optimize, RULES=RULES)

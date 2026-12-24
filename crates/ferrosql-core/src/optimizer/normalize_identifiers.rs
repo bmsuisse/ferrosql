@@ -36,11 +36,14 @@ pub fn normalize_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect) -> Nod
                 return id;
             }
         }
-        Strategy::CaseInsensitive => {}
+        Strategy::CaseInsensitive | Strategy::CaseInsensitiveUppercase => {}
         _ if quoted => return id,
         _ => {}
     }
-    let upper = strategy == Strategy::Uppercase;
+    let upper = matches!(
+        strategy,
+        Strategy::Uppercase | Strategy::CaseInsensitiveUppercase
+    );
     let Some(text) = ast.this(id).as_str() else {
         return id;
     };

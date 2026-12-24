@@ -324,6 +324,7 @@ fn key(g: &Generator, identifier: NodeId) -> String {
     match g.dialect.normalization_strategy {
         NormalizationStrategy::CaseInsensitive => name.to_lowercase(),
         NormalizationStrategy::Uppercase if !quoted => name.to_uppercase(),
+        NormalizationStrategy::CaseInsensitiveUppercase => name.to_uppercase(),
         NormalizationStrategy::Lowercase if !quoted => name.to_lowercase(),
         _ => name.to_owned(),
     }

@@ -14,10 +14,11 @@ Files: `crates/ferrosql-python/src/optimizer.{rs,py}`.
 - `qualify*.py` `on_qualify`: the core records the tables, Python calls the callback after the rule.
 
 ## Known differences
-- `Scope` does not follow later changes of the tree; no `rename_source`, `ref_count`, `replace`.
-- `on_qualify` runs after the whole rule, so what it changes does not reach later steps.
+- `Scope` does not follow later changes of the tree; no `rename_source`, `replace`.
+- `Scope.ref_count` counts scope sources only, not table nodes.
+- `on_qualify` runs after `qualify_tables` has visited every table, not during the visit.
 - `TypeAnnotator` has `annotate` and `clear` only, with no own metadata or coercions.
-- `qualify_columns(infer_schema=)`, `walk_in_scope(prune=, include_udtfs=)`, `gen(comments=True)`,
+- `qualify_columns(infer_schema=)`, `walk_in_scope(prune=, include_udtfs=)`,
   `journal=` and `annotate_types(expression_metadata=, coerces_to=)` raise `NotImplementedError`.
 - A user's own `Schema` subclass is not accepted.
 - `db` and `catalog` identifiers are passed as SQL text and parsed again.
@@ -29,8 +30,7 @@ Files: `crates/ferrosql-python/src/optimizer.{rs,py}`.
   `projection_reachability`, `prune_projections`.
 
 ## State
-`test_optimizer` 175 of 194, `test_schema` 15 of 17. Left in `test_optimizer`: TypeAnnotator
-internals, Python patches of core internals, `journal`, `Scope.ref_count`, unported generator
-methods (`match_sql`, `strtotime_sql`, `pseudocolumn_sql`), and not yet looked into:
-`test_qualify_columns__with_invisible`, `test_file_schema`, the Snowflake positional column with a
-visible schema, `test_scope_warning`, `test_mysql_family_integer_overflow`.
+`test_optimizer` 186 of 194. Left: a stateful `TypeAnnotator` (4 tests: binary operand methods,
+`BINARY_COERCIONS`, `_visited`, `annotate_scope`), `journal`, a schema host callback for a patched
+`column_names` and `_find_cache` (also 2 in `test_schema`, with the custom `Schema` subclass),
+dialect class flags patched by `test_projection_alias_flags`.
