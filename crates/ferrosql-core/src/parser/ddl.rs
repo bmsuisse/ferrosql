@@ -2437,16 +2437,18 @@ impl Parser {
         let expressions = self.parse_csv(action)?;
         let where_ = self.parse_where(false)?;
         let group = self.parse_group()?;
-        if group.is_some() && self.match_(TokenType::SET) {
-            return Err(crate::not_ported("parser.py::Parser._parse_set_item"));
-        }
+        let aggregates = if group.is_some() && self.match_(TokenType::SET) {
+            self.parse_csv(|p| p.parse_set_item())?.into()
+        } else {
+            Value::None
+        };
         self.expression(
             Kind::MergeTreeTTL,
             [
                 ("expressions", expressions.into()),
                 ("where", where_.into()),
                 ("group", group.into()),
-                ("aggregates", Value::None),
+                ("aggregates", aggregates),
             ],
         )
     }
