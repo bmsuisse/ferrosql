@@ -85,6 +85,12 @@ pub(super) fn schema(opts: &Value) -> Result<MappingSchema, SqlglotError> {
 fn mapping(types: &mut Ast, dialect: &Dialect, value: &Value) -> Result<Mapping, SqlglotError> {
     Ok(match value {
         Value::String(sql) => Mapping::Type(sql.clone()),
+        // the set of visible columns of a table
+        Value::Array(names) => names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|name| (name, Mapping::Other))
+            .collect(),
         Value::Object(object) => {
             if let Some(datatype) = object.get("$datatype") {
                 let sql = datatype["sql"].as_str().unwrap_or_default();
@@ -105,11 +111,10 @@ fn mapping(types: &mut Ast, dialect: &Dialect, value: &Value) -> Result<Mapping,
                     .map_err(|error| SqlglotError::Value(error.to_string()))?;
                 return Ok(loaded.as_node().map_or(Mapping::Other, Mapping::DataType));
             }
-            let mut entries = Vec::with_capacity(object.len());
-            for (key, value) in object {
-                entries.push((key.clone(), mapping(types, dialect, value)?));
-            }
-            Mapping::Dict(entries)
+            object
+                .iter()
+                .map(|(key, value)| Ok((key.as_str(), mapping(types, dialect, value)?)))
+                .collect::<Result<Mapping, SqlglotError>>()?
         }
         _ => Mapping::Other,
     })
