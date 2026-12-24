@@ -16,7 +16,7 @@ use ferrosql_core::tokenizer_core::TokenizerCore;
 use ferrosql_core::tokens::Token;
 use pyo3::exceptions::{PyRecursionError, PyRuntimeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
 
 use super::{Node, class_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
@@ -340,8 +340,18 @@ impl PyGenerator {
     }
 
     /// `Generator.sql`: an expression, a string, or nothing.
-    #[pyo3(signature = (expression=None))]
-    fn sql(&mut self, py: Python<'_>, expression: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
+    #[pyo3(signature = (expression=None, key=None))]
+    fn sql(
+        &mut self,
+        py: Python<'_>,
+        expression: Option<&Bound<'_, PyAny>>,
+        key: Option<&str>,
+    ) -> PyResult<String> {
+        if let (Some(expression), Some(key)) = (expression, key) {
+            let value = expression.getattr("args")?.call_method1("get", (key,))?;
+            let skip = value.is_exact_instance_of::<PyBool>() && !value.is_truthy()?;
+            return self.sql(py, (!skip).then_some(&value), None);
+        }
         let generator = self.running()?;
         let Some(expression) = expression.filter(|expression| !expression.is_none()) else {
             return Ok(String::new());
@@ -358,7 +368,7 @@ impl PyGenerator {
     fn func(&mut self, py: Python<'_>, name: &str, args: &Bound<'_, PyTuple>) -> PyResult<String> {
         let mut sqls = Vec::new();
         for arg in args.iter().filter(|arg| !arg.is_none()) {
-            sqls.push(Value::Str(self.sql(py, Some(&arg))?));
+            sqls.push(Value::Str(self.sql(py, Some(&arg), None)?));
         }
         self.running()?
             .func(name, &sqls)
@@ -369,7 +379,7 @@ impl PyGenerator {
     fn expressions(&mut self, py: Python<'_>, sqls: &Bound<'_, PyAny>) -> PyResult<String> {
         let mut values = Vec::new();
         for item in sqls.try_iter()? {
-            values.push(Value::Str(self.sql(py, Some(&item?))?));
+            values.push(Value::Str(self.sql(py, Some(&item?), None)?));
         }
         let flat = Expressions {
             flat: true,
