@@ -25,8 +25,6 @@ hooks! { functions;
     parse_cast => parse_cast_base(strict: bool, safe: Option<bool>) -> Res;
     parse_window => parse_window_base(this: Option<NodeId>, alias: bool) -> Res;
     to_prop_eq => to_prop_eq_base(expression: NodeId, index: usize) -> Res<NodeId>;
-    parse_substring => parse_substring_base() -> Res;
-    build_cast => build_cast_base(strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId>;
     parse_partition_and_order => parse_partition_and_order_base() -> Res<(Vec<NodeId>, Option<NodeId>)>;
 }
 
