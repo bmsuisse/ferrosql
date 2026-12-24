@@ -1075,7 +1075,11 @@ impl Parser {
         };
         self.build_cast(
             strict,
-            vec![("this", this.into()), ("to", to.into()), ("safe", safe.into())],
+            vec![
+                ("this", this.into()),
+                ("to", to.into()),
+                ("safe", safe.into()),
+            ],
         )
         .map(Some)
     }
@@ -1543,7 +1547,9 @@ impl Parser {
     pub(super) fn parse_match_against(&mut self) -> Res {
         self.reach("_parse_match_against");
         let expressions = if self.match_text_seq(&["TABLE"]) {
-            self.parse_table(TableArgs::default())?.into_iter().collect()
+            self.parse_table(TableArgs::default())?
+                .into_iter()
+                .collect()
         } else {
             self.parse_csv(Self::parse_column)?
         };

@@ -672,9 +672,8 @@ fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
             errors: Vec::new(),
         }));
     }
-    let side = |offset: usize| -> Vec<NodeId> {
-        args.iter().skip(offset).step_by(2).copied().collect()
-    };
+    let side =
+        |offset: usize| -> Vec<NodeId> { args.iter().skip(offset).step_by(2).copied().collect() };
     let keys = p.ast.array(Kind::Array, &side(0), false);
     let values = p.ast.array(Kind::Array, &side(1), false);
     Ok(p.ast.create(

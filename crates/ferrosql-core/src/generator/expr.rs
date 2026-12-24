@@ -4,7 +4,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
-use crate::expressions::Name;
+use crate::expressions::{Convert, Name};
 use crate::not_ported;
 
 hooks! { expr;
@@ -1059,4 +1059,1253 @@ fn radix(text: &str, radix: u32) -> Sql {
         Ok(value) => Ok(value.to_string()),
         Err(_) => Err(not_ported("generator.py int() beyond 128 bits")),
     }
+}
+
+/// `UNSUPPORTED_TEMPLATE`.
+// py: generator.py::UNSUPPORTED_TEMPLATE
+fn unsupported_argument(arg: &str, expression: &str, dialect: &str) -> String {
+    format!(
+        "Argument '{arg}' is not supported for expression '{expression}' when targeting {dialect}."
+    )
+}
+
+impl Generator {
+    // py: generator.py::Generator._warn_unsupported_arg
+    pub(crate) fn warn_unsupported_arg(
+        &mut self,
+        id: NodeId,
+        arg: &str,
+    ) -> Result<(), SqlglotError> {
+        if !self.flag(id, arg) {
+            return Ok(());
+        }
+        let name = self.ast[id].kind.info().name;
+        let message = unsupported_argument(arg, name, self.dialect.data.class_name);
+        self.unsupported(&message)
+    }
+
+    /// `exp.cast(node, to)`, with the generator's dialect when `dialect` is set.
+    pub(crate) fn cast_node(
+        &mut self,
+        node: NodeId,
+        to: DType,
+        dialect: bool,
+    ) -> Result<NodeId, SqlglotError> {
+        let to = self.ast.data_type(to);
+        let flags = match dialect {
+            true => self.flags,
+            false => crate::dialects::GeneratorClass::Root.flags(),
+        };
+        Ok(self.ast.cast(node, &to.into(), flags.type_mapping, true)?)
+    }
+
+    /// `self.sql(exp.cast(node, to))`.
+    fn cast_to(&mut self, node: Option<NodeId>, to: DType, dialect: bool) -> Sql {
+        let node = self.required(node)?;
+        let cast = self.cast_node(node, to, dialect)?;
+        self.sql(cast)
+    }
+
+    fn required(&self, node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
+        node.ok_or_else(|| SqlglotError::Value("missing required argument".to_owned()))
+    }
+
+    fn arg(&self, id: NodeId, key: &str) -> Value {
+        self.ast.get(id, key).clone()
+    }
+
+    /// `self.sql(exp.kind(**args))`.
+    fn generated<const N: usize>(&mut self, kind: Kind, args: [(&'static str, Value); N]) -> Sql {
+        let node = self.ast.create(kind, args);
+        self.sql(node)
+    }
+
+    // py: generator.py::Generator.unicodestring_sql
+    pub fn unicodestring_sql(&mut self, id: NodeId) -> Sql {
+        let mut this = self.sql_key(id, "this")?;
+        let escape = self.ast.child(id, "escape");
+        let unicode_start = self.dialect.unicode_start;
+        // SingleStore alone sets UNICODE_SUBSTITUTE, to a function
+        self.reach("unicodestring_sql");
+        let (left, right) = match unicode_start {
+            Some(start) if !start.is_empty() => (start, self.dialect.unicode_end.unwrap_or("")),
+            _ => (self.dialect.quote_start, self.dialect.quote_end),
+        };
+        let has_start = unicode_start.is_some_and(|start| !start.is_empty());
+
+        let (marker, escape_sql) = match escape {
+            Some(escape) => {
+                let marker = self.ast.name(escape).to_owned();
+                let sql = match self.flags.supports_uescape {
+                    true => format!(" UESCAPE {}", self.sql(escape)?),
+                    false => String::new(),
+                };
+                (marker, sql)
+            }
+            None => ("\\".to_owned(), String::new()),
+        };
+
+        if !has_start || (escape.is_some() && !self.flags.supports_uescape) {
+            let default = if has_start { r"\\\1" } else { r"\\u\1" };
+            this = replace_code_points(&this, &marker, default);
+        }
+        this = match has_start {
+            true => self
+                .replace_line_breaks(&this)
+                .replace(right, &right.repeat(2)),
+            false => self.escape_str(&this, false),
+        };
+        Ok(format!("{left}{this}{right}{escape_sql}"))
+    }
+
+    // py: generator.py::Generator.hex_sql
+    pub fn hex_sql(&mut self, id: NodeId) -> Sql {
+        self.hex_call(id, self.dialect.hex_lowercase)
+    }
+
+    // py: generator.py::Generator.lowerhex_sql
+    pub fn lowerhex_sql(&mut self, id: NodeId) -> Sql {
+        self.hex_call(id, !self.dialect.hex_lowercase)
+    }
+
+    fn hex_call(&mut self, id: NodeId, lower: bool) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let text = self.func(self.flags.hex_func, &[this.into()])?;
+        match lower {
+            true => self.func("LOWER", &[text.into()]),
+            false => Ok(text),
+        }
+    }
+
+    // py: generator.py::Generator.booland_sql
+    // py: generator.py::Generator.boolor_sql
+    pub fn boolean_function_sql(&mut self, id: NodeId) -> Sql {
+        let op = match self.ast.is(id, Kind::Booland) {
+            true => "AND",
+            false => "OR",
+        };
+        let this = self.sql_key(id, "this")?;
+        let expression = self.sql_key(id, "expression")?;
+        Ok(format!("(({this}) {op} ({expression}))"))
+    }
+
+    // py: generator.py::Generator.all_sql
+    pub fn all_sql(&mut self, id: NodeId) -> Sql {
+        let mut this = self.sql_key(id, "this")?;
+        if !self
+            .ast
+            .child(id, "this")
+            .is_some_and(|child| self.ast.is_any(child, &[Kind::Tuple, Kind::Paren]))
+        {
+            this = self.wrap_sql(&this);
+        }
+        Ok(format!("ALL {this}"))
+    }
+
+    // py: generator.py::Generator.pos_sql
+    pub fn pos_sql(&mut self, id: NodeId) -> Sql {
+        Ok(format!("+{}", self.sql_key(id, "this")?))
+    }
+
+    // py: generator.py::Generator.pivotalias_sql
+    pub fn pivotalias_sql(&mut self, id: NodeId) -> Sql {
+        let pivot = self.ast[id]
+            .parent
+            .and_then(|parent| self.ast[parent].parent);
+        if let Some(alias) = self.ast.child(id, "alias")
+            && let Some(pivot) = pivot
+            && self.ast.is(pivot, Kind::Pivot)
+            && self.ast.unpivot(pivot)
+        {
+            let identifiers = self.flags.unpivot_aliases_are_identifiers;
+            let identifier = self.ast.is(alias, Kind::Identifier);
+            let name = self.ast.output_name(alias).to_owned();
+            if identifier && !identifiers {
+                let literal = self.ast.literal_string(&name);
+                self.ast.replace(alias, literal);
+            } else if !identifier && self.ast.is(alias, Kind::Literal) && identifiers {
+                let identifier = self.ast.identifier(&name, None);
+                self.ast.replace(alias, identifier);
+            }
+        }
+        self.alias_sql(id)
+    }
+
+    // py: generator.py::Generator.atindex_sql
+    pub fn atindex_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{this} AT {}", self.sql_key(id, "expression")?))
+    }
+
+    // py: generator.py::Generator.fromtimezone_sql
+    pub fn fromtimezone_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let zone = self.sql_key(id, "zone")?;
+        Ok(format!("{this} AT TIME ZONE {zone} AT TIME ZONE 'UTC'"))
+    }
+
+    // py: generator.py::Generator.fromiso8601date_sql
+    // py: generator.py::Generator.fromiso8601timestamp_sql
+    // py: generator.py::Generator.fromiso8601timestampnanos_sql
+    // py: generator.py::Generator.tochar_sql
+    pub fn fixed_cast_sql(&mut self, id: NodeId) -> Sql {
+        let to = match self.ast[id].kind {
+            Kind::FromISO8601Date => DType::DATE,
+            Kind::ToChar => DType::TEXT,
+            _ => DType::TIMESTAMPTZ,
+        };
+        self.cast_to(self.ast.child(id, "this"), to, false)
+    }
+
+    // py: generator.py::Generator.havingmax_sql
+    pub fn havingmax_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let expression = self.sql_key(id, "expression")?;
+        let kind = if self.flag(id, "max") { "MAX" } else { "MIN" };
+        Ok(format!("{this} HAVING {kind} {expression}"))
+    }
+
+    // py: generator.py::Generator.ignorenulls_sql
+    // py: generator.py::Generator.respectnulls_sql
+    // py: generator.py::Generator._embed_ignore_nulls
+    pub fn nulls_sql(&mut self, id: NodeId) -> Sql {
+        let text = match self.ast.is(id, Kind::IgnoreNulls) {
+            true => "IGNORE NULLS",
+            false => "RESPECT NULLS",
+        };
+        if let Some(this) = self.ast.child(id, "this")
+            && self.ast.is_any(
+                this,
+                self.flags.respect_ignore_nulls_unsupported_expressions,
+            )
+        {
+            let message = format!(
+                "RESPECT/IGNORE NULLS is not supported for {} in {}",
+                self.ast[this].kind.info().key,
+                self.dialect.data.class_name
+            );
+            self.unsupported(&message)?;
+            return self.sql(this);
+        }
+
+        let inline = self.ast[id].meta.get("inline").truthy();
+        if self.flags.ignore_nulls_in_func && !inline {
+            if self.flags.ignore_nulls_before_order {
+                return Err(not_ported(
+                    "generator.py::Generator._embed_ignore_nulls before ORDER",
+                ));
+            }
+            let agg = self.ast.find_all(id, &[Kind::AggFunc], true).next();
+            if let Some(agg) = agg {
+                let mut sql = self.sql_comment(agg, false)?;
+                sql.pop();
+                sql = format!("{sql} {text})");
+                let comments = self.ast[agg].comments.clone();
+                return Ok(self.comment_with(sql, None, &comments, false));
+            }
+        }
+        Ok(format!("{} {text}", self.sql_key(id, "this")?))
+    }
+
+    // py: generator.py::Generator.safedivide_sql
+    pub fn safedivide_sql(&mut self, id: NodeId) -> Sql {
+        let n = self.required(self.ast.child(id, "this"))?;
+        let n = self.wrapped_binary(n);
+        let d = self.required(self.ast.child(id, "expression"))?;
+        let d = self.wrapped_binary(d);
+        let zero = self.ast.number("0");
+        let condition = self.ast.binop(d, Kind::NEQ, &Convert::Node(zero), false);
+        let quotient = self.ast.binop(n, Kind::Div, &Convert::Node(d), false);
+        let null = self.ast.create(Kind::Null, []);
+        self.generated(
+            Kind::If,
+            [
+                ("this", condition.into()),
+                ("true", quotient.into()),
+                ("false", null.into()),
+            ],
+        )
+    }
+
+    /// `exp._wrap(node, exp.Binary)`.
+    fn wrapped_binary(&mut self, node: NodeId) -> NodeId {
+        match self.ast.is(node, Kind::Binary) {
+            true => self.ast.create(Kind::Paren, [("this", node.into())]),
+            false => node,
+        }
+    }
+
+    // py: generator.py::Generator.nestedjsonselect_sql
+    pub fn nestedjsonselect_sql(&mut self, id: NodeId) -> Sql {
+        if !self.flags.supports_nested_json_select && !self.dialect.data.name.is_empty() {
+            self.unsupported("Selecting nested JSON objects with .^ is not supported")?;
+        }
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{this}.^{}", self.sql_key(id, "expression")?))
+    }
+
+    // py: generator.py::Generator.nextvaluefor_sql
+    pub fn nextvaluefor_sql(&mut self, id: NodeId) -> Sql {
+        let order = match self.ast.child(id, "order") {
+            Some(order) => format!(" OVER ({})", self.order_sql(order, true)?),
+            None => String::new(),
+        };
+        Ok(format!(
+            "NEXT VALUE FOR {}{order}",
+            self.sql_key(id, "this")?
+        ))
+    }
+
+    // py: generator.py::Generator.concatws_sql
+    pub fn concatws_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("concatws_sql");
+        if self.dialect.concat_ws_coalesce && !self.flag(id, "coalesce") {
+            let args = self.nodes(id, "expressions");
+            self.ast.set(id, "coalesce", true);
+            let mut checks = Vec::with_capacity(args.len());
+            for arg in args {
+                let null = self.ast.create(Kind::Null, []);
+                checks.push(self.ast.is_(arg, &Convert::Node(null)));
+            }
+            let condition = self.ast.or_(&checks, true, true)?;
+            let null = self.ast.create(Kind::Null, []);
+            let case = self.ast.case(None, true);
+            let case = self.ast.when(case, condition, null, true);
+            let case = self.ast.else_(case, id, true);
+            return self.sql(case);
+        }
+        let safe = self.dialect.strict_string_concat && self.flag(id, "safe");
+        let wrap = !self.dialect.concat_ws_coalesce && self.flag(id, "coalesce");
+        if safe || wrap {
+            return Err(not_ported("generator.py::Generator.convert_concat_args"));
+        }
+        let args = self.ast.expressions(id).to_vec();
+        self.func("CONCAT_WS", &args)
+    }
+
+    // py: generator.py::Generator.matchagainst_sql
+    pub fn matchagainst_sql(&mut self, id: NodeId) -> Sql {
+        let mut expressions = self.ast.expressions(id).to_vec();
+        if let Some(prefix) = self.flags.match_against_table_prefix
+            && !prefix.is_empty()
+        {
+            for expression in &mut expressions {
+                if let Some(node) = expression.as_node()
+                    && self.ast.is(node, Kind::Table)
+                {
+                    *expression = format!("TABLE {}", self.sql(node)?).into();
+                }
+            }
+        }
+        let modifier = prefixed(" ", self.sql_key(id, "modifier")?);
+        let function = self.func("MATCH", &expressions)?;
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{function} AGAINST({this}{modifier})"))
+    }
+
+    // py: generator.py::Generator.jsonkeyvalue_sql
+    pub fn jsonkeyvalue_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let expression = self.sql_key(id, "expression")?;
+        let sep = self.flags.json_key_value_pair_sep;
+        Ok(format!("{this}{sep} {expression}"))
+    }
+
+    // py: generator.py::Generator.format_sql
+    pub fn format_sql(&mut self, id: NodeId) -> Sql {
+        if self.flag(id, "is_fmt")
+            && let Some(this) = self.ast.child(id, "this")
+            && self.ast.is_string(this)
+            && self.ast.expressions(id).is_empty()
+            && !self.ast.name(id).contains(['{', '}'])
+        {
+            return self.sql(this);
+        }
+        self.warn_unsupported_arg(id, "is_fmt")?;
+        self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.formatjson_sql
+    pub fn formatjson_sql(&mut self, id: NodeId) -> Sql {
+        Ok(format!("{} FORMAT JSON", self.sql_key(id, "this")?))
+    }
+
+    // py: generator.py::Generator.formatphrase_sql
+    pub fn formatphrase_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{this} (FORMAT {})", self.sql_key(id, "format")?))
+    }
+
+    // py: generator.py::Generator.teradataconversion_sql
+    pub fn teradataconversion_sql(&mut self, id: NodeId) -> Sql {
+        self.unsupported("Teradata postfix conversion semantics are not supported")?;
+        let this = self.required(self.ast.child(id, "this"))?;
+        let to = self.arg(id, "to");
+        let mapping = crate::dialects::GeneratorClass::Root.flags().type_mapping;
+        let cast = self.ast.cast(this, &to, mapping, true)?;
+        self.sql(cast)
+    }
+
+    // py: generator.py::Generator.teradatatitle_sql
+    // py: generator.py::Generator.teradatanamed_sql
+    pub fn teradata_heading_sql(&mut self, id: NodeId) -> Sql {
+        self.unsupported(match self.ast.is(id, Kind::TeradataTitle) {
+            true => "Teradata TITLE display headings are not supported",
+            false => "Teradata NAMED on subexpressions is not supported",
+        })?;
+        self.sql_key(id, "this")
+    }
+
+    /// `self.func(name, *args, suffix=suffix)`; the suffix closes the parenthesis.
+    fn func_with_suffix(&mut self, name: &str, args: &[Value], suffix: &str) -> Sql {
+        let name = self.normalize_func(name);
+        let args = self.format_args(args, ", ")?;
+        Ok(format!("{name}({args}{suffix}"))
+    }
+
+    fn null_handling(&mut self, id: NodeId) -> Sql {
+        Ok(prefixed(" ", self.sql_key(id, "null_handling")?))
+    }
+
+    // py: generator.py::Generator._jsonobject_sql
+    pub fn jsonobject_sql(&mut self, id: NodeId) -> Sql {
+        let null_handling = self.null_handling(id)?;
+        let unique_keys = match self.ast.get(id, "unique_keys") {
+            Value::None => "",
+            value if value.truthy() => " WITH UNIQUE KEYS",
+            _ => " WITHOUT UNIQUE KEYS",
+        };
+        let return_type = prefixed(" RETURNING ", self.sql_key(id, "return_type")?);
+        let encoding = prefixed(" ENCODING ", self.sql_key(id, "encoding")?);
+        let name = match self.ast.is(id, Kind::JSONObject) {
+            true => "JSON_OBJECT",
+            false => "JSON_OBJECTAGG",
+        };
+        let args = self.ast.expressions(id).to_vec();
+        let suffix = format!("{null_handling}{unique_keys}{return_type}{encoding})");
+        self.func_with_suffix(name, &args, &suffix)
+    }
+
+    // py: generator.py::Generator.jsonarray_sql
+    pub fn jsonarray_sql(&mut self, id: NodeId) -> Sql {
+        let null_handling = self.null_handling(id)?;
+        let return_type = prefixed(" RETURNING ", self.sql_key(id, "return_type")?);
+        let strict = if self.flag(id, "strict") {
+            " STRICT"
+        } else {
+            ""
+        };
+        let args = self.ast.expressions(id).to_vec();
+        let suffix = format!("{null_handling}{return_type}{strict})");
+        self.func_with_suffix("JSON_ARRAY", &args, &suffix)
+    }
+
+    // py: generator.py::Generator.jsonarrayagg_sql
+    pub fn jsonarrayagg_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let order = self.sql_key(id, "order")?;
+        let null_handling = self.null_handling(id)?;
+        let return_type = prefixed(" RETURNING ", self.sql_key(id, "return_type")?);
+        let strict = if self.flag(id, "strict") {
+            " STRICT"
+        } else {
+            ""
+        };
+        let suffix = format!("{order}{null_handling}{return_type}{strict})");
+        self.func_with_suffix("JSON_ARRAYAGG", &[this.into()], &suffix)
+    }
+
+    // py: generator.py::Generator.jsoncolumndef_sql
+    pub fn jsoncolumndef_sql(&mut self, id: NodeId) -> Sql {
+        let path = prefixed(" PATH ", self.sql_key(id, "path")?);
+        let nested = self.sql_key(id, "nested_schema")?;
+        if !nested.is_empty() {
+            return Ok(format!("NESTED{path} {nested}"));
+        }
+        let this = self.sql_key(id, "this")?;
+        let kind = prefixed(" ", self.sql_key(id, "kind")?);
+        let format_json = if self.flag(id, "format_json") {
+            " FORMAT JSON"
+        } else {
+            ""
+        };
+        let ordinality = if self.flag(id, "ordinality") {
+            " FOR ORDINALITY"
+        } else {
+            ""
+        };
+        Ok(format!("{this}{kind}{format_json}{path}{ordinality}"))
+    }
+
+    // py: generator.py::Generator.jsonschema_sql
+    pub fn jsonschema_sql(&mut self, id: NodeId) -> Sql {
+        let args = self.ast.expressions(id).to_vec();
+        self.func("COLUMNS", &args)
+    }
+
+    // py: generator.py::Generator.jsontable_sql
+    pub fn jsontable_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let path = prefixed(", ", self.sql_key(id, "path")?);
+        let error = prefixed(" ", self.sql_key(id, "error_handling")?);
+        let empty = prefixed(" ", self.sql_key(id, "empty_handling")?);
+        let schema = self.sql_key(id, "schema")?;
+        let suffix = format!("{path}{error}{empty} {schema})");
+        self.func_with_suffix("JSON_TABLE", &[this.into()], &suffix)
+    }
+
+    // py: generator.py::Generator.openjsoncolumndef_sql
+    pub fn openjsoncolumndef_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let kind = self.sql_key(id, "kind")?;
+        let path = prefixed(" ", self.sql_key(id, "path")?);
+        let as_json = if self.flag(id, "as_json") {
+            " AS JSON"
+        } else {
+            ""
+        };
+        Ok(format!("{this} {kind}{path}{as_json}"))
+    }
+
+    // py: generator.py::Generator.openjson_sql
+    pub fn openjson_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let path = prefixed(", ", self.sql_key(id, "path")?);
+        let mut with = self.expressions(id, Expressions::default())?;
+        if !with.is_empty() {
+            let body = self.indent(&with, 0, None, false, false);
+            with = format!(" WITH ({}{}", self.seg(&body, ""), self.seg(")", ""));
+        }
+        Ok(format!("OPENJSON({this}{path}){with}"))
+    }
+
+    // py: generator.py::Generator.try_sql
+    pub fn try_sql(&mut self, id: NodeId) -> Sql {
+        if !self.flags.try_supported {
+            self.unsupported("Unsupported TRY function")?;
+            return self.sql_key(id, "this");
+        }
+        let this = self.arg(id, "this");
+        self.func("TRY", &[this])
+    }
+
+    // py: generator.py::Generator.log_sql
+    pub fn log_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("log_sql");
+        let mut this = self.arg(id, "this");
+        let mut expression = self.arg(id, "expression");
+        if self.dialect.log_base_first == Some(false) {
+            std::mem::swap(&mut this, &mut expression);
+        } else if self.dialect.log_base_first.is_none()
+            && expression.truthy()
+            && let Some(base) = this.as_node()
+        {
+            let name = self.ast.name(base);
+            if name == "2" || name == "10" {
+                let name = format!("LOG{name}");
+                return self.func(&name, &[expression]);
+            }
+            let message = format!("Unsupported logarithm with base {}", self.sql(base)?);
+            self.unsupported(&message)?;
+        }
+        self.func("LOG", &[this, expression])
+    }
+
+    // py: generator.py::Generator.greatest_sql
+    // py: generator.py::Generator.least_sql
+    // py: generator.py::Generator._extremum_sql
+    pub fn extremum_sql(&mut self, id: NodeId) -> Sql {
+        let source = match self.ast.get(id, "ignore_nulls") {
+            Value::None => None,
+            value => Some(value.truthy()),
+        };
+        let target = self.dialect.least_greatest_ignores_nulls;
+        if source.is_none() || source == target.into() || self.ast.expressions(id).is_empty() {
+            return self.function_fallback_sql(id);
+        }
+        Err(not_ported("generator.py::Generator._rewrite_extremum_sql"))
+    }
+
+    // py: generator.py::Generator.monthsbetween_sql
+    pub fn monthsbetween_sql(&mut self, id: NodeId) -> Sql {
+        let name = self.function_name(id);
+        let args = ["this", "expression", "roundoff"].map(|key| self.arg(id, key));
+        self.func(&name, &args)
+    }
+
+    // py: generator.py::Generator.tonumber_sql
+    pub fn tonumber_sql(&mut self, id: NodeId) -> Sql {
+        self.warn_unsupported_arg(id, "default")?;
+        let format = self.arg(id, "format");
+        if !self.flags.supports_to_number {
+            self.unsupported("Unsupported TO_NUMBER function")?;
+        } else if !format.truthy() {
+            self.unsupported("Conversion format is required for TO_NUMBER")?;
+        } else {
+            let this = self.arg(id, "this");
+            return self.func("TO_NUMBER", &[this, format]);
+        }
+        if self.flag(id, "safe") {
+            let this = self.arg(id, "this");
+            let to = self.ast.data_type(DType::DOUBLE);
+            return self.generated(Kind::TryCast, [("this", this), ("to", to.into())]);
+        }
+        self.cast_to(self.ast.child(id, "this"), DType::DOUBLE, false)
+    }
+
+    // py: generator.py::Generator.anyvalue_sql
+    pub fn anyvalue_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("anyvalue_sql");
+        let mut this = self.sql_key(id, "this")?;
+        let having = self.sql_key(id, "having")?;
+        if !having.is_empty() {
+            let kind = if self.flag(id, "max") { "MAX" } else { "MIN" };
+            this = format!("{this} HAVING {kind} {having}");
+        }
+        self.func("ANY_VALUE", &[this.into()])
+    }
+
+    // py: generator.py::Generator.nvl2_sql
+    pub fn nvl2_sql(&mut self, id: NodeId) -> Sql {
+        if self.flags.nvl2_supported {
+            return self.function_fallback_sql(id);
+        }
+        let this = self.required(self.ast.child(id, "this"))?;
+        let null = self.ast.create(Kind::Null, []);
+        let is_null = self.ast.is_(this, &Convert::Node(null));
+        let condition = self.ast.not_(is_null, false);
+        let then = self.required(self.ast.child(id, "true"))?;
+        let case = self
+            .ast
+            .create(Kind::Case, [("ifs", Value::List(Vec::new()))]);
+        let case = self.ast.when(case, condition, then, false);
+        if let Some(otherwise) = self.ast.child(id, "false") {
+            self.ast.else_(case, otherwise, false);
+        }
+        self.sql(case)
+    }
+
+    // py: generator.py::Generator.nthvalue_sql
+    pub fn nthvalue_sql(&mut self, id: NodeId) -> Sql {
+        if matches!(self.ast.get(id, "from_first"), Value::Bool(false)) {
+            self.unsupported("NTH_VALUE FROM LAST is not supported")?;
+        }
+        self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.comprehension_sql
+    pub fn comprehension_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let expression = self.sql_key(id, "expression")?;
+        let position = prefixed(", ", self.sql_key(id, "position")?);
+        let iterator = self.sql_key(id, "iterator")?;
+        let condition = prefixed(" IF ", self.sql_key(id, "condition")?);
+        Ok(format!(
+            "{this} FOR {expression}{position} IN {iterator}{condition}"
+        ))
+    }
+
+    // py: generator.py::Generator.columnprefix_sql
+    pub fn columnprefix_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{this}({})", self.sql_key(id, "expression")?))
+    }
+
+    // py: generator.py::Generator.tsordstotimestamp_sql
+    // py: generator.py::Generator.tsordstodatetime_sql
+    pub fn tsords_cast_sql(&mut self, id: NodeId) -> Sql {
+        let to = match self.ast[id].kind {
+            Kind::TsOrDsToDatetime => DType::DATETIME,
+            _ => DType::TIMESTAMP,
+        };
+        let this = self.required(self.ast.child(id, "this"))?;
+        if self.ast[this].kind == self.ast[id].kind || self.ast.is_type(this, &[to]) {
+            return self.sql(this);
+        }
+        self.cast_to(Some(this), to, true)
+    }
+
+    // py: generator.py::Generator.tsordstotime_sql
+    // py: generator.py::Generator.tsordstodate_sql
+    pub fn tsords_format_sql(&mut self, id: NodeId) -> Sql {
+        if self.flag(id, "format") {
+            return Err(not_ported("generator.py::Generator.format_time"));
+        }
+        let to = match self.ast[id].kind {
+            Kind::TsOrDsToTime => DType::TIME,
+            _ => DType::DATE,
+        };
+        let this = self.required(self.ast.child(id, "this"))?;
+        if self.ast[this].kind == self.ast[id].kind || self.ast.is_type(this, &[to]) {
+            return self.sql(this);
+        }
+        if to == DType::DATE && self.flag(id, "safe") {
+            let to = self.ast.data_type(to);
+            return self.generated(Kind::TryCast, [("this", this.into()), ("to", to.into())]);
+        }
+        self.cast_to(Some(this), to, false)
+    }
+
+    // py: generator.py::Generator.lastday_sql
+    pub fn lastday_sql(&mut self, id: NodeId) -> Sql {
+        if self.flags.last_day_supports_date_part {
+            return self.function_fallback_sql(id);
+        }
+        if let Some(unit) = self.ast.child(id, "unit")
+            && !self.ast.name(unit).eq_ignore_ascii_case("MONTH")
+        {
+            self.unsupported("Date parts are not supported in LAST_DAY.")?;
+        }
+        let this = self.arg(id, "this");
+        self.func("LAST_DAY", &[this])
+    }
+
+    // py: generator.py::Generator.arrayany_sql
+    pub fn arrayany_sql(&mut self, id: NodeId) -> Sql {
+        if self.flags.can_implement_array_any {
+            let this = self.arg(id, "this");
+            let expression = self.arg(id, "expression");
+            let original = self.ast.create(Kind::ArraySize, [("this", this.clone())]);
+            let this = this.as_node().map(|node| self.ast.copy(node));
+            let filtered = self.ast.create(
+                Kind::ArrayFilter,
+                [("this", this.into()), ("expression", expression)],
+            );
+            let size = self
+                .ast
+                .create(Kind::ArraySize, [("this", filtered.into())]);
+            let zero = self.ast.number("0");
+            let not_empty = self.ast.binop(size, Kind::NEQ, &Convert::Node(zero), false);
+            let zero = self.ast.number("0");
+            let empty = self
+                .ast
+                .binop(original, Kind::EQ, &Convert::Node(zero), false);
+            let either = self.ast.or_(&[empty, not_empty], true, true)?;
+            let paren = self.ast.paren(either, true);
+            return self.sql(paren);
+        }
+        if !self.dialect.data.name.is_empty() {
+            self.unsupported("ARRAY_ANY is unsupported")?;
+        }
+        self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.struct_sql
+    pub fn struct_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("struct_sql");
+        let mut expressions = Vec::new();
+        for node in self.nodes(id, "expressions") {
+            if !self.ast.is(node, Kind::PropertyEQ) {
+                expressions.push(node);
+                continue;
+            }
+            let this = self.required(self.ast.child(node, "this"))?;
+            let value = self.required(self.ast.child(node, "expression"))?;
+            let name = self.ast.name(node).to_owned();
+            let alias = match self.ast.is_string(this) {
+                true => Name::Str(&name),
+                false => Name::Node(this),
+            };
+            expressions.push(self.ast.alias_(value, Some(alias), None, None, true)?);
+        }
+        self.ast.set(id, "expressions", expressions);
+        self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.scoperesolution_sql
+    pub fn scoperesolution_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let expression = match self.ast.child(id, "expression") {
+            Some(node) if self.ast.is(node, Kind::Func) => {
+                let name = self.sql_key(node, "this")?;
+                let args = self.ast.expressions(node).to_vec();
+                format!("{name}({})", self.format_args(&args, ", ")?)
+            }
+            _ => self.sql_key(id, "expression")?,
+        };
+        let this = match this.is_empty() {
+            true => Value::None,
+            false => this.into(),
+        };
+        self.reach("scope_resolution");
+        self.func("SCOPE_RESOLUTION", &[this, expression.into()])
+    }
+
+    // py: generator.py::Generator.parsejson_sql
+    pub fn parsejson_sql(&mut self, id: NodeId) -> Sql {
+        let Some(name) = self.flags.parse_json_name else {
+            return self.sql_key(id, "this");
+        };
+        let args = ["this", "expression"].map(|key| self.arg(id, key));
+        self.func(name, &args)
+    }
+
+    // py: generator.py::Generator.rand_sql
+    pub fn rand_sql(&mut self, id: NodeId) -> Sql {
+        let lower = self.sql_key(id, "lower")?;
+        let upper = self.sql_key(id, "upper")?;
+        let this = self.arg(id, "this");
+        let rand = self.func("RAND", &[this])?;
+        match lower.is_empty() || upper.is_empty() {
+            true => Ok(rand),
+            false => Ok(format!("({upper} - {lower}) * {rand} + {lower}")),
+        }
+    }
+
+    // py: generator.py::Generator.pad_sql
+    pub fn pad_sql(&mut self, id: NodeId) -> Sql {
+        let prefix = if self.flag(id, "is_left") { "L" } else { "R" };
+        let mut fill = self.sql_key(id, "fill_pattern")?;
+        if fill.is_empty() && self.flags.pad_fill_pattern_is_required {
+            fill = "' '".to_owned();
+        }
+        let fill = match fill.is_empty() {
+            true => Value::None,
+            false => fill.into(),
+        };
+        let args = [self.arg(id, "this"), self.arg(id, "expression"), fill];
+        self.func(&format!("{prefix}PAD"), &args)
+    }
+
+    // py: generator.py::Generator.converttimezone_sql
+    pub fn converttimezone_sql(&mut self, id: NodeId) -> Sql {
+        if self.flags.supports_convert_timezone {
+            return self.function_fallback_sql(id);
+        }
+        let source = self.ast.child(id, "source_tz");
+        let target = self.arg(id, "target_tz");
+        let mut timestamp = self.ast.child(id, "timestamp");
+        if let (Some(source), Some(node)) = (source, timestamp) {
+            let cast = self.cast_node(node, DType::TIMESTAMPNTZ, false)?;
+            timestamp = Some(self.ast.create(
+                Kind::AtTimeZone,
+                [("this", cast.into()), ("zone", source.into())],
+            ));
+        }
+        self.generated(
+            Kind::AtTimeZone,
+            [("this", timestamp.into()), ("zone", target)],
+        )
+    }
+
+    // py: generator.py::Generator.json_sql
+    pub fn json_sql(&mut self, id: NodeId) -> Sql {
+        let this = prefixed(" ", self.sql_key(id, "this")?);
+        let with = match self.ast.get(id, "with_") {
+            Value::None => "",
+            value if value.truthy() => " WITH",
+            _ => " WITHOUT",
+        };
+        let unique = if self.flag(id, "unique") {
+            " UNIQUE KEYS"
+        } else {
+            ""
+        };
+        Ok(format!("JSON{this}{with}{unique}"))
+    }
+
+    // py: generator.py::Generator.jsonvalue_sql
+    pub fn jsonvalue_sql(&mut self, id: NodeId) -> Sql {
+        let path = self.sql_key(id, "path")?;
+        let returning = prefixed(" RETURNING ", self.sql_key(id, "returning")?);
+        let condition = prefixed(" ", self.sql_key(id, "on_condition")?);
+        let this = self.arg(id, "this");
+        self.func(
+            "JSON_VALUE",
+            &[this, format!("{path}{returning}{condition}").into()],
+        )
+    }
+
+    // py: generator.py::Generator.jsonexists_sql
+    pub fn jsonexists_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let path = self.sql_key(id, "path")?;
+        let passing = prefixed(
+            " PASSING ",
+            self.expressions(id, Expressions::key("passing"))?,
+        );
+        let condition = prefixed(" ", self.sql_key(id, "on_condition")?);
+        self.func(
+            "JSON_EXISTS",
+            &[this.into(), format!("{path}{passing}{condition}").into()],
+        )
+    }
+
+    // py: generator.py::Generator.min_sql
+    // py: generator.py::Generator.max_sql
+    pub fn min_max_sql(&mut self, id: NodeId) -> Sql {
+        self.warn_unsupported_arg(id, "count")?;
+        self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.arrayagg_sql
+    // py: generator.py::Generator._add_arrayagg_null_filter
+    pub fn arrayagg_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("arrayagg_sql");
+        let sql = self.function_fallback_sql(id)?;
+        if self.dialect.array_agg_includes_nulls != Some(true) || !self.flag(id, "nulls_excluded") {
+            return Ok(sql);
+        }
+        Err(not_ported(
+            "generator.py::Generator._add_arrayagg_null_filter",
+        ))
+    }
+
+    // py: generator.py::Generator.columns_sql
+    pub fn columns_sql(&mut self, id: NodeId) -> Sql {
+        let sql = self.function_fallback_sql(id)?;
+        Ok(match self.flag(id, "unpack") {
+            true => format!("*{sql}"),
+            false => sql,
+        })
+    }
+
+    // py: generator.py::Generator.overlay_sql
+    pub fn overlay_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let expression = self.sql_key(id, "expression")?;
+        let from = self.sql_key(id, "from_")?;
+        let for_ = prefixed(" FOR ", self.sql_key(id, "for_")?);
+        Ok(format!(
+            "OVERLAY({this} PLACING {expression} FROM {from}{for_})"
+        ))
+    }
+
+    // py: generator.py::Generator.todouble_sql
+    pub fn todouble_sql(&mut self, id: NodeId) -> Sql {
+        self.warn_unsupported_arg(id, "format")?;
+        let kind = match self.flag(id, "safe") {
+            true => Kind::TryCast,
+            false => Kind::Cast,
+        };
+        let this = self.arg(id, "this");
+        let to = self.ast.data_type(DType::DOUBLE);
+        self.generated(kind, [("this", this), ("to", to.into())])
+    }
+
+    // py: generator.py::Generator.median_sql
+    pub fn median_sql(&mut self, id: NodeId) -> Sql {
+        if !self.flags.supports_median {
+            let this = self.arg(id, "this");
+            let half = self.ast.number("0.5");
+            return self.generated(
+                Kind::PercentileCont,
+                [("this", this), ("expression", half.into())],
+            );
+        }
+        self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.overflowtruncatebehavior_sql
+    pub fn overflowtruncatebehavior_sql(&mut self, id: NodeId) -> Sql {
+        let filler = prefixed(" ", self.sql_key(id, "this")?);
+        let count = match self.flag(id, "with_count") {
+            true => "WITH COUNT",
+            false => "WITHOUT COUNT",
+        };
+        Ok(format!("TRUNCATE{filler} {count}"))
+    }
+
+    // py: generator.py::Generator.arraysort_sql
+    pub fn arraysort_sql(&mut self, id: NodeId) -> Sql {
+        let is = |key: &str, value: bool| {
+            self.ast.child(id, key).is_none_or(|node| {
+                self.ast.is(node, Kind::Boolean)
+                    && matches!(self.ast.get(node, "this"), Value::Bool(v) if *v == value)
+            })
+        };
+        if !is("asc", true) || !is("nulls_first", false) {
+            self.unsupported("ARRAY_SORT only sorts ascending with NULLs last")?;
+        }
+        let args = ["this", "expression"].map(|key| self.arg(id, key));
+        self.func("ARRAY_SORT", &args)
+    }
+
+    // py: generator.py::Generator.variance_sql
+    pub fn variance_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("variance_sql");
+        if self.flag(id, "single_value_returns_zero") {
+            return Err(not_ported("generator.py::Generator.variance_sql"));
+        }
+        let name = match self.flags.variance_name {
+            "" => self.function_name(id),
+            name => name.to_owned(),
+        };
+        let this = self.arg(id, "this");
+        self.func(&name, &[this])
+    }
+
+    // py: generator.py::Generator.arraysize_sql
+    pub fn arraysize_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("arraysize_sql");
+        let mut dimension = self.ast.child(id, "expression");
+        if let Some(node) = dimension
+            && self.flags.array_size_dim_required.is_none()
+        {
+            if !(self.ast.is_int(node) && self.ast.name(node) == "1") {
+                self.unsupported("Cannot transpile dimension argument for ARRAY_LENGTH")?;
+            }
+            dimension = None;
+        }
+        if self.flags.array_size_dim_required == Some(true) && dimension.is_none() {
+            dimension = Some(self.ast.number("1"));
+        }
+        let args = [self.arg(id, "this"), dimension.into()];
+        self.func(self.flags.array_size_name, &args)
+    }
+
+    // py: generator.py::Generator.translatecharacters_sql
+    pub fn translatecharacters_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let expression = self.sql_key(id, "expression")?;
+        let with_error = if self.flag(id, "with_error") {
+            " WITH ERROR"
+        } else {
+            ""
+        };
+        Ok(format!("TRANSLATE({this} USING {expression}{with_error})"))
+    }
+
+    // py: generator.py::Generator.decodecase_sql
+    pub fn decodecase_sql(&mut self, id: NodeId) -> Sql {
+        if self.flags.supports_decode_case {
+            let args = self.ast.expressions(id).to_vec();
+            return self.func("DECODE", &args);
+        }
+        let nodes = self.nodes(id, "expressions");
+        let Some((&subject, rest)) = nodes.split_first() else {
+            return Err(SqlglotError::Value("missing required argument".to_owned()));
+        };
+        let mut ifs = Vec::new();
+        for pair in rest.chunks_exact(2) {
+            let (mut search, result) = (pair[0], pair[1]);
+            let condition = if self.ast.is(search, Kind::Literal) {
+                self.ast
+                    .binop(subject, Kind::EQ, &Convert::Node(search), false)
+            } else if self.ast.is(search, Kind::Null) {
+                let null = self.ast.create(Kind::Null, []);
+                self.ast.is_(subject, &Convert::Node(null))
+            } else {
+                if self.ast.is(search, Kind::Binary) {
+                    search = self.ast.paren(search, true);
+                }
+                let equal = self
+                    .ast
+                    .binop(subject, Kind::EQ, &Convert::Node(search), false);
+                let null = self.ast.create(Kind::Null, []);
+                let left = self.ast.is_(subject, &Convert::Node(null));
+                let null = self.ast.create(Kind::Null, []);
+                let right = self.ast.is_(search, &Convert::Node(null));
+                let both = self.ast.and_(&[left, right], false, true)?;
+                self.ast.or_(&[equal, both], false, true)?
+            };
+            ifs.push(self.ast.create(
+                Kind::If,
+                [("this", condition.into()), ("true", result.into())],
+            ));
+        }
+        let default = (rest.len() % 2 == 1).then(|| rest[rest.len() - 1]);
+        self.generated(
+            Kind::Case,
+            [("ifs", ifs.into()), ("default", default.into())],
+        )
+    }
+
+    // py: generator.py::Generator.semanticview_sql
+    pub fn semanticview_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let this = self.seg(&this, "");
+        let mut clauses = [
+            ("dimensions", "DIMENSIONS"),
+            ("metrics", "METRICS"),
+            ("facts", "FACTS"),
+        ]
+        .map(|(key, _)| key.to_owned());
+        for (slot, (key, word)) in clauses.iter_mut().zip([
+            ("dimensions", "DIMENSIONS"),
+            ("metrics", "METRICS"),
+            ("facts", "FACTS"),
+        ]) {
+            let args = Expressions {
+                dynamic: true,
+                skip_first: true,
+                skip_last: true,
+                ..Expressions::key(key)
+            };
+            let list = self.expressions(id, args)?;
+            *slot = match list.is_empty() {
+                true => list,
+                false => self.seg(&format!("{word} {list}"), " "),
+            };
+        }
+        let [dimensions, metrics, facts] = clauses;
+        let mut filter = self.sql_key(id, "where")?;
+        if !filter.is_empty() {
+            filter = self.seg(&format!("WHERE {filter}"), " ");
+        }
+        let clauses = match self.flag(id, "dimensions_first") {
+            true => format!("{dimensions}{metrics}{facts}"),
+            false => format!("{metrics}{facts}{dimensions}"),
+        };
+        let body = self.indent(&format!("{this}{clauses}{filter}"), 0, None, true, false);
+        Ok(format!("SEMANTIC_VIEW({body}{}", self.seg(")", "")))
+    }
+
+    // py: generator.py::Generator.datefromunixdate_sql
+    pub fn datefromunixdate_sql(&mut self, id: NodeId) -> Sql {
+        let epoch = self.ast.literal_string("1970-01-01");
+        let date = self.cast_node(epoch, DType::DATE, false)?;
+        let unit = self.ast.var(Name::Str("DAY"))?;
+        let expression = self.arg(id, "this");
+        self.generated(
+            Kind::DateAdd,
+            [
+                ("this", date.into()),
+                ("expression", expression),
+                ("unit", unit.into()),
+            ],
+        )
+    }
+
+    // py: generator.py::space_sql
+    pub fn space_sql(&mut self, id: NodeId) -> Sql {
+        let space = self.ast.literal_string(" ");
+        let times = self.arg(id, "this");
+        self.generated(Kind::Repeat, [("this", space.into()), ("times", times)])
+    }
+
+    // py: generator.py::Generator.uuid_sql
+    pub fn uuid_sql(&mut self, id: NodeId) -> Sql {
+        let sql = self.func("UUID", &[])?;
+        if self.flag(id, "is_string") && !self.dialect.uuid_is_string_type {
+            let node = self.ast.var(Name::Str(&sql))?;
+            return self.cast_to(Some(node), DType::VARCHAR, true);
+        }
+        Ok(sql)
+    }
+
+    // py: generator.py::Generator.initcap_sql
+    pub fn initcap_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("initcap_sql");
+        let mut delimiters = self.ast.child(id, "expression");
+        if let Some(node) = delimiters {
+            if self.ast.is_string(node)
+                && self.ast.this(node).as_str()
+                    == Some(self.dialect.initcap_default_delimiter_chars)
+            {
+                delimiters = None;
+            } else if !self.dialect.initcap_supports_custom_delimiters {
+                self.unsupported("INITCAP does not support custom delimiters")?;
+                delimiters = None;
+            }
+        }
+        let args = [self.arg(id, "this"), delimiters.into()];
+        self.func("INITCAP", &args)
+    }
+
+    // py: generator.py::Generator.localtime_sql
+    // py: generator.py::Generator.localtimestamp_sql
+    pub fn localtime_sql(&mut self, id: NodeId) -> Sql {
+        let name = match self.ast.is(id, Kind::Localtime) {
+            true => "LOCALTIME",
+            false => "LOCALTIMESTAMP",
+        };
+        let this = self.arg(id, "this");
+        match this.truthy() {
+            true => self.func(name, &[this]),
+            false => Ok(name.to_owned()),
+        }
+    }
+
+    // py: generator.py::Generator.datetrunc_sql
+    pub fn datetrunc_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("datetrunc_sql");
+        self.warn_unsupported_arg(id, "century_from_zero")?;
+        if let Some(unit) = self.ast.unit(id)
+            && self.ast.is_string(unit)
+        {
+            let name = self.ast.name(unit).to_owned();
+            if ["WEEK_OF_MONTH", "WEEK_OF_YEAR"].contains(&name.to_uppercase().as_str()) {
+                self.unsupported(&format!("Unexpected interval unit: {name}"))?;
+            }
+        }
+        self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.chr_sql
+    pub fn chr_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("chr_sql");
+        let args = self.nodes(id, "expressions");
+        if args.len() > 1 && !self.flags.supports_multi_arg_chr {
+            let mut chain: Option<NodeId> = None;
+            for arg in args {
+                let arg = self.ast.copy(arg);
+                let chr = self
+                    .ast
+                    .create(Kind::Chr, [("expressions", vec![arg].into())]);
+                chain = Some(match chain {
+                    Some(left) => self.ast.create(
+                        Kind::DPipe,
+                        [("this", left.into()), ("expression", chr.into())],
+                    ),
+                    None => chr,
+                });
+            }
+            let chain = self.required(chain)?;
+            return self.sql(chain);
+        }
+        let this = self.expressions(id, Expressions::default())?;
+        let using = prefixed(" USING ", self.sql_key(id, "charset")?);
+        self.func("CHR", &[format!("{this}{using}").into()])
+    }
+
+    // py: generator.py::Generator.weightstring_sql
+    pub fn weightstring_sql(&mut self, id: NodeId) -> Sql {
+        let to = prefixed(" AS ", self.sql_key(id, "to")?);
+        let this = self.sql_key(id, "this")?;
+        self.func("WEIGHT_STRING", &[format!("{this}{to}").into()])
+    }
+
+    // py: generator.py::Generator.per_sql
+    pub fn per_sql(&mut self, id: NodeId) -> Sql {
+        let mut keys = Vec::new();
+        for key in self.nodes(id, "expressions") {
+            keys.push(
+                match self.ast.is(key, Kind::Ordered) && self.flag(key, "with_fill") {
+                    true => {
+                        let this = self.sql_key(key, "this")?;
+                        format!("{this} {}", self.sql_key(key, "with_fill")?)
+                    }
+                    false => self.sql(key)?,
+                },
+            );
+        }
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{this} PER ({})", keys.join(", ")))
+    }
+}
+
+/// `re.sub(rf"{re.escape(marker)}(\d+)", template, text)`, the template holding one `\1`.
+fn replace_code_points(text: &str, marker: &str, template: &str) -> String {
+    let (before, after) = template.split_once(r"\1").unwrap_or((template, ""));
+    let (before, after) = (before.replace(r"\\", "\\"), after.replace(r"\\", "\\"));
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(tail) = rest.strip_prefix(marker) {
+            let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_numeric()).len();
+            if digits > 0 {
+                out.push_str(&before);
+                if template.contains(r"\1") {
+                    out.push_str(&tail[..digits]);
+                    out.push_str(&after);
+                }
+                rest = &tail[digits..];
+                continue;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
