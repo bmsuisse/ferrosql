@@ -179,7 +179,7 @@ fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     // ClickHouse has no CONTAINS; keep the parentheses only where the parent needs them
     let args = [("this", arg(g, id, "this")), ("substr", arg(g, id, "expression"))];
     let position = g.ast.create(Kind::StrPosition, args);
-    let greater = g.ast.binop(position, Kind::GT, &Convert::Number("0".into()), false);
+    let greater = g.ast.binop(position, Kind::GT, &Convert::Number("0"), false);
     let paren = g.ast.paren(greater, false);
     g.ast[paren].parent = g.ast[id].parent;
     let simplified = simplify_parens(g, paren, greater);

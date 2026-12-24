@@ -119,7 +119,7 @@ fn split_by(g: &mut Generator, id: NodeId, name: &str) -> Sql {
 
 fn or_null(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let this = helpers::required(&g.ast, id, "this")?;
-    let zero = crate::expressions::Convert::Number("0".into());
+    let zero = crate::expressions::Convert::Number("0");
     let condition = g.ast.binop(this, Kind::NEQ, &zero, false);
     g.func(name, &[condition.into()])
 }
