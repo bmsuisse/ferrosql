@@ -135,7 +135,11 @@ fn data_type<'py>(py: Python<'py>, types: &Ast, id: Option<NodeId>) -> PyResult<
 type Call<'a, 'py> = (Option<&'a Object<'py>>, Option<bool>);
 
 #[pyclass(name = "_MappingSchema", subclass, unsendable)]
-pub struct PySchema(pub(crate) RefCell<MappingSchema>);
+pub struct PySchema(
+    pub(crate) RefCell<MappingSchema>,
+    /// `visible` as it was given, which the property gives back.
+    Option<Py<PyAny>>,
+);
 
 impl PySchema {
     fn fail<T>(py: Python<'_>, result: Result<T, SqlglotError>) -> PyResult<T> {
@@ -215,6 +219,7 @@ impl PySchema {
         normalize: bool,
         udf_mapping: Option<&Object<'_>>,
     ) -> PyResult<Self> {
+        let visible_given = visible.filter(|value| !value.is_none());
         let dialect = resolve(dialect)?;
         let mut types = Ast::new();
         let mut read = |value: Option<&Object<'_>>| match value.filter(|value| !value.is_none()) {
@@ -229,7 +234,8 @@ impl PySchema {
             )
         })?;
         found.visible = visible;
-        Ok(Self(RefCell::new(found)))
+        let given = visible_given.map(|value| value.clone().unbind());
+        Ok(Self(RefCell::new(found), given))
     }
 
     fn _cache_len(&self, name: &str) -> usize {
@@ -402,6 +408,9 @@ impl PySchema {
 
     #[getter]
     fn visible<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
+        if let Some(given) = &self.1 {
+            return Ok(given.bind(py).clone());
+        }
         let schema = self.0.borrow();
         mapping_object(py, &schema.visible, &schema.types)
     }
