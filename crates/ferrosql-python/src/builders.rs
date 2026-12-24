@@ -11,6 +11,9 @@ use super::{Node, expr_error, handle, wrap};
 use crate::api::{parse_one, resolve};
 use crate::errors::{ParseError, TokenError};
 
+#[path = "statements.rs"]
+mod statements;
+
 type Object<'py> = Bound<'py, PyAny>;
 type Built<'py> = PyResult<Bound<'py, Node>>;
 
@@ -124,6 +127,8 @@ fn parse<'py>(
     if !prefix.is_empty() {
         sql = format!("{prefix} {sql}");
     }
+    // Every statement is an `Expr`
+    let into = into.filter(|&kind| kind != Kind::Expr);
     let into = into.map(|kind| PyString::new(py, kind.info().name).into_any());
     let found = parse_one(py, &sql, None, dialect, into.as_ref(), None)?;
     let found = found.ok_or_else(|| ParseError::new_err("No expression was parsed"))?;
@@ -783,6 +788,9 @@ fn _query_method<'py>(
     kwargs: &Bound<'py, PyDict>,
 ) -> Built<'py> {
     let py = node.py();
+    if let Some(built) = statements::method(node, name, args, kwargs)? {
+        return Ok(built);
+    }
     let operation = match name {
         "union" => Some(Kind::Union),
         "intersect" => Some(Kind::Intersect),
@@ -903,7 +911,13 @@ fn join<'py>(
     let join_alias = options.take("join_alias")?;
     let expression = match options.parse(&expression, Some(Kind::Join), "JOIN") {
         Err(error) if error.is_instance_of::<ParseError>(py) => {
-            options.parse(&expression, Some(Kind::Expr), "")?
+            // `into=(Join, Expr)`, without the prefix
+            match options.parse(&expression, Some(Kind::Join), "") {
+                Err(error) if error.is_instance_of::<ParseError>(py) => {
+                    options.parse(&expression, Some(Kind::Expr), "")?
+                }
+                found => found?,
+            }
         }
         found => found?,
     };
@@ -934,10 +948,8 @@ fn join<'py>(
         let mut rest = ids[2..].iter().copied();
         let join_type = join_type.as_ref().and_then(|_| rest.next());
         // `new_join.args["joins"][0]`
-        let join_type = join_type.and_then(|select| {
-            let joins = ast.get(select, "joins").items();
-            joins.first().and_then(Value::as_node)
-        });
+        let join_type =
+            join_type.and_then(|select| ast.walk(select, true).find(|&n| ast.is(n, Kind::Join)));
         let on: Vec<_> = on.iter().filter_map(|_| rest.next()).collect();
         let using: Vec<_> = using.iter().filter_map(|_| rest.next()).collect();
         let found = JoinOptions {
@@ -1139,6 +1151,7 @@ fn _named_selects(node: &Bound<'_, Node>) -> PyResult<Vec<String>> {
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    statements::register(module)?;
     macro_rules! add {
         ($($function:ident),*) => {
             $(module.add_function(wrap_pyfunction!($function, module)?)?;)*

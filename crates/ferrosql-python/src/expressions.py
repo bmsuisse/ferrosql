@@ -399,7 +399,8 @@ def _finish():
     queries = {
         "select", "from_", "group_by", "sort_by", "cluster_by", "order_by", "limit", "offset", "where",
         "having", "qualify", "lateral", "window", "distinct", "join", "with_", "subquery", "union",
-        "intersect", "except_",
+        "intersect", "except_", "delete", "returning", "on", "using", "ctas", "lock", "hint",
+        "when", "else_", "set_", "table", "to_dot",
     }
     for name, attr, form, key in _ACCESSORS:
         setattr(classes[name], attr, property(_accessor(form, key)))
@@ -418,6 +419,15 @@ def _finish():
             else:
                 value = _unported(f"{name}.{member}")
             setattr(classes[name], member, value)
+    # `table` of an update is a method, unlike the accessor of a column
+    Update.table = _query("table")
+    for cls in (Delete, Insert, Update):
+        cls.returning = _query("returning")
+    Update.where, Update.from_, Update.with_ = _query("where"), _query("from_"), _query("with_")
+    Update.set_, Insert.with_, Delete.where = _query("set_"), _query("with_"), _query("where")
+    Tuple.isin = lambda self, *expressions, **kwargs: _isin(self, expressions, kwargs)
+    Properties.from_dict = classmethod(lambda cls, properties: properties_from_dict(properties))
+    Subquery.unwrap = lambda self: _unwrap(self)
     for name in _UNPORTED_FUNCTIONS:
         if name not in globals():
             globals()[name] = _unported(name)
