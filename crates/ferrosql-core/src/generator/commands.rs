@@ -36,7 +36,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ModuleProperty => Generator::moduleproperty_sql,
         Kind::ConditionalInsert => Generator::conditionalinsert_sql,
         Kind::LockingStatement => Generator::lockingstatement_sql,
-        Kind::StrToDate => Generator::strtodate_sql,
         Kind::QueryBand => Generator::queryband_sql,
         Kind::Kill => Generator::kill_sql,
         // py: generator.py::Generator.pseudocolumn_sql
@@ -585,13 +584,6 @@ impl Generator {
         self.reach("lockingstatement_sql");
         self.unsupported("LOCKING request modifier is not supported")?;
         self.sql_key(id, "expression")
-    }
-
-    // py: generator.py::Generator.strtodate_sql
-    pub fn strtodate_sql(&mut self, id: NodeId) -> Sql {
-        self.reach("strtodate_sql");
-        let args = ["this", "format"].map(|key| self.ast.get(id, key).clone());
-        self.func("STR_TO_DATE", &args)
     }
 
     // py: generator.py::Generator.queryband_sql
