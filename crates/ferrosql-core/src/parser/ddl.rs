@@ -11,6 +11,7 @@ use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
     parse_create => parse_create_base() -> Res;
+    parse_ddl_select => parse_ddl_select_base() -> Res;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
     parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
     parse_unique => parse_unique_base() -> Res<NodeId>;
@@ -27,6 +28,11 @@ hooks! { ddl;
     parse_generated_as_identity => parse_generated_as_identity_base() -> Res<NodeId>;
     parse_primary_key_part => parse_primary_key_part_base() -> Res;
     parse_primary_key => parse_primary_key_base(wrapped_optional: bool, in_props: bool, named_primary_key: bool) -> Res<NodeId>;
+    parse_foreign_key => parse_foreign_key_base() -> Res<NodeId>;
+    parse_alter_table_rename => parse_alter_table_rename_base() -> Res;
+    parse_alter_drop_action => parse_alter_drop_action_base() -> Res;
+    parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
+    parse_refresh => parse_refresh_base() -> Res;
     parse_cluster_property => parse_cluster_property_base() -> Res<NodeId>;
     parse_user_defined_function => parse_user_defined_function_base(kind: Option<TokenType>) -> Res;
     parse_user_defined_function_expression => parse_user_defined_function_expression_base() -> Res;
@@ -115,10 +121,9 @@ impl Parser {
             .nth(size)
             .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
-        self.expression(
-            Kind::Command,
-            [("this", this.into()), ("expression", expression.into())],
-        )
+        // `exp.Command` is built without `self.expression`: the last token's comments are in `text`
+        let args = [("this", this.into()), ("expression", expression.into())];
+        Ok(self.ast.create(Kind::Command, args))
     }
 
     // py: parser.py::Parser._parse_drop
@@ -902,7 +907,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_ddl_select
-    pub fn parse_ddl_select(&mut self) -> Res {
+    pub fn parse_ddl_select_base(&mut self) -> Res {
         self.reach("_parse_ddl_select");
         let select = self.parse_select(SelectArgs {
             nested: true,
@@ -1187,6 +1192,9 @@ impl Parser {
         if let Some(Entry::Ported(ParserClass::Root)) = entry {
             return self.root_property(name, args);
         }
+        if let Some(list) = crate::parsers::mysql::list_property(self, name, entry)? {
+            return Ok(list);
+        }
         if let (Some(Entry::Ported(ParserClass::BigQuery)), "OPTIONS") = (entry, name) {
             return self.parse_with_property();
         }
@@ -1349,7 +1357,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_key_value_property
-    fn parse_key_value_property(&mut self) -> Res {
+    pub(crate) fn parse_key_value_property(&mut self) -> Res {
         self.reach("_parse_key_value_property");
         let index = self.index;
         let mut key = self.parse_column()?;
@@ -1390,7 +1398,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_unquoted_field
-    pub(super) fn parse_unquoted_field(&mut self) -> Res {
+    pub(crate) fn parse_unquoted_field(&mut self) -> Res {
         self.reach("_parse_unquoted_field");
         let field = self.parse_field(false, None, false)?;
         match field {
@@ -1836,6 +1844,34 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_refresh
+    pub fn parse_refresh_base(&mut self) -> Res {
+        self.reach("_parse_refresh");
+        let start = self.prev().clone();
+        let kind = if self.match_text_seq(&["EXTERNAL", "TABLE"]) {
+            "EXTERNAL TABLE"
+        } else if self.match_(TokenType::TABLE) {
+            "TABLE"
+        } else if self.match_text_seq(&["MATERIALIZED", "VIEW"]) {
+            "MATERIALIZED VIEW"
+        } else {
+            ""
+        };
+        let this = self.parse_string()?;
+        if kind.is_empty() && !this.is_some_and(|this| self.ast.is(this, Kind::Literal)) {
+            return self.parse_as_command(&start).map(Some);
+        }
+        let this = match this {
+            Some(this) => Some(this),
+            None => self.parse_table(TableArgs::default())?,
+        };
+        self.expression(
+            Kind::Refresh,
+            [("this", this.into()), ("kind", kind.into())],
+        )
+        .map(Some)
+    }
+
     // py: parser.py::Parser._parse_partition_bound_spec
     fn parse_partition_bound_spec(&mut self) -> Res<NodeId> {
         self.reach("_parse_partition_bound_spec");
@@ -1901,7 +1937,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_partitioned_by
-    pub fn parse_partitioned_by(&mut self) -> Res<NodeId> {
+    pub fn parse_partitioned_by_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_partitioned_by");
         self.match_(TokenType::EQ);
         let this = match self.parse_schema(None)? {
@@ -2731,7 +2767,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_unique_key
-    fn parse_unique_key(&mut self) -> Res {
+    pub(crate) fn parse_unique_key(&mut self) -> Res {
         self.reach("_parse_unique_key");
         let upper = self.curr_upper();
         if self.has_curr()
@@ -2829,7 +2865,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_foreign_key
-    fn parse_foreign_key(&mut self) -> Res<NodeId> {
+    pub fn parse_foreign_key_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_foreign_key");
         let expressions = match self.peek(TokenType::REFERENCES) {
             false => self.parse_wrapped_id_vars(false)?.into(),
@@ -3171,7 +3207,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_alter_drop_action
-    fn parse_alter_drop_action(&mut self) -> Res {
+    pub fn parse_alter_drop_action_base(&mut self) -> Res {
         self.reach("_parse_alter_drop_action");
         let drop = self.parse_drop_column()?;
         if let Some(drop) = drop
@@ -3401,7 +3437,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_alter_table_rename
-    fn parse_alter_table_rename(&mut self) -> Res {
+    pub fn parse_alter_table_rename_base(&mut self) -> Res {
         self.reach("_parse_alter_table_rename");
         if self.match_(TokenType::COLUMN)
             || (!self.flags.alter_rename_requires_column && !self.peek_text_seq(&["TO"]))

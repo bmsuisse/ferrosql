@@ -1,4 +1,4 @@
-//! `SET`, `DECLARE`, `GRANT`, `COMMENT`, `ANALYZE`, `COPY` and the other one-off statements.
+//! `DECLARE`, `GRANT`, `COMMENT`, `ANALYZE`, `COPY` and the other one-off statements.
 
 use super::ddl::after;
 use super::query::TableArgs;
@@ -6,7 +6,6 @@ use super::statement::SelectArgs;
 use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
 use crate::expressions::Name;
-use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
 
 /// `ANALYZE_EXPRESSION_PARSERS`, the same for every dialect.
@@ -24,152 +23,6 @@ const ANALYZE_EXPRESSIONS: [&str; 9] = [
 ];
 
 impl Parser {
-    /// `_find_parser(SET_PARSERS, SET_TRIE)`: the longest walk of the trie, one token at a time.
-    // py: parser.py::Parser._find_parser
-    pub(crate) fn find_keyword(&mut self, keys: &[&'static str]) -> Option<&'static str> {
-        let index = self.index;
-        let mut words: Vec<String> = Vec::new();
-        while self.has_curr() {
-            let current = self.curr_upper();
-            words.extend(current.split(' ').map(str::to_owned));
-            self.advance();
-            let mut exists = None;
-            let mut prefix = false;
-            for key in keys {
-                let mut parts = key.split(' ');
-                if words.iter().all(|word| parts.next() == Some(word.as_str())) {
-                    prefix = true;
-                    if parts.next().is_none() {
-                        exists = Some(*key);
-                    }
-                }
-            }
-            if exists.is_some() {
-                return exists;
-            }
-            if !prefix {
-                break;
-            }
-        }
-        self.retreat(index);
-        None
-    }
-
-    // py: parser.py::Parser._parse_set_item_assignment
-    pub fn parse_set_item_assignment(&mut self, kind: Option<&str>) -> Res {
-        self.reach("_parse_set_item_assignment");
-        let index = self.index;
-
-        if matches!(kind, Some("GLOBAL" | "SESSION")) && self.match_text_seq(&["TRANSACTION"]) {
-            return self.parse_set_transaction(kind == Some("GLOBAL"));
-        }
-
-        let left = match self.parse_primary()? {
-            Some(left) => Some(left),
-            None => self.parse_column()?,
-        };
-        let flags = self.flags;
-        let delimited = self.match_texts(flags.set_assignment_delimiters);
-
-        let Some(left) = left.filter(|_| delimited || !flags.set_requires_assignment_delimiter)
-        else {
-            self.retreat(index);
-            return Ok(None);
-        };
-
-        let mut right = match self.parse_statement()? {
-            Some(right) => Some(right),
-            None => self.parse_id_var_default()?,
-        };
-        if let Some(node) = right
-            && (self.ast.is(node, Kind::Column) || self.ast.is(node, Kind::Identifier))
-        {
-            let name = self.ast.name(node).to_owned();
-            right = Some(self.ast.var(Name::Str(&name))?);
-        }
-
-        let this = self.expression(
-            Kind::EQ,
-            [("this", left.into()), ("expression", right.into())],
-        )?;
-        self.expression(
-            Kind::SetItem,
-            [
-                ("this", this.into()),
-                ("kind", kind.map(str::to_owned).into()),
-            ],
-        )
-        .map(Some)
-    }
-
-    // py: parser.py::Parser._parse_set_transaction
-    pub fn parse_set_transaction(&mut self, global: bool) -> Res {
-        self.reach("_parse_set_transaction");
-        self.match_text_seq(&["TRANSACTION"]);
-        let flags = self.flags;
-        let characteristics =
-            self.parse_csv(|p| p.parse_var_from_options(flags.transaction_characteristics, true))?;
-        self.expression(
-            Kind::SetItem,
-            [
-                ("expressions", characteristics.into()),
-                ("kind", "TRANSACTION".into()),
-                ("global_", global.into()),
-            ],
-        )
-        .map(Some)
-    }
-
-    // py: parser.py::Parser._parse_set_item
-    pub fn parse_set_item(&mut self) -> Res {
-        self.reach("_parse_set_item");
-        // `SET_PARSERS` of the root class; a dialect's own entries are its port's.
-        let keys: Vec<&str> = self.flags.set_parsers.iter().map(|(key, _)| *key).collect();
-        let found = self.find_keyword(&keys);
-        match found {
-            None => self.parse_set_item_assignment(None),
-            Some(name) => {
-                let entry = self.class.entry(|flags| flags.set_parsers, &name);
-                match (entry, name) {
-                    (
-                        Some(crate::dialects::Entry::Ported(crate::dialects::ParserClass::Root)),
-                        "GLOBAL" | "LOCAL" | "SESSION",
-                    ) => self.parse_set_item_assignment(Some(name)),
-                    (
-                        Some(crate::dialects::Entry::Ported(crate::dialects::ParserClass::Root)),
-                        "TRANSACTION",
-                    ) => self.parse_set_transaction(false),
-                    _ => Err(crate::parsers::not_ported(
-                        Table::Statement,
-                        Key::Str(name),
-                        entry,
-                    )),
-                }
-            }
-        }
-    }
-
-    // py: parser.py::Parser._parse_set
-    pub fn parse_set(&mut self, unset: bool, tag: bool) -> Res<NodeId> {
-        self.reach("_parse_set");
-        let index = self.index;
-        let items = self.parse_csv(Self::parse_set_item)?;
-        let set = self.expression(
-            Kind::Set,
-            [
-                ("expressions", items.into()),
-                ("unset", unset.into()),
-                ("tag", tag.into()),
-            ],
-        )?;
-        if self.has_curr() {
-            self.retreat(index);
-            let start = self.prev().clone();
-            return self.parse_as_command(&start);
-        }
-        Ok(set)
-    }
-
     // py: parser.py::Parser._parse_declareitem
     pub fn parse_declareitem(&mut self) -> Res {
         self.reach("_parse_declareitem");
@@ -465,34 +318,6 @@ impl Parser {
     pub(crate) fn parse_pragma(&mut self) -> Res<NodeId> {
         let this = self.parse_expression()?;
         self.expression(Kind::Pragma, [("this", this.into())])
-    }
-
-    // py: parser.py::Parser._parse_refresh
-    pub fn parse_refresh(&mut self) -> Res<NodeId> {
-        self.reach("_parse_refresh");
-        let start = self.prev().clone();
-
-        let kind = if self.match_text_seq(&["EXTERNAL", "TABLE"]) {
-            "EXTERNAL TABLE"
-        } else if self.match_(TokenType::TABLE) {
-            "TABLE"
-        } else if self.match_text_seq(&["MATERIALIZED", "VIEW"]) {
-            "MATERIALIZED VIEW"
-        } else {
-            ""
-        };
-
-        let mut this = self.parse_string()?;
-        if kind.is_empty() && !this.is_some_and(|node| self.ast.is(node, Kind::Literal)) {
-            return self.parse_as_command(&start);
-        }
-        if this.is_none() {
-            this = self.parse_table(TableArgs::default())?;
-        }
-        self.expression(
-            Kind::Refresh,
-            [("this", this.into()), ("kind", kind.into())],
-        )
     }
 
     // py: parser.py::Parser._parse_cache

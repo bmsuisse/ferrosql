@@ -87,6 +87,12 @@ pub(crate) fn builder_arg_count(p: &Parser, name: &str, args: &[NodeId]) -> usiz
                     "MD5" | "SHA" | "SHA1"
                 )
         });
+    // `build_json_extract_path` deletes the path arguments it has turned into one
+    if name.starts_with("BSON_EXTRACT_")
+        && args.iter().skip(1).all(|&arg| p.ast.is(arg, Kind::Literal))
+    {
+        return args.len().min(2);
+    }
     args.len() - usize::from(pops)
 }
 

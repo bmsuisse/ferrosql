@@ -1,12 +1,10 @@
-//! `SET`, `DECLARE`, `GRANT`, `COMMENT`, `ANALYZE`, `COPY` and the other one-off statements.
+//! `DECLARE`, `GRANT`, `COMMENT`, `ANALYZE`, `COPY` and the other one-off statements.
 
 use super::{Expressions, Generator, Sql, SqlFn};
 use crate::ast::{Kind, NodeId, Value};
 
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::Set => Generator::set_sql,
-        Kind::SetItem => Generator::setitem_sql,
         Kind::Declare => Generator::declare_sql,
         Kind::DeclareItem => Generator::declareitem_sql,
         Kind::Grant => Generator::grant_sql,
@@ -25,7 +23,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::AnalyzeListChainedRows => Generator::analyzelistchainedrows_sql,
         Kind::AnalyzeDelete => Generator::analyzedelete_sql,
         Kind::AnalyzeValidate => Generator::analyzevalidate_sql,
-        Kind::Refresh => Generator::refresh_sql,
         Kind::Describe => Generator::describe_sql,
         Kind::Copy => Generator::copy_sql,
         Kind::CopyParameter => Generator::copyparameter_sql,
@@ -48,39 +45,6 @@ impl Generator {
             true => sql,
             false => format!("{before}{sql}{after}"),
         })
-    }
-
-    // py: generator.py::Generator.set_sql
-    pub fn set_sql(&mut self, id: NodeId) -> Sql {
-        self.reach("set_sql");
-        let expressions = self.expressions(id, Expressions::flat("expressions"))?;
-        let tag = if self.flag(id, "tag") { " TAG" } else { "" };
-        let set = if self.flag(id, "unset") {
-            "UNSET"
-        } else {
-            "SET"
-        };
-        Ok(format!("{set}{tag} {expressions}"))
-    }
-
-    // py: generator.py::Generator.setitem_sql
-    pub fn setitem_sql(&mut self, id: NodeId) -> Sql {
-        self.reach("setitem_sql");
-        let mut kind = self.sql_key(id, "kind")?;
-        if !self.flags.set_assignment_requires_variable_keyword && kind == "VARIABLE" {
-            kind.clear();
-        } else if !kind.is_empty() {
-            kind.push(' ');
-        }
-        let this = self.sql_key(id, "this")?;
-        let expressions = self.expressions(id, Expressions::default())?;
-        let collate = self.around(id, "collate", " COLLATE ", "")?;
-        let global = if self.flag(id, "global_") {
-            "GLOBAL "
-        } else {
-            ""
-        };
-        Ok(format!("{global}{kind}{this}{expressions}{collate}"))
     }
 
     // py: generator.py::Generator.declare_sql
@@ -328,22 +292,6 @@ impl Generator {
         let this = self.around(id, "this", " ", "")?;
         let inner = self.sql_key(id, "expression")?;
         Ok(format!("VALIDATE {kind}{this}{inner}"))
-    }
-
-    // py: generator.py::Generator.refresh_sql
-    pub fn refresh_sql(&mut self, id: NodeId) -> Sql {
-        self.reach("refresh_sql");
-        let this = self.sql_key(id, "this")?;
-        let literal = self
-            .ast
-            .child(id, "this")
-            .is_some_and(|this| self.ast.is(this, Kind::Literal));
-        let kind = match literal {
-            true => String::new(),
-            false => format!("{} ", self.ast.text(id, "kind")),
-        };
-        self.reach("refresh_options");
-        Ok(format!("REFRESH {kind}{this}"))
     }
 
     // py: generator.py::Generator.describe_sql

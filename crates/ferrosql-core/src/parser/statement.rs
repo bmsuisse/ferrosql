@@ -3,6 +3,7 @@
 use super::query::TableArgs;
 use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
+use crate::dialects::{Entry, ParserClass, ParserFlags};
 use crate::expressions::Name;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -845,5 +846,140 @@ impl Parser {
         self.class
             .entry(|flags| flags.query_modifier_parsers, &self.curr_type())
             .is_some()
+    }
+}
+
+/// `SET_PARSERS` or `SHOW_PARSERS` of one class.
+type ParserTable = &'static [(&'static str, Option<Entry<ParserClass>>)];
+
+impl Parser {
+    // py: parser.py::Parser._find_parser
+    pub(crate) fn find_parser(
+        &mut self,
+        table: fn(&'static ParserFlags) -> ParserTable,
+    ) -> Option<(&'static str, Entry<ParserClass>)> {
+        if !self.has_curr() {
+            return None;
+        }
+        let index = self.index;
+        let mut words: Vec<String> = Vec::new();
+        loop {
+            // The current token might be multiple words
+            words.extend(self.curr_upper().split(' ').map(str::to_owned));
+            self.advance();
+            let mut prefix = false;
+            let tables = self.class.lineage().iter();
+            for &(name, _) in tables.flat_map(|class| table(class.flags())) {
+                let mut key = name.split(' ');
+                if words.iter().all(|word| key.next() == Some(word.as_str())) {
+                    if key.next().is_none() {
+                        return self.class.entry(table, name).map(|entry| (name, entry));
+                    }
+                    prefix = true;
+                }
+            }
+            if !prefix || !self.has_curr() {
+                break;
+            }
+        }
+        self.retreat(index);
+        None
+    }
+
+    // py: parser.py::Parser._parse_set
+    pub fn parse_set(&mut self, unset: bool, tag: bool) -> Res {
+        self.reach("_parse_set");
+        let index = self.index;
+        let items = self.parse_csv(|p| p.parse_set_item())?;
+        let set = self.expression(
+            Kind::Set,
+            [
+                ("expressions", items.into()),
+                ("unset", unset.into()),
+                ("tag", tag.into()),
+            ],
+        )?;
+        if self.has_curr() {
+            self.retreat(index);
+            let start = self.prev().clone();
+            return self.parse_as_command(&start).map(Some);
+        }
+        Ok(Some(set))
+    }
+
+    // py: parser.py::Parser._parse_set_item
+    // py: parser.py::Parser.SET_PARSERS
+    fn parse_set_item(&mut self) -> Res {
+        self.reach("_parse_set_item");
+        let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
+            return self.parse_set_item_assignment(None);
+        };
+        if !matches!(entry, Entry::Ported(ParserClass::Root | ParserClass::MySQL)) {
+            return Err(crate::not_ported("parser.py::Parser.SET_PARSERS"));
+        }
+        match name {
+            "GLOBAL" | "LOCAL" | "SESSION" | "PERSIST" | "PERSIST_ONLY" => {
+                self.parse_set_item_assignment(Some(name))
+            }
+            "TRANSACTION" => self.parse_set_transaction(false).map(Some),
+            "CHARACTER SET" | "CHARSET" => crate::parsers::mysql::parse_set_item_charset(self),
+            "NAMES" => crate::parsers::mysql::parse_set_item_names(self),
+            _ => Err(crate::not_ported("parser.py::Parser.SET_PARSERS")),
+        }
+    }
+
+    // py: parser.py::Parser._parse_set_item_assignment
+    fn parse_set_item_assignment(&mut self, kind: Option<&str>) -> Res {
+        self.reach("_parse_set_item_assignment");
+        let index = self.index;
+        if matches!(kind, Some("GLOBAL" | "SESSION")) && self.match_text_seq(&["TRANSACTION"]) {
+            return self.parse_set_transaction(kind == Some("GLOBAL")).map(Some);
+        }
+        let left = match self.parse_primary()? {
+            Some(left) => Some(left),
+            None => self.parse_column()?,
+        };
+        let delimiter = self.match_texts(self.flags.set_assignment_delimiters);
+        let Some(left) =
+            left.filter(|_| delimiter || !self.flags.set_requires_assignment_delimiter)
+        else {
+            self.retreat(index);
+            return Ok(None);
+        };
+        let mut right = match self.parse_statement()? {
+            Some(right) => Some(right),
+            None => self.parse_id_var_default()?,
+        };
+        if let Some(node) = right
+            && self.ast.is_any(node, &[Kind::Column, Kind::Identifier])
+        {
+            let name = self.ast.name(node).to_owned();
+            right = Some(self.ast.var(Name::Str(&name))?);
+        }
+        let this = self.expression(
+            Kind::EQ,
+            [("this", left.into()), ("expression", right.into())],
+        )?;
+        self.expression(
+            Kind::SetItem,
+            [("this", this.into()), ("kind", kind.into())],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_set_transaction
+    fn parse_set_transaction(&mut self, global: bool) -> Res<NodeId> {
+        self.reach("_parse_set_transaction");
+        self.match_text_seq(&["TRANSACTION"]);
+        let options = self.flags.transaction_characteristics;
+        let characteristics = self.parse_csv(|p| p.parse_var_from_options(options, true))?;
+        self.expression(
+            Kind::SetItem,
+            [
+                ("expressions", characteristics.into()),
+                ("kind", "TRANSACTION".into()),
+                ("global_", global.into()),
+            ],
+        )
     }
 }

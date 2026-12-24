@@ -53,9 +53,7 @@ fn statement(token: TokenType) -> Option<ParseFn> {
         TokenType::KILL => |p| p.parse_kill().map(Some),
         TokenType::LOAD => |p| p.parse_load().map(Some),
         TokenType::PRAGMA => |p| p.parse_pragma().map(Some),
-        TokenType::REFRESH => |p| p.parse_refresh().map(Some),
         TokenType::REVOKE => |p| p.parse_revoke().map(Some),
-        TokenType::SET => |p| p.parse_set(false, false).map(Some),
         TokenType::TRUNCATE => |p| p.parse_truncate_table(),
         TokenType::UNCACHE => |p| p.parse_uncache().map(Some),
         TokenType::USE => |p| p.parse_use().map(Some),
@@ -66,6 +64,8 @@ fn statement(token: TokenType) -> Option<ParseFn> {
         TokenType::DROP => |p| p.parse_drop(false, None),
         TokenType::INSERT => |p| p.parse_insert(),
         TokenType::MERGE => |p| p.parse_merge(),
+        TokenType::REFRESH => |p| p.parse_refresh(),
+        TokenType::SET => |p| p.parse_set(false, false),
         TokenType::UPDATE => |p| p.parse_update(),
         _ => return None,
     })
@@ -728,7 +728,7 @@ pub(crate) fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> R
 }
 
 // py: parser.py::build_var_map
-fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
+pub(crate) fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if !args.len().is_multiple_of(2) {
         if let &[star] = args.as_slice()
             && p.ast.is_star(star)

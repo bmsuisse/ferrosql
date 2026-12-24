@@ -650,7 +650,7 @@ fn normalized(g: &mut Generator, identifier: Option<NodeId>) -> Result<Option<St
 
 /// Removes references to the target table from the columns written in `WHEN` clauses.
 // py: dialects/dialect.py::merge_without_target_sql
-fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
+pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
     let (Some(table), Some(whens)) = (g.ast.child(id, "this"), g.ast.child(id, "whens")) else {
         return Err(SqlglotError::Value("'whens'".to_owned()));
     };
