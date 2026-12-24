@@ -979,6 +979,13 @@ fn starrocks(kind: Kind) -> Option<Rule> {
     })
 }
 
+fn singlestore(kind: Kind) -> Option<Rule> {
+    Some(match kind {
+        Kind::Neg => Call(rules::singlestore_neg),
+        _ => return mysql(kind),
+    })
+}
+
 fn spark(kind: Kind) -> Option<Rule> {
     Some(match kind {
         Kind::ArrayCompact
@@ -1119,9 +1126,9 @@ pub fn typing(class_name: &str) -> Typing {
                 (Some(-2147483648), DType::BIGINT),
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
-                (Some(170141183460469231731687303715884105727), DType::INT128),
+                (Some(170141183460469231731687303715884105726), DType::INT128),
                 (
-                    Some(170141183460469231731687303715884105727),
+                    Some(170141183460469231731687303715884105726),
                     DType::UINT128,
                 ),
                 (None, DType::BIGNUM),
@@ -1266,7 +1273,7 @@ pub fn typing(class_name: &str) -> Typing {
                 (Some(32767), DType::SMALLINT),
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
-                (Some(170141183460469231731687303715884105727), DType::INT128),
+                (Some(170141183460469231731687303715884105726), DType::INT128),
                 (None, DType::UNKNOWN),
             ],
         },
@@ -1352,9 +1359,9 @@ pub fn typing(class_name: &str) -> Typing {
                 (Some(32767), DType::SMALLINT),
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
-                (Some(170141183460469231731687303715884105727), DType::INT128),
+                (Some(170141183460469231731687303715884105726), DType::INT128),
                 (
-                    Some(170141183460469231731687303715884105727),
+                    Some(170141183460469231731687303715884105726),
                     DType::UNKNOWN,
                 ),
                 (None, DType::DECIMAL),
@@ -1369,6 +1376,18 @@ pub fn typing(class_name: &str) -> Typing {
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
                 (None, DType::BIGINT),
+            ],
+        },
+        "SingleStore" => Typing {
+            metadata: singlestore,
+            supports_null_type: false,
+            prioritize_non_literal_types: false,
+            query_results_are_structs: false,
+            int_literal_types: &[
+                (Some(-9223372036854775809), DType::DECIMAL),
+                (Some(9223372036854775807), DType::BIGINT),
+                (Some(18446744073709551615), DType::UBIGINT),
+                (None, DType::DECIMAL),
             ],
         },
         "Athena" => Typing {

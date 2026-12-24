@@ -1304,8 +1304,15 @@ impl<'a> TypeAnnotator<'a> {
             Some(digits) => (true, digits),
             None => (false, text.strip_prefix('+').unwrap_or(text)),
         };
-        let value = digits.parse::<i128>().unwrap_or(i128::MAX);
-        if minus != negated { -value } else { value }
+        let negative = minus != negated;
+        let text = match negative {
+            true => format!("-{digits}"),
+            false => digits.to_owned(),
+        };
+        // `i128::MIN` stands for every smaller number, and `i128::MAX` for every larger one.
+        let beyond = if negative { i128::MIN } else { i128::MAX };
+        let value: Result<i128, _> = text.parse();
+        value.map_or(beyond, |v| v.clamp(i128::MIN + 1, i128::MAX - 1))
     }
 
     // py: optimizer/annotate_types.py::TypeAnnotator._annotate_literal

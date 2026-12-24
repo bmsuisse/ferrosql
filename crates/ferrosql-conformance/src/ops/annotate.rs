@@ -98,6 +98,13 @@ fn mapping(types: &mut Ast, dialect: &Dialect, value: &Value) -> Result<Mapping,
                 types.set(node, "nullable", Arg::Bool(false));
                 return Ok(Mapping::DataType(node));
             }
+            if let Some(tree) = object.get("$tree") {
+                let payloads = super::serde::payloads(types, tree)
+                    .map_err(|error| SqlglotError::Value(error.to_string()))?;
+                let loaded = serde::load(types, payloads)
+                    .map_err(|error| SqlglotError::Value(error.to_string()))?;
+                return Ok(loaded.as_node().map_or(Mapping::Other, Mapping::DataType));
+            }
             let mut entries = Vec::with_capacity(object.len());
             for (key, value) in object {
                 entries.push((key.clone(), mapping(types, dialect, value)?));
