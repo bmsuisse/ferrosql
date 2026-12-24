@@ -164,6 +164,9 @@ def generate():
             lines.append(f"    arg_types = {literal(cls.arg_types)}")
 
     subclasses = [cls.__name__ for cls in classes]
+    modules = {}
+    for cls in [*HANDWRITTEN, *classes]:
+        modules.setdefault(cls.__module__, []).append(cls.__name__)
     function_names = {name: cls.__name__ for name, cls in sorted(exp.FUNCTION_BY_NAME.items())}
     lines += [
         "",
@@ -180,6 +183,11 @@ def generate():
         "}",
         "",
         f"_UNPORTED_FUNCTIONS = {literal(tuple(functions()))}",
+        "",
+        "# The classes of each sqlglot module, for messages that name a class",
+        "_SQLGLOT_MODULES = {",
+        *(f"    {module!r}: {' '.join(sorted(names))!r}," for module, names in sorted(modules.items())),
+        "}",
         "",
         f"ALL_FUNCTIONS = [{', '.join(cls.__name__ for cls in exp.ALL_FUNCTIONS)}]",
         "FUNCTION_BY_NAME = {",
