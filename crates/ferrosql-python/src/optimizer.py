@@ -230,8 +230,22 @@ class TypeAnnotator:
             raise NotImplementedError("TypeAnnotator.annotate(annotate_scope=False)")
         return exp._annotate_types(expression, self.schema, self.overwrite_types)
 
+    @property
+    def expression_metadata(self):
+        """`EXPRESSION_METADATA`, of which the core offers each class's `annotator`."""
+        return _Metadata()
+
     def clear(self):
         pass
+
+
+class _Metadata:
+    def __getitem__(self, cls):
+        def annotator(annotator, expression):
+            exp._annotate_node(expression, annotator.schema, annotator.overwrite_types)
+            return expression
+
+        return {"annotator": annotator}
 
 
 def merge_subqueries(

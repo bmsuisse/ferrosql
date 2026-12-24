@@ -8,7 +8,7 @@ use ferrosql_core::ast::{Ast, DType, Handle, Kind, NodeId, Session};
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::expressions::Name;
-use ferrosql_core::optimizer::annotate_types::annotate_types;
+use ferrosql_core::optimizer::annotate_types::{TypeAnnotator, annotate_types};
 use ferrosql_core::optimizer::canonicalize::canonicalize;
 use ferrosql_core::optimizer::canonicalize_internal_names::canonicalize_internal_names;
 use ferrosql_core::optimizer::eliminate_ctes::eliminate_ctes;
@@ -389,6 +389,21 @@ impl PySchema {
     fn _dialect_name(&self) -> &'static str {
         self.0.borrow().dialect.data.name
     }
+}
+
+/// `annotator.expression_metadata[type(e)]["annotator"](annotator, e)`.
+#[pyfunction]
+fn _annotate_node<'py>(
+    expression: &Object<'py>,
+    schema: &Bound<'py, PySchema>,
+    overwrite_types: bool,
+) -> PyResult<Bound<'py, Node>> {
+    let schema = schema.borrow();
+    let mut schema = schema.0.borrow_mut();
+    rule(expression, |ast, id| {
+        TypeAnnotator::new(ast, &mut schema, overwrite_types).apply(id)?;
+        Ok(id)
+    })
 }
 
 #[pyfunction]
@@ -954,6 +969,7 @@ fn _walk_in_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, Node
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySchema>()?;
     module.add_function(wrap_pyfunction!(_annotate_types, module)?)?;
+    module.add_function(wrap_pyfunction!(_annotate_node, module)?)?;
     module.add_function(wrap_pyfunction!(_simplify, module)?)?;
     module.add_function(wrap_pyfunction!(_normalize, module)?)?;
     module.add_function(wrap_pyfunction!(normalized_, module)?)?;
