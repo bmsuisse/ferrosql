@@ -518,7 +518,7 @@ fn autorefreshproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/clickhouse.py::ClickHouseGenerator.createable_sql
-fn createable_sql(g: &mut Generator, id: NodeId) -> Sql {
+fn createable_sql(g: &mut Generator, id: NodeId, located: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql {
     let kind = g.ast.text(id, "kind").to_uppercase();
     // The base method is handed `create_sql`'s locations; they are located again here
     let post_name: Vec<NodeId> = match g.ast.child(id, "properties") {
@@ -531,7 +531,7 @@ fn createable_sql(g: &mut Generator, id: NodeId) -> Sql {
         _ => Vec::new(),
     };
     if post_name.is_empty() {
-        return g.createable_sql_base(id);
+        return g.createable_sql_base(id, located);
     }
 
     let this = required(g, id, "this")?;

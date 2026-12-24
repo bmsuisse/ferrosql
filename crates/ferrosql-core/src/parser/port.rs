@@ -210,6 +210,7 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::Tuple => |p| p.parse_value(false),
         Kind::Where => |p| p.parse_where(false),
         Kind::Window => |p| p.parse_named_window(),
+        Kind::Returning => |p| p.parse_returning(),
         Kind::With => |p| p.parse_with(false),
         _ => return None,
     })
@@ -286,6 +287,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
         TokenType::BETWEEN => |p, this| p.parse_between(this),
         TokenType::IN => |p, this| p.parse_in(this, false),
         TokenType::IS => |p, this| p.parse_is(this),
+        TokenType::FOR => |p, this| p.parse_comprehension(this),
         TokenType::OPERATOR => |p, this| p.parse_operator(this),
         _ => return None,
     })
@@ -309,6 +311,7 @@ fn modifier(token: TokenType) -> Option<ModifierFn> {
         TokenType::TABLE_SAMPLE | TokenType::USING => {
             |p| Ok(("sample", p.parse_table_sample(true)?.into()))
         }
+        TokenType::CLUSTER_BY => |p| Ok(("cluster", p.parse_cluster()?.into())),
         TokenType::DISTRIBUTE_BY => |p| {
             let node = p.parse_sort(Kind::Distribute, TokenType::DISTRIBUTE_BY)?;
             Ok(("distribute", node.into()))

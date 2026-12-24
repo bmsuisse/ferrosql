@@ -379,7 +379,11 @@ impl Generator {
     }
 
     // py: generator.py::Generator.createable_sql
-    pub fn createable_sql_base(&mut self, id: NodeId) -> Sql {
+    pub fn createable_sql_base(
+        &mut self,
+        id: NodeId,
+        _located: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>,
+    ) -> Sql {
         self.reach("createable_sql");
         self.sql_key(id, "this")
     }
@@ -406,10 +410,11 @@ impl Generator {
             kind = format!("CONSTRAINT {kind}");
         }
 
-        let located = match properties {
+        let mut located = match properties {
             Some(properties) => self.locate_properties(properties)?,
             None => Vec::new(),
         };
+        let this = self.createable_sql(id, &mut located)?;
         let at = |location: PropertiesLocation| -> Vec<NodeId> {
             located
                 .iter()
@@ -417,8 +422,6 @@ impl Generator {
                 .map(|(_, node)| *node)
                 .collect()
         };
-
-        let this = self.createable_sql(id)?;
 
         let mut properties_sql = String::new();
         let post_schema = at(PropertiesLocation::PostSchema);

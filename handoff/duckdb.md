@@ -11,16 +11,24 @@
 
 ## Not ported (each raises `NotPorted`, naming the function)
 - Parser: none of `DuckDBParser`; base `_parse_set`, `_parse_simplified_pivot` (`PIVOT` statements).
-- Transforms: `connect_by_to_recursive_cte` with `PRIOR`, `_seq_to_range_in_generator` in a GENERATOR,
-  and the `TRANSFORMS` entries without an arm in `generators/duckdb/transform.rs`
-  (`--blocked` names them).
-- Branches: NANOSECOND and fractional date deltas, week boundary date diffs, `TIMEZONE_PATTERN`,
-  `check_null` contains, scalar_only JSON, blob `~`/LEFT/RIGHT, CORR ISNAN, float approx quantile and
-  three argument arg_max, REGEXP_EXTRACT `empty_if_group_missing`, zoned or week start truncation,
-  ArrayToString NULL replacement, safe ParseJSON, brackets before DuckDB 1.2, unsupported collations.
-- Methods not started, among others: `timestampfromparts`, `unnest`, `arrayall`, `withingroup`,
-  `ignorenulls`, `split`, `splitpart`, `strposition`, `round`, `trim`, `countif`, `strtotime`, `uuid`,
-  `rand`, `concatws`, `TYPE_PARAM_SETTINGS` driven output.
+- Transforms: `connect_by_to_recursive_cte` with `PRIOR`, `_seq_to_range_in_generator`.
+- Methods: `pad`, `posexplode`, `aliases`, `onconflict`, `similarto`, `regexpinstr`, `unicodestring`,
+  `bytestring` without `is_bytes` (base method missing), `strtok`, `arrayszip`, `mapinsert`,
+  `tablefromrows`, `bitmapconstructagg`, `minhash`, `minhashcombine`, `approximatesimilarity`,
+  `bytelength`, `autoincrementcolumnconstraint`.
+- Branches: blob `~`, `strposition` of a blob, REGEXP_EXTRACT `empty_if_group_missing`, float
+  approx quantile, `UUID_V5_TEMPLATE`, brackets before DuckDB 1.2, unsupported collations, NANOSECOND
+  extract of a TIME, nameless INLINE alias (needs `Lateral.index`).
+- `generator.py::Generator._add_arrayagg_null_filter` (base) blocks ARRAY_AGG IGNORE NULLS.
+
+## Files (generators/duckdb/)
+`methods.rs` (first batch and dispatch), `arrays.rs`, `temporal.rs`, `scalar.rs`, `more.rs` (casts,
+JSON, random), `build.rs` (Python builders: `template` covers `replace_placeholders` and `exp.func`),
+`transform.rs` (`TRANSFORMS`).
+
+## Found, not this area (parser)
+- BigQuery and Snowflake parsers do not annotate types as sqlglot does (`_type`), which changes the
+  tree and `TRUNC(x, 2)`; Snowflake `MAX_BY`/`MIN_BY` lack `include_nulls`.
 
 ## Known differences from sqlglot
 - `Install.from_` is generated with `self.sql`; sqlglot formats the node object into the string.
