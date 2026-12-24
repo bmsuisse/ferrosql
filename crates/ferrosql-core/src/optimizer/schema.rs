@@ -712,7 +712,7 @@ impl Ast {
 /// use ferrosql_core::dialects::Dialect;
 /// use ferrosql_core::optimizer::schema::data_type_from_str;
 ///
-/// let (ast, dtype) = data_type_from_str(&Dialect::default(), "foo", true)?;
+/// let (ast, dtype) = data_type_from_str(&Dialect::get_or_raise("")?, "foo", true)?;
 /// assert_eq!(ast.text(dtype, "kind"), "foo");
 /// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
 /// ```

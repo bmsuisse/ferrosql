@@ -20,7 +20,7 @@ impl Dialect {
     ///
     /// let mut ast = Ast::new();
     /// let x = ast.create(Kind::Var, [("this", "x".into())]);
-    /// let abs = Dialect::default().func(&mut ast, "abs", &[x], &[])?;
+    /// let abs = Dialect::get_or_raise("")?.func(&mut ast, "abs", &[x], &[])?;
     /// assert_eq!(ast.repr(abs), "Abs(\n  this=Var(this=x))");
     /// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
     /// ```
