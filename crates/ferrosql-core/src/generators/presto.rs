@@ -1,5 +1,4 @@
-//! Port of `sqlglot/generators/presto.py`. `_native_dayofweek_sql` needs the base
-//! `dayofweek_sql`, which is not ported; there is no annotator, so `_with_inferred_type` only
+//! Port of `sqlglot/generators/presto.py`. There is no annotator, so `_with_inferred_type` only
 //! answers for literals, casts and columns.
 
 use super::GeneratorPort;
@@ -11,12 +10,12 @@ use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, GeneratorHooks, INTEGER_TYPES, Sql, SqlFn};
 use crate::helper::is_float;
-use crate::not_ported;
+use crate::optimizer::scope::walk_scope;
 use crate::time::format_time;
 use crate::transforms;
 
 pub const PORT: GeneratorPort = GeneratorPort {
-    ported: &["offset_limit_modifiers"],
+    ported: &["offset_limit_modifiers", "_native_dayofweek_sql"],
     hooks,
     method,
     transform,
@@ -24,6 +23,18 @@ pub const PORT: GeneratorPort = GeneratorPort {
 
 fn hooks(hooks: &mut GeneratorHooks) {
     hooks.query.offset_limit_modifiers = offset_limit_modifiers;
+    hooks.expr.native_dayofweek_sql = native_dayofweek_sql;
+}
+
+// py: generators/presto.py::PrestoGenerator._native_dayofweek_sql
+fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
+    // ISO Sunday is 7, so modulo 7 gives Sunday = 0.
+    let this = required(g, id, "this")?;
+    let day = node(&mut g.ast, Kind::DayOfWeekIso, this);
+    let seven = g.ast.literal_number("7");
+    let modulo = pair(&mut g.ast, Kind::Mod, day, seven);
+    let paren = g.ast.paren(modulo, false);
+    g.sql(paren)
 }
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
@@ -303,10 +314,48 @@ fn explode_to_unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/presto.py::amend_exploded_column_table
 pub(super) fn amend_exploded_column_table(ast: &mut Ast, id: NodeId) -> Res {
     // Columns can be amended only if types were inferred
-    if ast.is(id, Kind::Select) && ast.type_of(id).is_some() {
-        return Err(not_ported(
-            "generators/presto.py::amend_exploded_column_table",
-        ));
+    if !ast.is(id, Kind::Select) || ast.type_of(id).is_none() {
+        return Ok(id);
+    }
+    let laterals: Vec<NodeId> = helpers::nodes(ast, id, "laterals");
+    for lateral in laterals {
+        let explode = ast.child(lateral, "this");
+        let alias = ast.child(lateral, "alias");
+        let (Some(alias), true) = (alias, explode.is_some_and(|e| ast.is(e, Kind::Explode))) else {
+            continue;
+        };
+        let columns = helpers::nodes(ast, alias, "columns");
+        let [column] = columns[..] else {
+            continue;
+        };
+        if !ast.is(alias, Kind::TableAlias) {
+            continue;
+        }
+        let new_table = ast.child(alias, "this");
+        let old_table = ast.name(column).to_lowercase();
+
+        // When transpiling a LATERAL VIEW EXPLODE Spark query, the exploded fields may be qualified
+        // with the struct column, resulting in invalid Presto references that need to be amended
+        let mut columns = walk_scope(ast, id, true, &|_| false);
+        columns.retain(|&node| ast.is(node, Kind::Column));
+        for column in columns {
+            if ast.text(column, "db").to_lowercase() == old_table {
+                if let Some(db) = ast.child(column, "db") {
+                    ast.pop(db);
+                    ast.set(column, "table", db);
+                }
+            } else if ast.text(column, "table").to_lowercase() == old_table {
+                let table = new_table.map(|table| ast.copy(table));
+                ast.set(column, "table", table);
+            } else if ast.name(column).to_lowercase() == old_table
+                && let Some(dot) = ast[column].parent.filter(|&dot| ast.is(dot, Kind::Dot))
+                && let Some(field) = ast.child(dot, "expression")
+            {
+                let table = new_table.map(Name::Node);
+                let column = ast.column(Name::Node(field), [table, None, None], &[], None, true)?;
+                ast.replace(dot, column);
+            }
+        }
     }
     Ok(id)
 }

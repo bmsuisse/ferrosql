@@ -43,7 +43,15 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::ArrayLast => |g, id| call(g, id, "ARRAY_LAST", &["expression", "this"]),
         Kind::ArrayToString => |g, id| renamed(g, id, "ARRAY_JOIN"),
         Kind::ArrayUniqueAgg => |g, id| renamed(g, id, "COLLECT_SET"),
-        Kind::CommentColumnConstraint => |g, id| Ok(format!("COMMENT {}", g.sql_key(id, "this")?)),
+        Kind::CommentColumnConstraint => |g, id| {
+            let this = g.ast.child(id, "this");
+            let kept = this.filter(|&this| g.ast[this].meta.get("doris_modify_comment").truthy());
+            let comment = match kept {
+                Some(this) => comment_value_sql(g, Some(this), false)?,
+                None => g.sql_key(id, "this")?,
+            };
+            Ok(format!("COMMENT {comment}"))
+        },
         Kind::CurrentDate => |g, _| g.func("CURRENT_DATE", &[]),
         Kind::CurrentTimestamp => |g, _| g.func("NOW", &[]),
         Kind::DateTrunc | Kind::TimestampTrunc => |g, id| {
@@ -115,6 +123,8 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Join => |g, id| join_sql(g, id, None),
+        Kind::Comment => comment_sql,
+        Kind::SchemaCommentProperty => schemacommentproperty_sql,
         Kind::Table => table_sql,
         Kind::ColumnDef => |g, id| {
             let field = g.ast[id].parent.is_some_and(|parent| {
@@ -532,22 +542,24 @@ fn uniquekeyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn partitionrange_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.sql_key(id, "this")?;
     let values = g.ast.expressions(id).to_vec();
-    let mut sqls = Vec::with_capacity(values.len());
-    for value in &values {
-        let Some(node) = value.as_node() else {
-            return Err(crate::not_ported(
-                "generators/doris.py::DorisGenerator.partitionrange_sql of a tuple",
-            ));
-        };
-        sqls.push(g.sql(node)?);
+    if let [only] = values.as_slice() {
+        let only = g.sql_value(only)?;
+        return Ok(format!("PARTITION {name} VALUES LESS THAN ({only})"));
     }
-    Ok(match sqls.as_slice() {
-        [only] => format!("PARTITION {name} VALUES LESS THAN ({only})"),
-        _ => {
-            let listed: Vec<String> = sqls.iter().map(|sql| format!("({sql})")).collect();
-            format!("PARTITION {name} VALUES [{})", listed.join(", "))
+    let mut listed = Vec::with_capacity(values.len());
+    for value in &values {
+        let mut sqls = Vec::new();
+        match value {
+            Value::List(inner) => {
+                for item in inner {
+                    sqls.push(g.sql_value(item)?);
+                }
+            }
+            value => sqls.push(g.sql_value(value)?),
         }
-    })
+        listed.push(format!("({})", sqls.join(", ")));
+    }
+    Ok(format!("PARTITION {name} VALUES [{})", listed.join(", ")))
 }
 
 // py: generators/doris.py::DorisGenerator.partitionbyrangepropertydynamic_sql
@@ -606,4 +618,98 @@ fn table_sql(g: &mut Generator, id: NodeId) -> Sql {
         .find_ancestor(id, &[Kind::Update, Kind::Delete, Kind::Select]);
     let select = ancestor.is_some_and(|node| g.ast.is(node, Kind::Select));
     g.table_sql_sep(id, if select { " AS " } else { " " })
+}
+
+// py: generators/doris.py::DorisGenerator.comment_sql
+fn comment_sql(g: &mut Generator, id: NodeId) -> Sql {
+    helpers::unsupported_args(g, id, &["exists", "materialized"])?;
+    let kind = g.ast.text(id, "kind").to_uppercase();
+    let target = g.ast.child(id, "this");
+    let qualified = target.filter(|&target| {
+        kind == "COLUMN" && g.ast.is(target, Kind::Column) && !g.ast.text(target, "table").is_empty()
+    });
+    let (table, column) = match qualified {
+        Some(target) => {
+            let parts: Vec<NodeId> = ["catalog", "db", "table", "this"]
+                .iter()
+                .filter_map(|key| g.ast.child(target, key))
+                .collect();
+            let mut table = Vec::new();
+            for &part in &parts[..parts.len().saturating_sub(1)] {
+                table.push(g.sql(part)?);
+            }
+            (table.join("."), format!(" COLUMN {}", g.sql_key(target, "this")?))
+        }
+        None if kind == "TABLE" => (g.sql_key(id, "this")?, String::new()),
+        None => return g.comment_sql(id),
+    };
+    let value = g.ast.child(id, "expression");
+    let comment = comment_value_sql(g, value, kind == "COLUMN")?;
+    let sep = g.sep(" ");
+    Ok(format!("ALTER TABLE {table}{sep}MODIFY{column} COMMENT {comment}"))
+}
+
+// py: generators/doris.py::DorisGenerator.schemacommentproperty_sql
+fn schemacommentproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
+    if g.ast[id].parent.is_some_and(|parent| g.ast.is(parent, Kind::Alter)) {
+        let value = g.ast.child(id, "this");
+        let comment = comment_value_sql(g, value, false)?;
+        return Ok(format!("MODIFY COMMENT {comment}"));
+    }
+    g.naked_property(id)
+}
+
+/// `_COMMENT_TEXT[quote].fullmatch(text)`: every quote is doubled, and no backslash escapes one.
+fn comment_text_fits(text: &str, quote: char) -> bool {
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let fits = match c {
+            '\\' => chars.next().is_some_and(|next| next != quote),
+            c if c == quote => chars.next() == Some(quote),
+            _ => true,
+        };
+        if !fits {
+            return false;
+        }
+    }
+    true
+}
+
+// py: generators/doris.py::DorisGenerator._comment_value_sql
+fn comment_value_sql(g: &mut Generator, value: Option<NodeId>, column: bool) -> Sql {
+    let Some(node) = value else {
+        return Ok(String::new());
+    };
+    if g.ast.is_string(node) {
+        // Adding escapes would change the stored text. The delimiter must work
+        // both with and without backslash escapes enabled.
+        let mut text = g.ast.text(node, "this").to_owned();
+        let source = g.ast[node].meta.get("doris_modify_comment").items();
+        let literal = match source {
+            [kept, literal] if kept.as_str() == Some(&text) => literal.as_str(),
+            _ => None,
+        };
+        let double_quoted = match literal {
+            Some(literal) => {
+                let mut inner = literal.chars();
+                let first = inner.next();
+                inner.next_back();
+                text = inner.as_str().to_owned();
+                first == Some('"') && text.contains(['\'', '"'])
+            }
+            None => text.contains('\''),
+        };
+        let quotes = if double_quoted { ['"', '\''] } else { ['\'', '"'] };
+        for quote in quotes {
+            if comment_text_fits(&text, quote) {
+                if column && text.contains(['\\', quote]) {
+                    g.unsupported("Doris versions differ on escapes in column comments")?;
+                }
+                let text = g.replace_line_breaks(&text);
+                return Ok(format!("{quote}{text}{quote}"));
+            }
+        }
+        g.unsupported("Cannot preserve the comment text in Doris MODIFY COMMENT")?;
+    }
+    g.sql(node)
 }

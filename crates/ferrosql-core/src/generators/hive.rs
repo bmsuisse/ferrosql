@@ -482,7 +482,12 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 // py: generators/hive.py::HiveGenerator (the `<key>_sql` methods)
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::DateAdd | Kind::DateSub => dateadd_sql,
+        Kind::DateAdd => dateadd_sql,
+        // py: generators/hive.py::HiveGenerator.datesub_sql
+        Kind::DateSub => |g, id| {
+            let sql = g.class_method_sql(Kind::DateAdd, id);
+            sql.unwrap_or_else(|| dateadd_sql(g, id))
+        },
         Kind::Is => is_sql,
         Kind::Unnest => |g, id| g.rename_func_sql("EXPLODE", id),
         Kind::Parameter => parameter_sql,
