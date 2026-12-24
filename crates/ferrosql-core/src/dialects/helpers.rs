@@ -15,6 +15,7 @@ use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, Sql};
 use crate::helper::{find_new_name, is_int};
 use crate::not_ported;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::parser::ParserOptions;
 use crate::time::{format_time, is_timezone, subsecond_precision};
 
@@ -236,23 +237,6 @@ pub(crate) fn anonymous(ast: &mut Ast, name: &str, expressions: Value) -> NodeId
 fn array(ast: &mut Ast, items: &[NodeId]) -> NodeId {
     let items = Value::from(items.to_vec());
     ast.create(Kind::Array, [("expressions", items)])
-}
-
-/// The type `annotate_types` gives a node, for the nodes whose type needs no inference.
-pub(crate) fn known_type(ast: &Ast, id: NodeId) -> Res<DType> {
-    if let Some(data_type) = ast.type_of(id) {
-        return ast
-            .this(data_type)
-            .as_dtype()
-            .ok_or_else(|| not_ported("optimizer/annotate_types.py::annotate_types"));
-    }
-    match ast[id].kind {
-        Kind::Literal if ast.is_string(id) => Ok(DType::VARCHAR),
-        Kind::Literal if ast.is_int(id) => Ok(DType::INT),
-        Kind::Literal => Ok(DType::DOUBLE),
-        Kind::Column => Ok(DType::UNKNOWN),
-        _ => Err(not_ported("optimizer/annotate_types.py::annotate_types")),
-    }
 }
 
 /// `int(node.to_py())` where Python needs an integer literal.
@@ -804,7 +788,9 @@ pub fn months_between_sql(g: &mut Generator, id: NodeId) -> Sql {
     ];
     if g.flag(id, "uses_string_timezones") {
         for date in &mut dates {
-            if g.ast.is_string(*date) || TEXT_TYPES.contains(&known_type(&g.ast, *date)?) {
+            if g.ast.is_string(*date)
+                || TEXT_TYPES.contains(&inferred_type(&mut g.ast, *date, &g.dialect)?)
+            {
                 *date = cast(&mut g.ast, *date, DType::TIMESTAMPTZ)?;
             }
         }
@@ -915,9 +901,10 @@ pub fn timestamptrunc_sql(g: &mut Generator, id: NodeId, func: &str, zone: bool)
 pub fn no_timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&g.ast, id, "this")?;
     let Some(zone) = g.ast.child(id, "zone") else {
+        inferred_type(&mut g.ast, id, &g.dialect)?;
         let target = match g.ast.type_of(id) {
             Some(data_type) => Value::Node(data_type),
-            None => return Err(not_ported("optimizer/annotate_types.py::annotate_types")),
+            None => Value::DType(DType::TIMESTAMP),
         };
         let cast = g.ast.cast(this, &target, &[], true)?;
         return g.sql(cast);
@@ -2178,11 +2165,11 @@ impl Default for Trunc<'_> {
 
 /// TRUNC of a date or of a number, told apart by the argument types.
 // py: dialects/dialect.py::build_trunc
-pub fn build_trunc(ast: &mut Ast, args: &[NodeId], options: Trunc) -> Res {
+pub fn build_trunc(ast: &mut Ast, args: &[NodeId], options: Trunc, dialect: &Dialect) -> Res {
     let this = args.first().copied();
     let second = args.get(1).copied();
-    let first_type = this.map(|t| known_type(ast, t)).transpose()?;
-    let second_type = second.map(|s| known_type(ast, s)).transpose()?;
+    let first_type = this.map(|t| inferred_type(ast, t, dialect)).transpose()?;
+    let second_type = second.map(|s| inferred_type(ast, s, dialect)).transpose()?;
     let is = |dtype: Option<DType>, set: &[DType]| dtype.is_some_and(|d| set.contains(&d));
     let default = options.default_date_trunc_unit.filter(|d| !d.is_empty());
 
@@ -2221,7 +2208,7 @@ pub fn build_formatted_trunc(ast: &mut Ast, args: &[NodeId], dialect: &Dialect) 
         default_date_trunc_unit: Some("DD"),
         ..Trunc::default()
     };
-    let trunc = build_trunc(ast, args, options)?;
+    let trunc = build_trunc(ast, args, options, dialect)?;
     if ast.is(trunc, Kind::DateTrunc)
         && let Some(unit) = ast.child(trunc, "unit")
         && ast.is_string(unit)
@@ -2409,7 +2396,7 @@ pub fn build_replace_with_optional_replacement(ast: &mut Ast, args: &[NodeId]) -
 // py: dialects/dialect.py::build_timetostr_or_tochar
 pub fn build_timetostr_or_tochar(ast: &mut Ast, args: &[NodeId], dialect: &Dialect) -> Res {
     if let [this, _] = *args
-        && TEMPORAL_TYPES.contains(&known_type(ast, this)?)
+        && TEMPORAL_TYPES.contains(&inferred_type(ast, this, dialect)?)
     {
         return Ok(build_formatted_time(
             ast,
