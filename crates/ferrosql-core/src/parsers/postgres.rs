@@ -1,5 +1,4 @@
-//! Port of `sqlglot/parsers/postgres.py`. `PROPERTY_PARSERS["SET"]` (`_parse_set`) and the
-//! `END` statement (`_parse_commit_or_rollback`) need base methods that are not ported.
+//! Port of `sqlglot/parsers/postgres.py`.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -55,6 +54,12 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
             p.expression(Kind::TableSpaceProperty, [("this", this.into())])
                 .map(Some)
         },
+        (Table::Property, Key::Str("SET")) => |p| {
+            let this = p.parse_set(false, false)?;
+            p.expression(Kind::SetConfigProperty, [("this", this.into())])
+                .map(Some)
+        },
+        (Table::Statement, Key::Token(TokenType::END)) => |p| p.parse_commit_or_rollback(),
         (Table::Placeholder, Key::Token(TokenType::PLACEHOLDER)) => |p| {
             p.expression(Kind::Placeholder, [("jdbc", true.into())])
                 .map(Some)

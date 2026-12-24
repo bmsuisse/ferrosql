@@ -1308,7 +1308,14 @@ impl Parser {
         }
 
         if self.ast.is(this, Kind::Table) && self.match_text_seq(&["AT"]) {
-            return Err(not_ported("parser.py::Parser._parse_table (AT)"));
+            let column = self.ast.table_to_column(this, false)?;
+            let index = self.parse_id_var_default()?;
+            return self
+                .expression(
+                    Kind::AtIndex,
+                    [("this", column.into()), ("expression", index.into())],
+                )
+                .map(Some);
         }
 
         let hints = self.parse_table_hints()?;

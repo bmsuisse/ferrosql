@@ -786,7 +786,7 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/postgres.py::PostgresGenerator.bytestring_sql
 pub(super) fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "is_bytes") {
-        return Err(not_ported("generator.py::Generator.bytestring_sql"));
+        return g.bytestring_sql(id);
     }
     let hex = latin1_hex(g.ast.this(id).as_str().unwrap_or(""))?;
     let value = g.ast.string(&hex);
@@ -794,7 +794,7 @@ pub(super) fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 /// `text.encode("latin-1").hex()`.
-pub(super) fn latin1_hex(text: &str) -> Sql {
+pub(crate) fn latin1_hex(text: &str) -> Sql {
     text.chars()
         .map(|c| match u8::try_from(c) {
             Ok(byte) => Ok(format!("{byte:02x}")),

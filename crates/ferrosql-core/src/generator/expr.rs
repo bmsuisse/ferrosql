@@ -14,6 +14,7 @@ hooks! { expr;
     case_sql => case_sql_base(id: NodeId) -> Sql;
     cast_sql => cast_sql_base(id: NodeId, safe_prefix: Option<&str>) -> Sql;
     scope_resolution => scope_resolution_base(this: Value, rhs: String) -> Sql;
+    native_dayofweek_sql => native_dayofweek_sql_base(id: NodeId) -> Sql;
     function_name => function_name_base(id: NodeId) -> String;
     in_unnest_op => in_unnest_op_base(id: NodeId) -> Sql;
 }
@@ -147,7 +148,7 @@ impl Generator {
             .replace(self.dialect.quote_end, self.escaped_quote_end())
     }
 
-    fn escape_sequences(&self, text: &str, escape_backslash: bool) -> String {
+    pub(super) fn escape_sequences(&self, text: &str, escape_backslash: bool) -> String {
         let mut out = String::with_capacity(text.len());
         for c in text.chars() {
             let escaped = self
@@ -520,10 +521,15 @@ impl Generator {
             && let Some(boolean) = self.ast.child(id, "expression")
             && self.ast.is(boolean, Kind::Boolean)
         {
-            return match self.flag(boolean, "this") != negate {
-                true => self.sql_key(id, "this"),
-                false => Err(not_ported("expressions/core.py::not_")),
-            };
+            if self.flag(boolean, "this") != negate {
+                return self.sql_key(id, "this");
+            }
+            let this = self
+                .ast
+                .child(id, "this")
+                .ok_or_else(|| SqlglotError::Value("IS without a value".to_owned()))?;
+            let negated = self.ast.not_(this, true);
+            return self.sql(negated);
         }
         self.binary(id, if negate { "IS NOT" } else { "IS" })
     }
@@ -996,7 +1002,7 @@ impl Generator {
             && self.ast.text(id, "over") != "KEEP"
             && !self.flags.variance_returns_zero_on_single_value
         {
-            return Err(not_ported("generator.py::Generator.variance_sql"));
+            return self.variance_over(function, Some(id));
         }
         let this = self.sql_key(id, "this")?;
         let partition = self.partition_by_sql(id)?;
@@ -1111,9 +1117,7 @@ impl Generator {
         if !self.flag(id, "expression") {
             return Ok(format!("EXISTS{}", self.wrap(id)?));
         }
-        Err(not_ported(
-            "generator.py::Generator.exists_sql with a lambda",
-        ))
+        self.exists_lambda_sql(id)
     }
 
     // py: generator.py::Generator.any_sql
@@ -2492,15 +2496,7 @@ impl Generator {
     // py: generator.py::Generator.variance_sql
     pub fn variance_sql(&mut self, id: NodeId) -> Sql {
         self.reach("variance_sql");
-        if self.flag(id, "single_value_returns_zero") {
-            return Err(not_ported("generator.py::Generator.variance_sql"));
-        }
-        let name = match self.flags.variance_name {
-            "" => self.function_name(id),
-            name => name.to_owned(),
-        };
-        let this = self.arg(id, "this");
-        self.func(&name, &[this])
+        self.variance_over(id, None)
     }
 
     // py: generator.py::Generator.arraysize_sql
