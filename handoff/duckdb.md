@@ -15,7 +15,7 @@
 - Methods: `pad`, `posexplode`, `aliases`, `onconflict`, `similarto`, `regexpinstr`, `unicodestring`,
   `bytestring` without `is_bytes` (base method missing), `strtok`, `arrayszip`, `mapinsert`,
   `tablefromrows`, `bitmapconstructagg`, `minhash`, `minhashcombine`, `approximatesimilarity`,
-  `length` of a blob, `autoincrementcolumnconstraint`.
+  `bytelength`, `autoincrementcolumnconstraint`.
 - Branches: blob `~`, `strposition` of a blob, REGEXP_EXTRACT `empty_if_group_missing`, float
   approx quantile, `UUID_V5_TEMPLATE`, brackets before DuckDB 1.2, unsupported collations, NANOSECOND
   extract of a TIME, nameless INLINE alias (needs `Lateral.index`).

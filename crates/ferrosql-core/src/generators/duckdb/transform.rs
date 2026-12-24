@@ -646,7 +646,7 @@ fn others(kind: Kind) -> Option<SqlFn> {
         },
         Kind::VariancePop => |g, id| helpers::rename_func(g, id, "VAR_POP"),
         Kind::DateBin => |g, id| helpers::rename_func(g, id, "TIME_BUCKET"),
-        _ => return None,
+        _ => return super::methods::method(kind),
     })
 }
 

@@ -746,18 +746,43 @@ fn chr(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.length_sql
 fn length(g: &mut Generator, id: NodeId) -> Sql {
     let value = required(&g.ast, id, "this")?;
-    let checked = g.flag(id, "binary") || g.flag(id, "null_terminated");
-    if !checked || g.ast.is_string(value) {
-        if g.flag(id, "null_terminated") {
-            return Err(not_ported(
-                "generators/duckdb.py::length_sql null_terminated",
-            ));
+    let terminated = g.flag(id, "null_terminated");
+    let text_arg = |g: &mut Generator, value: NodeId| {
+        if !terminated {
+            return value;
         }
+        let copy = g.ast.copy(value);
+        let zero = super::build::num(&mut g.ast, 0);
+        let nul = g
+            .ast
+            .create(Kind::Chr, [("expressions", vec![zero].into())]);
+        let one = super::build::num(&mut g.ast, 1);
+        let args = [
+            ("this", copy.into()),
+            ("delimiter", nul.into()),
+            ("part_index", one.into()),
+        ];
+        g.ast.create(Kind::SplitPart, args)
+    };
+    let checked = g.flag(id, "binary") || terminated;
+    if !checked
+        || g.ast.is_string(value)
+        || helpers::TEXT_TYPES.contains(&super::build::inferred(&g.ast, value)?)
+    {
+        let value = text_arg(g, value);
         return g.func("LENGTH", &[value.into()]);
     }
-    Err(not_ported(
-        "generators/duckdb.py::length_sql of a binary argument",
-    ))
+    // casts for DuckDB's static type checker
+    let blob = cast(&mut g.ast, value, DType::VARBINARY)?;
+    let varchar = cast(&mut g.ast, value, DType::VARCHAR)?;
+    let copy = g.ast.copy(value);
+    let kind = super::build::node1(&mut g.ast, Kind::Typeof, copy);
+    let name = g.ast.string("BLOB");
+    let bytes = super::build::node1(&mut g.ast, Kind::ByteLength, blob);
+    let text = text_arg(g, varchar);
+    let characters = super::build::node1(&mut g.ast, Kind::Length, text);
+    let node = super::build::case(&mut g.ast, Some(kind), &[(name, bytes)], Some(characters));
+    g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.replace_sql
