@@ -35,9 +35,7 @@ pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
         },
     };
     let mut found = Dialect::get_or_raise(&spec).map_err(|error| to_py_attached(&error))?;
-    if let Some(object) = dialect.filter(|d| !d.is_none() && d.cast::<PyString>().is_err()) {
-        overrides::attach(&mut found, object)?;
-    }
+    overrides::attach(&mut found, dialect)?;
     Ok(found)
 }
 
@@ -136,7 +134,7 @@ pub fn emit_logs(py: Python<'_>) -> PyResult<()> {
 fn install_loggers(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let logger = py.import("logging")?;
-    let logger = logger.call_method1("getLogger", ("ferrosql",))?;
+    let logger = logger.call_method1("getLogger", ("sqlglot",))?;
     let namespace = py.import("types")?.getattr("SimpleNamespace")?;
     for name in ["parser", "generator"] {
         let kwargs = PyDict::new(py);
@@ -332,6 +330,7 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add(name, parent.getattr(name)?)?;
     }
     let code = CString::new(include_str!("dialects.py"))?;
+    module.add("_BaseTokenizer", parent.getattr("Tokenizer")?)?;
     py.run(&code, Some(&module.dict()), None)?;
     let modules = py.import("sys")?.getattr("modules")?;
     modules.set_item("ferrosql.dialects", &module)?;

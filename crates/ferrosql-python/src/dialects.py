@@ -5,6 +5,8 @@ from a subclass's `Parser` and `Generator`. A subclass that overrides the tokeni
 `_spec`: that is not ported, so using it fails.
 """
 
+import sys
+import types
 from enum import Enum
 
 
@@ -23,12 +25,64 @@ _CLASSES = {}
 _UNPORTED_OVERRIDES = {"Tokenizer", "JSONPathTokenizer"}
 
 
-class Parser:
+def _value(kind, value):
+    if kind == "dtypes":
+        return {expressions.DType[name]: None for name in value}
+    if kind == "kinds":
+        return tuple(getattr(expressions, name) for name in value)
+    return value
+
+
+def _attribute(cls, spec, name):
+    """A class attribute that the core holds."""
+    found = expressions._class_attribute(spec or "", name) if name.isupper() else None
+    if found is None:
+        raise AttributeError(f"type object '{cls.__name__}' has no attribute '{name}'")
+    return _value(*found)
+
+
+class _Class(type):
+    """The metaclass of the parsers and generators: `_spec` names the dialect they belong to."""
+
+    def __getattr__(cls, name):
+        return _attribute(cls, cls._spec, name)
+
+
+class Parser(metaclass=_Class):
+    _spec = ""
+    _builtin = True
+    # Only what users add: the core has sqlglot's own entries
     FUNCTIONS: dict = {}
 
 
-class Generator(expressions._Generator):
+class _GeneratorClass(_Class, type(expressions._Generator)):
+    pass
+
+
+class Generator(expressions._Generator, metaclass=_GeneratorClass):
+    _spec = ""
+    _builtin = True
     TRANSFORMS: dict = {}
+
+
+def _subclass(base, name, spec):
+    """The `Parser`, `Generator` or `Tokenizer` of a built in dialect."""
+    members = {"_spec": spec, "_builtin": True, "__module__": __name__}
+    if hasattr(base, "FUNCTIONS"):
+        members["FUNCTIONS"] = {}
+    if hasattr(base, "TRANSFORMS"):
+        members["TRANSFORMS"] = {}
+    return type(name, (base,), members)
+
+
+def _tokenizer_new(cls, dialect=None):
+    return _BaseTokenizer.__new__(cls, cls._spec if dialect is None else dialect)
+
+
+class _Tokenizer(_BaseTokenizer):
+    _spec = ""
+    _builtin = True
+    __new__ = _tokenizer_new
 
 
 class _Dialect(type):
@@ -45,36 +99,60 @@ class _Dialect(type):
     def __getitem__(cls, key):
         return _CLASSES[key]
 
+    def __getattr__(cls, name):
+        return _attribute(cls, cls._spec, name)
+
     def get(cls, key, default=None):
         return _CLASSES.get(key, default)
+
+    @property
+    def classes(cls):
+        return _CLASSES
 
 
 class Dialect(metaclass=_Dialect):
     name = ""
     _spec = ""
-    Parser = Parser
-    Generator = Generator
+    Parser = parser_class = Parser
+    Generator = generator_class = Generator
+    Tokenizer = tokenizer_class = _Tokenizer
+
+    def __getattr__(self, name):
+        return _attribute(type(self), self._spec, name)
 
     @classmethod
     def _overrides(cls):
-        """What the core dispatches to Python, or `None` for a dialect of its own."""
-        parser, generator = cls.Parser, cls.Generator
-        if parser is Parser and generator is Generator:
-            return None
-        classes = [c for c in generator.__mro__ if issubclass(c, Generator) and c is not Generator]
+        """What the core dispatches to Python, or `None` if nothing is overridden."""
+        parser, generator = cls.parser_class, cls.generator_class
+        classes = [c for c in generator.__mro__ if issubclass(c, Generator)]
         methods = {
             name[:-4]: value
             for c in reversed(classes)
+            if not vars(c).get("_builtin")
             for name, value in vars(c).items()
             if name.endswith("_sql")
         }
-        return parser.FUNCTIONS, generator, generator.TRANSFORMS, methods
+        functions, transforms = parser.FUNCTIONS, generator.TRANSFORMS
+        if not (functions or transforms or methods):
+            return None
+        return functions, generator, transforms, methods
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        if _UNPORTED_OVERRIDES & vars(cls).keys():
+        own = vars(cls)
+        if any(not vars(own[key]).get("_builtin") for key in _UNPORTED_OVERRIDES & own.keys()):
             cls._spec = None
+        # `Dialect.Parser` in the body wins over the base's, as in `_Dialect.__new__`
+        for attribute, holder in (("Parser", "parser_class"), ("Generator", "generator_class")):
+            if attribute in own:
+                setattr(cls, holder, own[attribute])
         _CLASSES[cls.__name__.lower()] = cls
+
+    def parser(self, **opts):
+        return self.parser_class(**opts)
+
+    def generator(self, **opts):
+        return self.generator_class(**opts)
 
     def __init__(self, **kwargs):
         if kwargs:
@@ -123,12 +201,24 @@ class Dialect(metaclass=_Dialect):
         return Tokenizer(self).tokenize(sql)
 
 
+def _module(name, **members):
+    """Adds `ferrosql.<name>`, which the compat shim offers as `sqlglot.<name>`."""
+    module = sys.modules.setdefault(f"ferrosql.{name}", types.ModuleType(f"ferrosql.{name}"))
+    vars(module).update(members)
+
+
 _CLASSES[""] = _CLASSES["dialect"] = Dialect
+_module("parsers")
+_module("parsers.base")
 for _name, _class_name in _dialects():
-    if _name:
-        globals()[_class_name] = _CLASSES[_name] = type(
-            _class_name, (Dialect,), {"name": _name, "_spec": _name}
-        )
+    if not _name:
+        continue
+    _members = {"name": _name, "_spec": _name, "__module__": __name__}
+    for _attr, _base in (("Parser", Parser), ("Generator", Generator), ("Tokenizer", _Tokenizer)):
+        _members[_attr] = _subclass(_base, f"{_class_name}{_attr}", _name)
+    _members["tokenizer_class"] = _members["Tokenizer"]
+    globals()[_class_name] = type(_class_name, (Dialect,), _members)
+    _module(f"parsers.{_name}", **{f"{_class_name}Parser": _members["Parser"]})
 
 Dialects = Enum(
     "Dialects",

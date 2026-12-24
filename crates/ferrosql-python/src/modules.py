@@ -92,5 +92,5 @@ _module(
         "tsort", "name_sequence", "merge_ranges", "to_int", "find_new_name",
         "is_int", "is_float", "is_iso_date", "is_iso_datetime",
     )),
-    logger=logging.getLogger("ferrosql"),
+    logger=logging.getLogger("sqlglot"),
 )

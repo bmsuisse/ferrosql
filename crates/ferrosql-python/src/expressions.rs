@@ -1381,6 +1381,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;
     module.add_function(wrap_pyfunction!(_build_data_type, &module)?)?;
     builders::register(&module)?;
+    overrides::register(&module)?;
     module.add_class::<overrides::PyGenerator>()?;
     modules::register(&module)?;
     optimizer::register(&module)?;

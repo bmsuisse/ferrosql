@@ -3,6 +3,7 @@
 
 #[rustfmt::skip]
 mod data;
+mod attributes;
 pub mod helpers;
 
 use crate::generator::{Generator, GeneratorOptions};
@@ -11,6 +12,7 @@ use std::borrow::Borrow;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+pub use attributes::{Attribute, class_attribute};
 pub use data::{DIALECTS, DialectFlags, GeneratorClass, GeneratorFlags, ParserClass, ParserFlags};
 
 use crate::ast::{Ast, Kind, NodeId};
