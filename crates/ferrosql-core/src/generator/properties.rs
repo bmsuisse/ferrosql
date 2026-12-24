@@ -266,7 +266,7 @@ impl Generator {
     }
 
     /// A `Properties` node over nodes which stay where they are in the tree.
-    pub(super) fn detached_properties(
+    pub(crate) fn detached_properties(
         &mut self,
         expressions: Vec<NodeId>,
         parent: Option<NodeId>,
@@ -311,7 +311,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.root_properties
-    pub fn root_properties(&mut self, id: NodeId) -> Sql {
+    pub(crate) fn root_properties_base(&mut self, id: NodeId) -> Sql {
         self.reach("root_properties");
         self.expressions(
             id,
