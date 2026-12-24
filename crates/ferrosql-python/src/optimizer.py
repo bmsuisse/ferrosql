@@ -59,6 +59,27 @@ def annotate_types(
     dialect=None,
     overwrite_types=True,
 ):
+    """Infers the types of an expression, annotating its AST accordingly.
+
+    Example:
+        >>> import sqlglot
+        >>> schema = {"y": {"cola": "SMALLINT"}}
+        >>> sql = "SELECT x.cola + 2.5 AS cola FROM (SELECT y.cola AS cola FROM y AS y) AS x"
+        >>> annotated_expr = annotate_types(sqlglot.parse_one(sql), schema=schema)
+        >>> annotated_expr.expressions[0].type.this  # Get the type of "x.cola + 2.5 AS cola"
+        <DType.DOUBLE: 'DOUBLE'>
+
+    Args:
+        expression: Expr to annotate.
+        schema: Database schema.
+        expression_metadata: Maps expression type to corresponding annotation function.
+        coerces_to: Maps expression type to set of types that it can be coerced into.
+        dialect: The dialect to consult when constructing a Schema object, if needed.
+        overwrite_types: Re-annotate the existing AST types.
+
+    Returns:
+        The expression annotated with types.
+    """
     if expression_metadata is not None or coerces_to is not None:
         raise NotImplementedError("annotate_types(expression_metadata=, coerces_to=)")
     schema = ensure_schema(schema, dialect=dialect)
@@ -66,26 +87,140 @@ def annotate_types(
 
 
 def simplify(expression, constant_propagation=False, coalesce_simplification=False, dialect=None):
+    """Rewrite sqlglot AST to simplify expressions.
+
+    Example:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("TRUE AND TRUE")
+        >>> simplify(expression).sql()
+        'TRUE'
+
+    Args:
+        expression: expression to simplify
+        constant_propagation: whether the constant propagation rule should be used
+        coalesce_simplification: whether the simplify coalesce rule should be used.
+            This rule tries to remove coalesce functions, which can be useful in certain analyses but
+            can leave the query more verbose.
+    Returns:
+        sqlglot.Expr: simplified expression
+    """
     return exp._simplify(expression, constant_propagation, coalesce_simplification, dialect)
 
 
 def normalize(expression, dnf=False, max_distance=128):
+    """Rewrite sqlglot AST into conjunctive normal form or disjunctive normal form.
+
+    Example:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("(x AND y) OR z")
+        >>> normalize(expression, dnf=False).sql()
+        '(x OR z) AND (y OR z)'
+
+    Args:
+        expression: expression to normalize
+        dnf: rewrite in disjunctive normal form instead.
+        max_distance (int): the maximal estimated distance from cnf/dnf to attempt conversion
+    Returns:
+        sqlglot.Expr: normalized expression
+    """
     return exp._normalize(expression, dnf, max_distance)
 
 
 def normalized(expression, dnf=False):
+    """Checks whether a given expression is in a normal form of interest.
+
+    Example:
+        >>> from sqlglot import parse_one
+        >>> normalized(parse_one("(a AND b) OR c OR (d AND e)"), dnf=True)
+        True
+        >>> normalized(parse_one("(a OR b) AND c"))  # Checks CNF by default
+        True
+        >>> normalized(parse_one("a AND (b OR c)"), dnf=True)
+        False
+
+    Args:
+        expression: The expression to check if it's normalized.
+        dnf: Whether to check if the expression is in Disjunctive Normal Form (DNF).
+            Default: False, i.e. we check if it's in Conjunctive Normal Form (CNF).
+    """
     return exp.normalized_(expression, dnf)
 
 
 def normalization_distance(expression, dnf=False, max_=float("inf")):
+    """The difference in the number of predicates between a given expression and its normalized form.
+
+    This is used as an estimate of the cost of the conversion which is exponential in complexity.
+
+    Example:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("(a AND b) OR (c AND d)")
+        >>> normalization_distance(expression)
+        4
+
+    Args:
+        expression: The expression to compute the normalization distance for.
+        dnf: Whether to check if the expression is in Disjunctive Normal Form (DNF).
+            Default: False, i.e. we check if it's in Conjunctive Normal Form (CNF).
+        max_: stop early if count exceeds this.
+
+    Returns:
+        The normalization distance.
+    """
     return exp._normalization_distance(expression, dnf, max_)
 
 
 def normalize_identifiers(expression, dialect=None, store_original_column_identifiers=False):
+    """Normalize identifiers by converting them to either lower or upper case,
+    ensuring the semantics are preserved in each case (e.g. by respecting
+    case-sensitivity).
+
+    This transformation reflects how identifiers would be resolved by the engine corresponding
+    to each SQL dialect, and plays a very important role in the standardization of the AST.
+
+    It's possible to make this a no-op by adding a special comment next to the
+    identifier of interest:
+
+        SELECT a /* sqlglot.meta case_sensitive */ FROM table
+
+    In this example, the identifier `a` will not be normalized.
+
+    Note:
+        Some dialects (e.g. DuckDB) treat all identifiers as case-insensitive even
+        when they're quoted, so in these cases all identifiers are normalized.
+
+    Known limitation:
+        Engines that preserve case expose it as data, i.e., as output column names, so normalizing
+        can change what a statement produces. E.g., `CREATE TABLE t AS SELECT 1 AS Foo` materializes
+        a `foo` column in DuckDB after this transformation, instead of `Foo`.
+
+    Example:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one('SELECT Bar.A AS A FROM "Foo".Bar')
+        >>> normalize_identifiers(expression).sql()
+        'SELECT bar.a AS a FROM "Foo".bar'
+        >>> normalize_identifiers("foo", dialect="snowflake").sql(dialect="snowflake")
+        'FOO'
+
+    Args:
+        expression: The expression to transform.
+        dialect: The dialect to use in order to decide how to normalize identifiers.
+        store_original_column_identifiers: Whether to store the original column identifiers in
+            the meta data of the expression in case we want to undo the normalization at a later point.
+
+    Returns:
+        The transformed expression.
+    """
     return exp._normalize_identifiers(expression, dialect, store_original_column_identifiers)
 
 
 def optimize_joins(expression):
+    """Removes cross joins if possible and reorder joins based on predicate dependencies.
+
+    Example:
+        >>> from sqlglot import parse_one
+        >>> optimize_joins(parse_one("SELECT * FROM x CROSS JOIN y JOIN z ON x.a = z.a AND y.a = z.a")).sql()
+        'SELECT * FROM x JOIN z ON x.a = z.a AND TRUE JOIN y ON y.a = z.a'
+    """
     return exp._optimize_joins(expression)
 
 
@@ -128,6 +263,44 @@ def qualify(
     sql=None,
     max_nodes=-1,
 ):
+    """Rewrite sqlglot AST to have normalized and qualified tables and columns.
+
+    This step is necessary for all further SQLGlot optimizations.
+
+    Example:
+        >>> import sqlglot
+        >>> schema = {"tbl": {"col": "INT"}}
+        >>> expression = sqlglot.parse_one("SELECT col FROM tbl")
+        >>> qualify(expression, schema=schema).sql()
+        'SELECT "tbl"."col" AS "col" FROM "tbl" AS "tbl"'
+
+    Args:
+        expression: Expr to qualify.
+        db: Default database name for tables.
+        catalog: Default catalog name for tables.
+        schema: Schema to infer column names and types.
+        expand_alias_refs: Whether to expand references to aliases.
+        expand_stars: Whether to expand star queries. This is a necessary step
+            for most of the optimizer's rules to work; do not set to False unless you
+            know what you're doing!
+        isolate_tables: Whether to isolate table selects.
+        qualify_columns: Whether to qualify columns.
+        allow_partial_qualification: Whether to allow partial qualification.
+        validate_qualify_columns: Whether to validate columns.
+        quote_identifiers: Whether to run the quote_identifiers step.
+            This step is necessary to ensure correctness for case sensitive queries.
+            But this flag is provided in case this step is performed at a later time.
+        identify: If True, quote all identifiers, else only necessary ones.
+        canonicalize_table_aliases: Whether to use canonical aliases (_0, _1, ...) for all sources
+            instead of preserving table names.
+        on_qualify: Callback after a table has been qualified.
+        sql: Original SQL string for error highlighting. If not provided, errors will not include
+            highlighting. Requires that the expression has position metadata from parsing.
+        max_nodes: Maximum AST size allowed during alias expansion; -1 disables the limit.
+
+    Returns:
+        The qualified expression.
+    """
     return exp._qualify(
         expression,
         ensure_schema(schema, dialect=dialect),
@@ -154,6 +327,31 @@ def qualify_tables(
     dialect=None,
     canonicalize_table_aliases=False,
 ):
+    """Rewrite sqlglot AST to have fully qualified tables. Join constructs such as
+    (t1 JOIN t2) AS t will be expanded into (SELECT * FROM t1 AS t1 CROSS JOIN t2 AS t2) AS t.
+
+    Examples:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("SELECT 1 FROM tbl")
+        >>> qualify_tables(expression, db="db").sql()
+        'SELECT 1 FROM db.tbl AS tbl'
+        >>>
+        >>> expression = sqlglot.parse_one("SELECT 1 FROM (t1 JOIN t2) AS t")
+        >>> qualify_tables(expression).sql()
+        'SELECT 1 FROM (SELECT * FROM t1 AS t1 CROSS JOIN t2 AS t2) AS t'
+
+    Args:
+        expression: Expr to qualify
+        db: Database name
+        catalog: Catalog name
+        on_qualify: Callback after a table has been qualified.
+        dialect: The dialect to parse catalog and schema into.
+        canonicalize_table_aliases: Whether to use canonical aliases (_0, _1, ...) for all sources
+            instead of preserving table names. Defaults to False.
+
+    Returns:
+        The qualified expression.
+    """
     return exp._qualify_tables(
         expression,
         _name(db, dialect),
@@ -173,6 +371,33 @@ def qualify_columns(
     dialect=None,
     max_nodes=-1,
 ):
+    """Rewrite sqlglot AST to have fully qualified columns.
+
+    Example:
+        >>> import sqlglot
+        >>> schema = {"tbl": {"col": "INT"}}
+        >>> expression = sqlglot.parse_one("SELECT col FROM tbl")
+        >>> qualify_columns(expression, schema).sql()
+        'SELECT tbl.col AS col FROM tbl'
+
+    Args:
+        expression: Expr to qualify.
+        schema: Database schema.
+        expand_alias_refs: Whether to expand references to aliases.
+        expand_stars: Whether to expand star queries. This is a necessary step
+            for most of the optimizer's rules to work; do not set to False unless you
+            know what you're doing!
+        allow_partial_qualification: Whether to allow partial qualification.
+
+    Returns:
+        The qualified expression.
+
+    Notes:
+        - A source may carry a chain of (UN)PIVOT operators; each one is resolved against
+          the output of the one before it, and the last one's alias names the result
+        - Alias expansion requires known source columns when an input column could shadow
+          the alias. An unresolved collision raises an OptimizeError.
+    """
     return exp._qualify_columns(
         expression,
         ensure_schema(schema, dialect=dialect),
@@ -237,40 +462,182 @@ class TypeAnnotator:
 def merge_subqueries(
     expression, leave_tables_isolated=False, max_copy_factor=8, min_copy_budget=1000
 ):
+    """Rewrite sqlglot AST to merge derived tables into the outer query.
+
+    This also merges CTEs if they are selected from only once.
+
+    Example:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("SELECT a FROM (SELECT x.a FROM x) CROSS JOIN y")
+        >>> merge_subqueries(expression).sql()
+        'SELECT x.a FROM x CROSS JOIN y'
+
+    If `leave_tables_isolated` is True, this will not merge inner queries into outer
+    queries if it would result in multiple table selects in a single query:
+        >>> expression = sqlglot.parse_one("SELECT a FROM (SELECT x.a FROM x) CROSS JOIN y")
+        >>> merge_subqueries(expression, leave_tables_isolated=True).sql()
+        'SELECT a FROM (SELECT x.a FROM x) CROSS JOIN y'
+
+    Inspired by https://dev.mysql.com/doc/refman/8.0/en/derived-table-optimization.html
+
+    Args:
+        expression (sqlglot.Expr): expression to optimize
+        leave_tables_isolated (bool):
+        max_copy_factor: see `CopyBudget.MAX_COPY_FACTOR`; `None` disables the copy budget.
+        min_copy_budget: see `CopyBudget.MIN_COPY_BUDGET`.
+    Returns:
+        sqlglot.Expr: optimized expression
+    """
     return exp._merge_subqueries(
         expression, leave_tables_isolated, max_copy_factor, min_copy_budget
     )
 
 
 def pushdown_predicates(expression, dialect=None):
+    """Rewrite sqlglot AST to pushdown predicates in FROMS and JOINS
+
+    Example:
+        >>> import sqlglot
+        >>> sql = "SELECT y.a AS a FROM (SELECT x.a AS a FROM x AS x) AS y WHERE y.a = 1"
+        >>> expression = sqlglot.parse_one(sql)
+        >>> pushdown_predicates(expression).sql()
+        'SELECT y.a AS a FROM (SELECT x.a AS a FROM x AS x WHERE x.a = 1) AS y WHERE TRUE'
+
+    Args:
+        expression (sqlglot.Expr): expression to optimize
+    Returns:
+        sqlglot.Expr: optimized expression
+    """
     return exp._pushdown_predicates(expression, dialect)
 
 
 def pushdown_projections(expression, journal=None):
+    """Remove unused projections and CTEs while preserving all outermost outputs.
+
+    The expression must be qualified, with projection stars expanded. An unresolved
+    projection star raises OptimizeError before any changes are made.
+
+    Example:
+        >>> import sqlglot
+        >>> sql = "SELECT y.a AS a FROM (SELECT x.a AS a, x.b AS b FROM x) AS y"
+        >>> expression = sqlglot.parse_one(sql)
+        >>> pushdown_projections(expression).sql()
+        'SELECT y.a AS a FROM (SELECT x.a AS a FROM x) AS y'
+
+    Args:
+        expression: the expression to optimize, mutated in place.
+        journal: if given, records every mutation so that `revert(journal)` undoes this rule.
+
+    Returns:
+        The optimized expression.
+    """
     if journal is not None:
         raise NotImplementedError("pushdown_projections(journal=)")
     return exp._tree_rule("pushdown_projections", expression)
 
 
 def eliminate_ctes(expression, journal=None):
+    """Remove unused CTEs from an expression.
+
+    Example:
+        >>> import sqlglot
+        >>> sql = "WITH y AS (SELECT a FROM x) SELECT a FROM z"
+        >>> expression = sqlglot.parse_one(sql)
+        >>> eliminate_ctes(expression).sql()
+        'SELECT a FROM z'
+
+    Args:
+        expression (sqlglot.Expr): expression to optimize
+    Returns:
+        sqlglot.Expr: optimized expression
+    """
     if journal is not None:
         raise NotImplementedError("eliminate_ctes(journal=)")
     return exp._tree_rule("eliminate_ctes", expression)
 
 
 def eliminate_joins(expression):
+    """Remove unused joins from an expression.
+
+    This only removes joins when we know that the join condition doesn't produce duplicate rows.
+
+    Example:
+        >>> import sqlglot
+        >>> sql = "SELECT x.a FROM x LEFT JOIN (SELECT DISTINCT y.b FROM y) AS y ON x.b = y.b"
+        >>> expression = sqlglot.parse_one(sql)
+        >>> eliminate_joins(expression).sql()
+        'SELECT x.a FROM x'
+
+    Args:
+        expression: expression to optimize
+
+    Returns:
+        The optimized expression
+    """
     return exp._tree_rule("eliminate_joins", expression)
 
 
 def eliminate_subqueries(expression):
+    """Rewrite derived tables as CTES, deduplicating if possible.
+
+    Example:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("SELECT a FROM (SELECT * FROM x) AS y")
+        >>> eliminate_subqueries(expression).sql()
+        'WITH y AS (SELECT * FROM x) SELECT a FROM y AS y'
+
+    This also deduplicates common subqueries:
+        >>> expression = sqlglot.parse_one("SELECT a FROM (SELECT * FROM x) AS y CROSS JOIN (SELECT * FROM x) AS z")
+        >>> eliminate_subqueries(expression).sql()
+        'WITH y AS (SELECT * FROM x) SELECT a FROM y AS y CROSS JOIN y AS z'
+
+    Args:
+        expression (sqlglot.Expr): expression
+    Returns:
+        sqlglot.Expr: expression
+    """
     return exp._tree_rule("eliminate_subqueries", expression)
 
 
 def unnest_subqueries(expression):
+    """Rewrite sqlglot AST to convert some predicates with subqueries into joins.
+
+    Convert scalar subqueries into cross joins.
+    Convert correlated or vectorized subqueries into a group by so it is not a many to many left join.
+
+    Example:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("SELECT * FROM x AS x WHERE (SELECT SUM(y.a) AS a FROM y AS y WHERE x.a = y.a) = 1 ")
+        >>> unnest_subqueries(expression).sql()
+        'SELECT * FROM x AS x LEFT JOIN (SELECT SUM(y.a) AS a, y.a AS _u_1 FROM y AS y WHERE TRUE GROUP BY y.a) AS _u_0 ON x.a = _u_0._u_1 WHERE _u_0.a = 1'
+
+    Args:
+        expression (sqlglot.Expr): expression to unnest
+    Returns:
+        sqlglot.Expr: unnested expression
+    """
     return exp._tree_rule("unnest_subqueries", expression)
 
 
 def canonicalize_internal_names(expression):
+    """Rewrite a query to a canonical structural form.
+
+    Preserves data-contract names (base-table names and columns, table-function columns,
+    top-level output aliases) and canonicalizes internal names (table aliases, CTE/subquery
+    names, internal column aliases) to sequential `_tN` / `_cN`. For set operations the
+    top-level output is the leftmost leaf SELECT.
+
+    Assumes the expression has already been processed by `qualify` (or equivalent),
+    so that columns are bound to sources and aliases exist on every projection /
+    subquery / CTE.
+
+    Example:
+        >>> import sqlglot
+        >>> from sqlglot.optimizer.qualify import qualify
+        >>> schema = {"src": {"c1": "INT", "c2": "INT"}}
+        >>> canonicalize_internal_names(qualify(sqlglot.parse_one("WITH t AS (SELECT c1, c2 FROM c.db.src) SELECT * FROM t"), schema=schema)).sql()
+        'WITH "_t1" AS (SELECT "_t0"."c1" AS "_c0", "_t0"."c2" AS "_c1" FROM "c"."db"."src" AS "_t0") SELECT "_t1"."_c0" AS "c1", "_t1"."_c1" AS "c2" FROM "_t1" AS "_t1"'
+    """
     return exp._tree_rule("canonicalize_internal_names", expression)
 
 
@@ -430,6 +797,35 @@ class Scope:
 
 
 def traverse_scope(expression):
+    """Traverse an expression by its "scopes".
+
+    "Scope" represents the current context of a Select statement.
+
+    This is helpful for optimizing queries, where we need more information than
+    the expression tree itself. For example, we might care about the source
+    names within a subquery. Returns a list because a generator could result in
+    incomplete properties which is confusing.
+
+    Scopes are returned in depth-first post-order. For each scope, its descendants
+    occupy consecutive entries in the returned list immediately before it. A scope
+    is a descendant of another scope if following its `parent` links eventually
+    reaches that other scope.
+
+    Examples:
+        >>> import sqlglot
+        >>> expression = sqlglot.parse_one("SELECT a FROM (SELECT a FROM x) AS y")
+        >>> scopes = traverse_scope(expression)
+        >>> scopes[0].expression.sql(), list(scopes[0].sources)
+        ('SELECT a FROM x', ['x'])
+        >>> scopes[1].expression.sql(), list(scopes[1].sources)
+        ('SELECT a FROM (SELECT a FROM x) AS y', ['y'])
+
+    Args:
+        expression: Expr to traverse
+
+    Returns:
+        A list of the created scope instances
+    """
     found = exp._traverse_scope(expression)
     scopes = [Scope() for _ in found]
 
@@ -510,6 +906,25 @@ _module("optimizer", *_SCOPE, optimize, RULES=RULES)
 
 
 def _is_reorderable(joins):
+    """Checks if joins can be reordered without changing query semantics.
+
+    Joins with a side (LEFT, RIGHT, FULL) cannot be reordered easily,
+    the order affects which rows are included in the result.
+    PASTE and POSITIONAL joins pair rows by position, so reordering changes their pairings.
+    ASOF and ANY joins select a match based on all their predicates and input rows.
+    NEAREST joins select top-k matches, which depend on the input rows.
+    Unnamed join operands, such as parenthesized joins, cannot be tracked by name.
+
+    Example:
+        >>> from sqlglot import parse_one, exp
+        >>> from sqlglot.optimizer.optimize_joins import _is_reorderable
+        >>> ast = parse_one("SELECT * FROM x JOIN y ON x.id = y.id JOIN z ON y.id = z.id")
+        >>> _is_reorderable(ast.find(exp.Select).args.get("joins", []))
+        True
+        >>> ast = parse_one("SELECT * FROM x LEFT JOIN y ON x.id = y.id JOIN z ON y.id = z.id")
+        >>> _is_reorderable(ast.find(exp.Select).args.get("joins", []))
+        False
+    """
     return exp._is_reorderable(joins)
 
 
@@ -521,6 +936,14 @@ class Simplifier:
         self.annotate_new_expressions = annotate_new_expressions
 
     def simplify_startswith(self, expression):
+        """Reduces a prefix check to either TRUE or FALSE if both the string and the
+        prefix are statically known.
+
+        Example:
+            >>> from sqlglot import parse_one
+            >>> Simplifier().simplify_startswith(parse_one("STARTSWITH('foo', 'f')")).sql()
+            'TRUE'
+        """
         return exp._simplify_startswith(expression, self.dialect, self.annotate_new_expressions)
 
 

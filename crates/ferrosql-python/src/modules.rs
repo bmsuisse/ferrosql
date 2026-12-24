@@ -287,6 +287,12 @@ fn name_sequence(prefix: &str) -> NameSequence {
     NameSequence(Box::new(helper::name_sequence(prefix)))
 }
 
+/// Merges a sequence of ranges, represented as tuples (low, high) whose values
+/// belong to some totally-ordered set.
+///
+/// Example:
+///     >>> merge_ranges([(1, 3), (2, 6)])
+///     [(1, 6)]
 #[pyfunction]
 fn merge_ranges(ranges: Vec<(i128, i128)>) -> Vec<(i128, i128)> {
     helper::merge_ranges(&ranges)
@@ -328,6 +334,19 @@ fn is_iso_datetime(text: &str) -> bool {
 
 /// The Python wrappers over the functions of `ferrosql.expressions`, one file per owner.
 // py: helper.py::dict_depth
+/// Get the nesting depth of a dictionary.
+///
+/// Example:
+///     >>> dict_depth(None)
+///     0
+///     >>> dict_depth({})
+///     1
+///     >>> dict_depth({"a": "b"})
+///     1
+///     >>> dict_depth({"a": {}})
+///     2
+///     >>> dict_depth({"a": {"b": {}}})
+///     3
 #[pyfunction]
 fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
     let Ok(values) = d.getattr("values") else {
@@ -340,6 +359,19 @@ fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
 }
 
 // py: helper.py::is_iterable
+/// Checks if the value is an iterable, excluding the types `str` and `bytes`.
+///
+/// Examples:
+///     >>> is_iterable([1,2])
+///     True
+///     >>> is_iterable("test")
+///     False
+///
+/// Args:
+///     value: The value to check if it is an iterable.
+///
+/// Returns:
+///     A `bool` value indicating if it is an iterable.
 #[pyfunction]
 fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
     let text = value.is_instance_of::<PyString>() || value.is_instance_of::<PyBytes>();
@@ -348,6 +380,20 @@ fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
 
 /// Python's is a generator; this one reads `values` whole and returns an iterator over them.
 // py: helper.py::flatten
+/// Flattens an iterable that can contain both iterable and non-iterable elements. Objects of
+/// type `str` and `bytes` are not regarded as iterables.
+///
+/// Examples:
+///     >>> list(flatten([[1, 2], 3, {4}, (5, "bla")]))
+///     [1, 2, 3, 4, 5, 'bla']
+///     >>> list(flatten([1, 2, 3]))
+///     [1, 2, 3]
+///
+/// Args:
+///     values: The value to be flattened.
+///
+/// Yields:
+///     Non-iterable elements in `values`.
 #[pyfunction]
 fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
     fn push<'py>(values: &Object<'py>, out: &Bound<'py, PyList>) -> PyResult<()> {
@@ -366,6 +412,24 @@ fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
 }
 
 // py: helper.py::split_num_words
+/// Perform a split on a value and return N words as a result with `None` used for words that don't exist.
+///
+/// Args:
+///     value: The value to be split.
+///     sep: The value to use to split on.
+///     min_num_words: The minimum number of words that are going to be in the result.
+///     fill_from_start: Indicates that if `None` values should be inserted at the start or end of the list.
+///
+/// Examples:
+///     >>> split_num_words("db.table", ".", 3)
+///     [None, 'db', 'table']
+///     >>> split_num_words("db.table", ".", 3, fill_from_start=False)
+///     ['db', 'table', None]
+///     >>> split_num_words("db.table", ".", 1)
+///     ['db', 'table']
+///
+/// Returns:
+///     The list of words returned by `split`, possibly augmented by a number of `None` values.
 #[pyfunction]
 #[pyo3(signature = (value, sep, min_num_words, fill_from_start=true))]
 fn split_num_words<'py>(
@@ -381,6 +445,22 @@ fn split_num_words<'py>(
 }
 
 // py: schema.py::nested_set
+/// In-place set a value for a nested dictionary
+///
+/// Example:
+///     >>> nested_set({}, ["top_key", "second_key"], "value")
+///     {'top_key': {'second_key': 'value'}}
+///
+///     >>> nested_set({"top_key": {"third_key": "third_value"}}, ["top_key", "second_key"], "value")
+///     {'top_key': {'third_key': 'third_value', 'second_key': 'value'}}
+///
+/// Args:
+///     d: dictionary to update.
+///     keys: the keys that makeup the path to `value`.
+///     value: the value to set in the dictionary for the given key path.
+///
+/// Returns:
+///     The (possibly) updated dictionary.
 #[pyfunction]
 fn nested_set<'py>(
     d: Bound<'py, PyDict>,
@@ -404,6 +484,21 @@ fn nested_set<'py>(
 
 // A Python trie is a dict that the caller keeps and changes, so it is not `ferrosql_core::trie`.
 // py: trie.py::new_trie
+/// Creates a new trie out of a collection of keywords.
+///
+/// The trie is represented as a sequence of nested dictionaries keyed by either single
+/// character strings, or by 0, which is used to designate that a keyword is in the trie.
+///
+/// Example:
+///     >>> new_trie(["bla", "foo", "blab"])
+///     {'b': {'l': {'a': {0: True, 'b': {0: True}}}}, 'f': {'o': {'o': {0: True}}}}
+///
+/// Args:
+///     keywords: the keywords to create the trie from.
+///     trie: a trie to mutate instead of creating a new one
+///
+/// Returns:
+///     The trie corresponding to `keywords`.
 #[pyfunction]
 #[pyo3(signature = (keywords, trie=None))]
 fn new_trie<'py>(
