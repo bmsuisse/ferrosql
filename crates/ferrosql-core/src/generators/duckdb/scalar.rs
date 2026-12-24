@@ -3,6 +3,7 @@
 use super::build::*;
 use super::transform::{call, cast_to_varchar, gen_with_cast_to_blob, is_binary};
 use super::*;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::Ast;
 use crate::generator::INTEGER_TYPES;
 
@@ -652,7 +653,7 @@ pub(super) fn bitwise_agg(g: &mut Generator, id: NodeId) -> Sql {
         _ => "BIT_XOR",
     };
     let mut value = required(&g.ast, id, "this")?;
-    let dtype = inferred(&g.ast, value)?;
+    let dtype = inferred_type(&mut g.ast, value, &g.dialect)?;
     if super::transform::REAL_TYPES.contains(&dtype) || helpers::TEXT_TYPES.contains(&dtype) {
         if FLOAT_TYPES.contains(&dtype) {
             value = template(&mut g.ast, "ROUND(:x)", &[("x", value)])?;

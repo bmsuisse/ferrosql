@@ -103,18 +103,6 @@ pub(super) fn int_of(ast: &Ast, id: NodeId) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
-/// The type `annotate_types` would give, where it needs no inference.
-pub(super) fn inferred(ast: &Ast, id: NodeId) -> Res<DType> {
-    if ast.type_of(id).is_none()
-        && ast.is_any(id, &[Kind::Cast, Kind::TryCast])
-        && let Some(to) = ast.child(id, "to")
-        && let Some(dtype) = ast.this(to).as_dtype()
-    {
-        return Ok(dtype);
-    }
-    helpers::known_type(ast, id)
-}
-
 pub(super) fn sql_of(g: &mut Generator, sql: &str, args: &[(&str, NodeId)]) -> Sql {
     let node = template(&mut g.ast, sql, args)?;
     g.sql(node)
