@@ -845,7 +845,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator._simplify_unless_literal
-    fn simplify_unless_literal(&mut self, id: NodeId) -> Result<NodeId, SqlglotError> {
+    pub(crate) fn simplify_unless_literal(&mut self, id: NodeId) -> Result<NodeId, SqlglotError> {
         match self.ast.is(id, Kind::Literal) {
             true => Ok(id),
             false => Err(not_ported("optimizer/simplify.py::simplify")),

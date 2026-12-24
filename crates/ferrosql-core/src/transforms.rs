@@ -1,0 +1,1772 @@
+//! Port of `sqlglot/transforms.py`, with the few functions of `optimizer/scope.py` and
+//! `optimizer/canonicalize.py` that it calls.
+//!
+//! A transform rewrites the tree and returns the node that takes the place of its input.
+//! [`preprocess`] chains them into a `TRANSFORMS` entry.
+
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::dialects::helpers::{self, TEMPORAL_TYPES, maybe_parse, nodes};
+use crate::dialects::{Entry, GeneratorClass};
+use crate::errors::SqlglotError;
+use crate::expressions::{Convert, JoinOptions, Name};
+use crate::generator::{Generator, Sql, SqlFn};
+use crate::helper::{find_new_name, name_sequence};
+use crate::not_ported;
+
+type Res<T = NodeId> = Result<T, SqlglotError>;
+
+/// One step of a `preprocess` chain.
+pub type Transform = fn(&mut Ast, NodeId) -> Res;
+
+/// Runs `transforms` in order and generates the result with `generator`, or with the method or
+/// `TRANSFORMS` entry of the resulting node.
+// py: transforms.py::preprocess
+pub fn preprocess(
+    g: &mut Generator,
+    id: NodeId,
+    transforms: &[Transform],
+    generator: Option<SqlFn>,
+) -> Sql {
+    let original = g.ast[id].kind;
+    let mut expression = id;
+    for transform in transforms {
+        match transform(&mut g.ast, expression) {
+            Ok(next) => expression = next,
+            Err(SqlglotError::Unsupported(message)) => {
+                g.unsupported(&message)?;
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(generator) = generator {
+        return generator(g, expression);
+    }
+    if let Some(sql) = g.method_sql(expression) {
+        return sql;
+    }
+    let kind = g.ast[expression].kind;
+    let entry = g.class.entry(|flags| flags.transforms, &kind);
+    let info = kind.info();
+    if matches!(entry, None | Some(Entry::Null)) {
+        return Err(SqlglotError::Value(format!(
+            "Unsupported expression type {}.",
+            info.name
+        )));
+    }
+    if kind != original {
+        return g.dispatch(expression);
+    }
+    if g.ast.is(expression, Kind::Func) {
+        return g.function_fallback_sql(expression);
+    }
+    Err(SqlglotError::Value(format!(
+        "Expr type {} requires a _sql method in order to be transformed.",
+        info.name
+    )))
+}
+
+/// The `TRANSFORMS` entries that sqlglot builds from transforms of this module alone. A class
+/// file's own entry wins.
+pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
+    use GeneratorClass as C;
+    macro_rules! chain {
+        ($($transform:expr),+) => {{
+            let sql: SqlFn = |g, id| preprocess(g, id, &[$($transform),+], None);
+            sql
+        }};
+    }
+    Some(match (class, kind) {
+        // py: generators/databricks.py::DatabricksGenerator.TRANSFORMS
+        (C::Databricks, Kind::Select) => chain!(eliminate_distinct_on, any_to_exists),
+        // py: generators/doris.py::DorisGenerator.TRANSFORMS
+        // py: generators/starrocks.py::StarRocksGenerator.TRANSFORMS
+        (C::Doris | C::StarRocks, Kind::Select) => chain!(
+            eliminate_distinct_on,
+            unnest_generate_date_array_using_recursive_cte
+        ),
+        // py: generators/drill.py::DrillGenerator.TRANSFORMS
+        // py: generators/teradata.py::TeradataGenerator.TRANSFORMS
+        (C::Drill | C::Teradata, Kind::Select) => {
+            chain!(eliminate_distinct_on, eliminate_semi_and_anti_joins)
+        }
+        // py: generators/hive.py::HiveGenerator.TRANSFORMS
+        (C::Hive, Kind::Select) => chain!(
+            eliminate_qualify,
+            eliminate_distinct_on,
+            |ast, id| unnest_to_explode(ast, id, false),
+            any_to_exists
+        ),
+        // py: generators/mysql.py::MySQLGenerator.TRANSFORMS
+        (C::MySQL, Kind::Select) => chain!(
+            eliminate_distinct_on,
+            eliminate_semi_and_anti_joins,
+            eliminate_qualify,
+            eliminate_full_outer_join,
+            unnest_generate_date_array_using_recursive_cte
+        ),
+        // py: generators/oracle.py::OracleGenerator.TRANSFORMS
+        // py: generators/sqlite.py::SQLiteGenerator.TRANSFORMS
+        (C::Oracle | C::SQLite, Kind::Select) => chain!(
+            eliminate_distinct_on,
+            eliminate_qualify,
+            eliminate_semi_and_anti_joins
+        ),
+        // py: generators/postgres.py::PostgresGenerator.TRANSFORMS
+        (C::Postgres, Kind::Select) => {
+            chain!(eliminate_semi_and_anti_joins, eliminate_qualify)
+        }
+        // py: generators/redshift.py::RedshiftGenerator.TRANSFORMS
+        (C::Redshift, Kind::Select) => chain!(
+            |ast, id| eliminate_window_clause(ast, id, None),
+            eliminate_distinct_on,
+            eliminate_semi_and_anti_joins,
+            unqualify_unnest,
+            unnest_generate_date_array_using_recursive_cte
+        ),
+        // py: generators/spark2.py::Spark2Generator.TRANSFORMS
+        (C::Spark2, Kind::Select) => chain!(
+            eliminate_qualify,
+            eliminate_distinct_on,
+            |ast, id| unnest_to_explode(ast, id, true),
+            any_to_exists
+        ),
+        // py: generators/tableau.py::TableauGenerator.TRANSFORMS
+        (C::Tableau, Kind::Select) => chain!(eliminate_distinct_on),
+        // py: generators/tsql.py::TSQLGenerator.TRANSFORMS
+        (C::TSQL, Kind::Select) => chain!(
+            eliminate_distinct_on,
+            eliminate_semi_and_anti_joins,
+            eliminate_qualify,
+            unnest_generate_date_array_using_recursive_cte
+        ),
+        _ => return None,
+    })
+}
+
+// ---- optimizer/scope.py ----
+
+/// `isinstance(expression, exp.UNWRAPPED_QUERIES)`.
+fn is_unwrapped_query(ast: &Ast, id: NodeId) -> bool {
+    ast.is_any(id, &[Kind::Select, Kind::SetOperation])
+}
+
+// py: optimizer/scope.py::_is_derived_table
+fn is_derived_table(ast: &Ast, id: NodeId) -> bool {
+    ast.is(id, Kind::Subquery)
+        && (!ast.alias(id).is_empty()
+            || ast.get(id, "pivots").truthy()
+            || ast
+                .child(id, "this")
+                .is_some_and(|this| is_unwrapped_query(ast, this)))
+}
+
+// py: optimizer/scope.py::_is_from_or_join
+fn is_from_or_join(ast: &Ast, id: NodeId) -> bool {
+    let mut parent = ast[id].parent;
+    while let Some(node) = parent.filter(|node| ast[*node].kind == Kind::Subquery) {
+        parent = ast[node].parent;
+    }
+    parent.is_some_and(|node| matches!(ast[node].kind, Kind::From | Kind::Join))
+}
+
+/// The nodes of the scope rooted at `expression`, without those of child scopes.
+// py: optimizer/scope.py::walk_in_scope
+pub fn walk_in_scope(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
+    let mut found = Vec::new();
+    let mut stack = vec![expression];
+    while let Some(node) = stack.pop() {
+        found.push(node);
+        let parent = ast[node].parent;
+        let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
+        let is_root = node == expression;
+        if !is_root
+            && ast.is_any(node, &[Kind::CTE, Kind::Query])
+            && (ast.is(node, Kind::CTE)
+                || ((parent_is(Kind::From) || parent_is(Kind::Join))
+                    && is_derived_table(ast, node))
+                || parent_is(Kind::Lateral)
+                || (parent.is_some_and(|parent| {
+                    ast.is(parent, Kind::Unnest) && is_from_or_join(ast, parent)
+                }))
+                || is_unwrapped_query(ast, node))
+        {
+            if ast.is_any(node, &[Kind::Subquery, Kind::UDTF]) {
+                for key in ["joins", "laterals", "pivots"] {
+                    for arg in nodes(ast, node, key) {
+                        found.extend(walk_in_scope(ast, arg));
+                    }
+                }
+            }
+            continue;
+        }
+        if !is_root
+            && ast.is(node, Kind::UDTF)
+            && (ast[node].kind == Kind::Lateral
+                || parent_is(Kind::From)
+                || parent_is(Kind::Join)
+                || (ast.is(node, Kind::VectorSearch) && parent_is(Kind::Table)))
+        {
+            continue;
+        }
+        let children: Vec<_> = ast.iter_expressions(node).collect();
+        stack.extend(children.into_iter().rev());
+    }
+    found
+}
+
+// py: optimizer/scope.py::find_all_in_scope
+pub fn find_all_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Vec<NodeId> {
+    let mut found = walk_in_scope(ast, expression);
+    found.retain(|node| ast.is(*node, kind));
+    found
+}
+
+// py: optimizer/scope.py::find_in_scope
+pub fn find_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Option<NodeId> {
+    find_all_in_scope(ast, expression, kind).first().copied()
+}
+
+/// The names of `Scope(expression).references`.
+// py: optimizer/scope.py::Scope.references
+pub fn source_names(ast: &Ast, expression: NodeId) -> Vec<String> {
+    let mut names = Vec::new();
+    for node in walk_in_scope(ast, expression) {
+        if node == expression {
+            continue;
+        }
+        let parent = ast[node].parent;
+        let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
+        if ast.is(node, Kind::Table) && !parent_is(Kind::JoinHint) {
+            if !parent_is(Kind::TableArgument) {
+                names.push(ast.alias_or_name(node).to_owned());
+            }
+        } else if ast[node].kind == Kind::Lateral
+            || (ast.is(node, Kind::UDTF) && (parent_is(Kind::From) || parent_is(Kind::Join)))
+            || (is_derived_table(ast, node) && is_from_or_join(ast, node))
+        {
+            // py: optimizer/scope.py::_get_source_alias
+            let mut name = ast.alias(node).to_owned();
+            let alias = ast.child(node, "alias");
+            if name.is_empty()
+                && let Some(alias) = alias.filter(|alias| ast.is(*alias, Kind::TableAlias))
+                && let [column] = ast.get(alias, "columns").items()
+                && let Some(column) = column.as_node()
+            {
+                name = ast.name(column).to_owned();
+            }
+            names.push(name);
+        }
+    }
+    names
+}
+
+// ---- small builders shared below ----
+
+fn literal(ast: &mut Ast, number: i64) -> NodeId {
+    ast.number(&number.to_string())
+}
+
+fn column(ast: &mut Ast, name: &str) -> NodeId {
+    let this = ast.identifier(name, None);
+    ast.create(Kind::Column, [("this", this.into())])
+}
+
+/// `exp.column(col, table=table)`.
+fn qualified(ast: &mut Ast, col: Name, table: Name) -> Res {
+    Ok(ast.column(col, [Some(table), None, None], &[], None, true)?)
+}
+
+fn binop(ast: &mut Ast, left: NodeId, kind: Kind, right: NodeId) -> NodeId {
+    ast.binop(left, kind, &Convert::Node(right), false)
+}
+
+/// `exp.select(*expressions, copy=False)`.
+fn select(ast: &mut Ast, expressions: &[NodeId]) -> Res {
+    let select = ast.create(Kind::Select, []);
+    Ok(ast.query_select(select, expressions, true, false)?)
+}
+
+/// `exp.alias_(expression, alias)`, which copies `expression`.
+fn alias(ast: &mut Ast, expression: NodeId, name: &str) -> Res {
+    Ok(ast.alias_(expression, Some(Name::Str(name)), None, None, true)?)
+}
+
+/// `exp.alias_(expression, name, table=columns)`.
+fn table_alias(ast: &mut Ast, expression: NodeId, name: &str, columns: &[Name]) -> Res {
+    Ok(ast.alias_(expression, Some(Name::Str(name)), Some(columns), None, true)?)
+}
+
+fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
+    Ok(ast.cast(expression, &Value::DType(to), &[], true)?)
+}
+
+/// `query.join(expression, copy=False, join_type="CROSS")`.
+fn cross_join(ast: &mut Ast, query: NodeId, expression: NodeId) -> Res {
+    let join = JoinOptions::default();
+    Ok(ast.join(query, expression, join, true, false)?)
+}
+
+/// Joins `source` to the query, or selects from it when there is no FROM yet.
+fn add_source(ast: &mut Ast, query: NodeId, source: NodeId) -> Res<()> {
+    if ast.get(query, "from_").truthy() {
+        cross_join(ast, query, source)?;
+    } else {
+        ast.from_(query, source, false);
+    }
+    Ok(())
+}
+
+fn named_table(ast: &mut Ast, name: &str) -> NodeId {
+    let this = ast.identifier(name, None);
+    ast.create(Kind::Table, [("this", this.into())])
+}
+
+// ---- transforms.py ----
+
+// py: transforms.py::unnest_generate_date_array_using_recursive_cte
+pub fn unnest_generate_date_array_using_recursive_cte(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Select) {
+        return Ok(expression);
+    }
+    let mut recursive_ctes = Vec::new();
+    let unnests: Vec<_> = ast.find_all(expression, &[Kind::Unnest], true).collect();
+    for unnest in unnests {
+        let in_source = ast[unnest]
+            .parent
+            .is_some_and(|parent| ast.is_any(parent, &[Kind::From, Kind::Join]));
+        let [Value::Node(dates)] = *ast.expressions(unnest) else {
+            continue;
+        };
+        if !in_source || !ast.is(dates, Kind::GenerateDateArray) {
+            continue;
+        }
+        let (Some(start), Some(end), Some(step)) = (
+            ast.child(dates, "start"),
+            ast.child(dates, "end"),
+            ast.child(dates, "step"),
+        ) else {
+            continue;
+        };
+        if !ast.is(step, Kind::Interval) {
+            continue;
+        }
+        let table = ast
+            .child(unnest, "alias")
+            .filter(|alias| ast.is(*alias, Kind::TableAlias));
+        let column_name = match table {
+            Some(alias) => {
+                let first = ast.get(alias, "columns").items().first();
+                let first = first
+                    .and_then(Value::as_node)
+                    .ok_or_else(|| SqlglotError::Value("list index out of range".to_owned()))?;
+                Name::Node(first)
+            }
+            None => Name::Str("date_value"),
+        };
+        let start = cast(ast, start, DType::DATE)?;
+        let amount = ast.name(step).to_owned();
+        let amount = ast.number(&amount);
+        let unit = ast.get(step, "unit").clone();
+        let date = match column_name {
+            Name::Str(name) => column(ast, name),
+            Name::Node(id) => {
+                let this = ast.copy(id);
+                ast.create(Kind::Column, [("this", this.into())])
+            }
+        };
+        let date_add = ast.create(
+            Kind::DateAdd,
+            [
+                ("this", date.into()),
+                ("expression", amount.into()),
+                ("unit", unit),
+            ],
+        );
+        let cast_date_add = cast(ast, date_add, DType::DATE)?;
+        let count = recursive_ctes.len();
+        let cte_name = match count {
+            0 => "_generated_dates".to_owned(),
+            _ => format!("_generated_dates_{count}"),
+        };
+        let first = ast.alias_(start, Some(column_name), None, None, true)?;
+        let base_query = select(ast, &[first])?;
+        let recursive_query = select(ast, &[cast_date_add])?;
+        let source = named_table(ast, &cte_name);
+        ast.from_(recursive_query, source, false);
+        let limit = cast(ast, end, DType::DATE)?;
+        let condition = binop(ast, cast_date_add, Kind::LTE, limit);
+        ast.where_(recursive_query, &[condition], true, false)?;
+        let cte_query =
+            ast.set_operation(Kind::Union, &[base_query, recursive_query], false, true)?;
+        let date = match column_name {
+            Name::Str(name) => column(ast, name),
+            Name::Node(id) => {
+                let this = ast.copy(id);
+                ast.create(Kind::Column, [("this", this.into())])
+            }
+        };
+        let generated = select(ast, &[date])?;
+        let source = named_table(ast, &cte_name);
+        ast.from_(generated, source, false);
+        let subquery = ast.subquery(generated, Some(Name::Str(&cte_name)), true)?;
+        ast.replace(unnest, subquery);
+        let cte = ast.create(Kind::CTE, [("this", cte_query.into())]);
+        recursive_ctes.push(table_alias(ast, cte, &cte_name, &[column_name])?);
+    }
+    if !recursive_ctes.is_empty() {
+        let with = match ast.child(expression, "with_") {
+            Some(with) => with,
+            None => ast.create(Kind::With, []),
+        };
+        ast.set(with, "recursive", true);
+        recursive_ctes.extend(nodes(ast, with, "expressions"));
+        ast.set(with, "expressions", recursive_ctes);
+        ast.set(expression, "with_", with);
+    }
+    Ok(expression)
+}
+
+/// Unnests GENERATE_SERIES or SEQUENCE table references.
+// py: transforms.py::unnest_generate_series
+pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
+    let this = ast.child(expression, "this");
+    let Some(this) = this.filter(|this| ast.is(*this, Kind::GenerateSeries)) else {
+        return Ok(expression);
+    };
+    if !ast.is(expression, Kind::Table) {
+        return Ok(expression);
+    }
+    let unnest = ast.create(Kind::Unnest, [("expressions", vec![this].into())]);
+    let name = ast.alias(expression).to_owned();
+    if name.is_empty() {
+        return Ok(unnest);
+    }
+    let columns = [Name::Str(&name)];
+    Ok(ast.alias_(unnest, Some(Name::Str("_u")), Some(&columns), None, false)?)
+}
+
+/// Converts SELECT DISTINCT ON into a subquery with a window function.
+// py: transforms.py::eliminate_distinct_on
+pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
+    let distinct = ast.child(expression, "distinct");
+    let on = distinct.and_then(|distinct| ast.child(distinct, "on"));
+    let (Some(distinct), Some(on)) = (distinct, on) else {
+        return Ok(expression);
+    };
+    if !ast.is(expression, Kind::Select) || !ast.is(on, Kind::Tuple) {
+        return Ok(expression);
+    }
+    let window_alias = find_new_name(&ast.named_selects(expression)?, "_row_number");
+    ast.pop(distinct);
+    let distinct_cols = nodes(ast, on, "expressions");
+    let row_number = ast.create(Kind::RowNumber, []);
+    let window = ast.create(
+        Kind::Window,
+        [
+            ("this", row_number.into()),
+            ("partition_by", distinct_cols.clone().into()),
+        ],
+    );
+    match ast.child(expression, "order") {
+        Some(order) => {
+            ast.pop(order);
+            ast.set(window, "order", order);
+        }
+        None => {
+            let copies: Vec<_> = distinct_cols.iter().map(|c| ast.copy(*c)).collect();
+            let order = ast.create(Kind::Order, [("expressions", copies.into())]);
+            ast.set(window, "order", order);
+        }
+    }
+    let window = alias(ast, window, &window_alias)?;
+    ast.query_select(expression, &[window], true, false)?;
+
+    // Aliases on the projections let the outer query reference them safely
+    let mut new_selects = Vec::new();
+    let mut taken = vec![window_alias.clone()];
+    let selects = nodes(ast, expression, "expressions");
+    for &item in &selects[..selects.len().saturating_sub(1)] {
+        if ast.is_star(item) {
+            new_selects = vec![ast.create(Kind::Star, [])];
+            break;
+        }
+        let mut item = item;
+        if !ast.is(item, Kind::Alias) {
+            let base = match ast.output_name(item) {
+                "" => "_col",
+                name => name,
+            };
+            let name = find_new_name(&taken, base);
+            let quoted = ast
+                .child(item, "this")
+                .filter(|_| ast.is(item, Kind::Column))
+                .and_then(|this| match ast.get(this, "quoted") {
+                    Value::Bool(quoted) => Some(*quoted),
+                    _ => None,
+                });
+            let aliased = ast.alias_(item, Some(Name::Str(&name)), None, quoted, true)?;
+            ast.replace(item, aliased);
+            item = aliased;
+        }
+        taken.push(ast.output_name(item).to_owned());
+        new_selects.extend(ast.child(item, "alias"));
+    }
+    let outer = select(ast, &new_selects)?;
+    let subquery = ast.subquery(expression, Some(Name::Str("_t")), false)?;
+    ast.from_(outer, subquery, false);
+    let number = column(ast, &window_alias);
+    let condition = ast.binop(number, Kind::EQ, &Convert::Number("1"), false);
+    Ok(ast.where_(outer, &[condition], true, false)?)
+}
+
+/// Converts QUALIFY into a subquery filtered equivalently.
+// py: transforms.py::eliminate_qualify
+pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Select) || !ast.get(expression, "qualify").truthy() {
+        return Ok(expression);
+    }
+    let parent = ast[expression].parent;
+    if let Some(parent) = parent.filter(|parent| ast.is(*parent, Kind::Insert))
+        && ast[parent]
+            .parent
+            .is_some_and(|outer| ast.is(outer, Kind::MultitableInserts))
+    {
+        return Err(SqlglotError::Unsupported(
+            "QUALIFY is not supported in a FROM-first multi-table INSERT branch".to_owned(),
+        ));
+    }
+
+    let mut taken = ast.named_selects(expression)?;
+    for item in nodes(ast, expression, "expressions") {
+        if ast.alias_or_name(item).is_empty() {
+            let name = find_new_name(&taken, "_c");
+            let aliased = alias(ast, item, &name)?;
+            ast.replace(item, aliased);
+            taken.push(name);
+        }
+    }
+
+    // py: transforms.py::eliminate_qualify._select_alias_or_name
+    let mut outer_selects = Vec::new();
+    for item in nodes(ast, expression, "expressions") {
+        let name = ast.alias_or_name(item).to_owned();
+        let identifier = match ast.get(item, "alias").truthy() {
+            true => ast.child(item, "alias"),
+            false => ast.child(item, "this"),
+        };
+        outer_selects.push(match identifier.filter(|i| ast.is(*i, Kind::Identifier)) {
+            Some(identifier) => {
+                let quoted = ast.get(identifier, "quoted").truthy();
+                let this = ast.identifier(&name, Some(quoted));
+                ast.create(Kind::Column, [("this", this.into())])
+            }
+            None => maybe_parse(ast, &name)?,
+        });
+    }
+    let outer = select(ast, &outer_selects)?;
+
+    let Some(qualify) = ast.child(expression, "qualify") else {
+        return Ok(expression);
+    };
+    ast.pop(qualify);
+    let Some(mut filters) = ast.child(qualify, "this") else {
+        return Ok(expression);
+    };
+    let mut by_alias: Vec<(String, NodeId)> = Vec::new();
+    for item in nodes(ast, expression, "expressions") {
+        if ast.is(item, Kind::Alias)
+            && let Some(this) = ast.child(item, "this")
+        {
+            by_alias.push((ast.alias(item).to_owned(), this));
+        }
+    }
+
+    let kinds: &[Kind] = match ast.is_star(expression) {
+        true => &[Kind::Window],
+        false => &[Kind::Window, Kind::Column],
+    };
+    let candidates: Vec<_> = ast.find_all(filters, kinds, true).collect();
+    for candidate in candidates {
+        if ast.is(candidate, Kind::Window) {
+            if !by_alias.is_empty() {
+                let columns: Vec<_> = ast.find_all(candidate, &[Kind::Column], true).collect();
+                for item in columns {
+                    let name = ast.name(item);
+                    if let Some(&(_, expr)) = by_alias.iter().rev().find(|(n, _)| n == name) {
+                        ast.replace(item, expr);
+                    }
+                }
+            }
+            let name = find_new_name(&ast.named_selects(expression)?, "_w");
+            let aliased = alias(ast, candidate, &name)?;
+            ast.query_select(expression, &[aliased], true, false)?;
+            let replacement = column(ast, &name);
+            if ast[candidate]
+                .parent
+                .is_some_and(|parent| ast.is(parent, Kind::Qualify))
+            {
+                filters = replacement;
+            } else {
+                ast.replace(candidate, replacement);
+            }
+        } else {
+            let name = ast.name(candidate).to_owned();
+            if !ast.named_selects(expression)?.contains(&name)
+                && ast.find_ancestor(candidate, &[Kind::Window]).is_none()
+            {
+                let copy = ast.copy(candidate);
+                ast.query_select(expression, &[copy], true, false)?;
+            }
+        }
+    }
+
+    let subquery = ast.subquery(expression, Some(Name::Str("_t")), false)?;
+    ast.from_(outer, subquery, false);
+    Ok(ast.where_(outer, &[filters], true, false)?)
+}
+
+/// Removes the precision from parameterized types.
+// py: transforms.py::remove_precision_parameterized_types
+pub fn remove_precision_parameterized_types(ast: &mut Ast, expression: NodeId) -> Res {
+    let types: Vec<_> = ast.find_all(expression, &[Kind::DataType], true).collect();
+    for node in types {
+        let mut kept = nodes(ast, node, "expressions");
+        kept.retain(|e| !ast.is(*e, Kind::DataTypeParam));
+        ast.set(node, "expressions", kept);
+    }
+    Ok(expression)
+}
+
+/// Exposes zero based offsets from UNNEST WITH ORDINALITY.
+// py: transforms.py::unnest_with_offset
+pub fn unnest_with_offset(
+    ast: &mut Ast,
+    expression: NodeId,
+    require_alias: bool,
+    input_columns: Option<(&str, &str)>,
+) -> Res<Option<NodeId>> {
+    let offset = ast.child(expression, "offset");
+    let table = ast.child(expression, "alias");
+    let columns = table.map_or_else(Vec::new, |table| nodes(ast, table, "columns"));
+    let (Some(offset), Some(table), [first]) = (offset, table, columns.as_slice()) else {
+        return Ok(None);
+    };
+    let zero_based = matches!(
+        ast.get(expression, "offset_base"),
+        Value::Int(0) | Value::Bool(false)
+    );
+    if !zero_based
+        || !ast.is(offset, Kind::Identifier)
+        || ast.expressions(expression).len() != 1
+        || ast.get(expression, "explode_array").truthy()
+    {
+        return Ok(None);
+    }
+    let expressions = ast.get(expression, "expressions").clone();
+    let mut unnest = ast.create(
+        Kind::Unnest,
+        [("expressions", expressions), ("offset", true.into())],
+    );
+    if let Some((value, ordinality)) = input_columns {
+        let columns = [Name::Str(value), Name::Str(ordinality)];
+        unnest = ast.alias_(unnest, Some(Name::Str("_u")), Some(&columns), None, false)?;
+    }
+    let (value_name, ordinality_name) = input_columns.unwrap_or(("unnest", "ordinality"));
+    let value = column(ast, value_name);
+    let value = ast.alias_(value, Some(Name::Node(*first)), None, None, true)?;
+    let comments = ast[table].comments.clone();
+    ast.add_comments(value, &comments, false);
+    let ordinality = column(ast, ordinality_name);
+    let ordinality = ast.binop(ordinality, Kind::Sub, &Convert::Number("1"), false);
+    let ordinality = ast.alias_(ordinality, Some(Name::Node(offset)), None, None, true)?;
+    let query = select(ast, &[value, ordinality])?;
+    ast.from_(query, unnest, false);
+    let name = ast.child(table, "this").or(require_alias.then_some(*first));
+    Ok(Some(ast.subquery(query, name.map(Name::Node), false)?))
+}
+
+/// Removes references to unnest table aliases.
+// py: transforms.py::unqualify_unnest
+pub fn unqualify_unnest(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Select) {
+        return Ok(expression);
+    }
+    let aliases: Vec<String> = find_all_in_scope(ast, expression, Kind::Unnest)
+        .into_iter()
+        .filter(|unnest| {
+            let parent = ast[*unnest].parent;
+            parent.is_some_and(|parent| ast.is_any(parent, &[Kind::From, Kind::Join]))
+        })
+        .map(|unnest| ast.alias(unnest).to_owned())
+        .collect();
+    if aliases.is_empty() {
+        return Ok(expression);
+    }
+    let columns: Vec<_> = ast.find_all(expression, &[Kind::Column], true).collect();
+    for column in columns {
+        let Some(&leftmost) = ast.parts(column)?.first() else {
+            continue;
+        };
+        let name = ast.this(leftmost).as_str();
+        if ast[leftmost].arg_key != Some("this")
+            && name.is_some_and(|name| aliases.iter().any(|alias| alias == name))
+        {
+            ast.pop(leftmost);
+        }
+    }
+    Ok(expression)
+}
+
+/// `_unnest_zip_exprs`.
+fn zip_exprs(ast: &mut Ast, unnest: NodeId, exprs: Vec<NodeId>, zip: bool) -> Res<Vec<NodeId>> {
+    if exprs.len() <= 1 {
+        return Ok(exprs);
+    }
+    if !zip {
+        return Err(SqlglotError::Unsupported(
+            "Cannot transpile UNNEST with multiple input arrays".to_owned(),
+        ));
+    }
+    let zipped = ast.create(
+        Kind::Anonymous,
+        [("this", "ARRAYS_ZIP".into()), ("expressions", exprs.into())],
+    );
+    ast.set(unnest, "expressions", vec![zipped]);
+    Ok(vec![zipped])
+}
+
+/// `_udtf_type`.
+fn udtf_type(ast: &Ast, unnest: NodeId, has_multi_expr: bool) -> Kind {
+    match () {
+        _ if ast.get(unnest, "offset").truthy() => Kind::Posexplode,
+        _ if has_multi_expr => Kind::Inline,
+        _ => Kind::Explode,
+    }
+}
+
+/// Puts the offset column in front of the alias columns, as `columns.insert(0, ...)`.
+fn with_offset(ast: &mut Ast, unnest: NodeId, columns: &mut Vec<NodeId>) {
+    if ast.get(unnest, "offset").truthy() {
+        let offset = ast
+            .child(unnest, "offset")
+            .filter(|offset| ast.is(*offset, Kind::Identifier));
+        let offset = offset.unwrap_or_else(|| ast.identifier("pos", None));
+        columns.insert(0, offset);
+    }
+}
+
+fn lateral_alias(ast: &mut Ast, table: NodeId, columns: &[NodeId]) -> NodeId {
+    let this = ast.get(table, "this").clone();
+    let columns = Value::from(columns.to_vec());
+    ast.create(Kind::TableAlias, [("this", this), ("columns", columns)])
+}
+
+/// Converts cross join unnest into lateral view explode.
+// py: transforms.py::unnest_to_explode
+pub fn unnest_to_explode(ast: &mut Ast, expression: NodeId, using_arrays_zip: bool) -> Res {
+    if !ast.is(expression, Kind::Select) {
+        return Ok(expression);
+    }
+    let source = ast
+        .child(expression, "from_")
+        .and_then(|from| ast.child(from, "this"));
+    if let Some(unnest) = source.filter(|source| ast.is(*source, Kind::Unnest)) {
+        let table = ast.child(unnest, "alias");
+        let exprs = nodes(ast, unnest, "expressions");
+        let has_multi_expr = exprs.len() > 1;
+        let exprs = zip_exprs(ast, unnest, exprs, using_arrays_zip)?;
+        let this = *exprs
+            .first()
+            .ok_or_else(|| SqlglotError::Value("not enough values to unpack".to_owned()))?;
+        let mut columns = table.map_or_else(Vec::new, |table| nodes(ast, table, "columns"));
+        with_offset(ast, unnest, &mut columns);
+        let kind = udtf_type(ast, unnest, has_multi_expr);
+        let udtf = ast.create(kind, [("this", this.into())]);
+        let alias = table.map(|table| lateral_alias(ast, table, &columns));
+        let replacement = ast.create(
+            Kind::Table,
+            [("this", udtf.into()), ("alias", alias.into())],
+        );
+        ast.replace(unnest, replacement);
+    }
+
+    for join in nodes(ast, expression, "joins") {
+        let Some(join_expr) = ast.child(join, "this") else {
+            continue;
+        };
+        let is_lateral = ast.is(join_expr, Kind::Lateral);
+        let unnest = match is_lateral {
+            true => ast.child(join_expr, "this"),
+            false => Some(join_expr),
+        };
+        let Some(unnest) = unnest.filter(|unnest| ast.is(*unnest, Kind::Unnest)) else {
+            continue;
+        };
+        let owner = if is_lateral { join_expr } else { unnest };
+        let Some(table) = ast.child(owner, "alias") else {
+            return Err(SqlglotError::Unsupported(
+                "CROSS JOIN UNNEST to LATERAL VIEW EXPLODE transformation requires an alias"
+                    .to_owned(),
+            ));
+        };
+        let exprs = nodes(ast, unnest, "expressions");
+        let has_multi_expr = exprs.len() > 1;
+        let exprs = zip_exprs(ast, unnest, exprs, using_arrays_zip)?;
+        if let Some(Value::List(joins)) = ast[expression].args.get_mut("joins") {
+            joins.retain(|item| item.as_node() != Some(join));
+        }
+        let mut columns = nodes(ast, table, "columns");
+        if !has_multi_expr && !matches!(columns.len(), 1 | 2) {
+            return Err(SqlglotError::Unsupported(
+                "CROSS JOIN UNNEST to LATERAL VIEW EXPLODE transformation requires explicit \
+                 column aliases"
+                    .to_owned(),
+            ));
+        }
+        with_offset(ast, unnest, &mut columns);
+        for (&e, _) in exprs.iter().zip(0..columns.len()) {
+            let kind = udtf_type(ast, unnest, has_multi_expr);
+            let udtf = ast.create(kind, [("this", e.into())]);
+            let alias = lateral_alias(ast, table, &columns);
+            let lateral = ast.create(
+                Kind::Lateral,
+                [
+                    ("this", udtf.into()),
+                    ("view", true.into()),
+                    ("alias", alias.into()),
+                ],
+            );
+            ast.append(expression, "laterals", lateral);
+        }
+    }
+    Ok(expression)
+}
+
+/// A pos or explode alias: a name not yet built, or an existing identifier.
+enum AliasName {
+    Node(NodeId),
+    New(String),
+}
+
+impl AliasName {
+    fn name(&self) -> Name<'_> {
+        match self {
+            AliasName::Node(id) => Name::Node(*id),
+            AliasName::New(name) => Name::Str(name),
+        }
+    }
+}
+
+fn new_name(names: &mut Vec<String>, base: &str) -> String {
+    let name = find_new_name(names, base);
+    names.push(name.clone());
+    name
+}
+
+/// `exp.column(series_alias, table=series_table).eq(exp.column(pos, table=unnest_table))`.
+fn pos_matches(ast: &mut Ast, series: (&str, NodeId), pos: &AliasName, unnest: &str) -> Res {
+    let left = qualified(ast, Name::Str(series.0), Name::Node(series.1))?;
+    let right = qualified(ast, pos.name(), Name::Str(unnest))?;
+    Ok(binop(ast, left, Kind::EQ, right))
+}
+
+/// Converts explode and posexplode projections into unnests.
+// py: transforms.py::explode_projection_to_unnest
+pub fn explode_projection_to_unnest(
+    ast: &mut Ast,
+    expression: NodeId,
+    index_offset: i64,
+    unnest_map: bool,
+) -> Res {
+    if !ast.is(expression, Kind::Select) {
+        return Ok(expression);
+    }
+    let mut taken_select_names = ast.named_selects(expression)?;
+    let mut taken_source_names = source_names(ast, expression);
+
+    let mut arrays: Vec<NodeId> = Vec::new();
+    let series_alias = new_name(&mut taken_select_names, "pos");
+    let start = literal(ast, index_offset);
+    let generate = ast.create(Kind::GenerateSeries, [("start", start.into())]);
+    let unnest = ast.create(Kind::Unnest, [("expressions", vec![generate].into())]);
+    let source = new_name(&mut taken_source_names, "_u");
+    let series = table_alias(ast, unnest, &source, &[Name::Str(&series_alias)])?;
+
+    for item in nodes(ast, expression, "expressions") {
+        let Some(mut explode) = find_in_scope(ast, item, Kind::Explode) else {
+            continue;
+        };
+        if unnest_map
+            && ast[explode].kind == Kind::Explode
+            && let Some(array) = ast.child(explode, "this")
+            && ast.is_type(array, &[DType::MAP])
+            && (item == explode || ast.is(item, Kind::Aliases))
+        {
+            let (key, value) = match ast.is(item, Kind::Aliases) {
+                true => match nodes(ast, item, "expressions")[..] {
+                    [key, value] => (AliasName::Node(key), AliasName::Node(value)),
+                    _ => {
+                        return Err(SqlglotError::Value(
+                            "not enough values to unpack".to_owned(),
+                        ));
+                    }
+                },
+                false => (
+                    AliasName::New(new_name(&mut taken_select_names, "key")),
+                    AliasName::New(new_name(&mut taken_select_names, "value")),
+                ),
+            };
+            let map_source = new_name(&mut taken_source_names, "_u");
+            let [key_select, value_select] = [&key, &value].map(|name| {
+                let column = qualified(ast, name.name(), Name::Str(&map_source))?;
+                Ok::<_, SqlglotError>(ast.alias_(column, Some(name.name()), None, None, true)?)
+            });
+            let (key_select, value_select) = (key_select?, value_select?);
+            ast.replace(item, key_select);
+            let mut expressions = nodes(ast, expression, "expressions");
+            if let Some(at) = expressions.iter().position(|e| *e == key_select) {
+                expressions.insert(at + 1, value_select);
+            }
+            ast.set(expression, "expressions", expressions);
+            let copy = ast.copy(array);
+            let unnest = ast.create(Kind::Unnest, [("expressions", vec![copy].into())]);
+            let unnest = table_alias(ast, unnest, &map_source, &[key.name(), value.name()])?;
+            add_source(ast, expression, unnest)?;
+            continue;
+        }
+
+        let mut pos_alias = None;
+        let mut explode_alias = None;
+        let aliased = if ast.is(item, Kind::Alias) {
+            explode_alias = ast.child(item, "alias").map(AliasName::Node);
+            item
+        } else if ast.is(item, Kind::Aliases) {
+            let names = nodes(ast, item, "expressions");
+            pos_alias = names.first().copied().map(AliasName::Node);
+            explode_alias = names.get(1).copied().map(AliasName::Node);
+            let Some(this) = ast.child(item, "this") else {
+                continue;
+            };
+            let aliased = ast.alias_(this, Some(Name::Str("")), None, None, false)?;
+            ast.replace(item, aliased);
+            aliased
+        } else {
+            let aliased = alias(ast, item, "")?;
+            ast.replace(item, aliased);
+            explode = find_in_scope(ast, aliased, Kind::Explode)
+                .ok_or_else(|| SqlglotError::Value("explode not found".to_owned()))?;
+            aliased
+        };
+
+        let is_posexplode = ast.is(explode, Kind::Posexplode);
+        let Some(mut explode_arg) = ast.child(explode, "this") else {
+            continue;
+        };
+        if ast.is(explode, Kind::ExplodeOuter) {
+            let bracket = ast.getitem(explode_arg, &[Convert::Number("0")]);
+            ast.set(bracket, "safe", true);
+            ast.set(bracket, "offset", true);
+            let empty = ast.create(Kind::Array, []);
+            let coalesce = ast.create(
+                Kind::Coalesce,
+                [
+                    ("this", explode_arg.into()),
+                    ("expressions", vec![empty].into()),
+                ],
+            );
+            let size = ast.create(Kind::ArraySize, [("this", coalesce.into())]);
+            let condition = ast.binop(size, Kind::EQ, &Convert::Number("0"), false);
+            let array = ast.create(Kind::Array, [("expressions", vec![bracket].into())]);
+            explode_arg = ast.create(
+                Kind::If,
+                [
+                    ("this", condition.into()),
+                    ("true", array.into()),
+                    ("false", explode_arg.into()),
+                ],
+            );
+        }
+
+        // Keeps [POS]EXPLODE's argument from being used as a new selection
+        if ast.is(explode_arg, Kind::Column) {
+            taken_select_names.push(ast.output_name(explode_arg).to_owned());
+        }
+        let unnest_source = new_name(&mut taken_source_names, "_u");
+        let explode_alias = match explode_alias {
+            Some(name) => name,
+            None => {
+                let name = AliasName::New(new_name(&mut taken_select_names, "col"));
+                if is_posexplode {
+                    pos_alias = Some(AliasName::New(new_name(&mut taken_select_names, "pos")));
+                }
+                name
+            }
+        };
+        let pos_alias = match pos_alias {
+            Some(name) => name,
+            None => AliasName::New(new_name(&mut taken_select_names, "pos")),
+        };
+
+        let identifier = ast.to_identifier(explode_alias.name(), None, true)?;
+        ast.set(aliased, "alias", identifier);
+
+        let Some(series_table) = ast
+            .child(series, "alias")
+            .and_then(|alias| ast.child(alias, "this"))
+        else {
+            continue;
+        };
+        let series_column = (series_alias.as_str(), series_table);
+        let condition = pos_matches(ast, series_column, &pos_alias, &unnest_source)?;
+        let value = qualified(ast, explode_alias.name(), Name::Str(&unnest_source))?;
+        let replacement = ast.create(
+            Kind::If,
+            [("this", condition.into()), ("true", value.into())],
+        );
+        ast.replace(explode, replacement);
+
+        if is_posexplode {
+            let condition = pos_matches(ast, series_column, &pos_alias, &unnest_source)?;
+            let position = qualified(ast, pos_alias.name(), Name::Str(&unnest_source))?;
+            let when = ast.create(
+                Kind::If,
+                [("this", condition.into()), ("true", position.into())],
+            );
+            let when = ast.alias_(when, Some(pos_alias.name()), None, None, true)?;
+            let mut expressions = nodes(ast, expression, "expressions");
+            if let Some(at) = expressions.iter().position(|e| *e == aliased) {
+                expressions.insert(at + 1, when);
+            }
+            ast.set(expression, "expressions", expressions);
+        }
+
+        if arrays.is_empty() {
+            add_source(ast, expression, series)?;
+        }
+
+        let copy = ast.copy(explode_arg);
+        let mut size = ast.create(Kind::ArraySize, [("this", copy.into())]);
+        arrays.push(size);
+
+        // trino doesn't support left join unnest with on conditions
+        let copy = ast.copy(explode_arg);
+        let offset = ast.to_identifier(pos_alias.name(), None, true)?;
+        let unnest = ast.create(
+            Kind::Unnest,
+            [
+                ("expressions", vec![copy].into()),
+                ("offset", offset.into()),
+            ],
+        );
+        let unnest = table_alias(ast, unnest, &unnest_source, &[explode_alias.name()])?;
+        cross_join(ast, expression, unnest)?;
+
+        if index_offset != 1 {
+            size = ast.binop(size, Kind::Sub, &Convert::Number("1"), false);
+        }
+
+        let equal = pos_matches(ast, series_column, &pos_alias, &unnest_source)?;
+        let series_ref = qualified(ast, Name::Str(series_column.0), Name::Node(series_table))?;
+        let greater = binop(ast, series_ref, Kind::GT, size);
+        let position = qualified(ast, pos_alias.name(), Name::Str(&unnest_source))?;
+        let at_end = binop(ast, position, Kind::EQ, size);
+        let past_end = ast.and_(&[greater, at_end], true, true)?;
+        let condition = ast.or_(&[equal, past_end], true, true)?;
+        ast.where_(expression, &[condition], true, false)?;
+    }
+
+    if let Some((&first, rest)) = arrays.split_first() {
+        let mut end = ast.create(
+            Kind::Greatest,
+            [
+                ("this", first.into()),
+                ("expressions", rest.to_vec().into()),
+                ("ignore_nulls", false.into()),
+            ],
+        );
+        if index_offset != 1 {
+            let difference = (1 - index_offset).to_string();
+            end = ast.binop(end, Kind::Sub, &Convert::Number(&difference), false);
+        }
+        if let Some(generate) = ast.expressions(series).first().and_then(Value::as_node) {
+            ast.set(generate, "end", end);
+        }
+    }
+    Ok(expression)
+}
+
+fn is_percentile(ast: &Ast, id: NodeId) -> bool {
+    ast.is_any(id, &[Kind::PercentileCont, Kind::PercentileDisc])
+}
+
+/// Transforms percentiles by adding a WITHIN GROUP clause to them.
+// py: transforms.py::add_within_group_for_percentiles
+pub fn add_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) -> Res {
+    let parent = ast[expression].parent;
+    if !is_percentile(ast, expression)
+        || parent.is_some_and(|parent| ast.is(parent, Kind::WithinGroup))
+        || !ast.expression(expression).truthy()
+    {
+        return Ok(expression);
+    }
+    let (Some(column), Some(quantile)) = (
+        ast.child(expression, "this"),
+        ast.child(expression, "expression"),
+    ) else {
+        return Ok(expression);
+    };
+    ast.pop(column);
+    ast.pop(quantile);
+    ast.set(expression, "this", quantile);
+    let ordered = ast.create(Kind::Ordered, [("this", column.into())]);
+    let order = ast.create(Kind::Order, [("expressions", vec![ordered].into())]);
+    Ok(ast.create(
+        Kind::WithinGroup,
+        [("this", expression.into()), ("expression", order.into())],
+    ))
+}
+
+/// Transforms percentiles by getting rid of their WITHIN GROUP clause.
+// py: transforms.py::remove_within_group_for_percentiles
+pub fn remove_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::WithinGroup) {
+        return Ok(expression);
+    }
+    let this = ast.child(expression, "this");
+    let order = ast.child(expression, "expression");
+    let (Some(this), Some(order)) = (this, order) else {
+        return Ok(expression);
+    };
+    if !is_percentile(ast, this) || !ast.is(order, Kind::Order) {
+        return Ok(expression);
+    }
+    let quantile = ast.get(this, "this").clone();
+    let ordered = ast.find(expression, &[Kind::Ordered], true);
+    let input = ordered.map_or(Value::None, |ordered| ast.get(ordered, "this").clone());
+    let approx = ast.create(
+        Kind::ApproxQuantile,
+        [("this", input), ("quantile", quantile)],
+    );
+    ast.replace(expression, approx);
+    Ok(approx)
+}
+
+/// Uses projection names to define the columns of recursive CTEs.
+// py: transforms.py::add_recursive_cte_column_names
+pub fn add_recursive_cte_column_names(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::With) || !ast.recursive(expression) {
+        return Ok(expression);
+    }
+    let mut next_name = name_sequence("_c_");
+    for cte in nodes(ast, expression, "expressions") {
+        let Some(table) = ast.child(cte, "alias") else {
+            continue;
+        };
+        if ast.get(table, "columns").truthy() {
+            continue;
+        }
+        let Some(mut query) = ast.child(cte, "this") else {
+            continue;
+        };
+        if ast.is(query, Kind::SetOperation)
+            && let Some(this) = ast.child(query, "this")
+        {
+            query = this;
+        }
+        let mut columns = Vec::new();
+        for item in ast.selects(query)? {
+            let name = match ast.alias_or_name(item) {
+                "" => next_name(),
+                name => name.to_owned(),
+            };
+            columns.push(ast.identifier(&name, None));
+        }
+        ast.set(table, "columns", columns);
+    }
+    Ok(expression)
+}
+
+/// Pushes the column names of a CTE or subquery alias down to the projections of its query.
+// py: transforms.py::pushdown_alias_column_names
+pub fn pushdown_alias_column_names(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is_any(expression, &[Kind::CTE, Kind::Subquery]) {
+        return Ok(expression);
+    }
+    let names: Vec<String> = ast
+        .alias_column_names(expression)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let Some(query) = ast.child(expression, "this") else {
+        return Ok(expression);
+    };
+    if names.is_empty() || !ast.is(query, Kind::Query) {
+        return Ok(expression);
+    }
+    if ast.is_star(query) {
+        return Err(SqlglotError::Unsupported(
+            "Can't push down alias column names for star queries. Run the query through the \
+             optimizer or use 'qualify' to expand the star projections first."
+                .to_owned(),
+        ));
+    }
+    if let Some(table) = ast.child(expression, "alias") {
+        ast.set(table, "columns", Value::None);
+    }
+    for (name, item) in names.iter().zip(ast.selects(query)?) {
+        let inner = ast.unalias(item);
+        let aliased = alias(ast, inner, name)?;
+        ast.replace(item, aliased);
+    }
+    Ok(expression)
+}
+
+/// Replaces 'epoch' in casts by the equivalent date literal.
+// py: transforms.py::epoch_cast_to_ts
+pub fn epoch_cast_to_ts(ast: &mut Ast, expression: NodeId) -> Res {
+    if ast.is_any(expression, &[Kind::Cast, Kind::TryCast])
+        && ast.name(expression).to_lowercase() == "epoch"
+        && let Some(to) = ast.child(expression, "to")
+        && let Some(dtype) = ast.this(to).as_dtype()
+        && TEMPORAL_TYPES.contains(&dtype)
+        && let Some(this) = ast.child(expression, "this")
+    {
+        let literal = ast.string("1970-01-01 00:00:00");
+        ast.replace(this, literal);
+    }
+    Ok(expression)
+}
+
+/// Converts SEMI and ANTI joins into EXISTS.
+// py: transforms.py::eliminate_semi_and_anti_joins
+pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Select) {
+        return Ok(expression);
+    }
+    for join in nodes(ast, expression, "joins") {
+        let kind = ast.kind_name(join).unwrap_or_default();
+        let Some(on) = ast.child(join, "on") else {
+            continue;
+        };
+        if kind != "SEMI" && kind != "ANTI" {
+            continue;
+        }
+        let one = maybe_parse(ast, "1")?;
+        let subquery = select(ast, &[one])?;
+        if let Some(this) = ast.child(join, "this") {
+            let source = ast.copy(this);
+            ast.from_(subquery, source, false);
+        }
+        ast.where_(subquery, &[on], true, true)?;
+        let mut exists = ast.create(Kind::Exists, [("this", subquery.into())]);
+        if kind == "ANTI" {
+            exists = ast.not_(exists, false);
+        }
+        ast.pop(join);
+        ast.where_(expression, &[exists], true, false)?;
+    }
+    Ok(expression)
+}
+
+/// Converts a query with one FULL OUTER join into a union of LEFT and RIGHT OUTER joins.
+// py: transforms.py::eliminate_full_outer_join
+pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Select) {
+        return Ok(expression);
+    }
+    let joins = nodes(ast, expression, "joins");
+    let full: Vec<_> = (0..joins.len())
+        .filter(|&i| ast.side(joins[i]) == "FULL")
+        .collect();
+    let [index] = full[..] else {
+        return Ok(expression);
+    };
+    let copy = ast.copy(expression);
+    let join = joins[index];
+    let Some(from) = ast.child(expression, "from_") else {
+        return Ok(expression);
+    };
+    let tables = [from, join].map(|node| ast.alias_or_name(node).to_owned());
+    let on = match ast.child(join, "on") {
+        Some(on) => on,
+        None => {
+            let mut conditions = Vec::new();
+            for using in nodes(ast, join, "using") {
+                let [left, right] = [&tables[0], &tables[1]]
+                    .map(|table| qualified(ast, Name::Node(using), Name::Str(table)));
+                let (left, right) = (left?, right?);
+                conditions.push(binop(ast, left, Kind::EQ, right));
+            }
+            ast.and_(&conditions, true, true)?
+        }
+    };
+    ast.set(join, "side", "left");
+    let one = maybe_parse(ast, "1")?;
+    let anti = select(ast, &[one])?;
+    let source = ast.copy(from);
+    ast.set(anti, "from_", source);
+    ast.where_(anti, &[on], true, true)?;
+    if let Some(&join) = nodes(ast, copy, "joins").get(index) {
+        ast.set(join, "side", "right");
+    }
+    let exists = ast.create(Kind::Exists, [("this", anti.into())]);
+    let not = ast.not_(exists, true);
+    let copy = ast.where_(copy, &[not], true, true)?;
+    let union = ast.set_operation(Kind::Union, &[expression, copy], false, false)?;
+    for arg in ["with_", "order", "limit", "offset"] {
+        let value = ast.get(expression, arg).clone();
+        if value.truthy() {
+            ast.set(expression, arg, Value::None);
+            ast.set(copy, arg, Value::None);
+            ast.set(union, arg, value);
+        }
+    }
+    Ok(union)
+}
+
+/// Moves all CTEs to the top level.
+// py: transforms.py::move_ctes_to_top_level
+pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
+    let mut top = ast.child(expression, "with_");
+    // Python walks lazily while editing the tree: find the next WITH after each move
+    let mut seen = Vec::new();
+    loop {
+        let next = ast
+            .find_all(expression, &[Kind::With], true)
+            .find(|with| !seen.contains(with));
+        let Some(inner) = next else {
+            break;
+        };
+        seen.push(inner);
+        if ast[inner].parent == Some(expression) {
+            continue;
+        }
+        let Some(top) = top else {
+            ast.pop(inner);
+            ast.set(expression, "with_", inner);
+            top = Some(inner);
+            continue;
+        };
+        if ast.recursive(inner) {
+            ast.set(top, "recursive", true);
+        }
+        let parent_cte = ast.find_ancestor(inner, &[Kind::CTE]);
+        ast.pop(inner);
+        let mut list = nodes(ast, top, "expressions");
+        let inner_list = nodes(ast, inner, "expressions");
+        let at = match parent_cte {
+            Some(cte) => list.iter().position(|e| *e == cte).ok_or_else(|| {
+                SqlglotError::Value("CTE is not in the top level WITH".to_owned())
+            })?,
+            None => list.len(),
+        };
+        list.splice(at..at, inner_list);
+        ast.set(top, "expressions", list);
+    }
+    Ok(expression)
+}
+
+/// Converts numeric values and boolean casts in conditions into explicit comparisons.
+// py: transforms.py::ensure_bools
+pub fn ensure_bools(ast: &mut Ast, expression: NodeId) -> Res {
+    let walked: Vec<_> = ast.walk(expression, true).collect();
+    for node in walked {
+        // py: optimizer/canonicalize.py::ensure_bools
+        let parent_case = ast[node].parent.filter(|p| ast.is(*p, Kind::Case));
+        let keys: &[&str] = match () {
+            _ if ast.is(node, Kind::Connector) => &["this", "expression"],
+            _ if ast.is(node, Kind::Not) => &["this"],
+            _ if ast.is(node, Kind::If)
+                && !parent_case.is_some_and(|case| ast.this(case).truthy()) =>
+            {
+                &["this"]
+            }
+            _ if ast.is_any(node, &[Kind::Where, Kind::Having]) => &["this"],
+            _ => &[],
+        };
+        for key in keys {
+            if let Some(child) = ast.child(node, key) {
+                ensure_bool(ast, child)?;
+            }
+        }
+    }
+    Ok(expression)
+}
+
+// py: transforms.py::ensure_bools._ensure_bool
+fn ensure_bool(ast: &mut Ast, node: NodeId) -> Res<()> {
+    let untyped_column = ast.is(node, Kind::Column) && ast.type_of(node).is_none();
+    let convert = ast.is_number(node)
+        || (ast.is(node, Kind::Cast) && ast.is_type(node, &[DType::BOOLEAN]))
+        || (!ast.is(node, Kind::SubqueryPredicate)
+            && (ast.is_type(node, &[DType::UNKNOWN]) || ast.is_type(node, helpers::NUMERIC_TYPES)))
+        || untyped_column;
+    if convert {
+        let comparison = ast.binop(node, Kind::NEQ, &Convert::Number("0"), false);
+        ast.replace(node, comparison);
+    }
+    Ok(())
+}
+
+// py: transforms.py::unqualify_columns
+pub fn unqualify_columns(ast: &mut Ast, expression: NodeId) -> Res {
+    let columns: Vec<_> = ast.find_all(expression, &[Kind::Column], true).collect();
+    for column in columns {
+        let parts = ast.parts(column)?;
+        for &part in &parts[..parts.len().saturating_sub(1)] {
+            ast.pop(part);
+        }
+    }
+    Ok(expression)
+}
+
+/// Unqualifies the columns of a (UN)PIVOT's FOR clause and IN list.
+// py: transforms.py::unqualify_pivot_fields
+pub fn unqualify_pivot_fields(ast: &mut Ast, expression: NodeId) -> Res {
+    if ast.is(expression, Kind::Pivot) {
+        let mut fields = nodes(ast, expression, "fields");
+        for field in &mut fields {
+            *field = unqualify_columns(ast, *field)?;
+        }
+        ast.set(expression, "fields", fields);
+    }
+    Ok(expression)
+}
+
+// py: transforms.py::remove_unique_constraints
+pub fn remove_unique_constraints(ast: &mut Ast, expression: NodeId) -> Res {
+    let constraints: Vec<_> = ast
+        .find_all(expression, &[Kind::UniqueColumnConstraint], true)
+        .collect();
+    for constraint in constraints {
+        let parent = ast[constraint]
+            .parent
+            .filter(|parent| ast.is_any(*parent, &[Kind::ColumnConstraint, Kind::Constraint]));
+        ast.pop(parent.unwrap_or(constraint));
+    }
+    Ok(expression)
+}
+
+/// CTAS with temp tables map to CREATE TEMPORARY VIEW.
+// py: transforms.py::ctas_with_tmp_tables_to_create_tmp_view
+pub fn ctas_with_tmp_tables_to_create_tmp_view(
+    ast: &mut Ast,
+    expression: NodeId,
+    tmp_storage_provider: Transform,
+) -> Res {
+    let temporary = ast
+        .child(expression, "properties")
+        .is_some_and(|properties| {
+            let list = nodes(ast, properties, "expressions");
+            list.iter().any(|p| ast.is(*p, Kind::TemporaryProperty))
+        });
+    if ast.kind_name(expression).as_deref() != Some("TABLE") || !temporary {
+        return Ok(expression);
+    }
+    if !ast.expression(expression).truthy() {
+        return tmp_storage_provider(ast, expression);
+    }
+    let [this, query] = ["this", "expression"].map(|key| ast.get(expression, key).clone());
+    Ok(ast.create(
+        Kind::Create,
+        [
+            ("kind", "TEMPORARY VIEW".into()),
+            ("this", this),
+            ("expression", query),
+        ],
+    ))
+}
+
+/// Turns the column names of PARTITIONED BY into a schema and takes them out of the table's.
+// py: transforms.py::move_schema_columns_to_partitioned_by
+pub fn move_schema_columns_to_partitioned_by(ast: &mut Ast, expression: NodeId) -> Res {
+    let kind = ast.kind_name(expression);
+    let Some(schema) = ast.child(expression, "this") else {
+        return Ok(expression);
+    };
+    if !ast.is(schema, Kind::Schema) || !matches!(kind.as_deref(), Some("TABLE" | "VIEW")) {
+        return Ok(expression);
+    }
+    let Some(property) = ast.find(expression, &[Kind::PartitionedByProperty], true) else {
+        return Ok(expression);
+    };
+    let Some(this) = ast.child(property, "this") else {
+        return Ok(expression);
+    };
+    if ast.is(this, Kind::Schema) {
+        return Ok(expression);
+    }
+    let upper = |ast: &Ast, id| ast.name(id).to_uppercase();
+    let names: Vec<_> = nodes(ast, this, "expressions")
+        .into_iter()
+        .map(|v| upper(ast, v))
+        .collect();
+    let (partitions, others): (Vec<_>, Vec<_>) = nodes(ast, schema, "expressions")
+        .into_iter()
+        .partition(|column| names.contains(&upper(ast, *column)));
+    ast.set(schema, "expressions", others);
+    let partitions = ast.create(Kind::Schema, [("expressions", partitions.into())]);
+    let replacement = ast.create(Kind::PartitionedByProperty, [("this", partitions.into())]);
+    ast.replace(property, replacement);
+    ast.set(expression, "this", schema);
+    Ok(expression)
+}
+
+/// The reverse: the columns of the PARTITIONED BY schema move into the table's schema.
+// py: transforms.py::move_partitioned_by_to_schema_columns
+pub fn move_partitioned_by_to_schema_columns(ast: &mut Ast, expression: NodeId) -> Res {
+    let Some(property) = ast.find(expression, &[Kind::PartitionedByProperty], true) else {
+        return Ok(expression);
+    };
+    let Some(this) = ast.child(property, "this") else {
+        return Ok(expression);
+    };
+    let columns = nodes(ast, this, "expressions");
+    let all_typed = columns
+        .iter()
+        .all(|e| ast.is(*e, Kind::ColumnDef) && ast.get(*e, "kind").truthy());
+    if !ast.is(this, Kind::Schema) || !all_typed {
+        return Ok(expression);
+    }
+    let mut names = Vec::new();
+    for &e in &columns {
+        let name = match ast.child(e, "this") {
+            Some(name) if ast.is(name, Kind::Identifier) => ast.copy(name),
+            _ => {
+                let name = ast.name(e).to_owned();
+                ast.identifier(&name, None)
+            }
+        };
+        names.push(name);
+    }
+    let tuple = ast.create(Kind::Tuple, [("expressions", names.into())]);
+    if let Some(schema) = ast.child(expression, "this") {
+        for e in columns {
+            ast.append(schema, "expressions", e);
+        }
+    }
+    ast.set(property, "this", tuple);
+    Ok(expression)
+}
+
+/// Converts struct arguments to aliases, e.g. STRUCT(1 AS y).
+// py: transforms.py::struct_kv_to_alias
+pub fn struct_kv_to_alias(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Struct) {
+        return Ok(expression);
+    }
+    let mut items = nodes(ast, expression, "expressions");
+    for item in &mut items {
+        if ast.is(*item, Kind::PropertyEQ)
+            && let (Some(this), Some(value)) =
+                (ast.child(*item, "this"), ast.child(*item, "expression"))
+        {
+            let name = match ast.is(this, Kind::Identifier) {
+                true => Name::Node(this),
+                false => return Err(not_ported("transforms.py::struct_kv_to_alias")),
+            };
+            *item = ast.alias_(value, Some(name), None, None, true)?;
+        }
+    }
+    ast.set(expression, "expressions", items);
+    Ok(expression)
+}
+
+/// Oracle's `(+)`. Needs `traverse_scope` and `normalize`, which are not ported.
+// py: transforms.py::eliminate_join_marks
+pub fn eliminate_join_marks(ast: &mut Ast, expression: NodeId) -> Res {
+    let marked = ast
+        .find_all(expression, &[Kind::Column], true)
+        .any(|column| ast.get(column, "join_mark").truthy());
+    match marked {
+        true => Err(not_ported("transforms.py::eliminate_join_marks")),
+        false => Ok(expression),
+    }
+}
+
+/// Transforms `x > ANY(array)` into Spark's `EXISTS(array, x -> ...)`.
+// py: transforms.py::any_to_exists
+pub fn any_to_exists(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Select) {
+        return Ok(expression);
+    }
+    let found: Vec<_> = ast.find_all(expression, &[Kind::Any], true).collect();
+    for any in found {
+        let Some(this) = ast.child(any, "this") else {
+            continue;
+        };
+        let parent = ast[any].parent;
+        if ast.is(this, Kind::Query)
+            || parent.is_some_and(|p| ast.is_any(p, &[Kind::Like, Kind::ILike]))
+        {
+            continue;
+        }
+        let Some(binary) = parent.filter(|p| ast.is(*p, Kind::Binary)) else {
+            continue;
+        };
+        let argument = ast.identifier("x", None);
+        ast.replace(any, argument);
+        let body = ast.copy(binary);
+        let lambda = ast.create(
+            Kind::Lambda,
+            [
+                ("this", body.into()),
+                ("expressions", vec![argument].into()),
+            ],
+        );
+        let exists = ast.create(
+            Kind::Exists,
+            [
+                ("this", ast.unnest(this).into()),
+                ("expression", lambda.into()),
+            ],
+        );
+        ast.replace(binary, exists);
+    }
+    Ok(expression)
+}
+
+/// Inlines named windows. `should_inline` takes a use and its resolved definition.
+// py: transforms.py::eliminate_window_clause
+pub fn eliminate_window_clause(
+    ast: &mut Ast,
+    expression: NodeId,
+    should_inline: Option<fn(&Ast, NodeId, NodeId) -> bool>,
+) -> Res {
+    if !ast.is(expression, Kind::Select) || ast.get(expression, "windows").is_none() {
+        return Ok(expression);
+    }
+    let windows = nodes(ast, expression, "windows");
+    ast.set(expression, "windows", Value::None);
+    let mut definitions: Vec<(String, NodeId)> = Vec::new();
+    let find = |definitions: &[(String, NodeId)], name: &str| {
+        let found = definitions.iter().rev().find(|(n, _)| n == name);
+        found.map(|(_, window)| *window)
+    };
+
+    // py: transforms.py::eliminate_window_clause._inline
+    fn inline(ast: &mut Ast, window: NodeId, inherited: NodeId) {
+        ast.set(window, "alias", Value::None);
+        for key in ["partition_by", "order", "spec"] {
+            match ast.get(inherited, key).clone() {
+                Value::Node(node) => {
+                    let copy = ast.copy(node);
+                    ast.set(window, key, copy);
+                }
+                Value::List(items) => {
+                    let copies: Vec<_> = items
+                        .iter()
+                        .filter_map(Value::as_node)
+                        .map(|node| ast.copy(node))
+                        .collect();
+                    ast.set(window, key, copies);
+                }
+                Value::None => {}
+                value => ast.set(window, key, value),
+            }
+        }
+    }
+
+    for &window in &windows {
+        let mut window = window;
+        if let Some(inherited) = find(&definitions, &ast.alias(window).to_lowercase()) {
+            if should_inline.is_some() {
+                window = ast.copy(window);
+            }
+            inline(ast, window, inherited);
+        }
+        definitions.push((ast.name(window).to_lowercase(), window));
+    }
+
+    let mut keep = Vec::new();
+    let mut inlined = Vec::new();
+    for window in find_all_in_scope(ast, expression, Kind::Window) {
+        let name = ast.alias(window).to_lowercase();
+        if let Some(inherited) = find(&definitions, &name) {
+            if should_inline.is_none_or(|should| should(ast, window, inherited)) {
+                inlined.push(name);
+                inline(ast, window, inherited);
+            } else {
+                keep.push(name);
+            }
+        }
+    }
+
+    if should_inline.is_some() {
+        let mut retained = Vec::new();
+        for &window in windows.iter().rev() {
+            let name = ast.name(window).to_lowercase();
+            let alias = ast.alias(window).to_lowercase();
+            if inlined.contains(&name) && !keep.contains(&name) {
+                inlined.push(alias);
+            } else {
+                retained.push(window);
+                keep.push(alias);
+            }
+        }
+        retained.reverse();
+        if !retained.is_empty() {
+            ast.set(expression, "windows", retained);
+        }
+    }
+    Ok(expression)
+}
+
+/// Names the fields of the structs in an array after those of the first one.
+// py: transforms.py::inherit_struct_field_names
+pub fn inherit_struct_field_names(ast: &mut Ast, expression: NodeId) -> Res {
+    if !ast.is(expression, Kind::Array) || !ast.get(expression, "struct_name_inheritance").truthy()
+    {
+        return Ok(expression);
+    }
+    let items = nodes(ast, expression, "expressions");
+    let Some((&first, rest)) = items.split_first() else {
+        return Ok(expression);
+    };
+    let fields = nodes(ast, first, "expressions");
+    if !ast.is(first, Kind::Struct) || !fields.iter().all(|f| ast.is(*f, Kind::PropertyEQ)) {
+        return Ok(expression);
+    }
+    let names: Vec<_> = fields
+        .iter()
+        .filter_map(|f| ast.child(*f, "this"))
+        .collect();
+
+    for &item in rest {
+        let values = nodes(ast, item, "expressions");
+        if values.len() != names.len() {
+            continue;
+        }
+        if ast.is(item, Kind::Tuple) {
+            let mut named = Vec::new();
+            for (&value, &name) in values.iter().zip(&names) {
+                named.push(property_eq(ast, name, value));
+            }
+            let new_struct = ast.create(Kind::Struct, [("expressions", named.into())]);
+            ast[new_struct].dtype = ast.type_of(item);
+            ast.replace(item, new_struct);
+        } else if ast.is(item, Kind::Struct) {
+            let mut named = Vec::new();
+            for (&value, &name) in values.iter().zip(&names) {
+                named.push(match ast.is(value, Kind::PropertyEQ) {
+                    true => value,
+                    false => property_eq(ast, name, value),
+                });
+            }
+            ast.set(item, "expressions", named);
+        }
+    }
+    Ok(expression)
+}
+
+fn property_eq(ast: &mut Ast, name: NodeId, value: NodeId) -> NodeId {
+    let dtype = ast.type_of(value);
+    let name = ast.copy(name);
+    let property = ast.create(
+        Kind::PropertyEQ,
+        [("this", name.into()), ("expression", value.into())],
+    );
+    ast[property].dtype = dtype;
+    property
+}

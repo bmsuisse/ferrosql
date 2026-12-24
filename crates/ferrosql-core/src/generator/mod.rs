@@ -212,12 +212,17 @@ impl Generator {
                 .find_all(expression, &[Kind::With], true)
                 .any(|node| self.ast[node].parent != Some(expression))
         {
-            return Err(not_ported("transforms.py::move_ctes_to_top_level"));
+            return crate::transforms::move_ctes_to_top_level(&mut self.ast, expression)
+                .and_then(|root| self.finish_preprocess(root));
         }
-        if self.flags.ensure_bools {
-            return Err(not_ported("transforms.py::ensure_bools"));
+        self.finish_preprocess(expression)
+    }
+
+    fn finish_preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
+        match self.flags.ensure_bools {
+            true => crate::transforms::ensure_bools(&mut self.ast, expression),
+            false => Ok(expression),
         }
-        Ok(expression)
     }
 
     /// `self.args.get(key)` as a condition.
@@ -232,7 +237,7 @@ impl Generator {
     }
 
     /// The `TRANSFORMS` entry, else the class which defines `<key>_sql`, else the fallbacks.
-    fn dispatch(&mut self, id: NodeId) -> Sql {
+    pub(crate) fn dispatch(&mut self, id: NodeId) -> Sql {
         let kind = self.ast[id].kind;
         let user = self.user.clone();
         if let Some(sql) = user.as_ref().and_then(|user| user.transform(self, id)) {
@@ -241,7 +246,8 @@ impl Generator {
         match self.class.entry(|flags| flags.transforms, &kind) {
             Some(Entry::Rename(name)) => return self.rename_func_sql(name, id),
             Some(Entry::Ported(class)) => {
-                let transform = (crate::generators::port(class).transform)(kind);
+                let transform = (crate::generators::port(class).transform)(kind)
+                    .or_else(|| crate::transforms::composed(class, kind));
                 return match transform {
                     Some(transform) => transform(self, id),
                     None => Err(not_ported(&format!(
@@ -256,24 +262,8 @@ impl Generator {
             }
         }
 
-        if let Some(sql) = user.as_ref().and_then(|user| user.method(self, id)) {
+        if let Some(sql) = self.method_sql(id) {
             return sql;
-        }
-        let owner = self.class.lineage().iter().rev().find_map(|class| {
-            let methods = class.methods();
-            let at = methods
-                .binary_search_by_key(&kind, |(kind, _)| *kind)
-                .ok()?;
-            Some(methods[at].1)
-        });
-        if let Some(owner) = owner {
-            return match (crate::generators::port(owner).method)(kind) {
-                Some(method) => method(self, id),
-                None => Err(not_ported(&format!(
-                    "{owner:?}Generator.{}_sql",
-                    kind.info().key
-                ))),
-            };
         }
 
         if self.ast.is(id, Kind::Func) {
@@ -286,6 +276,29 @@ impl Generator {
                 kind.info().name
             )))
         }
+    }
+
+    /// The `<key>_sql` method of the node, if its class or one it derives from has one.
+    pub(crate) fn method_sql(&mut self, id: NodeId) -> Option<Sql> {
+        let kind = self.ast[id].kind;
+        let user = self.user.clone();
+        if let Some(sql) = user.as_ref().and_then(|user| user.method(self, id)) {
+            return Some(sql);
+        }
+        let owner = self.class.lineage().iter().rev().find_map(|class| {
+            let methods = class.methods();
+            let at = methods
+                .binary_search_by_key(&kind, |(kind, _)| *kind)
+                .ok()?;
+            Some(methods[at].1)
+        })?;
+        Some(match (crate::generators::port(owner).method)(kind) {
+            Some(method) => method(self, id),
+            None => Err(not_ported(&format!(
+                "{owner:?}Generator.{}_sql",
+                kind.info().key
+            ))),
+        })
     }
 
     // py: generator.py::Generator.sql
@@ -598,7 +611,7 @@ impl Generator {
 
     /// `rename_func(name)`: every argument, lists flattened, in the order they were set.
     // py: dialects/dialect.py::rename_func
-    fn rename_func_sql(&mut self, name: &str, id: NodeId) -> Sql {
+    pub(crate) fn rename_func_sql(&mut self, name: &str, id: NodeId) -> Sql {
         fn flatten(value: &Value, out: &mut Vec<Value>) {
             match value {
                 Value::List(values) => values.iter().for_each(|value| flatten(value, out)),

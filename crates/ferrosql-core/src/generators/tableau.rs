@@ -3,11 +3,9 @@
 use super::GeneratorPort;
 use crate::ast::{Kind, NodeId, Value};
 use crate::generator::{Generator, Sql, SqlFn};
-use crate::not_ported;
 
 pub const PORT: GeneratorPort = GeneratorPort {
     method,
-    transform,
     ..GeneratorPort::NONE
 };
 
@@ -17,27 +15,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::If => if_then,
         _ => return None,
     })
-}
-
-// py: generators/tableau.py::TableauGenerator.TRANSFORMS
-fn transform(kind: Kind) -> Option<SqlFn> {
-    Some(match kind {
-        // `Coalesce` is `rename_func`, which the generated table records
-        Kind::Select => select,
-        _ => return None,
-    })
-}
-
-// py: transforms.py::eliminate_distinct_on
-fn select(generator: &mut Generator, id: NodeId) -> Sql {
-    let distinct_on = generator
-        .ast
-        .child(id, "distinct")
-        .and_then(|distinct| generator.ast.child(distinct, "on"));
-    if distinct_on.is_some_and(|on| generator.ast.is(on, Kind::Tuple)) {
-        return Err(not_ported("transforms.py::eliminate_distinct_on"));
-    }
-    generator.select_sql(id)
 }
 
 // py: generators/tableau.py::TableauGenerator.if_sql

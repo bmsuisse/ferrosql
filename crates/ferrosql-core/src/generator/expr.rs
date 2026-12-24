@@ -894,7 +894,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.nullif_zero_divisor
-    fn nullif_zero_divisor(&mut self, id: NodeId) {
+    pub(crate) fn nullif_zero_divisor(&mut self, id: NodeId) {
         if !self.dialect.safe_division
             && self.flag(id, "safe")
             && let Some(divisor) = self.ast.child(id, "expression")
