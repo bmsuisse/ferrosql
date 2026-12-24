@@ -6,6 +6,7 @@ Everything ferrosql does not offer is a placeholder that fails as soon as it is 
 import importlib.abc
 import importlib.util
 import logging
+import re
 import sys
 import types
 
@@ -150,6 +151,12 @@ for _value in list(vars(ferrosql.dialects).values()):
         _names = {"duckdb": "WS_CONTROL_CHARS_TO_DUCK", "exasol": "DATE_UNITS"}
         _constants = {n: getattr(_value, n) for k, n in _names.items() if k == _value.name}
         _module(f"dialects.{_value.name}", **{_value.__name__: _value}, **_constants)
+
+
+_hive = ferrosql.dialects.Dialect["hive"]
+importlib.import_module("sqlglot.generators")
+_module("generators.hive", CANONICAL_TIME_FORMAT=re.compile(_hive.CANONICAL_TIME_FORMAT),
+        LAX_TO_NON_PADDED_FORMATS=_hive.LAX_TO_NON_PADDED_FORMATS)
 
 
 class _Root(types.ModuleType):

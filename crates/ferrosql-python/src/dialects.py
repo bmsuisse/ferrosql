@@ -38,6 +38,19 @@ def _value(kind, value):
     return value
 
 
+_OVERRIDABLE = (
+    "DATE_PART_MAPPING",
+    "SUPPORTS_FORWARD_ALIAS_REFS",
+    "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS",
+)
+
+
+def _flags(dialect):
+    """The `_OVERRIDABLE` attributes set on a dialect instance or on one of its classes."""
+    classes = dialect.__mro__ if isinstance(dialect, type) else (dialect, *type(dialect).__mro__)
+    return {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
+
+
 def _attribute(cls, spec, name):
     """A class attribute that the core holds."""
     found = expressions._class_attribute(spec or "", name) if name.isupper() else None
@@ -176,13 +189,9 @@ class Dialect(metaclass=_Dialect):
             if name.endswith("_sql")
         }
         functions, transforms = parser.FUNCTIONS, generator.TRANSFORMS
-        date_parts = next(
-            (vars(c)["DATE_PART_MAPPING"] for c in cls.__mro__ if "DATE_PART_MAPPING" in vars(c)),
-            None,
-        )
-        if not (functions or transforms or methods or date_parts):
+        if not (functions or transforms or methods):
             return None
-        return functions, generator, transforms, methods, date_parts
+        return functions, generator, transforms, methods
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

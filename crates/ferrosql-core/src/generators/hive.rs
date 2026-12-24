@@ -32,7 +32,7 @@ const PARSE_TIME_EXPRESSIONS: [Kind; 4] = [
     Kind::TsOrDsToDate,
 ];
 
-const LAX_TO_NON_PADDED_FORMATS: [(&str, &str); 6] = [
+pub(crate) const LAX_TO_NON_PADDED_FORMATS: [(&str, &str); 6] = [
     ("%m", "%-m"),
     ("%d", "%-d"),
     ("%H", "%-H"),
@@ -40,6 +40,10 @@ const LAX_TO_NON_PADDED_FORMATS: [(&str, &str); 6] = [
     ("%M", "%-M"),
     ("%S", "%-S"),
 ];
+
+/// The pattern [`specifier`] matches, for callers that read it.
+// py: generators/hive.py::CANONICAL_TIME_FORMAT
+pub(crate) const CANONICAL_TIME_FORMAT: &str = r"%(?:[mdHIMS]strict|[-:].|.)";
 
 /// The length of the specifier `CANONICAL_TIME_FORMAT` matches at the start of `text`.
 // py: generators/hive.py::CANONICAL_TIME_FORMAT

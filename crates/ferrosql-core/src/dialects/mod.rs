@@ -131,6 +131,7 @@ pub enum NormalizationStrategy {
     Uppercase,
     CaseSensitive,
     CaseInsensitive,
+    CaseInsensitiveUppercase,
     CaseInsensitiveExceptTables,
 }
 
@@ -193,6 +194,9 @@ pub struct Dialect {
     pub settings: Vec<(String, Setting)>,
     /// A user subclass's `DATE_PART_MAPPING`, which replaces the class's own.
     pub date_parts: Option<Rc<[(String, String)]>>,
+    /// The class's flags of these names, which a caller may override per instance.
+    pub supports_forward_alias_refs: bool,
+    pub prefer_projection_aliases_in_dot_paths: bool,
 }
 
 /// The value of one dialect setting.
@@ -304,6 +308,10 @@ impl Dialect {
             normalization_strategy: data.flags.normalization_strategy,
             settings: Vec::new(),
             date_parts: None,
+            supports_forward_alias_refs: data.flags.supports_forward_alias_refs,
+            prefer_projection_aliases_in_dot_paths: data
+                .flags
+                .prefer_projection_aliases_in_dot_paths,
         }
         .with_settings(settings, data.flags.supported_settings)
     }
@@ -530,6 +538,7 @@ fn strategy_from(value: &str) -> Result<NormalizationStrategy, Error> {
         "UPPERCASE" => Uppercase,
         "CASE_SENSITIVE" => CaseSensitive,
         "CASE_INSENSITIVE" => CaseInsensitive,
+        "CASE_INSENSITIVE_UPPERCASE" => CaseInsensitiveUppercase,
         "CASE_INSENSITIVE_EXCEPT_TABLES" => CaseInsensitiveExceptTables,
         _ => {
             return Err(Error::Value(format!(

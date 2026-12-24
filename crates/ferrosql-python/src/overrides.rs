@@ -43,15 +43,45 @@ pub fn attach(dialect: &mut Dialect, object: Option<&Bound<'_, PyAny>>) -> PyRes
     take_pending();
     let object = object.filter(|object| !object.is_none() && object.cast::<PyString>().is_err());
     Python::attach(|py| {
-        let found = match object {
-            Some(object) => object.getattr("_overrides"),
-            None => registered(py, dialect.data.name)?.getattr("_overrides"),
+        let target = match object {
+            Some(object) => Ok(object.clone()),
+            None => registered(py, dialect.data.name),
         };
+        if let Ok(target) = &target {
+            set_flags(dialect, target)?;
+        }
+        let found = target.and_then(|target| target.getattr("_overrides"));
         match found {
             Ok(found) => install(dialect, &found.call0()?),
             Err(_) => Ok(()),
         }
     })
+}
+
+/// Class and instance overrides of the flags the core reads from the dialect.
+fn set_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
+    let dialects = target.py().import("ferrosql.dialects")?;
+    let found = dialects.getattr("_flags")?.call1((target,))?;
+    for (name, value) in found.cast::<PyDict>()? {
+        match name.extract::<&str>()? {
+            "DATE_PART_MAPPING" => {
+                let pairs: PyResult<Vec<_>> = value
+                    .cast::<PyDict>()?
+                    .iter()
+                    .map(|(key, part)| Ok((key.extract()?, part.extract()?)))
+                    .collect();
+                dialect.date_parts = Some(pairs?.into());
+            }
+            "SUPPORTS_FORWARD_ALIAS_REFS" => {
+                dialect.supports_forward_alias_refs = value.is_truthy()?;
+            }
+            "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS" => {
+                dialect.prefer_projection_aliases_in_dot_paths = value.is_truthy()?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The class that `ferrosql.dialects` holds for a dialect name.
@@ -60,28 +90,17 @@ fn registered<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dialects.getattr("Dialect")?.get_item(name)
 }
 
-/// `(functions, generator, transforms, methods, date_parts)`.
-type Found<'py> = (
-    Bound<'py, PyDict>,
-    Bound<'py, PyAny>,
-    Bound<'py, PyDict>,
-    Bound<'py, PyDict>,
-    Option<Bound<'py, PyDict>>,
-);
-
 /// Makes what `_overrides` returned the dialect's [`Overrides`].
 fn install(dialect: &mut Dialect, found: &Bound<'_, PyAny>) -> PyResult<()> {
     if found.is_none() {
         return Ok(());
     }
-    let (functions, generator, transforms, methods, date_parts): Found<'_> = found.extract()?;
-    if let Some(mapping) = date_parts {
-        let pairs: PyResult<Vec<_>> = mapping
-            .iter()
-            .map(|(key, part)| Ok((key.extract()?, part.extract()?)))
-            .collect();
-        dialect.date_parts = Some(pairs?.into());
-    }
+    let (functions, generator, transforms, methods): (
+        Bound<'_, PyDict>,
+        Bound<'_, PyAny>,
+        Bound<'_, PyDict>,
+        Bound<'_, PyDict>,
+    ) = found.extract()?;
     let mut user = PyOverrides {
         functions: Vec::new(),
         transforms: Vec::new(),
@@ -133,6 +152,9 @@ fn _class_attribute<'py>(
                 found.set_item(key, value)?;
             }
             Some(("dict", found.into_any()))
+        }
+        Some(Attribute::Bool(value)) => {
+            Some(("bool", value.into_pyobject(py)?.to_owned().into_any()))
         }
         Some(Attribute::Kinds(kinds)) => {
             let kinds = kinds.iter().map(|kind| format!("{kind:?}")).collect();

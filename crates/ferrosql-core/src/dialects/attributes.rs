@@ -16,6 +16,7 @@ pub enum Attribute {
     Tokens(Vec<TokenType>),
     /// A `dict` of strings, in insertion order.
     Pairs(&'static [(&'static str, &'static str)]),
+    Bool(bool),
     /// A tuple of expression classes.
     Kinds(&'static [Kind]),
     /// A `dict` from a character to its code point.
@@ -54,6 +55,19 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
                     .collect(),
             )
         }
+        "SUPPORTS_FORWARD_ALIAS_REFS" => Attribute::Bool(dialect.supports_forward_alias_refs),
+        "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS" => {
+            Attribute::Bool(dialect.prefer_projection_aliases_in_dot_paths)
+        }
+        "CANONICAL_TIME_FORMAT" if data.name == "hive" => {
+            Attribute::Str(crate::generators::hive::CANONICAL_TIME_FORMAT)
+        }
+        "LAX_TO_NON_PADDED_FORMATS" if data.name == "hive" => {
+            Attribute::Pairs(&crate::generators::hive::LAX_TO_NON_PADDED_FORMATS)
+        }
+        "TIME_MAPPING" => Attribute::Pairs(dialect.time_mapping),
+        "FORMAT_MAPPING" => Attribute::Pairs(dialect.format_mapping),
+        "INVERSE_TIME_MAPPING" => Attribute::Pairs(dialect.inverse_time_mapping),
         // The keys of the `dict`
         "DESCRIBE_QUALIFIER_PARSERS" => {
             let lineage = data.parser.lineage().iter();
