@@ -1529,7 +1529,10 @@ fn eliminate_in_query(ast: &mut Ast, query: NodeId, clause: NodeId) -> Result<()
             continue;
         };
         let table = ast.text(first, "table").to_owned();
-        if columns.iter().any(|&column| ast.text(column, "table") != table) {
+        if columns
+            .iter()
+            .any(|&column| ast.text(column, "table") != table)
+        {
             return Err(fail("Cannot combine JOIN predicates from different tables"));
         }
         for column in columns {
@@ -1560,7 +1563,11 @@ fn eliminate_in_query(ast: &mut Ast, query: NodeId, clause: NodeId) -> Result<()
         let on = ast.and_(&predicates, true, true)?;
         let join = ast.create(
             Kind::Join,
-            [("this", what.into()), ("on", on.into()), ("kind", "LEFT".into())],
+            [
+                ("this", what.into()),
+                ("on", on.into()),
+                ("kind", "LEFT".into()),
+            ],
         );
         set_named(&mut new_joins, name, join);
 

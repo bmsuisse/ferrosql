@@ -28,8 +28,7 @@ impl Generator {
         }
         let (start, end) = (self.dialect.byte_start, self.dialect.byte_end);
         let config = self.dialect.tokenizer_config()?;
-        let backslash =
-            !config.numeric_escapes.is_empty() || config.drop_unknown_escapes;
+        let backslash = !config.numeric_escapes.is_empty() || config.drop_unknown_escapes;
         let hex_escapes = config.numeric_escapes.contains_key("x");
         let escape = config.string_escapes.first().cloned().unwrap_or_default();
         let escapes_backslash = config.string_escapes.iter().any(|e| e == "\\");
@@ -153,9 +152,10 @@ impl Generator {
             .ast
             .create(Kind::ArraySize, [("this", filtered.into())]);
         let zero = self.ast.literal_number("0");
-        let differs = self
-            .ast
-            .create(Kind::NEQ, [("this", size.into()), ("expression", zero.into())]);
+        let differs = self.ast.create(
+            Kind::NEQ,
+            [("this", size.into()), ("expression", zero.into())],
+        );
         let paren = self.ast.paren(differs, false);
         self.sql(paren)
     }
@@ -182,7 +182,9 @@ impl Generator {
             .parent
             .is_some_and(|parent| self.ast.is(parent, Kind::Window));
         if window.is_none() && windowed && self.ast[node].arg_key == Some("this") {
-            self.unsupported("VARIANCE returning 0 for a single value is not supported in a window")?;
+            self.unsupported(
+                "VARIANCE returning 0 for a single value is not supported in a window",
+            )?;
             return self.func(&name, &[this]);
         }
         self.ast.set(id, "single_value_returns_zero", Value::None);

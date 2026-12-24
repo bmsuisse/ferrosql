@@ -2426,8 +2426,7 @@ impl Generator {
     // py: generator.py::Generator.convert_sql
     pub fn convert_sql(&mut self, id: NodeId) -> Sql {
         self.reach("convert_sql");
-        let [to, value, style] =
-            ["this", "expression", "style"].map(|key| self.ast.child(id, key));
+        let [to, value, style] = ["this", "expression", "style"].map(|key| self.ast.child(id, key));
         let (Some(mut to), Some(value)) = (to, value) else {
             return Ok(String::new());
         };
@@ -2476,7 +2475,11 @@ impl Generator {
                     let this = formatted(self, Kind::TimeToStr);
                     Some(self.ast.create(
                         cast,
-                        [("this", this.into()), ("to", to.into()), ("safe", safe.clone())],
+                        [
+                            ("this", this.into()),
+                            ("to", to.into()),
+                            ("safe", safe.clone()),
+                        ],
                     ))
                 }
                 Some(DType::TEXT) => Some(formatted(self, Kind::TimeToStr)),
