@@ -1807,6 +1807,14 @@ impl Generator {
 
     // py: generator.py::Generator._jsonobject_sql
     pub fn jsonobject_sql(&mut self, id: NodeId) -> Sql {
+        let name = match self.ast.is(id, Kind::JSONObject) {
+            true => "JSON_OBJECT",
+            false => "JSON_OBJECTAGG",
+        };
+        self.jsonobject_sql_named(id, name)
+    }
+
+    pub(crate) fn jsonobject_sql_named(&mut self, id: NodeId, name: &str) -> Sql {
         let null_handling = self.null_handling(id)?;
         let unique_keys = match self.ast.get(id, "unique_keys") {
             Value::None => "",
@@ -1815,10 +1823,6 @@ impl Generator {
         };
         let return_type = prefixed(" RETURNING ", self.sql_key(id, "return_type")?);
         let encoding = prefixed(" ENCODING ", self.sql_key(id, "encoding")?);
-        let name = match self.ast.is(id, Kind::JSONObject) {
-            true => "JSON_OBJECT",
-            false => "JSON_OBJECTAGG",
-        };
         let args = self.ast.expressions(id).to_vec();
         let suffix = format!("{null_handling}{unique_keys}{return_type}{encoding})");
         self.func_with_suffix(name, &args, &suffix)

@@ -18,6 +18,7 @@ hooks! { query;
     offset_limit_modifiers => offset_limit_modifiers_base(id: NodeId, fetch: bool, limit: Option<NodeId>) -> Result<[String; 2], SqlglotError>;
     after_limit_modifiers => after_limit_modifiers_base(id: NodeId) -> Result<Vec<String>, SqlglotError>;
     with_properties => with_properties_base(id: NodeId) -> Sql;
+    root_properties => root_properties_base(id: NodeId) -> Sql;
 }
 
 /// `QUERY_MODIFIERS`.
@@ -437,7 +438,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.offset_limit_modifiers
-    fn offset_limit_modifiers_base(
+    pub(crate) fn offset_limit_modifiers_base(
         &mut self,
         id: NodeId,
         fetch: bool,

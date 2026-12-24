@@ -304,7 +304,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.root_properties
-    pub fn root_properties(&mut self, id: NodeId) -> Sql {
+    pub(crate) fn root_properties_base(&mut self, id: NodeId) -> Sql {
         self.reach("root_properties");
         self.expressions(
             id,

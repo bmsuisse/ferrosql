@@ -23,6 +23,7 @@ hooks! { functions;
     parse_function_args => parse_function_args_base(alias: bool) -> Res<Vec<NodeId>>;
     parse_lambda => parse_lambda_base(alias: bool) -> Res;
     parse_lambda_arg => parse_lambda_arg_base() -> Res;
+    parse_string_agg => parse_string_agg_base() -> Res;
     parse_case => parse_case_base() -> Res;
     parse_if => parse_if_base() -> Res;
     parse_cast => parse_cast_base(strict: bool, safe: Option<bool>) -> Res;
@@ -1252,7 +1253,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_string_agg
-    pub(crate) fn parse_string_agg(&mut self) -> Res {
+    pub(crate) fn parse_string_agg_base(&mut self) -> Res {
         self.reach("_parse_string_agg");
         let mut args = if self.match_(TokenType::DISTINCT) {
             let first = self.parse_disjunction()?;

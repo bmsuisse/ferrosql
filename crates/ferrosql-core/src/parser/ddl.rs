@@ -1025,7 +1025,7 @@ impl Parser {
     }
 
     /// `_parse_ordered(self._parse_opclass)`: the ordering suffix of an already parsed column.
-    fn parse_ordered_of(&mut self, this: NodeId, start: isize) -> Res {
+    pub(crate) fn parse_ordered_of(&mut self, this: NodeId, start: isize) -> Res {
         let asc = self.match_(TokenType::ASC);
         let desc: Value = if self.match_(TokenType::DESC) {
             true.into()
