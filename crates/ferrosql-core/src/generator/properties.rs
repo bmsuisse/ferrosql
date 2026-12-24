@@ -216,6 +216,10 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::DuplicateKeyProperty => Generator::duplicatekeyproperty_sql,
         Kind::BuildProperty => |g, id| Ok(format!("BUILD {}", g.sql_key(id, "this")?)),
         Kind::RefreshTriggerProperty => Generator::refreshtriggerproperty_sql,
+        Kind::AggregateKeyProperty => |g, id| wrapped_key(g, id, "AGGREGATE KEY"),
+        Kind::UniqueKeyProperty => |g, id| wrapped_key(g, id, "UNIQUE KEY"),
+        Kind::RollupProperty => |g, id| wrapped_key(g, id, "ROLLUP"),
+        Kind::PartitionByRangePropertyDynamic => Generator::partitionbyrangepropertydynamic_sql,
         Kind::DistributedByProperty => Generator::distributedbyproperty_sql,
         Kind::ClusteredByProperty => Generator::clusteredbyproperty_sql,
         Kind::InputOutputFormat => Generator::inputoutputformat_sql,
@@ -741,6 +745,26 @@ impl Generator {
         Ok(format!("REFRESH {method} ON {kind}{every}{starts}"))
     }
 
+    // py: generator.py::Generator.partitionbyrangepropertydynamic_sql
+    pub fn partitionbyrangepropertydynamic_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("partitionbyrangepropertydynamic_sql");
+        let start = self.sql_key(id, "start")?;
+        let end = self.sql_key(id, "end")?;
+        let every = self.ast.child(id, "every");
+        if let Some(every) = every
+            && self.ast.is(every, Kind::Interval)
+            && let Some(this) = self.ast.child(every, "this")
+            && self.ast.is_string(this)
+        {
+            let name = self.ast.name(every).to_owned();
+            let number = self.ast.number(&name);
+            self.ast.replace(this, number);
+        }
+        let every = self.sql_key(id, "every")?;
+        let [start, end, every] = [start, end, every].map(|sql| self.wrap_sql(&sql));
+        Ok(format!("START {start} END {end} EVERY {every}"))
+    }
+
     // py: generator.py::Generator.duplicatekeyproperty_sql
     pub fn duplicatekeyproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("duplicatekeyproperty_sql");
@@ -820,4 +844,10 @@ impl Generator {
             self.seg(&items, " ")
         ))
     }
+}
+
+/// `aggregatekeyproperty_sql`, `uniquekeyproperty_sql` and `rollupproperty_sql`.
+fn wrapped_key(g: &mut Generator, id: NodeId, prefix: &str) -> Sql {
+    let columns = g.expressions(id, Expressions::flat("expressions"))?;
+    Ok(format!("{prefix} ({columns})"))
 }
