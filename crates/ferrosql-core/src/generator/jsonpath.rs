@@ -186,10 +186,12 @@ impl Generator {
             return Ok(format!(".{key}"));
         }
         let part = self.json_path_value(&this)?;
-        Ok(match self.quote_json_path_keys && self.flags.json_path_bracketed_key_supported {
-            true => format!("[{part}]"),
-            false => format!(".{part}"),
-        })
+        Ok(
+            match self.quote_json_path_keys && self.flags.json_path_bracketed_key_supported {
+                true => format!("[{part}]"),
+                false => format!(".{part}"),
+            },
+        )
     }
 
     /// `SAFE_JSON_PATH_KEY_RE.match`, which BigQuery and Hive widen with `-`.

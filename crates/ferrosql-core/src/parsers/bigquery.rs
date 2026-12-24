@@ -656,6 +656,8 @@ fn requalify_table(p: &mut Parser, table: Option<NodeId>) -> Res {
                 p.ast.set(table, "db", db);
             }
         } else if let Some(this) = p.ast.child(table, "this")
+            // `Table.name` is empty for a function
+            && !p.ast.is(this, Kind::Func)
             && let Some([db, this]) = split_in_two(p, this)
         {
             p.ast.set(table, "db", db);

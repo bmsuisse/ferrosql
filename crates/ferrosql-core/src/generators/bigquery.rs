@@ -6,6 +6,7 @@ mod transforms;
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
+use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{self, TEXT_TYPES};
 use crate::errors::SqlglotError;
 use crate::expressions::{Name, PyScalar};
@@ -78,6 +79,23 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::WeekStart => weekstart_sql,
         _ => return None,
     })
+}
+
+impl Generator {
+    /// `_identifier_escaped_sequences`, to which BigQuery adds its string escapes.
+    // py: generators/bigquery.py::BigQueryGenerator.__init__
+    pub(crate) fn identifier_escapes(&self) -> Vec<(&'static str, &'static str)> {
+        let mut escapes = self.dialect.identifier_escaped_sequences.to_vec();
+        if self.class.lineage().contains(&GeneratorClass::BigQuery) {
+            for &(from, to) in self.dialect.escaped_sequences {
+                match escapes.iter_mut().find(|(known, _)| *known == from) {
+                    Some(known) => known.1 = to,
+                    None => escapes.push((from, to)),
+                }
+            }
+        }
+        escapes
+    }
 }
 
 fn value(g: &Generator, id: NodeId, key: &str) -> Value {
@@ -205,7 +223,7 @@ fn fraction(text: &str) -> Option<(u64, u64)> {
     if numerator == 0 {
         return Some((0, 1));
     }
-    while places > 0 && numerator % 10 == 0 {
+    while places > 0 && numerator.is_multiple_of(10) {
         numerator /= 10;
         places -= 1;
     }

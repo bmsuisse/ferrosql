@@ -109,7 +109,7 @@ impl Generator {
             false => name.to_owned(),
         };
         let (start, end) = (self.dialect.identifier_start, self.dialect.identifier_end);
-        for (char, escaped) in self.dialect.identifier_escaped_sequences {
+        for (char, escaped) in self.identifier_escapes() {
             text = text.replace(char, escaped);
         }
         text = text.replace(end, &self.escaped_identifier_end);
