@@ -625,13 +625,13 @@ fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
 /// `self.dialect.normalize_identifier(identifier).name`, for the strategies these dialects and
 /// their `normalization_strategy` setting can have.
 // py: dialects/dialect.py::Dialect.normalize_identifier
-fn normalized(g: &Generator, identifier: Option<NodeId>) -> Result<Option<String>, SqlglotError> {
+fn normalized(g: &mut Generator, identifier: Option<NodeId>) -> Result<Option<String>, SqlglotError> {
     let Some(identifier) = identifier else {
         return Ok(None);
     };
     let name = g.ast.name(identifier);
     let quoted = g.flag(identifier, "quoted");
-    Ok(Some(match g.dialect.normalization_strategy {
+    let normalized = match g.dialect.normalization_strategy {
         NormalizationStrategy::CaseSensitive => name.to_owned(),
         NormalizationStrategy::Lowercase if quoted => name.to_owned(),
         NormalizationStrategy::Uppercase if quoted => name.to_owned(),
@@ -642,7 +642,10 @@ fn normalized(g: &Generator, identifier: Option<NodeId>) -> Result<Option<String
         NormalizationStrategy::CaseInsensitiveExceptTables => {
             return Err(not_ported("dialects/dialect.py::Dialect.normalize_identifier"));
         }
-    }))
+    };
+    // It rewrites the identifier in place
+    g.ast.set(identifier, "this", normalized.clone());
+    Ok(Some(normalized))
 }
 
 /// Removes references to the target table from the columns written in `WHEN` clauses.
@@ -651,14 +654,12 @@ fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
     let (Some(table), Some(whens)) = (g.ast.child(id, "this"), g.ast.child(id, "whens")) else {
         return Err(SqlglotError::Value("'whens'".to_owned()));
     };
-    let mut targets = vec![normalized(g, g.ast.child(table, "this"))?];
+    let name = g.ast.child(table, "this");
+    let mut targets = vec![normalized(g, name)?];
     if let Some(alias) = g.ast.child(table, "alias") {
-        targets.push(normalized(g, g.ast.child(alias, "this"))?);
+        let name = g.ast.child(alias, "this");
+        targets.push(normalized(g, name)?);
     }
-
-    let is_target = |g: &Generator, column: NodeId| -> Result<bool, SqlglotError> {
-        Ok(targets.contains(&normalized(g, g.ast.child(column, "table"))?))
-    };
     for when in helpers::nodes(&g.ast, whens, "expressions") {
         let Some(then) = g.ast.child(when, "then") else {
             continue;
@@ -676,7 +677,8 @@ fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
             Vec::new()
         };
         for column in columns {
-            if is_target(g, column)? {
+            let table = g.ast.child(column, "table");
+            if targets.contains(&normalized(g, table)?) {
                 let this = g.ast.get(column, "this").clone();
                 let bare = g.ast.create(Kind::Column, [("this", this)]);
                 g.ast.replace(column, bare);
