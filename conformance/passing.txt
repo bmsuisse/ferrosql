@@ -25788,6 +25788,7 @@ tests.test_schema.TestSchema.test_schema_normalization:dcf1ff411ea7
 tests.test_schema.TestSchema.test_schema_normalization:ec6a3a81d171
 tests.test_schema.TestSchema.test_schema_normalization:f0b4629a37e5
 tests.test_schema.TestSchema.test_schema_normalization:f4ea39f5933f
+tests.test_serde.TestSerde.test_custom_expression:050bc3417dbf
 tests.test_serde.TestSerde.test_meta:2ebb8540257b
 tests.test_serde.TestSerde.test_meta:bdabf9aecae7
 tests.test_serde.TestSerde.test_recursion:5b9c0eb01ebf

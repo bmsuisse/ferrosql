@@ -58,6 +58,10 @@ fn to_object(
                 .collect::<PyResult<Vec<_>>>()?;
             PyList::new(py, items)?.into_py_any(py)
         }
+        // only the bindings that store host objects can give them back
+        Value::Host(_) => Err(pyo3::exceptions::PyNotImplementedError::new_err(
+            "not ported: host values in the ferrosql_core package",
+        )),
     }
 }
 

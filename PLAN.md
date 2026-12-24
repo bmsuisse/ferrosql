@@ -5,12 +5,15 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 ## Goal and fixed decisions
 - All of sqlglot's tests pass. Core is pure Rust; PyO3 bindings ship for Python users.
 - Mechanical translation goes to Codex CLI on `gpt-6-luna`, one piece at a time.
-- Pin: sqlglot `e43ff35` (just after v30.41.0).
+- Pin: the sqlglot commit in `upstream.json`; moving it is described in `docs/upstream.md`.
 
 ## Current direction: port sqlglot (2026-12-24, replaces everything below where it differs)
-Goal: 100% parity with sqlglot e43ff35 through PyO3, and 100% test coverage.
+Goal: 100% parity with the pinned sqlglot through PyO3, and 100% test coverage.
 - Rust first: a Rust program can do everything sqlglot does with the crate alone, no Python. Every feature
   is public Rust API; PyO3 and the Python layer only bind it.
+- The project is renamed to `sqlox` (2026-12-24). Rename crates, Python package, README, logo (branch
+  docs/logo) in one step after the port branches are merged. The project later moves to a new repository,
+  so do not rename the current GitHub repository.
 - ferrosql-engine is frozen (2026-12-24): no new fixes; all work goes into the port. It is deleted at stage 3.
 - sqlparser (datafusion-sqlparser-rs) stays, behind a cargo feature, as fallback for what the port cannot
   parse yet. Parity always comes from the port's own parser.

@@ -3,8 +3,9 @@
 //! `{"$tree": payloads}` is the recorder's spelling of an expression held in `meta`.
 
 use std::borrow::Cow;
+use std::sync::Once;
 
-use ferrosql_core::ast::{Ast, Meta, Value as Arg};
+use ferrosql_core::ast::{Ast, Kind, Meta, Subclass, Value as Arg};
 use ferrosql_core::serde::{self, Content, DATA_TYPE, Payload, SerdeError};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +19,7 @@ pub fn run(case: &Case) -> Outcome {
     if case.env.is_some() {
         return Outcome::NotImplemented;
     }
+    declare_test_classes();
     match replay(&case.input) {
         // Compared as text, so that key order counts too.
         Ok((tree, dumped)) => {
@@ -27,6 +29,14 @@ pub fn run(case: &Case) -> Outcome {
         }
         Err(error) => Outcome::Fail(format!("error: {error}")),
     }
+}
+
+/// `class CustomExpression(exp.Expression)`, which `tests/test_serde.py` declares.
+fn declare_test_classes() {
+    static DECLARED: Once = Once::new();
+    DECLARED.call_once(|| {
+        Subclass::new(Kind::Expression, "tests.test_serde.CustomExpression").register();
+    });
 }
 
 /// The expected `tree` of the loaded payloads, and their dump.
@@ -72,8 +82,10 @@ fn payload(ast: &mut Ast, item: &Value) -> Result<Payload, SerdeError> {
                 Some(meta) => Some(read_meta(ast, meta)?),
                 None => None,
             };
+            let (kind, subclass) = serde::class_kind(class)?;
             Content::Expr {
-                kind: serde::class_kind(class)?,
+                kind,
+                subclass,
                 dtype: payloads(ast, item.get("t").unwrap_or(&Value::Null))?,
                 comments: comments
                     .filter_map(|comment| comment.as_str().map(str::to_owned))
@@ -142,11 +154,12 @@ fn dump(ast: &Ast, payloads: Vec<Payload>) -> Value {
             }
             Content::Expr {
                 kind,
+                subclass,
                 dtype,
                 comments,
                 meta,
             } => {
-                item.insert("c".into(), serde::class_name(kind).into());
+                item.insert("c".into(), serde::class_name(kind, subclass).into());
                 if !dtype.is_empty() {
                     item.insert("t".into(), dump(ast, dtype));
                 }
@@ -176,5 +189,7 @@ fn plain(ast: &Ast, value: &Arg) -> Value {
         Arg::DType(dtype) => dtype.value().into(),
         Arg::Node(id) => json!({"$tree": dump(ast, serde::dump(ast, *id))}),
         Arg::List(items) => items.iter().map(|item| plain(ast, item)).collect(),
+        // Only the Python bindings make these
+        Arg::Host(host) => host.text.as_str().into(),
     }
 }

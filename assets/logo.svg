@@ -1,19 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="535" height="128" viewBox="0 0 535 128" role="img" aria-label="ferrosql">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="128" viewBox="0 0 512 128" role="img" aria-label="ferrosql">
   <title>ferrosql</title>
-  <!-- mark: an iron hex nut around a database -->
-  <path fill="#b4471c" stroke="#b4471c" stroke-width="8" stroke-linejoin="round" d="M60 8 108.5 36V92L60 120 11.5 92V36Z"/>
-  <g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-    <ellipse cx="60" cy="42" rx="24" ry="9"/>
-    <path d="M36 42V86C36 91 46.7 95 60 95S84 91 84 86V42M36 64C36 69 46.7 73 60 73S84 69 84 64"/>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .a, .b, .c, .s, .q, .l { animation: rise 3s cubic-bezier(.45,0,.25,1) infinite }
+      .b { animation-delay: .14s }
+      .c { animation-delay: .28s }
+      .s { animation-delay: .50s }
+      .q { animation-delay: .62s }
+      .l { animation-delay: .74s }
+    }
+    @keyframes rise { 0%, 36%, 100% { transform: translateY(0) } 16% { transform: translateY(-9px) } }
+  </style>
+  <g fill="#F25C05">
+    <g class="a"><path fill="#252D35" d="M14 78L53 98Q64 104 75 98L114 78Q124 84 114 91L75 113Q64 120 53 113L14 91Q4 84 14 78Z"/></g>
+    <g class="b"><path d="M14 54L53 74Q64 80 75 74L114 54Q124 60 114 67L75 88Q64 94 53 88L14 67Q4 60 14 54Z"/></g>
+    <g class="c"><path fill="#FF7A1A" d="M53 12Q64 6 75 12L114 33Q124 39 114 45L75 66Q64 72 53 66L14 45Q4 39 14 33Z"/></g>
   </g>
-  <g fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
-    <path transform="translate(140 0)" stroke="#b4471c" d="M10 92V37C10 27 18 22 29 25M0 49H25"/>
-    <path transform="translate(186 0)" stroke="#b4471c" d="M0 70H44A22 22 0 1 0 37.6 85.6"/>
-    <path transform="translate(249 0)" stroke="#b4471c" d="M0 92V48M0 66C1 53 11 46 24 49"/>
-    <path transform="translate(292 0)" stroke="#b4471c" d="M0 92V48M0 66C1 53 11 46 24 49"/>
-    <path transform="translate(334 0)" stroke="#b4471c" d="M22 48a22 22 0 1 0 0 44a22 22 0 1 0 0-44Z"/>
-    <path transform="translate(397 0)" stroke="#1f2328" d="M31 53C27 49 23 48 17 48C9 48 3 52 3 59C3 66 9 68 18 70C28 72 33 74 33 81C33 88 26 92 17 92C10 92 5 90 1 86"/>
-    <path transform="translate(449 0)" stroke="#1f2328" d="M22 48a22 22 0 1 0 0 44a22 22 0 1 0 0-44ZM44 48V114"/>
-    <path transform="translate(514 0)" stroke="#1f2328" d="M0 24V80C0 88 4 92 13 92"/>
+  <g transform="translate(140 42)" fill="#222931" fill-rule="evenodd">
+    <path d="M7 52V12H0V0H7V-3Q7-22 27-22H36V-10H29Q21-10 21-2V0H35V12H21V52Z"/>
+    <path transform="translate(36)" d="M14 31C16 43 32 45 39 36L50 42C45 50 37 53 27 53C11 53 0 42 0 26C0 10 11-1 26-1C43-1 53 11 52 31ZM14 21H38C36 7 16 7 14 21Z"/>
+    <path transform="translate(95)" d="M0 52V0H14V9Q19-2 33 0V14C21 12 14 18 14 30V52Z"/>
+    <path transform="translate(134)" d="M0 52V0H14V9Q19-2 33 0V14C21 12 14 18 14 30V52Z"/>
+    <path transform="translate(169)" d="M27-1C63-1 63 53 27 53C-9 53-9-1 27-1ZM27 12C10 12 10 40 27 40C44 40 44 12 27 12Z"/>
+    <g class="s"><path fill="#FF6A00" transform="translate(227)" d="M1 42L11 35C16 44 33 44 33 37C33 30 2 34 2 15C2-4 35-7 45 9L35 16C30 8 16 8 16 14C16 21 47 17 47 36C47 56 12 59 1 42Z"/></g>
+    <g class="q"><path fill="#FF6A00" transform="translate(279)" d="M40 0H54V72H40V46C28 61 0 52 0 26C0 0 28-9 40 6ZM27 12C10 12 10 40 27 40C45 40 45 12 27 12Z"/></g>
+    <g class="l"><path fill="#FF6A00" d="M343-22H357V52H343Z"/></g>
   </g>
 </svg>
