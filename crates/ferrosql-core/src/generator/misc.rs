@@ -254,4 +254,11 @@ impl Generator {
         }
         Ok(format!("@@{kind}{this}"))
     }
+
+    // py: generator.py::Generator.unpivotcolumns_sql
+    pub fn unpivotcolumns_sql(&mut self, id: NodeId) -> Sql {
+        let name = self.sql_key(id, "this")?;
+        let values = self.flat(id)?;
+        Ok(format!("NAME {name} VALUE {values}"))
+    }
 }
