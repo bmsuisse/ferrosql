@@ -7,7 +7,7 @@ use crate::dialects::{Entry, TokenSet};
 use crate::expressions::Name;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
-use crate::tokens::TokenType;
+use crate::tokens::{Token, TokenType};
 
 hooks! { primary;
     parse_bracket_key_value => parse_bracket_key_value_base(is_map: bool, is_subscript: bool) -> Res;
@@ -21,6 +21,8 @@ hooks! { primary;
     parse_string => parse_string_base() -> Res;
     parse_star_ops => parse_star_ops_base() -> Res;
     parse_placeholder => parse_placeholder_base() -> Res;
+    parse_function_parameter => parse_function_parameter_base() -> Res;
+    parse_hex_string => parse_hex_string_base(token: &Token) -> Res<NodeId>;
     parse_bracket => parse_bracket_base(this: Option<NodeId>) -> Res;
     parse_dcolon => parse_dcolon_base() -> Res;
     parse_column_def => parse_column_def_base(this: Option<NodeId>, computed_column: bool) -> Res;
@@ -1044,8 +1046,22 @@ impl Parser {
         self.parse_column_def(field, true)
     }
 
+    // py: parser.py::Parser._parse_hex_string
+    pub fn parse_hex_string_base(&mut self, token: &Token) -> Res<NodeId> {
+        self.reach("_parse_hex_string");
+        let is_integer = self.dialect.hex_string_is_integer_type.then_some(true);
+        let node = self.ast.create(
+            Kind::HexString,
+            [
+                ("this", token.text.as_str().into()),
+                ("is_integer", is_integer.into()),
+            ],
+        );
+        self.finish_at(node, token, Vec::new())
+    }
+
     // py: parser.py::Parser._parse_function_parameter
-    pub fn parse_function_parameter(&mut self) -> Res {
+    pub fn parse_function_parameter_base(&mut self) -> Res {
         self.reach("_parse_function_parameter");
         let id = self.parse_id_var_default()?;
         self.parse_column_def(id, false)

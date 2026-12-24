@@ -19,6 +19,7 @@ hooks! { query;
     parse_table_part => parse_table_part_base(schema: bool) -> Res;
     parse_table_parts => parse_table_parts_base(schema: bool, is_db_reference: bool, wildcard: bool) -> Res;
     parse_table => parse_table_base(args: TableArgs) -> Res;
+    parse_table_hints => parse_table_hints_base() -> Res<Option<Vec<NodeId>>>;
     parse_unnest => parse_unnest_base(with_alias: bool) -> Res;
     parse_where => parse_where_base(skip_where_token: bool) -> Res;
     parse_group => parse_group_base() -> Res;
@@ -782,7 +783,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table_hints
-    pub fn parse_table_hints(&mut self) -> Res<Option<Vec<NodeId>>> {
+    pub fn parse_table_hints_base(&mut self) -> Res<Option<Vec<NodeId>>> {
         self.reach("_parse_table_hints");
         let mut hints = Vec::new();
         if self.match_pair(TokenType::WITH, TokenType::L_PAREN) {

@@ -14,6 +14,8 @@ use crate::tokens::TokenType;
 
 hooks! { functions;
     build_cast => build_cast_base(strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId>;
+    build_extract => build_extract_base(part: Option<NodeId>, value: Option<NodeId>) -> Res<NodeId>;
+    parse_convert => parse_convert_base(strict: bool, safe: Option<bool>) -> Res;
     parse_substring => parse_substring_base() -> Res;
     parse_function => parse_function_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_call => parse_function_call_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
@@ -759,12 +761,20 @@ impl Parser {
             }
         }
 
+        self.build_extract(this, expression).map(Some)
+    }
+
+    // py: parser.py::Parser._build_extract
+    pub fn build_extract_base(
+        &mut self,
+        part: Option<NodeId>,
+        value: Option<NodeId>,
+    ) -> Res<NodeId> {
         self.reach("_build_extract");
         self.expression(
             Kind::Extract,
-            [("this", this.into()), ("expression", expression.into())],
+            [("this", part.into()), ("expression", value.into())],
         )
-        .map(Some)
     }
 
     // py: parser.py::Parser._parse_named_window
@@ -1079,7 +1089,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_convert
-    pub(super) fn parse_convert(&mut self, strict: bool, safe: Option<bool>) -> Res {
+    pub fn parse_convert_base(&mut self, strict: bool, safe: Option<bool>) -> Res {
         self.reach("_parse_convert");
         let this = self.parse_bitwise()?;
         let to = if self.match_(TokenType::USING) {
@@ -1234,7 +1244,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_string_agg
-    pub(super) fn parse_string_agg(&mut self) -> Res {
+    pub(crate) fn parse_string_agg(&mut self) -> Res {
         self.reach("_parse_string_agg");
         let mut args = if self.match_(TokenType::DISTINCT) {
             let first = self.parse_disjunction()?;

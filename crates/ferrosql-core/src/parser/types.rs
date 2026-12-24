@@ -11,6 +11,7 @@ use crate::tokens::TokenType;
 hooks! { types;
     parse_types => parse_types_base(check_func: bool, schema: bool, allow_identifiers: bool, with_collation: bool) -> Res;
     parse_struct_types => parse_struct_types_base(type_required: bool) -> Res;
+    parse_user_defined_type => parse_user_defined_type_base(identifier: NodeId) -> Res<NodeId>;
 }
 
 impl Parser {
@@ -95,7 +96,7 @@ impl Parser {
                         token
                     }
                     _ if self.dialect.supports_user_defined_types => {
-                        this = Some(self.parse_user_defined_type(&name)?);
+                        this = Some(self.parse_user_defined_type(identifier)?);
                         // No type token: `VAR` is in none of the type token sets
                         TokenType::VAR
                     }
@@ -486,9 +487,9 @@ impl Parser {
 /// User-defined and string-typed data types.
 impl Parser {
     // py: parser.py::Parser._parse_user_defined_type
-    fn parse_user_defined_type(&mut self, name: &str) -> Res<NodeId> {
+    pub fn parse_user_defined_type_base(&mut self, identifier: NodeId) -> Res<NodeId> {
         self.reach("_parse_user_defined_type");
-        let mut name = name.to_owned();
+        let mut name = self.ast.name(identifier).to_owned();
         while self.match_(TokenType::DOT) {
             let part = match self.advance_any(false) {
                 true => self.prev_text(),

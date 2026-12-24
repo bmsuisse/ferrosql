@@ -18,6 +18,8 @@ hooks! { ddl;
     parse_drop_column => parse_drop_column_base() -> Res;
     parse_generated_as_identity => parse_generated_as_identity_base() -> Res<NodeId>;
     parse_primary_key_part => parse_primary_key_part_base() -> Res;
+    parse_unique => parse_unique_base() -> Res<NodeId>;
+    parse_primary_key => parse_primary_key_base(wrapped_optional: bool, in_props: bool, named_primary_key: bool) -> Res<NodeId>;
     parse_cluster_property => parse_cluster_property_base() -> Res<NodeId>;
     parse_user_defined_function => parse_user_defined_function_base(kind: Option<TokenType>) -> Res;
     parse_user_defined_function_expression => parse_user_defined_function_expression_base() -> Res;
@@ -2686,7 +2688,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_unique
-    fn parse_unique(&mut self) -> Res<NodeId> {
+    pub fn parse_unique_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_unique");
         self.match_texts(&["KEY", "INDEX"]);
         let nulls = Value::Bool(self.match_text_seq(&["NULLS", "NOT", "DISTINCT"]));
@@ -2711,7 +2713,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_key_constraint_options
-    fn parse_key_constraint_options(&mut self) -> Res<Value> {
+    pub(crate) fn parse_key_constraint_options(&mut self) -> Res<Value> {
         self.reach("_parse_key_constraint_options");
         let flags = self.flags;
         let mut options = Vec::new();
@@ -2833,7 +2835,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_primary_key
-    fn parse_primary_key(
+    pub fn parse_primary_key_base(
         &mut self,
         wrapped_optional: bool,
         in_props: bool,
