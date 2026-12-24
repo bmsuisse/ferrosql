@@ -7,7 +7,7 @@ use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::Ast;
 use crate::generator::INTEGER_TYPES;
 
-const WS_CONTROL_CHARS: &[(char, u8)] = &[
+pub(crate) const WS_CONTROL_CHARS: &[(char, u8)] = &[
     ('\u{000B}', 11),
     ('\u{001C}', 28),
     ('\u{001D}', 29),

@@ -7,14 +7,14 @@ use std::mem;
 use std::rc::Rc;
 
 use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
-use ferrosql_core::dialects::Dialect;
+use ferrosql_core::dialects::{Attribute, Dialect, class_attribute};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::{Expressions, Generator, GeneratorOptions, Sql};
 use ferrosql_core::overrides::Overrides;
 use ferrosql_core::parser::{Parser, Res};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 
 use super::{Node, class_of, handle, wrap};
 use crate::errors::to_py;
@@ -37,13 +37,31 @@ fn stash(error: PyErr) -> SqlglotError {
     SqlglotError::Value(message)
 }
 
-/// Hooks the overrides of a `Dialect` class or instance into the core's dialect.
-pub fn attach(dialect: &mut Dialect, object: &Bound<'_, PyAny>) -> PyResult<()> {
+/// Hooks what the dialect's class overrides into the core's dialect. A name, or nothing, stands for
+/// the registered class, as in `Dialect.get_or_raise`.
+pub fn attach(dialect: &mut Dialect, object: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
     take_pending();
-    let Ok(found) = object.getattr("_overrides") else {
-        return Ok(());
-    };
-    let found = found.call0()?;
+    let object = object.filter(|object| !object.is_none() && object.cast::<PyString>().is_err());
+    Python::attach(|py| {
+        let found = match object {
+            Some(object) => object.getattr("_overrides"),
+            None => registered(py, dialect.data.name)?.getattr("_overrides"),
+        };
+        match found {
+            Ok(found) => install(dialect, &found.call0()?),
+            Err(_) => Ok(()),
+        }
+    })
+}
+
+/// The class that `ferrosql.dialects` holds for a dialect name.
+fn registered<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let dialects = py.import("ferrosql.dialects")?;
+    dialects.getattr("Dialect")?.get_item(name)
+}
+
+/// Makes what `_overrides` returned the dialect's [`Overrides`].
+fn install(dialect: &mut Dialect, found: &Bound<'_, PyAny>) -> PyResult<()> {
     if found.is_none() {
         return Ok(());
     }
@@ -72,6 +90,40 @@ pub fn attach(dialect: &mut Dialect, object: &Bound<'_, PyAny>) -> PyResult<()> 
     }
     dialect.user = Some(Rc::new(user));
     Ok(())
+}
+
+/// `getattr(cls, name)` for the class attributes the core knows; `None` for any other.
+#[pyfunction]
+fn _class_attribute<'py>(
+    py: Python<'py>,
+    dialect: &str,
+    name: &str,
+) -> PyResult<Option<(&'static str, Bound<'py, PyAny>)>> {
+    let dialect = Dialect::get_or_raise(dialect).map_err(|error| to_py(py, &error))?;
+    let names = |items: Vec<String>| items.into_pyobject(py);
+    Ok(match class_attribute(dialect.data, name) {
+        None => None,
+        Some(Attribute::Str(text)) => Some(("str", text.into_pyobject(py)?.into_any())),
+        Some(Attribute::DTypes(keys)) => {
+            let keys = keys.iter().map(|key| format!("{key:?}")).collect();
+            Some(("dtypes", names(keys)?))
+        }
+        Some(Attribute::Kinds(kinds)) => {
+            let kinds = kinds.iter().map(|kind| format!("{kind:?}")).collect();
+            Some(("kinds", names(kinds)?))
+        }
+        Some(Attribute::Chars(chars)) => {
+            let found = PyDict::new(py);
+            for &(char, code) in chars {
+                found.set_item(char, code)?;
+            }
+            Some(("dict", found.into_any()))
+        }
+    })
+}
+
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(_class_attribute, module)?)
 }
 
 /// A copy of a node of the core's tree, as a Python object.

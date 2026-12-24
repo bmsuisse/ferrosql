@@ -42,3 +42,28 @@ Run: `python3 tools/run_sqlglot_tests.py <sqlglot checkout>` (builds into `targe
 - `Generator` options are checked when SQL is generated; unknown ones raise `TypeError`.
 - A list of `into` classes reports `into_expression` as the core names it.
 - Parsing builds the tokenizer tables on every call (`TokenizerCore::_init_core`): slow.
+
+## Round 2
+
+File owners are now in `handoff/python-owners.md`.
+
+- `Ast`/`Handle`: an override runs Python, so `Node.sql` copies the tree out of its handle first
+  when `dialect.user` is set; holding the lock across Python would deadlock.
+- `overrides.rs` hands a Python `Generator` the running Rust generator for one call. Example:
+  `def select_sql(self, e): return "PICK " + self.expressions(e.expressions)`.
+  Pitfall: only `sql`, `func` and `expressions(sqls)` exist on `self`.
+- `tokenizer_core::cached(key, config, fun)` keeps the tables of `tokens.py::Tokenizer._init_core`
+  per key and thread. Pitfall: the key must name one config.
+- The segfault under CPython 3.14.8 came from a hand-copied `cargo build` library, linked to
+  libpython 3.15. The maturin package imports on 3.14.8, 3.14.10 and 3.15.2.
+
+### Differences from sqlglot
+- A `Dialect` subclass that overrides the tokenizer fails when used.
+- `Parser.FUNCTIONS` overrides apply only through a dialect class; changing `FUNCTIONS` or
+  `TRANSFORMS` of a built-in class has no effect.
+- `expand` calls callable sources before expanding, not lazily.
+- Nodes held in `meta` dump as `None`; `Expr.to_s` is not ported.
+
+### Open
+`func()`, `optimizer.scope` bindings (scopes hold `NodeId`s, which handle merges invalidate),
+`Tokenizer`/`Parser` subclassing beyond `FUNCTIONS`, `qualify`, `optimize`, `lineage`, executor.
