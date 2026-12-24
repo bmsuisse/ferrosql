@@ -309,6 +309,12 @@ impl Generator {
         if let Some(sql) = user.as_ref().and_then(|user| user.method(self, id)) {
             return Some(sql);
         }
+        self.class_method_sql(kind, id)
+    }
+
+    /// `self.<key>_sql(node)` for the `<key>` of `kind`, which the node need not be: how one
+    /// method calls another that subclasses override.
+    pub(crate) fn class_method_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
         let owner = self.class.lineage().iter().rev().find_map(|class| {
             let methods = class.methods();
             let at = methods
