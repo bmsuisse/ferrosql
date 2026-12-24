@@ -15,6 +15,8 @@ mod walk;
 use std::any::Any;
 use std::borrow::{Borrow, Cow};
 use std::cell::Cell;
+use std::error::Error;
+use std::fmt;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
@@ -68,7 +70,68 @@ pub struct Subclass {
     pub id: u32,
     pub name: String,
     pub key: String,
+    /// `str(cls)` without the `<class '...'>` around it: module and qualified name.
+    pub path: String,
+    pub arg_types: Vec<(&'static str, bool)>,
+    /// `var_len_arg_key` when `is_var_len_args`.
+    pub var_len_arg_key: Option<&'static str>,
 }
+
+/// The class attributes that say which args a node takes.
+#[derive(Clone, Copy, Debug)]
+pub struct Signature<'a> {
+    /// `(arg key, required)` in declaration order.
+    pub arg_types: &'a [(&'static str, bool)],
+    pub var_len_arg_key: Option<&'static str>,
+}
+
+/// What [`Signature::split_arg_list`] puts under one key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Slot<T> {
+    One(T),
+    /// The variable length tail.
+    Rest(Vec<T>),
+}
+
+impl Signature<'_> {
+    /// The keyword arguments that `Func.from_arg_list(args)` calls the class with.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Kind, Slot};
+    ///
+    /// let split = Kind::Coalesce.signature().split_arg_list(vec![1, 2, 3]);
+    /// assert_eq!(split, [("this", Slot::One(1)), ("expressions", Slot::Rest(vec![2, 3]))]);
+    /// ```
+    // py: expressions/core.py::Func.from_arg_list
+    pub fn split_arg_list<T>(self, mut args: Vec<T>) -> Vec<(&'static str, Slot<T>)> {
+        let keys = self.arg_types.iter().map(|(key, _)| *key);
+        let Some(var_len) = self.var_len_arg_key else {
+            return keys.zip(args.into_iter().map(Slot::One)).collect();
+        };
+        let fixed = keys.take_while(|key| *key != var_len);
+        let split = fixed.clone().count().min(args.len());
+        let rest = (var_len, Slot::Rest(args.split_off(split)));
+        let found = fixed.zip(args.into_iter().map(Slot::One));
+        found.chain([rest]).collect()
+    }
+}
+
+/// `Expression.error_messages` raises `TypeError` on an arg the class does not declare.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnexpectedKeyword {
+    pub key: &'static str,
+    /// The node's class as Python prints it.
+    pub class: String,
+}
+
+impl fmt::Display for UnexpectedKeyword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { key, class } = self;
+        write!(f, "Unexpected keyword: '{key}' for {class}")
+    }
+}
+
+impl Error for UnexpectedKeyword {}
 
 static NONE: Value = Value::None;
 
@@ -287,6 +350,14 @@ impl Kind {
     pub fn from_name(name: &str) -> Option<Kind> {
         let position = KIND_INFO.binary_search_by_key(&name, |info| info.name);
         position.ok().map(|position| KIND_INFO[position].kind)
+    }
+
+    pub fn signature(self) -> Signature<'static> {
+        let info = self.info();
+        Signature {
+            arg_types: info.arg_types,
+            var_len_arg_key: info.is_var_len_args.then_some(info.var_len_arg_key),
+        }
     }
 
     /// `issubclass(self, other)`.

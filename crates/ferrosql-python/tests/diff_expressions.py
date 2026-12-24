@@ -92,7 +92,7 @@ def describe(root, module):
                 node.unalias().__class__.__name__,
                 node.this is None or node.this.__class__.__name__,  # a list view is not `type(x) is list`
                 node.comments,
-                [re.sub(r"<class '(?:\w+\.)*(\w+)'>", r"\1", m) for m in node.error_messages()],
+                messages(re.sub(r"<class '(?:\w+\.)*(\w+)'>", r"\1", m) for m in node.error_messages()),
                 # Which nodes are equal to which
                 first.setdefault(hash(node), at),
                 sorted(node.args),
@@ -290,6 +290,51 @@ def check_deep():
     raise AssertionError("repr of a deep tree")
 
 
+def check_func_args():
+    """`from_arg_list` and `error_messages` of every class, built from the same arguments."""
+    rng = random.Random(0)
+    for cls in sorted(exp.EXPR_CLASSES.values(), key=lambda c: c.__name__):
+        if not issubclass(cls, exp.Expression):
+            continue  # a trait such as `AggFunc`, which sqlglot cannot instantiate
+        ours = getattr(fx, cls.__name__)
+        for _ in range(4):
+            args = [rng.choice([1, "x", None, [], [2], False]) for _ in range(rng.randrange(len(cls.arg_types) + 3))]
+            if issubclass(cls, exp.Func):
+                a, b = (outcome(lambda: c.from_arg_list(list(args))) for c in (cls, ours))
+                assert a[0] == b[0], (cls, args, a, b)
+                if a[0] == "ok":
+                    if not (cls.is_cast and "to" not in a[1].args):  # sqlglot's repr raises KeyError
+                        assert repr(a[1]) == repr(b[1]), (cls, args)
+                    assert messages(a[1].error_messages(args)) == messages(b[1].error_messages(args)), (cls, args)
+            kwargs = dict(zip([*cls.arg_types, "nope"], args))
+            a, b = (outcome(lambda: messages(c(**kwargs).error_messages())) for c in (cls, ours))
+            assert a[:2] == b[:2], (cls, kwargs, a, b)
+
+
+def messages(found):
+    # Python walks `required_args`, a set, so their order is arbitrary
+    return sorted(found)
+
+
+def check_custom_classes():
+    """A user's class brings its own `arg_types`; both modules see the same."""
+    found = []
+    for module in (exp, fx):
+
+        class Custom(module.Expression, module.Func):
+            arg_types = {"this": True, "extra": True, "expressions": False}
+            is_var_len_args = True
+
+            def __init__(self, **args):
+                super().__init__(**args)
+                self.meta["ran"] = True
+
+        node = Custom.from_arg_list([1, None, 3, 4])
+        assert node.meta["ran"]
+        found.append((repr(node), messages(node.error_messages([1]))))
+    assert found[0] == found[1], found
+
+
 def corpus():
     fixtures = pathlib.Path(CHECKOUT) / "tests/fixtures"
     for file in ("identity.sql", "pretty.sql", "optimizer/optimizer.sql"):
@@ -305,6 +350,8 @@ def main():
     check_classes()
     check_objects()
     check_deep()
+    check_func_args()
+    check_custom_classes()
     trees = list(corpus())
     for sql, real in trees:
         ours = mirror(real, fx)

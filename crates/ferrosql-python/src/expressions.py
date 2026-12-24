@@ -308,24 +308,6 @@ class Expr(Node):
             raise AssertionError(f"{_text(self)} is not {type_}.")
         return self
 
-    def error_messages(self, args=None):
-        # sqlglot also rejects unknown args, but only when unittest or pytest is loaded
-        if UNITTEST:
-            for k in self.args:
-                if k not in self.arg_types:
-                    raise TypeError(f"Unexpected keyword: '{k}' for {self.__class__}")
-        errors = []
-        for k in self.required_args:
-            v = self.args.get(k)
-            if v is None or (isinstance(v, list) and not v):
-                errors.append(f"Required keyword: '{k}' missing for {self.__class__}")
-        if args and isinstance(self, Func) and len(args) > len(self.arg_types) and not self.is_var_len_args:
-            errors.append(
-                f"The number of provided arguments ({len(args)}) is greater than "
-                f"the maximum number of supported arguments ({len(self.arg_types)})"
-            )
-        return errors
-
     def update_positions(self, other=None, line=None, col=None, start=None, end=None):
         if isinstance(other, Expr):
             meta = other._meta
@@ -398,18 +380,6 @@ def _neg_to_py(self):
     if self.is_number:
         return self.this.to_py() * -1
     return Expr.to_py(self)
-
-
-# py: expressions/core.py::Func.from_arg_list
-def _from_arg_list(cls, args):
-    if cls.is_var_len_args:
-        all_arg_keys = tuple(cls.arg_types)
-        var_len_index = all_arg_keys.index(cls.var_len_arg_key)
-        args_dict = {arg_key: arg for arg, arg_key in zip(args, all_arg_keys[:var_len_index])}
-        args_dict[cls.var_len_arg_key] = args[var_len_index:]
-    else:
-        args_dict = {arg_key: arg for arg, arg_key in zip(args, cls.arg_types)}
-    return cls(**args_dict)
 
 
 # py: expressions/core.py::Func.sql_names

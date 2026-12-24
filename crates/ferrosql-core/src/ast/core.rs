@@ -5,7 +5,8 @@ use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::{
-    Args, Ast, DType, Kind, Meta, Node, NodeId, UNABBREVIATED_UNIT_NAME, Value, Walk, is_space,
+    Args, Ast, DType, Kind, Meta, Node, NodeId, Signature, Slot, UNABBREVIATED_UNIT_NAME,
+    UnexpectedKeyword, Value, Walk, is_space,
 };
 
 const SQLGLOT_META: &str = "sqlglot.meta";
@@ -121,17 +122,22 @@ impl Ast {
     }
 
     /// Builds a function from positional arguments.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let count = ast.from_arg_list(Kind::Abs, vec![1.into()]);
+    /// assert_eq!(ast.repr(count), "Abs(this=1)");
+    /// ```
     // py: expressions/core.py::Func.from_arg_list
-    pub fn from_arg_list(&mut self, kind: Kind, mut args: Vec<Value>) -> NodeId {
-        let info = kind.info();
-        let keys = info.arg_types.iter().map(|(key, _)| *key);
-        if !info.is_var_len_args {
-            return self.create(kind, keys.zip(args));
-        }
-        let fixed = keys.take_while(|key| *key != info.var_len_arg_key);
-        let split = fixed.clone().count().min(args.len());
-        let rest = Value::List(args.split_off(split));
-        self.create(kind, fixed.zip(args).chain([(info.var_len_arg_key, rest)]))
+    pub fn from_arg_list(&mut self, kind: Kind, args: Vec<Value>) -> NodeId {
+        let args = kind.signature().split_arg_list(args);
+        let args = args.into_iter().map(|(key, slot)| match slot {
+            Slot::One(value) => (key, value),
+            Slot::Rest(values) => (key, Value::List(values)),
+        });
+        self.create(kind, args)
     }
 
     /// `isinstance(self, kind)`.
@@ -689,30 +695,86 @@ impl Ast {
         root
     }
 
+    /// The attributes of the node's class that say which args it takes.
+    pub fn signature(&self, id: NodeId) -> Signature<'static> {
+        match self[id].subclass {
+            Some(class) => Signature {
+                arg_types: &class.arg_types,
+                var_len_arg_key: class.var_len_arg_key,
+            },
+            None => self[id].kind.signature(),
+        }
+    }
+
+    /// `str(self.__class__)`.
+    fn class_repr(&self, id: NodeId) -> String {
+        let info = self[id].kind.info();
+        match self[id].subclass {
+            Some(class) => format!("<class '{}'>", class.path),
+            None => format!(
+                "<class 'sqlglot.expressions.{}.{}'>",
+                info.module, info.name
+            ),
+        }
+    }
+
+    /// The check that `error_messages` makes first, which sqlglot makes only under a test runner.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let var = ast.create(Kind::Var, [("nope", 1.into())]);
+    /// assert!(ast.check_args(var).is_err());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`UnexpectedKeyword`] for the first arg the class does not declare.
+    // py: expressions/core.py::Expression.error_messages
+    pub fn check_args(&self, id: NodeId) -> Result<(), UnexpectedKeyword> {
+        let arg_types = self.signature(id).arg_types;
+        let mut keys = self[id].args.0.iter().map(|(key, _)| *key);
+        match keys.find(|key| arg_types.iter().all(|(known, _)| known != key)) {
+            Some(key) => Err(UnexpectedKeyword {
+                key,
+                class: self.class_repr(id),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Messages for missing required args, and for too many positional ones when `args_len` tells
     /// how many a function was called with.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let paren = ast.create(Kind::Paren, []);
+    /// let expected = "Required keyword: 'this' missing for <class 'sqlglot.expressions.core.Paren'>";
+    /// assert_eq!(ast.error_messages(paren, None), [expected]);
+    /// ```
     // py: expressions/core.py::Expression.error_messages
     pub fn error_messages(&self, id: NodeId, args_len: Option<usize>) -> Vec<String> {
-        let info = self[id].kind.info();
+        let signature = self.signature(id);
         let is_missing = |key: &str| match self.get(id, key) {
             Value::List(values) => values.is_empty(),
             value => value.is_none(),
         };
-        let mut errors: Vec<_> = info
+        let mut errors: Vec<_> = signature
             .arg_types
             .iter()
             .filter(|(key, required)| *required && is_missing(key))
             .map(|(key, _)| {
-                format!(
-                    "Required keyword: '{key}' missing for <class 'sqlglot.expressions.{}.{}'>",
-                    info.module, info.name
-                )
+                let class = self.class_repr(id);
+                format!("Required keyword: '{key}' missing for {class}")
             })
             .collect();
-        let max = info.arg_types.len();
+        let max = signature.arg_types.len();
         if let Some(len) = args_len.filter(|len| *len > max)
             && self.is(id, Kind::Func)
-            && !info.is_var_len_args
+            && signature.var_len_arg_key.is_none()
         {
             errors.push(format!(
                 "The number of provided arguments ({len}) is greater than \

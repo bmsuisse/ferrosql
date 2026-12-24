@@ -18,6 +18,11 @@ Files: `crates/ferrosql-python/src/expressions{.rs,.py,_classes.py}`; the last i
 - core.py::_to_s: a cast without `_type` prints `_type=` from `args["to"]`, whatever its type.
 - core.py::Expression.meta: `_meta` is None until `meta` is read, then `{}`. `comments` is None or `[]`.
 - core.py::TimeUnit.__init__: `unit=Column(D)` becomes `Var(DAY)` (done by `Ast::init`).
+- core.py::Func.from_arg_list: `Signature::split_arg_list`; Python only calls the class with the result, so
+  a user `__init__` still runs. `Coalesce.from_arg_list([1, 2, 3])` gives this=1, expressions=[2, 3].
+- core.py::Expression.error_messages: `Ast::check_args` (only under unittest or pytest) then
+  `Ast::error_messages`. `Paren()` reports `this` missing. sqlglot's order comes from a set; ours is
+  `arg_types` order, so compare sorted.
 
 ## Pitfalls
 - No Python code may run inside `Handle::with`: the arena is locked. Convert before and after.
@@ -26,10 +31,13 @@ Files: `crates/ferrosql-python/src/expressions{.rs,.py,_classes.py}`; the last i
 
 ## Open
 - Logic still in expressions.py, to move to Rust: Literal.number/to_py, Neg.to_py,
-  Func.from_arg_list/sql_names, DataType.build/is_type, error_messages, iter_expressions,
-  update_positions, the list and dict views.
+  Func.sql_names, DataType.build/is_type, iter_expressions, update_positions, the list and dict views.
+  DataType.build and Literal.number/to_py are already public on branch port/exprs: call those after it
+  merges, do not write them again.
 - Not ported: sql, parsing, builders, operators, serde, pickle, query methods.
 - Known differences: list views are not `type(x) is list` and json rejects them; lists passed in are
   copied; `name`/`alias`/`text` give "" where sqlglot gives a non-str; sqlglot's TypeError on
   `v.index - 1` or a nested list hash is not raised; instance attributes of a user subclass node go
-  with its last Python reference; a stored object that refers back to its tree is never freed.
+  with its last Python reference; a stored object that refers back to its tree is never freed; trait
+  classes such as `AggFunc` can be instantiated; `repr` of a cast without `to` prints where sqlglot
+  raises KeyError.

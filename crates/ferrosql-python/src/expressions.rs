@@ -9,9 +9,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CString;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use ferrosql_core::ast::{Ast, DTYPES, Handle, Host, Kind, NodeId, Session, Subclass, Value};
+use ferrosql_core::ast::{
+    Ast, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass, UnexpectedKeyword,
+    Value,
+};
 use ferrosql_core::helper;
-use pyo3::exceptions::{PyAssertionError, PyRecursionError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{
+    PyAssertionError, PyRecursionError, PyRuntimeError, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
@@ -60,13 +65,31 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
     }
     let name = cls.name()?.to_string();
     let key: String = cls.getattr("key")?.extract()?;
+    let path = format!("{}.{}", cls.module()?, cls.qualname()?);
+    let arg_types = cls.getattr("arg_types")?.cast_into::<PyDict>()?;
+    let arg_types: PyResult<Vec<_>> = arg_types
+        .iter()
+        .map(|(key, required)| Ok((intern(key.extract()?), required.is_truthy()?)))
+        .collect();
+    let arg_types = arg_types?;
+    let is_var_len = cls.getattr("is_var_len_args")?.is_truthy()?;
+    let var_len_key = cls.getattr("var_len_arg_key")?;
+    let var_len_arg_key = is_var_len.then(|| var_len_key.extract().map(intern));
+    let var_len_arg_key = var_len_arg_key.transpose()?;
     for base in cls.mro() {
         let Some((kind, _)) = registry().classes.get(&address(&base)).copied() else {
             continue;
         };
         let mut registry = registry();
         let id = registry.subclasses.len() as u32;
-        let subclass: &'static Subclass = Box::leak(Box::new(Subclass { id, name, key }));
+        let subclass: &'static Subclass = Box::leak(Box::new(Subclass {
+            id,
+            name,
+            key,
+            path,
+            arg_types,
+            var_len_arg_key,
+        }));
         registry.subclasses.push(cls.clone().unbind());
         let entry = (kind, Some(subclass));
         registry.classes.insert(address(cls), entry);
@@ -876,6 +899,25 @@ impl Node {
         })
     }
 
+    // py: expressions/core.py::Expression.error_messages
+    #[pyo3(signature = (args=None))]
+    fn error_messages(
+        slf: &Bound<'_, Self>,
+        args: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Vec<String>> {
+        // sqlglot checks for unknown args only when unittest or pytest is loaded
+        let module = slf.py().import("ferrosql.expressions")?;
+        let is_testing = module.getattr("UNITTEST")?.is_truthy()?;
+        let args_len = args.map(|args| args.len()).transpose()?;
+        read(slf, |ast, id| {
+            if is_testing {
+                ast.check_args(id)?;
+            }
+            Ok(ast.error_messages(id, args_len))
+        })?
+        .map_err(|error: UnexpectedKeyword| PyTypeError::new_err(error.to_string()))
+    }
+
     // py: expressions/core.py::Expression.transform
     #[pyo3(signature = (fun, *args, copy=true, **kwargs))]
     fn transform<'py>(
@@ -998,6 +1040,36 @@ impl Walker {
     }
 }
 
+/// The signature of a class, from a user subclass's own attributes.
+fn signature_of(cls: &Bound<'_, PyType>) -> PyResult<Signature<'static>> {
+    let (kind, subclass) = class_of(cls)?;
+    Ok(match subclass {
+        Some(class) => Signature {
+            arg_types: &class.arg_types,
+            var_len_arg_key: class.var_len_arg_key,
+        },
+        None => kind.signature(),
+    })
+}
+
+// py: expressions/core.py::Func.from_arg_list
+#[pyfunction]
+fn _from_arg_list<'py>(
+    cls: &Bound<'py, PyType>,
+    args: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let args: Vec<_> = args.try_iter()?.collect::<PyResult<_>>()?;
+    let kwargs = PyDict::new(py);
+    for (key, slot) in signature_of(cls)?.split_arg_list(args) {
+        match slot {
+            Slot::One(value) => kwargs.set_item(key, value)?,
+            Slot::Rest(values) => kwargs.set_item(key, PyList::new(py, values)?)?,
+        }
+    }
+    cls.call((), Some(&kwargs))
+}
+
 #[pyfunction]
 fn _camel_to_snake_case(name: &str) -> String {
     helper::camel_to_snake_case(name)
@@ -1009,6 +1081,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let module = PyModule::new(py, "ferrosql.expressions")?;
     module.add_class::<Node>()?;
     module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
+    module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
 
     let marker = py.import("builtins")?.getattr("object")?.call0()?;
     module.add("_LIST", &marker)?;
