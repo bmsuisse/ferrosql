@@ -18,6 +18,11 @@ type Target = (fn(&Case) -> Outcome, &'static str);
 
 const PORT: Target = (run_port, "passing_port.txt");
 
+/// Listed ids that only some machines record. Absent from a recording they are reported and
+/// skipped; recorded and failing they are regressions like any other.
+const MACHINE_DEPENDENT: &[&str] =
+    &["tests.test_optimizer.TestOptimizer.test_simplify:d105da43643c"];
+
 /// The engine, unless the port is asked for.
 #[cfg(feature = "engine")]
 fn target(port: bool) -> Target {
@@ -102,7 +107,14 @@ fn cli() -> Result<bool, Error> {
 
     let passing_path = Path::new(CONFORMANCE).join(ratchet);
     let listed = load_passing(&passing_path)?;
-    let regressed = regressions(&listed, &report.passing);
+    let (absent, regressed): (Vec<_>, Vec<_>) = regressions(&listed, &report.passing)
+        .into_iter()
+        .partition(|id| {
+            MACHINE_DEPENDENT.contains(&id.as_str()) && !cases.iter().any(|case| &case.id == id)
+        });
+    for id in &absent {
+        println!("\nRatchet: skipped, this machine does not record it: {id}");
+    }
     if !regressed.is_empty() {
         println!(
             "\nRatchet: {} listed id(s) no longer pass:",
@@ -121,7 +133,10 @@ fn cli() -> Result<bool, Error> {
     } else if newly > 0 {
         println!("\n{newly} passing id(s) not yet listed; run with --update to add them");
     }
-    println!("Ratchet: all {} listed id(s) still pass", listed.len());
+    println!(
+        "Ratchet: all {} listed id(s) still pass",
+        listed.len() - absent.len()
+    );
     Ok(true)
 }
 
