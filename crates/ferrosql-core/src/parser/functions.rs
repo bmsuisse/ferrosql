@@ -662,7 +662,8 @@ impl Parser {
         } else if let Some(identifier) = to
             && self.ast.is(identifier, Kind::Identifier)
         {
-            return Err(not_ported("expressions/datatypes.py::DataType.from_str"));
+            let name = self.ast.name(identifier).to_owned();
+            to = Some(self.data_type_from_str(&name, true)?);
         } else {
             to = self.parse_char_charset(to)?;
         }

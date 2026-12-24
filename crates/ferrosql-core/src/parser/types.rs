@@ -1,8 +1,9 @@
 //! Data types.
 
-use super::{Parser, Res, token_get};
+use super::{ErrorLevel, Parser, ParserOptions, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
+use crate::errors::ParseError;
 use crate::expressions::Name;
 use crate::not_ported;
 use crate::tokens::TokenType;
@@ -77,23 +78,31 @@ impl Parser {
             if self.ast.get(identifier, "quoted").truthy()
                 && flags.quoted_types_to_preserve.contains(&name.as_str())
             {
-                return Err(not_ported("expressions/datatypes.py::DataType.build"));
-            }
-            let tokens = self.dialect.tokenize(&name).ok();
-            let first = tokens.as_ref().and_then(|tokens| tokens.first());
-            match first.map(|token| token.token_type) {
-                Some(token) if flags.type_tokens.contains(token) => {
-                    if tokens.is_some_and(|tokens| tokens.len() > 1) {
-                        return Err(not_ported("expressions/datatypes.py::DataType.from_str"));
+                // `DataType.build(identifier, udt=True)`
+                this = Some(self.new_data_type([
+                    ("this", DType::USERDEFINED.into()),
+                    ("kind", identifier.into()),
+                ]));
+                TokenType::VAR
+            } else {
+                let tokens = self.dialect.tokenize(&name).ok();
+                let first = tokens.as_ref().and_then(|tokens| tokens.first());
+                match first.map(|token| token.token_type) {
+                    Some(token) if flags.type_tokens.contains(token) => {
+                        if tokens.is_some_and(|tokens| tokens.len() > 1) {
+                            return self.data_type_from_str(&name, false).map(Some);
+                        }
+                        token
                     }
-                    token
-                }
-                _ if self.dialect.supports_user_defined_types => {
-                    return Err(not_ported("parser.py::Parser._parse_user_defined_type"));
-                }
-                _ => {
-                    self.retreat(self.index - 1);
-                    return Ok(None);
+                    _ if self.dialect.supports_user_defined_types => {
+                        this = Some(self.parse_user_defined_type(&name)?);
+                        // No type token: `VAR` is in none of the type token sets
+                        TokenType::VAR
+                    }
+                    _ => {
+                        self.retreat(self.index - 1);
+                        return Ok(None);
+                    }
                 }
             }
         };
@@ -471,5 +480,49 @@ impl Parser {
         }
 
         self.parse_column_def(this, true)
+    }
+}
+
+/// User-defined and string-typed data types.
+impl Parser {
+    // py: parser.py::Parser._parse_user_defined_type
+    fn parse_user_defined_type(&mut self, name: &str) -> Res<NodeId> {
+        self.reach("_parse_user_defined_type");
+        let mut name = name.to_owned();
+        while self.match_(TokenType::DOT) {
+            let part = match self.advance_any(false) {
+                true => self.prev_text(),
+                false => "None".to_owned(),
+            };
+            name = format!("{name}.{part}");
+        }
+        self.data_type_from_str(&name, true)
+    }
+
+    // py: expressions/datatypes.py::DataType.from_str
+    pub(crate) fn data_type_from_str(&mut self, dtype: &str, udt: bool) -> Res<NodeId> {
+        if dtype.to_uppercase() == "UNKNOWN" {
+            return Ok(self.ast.data_type(DType::UNKNOWN));
+        }
+        let options = ParserOptions {
+            error_level: ErrorLevel::Ignore,
+            ..Default::default()
+        };
+        let (ast, statements) = match self.dialect.parse_into(Kind::DataType, dtype, options) {
+            Ok(parsed) => parsed,
+            Err(error) => return Err(error.into()),
+        };
+        match statements[..] {
+            [Some(only)] => Ok(self.ast.copy_from(&ast, only)),
+            [] | [None, ..] if udt => Ok(self.new_data_type([
+                ("this", DType::USERDEFINED.into()),
+                ("kind", dtype.to_owned().into()),
+            ])),
+            [] | [None, ..] => {
+                let message = format!("No expression was parsed from '{dtype}'");
+                Err(ParseError::with_errors(&message, Vec::new()).into())
+            }
+            _ => Err(not_ported("__init__.py::parse_one (several statements)")),
+        }
     }
 }
