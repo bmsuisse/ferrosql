@@ -22,6 +22,8 @@ hooks! { query;
     parse_table_parts_fast => parse_table_parts_fast_base(allow_keywords: bool) -> Res;
     parse_table_parts => parse_table_parts_base(schema: bool, is_db_reference: bool, wildcard: bool) -> Res;
     parse_table => parse_table_base(args: TableArgs) -> Res;
+    parse_table_sample => parse_table_sample_base(as_modifier: bool) -> Res;
+    pivot_column_names => pivot_column_names_base(aggregations: &[NodeId]) -> Res<Vec<String>>;
     parse_unnest => parse_unnest_base(with_alias: bool) -> Res;
     parse_where => parse_where_base(skip_where_token: bool) -> Res;
     parse_group => parse_group_base() -> Res;
@@ -1490,7 +1492,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table_sample
-    pub fn parse_table_sample(&mut self, as_modifier: bool) -> Res {
+    pub fn parse_table_sample_base(&mut self, as_modifier: bool) -> Res {
         self.reach("_parse_table_sample");
         if !self.match_(TokenType::TABLE_SAMPLE)
             && !(as_modifier && self.match_text_seq(&["USING", "SAMPLE"]))
@@ -1738,6 +1740,16 @@ impl Parser {
         Ok(Some(pivot))
     }
 
+    // py: parser.py::Parser._pivot_column_names
+    pub fn pivot_column_names_base(&mut self, aggregations: &[NodeId]) -> Res<Vec<String>> {
+        self.reach("_pivot_column_names");
+        Ok(aggregations
+            .iter()
+            .map(|&agg| self.ast.alias(agg).to_owned())
+            .filter(|alias| !alias.is_empty())
+            .collect())
+    }
+
     /// The output column names of a `PIVOT`: every combination of the `IN` values and aliases.
     fn set_pivot_columns(
         &mut self,
@@ -1745,12 +1757,7 @@ impl Parser {
         aggregations: &[NodeId],
         fields: &[NodeId],
     ) -> Res<()> {
-        self.reach("_pivot_column_names");
-        let names: Vec<String> = aggregations
-            .iter()
-            .map(|&agg| self.ast.alias(agg).to_owned())
-            .filter(|alias| !alias.is_empty())
-            .collect();
+        let names = self.pivot_column_names(aggregations)?;
         let prefixed = !names.is_empty() && self.flags.prefixed_pivot_columns;
 
         let mut all_fields = Vec::new();

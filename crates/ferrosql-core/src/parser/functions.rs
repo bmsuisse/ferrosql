@@ -751,12 +751,19 @@ impl Parser {
             && self.ast.is_any(part, &[Kind::Var, Kind::Literal])
         {
             let name = self.ast.name(part).to_uppercase();
-            if self
+            if let Some(entry) = self
                 .class
                 .entry(|flags| flags.extract_functions, name.as_str())
-                .is_some()
             {
-                return Err(not_ported("parser.py::Parser.EXTRACT_FUNCTIONS"));
+                let Entry::Ported(class) = entry else {
+                    return Err(not_ported("parser.py::Parser.EXTRACT_FUNCTIONS"));
+                };
+                let Some(build) = (crate::parsers::port(class).function)(&name) else {
+                    return Err(not_ported("parser.py::Parser.EXTRACT_FUNCTIONS"));
+                };
+                let value = build(self, expression.into_iter().collect())?;
+                let comments = self.ast.pop_comments(part);
+                return self.finish(value, comments).map(Some);
             }
         }
 
@@ -1006,7 +1013,7 @@ impl Parser {
 impl Parser {
     /// `self.FUNCTIONS[name](self._parse_distinct_args())`.
     // py: parser.py::parse_distinct_arg_functions
-    pub(super) fn parse_distinct_arg_function(&mut self) -> Res {
+    pub(crate) fn parse_distinct_arg_function(&mut self) -> Res {
         let name = self.token(self.index - 2).text.to_uppercase();
         let args = self.parse_distinct_args(0)?;
         Ok(match self.function_builder(&name)? {
@@ -1235,7 +1242,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_string_agg
-    pub(super) fn parse_string_agg(&mut self) -> Res {
+    pub(crate) fn parse_string_agg(&mut self) -> Res {
         self.reach("_parse_string_agg");
         let mut args = if self.match_(TokenType::DISTINCT) {
             let first = self.parse_disjunction()?;
@@ -1738,8 +1745,10 @@ impl Parser {
             return Ok(path);
         };
         let name = self.dialect.data.name;
-        if name == "duckdb" {
-            return Err(not_ported("dialects/duckdb.py::DuckDB.to_json_path"));
+        if name == "duckdb"
+            && let Some(path) = crate::parsers::duckdb::to_json_path(self, node)?
+        {
+            return Ok(Some(path));
         }
         let mut text = self.ast.name(node).to_owned();
         if self.ast.is_number(node) {

@@ -175,12 +175,12 @@ pub(crate) fn maybe_parse(ast: &mut Ast, sql: &str) -> Res {
 }
 
 /// `self.args[key]`, where Python raises `KeyError`.
-fn required(ast: &Ast, id: NodeId, key: &str) -> Res {
+pub(crate) fn required(ast: &Ast, id: NodeId, key: &str) -> Res {
     ast.child(id, key)
         .ok_or_else(|| SqlglotError::Value(format!("'{key}'")))
 }
 
-fn arg(ast: &Ast, id: NodeId, key: &str) -> Value {
+pub(crate) fn arg(ast: &Ast, id: NodeId, key: &str) -> Value {
     ast.get(id, key).clone()
 }
 
@@ -189,7 +189,7 @@ fn nth(args: &[NodeId], index: usize) -> Value {
     args.get(index).copied().into()
 }
 
-fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
+pub(crate) fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
     Ok(ast.cast(expression, &Value::DType(to), &[], true)?)
 }
 
@@ -228,7 +228,7 @@ fn column(ast: &mut Ast, name: &str) -> NodeId {
     node(ast, Kind::Column, this)
 }
 
-fn anonymous(ast: &mut Ast, name: &str, expressions: Value) -> NodeId {
+pub(crate) fn anonymous(ast: &mut Ast, name: &str, expressions: Value) -> NodeId {
     let args = [("this", name.into()), ("expressions", expressions)];
     ast.create(Kind::Anonymous, args)
 }
@@ -385,11 +385,8 @@ pub fn arrow_json_extract_sql(g: &mut Generator, id: NodeId, op: Option<&str>) -
         let cast = cast(&mut g.ast, this, DType::JSON)?;
         g.ast.replace(this, cast);
     }
-    let wrapped = [
-        Kind::JSONPathFilter,
-        Kind::JSONPathSlice,
-        Kind::JSONPathUnion,
-    ];
+    // py: dialects/dialect.py::WRAPPED_JSON_PATH_EXPRESSIONS
+    let wrapped = [Kind::Binary, Kind::Predicate, Kind::Not, Kind::Concat];
     if let Some(path) = g.ast.child(id, "expression")
         && g.ast.is_any(path, &wrapped)
     {

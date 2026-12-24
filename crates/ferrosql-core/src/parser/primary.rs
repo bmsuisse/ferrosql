@@ -628,7 +628,7 @@ impl Parser {
     }
 
     /// `COLUMN_OPERATORS[op_token](self, this, field)`.
-    fn parse_column_operator(
+    pub(super) fn parse_column_operator(
         &mut self,
         op: Entry<crate::dialects::ParserClass>,
         op_token: TokenType,

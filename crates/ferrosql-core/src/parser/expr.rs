@@ -906,12 +906,10 @@ impl Parser {
             } else if self.match_pair(TokenType::GT, TokenType::GT) {
                 let expression = self.parse_term(true)?;
                 this = self.binary(Kind::BitwiseRightShift, this, expression, Vec::new())?;
-            } else if self
-                .class
-                .entry(|flags| flags.json_operators, &token_type)
-                .is_some()
-            {
-                return Err(not_ported("parser.py::Parser.JSON_OPERATORS"));
+            } else if let Some(op) = self.class.entry(|flags| flags.json_operators, &token_type) {
+                self.advance();
+                let path = self.parse_term(true)?;
+                this = self.parse_column_operator(op, token_type, this, path)?;
             } else {
                 break;
             }
