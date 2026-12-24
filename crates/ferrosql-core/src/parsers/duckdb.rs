@@ -4,6 +4,7 @@ use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
 use crate::generator::{Generator, GeneratorOptions};
+use crate::helper::is_int;
 use crate::parser::query::TableArgs;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::TokenType;
@@ -784,13 +785,4 @@ pub(crate) fn to_json_path(p: &mut Parser, path: NodeId) -> Res<Option<NodeId>> 
     }
     // JSON pointers and `[#-i]` are not JSON paths
     Ok((text.starts_with('/') || text.contains("[#")).then_some(path))
-}
-
-/// `helper.is_int`: whether `int(text)` succeeds.
-fn is_int(text: &str) -> bool {
-    let digits = text.trim();
-    let digits = digits.strip_prefix(['+', '-']).unwrap_or(digits);
-    digits
-        .split('_')
-        .all(|group| !group.is_empty() && group.chars().all(|c| c.is_numeric()))
 }

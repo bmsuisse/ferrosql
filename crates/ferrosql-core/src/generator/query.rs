@@ -470,7 +470,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.join_sql
-    fn join_sql_base(&mut self, id: NodeId, join_op: Option<&str>) -> Sql {
+    pub fn join_sql_base(&mut self, id: NodeId, join_op: Option<&str>) -> Sql {
         self.reach("join_sql");
         if self.flag(id, "match_condition") && !self.flags.supports_match_condition {
             if self.flags.match_condition_in_on && !self.flag(id, "using") {
