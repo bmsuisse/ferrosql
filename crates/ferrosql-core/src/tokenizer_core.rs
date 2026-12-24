@@ -562,6 +562,7 @@ impl TokenizerCore {
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._add
+    #[recursive::recursive]
     fn _add(&mut self, token_type: TokenType, text: Option<String>) -> Result<(), TokenError> {
         self._prev_token_line = Some(self._line);
 

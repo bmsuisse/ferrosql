@@ -205,6 +205,7 @@ pub(super) fn zip_with(a: A, e: NodeId) -> Res<()> {
 }
 
 // py: typing/__init__.py::coerce_element_types
+#[recursive::recursive]
 fn coerce_element_types(a: A, type1: Ty, type2: Ty) -> Ty {
     let first = a.data_type(type1);
     let second = a.data_type(type2);

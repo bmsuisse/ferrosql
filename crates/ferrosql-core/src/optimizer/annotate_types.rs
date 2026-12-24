@@ -519,6 +519,7 @@ impl<'a> TypeAnnotator<'a> {
     }
 
     // py: optimizer/annotate_types.py::TypeAnnotator._get_scope_source_selects
+    #[recursive::recursive]
     fn get_scope_source_selects(&mut self, scope: ScopeId, source_name: &str) -> Res<Dict<Ty>> {
         let key = (scope, source_name.to_owned());
         if let Some(selects) = self.scope_source_selects.get(&key) {

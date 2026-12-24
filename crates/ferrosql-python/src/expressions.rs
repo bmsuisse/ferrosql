@@ -233,6 +233,7 @@ enum Input {
 
 impl Input {
     /// `ids` are the ids of the collected handles, in the arena the value goes into.
+    #[recursive::recursive]
     fn resolve(self, ids: &[NodeId]) -> Value {
         match self {
             Input::Value(value) => value,
@@ -246,6 +247,7 @@ impl Input {
 
 /// Converts exactly the types that sqlglot tells apart; anything else is kept as it is.
 /// Lists in `meta` are not converted: they must stay the caller's objects.
+#[recursive::recursive]
 fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> PyResult<Input> {
     let py = value.py();
     let scalar = |value| Ok(Input::Value(value));
@@ -299,6 +301,7 @@ enum Output {
     List(Vec<Output>),
 }
 
+#[recursive::recursive]
 fn output(tree: &mut Session, value: &Value) -> Output {
     match value {
         Value::Node(id) => Output::Node(tree.handle(*id)),
@@ -312,6 +315,7 @@ fn host_object(host: &Host) -> Option<&Py<PyAny>> {
     object.downcast_ref()
 }
 
+#[recursive::recursive]
 fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
         Output::Node(handle) => wrap(py, &handle)?.into_any(),

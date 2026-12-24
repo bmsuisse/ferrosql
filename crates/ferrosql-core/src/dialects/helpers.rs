@@ -240,6 +240,7 @@ fn array(ast: &mut Ast, items: &[NodeId]) -> NodeId {
 }
 
 /// `int(node.to_py())` where Python needs an integer literal.
+#[recursive::recursive]
 fn int_value(ast: &Ast, id: NodeId) -> Option<i64> {
     if ast.is(id, Kind::Neg) {
         let this = ast.child(id, "this")?;

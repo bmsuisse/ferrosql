@@ -24,6 +24,7 @@ fn serde_error(error: SerdeError) -> PyErr {
 }
 
 /// A value of `meta` or `v`. Nodes stored as values have no meaning outside their tree.
+#[recursive::recursive]
 fn plain<'py>(py: Python<'py>, value: &Value) -> PyResult<Object<'py>> {
     Ok(match value {
         Value::List(values) => {
@@ -34,6 +35,7 @@ fn plain<'py>(py: Python<'py>, value: &Value) -> PyResult<Object<'py>> {
     })
 }
 
+#[recursive::recursive]
 fn payload_dicts<'py>(py: Python<'py>, payloads: &[Payload]) -> PyResult<Bound<'py, PyList>> {
     let list = PyList::empty(py);
     for payload in payloads {
@@ -106,6 +108,7 @@ fn import_class(py: Python<'_>, name: &str) -> PyResult<()> {
     Ok(())
 }
 
+#[recursive::recursive]
 fn read_payload(dict: &Bound<'_, PyDict>) -> PyResult<Payload> {
     let py = dict.py();
     let index = dict.get_item("i")?.map(|i| i.extract()).transpose()?;
@@ -163,6 +166,7 @@ fn read_payload(dict: &Bound<'_, PyDict>) -> PyResult<Payload> {
     })
 }
 
+#[recursive::recursive]
 fn read_payloads(payloads: &Object<'_>) -> PyResult<Vec<Payload>> {
     let payloads = payloads.try_iter()?;
     payloads
@@ -349,6 +353,7 @@ fn is_iso_datetime(text: &str) -> bool {
 ///     >>> dict_depth({"a": {"b": {}}})
 ///     3
 #[pyfunction]
+#[recursive::recursive]
 fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
     let Ok(values) = d.getattr("values") else {
         return Ok(0);
@@ -397,6 +402,7 @@ fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
 ///     Non-iterable elements in `values`.
 #[pyfunction]
 fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
+    #[recursive::recursive]
     fn push<'py>(values: &Object<'py>, out: &Bound<'py, PyList>) -> PyResult<()> {
         for value in values.try_iter()? {
             let value = value?;

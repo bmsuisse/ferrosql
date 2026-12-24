@@ -234,6 +234,7 @@ pub(crate) fn unwrap_parens(
 
 /// Rewrites an expression to simplify it.
 // py: optimizer/simplify.py::simplify
+#[recursive::recursive]
 pub fn simplify(
     ast: &mut Ast,
     expression: NodeId,
@@ -628,6 +629,7 @@ fn cast_value(ast: &Ast, value: DateValue, to: Option<NodeId>) -> Option<Tempora
 }
 
 // py: optimizer/simplify.py::extract_date
+#[recursive::recursive]
 fn extract_date_for(ast: &Ast, cast: NodeId, for_comparison: bool) -> Option<Temporal> {
     let to = if ast.is(cast, Kind::Cast) {
         Some(ast.child(cast, "to")?)
@@ -1749,6 +1751,7 @@ impl<'a> Simplifier<'a> {
     }
 
     // py: optimizer/simplify.py::Simplifier._simplify_integer_cast
+    #[recursive::recursive]
     fn simplify_integer_cast(&self, ast: &Ast, expr: NodeId) -> Result<NodeId, Raise> {
         if !ast.is(expr, Kind::Cast) {
             return Ok(expr);

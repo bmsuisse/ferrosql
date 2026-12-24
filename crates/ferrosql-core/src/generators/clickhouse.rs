@@ -478,6 +478,7 @@ fn oncluster_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/clickhouse.py::ClickHouseGenerator._refresh_interval_sql
+#[recursive::recursive]
 fn refresh_interval_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is(id, Kind::Add) {
         let this = refresh_interval_sql(g, required(g, id, "this")?)?;

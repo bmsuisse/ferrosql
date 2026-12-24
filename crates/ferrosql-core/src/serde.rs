@@ -109,6 +109,7 @@ pub fn class_kind(name: &str) -> Result<(Kind, Option<&'static Subclass>), Serde
 }
 
 // py: sqlglot/serde.py::dump
+#[recursive::recursive]
 pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
     let root = Value::Node(expression);
     let mut payloads = Vec::new();
@@ -157,6 +158,7 @@ pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
 /// # Errors
 /// For payloads that `dump` cannot have written: what Python raises on, or has no `Value` here.
 // py: sqlglot/serde.py::load
+#[recursive::recursive]
 pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> {
     let mut payloads = payloads.into_iter();
     let Some(payload) = payloads.next() else {

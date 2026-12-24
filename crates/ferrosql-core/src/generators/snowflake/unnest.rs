@@ -273,6 +273,7 @@ pub(super) fn qualify_unnested_columns(ast: &mut Ast, expression: NodeId) -> Res
 }
 
 /// `find_all_in_scope(expression, exp.Column, include_udtfs=True)`.
+#[recursive::recursive]
 fn columns_with_udtfs(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     let mut found = Vec::new();
     for node in walk_in_scope(ast, expression) {

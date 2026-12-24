@@ -25,6 +25,7 @@ impl Ast {
     // py: expressions/array.py::Unnest.selects
     // py: expressions/functions.py::VectorSearch.selects
     /// Takes `&mut self`: a few classes build identifiers for their columns.
+    #[recursive::recursive]
     pub fn selects(&mut self, mut id: NodeId) -> Result<Vec<NodeId>, ExprError> {
         if self.is(id, Kind::SetOperation) {
             while self.is(id, Kind::SetOperation) {
@@ -98,6 +99,7 @@ impl Ast {
     // py: expressions/query.py::SetOperation.named_selects
     // py: expressions/query.py::Select.named_selects
     // py: expressions/ddl.py::DDL.named_selects
+    #[recursive::recursive]
     pub fn named_selects(&mut self, id: NodeId) -> Result<Vec<String>, ExprError> {
         if self.is(id, Kind::Select) {
             let mut selects = Vec::new();
@@ -373,6 +375,7 @@ impl Ast {
     // py: expressions/query.py::SetOperation.select
     // py: expressions/query.py::Subquery.select
     // py: expressions/query.py::Select.select
+    #[recursive::recursive]
     pub fn query_select(
         &mut self,
         id: NodeId,

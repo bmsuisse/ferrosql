@@ -1043,6 +1043,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_at_time_zone
+    #[recursive::recursive]
     pub fn parse_at_time_zone(&mut self, this: Option<NodeId>) -> Res {
         if !self.match_text_seq(&["AT", "TIME", "ZONE"]) {
             return Ok(this);

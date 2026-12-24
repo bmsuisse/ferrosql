@@ -307,7 +307,7 @@ impl Parser {
             match parsed {
                 Ok(parsed) if parsed.is_empty() => break,
                 Ok(parsed) => hints.extend(parsed),
-                Err(SqlglotError::Parse(_)) => {
+                Err(SqlglotError::Parse(error)) if !error.is_recursion() => {
                     fallback = true;
                     break;
                 }
@@ -1242,6 +1242,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table
+    #[recursive::recursive]
     pub fn parse_table_base(&mut self, args: TableArgs) -> Res {
         self.reach("_parse_table");
         let TableArgs {
@@ -2048,6 +2049,7 @@ impl Parser {
     }
 
     // py: parser.py::_unpivot_target
+    #[recursive::recursive]
     fn unpivot_target(&mut self, node: NodeId) -> NodeId {
         if self.ast.is(node, Kind::Column) && self.ast.text(node, "table").is_empty() {
             return self.ast.child(node, "this").unwrap_or(node);
@@ -2215,6 +2217,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_grouping_sets
+    #[recursive::recursive]
     pub fn parse_grouping_sets(&mut self) -> Res {
         if !self.match_(TokenType::GROUPING_SETS) {
             return Ok(None);

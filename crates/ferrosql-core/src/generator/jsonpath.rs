@@ -111,6 +111,7 @@ impl Generator {
 
     /// `json_path_part(expression)` for any argument value.
     // py: generator.py::Generator.json_path_part
+    #[recursive::recursive]
     pub(crate) fn json_path_value(&mut self, value: &Value) -> Sql {
         Ok(match value {
             Value::Node(id) => {

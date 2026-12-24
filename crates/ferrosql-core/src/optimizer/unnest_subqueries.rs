@@ -1070,6 +1070,7 @@ fn is_post_aggregation(ast: &Ast, expression: NodeId, select: NodeId) -> bool {
 }
 
 // py: optimizer/unnest_subqueries.py::_is_supported_scalar_aggregate
+#[recursive::recursive]
 fn is_supported_scalar_aggregate(ast: &Ast, expression: NodeId) -> bool {
     let expression = ast.unnest(expression);
     if ast.is_any(expression, &SCALAR_AGGREGATES) {

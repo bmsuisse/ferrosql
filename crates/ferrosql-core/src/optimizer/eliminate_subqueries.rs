@@ -41,6 +41,7 @@ impl ExistingCtes {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 // py: optimizer/eliminate_subqueries.py::eliminate_subqueries
+#[recursive::recursive]
 pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     // It's possible to have subqueries at the root, e.g. (SELECT * FROM x) LIMIT 1
     if ast.is(expression, Kind::Subquery) {

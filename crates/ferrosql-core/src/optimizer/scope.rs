@@ -367,6 +367,7 @@ impl Scopes {
     }
 
     // py: optimizer/scope.py::Scope.external_columns
+    #[recursive::recursive]
     pub fn external_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
         if let Some(found) = &self[id].external_columns {
             return Ok(found.clone());
@@ -491,6 +492,7 @@ impl Scopes {
     }
 
     // py: optimizer/scope.py::_traverse_scope
+    #[recursive::recursive]
     fn traverse_from(&mut self, ast: &mut Ast, id: ScopeId, out: &mut Vec<ScopeId>) -> Res<()> {
         let expression = self[id].expression;
         if ast.is(expression, Kind::Select) {
@@ -582,6 +584,7 @@ impl Scopes {
     }
 
     /// Traverses a child and returns the scope Python's loop variable ends up with.
+    #[recursive::recursive]
     fn traverse_child(
         &mut self,
         ast: &mut Ast,
@@ -1158,6 +1161,7 @@ pub fn walk_in_scope_pruned(
 
 /// `walk_in_scope(expression, prune, include_udtfs)`.
 // py: optimizer/scope.py::walk_in_scope
+#[recursive::recursive]
 pub(crate) fn walk_scope(
     ast: &Ast,
     expression: NodeId,

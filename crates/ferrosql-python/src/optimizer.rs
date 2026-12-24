@@ -78,6 +78,7 @@ fn rule<'py>(
 }
 
 /// One value of a schema dict; data type nodes are copied into `types`.
+#[recursive::recursive]
 fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
     if let Ok(entries) = value.cast::<PyDict>() {
         let entries = entries
@@ -106,6 +107,7 @@ fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
     Ok(Mapping::Other)
 }
 
+#[recursive::recursive]
 fn mapping_object<'py>(py: Python<'py>, value: &Mapping, types: &Ast) -> PyResult<Object<'py>> {
     Ok(match value {
         Mapping::Dict(entries) => {
@@ -389,6 +391,7 @@ impl PySchema {
     }
 
     #[getter]
+    #[recursive::recursive]
     fn mapping<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
         let schema = self.0.borrow();
         mapping_object(py, &schema.mapping, &schema.types)

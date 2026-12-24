@@ -120,6 +120,7 @@ impl Parser<'_> {
     }
 
     // py: jsonpath.py::parse._parse_slice
+    #[recursive::recursive]
     fn slice_(&mut self) -> Result<Value, JsonPathError> {
         let start = self.literal()?;
         let mut rest = [Value::None, Value::None];
@@ -137,6 +138,7 @@ impl Parser<'_> {
     }
 
     // py: jsonpath.py::parse._parse_bracket
+    #[recursive::recursive]
     fn bracket(&mut self) -> Result<NodeId, JsonPathError> {
         let literal = self.slice_()?;
         if literal == Value::Bool(false) {

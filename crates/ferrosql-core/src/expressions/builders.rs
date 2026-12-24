@@ -735,6 +735,7 @@ impl Ast {
     /// # Errors
     /// A table without parts, or a source that is no query.
     // py: expressions/builders.py::expand
+    #[recursive::recursive]
     pub fn expand(
         &mut self,
         expression: NodeId,
@@ -762,6 +763,7 @@ impl Ast {
         }
     }
 
+    #[recursive::recursive]
     fn expand_table(
         &mut self,
         node: NodeId,

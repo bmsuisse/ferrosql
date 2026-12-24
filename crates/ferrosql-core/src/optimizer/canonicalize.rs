@@ -354,6 +354,7 @@ fn replace_cast(ast: &mut Ast, node: NodeId, to: DType) -> Result<NodeId, Sqlglo
 
 /// Turns an integer predicate into `x <> 0`, as Presto needs.
 // py: optimizer/canonicalize.py::_replace_int_predicate
+#[recursive::recursive]
 fn replace_int_predicate(ast: &mut Ast, expression: NodeId) {
     if ast.is(expression, Kind::Coalesce) {
         let children: Vec<_> = ast.iter_expressions(expression).collect();

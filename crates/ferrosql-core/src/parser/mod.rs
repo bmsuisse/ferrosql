@@ -550,7 +550,7 @@ impl Parser {
         let error_level = self.options.error_level;
         self.options.error_level = ErrorLevel::Immediate;
         let result = match parse(self) {
-            Err(SqlglotError::Parse(_)) => Ok(T::default()),
+            Err(SqlglotError::Parse(error)) if !error.is_recursion() => Ok(T::default()),
             result => result,
         };
         if retreat || !result.as_ref().is_ok_and(&ok) {
@@ -597,6 +597,7 @@ impl Parser {
     }
 
     /// Guards the recursive productions.
+    #[recursive::recursive]
     pub(crate) fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         if self.depth >= MAX_DEPTH {
             return Err(self.recursion_error());

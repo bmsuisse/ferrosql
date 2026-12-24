@@ -62,6 +62,7 @@ pub struct Host {
 }
 
 impl PartialEq for Host {
+    #[recursive::recursive]
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)
     }

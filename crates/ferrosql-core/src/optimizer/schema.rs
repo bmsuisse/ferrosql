@@ -64,6 +64,7 @@ impl Mapping {
     }
 
     // py: helper.py::dict_depth
+    #[recursive::recursive]
     fn depth(&self) -> usize {
         match self {
             Mapping::Dict(entries) => 1 + entries.first().map_or(0, |(_, value)| value.depth()),
@@ -72,6 +73,7 @@ impl Mapping {
     }
 
     // py: schema.py::nested_set
+    #[recursive::recursive]
     fn set(&mut self, keys: &[String], value: Mapping) {
         let Some((first, rest)) = keys.split_first() else {
             return;
@@ -108,6 +110,7 @@ pub fn column_mapping(columns: &str) -> Res<Vec<(String, Mapping)>> {
 }
 
 // py: schema.py::flatten_schema
+#[recursive::recursive]
 fn flatten_schema(schema: &Mapping, depth: usize, keys: &[String], out: &mut Vec<Vec<String>>) {
     for (key, value) in schema.entries() {
         let mut path = keys.to_vec();
@@ -407,6 +410,7 @@ impl MappingSchema {
     }
 
     // py: schema.py::MappingSchema.depth
+    #[recursive::recursive]
     pub fn depth(&mut self) -> usize {
         if !self.is_empty() && self.depth == 0 {
             self.depth = self.mapping.depth().saturating_sub(1);

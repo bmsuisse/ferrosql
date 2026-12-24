@@ -98,6 +98,7 @@ fn wrap_added_columns(ast: &mut Ast, root: NodeId) {
 }
 
 // py: generators/athena.py::AthenaGenerator.generate
+#[recursive::recursive]
 pub(crate) fn generate(g: &mut Generator, root: NodeId) -> Sql {
     let hive = generate_as_hive(&g.ast, root);
     let (name, class) = match hive {

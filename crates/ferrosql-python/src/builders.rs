@@ -286,6 +286,7 @@ pub fn parse_type<'py>(
 }
 
 // py: expressions/core.py::convert
+#[recursive::recursive]
 fn convert_value<'py>(value: &Object<'py>, copy: bool) -> Built<'py> {
     let py = value.py();
     let leaf = |found: Convert| build(py, &[], |ast, _| Ok(ast.convert(&found, false)));

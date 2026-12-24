@@ -99,6 +99,9 @@ dependencies = [
 [[package]]
 name = "ferrosql-core"
 version = "0.0.1"
+dependencies = [
+ "recursive",
+]
 
 [[package]]
 name = "ferrosql-core-python"
@@ -131,6 +134,7 @@ dependencies = [
  "ferrosql-core",
  "pyo3",
  "pyo3-build-config",
+ "recursive",
 ]
 
 [[package]]

@@ -49,6 +49,7 @@ fn clock(value: &Bound<'_, PyAny>) -> PyResult<Clock> {
 }
 
 /// A Python object as the value a query works with.
+#[recursive::recursive]
 fn to_value(object: &Bound<'_, PyAny>) -> PyResult<Value> {
     let py = object.py();
     if object.is_none() {
@@ -145,6 +146,7 @@ fn clock_parts(clock: Clock) -> (i64, i64, i64, i64) {
     )
 }
 
+#[recursive::recursive]
 fn to_object<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
     let datetime = || py.import("datetime");
     let all = |items: &[Value]| -> PyResult<Vec<Bound<'py, PyAny>>> {
@@ -411,6 +413,7 @@ impl PyTable {
 }
 
 /// The `tables=` argument: `Table`s, lists of dicts, or dicts of those.
+#[recursive::recursive]
 fn data(tables: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Data)>> {
     tables
         .iter()
@@ -434,6 +437,7 @@ fn data(tables: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Data)>> {
 }
 
 /// The `schema=` dict; a data type node is written as its SQL.
+#[recursive::recursive]
 fn schema(
     entries: &Bound<'_, PyDict>,
     dialect: Option<&Bound<'_, PyAny>>,

@@ -10,6 +10,7 @@ impl Ast {
     }
 
     // py: expressions/core.py::_to_s (without `verbose`)
+    #[recursive::recursive]
     fn to_s(&self, value: &Value, level: usize, repr_str: bool) -> String {
         let mut indent = format!("\n{}", "  ".repeat(level + 1));
         let text = match value {

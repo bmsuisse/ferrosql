@@ -63,6 +63,7 @@ pub enum PyErrorKind {
 pub type Result<T = Value, E = PyError> = std::result::Result<T, E>;
 
 impl fmt::Display for PyError {
+    #[recursive::recursive]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
@@ -131,6 +132,7 @@ impl<T: Into<Value>> From<Option<T>> for Value {
 
 /// `a == b`.
 impl PartialEq for Value {
+    #[recursive::recursive]
     fn eq(&self, other: &Self) -> bool {
         use Value::*;
         match (self, other) {
@@ -234,6 +236,7 @@ impl Value {
     }
 
     /// How two values are ordered; `None` for NaN.
+    #[recursive::recursive]
     pub(crate) fn compare(&self, op: &str, other: &Self) -> Result<Option<Ordering>> {
         use Value::*;
         Ok(match (self, other) {
@@ -354,6 +357,7 @@ fn joined(f: &mut fmt::Formatter<'_>, items: &[Value]) -> fmt::Result {
 
 /// `str(value)`.
 impl fmt::Display for Value {
+    #[recursive::recursive]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::None => f.write_str("None"),
@@ -727,6 +731,7 @@ pub(crate) fn slice_items<T: Clone>(
 // Hashing
 
 /// `hash(value)` where CPython's is the same in every process.
+#[recursive::recursive]
 fn py_hash(value: &Value) -> Option<u64> {
     const MODULUS: i128 = (1 << 61) - 1;
     let int = |v: i128| {
@@ -755,6 +760,7 @@ fn py_hash(value: &Value) -> Option<u64> {
 }
 
 /// Fails where Python cannot put `value` in a set or use it as a key.
+#[recursive::recursive]
 pub(crate) fn hashable(value: &Value) -> Result<()> {
     match value {
         Value::List(_) | Value::Set(_) | Value::Dict(_) => Err(type_error(format!(
