@@ -325,6 +325,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ParseJSON => Generator::parsejson_sql,
         Kind::Rand => Generator::rand_sql,
         Kind::Pad => Generator::pad_sql,
+        Kind::Convert => Generator::convert_sql,
         Kind::ConvertTimezone => Generator::converttimezone_sql,
         Kind::JSON => Generator::json_sql,
         Kind::JSONValue => Generator::jsonvalue_sql,

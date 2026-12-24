@@ -3,6 +3,7 @@
 
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{DType, Kind, NodeId, Value};
+use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
@@ -2416,6 +2417,76 @@ impl Generator {
         }
         let args = ["this", "expression"].map(|key| self.arg(id, key));
         self.func("ARRAY_SORT", &args)
+    }
+
+    // py: generator.py::Generator.convert_sql
+    pub fn convert_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("convert_sql");
+        let [to, value, style] =
+            ["this", "expression", "style"].map(|key| self.ast.child(id, key));
+        let (Some(mut to), Some(value)) = (to, value) else {
+            return Ok(String::new());
+        };
+        let safe = self.ast.get(id, "safe").clone();
+        let strict = self.flag(id, "strict");
+
+        let dtype = self.ast.this(to).as_dtype();
+        let text = matches!(
+            dtype,
+            Some(DType::NVARCHAR | DType::VARCHAR | DType::CHAR | DType::NCHAR)
+        );
+        if text && self.ast.expressions(to).is_empty() {
+            let length = self.ast.literal_number("30");
+            to = self.ast.create(
+                Kind::DataType,
+                [
+                    ("this", self.ast.this(to).clone()),
+                    ("expressions", vec![length].into()),
+                    ("nested", false.into()),
+                ],
+            );
+        }
+
+        let cast = if strict { Kind::Cast } else { Kind::TryCast };
+        let mut transformed = None;
+        if let Some(style) =
+            style.filter(|&style| self.ast.is(style, Kind::Literal) && self.ast.is_int(style))
+        {
+            let name = self.ast.name(style).to_string();
+            let mapping = Dialect::get_or_raise("tsql")?.convert_format_mapping;
+            let format = mapping
+                .and_then(|mapping| mapping.iter().find(|(key, _)| *key == name))
+                .map(|&(_, format)| format);
+            if format.is_none() {
+                self.unsupported(&format!("Unsupported T-SQL 'style' value: {name}"))?;
+            }
+            let format = self.ast.literal_string(format.unwrap_or("None"));
+            let formatted = |g: &mut Generator, kind| {
+                g.ast
+                    .create(kind, [("this", value.into()), ("format", format.into())])
+            };
+            transformed = match dtype {
+                Some(DType::DATE) => Some(formatted(self, Kind::StrToDate)),
+                Some(DType::DATETIME | DType::DATETIME2) => Some(formatted(self, Kind::StrToTime)),
+                _ if text => {
+                    let this = formatted(self, Kind::TimeToStr);
+                    Some(self.ast.create(
+                        cast,
+                        [("this", this.into()), ("to", to.into()), ("safe", safe.clone())],
+                    ))
+                }
+                Some(DType::TEXT) => Some(formatted(self, Kind::TimeToStr)),
+                _ => None,
+            };
+        }
+        let transformed = match transformed {
+            Some(node) => node,
+            None => self.ast.create(
+                cast,
+                [("this", value.into()), ("to", to.into()), ("safe", safe)],
+            ),
+        };
+        self.sql(transformed)
     }
 
     // py: generator.py::Generator.variance_sql
