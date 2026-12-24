@@ -8,12 +8,12 @@ use ferrosql_core::dialects::{Dialect, Identify};
 use ferrosql_core::errors::{ParseError as CoreParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
-use ferrosql_core::parser::ParserOptions;
+use ferrosql_core::parser::{ParserOptions, class_repr};
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple, PyType};
 
-use crate::errors::{self, ErrorLevel, ParseError, to_py};
+use crate::errors::{self, ParseError, level, to_py};
 use crate::expressions::overrides;
 use crate::expressions::wrap_roots;
 
@@ -39,12 +39,8 @@ pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
     Ok(found)
 }
 
-fn to_py_attached(error: &SqlglotError) -> PyErr {
+pub fn to_py_attached(error: &SqlglotError) -> PyErr {
     Python::attach(|py| to_py(py, error))
-}
-
-fn level(value: &Bound<'_, PyAny>) -> PyResult<ferrosql_core::errors::ErrorLevel> {
-    Ok(value.extract::<ErrorLevel>()?.into())
 }
 
 fn unexpected(key: &str) -> PyErr {
@@ -52,7 +48,7 @@ fn unexpected(key: &str) -> PyErr {
 }
 
 /// The keyword arguments of `Parser.__init__`.
-fn parser_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ParserOptions> {
+pub fn parser_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ParserOptions> {
     let mut options = ParserOptions::default();
     for (key, value) in kwargs.into_iter().flatten() {
         let key: String = key.extract()?;
@@ -72,8 +68,15 @@ fn parser_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ParserOptions>
 }
 
 /// The keyword arguments of `Generator.__init__`.
-pub fn generator_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<GeneratorOptions> {
-    let mut options = GeneratorOptions::default();
+pub fn generator_options(
+    py: Python<'_>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<GeneratorOptions> {
+    // `sqlglot.pretty`, unless the call says otherwise
+    let mut options = GeneratorOptions {
+        pretty: py.import("ferrosql")?.getattr("pretty")?.is_truthy()?,
+        ..GeneratorOptions::default()
+    };
     for (key, value) in kwargs.into_iter().flatten() {
         let key: String = key.extract()?;
         if value.is_none() {
@@ -174,13 +177,21 @@ fn parsed_into_any(
     options: ParserOptions,
 ) -> PyResult<Result<Parsed, SqlglotError>> {
     let mut errors = Vec::new();
+    let mut names = Vec::new();
     for class in into.try_iter()? {
-        match dialect.parse_into(kind_of(&class?)?, sql, options) {
-            Err(SqlglotError::Parse(error)) => errors.extend(error.errors),
+        let kind = kind_of(&class?)?;
+        names.push(class_repr(kind));
+        match dialect.parse_into(kind, sql, options) {
+            Err(SqlglotError::Parse(error)) if !error.is_recursion() => errors.extend(error.errors),
             found => return Ok(found),
         }
     }
-    let message = format!("Failed to parse '{sql}' into {}", into.str()?);
+    let names = names.join(", ");
+    let names = match into.cast::<PyTuple>().is_ok() {
+        true => format!("({names})"),
+        false => format!("[{names}]"),
+    };
+    let message = format!("Failed to parse '{sql}' into {names}");
     let error = CoreParseError::with_errors(&message, errors);
     Ok(Err(SqlglotError::Parse(error)))
 }
@@ -275,7 +286,7 @@ fn transpile(
     read: Option<&Bound<'_, PyAny>>,
     write: Option<&Bound<'_, PyAny>>,
     identity: bool,
-    error_level: Option<ErrorLevel>,
+    error_level: Option<&Bound<'_, PyAny>>,
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
     let write = match identity {
@@ -283,14 +294,17 @@ fn transpile(
         false => write,
     };
     let parser = ParserOptions {
-        error_level: error_level.map_or(ParserOptions::default().error_level, Into::into),
+        error_level: match error_level {
+            Some(found) => level(found)?,
+            None => ParserOptions::default().error_level,
+        },
         ..ParserOptions::default()
     };
     let found = resolve(read)?.parse(sql, parser);
     emit_logs(py)?;
     let (mut ast, statements) = found.map_err(|error| to_py(py, &error))?;
     let write = resolve(write)?;
-    let options = generator_options(opts)?;
+    let options = generator_options(py, opts)?;
     let sqls: Result<_, _> = statements
         .into_iter()
         .map(|statement| match statement {
@@ -348,6 +362,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transpile, module)?)?;
     module.add_function(wrap_pyfunction!(_dialects, module)?)?;
     module.add_function(wrap_pyfunction!(_settings, module)?)?;
+    module.add("pretty", false)?;
     install_loggers(module)?;
     install_dialects(module)
 }

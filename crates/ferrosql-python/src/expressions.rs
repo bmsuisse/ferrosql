@@ -13,8 +13,11 @@ use ferrosql_core::ast::{
     Ast, ChildCursor, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass,
     UnexpectedKeyword, Value,
 };
+use ferrosql_core::dialects::Dialect;
+use ferrosql_core::errors::{ErrorLevel, SqlglotError};
 use ferrosql_core::expressions::{ExprError, PyScalar};
 use ferrosql_core::helper;
+use ferrosql_core::parser::Parser;
 use pyo3::exceptions::{
     PyAssertionError, PyKeyError, PyNotImplementedError, PyRecursionError, PyRuntimeError,
     PyTypeError, PyValueError,
@@ -25,7 +28,7 @@ use pyo3::types::{
     PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
 };
 
-use crate::api::{emit_logs, generator_options, resolve};
+use crate::api::{emit_logs, generator_options, parser_options, resolve, to_py_attached};
 
 #[path = "builders.rs"]
 mod builders;
@@ -674,7 +677,7 @@ impl Node {
         // The generator always works on a copy of the tree
         let _ = copy;
         let dialect = resolve(dialect)?;
-        let options = generator_options(opts)?;
+        let options = generator_options(slf.py(), opts)?;
         // An override runs Python, so then the generator gets a copy outside the lock
         let sql = match dialect.user.is_some() {
             true => {
@@ -1141,6 +1144,39 @@ enum Filter {
     Flatten { class: Py<PyType>, unnest: bool },
 }
 
+/// `Parser.validate_expression`: the errors it collects, as `ParseError`s.
+#[pyfunction]
+#[pyo3(signature = (instance, dialect, **opts))]
+fn _validate(
+    instance: &Bound<'_, Node>,
+    dialect: &str,
+    opts: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Vec<PyErr>> {
+    let options = parser_options(opts)?;
+    let dialect = Dialect::get_or_raise(dialect).map_err(|error| to_py_attached(&error))?;
+    let mut parser = Parser::new(dialect, options).map_err(|error| to_py_attached(&error))?;
+    let ignored = options.error_level == ErrorLevel::Ignore;
+    let testing = instance
+        .py()
+        .import("ferrosql.expressions")?
+        .getattr("UNITTEST")?
+        .is_truthy()?;
+    let root = read(instance, |ast, id| {
+        if testing && !ignored {
+            ast.check_args(id)?;
+        }
+        Ok(parser.ast.copy_from(ast, id))
+    })?
+    .map_err(|error: UnexpectedKeyword| PyTypeError::new_err(error.to_string()))?;
+    parser
+        .validate_expression(root, None)
+        .map_err(|error| to_py_attached(&error))?;
+    let errors = parser.errors().iter().cloned();
+    Ok(errors
+        .map(|error| to_py_attached(&SqlglotError::Parse(error)))
+        .collect())
+}
+
 /// sqlglot's `bfs` and `dfs` generators: a node's children are read when the next one is asked for.
 /// The live generator of `iter_expressions`.
 #[pyclass(module = "ferrosql.expressions")]
@@ -1376,6 +1412,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "ferrosql.expressions")?;
     module.add_class::<Node>()?;
+    module.add_function(wrap_pyfunction!(_validate, &module)?)?;
     module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
     module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;

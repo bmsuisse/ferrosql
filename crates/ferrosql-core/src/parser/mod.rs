@@ -54,6 +54,17 @@ pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
 /// Beyond this nesting sqlglot hits Python's recursion limit and Rust would overflow its stack.
 const MAX_DEPTH: usize = 200;
 
+const RECURSION: &str = "Maximum recursion depth exceeded while parsing";
+
+/// `repr` of the Python class of a node.
+pub fn class_repr(kind: Kind) -> String {
+    let info = kind.info();
+    format!(
+        "<class 'sqlglot.expressions.{}.{}'>",
+        info.module, info.name
+    )
+}
+
 /// The keyword arguments of `Parser.__init__`.
 #[derive(Clone, Copy, Debug)]
 pub struct ParserOptions {
@@ -85,6 +96,17 @@ pub struct ParserHooks {
     pub primary: primary::Hooks,
     pub functions: functions::Hooks,
     pub types: types::Hooks,
+}
+
+impl ParseError {
+    /// Whether Python's `__cause__` is a `RecursionError`.
+    pub fn is_recursion(&self) -> bool {
+        let first = self
+            .errors
+            .first()
+            .and_then(|error| error.description.as_deref());
+        first == Some(RECURSION)
+    }
 }
 
 impl ParserHooks {
@@ -471,6 +493,11 @@ impl Parser {
         }
     }
 
+    /// The errors collected so far, as `Parser.errors`.
+    pub fn errors(&self) -> &[ParseError] {
+        &self.errors
+    }
+
     // py: parser.py::Parser.validate_expression
     pub fn validate_expression(&mut self, id: NodeId, args_len: Option<usize>) -> Res<NodeId> {
         if self.options.max_nodes > -1 {
@@ -552,12 +579,18 @@ impl Parser {
     /// Guards the recursive productions.
     pub(crate) fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         if self.depth >= MAX_DEPTH {
-            return Err(self.make_error("Maximum recursion depth exceeded while parsing", None));
+            return Err(self.recursion_error());
         }
         self.depth += 1;
         let result = parse(self);
         self.depth -= 1;
         result
+    }
+
+    /// What sqlglot raises for Python's `RecursionError`.
+    // py: parser.py::Parser._parse
+    pub fn recursion_error(&mut self) -> SqlglotError {
+        self.make_error(RECURSION, None)
     }
 
     /// `cls.TABLE.get(key)` of a table of `(self)` parsers.
@@ -604,19 +637,17 @@ impl Parser {
                 kind.info().name
             )));
         };
-        let name = format!(
-            "<class 'sqlglot.expressions.{}.{}'>",
-            kind.info().module,
-            kind.info().name
-        );
         match self.run(parse, raw_tokens, sql) {
             Err(SqlglotError::Parse(mut error)) => {
                 if let Some(first) = error.errors.first_mut() {
                     first.into_expression = Some(kind.info().name.to_owned());
                 }
+                if error.is_recursion() {
+                    return Err(SqlglotError::Parse(error));
+                }
                 let errors = merge_errors(std::slice::from_ref(&error));
                 Err(SqlglotError::Parse(ParseError::with_errors(
-                    &format!("Failed to parse '{sql}' into {name}"),
+                    &format!("Failed to parse '{sql}' into {}", class_repr(kind)),
                     errors.into_iter().cloned().collect(),
                 )))
             }

@@ -130,6 +130,21 @@ for _value in list(vars(ferrosql.dialects).values()):
         _module(f"dialects.{_value.name}", **{_value.__name__: _value}, **_constants)
 
 
+class _Root(types.ModuleType):
+    """`sqlglot.pretty` is the setting the core reads, which tests patch."""
+
+    pretty = property(
+        lambda self: ferrosql.pretty,
+        lambda self, value: setattr(ferrosql, "pretty", value),
+        lambda self: setattr(ferrosql, "pretty", False),
+    )
+
+
+sys.modules[__name__].__class__ = _Root
+
+MappingSchema = ferrosql.schema.MappingSchema
+
+
 def tokenize(sql, read=None, dialect=None):
     return Dialect.get_or_raise(read or dialect).tokenize(sql)
 

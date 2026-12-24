@@ -54,6 +54,14 @@ class Parser(metaclass=_Class):
     # Only what users add: the core has sqlglot's own entries
     FUNCTIONS: dict = {}
 
+    def __init__(self, **opts):
+        self._opts, self.errors = opts, []
+
+    def expression(self, instance, token=None, comments=None):
+        """Validates a node; `errors` collects what the error level does not raise."""
+        self.errors.extend(expressions._validate(instance, self._spec, **self._opts))
+        return instance
+
 
 class _GeneratorClass(_Class, type(expressions._Generator)):
     pass
