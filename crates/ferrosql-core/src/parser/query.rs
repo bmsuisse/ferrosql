@@ -13,6 +13,8 @@ use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { query;
+    parse_hint_function_call => parse_hint_function_call_base() -> Res;
+    parse_connect_with_prior => parse_connect_with_prior_base() -> Res;
     parse_value => parse_value_base(values: bool) -> Res;
     parse_lateral => parse_lateral_base() -> Res;
     parse_partition => parse_partition_base() -> Res;
@@ -308,7 +310,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_hint_function_call
-    fn parse_hint_function_call(&mut self) -> Res {
+    pub(crate) fn parse_hint_function_call_base(&mut self) -> Res {
         self.reach("_parse_hint_function_call");
         self.parse_function_default()
     }
@@ -2140,7 +2142,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_connect_with_prior
-    fn parse_connect_with_prior(&mut self) -> Res {
+    pub(crate) fn parse_connect_with_prior_base(&mut self) -> Res {
         self.reach("_parse_connect_with_prior");
         let previous = std::mem::replace(&mut self.prior_is_function, true);
         let connect = self.parse_disjunction();
