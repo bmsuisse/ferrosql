@@ -2,8 +2,8 @@
 
 Usage: PYTHONHASHSEED=0 python3 tools/gen_executor_cases.py SQLGLOT_CHECKOUT conformance
 
-With `PORTED_RULES=1`, `execute` optimizes with only the rules the port has, which tells a
-difference in the executor from a missing rule. Needs duckdb, numpy and pandas, which tests/test_executor.py imports. Writes
+Needs duckdb, numpy
+and pandas, which tests/test_executor.py imports. Writes
 `executor.jsonl` (the calls of the tests and extra edge cases) and, for the TPC-H and TPC-DS
 queries, `executor_tpc.jsonl`, too large to commit. The checkout is only read.
 """
@@ -11,12 +11,10 @@ queries, `executor_tpc.jsonl`, too large to commit. The checkout is only read.
 import ast
 import csv
 import datetime
-import functools
 import gzip
 import hashlib
 import json
 import math
-import os
 import random
 import sys
 import unittest
@@ -30,15 +28,10 @@ sys.path.insert(0, str(ROOT))
 
 from sqlglot import exp, parse_one  # noqa: E402
 import sqlglot.executor as executor  # noqa: E402
-from sqlglot.optimizer.optimizer import RULES  # noqa: E402
 from sqlglot.executor import env  # noqa: E402
 from sqlglot.executor.table import Table  # noqa: E402
 
 real = executor.execute
-if os.environ.get("PORTED_RULES"):
-    names = "qualify normalize optimize_joins quote_identifiers annotate_types canonicalize simplify"
-    rules = tuple(r for r in RULES if r.__name__ in names.split())
-    executor.optimize = functools.partial(executor.optimize, rules=rules)
 cases = {}
 current = "extra"
 
@@ -152,7 +145,7 @@ suite = unittest.TestSuite(test_executor.TestExecutor(n) for n in names)
 with mock.patch.object(test_executor.TestExecutor, "setUpClass", classmethod(lambda cls: None)):
     with mock.patch.object(test_executor.TestExecutor, "tearDownClass", classmethod(lambda cls: None)):
         run = unittest.TextTestRunner(resultclass=Result, verbosity=0).run(suite)
-assert run.wasSuccessful() or os.environ.get("PORTED_RULES")
+assert run.wasSuccessful()
 
 # ---- edge cases -----------------------------------------------------------------------------
 current = "extra.edge"
@@ -295,8 +288,7 @@ for kind, schema, folder in (("tpch", TPCH_SCHEMA, "tpc-h"), ("tpcds", TPCDS_SCH
     shared[kind] = encode_tables(tables)
     current = f"tests.test_executor.TestExecutor.test_execute_{kind}"
     for i, (meta, sql, _) in enumerate(load_sql_fixture_pairs(f"optimizer/{folder}/{folder}.sql")):
-        # without pushdown_predicates the comma joins of TPC are cross joins, which never end
-        if not meta.get("execute") or os.environ.get("PORTED_RULES"):
+        if not meta.get("execute"):
             continue
         used = {t.name for t in parse_one(sql).find_all(exp.Table)}
         try:

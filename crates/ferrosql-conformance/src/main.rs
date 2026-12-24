@@ -125,13 +125,14 @@ fn cli() -> Result<bool, Error> {
     Ok(true)
 }
 
-/// The `execute` cases, when recorded; the TPC ones are too large to commit.
+/// The `execute` cases. `FERROSQL_TPC=1` adds the TPC ones, which are recorded locally, too large
+/// to commit and too slow for a debug build.
 fn load_executor(cases: &mut Vec<Case>) -> Result<(), Error> {
-    for name in ["executor.jsonl", "executor_tpc.jsonl"] {
-        let path = Path::new(CONFORMANCE).join(name);
-        if path.exists() {
-            cases.extend(ferrosql_conformance::load(&path)?);
-        }
+    let tpc = std::env::var_os("FERROSQL_TPC").map(|_| "executor_tpc.jsonl");
+    for name in ["executor.jsonl"].into_iter().chain(tpc) {
+        cases.extend(ferrosql_conformance::load(
+            &Path::new(CONFORMANCE).join(name),
+        )?);
     }
     Ok(())
 }
