@@ -13,7 +13,7 @@ use ferrosql_core::ast::{
     Ast, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass, UnexpectedKeyword,
     Value,
 };
-use ferrosql_core::expressions::ExprError;
+use ferrosql_core::expressions::{ExprError, PyScalar};
 use ferrosql_core::helper;
 use pyo3::exceptions::{
     PyAssertionError, PyKeyError, PyNotImplementedError, PyRecursionError, PyRuntimeError,
@@ -900,6 +900,45 @@ impl Node {
         })
     }
 
+    // py: expressions/core.py::Expression.to_py
+    fn _to_py<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        // An arg that only Python can read: `None`, or an object such as a float
+        let (kind, is_plain, is_number) = read(slf, |ast, id| {
+            let is_plain = matches!(
+                ast.this(id),
+                Value::Str(_) | Value::Int(_) | Value::BigInt(_) | Value::Bool(_)
+            );
+            (ast[id].kind, is_plain, ast.is_number(id))
+        })?;
+        match kind {
+            Kind::Boolean if !is_plain => return slf.getattr("this"),
+            Kind::Literal if !is_plain => {
+                let this = slf.getattr("this")?;
+                if !is_number {
+                    return Ok(this);
+                }
+                let int = py.get_type::<PyInt>().call1((&this,));
+                return int.or_else(|error| match error.is_instance_of::<PyValueError>(py) {
+                    true => decimal(py)?.call1((&this,)),
+                    false => Err(error),
+                });
+            }
+            _ => {}
+        }
+        match read(slf, |ast, id| ast.to_py(id))? {
+            Ok(PyScalar::None) => Ok(py.None().into_bound(py)),
+            Ok(PyScalar::Bool(value)) => Ok(PyBool::new(py, value).to_owned().into_any()),
+            Ok(PyScalar::Int(digits)) => py.get_type::<PyInt>().call1((digits,)),
+            Ok(PyScalar::Decimal(digits)) => decimal(py)?.call1((digits,)),
+            Ok(PyScalar::Str(text)) => Ok(PyString::new(py, &text).into_any()),
+            Err(ExprError::Invalid(message)) if message.starts_with("Invalid numeric") => {
+                Err(PyValueError::new_err(message))
+            }
+            Err(_) => Err(not_convertible(slf)?),
+        }
+    }
+
     // py: expressions/datatypes.py::DataType.is_type
     fn _is_type(
         slf: &Bound<'_, Self>,
@@ -1060,6 +1099,33 @@ impl Walker {
     }
 }
 
+fn decimal(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    py.import("decimal")?.getattr("Decimal")
+}
+
+fn not_convertible(node: &Bound<'_, Node>) -> PyResult<PyErr> {
+    // `str(self)` once SQL is printed; `repr` until then
+    let text = node.repr()?;
+    let message = format!("{text} cannot be converted to a Python object.");
+    Ok(PyValueError::new_err(message))
+}
+
+// py: expressions/core.py::Literal.number
+#[pyfunction]
+fn _literal_number<'py>(
+    cls: &Bound<'py, PyType>,
+    number: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, Node>> {
+    let (_, subclass) = class_of(cls)?;
+    let text = number.str()?.to_string();
+    let mut ast = Ast::new();
+    let root = ast.literal_number(&text);
+    // A negative number is a `Neg` around the literal
+    let literal = ast.child(root, "this").unwrap_or(root);
+    ast[literal].subclass = subclass;
+    wrap(cls.py(), &Handle::new(ast, root))
+}
+
 fn expr_error(error: ExprError) -> PyErr {
     match error {
         ExprError::NeedsParser => PyNotImplementedError::new_err(error.to_string()),
@@ -1168,6 +1234,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Node>()?;
     module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
+    module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;
     module.add_function(wrap_pyfunction!(_build_data_type, &module)?)?;
 
     let marker = py.import("builtins")?.getattr("object")?.call0()?;

@@ -12,6 +12,7 @@ import inspect
 import pathlib
 import pickle
 import random
+from decimal import Decimal
 import re
 import sys
 
@@ -361,6 +362,32 @@ def check_data_types(cases=3000):
         assert found[0] == found[1], (seed, found)
 
 
+def check_numbers(cases=4000):
+    """`Literal.number` and `to_py` on number-like strings and on values that are not strings.
+
+    Known difference: Python's `int` and `Decimal` also read non-ASCII digits, so none are tried."""
+    rng = random.Random(0)
+    fixed = [0, -0.0, 1.5, -2, True, None, 10**40, -(10**40), Decimal("-1.50"), float("nan"), float("-inf"), ""]
+    for case in range(cases):
+        value = fixed[case] if case < len(fixed) else "".join(
+            rng.choice(["0", "1", "9", "-", "+", ".", "e", "E", "_", " ", "nan", "inf", "x"])
+            for _ in range(rng.randrange(7))
+        )
+        found = []
+        for module in (exp, fx):
+            built = module.Literal.number(value)
+            held = module.Literal(this=value, is_string=rng.random() < 0.0)
+            nodes = [built, module.Neg(this=built.copy()), held, module.Boolean(this=value), module.Null()]
+            found.append([repr(built)] + [number_result(node) for node in nodes])
+        assert found[0] == found[1], (value, found)
+
+
+def number_result(node):
+    result = outcome(node.to_py)
+    # The message of an unconvertible node shows its SQL in sqlglot, its repr here
+    return (type(result[1]), str(result[1])) if result[0] == "ok" else result[1]
+
+
 def check_custom_classes():
     """A user's class brings its own `arg_types`; both modules see the same."""
     found = []
@@ -397,6 +424,7 @@ def main():
     check_deep()
     check_func_args()
     check_custom_classes()
+    check_numbers()
     check_data_types()
     trees = list(corpus())
     for sql, real in trees:

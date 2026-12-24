@@ -9,7 +9,6 @@ import copy as _copy
 import datetime
 import weakref as _weakref
 from collections.abc import MutableMapping
-from decimal import Decimal, InvalidOperation
 from enum import Enum
 
 _LISTS = _weakref.WeakValueDictionary()
@@ -300,7 +299,7 @@ class Expr(Node):
         return self.copy()
 
     def to_py(self):
-        raise ValueError(f"{_text(self)} cannot be converted to a Python object.")
+        return self._to_py()
 
     def assert_is(self, type_):
         if not isinstance(self, type_):
@@ -348,39 +347,6 @@ class _AutoName(Enum):
 DType = _AutoName("DType", _DTYPES, module=__name__, qualname="DType")
 
 
-# py: expressions/core.py::Literal.number
-def _number(cls, number):
-    lit = cls(this=str(number), is_string=False)
-    try:
-        to_py = lit.to_py()
-        if not isinstance(to_py, str) and to_py < 0:
-            lit.set("this", str(to_py.copy_abs() if isinstance(to_py, Decimal) else abs(to_py)))
-            return Neg(this=lit)
-    except Exception:
-        pass
-    return lit
-
-
-# py: expressions/core.py::Literal.to_py
-def _literal_to_py(self):
-    if self.is_number:
-        try:
-            return int(self.this)
-        except ValueError:
-            try:
-                return Decimal(self.this)
-            except InvalidOperation as e:
-                raise ValueError(f"Invalid numeric literal: {self.this!r}") from e
-    return self.this
-
-
-# py: expressions/core.py::Neg.to_py
-def _neg_to_py(self):
-    if self.is_number:
-        return self.this.to_py() * -1
-    return Expr.to_py(self)
-
-
 # py: expressions/core.py::Func.sql_names
 def _sql_names(cls):
     if cls is Func:
@@ -404,13 +370,11 @@ def _finish():
     for cls in _CLASSES:
         Node._register(cls, cls.__name__)
     for cls, members in (
-        (Literal, {"number": classmethod(_number), "to_py": _literal_to_py,
+        (Literal, {"number": classmethod(_literal_number), "to_py": Expr.to_py,
                    # sqlglot returns the arg itself, not a bool
                    "is_string": property(lambda self: self.args["is_string"]),
                    "string": classmethod(lambda cls, string: cls(this=str(string), is_string=True))}),
-        (Neg, {"to_py": _neg_to_py}),
-        (Null, {"to_py": lambda self: None}),
-        (Boolean, {"to_py": lambda self: self.this}),
+        *((cls, {"to_py": Expr.to_py}) for cls in (Neg, Null, Boolean)),
         (Func, {"from_arg_list": classmethod(_from_arg_list), "sql_names": classmethod(_sql_names),
                 "sql_name": classmethod(_sql_name), "_sql_names": [],
                 "default_parser_mappings": classmethod(_default_parser_mappings)}),
