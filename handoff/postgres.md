@@ -21,15 +21,26 @@ carries a `// py:` comment.
 Small base fixes: `explodinggenerateseries_sql` added; `arrow_json_extract_sql` wraps
 `WRAPPED_JSON_PATH_EXPRESSIONS`; `JSONPath` parts use the dialect's `TRANSFORMS`.
 
-## Open (needs base code that is missing)
-- `PROPERTY_PARSERS["SET"]` (`_parse_set`), the `END` statement (`_parse_commit_or_rollback`, on
-  `port/tsql`; add `(Table::Statement, END)` to `parsers/postgres.rs` after the merge).
-- `bytestring_sql` of the base generator (Postgres text byte strings).
-- `strtotime_sql` of the base generator, `_implicit_unnests_to_explicit` (Redshift), `GRANT`,
-  `REVOKE`, `COMMENT`, `BEGIN`, `TRUNCATE`.
-- `annotate_types` and `simplify` cases (`ROUND(f(x), 2)`, `REGEXP_REPLACE(.., NULL + 1)`).
+## Base methods ported for the priority dialects
+
+`generator/extras.rs` holds most; `ordered_sql` simulation is in `generator/query.rs`.
+
+| sqlglot | Rule | Example | Pitfall |
+|---|---|---|---|
+| `generator.py::ordered_sql` | no `NULLS FIRST/LAST` becomes a `CASE` sort key | `ORDER BY c DESC` -> T-SQL | The window function list is BigQuery's only. |
+| `transforms.py::eliminate_join_marks` | `(+)` becomes `LEFT JOIN` | `WHERE a.x = b.x(+)` | Needs `traverse_scope` and `normalize`. |
+| `generator.py::select_sql` | `EXCLUDE` wraps in `SELECT * EXCEPT` | `SELECT *, 4 EXCLUDE (a) FROM t` | CTEs move inside the subquery. |
+| `generator.py::bytestring_sql`, `convert_sql`, `variance_over` | see `// py:` comments | `e'x'` | `convert_sql` reads T-SQL's style table. |
+
+## Open
+- `annotate_types` / `simplify` cases, `_type` left on nodes by BigQuery `UNNEST`.
+- `Spark2Generator.struct_sql`, `_rewrite_extremum_sql`, several argument `DISTINCT`,
+  `TYPE_LITERAL_PARSERS`, `TimeSlice`, and cases that stop in DuckDB, Snowflake, Doris generators.
 
 ## Known differences
 - `DIV` with fewer than two arguments raises; `LEVENSHTEIN_LESS_EQUAL()` raises `ValueError`
   for Python's `IndexError`.
 - `0x` literals beyond 128 bits, `_date_add_sql` with an exponent literal: `NotPorted`.
+- A join mark whose new `FROM` could be several tables takes the first in join order; sqlglot
+  takes the first of a set.
+- The new base methods are checked by the recorded cases only, not on extra inputs.
