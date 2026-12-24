@@ -5,6 +5,7 @@ use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Handle, Meta, NodeId, Value};
 use ferrosql_core::diff::{DiffError, DiffOptions, Edit, diff};
+use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::helper;
 use ferrosql_core::jsonpath::{self, JsonPathError};
 use ferrosql_core::serde::{self, Content, DATA_TYPE, Payload, SerdeError};
@@ -13,8 +14,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PySet, PyString};
 
 use super::{Input, Node, Output, Space, class_of, handle, input, object, wrap};
-use crate::api::resolve;
-use crate::errors::{ParseError, TokenError, to_py};
+use crate::api::{resolve, to_py_attached};
+use crate::errors::{TokenError, to_py};
 
 type Object<'py> = Bound<'py, PyAny>;
 
@@ -194,7 +195,7 @@ fn _jsonpath<'py>(
     let (ast, root) = jsonpath::parse(path, dialect.data.name).map_err(|error| {
         let message = error.to_string();
         match error {
-            JsonPathError::Parse(_) => ParseError::new_err(message),
+            JsonPathError::Parse(_) => to_py_attached(&SqlglotError::parse(message)),
             JsonPathError::Token(_) => TokenError::new_err(message),
             JsonPathError::UnknownDialect(_) => PyValueError::new_err(message),
             JsonPathError::Index => PyIndexError::new_err(message),

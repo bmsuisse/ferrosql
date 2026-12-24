@@ -1242,13 +1242,14 @@ fn apply_index_offset<'py>(
     let other = handle(item.cast()?)?;
     let adjusted = handle(this)?.with(&[other], |tree, id, ids| {
         let mut generator = Generator::new(
-            dialect,
+            dialect.clone(),
             GeneratorOptions::default(),
             std::mem::take(tree.ast),
         )?;
         // The caller's index is left as it is
         let index = generator.ast.copy(ids[0]);
-        let found = generator.apply_index_offset(Some(id), vec![index], offset, positional);
+        let found =
+            generator.apply_index_offset(Some(id), vec![index], offset, positional, dialect);
         *tree.ast = std::mem::take(&mut generator.ast);
         Ok::<_, SqlglotError>(found?.first().copied().filter(|&found| found != index).map(
             |found| {

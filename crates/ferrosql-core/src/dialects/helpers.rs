@@ -2035,7 +2035,8 @@ pub(crate) fn target_format_time(ast: &mut Ast, format: NodeId, target: &Dialect
     let text = ast.name(format).to_owned();
     match format_time(&text, &mapping, None) {
         Some(converted) => ast.string(&converted),
-        None => format,
+        // `Literal.string(None)` of an empty format
+        None => ast.string("None"),
     }
 }
 

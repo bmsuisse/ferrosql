@@ -453,6 +453,7 @@ fn parse_list_stage(p: &mut Parser) -> Res {
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_undrop
 fn parse_undrop(p: &mut Parser) -> Res {
+    let start = p.prev().clone();
     const PLAIN: &[&str] = &[];
     const TABLE: &[&str] = &["TABLE"];
     const UNDROP_OBJECTS: &[(&str, &[&str])] = &[
@@ -470,7 +471,7 @@ fn parse_undrop(p: &mut Parser) -> Res {
         ("ICEBERG", TABLE),
     ];
     let Some(kind) = p.parse_var_from_options(UNDROP_OBJECTS, false)? else {
-        return Err(crate::not_ported("parser.py::Parser._parse_as_command"));
+        return p.parse_as_command(&start).map(Some);
     };
     let kind = p.ast.name(kind).to_owned();
     let is_db_reference = matches!(kind.as_str(), "ACCOUNT" | "DATABASE" | "SCHEMA");

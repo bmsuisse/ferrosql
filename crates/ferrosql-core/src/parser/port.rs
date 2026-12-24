@@ -841,7 +841,7 @@ fn logarithm(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut this = args.first().copied();
     let mut expression = args.get(1).copied();
     if expression.is_some() {
-        if p.dialect.log_base_first == Some(false) {
+        if p.dialect.log_base_first != Some(true) {
             std::mem::swap(&mut this, &mut expression);
         }
         return Ok(p.ast.create(

@@ -2768,6 +2768,16 @@ impl Parser {
     /// `limit.expression.to_py()` of an integer count.
     fn count_of(&self, clause: NodeId) -> Res<i128> {
         let count = self.ast.child(clause, "expression");
+        // A column, as in `LIMIT after`, raises in `to_py`; `str()` of a bare one is its name
+        if let Some(column) = count
+            && self.ast.is(column, Kind::Column)
+            && self.ast.child(column, "table").is_none()
+        {
+            return Err(SqlglotError::Value(format!(
+                "{} cannot be converted to a Python object.",
+                self.ast.name(column)
+            )));
+        }
         count
             .and_then(|count| match self.ast.to_py(count) {
                 Ok(PyScalar::Int(text)) => text.parse().ok(),

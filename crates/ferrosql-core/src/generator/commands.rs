@@ -41,11 +41,55 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         // py: generator.py::Generator.pseudocolumn_sql
         Kind::Pseudocolumn => Generator::column_sql,
         Kind::LoadData => Generator::loaddata_sql,
+        Kind::UsingProperty => Generator::usingproperty_sql,
+        Kind::Show
+        | Kind::Install
+        | Kind::StoredProcedure
+        | Kind::IfBlock
+        | Kind::CaseStatement
+        | Kind::WhileBlock
+        | Kind::LoopBlock
+        | Kind::RepeatBlock
+        | Kind::Leave
+        | Kind::Iterate
+        | Kind::Execute
+        | Kind::ExecuteSql => Generator::unsupported_statement,
         _ => return None,
     })
 }
 
+// py: generator.py::Generator.show_sql, install_sql, ... execute_sql: each only reports itself
+const UNSUPPORTED: &[(Kind, &str)] = &[
+    (Kind::Show, "Unsupported SHOW statement"),
+    (Kind::Install, "Unsupported INSTALL statement"),
+    (Kind::StoredProcedure, "Unsupported Stored Procedure syntax"),
+    (Kind::IfBlock, "Unsupported If block syntax"),
+    (Kind::CaseStatement, "Unsupported Case statement syntax"),
+    (Kind::WhileBlock, "Unsupported While block syntax"),
+    (Kind::LoopBlock, "Unsupported Loop block syntax"),
+    (Kind::RepeatBlock, "Unsupported Repeat block syntax"),
+    (Kind::Leave, "Unsupported Leave syntax"),
+    (Kind::Iterate, "Unsupported Iterate syntax"),
+    (Kind::Execute, "Unsupported Execute syntax"),
+    (Kind::ExecuteSql, "Unsupported Execute syntax"),
+];
+
 impl Generator {
+    fn unsupported_statement(&mut self, id: NodeId) -> Sql {
+        let kind = self.ast[id].kind;
+        if let Some((_, message)) = UNSUPPORTED.iter().find(|(entry, _)| *entry == kind) {
+            self.unsupported(message)?;
+        }
+        Ok(String::new())
+    }
+
+    // py: generator.py::Generator.usingproperty_sql
+    pub fn usingproperty_sql(&mut self, id: NodeId) -> Sql {
+        let kind = self.ast.text(id, "kind").to_owned();
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("USING {kind} {this}"))
+    }
+
     /// `f"{before}{x}{after}" if x else ""` for the argument `key`.
     fn around(&mut self, id: NodeId, key: &str, before: &str, after: &str) -> Sql {
         let sql = self.sql_key(id, key)?;
