@@ -1,0 +1,28 @@
+# Opens an issue when sqlglot publishes a release newer than the pin. Runs no upstream code.
+name: upstream
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Open an issue for a new release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          releases=$(python3 tools/upstream.py new)
+          [ -n "$releases" ] || exit 0
+          title="sqlglot $(echo "$releases" | tail -1) is newer than the pin"
+          found=$(gh issue list --state all --search "\"$title\" in:title" --json title --jq "map(select(.title == \"$title\")) | length")
+          [ "$found" = 0 ] || exit 0
+          printf 'Releases past the pin:\n\n%s\n\nRun `python3 tools/upstream.py plan` and follow docs/upstream.md.\n' "$releases" |
+            gh issue create --title "$title" --body-file -

@@ -19,6 +19,7 @@ import hashlib
 import inspect
 import json
 import os
+import subprocess
 import sys
 import textwrap
 import threading
@@ -951,6 +952,10 @@ def main(argv: list[str]) -> int:
         "cases_sha256": digest(out_path),
         "uncaptured_sha256": digest(uncaptured_path),
     }
+    if os.path.exists(os.path.join(checkout, ".git")):
+        head = ["git", "-C", checkout, "rev-parse", "HEAD"]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        manifest["sqlglot_commit"] = subprocess.check_output(head, env=env, text=True).strip()
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
         f.write("\n")

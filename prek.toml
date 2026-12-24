@@ -1,0 +1,62 @@
+# Parity hooks, run by prek. Opt in with `prek install --allow-missing-config`; see docs/upstream.md.
+default_install_hook_types = ["pre-commit", "pre-merge-commit", "post-merge", "pre-push"]
+fail_fast = true
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "fmt"
+name = "cargo fmt"
+language = "system"
+entry = "cargo fmt --check"
+types = ["rust"]
+pass_filenames = false
+stages = ["pre-commit", "pre-merge-commit"]
+
+[[repos.hooks]]
+id = "parity"
+name = "parity: pin, recorded cases, ratchet not shrunk"
+language = "system"
+entry = "python3 tools/upstream.py check"
+always_run = true
+pass_filenames = false
+stages = ["pre-commit", "pre-merge-commit", "pre-push"]
+
+# Covers fast-forward merges and pulls, which create no commit. Git ignores its exit code.
+[[repos.hooks]]
+id = "parity-after-merge"
+name = "parity after merge, and newer sqlglot releases"
+language = "system"
+entry = "python3 tools/upstream.py check --base ORIG_HEAD --tags"
+always_run = true
+pass_filenames = false
+verbose = true
+stages = ["post-merge"]
+
+[[repos.hooks]]
+id = "clippy"
+name = "cargo clippy"
+language = "system"
+entry = "cargo clippy --all-targets -- -D warnings"
+always_run = true
+pass_filenames = false
+stages = ["pre-push"]
+
+[[repos.hooks]]
+id = "test"
+name = "cargo test"
+language = "system"
+entry = "cargo test"
+always_run = true
+pass_filenames = false
+stages = ["pre-push"]
+
+[[repos.hooks]]
+id = "ratchet"
+name = "full conformance ratchet"
+language = "system"
+entry = "python3 tools/upstream.py ratchet"
+always_run = true
+pass_filenames = false
+stages = ["pre-push"]
