@@ -143,7 +143,7 @@ fn function(name: &str) -> Option<FunctionFn> {
         "ISNOTNULL" => |p, args| Ok(helpers::isnull_to_is_null(&mut p.ast, &args, true)),
         "LAST" => |p, args| Ok(with_ignore_nulls(p, Kind::Last, &args)),
         "LAST_VALUE" => |p, args| Ok(with_ignore_nulls(p, Kind::LastValue, &args)),
-        "MAP" => build_var_map,
+        "MAP" => crate::parser::port::var_map,
         "MONTH" => |p, args| {
             let date = from_values(p, Kind::TsOrDsToDate, args);
             Ok(p.ast.create(Kind::Month, [("this", date.into())]))
@@ -216,29 +216,6 @@ pub(super) fn with_ignore_nulls(p: &mut Parser, kind: Kind, args: &[NodeId]) -> 
         true => p.ast.create(Kind::IgnoreNulls, [("this", this.into())]),
         false => this,
     }
-}
-
-// py: parser.py::build_var_map
-fn build_var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    if !args.len().is_multiple_of(2) {
-        if let [star] = args[..]
-            && p.ast.is_star(star)
-        {
-            return Ok(p.ast.create(Kind::StarMap, [("this", star.into())]));
-        }
-        p.raise_error("Map constructors require an even number of arguments")?;
-    }
-    let (mut keys, mut values) = (Vec::new(), Vec::new());
-    for pair in args.as_chunks::<2>().0 {
-        keys.push(pair[0]);
-        values.push(pair[1]);
-    }
-    let keys = p.ast.create(Kind::Array, [("expressions", keys.into())]);
-    let values = p.ast.create(Kind::Array, [("expressions", values.into())]);
-    Ok(p.ast.create(
-        Kind::VarMap,
-        [("keys", keys.into()), ("values", values.into())],
-    ))
 }
 
 /// `Dialect.to_json_path`.

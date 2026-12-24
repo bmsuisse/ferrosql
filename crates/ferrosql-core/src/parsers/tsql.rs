@@ -93,7 +93,10 @@ pub(crate) fn builder_arg_count(p: &Parser, name: &str, args: &[NodeId]) -> usiz
     {
         return args.len().min(2);
     }
-    args.len() - usize::from(pops)
+    // `_build_levenshtein_less_equal` pops its last argument
+    let popped = name == "LEVENSHTEIN_LESS_EQUAL"
+        && p.class.lineage().contains(&crate::dialects::ParserClass::Postgres);
+    args.len().saturating_sub(usize::from(pops || popped))
 }
 
 // ---- tables ----
@@ -770,7 +773,7 @@ fn function(name: &str) -> Option<FunctionFn> {
                 &args,
                 Kind::DateAdd,
                 &DATE_DELTA_INTERVAL,
-                None,
+                Some("DAY"),
                 false,
             ))
         },
@@ -1085,6 +1088,37 @@ fn build_with_arg_as_text(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<No
     Ok(node)
 }
 
+/// `str(total - part_index.to_py())`, where the literal is an `int` or a `Decimal`.
+fn part_number(p: &mut Parser, total: i128, part_index: NodeId) -> Res<NodeId> {
+    if p.ast.is_string(part_index) {
+        let message = "unsupported operand type(s) for -: 'int' and 'str'";
+        return Err(SqlglotError::Value(message.to_owned()));
+    }
+    let text = p.ast.name(part_index);
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let difference = u32::try_from(fraction.len())
+        .ok()
+        .and_then(|places| 10_i128.checked_pow(places))
+        .and_then(|scale| {
+            let value: i128 = format!("{whole}{fraction}").parse().ok()?;
+            Some((total.checked_mul(scale)?.checked_sub(value)?, scale))
+        });
+    // exponents and more than 128 bits
+    let Some((difference, scale)) = difference else {
+        return Err(crate::not_ported("parsers/tsql.py::_build_parsename"));
+    };
+    let sign = if difference < 0 { "-" } else { "" };
+    let (units, rest) = (
+        difference.unsigned_abs() / scale.unsigned_abs(),
+        difference.unsigned_abs() % scale.unsigned_abs(),
+    );
+    let text = match fraction.len() {
+        0 => format!("{sign}{units}"),
+        places => format!("{sign}{units}.{rest:0places$}"),
+    };
+    Ok(p.ast.number(&text))
+}
+
 // py: parsers/tsql.py::_build_parsename
 fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if let &[this, part_index] = args.as_slice()
@@ -1093,14 +1127,8 @@ fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     {
         let split_count = p.ast.name(this).split('.').count();
         if split_count <= 4 {
-            let PyScalar::Int(index) = p.ast.to_py(part_index)? else {
-                return Err(crate::not_ported("parsers/tsql.py::_build_parsename"));
-            };
-            let index: i64 = index
-                .parse()
-                .map_err(|_| crate::not_ported("parsers/tsql.py::_build_parsename"))?;
+            let part = part_number(p, split_count as i128 + 1, part_index)?;
             let delimiter = p.ast.string(".");
-            let part = p.ast.number(&(split_count as i64 + 1 - index).to_string());
             let pair = [
                 ("this", this.into()),
                 ("delimiter", delimiter.into()),
