@@ -398,7 +398,7 @@ pub(super) fn within_group(g: &mut Generator, id: NodeId) -> Sql {
         let ordered = g.ast.create(Kind::Order, args);
         g.ast.set(func, "this", ordered);
         let sql = g.function_fallback_sql(func)?;
-        return g.add_arrayagg_null_filter(sql, func, Some(original));
+        return g.add_arrayagg_null_filter(sql, func, original);
     }
     let expression = g.sql_key(id, "expression")?;
     if g.ast.is_any(func, &[Kind::PercentileCont, Kind::PercentileDisc])

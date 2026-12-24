@@ -4,8 +4,9 @@
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
 use ferrosql_core::dialects::{Dialect, Identify};
-use ferrosql_core::errors::{ErrorDetail, ErrorLevel, SqlglotError};
+use ferrosql_core::errors::{ErrorDetail, ErrorLevel, ParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
+use ferrosql_core::log::Source;
 use ferrosql_core::parser::ParserOptions;
 use serde_json::{Value, json};
 
@@ -13,17 +14,12 @@ use super::compare;
 use crate::{Case, Outcome};
 
 pub fn run(case: &Case) -> Outcome {
-    // Recorded logs and warnings are not reproduced, patched process state is not set up, and
+    // Patched process state is not set up, and
     // the `sha256:` form of a very deep tree hashes `dump()`, which is not ported
     let deep = case.expect["tree"]
         .as_str()
         .is_some_and(|tree| tree.starts_with("sha256:"));
-    if deep
-        || case.expect.get("warning").is_some()
-        || case.expect.get("logs").is_some()
-        || case.env.is_some()
-        || case.input_tree.is_some()
-    {
+    if deep || case.env.is_some() || case.input_tree.is_some() {
         return Outcome::NotImplemented;
     }
     let Some(input) = case.input.as_str() else {
@@ -33,9 +29,13 @@ pub fn run(case: &Case) -> Outcome {
         Some(options) => options,
         None => return Outcome::NotImplemented,
     };
-    let got = std::panic::catch_unwind(move || match produce(case, input, options) {
-        Ok(got) => Ok(got),
-        Err(error) => error_dict(&error).ok_or(error),
+    let got = std::panic::catch_unwind(move || {
+        ferrosql_core::log::take();
+        let got = match produce(case, input, options) {
+            Ok(got) => Ok(got),
+            Err(error) => error_dict(&error).ok_or(error),
+        };
+        got.map(|got| with_logs(got, case))
     });
     match got {
         Ok(Ok(got)) => compare(&got, &case.expect),
@@ -43,6 +43,34 @@ pub fn run(case: &Case) -> Outcome {
         Ok(Err(error)) => Outcome::Fail(format!("error: {error}")),
         Err(_) => Outcome::Fail("panic".to_owned()),
     }
+}
+
+/// Adds the `logs` and `warning` of the recording; a recording without them is not held to it.
+fn with_logs(mut got: Value, case: &Case) -> Value {
+    let logs = ferrosql_core::log::take();
+    if let Some(got) = got.as_object_mut() {
+        if case.expect.get("logs").is_some() {
+            let records: Vec<Value> = logs
+                .iter()
+                .map(|(source, message)| {
+                    let level = match source {
+                        Source::ParserError => "error",
+                        Source::ParserWarning | Source::GeneratorWarning => "warning",
+                        Source::ExpressionsInfo => "info",
+                    };
+                    json!([level, message])
+                })
+                .collect();
+            got.insert("logs".to_owned(), records.into());
+        }
+        // `check_command_warning` records the text its `assertLogs` looked for
+        if let Some(warning) = case.expect.get("warning").and_then(Value::as_str)
+            && logs.iter().any(|(_, message)| message.contains(warning))
+        {
+            got.insert("warning".to_owned(), warning.into());
+        }
+    }
+    got
 }
 
 pub(super) struct Options {
@@ -152,11 +180,12 @@ pub(super) fn parse_into(
     options: ParserOptions,
 ) -> Result<(Ast, NodeId), SqlglotError> {
     let (ast, statements) = dialect.parse_into(kind, sql, options)?;
-    match statements[..] {
-        [Some(only)] => Ok((ast, only)),
-        _ => Err(SqlglotError::NotPorted(
-            "parse_one(into=...) without exactly one statement".to_owned(),
-        )),
+    match statements.first() {
+        Some(&Some(first)) => Ok((ast, first)),
+        _ => {
+            let message = format!("No expression was parsed from '{sql}'");
+            Err(ParseError::with_errors(&message, Vec::new()).into())
+        }
     }
 }
 

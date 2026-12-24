@@ -11,6 +11,8 @@ pub enum Source {
     ParserError,
     /// `generator.logger.warning`
     GeneratorWarning,
+    /// `builders.logger.info`
+    ExpressionsInfo,
 }
 
 /// A caller that never takes the records must not make them grow for ever.

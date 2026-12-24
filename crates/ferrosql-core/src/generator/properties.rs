@@ -3,6 +3,7 @@
 use super::{Expressions, Generator, Sql, SqlFn, csv};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
+use crate::errors::SqlglotError;
 
 /// Transforms that are fixed text.
 const CONSTANT: &[(Kind, &str)] = &[
@@ -256,13 +257,17 @@ impl Generator {
         )
     }
 
-    pub(super) fn location(&self, kind: Kind) -> PropertiesLocation {
-        let found = self
-            .flags
-            .properties_location
-            .iter()
-            .find(|(entry, _)| *entry == kind);
-        found.map_or(PropertiesLocation::Unsupported, |(_, location)| *location)
+    /// `PROPERTIES_LOCATION[kind]`: a property the dialect does not list is Python's `KeyError`.
+    pub(super) fn location(&self, kind: Kind) -> Result<PropertiesLocation, SqlglotError> {
+        let mut table = self.flags.properties_location.iter();
+        match table.find(|(entry, _)| *entry == kind) {
+            Some((_, location)) => Ok(*location),
+            None => Err(SqlglotError::Value(format!(
+                "<class 'sqlglot.expressions.{}.{}'>",
+                kind.info().module,
+                kind.info().name
+            ))),
+        }
     }
 
     /// A `Properties` node over nodes which stay where they are in the tree.
@@ -293,7 +298,7 @@ impl Generator {
         let mut root = Vec::new();
         let mut with = Vec::new();
         for item in self.nodes(id, "expressions") {
-            match self.location(self.ast[item].kind) {
+            match self.location(self.ast[item].kind)? {
                 PropertiesLocation::PostWith => with.push(item),
                 PropertiesLocation::PostSchema => root.push(item),
                 _ => {}
@@ -365,7 +370,7 @@ impl Generator {
         self.reach("locate_properties");
         let mut located = Vec::new();
         for item in self.nodes(id, "expressions") {
-            let location = self.location(self.ast[item].kind);
+            let location = self.location(self.ast[item].kind)?;
             if location == PropertiesLocation::Unsupported {
                 let message = format!("Unsupported property {}", self.ast[item].kind.info().key);
                 self.unsupported(&message)?;

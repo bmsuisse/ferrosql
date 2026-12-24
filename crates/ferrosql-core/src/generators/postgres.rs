@@ -2,6 +2,7 @@
 //! and the base `bytestring_sql` for text byte strings are not ported.
 
 use super::GeneratorPort;
+use crate::helper::to_int;
 use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
@@ -1220,7 +1221,8 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
     {
         // Postgres has no QUARTER unit and no exponents in interval strings
         let text = g.ast.name(this);
-        match text.trim().parse::<i64>().ok().and_then(|n| n.checked_mul(3)) {
+        let quarters = to_int(text, 4300).ok().flatten();
+        match quarters.and_then(|n| n.checked_mul(3)) {
             None => g.unsupported("Postgres intervals need a whole number of quarters")?,
             Some(months) => {
                 let literal = g.ast.string(&months.to_string());

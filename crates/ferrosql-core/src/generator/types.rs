@@ -4,7 +4,6 @@ use super::{Expressions, Generator, Sql};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 use crate::generators::tsql::base_sql;
-use crate::not_ported;
 
 impl Generator {
     // py: generator.py::Generator.datatype_sql
@@ -124,11 +123,37 @@ impl Generator {
             }
             return Ok(());
         }
-        if !bounds.is_empty() {
-            // the generated table cannot say which bounds are `None`
-            return Err(not_ported(
-                "generator.py::Generator.datatype_param_bound_limiter bounds",
-            ));
+        let params = self.ast.expressions(id).to_vec();
+        let mut capped = params.clone();
+        for (param, &bound) in capped.iter_mut().zip(bounds) {
+            let Some(node) = param.as_node() else {
+                continue;
+            };
+            let value = match self.ast.is(node, Kind::DataTypeParam) {
+                true => self.ast.child(node, "this"),
+                false => Some(node),
+            };
+            let Some(value) = value.filter(|&value| {
+                self.ast.is(value, Kind::Literal) && !self.ast.is_string(value)
+            }) else {
+                continue;
+            };
+            let name = self.ast.name(value).to_owned();
+            // a float tells which side of a small bound any number literal is on
+            if name.parse::<f64>().is_ok_and(|number| number > bound as f64) {
+                let dialect = self.dialect.data.class_name;
+                self.unsupported(&format!(
+                    "{} parameter {name} exceeds {dialect}'s maximum of {bound}; capping",
+                    dtype.value()
+                ))?;
+                let number = self.ast.number(&bound.to_string());
+                let args = [("this", Value::Node(number))];
+                *param = self.ast.create(Kind::DataTypeParam, args).into();
+            }
+        }
+        if capped != params {
+            let capped: Vec<NodeId> = capped.iter().filter_map(Value::as_node).collect();
+            self.ast.set(id, "expressions", capped);
         }
         Ok(())
     }
