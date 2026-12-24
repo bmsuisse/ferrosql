@@ -12,6 +12,14 @@ ferrosql is a SQL parser and transpiler in Rust, with Python bindings through Py
 > **Early work, not ready for use.** Much of sqlglot is missing, and output can differ from sqlglot.
 > Nothing is published to PyPI or crates.io.
 
+## Why
+
+We love [sqlglot](https://github.com/tobymao/sqlglot). We missed a Rust version of it, so we are
+building one: we are taking sqlglot over to Rust, function by function. It will be called `sqlox`.
+
+All credit goes to the awesome sqlglot package, by Toby Mao and its contributors. The design, the
+behaviour and the tests are theirs.
+
 ## Goals
 
 These are targets, not a description of today.
