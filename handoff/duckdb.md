@@ -38,3 +38,19 @@ JSON, random), `build.rs` (Python builders: `template` covers `replace_placehold
 - `generator/jsonpath.rs::jsonpath_sql` ignores a class's JSON path `TRANSFORMS`. Snowflake maps
   `JSONPathRoot` to `''`, so `duckdb -> snowflake` of `x -> 'a'` prints `GET_PATH(x, '$.a')` where
   sqlglot prints `GET_PATH(x, 'a')` (two `test_duckdb` cases).
+
+## Closing pass (port/close-duck, includes port/base3)
+- expressions/builders.py::apply_index_offset, _literal_type, _is_shiftable_container,
+  _is_parsed_json: a subscript shifts by the annotated type. Example: `ARRAY(ARRAY(1, 2))[0][0]`.
+  It logs `Applying array index offset (1)` at info level (`log::Source::ExpressionsInfo`).
+- generator.py::Generator.datatype_param_bound_limiter: caps number parameters. Example:
+  `BIGNUMERIC(76, 38)` becomes `DECIMAL(38, 38)`. Pitfall: compared as `f64`.
+- generators/postgres.py::PostgresGenerator.interval_sql: quarters go through `to_int`
+  (`'1.0 QUARTER'` is `'3 MONTH'`).
+- parser.py::Parser._parse_simplified_pivot: `_match(...) and ...` args are `False`, not absent.
+
+### Open
+- port/small3 has `_rewrite_extremum_sql`, `lockingstatement_sql` and a newer
+  `projection_has_aggregate`; merge it rather than port them again.
+- `format_sql`, `bytestring_sql`, `getextract_sql`, `values_sql` as a union, `AS STRUCT`,
+  `EXTRACT_FUNCTIONS`, `TYPE_LITERAL_PARSERS`, `dynamicidentifier_sql`.

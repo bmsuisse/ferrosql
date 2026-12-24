@@ -32,3 +32,14 @@ Each ported function carries a `// py:` comment naming its sqlglot source.
 ## Known differences
 - `capture_groups` only counts parentheses: a pattern invalid for another reason (`a**`) counts.
 - `parse_undrop` raises `NotPorted` where Python falls back to a Command.
+
+## Closing pass (port/close-duck, includes port/base3)
+- parsers/snowflake.py::_parse_with_constraint: a masking policy without `USING` has
+  `expressions=False`. Example: `CREATE TABLE t (id INT MASKING POLICY p.q.r)`.
+
+### Open
+- `format_sql`, `log_sql`, dialect settings, `_rewrite_extremum_sql` (on port/small3),
+  `changes_sql`, `getextract_sql`, `_parse_wrapped_options`, `values_sql` as a union,
+  `use_sql` (exists in `generator/commands.rs`, not dispatched), `TYPE_LITERAL_PARSERS`,
+  `conditionalinsert_sql`, `TRANSFORMS[CredentialsProperty]`, `dynamicidentifier_sql`,
+  `lockingstatement_sql` (on port/small3), `pseudocolumn_sql`.

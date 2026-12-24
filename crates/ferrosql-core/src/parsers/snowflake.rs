@@ -1682,7 +1682,7 @@ fn parse_with_constraint(p: &mut Parser) -> Res {
             true => p
                 .parse_wrapped_csv(false, |p| p.parse_id_var_default())?
                 .into(),
-            false => Value::None,
+            false => false.into(),
         };
         let args = [("this", this.into()), ("expressions", expressions)];
         return p
