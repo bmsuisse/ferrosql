@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::sync::Once;
 
-use ferrosql_core::ast::{Ast, Kind, Meta, Subclass, Value as Arg};
+use ferrosql_core::ast::{Ast, Kind, Meta, NodeId, Subclass, Value as Arg};
 use ferrosql_core::serde::{self, Content, DATA_TYPE, Payload, SerdeError};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -47,19 +47,22 @@ fn replay(input: &Value) -> Result<(Option<String>, Value), SerdeError> {
         return Ok((None, Value::Null));
     };
     let dumped = dump(&ast, serde::dump(&ast, root));
+    Ok((Some(tree(&ast, root)), dumped))
+}
+
+/// The `repr` of a tree, or a hash of its dump if it is very deep.
+pub(crate) fn tree(ast: &Ast, root: NodeId) -> String {
     let is_deep = ast
         .walk(root, true)
         .any(|id| ast.ancestors(id).nth(MAX_REPR_DEPTH).is_some());
-    let tree = if is_deep {
-        let mut canonical = dumped.clone();
-        canonical.sort_all_objects();
-        let digest = Sha256::digest(canonical.to_string().as_bytes());
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        format!("sha256:{hex}")
-    } else {
-        ast.repr(root)
-    };
-    Ok((Some(tree), dumped))
+    if !is_deep {
+        return ast.repr(root);
+    }
+    let mut canonical = dump(ast, serde::dump(ast, root));
+    canonical.sort_all_objects();
+    let digest = Sha256::digest(canonical.to_string().as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("sha256:{hex}")
 }
 
 /// Reads payloads; `null` and `[]` are none.
