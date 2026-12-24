@@ -1,0 +1,48 @@
+name: port
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 3.13 is what the cases are recorded with: other versions record some of them differently.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: rustup toolchain install 1.100.1 --profile minimal -c rustfmt,clippy && rustup default 1.100.1
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test -p ferrosql-core
+        if: ${{ !cancelled() }}
+      # Both clone sqlglot at the commit in upstream.json.
+      - name: Record the cases
+        if: ${{ !cancelled() }}
+        run: python tools/upstream.py record
+      - name: Recorded-case ratchet (port)
+        if: ${{ !cancelled() }}
+        run: cargo run --release -p ferrosql-conformance --no-default-features
+      - name: Recorded-case ratchet (frozen engine)
+        if: ${{ !cancelled() }}
+        run: cargo run --release -p ferrosql-conformance
+      - name: sqlglot tests
+        if: ${{ !cancelled() }}
+        run: |
+          commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
+          python tools/run_sqlglot_tests.py "$(python tools/upstream.py checkout "$commit")" --strict
