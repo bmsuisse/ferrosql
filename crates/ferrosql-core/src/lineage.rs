@@ -429,7 +429,7 @@ impl Builder<'_> {
             comments: false,
             ..GeneratorOptions::default()
         };
-        base.generate(&mut self.ast, node, options)
+        base.generate(self.ast, node, options)
     }
 
     fn selects(&mut self, query: NodeId) -> Res<Vec<NodeId>> {
@@ -491,7 +491,7 @@ impl Builder<'_> {
             .iter()
             .map(|&child| (self.scopes[child].expression, child))
             .collect();
-        for subquery in find_all_in_scope(&self.ast, select, Kind::Query) {
+        for subquery in find_all_in_scope(self.ast, select, Kind::Query) {
             if !self
                 .ast
                 .is_any(subquery, &[Kind::Select, Kind::SetOperation])
@@ -513,7 +513,7 @@ impl Builder<'_> {
 
     /// The columns which went into `select`, without structural duplicates.
     fn source_columns(&self, select: NodeId, source: NodeId) -> Vec<NodeId> {
-        let mut found = find_all_in_scope(&self.ast, select, Kind::Column);
+        let mut found = find_all_in_scope(self.ast, select, Kind::Column);
         // A UDTF also reads the columns which generate its table
         if self.ast.is(source, Kind::UDTF) {
             found.extend(self.ast.find_all(source, &[Kind::Column], true));
@@ -541,7 +541,7 @@ impl Builder<'_> {
                 })
                 .collect()
         } else {
-            let collected = self.scopes.collected(&self.ast, step.scope);
+            let collected = self.scopes.collected(self.ast, step.scope);
             collected.derived_tables.clone()
         };
         let mut source_names: Vec<(String, String)> = Vec::new();
@@ -555,7 +555,7 @@ impl Builder<'_> {
                 *entry(&mut source_names, self.ast.alias(table)) = name;
             }
         }
-        let mut pivots = self.scopes.pivots(&self.ast, step.scope);
+        let mut pivots = self.scopes.pivots(self.ast, step.scope);
         // Pivots only form a chain when they all hang off the same source
         if let (Some(&first), Some(&last)) = (pivots.first(), pivots.last())
             && self.ast[first].parent != self.ast[last].parent
@@ -605,7 +605,7 @@ impl Builder<'_> {
                 {
                     context.reference_node_name = Some(table.clone());
                 } else if kind == ScopeType::Cte {
-                    let selected = self.scopes.selected_sources(&mut self.ast, scope)?;
+                    let selected = self.scopes.selected_sources(self.ast, scope)?;
                     context.reference_node_name = selected
                         .get(&table)
                         .map(|&(node, _)| self.ast.name(node).to_owned());
@@ -734,7 +734,7 @@ impl Builder<'_> {
             };
             columns = match query.filter(|q| self.ast.is(*q, Kind::Query)) {
                 Some(query) => self.ast.named_selects(query).map_err(expr_error)?,
-                None => self.schema.column_names(&mut self.ast, parent, true)?,
+                None => self.schema.column_names(self.ast, parent, true)?,
             };
         }
         if columns.iter().any(|column| column == "*") {
@@ -827,7 +827,7 @@ impl Builder<'_> {
     /// The source columns of each (UN)PIVOT output column.
     // py: lineage.py::_pivot_column_mapping
     fn pivot_column_mapping(&mut self, pivot: NodeId) -> Res<Mapping> {
-        let ast = &self.ast;
+        let ast = &*self.ast;
         let mut mapping: Mapping = Vec::new();
         let expressions = nodes(ast, pivot, "expressions");
 
@@ -917,7 +917,7 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
             Some(&select) => select,
             None => {
                 let options = GeneratorOptions::default();
-                let sql = builder.dialect.generate(&mut builder.ast, query, options)?;
+                let sql = builder.dialect.generate(builder.ast, query, options)?;
                 return Err(SqlglotError::Optimize(format!(
                     "Cannot find column's source with index {index} in query: {sql}"
                 )));

@@ -108,7 +108,7 @@ fn to_value(object: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
     // numpy scalars
     let kind = object.get_type();
-    if kind.module()?.to_string() == "numpy" {
+    if kind.module()? == "numpy" {
         let name = kind.name()?.to_string();
         if name.starts_with("bool") {
             return Ok(Value::Bool(object.is_truthy()?));
@@ -253,83 +253,114 @@ fn functions(env: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Function)>> {
         .collect()
 }
 
-/// `executor.table.Table`.
-#[pyclass(
-    name = "Table",
-    module = "ferrosql.executor.table",
-    unsendable,
-    subclass
-)]
-struct PyTable(Table);
+/// `executor.table.Table`. It keeps the Python rows, so that it can change threads, and
+/// converts them when a query reads it.
+#[pyclass(name = "Table", module = "ferrosql.executor.table", frozen, subclass)]
+struct PyTable {
+    columns: Vec<String>,
+    rows: Py<PyList>,
+}
 
-fn row_tuples<'py>(py: Python<'py>, table: &Table) -> PyResult<Vec<Bound<'py, PyTuple>>> {
-    table
-        .rows()
-        .iter()
-        .map(|row| {
-            let values = row
-                .iter()
-                .map(|value| to_object(py, value))
-                .collect::<PyResult<Vec<_>>>()?;
-            PyTuple::new(py, values)
+impl PyTable {
+    fn from_core(py: Python<'_>, table: &Table) -> PyResult<Self> {
+        let rows = table
+            .rows()
+            .iter()
+            .map(|row| {
+                let values = row
+                    .iter()
+                    .map(|value| to_object(py, value))
+                    .collect::<PyResult<Vec<_>>>()?;
+                PyTuple::new(py, values)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(Self {
+            columns: table.columns().to_vec(),
+            rows: PyList::new(py, rows)?.unbind(),
         })
-        .collect()
+    }
+
+    fn core(&self, py: Python<'_>) -> PyResult<Table> {
+        let mut table = Table::new(self.columns.clone());
+        for row in self.rows.bind(py).iter() {
+            let values = row
+                .try_iter()?
+                .map(|value| to_value(&value?))
+                .collect::<PyResult<Vec<_>>>()?;
+            table
+                .append(values)
+                .map_err(|error| PyAssertionError::new_err(error.to_string()))?;
+        }
+        Ok(table)
+    }
+
+    // py: executor/table.py::Table.append
+    fn check(&self, row: &Bound<'_, PyAny>) -> PyResult<()> {
+        match row.len()? == self.columns.len() {
+            true => Ok(()),
+            false => Err(PyAssertionError::new_err(())),
+        }
+    }
 }
 
 #[pymethods]
 impl PyTable {
     #[new]
     #[pyo3(signature = (columns, rows=None))]
-    fn new(columns: &Bound<'_, PyAny>, rows: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        columns: &Bound<'_, PyAny>,
+        rows: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
         let columns = columns
             .try_iter()?
             .map(|column| column?.extract())
             .collect::<PyResult<Vec<String>>>()?;
-        let mut table = Self(Table::new(columns));
-        for row in rows
-            .map(|rows| rows.try_iter())
-            .transpose()?
-            .into_iter()
-            .flatten()
-        {
-            table.append(&row?)?;
+        let rows = match rows.filter(|rows| !rows.is_none()) {
+            None => PyList::empty(py),
+            Some(rows) => match rows.cast::<PyList>() {
+                Ok(list) => list.clone(),
+                Err(_) => PyList::new(py, rows.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
+            },
+        };
+        let table = Self {
+            columns,
+            rows: rows.clone().unbind(),
+        };
+        for row in rows.iter() {
+            table.check(&row)?;
         }
         Ok(table)
     }
 
     #[getter]
     fn columns<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, self.0.columns())
+        PyTuple::new(py, &self.columns)
     }
 
-    /// A copy: rows are added with `append`.
     #[getter]
-    fn rows<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyTuple>>> {
-        row_tuples(py, &self.0)
+    fn rows(&self, py: Python<'_>) -> Py<PyList> {
+        self.rows.clone_ref(py)
     }
 
-    fn append(&mut self, row: &Bound<'_, PyAny>) -> PyResult<()> {
-        let values = row
-            .try_iter()?
-            .map(|value| to_value(&value?))
-            .collect::<PyResult<Vec<_>>>()?;
-        self.0
-            .append(values)
-            .map_err(|error| PyAssertionError::new_err(error.to_string()))
+    fn append(&self, row: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.check(row)?;
+        self.rows.bind(row.py()).append(row)
     }
 
-    fn pop(&mut self) {
-        self.0.pop();
+    fn pop(&self, py: Python<'_>) -> PyResult<()> {
+        self.rows.bind(py).call_method0("pop")?;
+        Ok(())
     }
 
     fn to_pylist<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        self.0
-            .to_pylist()
+        self.rows
+            .bind(py)
             .iter()
             .map(|row| {
                 let dict = PyDict::new(py);
-                for (column, value) in row {
-                    dict.set_item(column, to_object(py, value)?)?;
+                for (column, value) in self.columns.iter().zip(row.try_iter()?) {
+                    dict.set_item(column, value?)?;
                 }
                 Ok(dict)
             })
@@ -338,11 +369,11 @@ impl PyTable {
 
     #[getter]
     fn width(&self) -> usize {
-        self.0.width()
+        self.columns.len()
     }
 
-    fn __len__(&self) -> usize {
-        self.0.len()
+    fn __len__(&self, py: Python<'_>) -> usize {
+        self.rows.bind(py).len()
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -362,17 +393,16 @@ impl PyTable {
         }
     }
 
-    fn __repr__(&self) -> String {
-        self.0.to_string()
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(self.core(py)?.to_string())
     }
 
     fn __reduce__<'py>(
         slf: &Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
-        let table = slf.borrow();
-        let columns = table.columns(py)?.into_any();
-        let rows = PyList::new(py, table.rows(py)?)?.into_any();
+        let columns = slf.get().columns(py)?.into_any();
+        let rows = slf.get().rows(py).into_bound(py).into_any();
         Ok((
             slf.get_type().into_any(),
             PyTuple::new(py, [columns, rows])?,
@@ -388,7 +418,7 @@ fn data(tables: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Data)>> {
             let value = if let Ok(nested) = table.cast::<PyDict>() {
                 Data::Nested(data(nested)?)
             } else if let Ok(table) = table.cast::<PyTable>() {
-                Data::Table(table.borrow().0.clone())
+                Data::Table(table.get().core(table.py())?)
             } else {
                 let records = table.try_iter()?.map(|row| {
                     let row = row?.cast_into::<PyDict>()?;
@@ -474,7 +504,7 @@ fn _execute<'py>(
     };
     emit_logs(py)?;
     match result {
-        Ok(table) => Ok(PyTable(table)),
+        Ok(table) => PyTable::from_core(py, &table),
         Err(Failure::Sqlglot(error)) => Err(to_py(py, &error)),
         Err(Failure::Step(error)) => Err(step_error(py, error)),
     }
@@ -504,10 +534,11 @@ impl PyTables {
                 .collect::<Vec<_>>()
         });
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-        self.0
-            .find(&parts)
-            .map(|found| found.map(PyTable))
-            .map_err(|error| to_py(table.py(), &error))
+        let py = table.py();
+        let found = self.0.find(&parts).map_err(|error| to_py(py, &error))?;
+        found
+            .map(|found| PyTable::from_core(py, &found))
+            .transpose()
     }
 }
 
@@ -621,7 +652,10 @@ impl PyExecutor {
         let result = executor.execute(&plan.plan);
         self.subquery_runs = executor.subquery_runs();
         emit_logs(py)?;
-        result.map(PyTable).map_err(|error| step_error(py, error))
+        match result {
+            Ok(table) => PyTable::from_core(py, &table),
+            Err(error) => Err(step_error(py, error)),
+        }
     }
 
     /// `context({}).eval(generate(expression))`.

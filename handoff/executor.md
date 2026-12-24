@@ -26,18 +26,20 @@ two table files (not committed, run the script to get them). The scorer runs the
 - env.py: `list(set(..))` order is CPython's (`[40, 10]`), so `py_set` copies `setobject.c`.
 - env.py: `sum` is Neumaier compensated, `AVG` is `math.fsum / n`, `round` is half to even.
 
-## Bindings needed (crates/ferrosql-python)
-- `execute(sql, schema, dialect, tables)` over `executor::execute` / `execute_expression`;
-  `ExecuteError` with `__cause__` from `StepError::cause.kind` (`ZeroDivisionError`, `TypeError`, ...).
-- `Table(columns, rows, column_range)`: `columns`, `rows`, `to_pylist`, `append`, `pop`, `width`,
-  `len`, iteration and row readers, `repr` (`Display`).
-- `ensure_tables` / `Tables.find(exp.Table)`; value conversion both ways, numpy scalars included
-  (`np.bool_` becomes `Value::Bool`).
-- `env.ENV` patching: `ExecuteOptions::functions`. `test_scalar_functions` patches `CURRENT*`.
-- `PythonExecutor(env, tables)`, `.execute(plan)`, `.context({})`, `.generate(expr)`,
-  `._subquery_plans` (`subquery_runs()` gives the cache sizes).
-- `Python().generate(expr)` returning Python source: not ported (`test_py_dialect` needs it).
-- `Plan(expression)`: `root`, `aggregations`, `dag`, `leaves`, `expression`, `repr`.
+## Python bindings (crates/ferrosql-python)
+`src/{executor,lineage}.{rs,py}`. Rules and pitfalls:
+- `executor/__init__.py::execute`: `env.ENV` is a dict of replacement functions only; the core has
+  the built in ones. `mock.patch.dict(env.ENV, ...)` works.
+- A pickled `Table` needs `ferrosql.executor.table.Table`; `exp.Table` is the expression class, so
+  the pyclass is added to `ferrosql.expressions` as `Table_`.
+- A custom function's exception is kept in a thread local and becomes `ExecuteError.__cause__`.
+- `lineage.py::lineage`: `copy=False` runs `lineage_in` inside the query's own tree. `on_node` is
+  called after the graph is built, in `Graph::finished` order.
+- In the wrapper `.py` files `_parent` is the extension, not the package: reach sibling modules
+  through `sys.modules["ferrosql.<name>"]`.
+
+Open: `find_tables` (expressions owner; `test_execute_tpcds` needs it), `Python().generate`
+(`generators/python.py`; `test_py_dialect` needs it).
 
 ## Known differences
 - `Python` dialect and its code strings are not ported.
@@ -48,3 +50,14 @@ two table files (not committed, run the script to get them). The scorer runs the
 - Step order is deterministic; Python iterates sets of steps.
 - Plan ids are step indexes, not `id()`.
 - Sets holding strings keep insertion order; Python's order changes per process.
+
+### Python package
+- `Table` rows read as dicts, not live row readers; there is no `column_range=`. It must stay
+  sendable: a worker's result is unpickled on a helper thread of the process pool.
+- Values without a `Value` variant (`Decimal`, `bytes`, objects) raise `TypeError`.
+- `execute(tables=ensure_tables(...))` is not supported, nor `PythonExecutor.context(tables)`;
+  `generate` returns the expression, not code.
+- `Plan` steps hold copies of their expressions, without `source`, `group` or `key`; no `Step.__repr__`.
+- `lineage(scope=)` only reads `scope.expression`. Its errors are `OptimizeError` where sqlglot
+  raises the base `SqlglotError`; no "Unknown subquery scope" warning.
+- `to_html` needs Python for the JSON: the core has `html_node` and `graph_html`.
