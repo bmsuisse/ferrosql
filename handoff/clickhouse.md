@@ -1,7 +1,7 @@
 # ClickHouse port
 
 Parser `parsers/clickhouse.rs`, generator `generators/clickhouse.rs` and `generators/clickhouse/transforms.rs`.
-Every method in `ClickHouseParser` and `ClickHouseGenerator` is ported. ClickHouse cases: 73 -> 1426 of 1496.
+Every method in `ClickHouseParser` and `ClickHouseGenerator` is ported. ClickHouse cases: 73 -> 1426 of 1496, second pass 1603 -> 1622 of 1666.
 
 ## Rules and pitfalls
 | sqlglot | Rule, example, pitfall |
@@ -19,12 +19,14 @@ columns, `_parse_connector_function`, `detach_sql`, the four aggregate function 
 `altermodifysqlsecurity_sql`, `skipjsoncolumn_sql`, and new slots for the methods ClickHouse overrides.
 
 ## Known differences from sqlglot
-- `json.a.b[]`: sqlglot stores the dialect object in the `JSON` data type (`dialect=<...>` in `repr`); the port does not.
-- `xor()`: two missing arguments are reported in declaration order.
+- `json.a.b[]`: the `dialect` arg of the `JSON` type is a placeholder. Its `repr` says `at 0x?`, reading the
+  arg from Python raises `NotImplementedError`, and `optimizer/simplify.rs::generate` rejects it.
+- `ON CLUSTER` and `UUID` of `CREATE TABLE` written to a dialect without them are dropped; sqlglot raises `KeyError`.
 - `CAST` to a zoned `DateTime64` of an ISO week date (`2023-W01-1`) raises `NotPorted`.
 - `int()` of a JSON path subscript accepts ASCII digits only.
 
-## Open
-- Root methods not ported, reached when writing ClickHouse trees in other dialects: `dateadd_sql`,
-  `strtodate_sql`, `oncluster_sql`, `prewhere_sql`, `uuidproperty_sql`.
-- The remaining ClickHouse cases stop in other dialects or in base code (`--dialect clickhouse --blocked 100`).
+## Open (44 cases, none in a ClickHouse file)
+- 22 `check_file`: optimizer `qualify_columns` and `pushdown_predicates`.
+- 14 `generate` and 5 `validate_identity` expect warnings, which the port does not log.
+- 3 `parse_one` with `max_nodes` during the optimizer's alias expansion.
+- `lineage` is not a port op.
