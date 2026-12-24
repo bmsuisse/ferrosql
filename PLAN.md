@@ -148,3 +148,25 @@ Its code rejects `**kwargs` constructors, class-level dict constants, the dialec
 
 ## Not verified
 No sqlglot tests, polyglot build or python2rust translation were run. Polyglot's fixtures are not in its clone. DuckDB/pandas/numpy wheels for Python 3.15 unchecked. Luna's cost is unmeasured.
+
+## Target layout
+
+Agreed from two reviews. Restructure in one step, after the open port branches are merged.
+
+```text
+crates/sqlox/              the library, pure Rust, one module per sqlglot file (from ferrosql-core)
+crates/sqlox-python/       PyO3 and the thin Python package (from ferrosql-python)
+crates/sqlox-conformance/  scorer, not published
+conformance/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/)  assets/
+```
+
+- Do not split the library: parser, generator, dialects, expressions and optimizer depend on each
+  other, so separate crates would need traits and wrappers and break the one-file-per-file rule.
+- Order:
+  1. Merge the open port branches.
+  2. Move `ferrosql-core-python/tests/test_core.py` and its coverage script to the real package, then
+     delete `ferrosql-core-python`.
+  3. Rename crates, packages, README and logo to `sqlox` together.
+  4. Move `PORTING.md` and `handoff/` under `docs/`; group `tools/gen_*.py` under `tools/codegen/`.
+  5. At parity, delete `ferrosql-engine`, the `ferrosql` facade and the sqlparser fallback, and keep
+     one ratchet file.
