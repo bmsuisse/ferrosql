@@ -4,7 +4,7 @@
 use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::expressions::{Convert, ExprError, JoinOptions, Name};
-use pyo3::exceptions::{PyNotImplementedError, PyValueError};
+use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
@@ -257,7 +257,7 @@ fn maybe_parse<'py>(
     let into = into.map(|class| {
         let name = class.name()?.to_string();
         Kind::from_name(&name)
-            .ok_or_else(|| PyNotImplementedError::new_err(format!("parsing into {name}")))
+            .ok_or_else(|| PyTypeError::new_err(format!("No parser registered for {name}")))
     });
     let into = into.transpose()?;
     parse(sql_or_expression, into, prefix.unwrap_or(""), dialect, copy)
@@ -599,18 +599,16 @@ fn to_column<'py>(
     }
     let found = match parse(sql_path, Some(Kind::Column), "", dialect, false) {
         Err(error) if error.is_instance_of::<ParseError>(py) => {
+            // `column(*reversed(sql_path.split(".")), quoted=quoted, **kwargs)`
             let text: String = sql_path.extract()?;
-            let mut words = text.split('.').rev().map(Name::Str);
-            let column = build(py, &[], |ast, _| {
-                let col = required(words.next())?;
-                let rest = [words.next(), words.next(), words.next()];
-                let fields: Vec<_> = words.collect();
-                ast.column(col, rest, &fields, quoted, true)
-            })?;
-            return match kwargs {
-                Some(kwargs) => set_kwargs(column, kwargs),
-                None => Ok(column),
+            let words = PyTuple::new(py, text.split('.').rev().collect::<Vec<_>>())?;
+            let options = match kwargs {
+                Some(kwargs) => kwargs.copy()?,
+                None => PyDict::new(py),
             };
+            options.set_item("quoted", quoted)?;
+            let column = wrap_pyfunction!(column, py)?.call(words, Some(&options))?;
+            return Ok(column.cast_into()?);
         }
         found => found?,
     };
@@ -1219,7 +1217,7 @@ fn join<'py>(
         Ok(found) => found,
         Err(_) => options
             .take("expression")?
-            .ok_or_else(|| PyValueError::new_err("join() needs an expression"))?,
+            .ok_or_else(|| PyTypeError::new_err("join() needs an expression"))?,
     };
     let (append, copy) = (options.append, options.copy);
     let on = listed(options.take("on")?)?;
@@ -1287,10 +1285,10 @@ fn with_<'py>(
 ) -> Built<'py> {
     let py = node.py();
     let mut argument = |at: usize, key: &str| match args.get_item(at) {
-        Ok(found) => Ok::<_, PyErr>(found),
-        Err(_) => Ok(options
+        Ok(found) => Ok(found),
+        Err(_) => options
             .take(key)?
-            .unwrap_or_else(|| py.None().into_bound(py))),
+            .ok_or_else(|| PyTypeError::new_err(format!("with_() needs {key}"))),
     };
     let alias = argument(0, "alias")?;
     let as_ = argument(1, "as_")?;

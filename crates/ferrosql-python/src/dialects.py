@@ -32,7 +32,7 @@ def _value(kind, value):
     if kind == "names":
         return set(value)
     if kind == "dtypes":
-        return {expressions.DType[name]: None for name in value}
+        return {expressions.DType[name]: text for name, text in value.items()}
     if kind == "kinds":
         return tuple(getattr(expressions, name) for name in value)
     return value
@@ -89,6 +89,19 @@ class Generator(expressions._Generator, metaclass=_GeneratorClass):
     _spec = ""
     _builtin = True
     TRANSFORMS: dict = {}
+
+
+def _method(name):
+    def method(self, expression):
+        return self._method_sql(name, expression)
+
+    return method
+
+
+# `<key>_sql` of every expression class, so that `super()` and `self` reach the core's methods
+for _name, _found in vars(expressions).items():
+    if isinstance(_found, type) and issubclass(_found, expressions.Expr):
+        setattr(Generator, f"{_found.key}_sql", _method(_name))
 
 
 def _subclass(base, name, spec):
