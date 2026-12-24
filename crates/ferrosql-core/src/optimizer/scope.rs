@@ -244,6 +244,13 @@ impl Scopes {
         self.push(scope)
     }
 
+    /// Replaces `old` with `new` and drops what was collected from the old tree.
+    // py: optimizer/scope.py::Scope.replace
+    pub fn replace(&mut self, ast: &mut Ast, id: ScopeId, old: NodeId, new: NodeId) {
+        ast.replace(old, new);
+        self[id].clear_cache();
+    }
+
     /// Everything `_collect` finds in the scope.
     pub fn collected(&mut self, ast: &Ast, id: ScopeId) -> &Collected {
         let scope = &mut self.list[id.0];
@@ -978,10 +985,10 @@ fn collect(ast: &Ast, root: NodeId) -> Collected {
 /// The filter of `Scope.columns`.
 fn is_scope_column(ast: &Ast, column: NodeId, named_selects: &HashSet<String>) -> bool {
     let arg_key = ast[column].arg_key;
+    // Star RENAME sources are column labels, not references
     if ast[column]
         .parent
-        .is_some_and(|parent| ast.is(parent, Kind::Alias))
-        && arg_key == Some("rename")
+        .is_some_and(|parent| ast.is(parent, Kind::Alias) && ast[parent].arg_key == Some("rename"))
     {
         return false;
     }
@@ -1133,6 +1140,15 @@ pub fn get_source_alias(ast: &Ast, expression: NodeId) -> &str {
 /// The nodes of the scope rooted at `expression`, without those of child scopes.
 // py: optimizer/scope.py::walk_in_scope
 pub fn walk_in_scope(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
+    walk_in_scope_pruned(ast, expression, &|_| false)
+}
+
+/// `walk_in_scope(expression, prune)`: the children of a pruned node are left out.
+pub fn walk_in_scope_pruned(
+    ast: &Ast,
+    expression: NodeId,
+    prune: &dyn Fn(NodeId) -> bool,
+) -> Vec<NodeId> {
     let mut found = Vec::new();
     let mut stack = vec![expression];
     while let Some(node) = stack.pop() {
@@ -1169,6 +1185,9 @@ pub fn walk_in_scope(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
         {
             continue;
         }
+        if prune(node) {
+            continue;
+        }
         let children: Vec<_> = ast.iter_expressions(node).collect();
         stack.extend(children.into_iter().rev());
     }
@@ -1188,6 +1207,21 @@ pub fn find_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Option<NodeId
 }
 
 /// Every scope of `expression`, children first and the root last.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::scope::{build_scope, traverse_scope};
+///
+/// let dialect = Dialect::get_or_raise("")?;
+/// let sql = "SELECT a FROM (SELECT a FROM t) AS s";
+/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
+/// let (scopes, order) = traverse_scope(&mut ast, root)?;
+/// assert_eq!(order.len(), 2);
+/// assert_eq!(scopes[order[1]].expression, root);
+/// let (mut scopes, top) = build_scope(&mut ast, root)?.ok_or("no scope")?;
+/// assert_eq!(scopes.columns(&mut ast, top)?.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 // py: optimizer/scope.py::traverse_scope
 pub fn traverse_scope(ast: &mut Ast, expression: NodeId) -> Res<(Scopes, Vec<ScopeId>)> {
     let mut scopes = Scopes::default();

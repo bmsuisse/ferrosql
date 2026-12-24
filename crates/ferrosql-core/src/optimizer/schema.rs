@@ -5,10 +5,9 @@
 use std::collections::HashMap;
 
 use super::normalize_identifiers::normalize_identifier;
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
 use crate::errors::{ErrorLevel, SqlglotError};
-use crate::generator::GeneratorOptions;
 use crate::parser::ParserOptions;
 
 type Res<T> = Result<T, SqlglotError>;
@@ -28,6 +27,20 @@ pub enum Mapping {
     DataType(NodeId),
     #[default]
     Other,
+}
+
+impl<K: Into<String>> FromIterator<(K, Mapping)> for Mapping {
+    fn from_iter<I: IntoIterator<Item = (K, Mapping)>>(entries: I) -> Self {
+        let entries = entries.into_iter();
+        Mapping::Dict(entries.map(|(key, value)| (key.into(), value)).collect())
+    }
+}
+
+/// A column type in SQL.
+impl From<&str> for Mapping {
+    fn from(sql: &str) -> Self {
+        Mapping::Type(sql.to_owned())
+    }
 }
 
 impl Mapping {
@@ -78,6 +91,21 @@ impl Mapping {
     }
 }
 
+/// The columns of `"a: INT, b: TEXT"`, the string form of a column mapping.
+// py: schema.py::ensure_column_mapping
+pub fn column_mapping(columns: &str) -> Res<Vec<(String, Mapping)>> {
+    columns
+        .split(',')
+        .map(|column| {
+            let (name, kind) = column
+                .split_once(':')
+                .ok_or_else(|| SqlglotError::Value("list index out of range".to_owned()))?;
+            let kind = kind.split(':').next().unwrap_or_default();
+            Ok((name.trim().to_owned(), Mapping::from(kind.trim())))
+        })
+        .collect()
+}
+
 // py: schema.py::flatten_schema
 fn flatten_schema(schema: &Mapping, depth: usize, keys: &[String], out: &mut Vec<Vec<String>>) {
     for (key, value) in schema.entries() {
@@ -116,6 +144,10 @@ impl Paths {
 
     // py: schema.py::AbstractMappingSchema._find_in_trie
     fn find(&self, mut parts: Vec<String>, raise_on_missing: bool) -> Res<Option<Vec<String>>> {
+        // `in_trie` fails for an empty key
+        if parts.is_empty() {
+            return Ok(None);
+        }
         let below: Vec<&Vec<String>> = self.0.iter().filter(|p| p.starts_with(&parts)).collect();
         if below.is_empty() {
             return Ok(None);
@@ -169,10 +201,10 @@ pub struct MappingSchema {
     pub visible: Mapping,
     pub dialect: Dialect,
     pub normalize: bool,
+    /// The dialect of the schema while `call_with` uses another.
+    own_dialect: Option<Dialect>,
     /// The data types of the schema.
     pub types: Ast,
-    /// The schema's dialect while [`Self::with_call`] has another one in `dialect`.
-    replaced: Option<Dialect>,
     paths: Paths,
     udf_paths: Paths,
     type_cache: HashMap<String, NodeId>,
@@ -196,8 +228,8 @@ impl MappingSchema {
             visible: Mapping::Dict(Vec::new()),
             dialect,
             normalize,
+            own_dialect: None,
             types,
-            replaced: None,
             paths: Paths::default(),
             udf_paths: Paths::default(),
             type_cache: HashMap::new(),
@@ -217,6 +249,102 @@ impl MappingSchema {
         let udf_depth = schema.udf_mapping.depth();
         schema.udf_paths = Paths::new(&schema.udf_mapping, udf_depth);
         Ok(schema)
+    }
+
+    /// A schema from a nested mapping of names, `{catalog: {db: {table: {column: type}}}}`
+    /// with the outer levels optional. Types are written in SQL.
+    ///
+    /// ```
+    /// use ferrosql_core::dialects::Dialect;
+    /// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
+    ///
+    /// let columns = Mapping::from_iter([("a", "INT".into()), ("b", "TEXT".into())]);
+    /// let tables = Mapping::from_iter([("x", columns)]);
+    /// let dialect = Dialect::get_or_raise("")?;
+    /// let mut schema = MappingSchema::from_mapping(tables, dialect, true)?;
+    /// assert_eq!(schema.depth(), 1);
+    ///
+    /// let (mut ast, table) = schema.parse_table("X")?;
+    /// assert_eq!(schema.column_names(&mut ast, table, false)?, ["a", "b"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    // py: schema.py::ensure_schema
+    pub fn from_mapping(mapping: Mapping, dialect: Dialect, normalize: bool) -> Res<Self> {
+        let none = Mapping::Dict(Vec::new());
+        Self::new(mapping, none, Ast::new(), dialect, normalize)
+    }
+
+    /// A table given as SQL, in an arena of its own.
+    // py: schema.py::MappingSchema._normalize_table_parts
+    pub fn parse_table(&self, table: &str) -> Res<(Ast, NodeId)> {
+        let options = ParserOptions::default();
+        let (ast, statements) = self.dialect.parse_into(Kind::Table, table, options)?;
+        match statements[..] {
+            [Some(root)] => Ok((ast, root)),
+            _ => Err(SqlglotError::Schema(format!("Not a table: {table}"))),
+        }
+    }
+
+    /// A column name given as SQL, as an identifier in `ast`.
+    // py: expressions/builders.py::parse_identifier
+    pub fn parse_column(&self, ast: &mut Ast, column: &str) -> Res<NodeId> {
+        let options = ParserOptions {
+            error_level: ErrorLevel::Immediate,
+            ..Default::default()
+        };
+        Ok(
+            match self.dialect.parse_into(Kind::Identifier, column, options) {
+                Ok((parsed, statements)) => match statements[..] {
+                    [Some(only)] => ast.copy_from(&parsed, only),
+                    _ => ast.identifier(column, None),
+                },
+                Err(_) => ast.identifier(column, None),
+            },
+        )
+    }
+
+    /// A UDF given as SQL, e.g. `db.my_func()`, as its `Anonymous` node.
+    // py: schema.py::MappingSchema._normalize_udf
+    pub fn parse_udf(&self, udf: &str) -> Res<(Ast, NodeId)> {
+        let (ast, root) = self.dialect.parse_one(udf, ParserOptions::default())?;
+        if ast.is(root, Kind::Anonymous) {
+            return Ok((ast, root));
+        }
+        let right = ast
+            .child(root, "expression")
+            .filter(|_| ast.is(root, Kind::Dot));
+        match right.filter(|right| ast.is(*right, Kind::Anonymous)) {
+            Some(call) => Ok((ast, call)),
+            None => Err(SqlglotError::Schema(format!(
+                "Unable to parse UDF from: {}",
+                str_repr(udf)
+            ))),
+        }
+    }
+
+    /// Runs `call` with another dialect or `normalize`, as the arguments of one method call.
+    pub fn call_with<T>(
+        &mut self,
+        dialect: Option<Dialect>,
+        normalize: Option<bool>,
+        call: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let swapped = dialect.is_some();
+        if let Some(dialect) = dialect {
+            self.own_dialect = Some(std::mem::replace(&mut self.dialect, dialect));
+        }
+        let normalize =
+            normalize.map(|normalize| std::mem::replace(&mut self.normalize, normalize));
+        let names = std::mem::take(&mut self.name_cache);
+        let types = std::mem::take(&mut self.type_cache);
+        let result = call(self);
+        self.name_cache = names;
+        self.type_cache = types;
+        if swapped && let Some(dialect) = self.own_dialect.take() {
+            self.dialect = dialect;
+        }
+        self.normalize = normalize.unwrap_or(self.normalize);
+        result
     }
 
     pub fn empty(dialect: Dialect) -> Res<Self> {
@@ -306,7 +434,20 @@ impl MappingSchema {
         if let Some(found) = self.name_cache.get(&(name.to_owned(), is_table)) {
             return found.clone();
         }
-        let (mut ast, root) = self.identifier(name);
+        let options = ParserOptions {
+            error_level: ErrorLevel::Immediate,
+            ..Default::default()
+        };
+        // py: expressions/builders.py::parse_identifier
+        let parsed = self.dialect.parse_into(Kind::Identifier, name, options);
+        let (mut ast, root) = match parsed {
+            Ok((ast, statements)) if matches!(statements[..], [Some(_)]) => {
+                let root = statements[0];
+                (ast, root)
+            }
+            _ => (Ast::new(), None),
+        };
+        let root = root.unwrap_or_else(|| ast.identifier(name, None));
         let result = match self.normalize {
             true => self.normalize_node(&mut ast, root, is_table),
             false => ast.name(root).to_owned(),
@@ -314,33 +455,6 @@ impl MappingSchema {
         self.name_cache
             .insert((name.to_owned(), is_table), result.clone());
         result
-    }
-
-    /// A name as an identifier of the dialect, quoted when it does not parse.
-    ///
-    /// ```
-    /// use ferrosql_core::dialects::Dialect;
-    /// use ferrosql_core::optimizer::schema::MappingSchema;
-    ///
-    /// let schema = MappingSchema::empty(Dialect::get_or_raise("").unwrap()).unwrap();
-    /// let (ast, id) = schema.identifier("a b");
-    /// assert_eq!(ast.name(id), "a b");
-    /// ```
-    // py: expressions/builders.py::parse_identifier
-    pub fn identifier(&self, name: &str) -> (Ast, NodeId) {
-        let options = ParserOptions {
-            error_level: ErrorLevel::Immediate,
-            ..Default::default()
-        };
-        let parsed = self.dialect.parse_into(Kind::Identifier, name, options);
-        if let Ok((ast, statements)) = parsed
-            && let [Some(root)] = statements[..]
-        {
-            return (ast, root);
-        }
-        let mut ast = Ast::new();
-        let root = ast.identifier(name, None);
-        (ast, root)
     }
 
     /// `normalize_name` of an identifier node, which is left as it is.
@@ -368,6 +482,18 @@ impl MappingSchema {
             .collect())
     }
 
+    /// The columns of a table as the mapping holds them.
+    // py: schema.py::AbstractMappingSchema.find
+    pub fn find_mapping(
+        &mut self,
+        ast: &Ast,
+        table: NodeId,
+        raise_on_missing: bool,
+    ) -> Res<Option<Mapping>> {
+        let parts = ast.clone_parts(table)?;
+        self.find_parts(parts, raise_on_missing)
+    }
+
     /// `_find`: the columns of a table.
     // py: schema.py::AbstractMappingSchema._find
     fn find_parts(
@@ -384,53 +510,6 @@ impl MappingSchema {
         Ok(nested_get(&self.mapping, args, &resolved, raise_on_missing)?.cloned())
     }
 
-    /// The columns of a table node as the mapping has them.
-    // py: schema.py::AbstractMappingSchema.find
-    pub fn find_mapping(
-        &mut self,
-        ast: &Ast,
-        table: NodeId,
-        raise_on_missing: bool,
-    ) -> Res<Option<Mapping>> {
-        let parts = ast.clone_parts(table)?;
-        self.find_parts(parts, raise_on_missing)
-    }
-
-    /// Runs `fun` with the `dialect=` and `normalize=` that one call of Python's methods takes.
-    ///
-    /// ```
-    /// use ferrosql_core::optimizer::schema::MappingSchema;
-    /// use ferrosql_core::dialects::Dialect;
-    ///
-    /// let mut schema = MappingSchema::empty(Dialect::get_or_raise("").unwrap()).unwrap();
-    /// let name = schema.with_call(None, Some(false), |schema| schema.normalize_name("A", false));
-    /// assert_eq!((name.as_str(), schema.normalize), ("A", true));
-    /// ```
-    pub fn with_call<R>(
-        &mut self,
-        dialect: Option<Dialect>,
-        normalize: Option<bool>,
-        fun: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        if dialect.is_none() && normalize.is_none() {
-            return fun(self);
-        }
-        // The caches hold results of the schema's own settings
-        let names = std::mem::take(&mut self.name_cache);
-        let types = std::mem::take(&mut self.type_cache);
-        self.replaced = dialect.map(|dialect| std::mem::replace(&mut self.dialect, dialect));
-        let own_normalize = self.normalize;
-        self.normalize = normalize.unwrap_or(own_normalize);
-        let result = fun(self);
-        if let Some(own) = self.replaced.take() {
-            self.dialect = own;
-        }
-        self.normalize = own_normalize;
-        self.name_cache = names;
-        self.type_cache = types;
-        result
-    }
-
     /// The columns of a table node with their types built.
     // py: schema.py::AbstractMappingSchema.find
     pub fn find(
@@ -439,7 +518,8 @@ impl MappingSchema {
         table: NodeId,
         raise_on_missing: bool,
     ) -> Res<Option<Columns>> {
-        let Some(columns) = self.find_mapping(ast, table, raise_on_missing)? else {
+        let parts = ast.clone_parts(table)?;
+        let Some(columns) = self.find_parts(parts, raise_on_missing)? else {
             return Ok(None);
         };
         let mut found = Vec::new();
@@ -464,15 +544,16 @@ impl MappingSchema {
     ) -> Res<()> {
         let parts = self.table_parts(ast, table)?;
         if match_depth && !self.is_empty() && parts.len() != self.depth() {
-            let copy = ast.copy(table);
-            let names = ast.parts(copy).map_err(super::scope::expr_error)?;
-            for (part, name) in names.into_iter().rev().zip(&parts) {
+            // The message names the table with its normalized parts
+            let table = ast.copy(table);
+            let written = ast.parts(table).map_err(super::scope::expr_error)?;
+            for (part, name) in written.into_iter().rev().zip(&parts) {
                 if ast.is(part, Kind::Identifier) {
-                    ast.set(part, "this", name.as_str());
+                    ast.set(part, "this", Value::Str(name.as_str().into()));
                 }
             }
-            let dialect = self.replaced.as_ref().unwrap_or(&self.dialect);
-            let sql = dialect.generate(ast, copy, GeneratorOptions::default())?;
+            let own = self.own_dialect.as_ref().unwrap_or(&self.dialect);
+            let sql = own.generate(ast, table, Default::default())?;
             return Err(SqlglotError::Schema(format!(
                 "Table {sql} must match the schema's nesting level: {}.",
                 self.depth()
@@ -622,31 +703,6 @@ impl Ast {
         }
         Ok(parts)
     }
-}
-
-/// The `"name: type, ..."` form of a column mapping.
-///
-/// ```
-/// use ferrosql_core::optimizer::schema::column_mapping;
-///
-/// assert_eq!(column_mapping("a: int, b: text").unwrap().len(), 2);
-/// assert!(column_mapping("a").is_err());
-/// ```
-///
-/// # Errors
-/// An entry without a `:`, which Python raises an `IndexError` for.
-// py: schema.py::ensure_column_mapping
-pub fn column_mapping(spec: &str) -> Res<Vec<(String, Mapping)>> {
-    spec.split(',')
-        .map(|entry| {
-            let mut parts = entry.trim().split(':').map(str::trim);
-            let name = parts.next().unwrap_or_default().to_owned();
-            let kind = parts
-                .next()
-                .ok_or_else(|| SqlglotError::Value("list index out of range".to_owned()))?;
-            Ok((name, Mapping::Type(kind.to_owned())))
-        })
-        .collect()
 }
 
 /// `exp.DataType.from_str` in an arena of its own.

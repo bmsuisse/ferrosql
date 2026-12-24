@@ -119,7 +119,7 @@ impl PySchema {
         let mut schema = self.0.borrow_mut();
         if let Ok(node) = table.cast::<Node>() {
             let found = handle(node)?.with(&[], |tree, id, _| {
-                schema.with_call(dialect, normalize, |schema| fun(schema, tree.ast, id))
+                schema.call_with(dialect, normalize, |schema| fun(schema, tree.ast, id))
             });
             return Self::fail(py, found);
         }
@@ -132,7 +132,7 @@ impl PySchema {
         let (mut ast, statements) = Self::fail(py, parsed)?;
         let root = statements.first().copied().flatten();
         let root = root.ok_or_else(|| PyValueError::new_err(format!("no table in '{sql}'")))?;
-        let found = schema.with_call(dialect, normalize, |schema| fun(schema, &mut ast, root));
+        let found = schema.call_with(dialect, normalize, |schema| fun(schema, &mut ast, root));
         Self::fail(py, found)
     }
 
@@ -150,7 +150,13 @@ impl PySchema {
                 let root = ast.copy_from(tree.ast, id);
                 (ast, root)
             }),
-            Err(_) => self.0.borrow().identifier(&column.extract::<String>()?),
+            Err(_) => {
+                let mut ast = Ast::new();
+                let name: String = column.extract()?;
+                let root = self.0.borrow().parse_column(&mut ast, &name);
+                let root = Self::fail(column.py(), root)?;
+                (ast, root)
+            }
         };
         self.with_table(table, call, |schema, ast, table| {
             let column = ast.copy_from(&from, root);

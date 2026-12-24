@@ -223,6 +223,15 @@ type Rule = Result<NodeId, Raise>;
 type Combine<'a> =
     fn(&Simplifier<'a>, &mut Ast, NodeId, NodeId, NodeId) -> Result<Option<NodeId>, Raise>;
 
+/// `simplify_parens` for the other rules.
+pub(crate) fn unwrap_parens(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+) -> Result<NodeId, SqlglotError> {
+    Ok(simplify_parens(ast, expression, dialect)?)
+}
+
 /// Rewrites an expression to simplify it.
 // py: optimizer/simplify.py::simplify
 pub fn simplify(
