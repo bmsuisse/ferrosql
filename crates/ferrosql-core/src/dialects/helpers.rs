@@ -12,7 +12,7 @@ use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
-use crate::generator::{Expressions, Generator, Sql};
+use crate::generator::{Expressions, Generator, GeneratorOptions, Sql};
 use crate::helper::{find_new_name, is_int};
 use crate::not_ported;
 use crate::parser::ParserOptions;
@@ -2421,4 +2421,36 @@ pub fn build_timetostr_or_tochar(ast: &mut Ast, args: &[NodeId], dialect: &Diale
     }
     let args = args.iter().map(|a| Value::from(*a)).collect();
     Ok(ast.from_arg_list(Kind::ToChar, args))
+}
+
+// py: dialects/dialect.py::pivot_column_names
+pub fn pivot_column_names(
+    ast: &mut Ast,
+    aggregations: &[NodeId],
+    dialect: &str,
+) -> Result<Vec<String>, SqlglotError> {
+    let dialect = Dialect::get_or_raise(dialect)?;
+    let options = GeneratorOptions {
+        normalize_functions: Some("lower".to_owned()),
+        ..GeneratorOptions::default()
+    };
+    let mut names = Vec::with_capacity(aggregations.len());
+    for &agg in aggregations {
+        if ast.is(agg, Kind::Alias) {
+            names.push(ast.alias(agg).to_owned());
+            continue;
+        }
+        // Identifiers are unquoted, `_parse_pivot` quotes the whole name again
+        let mut copy = Ast::new();
+        let root = copy.copy_from(ast, agg);
+        let identifiers: Vec<NodeId> = copy
+            .walk(root, true)
+            .filter(|&node| copy.is(node, Kind::Identifier))
+            .collect();
+        for identifier in identifiers {
+            copy.set(identifier, "quoted", false);
+        }
+        names.push(Generator::new(dialect.clone(), options.clone(), copy)?.generate(root)?);
+    }
+    Ok(names)
 }

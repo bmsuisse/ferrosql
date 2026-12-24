@@ -1,5 +1,4 @@
-//! Port of `sqlglot/parsers/spark2.py`. Not in the base parser yet: `_parse_connector_function`,
-//! `_parse_join_hint`, `_parse_distinct_arg_function` and `_pivot_column_names`.
+//! Port of `sqlglot/parsers/spark2.py`.
 
 use super::hive::{arg, of_date, of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
@@ -16,6 +15,7 @@ pub const PORT: ParserPort = ParserPort {
         "_parse_range_rhs",
         "_parse_property",
         "_parse_drop_column",
+        "_pivot_column_names",
     ],
     hooks,
     parser,
@@ -29,14 +29,74 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.expr.parse_range_rhs = parse_range_rhs;
     hooks.ddl.parse_property = parse_property;
     hooks.ddl.parse_drop_column = parse_drop_column;
+    hooks.query.pivot_column_names = pivot_column_names;
 }
 
 // py: parsers/spark2.py::Spark2Parser.UNARY_PARSERS
+// py: parsers/spark2.py::Spark2Parser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
-    match (table, key) {
-        (Table::Unary, Key::Token(TokenType::PLUS)) => Some(parse_unary_plus),
-        _ => None,
+    Some(match (table, key) {
+        (Table::Unary, Key::Token(TokenType::PLUS)) => parse_unary_plus,
+        (Table::FunctionParser, Key::Str("AND")) => |p| parse_connector_function(p, Kind::And),
+        (Table::FunctionParser, Key::Str("OR")) => |p| parse_connector_function(p, Kind::Or),
+        (Table::FunctionParser, Key::Str("APPROX_PERCENTILE")) => {
+            |p| super::hive::parse_distinct_arg_function(p, Kind::ApproxQuantile, 0)
+        }
+        (Table::FunctionParser, Key::Str("BROADCAST")) => |p| parse_join_hint(p, "BROADCAST"),
+        (Table::FunctionParser, Key::Str("BROADCASTJOIN")) => {
+            |p| parse_join_hint(p, "BROADCASTJOIN")
+        }
+        (Table::FunctionParser, Key::Str("MAPJOIN")) => |p| parse_join_hint(p, "MAPJOIN"),
+        (Table::FunctionParser, Key::Str("MERGE")) => |p| parse_join_hint(p, "MERGE"),
+        (Table::FunctionParser, Key::Str("SHUFFLEMERGE")) => {
+            |p| parse_join_hint(p, "SHUFFLEMERGE")
+        }
+        (Table::FunctionParser, Key::Str("MERGEJOIN")) => |p| parse_join_hint(p, "MERGEJOIN"),
+        (Table::FunctionParser, Key::Str("SHUFFLE_HASH")) => {
+            |p| parse_join_hint(p, "SHUFFLE_HASH")
+        }
+        (Table::FunctionParser, Key::Str("SHUFFLE_REPLICATE_NL")) => {
+            |p| parse_join_hint(p, "SHUFFLE_REPLICATE_NL")
+        }
+        _ => return None,
+    })
+}
+
+// py: parser.py::Parser._parse_join_hint
+fn parse_join_hint(p: &mut Parser, name: &str) -> Res {
+    let args = p.parse_csv(|p| p.parse_table(Default::default()))?;
+    p.expression(
+        Kind::JoinHint,
+        [("this", name.into()), ("expressions", args.into())],
+    )
+    .map(Some)
+}
+
+// py: parser.py::Parser._parse_connector_function
+fn parse_connector_function(p: &mut Parser, connector: Kind) -> Res {
+    let args = p.parse_function_args(false)?;
+    if args.is_empty() {
+        p.raise_error("Expected at least one argument")?;
     }
+    let condition = match connector {
+        Kind::Or => p.ast.or_(&args, false, true)?,
+        _ => p.ast.and_(&args, false, true)?,
+    };
+    // Wrapped so the connector keeps its precedence in the parent context
+    p.expression(Kind::Paren, [("this", condition.into())])
+        .map(Some)
+}
+
+// py: parsers/spark2.py::Spark2Parser._pivot_column_names
+fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String>> {
+    if aggregations.len() == 1 {
+        return Ok(Vec::new());
+    }
+    Ok(crate::dialects::helpers::pivot_column_names(
+        &mut p.ast,
+        aggregations,
+        "spark",
+    )?)
 }
 
 // py: parsers/spark2.py::build_as_cast

@@ -14,6 +14,7 @@ use crate::tokens::TokenType;
 
 hooks! { query;
     parse_value => parse_value_base(values: bool) -> Res;
+    parse_pivot_aggregation => parse_pivot_aggregation_base() -> Res;
     parse_lateral => parse_lateral_base() -> Res;
     parse_partition => parse_partition_base() -> Res;
     parse_into_clause => parse_into_clause_base() -> Res;
@@ -1754,7 +1755,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_pivot_aggregation
-    fn parse_pivot_aggregation(&mut self) -> Res {
+    pub fn parse_pivot_aggregation_base(&mut self) -> Res {
         self.reach("_parse_pivot_aggregation");
         let Some(function) = self.parse_function_default()? else {
             if self.prev_type() == TokenType::COMMA {

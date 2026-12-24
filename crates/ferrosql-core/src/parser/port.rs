@@ -309,6 +309,13 @@ fn modifier(token: TokenType) -> Option<ModifierFn> {
         TokenType::TABLE_SAMPLE | TokenType::USING => {
             |p| Ok(("sample", p.parse_table_sample(true)?.into()))
         }
+        // py: parser.py::Parser._parse_cluster
+        TokenType::CLUSTER_BY => |p| {
+            p.match_(TokenType::CLUSTER_BY);
+            let columns = p.parse_csv(|p| p.parse_column())?;
+            let node = p.expression(Kind::Cluster, [("expressions", columns.into())])?;
+            Ok(("cluster", node.into()))
+        },
         TokenType::DISTRIBUTE_BY => |p| {
             let node = p.parse_sort(Kind::Distribute, TokenType::DISTRIBUTE_BY)?;
             Ok(("distribute", node.into()))

@@ -1,7 +1,6 @@
-//! Port of `sqlglot/parsers/databricks.py`. Not in the base parser yet:
-//! `_parse_distinct_arg_function` (the `REGR_*` entries).
+//! Port of `sqlglot/parsers/databricks.py`.
 
-use super::hive::{arg, formatted_time};
+use super::hive::{arg, formatted_time, parse_distinct_arg_function};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -25,6 +24,7 @@ fn hooks(hooks: &mut ParserHooks) {
 
 // py: parsers/databricks.py::DatabricksParser.STATEMENT_PARSERS
 // py: parsers/databricks.py::DatabricksParser.NO_PAREN_FUNCTION_PARSERS
+// py: parsers/databricks.py::DatabricksParser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::OPTIMIZE)) => parse_optimize,
@@ -33,6 +33,21 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         }
         (Table::NoParenFunction, Key::Str("CURRENT_PATH")) => {
             |p| parse_bare_function(p, Kind::CurrentPath)
+        }
+        (Table::FunctionParser, Key::Str("REGR_AVGX")) => {
+            |p| parse_distinct_arg_function(p, Kind::RegrAvgx, 1)
+        }
+        (Table::FunctionParser, Key::Str("REGR_AVGY")) => {
+            |p| parse_distinct_arg_function(p, Kind::RegrAvgy, 0)
+        }
+        (Table::FunctionParser, Key::Str("REGR_SXX")) => {
+            |p| parse_distinct_arg_function(p, Kind::RegrSxx, 1)
+        }
+        (Table::FunctionParser, Key::Str("REGR_SXY")) => {
+            |p| parse_distinct_arg_function(p, Kind::RegrSxy, 0)
+        }
+        (Table::FunctionParser, Key::Str("REGR_SYY")) => {
+            |p| parse_distinct_arg_function(p, Kind::RegrSyy, 1)
         }
         _ => return None,
     })
