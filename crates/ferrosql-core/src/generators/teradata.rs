@@ -278,7 +278,11 @@ fn rangen(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/teradata.py::TeradataGenerator.createable_sql
-fn createable(g: &mut Generator, id: NodeId) -> Sql {
+fn createable(
+    g: &mut Generator,
+    id: NodeId,
+    located: &mut Vec<(PropertiesLocation, NodeId)>,
+) -> Sql {
     let kind = g.sql_key(id, "kind")?.to_uppercase();
     let properties = g.ast.child(id, "properties");
     if kind == "TABLE"
@@ -300,7 +304,7 @@ fn createable(g: &mut Generator, id: NodeId) -> Sql {
             return Ok(format!("{name}{properties}{}{columns}", g.sep(" ")));
         }
     }
-    g.createable_sql_base(id)
+    g.createable_sql_base(id, located)
 }
 
 // py: generators/teradata.py::TeradataGenerator.extract_sql

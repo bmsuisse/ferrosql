@@ -391,10 +391,15 @@ impl Parser {
             && let Some(entry) = self.class.entry(|flags| flags.type_converters, &dtype)
             && entry != Entry::Null
         {
-            let Entry::Ported(crate::dialects::ParserClass::DuckDB) = entry else {
-                return Err(not_ported("parser.py::Parser.TYPE_CONVERTERS"));
+            this = match entry {
+                Entry::Ported(crate::dialects::ParserClass::DuckDB) => {
+                    crate::parsers::duckdb::convert_type(&mut self.ast, dtype, this)
+                }
+                Entry::Ported(crate::dialects::ParserClass::Snowflake) => {
+                    crate::parsers::snowflake::convert_type(&mut self.ast, dtype, this)
+                }
+                _ => return Err(not_ported("parser.py::Parser.TYPE_CONVERTERS")),
             };
-            this = crate::parsers::duckdb::convert_type(&mut self.ast, dtype, this);
         }
 
         if with_collation && self.ast.is(this, Kind::DataType) && self.match_(TokenType::COLLATE) {
