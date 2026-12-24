@@ -1,4 +1,6 @@
-"""ferrosql_core against the real sqlglot, run by tools/test_core_python.sh.
+"""ferrosql against the real sqlglot, on inputs sqlglot's own tests may not have.
+
+Needs `ferrosql` importable and SQLGLOT_CHECKOUT naming a sqlglot checkout at the pinned commit.
 
 Every expected value comes from sqlglot at run time. A `NotImplementedError` marks Python
 that has no port yet; anything else must be identical, errors included.
@@ -7,11 +9,15 @@ that has no port yet; anything else must be identical, errors included.
 import json
 import os
 import random
+import sys
 import unittest
 from pathlib import Path
 
-import ferrosql_core as port
+sys.path.insert(0, os.environ["SQLGLOT_CHECKOUT"])
+
+import ferrosql as port
 import sqlglot
+from ferrosql import expressions as port_exp
 from sqlglot import exp
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -164,8 +170,7 @@ PRESTO_SQL = [
     'SELECT EXPLODE(x), POSEXPLODE(y) FROM t',
 ]
 
-# The dialects whose classes are ported. The others still behave like their base classes
-# wherever their own methods are missing; add each here once it is ported.
+# Every input of `SQL` in every pair of these; the classes' own inputs are below.
 DIALECTS = ["", "tableau"]
 
 
@@ -315,7 +320,7 @@ def real_builder(args):
 
 
 def port_builder(args):
-    return port.Expression.build("Count", this=args[0])
+    return port_exp.Count(this=args[0])
 
 
 class RealDialect(sqlglot.Dialect):
@@ -327,10 +332,10 @@ class RealDialect(sqlglot.Dialect):
 
 
 class PortDialect(port.Dialect):
-    class Parser(port.Parser):
-        FUNCTIONS = {"HOWMANY": port_builder}
+    class Parser(port.Dialect.Parser):
+        FUNCTIONS = {**port.Dialect.Parser.FUNCTIONS, "HOWMANY": port_builder}
 
-    class Generator(port.Generator):
+    class Generator(port.Dialect.Generator):
         count_sql = howmany
 
 
@@ -357,8 +362,11 @@ class Overrides(unittest.TestCase):
 
     def test_transforms(self):
         class Shout(port.Dialect):
-            class Generator(port.Generator):
-                TRANSFORMS = {"Column": lambda self, e: self.sql(e.this).upper()}
+            class Generator(port.Dialect.Generator):
+                TRANSFORMS = {
+                    **port.Dialect.Generator.TRANSFORMS,
+                    port_exp.Column: lambda self, e: self.sql(e.this).upper(),
+                }
 
                 def select_sql(self, expression):
                     # a helper of the subclass is reachable
@@ -371,12 +379,12 @@ class Overrides(unittest.TestCase):
 
     def test_the_python_error_surfaces(self):
         class Broken(port.Dialect):
-            class Generator(port.Generator):
+            class Generator(port.Dialect.Generator):
                 def column_sql(self, expression):
                     raise KeyError("boom")
 
         class BrokenParser(port.Dialect):
-            class Parser(port.Parser):
+            class Parser(port.Dialect.Parser):
                 FUNCTIONS = {"F": lambda args: 1 / 0}
 
         with self.assertRaises(KeyError):
@@ -387,25 +395,18 @@ class Overrides(unittest.TestCase):
     def test_errors_of_the_glue(self):
         with self.assertRaises(ValueError):
             port.transpile("SELECT 1", read="nope")
-        with self.assertRaises(ValueError):
-            port.transpile("SELECT 1", error_level="LOUD")
-        with self.assertRaises(ValueError):
-            port.Expression.build("Nope")
-        with self.assertRaises(ValueError):
-            port.Expression.build("Count", nope=1)
-        with self.assertRaises(RuntimeError):
-            port.Generator().sql("x") if False else port.Generator().func("F")
 
     def test_nodes(self):
-        node = port.parse_one("SELECT f(a, 1) AS b FROM t")
+        sql = "SELECT f(a, 1) AS b FROM t"
+        node, real = port.parse_one(sql), sqlglot.parse_one(sql)
         self.assertEqual(node.key, "select")
-        alias = node.expressions[0]
-        self.assertEqual(alias.this.arg("this"), "f")
-        self.assertIsNone(alias.expression)
-        built = port.Expression.build(
-            "Anonymous", this="g", expressions=[alias.this.expressions[0], 2, True, None]
+        alias, real_alias = node.expressions[0], real.expressions[0]
+        self.assertEqual(alias.this.this, real_alias.this.this)
+        self.assertIsNone(alias.args.get("expression"))
+        build = lambda m, a: repr(
+            m.Anonymous(this="g", expressions=[a.this.expressions[0].copy(), m.convert(2)])
         )
-        self.assertEqual(built.expressions[1], 2)
+        self.assertEqual(build(port_exp, alias), build(exp, real_alias))
 
 
 if __name__ == "__main__":
