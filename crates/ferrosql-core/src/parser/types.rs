@@ -508,10 +508,7 @@ impl Parser {
             error_level: ErrorLevel::Ignore,
             ..Default::default()
         };
-        let (ast, statements) = match self.dialect.parse_into(Kind::DataType, dtype, options) {
-            Ok(parsed) => parsed,
-            Err(error) => return Err(error.into()),
-        };
+        let (ast, statements) = self.dialect.parse_into(Kind::DataType, dtype, options)?;
         match statements[..] {
             [Some(only)] => Ok(self.ast.copy_from(&ast, only)),
             [] | [None, ..] if udt => Ok(self.new_data_type([

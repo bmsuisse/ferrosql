@@ -326,20 +326,9 @@ pub fn mod_func_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("MOD", &args)
 }
 
-/// `bracket_offset_expressions`, without the shifting that `apply_index_offset` does.
-// py: generator.py::Generator.bracket_offset_expressions
-fn bracket_offsets(g: &Generator, id: NodeId, index_offset: i64) -> Res<Vec<NodeId>> {
-    let items = nodes(&g.ast, id, "expressions");
-    let offset = g.ast.get(id, "offset").as_int().unwrap_or(0);
-    if !g.flag(id, "json_access") && index_offset != offset && items.len() == 1 {
-        return Err(not_ported("helper.py::apply_index_offset"));
-    }
-    Ok(items)
-}
-
 // py: dialects/dialect.py::bracket_to_element_at_sql
 pub fn bracket_to_element_at_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let index = bracket_offsets(g, id, 1)?.first().copied();
+    let index = g.bracket_offset_expressions(id, Some(1))?.first().copied();
     let args = [arg(&g.ast, id, "this"), index.into()];
     g.func("ELEMENT_AT", &args)
 }

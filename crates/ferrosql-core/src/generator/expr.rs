@@ -4,7 +4,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
-use crate::expressions::{Convert, Name};
+use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
 
 hooks! { expr;
@@ -37,6 +37,16 @@ const REAL_TYPES: [DType; 13] = [
     DType::SMALLMONEY,
     DType::UDECIMAL,
     DType::UDOUBLE,
+];
+const TEXT_TYPES: [DType; 8] = [
+    DType::CHAR,
+    DType::NCHAR,
+    DType::NVARCHAR,
+    DType::TEXT,
+    DType::TINYTEXT,
+    DType::MEDIUMTEXT,
+    DType::LONGTEXT,
+    DType::VARCHAR,
 ];
 const INTEGER_TYPES: [DType; 16] = [
     DType::BIGINT,
@@ -221,22 +231,168 @@ impl Generator {
     // py: generator.py::Generator.bracket_sql
     pub fn bracket_sql(&mut self, id: NodeId) -> Sql {
         self.reach("bracket_sql");
-        // py: helper.py::apply_index_offset
-        let items = self.ast.get(id, "expressions").items().to_vec();
-        let offset = self.ast.get(id, "offset").as_int().unwrap_or(0);
-        let delta = self.dialect.index_offset - offset;
-        if !self.flag(id, "json_access") && delta != 0 && items.len() == 1 {
-            return Err(not_ported("helper.py::apply_index_offset"));
-        }
+        let items = self.bracket_offset_expressions(id, None)?;
         let mut sqls = Vec::with_capacity(items.len());
-        for item in &items {
-            sqls.push(self.sql_value(item)?);
+        for item in items {
+            sqls.push(self.sql(item)?);
         }
         Ok(format!(
             "{}[{}]",
             self.sql_key(id, "this")?,
             sqls.join(", ")
         ))
+    }
+
+    // py: generator.py::Generator.bracket_offset_expressions
+    pub(crate) fn bracket_offset_expressions(
+        &mut self,
+        id: NodeId,
+        index_offset: Option<i64>,
+    ) -> Result<Vec<NodeId>, SqlglotError> {
+        let items = self.nodes(id, "expressions");
+        if self.flag(id, "json_access") {
+            return Ok(items);
+        }
+        let own = match self.ast.index_offset(id) {
+            Value::Int(value) => value,
+            Value::Bool(value) => i64::from(value),
+            _ => return Err(not_ported("expressions/core.py::Bracket.index_offset")),
+        };
+        let base = index_offset.filter(|&offset| offset != 0);
+        let delta = base.unwrap_or(self.dialect.index_offset) - own;
+        let positional = !self.ast.get(id, "offset").is_none();
+        self.apply_index_offset(id, items, delta, positional)
+    }
+
+    // py: expressions/builders.py::apply_index_offset
+    fn apply_index_offset(
+        &mut self,
+        bracket: NodeId,
+        items: Vec<NodeId>,
+        offset: i64,
+        positional: bool,
+    ) -> Result<Vec<NodeId>, SqlglotError> {
+        let &[item] = &items[..] else {
+            return Ok(items);
+        };
+        if offset == 0 {
+            return Ok(items);
+        }
+        let index = self.ast.unnest(item);
+        if self.ast.is(index, Kind::Slice)
+            || self.ast.is_string(index)
+            || self.ast.is_type(index, &TEXT_TYPES)
+        {
+            return Ok(items);
+        }
+        let this = self
+            .ast
+            .child(bracket, "this")
+            .map(|this| self.container_of(this));
+        if positional {
+            let keyed = [DType::MAP, DType::JSON, DType::JSONB];
+            if this.is_some_and(|this| self.ast.is_type(this, &keyed)) {
+                return Ok(items);
+            }
+        } else if !self.shifts_index(this, index)? {
+            return Ok(items);
+        }
+        let adjusted = if self.ast.is_int(index) {
+            let Ok(PyScalar::Int(text)) = self.ast.to_py(index) else {
+                return Err(not_ported("expressions/builders.py::apply_index_offset"));
+            };
+            let Some(value) = text.parse::<i64>().ok().and_then(|v| v.checked_add(offset)) else {
+                return Err(not_ported("expressions/builders.py::apply_index_offset"));
+            };
+            self.ast.number(&value.to_string())
+        } else {
+            let kind = if offset > 0 { Kind::Add } else { Kind::Sub };
+            let shift = self.ast.number(&offset.unsigned_abs().to_string());
+            self.ast.binop(index, kind, &Convert::Node(shift), false)
+        };
+        Ok(vec![adjusted])
+    }
+
+    /// Whether a subscript written without `OFFSET` moves. Only answers that need no annotator.
+    // py: expressions/builders.py::_is_shiftable_container
+    fn shifts_index(&self, this: Option<NodeId>, index: NodeId) -> Result<bool, SqlglotError> {
+        let unknown = || not_ported("expressions/builders.py::_literal_type");
+        let this = this.ok_or_else(unknown)?;
+        if self.ast.is_type(this, &[DType::VARIANT, DType::STRUCT]) {
+            return Err(unknown());
+        }
+        let containers = [
+            Kind::Array,
+            Kind::ArraySort,
+            Kind::Split,
+            Kind::RegexpSplit,
+            Kind::RegexpExtractAll,
+        ];
+        if !self.ast.is_type(this, &[DType::ARRAY]) && !containers.contains(&self.ast[this].kind) {
+            let leaves = [
+                Kind::Column,
+                Kind::Identifier,
+                Kind::Placeholder,
+                Kind::Parameter,
+                Kind::Literal,
+            ];
+            let decided =
+                self.ast[this].dtype.is_some() || self.ast.find(this, &leaves, true).is_some();
+            return if decided { Ok(false) } else { Err(unknown()) };
+        }
+        if self.ast.is_int(index) || self.ast.is_type(index, &INTEGER_TYPES) {
+            return Ok(true);
+        }
+        match self.ast.is(index, Kind::Column) {
+            true => Ok(false),
+            false => Err(unknown()),
+        }
+    }
+
+    /// The expression whose type `apply_index_offset` reads for the bracket's `this`.
+    fn container_of(&self, mut this: NodeId) -> NodeId {
+        if self.ast.is(this, Kind::Paren) && self.ast[this].dtype.is_none() {
+            this = self.ast.unnest(this);
+        }
+        if self.ast[this].dtype.is_none()
+            && self.ast.is(this, Kind::Subquery)
+            && let Some(select) = self.ast.child(this, "this")
+            && self.ast.is(select, Kind::Select)
+            && let &[Value::Node(projection)] = self.ast.expressions(select)
+        {
+            this = self.ast.unnest(self.ast.unalias(projection));
+        }
+        // A single inline source can supply the container type without a schema
+        if self.ast.is(this, Kind::Column)
+            && self.ast[this].dtype.is_none()
+            && let Some(query) = self.ast.find_ancestor(this, &[Kind::Select])
+            && let Some(from) = self.ast.child(query, "from_")
+            && let Some(source) = self.ast.child(from, "this")
+            && self.ast.is(source, Kind::Subquery)
+            && let Some(inner) = self.ast.child(source, "this")
+            && self.ast.is(inner, Kind::Select)
+            && !self.ast.get(query, "joins").truthy()
+            && !self.ast.get(query, "laterals").truthy()
+            && self.ast.alias_column_names(source).is_empty()
+        {
+            let table = self
+                .ast
+                .child(this, "table")
+                .map_or("", |table| self.ast.name(table));
+            if table.is_empty() || table == self.ast.alias(source) {
+                let name = self.ast.name(this);
+                let mut matching = self
+                    .ast
+                    .expressions(inner)
+                    .iter()
+                    .filter_map(Value::as_node)
+                    .filter(|&projection| self.ast.alias_or_name(projection) == name);
+                if let (Some(projection), None) = (matching.next(), matching.next()) {
+                    this = self.ast.unnest(self.ast.unalias(projection));
+                }
+            }
+        }
+        this
     }
 
     // py: generator.py::Generator.slice_sql
