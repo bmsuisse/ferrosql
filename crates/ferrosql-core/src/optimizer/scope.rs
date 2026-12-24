@@ -1133,6 +1133,12 @@ pub fn get_source_alias(ast: &Ast, expression: NodeId) -> &str {
 /// The nodes of the scope rooted at `expression`, without those of child scopes.
 // py: optimizer/scope.py::walk_in_scope
 pub fn walk_in_scope(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
+    walk_scope(ast, expression, false)
+}
+
+/// `walk_in_scope(expression, include_udtfs=include_udtfs)`.
+// py: optimizer/scope.py::walk_in_scope
+pub(crate) fn walk_scope(ast: &Ast, expression: NodeId, include_udtfs: bool) -> Vec<NodeId> {
     let mut found = Vec::new();
     let mut stack = vec![expression];
     while let Some(node) = stack.pop() {
@@ -1154,13 +1160,14 @@ pub fn walk_in_scope(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
             if ast.is_any(node, &[Kind::Subquery, Kind::UDTF]) {
                 for key in ["joins", "laterals", "pivots"] {
                     for arg in nodes(ast, node, key) {
-                        found.extend(walk_in_scope(ast, arg));
+                        found.extend(walk_scope(ast, arg, include_udtfs));
                     }
                 }
             }
             continue;
         }
-        if !is_root
+        if !include_udtfs
+            && !is_root
             && ast.is(node, Kind::UDTF)
             && (ast[node].kind == Kind::Lateral
                 || parent_is(Kind::From)
