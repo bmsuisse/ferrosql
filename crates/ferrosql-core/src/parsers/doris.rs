@@ -384,19 +384,18 @@ fn parse_partition_range_value(p: &mut Parser) -> Res {
     p.match_text_seq(&["VALUES"]);
     // Doris-specific bracket syntax: VALUES [(...), (...))
     p.match_(TokenType::L_BRACKET);
-    let values = p.parse_csv(|p| {
+    let mut values = Vec::new();
+    p.parse_csv(|p| {
         let items = p.parse_wrapped_csv(false, |p| p.parse_expression())?;
-        // A list of lists, which a node argument cannot hold
-        match items[..] {
-            [only] => Ok(Some(only)),
-            _ => Err(crate::not_ported(
-                "parsers/doris.py::DorisParser._parse_partition_range_value of tuples",
-            )),
-        }
+        values.push(Value::List(items.iter().copied().map(Value::Node).collect()));
+        Ok(items.first().copied())
     })?;
     p.match_(TokenType::R_BRACKET);
     p.match_(TokenType::R_PAREN);
-    mysql::partition(p, Kind::PartitionRange, name, values)
+    let args = [("this", name.into()), ("expressions", Value::List(values))];
+    let range = p.expression(Kind::PartitionRange, args)?;
+    p.expression(Kind::Partition, [("expressions", vec![range].into())])
+        .map(Some)
 }
 
 // py: parsers/doris.py::DorisParser._parse_build_property

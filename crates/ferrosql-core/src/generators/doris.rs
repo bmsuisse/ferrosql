@@ -542,22 +542,24 @@ fn uniquekeyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn partitionrange_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.sql_key(id, "this")?;
     let values = g.ast.expressions(id).to_vec();
-    let mut sqls = Vec::with_capacity(values.len());
-    for value in &values {
-        let Some(node) = value.as_node() else {
-            return Err(crate::not_ported(
-                "generators/doris.py::DorisGenerator.partitionrange_sql of a tuple",
-            ));
-        };
-        sqls.push(g.sql(node)?);
+    if let [only] = values.as_slice() {
+        let only = g.sql_value(only)?;
+        return Ok(format!("PARTITION {name} VALUES LESS THAN ({only})"));
     }
-    Ok(match sqls.as_slice() {
-        [only] => format!("PARTITION {name} VALUES LESS THAN ({only})"),
-        _ => {
-            let listed: Vec<String> = sqls.iter().map(|sql| format!("({sql})")).collect();
-            format!("PARTITION {name} VALUES [{})", listed.join(", "))
+    let mut listed = Vec::with_capacity(values.len());
+    for value in &values {
+        let mut sqls = Vec::new();
+        match value {
+            Value::List(inner) => {
+                for item in inner {
+                    sqls.push(g.sql_value(item)?);
+                }
+            }
+            value => sqls.push(g.sql_value(value)?),
         }
-    })
+        listed.push(format!("({})", sqls.join(", ")));
+    }
+    Ok(format!("PARTITION {name} VALUES [{})", listed.join(", ")))
 }
 
 // py: generators/doris.py::DorisGenerator.partitionbyrangepropertydynamic_sql
