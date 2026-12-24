@@ -63,6 +63,10 @@ CASES = [
         ("get_udf_type", "c.db.f()"),
     ]),
     ({"udf_mapping": {"F": "INT"}, "normalize": False}, [("get_udf_type", "F()"), ("get_udf_type", "f()")]),
+    ({"schema": {"x": {"a": "int"}, "t": {"b": "text"}}}, [
+        ("add_table", "y", ["a"]), ("mapping",), ("find", "nope", False), ("find", "y"),
+        ("get_column_type", "y", "a"), ("has_column", "y", "a"),
+    ]),
     ({"schema": FLAT}, [("find", "x"), ("find", "nope"), ("mapping",), ("normalize",), ("visible",)]),
     ({"schema": NESTED}, [("find", "y"), ("find", "x"), ("find", "db.x"), ("find", "nope.x")]),
 ]

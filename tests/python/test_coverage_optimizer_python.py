@@ -145,6 +145,7 @@ def rules(package, case):
         "none": lambda left, right: None,
         "dtype": lambda left, right: D.TEXT,
         "node": lambda left, right: exp.DataType.build("decimal(10, 2)"),
+        "unknown": lambda left, right: type("T", (), {"value": "nope"})(),
         "raise": lambda left, right: (_ for _ in ()).throw(ValueError("no coercion")),
     }
 
@@ -193,7 +194,7 @@ class TestPython(Differences, unittest.TestCase):
             self.check(sql, *(describe(package, sql) for package in PACKAGES))
 
     def test_schemas_and_annotator(self):
-        for case in ("plain", "none", "dtype", "node", "raise", "custom", "custom-names", "custom-types", "replaced"):
+        for case in ("plain", "none", "dtype", "node", "unknown", "raise", "custom", "custom-names", "custom-types", "replaced"):
             self.check(case, *(rules(package, case) for package in PACKAGES))
 
     def test_default_coercions(self):

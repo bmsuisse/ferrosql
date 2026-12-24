@@ -13,6 +13,14 @@ SCHEMA = {"x": {"a": "INT", "b": "INT", "c": "INT"}, "y": {"b": "INT", "c": "INT
 # (column, sql, keyword arguments)
 CASES = [
     ("a", "SELECT a FROM x", {}),
+    ("a", "SELECT a FROM x", {"nope": True}),
+    ("a", "SELECT ((( a FROM x", {}),
+    ("a", "SELECT a FROM x", {"sources": {"x": "SELECT ((( a"}}),
+    ("m", "SELECT (SELECT b FROM y WHERE y.c = x.c UNION SELECT c FROM y) AS m FROM x", {"trim_selects": False}),
+    ("m", "SELECT a IN (WITH q AS (SELECT b FROM y) SELECT b FROM q) AS m FROM x", {}),
+    ("m", "SELECT ((SELECT b FROM y)) AS m FROM x", {}),
+    ("a", "SELECT a FROM (SELECT a FROM x) AS s PIVOT(SUM(a) FOR a IN (1))", {}),
+    ("a", "SELECT a FROM x AS q(a) PIVOT(SUM(a) FOR b IN (1)) AS p", {"qualify_columns": False}),
     ("a", "SELECT a FROM x", {"schema": {}}),
     (None, "SELECT a, b AS z, b + b AS s FROM x", {}),
     (None, "SELECT a, a FROM x", {}),
