@@ -375,6 +375,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::WithTableHint => with_table_hint,
         Kind::XMLKeyValueOption => xml_key_value_option,
         Kind::Block => block,
+        Kind::Detach => detach,
+        Kind::ParameterizedAgg | Kind::CombinedParameterizedAgg => parameterized_agg,
+        Kind::AnonymousAggFunc | Kind::CombinedAggFunc => anonymous_agg,
+        Kind::AlterModifySqlSecurity => alter_modify_sql_security,
+        Kind::Apply => apply,
+        Kind::SkipJSONColumn => skip_json_column,
         Kind::Semicolon => semicolon,
         _ => {
             return super::ddl::method(kind)
@@ -426,4 +432,77 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
         true => format!("BEGIN {expressions}"),
         false => expressions,
     })
+}
+
+// py: generator.py::Generator.detach_sql
+fn detach(generator: &mut Generator, id: NodeId) -> Sql {
+    let mut kind = generator.sql_key(id, "kind")?;
+    if !kind.is_empty() {
+        kind.insert(0, ' ');
+    }
+    // the DATABASE keyword is required if IF EXISTS is set for DuckDB
+    let exists = match generator.flag(id, "exists") {
+        true => " IF EXISTS",
+        false => "",
+    };
+    if !exists.is_empty() && kind.is_empty() {
+        kind = " DATABASE".to_owned();
+    }
+    let mut parts = String::new();
+    for key in ["this", "cluster"] {
+        let part = generator.sql_key(id, key)?;
+        if !part.is_empty() {
+            parts.push(' ');
+            parts.push_str(&part);
+        }
+    }
+    for (key, keyword) in [("permanent", " PERMANENTLY"), ("sync", " SYNC")] {
+        if generator.flag(id, key) {
+            parts.push_str(keyword);
+        }
+    }
+    Ok(format!("DETACH{kind}{exists}{parts}"))
+}
+
+// py: generator.py::Generator.parameterizedagg_sql
+// py: generator.py::Generator.combinedparameterizedagg_sql
+fn parameterized_agg(generator: &mut Generator, id: NodeId) -> Sql {
+    let params = generator.expressions(id, Expressions::flat("params"))?;
+    Ok(format!("{}({params})", anonymous_agg(generator, id)?))
+}
+
+// py: generator.py::Generator.anonymousaggfunc_sql
+// py: generator.py::Generator.combinedaggfunc_sql
+fn anonymous_agg(generator: &mut Generator, id: NodeId) -> Sql {
+    let name = generator.ast.name(id).to_owned();
+    let args = generator.ast.expressions(id).to_vec();
+    generator.func(&name, &args)
+}
+
+// py: generator.py::Generator.altermodifysqlsecurity_sql
+fn alter_modify_sql_security(generator: &mut Generator, id: NodeId) -> Sql {
+    let options = Expressions {
+        sep: " ",
+        ..Expressions::key("expressions")
+    };
+    Ok(format!("MODIFY {}", generator.expressions(id, options)?))
+}
+
+// py: generator.py::Generator.apply_sql
+fn apply(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let expression = generator.sql_key(id, "expression")?;
+    Ok(format!("{this} APPLY({expression})"))
+}
+
+// py: generator.py::Generator.skipjsoncolumn_sql
+fn skip_json_column(generator: &mut Generator, id: NodeId) -> Sql {
+    let regexp = match generator.flag(id, "regexp") {
+        true => " REGEXP",
+        false => "",
+    };
+    Ok(format!(
+        "SKIP{regexp} {}",
+        generator.sql_key(id, "expression")?
+    ))
 }
