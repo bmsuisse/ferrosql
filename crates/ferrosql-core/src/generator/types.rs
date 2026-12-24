@@ -145,8 +145,12 @@ impl Generator {
         Ok(self.ast.name(id).to_owned())
     }
 
-    // py: generator.py::Generator.columndef_sql
     pub fn columndef_sql(&mut self, id: NodeId) -> Sql {
+        self.columndef_sql_sep(id, " ")
+    }
+
+    // py: generator.py::Generator.columndef_sql
+    pub(crate) fn columndef_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("columndef_sql");
         let column = self.sql_key(id, "this")?;
         let mut kind = self.sql_key(id, "kind")?;
@@ -163,7 +167,7 @@ impl Generator {
             ""
         };
         if !kind.is_empty() {
-            kind.insert(0, ' ');
+            kind.insert_str(0, sep);
         }
         let constraints = match constraints.is_empty() {
             true => constraints,

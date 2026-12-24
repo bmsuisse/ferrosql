@@ -146,8 +146,12 @@ impl Generator {
         Ok(parts.join("."))
     }
 
-    // py: generator.py::Generator.table_sql
     pub fn table_sql(&mut self, id: NodeId) -> Sql {
+        self.table_sql_sep(id, " AS ")
+    }
+
+    // py: generator.py::Generator.table_sql
+    pub(crate) fn table_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("table_sql");
         let mut table = self.table_parts(id)?;
         let only = if self.flag(id, "only") { "ONLY " } else { "" };
@@ -156,7 +160,7 @@ impl Generator {
         let alias = self.sql_key(id, "alias")?;
         let mut alias = match alias.is_empty() {
             true => alias,
-            false => format!(" AS {alias}"),
+            false => format!("{sep}{alias}"),
         };
         let sample = self.sql_key(id, "sample")?;
         let (mut pre_alias, mut post_alias) = match self.dialect.alias_post_tablesample {
@@ -242,13 +246,17 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.subquery_sql
     pub fn subquery_sql(&mut self, id: NodeId) -> Sql {
+        self.subquery_sql_sep(id, " AS ")
+    }
+
+    // py: generator.py::Generator.subquery_sql
+    pub(crate) fn subquery_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("subquery_sql");
         let alias = self.sql_key(id, "alias")?;
         let mut alias = match alias.is_empty() {
             true => alias,
-            false => format!(" AS {alias}"),
+            false => format!("{sep}{alias}"),
         };
         let sample = self.sql_key(id, "sample")?;
         if self.dialect.alias_post_tablesample && !sample.is_empty() {
