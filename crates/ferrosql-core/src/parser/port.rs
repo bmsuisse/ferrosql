@@ -206,7 +206,6 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::GrantPrincipal => |p| p.parse_grant_principal(),
         Kind::GrantPrivilege => |p| p.parse_grant_privilege(),
         Kind::Properties => |p| p.parse_properties(false),
-        Kind::Returning => |p| p.parse_returning(),
         Kind::Whens => |p| p.parse_when_matched().map(Some),
         Kind::Qualify => |p| p.parse_qualify(),
         Kind::Select => |p| p.parse_select(SelectArgs::default()),
