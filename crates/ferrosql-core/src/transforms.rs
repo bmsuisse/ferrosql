@@ -1258,7 +1258,7 @@ pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
             let source = ast.copy(this);
             ast.from_(subquery, source, false);
         }
-        ast.where_(subquery, &[on], true, true)?;
+        ast.where_(subquery, &[on], true, false)?;
         let mut exists = ast.create(Kind::Exists, [("this", subquery.into())]);
         if kind == "ANTI" {
             exists = ast.not_(exists, false);
@@ -1306,7 +1306,8 @@ pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
     let anti = select(ast, &[one])?;
     let source = ast.copy(from);
     ast.set(anti, "from_", source);
-    ast.where_(anti, &[on], true, true)?;
+    let condition = ast.copy(on);
+    ast.where_(anti, &[condition], true, false)?;
     if let Some(&join) = nodes(ast, copy, "joins").get(index) {
         ast.set(join, "side", "right");
     }
