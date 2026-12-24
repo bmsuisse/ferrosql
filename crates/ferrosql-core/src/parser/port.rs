@@ -197,6 +197,7 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::Having => |p| p.parse_having(),
         Kind::Identifier => |p| p.parse_id_var_default(),
         Kind::Join => |p| p.parse_join(false, false, None),
+        Kind::PartitionedByProperty => |p| p.parse_partitioned_by().map(Some),
         Kind::Lambda => |p| p.parse_lambda(false),
         Kind::Lateral => |p| p.parse_lateral(),
         Kind::Limit => |p| p.parse_limit(None, false, false),
