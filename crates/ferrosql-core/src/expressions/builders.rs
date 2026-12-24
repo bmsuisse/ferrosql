@@ -5,6 +5,7 @@ use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, is_safe_identifier};
 use crate::errors::SqlglotError;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
+use crate::optimizer::scope::traverse_scope;
 use crate::parser::{Parser, ParserOptions};
 
 /// A generator's `TYPE_MAPPING`, which decides whether [`Ast::cast`] would repeat a cast.
@@ -779,4 +780,34 @@ impl Ast {
         self[subquery].comments = vec![format!("source: {name}")];
         self.expand(subquery, sources, dialect, false)
     }
+}
+
+/// The tables a query reads, without its CTEs; equal ones once, as in Python's set.
+///
+/// ```
+/// use ferrosql_core::expressions::find_tables;
+///
+/// let dialect = ferrosql_core::dialects::Dialect::get_or_raise("")?;
+/// let sql = "WITH c AS (SELECT a FROM t) SELECT a FROM c";
+/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
+/// assert_eq!(find_tables(&mut ast, root)?.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+// py: expressions/builders.py::find_tables
+pub fn find_tables(ast: &mut Ast, expression: NodeId) -> Result<Vec<NodeId>, SqlglotError> {
+    let (mut scopes, order) = traverse_scope(ast, expression)?;
+    let mut found: Vec<NodeId> = Vec::new();
+    for scope in order {
+        for table in scopes.collected(ast, scope).tables.clone() {
+            let name = ast.name(table);
+            if ast.is(table, Kind::Table)
+                && !name.is_empty()
+                && !scopes[scope].cte_sources.contains(name)
+                && !found.iter().any(|&other| ast.eq(other, table))
+            {
+                found.push(table);
+            }
+        }
+    }
+    Ok(found)
 }

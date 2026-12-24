@@ -20,7 +20,7 @@ mod temporal;
 
 use std::fmt;
 
-pub use builders::TypeMapping;
+pub use builders::{TypeMapping, find_tables};
 pub use core::{Convert, Name, PyScalar};
 pub use query::JoinOptions;
 

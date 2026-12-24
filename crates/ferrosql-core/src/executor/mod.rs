@@ -18,6 +18,7 @@
 mod context;
 pub mod env;
 pub mod python;
+mod python_generator;
 pub mod table;
 
 use std::fmt;
@@ -33,6 +34,7 @@ use crate::planner::Plan;
 
 pub use env::{Clock, PyError, PyErrorKind, Temporal, Value};
 pub use python::{Function, PythonExecutor, StepError};
+pub use python_generator::python_code;
 pub use table::{Data, Row, Table, Tables};
 
 /// What `execute` raises.
