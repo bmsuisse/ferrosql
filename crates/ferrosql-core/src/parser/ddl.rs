@@ -116,10 +116,9 @@ impl Parser {
             .nth(size)
             .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
-        self.expression(
-            Kind::Command,
-            [("this", this.into()), ("expression", expression.into())],
-        )
+        // `exp.Command` is built without `self.expression`: the last token's comments are in `text`
+        let args = [("this", this.into()), ("expression", expression.into())];
+        Ok(self.ast.create(Kind::Command, args))
     }
 
     // py: parser.py::Parser._parse_drop

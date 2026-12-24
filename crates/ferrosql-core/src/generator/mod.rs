@@ -123,7 +123,11 @@ pub struct Generator {
 
 impl Generator {
     // py: generator.py::Generator.__init__
-    pub fn new(dialect: Dialect, options: GeneratorOptions, ast: Ast) -> Result<Self, SqlglotError> {
+    pub fn new(
+        dialect: Dialect,
+        options: GeneratorOptions,
+        ast: Ast,
+    ) -> Result<Self, SqlglotError> {
         let class = dialect.data.generator;
         Self::with_class(dialect, class, options, ast)
     }

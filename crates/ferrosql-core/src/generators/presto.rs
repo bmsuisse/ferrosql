@@ -56,10 +56,11 @@ fn required(g: &Generator, id: NodeId, key: &str) -> Res {
 
 /// `self._with_inferred_type(e)`'s type, for the nodes that need no annotator.
 fn inferred(ast: &Ast, id: NodeId) -> Res<DType> {
-    if ast.type_of(id).is_none() && ast.is_any(id, &[Kind::Neg, Kind::Paren]) {
-        if let Some(this) = ast.child(id, "this") {
-            return inferred(ast, this);
-        }
+    if ast.type_of(id).is_none()
+        && ast.is_any(id, &[Kind::Neg, Kind::Paren])
+        && let Some(this) = ast.child(id, "this")
+    {
+        return inferred(ast, this);
     }
     helpers::known_type(ast, id)
 }
