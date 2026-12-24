@@ -569,13 +569,15 @@ impl Ast {
     /// The names of a table, case normalized and without quotes.
     ///
     /// ```
+    /// use ferrosql_core::ast::Kind;
     /// use ferrosql_core::dialects::Dialect;
     /// use ferrosql_core::parser::ParserOptions;
     ///
     /// let dialect = Dialect::get_or_raise("bigquery").unwrap();
-    /// let (mut ast, roots) = dialect.parse("`A-B`.c", ParserOptions::default()).unwrap();
-    /// let column = roots[0].unwrap();
-    /// assert_eq!(ast.normalize_table_name(column, &dialect, true).unwrap(), "A-B.c");
+    /// let options = ParserOptions::default();
+    /// let (mut ast, roots) = dialect.parse_into(Kind::Table, "`A-B`.c", options).unwrap();
+    /// let table = roots[0].unwrap();
+    /// assert_eq!(ast.normalize_table_name(table, &dialect, true).unwrap(), "A-B.c");
     /// ```
     ///
     /// # Errors

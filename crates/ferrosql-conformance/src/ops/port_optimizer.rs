@@ -97,9 +97,9 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
         }
         "tests.test_optimizer.pushdown_projections" => {
             let options = qualify_tables::Options::default();
-            let tables = qualify_tables(&mut ast, root, &dialect, options)?;
+            let tables = qualify_tables(&mut ast, root, &Dialect::get_or_raise("")?, options)?;
             let named = normalize_identifiers(&mut ast, tables, &dialect, false);
-            let mut schema = schema(&json!({"schema": case.opts["schema"]}))?;
+            let mut schema = schema(&json!({"schema": case.opts["schema"], "dialect": case.read}))?;
             let columns = qualify_columns(&mut ast, named, &mut schema, Default::default())?;
             pushdown_projections(&mut ast, columns)?
         }

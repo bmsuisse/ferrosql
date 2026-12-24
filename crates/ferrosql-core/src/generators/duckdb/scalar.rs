@@ -616,8 +616,9 @@ pub(super) fn rand(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.uuid_sql
 pub(super) fn uuid(g: &mut Generator, id: NodeId) -> Sql {
-    if g.ast.child(id, "this").is_some() && g.ast.child(id, "name").is_some() {
-        return Err(not_ported("generators/duckdb.py::UUID_V5_TEMPLATE"));
+    if let (Some(namespace), Some(name)) = (g.ast.child(id, "this"), g.ast.child(id, "name")) {
+        let holes = [("namespace", namespace), ("name", name)];
+        return sql_of(g, super::templates::UUID_V5_TEMPLATE, &holes);
     }
     g.uuid_sql(id)
 }

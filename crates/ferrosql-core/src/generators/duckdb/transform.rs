@@ -452,10 +452,29 @@ fn seq_to_range(ast: &mut Ast, id: NodeId) -> Res {
         .filter(|&table| ast.is(table, Kind::TableFromRows))
         .and_then(|table| ast.child(table, "this"))
         .is_some_and(|this| ast.is(this, Kind::Generator));
-    match ast.is(id, Kind::Select) && generator {
-        true => Err(not_ported("generators/duckdb.py::_seq_to_range_in_generator")),
-        false => Ok(id),
+    if !ast.is(id, Kind::Select) || !generator {
+        return Ok(id);
     }
+    const WIDTHS: [(Kind, u32); 4] = [
+        (Kind::Seq1, 1),
+        (Kind::Seq2, 2),
+        (Kind::Seq4, 4),
+        (Kind::Seq8, 8),
+    ];
+    let found: Vec<(NodeId, u32)> = ast
+        .walk(id, true)
+        .filter_map(|node| {
+            let width = WIDTHS.iter().find(|(kind, _)| ast.is(node, *kind))?;
+            Some((node, width.1))
+        })
+        .collect();
+    for (node, width) in found {
+        let signed = ast.name(node) == "1";
+        let base = ast.column(Name::Str("range"), [None, None, None], &[], None, false)?;
+        let built = super::more::seq_expression(ast, base, width, signed)?;
+        ast.replace(node, built);
+    }
+    Ok(id)
 }
 
 // py: generators/duckdb.py::_unqualify_pivot_columns
@@ -712,7 +731,9 @@ fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(alias) = alias
         && g.ast.child(alias, "this").is_none()
     {
-        return Err(not_ported("generators/duckdb.py::_explode_to_unnest_sql index"));
+        let index = g.ast[id].index.map_or_else(|| "None".to_owned(), |index| index.to_string());
+        let name = g.ast.to_identifier(Name::Str(&format!("_u_{index}")), None, false)?;
+        g.ast.set(alias, "this", name);
     }
     let args = [("this", subquery.into()), ("alias", alias.into())];
     let joined = g.ast.create(Kind::Lateral, args);

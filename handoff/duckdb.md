@@ -9,17 +9,17 @@
 | dialect.py::arrow_json_extract_sql | wraps `Binary`, `Predicate`, `Not`, `Concat` paths | `a -> ('x' \|\| 'y')` | fixed in `helpers.rs` |
 | generators/duckdb.py::TRANSFORMS, many `_sql` methods | see the two files | | a `_sql` override that calls `super()` must be listed in `ported` |
 
-## Not ported (each raises `NotPorted`, naming the function)
-- Parser: none of `DuckDBParser`; base `_parse_set`, `_parse_simplified_pivot` (`PIVOT` statements).
-- Transforms: `connect_by_to_recursive_cte` with `PRIOR`, `_seq_to_range_in_generator`.
-- Methods: `pad`, `posexplode`, `aliases`, `onconflict`, `similarto`, `regexpinstr`, `unicodestring`,
-  `bytestring` without `is_bytes` (base method missing), `strtok`, `arrayszip`, `mapinsert`,
-  `tablefromrows`, `bitmapconstructagg`, `minhash`, `minhashcombine`, `approximatesimilarity`,
-  `bytelength`, `autoincrementcolumnconstraint`.
-- Branches: blob `~`, `strposition` of a blob, REGEXP_EXTRACT `empty_if_group_missing`, float
-  approx quantile, `UUID_V5_TEMPLATE`, brackets before DuckDB 1.2, unsupported collations, NANOSECOND
-  extract of a TIME, nameless INLINE alias (needs `Lateral.index`).
-- `generator.py::Generator._add_arrayagg_null_filter` (base) blocks ARRAY_AGG IGNORE NULLS.
+## Generator, second pass
+The template and builder methods are in `generators/duckdb/extra.rs`, the templates verbatim in
+`templates.rs`. Base `attach_sql` is in `generator/port.rs`.
+
+## Not ported
+- `connect_by_to_recursive_cte` with `PRIOR`.
+- Branches: float approx quantile, brackets before DuckDB 1.2, unsupported collations, NANOSECOND
+  extract of a TIME.
+- What the recorded cases still hit is base code (`--dialect duckdb --failures 400` names it):
+  `_like_sql` quantifiers, `PIVOT` statements, `SET`, `_rewrite_extremum_sql`, `ARRAY_AGG` null
+  filter, `format_sql`, data type bounds, `bytestring_sql` and single node generator methods.
 
 ## Files (generators/duckdb/)
 `methods.rs` (first batch and dispatch), `arrays.rs`, `temporal.rs`, `scalar.rs`, `more.rs` (casts,

@@ -9,6 +9,7 @@ pub mod analysis;
 pub mod annotate;
 pub mod core;
 pub mod diff;
+pub mod executor;
 pub mod leaf;
 pub mod lineage;
 #[cfg(feature = "engine")]
