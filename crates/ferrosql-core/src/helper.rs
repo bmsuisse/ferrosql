@@ -394,7 +394,8 @@ fn split_leading_digits(s: &str) -> (&str, &str) {
 
 // py: sqlglot/helper.py::name_sequence
 /// Returns a closure yielding `prefix0`, `prefix1`, and so on.
-pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + '_ {
+pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + Send + Sync + use<> {
+    let prefix = prefix.to_owned();
     let mut next = 0usize;
     move || {
         let name = format!("{prefix}{next}");

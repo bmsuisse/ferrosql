@@ -25,6 +25,24 @@ use pyo3::types::{
     PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
 };
 
+use crate::api::{emit_logs, generator_options, resolve};
+
+#[path = "builders.rs"]
+mod builders;
+#[path = "executor.rs"]
+mod executor;
+#[path = "lineage.rs"]
+mod lineage;
+#[path = "modules.rs"]
+mod modules;
+#[path = "optimizer.rs"]
+mod optimizer;
+#[path = "overrides.rs"]
+pub mod overrides;
+#[path = "transforms.rs"]
+mod transforms;
+use crate::errors::to_py;
+
 /// The Python classes and objects of nodes. Never locked while Python code runs.
 #[derive(Default)]
 struct Registry {
@@ -161,6 +179,29 @@ fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     node.get().0.get_or_init(|| handle.clone());
     remember(&node, handle.clone())?;
     Ok(node)
+}
+
+/// The objects of the statements of one parse, which share its arena.
+pub fn wrap_roots<'py>(
+    py: Python<'py>,
+    ast: Ast,
+    roots: &[Option<NodeId>],
+) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+    let Some(first) = roots.iter().flatten().next().copied() else {
+        return Ok(roots.iter().map(|_| None).collect());
+    };
+    // All handles are taken at once, so that no collection moves the ids in between
+    let found = Handle::new(ast, first).with(&[], |tree, _, _| {
+        let roots = roots.iter().map(|root| root.map(|root| tree.handle(root)));
+        roots.collect::<Vec<_>>()
+    });
+    found
+        .into_iter()
+        .map(|handle| {
+            let node = handle.map(|handle| wrap(py, &handle)).transpose()?;
+            Ok(node.map(Bound::into_any))
+        })
+        .collect()
 }
 
 fn wrap_all<'py>(py: Python<'py>, handles: &[Handle]) -> PyResult<Vec<Bound<'py, Node>>> {
@@ -622,6 +663,36 @@ impl Node {
         Ok(!Self::__eq__(slf, other)?)
     }
 
+    // py: expressions/core.py::Expression.sql
+    #[pyo3(signature = (dialect=None, copy=true, **opts))]
+    fn sql(
+        slf: &Bound<'_, Self>,
+        dialect: Option<&Bound<'_, PyAny>>,
+        copy: bool,
+        opts: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        // The generator always works on a copy of the tree
+        let _ = copy;
+        let dialect = resolve(dialect)?;
+        let options = generator_options(opts)?;
+        // An override runs Python, so then the generator gets a copy outside the lock
+        let sql = match dialect.user.is_some() {
+            true => {
+                let mut ast = Ast::new();
+                let root = handle(slf)?.with(&[], |tree, id, _| ast.copy_from(tree.ast, id));
+                dialect.generate(&mut ast, root, options)
+            }
+            false => handle(slf)?.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options)),
+        };
+        emit_logs(slf.py())?;
+        sql.map_err(|error| to_py(slf.py(), &error))
+    }
+
+    // py: expressions/core.py::Expression.__str__
+    fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        Self::sql(slf, None, true, None)
+    }
+
     // py: expressions/core.py::Expression.__repr__
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let sys = slf.py().import("sys")?;
@@ -991,7 +1062,11 @@ impl Node {
         let mut handles = Vec::new();
         let found: PyResult<Vec<_>> = dtypes
             .iter()
-            .map(|dtype| input(&dtype, Space::Args, &mut handles))
+            .map(|dtype| {
+                let parsed = builders::parse_type(&dtype, None, false)?;
+                let dtype = parsed.map_or(dtype, Bound::into_any);
+                input(&dtype, Space::Args, &mut handles)
+            })
             .collect();
         let found = found?;
         let outcome = handle(slf)?.with(&handles, |tree, id, ids| {
@@ -1171,8 +1246,7 @@ fn decimal(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 fn not_convertible(node: &Bound<'_, Node>) -> PyResult<PyErr> {
-    // `str(self)` once SQL is printed; `repr` until then
-    let text = node.repr()?;
+    let text = node.str()?;
     let message = format!("{text} cannot be converted to a Python object.");
     Ok(PyValueError::new_err(message))
 }
@@ -1212,8 +1286,6 @@ fn _build_data_type<'py>(
     copy: bool,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, Node>> {
-    // Only reading SQL would use the dialect
-    let _ = dialect;
     let py = cls.py();
     let invalid = || {
         let found = dtype.get_type().repr()?;
@@ -1221,9 +1293,14 @@ fn _build_data_type<'py>(
         Ok::<_, PyErr>(PyValueError::new_err(message))
     };
     let (_, subclass) = class_of(cls)?;
+    let parsed = builders::parse_type(dtype, dialect, udt)?;
     let mut handles = Vec::new();
-    let value = input(dtype, Space::Args, &mut handles)?;
-    let given = matches!(value, Input::Node(_));
+    let value = input(
+        parsed.as_ref().map_or(dtype, Bound::as_any),
+        Space::Args,
+        &mut handles,
+    )?;
+    let given = parsed.is_none() && matches!(value, Input::Node(_));
     let mut found = Vec::new();
     for (key, value) in kwargs.into_iter().flatten() {
         let key = intern(key.extract()?);
@@ -1303,6 +1380,13 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
     module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;
     module.add_function(wrap_pyfunction!(_build_data_type, &module)?)?;
+    builders::register(&module)?;
+    module.add_class::<overrides::PyGenerator>()?;
+    modules::register(&module)?;
+    optimizer::register(&module)?;
+    executor::register(&module)?;
+    lineage::register(&module)?;
+    transforms::register(&module)?;
 
     let marker = py.import("builtins")?.getattr("object")?.call0()?;
     module.add("_LIST", &marker)?;
@@ -1329,5 +1413,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         .collect::<PyResult<_>>()?;
     let _ = DTYPE_MEMBERS.set(py, members);
     modules.set_item("ferrosql.expressions", &module)?;
-    parent.add("expressions", module)
+    parent.add("expressions", module)?;
+
+    modules::install(parent)
 }

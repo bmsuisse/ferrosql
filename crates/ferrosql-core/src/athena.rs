@@ -3,8 +3,8 @@
 
 use crate::dialect_tokenizers::tokenizer_config;
 use crate::errors::TokenError;
-use crate::tokenizer_core::{TokenizerCore, tokenize};
-use crate::tokens::{Token, TokenType, TokenizerConfig};
+use crate::tokenizer_core::{TokenizerCore, cached};
+use crate::tokens::{Token, TokenType};
 
 // py: dialects/athena.py::_may_be_hive
 fn may_be_hive(tokens: &[Token]) -> bool {
@@ -45,8 +45,8 @@ fn tokenize_as_hive(tokens: &[Token]) -> bool {
 pub fn athena_tokenize(core: &mut TokenizerCore, sql: &str) -> Result<Vec<Token>, TokenError> {
     let run = |dialect: &str| {
         // Every name used here is in the generated table.
-        let config: TokenizerConfig = tokenizer_config(dialect).unwrap_or_default();
-        tokenize(sql, &config)
+        let config = || tokenizer_config(dialect).unwrap_or_default();
+        cached(dialect, config, |core| core.tokenize(sql))
     };
 
     // DML only needs Trino's tokenizer; possible Hive statements need disambiguation.

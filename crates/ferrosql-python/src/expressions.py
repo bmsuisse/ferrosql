@@ -316,14 +316,38 @@ class Expression(Expr):
     __slots__ = ()
 
 
-# Members of sqlglot's `Expr` that need the parser, the generator, builders or serde.
-for _name in (
-    "sql __str__ __reduce__ to_s dump load and_ or_ not_ as_ _binop __getitem__ isin between is_ like ilike eq neq "
-    "rlike div asc desc __lt__ __le__ __gt__ __ge__ __add__ __radd__ __sub__ __rsub__ __mul__ __rmul__ "
-    "__truediv__ __rtruediv__ __floordiv__ __rfloordiv__ __mod__ __rmod__ __pow__ __rpow__ __and__ __rand__ "
-    "__or__ __ror__ __neg__ __invert__"
-).split():
-    setattr(Expr, _name, _unported(f"Expr.{_name}"))
+# py: expressions/core.py::Expr, the operators: thin declarations over the Rust builders
+for _name, _kind in {
+    "is_": "Is", "like": "Like", "ilike": "ILike", "eq": "EQ", "neq": "NEQ", "rlike": "RegexpLike",
+    "__lt__": "LT", "__le__": "LTE", "__gt__": "GT", "__ge__": "GTE", "__add__": "Add", "__sub__": "Sub",
+    "__mul__": "Mul", "__truediv__": "Div", "__floordiv__": "IntDiv", "__mod__": "Mod", "__pow__": "Pow",
+    "__and__": "And", "__or__": "Or",
+}.items():
+    setattr(Expr, _name, lambda self, other, kind=_kind: _binop(self, kind, other))
+
+for _name, _kind in {
+    "__radd__": "Add", "__rsub__": "Sub", "__rmul__": "Mul", "__rtruediv__": "Div",
+    "__rfloordiv__": "IntDiv", "__rmod__": "Mod", "__rpow__": "Pow", "__rand__": "And", "__ror__": "Or",
+}.items():
+    setattr(Expr, _name, lambda self, other, kind=_kind: _binop(self, kind, other, True))
+
+Expr.__neg__ = lambda self: _unary(self, "neg")
+Expr.__invert__ = lambda self: _unary(self, "not")
+Expr.asc = lambda self, nulls_first=True: _unary(self, "asc", nulls_first)
+Expr.desc = lambda self, nulls_first=False: _unary(self, "desc", nulls_first)
+Expr.div = lambda self, other, typed=False, safe=False: _div(self, typed, safe, other)
+Expr.__getitem__ = lambda self, other: _getitem(self, other)
+Expr.between = lambda self, *args, **kwargs: _between(self, *args, **kwargs)
+Expr.isin = lambda self, *expressions, **kwargs: _isin(self, expressions, kwargs)
+Expr.and_ = lambda self, *expressions, **kwargs: and_(self, *expressions, **kwargs)
+Expr.or_ = lambda self, *expressions, **kwargs: or_(self, *expressions, **kwargs)
+Expr.not_ = lambda self, copy=True: not_(self, copy=copy)
+Expr.as_ = lambda self, alias, **kwargs: alias_(self, alias, **kwargs)
+
+Expr.dump = lambda self: _dump(self)
+Expr.load = classmethod(lambda cls, obj: _load(obj))
+Expr.__reduce__ = lambda self: (_load, (_dump(self),))
+Expr.to_s = _unported("Expr.to_s")
 
 
 class _AutoName(Enum):
@@ -372,15 +396,56 @@ def _finish():
         for name, member in members.items():
             setattr(cls, name, member)
     classes = {cls.__name__: cls for cls in _CLASSES}
+    queries = {
+        "select", "from_", "group_by", "sort_by", "cluster_by", "order_by", "limit", "offset", "where",
+        "having", "qualify", "lateral", "window", "distinct", "join", "with_", "subquery", "union",
+        "intersect", "except_", "delete", "returning", "on", "using", "ctas", "lock", "hint",
+        "when", "else_", "set_", "table", "to_dot",
+    }
     for name, attr, form, key in _ACCESSORS:
         setattr(classes[name], attr, property(_accessor(form, key)))
     for name, members in _UNPORTED.items():
         for member in members:
-            if member not in vars(classes[name]):
-                setattr(classes[name], member, _unported(f"{name}.{member}"))
+            if member in vars(classes[name]):
+                continue
+            if member in queries:
+                value = _query(member)
+            elif member == "selects":
+                value = property(_selects)
+            elif member == "ctes":
+                value = property(_ctes)
+            elif member == "named_selects":
+                value = property(_named_selects)
+            else:
+                value = _unported(f"{name}.{member}")
+            setattr(classes[name], member, value)
+    # `table` of an update is a method, unlike the accessor of a column
+    Update.table = _query("table")
+    for cls in (Delete, Insert, Update):
+        cls.returning = _query("returning")
+    Update.where, Update.from_, Update.with_ = _query("where"), _query("from_"), _query("with_")
+    Update.set_, Insert.with_, Delete.where = _query("set_"), _query("with_"), _query("where")
+    Tuple.isin = lambda self, *expressions, **kwargs: _isin(self, expressions, kwargs)
+    Properties.from_dict = classmethod(lambda cls, properties: properties_from_dict(properties))
+    Subquery.unwrap = lambda self: _unwrap(self)
     for name in _UNPORTED_FUNCTIONS:
-        globals()[name] = _unported(name)
+        if name not in globals():
+            globals()[name] = _unported(name)
     globals()["EXPR_CLASSES"] = {cls.key: cls for cls in _CLASSES}
+
+
+def _query(name):
+    return lambda self, *args, **kwargs: _query_method(self, name, args, kwargs)
+
+
+# py: expressions/builders.py::select
+def select(*expressions, **kwargs):
+    return Select().select(*expressions, **kwargs)
+
+
+# py: expressions/builders.py::from_
+def from_(expression, **kwargs):
+    return Select().from_(expression, **kwargs)
 
 
 def _accessor(form, key):

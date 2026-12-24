@@ -14,6 +14,7 @@ pub mod generators;
 pub mod helper;
 pub mod jsonpath;
 pub mod lineage;
+pub mod log;
 pub mod optimizer;
 pub mod overrides;
 pub mod parser;
