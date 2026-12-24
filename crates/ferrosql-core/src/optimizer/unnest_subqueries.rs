@@ -101,7 +101,7 @@ fn is_ungrouped(
         return Ok(false);
     };
     Ok(scopes.is_correlated_subquery(ast, above)?
-        && (ast.get(parent, "having").truthy() || projection_has_aggregate(ast, parent, &[])))
+        && (ast.get(parent, "having").truthy() || projection_has_aggregate(ast, parent, &[], None)))
 }
 
 fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
@@ -259,7 +259,7 @@ fn unnest(
                 column = ast.create(Kind::Max, [("this", column.into())]);
             } else if ast.get(parent_select, "group").truthy()
                 || ast.get(parent_select, "having").truthy()
-                || projection_has_aggregate(ast, parent_select, &[])
+                || projection_has_aggregate(ast, parent_select, &[], None)
             {
                 // Any other aggregation can return a row for no input rows
                 return Ok(());
@@ -1108,14 +1108,14 @@ fn has_aggregate_projection(ast: &mut Ast, select: NodeId) -> Res<bool> {
     let selects = ast.selects(select).map_err(expr_error)?;
     Ok(selects
         .into_iter()
-        .any(|projection| projection_has_aggregate(ast, projection, &windows)))
+        .any(|projection| projection_has_aggregate(ast, projection, &windows, None)))
 }
 
 // py: optimizer/unnest_subqueries.py::_has_order_aggregate
 fn has_order_aggregate(ast: &mut Ast, select: NodeId) -> bool {
     let windows = nodes(ast, select, "windows");
     ast.child(select, "order")
-        .is_some_and(|order| projection_has_aggregate(ast, order, &windows))
+        .is_some_and(|order| projection_has_aggregate(ast, order, &windows, None))
 }
 
 // py: optimizer/unnest_subqueries.py::_other_operand

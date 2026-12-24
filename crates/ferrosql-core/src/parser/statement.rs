@@ -10,6 +10,7 @@ use crate::tokens::TokenType;
 
 hooks! { statement;
     parse_statement => parse_statement_base() -> Res;
+    parse_batch_end => parse_batch_end_base() -> Res<NodeId>;
     parse_batch_statements => parse_batch_statements_base(parse_method: crate::parsers::ParseFn, sep_first_statement: bool) -> Res<Vec<Option<NodeId>>>;
     parse_cte => parse_cte_base() -> Res;
     parse_projections => parse_projections_base() -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)>;
@@ -929,8 +930,11 @@ impl Parser {
         let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
             return self.parse_set_item_assignment(None);
         };
-        use ParserClass::{DuckDB, MySQL, Root, Spark};
-        if !matches!(entry, Entry::Ported(Root | MySQL | Spark | DuckDB)) {
+        use ParserClass::{DuckDB, MySQL, Root, Spark, Teradata};
+        if !matches!(
+            entry,
+            Entry::Ported(Root | MySQL | Spark | DuckDB | Teradata)
+        ) {
             return Err(crate::not_ported("parser.py::Parser.SET_PARSERS"));
         }
         match name {
@@ -943,6 +947,7 @@ impl Parser {
             "TRANSACTION" => self.parse_set_transaction(false).map(Some),
             "CHARACTER SET" | "CHARSET" => crate::parsers::mysql::parse_set_item_charset(self),
             "NAMES" => crate::parsers::mysql::parse_set_item_names(self),
+            "QUERY_BAND" => crate::parsers::teradata::parse_query_band(self),
             _ => Err(crate::not_ported("parser.py::Parser.SET_PARSERS")),
         }
     }

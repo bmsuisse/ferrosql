@@ -1,14 +1,12 @@
-//! Port of `sqlglot/generators/sqlite.py`. Not ported: `projection_has_aggregate` (`GROUP BY ()`
-//! without `HAVING`) and `_rewrite_extremum_sql` (multi argument `GREATEST`/`LEAST` that skips
-//! NULLs).
+//! Port of `sqlglot/generators/sqlite.py`.
 
 use super::GeneratorPort;
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, GeneratorHooks, INTEGER_TYPES, Sql, SqlFn};
-use crate::not_ported;
+use crate::optimizer::helpers::projection_has_aggregate;
 use crate::parser::TEMPORAL_TYPES;
 use crate::transforms::{self, preprocess};
 
@@ -367,7 +365,8 @@ fn coerce_date_comparison(g: &mut Generator, operands: &[NodeId]) -> Result<(), 
             modifiers = inner;
             value = g.ast.unnest(base);
         }
-        let mut args = vec![value];
+        // `exp.func` copies its arguments, so `operand` can stay inside its replacement.
+        let mut args = vec![g.ast.copy(value)];
         args.append(&mut modifiers);
         let julian = helpers::anonymous(&mut g.ast, "JULIANDAY", args.into());
         g.ast.replace(operand, julian);
@@ -387,33 +386,34 @@ fn between(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/sqlite.py::_is_sqlite_aggregate
-fn is_sqlite_aggregate(g: &Generator, func: NodeId) -> bool {
-    !g.ast.is_any(func, &[Kind::Min, Kind::Max])
-        || (g.ast.expressions(func).is_empty() && g.ast.get(func, "count").is_none())
+fn is_sqlite_aggregate(ast: &Ast, func: NodeId) -> bool {
+    !ast.is_any(func, &[Kind::Min, Kind::Max])
+        || (ast.expressions(func).is_empty() && ast.get(func, "count").is_none())
 }
 
 // py: generators/sqlite.py::_has_aggregate_projection
-fn has_aggregate_projection(g: &Generator, select: NodeId) -> Result<bool, SqlglotError> {
+fn has_aggregate_projection(g: &mut Generator, select: NodeId) -> bool {
+    let projections = helpers::nodes(&g.ast, select, "expressions");
     if !g.flag(select, "having") {
-        return Err(not_ported(
-            "optimizer/helpers.py::projection_has_aggregate",
-        ));
+        let windows = helpers::nodes(&g.ast, select, "windows");
+        return projections.into_iter().any(|projection| {
+            let filter = Some(is_sqlite_aggregate as fn(&Ast, NodeId) -> bool);
+            projection_has_aggregate(&mut g.ast, projection, &windows, filter)
+        });
     }
-    Ok(helpers::nodes(&g.ast, select, "expressions")
-        .into_iter()
-        .any(|projection| {
-            let pruned = |node: NodeId| {
-                g.ast.is(node, Kind::Window) || g.ast[node].kind.is_subclass(Kind::Query)
-            };
-            g.ast.walk(projection, true).any(|node| {
-                g.ast[node].kind.is_subclass(Kind::AggFunc)
-                    && is_sqlite_aggregate(g, node)
-                    && !std::iter::successors(Some(node), |&n| {
-                        g.ast[n].parent.filter(|_| n != projection)
-                    })
-                    .any(pruned)
-            })
-        }))
+    projections.into_iter().any(|projection| {
+        let pruned = |node: NodeId| {
+            g.ast.is(node, Kind::Window) || g.ast[node].kind.is_subclass(Kind::Query)
+        };
+        g.ast.walk(projection, true).any(|node| {
+            g.ast[node].kind.is_subclass(Kind::AggFunc)
+                && is_sqlite_aggregate(&g.ast, node)
+                && !std::iter::successors(Some(node), |&n| {
+                    g.ast[n].parent.filter(|_| n != projection)
+                })
+                .any(pruned)
+        })
+    })
 }
 
 // py: generators/sqlite.py::SQLiteGenerator.group_sql
@@ -427,7 +427,7 @@ fn group(g: &mut Generator, id: NodeId) -> Sql {
                 .iter()
                 .any(|key| g.flag(id, key))
             && let Some(select) = select
-            && has_aggregate_projection(g, select)?
+            && has_aggregate_projection(g, select)
         {
             return Ok(String::new());
         }

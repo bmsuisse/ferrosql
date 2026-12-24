@@ -27,7 +27,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::FunctionParser, Key::Str("GROUP_CONCAT")) => |p| p.parse_group_concat(),
         (Table::FunctionParser, Key::Str("LISTAGG")) => |p| p.parse_string_agg(),
-        (Table::FunctionParser, Key::Str("JSON_VALUE")) => |p| p.parse_json_value(false),
+        (Table::FunctionParser, Key::Str("JSON_VALUE")) => |p| p.parse_json_value(true),
         (Table::FunctionParser, Key::Str("JSON_EXTRACT")) => parse_json_extract,
         (Table::Constraint, Key::Str("COMMENT")) => |p| {
             let this = match p.match_(TokenType::IS) {

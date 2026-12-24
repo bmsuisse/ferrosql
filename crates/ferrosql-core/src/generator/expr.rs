@@ -2,8 +2,7 @@
 //! casts, windows and functions.
 
 use super::{Expressions, Generator, Sql, csv, is_space};
-use crate::ast::Ast;
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
@@ -11,7 +10,6 @@ use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
 use crate::optimizer::annotate_types::inferred_type;
-use crate::optimizer::simplify::NONDETERMINISTIC;
 
 hooks! { expr;
     jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
@@ -21,6 +19,7 @@ hooks! { expr;
     scope_resolution => scope_resolution_base(this: Value, rhs: String) -> Sql;
     native_dayofweek_sql => native_dayofweek_sql_base(id: NodeId) -> Sql;
     function_name => function_name_base(id: NodeId) -> String;
+    extremum_coalesce_sql => extremum_coalesce_sql_base(args: &[Value]) -> Sql;
     in_unnest_op => in_unnest_op_base(id: NodeId) -> Sql;
 }
 
@@ -2077,90 +2076,82 @@ impl Generator {
     }
 
     // py: generator.py::Generator._rewrite_extremum_sql
-    pub fn rewrite_extremum_sql(&mut self, id: NodeId, name: &str, ignore_nulls: bool) -> Sql {
+    pub(crate) fn rewrite_extremum_sql(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        ignore_nulls: bool,
+    ) -> Sql {
         let mut args: Vec<NodeId> = self.ast.child(id, "this").into_iter().collect();
-        let rest = self.ast.expressions(id).iter();
-        args.extend(rest.filter_map(Value::as_node));
-        let values: Vec<Value> = args.iter().map(|&arg| Value::Node(arg)).collect();
-        // COALESCE rotation repeats every argument, while the CASE guard only repeats nullable
-        // ones. Constants and volatile calls with constant arguments (e.g. RAND()) are never NULL.
-        let constant = |ast: &Ast, arg| ast.is_number(arg) || ast.is_string(arg);
+        args.extend(self.ast.expressions(id).iter().filter_map(Value::as_node));
+        let constant = |ast: &Ast, n: NodeId| ast.is_number(n) || ast.is_string(n);
+        // COALESCE rotation repeats every argument, the CASE guard only the nullable ones.
+        let volatile = [Kind::Rand, Kind::Randn, Kind::Uuid];
         let repeated: Vec<NodeId> = args
             .iter()
             .copied()
             .filter(|&arg| {
                 ignore_nulls
                     || !(constant(&self.ast, arg)
-                        || (self.ast.is_any(arg, &NONDETERMINISTIC)
+                        || self.ast.is_any(arg, &volatile)
                             && self
                                 .ast
                                 .iter_expressions(arg)
-                                .all(|e| constant(&self.ast, e))))
+                                .all(|e| constant(&self.ast, e)))
             })
             .collect();
-        let volatile = repeated.iter().any(|&arg| {
+        let values: Vec<Value> = args.iter().copied().map(Value::Node).collect();
+        let unsafe_to_repeat = repeated.iter().any(|&arg| {
             self.ast.walk(arg, true).any(|node| {
-                self.ast.is_any(node, &NONDETERMINISTIC)
-                    || (self.ast.is(node, Kind::Placeholder)
-                        && !self.ast.get(node, "this").truthy())
+                self.ast.is_any(node, &volatile)
+                    || self.ast.is(node, Kind::Placeholder) && !self.flag(node, "this")
             })
         });
-        if volatile {
+        if unsafe_to_repeat {
             self.unsupported(&format!(
                 "Cannot preserve {name} NULL behavior with potentially volatile arguments or \
                  positional parameters"
             ))?;
             return self.func(name, &values);
         }
-
         if ignore_nulls {
             // Each non-NULL argument survives as the first value of one COALESCE.
-            let mut sqls = Vec::with_capacity(args.len());
+            let mut sqls = Vec::new();
             for &arg in &args {
-                sqls.push(Value::from(self.sql(arg)?));
+                sqls.push(Value::Str(self.sql(arg)?));
             }
-            let mut rotations = Vec::with_capacity(sqls.len());
-            for i in 0..sqls.len() {
-                let rotated = [&sqls[i..], &sqls[..i]].concat();
-                rotations.push(Value::from(self.extremum_coalesce_sql(&rotated)?));
+            let mut rotations = Vec::new();
+            for start in 0..sqls.len() {
+                let mut rotated = sqls.clone();
+                rotated.rotate_left(start);
+                rotations.push(Value::Str(self.extremum_coalesce_sql(&rotated)?));
             }
             return self.func(name, &rotations);
         }
-
         if repeated.is_empty() {
             return self.func(name, &values);
         }
-
-        let mut tests = Vec::with_capacity(repeated.len());
+        let mut checks = Vec::new();
         for arg in repeated {
             let null = self.ast.create(Kind::Null, []);
-            tests.push(self.ast.is_(arg, &Convert::Node(null)));
+            checks.push(self.ast.is_(arg, &Convert::Node(null)));
         }
-        let condition = self.ast.or_(&tests, false, true)?;
-        let case = self.ast.case(None, false);
+        let condition = self.ast.or_(&checks, false, true)?;
         let null = self.ast.create(Kind::Null, []);
-        self.ast.when(case, condition, null, false);
+        let branch = self.ast.create(
+            Kind::If,
+            [("this", condition.into()), ("true", null.into())],
+        );
+        let case = self.ast.create(Kind::Case, [("ifs", vec![branch].into())]);
         let default = self.func(name, &values)?;
         self.ast.set(case, "default", default);
         self.sql(case)
     }
 
     // py: generator.py::Generator._extremum_coalesce_sql
-    // py: generators/oracle.py::OracleGenerator._extremum_coalesce_sql
-    fn extremum_coalesce_sql(&mut self, args: &[Value]) -> Sql {
-        if !self.class.lineage().contains(&GeneratorClass::Oracle) {
-            return self.func("COALESCE", args);
-        }
-        // COALESCE rejects mixed types; NVL converts like LEAST/GREATEST, keyed on its first
-        // argument.
-        let Some((last, rest)) = args.split_last() else {
-            return Ok(String::new());
-        };
-        let mut result = last.clone();
-        for arg in rest.iter().rev() {
-            result = self.func("NVL", &[arg.clone(), result])?.into();
-        }
-        self.sql_value(&result)
+    pub(crate) fn extremum_coalesce_sql_base(&mut self, args: &[Value]) -> Sql {
+        self.reach("_extremum_coalesce_sql");
+        self.func("COALESCE", args)
     }
 
     // py: generator.py::Generator.monthsbetween_sql

@@ -99,7 +99,7 @@ const REAL_TYPES: [DType; 15] = [
     DType::BIGNUM,
 ];
 
-pub(crate) const NONDETERMINISTIC: [Kind; 3] = [Kind::Rand, Kind::Randn, Kind::Uuid];
+const NONDETERMINISTIC: [Kind; 3] = [Kind::Rand, Kind::Randn, Kind::Uuid];
 const AND_OR: [Kind; 2] = [Kind::And, Kind::Or];
 const LT_LTE: [Kind; 2] = [Kind::LT, Kind::LTE];
 const GT_GTE: [Kind; 2] = [Kind::GT, Kind::GTE];

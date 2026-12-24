@@ -477,12 +477,3 @@ fn parse_refresh_property(p: &mut Parser) -> Res {
     )
     .map(Some)
 }
-
-// py: parsers/doris.py::DorisParser.TYPE_LITERAL_PARSERS
-pub(crate) fn parse_datetime_literal(p: &mut Parser, this: NodeId, to: NodeId) -> Res {
-    let node = match p.ast.expressions(to).is_empty() {
-        true => p.expression(Kind::TsOrDsToDatetime, [("this", this.into())])?,
-        false => p.expression(Kind::Cast, [("this", this.into()), ("to", to.into())])?,
-    };
-    Ok(Some(node))
-}

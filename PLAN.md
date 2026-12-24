@@ -156,8 +156,8 @@ Agreed from two reviews. Restructure in one step, after the open port branches a
 ```text
 crates/sqlox/              the library, pure Rust, one module per sqlglot file (from ferrosql-core)
 crates/sqlox-python/       PyO3 and the thin Python package (from ferrosql-python)
-crates/sqlox-conformance/  scorer, not published
-conformance/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/)  assets/
+crates/sqlox-parity/       scores parity with sqlglot, not published (from ferrosql-conformance)
+parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/)  assets/
 ```
 
 - Do not split the library: parser, generator, dialects, expressions and optimizer depend on each
@@ -166,7 +166,8 @@ conformance/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, han
   1. Merge the open port branches.
   2. Move `ferrosql-core-python/tests/test_core.py` and its coverage script to the real package, then
      delete `ferrosql-core-python`.
-  3. Rename crates, packages, README and logo to `sqlox` together.
+  3. Rename crates, packages, README and logo to `sqlox` together: `sqlox`, `sqlox-python`,
+     `sqlox-parity`, and `conformance/` to `parity/`.
   4. Move `PORTING.md` and `handoff/` under `docs/`; group `tools/gen_*.py` under `tools/codegen/`.
   5. At parity, delete `ferrosql-engine`, the `ferrosql` facade and the sqlparser fallback, and keep
      one ratchet file.

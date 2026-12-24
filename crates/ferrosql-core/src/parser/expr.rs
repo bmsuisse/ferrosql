@@ -3,7 +3,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
-use crate::dialects::{Entry, IsPredicatePrecedence, ParserClass};
+use crate::dialects::{Entry, IsPredicatePrecedence};
 use crate::expressions::Name;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
@@ -33,6 +33,7 @@ hooks! { expr;
     parse_is_rhs => parse_is_rhs_base(distinct: bool) -> Res;
     parse_factor_operand => parse_factor_operand_base() -> Res;
     parse_operator_entry => parse_operator_entry_base(this: Option<NodeId>) -> Res;
+    parse_type_literal => parse_type_literal_base(dtype: DType, this: Option<NodeId>, data_type: NodeId) -> Res;
 }
 
 /// `INTERVAL_STRING_RE.search`: the match and its sign, value and unit.
@@ -1057,6 +1058,31 @@ impl Parser {
         self.nested(|parser| parser.parse_at_time_zone(Some(node)))
     }
 
+    /// An entry of `TYPE_LITERAL_PARSERS`: JSON, and Trino's temporal literals.
+    // py: parser.py::Parser.TYPE_LITERAL_PARSERS
+    pub(crate) fn parse_type_literal_base(
+        &mut self,
+        dtype: DType,
+        this: Option<NodeId>,
+        data_type: NodeId,
+    ) -> Res {
+        if let (
+            Some(literal),
+            DType::TIMESTAMP | DType::TIMESTAMPTZ | DType::TIME | DType::TIMETZ,
+        ) = (this, dtype)
+        {
+            return crate::parsers::trino::parse_temporal_literal(self, literal, data_type);
+        }
+        if dtype != DType::JSON {
+            return Err(not_ported("parser.py::Parser.TYPE_LITERAL_PARSERS"));
+        }
+        self.expression(
+            Kind::ParseJSON,
+            [("this", this.into()), ("is_literal", true.into())],
+        )
+        .map(Some)
+    }
+
     // py: parser.py::Parser._parse_type
     pub fn parse_type_base(&mut self, parse_interval: bool, fallback_to_identifier: bool) -> Res {
         self.reach("_parse_type");
@@ -1098,28 +1124,12 @@ impl Parser {
                 }
 
                 if let Some(dtype) = self.ast.this(data_type).as_dtype()
-                    && let Some(Entry::Ported(owner)) =
-                        self.class.entry(|flags| flags.type_literal_parsers, &dtype)
-                    && let Some(literal) = this
+                    && self
+                        .class
+                        .entry(|flags| flags.type_literal_parsers, &dtype)
+                        .is_some()
                 {
-                    return match (owner, dtype) {
-                        (ParserClass::Oracle, DType::DATE | DType::TIMESTAMP) => {
-                            crate::parsers::oracle::parse_type_literal(self, literal, dtype)
-                        }
-                        (ParserClass::Doris, DType::DATETIME) => {
-                            crate::parsers::doris::parse_datetime_literal(self, literal, data_type)
-                        }
-                        (ParserClass::Trino, _) => {
-                            crate::parsers::trino::parse_temporal_literal(self, literal, data_type)
-                        }
-                        (_, DType::JSON) => self
-                            .expression(
-                                Kind::ParseJSON,
-                                [("this", this.into()), ("is_literal", true.into())],
-                            )
-                            .map(Some),
-                        _ => Err(not_ported("parser.py::Parser.TYPE_LITERAL_PARSERS")),
-                    };
+                    return self.parse_type_literal(dtype, this, data_type);
                 }
 
                 return self

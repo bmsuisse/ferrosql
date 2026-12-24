@@ -27,6 +27,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::JSONExtractScalar => super::more::json_extract_scalar,
         Kind::BitwiseXor => bitwise_xor,
         Kind::BitwiseNot => bitwise_not,
+        Kind::ByteLength => bytelength,
         Kind::Lower => |g, id| case_change(g, id, "LOWER"),
         Kind::Replace => replace,
         Kind::Upper => |g, id| case_change(g, id, "UPPER"),
@@ -333,6 +334,17 @@ fn bitwise_xor(g: &mut Generator, id: NodeId) -> Sql {
     prepare_binary_bitwise_args(g, id)?;
     let sql = call(g, id, "XOR", &["this", "expression"])?;
     gen_with_cast_to_blob(g, id, sql)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.bytelength_sql
+fn bytelength(g: &mut Generator, id: NodeId) -> Sql {
+    let Some(mut arg) = g.ast.child(id, "this") else {
+        return g.func("OCTET_LENGTH", &[Value::None]);
+    };
+    if g.ast.is_type(arg, crate::dialects::helpers::TEXT_TYPES) {
+        arg = super::build::node1(&mut g.ast, Kind::Encode, arg);
+    }
+    g.func("OCTET_LENGTH", &[arg.into()])
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.bitwisenot_sql

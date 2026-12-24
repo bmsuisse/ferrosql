@@ -410,12 +410,12 @@ fn is_scalar_aggregate(ast: &mut Ast, select: NodeId) -> Res<bool> {
     }
     let windows = nodes(ast, select, "windows");
     for projection in ast.selects(select).map_err(expr_error)? {
-        if projection_has_aggregate(ast, projection, &windows) {
+        if projection_has_aggregate(ast, projection, &windows, None) {
             return Ok(true);
         }
     }
     Ok(match ast.child(select, "order") {
-        Some(order) => projection_has_aggregate(ast, order, &windows),
+        Some(order) => projection_has_aggregate(ast, order, &windows, None),
         None => false,
     })
 }

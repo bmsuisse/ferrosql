@@ -790,3 +790,28 @@ fn parse_window(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
     }
     Ok(window)
 }
+
+// py: parsers/teradata.py::TeradataParser.SET_PARSERS
+// py: parsers/teradata.py::TeradataParser._parse_query_band
+pub(crate) fn parse_query_band(p: &mut Parser) -> Res {
+    p.match_(TokenType::EQ);
+    let band = match p.match_text_seq(&["NONE"]) {
+        true => Some(p.ast.create(Kind::Var, [("this", "NONE".into())])),
+        false => p.parse_string()?,
+    };
+    let update = p.match_text_seq(&["UPDATE"]);
+    p.match_text_seq(&["FOR"]);
+    let scope = if p.match_text_seq(&["SESSION", "VOLATILE"]) {
+        Value::from("SESSION VOLATILE")
+    } else if p.match_texts(&["SESSION", "TRANSACTION"]) {
+        Value::from(p.prev_upper())
+    } else {
+        Value::None
+    };
+    let pairs = [
+        ("this", band.into()),
+        ("scope", scope),
+        ("update", update.into()),
+    ];
+    p.expression(Kind::QueryBand, pairs).map(Some)
+}
