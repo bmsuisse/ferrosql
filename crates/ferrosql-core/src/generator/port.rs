@@ -325,6 +325,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ParseJSON => Generator::parsejson_sql,
         Kind::Rand => Generator::rand_sql,
         Kind::Pad => Generator::pad_sql,
+        Kind::Convert => Generator::convert_sql,
         Kind::ConvertTimezone => Generator::converttimezone_sql,
         Kind::JSON => Generator::json_sql,
         Kind::JSONValue => Generator::jsonvalue_sql,
@@ -338,6 +339,15 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::OverflowTruncateBehavior => Generator::overflowtruncatebehavior_sql,
         Kind::ArraySort => Generator::arraysort_sql,
         Kind::Variance => Generator::variance_sql,
+        Kind::ByteString => Generator::bytestring_sql,
+        Kind::Into => Generator::into_sql,
+        Kind::WeekStart => Generator::weekstart_sql,
+        Kind::DayOfWeek => Generator::dayofweek_sql,
+        Kind::OnCondition => Generator::oncondition_sql,
+        Kind::XMLElement => Generator::xmlelement_sql,
+        Kind::XMLNamespace => Generator::xmlnamespace_sql,
+        Kind::XMLTable => Generator::xmltable_sql,
+        Kind::RecursiveWithSearch => Generator::recursivewithsearch_sql,
         Kind::ArraySize => Generator::arraysize_sql,
         Kind::TranslateCharacters => Generator::translatecharacters_sql,
         Kind::DecodeCase => Generator::decodecase_sql,
@@ -387,7 +397,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
                 .or_else(|| super::dml::method(kind))
                 .or_else(|| super::commands::method(kind))
                 .or_else(|| super::properties::method(kind))
-                .or_else(|| super::extras::method(kind))
+                .or_else(|| super::ml::method(kind))
                 .or_else(|| from_table(kind));
         }
     })

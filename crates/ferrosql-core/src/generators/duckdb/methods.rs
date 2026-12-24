@@ -2,10 +2,12 @@
 
 use super::transform::{
     REAL_TYPES,
-    arrow_json_extract, call, cast_to_bit, cast_to_varchar, gen_with_cast_to_blob, is_binary,
+    call, cast_to_bit, cast_to_varchar, gen_with_cast_to_blob, is_binary,
     prepare_binary_bitwise_args,
 };
 use super::*;
+use super::{arrays, scalar, temporal};
+use super::build::int_of;
 use crate::generator::Expressions;
 
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
@@ -21,7 +23,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::RegexpExtract | Kind::RegexpExtractAll => regexp_extract,
         Kind::Format => format_sql,
         Kind::HexString => hexstring,
-        Kind::JSONExtractScalar => json_extract_scalar,
+        Kind::JSONExtractScalar => super::more::json_extract_scalar,
         Kind::BitwiseXor => bitwise_xor,
         Kind::BitwiseNot => bitwise_not,
         Kind::Lower => |g, id| case_change(g, id, "LOWER"),
@@ -44,24 +46,20 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
             let sql = g.dpipe_sql(id)?;
             binary_concat(g, id, sql)
         },
-        Kind::Left => |g, id| left_right(g, id, "LEFT"),
-        Kind::Right => |g, id| left_right(g, id, "RIGHT"),
+        Kind::Left => |g, id| scalar::left_right(g, id, "LEFT"),
+        Kind::Right => |g, id| scalar::left_right(g, id, "RIGHT"),
         Kind::AtTimeZone => at_time_zone,
         Kind::Extract => extract,
-        Kind::ArrayToString => array_to_string,
-        Kind::ArrayAgg => array_agg,
+                Kind::ArrayAgg => array_agg,
         Kind::Substring => substring,
         Kind::Collate => collate,
         Kind::Collation => |g, id| {
             g.unsupported("COLLATION function is not supported by DuckDB")?;
             g.function_fallback_sql(id)
         },
-        Kind::ParseJSON => parse_json,
         Kind::Chr => chr,
         Kind::Length => length,
-        Kind::DateTrunc => date_trunc,
-        Kind::TimestampTrunc => timestamp_trunc,
-        _ => return None,
+                        _ => return more(kind),
     })
 }
 
@@ -152,7 +150,7 @@ fn soundex(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/duckdb.py::DuckDBGenerator._validate_regexp_flags
-fn regexp_flags(g: &mut Generator, flags: Option<NodeId>, supported: &str) -> Res<Option<String>> {
+pub(super) fn regexp_flags(g: &mut Generator, flags: Option<NodeId>, supported: &str) -> Res<Option<String>> {
     let Some(flags) = flags else {
         return Ok(None);
     };
@@ -191,15 +189,6 @@ fn regexp_like(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &args)
 }
 
-/// `expression.is_int and expression.to_py()`.
-fn int_of(g: &Generator, id: NodeId) -> Option<i64> {
-    let text = g.ast.name(id);
-    match g.ast.is(id, Kind::Neg) {
-        true => text.parse::<i64>().ok().map(|n| -n),
-        false => g.ast.is_number(id).then(|| text.parse().ok()).flatten(),
-    }
-}
-
 // py: generators/duckdb.py::DuckDBGenerator._regexp_extract_sql
 fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = required(&g.ast, id, "this")?;
@@ -224,7 +213,7 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     let flags = flags.map(|flags| g.ast.string(&flags));
 
     if let Some(position) = position
-        && int_of(g, position).is_none_or(|n| n > 1)
+        && int_of(&g.ast, position).is_none_or(|n| n > 1)
     {
         let parts = [("this", this.into()), ("start", position.into())];
         this = g.ast.create(Kind::Substring, parts);
@@ -236,7 +225,7 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     }
 
     let all = g.ast.is(id, Kind::RegexpExtractAll);
-    let repeated = occurrence.filter(|&o| int_of(g, o).is_none_or(|n| n > 1));
+    let repeated = occurrence.filter(|&o| int_of(&g.ast, o).is_none_or(|n| n > 1));
     let no_match = g.flag(id, "null_if_no_match");
     let name = match all || repeated.is_some() || no_match {
         true => "REGEXP_EXTRACT_ALL",
@@ -258,7 +247,7 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
         let parts = [("this", result.into()), ("expressions", vec![slice].into())];
         result = g.ast.create(Kind::Bracket, parts);
     } else if !all && (repeated.is_some() || no_match) {
-        let missing = group.is_some_and(|group| int_of(g, group) != Some(0));
+        let missing = group.is_some_and(|group| int_of(&g.ast, group) != Some(0));
         if g.flag(id, "empty_if_group_missing") && missing {
             return Err(not_ported(
                 "generators/duckdb.py::_regexp_extract_sql empty_if_group_missing",
@@ -334,16 +323,6 @@ fn hexstring(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let this = g.ast.string(&this);
     g.func("UNHEX", &[this.into()])
-}
-
-// py: generators/duckdb.py::DuckDBGenerator.jsonextractscalar_sql
-fn json_extract_scalar(g: &mut Generator, id: NodeId) -> Sql {
-    if g.flag(id, "scalar_only") {
-        return Err(not_ported(
-            "generators/duckdb.py::jsonextractscalar_sql scalar_only",
-        ));
-    }
-    arrow_json_extract(g, id)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.bitwisexor_sql
@@ -426,10 +405,24 @@ pub(super) fn join(g: &mut Generator, id: NodeId, join_op: Option<&str>) -> Sql 
 
 // py: generators/duckdb.py::DuckDBGenerator.in_sql
 fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
-    if g.ast.child(id, "unnest").is_some() {
-        return Err(not_ported("generators/duckdb.py::IN_UNNEST_TEMPLATE"));
-    }
-    g.in_sql(id)
+    let Some(unnest) = g.ast.child(id, "unnest") else {
+        return g.in_sql(id);
+    };
+    let value = required(&g.ast, id, "this")?;
+    let items = helpers::nodes(&g.ast, unnest, "expressions");
+    let Some(&array) = items.first() else {
+        return Err(crate::errors::SqlglotError::Value(
+            "list index out of range".into(),
+        ));
+    };
+    super::build::sql_of(
+        g,
+        "CASE WHEN :arr IS NULL OR ARRAY_LENGTH(:arr) = 0 THEN FALSE \
+         WHEN ARRAY_CONTAINS(:arr, :value) THEN TRUE \
+         WHEN :value IS NULL OR ARRAY_LENGTH(:arr) <> LIST_COUNT(:arr) THEN NULL \
+         ELSE FALSE END",
+        &[("arr", array), ("value", value)],
+    )
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.tablesample_sql
@@ -490,19 +483,45 @@ fn unwrap_aggregate(g: &Generator, mut id: NodeId) -> Option<NodeId> {
 }
 
 // py: generators/duckdb.py::DuckDBGenerator._wrapped_aggregate_sql
-fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<String>> {
+pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<String>> {
     let Some(agg) = unwrap_aggregate(g, id) else {
         return Ok(None);
     };
-    let float = g.ast.is(agg, Kind::ApproxQuantile)
-        && g.ast.is_type(agg, &[DType::DOUBLE, DType::FLOAT]);
-    let ranked = g.ast.is_any(agg, &[Kind::ArgMax, Kind::ArgMin])
-        && g.flag(agg, "count")
-        && g.flag(agg, "include_nulls");
-    match float || ranked {
-        true => Err(not_ported("generators/duckdb.py::_wrapped_aggregate_sql")),
-        false => Ok(None),
+    if g.ast.is(agg, Kind::ApproxQuantile)
+        && g.ast.is_type(agg, &[DType::DOUBLE, DType::FLOAT])
+    {
+        return Err(not_ported("generators/duckdb.py::_wrapped_aggregate_sql"));
     }
+    if !(g.ast.is_any(agg, &[Kind::ArgMax, Kind::ArgMin])
+        && g.flag(agg, "count")
+        && g.flag(agg, "include_nulls"))
+    {
+        return Ok(None);
+    }
+    // DuckDB's three argument aggregate skips NULL values: rank singleton lists
+    let copy = g.ast.copy(id);
+    g.ast.pop_comments(copy);
+    let Some(agg) = unwrap_aggregate(g, copy) else {
+        return Ok(None);
+    };
+    let value = required(&g.ast, agg, "this")?;
+    let (holder, key, item) = match g.ast.is(value, Kind::Distinct) {
+        true => {
+            let items = helpers::nodes(&g.ast, value, "expressions");
+            (value, "expressions", items.first().copied())
+        }
+        false => (agg, "this", Some(value)),
+    };
+    let Some(item) = item else {
+        return Ok(None);
+    };
+    let array = g.ast.array(Kind::Array, &[item], false);
+    match key {
+        "this" => g.ast.set(holder, key, array),
+        _ => g.ast.set(holder, key, vec![array]),
+    }
+    g.ast.set(agg, "include_nulls", Value::None);
+    g.func("FLATTEN", &[copy.into()]).map(Some)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.window_sql
@@ -551,7 +570,12 @@ fn corr(g: &mut Generator, id: NodeId) -> Sql {
         };
     };
     g.ast.set(agg, "null_on_zero_variance", false);
-    Err(not_ported("generators/duckdb.py::_corr_sql ISNAN case"))
+    let check = super::build::node1(&mut g.ast, Kind::IsNan, id);
+    // `when` copies its arguments before `id` can be attached elsewhere
+    let default = g.ast.copy(id);
+    let nothing = super::build::null(&mut g.ast);
+    let node = super::build::case(&mut g.ast, None, &[(check, nothing)], Some(default));
+    g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.approxquantile_sql
@@ -575,17 +599,6 @@ fn binary_concat(g: &mut Generator, id: NodeId, sql: String) -> Sql {
         true => gen_with_cast_to_blob(g, id, sql),
         false => Ok(sql),
     }
-}
-
-// py: generators/duckdb.py::DuckDBGenerator._left_right_sql
-fn left_right(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let text = required(&g.ast, id, "this")?;
-    let length = required(&g.ast, id, "expression")?;
-    if g.flag(id, "negative_length_returns_empty") || is_binary(&g.ast, text) {
-        return Err(not_ported("generators/duckdb.py::_left_right_sql"));
-    }
-    let node = helpers::anonymous(&mut g.ast, name, vec![text, length].into());
-    g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.attimezone_sql
@@ -644,16 +657,6 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.arraytostring_sql
-fn array_to_string(g: &mut Generator, id: NodeId) -> Sql {
-    if g.flag(id, "null_is_empty") || g.flag(id, "null") {
-        return Err(not_ported(
-            "generators/duckdb.py::arraytostring_sql with NULL replacement",
-        ));
-    }
-    call(g, id, "ARRAY_TO_STRING", &["this", "expression"])
-}
-
 // py: generators/duckdb.py::DuckDBGenerator.arrayagg_sql
 fn array_agg(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast
@@ -667,10 +670,26 @@ fn array_agg(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.substring_sql
 fn substring(g: &mut Generator, id: NodeId) -> Sql {
-    if g.flag(id, "zero_start") {
-        return Err(not_ported("generators/duckdb.py::substring_sql zero_start"));
+    if !g.flag(id, "zero_start") {
+        return g.function_fallback_sql(id);
     }
-    g.function_fallback_sql(id)
+    let this = required(&g.ast, id, "this")?;
+    let mut start = g.ast.child(id, "start");
+    let mut length = g.ast.child(id, "length");
+    if let Some(value) = start {
+        let zero = super::build::num(&mut g.ast, 0);
+        let condition = g
+            .ast
+            .binop(value, Kind::EQ, &crate::expressions::Convert::Node(zero), false);
+        let one = super::build::num(&mut g.ast, 1);
+        start = Some(super::build::if_(&mut g.ast, condition, one, value));
+    }
+    if let Some(value) = length {
+        let negative = super::build::op_n(&mut g.ast, value, Kind::LT, 0);
+        let zero = super::build::num(&mut g.ast, 0);
+        length = Some(super::build::if_(&mut g.ast, negative, zero, value));
+    }
+    g.func("SUBSTRING", &[this.into(), start.into(), length.into()])
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.collate_sql
@@ -707,60 +726,6 @@ fn collate(g: &mut Generator, id: NodeId) -> Sql {
     g.collate_sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.parsejson_sql
-fn parse_json(g: &mut Generator, id: NodeId) -> Sql {
-    if g.flag(id, "safe") {
-        return Err(not_ported("generators/duckdb.py::parsejson_sql safe"));
-    }
-    call(g, id, "JSON", &["this"])
-}
-
-// py: generators/duckdb.py::_week_trunc_start_dow
-fn week_start(g: &Generator, id: NodeId) -> Option<i64> {
-    let unit = g.ast.child(id, "unit")?;
-    // DuckDB's weeks are ISO 8601, so ISOWEEK maps to its plain WEEK unit
-    if g.ast.is(unit, Kind::Literal) && g.ast.name(unit).eq_ignore_ascii_case("ISOWEEK") {
-        return Some(1);
-    }
-    helpers::week_unit_to_dow(&g.ast, unit).filter(|&dow| dow != 0)
-}
-
-// py: generators/duckdb.py::DuckDBGenerator.datetrunc_sql
-fn date_trunc(g: &mut Generator, id: NodeId) -> Sql {
-    if week_start(g, id).is_some() || g.flag(id, "input_type_preserved") {
-        return Err(not_ported(
-            "generators/duckdb.py::datetrunc_sql week start or input type",
-        ));
-    }
-    let unit = helpers::weekstart_unit_to_str(g, id, "DAY", true)?;
-    let args = [unit.into(), arg(&g.ast, id, "this")];
-    g.func("DATE_TRUNC", &args)
-}
-
-// py: generators/duckdb.py::DuckDBGenerator.timestamptrunc_sql
-fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
-    if week_start(g, id).is_some()
-        || g.flag(id, "input_type_preserved")
-        || g.flag(id, "zone")
-    {
-        return Err(not_ported(
-            "generators/duckdb.py::timestamptrunc_sql week start, zone or input type",
-        ));
-    }
-    let unit = helpers::weekstart_unit_to_str(g, id, "DAY", true)?;
-    let this = required(&g.ast, id, "this")?;
-    let century = arg(&g.ast, id, "century_from_zero");
-    let node = g.ast.create(
-        Kind::DateTrunc,
-        [
-            ("unit", unit.into()),
-            ("this", this.into()),
-            ("century_from_zero", century),
-        ],
-    );
-    g.sql(node)
-}
-
 // py: generators/duckdb.py::DuckDBGenerator.chr_sql
 fn chr(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.expressions(id).len() > 1 {
@@ -781,18 +746,43 @@ fn chr(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.length_sql
 fn length(g: &mut Generator, id: NodeId) -> Sql {
     let value = required(&g.ast, id, "this")?;
-    let checked = g.flag(id, "binary") || g.flag(id, "null_terminated");
-    if !checked || g.ast.is_string(value) {
-        if g.flag(id, "null_terminated") {
-            return Err(not_ported(
-                "generators/duckdb.py::length_sql null_terminated",
-            ));
+    let terminated = g.flag(id, "null_terminated");
+    let text_arg = |g: &mut Generator, value: NodeId| {
+        if !terminated {
+            return value;
         }
+        let copy = g.ast.copy(value);
+        let zero = super::build::num(&mut g.ast, 0);
+        let nul = g
+            .ast
+            .create(Kind::Chr, [("expressions", vec![zero].into())]);
+        let one = super::build::num(&mut g.ast, 1);
+        let args = [
+            ("this", copy.into()),
+            ("delimiter", nul.into()),
+            ("part_index", one.into()),
+        ];
+        g.ast.create(Kind::SplitPart, args)
+    };
+    let checked = g.flag(id, "binary") || terminated;
+    if !checked
+        || g.ast.is_string(value)
+        || helpers::TEXT_TYPES.contains(&super::build::inferred(g, value)?)
+    {
+        let value = text_arg(g, value);
         return g.func("LENGTH", &[value.into()]);
     }
-    Err(not_ported(
-        "generators/duckdb.py::length_sql of a binary argument",
-    ))
+    // casts for DuckDB's static type checker
+    let blob = cast(&mut g.ast, value, DType::VARBINARY)?;
+    let varchar = cast(&mut g.ast, value, DType::VARCHAR)?;
+    let copy = g.ast.copy(value);
+    let kind = super::build::node1(&mut g.ast, Kind::Typeof, copy);
+    let name = g.ast.string("BLOB");
+    let bytes = super::build::node1(&mut g.ast, Kind::ByteLength, blob);
+    let text = text_arg(g, varchar);
+    let characters = super::build::node1(&mut g.ast, Kind::Length, text);
+    let node = super::build::case(&mut g.ast, Some(kind), &[(name, bytes)], Some(characters));
+    g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.replace_sql
@@ -806,4 +796,77 @@ fn replace(g: &mut Generator, id: NodeId) -> Sql {
     }
     let sql = g.func("REPLACE", &args)?;
     gen_with_cast_to_blob(g, id, sql)
+}
+
+fn more(kind: Kind) -> Option<SqlFn> {
+    Some(match kind {
+        Kind::ArraySlice => arrays::array_slice,
+        Kind::ArrayDistinct => arrays::array_distinct,
+        Kind::ArrayIntersect => arrays::array_intersect,
+        Kind::ArrayExcept => arrays::array_except,
+        Kind::ArrayUniqueAgg => arrays::array_unique_agg,
+        Kind::ArrayConcatAgg => arrays::array_concat_agg,
+        Kind::ArrayAll => arrays::array_all,
+        Kind::ArrayToString => arrays::array_to_string,
+        Kind::ArrayUnionAgg => |g, id| {
+            g.unsupported("ARRAY_UNION_AGG is not supported in DuckDB")?;
+            g.function_fallback_sql(id)
+        },
+        Kind::ApproxTopK => |g, id| {
+            g.unsupported(
+                "APPROX_TOP_K cannot be transpiled to DuckDB due to incompatible return types. ",
+            )?;
+            g.function_fallback_sql(id)
+        },
+        Kind::GroupConcat => arrays::group_concat,
+        Kind::WithinGroup => arrays::within_group,
+        Kind::IgnoreNulls => arrays::ignore_nulls,
+        Kind::RespectNulls => arrays::respect_nulls,
+        Kind::CountIf => arrays::count_if,
+        Kind::MapContainsKey => arrays::map_contains_key,
+        Kind::MapSize => |g, id| call(g, id, "CARDINALITY", &["this"]),
+        Kind::ObjectInsert => arrays::object_insert,
+        Kind::Split => arrays::split,
+        Kind::SplitPart => arrays::split_part,
+        Kind::Unnest => arrays::unnest,
+        Kind::StrToTime => temporal::str_to_time,
+        Kind::StrToDate => temporal::str_to_date,
+        Kind::ParseDatetime => temporal::parse_datetime,
+        Kind::ParseTime => temporal::parse_time,
+        Kind::TsOrDsToTime => temporal::ts_or_ds_to_time,
+        Kind::CurrentDate => temporal::current_date,
+        Kind::CurrentDatetime => temporal::current_datetime,
+        Kind::TimestampFromParts => temporal::timestamp_from_parts,
+        Kind::TimestampLtzFromParts => temporal::timestamp_ltz_from_parts,
+        Kind::TimestampTzFromParts => temporal::timestamp_tz_from_parts,
+        Kind::TimeFromParts => temporal::time_from_parts,
+        Kind::TimeSlice => temporal::time_slice,
+        Kind::DateTrunc => temporal::date_trunc,
+        Kind::DatetimeTrunc => temporal::datetime_trunc,
+        Kind::TimestampTrunc => temporal::timestamp_trunc,
+        Kind::TimestampDiff => temporal::timestamp_diff,
+        Kind::AddMonths => temporal::add_months,
+        Kind::Round => scalar::round,
+        Kind::Trunc => scalar::trunc,
+        Kind::RegexpReplace => scalar::regexp_replace,
+        Kind::RegexpCount => scalar::regexp_count,
+        Kind::Levenshtein => scalar::levenshtein,
+        Kind::JarowinklerSimilarity => scalar::jarowinkler,
+        Kind::ConcatWs => scalar::concat_ws,
+        Kind::Trim => scalar::trim,
+        Kind::Reverse => scalar::reverse,
+        Kind::StartsWith => scalar::starts_with,
+        Kind::Space => scalar::space,
+        Kind::Unicode => scalar::unicode,
+        Kind::ByteString => scalar::byte_string,
+        Kind::ToBinary => scalar::to_binary,
+        Kind::ToNumber => scalar::to_number,
+        Kind::NumberToStr => scalar::number_to_str,
+        Kind::Rand => scalar::rand,
+        Kind::Uuid => scalar::uuid,
+        Kind::Base64Encode => scalar::base64_encode,
+        Kind::BitmapBucketNumber => scalar::bitmap_bucket_number,
+        Kind::BitmapBitPosition => scalar::bitmap_bit_position,
+        _ => return super::more::method(kind),
+    })
 }

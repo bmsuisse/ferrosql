@@ -32,6 +32,7 @@ mod expr;
 mod extras;
 pub(crate) use expr::INTEGER_TYPES;
 mod jsonpath;
+mod ml;
 pub mod port;
 mod properties;
 mod query;

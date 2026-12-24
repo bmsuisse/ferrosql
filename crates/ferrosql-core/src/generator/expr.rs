@@ -3,10 +3,12 @@
 
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{DType, Kind, NodeId, Value};
+use crate::dialects::Dialect;
 use crate::dialects::helpers::generator_format_time;
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
+use crate::optimizer::annotate_types::inferred_type;
 
 hooks! { expr;
     jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
@@ -14,9 +16,9 @@ hooks! { expr;
     case_sql => case_sql_base(id: NodeId) -> Sql;
     cast_sql => cast_sql_base(id: NodeId, safe_prefix: Option<&str>) -> Sql;
     scope_resolution => scope_resolution_base(this: Value, rhs: String) -> Sql;
+    native_dayofweek_sql => native_dayofweek_sql_base(id: NodeId) -> Sql;
     function_name => function_name_base(id: NodeId) -> String;
     in_unnest_op => in_unnest_op_base(id: NodeId) -> Sql;
-    native_dayofweek_sql => native_dayofweek_sql_base(id: NodeId) -> Sql;
 }
 
 /// `name x`, or nothing for an empty `x`.
@@ -521,10 +523,15 @@ impl Generator {
             && let Some(boolean) = self.ast.child(id, "expression")
             && self.ast.is(boolean, Kind::Boolean)
         {
-            return match self.flag(boolean, "this") != negate {
-                true => self.sql_key(id, "this"),
-                false => Err(not_ported("expressions/core.py::not_")),
-            };
+            if self.flag(boolean, "this") != negate {
+                return self.sql_key(id, "this");
+            }
+            let this = self
+                .ast
+                .child(id, "this")
+                .ok_or_else(|| SqlglotError::Value("IS without a value".to_owned()))?;
+            let negated = self.ast.not_(this, true);
+            return self.sql(negated);
         }
         self.binary(id, if negate { "IS NOT" } else { "IS" })
     }
@@ -894,16 +901,10 @@ impl Generator {
         Ok(args)
     }
 
-    /// `_with_inferred_type(e).is_type(ARRAY)` for the nodes whose type needs no annotator.
-    fn is_array_arg(&self, id: NodeId) -> Result<bool, SqlglotError> {
-        if self.ast.is_type(id, &[DType::ARRAY]) || self.ast.is(id, Kind::Array) {
-            return Ok(true);
-        }
-        let plain = [Kind::Column, Kind::Literal, Kind::Cast, Kind::Identifier];
-        if plain.contains(&self.ast[id].kind) {
-            return Ok(false);
-        }
-        Err(not_ported("generator.py::Generator._with_inferred_type"))
+    /// `_with_inferred_type(e).is_type(ARRAY)`.
+    fn is_array_arg(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        inferred_type(&mut self.ast, id, &self.dialect)?;
+        Ok(self.ast.is_type(id, &[DType::ARRAY]))
     }
 
     // py: dialects/dialect.py::concat_to_dpipe_sql
@@ -997,7 +998,7 @@ impl Generator {
             && self.ast.text(id, "over") != "KEEP"
             && !self.flags.variance_returns_zero_on_single_value
         {
-            return Err(not_ported("generator.py::Generator.variance_sql"));
+            return self.variance_over(function, Some(id));
         }
         let this = self.sql_key(id, "this")?;
         let partition = self.partition_by_sql(id)?;
@@ -2426,18 +2427,83 @@ impl Generator {
         self.func("ARRAY_SORT", &args)
     }
 
+    // py: generator.py::Generator.convert_sql
+    pub fn convert_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("convert_sql");
+        let [to, value, style] = ["this", "expression", "style"].map(|key| self.ast.child(id, key));
+        let (Some(mut to), Some(value)) = (to, value) else {
+            return Ok(String::new());
+        };
+        let safe = self.ast.get(id, "safe").clone();
+        let strict = self.flag(id, "strict");
+
+        let dtype = self.ast.this(to).as_dtype();
+        let text = matches!(
+            dtype,
+            Some(DType::NVARCHAR | DType::VARCHAR | DType::CHAR | DType::NCHAR)
+        );
+        if text && self.ast.expressions(to).is_empty() {
+            let length = self.ast.literal_number("30");
+            to = self.ast.create(
+                Kind::DataType,
+                [
+                    ("this", self.ast.this(to).clone()),
+                    ("expressions", vec![length].into()),
+                    ("nested", false.into()),
+                ],
+            );
+        }
+
+        let cast = if strict { Kind::Cast } else { Kind::TryCast };
+        let mut transformed = None;
+        if let Some(style) =
+            style.filter(|&style| self.ast.is(style, Kind::Literal) && self.ast.is_int(style))
+        {
+            let name = self.ast.name(style).to_string();
+            let mapping = Dialect::get_or_raise("tsql")?.convert_format_mapping;
+            let format = mapping
+                .and_then(|mapping| mapping.iter().find(|(key, _)| *key == name))
+                .map(|&(_, format)| format);
+            if format.is_none() {
+                self.unsupported(&format!("Unsupported T-SQL 'style' value: {name}"))?;
+            }
+            let format = self.ast.literal_string(format.unwrap_or("None"));
+            let formatted = |g: &mut Generator, kind| {
+                g.ast
+                    .create(kind, [("this", value.into()), ("format", format.into())])
+            };
+            transformed = match dtype {
+                Some(DType::DATE) => Some(formatted(self, Kind::StrToDate)),
+                Some(DType::DATETIME | DType::DATETIME2) => Some(formatted(self, Kind::StrToTime)),
+                _ if text => {
+                    let this = formatted(self, Kind::TimeToStr);
+                    Some(self.ast.create(
+                        cast,
+                        [
+                            ("this", this.into()),
+                            ("to", to.into()),
+                            ("safe", safe.clone()),
+                        ],
+                    ))
+                }
+                Some(DType::TEXT) => Some(formatted(self, Kind::TimeToStr)),
+                _ => None,
+            };
+        }
+        let transformed = match transformed {
+            Some(node) => node,
+            None => self.ast.create(
+                cast,
+                [("this", value.into()), ("to", to.into()), ("safe", safe)],
+            ),
+        };
+        self.sql(transformed)
+    }
+
     // py: generator.py::Generator.variance_sql
     pub fn variance_sql(&mut self, id: NodeId) -> Sql {
         self.reach("variance_sql");
-        if self.flag(id, "single_value_returns_zero") {
-            return Err(not_ported("generator.py::Generator.variance_sql"));
-        }
-        let name = match self.flags.variance_name {
-            "" => self.function_name(id),
-            name => name.to_owned(),
-        };
-        let this = self.arg(id, "this");
-        self.func(&name, &[this])
+        self.variance_over(id, None)
     }
 
     // py: generator.py::Generator.arraysize_sql

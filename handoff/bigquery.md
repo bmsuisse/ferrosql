@@ -18,17 +18,14 @@ Parser: `parse_table_parts_fast`, `pivot_column_value_name`, `parse_json_object`
 BigQuery runs `_parse_with_property` in `run_property`. Generator: `in_unnest_op`, the
 `quote_json_path_keys` field, `native_dayofweek_sql`.
 
-Base methods for byte strings, ML and table functions live in `generator/extras.rs`.
+Base methods for ML and table functions live in `generator/ml.rs`; byte strings and day of week
+are in `generator/extras.rs`.
 
-## Open (other owners, by cases blocked)
-`annotate_types` (29, plus the tree only cases lacking `_type`), Spark2 `struct_sql` (10), Spark hint
-function parsers and `CLUSTER BY`, Spark `ignorenulls_sql`, Snowflake `_parse_create` / `_parse_set` /
-`TYPE_CONVERTERS`, DuckDB `SET VARIABLE`. Postgres `bytestring` can now call the base
-`bytestring_sql` for text byte strings. The DuckDB and Snowflake targets are their generators' work.
+## Open
+3791 of 4021 BigQuery cases pass after the merge with `main` at `be2a165`. The remaining failures
+have not been sorted again since that merge.
 
 ## Known differences
-- The parser does not call `annotate_types`: `UNNEST` arguments lack the `_type` sqlglot leaves in the tree, and
-  an argument whose type needs inference raises `NotPorted`.
 - A `VECTOR_SEARCH`, `MAKE_INTERVAL` or `JSON_STRIP_NULLS` argument name unknown to the node raises
   `NotPorted`; sqlglot sets it on the node and drops it from the SQL.
 - `DATE_ADD()` and its siblings without arguments report `this` first; sqlglot reports `expression`

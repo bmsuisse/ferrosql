@@ -21,13 +21,13 @@ Files: `parsers/` and `generators/` `{tsql,fabric}.rs`. Rules are in the `// py:
   operation; `timestrtotime_sql` casts with the dialect's type mapping.
 
 ## Open
-- Base: `convert_sql`, `DECLARE`, `SET`, `FOR` ranges, `ordered_sql` NULL ordering simulation.
-- `TSQLGenerator._native_dayofweek_sql` (needs the base `dayofweek_sql`).
+- `FOR JSON/XML` parses through `_parse_comprehension`, which now returns `None` and retreats.
+- Cases left: Snowflake, DuckDB, Spark generators, `annotate_types`, `simplify`, `partitionrange_sql`.
 - `parsers/tsql.py::_parse_next_value_for` is ported for T-SQL only; Oracle needs it too.
 - The base `setitem_sql` body sits in `generators/tsql.rs`, because the base method is not ported.
 
 ## Known differences
 - `PARSENAME` / `SPLIT_PART` with a part index that is not an integer raises `NotPorted`.
-- The Snowflake `TRUNC` builder leaves no `_type` on literals (two tree mismatches).
+- `TRUNC` builders of Oracle, Snowflake, Teradata and Exasol leave no `_type` (tree mismatches).
 - `CREATE ... IF NOT EXISTS` for a table without a table node raises `NotPorted`.
 - Not yet compared with Python beyond sqlglot's own cases.

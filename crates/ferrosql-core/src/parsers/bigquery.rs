@@ -4,6 +4,8 @@ use super::hive::{arg, of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
+use crate::optimizer::annotate_types::annotate_types;
+use crate::optimizer::schema::MappingSchema;
 use crate::expressions::{Name, PyScalar};
 use crate::helper::split_num_words;
 use crate::errors::SqlglotError;
@@ -810,45 +812,16 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     Ok(bracket)
 }
 
-/// Whether `annotate_types` gives `node` an array of structs, for the nodes that say so
-/// themselves.
-fn is_struct_array(p: &Parser, node: NodeId) -> Res<bool> {
-    let is_struct = |id: NodeId| match p.ast[id].kind {
-        Kind::Struct => true,
-        Kind::Cast | Kind::TryCast => p
-            .ast
-            .child(id, "to")
-            .is_some_and(|to| p.ast.is_type(to, &[DType::STRUCT])),
-        _ => false,
-    };
-    Ok(match p.ast[node].kind {
-        Kind::Column | Kind::Literal | Kind::Anonymous | Kind::Placeholder | Kind::Parameter => {
-            false
-        }
-        Kind::Split | Kind::GenerateSeries | Kind::GenerateDateArray => false,
-        Kind::Cast | Kind::TryCast => p.ast.child(node, "to").is_some_and(|to| {
-            let first = p.ast.expressions(to).first().and_then(Value::as_node);
-            p.ast.is_type(to, &[DType::ARRAY])
-                && first.is_some_and(|first| p.ast.is_type(first, &[DType::STRUCT]))
-        }),
-        Kind::Array => {
-            let items = helpers::nodes(&p.ast, node, "expressions");
-            if items.iter().any(|&item| is_struct(item)) {
-                true
-            } else if items.iter().all(|&item| p.ast.is(item, Kind::Literal)) {
-                false
-            } else {
-                return Err(crate::not_ported(
-                    "optimizer/annotate_types.py::annotate_types",
-                ));
-            }
-        }
-        _ => {
-            return Err(crate::not_ported(
-                "optimizer/annotate_types.py::annotate_types",
-            ));
-        }
-    })
+/// Whether `annotate_types` gives `node` an array of structs.
+fn is_struct_array(p: &mut Parser, node: NodeId) -> Res<bool> {
+    let mut schema = MappingSchema::empty(p.dialect.clone())?;
+    annotate_types(&mut p.ast, node, &mut schema, true)?;
+    if !p.ast.is_type(node, &[DType::ARRAY]) {
+        return Ok(false);
+    }
+    let elements = p.ast.type_of(node).map_or(&[][..], |t| p.ast.expressions(t));
+    let mut elements = elements.iter().filter_map(Value::as_node);
+    Ok(elements.any(|element| p.ast.is_type(element, &[DType::STRUCT])))
 }
 
 // py: parsers/bigquery.py::BigQueryParser._parse_unnest

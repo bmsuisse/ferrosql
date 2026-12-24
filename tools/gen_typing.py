@@ -58,8 +58,8 @@ def lambda_rule(func):
 
     if not names:
         return "Keep"
-    if file == "doris" and first == "annotate_negated_literal":
-        return "Call(rules::doris_neg)"
+    if first == "annotate_negated_literal":
+        return f"Call(rules::{file}_neg)"
     if first == "_annotate_by_args" and names == ("_annotate_by_args",):
         promote, array = str("promote" in flags).lower(), str("array" in flags).lower()
         return f"ByArgs(&[{strings(words)}], {promote}, {array})"
@@ -136,7 +136,7 @@ def rule(spec):
     return f"Returns({member(returns)})"
 
 
-classes = sorted((Dialect.get_or_raise(d.value).__class__ for d in Dialects), key=lambda c: len(c.__mro__))
+classes = sorted({Dialect.get_or_raise(name).__class__: 0 for name in [*(d.value for d in Dialects), "singlestore"]}, key=lambda c: len(c.__mro__))
 classes.sort(key=lambda c: c is not Dialect)
 tables = {c: {k: rule(v) for k, v in c.EXPRESSION_METADATA.items()} for c in classes}
 base = tables[Dialect]
@@ -205,8 +205,8 @@ def bounds(cls):
         if bound is None:
             text = "None"
         else:
-            bound = max(min(bound, 2**127 - 1), -(2**127))
-            text = f"Some({bound})"
+            # `int_of` keeps `i128::MIN` and `i128::MAX` for numbers beyond them.
+            text = f"Some({max(-(2**127), min(bound, 2**127 - 2))})"
         items.append(f"({text}, {member(dtype)})")
     return ", ".join(items)
 
