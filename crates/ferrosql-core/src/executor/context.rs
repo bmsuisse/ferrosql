@@ -367,25 +367,7 @@ impl Context {
                     };
                 }
                 let [start, end, step] = values;
-                match &this {
-                    Value::Str(text) => {
-                        let chars: Vec<char> = text.chars().collect();
-                        let cut = env::slice_items(&chars, start, end, step)?;
-                        Value::from(cut.into_iter().collect::<String>())
-                    }
-                    Value::List(items) => {
-                        Value::List(env::slice_items(items, start, end, step)?.into())
-                    }
-                    Value::Tuple(items) => {
-                        Value::Tuple(env::slice_items(items, start, end, step)?.into())
-                    }
-                    other => {
-                        return Err(error(
-                            PyErrorKind::Type,
-                            format!("'{}' object is not subscriptable", other.type_name()),
-                        ));
-                    }
-                }
+                env::slice(&this, start, end, step)?
             }
             // py: executor/env.py::ENV (ARRAYANY)
             Code::ArrayAny(array, params, body) => {

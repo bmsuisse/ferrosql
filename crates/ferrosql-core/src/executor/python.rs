@@ -750,10 +750,8 @@ impl<'a> PythonExecutor<'a> {
             }
             rows
         } else if *distinct && (op.is_subclass(Kind::Union) || *op == Kind::Union) {
-            let tuples = |rows: &[Row]| env::py_set(rows.iter().cloned().map(Value::Tuple));
-            let first = tuples(&left_rows)?;
-            let second = tuples(&right_rows)?;
-            env::py_set(first.into_iter().chain(second))?
+            let tuples = |rows: Vec<Row>| rows.into_iter().map(Value::Tuple).collect();
+            env::py_union(tuples(left_rows), tuples(right_rows))?
                 .into_iter()
                 .filter_map(|row| match row {
                     Value::Tuple(row) => Some(row),
@@ -1204,6 +1202,8 @@ impl<'a> PythonExecutor<'a> {
                 )
             }
             Kind::Bracket => self.bracket(id)?,
+            // A predicate, neither `Binary` nor `Func`
+            Kind::Between => self.rename(id)?,
             Kind::Anonymous => self.anonymous(id)?,
             _ if self.ast.is(id, Kind::Func) => match self.lambda_call(id)? {
                 Some(code) => code,

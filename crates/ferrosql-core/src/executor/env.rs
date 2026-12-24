@@ -21,6 +21,8 @@ pub enum Value {
     Bool(bool),
     Int(i128),
     Float(f64),
+    /// `complex`, as a negative number to a fractional power is.
+    Complex(f64, f64),
     Str(Rc<str>),
     /// `date`, or `datetime` when it has a clock.
     Temporal(Temporal),
@@ -139,6 +141,8 @@ impl PartialEq for Value {
             (Bool(_) | Int(_) | Float(_), Bool(_) | Int(_) | Float(_)) => {
                 self.float() == other.float()
             }
+            (Complex(a, b), Complex(c, d)) => (a, b) == (c, d),
+            (Complex(re, im), x) | (x, Complex(re, im)) => *im == 0.0 && x.float() == Some(*re),
             (Str(a), Str(b)) => a == b,
             (Temporal(a), Temporal(b)) => {
                 a.is_datetime() == b.is_datetime() && a.is_aware() == b.is_aware() && a == b
@@ -184,6 +188,7 @@ impl Value {
             Value::Bool(value) => *value,
             Value::Int(value) => *value != 0,
             Value::Float(value) => *value != 0.0,
+            Value::Complex(re, im) => *re != 0.0 || *im != 0.0,
             Value::Str(value) => !value.is_empty(),
             Value::Delta(value) => *value != 0,
             Value::List(items) | Value::Tuple(items) | Value::Set(items) => !items.is_empty(),
@@ -199,6 +204,7 @@ impl Value {
             Value::Bool(_) => "bool",
             Value::Int(_) => "int",
             Value::Float(_) => "float",
+            Value::Complex(..) => "complex",
             Value::Str(_) => "str",
             Value::Temporal(t) if t.is_datetime() => "datetime",
             Value::Temporal(_) => "date",
@@ -254,6 +260,11 @@ impl Value {
                 Some((a.micros - a.offset.unwrap_or(0)).cmp(&(b.micros - b.offset.unwrap_or(0))))
             }
             (Delta(a), Delta(b)) => Some(a.cmp(b)),
+            (Set(a), Set(b)) => {
+                let (low, high) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+                let inside = low.iter().all(|item| high.contains(item));
+                inside.then(|| a.len().cmp(&b.len()))
+            }
             (List(a), List(b)) | (Tuple(a), Tuple(b)) => {
                 match a.iter().zip(b.iter()).find(|(x, y)| x != y) {
                     Some((x, y)) => x.compare(op, y)?,
@@ -298,11 +309,16 @@ impl Value {
             }
             Value::Temporal(t) => {
                 let (year, month, day) = t.civil();
-                match t.is_datetime() {
-                    false => format!("datetime.date({year}, {month}, {day})"),
-                    true => format!("datetime.datetime({year}, {month}, {day}, ...)"),
+                match t.clock {
+                    None => format!("datetime.date({year}, {month}, {day})"),
+                    Some(clock) => format!(
+                        "datetime.datetime({year}, {month}, {day}, {})",
+                        clock_repr(clock)
+                    ),
                 }
             }
+            Value::Time(clock) => format!("datetime.time({})", clock_repr(*clock)),
+            Value::Delta(micros) => delta_repr(*micros),
             other => other.to_string(),
         }
     }
@@ -328,6 +344,58 @@ fn float_repr(value: f64) -> String {
         true => text,
         false => text + ".0",
     }
+}
+
+/// The arguments `repr` gives a `time`, or a `datetime` after its date.
+fn clock_repr(clock: Clock) -> String {
+    let (seconds, micro) = (clock.micros / 1_000_000, clock.micros % 1_000_000);
+    let mut text = format!("{}, {}", seconds / 3600, seconds / 60 % 60);
+    if seconds % 60 != 0 || micro != 0 {
+        text += &format!(", {}", seconds % 60);
+    }
+    if micro != 0 {
+        text += &format!(", {micro}");
+    }
+    match clock.offset {
+        None => {}
+        Some(0) => text += ", tzinfo=datetime.timezone.utc",
+        Some(offset) => {
+            let delta = delta_repr(offset.into());
+            text += &format!(", tzinfo=datetime.timezone({delta})");
+        }
+    }
+    text
+}
+
+fn delta_repr(micros: i128) -> String {
+    let rest = micros.rem_euclid(DAY);
+    let parts: Vec<String> = [
+        ("days", micros.div_euclid(DAY)),
+        ("seconds", rest / 1_000_000),
+        ("microseconds", rest % 1_000_000),
+    ]
+    .into_iter()
+    .filter(|&(_, value)| value != 0)
+    .map(|(name, value)| format!("{name}={value}"))
+    .collect();
+    match parts.is_empty() {
+        true => "datetime.timedelta(0)".to_owned(),
+        false => format!("datetime.timedelta({})", parts.join(", ")),
+    }
+}
+
+/// `repr(complex)`.
+fn complex_repr(re: f64, im: f64) -> String {
+    let part = |value: f64| {
+        let text = float_repr(value);
+        text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+    };
+    let (real, imaginary) = (part(re), part(im));
+    if re == 0.0 && re.is_sign_positive() {
+        return format!("{imaginary}j");
+    }
+    let plus = if imaginary.starts_with('-') { "" } else { "+" };
+    format!("({real}{plus}{imaginary}j)")
 }
 
 fn clock_text(micros: i64) -> String {
@@ -361,6 +429,7 @@ impl fmt::Display for Value {
             Value::Bool(false) => f.write_str("False"),
             Value::Int(value) => write!(f, "{value}"),
             Value::Float(value) => f.write_str(&float_repr(*value)),
+            Value::Complex(re, im) => f.write_str(&complex_repr(*re, *im)),
             Value::Str(text) => f.write_str(text),
             Value::Temporal(value) => write!(f, "{value}"),
             Value::Time(clock) => f.write_str(&clock_text(clock.micros)),
@@ -413,6 +482,35 @@ fn unsupported(op: &str, a: &Value, b: &Value) -> PyError {
     ))
 }
 
+/// `a op b` where one side is complex and the other a number.
+fn complex(op: &str, a: &Value, b: &Value) -> Result {
+    let parts = |value: &Value| match value {
+        Value::Complex(re, im) => Some((*re, *im)),
+        other => other.float().map(|re| (re, 0.0)),
+    };
+    let either = matches!(a, Value::Complex(..)) || matches!(b, Value::Complex(..));
+    let (true, Some((a_re, a_im)), Some((b_re, b_im))) = (either, parts(a), parts(b)) else {
+        return Err(unsupported(op, a, b));
+    };
+    Ok(match op {
+        "+" => Value::Complex(a_re + b_re, a_im + b_im),
+        "-" => Value::Complex(a_re - b_re, a_im - b_im),
+        "*" => Value::Complex(a_re * b_re - a_im * b_im, a_re * b_im + a_im * b_re),
+        // CPython's `_Py_c_quot`
+        _ if b_re == 0.0 && b_im == 0.0 => return Err(zero_division()),
+        _ if b_re.abs() >= b_im.abs() => {
+            let ratio = b_im / b_re;
+            let denom = b_re + b_im * ratio;
+            Value::Complex((a_re + a_im * ratio) / denom, (a_im - a_re * ratio) / denom)
+        }
+        _ => {
+            let ratio = b_re / b_im;
+            let denom = b_re * ratio + b_im;
+            Value::Complex((a_re * ratio + a_im) / denom, (a_im * ratio - a_re) / denom)
+        }
+    })
+}
+
 fn shift(value: Temporal, micros: i128) -> Result {
     // A date only moves by whole days
     let micros = match value.is_datetime() {
@@ -450,7 +548,7 @@ pub(crate) fn add(a: &Value, b: &Value) -> Result {
         (Tuple(x), Tuple(y)) => Tuple(x.iter().chain(y.iter()).cloned().collect()),
         (Temporal(t), Delta(d)) | (Delta(d), Temporal(t)) => shift(*t, *d)?,
         (Delta(x), Delta(y)) => Delta(x.checked_add(*y).ok_or_else(overflow)?),
-        _ => return Err(unsupported("+", a, b)),
+        _ => return complex("+", a, b),
     })
 }
 
@@ -465,7 +563,8 @@ pub(crate) fn sub(a: &Value, b: &Value) -> Result {
         (Bool(_) | Int(_) | Float(_), Bool(_) | Int(_) | Float(_)) => {
             Float(a.float().unwrap_or(0.0) - b.float().unwrap_or(0.0))
         }
-        (Temporal(t), Delta(d)) => shift(*t, -d)?,
+        (Temporal(t), Delta(d)) if t.is_datetime() => shift(*t, -d)?,
+        (Temporal(t), Delta(d)) => shift(*t, -(d.div_euclid(DAY) * DAY))?,
         (Temporal(x), Temporal(y))
             if x.is_datetime() == y.is_datetime() && x.is_aware() == y.is_aware() =>
         {
@@ -479,7 +578,7 @@ pub(crate) fn sub(a: &Value, b: &Value) -> Result {
         }
         (Delta(x), Delta(y)) => Delta(x.checked_sub(*y).ok_or_else(overflow)?),
         (Set(x), Set(y)) => Set(x.iter().filter(|i| !y.contains(i)).cloned().collect()),
-        _ => return Err(unsupported("-", a, b)),
+        _ => return complex("-", a, b),
     })
 }
 
@@ -521,7 +620,7 @@ pub(crate) fn mul(a: &Value, b: &Value) -> Result {
             let times = a.int().or_else(|| b.int()).unwrap_or(0);
             List(repeat(items, times)?.into())
         }
-        _ => return Err(unsupported("*", a, b)),
+        _ => return complex("*", a, b),
     })
 }
 
@@ -541,7 +640,7 @@ pub(crate) fn div(a: &Value, b: &Value) -> Result {
     match (a.float(), b.float()) {
         (Some(_), Some(0.0)) => Err(zero_division()),
         (Some(x), Some(y)) => Ok(Value::Float(x / y)),
-        _ => Err(unsupported("/", a, b)),
+        _ => complex("/", a, b),
     }
 }
 
@@ -558,19 +657,77 @@ pub(crate) fn modulo(a: &Value, b: &Value) -> Result {
         };
         return Ok(Value::Int(rest));
     }
+    match a {
+        Value::Str(text) => return format_percent(text, b),
+        Value::Delta(x) => {
+            let Value::Delta(y) = b else {
+                return Err(unsupported("%", a, b));
+            };
+            let rest = x.checked_rem(*y).ok_or_else(zero_division)?;
+            let flip = rest != 0 && (rest < 0) != (*y < 0);
+            return Ok(Value::Delta(if flip { rest + y } else { rest }));
+        }
+        _ => {}
+    }
     match (a.float(), b.float()) {
         (Some(_), Some(0.0)) => Err(zero_division()),
         (Some(x), Some(y)) => {
             let rest = x % y;
-            Ok(Value::Float(
-                match rest != 0.0 && (rest < 0.0) != (y < 0.0) {
-                    true => rest + y,
-                    false => rest,
-                },
-            ))
+            Ok(Value::Float(if rest == 0.0 {
+                0.0_f64.copysign(y)
+            } else if (rest < 0.0) != (y < 0.0) {
+                rest + y
+            } else {
+                rest
+            }))
         }
         _ => Err(unsupported("%", a, b)),
     }
+}
+
+/// `text % args`.
+// ponytail: only `%%`, `%s`, `%r` and `%d`, without flags or widths; port more of CPython's formatter if asked
+fn format_percent(text: &str, args: &Value) -> Result {
+    let values = match args {
+        Value::Tuple(items) => items.to_vec(),
+        other => vec![other.clone()],
+    };
+    // A list or dict is a mapping, of which nothing need be used
+    let mapping = matches!(args, Value::List(_) | Value::Dict(_));
+    let mut values = values.iter();
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let Some(directive) = chars.next() else {
+            return Err(value_error("incomplete format"));
+        };
+        if directive == '%' {
+            out.push('%');
+            continue;
+        }
+        if !matches!(directive, 's' | 'r' | 'd') {
+            return Err(value_error("unsupported format character"));
+        }
+        let value = values
+            .next()
+            .ok_or_else(|| type_error("not enough arguments for format string"))?;
+        out += &match directive {
+            's' => value.to_string(),
+            'r' => value.repr(),
+            _ if value.float().is_some() => to_int(value)?.to_string(),
+            _ => return Err(type_error("%d format: a real number is required")),
+        };
+    }
+    if !mapping && values.next().is_some() {
+        return Err(type_error(
+            "not all arguments converted during string formatting",
+        ));
+    }
+    Ok(Value::from(out))
 }
 
 fn pow(a: &Value, b: &Value) -> Result {
@@ -582,9 +739,14 @@ fn pow(a: &Value, b: &Value) -> Result {
     }
     match (a.float(), b.float()) {
         (Some(x), Some(y)) if x == 0.0 && y < 0.0 => Err(zero_division()),
-        (Some(x), Some(y)) if x < 0.0 && y.fract() != 0.0 => Err(value_error(
-            "a negative number raised to a fractional power",
-        )),
+        // CPython's `_Py_c_pow`
+        (Some(x), Some(y)) if x < 0.0 && x.is_finite() && y.is_finite() && y.fract() != 0.0 => {
+            let (length, phase) = ((-x).powf(y), std::f64::consts::PI * y);
+            match length.is_infinite() {
+                true => Err(overflow()),
+                false => Ok(Value::Complex(length * phase.cos(), length * phase.sin())),
+            }
+        }
         (Some(x), Some(y)) => {
             let result = x.powf(y);
             match result.is_infinite() && x.is_finite() {
@@ -604,6 +766,7 @@ pub(crate) fn neg(a: &Value) -> Result {
             .map(Value::Int)
             .ok_or_else(overflow),
         Value::Float(f) => Ok(Value::Float(-f)),
+        Value::Complex(re, im) => Ok(Value::Complex(-re, -im)),
         Value::Delta(d) => Ok(Value::Delta(-d)),
         other => Err(type_error(format!(
             "bad operand type for unary -: '{}'",
@@ -623,6 +786,31 @@ pub(crate) fn invert(a: &Value) -> Result {
 }
 
 fn bits(op: &str, a: &Value, b: &Value) -> Result {
+    match (a, b) {
+        (Value::Set(x), Value::Set(y)) if matches!(op, "&" | "|" | "^") => {
+            let only = |from: &[Value], other: &[Value], shared: bool| -> Vec<Value> {
+                let found = from.iter().filter(|item| other.contains(item) == shared);
+                found.cloned().collect()
+            };
+            let items = match op {
+                "&" => only(x, y, true),
+                "|" => x.iter().chain(y.iter()).cloned().collect(),
+                _ => [only(x, y, false), only(y, x, false)].concat(),
+            };
+            return Ok(Value::Set(py_set(items)?.into()));
+        }
+        (Value::Dict(x), Value::Dict(y)) if op == "|" => {
+            let mut entries = x.to_vec();
+            for (key, value) in y.iter() {
+                match entries.iter_mut().find(|(k, _)| k == key) {
+                    Some(entry) => entry.1 = value.clone(),
+                    None => entries.push((key.clone(), value.clone())),
+                }
+            }
+            return Ok(Value::Dict(entries.into()));
+        }
+        _ => {}
+    }
     let (Some(x), Some(y)) = (a.int(), b.int()) else {
         return Err(unsupported(op, a, b));
     };
@@ -653,6 +841,7 @@ fn bits(op: &str, a: &Value, b: &Value) -> Result {
 pub(crate) fn index(a: &Value, key: &Value) -> Result {
     let items: Vec<Value> = match a {
         Value::Dict(entries) => {
+            hashable(key)?;
             return entries
                 .iter()
                 .find(|(k, _)| k == key)
@@ -724,6 +913,31 @@ pub(crate) fn slice_items<T: Clone>(
     Ok(out)
 }
 
+/// `value[start:end:step]`.
+pub(crate) fn slice(
+    value: &Value,
+    start: Option<i128>,
+    end: Option<i128>,
+    step: Option<i128>,
+) -> Result {
+    Ok(match value {
+        Value::Str(text) => {
+            let chars: Vec<char> = text.chars().collect();
+            let cut = slice_items(&chars, start, end, step)?;
+            Value::from(cut.into_iter().collect::<String>())
+        }
+        Value::List(items) => Value::List(slice_items(items, start, end, step)?.into()),
+        Value::Tuple(items) => Value::Tuple(slice_items(items, start, end, step)?.into()),
+        Value::Dict(_) => return Err(error(PyErrorKind::Key, "slice(None, None, None)")),
+        other => {
+            return Err(type_error(format!(
+                "'{}' object is not subscriptable",
+                other.type_name()
+            )));
+        }
+    })
+}
+
 // Hashing
 
 /// `hash(value)` where CPython's is the same in every process.
@@ -737,7 +951,7 @@ fn py_hash(value: &Value) -> Option<u64> {
     Some(match value {
         Value::None => 0xfca8_6420,
         Value::Bool(_) | Value::Int(_) => int(value.int()?),
-        Value::Float(f) if f.fract() == 0.0 && f.abs() < 1e30 => int(*f as i128),
+        Value::Float(f) if !f.is_nan() => float_hash(*f),
         Value::Tuple(items) => {
             const P1: u64 = 11_400_714_785_074_694_791;
             const P2: u64 = 14_029_467_366_897_019_727;
@@ -754,6 +968,43 @@ fn py_hash(value: &Value) -> Option<u64> {
     })
 }
 
+/// CPython's `_Py_HashDouble`; a NaN hashes by identity.
+fn float_hash(value: f64) -> u64 {
+    const BITS: u32 = 61;
+    const MODULUS: u64 = (1 << BITS) - 1;
+    if value.is_infinite() {
+        return if value > 0.0 {
+            314_159
+        } else {
+            -314_159_i64 as u64
+        };
+    }
+    // `frexp`: `value = m * 2**e` with `0.5 <= |m| < 1`
+    let (mut m, mut e) = (value.abs(), 0_i64);
+    while m >= 1.0 {
+        (m, e) = (m / 2.0, e + 1);
+    }
+    while m > 0.0 && m < 0.5 {
+        (m, e) = (m * 2.0, e - 1);
+    }
+    let rotate = |x: u64, by: u32| ((x << by) & MODULUS) | (x >> (BITS - by));
+    let mut x = 0_u64;
+    while m != 0.0 {
+        x = rotate(x, 28);
+        m *= 268_435_456.0;
+        e -= 28;
+        let whole = m as u64;
+        m -= whole as f64;
+        x += whole;
+        if x >= MODULUS {
+            x -= MODULUS;
+        }
+    }
+    x = rotate(x, e.rem_euclid(i64::from(BITS)) as u32);
+    let hash = if value < 0.0 { -(x as i64) } else { x as i64 };
+    (if hash == -1 { -2 } else { hash }) as u64
+}
+
 /// Fails where Python cannot put `value` in a set or use it as a key.
 pub(crate) fn hashable(value: &Value) -> Result<()> {
     match value {
@@ -766,34 +1017,37 @@ pub(crate) fn hashable(value: &Value) -> Result<()> {
     }
 }
 
-/// `set(items)`, iterated in CPython's order. Strings hash differently in every process, so
-/// with one among them the order of insertion is kept.
-pub(crate) fn py_set(items: impl IntoIterator<Item = Value>) -> Result<Vec<Value>> {
-    let mut distinct: Vec<(Option<u64>, Value)> = Vec::new();
-    for item in items {
-        hashable(&item)?;
-        let hash = py_hash(&item);
-        if !distinct
-            .iter()
-            .any(|(other, value)| (hash.is_none() || *other == hash) && *value == item)
-        {
-            distinct.push((hash, item));
-        }
-    }
-    if distinct.iter().any(|(hash, _)| hash.is_none()) {
-        return Ok(distinct.into_iter().map(|(_, value)| value).collect());
+/// The open addressing of CPython's `setobject.c`, which decides the order a set iterates in.
+struct SetTable {
+    slots: Vec<Option<(u64, Value)>>,
+    used: usize,
+}
+
+impl SetTable {
+    fn new(entries: impl IntoIterator<Item = (u64, Value)>) -> Self {
+        let mut table = Self {
+            slots: vec![None; 8],
+            used: 0,
+        };
+        entries.into_iter().for_each(|entry| table.add(entry));
+        table
     }
 
-    // The open addressing of `setobject.c`
-    fn insert(table: &mut [Option<usize>], hash: u64, entry: usize) {
-        let mask = table.len() - 1;
+    fn add(&mut self, (hash, value): (u64, Value)) {
+        let mask = self.slots.len() - 1;
         let mut i = hash as usize & mask;
         let mut perturb = hash;
-        loop {
+        'probe: loop {
             let probes = if i + 9 <= mask { 9 } else { 0 };
-            if let Some(free) = (i..=i + probes).find(|&j| table[j].is_none()) {
-                table[free] = Some(entry);
-                return;
+            for slot in &mut self.slots[i..=i + probes] {
+                match slot {
+                    None => {
+                        *slot = Some((hash, value));
+                        break 'probe;
+                    }
+                    Some((other, found)) if *other == hash && *found == value => return,
+                    Some(_) => {}
+                }
             }
             perturb >>= 5;
             i = (i.wrapping_mul(5))
@@ -801,26 +1055,77 @@ pub(crate) fn py_set(items: impl IntoIterator<Item = Value>) -> Result<Vec<Value
                 .wrapping_add(perturb as usize)
                 & mask;
         }
-    }
-    let hash = |entry: usize| distinct[entry].0.unwrap_or(0);
-    let mut table: Vec<Option<usize>> = vec![None; 8];
-    for entry in 0..distinct.len() {
-        insert(&mut table, hash(entry), entry);
-        let used = entry + 1;
-        if used * 5 >= (table.len() - 1) * 3 {
-            let wanted = if used > 50_000 { used * 2 } else { used * 4 };
-            let mut bigger = vec![None; (wanted + 1).next_power_of_two().max(8)];
-            for &old in table.iter().flatten() {
-                insert(&mut bigger, hash(old), old);
-            }
-            table = bigger;
+        self.used += 1;
+        if self.used * 5 >= mask * 3 {
+            let factor = if self.used > 50_000 { 2 } else { 4 };
+            self.resize(self.used * factor);
         }
     }
-    Ok(table
+
+    fn resize(&mut self, wanted: usize) {
+        let size = (wanted + 1).next_power_of_two().max(8);
+        let old = std::mem::replace(&mut self.slots, vec![None; size]);
+        // Room for them all, so none of these resizes again
+        self.used = 0;
+        old.into_iter().flatten().for_each(|entry| self.add(entry));
+    }
+
+    // `set_merge`
+    fn merge(&mut self, other: &Self) {
+        if (self.used + other.used) * 5 >= (self.slots.len() - 1) * 3 {
+            self.resize((self.used + other.used) * 2);
+        }
+        if self.used == 0 && self.slots.len() == other.slots.len() {
+            self.slots.clone_from(&other.slots);
+            self.used = other.used;
+            return;
+        }
+        other
+            .slots
+            .iter()
+            .flatten()
+            .for_each(|entry| self.add(entry.clone()));
+    }
+
+    fn items(self) -> Vec<Value> {
+        self.slots.into_iter().flatten().map(|(_, v)| v).collect()
+    }
+}
+
+/// The items with their hashes, unless one differs from process to process.
+fn hashes(items: &[Value]) -> Result<Option<Vec<(u64, Value)>>> {
+    items.iter().try_for_each(hashable)?;
+    Ok(items
         .iter()
-        .flatten()
-        .map(|&entry| distinct[entry].1.clone())
+        .map(|item| Some((py_hash(item)?, item.clone())))
         .collect())
+}
+
+/// `set(items)`, iterated in CPython's order. Strings hash differently in every process, so
+/// with one among them the order of insertion is kept.
+pub(crate) fn py_set(items: impl IntoIterator<Item = Value>) -> Result<Vec<Value>> {
+    let items: Vec<Value> = items.into_iter().collect();
+    if let Some(entries) = hashes(&items)? {
+        return Ok(SetTable::new(entries).items());
+    }
+    let mut distinct: Vec<Value> = Vec::new();
+    for item in items {
+        if !distinct.contains(&item) {
+            distinct.push(item);
+        }
+    }
+    Ok(distinct)
+}
+
+/// `set(left).union(set(right))`, which copies the first set and merges the second into it.
+pub(crate) fn py_union(left: Vec<Value>, right: Vec<Value>) -> Result<Vec<Value>> {
+    let (Some(first), Some(second)) = (hashes(&left)?, hashes(&right)?) else {
+        return py_set(left.into_iter().chain(right));
+    };
+    let mut union = SetTable::new([]);
+    union.merge(&SetTable::new(first));
+    union.merge(&SetTable::new(second));
+    Ok(union.items())
 }
 
 // Functions
@@ -834,6 +1139,7 @@ const FUNCTIONS: &[&str] = &[
     "ABS",
     "ADD",
     "ARRAYAGG",
+    "ARRAYANY",
     "ARRAYCONCAT",
     "ARRAYTOSTRING",
     "ARRAYUNIQUEAGG",
@@ -919,6 +1225,36 @@ fn required(name: &str, args: &[Value]) -> usize {
         "STRPOSITION" | "ARRAYTOSTRING" | "JSONEXTRACT" => 2,
         _ => args.len(),
     }
+}
+
+/// The fewest and most arguments of each function, as its Python signature has them.
+fn arity(name: &str) -> (usize, usize) {
+    match name {
+        "ARRAYCONCAT" | "COALESCE" | "CONCAT" | "SAFECONCAT" | "MAP" | "STRUCT" | "ZIPNOTNULL" => {
+            (0, usize::MAX)
+        }
+        "CONCATWS" | "IN" => (1, usize::MAX),
+        "DATEDIFF" => (2, usize::MAX),
+        "CURRENTDATE" => (0, 0),
+        "CURRENTDATETIME" | "CURRENTTIME" | "CURRENTTIMESTAMP" => (0, 1),
+        "INT" => (0, 2),
+        "SUBSTRING" | "ROUND" => (1, 3),
+        "TRIM" => (1, 2),
+        "STRPOSITION" | "ARRAYTOSTRING" => (2, 3),
+        "BETWEEN" | "IF" | "ORDERED" => (3, 3),
+        "ABS" | "ARRAYAGG" | "ARRAYUNIQUEAGG" | "AVG" | "COUNT" | "DATESTRTODATE" | "DAY"
+        | "FIRST" | "LENGTH" | "LOWER" | "MAX" | "MIN" | "MONTH" | "NOT" | "ORD" | "REVERSE"
+        | "SUM" | "TIMESTRTOTIME" | "UNIXTOTIME" | "UPPER" | "YEAR" => (1, 1),
+        _ => (2, 2),
+    }
+}
+
+/// The argument a `str` method is called on.
+fn method_arg<'a>(name: &str, args: &'a [Value], i: usize) -> Result<&'a str> {
+    str_arg(name, args, i).map_err(|error| PyError {
+        kind: PyErrorKind::Attribute,
+        ..error
+    })
 }
 
 fn arg<'a>(name: &str, args: &'a [Value], i: usize) -> Result<&'a Value> {
@@ -1136,6 +1472,7 @@ fn interval(this: &Value, unit: &str) -> Result {
         true => plural.to_lowercase(),
         false => unit.to_lowercase(),
     };
+    let count = to_float(this)?;
     let scale: i128 = match unit.as_str() {
         "weeks" => 7 * DAY,
         "days" => DAY,
@@ -1151,7 +1488,7 @@ fn interval(this: &Value, unit: &str) -> Result {
         }
     };
     Ok(Value::Delta(
-        (to_float(this)? * scale as f64).round_ties_even() as i128,
+        (count * scale as f64).round_ties_even() as i128
     ))
 }
 
@@ -1321,6 +1658,10 @@ fn strptime(text: &str, format: &str) -> Result {
 
 /// `datetime.fromtimestamp(value, timezone.utc)`.
 fn from_timestamp(seconds: f64) -> Result {
+    // past `time_t`
+    if seconds.abs() >= 9.3e18 {
+        return Err(error(PyErrorKind::Overflow, "timestamp out of range"));
+    }
     let micros = (seconds * 1e6).round_ties_even();
     if micros.is_nan() || micros.abs() > 2.6e17 {
         return Err(value_error("year is out of range"));
@@ -1396,10 +1737,19 @@ fn sum(values: &[Value]) -> Result {
 /// `statistics.fmean`: the exactly rounded sum over the count.
 fn fmean(values: &[Value]) -> Result {
     let mut partials: Vec<f64> = Vec::new();
+    // `math.fsum` sums what is not finite apart
+    let (mut special, mut infinite) = (0.0, 0.0);
     for value in values {
         let mut x = value
             .float()
             .ok_or_else(|| type_error(format!("must be real number, not {}", value.type_name())))?;
+        if !x.is_finite() {
+            special += x;
+            if x.is_infinite() {
+                infinite += x;
+            }
+            continue;
+        }
         let mut kept = 0;
         for i in 0..partials.len() {
             let mut y = partials[i];
@@ -1436,6 +1786,12 @@ fn fmean(values: &[Value]) -> Result {
         if twice == rounded - total {
             total = rounded;
         }
+    }
+    if special != 0.0 {
+        if f64::is_nan(infinite) {
+            return Err(value_error("-inf + inf in fsum"));
+        }
+        total = special;
     }
     Ok(Value::Float(total / values.len() as f64))
 }
@@ -1486,8 +1842,25 @@ fn round(value: &Value, digits: &Value) -> Result {
 /// Calls a function of [`FUNCTIONS`].
 // py: executor/env.py::ENV
 pub(crate) fn call(name: &str, args: &[Value]) -> Result {
-    if args.iter().take(required(name, args)).any(Value::is_none) {
-        return Ok(Value::None);
+    // The guards which name their arguments index them, so a missing one is an `IndexError`
+    let named = matches!(
+        name,
+        "STRPOSITION" | "ARRAYTOSTRING" | "JSONEXTRACT" | "SUBSTRING"
+    );
+    for i in 0..required(name, args) {
+        match args.get(i) {
+            Some(Value::None) => return Ok(Value::None),
+            None if named => {
+                return Err(error(PyErrorKind::Index, "tuple index out of range"));
+            }
+            _ => {}
+        }
+    }
+    let (least, most) = arity(name);
+    if !(least..=most).contains(&args.len()) {
+        return Err(type_error(format!(
+            "{name}() takes a different number of arguments"
+        )));
     }
     let at = |i| arg(name, args, i);
     let text = |i| str_arg(name, args, i);
@@ -1524,6 +1897,11 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
     };
     Ok(match name {
         "ARRAYAGG" => Value::List(at(0)?.items()?.into()),
+        // without a lambda, whatever is called is not a function
+        "ARRAYANY" => match at(0)?.items()?.is_empty() {
+            true => Value::Bool(false),
+            false => return Err(type_error("object is not callable")),
+        },
         "ARRAYUNIQUEAGG" => match not_null(at(0)?)? {
             values if values.is_empty() => Value::None,
             values => Value::List(py_set(values)?.into()),
@@ -1562,6 +1940,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                     .ok_or_else(overflow)?,
             ),
             Value::Float(f) => Value::Float(f.abs()),
+            Value::Complex(re, im) => Value::Float(re.hypot(*im)),
             Value::Delta(d) => Value::Delta(d.abs()),
             other => {
                 return Err(type_error(format!(
@@ -1583,7 +1962,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             Value::List(out.into())
         }
         "ARRAYTOSTRING" => {
-            let separator = text(1)?;
+            let separator = method_arg(name, args, 1)?;
             let mut parts = Vec::new();
             for item in at(0)?.items()? {
                 match if item.is_none() {
@@ -1626,7 +2005,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         "CONCAT" | "CONCATWS" => {
             let (separator, parts) = match name {
                 "CONCAT" => ("", args),
-                _ => (text(0)?, &args[1..]),
+                _ => (method_arg(name, args, 0)?, &args[1..]),
             };
             let mut strings = Vec::new();
             for (i, part) in parts.iter().enumerate() {
@@ -1668,9 +2047,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         "LT" => ordering("<", &[Ordering::Less])?,
         "LTE" => ordering("<=", &[Ordering::Less, Ordering::Equal])?,
         "IF" => {
-            if args.len() != 3 {
-                return Err(type_error("<lambda>() takes 3 positional arguments"));
-            }
             if args[0].truthy() {
                 args[1].clone()
             } else {
@@ -1690,7 +2066,26 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 Value::Bool(false)
             }
         }
-        "INT" => to_int(at(0)?)?,
+        "INT" => match args {
+            [] => Value::Int(0),
+            [value] => to_int(value)?,
+            _ => {
+                let base = int_arg(name, args, 1)?;
+                let base = u32::try_from(base)
+                    .ok()
+                    .filter(|base| (2..=36).contains(base))
+                    .ok_or_else(|| value_error("int() base must be >= 2 and <= 36"))?;
+                let Value::Str(text) = at(0)? else {
+                    return Err(type_error(
+                        "int() can't convert non-string with explicit base",
+                    ));
+                };
+                i128::from_str_radix(text.trim(), base)
+                    .ok()
+                    .map(Value::Int)
+                    .ok_or_else(|| value_error("invalid literal for int()"))?
+            }
+        },
         // py: executor/env.py::intdiv
         "INTDIV" => {
             let (this, e) = (at(0)?, at(1)?);
@@ -1734,26 +2129,17 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             this
         }
         "LEFT" | "RIGHT" => {
+            // `this[:e]` and `this[-e:]`; a dict refuses the slice whatever `e` is
+            if matches!(at(0)?, Value::Dict(_)) && name == "LEFT" {
+                hashable(at(1)?)?;
+                return slice(at(0)?, None, None, None);
+            }
             let e = int_arg(name, args, 1)?;
-            // `this[:e]` and `this[-e:]`
             let (start, end) = match name {
                 "LEFT" => (None, Some(e)),
                 _ => (Some(-e), None),
             };
-            match at(0)? {
-                Value::Str(s) => {
-                    let chars: Vec<char> = s.chars().collect();
-                    let cut = slice_items(&chars, start, end, None)?;
-                    Value::from(cut.into_iter().collect::<String>())
-                }
-                Value::List(items) => Value::List(slice_items(items, start, end, None)?.into()),
-                other => {
-                    return Err(type_error(format!(
-                        "'{}' object is not subscriptable",
-                        other.type_name()
-                    )));
-                }
-            }
+            slice(at(0)?, start, end, None)?
         }
         "LENGTH" => match at(0)? {
             Value::Str(s) => Value::Int(s.chars().count() as i128),
@@ -1768,19 +2154,23 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         },
         "LIKE" => Value::Bool(like(text(0)?, text(1)?, false)),
         "ILIKE" => Value::Bool(like(text(0)?, text(1)?, true)),
-        "LOWER" => Value::from(text(0)?.to_lowercase()),
-        "UPPER" => Value::from(text(0)?.to_uppercase()),
+        "LOWER" => Value::from(method_arg(name, args, 0)?.to_lowercase()),
+        "UPPER" => Value::from(method_arg(name, args, 0)?.to_uppercase()),
         "MAP" => {
+            let columns = args.iter().map(Value::items).collect::<Result<Vec<_>>>()?;
+            let length = columns.iter().map(Vec::len).min().unwrap_or(0);
+            if length != 0 && columns.len() != 2 {
+                return Err(value_error(
+                    "dictionary update sequence element has the wrong length",
+                ));
+            }
             let mut entries: Vec<(Value, Value)> = Vec::new();
-            if !args.is_empty() {
-                if args.len() != 2 {
-                    return Err(type_error("dict expected pairs of keys and values"));
-                }
-                for (key, value) in args[0].items()?.into_iter().zip(args[1].items()?) {
-                    hashable(&key)?;
-                    match entries.iter_mut().find(|(k, _)| *k == key) {
-                        Some(entry) => entry.1 = value,
-                        None => entries.push((key, value)),
+            if let [keys, values] = &columns[..] {
+                for (key, value) in keys.iter().zip(values) {
+                    hashable(key)?;
+                    match entries.iter_mut().find(|(k, _)| k == key) {
+                        Some(entry) => entry.1 = value.clone(),
+                        None => entries.push((key.clone(), value.clone())),
                     }
                 }
             }
@@ -1822,6 +2212,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         "REVERSE" => match at(0)? {
             Value::Str(s) => Value::from(s.chars().rev().collect::<String>()),
             Value::List(v) => Value::List(v.iter().rev().cloned().collect()),
+            value @ Value::Dict(_) => slice(value, None, None, None)?,
             other => {
                 return Err(type_error(format!(
                     "'{}' object is not subscriptable",
@@ -1832,13 +2223,13 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         "ROUND" => round(at(0)?, optional(1))?,
         // py: executor/env.py::str_position
         "STRPOSITION" => {
-            let haystack: Vec<char> = text(0)?.chars().collect();
-            let needle: Vec<char> = text(1)?.chars().collect();
-            let length = haystack.len() as i128;
             let mut start = match optional(2) {
                 Value::None => 0,
                 _ => int_arg(name, args, 2)? - 1,
             };
+            let haystack: Vec<char> = method_arg(name, args, 0)?.chars().collect();
+            let needle: Vec<char> = text(1)?.chars().collect();
+            let length = haystack.len() as i128;
             if start < 0 {
                 start = (start + length).max(0);
             }
@@ -1856,26 +2247,34 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             if start == 0 {
                 return Ok(Value::from(""));
             }
-            let chars: Vec<char> = text(0)?.chars().collect();
             start = match start < 0 {
-                true => chars.len() as i128 + start,
+                true => match this {
+                    Value::Str(s) => s.chars().count() as i128 + start,
+                    Value::List(v) | Value::Tuple(v) => v.len() as i128 + start,
+                    Value::Dict(v) => v.len() as i128 + start,
+                    other => {
+                        return Err(type_error(format!(
+                            "object of type '{}' has no len()",
+                            other.type_name()
+                        )));
+                    }
+                },
                 false => start - 1,
             };
             let end = match optional(2) {
                 Value::None => None,
                 _ => Some(start + int_arg(name, args, 2)?),
             };
-            let cut = slice_items(&chars, Some(start), end, None)?;
-            Value::from(cut.into_iter().collect::<String>())
+            slice(this, Some(start), end, None)?
         }
         "STRFTIME" => {
-            let (format, value) = (text(0)?, text(1)?);
+            let value = text(1)?;
             let time = Temporal::parse(value).ok_or_else(|| bad_iso(value))?;
-            Value::from(strftime(time, format))
+            Value::from(strftime(time, text(0)?))
         }
         "STRTOTIME" => strptime(text(0)?, text(1)?)?,
         "TRIM" => {
-            let this = text(0)?;
+            let this = method_arg(name, args, 0)?;
             Value::from(match optional(1) {
                 Value::None => this.trim_matches(|c: char| c.is_whitespace()),
                 _ => {
@@ -1887,7 +2286,10 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         "STRUCT" => {
             let mut entries: Vec<(Value, Value)> = Vec::new();
             for i in (0..args.len()).step_by(2) {
-                let (key, value) = (&args[i], at(i + 1)?);
+                let key = &args[i];
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| error(PyErrorKind::Index, "tuple index out of range"))?;
                 if !key.is_none() && !value.is_none() {
                     hashable(key)?;
                     match entries.iter_mut().find(|(k, _)| k == key) {

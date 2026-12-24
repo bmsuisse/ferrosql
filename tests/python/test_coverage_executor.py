@@ -68,16 +68,6 @@ QUERIES = [
 ]
 
 
-# Known differences (handoff/coverage.md): asserted to still differ, so a fix removes them from here.
-KNOWN = {
-    f"SELECT {e} AS x FROM t"
-    for e in (
-        "b % f", "d % ARRAY(i, 2)", "ts % ARRAY(i, 2)", "'b' % ARRAY(i, 2)", "INTERVAL '1' DAY % INTERVAL '1' DAY",
-        "POW(i, f)", "POW(i, 2.5)", "POW(f, f)", "POW(f, 2.5)", "SUBSTRING(ARRAY(i, 2), 2)", "SUBSTRING(ARRAY(i, 2), -2, 1)",
-    )
-} | {"SELECT i FROM t UNION SELECT i FROM u"}
-
-
 def rows(run, sql, **kwargs):
     table = run(sql, tables=TABLES, **kwargs)
     return list(table.columns), [repr(row) for row in table.rows]
@@ -86,10 +76,7 @@ def rows(run, sql, **kwargs):
 class TestExecutor(Differences, unittest.TestCase):
     def compare(self, sql):
         expected, got = outcome(rows, expected_execute, sql), outcome(rows, execute, sql)
-        if sql in KNOWN:
-            self.assertNotEqual(got, expected, sql)
-        else:
-            self.check(sql, expected, got)
+        self.check(sql, expected, got)
 
     def test_binary(self):
         for template in BINARY:

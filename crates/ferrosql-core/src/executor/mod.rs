@@ -167,14 +167,17 @@ fn value_type(value: &Value, dialect: &Dialect) -> Result<String, SqlglotError> 
     let dtype = match value {
         Value::Str(_) => DType::VARCHAR,
         Value::Bool(_) => DType::BOOLEAN,
-        Value::Float(_) => DType::DOUBLE,
-        Value::Int(i) if i64::try_from(*i).is_ok_and(|i| i32::try_from(i).is_ok()) => DType::INT,
-        Value::Int(_) => DType::BIGINT,
-        Value::None => DType::UNKNOWN,
+        Value::Float(f) if f.is_nan() => DType::UNKNOWN,
+        Value::Float(_) | Value::Complex(..) => DType::DOUBLE,
+        Value::Int(_) => DType::INT,
+        Value::None | Value::Time(_) | Value::Tuple(_) => DType::UNKNOWN,
         Value::Temporal(t) if t.is_datetime() => DType::TIMESTAMP,
         Value::Temporal(_) => DType::DATE,
         Value::List(_) => DType::ARRAY,
-        Value::Dict(_) => DType::STRUCT,
+        Value::Dict(_) => DType::MAP,
+        Value::Set(_) | Value::Delta(_) => {
+            return Err(SqlglotError::Value(format!("Cannot convert {value}")));
+        }
         other => return Ok(other.type_name().to_owned()),
     };
     let mut ast = Ast::new();
