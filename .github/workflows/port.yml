@@ -35,10 +35,7 @@ jobs:
       - name: Record the cases
         if: ${{ !cancelled() }}
         run: python tools/upstream.py record
-      - name: Recorded-case ratchet (port)
-        if: ${{ !cancelled() }}
-        run: cargo run --release -p ferrosql-conformance --no-default-features
-      - name: Recorded-case ratchet (frozen engine)
+      - name: Recorded-case ratchet
         if: ${{ !cancelled() }}
         run: cargo run --release -p ferrosql-conformance
       - name: sqlglot tests
@@ -46,3 +43,10 @@ jobs:
         run: |
           commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
           python tools/run_sqlglot_tests.py "$(python tools/upstream.py checkout "$commit")" --strict
+      # Uses the package the step above built.
+      - name: Comparisons with sqlglot beyond its tests
+        if: ${{ !cancelled() }}
+        run: |
+          commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
+          SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0 \
+            target/venv-3.13/bin/python crates/ferrosql-python/tests/test_port.py

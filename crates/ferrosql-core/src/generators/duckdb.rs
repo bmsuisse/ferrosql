@@ -1,4 +1,4 @@
-//! Port of `sqlglot/generators/duckdb.py`; `handoff/duckdb.md` lists what is missing.
+//! Port of `sqlglot/generators/duckdb.py`.
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};

@@ -8,6 +8,10 @@ Follow the final roadmap in `PLAN.md`. Each stage has a gate. Stages 3–6 must 
 
 The product remains **ferrosql**, in both Rust and Python.
 
+**Since then:** 3.1 and 3.4 are done, except the `NotPorted` errors, `unported.rs` and reach guards, which
+stay while unported sites remain. 3.2 and 3.3 are open. Text below that names the engine, the prototype
+crate or `handoff/` notes describes the reviewed revision.
+
 ## 0. Corrections to TODO.md
 
 | TODO item | Finding and disposition |

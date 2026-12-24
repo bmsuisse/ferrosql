@@ -5,14 +5,7 @@ edition = "2024"
 license = "MIT"
 description = "Scores ferrosql against cases recorded from sqlglot's test suite"
 
-[features]
-default = ["engine"]
-# The scorer of the engine behind `ferrosql`. Without it only the port in ferrosql-core is built.
-engine = ["dep:ferrosql", "dep:ferrosql-engine"]
-
 [dependencies]
-ferrosql = { version = "0.0.1", path = "../ferrosql", optional = true }
 ferrosql-core = { version = "0.0.1", path = "../ferrosql-core" }
-ferrosql-engine = { version = "0.0.1", path = "../ferrosql-engine", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
