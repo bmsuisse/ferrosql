@@ -820,7 +820,7 @@ fn pad(p: &mut Parser, args: Vec<NodeId>, is_left: bool) -> NodeId {
 }
 
 // py: parser.py::build_trim
-fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
+pub(crate) fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
     let args = [
         ("this", arg(0)),

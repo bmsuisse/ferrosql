@@ -14,6 +14,7 @@ use crate::tokens::TokenType;
 hooks! { query;
     parse_hint_function_call => parse_hint_function_call_base() -> Res;
     parse_connect_with_prior => parse_connect_with_prior_base() -> Res;
+    parse_value => parse_value_base(values: bool) -> Res;
     parse_lateral => parse_lateral_base() -> Res;
     parse_partition => parse_partition_base() -> Res;
     parse_into_clause => parse_into_clause_base() -> Res;
@@ -1472,7 +1473,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_value
-    pub fn parse_value(&mut self, _values: bool) -> Res {
+    pub fn parse_value_base(&mut self, _values: bool) -> Res {
         self.reach("_parse_value");
         if self.match_(TokenType::L_PAREN) {
             let expressions = self.parse_csv(|parser| {

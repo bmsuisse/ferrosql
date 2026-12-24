@@ -13,6 +13,8 @@ use crate::parsers::{FunctionFn, Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { functions;
+    parse_position => parse_position_base(haystack_first: bool) -> Res;
+    parse_extract => parse_extract_base() -> Res;
     parse_charset_name => parse_charset_name_base() -> Res;
     build_cast => build_cast_base(strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId>;
     build_extract => build_extract_base(part: Option<NodeId>, value: Option<NodeId>) -> Res<NodeId>;
@@ -726,7 +728,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_extract
-    pub fn parse_extract(&mut self) -> Res {
+    pub fn parse_extract_base(&mut self) -> Res {
         self.reach("_parse_extract");
         let quoted = matches!(
             self.curr_type(),
@@ -1229,7 +1231,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_position
-    pub fn parse_position(&mut self, haystack_first: bool) -> Res {
+    pub fn parse_position_base(&mut self, haystack_first: bool) -> Res {
         self.reach("_parse_position");
         let args = self.parse_csv(Self::parse_bitwise)?;
         let arg = |i: usize| Value::from(args.get(i).copied());
