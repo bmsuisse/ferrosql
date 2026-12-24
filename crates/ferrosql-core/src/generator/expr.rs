@@ -4,7 +4,6 @@
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
-use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
