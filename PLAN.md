@@ -26,6 +26,12 @@ until the port scores higher, then goes, together with the `sqlparser` fallback.
 | 5 | Optimizer, type annotation, schema, lineage, diff, serialization | Their cases pass |
 | 6 | Executor and leftovers | Every remaining failure is listed with its reason |
 
+Swarm order (Sonnet agents, one worktree each, merged only after checks):
+1. Now: the skeleton (stage 0); and, needing only the tree: Python node classes, expression methods and
+   builders, serialization, test and coverage tooling.
+2. After the skeleton: 6 or 7 agents on the split it proposes (parser, printer, dialects).
+3. After the switch: optimizer, type annotation, lineage, diff, executor.
+
 Rules: never special-case a test; compare with Python on random inputs; scores only go up.
 Borrow lookup tables and single rules from polyglot and sql-glot-rust where they behave like sqlglot.
 Limit: tests that patch or subclass sqlglot's Python internals may never pass against Rust.
