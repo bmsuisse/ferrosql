@@ -35,6 +35,12 @@ Files: `crates/ferrosql-python/src/expressions{.rs,.py,_classes.py}`; the last i
 - core.py::Literal.number/to_py, Neg/Null/Boolean.to_py: `Ast::literal_number` and `Ast::to_py`. `-1` is
   `Neg(Literal(1))`; `int` first, then `Decimal`. The binding only handles args Python alone can read
   (a float, `None`). Known difference: `Ast::to_py` reads ASCII digits only.
+- core.py::Expression.iter_expressions: `Ast::next_expression` with a `ChildCursor` when the loop edits the
+  tree (`iter_expressions` borrows it). Lists are read by index, so popping a child skips the next one;
+  adding or removing an arg raises. Known difference: a list arg replaced mid-loop is read anew, where
+  Python finishes the old list.
+- core.py::Expression.update_positions: `Ast::update_positions` (token or explicit values) and
+  `Ast::copy_positions` (from an expression). Any meta on the other node makes `meta` `{}`.
 
 ## Pitfalls
 - No Python code may run inside `Handle::with`: the arena is locked. Convert before and after.
@@ -42,7 +48,7 @@ Files: `crates/ferrosql-python/src/expressions{.rs,.py,_classes.py}`; the last i
 - A generated `NotImplementedError` stub must not shadow a member Rust provides (`IN_RUST`).
 
 ## Open
-- Logic still in expressions.py, to move to Rust: Func.sql_names, the `type` setter, iter_expressions, update_positions, the list and dict views.
+- Logic still in expressions.py, to move to Rust: Func.sql_names, the `type` setter, the list and dict views.
 - Not ported: sql, parsing, builders, operators, serde, pickle, query methods.
 - Known differences: list views are not `type(x) is list` and json rejects them; lists passed in are
   copied; `name`/`alias`/`text` give "" where sqlglot gives a non-str; sqlglot's TypeError on

@@ -785,16 +785,38 @@ impl Ast {
     }
 
     /// `self.update_positions(line=..., col=..., start=..., end=...)`, in that order.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind, Value};
+    ///
+    /// let mut ast = Ast::new();
+    /// let var = ast.create(Kind::Var, []);
+    /// ast.update_positions(var, [1, 2, 0, 5]);
+    /// assert_eq!(ast[var].meta.get("col"), &Value::from(2));
+    /// ```
     // py: expressions/core.py::Expression.update_positions
-    pub fn update_positions(&mut self, id: NodeId, positions: [Option<i64>; 4]) {
+    pub fn update_positions<T: Into<Value>>(&mut self, id: NodeId, positions: [T; 4]) {
         for (key, position) in POSITION_META_KEYS.into_iter().zip(positions) {
-            self[id].meta.insert(Cow::Borrowed(key), position);
+            self[id].meta.insert(Cow::Borrowed(key), position.into());
         }
     }
 
     /// `self.update_positions(other)` for another expression.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind, Value};
+    ///
+    /// let mut ast = Ast::new();
+    /// let [from, to] = [Kind::Var; 2].map(|kind| ast.create(kind, []));
+    /// ast.update_positions(from, [1, 2, 0, 5]);
+    /// ast.copy_positions(to, from);
+    /// assert_eq!(ast[to].meta.get("end"), &Value::from(5));
+    /// ```
     // py: expressions/core.py::Expression.update_positions
     pub fn copy_positions(&mut self, id: NodeId, other: NodeId) {
+        // Python reads `self.meta`, which makes `{}`, whenever `other` has any meta
+        let has_meta = self[other].meta.iter().len() > 0;
+        self[id].empty_meta |= has_meta;
         for key in POSITION_META_KEYS {
             if self[other].meta.contains_key(key) {
                 let position = self[other].meta.get(key).clone();

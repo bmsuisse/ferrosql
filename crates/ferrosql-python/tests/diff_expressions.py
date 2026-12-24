@@ -23,6 +23,7 @@ sys.path[:0] = [PACKAGE, CHECKOUT]
 import ferrosql.expressions as fx  # noqa: E402
 import sqlglot  # noqa: E402
 from sqlglot import exp  # noqa: E402
+from sqlglot.tokens import Token, TokenType  # noqa: E402
 
 
 def mirror(node, target):
@@ -388,6 +389,52 @@ def number_result(node):
     return (type(result[1]), str(result[1])) if result[0] == "ok" else result[1]
 
 
+def check_iteration(cases=3000):
+    """`iter_expressions` while the loop edits the node, and `update_positions`."""
+    for seed in range(cases):
+        found = []
+        for module in (exp, fx):
+            rng = random.Random(seed)
+            leaf = lambda: module.Var(this=rng.choice("abcdef"))
+            node = module.Coalesce()
+            for key in rng.sample(["this", "expressions", "extra", "more"], rng.randrange(5)):
+                many = key in ("expressions", "extra") and rng.random() < 0.8
+                node.set(key, [leaf() for _ in range(rng.randrange(4))] if many else leaf())
+
+            def loop():
+                seen = []
+                for child in node.iter_expressions(reverse=rng.random() < 0.5):
+                    seen.append(child.name)
+                    action = rng.randrange(8)
+                    if action == 0:
+                        child.pop()
+                    elif action == 1:
+                        child.replace(leaf())
+                    elif action == 2 and child.arg_key in ("expressions", "extra"):
+                        node.append(child.arg_key, leaf())
+                    elif action == 3:
+                        node.set("added%d" % rng.randrange(2), leaf())
+                    if len(seen) > 20:
+                        break
+                return seen
+
+            looped = outcome(loop)
+            other = leaf()
+            for target in (other, node):
+                choice = rng.randrange(5)
+                if choice == 0:
+                    target.meta
+                elif choice == 1:
+                    target.meta["name"] = 1
+                elif choice == 2:
+                    target.update_positions(line=rng.randrange(9), start=rng.choice([None, 3]))
+                elif choice == 3:
+                    target.update_positions(Token(TokenType.VAR, "x", line=2, col=4, start=1, end=2))
+            node.update_positions(other)
+            found.append((looped, repr(node), node._meta, node.update_positions()._meta))
+        assert found[0] == found[1], (seed, found)
+
+
 def check_custom_classes():
     """A user's class brings its own `arg_types`; both modules see the same."""
     found = []
@@ -425,6 +472,7 @@ def main():
     check_func_args()
     check_custom_classes()
     check_numbers()
+    check_iteration()
     check_data_types()
     trees = list(corpus())
     for sql, real in trees:

@@ -10,8 +10,8 @@ use std::ffi::CString;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ferrosql_core::ast::{
-    Ast, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass, UnexpectedKeyword,
-    Value,
+    Ast, ChildCursor, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass,
+    UnexpectedKeyword, Value,
 };
 use ferrosql_core::expressions::{ExprError, PyScalar};
 use ferrosql_core::helper;
@@ -900,6 +900,49 @@ impl Node {
         })
     }
 
+    // py: expressions/core.py::Expression.iter_expressions
+    fn _iter_expressions(slf: &Bound<'_, Self>, reverse: bool) -> Children {
+        Children {
+            node: slf.clone().unbind(),
+            cursor: ChildCursor::new(reverse),
+        }
+    }
+
+    // py: expressions/core.py::Expression.update_positions
+    fn _update_positions(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        positions: [Bound<'_, PyAny>; 4],
+    ) -> PyResult<()> {
+        if let Ok(other) = other.cast::<Node>() {
+            let other = [handle(other)?];
+            handle(slf)?.with(&other, |tree, id, others| {
+                for &other in others {
+                    tree.ast.copy_positions(id, other);
+                }
+            });
+            return Ok(());
+        }
+        // A token gives its own positions
+        let mut handles = Vec::new();
+        let mut found = Vec::new();
+        for (name, value) in ["line", "col", "start", "end"].into_iter().zip(positions) {
+            let value = match other.is_none() {
+                true => value,
+                false => other.getattr(name)?,
+            };
+            found.push(input(&value, Space::Meta, &mut handles)?);
+        }
+        let found: Result<[Input; 4], _> = found.try_into();
+        if let Ok(found) = found {
+            handle(slf)?.with(&handles, |tree, id, ids| {
+                let positions = found.map(|position| position.resolve(ids));
+                tree.ast.update_positions(id, positions);
+            });
+        }
+        Ok(())
+    }
+
     // py: expressions/core.py::Expression.to_py
     fn _to_py<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
@@ -1024,6 +1067,30 @@ enum Filter {
 }
 
 /// sqlglot's `bfs` and `dfs` generators: a node's children are read when the next one is asked for.
+/// The live generator of `iter_expressions`.
+#[pyclass(module = "ferrosql.expressions")]
+struct Children {
+    node: Py<Node>,
+    cursor: ChildCursor,
+}
+
+#[pymethods]
+impl Children {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, Node>>> {
+        let node = handle(self.node.bind(py))?;
+        let found = node.with(&[], |tree, id, _| {
+            let child = tree.ast.next_expression(id, &mut self.cursor);
+            child.map(|child| child.map(|child| tree.handle(child)))
+        });
+        let found = found.map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        found.map(|child| wrap(py, &child)).transpose()
+    }
+}
+
 #[pyclass(module = "ferrosql.expressions")]
 struct Walker {
     pending: VecDeque<Py<Node>>,

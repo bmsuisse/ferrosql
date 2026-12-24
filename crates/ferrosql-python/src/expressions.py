@@ -279,13 +279,7 @@ class Expr(Node):
         return self
 
     def iter_expressions(self, reverse=False):
-        for vs in reversed(self.args.values()) if reverse else self.args.values():
-            if isinstance(vs, list):
-                for v in reversed(vs) if reverse else vs:
-                    if isinstance(v, Expr):
-                        yield v
-            elif isinstance(vs, Expr):
-                yield vs
+        return self._iter_expressions(reverse)
 
     def __iter__(self):
         if "expressions" in self.arg_types:
@@ -307,14 +301,7 @@ class Expr(Node):
         return self
 
     def update_positions(self, other=None, line=None, col=None, start=None, end=None):
-        if isinstance(other, Expr):
-            meta = other._meta
-            if meta:
-                self.meta.update({k: meta[k] for k in POSITION_META_KEYS if k in meta})
-        else:
-            if other is not None:
-                line, col, start, end = other.line, other.col, other.start, other.end
-            self.meta.update(line=line, col=col, start=start, end=end)
+        self._update_positions(other, (line, col, start, end))
         return self
 
     def pipe(self, func, *args, **kwargs):
