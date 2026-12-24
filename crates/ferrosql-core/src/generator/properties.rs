@@ -460,7 +460,10 @@ impl Generator {
         if !self.ast.expressions(id).is_empty() {
             self.unsupported("Transpilation of LIKE property options is unsupported")?;
         }
-        let table = self.ast.child(id, "this").map(|table| self.ast.copy(table));
+        let Some(table) = self.ast.child(id, "this") else {
+            return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
+        };
+        let table = self.ast.copy(table);
         let star = self.ast.create(Kind::Star, []);
         let from = self.ast.create(Kind::From, [("this", table.into())]);
         let zero = self.ast.literal_number("0");

@@ -673,9 +673,16 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
         let mut input = value;
         if part == "NANOSECOND" {
             if g.ast.is_type(value, &[DType::TIME, DType::TIMETZ]) {
-                return Err(not_ported(
-                    "generators/duckdb.py::extract_sql NANOSECOND of a TIME",
-                ));
+                g.unsupported("Parameter NANOSECOND is not supported with TIME type in DuckDB")?;
+                let unit = g.ast.var(crate::expressions::Name::Str("MICROSECOND"))?;
+                let value = g.ast.copy(value);
+                let args = [("this", unit.into()), ("expression", value.into())];
+                let extract = g.ast.create(Kind::Extract, args);
+                let thousand = g.ast.number("1000");
+                let args = [("this", extract.into()), ("expression", thousand.into())];
+                let product = g.ast.create(Kind::Mul, args);
+                let node = cast(&mut g.ast, product, to)?;
+                return g.sql(node);
             }
             input = cast(&mut g.ast, value, DType::TIMESTAMPNS)?;
         }
