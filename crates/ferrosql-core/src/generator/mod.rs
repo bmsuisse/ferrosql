@@ -34,6 +34,7 @@ pub(crate) use expr::INTEGER_TYPES;
 mod hive_base;
 mod jsonpath;
 mod ml;
+mod nodes;
 pub mod port;
 mod properties;
 mod query;
@@ -314,6 +315,12 @@ impl Generator {
         if let Some(sql) = user.as_ref().and_then(|user| user.method(self, id)) {
             return Some(sql);
         }
+        self.class_method_sql(kind, id)
+    }
+
+    /// `self.<key>_sql(node)` for the `<key>` of `kind`, which the node need not be: how one
+    /// method calls another that subclasses override.
+    pub(crate) fn class_method_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
         let owner = self.class.lineage().iter().rev().find_map(|class| {
             let methods = class.methods();
             let at = methods
@@ -595,18 +602,18 @@ impl Generator {
             result.push(if self.options.pretty {
                 if self.options.leading_comma {
                     let sep = if i > 0 { args.sep } else { "" };
-                    format!("{sep}{sql}{comments}")
+                    format!("{sep}{}{sql}{comments}", args.prefix)
                 } else {
                     let sep = match (more, comments.is_empty()) {
                         (false, _) => "",
                         (true, false) => args.sep.trim_end_matches(is_space),
                         (true, true) => args.sep,
                     };
-                    format!("{sql}{sep}{comments}")
+                    format!("{}{sql}{sep}{comments}", args.prefix)
                 }
             } else {
                 let sep = if more { args.sep } else { "" };
-                format!("{sql}{comments}{sep}")
+                format!("{}{sql}{comments}{sep}", args.prefix)
             });
         }
 
@@ -668,6 +675,8 @@ pub struct Expressions {
     pub skip_first: bool,
     pub skip_last: bool,
     pub sep: &'static str,
+    /// Written before every expression, except when `flat`.
+    pub prefix: &'static str,
     pub dynamic: bool,
     pub new_line: bool,
 }
@@ -681,6 +690,7 @@ impl Default for Expressions {
             skip_first: false,
             skip_last: false,
             sep: ", ",
+            prefix: "",
             dynamic: false,
             new_line: false,
         }

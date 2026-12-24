@@ -1,6 +1,7 @@
-//! Port of `sqlglot/generators/singlestore.py`. `CastToStrType` and `Describe` are not ported.
+//! Port of `sqlglot/generators/singlestore.py`.
 
 use super::GeneratorPort;
+use crate::optimizer::schema::parse_data_type;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, GeneratorClass, helpers};
 use crate::errors::SqlglotError;
@@ -138,6 +139,15 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::Date => |g, id| renamed(g, id, "DATE", &["zone", "expressions"]),
         Kind::Cast => |g, id| cast_operator(g, id, ":>"),
+        Kind::CastToStrType => |g, id| {
+            let to = g.ast.child(id, "to").map(|to| g.ast.name(to).to_owned());
+            let dialect = Dialect::get_or_raise("")?;
+            let (parsed, root) = parse_data_type(&dialect, &to.unwrap_or_default(), false)?;
+            let to = g.ast.copy_from(&parsed, root);
+            let this = helpers::required(&g.ast, id, "this")?;
+            let cast = g.ast.cast(this, &Value::Node(to), &[], true)?;
+            g.sql(cast)
+        },
         Kind::TryCast => |g, id| cast_operator(g, id, "!:>"),
         Kind::StrToUnix => |g, id| renamed(g, id, "UNIX_TIMESTAMP", &["format"]),
         Kind::TimeToUnix | Kind::TimeStrToUnix | Kind::UnixSeconds => {
