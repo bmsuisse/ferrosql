@@ -9,6 +9,8 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 
 ## Current direction: port sqlglot (2026-12-24, replaces everything below where it differs)
 Goal: 100% parity with sqlglot e43ff35 through PyO3, and 100% test coverage.
+- Rust first: a Rust program can do everything sqlglot does with the crate alone, no Python. Every feature
+  is public Rust API; PyO3 and the Python layer only bind it.
 - Parity: the Python package is a drop-in for sqlglot. Its whole public API, its own tests unchanged, and
   user subclasses of Dialect, Parser and Generator, which Rust calls back into.
 - Coverage: all of sqlglot's tests run, and every ported line is executed by a test (measured with
