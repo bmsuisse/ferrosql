@@ -248,8 +248,12 @@ impl Parser {
         self.advance_by(1);
     }
 
+    pub(crate) fn has_next_chunk(&self) -> bool {
+        self.chunk_index < self.chunks.len()
+    }
+
     // py: parser.py::Parser._advance_chunk
-    fn advance_chunk(&mut self) {
+    pub(crate) fn advance_chunk(&mut self) {
         self.index = -1;
         self.tokens = std::mem::take(&mut self.chunks[self.chunk_index]);
         self.chunk_index += 1;

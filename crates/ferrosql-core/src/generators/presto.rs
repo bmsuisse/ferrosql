@@ -109,14 +109,10 @@ fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
         });
         let mut literals = Vec::new();
         for item in g.ast.expressions(id).to_vec() {
-            let Some(c) = item.as_node() else {
-                return Err(SqlglotError::Value(
-                    "'str' object has no attribute 'args'".to_owned(),
-                ));
-            };
-            let sql = match g.ast.is_any(c, &[Kind::Func, Kind::Property]) {
-                true => g.sql(c)?,
-                false => g.sql_key(c, "this")?,
+            let sql = match item.as_node() {
+                Some(c) if g.ast.is_any(c, &[Kind::Func, Kind::Property]) => g.sql(c)?,
+                Some(c) => g.sql_key(c, "this")?,
+                None => g.sql_value(&item)?,
             };
             literals.push(g.ast.string(&sql));
         }

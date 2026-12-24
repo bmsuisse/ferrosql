@@ -1349,7 +1349,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_key_value_property
-    fn parse_key_value_property(&mut self) -> Res {
+    pub(crate) fn parse_key_value_property(&mut self) -> Res {
         self.reach("_parse_key_value_property");
         let index = self.index;
         let mut key = self.parse_column()?;
