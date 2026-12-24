@@ -2,11 +2,12 @@
 
 pub mod annotate_types;
 pub mod canonicalize;
+pub mod eliminate_joins;
 pub mod isolate_table_selects;
 pub mod normalize;
 pub mod normalize_identifiers;
 pub mod optimize_joins;
-mod py_values;
+pub(crate) mod py_values;
 pub mod qualify;
 pub mod qualify_columns;
 pub mod qualify_tables;

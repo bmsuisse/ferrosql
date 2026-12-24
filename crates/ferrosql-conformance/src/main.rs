@@ -75,6 +75,7 @@ fn cli() -> Result<bool, Error> {
     let port = core || cfg!(not(feature = "engine"));
     let (run, ratchet) = target(port);
     let mut cases = load_pinned(Path::new(CONFORMANCE))?;
+    load_executor(&mut cases)?;
     if port {
         // the outcome says so; the message and backtrace would drown the report
         std::panic::set_hook(Box::new(|_| {}));
@@ -122,6 +123,17 @@ fn cli() -> Result<bool, Error> {
     }
     println!("Ratchet: all {} listed id(s) still pass", listed.len());
     Ok(true)
+}
+
+/// The `execute` cases, when recorded; the TPC ones are too large to commit.
+fn load_executor(cases: &mut Vec<Case>) -> Result<(), Error> {
+    for name in ["executor.jsonl", "executor_tpc.jsonl"] {
+        let path = Path::new(CONFORMANCE).join(name);
+        if path.exists() {
+            cases.extend(ferrosql_conformance::load(&path)?);
+        }
+    }
+    Ok(())
 }
 
 fn print_failures(cases: &[Case], limit: usize, blocked: usize, run: impl Fn(&Case) -> Outcome) {

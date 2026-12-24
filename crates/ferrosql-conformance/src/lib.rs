@@ -224,6 +224,7 @@ pub fn run_port(case: &Case) -> Outcome {
         "annotate_types" => ops::annotate::run(case),
         "schema" => ops::schema::run(case),
         "diff" => ops::diff::run(case),
+        "execute" => ops::executor::run(case),
         "generate" | "parse" | "validate" | "validate_transpile" | "assert_duckdb_sql"
         | "anonymize" | "anonymize_render" => ops::leaf::run(case),
         "parse_one" | "validate_identity" | "validate_all" | "transpile" => ops::core::run(case),
