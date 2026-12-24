@@ -942,11 +942,11 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
 
     let source = if builder.trim_selects && builder.ast.is(query, Kind::Select) {
         // The label shows the select with only the column which is followed
-        let copy = builder.ast.copy(select);
+        // Not a copy: sqlglot marks and qualifies `select` through this tree too
         let source = builder.ast.copy(query);
         builder
             .ast
-            .query_select(source, &[copy], false, false)
+            .query_select(source, &[select], false, false)
             .map_err(expr_error)?
     } else {
         query
@@ -1007,10 +1007,9 @@ pub fn html_node(
         if node != expression {
             return node.into();
         }
-        let tag = ast.push(Kind::Tag);
-        ast.set(tag, "this", Value::Node(node));
-        ast.set(tag, "prefix", Value::Str("<b>".to_owned()));
-        ast.set(tag, "postfix", Value::Str("</b>".to_owned()));
+        // What `tag_sql` writes for `Tag(this=node)`, as a single token
+        let tag = ast.push(Kind::Var);
+        ast.set(tag, "this", Value::Str(format!("<b>{label}</b>")));
         tag.into()
     });
     let tagged = tagged.as_node().unwrap_or(source);
