@@ -386,3 +386,71 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 }
+
+impl Generator {
+    // py: generator.py::Generator.setitem_sql
+    pub fn setitem_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("setitem_sql");
+        let mut kind = self.sql_key(id, "kind")?;
+        if !self.flags.set_assignment_requires_variable_keyword && kind == "VARIABLE" {
+            kind.clear();
+        } else if !kind.is_empty() {
+            kind.push(' ');
+        }
+        let this = self.sql_key(id, "this")?;
+        let expressions = self.expressions(id, Expressions::default())?;
+        let mut collate = self.sql_key(id, "collate")?;
+        if !collate.is_empty() {
+            collate = format!(" COLLATE {collate}");
+        }
+        let global = match self.flag(id, "global_") {
+            true => "GLOBAL ",
+            false => "",
+        };
+        Ok(format!("{global}{kind}{this}{expressions}{collate}"))
+    }
+
+    // py: generator.py::Generator.set_sql
+    pub fn set_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("set_sql");
+        let expressions = self.expressions(id, Expressions::flat("expressions"))?;
+        let tag = if self.flag(id, "tag") { " TAG" } else { "" };
+        let keyword = if self.flag(id, "unset") {
+            "UNSET"
+        } else {
+            "SET"
+        };
+        Ok(format!("{keyword}{tag} {expressions}"))
+    }
+
+    // py: generator.py::Generator.refresh_sql
+    pub fn refresh_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("refresh_sql");
+        let this = self.sql_key(id, "this")?;
+        let literal = self
+            .ast
+            .child(id, "this")
+            .is_some_and(|this| self.ast.is(this, Kind::Literal));
+        let kind = match literal {
+            true => String::new(),
+            false => format!("{} ", self.ast.text(id, "kind")),
+        };
+        let options = self.refresh_options(id)?;
+        Ok(format!("REFRESH {kind}{this}{options}"))
+    }
+
+    // py: generator.py::Generator.refresh_options
+    pub(crate) fn refresh_options_base(&mut self, id: NodeId) -> Sql {
+        self.reach("refresh_options");
+        let args = [
+            "partition_start",
+            "partition_end",
+            "force",
+            "mode",
+            "method",
+            "partitions",
+        ];
+        crate::dialects::helpers::unsupported_args(self, id, &args)?;
+        Ok(String::new())
+    }
+}

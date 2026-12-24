@@ -10,6 +10,7 @@ use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
 hooks! { primary;
+    parse_wrapped_id_vars => parse_wrapped_id_vars_base(optional: bool) -> Res<Vec<NodeId>>;
     parse_bracket_key_value => parse_bracket_key_value_base(is_map: bool, is_subscript: bool) -> Res;
     parse_primary => parse_primary_base() -> Res;
     parse_paren => parse_paren_base() -> Res;
@@ -28,6 +29,7 @@ hooks! { primary;
     parse_column_def => parse_column_def_base(this: Option<NodeId>, computed_column: bool) -> Res;
     parse_parameter => parse_parameter_base() -> Res;
     parse_field_def => parse_field_def_base() -> Res;
+    parse_column_constraint => parse_column_constraint_base() -> Res;
 }
 
 /// One entry of an `OPTIONS_TYPE` table: the keywords which may follow an option.
@@ -96,7 +98,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_wrapped_id_vars
-    pub fn parse_wrapped_id_vars(&mut self, optional: bool) -> Res<Vec<NodeId>> {
+    pub fn parse_wrapped_id_vars_base(&mut self, optional: bool) -> Res<Vec<NodeId>> {
         self.reach("_parse_wrapped_id_vars");
         self.parse_wrapped_csv(optional, |parser| parser.parse_id_var_default())
     }
@@ -1120,7 +1122,31 @@ impl Parser {
         if (kind.is_none() && self.match_(TokenType::ALIAS))
             || self.match_texts(&["ALIAS", "MATERIALIZED"])
         {
-            return Err(not_ported("parser.py::Parser._parse_column_def (computed)"));
+            let mut persisted = self.prev_upper() == "MATERIALIZED";
+            let expression = self.parse_disjunction()?;
+            if !persisted {
+                if self.match_text_seq(&["PERSISTED"]) {
+                    persisted = true;
+                } else if self.match_texts(&["STORED", "VIRTUAL"]) {
+                    persisted = self.prev_upper() == "STORED";
+                }
+            }
+            let data_type = match self.match_text_seq(&["AUTO"]) {
+                true => Some(self.ast.create(Kind::Var, [("this", "AUTO".into())])),
+                false => self.parse_types(false, false, true, false)?,
+            };
+            let not_null = self.match_pair(TokenType::NOT, TokenType::NULL);
+            let computed = self.ast.create(
+                Kind::ComputedColumnConstraint,
+                [
+                    ("this", expression.into()),
+                    ("persisted", persisted.into()),
+                    ("data_type", data_type.into()),
+                    ("not_null", not_null.into()),
+                ],
+            );
+            let args = [("kind", computed.into())];
+            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
         } else if kind.is_none() && (self.peek(TokenType::IN) || self.peek(TokenType::OUT)) {
             let input = self.match_(TokenType::IN);
             let output = self.match_(TokenType::OUT);
@@ -1135,7 +1161,16 @@ impl Parser {
             && (!self.flags.wrapped_transform_column_constraint
                 || self.next_type() == TokenType::L_PAREN)
         {
-            return Err(not_ported("parser.py::Parser._parse_column_def (computed)"));
+            self.advance();
+            let this = self.parse_disjunction()?;
+            let persisted =
+                self.match_texts(&["STORED", "VIRTUAL"]) && self.prev_upper() == "STORED";
+            let computed = self.ast.create(
+                Kind::ComputedColumnConstraint,
+                [("this", this.into()), ("persisted", persisted.into())],
+            );
+            let args = [("kind", computed.into())];
+            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
         }
 
         while let Some(constraint) = self.parse_column_constraint()? {
@@ -1169,7 +1204,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_column_constraint
-    pub fn parse_column_constraint(&mut self) -> Res {
+    pub fn parse_column_constraint_base(&mut self) -> Res {
         self.reach("_parse_column_constraint");
         let flags = self.flags;
         let this = if self.match_(TokenType::CONSTRAINT)
