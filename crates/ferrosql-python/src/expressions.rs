@@ -101,15 +101,24 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
     let var_len_key = cls.getattr("var_len_arg_key")?;
     let var_len_arg_key = is_var_len.then(|| var_len_key.extract().map(intern));
     let var_len_arg_key = var_len_arg_key.transpose()?;
-    for base in cls.mro() {
-        let Some((kind, _)) = registry().classes.get(&address(&base)).copied() else {
-            continue;
-        };
+    // The most telling base: `class Udf(Expression, Func)` is a `Func`
+    let bases: Vec<Kind> = {
+        let registry = registry();
+        let mro = cls.mro();
+        let found = mro.iter().filter_map(|base| registry.classes.get(&address(&base)));
+        found.map(|&(kind, _)| kind).collect()
+    };
+    let generic = |kind: &&Kind| !matches!(kind, Kind::Expr | Kind::Expression);
+    if let Some(&kind) = bases.iter().find(generic).or(bases.first()) {
         let mut class = Subclass::new(kind, &path);
         class.name = name;
         class.key = key;
         class.arg_types = arg_types;
         class.var_len_arg_key = var_len_arg_key;
+        // Only functions have one
+        if cls.hasattr("sql_name")? {
+            class.sql_name = Some(cls.call_method0("sql_name")?.extract()?);
+        }
         let subclass = class.register();
         let mut registry = registry();
         registry

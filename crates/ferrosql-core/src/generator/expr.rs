@@ -928,19 +928,22 @@ impl Generator {
             .filter(|name| !name.is_empty());
         match original {
             Some(name) => name.to_owned(),
-            None => self.ast[id]
-                .kind
-                .info()
-                .sql_names
-                .first()
-                .map_or_else(String::new, |name| (*name).to_owned()),
+            None => match self.ast[id].subclass.and_then(|class| class.sql_name.clone()) {
+                Some(name) => name,
+                None => self.ast[id]
+                    .kind
+                    .info()
+                    .sql_names
+                    .first()
+                    .map_or_else(String::new, |name| (*name).to_owned()),
+            },
         }
     }
 
     // py: generator.py::Generator.function_fallback_sql
     pub fn function_fallback_sql(&mut self, id: NodeId) -> Sql {
         let mut args = Vec::new();
-        for &(key, _) in self.ast[id].kind.info().arg_types {
+        for &(key, _) in self.ast.signature(id).arg_types {
             match self.ast.get(id, key) {
                 Value::List(values) => args.extend(values.iter().cloned()),
                 Value::None => {}
