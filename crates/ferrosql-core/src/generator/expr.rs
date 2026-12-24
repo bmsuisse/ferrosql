@@ -1627,9 +1627,21 @@ impl Generator {
         let inline = self.ast[id].meta.get("inline").truthy();
         if self.flags.ignore_nulls_in_func && !inline {
             if self.flags.ignore_nulls_before_order {
-                return Err(not_ported(
-                    "generator.py::Generator._embed_ignore_nulls before ORDER",
-                ));
+                // The modifier closest to the aggregate's argument comes first
+                let modifier = [Kind::HavingMax, Kind::Order, Kind::Limit]
+                    .into_iter()
+                    .find_map(|kind| crate::transforms::find_in_scope(&self.ast, id, kind));
+                if let Some(modifier) = modifier {
+                    let inner = self.required(self.ast.child(modifier, "this"))?;
+                    let copy = self.ast.copy(inner);
+                    let kind = self.ast[id].kind;
+                    let wrapper = self.ast.create(kind, [("this", copy.into())]);
+                    self.ast[wrapper]
+                        .meta
+                        .insert("inline".into(), Value::Bool(true));
+                    self.ast.replace(inner, wrapper);
+                    return self.sql_key(id, "this");
+                }
             }
             let agg = self.ast.find_all(id, &[Kind::AggFunc], true).next();
             if let Some(agg) = agg {
