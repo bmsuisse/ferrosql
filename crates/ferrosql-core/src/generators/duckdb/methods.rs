@@ -733,6 +733,11 @@ fn substring(g: &mut Generator, id: NodeId) -> Sql {
     g.func("SUBSTRING", &[this.into(), start.into(), length.into()])
 }
 
+// py: generators/duckdb.py::_SNOWFLAKE_COLLATION_UNSUPPORTED
+const COLLATION_UNSUPPORTED: [&str; 12] = [
+    "ci", "ai", "upper", "lower", "utf8", "bin", "pi", "fl", "fu", "trim", "ltrim", "rtrim",
+];
+
 // py: generators/duckdb.py::DuckDBGenerator.collate_sql
 fn collate(g: &mut Generator, id: NodeId) -> Sql {
     let expression = required(&g.ast, id, "expression")?;
@@ -750,8 +755,10 @@ fn collate(g: &mut Generator, id: NodeId) -> Sql {
         if ["cs", "as", "ps"].contains(&lower.as_str()) {
             continue;
         }
-        if ["pi", "ci", "ai", "upper", "lower", "utf8", "bin", "bin2"].contains(&lower.as_str()) {
-            return Err(not_ported("generators/duckdb.py::collate_sql unsupported"));
+        if COLLATION_UNSUPPORTED.contains(&lower.as_str()) {
+            g.unsupported(&format!(
+                "Snowflake collation specifier '{part}' has no DuckDB equivalent"
+            ))?;
         }
         parts.push(lower);
     }

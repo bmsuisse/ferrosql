@@ -7,7 +7,7 @@ use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::dialects::{Dialect, Entry, NormalizationStrategy};
 use crate::errors::SqlglotError;
-use crate::expressions::{Convert, Name};
+use crate::expressions::{Convert, Name, PyScalar};
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
 use crate::not_ported;
 use crate::parser::ParserOptions;
@@ -278,7 +278,10 @@ fn date_add(g: &mut Generator, id: NodeId, operator: Kind) -> Sql {
     let interval = if g.ast.is(e, Kind::Interval) {
         e
     } else if g.ast.is_number(e) || g.ast.is_string(e) {
-        let text = number_or_string(&g.ast, e)?;
+        let text = match g.ast.to_py(e)? {
+            PyScalar::Int(text) | PyScalar::Decimal(text) | PyScalar::Str(text) => text,
+            _ => return Err(not_ported("generators/postgres.py::_date_add_sql (to_py)")),
+        };
         interval_of(&mut g.ast, &text, unit)
     } else {
         let one = g.ast.number("1");
@@ -289,26 +292,6 @@ fn date_add(g: &mut Generator, id: NodeId, operator: Kind) -> Sql {
         .ast
         .binop(this, operator, &Convert::Node(interval), false);
     helpers::date_delta_to_binary_sql(g, expression, binary)
-}
-
-/// `str(e.to_py())` of a literal; only the spellings `str` keeps.
-fn number_or_string(ast: &Ast, id: NodeId) -> Result<String, SqlglotError> {
-    if ast.is_string(id) {
-        return Ok(ast.name(id).to_owned());
-    }
-    let (sign, literal) = match ast.is(id, Kind::Neg) {
-        true => ("-", ast.child(id, "this").unwrap_or(id)),
-        false => ("", id),
-    };
-    let text = ast.name(literal);
-    let plain = text.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-        && !text.starts_with('.')
-        && !text.ends_with('.')
-        && (!text.starts_with('0') || text == "0" || text.starts_with("0."));
-    match plain {
-        true => Ok(format!("{sign}{text}")),
-        false => Err(not_ported("generators/postgres.py::_date_add_sql (to_py)")),
-    }
 }
 
 // py: generators/postgres.py::_day_month_year_sql

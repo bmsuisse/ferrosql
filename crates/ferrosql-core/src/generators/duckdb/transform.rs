@@ -3,7 +3,9 @@
 use super::*;
 use super::{arrays, build, scalar, temporal};
 use crate::ast::Ast;
-use crate::expressions::Name;
+use crate::expressions::{Convert, JoinOptions, Name};
+use crate::helper::find_new_name;
+use crate::optimizer::scope::{find_all_in_scope, walk_scope};
 
 type Res<T = NodeId> = Result<T, crate::errors::SqlglotError>;
 
@@ -433,17 +435,176 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
+// py: generators/duckdb.py::_CONNECT_BY_ARGS_TO_SKIP
+const CONNECT_BY_ARGS_TO_SKIP: [&str; 5] = ["connect", "where", "from_", "with_", "expressions"];
+
 // py: generators/duckdb.py::connect_by_to_recursive_cte
 fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
-    let has_prior = ast.is(id, Kind::Select)
-        && ast
-            .child(id, "connect")
-            .and_then(|connect| ast.child(connect, "connect"))
-            .is_some_and(|predicate| ast.find(predicate, &[Kind::Prior], true).is_some());
-    if has_prior && ast.child(id, "from_").is_some() && ast.get(id, "joins").items().is_empty() {
-        return Err(not_ported("generators/duckdb.py::connect_by_to_recursive_cte"));
+    if !ast.is(id, Kind::Select) {
+        return Ok(id);
     }
-    Ok(id)
+    let Some(connect) = ast.child(id, "connect") else {
+        return Ok(id);
+    };
+    let Some(predicate) = ast.child(connect, "connect") else {
+        return Ok(id);
+    };
+    let from = ast.child(id, "from_");
+    let source = from.and_then(|from| ast.child(from, "this"));
+    let has_prior = ast.find(predicate, &[Kind::Prior], true).is_some();
+    let (true, Some(source), true) = (has_prior, source, ast.get(id, "joins").items().is_empty())
+    else {
+        return Ok(id);
+    };
+    let where_ = ast.child(id, "where");
+    let with = ast.child(id, "with_");
+    let projections = |ast: &Ast| -> Vec<NodeId> {
+        let items = ast.expressions(id).iter();
+        items.filter_map(Value::as_node).collect()
+    };
+
+    let has_level = projections(ast).into_iter().any(|e| {
+        ast.find_all(e, &[Kind::Column], true)
+            .any(|column| ast.name(column).to_uppercase() == "LEVEL")
+    });
+    let has_star = ast.is_star(id);
+
+    // Each CONNECT_BY_ROOT is threaded through the CTE as a column of its own.
+    let roots: Vec<NodeId> = projections(ast)
+        .into_iter()
+        .flat_map(|e| ast.find_all(e, &[Kind::ConnectByRoot], true))
+        .collect();
+    let mut names = Vec::new();
+    let mut anchor_roots = Vec::new();
+    let mut inner_roots = Vec::new();
+    for (i, root) in roots.into_iter().enumerate() {
+        let name = format!("_connect_by_root_{i}");
+        if let Some(this) = ast.child(root, "this") {
+            anchor_roots.push(ast.alias_(this, Some(Name::Str(&name)), None, None, true)?);
+        }
+        let parent = column(ast, &name, Some("_parent_row"))?;
+        inner_roots.push(ast.alias_(parent, Some(Name::Str(&name)), None, None, true)?);
+        let plain = column(ast, &name, None)?;
+        ast.replace(root, plain);
+        names.push(name);
+    }
+
+    let taken: Vec<String> = with
+        .map(|with| {
+            let ctes = ast.expressions(with).iter().filter_map(Value::as_node);
+            ctes.map(|cte| ast.alias_or_name(cte).to_owned()).collect()
+        })
+        .unwrap_or_default();
+    let cte_name = find_new_name(&taken, "_rootcte");
+
+    let star = ast.create(Kind::Star, []);
+    let one = ast.number("1");
+    let level = ast.alias_(one, Some(Name::Str("level")), None, None, true)?;
+    let anchor_select = [vec![star, level], anchor_roots].concat();
+    let mut anchor = ast.select(&anchor_select, true)?;
+    anchor = ast.from_(anchor, source, true);
+    if let Some(start) = ast.child(connect, "start") {
+        anchor = ast.where_(anchor, &[start], true, true)?;
+    }
+
+    let star = ast.create(Kind::Star, []);
+    let child = ast.to_identifier(Name::Str("_child_row"), None, true)?;
+    let child_star = ast.create(Kind::Column, [("this", star.into()), ("table", child.into())]);
+    let parent_level = column(ast, "level", Some("_parent_row"))?;
+    let next = ast.binop(parent_level, Kind::Add, &Convert::Number("1"), false);
+    let next = ast.alias_(next, Some(Name::Str("level")), None, None, true)?;
+    let inner_select = [vec![child_star, next], inner_roots].concat();
+    let inner = ast.select(&inner_select, true)?;
+    let child = ast.alias_(source, Some(Name::Str("_child_row")), None, None, true)?;
+    let inner = ast.from_(inner, child, true);
+    let parent = table(ast, &cte_name)?;
+    let parent = ast.alias_(parent, Some(Name::Str("_parent_row")), None, None, true)?;
+
+    // PRIOR(col) reads the parent row, every other column the child row.
+    for col in find_all_in_scope(ast, predicate, Kind::Column) {
+        let prior = ast[col].parent.is_some_and(|p| ast.is(p, Kind::Prior));
+        let row = if prior { "_parent_row" } else { "_child_row" };
+        let row = ast.to_identifier(Name::Str(row), None, true)?;
+        ast.set(col, "table", row);
+    }
+    for prior in find_all_in_scope(ast, predicate, Kind::Prior) {
+        if let Some(this) = ast.child(prior, "this") {
+            ast.replace(prior, this);
+        }
+    }
+    let on = JoinOptions {
+        on: &[predicate],
+        using: &[],
+        join_type: None,
+        join_alias: None,
+    };
+    let inner = ast.join(inner, parent, on, true, true)?;
+
+    let outer_select = match has_star {
+        true => {
+            let mut except = Vec::new();
+            if !has_level {
+                except.push(column(ast, "level", None)?);
+            }
+            for name in &names {
+                except.push(column(ast, name, None)?);
+            }
+            let args = (!except.is_empty()).then(|| ("except_", Value::from(except)));
+            let star = ast.create(Kind::Star, args);
+            let others = projections(ast).into_iter().filter(|&e| !ast.is_star(e));
+            std::iter::once(star).chain(others).collect()
+        }
+        false => projections(ast),
+    };
+    let outer = ast.select(&outer_select, true)?;
+    let cte = table(ast, &cte_name)?;
+    let mut outer = ast.from_(outer, cte, false);
+    if let Some(filter) = where_.and_then(|where_| ast.child(where_, "this")) {
+        outer = ast.where_(outer, &[filter], true, true)?;
+    }
+    if let Some(with) = with {
+        ast.set(outer, "with_", with);
+    }
+    let union = ast.create(
+        Kind::Union,
+        [
+            ("this", anchor.into()),
+            ("expression", inner.into()),
+            ("distinct", false.into()),
+        ],
+    );
+    let alias = ast.to_identifier(Name::Str(&cte_name), None, true)?;
+    let alias = ast.create(Kind::TableAlias, [("this", alias.into())]);
+    let outer = ast.with_(outer, alias, union, [Some(true), None, None], true, false)?;
+
+    let kept: Vec<(&'static str, Value)> = ast[id]
+        .args
+        .entries()
+        .iter()
+        .filter(|(key, value)| value.truthy() && !CONNECT_BY_ARGS_TO_SKIP.contains(key))
+        .cloned()
+        .collect();
+    for (key, value) in kept {
+        ast.set(outer, key, value);
+    }
+    for node in walk_scope(ast, outer, true, &|_| false) {
+        if ast.is(node, Kind::Column) {
+            ast.set(node, "table", Value::None);
+        }
+    }
+    Ok(outer)
+}
+
+/// `exp.column(name, table)`.
+fn column(ast: &mut Ast, name: &str, table: Option<&str>) -> Res {
+    let table = table.map(Name::Str);
+    Ok(ast.column(Name::Str(name), [table, None, None], &[], None, true)?)
+}
+
+/// `exp.to_table(name)` of a plain name.
+fn table(ast: &mut Ast, name: &str) -> Res {
+    let this = ast.to_identifier(Name::Str(name), None, true)?;
+    Ok(ast.create(Kind::Table, [("this", this.into())]))
 }
 
 // py: generators/duckdb.py::_seq_to_range_in_generator
