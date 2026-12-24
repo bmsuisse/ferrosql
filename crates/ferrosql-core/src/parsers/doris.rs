@@ -158,26 +158,55 @@ fn function(name: &str) -> Option<FunctionFn> {
 
 // py: parsers/doris.py::DorisParser._parse_alter_table_modify
 pub(super) fn parse_alter_table_modify(p: &mut Parser) -> Res {
-    // The raw text of a comment is kept in node metadata, which the port does not have
-    if p.peek(TokenType::COMMENT) {
-        return Err(crate::not_ported(
-            "parsers/doris.py::DorisParser._parse_alter_table_modify of a comment",
-        ));
-    }
-    let modify = mysql::parse_alter_table_modify(p, false)?;
-    if let Some(modify) = modify
-        && p.ast.is(modify, Kind::ModifyColumn)
-        && let Some(column) = p.ast.child(modify, "this")
-        && p.ast.child(column, "kind").is_none()
-        && p.ast
-            .find(column, &[Kind::CommentColumnConstraint], true)
-            .is_some()
+    let (action, value) = if p.match_(TokenType::COMMENT) {
+        let this = p.parse_string()?;
+        let action = p.expression(Kind::SchemaCommentProperty, [("this", this.into())])?;
+        (action, p.ast.child(action, "this"))
+    } else {
+        let Some(modify) = mysql::parse_alter_table_modify(p, false)? else {
+            return Ok(None);
+        };
+        if !p.ast.is(modify, Kind::ModifyColumn) {
+            return Ok(Some(modify));
+        }
+        let column = p.ast.child(modify, "this");
+        let Some(column) = column.filter(|&column| p.ast.child(column, "kind").is_none()) else {
+            return Ok(Some(modify));
+        };
+        let comment = p
+            .ast
+            .find(column, &[Kind::CommentColumnConstraint], true);
+        let Some(comment) = comment else {
+            return Ok(Some(modify));
+        };
+        (modify, p.ast.child(comment, "this"))
+    };
+
+    // Table comments are raw text. Doris versions differ on escapes in column
+    // comments, so keep their original spelling for a Doris round trip.
+    if !p.sql.is_empty()
+        && let Some(value) = value
+        && p.ast.is_string(value)
     {
-        return Err(crate::not_ported(
-            "parsers/doris.py::DorisParser._parse_alter_table_modify of a comment",
-        ));
+        let meta = |key| match p.ast[value].meta.get(key) {
+            Value::Int(position) => usize::try_from(*position).ok(),
+            _ => None,
+        };
+        if let (Some(start), Some(end)) = (meta("start"), meta("end")) {
+            let length = (end + 1).saturating_sub(start);
+            let literal: String = p.sql.chars().skip(start).take(length).collect();
+            if p.ast.is(action, Kind::SchemaCommentProperty) {
+                let mut inner = literal.chars();
+                inner.next();
+                inner.next_back();
+                p.ast.set(value, "this", inner.as_str());
+            }
+            let this = p.ast.get(value, "this").clone();
+            let source = Value::List(vec![this, literal.into()]);
+            p.ast[value].meta.insert("doris_modify_comment".into(), source);
+        }
     }
-    Ok(modify)
+    Ok(Some(action))
 }
 
 // py: parsers/doris.py::DorisParser._parse_types
