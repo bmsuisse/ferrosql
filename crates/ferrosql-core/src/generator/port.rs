@@ -365,6 +365,9 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::PartitionByExcluding => Generator::partitionbyexcluding_sql,
         Kind::JSONPath => Generator::jsonpath_entry,
         Kind::JoinHint => join_hint,
+        Kind::WithTableHint => with_table_hint,
+        Kind::XMLKeyValueOption => xml_key_value_option,
+        Kind::Block => block,
         Kind::Semicolon => semicolon,
         _ => {
             return super::ddl::method(kind)
@@ -385,4 +388,34 @@ fn join_hint(generator: &mut Generator, id: NodeId) -> Sql {
 // py: generator.py::Generator.semicolon_sql
 fn semicolon(_: &mut Generator, _: NodeId) -> Sql {
     Ok(String::new())
+}
+
+// py: generator.py::Generator.withtablehint_sql
+fn with_table_hint(generator: &mut Generator, id: NodeId) -> Sql {
+    let list = generator.expressions(id, Expressions::flat("expressions"))?;
+    Ok(format!("WITH ({list})"))
+}
+
+// py: generator.py::Generator.xmlkeyvalueoption_sql
+fn xml_key_value_option(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let expression = generator.sql_key(id, "expression")?;
+    Ok(match expression.is_empty() {
+        true => this,
+        false => format!("{this}({expression})"),
+    })
+}
+
+// py: generator.py::Generator.block_sql
+fn block(generator: &mut Generator, id: NodeId) -> Sql {
+    let options = Expressions {
+        sep: "; ",
+        ..Expressions::flat("expressions")
+    };
+    let expressions = generator.expressions(id, options)?;
+    let begin = generator.flag(id, "begin") && !expressions.is_empty();
+    Ok(match begin {
+        true => format!("BEGIN {expressions}"),
+        false => expressions,
+    })
 }
