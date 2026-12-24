@@ -105,15 +105,24 @@ def _tokenizer_new(cls, dialect=None):
     return _BaseTokenizer.__new__(cls, cls._spec if dialect is None else dialect)
 
 
-class _Tokenizer(_BaseTokenizer):
+class Tokenizer(_BaseTokenizer):
     _spec = ""
     _builtin = True
     __new__ = _tokenizer_new
+
+    # A Python function, so that replacing or patching it works as with sqlglot's
+    def tokenize(self, sql):
+        return super().tokenize(sql)
+
+
+_TOKENIZE = Tokenizer.tokenize
 
 
 # py: dialects/dialect.py::_Dialect._try_load
 def _try_load(key):
     """Registers the dialect `key`: a built in one, else a plugin's entry point."""
+    if key in _CLASSES:
+        return
     if key in _BUILTIN:
         _CLASSES[key] = _BUILTIN[key]
         return
@@ -147,21 +156,19 @@ class _Dialect(type):
         return hash(cls.__name__.lower())
 
     def __getitem__(cls, key):
-        if key not in _CLASSES:
-            _try_load(key)
+        _try_load(key)
         return _CLASSES[key]
 
     def __getattr__(cls, name):
         return _attribute(cls, cls._spec, name)
 
     def get(cls, key, default=None):
-        if key not in _CLASSES:
-            _try_load(key)
+        _try_load(key)
         return _CLASSES.get(key, default)
 
     @property
     def classes(cls):
-        for key in _BUILTIN.keys() - _CLASSES.keys():
+        for key in _BUILTIN:
             _try_load(key)
         return _CLASSES
 
@@ -171,7 +178,7 @@ class Dialect(metaclass=_Dialect):
     _spec = ""
     Parser = parser_class = Parser
     Generator = generator_class = Generator
-    Tokenizer = tokenizer_class = _Tokenizer
+    Tokenizer = tokenizer_class = Tokenizer
 
     def __getattr__(self, name):
         return _attribute(type(self), self._spec, name)
@@ -189,9 +196,13 @@ class Dialect(metaclass=_Dialect):
             if name.endswith("_sql")
         }
         functions, transforms = parser.FUNCTIONS, generator.TRANSFORMS
-        if not (functions or transforms or methods):
+        # Athena tokenizes through other tokenizers, which the core runs itself unless replaced
+        tokenizer = cls.tokenizer_class
+        if cls._spec != "athena" or tokenizer.tokenize is _TOKENIZE:
+            tokenizer = None
+        if not (functions or transforms or methods or tokenizer):
             return None
-        return functions, generator, transforms, methods
+        return functions, generator, transforms, methods, tokenizer
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -283,13 +294,16 @@ for _name, _class_name in _dialects():
     if not _name:
         continue
     _members = {"name": _name, "_spec": _name, "__module__": __name__}
-    for _attr, _base in (("Parser", Parser), ("Generator", Generator), ("Tokenizer", _Tokenizer)):
+    for _attr, _base in (("Parser", Parser), ("Generator", Generator), ("Tokenizer", Tokenizer)):
         _members[_attr] = _subclass(_base, f"{_class_name}{_attr}", _name)
     _members["tokenizer_class"] = _members["Tokenizer"]
     globals()[_class_name] = type(_class_name, (Dialect,), _members)
     _module(f"parsers.{_name}", **{f"{_class_name}Parser": _members["Parser"]})
 
+# As in sqlglot, the registry starts with the base class alone and fills as dialects are asked for
 _BUILTIN = dict(_CLASSES)
+_CLASSES.clear()
+_CLASSES[""] = Dialect
 
 Dialects = Enum(
     "Dialects",

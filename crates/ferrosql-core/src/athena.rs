@@ -2,7 +2,8 @@
 //! `sqlglot/dialects/athena.py`.
 
 use crate::dialect_tokenizers::tokenizer_config;
-use crate::errors::TokenError;
+use crate::errors::SqlglotError;
+use crate::overrides::Overrides;
 use crate::tokenizer_core::{TokenizerCore, cached};
 use crate::tokens::{Token, TokenType};
 
@@ -40,17 +41,29 @@ fn tokenize_as_hive(tokens: &[Token]) -> bool {
 }
 
 /// `core` holds the `"athena"` settings; like Python's `self.tokens`, its tokens are what
-/// remains of a failed run.
+/// remains of a failed run. `user` may replace `Tokenizer.tokenize` of each run.
 // py: dialects/athena.py::Athena.Tokenizer.tokenize
-pub fn athena_tokenize(core: &mut TokenizerCore, sql: &str) -> Result<Vec<Token>, TokenError> {
+pub fn athena_tokenize(
+    core: &mut TokenizerCore,
+    sql: &str,
+    user: Option<&dyn Overrides>,
+) -> Result<Vec<Token>, SqlglotError> {
+    let scan = |core: &mut TokenizerCore| match user.and_then(|user| user.tokenize(core, sql)) {
+        Some(found) => found,
+        None => Ok(core.tokenize(sql)?),
+    };
     let run = |dialect: &str| {
         // Every name used here is in the generated table.
         let config = || tokenizer_config(dialect).unwrap_or_default();
-        cached(dialect, config, |core| core.tokenize(sql))
+        cached(dialect, config, scan)
     };
 
     // DML only needs Trino's tokenizer; possible Hive statements need disambiguation.
-    let trino = run("athena_trino").ok();
+    let trino = match run("athena_trino") {
+        Ok(tokens) => Some(tokens),
+        Err(SqlglotError::Token(_)) => None,
+        Err(other) => return Err(other),
+    };
     if let Some(tokens) = &trino
         && !may_be_hive(tokens)
     {
@@ -70,9 +83,9 @@ pub fn athena_tokenize(core: &mut TokenizerCore, sql: &str) -> Result<Vec<Token>
         std::iter::once(marker).chain(tokens).collect()
     };
 
-    let tokens = match core.tokenize(sql) {
+    let tokens = match scan(core) {
         Ok(tokens) => tokens,
-        Err(error) => {
+        Err(error @ SqlglotError::Token(_)) => {
             // Combined rules can reject literals valid in only one engine.
             if let Some(tokens) = trino
                 && !tokenize_as_hive(&tokens)
@@ -81,9 +94,11 @@ pub fn athena_tokenize(core: &mut TokenizerCore, sql: &str) -> Result<Vec<Token>
             }
             return match run("hive") {
                 Ok(tokens) if tokenize_as_hive(&tokens) => Ok(hive_marker(tokens)),
-                _ => Err(error),
+                Ok(_) | Err(SqlglotError::Token(_)) => Err(error),
+                Err(other) => Err(other),
             };
         }
+        Err(other) => return Err(other),
     };
 
     if tokenize_as_hive(&tokens) {

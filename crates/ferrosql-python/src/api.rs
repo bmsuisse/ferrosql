@@ -446,7 +446,6 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "_dialects",
         "_settings",
         "_split_spec",
-        "Tokenizer",
         "expressions",
     ] {
         module.add(name, parent.getattr(name)?)?;
@@ -457,6 +456,8 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
     modules.set_item("ferrosql.dialects", &module)?;
     parent.add("Dialect", module.getattr("Dialect")?)?;
+    // Over the Rust class, which `_BaseTokenizer` keeps
+    parent.add("Tokenizer", module.getattr("Tokenizer")?)?;
     parent.add("Dialects", module.getattr("Dialects")?)?;
     parent.add("dialects", module)
 }

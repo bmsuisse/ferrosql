@@ -61,12 +61,12 @@ pub fn anonymize(
 ) -> Option<Vec<Token>> {
     let (config, mut tokenizer) = dialect_tokenizer(dialect)?;
     let result = match dialect {
-        "athena" => athena_tokenize(&mut tokenizer, sql),
-        _ => tokenizer.tokenize(sql),
+        "athena" => athena_tokenize(&mut tokenizer, sql, None).ok(),
+        _ => tokenizer.tokenize(sql).ok(),
     };
     let (mut tokens, errored) = match result {
-        Ok(tokens) => (tokens, false),
-        Err(_) => (tokenizer.tokens().to_vec(), true),
+        Some(tokens) => (tokens, false),
+        None => (tokenizer.tokens().to_vec(), true),
     };
     alias_tokens(&mut tokens, &config, &tokenizer, is_function);
 

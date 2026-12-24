@@ -88,7 +88,7 @@ impl Token {
 
 /// `sqlglot.tokens.Tokenizer`; `ferrosql.dialects` has a subclass per dialect.
 #[pyclass(subclass)]
-pub struct Tokenizer(TokenizerCore);
+pub struct Tokenizer(pub TokenizerCore);
 
 #[pymethods]
 impl Tokenizer {

@@ -5,8 +5,11 @@
 use std::fmt;
 
 use crate::ast::NodeId;
+use crate::errors::SqlglotError;
 use crate::generator::{Generator, Sql};
 use crate::parser::{Parser, Res};
+use crate::tokenizer_core::TokenizerCore;
+use crate::tokens::Token;
 
 pub trait Overrides: fmt::Debug {
     /// Whether `FUNCTIONS[name]` is replaced.
@@ -21,4 +24,14 @@ pub trait Overrides: fmt::Debug {
     /// The overridden `<key>_sql` method for a node, if there is one. A built in `TRANSFORMS`
     /// entry wins over it, as in Python.
     fn method(&self, generator: &mut Generator, id: NodeId) -> Option<Sql>;
+
+    /// The replaced `Tokenizer.tokenize`, if there is one, for one run of `core`. Only Athena,
+    /// which routes between several tokenizers, asks.
+    fn tokenize(
+        &self,
+        _core: &TokenizerCore,
+        _sql: &str,
+    ) -> Option<Result<Vec<Token>, SqlglotError>> {
+        None
+    }
 }

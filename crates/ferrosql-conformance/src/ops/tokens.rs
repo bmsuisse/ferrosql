@@ -2,7 +2,7 @@
 
 use ferrosql_core::athena::athena_tokenize;
 use ferrosql_core::dialect_tokenizers::{jsonpath_tokenizer_config, tokenizer_config};
-use ferrosql_core::errors::TokenError;
+use ferrosql_core::errors::{SqlglotError, TokenError};
 use ferrosql_core::tokenizer_core::TokenizerCore;
 use ferrosql_core::tokens::Token;
 use serde_json::{Value, json};
@@ -31,7 +31,11 @@ pub fn run(case: &Case) -> Outcome {
 
     let mut core = TokenizerCore::_init_core(&config);
     let result = if dialect == "athena" && !jsonpath {
-        athena_tokenize(&mut core, input)
+        match athena_tokenize(&mut core, input, None) {
+            Ok(tokens) => Ok(tokens),
+            Err(SqlglotError::Token(error)) => Err(error),
+            Err(other) => return Outcome::Fail(other.to_string()),
+        }
     } else {
         core.tokenize(input)
     };
