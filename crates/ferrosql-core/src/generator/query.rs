@@ -4,6 +4,7 @@ use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
+use crate::expressions::Name;
 use crate::not_ported;
 
 hooks! { query;
@@ -482,15 +483,18 @@ impl Generator {
     }
 
     // py: generator.py::Generator.join_sql
-    pub fn join_sql_base(&mut self, id: NodeId, join_op: Option<&str>) -> Sql {
+    pub fn join_sql_base(&mut self, mut id: NodeId, join_op: Option<&str>) -> Sql {
         self.reach("join_sql");
         if self.flag(id, "match_condition") && !self.flags.supports_match_condition {
-            if self.flags.match_condition_in_on && !self.flag(id, "using") {
-                return Err(not_ported(
-                    "generator.py::Generator.join_sql MATCH_CONDITION in ON",
-                ));
+            match self.ast.child(id, "match_condition") {
+                Some(condition) if self.flags.match_condition_in_on && !self.flag(id, "using") => {
+                    id = self.ast.on(id, &[condition], true, true)?;
+                    self.ast.set(id, "match_condition", Value::None);
+                    // Snowflake ASOF joins preserve unmatched left rows.
+                    self.ast.set(id, "side", "LEFT");
+                }
+                _ => self.unsupported("MATCH_CONDITION is not supported")?,
             }
-            self.unsupported("MATCH_CONDITION is not supported")?;
         }
 
         let kind = self.ast.text(id, "kind").to_uppercase();
@@ -1070,14 +1074,32 @@ impl Generator {
     // py: generator.py::Generator.set_operations
     pub fn set_operations_base(&mut self, id: NodeId) -> Sql {
         self.reach("set_operations");
-        if !self.flags.set_op_modifiers
-            && ["limit", "order", "offset"]
-                .iter()
-                .any(|key| self.flag(id, key))
-        {
-            return Err(not_ported(
-                "generator.py::Generator.set_operations modifiers on a subquery",
-            ));
+        const MODIFIERS: [&str; 3] = ["limit", "order", "offset"];
+        if !self.flags.set_op_modifiers && MODIFIERS.iter().any(|key| self.flag(id, key)) {
+            let alias = Some(Name::Str("_l_0"));
+            let select = self.ast.select_from_subquery(id, alias, false)?;
+            let star = self.ast.create(Kind::Star, []);
+            self.ast.append(select, "expressions", star);
+            // py: generator.py::Generator._move_ctes_to_top_level
+            let nested = self
+                .flags
+                .expressions_without_nested_ctes
+                .contains(&Kind::Select)
+                && self
+                    .ast
+                    .find_all(select, &[Kind::With], true)
+                    .any(|with| self.ast[with].parent != Some(select));
+            let select = match nested {
+                true => crate::transforms::move_ctes_to_top_level(&mut self.ast, select)?,
+                false => select,
+            };
+            for key in MODIFIERS {
+                if let Some(value) = self.ast.child(id, key) {
+                    self.ast.pop(value);
+                    self.ast.set(select, key, value);
+                }
+            }
+            return self.sql(select);
         }
 
         enum Step {
@@ -1309,15 +1331,18 @@ impl Generator {
 
     // py: generator.py::Generator.values_sql
     pub fn values_sql(&mut self, id: NodeId) -> Sql {
+        self.values_sql_as(id, true)
+    }
+
+    /// `values_sql(expression, values_as_table)`.
+    pub(crate) fn values_sql_as(&mut self, id: NodeId, values_as_table: bool) -> Sql {
         self.reach("values_sql");
         let derived = self
             .ast
             .find_ancestor(id, &[Kind::From, Kind::Join])
             .is_some();
-        if !self.flags.values_as_table && derived {
-            return Err(not_ported(
-                "generator.py::Generator.values_sql as a union of selects",
-            ));
+        if !(values_as_table && self.flags.values_as_table) && derived {
+            return self.values_as_union(id);
         }
         let args = self.expressions(id, Expressions::default())?;
         let alias = self.sql_key(id, "alias")?;
@@ -1345,6 +1370,75 @@ impl Generator {
 }
 
 impl Generator {
+    /// The `VALUES` clause as a series of select unions.
+    // py: generator.py::Generator.values_sql
+    fn values_as_union(&mut self, id: NodeId) -> Sql {
+        let alias = self.ast.child(id, "alias");
+        let columns = alias.map_or_else(Vec::new, |alias| self.nodes(alias, "columns"));
+        let mut selects = Vec::new();
+        for (i, tuple) in self.nodes(id, "expressions").into_iter().enumerate() {
+            let mut row = self.nodes(tuple, "expressions");
+            if i == 0 && !columns.is_empty() {
+                let mut aliased = Vec::new();
+                for (&value, &column) in row.iter().zip(&columns) {
+                    let name = Some(Name::Node(column));
+                    aliased.push(self.ast.alias_(value, name, None, None, true)?);
+                }
+                row = aliased;
+            }
+            let args = [("expressions", row.into())];
+            selects.push(self.ast.create(Kind::Select, args));
+        }
+        let pivots = Expressions {
+            sep: "",
+            ..Expressions::flat("pivots")
+        };
+
+        if self.options.pretty {
+            let mut selects = selects.into_iter();
+            let Some(mut query) = selects.next() else {
+                return Err(SqlglotError::Value(
+                    "reduce() of empty iterable with no initial value".to_owned(),
+                ));
+            };
+            for select in selects {
+                let args = [
+                    ("this", query.into()),
+                    ("expression", select.into()),
+                    ("distinct", false.into()),
+                ];
+                query = self.ast.create(Kind::Union, args);
+            }
+            for key in ["order", "limit", "offset"] {
+                if let Some(value) = self.ast.child(id, key) {
+                    self.ast.pop(value);
+                    self.ast.set(query, key, value);
+                }
+            }
+            let name = alias.and_then(|alias| self.ast.child(alias, "this"));
+            let table_alias =
+                name.map(|name| self.ast.create(Kind::TableAlias, [("this", name.into())]));
+            let args = [("this", query.into()), ("alias", table_alias.into())];
+            let subquery = self.ast.create(Kind::Subquery, args);
+            let taken = self.ast.get(id, "pivots").clone();
+            self.ast.set(id, "pivots", Value::None);
+            self.ast.set(subquery, "pivots", taken);
+            return self.subquery_sql(subquery);
+        }
+
+        let alias = match alias {
+            Some(alias) => format!(" AS {}", self.sql_key(alias, "this")?),
+            None => String::new(),
+        };
+        let mut unions = Vec::with_capacity(selects.len());
+        for select in selects {
+            unions.push(self.sql(select)?);
+        }
+        let pivots = self.expressions(id, pivots)?;
+        let unions = self.query_modifiers(id, vec![unions.join(" UNION ALL ")])?;
+        Ok(format!("({unions}){alias}{pivots}"))
+    }
+
     /// `self.sql(expression, key)` behind `prefix`, or nothing when it is empty.
     fn prefixed_key(&mut self, id: NodeId, prefix: &str, key: &str) -> Sql {
         let sql = self.sql_key(id, key)?;
