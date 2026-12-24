@@ -138,6 +138,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             helpers::groupconcat_sql(g, id, options)
         },
         Kind::If => |g, id| helpers::if_sql(g, id, "IFF", "NULL".into()),
+        Kind::RowAccessProperty => rowaccessproperty,
         Kind::InteractiveProperty => |_, _| Ok("INTERACTIVE".to_owned()),
         Kind::JSONArray => json_array,
         Kind::JSONExtractScalar => {
@@ -1023,7 +1024,7 @@ fn altercolumn(g: &mut Generator, id: NodeId) -> Sql {
     let sql = g.altercolumn_sql(id)?;
     // ALTER is written once for a list of columns
     Ok(match sql.strip_prefix("ALTER ") {
-        Some(rest) if g.flag(id, "index") => rest.to_owned(),
+        Some(rest) if g.ast[id].index.is_some_and(|index| index > 0) => rest.to_owned(),
         _ => sql,
     })
 }

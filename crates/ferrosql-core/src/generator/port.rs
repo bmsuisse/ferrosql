@@ -131,6 +131,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::AnalyzeColumns => Generator::this_sql,
         Kind::AnalyzeWith => Generator::analyzewith_entry,
         Kind::UsingData => Generator::usingdata_entry,
+        Kind::Get | Kind::Put => crate::generators::snowflake::get_put_sql,
         _ => {
             return super::ddl::transform(kind)
                 .or_else(|| super::properties::transform(kind))
@@ -275,7 +276,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::With => Generator::with_sql,
         Kind::WithinGroup => Generator::withingroup_sql,
         Kind::ListStage => crate::generators::snowflake::liststage_sql,
-        Kind::Get | Kind::Put => crate::generators::snowflake::get_put_sql,
         Kind::JSONCast => Generator::cast_entry,
         Kind::Booland | Kind::Boolor => Generator::boolean_function_sql,
         Kind::All => Generator::all_sql,
