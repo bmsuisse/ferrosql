@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="535" height="128" viewBox="0 0 535 128" role="img" aria-label="ferrosql">
+  <title>ferrosql</title>
+  <!-- mark: an iron hex nut around a database -->
+  <path fill="#b4471c" stroke="#b4471c" stroke-width="8" stroke-linejoin="round" d="M60 8 108.5 36V92L60 120 11.5 92V36Z"/>
+  <g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="60" cy="42" rx="24" ry="9"/>
+    <path d="M36 42V86C36 91 46.7 95 60 95S84 91 84 86V42M36 64C36 69 46.7 73 60 73S84 69 84 64"/>
+  </g>
+  <g fill="none" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(140 0)" stroke="#b4471c" d="M10 92V37C10 27 18 22 29 25M0 49H25"/>
+    <path transform="translate(186 0)" stroke="#b4471c" d="M0 70H44A22 22 0 1 0 37.6 85.6"/>
+    <path transform="translate(249 0)" stroke="#b4471c" d="M0 92V48M0 66C1 53 11 46 24 49"/>
+    <path transform="translate(292 0)" stroke="#b4471c" d="M0 92V48M0 66C1 53 11 46 24 49"/>
+    <path transform="translate(334 0)" stroke="#b4471c" d="M22 48a22 22 0 1 0 0 44a22 22 0 1 0 0-44Z"/>
+    <path transform="translate(397 0)" stroke="#1f2328" d="M31 53C27 49 23 48 17 48C9 48 3 52 3 59C3 66 9 68 18 70C28 72 33 74 33 81C33 88 26 92 17 92C10 92 5 90 1 86"/>
+    <path transform="translate(449 0)" stroke="#1f2328" d="M22 48a22 22 0 1 0 0 44a22 22 0 1 0 0-44ZM44 48V114"/>
+    <path transform="translate(514 0)" stroke="#1f2328" d="M0 24V80C0 88 4 92 13 92"/>
+  </g>
+</svg>
