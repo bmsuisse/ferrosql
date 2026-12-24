@@ -9,27 +9,26 @@
 }
 @keyframes top { 0% { transform: translate(0px,0px) } 9% { transform: translate(0px,-4px) } 15% { transform: translate(0px,-8px) } 46% { transform: translate(0px,-4px) } 54% { transform: translate(0px,0px) } 60% { transform: translate(0px,-4px) } 65% { transform: translate(0px,0px) } 100% { transform: translate(0px,0px) } }
 @keyframes mid { 0% { transform: translate(0px,0px) } 15% { transform: translate(0px,-4px) } 50% { transform: translate(0px,0px) } 100% { transform: translate(0px,0px) } }
-@keyframes glint { 68% { opacity: 1; transform: translate(0px,8px) } 72% { opacity: 1; transform: translate(16px,4px) } 76% { opacity: 1; transform: translate(32px,0px) } 80% { opacity: 1; transform: translate(48px,4px) } 84% { opacity: 1; transform: translate(64px,8px) } 0%, 88%, 100% { opacity: 0 } }
+@keyframes glint { 68% { opacity: 1; transform: translate(0px,0px) } 72% { opacity: 1; transform: translate(16px,4px) } 76% { opacity: 1; transform: translate(32px,8px) } 80% { opacity: 1; transform: translate(48px,12px) } 84% { opacity: 1; transform: translate(64px,16px) } 0%, 88%, 100% { opacity: 0 } }
 </style>
 <defs>
-<g id="disk">
-<path fill="#A13614" d="M8 36H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/>
-<path fill="#EF520C" d="M8 36H64V64H48V60H36V56H24V52H16V48H8Z"/>
-<path fill="#C7400B" d="M64 36H120V48H112V52H104V56H92V60H80V64H64Z"/>
-<path fill="#FF892D" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V40H112V44H104V48H92V52H80V56H48V52H36V48H24V44H16V40H8Z"/>
-<path fill="#FFB653" d="M8 36H16V40H24V44H36V48H48V52H64V56H48V52H36V48H24V44H16V40H8Z"/>
+<g id="beam" transform="scale(4)">
+<path fill="#9F3516" d="M2 7H5V8H9V9H23V8H27V7H30V13H27V14H23V15H9V14H5V13H2Z"/>
+<path fill="#CE480F" d="M3 8H5V9H9V10H17V14H9V13H5V12H3Z"/>
+<path fill="#ED590F" d="M2 7H5V8H9V9H23V11H9V10H5V9H2ZM2 11H5V12H9V13H23V14H9V13H5V12H2Z"/>
+<path fill="#FF9036" d="M2 7H5V8H9V9H17V10H9V9H5V8H2ZM2 11H5V12H9V13H5V12H2Z"/>
+<path fill="#451C17" d="M15 10H23V9H27V8H29V11H27V12H23V14H16Z"/>
+<path fill="#FF801D" d="M16 9H23V10H21V13H23V15H16V13H19V10H16Z"/>
+<path fill="#FFB653" d="M16 9H23V10H16ZM19 10H20V13H19ZM16 13H19V14H16ZM21 13H23V14H21Z"/>
 </g>
-<mask id="ga" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="140"><path fill="#fff" d="M0 0H128V140H0Z"/><path fill="#000" transform="translate(0 36)" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/></mask>
-<mask id="gb" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="140"><path fill="#fff" d="M0 0H128V140H0Z"/><path fill="#000" transform="translate(0 8)" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/></mask>
 </defs>
-<g transform="translate(0 -4)">
-<g class="a"><g mask="url(#ga)"><use href="#disk" y="56"/></g></g>
-<g class="b"><g mask="url(#gb)"><use href="#disk" y="28"/></g></g>
+<g class="a"><use href="#beam" y="56"/></g>
+<g class="b"><use href="#beam" y="28"/></g>
 <g class="c">
-<use href="#disk"/>
-<path fill="#FFDA86" d="M20 32H28V28H40V24H52V20H68V24H52V28H40V32H28V36H20Z"/>
-<path class="g" fill="#FFF3CC" d="M24 32H32V36H24ZM32 28H40V32H32Z"/>
-</g>
+<path fill="#FF892D" d="M8 28H16V24H28V20H44V16H84V20H100V24H112V28H120V32H108V36H92V40H36V36H20V32H8Z"/>
+<path fill="#FFCD73" d="M16 28H28V24H44V20H60V24H44V28H28V32H16Z"/>
+<use href="#beam"/>
+<path class="g" fill="#FFF3CC" d="M28 20H36V24H28Z"/>
 </g>
 <g fill="#222931" fill-rule="evenodd">
 <path d="M148 94V52H136V40H148V28H154V22H160V16H184V28H166V34H160V40H178V52H160V94Z"/>
