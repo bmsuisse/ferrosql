@@ -756,7 +756,7 @@ fn decorrelate(
             let predicate = if value_grouped {
                 ast.create(op, [("this", other_value()), ("expression", alias.into())])
             } else {
-                let item = alias_column(ast, "_x", "")?;
+                let item = ast.column(Name::Str("_x"), [None, None, None], &[], None, true)?;
                 let body = ast.create(op, [("this", other_value()), ("expression", item.into())]);
                 let parameter = ast.to_identifier(Name::Str("_x"), None, true)?;
                 let args = [
@@ -785,7 +785,7 @@ fn decorrelate(
             }
             parent_predicate = Some(predicate);
         } else {
-            let item = alias_column(ast, "_x", "")?;
+            let item = ast.column(Name::Str("_x"), [None, None, None], &[], None, true)?;
             let predicate = ast.create(op, [("this", other_value()), ("expression", item.into())]);
             let (alias, predicate) = (sql(ast, alias)?, sql(ast, predicate)?);
             let condition = format!("ARRAY_ANY({alias}, _x -> {predicate})");
