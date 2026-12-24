@@ -1,9 +1,9 @@
 //! The type and definition methods of `sqlglot/generator.py`.
 
 use super::{Expressions, Generator, Sql};
-use crate::generators::tsql::base_sql;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
+use crate::generators::tsql::base_sql;
 use crate::not_ported;
 
 impl Generator {

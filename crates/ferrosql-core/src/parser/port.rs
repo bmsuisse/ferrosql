@@ -239,11 +239,17 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
         // py: parser.py::Parser._parse_introducer
         TokenType::INTRODUCER => |p, token| {
             let Some(literal) = p.parse_primary()? else {
-                let args = [("this", token.text.as_str().into()), ("quoted", Value::None)];
+                let args = [
+                    ("this", token.text.as_str().into()),
+                    ("quoted", Value::None),
+                ];
                 let node = p.ast.create(Kind::Identifier, args);
                 return p.finish_at(node, token, Vec::new()).map(Some);
             };
-            let args = [("this", token.text.as_str().into()), ("expression", literal.into())];
+            let args = [
+                ("this", token.text.as_str().into()),
+                ("expression", literal.into()),
+            ];
             let node = p.ast.create(Kind::Introducer, args);
             p.finish_at(node, token, Vec::new()).map(Some)
         },

@@ -17,7 +17,10 @@ hooks! { types;
 
 impl Parser {
     // py: parser.py::Parser._parse_vector_expressions
-    pub fn parse_vector_expressions_base(&mut self, mut expressions: Vec<NodeId>) -> Res<Vec<NodeId>> {
+    pub fn parse_vector_expressions_base(
+        &mut self,
+        mut expressions: Vec<NodeId>,
+    ) -> Res<Vec<NodeId>> {
         self.reach("_parse_vector_expressions");
         if let Some(first) = expressions.first().copied() {
             let name = self.ast.name(first).to_owned();
