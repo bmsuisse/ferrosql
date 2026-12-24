@@ -1,5 +1,7 @@
 # TODO
 
+Detailed plan: [docs/todo-plan.md](docs/todo-plan.md)
+
 As of 2026-12-24 (main `6db41e5`): sqlglot's tests 1898/1917, recorded cases 48836/48924, corpora 479280/480432.
 Items were checked by reading code, nothing was built. *(unverified)* = taken from older notes.
 
