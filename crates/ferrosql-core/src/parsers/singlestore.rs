@@ -1,18 +1,37 @@
-//! Port of `sqlglot/parsers/singlestore.py`. `_parse_vector_expressions` is not ported.
+//! Port of `sqlglot/parsers/singlestore.py`.
 
 use super::mysql::{self, ShowArgs, show, show_of};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
-use crate::parser::{Parser, Res};
+use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::TokenType;
 
 pub const PORT: ParserPort = ParserPort {
+    ported: &["_parse_vector_expressions"],
+    hooks,
     parser,
     function,
     column_operator,
     ..ParserPort::NONE
 };
+
+fn hooks(hooks: &mut ParserHooks) {
+    hooks.types.parse_vector_expressions = parse_vector_expressions;
+}
+
+// py: parsers/singlestore.py::SingleStoreParser._parse_vector_expressions
+fn parse_vector_expressions(p: &mut Parser, expressions: Vec<NodeId>) -> Res<Vec<NodeId>> {
+    let &[size, element] = expressions.as_slice() else {
+        return Ok(expressions);
+    };
+    let mut name = p.ast.name(element).to_uppercase();
+    let aliases = p.dialect.vector_type_aliases.unwrap_or_default();
+    if let Some((_, alias)) = aliases.iter().find(|(key, _)| *key == name) {
+        name = (*alias).to_owned();
+    }
+    Ok(vec![p.data_type_from_str(&name, false)?, size])
+}
 
 // py: parsers/singlestore.py::SingleStoreParser.UNARY_PARSERS
 // py: parsers/singlestore.py::SingleStoreParser.FUNCTION_PARSERS

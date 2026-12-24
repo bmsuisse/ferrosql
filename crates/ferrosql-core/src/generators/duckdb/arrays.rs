@@ -398,12 +398,7 @@ pub(super) fn within_group(g: &mut Generator, id: NodeId) -> Sql {
         let ordered = g.ast.create(Kind::Order, args);
         g.ast.set(func, "this", ordered);
         let sql = g.function_fallback_sql(func)?;
-        if g.dialect.array_agg_includes_nulls == Some(true) && g.flag(func, "nulls_excluded") {
-            return Err(not_ported(
-                "generator.py::Generator._add_arrayagg_null_filter",
-            ));
-        }
-        return Ok(sql);
+        return g.add_arrayagg_null_filter(sql, func, Some(original));
     }
     let expression = g.sql_key(id, "expression")?;
     if g.ast.is_any(func, &[Kind::PercentileCont, Kind::PercentileDisc])
