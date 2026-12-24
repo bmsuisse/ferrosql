@@ -22,6 +22,7 @@ hooks! { functions;
     parse_lambda_arg => parse_lambda_arg_base() -> Res;
     parse_case => parse_case_base() -> Res;
     parse_if => parse_if_base() -> Res;
+    parse_convert => parse_convert_base(strict: bool, safe: Option<bool>) -> Res;
     parse_cast => parse_cast_base(strict: bool, safe: Option<bool>) -> Res;
     parse_window => parse_window_base(this: Option<NodeId>, alias: bool) -> Res;
     to_prop_eq => to_prop_eq_base(expression: NodeId, index: usize) -> Res<NodeId>;
@@ -190,7 +191,7 @@ impl Parser {
             }
 
             let node = if let Some(builder) = known {
-                let count = args.len();
+                let count = crate::parsers::tsql::builder_arg_count(self, &upper, &args);
                 let func = match builder {
                     Builder::FromArgList(kind) => {
                         let args = args.into_iter().map(Value::Node).collect();
@@ -1073,7 +1074,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_convert
-    pub(super) fn parse_convert(&mut self, strict: bool, safe: Option<bool>) -> Res {
+    pub fn parse_convert_base(&mut self, strict: bool, safe: Option<bool>) -> Res {
         self.reach("_parse_convert");
         let this = self.parse_bitwise()?;
         let to = if self.match_(TokenType::USING) {

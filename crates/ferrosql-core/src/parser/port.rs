@@ -43,6 +43,8 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 fn statement(token: TokenType) -> Option<ParseFn> {
     Some(match token {
         TokenType::ALTER => |p| p.parse_alter(),
+        TokenType::BEGIN => |p| p.parse_transaction(),
+        TokenType::COMMIT | TokenType::ROLLBACK => |p| p.parse_commit_or_rollback(),
         TokenType::CREATE => |p| p.parse_create(),
         TokenType::DELETE => |p| p.parse_delete(None),
         TokenType::DROP => |p| p.parse_drop(false, None),
@@ -702,7 +704,7 @@ fn sort_array(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 }
 
 // py: parser.py::build_extract_json_with_path
-fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> {
+pub(crate) fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> {
     let path = p.to_json_path(args.get(1).copied())?;
     let node = p.ast.create(
         kind,

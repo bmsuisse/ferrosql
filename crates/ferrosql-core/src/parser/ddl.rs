@@ -11,6 +11,13 @@ use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
     parse_create => parse_create_base() -> Res;
+    parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
+    parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
+    parse_unique => parse_unique_base() -> Res<NodeId>;
+    parse_primary_key_part => parse_primary_key_part_base() -> Res;
+    parse_returns => parse_returns_base() -> Res<NodeId>;
+    parse_transaction => parse_transaction_base() -> Res;
+    parse_commit_or_rollback => parse_commit_or_rollback_base() -> Res;
     parse_drop => parse_drop_base(exists: bool, kind: Option<String>) -> Res;
     parse_alter => parse_alter_base() -> Res;
     parse_property => parse_property_base() -> Res<Vec<NodeId>>;
@@ -758,6 +765,56 @@ impl Parser {
         }
         self.raise_error(&format!("No closing {} found", tags.concat()))?;
         Ok(None)
+    }
+
+    // py: parser.py::Parser._parse_transaction
+    pub fn parse_transaction_base(&mut self) -> Res {
+        self.reach("_parse_transaction");
+        let mut this = Value::None;
+        if self.match_texts(&["DEFERRED", "IMMEDIATE", "EXCLUSIVE"]) {
+            this = self.prev_text().into();
+        }
+        self.match_texts(&["TRANSACTION", "WORK"]);
+        let mut modes = Vec::new();
+        loop {
+            let mut mode = Vec::new();
+            while self.match_(TokenType::VAR) || self.match_(TokenType::NOT) {
+                mode.push(self.prev_text());
+            }
+            if !mode.is_empty() {
+                modes.push(Value::from(mode.join(" ")));
+            }
+            if !self.match_(TokenType::COMMA) {
+                break;
+            }
+        }
+        self.expression(
+            Kind::Transaction,
+            [("this", this), ("modes", Value::List(modes))],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_commit_or_rollback
+    pub fn parse_commit_or_rollback_base(&mut self) -> Res {
+        self.reach("_parse_commit_or_rollback");
+        let mut chain = Value::None;
+        let mut savepoint = None;
+        let is_rollback = self.prev_type() == TokenType::ROLLBACK;
+        self.match_texts(&["TRANSACTION", "WORK"]);
+        if self.match_text_seq(&["TO"]) {
+            self.match_text_seq(&["SAVEPOINT"]);
+            savepoint = self.parse_id_var_default()?;
+        }
+        if self.match_(TokenType::AND) {
+            chain = (!self.match_text_seq(&["NO"])).into();
+            self.match_text_seq(&["CHAIN"]);
+        }
+        let node = match is_rollback {
+            true => self.expression(Kind::Rollback, [("savepoint", savepoint.into())]),
+            false => self.expression(Kind::Commit, [("chain", chain)]),
+        };
+        node.map(Some)
     }
 
     // py: parser.py::Parser._parse_block
@@ -1885,7 +1942,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_returns
-    fn parse_returns(&mut self) -> Res<NodeId> {
+    pub fn parse_returns_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_returns");
         let mut null = Value::None;
         let is_table = self.match_(TokenType::TABLE);
@@ -2678,7 +2735,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_unique
-    fn parse_unique(&mut self) -> Res<NodeId> {
+    pub fn parse_unique_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_unique");
         self.match_texts(&["KEY", "INDEX"]);
         let nulls = Value::Bool(self.match_text_seq(&["NULLS", "NOT", "DISTINCT"]));
@@ -2819,7 +2876,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_primary_key_part
-    fn parse_primary_key_part(&mut self) -> Res {
+    pub fn parse_primary_key_part_base(&mut self) -> Res {
         self.reach("_parse_primary_key_part");
         self.parse_field(false, None, false)
     }
@@ -3173,7 +3230,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_alter_table_alter
-    fn parse_alter_table_alter(&mut self) -> Res {
+    pub fn parse_alter_table_alter_base(&mut self) -> Res {
         self.reach("_parse_alter_table_alter");
         let name = self.curr_upper();
         let entry = self
@@ -3356,7 +3413,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_alter_table_set
-    fn parse_alter_table_set(&mut self) -> Res<NodeId> {
+    pub fn parse_alter_table_set_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_alter_table_set");
         let alter = self.expression(Kind::AlterSet, [])?;
         let (name, value): (&str, Value) = if self.peek(TokenType::L_PAREN)

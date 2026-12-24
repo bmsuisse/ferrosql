@@ -13,6 +13,8 @@ use crate::tokens::TokenType;
 
 hooks! { query;
     parse_lateral => parse_lateral_base() -> Res;
+    parse_partition => parse_partition_base() -> Res;
+    parse_into_clause => parse_into_clause_base() -> Res;
     parse_from => parse_from_base(joins: bool, skip_from_token: bool, consume_pipe: bool) -> Res;
     parse_join_parts => parse_join_parts_base() -> (Option<crate::tokens::Token>, Option<crate::tokens::Token>, Option<crate::tokens::Token>);
     parse_join => parse_join_base(skip_join_token: bool, parse_bracket: bool, alias_tokens: Option<TokenSet>) -> Res;
@@ -208,7 +210,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_into
-    pub fn parse_into_clause(&mut self) -> Res {
+    pub fn parse_into_clause_base(&mut self) -> Res {
         self.reach("_parse_into");
         if !self.match_(TokenType::INTO) {
             return Ok(None);
@@ -1318,7 +1320,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_partition
-    pub fn parse_partition(&mut self) -> Res {
+    pub fn parse_partition_base(&mut self) -> Res {
         self.reach("_parse_partition");
         let flags = self.flags;
         if !self.match_texts(flags.partition_keywords) {
