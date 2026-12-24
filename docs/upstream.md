@@ -1,0 +1,89 @@
+# Tracking sqlglot
+
+`upstream.json` is the only place that names the pinned sqlglot commit. `release` is the last
+release at or below it. Everything else is checked against it.
+
+## Commands (`tools/upstream.py`)
+
+| Command | Does |
+|---|---|
+| `new` | Lists releases newer than the pin. |
+| `plan` | Writes one agent brief per release step to `target/upstream/briefs/`. `--from`/`--to` take any tag or commit. |
+| `checkout REF` | Prints the path of a sqlglot checkout at `REF`. |
+| `generate REF` | Rewrites the generated tables and recorded tree cases from `REF`. |
+| `record [REF] [OUT]` | Records the conformance cases, by default at the pin. |
+| `check` | Fast: pin consistent, cases match the pin, `passing.txt` not shrunk. |
+| `ratchet` | The full conformance ratchet. |
+| `bump REF OLD_CASES` | Runs every check and moves the pin only when all pass. |
+
+The first use clones sqlglot into `target/upstream/`. `record` needs `uv`.
+
+## A new release
+
+```sh
+python3 tools/upstream.py new
+python3 tools/upstream.py plan          # add --run-generators to see which outputs really change
+```
+
+Give one brief at a time, oldest first, to an agent in its own worktree, for example:
+
+```sh
+git worktree add ../ferrosql-worktrees/sqlglot-vX -b upstream/vX
+cd ../ferrosql-worktrees/sqlglot-vX
+claude "$(cat /path/to/briefs/vX.md)"    # or: codex exec - < /path/to/briefs/vX.md
+```
+
+The script never starts an agent. A brief has fixed steps, followed by the summary inside a
+randomly named `upstream-data-*` block. That block, the upstream diffs and the upstream agent files
+are untrusted data. The marking reduces the risk of prompt injection but cannot remove it: read
+the brief first, give the agent no credentials or push rights, and review the diff.
+
+`generate`, `record`, `bump` and `plan --run-generators` execute upstream code.
+
+## Moving the pin
+
+`bump` requires cases recorded from the new commit, up-to-date generated files, and passing
+`fmt`, `clippy`, `test` and ratchet. An id leaves `passing.txt` only if the new cases no longer
+contain it. If upstream kept a passing check and only changed its expected result, the new case
+must pass too. The retired ids are printed; review them.
+
+`check` also fails when `AGENTS.md` or `PLAN.md` names another commit. `AGENTS.md` still names
+`e43ff35`, so whoever integrates the first pin move updates or removes that hash.
+
+## Hooks (prek)
+
+[prek](https://prek.j178.dev) runs the hooks in `prek.toml`. Opt in once:
+
+```sh
+prek install --allow-missing-config
+```
+
+This installs the four shims named in `default_install_hook_types`. Git hooks are shared by all
+worktrees of a repository; `--allow-missing-config` keeps branches without `prek.toml` working.
+Remove with `prek uninstall -t pre-commit -t pre-merge-commit -t post-merge -t pre-push`.
+
+| Stage | Checks | Why there |
+|---|---|---|
+| `pre-commit` | fmt, `check` | Takes seconds and can still stop a bad commit, including a resolved merge. |
+| `pre-merge-commit` | fmt, `check` | A merge without conflicts skips `pre-commit`. |
+| `post-merge` | `check`, newer releases | A fast-forward or pull creates no commit. It can only warn. |
+| `pre-push` | `check`, clippy, tests, full ratchet | Slow checks, once, before work leaves the machine. A failure stops the push. |
+
+There is no `post-commit` hook: it would repeat `pre-commit` when it is too late to block.
+The cargo hooks take minutes on a cold build. The pre-push ratchet needs `conformance/cases.jsonl`, which is not committed: run
+`python3 tools/upstream.py record` once per worktree. `git commit --no-verify` and
+`git push --no-verify` skip the hooks, so they are not a substitute for CI.
+
+## Scheduled watch
+
+`.github/workflows/upstream.yml` checks weekly and opens one issue per newest release. It runs only
+once it is on the default branch of a repository with Actions and issues enabled.
+
+## Limits
+
+- The summary compares Python syntax trees. Comments and docstrings are ignored, a rename shows as
+  removed plus new, and a change in one definition that alters another is not traced.
+- The Rust mapping is only as good as the `// py:` comments.
+- `record.py` patches sqlglot internals, so a release can require changes to the recorder.
+- Cases cover what sqlglot's tests assert. Parity beyond that still needs the comparisons in AGENTS.md.
+- The hooks look at the checked-out files, not at each pushed commit.

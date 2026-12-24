@@ -5,10 +5,10 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 ## Goal and fixed decisions
 - All of sqlglot's tests pass. Core is pure Rust; PyO3 bindings ship for Python users.
 - Mechanical translation goes to Codex CLI on `gpt-6-luna`, one piece at a time.
-- Pin: sqlglot `e43ff35` (just after v30.41.0).
+- Pin: the sqlglot commit in `upstream.json`; moving it is described in `docs/upstream.md`.
 
 ## Current direction: port sqlglot (2026-12-24, replaces everything below where it differs)
-Goal: 100% parity with sqlglot e43ff35 through PyO3, and 100% test coverage.
+Goal: 100% parity with the pinned sqlglot through PyO3, and 100% test coverage.
 - Parity: the Python package is a drop-in for sqlglot. Its whole public API, its own tests unchanged, and
   user subclasses of Dialect, Parser and Generator, which Rust calls back into.
 - Coverage: all of sqlglot's tests run, and every ported line is executed by a test (measured with
