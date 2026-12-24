@@ -1,0 +1,274 @@
+"""ferrosql_core against the real sqlglot, run by tools/test_core_python.sh.
+
+Every expected value comes from sqlglot at run time. A `NotImplementedError` marks Python
+that has no port yet; anything else must be identical, errors included.
+"""
+
+import json
+import os
+import random
+import unittest
+from pathlib import Path
+
+import ferrosql_core as port
+import sqlglot
+from sqlglot import exp
+
+ROOT = Path(__file__).resolve().parents[3]
+
+SQL = [
+    "SELECT 1",
+    "SELECT a, b AS c, t.d, db.t.e FROM t",
+    "SELECT * FROM a JOIN b ON a.x = b.x LEFT JOIN c USING (y, z)",
+    "SELECT * FROM a, b CROSS JOIN c NATURAL JOIN d",
+    "left join x",
+    "SELECT * FROM (SELECT 1) AS s",
+    "WITH a AS (SELECT 1), b(x) AS (SELECT 2) SELECT * FROM a UNION ALL SELECT * FROM b",
+    "SELECT 1 UNION SELECT 2 INTERSECT SELECT 3 ORDER BY 1 LIMIT 2 OFFSET 1",
+    "SELECT a FROM t WHERE a > 1 AND b < 2 OR NOT c GROUP BY a HAVING SUM(b) > 1",
+    "SELECT a FROM t GROUP BY GROUPING SETS ((a, b), a), ROLLUP (c), CUBE (d)",
+    "SELECT a FROM t ORDER BY a DESC NULLS LAST, b ASC LIMIT 10",
+    "SELECT CAST(a AS INT), TRY_CAST(b AS DECIMAL(10, 2)), CAST(c AS VARCHAR(MAX))",
+    "SELECT CAST(x AS STRUCT<a INT, b ARRAY<TEXT>>), CAST(y AS TIMESTAMP WITH TIME ZONE)",
+    "SELECT CASE a WHEN 1 THEN 'x' ELSE 'y' END, IF(a, 1, 2)",
+    "SELECT a BETWEEN 1 AND 2, b IN (1, 2), c LIKE 'x%' ESCAPE '!', d IS NOT NULL",
+    "SELECT -1, +2, ~3, 1 + 2 * 3 - 4 / 5 % 6, 'a' || 'b', 1 & 2 | 3 ^ 4",
+    "SELECT COUNT(*), COUNT(DISTINCT a), SUM(b) OVER (PARTITION BY c ORDER BY d)",
+    "SELECT AVG(a) OVER (ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t",
+    "SELECT EXTRACT(YEAR FROM d), TRIM(LEADING 'x' FROM y), SUBSTRING(z FROM 1 FOR 2)",
+    "SELECT INTERVAL '1' DAY, INTERVAL '2 weeks', CURRENT_DATE, CURRENT_TIMESTAMP",
+    'SELECT "Quoted", `x`, [1, 2], x[1], a.b.c, f(x) AS "Y"',
+    "SELECT /* c1 */ a, -- c2\n b FROM t /* c3 */",
+    "SELECT my_func(a, b), a -> b, x::INT FROM t",
+    "SELECT * FROM UNNEST([1, 2]) AS u(x), LATERAL (SELECT 1) AS l",
+    "SELECT * FROM t TABLESAMPLE (10 PERCENT) FOR UPDATE",
+    "SELECT EXISTS (SELECT 1), x = ANY (SELECT y FROM z), :name, ?, @p",
+    "SELECT X'0A', B'01', N'x', 'it''s'",
+    "VALUES (1, 'a'), (2, 'b')",
+    "SELECT COALESCE(a, b), CONCAT(a, b), GREATEST(1, 2), LOG(2, x), LOWER(HEX(y))",
+    "SELECT COUNTD(a), STRPOS(a, b)",
+    "SELECT",
+    "SELECT (1",
+    "SELECT 'abc",
+    "SELECT a FROM t WHERE",
+    "SELECT CAST(a AS)",
+]
+
+# The dialects whose classes are ported. The others still behave like their base classes
+# wherever their own methods are missing; add each here once it is ported.
+DIALECTS = ["", "tableau"]
+
+
+def outcome(module, call):
+    """The result, or the error as sqlglot would show it."""
+    try:
+        return ("ok", call(module))
+    except NotImplementedError:
+        raise
+    except Exception as error:  # noqa: BLE001 - every error must match
+        return (type(error).__name__, str(error), getattr(error, "errors", None))
+
+
+class Compare(unittest.TestCase):
+    def check(self, call, context):
+        """False when the port lacks the code."""
+        try:
+            got = outcome(port, call)
+        except NotImplementedError:
+            return False
+        self.assertEqual(got, outcome(sqlglot, call), context)
+        return True
+
+    def test_transpile(self):
+        compared = 0
+        for sql in SQL:
+            for read in DIALECTS:
+                for write in DIALECTS:
+                    for options in ({}, {"pretty": True}, {"identify": True}):
+                        compared += self.check(
+                            lambda m: m.transpile(sql, read=read, write=write, **options),
+                            (sql, read, write, options),
+                        )
+        self.assertGreater(compared, len(SQL) * 6)
+
+    def test_trees(self):
+        compared = 0
+        for sql in SQL:
+            for read in DIALECTS:
+                compared += self.check(
+                    lambda m: repr(m.parse_one(sql, read=read)), (sql, read)
+                )
+        self.assertGreater(compared, len(SQL))
+
+    def test_error_levels(self):
+        for sql in SQL[-5:] + ["SELECT CASE END", "SELECT 1 FROM t WHERE ) ("]:
+            for level in ("IGNORE", "RAISE", "IMMEDIATE"):
+                self.check(
+                    lambda m: m.transpile(sql, error_level=m.ErrorLevel[level]),
+                    (sql, level),
+                )
+
+    def test_random_expressions(self):
+        chance = random.Random(0)
+        atoms = ["a", "t.b", "1", "1.5", "'x'", "NULL", "TRUE", "COUNT(*)", "f()"]
+        binary = ["+", "-", "*", "/", "%", "=", "<>", "<", ">=", "AND", "OR", "||", "IS", "LIKE"]
+
+        def expression(depth):
+            if depth > 3 or chance.random() < 0.4:
+                return chance.choice(atoms)
+            return chance.choice(
+                [
+                    lambda: f"{expression(depth + 1)} {chance.choice(binary)} {expression(depth + 1)}",
+                    lambda: f"({expression(depth + 1)})",
+                    lambda: f"NOT {expression(depth + 1)}",
+                    # a space: `--` starts a comment
+                    lambda: f"- {expression(depth + 1)}",
+                    lambda: f"CAST({expression(depth + 1)} AS TEXT)",
+                    lambda: f"CASE WHEN {expression(depth + 1)} THEN {expression(depth + 1)} END",
+                    lambda: f"{expression(depth + 1)} IN ({expression(depth + 1)}, 2)",
+                    lambda: f"g({expression(depth + 1)}, {expression(depth + 1)}) /* c */",
+                ]
+            )()
+
+        compared = 0
+        for _ in range(1500):
+            sql = f"SELECT {expression(0)}, {expression(0)} FROM t WHERE {expression(0)}"
+            compared += self.check(lambda m: m.transpile(sql, pretty=True), sql)
+            compared += self.check(lambda m: m.transpile(sql), sql)
+        self.assertGreater(compared, 1500)
+
+    def test_recorded_base_cases(self):
+        """Every recorded case of the base dialect that is ported."""
+        cases = ROOT / "conformance" / "cases.jsonl"
+        if not cases.exists():
+            self.skipTest("conformance/cases.jsonl is not there")
+        compared = 0
+        for line in cases.read_text(encoding="utf-8").splitlines():
+            case = json.loads(line)
+            if case["op"] not in ("validate_identity", "validate_all", "transpile"):
+                continue
+            if case["read"] or case["write"] or case.get("env"):
+                continue
+            expect = case["expect"]
+            if "sql" not in expect or "logs" in expect or "warning" in expect:
+                continue
+            options = {k: v for k, v in case["opts"].items() if k == "pretty"}
+            if set(case["opts"]) - {"pretty", "direction", "unsupported_level"}:
+                continue
+            try:
+                got = port.transpile(case["input"], **options)
+            except NotImplementedError:
+                continue
+            want = expect["sql"]
+            self.assertEqual(got, want if isinstance(want, list) else [want], case["id"])
+            compared += 1
+        self.assertGreater(compared, 700)
+
+
+def howmany(self, expression):
+    this = expression.this
+    if this is not None and this.key == "distinct":
+        return self.func("HOWMANY_DISTINCT", *this.expressions)
+    return f"HOWMANY({self.sql(this)})"
+
+
+def real_builder(args):
+    return exp.Count(this=args[0])
+
+
+def port_builder(args):
+    return port.Expression.build("Count", this=args[0])
+
+
+class RealDialect(sqlglot.Dialect):
+    class Parser(sqlglot.parser.Parser):
+        FUNCTIONS = {**sqlglot.parser.Parser.FUNCTIONS, "HOWMANY": real_builder}
+
+    class Generator(sqlglot.generator.Generator):
+        count_sql = howmany
+
+
+class PortDialect(port.Dialect):
+    class Parser(port.Parser):
+        FUNCTIONS = {"HOWMANY": port_builder}
+
+    class Generator(port.Generator):
+        count_sql = howmany
+
+
+class Overrides(unittest.TestCase):
+    INPUTS = [
+        "SELECT COUNT(x) FROM t",
+        "SELECT HOWMANY(x), HOWMANY(a + 1) FROM t",
+        "SELECT COUNT(DISTINCT a, b), COUNT(COUNT(y)) FROM t",
+        "SELECT howmany(x) OVER (PARTITION BY y) FROM t",
+    ]
+
+    def test_method_and_function(self):
+        for sql in self.INPUTS:
+            want = sqlglot.transpile(sql, read=RealDialect, write=RealDialect)
+            self.assertEqual(port.transpile(sql, read=PortDialect, write=PortDialect), want)
+            self.assertEqual(
+                repr(port.parse_one(sql, read=PortDialect)),
+                repr(sqlglot.parse_one(sql, read=RealDialect)),
+            )
+
+    def test_without_the_override_nothing_changes(self):
+        sql = "SELECT HOWMANY(x), COUNT(y) FROM t"
+        self.assertEqual(port.transpile(sql), sqlglot.transpile(sql))
+
+    def test_transforms(self):
+        class Shout(port.Dialect):
+            class Generator(port.Generator):
+                TRANSFORMS = {"Column": lambda self, e: self.sql(e.this).upper()}
+
+                def select_sql(self, expression):
+                    # a helper of the subclass is reachable
+                    return "SELECT " + self.listed(expression.expressions)
+
+                def listed(self, expressions):
+                    return self.expressions(expressions)
+
+        self.assertEqual(port.transpile("SELECT a, t.b FROM t", write=Shout), ["SELECT A, B"])
+
+    def test_the_python_error_surfaces(self):
+        class Broken(port.Dialect):
+            class Generator(port.Generator):
+                def column_sql(self, expression):
+                    raise KeyError("boom")
+
+        class BrokenParser(port.Dialect):
+            class Parser(port.Parser):
+                FUNCTIONS = {"F": lambda args: 1 / 0}
+
+        with self.assertRaises(KeyError):
+            port.transpile("SELECT a", write=Broken)
+        with self.assertRaises(ZeroDivisionError):
+            port.transpile("SELECT F(1)", read=BrokenParser)
+
+    def test_errors_of_the_glue(self):
+        with self.assertRaises(ValueError):
+            port.transpile("SELECT 1", read="nope")
+        with self.assertRaises(ValueError):
+            port.transpile("SELECT 1", error_level="LOUD")
+        with self.assertRaises(ValueError):
+            port.Expression.build("Nope")
+        with self.assertRaises(ValueError):
+            port.Expression.build("Count", nope=1)
+        with self.assertRaises(RuntimeError):
+            port.Generator().sql("x") if False else port.Generator().func("F")
+
+    def test_nodes(self):
+        node = port.parse_one("SELECT f(a, 1) AS b FROM t")
+        self.assertEqual(node.key, "select")
+        alias = node.expressions[0]
+        self.assertEqual(alias.this.arg("this"), "f")
+        self.assertIsNone(alias.expression)
+        built = port.Expression.build(
+            "Anonymous", this="g", expressions=[alias.this.expressions[0], 2, True, None]
+        )
+        self.assertEqual(built.expressions[1], 2)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[os.path.basename(__file__), "-v"])

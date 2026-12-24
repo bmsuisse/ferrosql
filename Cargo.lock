@@ -101,6 +101,15 @@ name = "ferrosql-core"
 version = "0.0.1"
 
 [[package]]
+name = "ferrosql-core-python"
+version = "0.0.1"
+dependencies = [
+ "ferrosql-core",
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "ferrosql-engine"
 version = "0.0.1"
 dependencies = [
