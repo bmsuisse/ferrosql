@@ -1296,6 +1296,11 @@ pub(super) fn rewrite(
                                 _ => return Ok(Expression::Function(f)),
                             };
                             let data_arg = f.args.into_iter().nth(1).unwrap();
+                            if matches!(source, DialectType::TSQL | DialectType::Fabric) {
+                                if let Some(digest) = tsql_digest(&algo, &data_arg, target) {
+                                    return Ok(digest);
+                                }
+                            }
                             match algo.as_str() {
                                 "SHA1" => {
                                     let name = match target {
@@ -5557,24 +5562,6 @@ pub(super) fn rewrite(
                                 },
                                 DialectType::Spark | DialectType::Databricks => {
                                     let unit = Expression::Identifier(Identifier::new(&unit_str));
-                                    // py: parsers/tsql.py::_build_date_delta (TimeStrToTime)
-                                    let (arg1, arg2) = if matches!(
-                                        source,
-                                        DialectType::TSQL | DialectType::Fabric
-                                    ) {
-                                        let timestamp = |arg| {
-                                            super::operators::cast_expr(
-                                                arg,
-                                                DataType::Timestamp {
-                                                    precision: None,
-                                                    timezone: false,
-                                                },
-                                            )
-                                        };
-                                        (timestamp(arg1), timestamp(arg2))
-                                    } else {
-                                        (arg1, arg2)
-                                    };
                                     Ok(Expression::Function(Box::new(Function::new(
                                         "DATEDIFF".to_string(),
                                         vec![unit, arg1, arg2],
@@ -5852,6 +5839,8 @@ pub(super) fn rewrite(
                                         DialectType::Spark
                                             | DialectType::Databricks
                                             | DialectType::Hive
+                                            | DialectType::TSQL
+                                            | DialectType::Fabric
                                     ) {
                                         Expression::Cast(Box::new(Cast {
                                             this: arg2,
@@ -18632,4 +18621,24 @@ fn spark_date_add_name(unit: &str) -> &'static str {
         "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND" | "MICROSECOND" => "TIMESTAMPADD",
         _ => "DATE_ADD",
     }
+}
+
+/// sqlglot reads SHA-family `HASHBYTES` as binary digests.
+// py: parsers/tsql.py::_build_hashbytes
+fn tsql_digest(algorithm: &str, data: &Expression, target: DialectType) -> Option<Expression> {
+    let call = |name: &str, args| Expression::Function(Box::new(Function::new(name, args)));
+    let one = |name| call(name, vec![data.clone()]);
+    let sha2 = |bits| call("SHA2", vec![data.clone(), Expression::number(bits)]);
+    let unhex = |hex| call("UNHEX", vec![hex]);
+    Some(match (algorithm, target) {
+        ("SHA" | "SHA1", DialectType::Spark | DialectType::Databricks) => unhex(one("SHA")),
+        ("SHA" | "SHA1", DialectType::DuckDB) => unhex(one("SHA1")),
+        ("SHA" | "SHA1", DialectType::Snowflake) => one("SHA1_BINARY"),
+        ("SHA2_256", DialectType::Spark | DialectType::Databricks) => unhex(sha2(256)),
+        ("SHA2_512", DialectType::Spark | DialectType::Databricks) => unhex(sha2(512)),
+        ("SHA2_256", DialectType::DuckDB) => unhex(one("SHA256")),
+        ("SHA2_256", DialectType::ClickHouse) => one("SHA256"),
+        ("SHA2_512", DialectType::ClickHouse) => one("SHA512"),
+        _ => return None,
+    })
 }

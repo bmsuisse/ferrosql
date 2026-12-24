@@ -3316,9 +3316,15 @@ impl Parser {
                 depth -= 1;
             }
             if depth > 0 {
-                if tok.token_type == TokenType::String {
+                if matches!(
+                    tok.token_type,
+                    TokenType::String | TokenType::NationalString
+                ) {
                     if content.len() > 7 && !content.ends_with('(') && !content.ends_with(' ') {
                         content.push(' ');
+                    }
+                    if tok.token_type == TokenType::NationalString {
+                        content.push('N');
                     }
                     content.push('\'');
                     content.push_str(&tok.text.replace('\'', "''"));
@@ -10946,6 +10952,31 @@ impl Parser {
             }))));
         }
 
+        if self.match_identifier("XMLDATA") {
+            return Ok(Some(Expression::QueryOption(Box::new(QueryOption {
+                this: Box::new(Expression::Var(Box::new(Var {
+                    this: "XMLDATA".to_string(),
+                }))),
+                expression: None,
+            }))));
+        }
+
+        if self.match_identifier("XMLSCHEMA") {
+            let expression = if self.match_token(TokenType::LParen) {
+                let expr = self.parse_string()?;
+                self.expect(TokenType::RParen)?;
+                expr
+            } else {
+                None
+            };
+            return Ok(Some(Expression::QueryOption(Box::new(QueryOption {
+                this: Box::new(Expression::Var(Box::new(Var {
+                    this: "XMLSCHEMA".to_string(),
+                }))),
+                expression: expression.map(Box::new),
+            }))));
+        }
+
         if self.match_identifier("RAW") {
             let expression = if self.match_token(TokenType::LParen) {
                 let expr = self.parse_string()?;
@@ -14104,7 +14135,17 @@ impl Parser {
             None
         };
 
+        let option = if matches!(
+            self.config.dialect,
+            Some(crate::dialects::DialectType::TSQL | crate::dialects::DialectType::Fabric)
+        ) {
+            self.parse_select_option_clause()
+        } else {
+            None
+        };
+
         Ok(Expression::Update(Box::new(Update {
+            option,
             assignments,
             on_cluster,
             table,
@@ -30661,6 +30702,19 @@ impl Parser {
             } else {
                 None
             };
+
+            if mode.is_none()
+                && matches!(
+                    self.config.dialect,
+                    Some(crate::dialects::DialectType::TSQL | crate::dialects::DialectType::Fabric)
+                )
+                && ["OUT", "OUTPUT", "READONLY"]
+                    .iter()
+                    .any(|text| self.peek_text().eq_ignore_ascii_case(text))
+            {
+                // A mode text without a mode marks the trailing form.
+                mode_text = Some(self.advance_text()?);
+            }
 
             params.push(FunctionParameter {
                 name,

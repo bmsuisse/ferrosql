@@ -949,6 +949,7 @@ pub fn insert_into(table_name: &str) -> InsertBuilder {
 pub fn update(table_name: &str) -> UpdateBuilder {
     UpdateBuilder {
         update: Update {
+            option: None,
             assignments: Vec::new(),
             on_cluster: None,
             table: builder_table_ref(table_name),

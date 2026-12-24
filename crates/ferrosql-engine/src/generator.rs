@@ -3888,6 +3888,52 @@ impl Generator {
             }
 
             // DDL statements
+            Expression::CreateTable(ct) if ct.if_not_exists && self.is_tsql() => {
+                let mut table = ct.clone();
+                table.if_not_exists = false;
+                let name = &ct.name;
+                let filters: Vec<String> = [
+                    ("TABLE_NAME", Some(&name.name)),
+                    ("TABLE_SCHEMA", name.schema.as_ref()),
+                    ("TABLE_CATALOG", name.catalog.as_ref()),
+                ]
+                .into_iter()
+                .filter_map(|(column, part)| {
+                    part.map(|part| format!("{column} = '{}'", part.name.replace('\'', "''")))
+                })
+                .collect();
+                let condition = format!(
+                    "SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE {}",
+                    filters.join(" AND ")
+                );
+                self.generate_tsql_if_not_exists(&condition, &Expression::CreateTable(table))
+            }
+            Expression::CreateSchema(cs) if cs.if_not_exists && self.is_tsql() => {
+                let mut schema = cs.clone();
+                schema.if_not_exists = false;
+                let name: Vec<&str> = cs.name.iter().map(|part| part.name.as_str()).collect();
+                let condition = format!(
+                    "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{}'",
+                    name.join(".").replace('\'', "''")
+                );
+                self.generate_tsql_if_not_exists(&condition, &Expression::CreateSchema(schema))
+            }
+            Expression::CreateIndex(ci) if ci.if_not_exists && self.is_tsql() => {
+                let mut index = ci.clone();
+                index.if_not_exists = false;
+                let table: Vec<&str> = [&ci.table.catalog, &ci.table.schema]
+                    .into_iter()
+                    .flatten()
+                    .chain([&ci.table.name])
+                    .map(|part| part.name.as_str())
+                    .collect();
+                let condition = format!(
+                    "SELECT * FROM sys.indexes WHERE object_id = object_id('{}') AND name = '{}'",
+                    table.join(".").replace('\'', "''"),
+                    ci.name.name.replace('\'', "''")
+                );
+                self.generate_tsql_if_not_exists(&condition, &Expression::CreateIndex(index))
+            }
             Expression::CreateTable(ct) => self.generate_create_table(ct),
             Expression::DropTable(dt) => self.generate_drop_table(dt),
             Expression::Undrop(u) => self.generate_undrop(u),
@@ -6516,6 +6562,13 @@ impl Generator {
             }
         }
 
+        self.generate_query_tail(select)?;
+
+        Ok(())
+    }
+
+    /// FOR XML, FOR JSON and OPTION, which close a query.
+    fn generate_query_tail(&mut self, select: &Select) -> Result<()> {
         // FOR XML clause (T-SQL)
         if !select.for_xml.is_empty() {
             if self.config.pretty {
@@ -6587,6 +6640,57 @@ impl Generator {
             }
         }
 
+        Ok(())
+    }
+
+    /// T-SQL prints a set operation's FOR and OPTION clauses after its ORDER BY and OFFSET.
+    /// Returns `false` when there is nothing to move.
+    fn generate_tsql_set_with_tail(
+        &mut self,
+        set: &Expression,
+        right: &Expression,
+    ) -> Result<bool> {
+        let Expression::Select(last) = right else {
+            return Ok(false);
+        };
+        if !matches!(
+            self.config.dialect,
+            Some(DialectType::TSQL | DialectType::Fabric)
+        ) || (last.for_xml.is_empty() && last.for_json.is_empty() && last.option.is_none())
+        {
+            return Ok(false);
+        }
+        let mut set = set.clone();
+        let Some(last) = Self::final_set_select_mut(&mut set) else {
+            return Ok(false);
+        };
+        let mut tail = Select::new();
+        tail.for_xml = std::mem::take(&mut last.for_xml);
+        tail.for_json = std::mem::take(&mut last.for_json);
+        tail.option = last.option.take();
+        self.generate_expression(&set)?;
+        self.generate_query_tail(&tail)?;
+        Ok(true)
+    }
+
+    fn is_tsql(&self) -> bool {
+        matches!(
+            self.config.dialect,
+            Some(DialectType::TSQL | DialectType::Fabric)
+        )
+    }
+
+    /// T-SQL has no `IF NOT EXISTS` on `CREATE`, so the statement runs through `EXEC`.
+    // py: generators/tsql.py::TSQLGenerator.create_sql
+    fn generate_tsql_if_not_exists(&mut self, condition: &str, create: &Expression) -> Result<()> {
+        let written = std::mem::take(&mut self.output);
+        let result = self.generate_expression(create);
+        let statement = std::mem::replace(&mut self.output, written);
+        result?;
+        self.write(&format!(
+            "IF NOT EXISTS ({condition}) EXEC('{}')",
+            statement.replace('\'', "''")
+        ));
         Ok(())
     }
 
@@ -7842,6 +7946,7 @@ impl Generator {
 
     fn should_wrap_set_operation_modifiers(
         &self,
+        left: &Expression,
         order_by: &Option<OrderBy>,
         limit: &Option<Box<Expression>>,
         offset: &Option<Box<Expression>>,
@@ -7856,11 +7961,45 @@ impl Generator {
                 .any(|ordered| ordered.nulls_first.is_some())
         });
 
-        (has_row_limit || has_emulated_null_ordering)
+        // Set operations can only be ordered by their output columns, and OFFSET needs an order.
+        let has_unordered_offset = order_by.is_none() && offset.is_some();
+        let has_computed_order = order_by.as_ref().is_some_and(|order_by| {
+            order_by
+                .expressions
+                .iter()
+                .any(|ordered| !Self::is_set_output(left, &ordered.this))
+        });
+
+        (has_row_limit || has_emulated_null_ordering || has_unordered_offset || has_computed_order)
             && matches!(
                 self.config.dialect,
                 Some(DialectType::TSQL) | Some(DialectType::Fabric)
             )
+    }
+
+    /// Whether `ordered` is a position, a column, or one of the set operation's projections.
+    fn is_set_output(left: &Expression, ordered: &Expression) -> bool {
+        match ordered {
+            Expression::Paren(paren) => Self::is_set_output(left, &paren.this),
+            Expression::Literal(literal) => matches!(literal.as_ref(), Literal::Number(_)),
+            Expression::Column(_) | Expression::Identifier(_) | Expression::Dot(_) => true,
+            other => match left {
+                Expression::Select(select) => select.expressions.iter().any(|projection| {
+                    let mut projection = match projection {
+                        Expression::Alias(alias) => &alias.this,
+                        projection => projection,
+                    };
+                    while let Expression::Paren(paren) = projection {
+                        projection = &paren.this;
+                    }
+                    projection == other
+                }),
+                Expression::Union(set) => Self::is_set_output(&set.left, other),
+                Expression::Intersect(set) => Self::is_set_output(&set.left, other),
+                Expression::Except(set) => Self::is_set_output(&set.left, other),
+                _ => false,
+            },
+        }
     }
 
     fn generate_tsql_wrapped_set_operation(
@@ -8000,6 +8139,15 @@ impl Generator {
     }
 
     fn generate_union(&mut self, outermost: &Union) -> Result<()> {
+        if (outermost.order_by.is_some() || outermost.offset.is_some() || outermost.limit.is_some())
+            && matches!(outermost.right, Expression::Select(ref s) if !s.for_xml.is_empty() || !s.for_json.is_empty() || s.option.is_some())
+            && self.generate_tsql_set_with_tail(
+                &Expression::Union(Box::new(outermost.clone())),
+                &outermost.right,
+            )?
+        {
+            return Ok(());
+        }
         if self.config.dialect == Some(DialectType::ClickHouse)
             && matches!(outermost.right, Expression::Intersect(_))
         {
@@ -8037,6 +8185,7 @@ impl Generator {
             return self.generate_expression(&wrapped);
         }
         if self.should_wrap_set_operation_modifiers(
+            &outermost.left,
             &outermost.order_by,
             &outermost.limit,
             &outermost.offset,
@@ -8223,6 +8372,15 @@ impl Generator {
     }
 
     fn generate_intersect(&mut self, outermost: &Intersect) -> Result<()> {
+        if (outermost.order_by.is_some() || outermost.offset.is_some() || outermost.limit.is_some())
+            && matches!(outermost.right, Expression::Select(ref s) if !s.for_xml.is_empty() || !s.for_json.is_empty() || s.option.is_some())
+            && self.generate_tsql_set_with_tail(
+                &Expression::Intersect(Box::new(outermost.clone())),
+                &outermost.right,
+            )?
+        {
+            return Ok(());
+        }
         if self.config.dialect == Some(DialectType::Vertica)
             && outermost
                 .order_by
@@ -8235,6 +8393,7 @@ impl Generator {
             return self.generate_expression(&wrapped);
         }
         if self.should_wrap_set_operation_modifiers(
+            &outermost.left,
             &outermost.order_by,
             &outermost.limit,
             &outermost.offset,
@@ -8408,6 +8567,15 @@ impl Generator {
     }
 
     fn generate_except(&mut self, outermost: &Except) -> Result<()> {
+        if (outermost.order_by.is_some() || outermost.offset.is_some() || outermost.limit.is_some())
+            && matches!(outermost.right, Expression::Select(ref s) if !s.for_xml.is_empty() || !s.for_json.is_empty() || s.option.is_some())
+            && self.generate_tsql_set_with_tail(
+                &Expression::Except(Box::new(outermost.clone())),
+                &outermost.right,
+            )?
+        {
+            return Ok(());
+        }
         if self.config.dialect == Some(DialectType::Vertica)
             && outermost
                 .order_by
@@ -8419,6 +8587,7 @@ impl Generator {
             return self.generate_expression(&wrapped);
         }
         if self.should_wrap_set_operation_modifiers(
+            &outermost.left,
             &outermost.order_by,
             &outermost.limit,
             &outermost.offset,
@@ -9210,6 +9379,16 @@ impl Generator {
             self.write_keyword("LIMIT");
             self.write_space();
             self.generate_expression(limit)?;
+        }
+
+        if let Some(option) = &update.option {
+            if matches!(
+                self.config.dialect,
+                Some(DialectType::TSQL | DialectType::Fabric)
+            ) {
+                self.write_space();
+                self.write(option);
+            }
         }
 
         Ok(())
@@ -13571,7 +13750,11 @@ impl Generator {
             self.write_keyword("OR ALTER");
         } else if cv.or_replace {
             self.write_space();
-            self.write_keyword("OR REPLACE");
+            self.write_keyword(if self.is_tsql() {
+                "OR ALTER"
+            } else {
+                "OR REPLACE"
+            });
         }
 
         if cv.temporary {
@@ -15696,6 +15879,11 @@ impl Generator {
                     self.write(" DEFAULT ");
                 }
                 self.generate_expression(default)?;
+            }
+
+            if let (None, Some(text)) = (&param.mode, &param.mode_text) {
+                self.write_space();
+                self.write(text);
             }
         }
 

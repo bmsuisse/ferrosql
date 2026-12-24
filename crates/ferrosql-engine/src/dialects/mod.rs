@@ -22,6 +22,7 @@
 mod generic; // Always compiled
 #[cfg(feature = "transpile")]
 mod normalization;
+mod tsql_rewrite;
 
 #[cfg(feature = "dialect-athena")]
 mod athena;
@@ -3965,6 +3966,7 @@ impl Dialect {
 
                 let expr = normalization::prepare_source_formats(expr, self.dialect_type, target)?;
                 let expr = normalization::duckdb_port::read(expr, self.dialect_type, target)?;
+                let expr = tsql_rewrite::rewrite(expr, self.dialect_type, target)?;
 
                 // When source and target differ, first normalize the source dialect's
                 // AST constructs to standard SQL, so that the target dialect can handle them.
@@ -3982,6 +3984,9 @@ impl Dialect {
                     } else {
                         expr
                     };
+
+                let normalized =
+                    tsql_rewrite::rewrite_after_source(normalized, self.dialect_type, target)?;
 
                 // Snowflake source to non-Snowflake target: CURRENT_TIME -> LOCALTIME.
                 // Preserve precision for ClickHouse's Time64 lowering; retain the existing
