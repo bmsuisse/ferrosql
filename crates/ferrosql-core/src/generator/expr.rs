@@ -12,6 +12,7 @@ hooks! { expr;
     case_sql => case_sql_base(id: NodeId) -> Sql;
     cast_sql => cast_sql_base(id: NodeId, safe_prefix: Option<&str>) -> Sql;
     function_name => function_name_base(id: NodeId) -> String;
+    in_unnest_op => in_unnest_op_base(id: NodeId) -> Sql;
 }
 
 /// `name x`, or nothing for an empty `x`.
@@ -69,7 +70,7 @@ const INTEGER_TYPES: [DType; 16] = [
 
 impl Generator {
     // py: generator.py::Generator.column_parts
-    fn column_parts_base(&mut self, id: NodeId) -> Sql {
+    pub(crate) fn column_parts_base(&mut self, id: NodeId) -> Sql {
         self.reach("column_parts");
         if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
             return self.sql_key(id, "this");
@@ -414,6 +415,12 @@ impl Generator {
         Ok(format!("{begin}:{sql}"))
     }
 
+    // py: generator.py::Generator.in_unnest_op
+    fn in_unnest_op_base(&mut self, unnest: NodeId) -> Sql {
+        self.reach("in_unnest_op");
+        Ok(format!("(SELECT {})", self.sql(unnest)?))
+    }
+
     // py: generator.py::Generator.in_sql
     pub fn in_sql(&mut self, id: NodeId) -> Sql {
         self.reach("in_sql");
@@ -425,8 +432,8 @@ impl Generator {
         let set = if self.flag(id, "query") {
             self.sql_key(id, "query")?
         } else if self.flag(id, "unnest") {
-            self.reach("in_unnest_op");
-            format!("(SELECT {})", self.sql_key(id, "unnest")?)
+            let unnest = self.required(self.ast.child(id, "unnest"))?;
+            self.in_unnest_op(unnest)?
         } else if self.flag(id, "field") {
             self.sql_key(id, "field")?
         } else {

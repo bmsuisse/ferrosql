@@ -112,6 +112,8 @@ pub struct Generator {
     pub user: Option<Rc<dyn Overrides>>,
     pub(crate) hooks: GeneratorHooks,
     escaped_quote_end: String,
+    /// `_quote_json_path_key_using_brackets`.
+    pub(crate) quote_json_path_keys: bool,
     pub(crate) escaped_identifier_end: String,
     next_name: usize,
     depth: usize,
@@ -152,6 +154,7 @@ impl Generator {
             ast,
             unsupported_messages: Vec::new(),
             escaped_quote_end,
+            quote_json_path_keys: true,
             escaped_identifier_end,
             next_name: 0,
             depth: 0,

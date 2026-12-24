@@ -116,7 +116,9 @@ impl Generator {
             Value::Node(id) => return self.json_path_part_sql(*id),
             Value::Int(value) => value.to_string(),
             Value::BigInt(digits) => digits.clone(),
-            Value::Str(text) if self.flags.json_path_single_quote_escape => {
+            Value::Str(text)
+                if self.quote_json_path_keys && self.flags.json_path_single_quote_escape =>
+            {
                 format!("'{}'", text.replace('\'', "\\'"))
             }
             Value::Str(text) => format!("\"{}\"", text.replace('"', "\\\"")),
@@ -184,7 +186,7 @@ impl Generator {
             return Ok(format!(".{key}"));
         }
         let part = self.json_path_value(&this)?;
-        Ok(match self.flags.json_path_bracketed_key_supported {
+        Ok(match self.quote_json_path_keys && self.flags.json_path_bracketed_key_supported {
             true => format!("[{part}]"),
             false => format!(".{part}"),
         })
