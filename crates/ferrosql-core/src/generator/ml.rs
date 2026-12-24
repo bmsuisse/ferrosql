@@ -2,8 +2,7 @@
 //! few statements.
 
 use super::{Generator, Sql, SqlFn};
-use crate::ast::{DType, Kind, NodeId, Value};
-use crate::expressions::Name;
+use crate::ast::{Kind, NodeId, Value};
 
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
@@ -22,7 +21,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::MLTranslate => |g, id| g.ml_sql(id, "TRANSLATE"),
         Kind::Predict => |g, id| g.ml_sql(id, "PREDICT"),
         Kind::TimeSlice => Generator::timeslice_sql,
-        Kind::UnixSeconds => Generator::unixseconds_sql,
         Kind::VectorSearch => Generator::vectorsearch_sql,
         _ => return None,
     })
@@ -167,25 +165,5 @@ impl Generator {
         let [this, expression, unit] =
             ["this", "expression", "unit"].map(|key| self.ast.get(id, key).clone());
         self.func("TIME_SLICE", &[this, expression, unit, kind, origin])
-    }
-
-    // py: generator.py::Generator.unixseconds_sql
-    pub fn unixseconds_sql(&mut self, id: NodeId) -> Sql {
-        if self.flags.supports_unix_seconds {
-            return self.function_fallback_sql(id);
-        }
-        let start = self.ast.string("1970-01-01 00:00:00+00");
-        let start = self.cast_node(start, DType::TIMESTAMPTZ, false)?;
-        let this = self.ast.get(id, "this").clone();
-        let unit = self.ast.var(Name::Str("SECONDS"))?;
-        let diff = self.ast.create(
-            Kind::TimestampDiff,
-            [
-                ("this", this),
-                ("expression", start.into()),
-                ("unit", unit.into()),
-            ],
-        );
-        self.sql(diff)
     }
 }
