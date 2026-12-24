@@ -570,7 +570,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.cast_sql
-    fn cast_sql_base(&mut self, id: NodeId, safe_prefix: Option<&str>) -> Sql {
+    pub(crate) fn cast_sql_base(&mut self, id: NodeId, safe_prefix: Option<&str>) -> Sql {
         self.reach("cast_sql");
         let format = prefixed(" FORMAT ", self.sql_key(id, "format")?);
         let to = prefixed(" ", self.sql_key(id, "to")?);
