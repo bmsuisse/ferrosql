@@ -85,7 +85,8 @@ def sqlglot_tests(checkout, python, env):
         for path in sorted(pathlib.Path(root, "tests").rglob("test_*.py")):
             module = ".".join(path.relative_to(root).with_suffix("").parts)
             count = ask(python, env, "count", root, checkout, module)
-            found = ask(python, env, "run", root, COMPAT, module)
+            # PYTHONPATH for the bare `python` some tests spawn; -I keeps it from the child itself.
+            found = ask(python, env | {"PYTHONPATH": str(COMPAT)}, "run", root, COMPAT, module)
             total += count
             passed += found or 0
             print(f"{found or 0:>7}/{count:<5}  {module}{'  (crashed)' if found is None else ''}", flush=True)

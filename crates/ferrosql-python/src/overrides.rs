@@ -8,16 +8,19 @@ use std::rc::Rc;
 
 use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
 use ferrosql_core::dialects::{Attribute, Dialect, class_attribute};
-use ferrosql_core::errors::SqlglotError;
+use ferrosql_core::errors::{SqlglotError, TokenError as CoreTokenError};
 use ferrosql_core::generator::{Expressions, Generator, GeneratorOptions, Sql};
 use ferrosql_core::overrides::Overrides;
 use ferrosql_core::parser::{Parser, Res};
+use ferrosql_core::tokenizer_core::TokenizerCore;
+use ferrosql_core::tokens::Token;
 use pyo3::exceptions::{PyRecursionError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
 use super::{Node, class_of, handle, wrap};
-use crate::errors::to_py;
+use crate::errors::{TokenError, to_py};
+use crate::tokens::{Token as PyToken, Tokenizer};
 
 thread_local! {
     /// The exception an override raised during the call into the core that is running.
@@ -90,22 +93,27 @@ fn registered<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dialects.getattr("Dialect")?.get_item(name)
 }
 
+/// `functions`, `generator`, `transforms`, `methods` and `tokenizer`, as `_overrides` returns them.
+type Found<'py> = (
+    Bound<'py, PyDict>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyDict>,
+    Bound<'py, PyDict>,
+    Option<Bound<'py, PyAny>>,
+);
+
 /// Makes what `_overrides` returned the dialect's [`Overrides`].
 fn install(dialect: &mut Dialect, found: &Bound<'_, PyAny>) -> PyResult<()> {
     if found.is_none() {
         return Ok(());
     }
-    let (functions, generator, transforms, methods): (
-        Bound<'_, PyDict>,
-        Bound<'_, PyAny>,
-        Bound<'_, PyDict>,
-        Bound<'_, PyDict>,
-    ) = found.extract()?;
+    let (functions, generator, transforms, methods, tokenizer): Found = found.extract()?;
     let mut user = PyOverrides {
         functions: Vec::new(),
         transforms: Vec::new(),
         methods: Vec::new(),
         generator: generator.unbind(),
+        tokenizer: tokenizer.map(Bound::unbind),
     };
     for (name, builder) in functions {
         user.functions.push((name.extract()?, builder.unbind()));
@@ -192,6 +200,8 @@ struct PyOverrides {
     methods: Vec<(String, Py<PyAny>)>,
     /// The `Generator` subclass instantiated to call an override.
     generator: Py<PyAny>,
+    /// The tokenizer class whose replaced `tokenize` Athena calls.
+    tokenizer: Option<Py<PyAny>>,
 }
 
 impl fmt::Debug for PyOverrides {
@@ -270,6 +280,43 @@ impl Overrides for PyOverrides {
         let (_, fun) = self.methods.iter().find(|(from, _)| from == key)?;
         Some(self.call(fun, generator, id))
     }
+
+    fn tokenize(
+        &self,
+        core: &TokenizerCore,
+        sql: &str,
+    ) -> Option<Result<Vec<Token>, SqlglotError>> {
+        let class = self.tokenizer.as_ref()?;
+        Some(Python::attach(|py| {
+            scan(class.bind(py), core, sql).map_err(|error| token_error(py, error))
+        }))
+    }
+}
+
+/// Runs the `tokenize` method of a `class` instance that holds `core`'s settings.
+fn scan(class: &Bound<'_, PyAny>, core: &TokenizerCore, sql: &str) -> PyResult<Vec<Token>> {
+    let instance = class.call0()?;
+    instance.cast::<Tokenizer>()?.borrow_mut().0 = core.clone();
+    let found = instance.call_method1("tokenize", (sql,))?;
+    found
+        .try_iter()?
+        .map(|token| Ok(token?.cast::<PyToken>()?.get().0.clone()))
+        .collect()
+}
+
+/// A `TokenError` goes back as the core's, which Athena catches; anything else is stashed.
+fn token_error(py: Python<'_>, error: PyErr) -> SqlglotError {
+    if !error.is_instance_of::<TokenError>(py) {
+        return stash(error);
+    }
+    let value = error.value(py);
+    let offset = |name| value.getattr(name).and_then(|found| found.extract()).ok();
+    let message = value.to_string();
+    SqlglotError::Token(CoreTokenError::new(
+        &message,
+        offset("start"),
+        offset("end"),
+    ))
 }
 
 /// The base class of Python's `Generator`. It holds the Rust generator while an override runs.

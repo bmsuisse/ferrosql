@@ -212,5 +212,7 @@ lines so that they merge.
 - Hex and bit literals beyond 128 bits, data type parameter bounds raise `NotPorted`.
 - `annotator.expression_metadata[cls]["annotator"]` also annotates children whose type is unknown;
   Python's rule leaves them.
+- A replaced `Tokenizer.tokenize` is called only for Athena's inner tokenizers. Parsing any other
+  dialect tokenizes in the core without it, and `Athena().tokenize` skips Athena's routing.
 - The Python package is a slice: `transpile`, `parse_one`, a small `Expression`, and the overrides
   above. `transpile` takes only `pretty`, `identify` and `error_level`.

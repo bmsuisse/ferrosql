@@ -156,7 +156,8 @@ for _value in list(vars(ferrosql.dialects).values()):
         _module(f"dialects.{_value.name}", **{_value.__name__: _value}, **_constants)
 
 
-_hive = ferrosql.dialects.Dialect["hive"]
+# Not `Dialect["hive"]`, which would load it
+_hive = ferrosql.dialects.Hive
 importlib.import_module("sqlglot.generators")
 _module("generators.hive", CANONICAL_TIME_FORMAT=re.compile(_hive.CANONICAL_TIME_FORMAT),
         LAX_TO_NON_PADDED_FORMATS=_hive.LAX_TO_NON_PADDED_FORMATS)

@@ -401,15 +401,14 @@ impl Dialect {
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
         let config = self.tokenizer_config()?;
         let athena = self.data.name == "athena";
-        let tokens = cached(
+        cached(
             self.data.name,
             || config,
             |core| match athena {
-                true => athena_tokenize(core, sql),
-                false => core.tokenize(sql),
+                true => athena_tokenize(core, sql, self.user.as_deref()),
+                false => core.tokenize(sql).map_err(Error::from),
             },
-        );
-        Ok(tokens?)
+        )
     }
 
     // py: dialects/dialect.py::Dialect.parse
