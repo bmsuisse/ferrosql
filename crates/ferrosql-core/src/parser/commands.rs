@@ -292,7 +292,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_use
-    pub fn parse_use(&mut self) -> Res<NodeId> {
+    pub fn parse_use_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_use");
         let flags = self.flags;
         let kind = self.parse_var_from_options(flags.usables, false)?;
@@ -431,7 +431,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_describe
-    pub fn parse_describe(&mut self) -> Res<NodeId> {
+    pub fn parse_describe_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_describe");
         let flags = self.flags;
         let kind = self.match_set(&flags.creatables).then(|| self.prev_text());
@@ -485,6 +485,12 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_file_location
+    pub fn parse_file_location_base(&mut self) -> Res {
+        self.reach("_parse_file_location");
+        self.parse_field(false, None, false)
+    }
+
     // py: parser.py::Parser._parse_copy
     pub fn parse_copy(&mut self) -> Res<NodeId> {
         self.reach("_parse_copy");
@@ -505,9 +511,7 @@ impl Parser {
 
         let kind = self.match_(TokenType::FROM) || !self.match_text_seq(&["TO"]);
 
-        // `_parse_file_location` is `_parse_field`; Snowflake overrides it.
-        self.reach("_parse_file_location");
-        let mut files = self.parse_csv(|p| p.parse_field(false, None, false))?;
+        let mut files = self.parse_csv(Self::parse_file_location)?;
         if self.peek(TokenType::EQ) {
             // Backtrack one token since the lhs of a parameter assignment was consumed here.
             self.retreat(self.index - 1);
@@ -613,7 +617,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_format_name
-    fn parse_format_name(&mut self) -> Res<NodeId> {
+    pub(crate) fn parse_format_name(&mut self) -> Res<NodeId> {
         let this = self.ast.var(Name::Str("FORMAT_NAME"))?;
         let value = match self.parse_string()? {
             Some(value) => Some(value),

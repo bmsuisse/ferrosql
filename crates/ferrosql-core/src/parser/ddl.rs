@@ -15,6 +15,13 @@ hooks! { ddl;
     parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
     parse_check_constraint => parse_check_constraint_base() -> Res;
     parse_create => parse_create_base() -> Res;
+    parse_describe => parse_describe_base() -> Res<NodeId>;
+    parse_use => parse_use_base() -> Res<NodeId>;
+    parse_set => parse_set_base(unset: bool, tag: bool) -> Res;
+    parse_file_location => parse_file_location_base() -> Res;
+    parse_copy_property => parse_copy_property_base() -> Res;
+    parse_with_property => parse_with_property_base() -> Res<Vec<NodeId>>;
+    parse_property_before => parse_property_before_base() -> Res<Vec<NodeId>>;
     parse_ddl_select => parse_ddl_select_base() -> Res;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
     parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
@@ -1209,7 +1216,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_property_before
-    fn parse_property_before(&mut self) -> Res<Vec<NodeId>> {
+    pub(crate) fn parse_property_before_base(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_property_before");
         // only used for teradata currently
         self.match_(TokenType::COMMA);
@@ -1310,8 +1317,18 @@ impl Parser {
         self.node_of(Kind::StabilityProperty, literal)
     }
 
+    // py: parser.py::Parser._parse_copy_property
+    pub fn parse_copy_property_base(&mut self) -> Res {
+        self.reach("_parse_copy_property");
+        if self.match_text_seq(&["GRANTS"]) {
+            return self.expression(Kind::CopyGrantsProperty, []).map(Some);
+        }
+        self.retreat(self.index - 1);
+        Ok(None)
+    }
+
     // py: parser.py::Parser._parse_sequence_properties
-    fn parse_sequence_properties(&mut self) -> Res {
+    pub(crate) fn parse_sequence_properties(&mut self) -> Res {
         self.reach("_parse_sequence_properties");
         let flags = self.flags;
         let sequence = self.ast.create(Kind::SequenceProperties, []);
@@ -1361,6 +1378,17 @@ impl Parser {
 
     // py: parser.py::Parser._parse_key_value_property
     pub(crate) fn parse_key_value_property(&mut self) -> Res {
+        self.parse_key_value_property_with(|p| match p.parse_bitwise()? {
+            Some(value) => Ok(Some(value)),
+            None => p.parse_var(true, None, false),
+        })
+    }
+
+    /// `_parse_key_value_property` with its `parse_value`.
+    pub(crate) fn parse_key_value_property_with(
+        &mut self,
+        parse_value: impl FnOnce(&mut Self) -> Res,
+    ) -> Res {
         self.reach("_parse_key_value_property");
         let index = self.index;
         let mut key = self.parse_column()?;
@@ -1383,10 +1411,7 @@ impl Parser {
             });
         }
 
-        let mut value = match self.parse_bitwise()? {
-            Some(value) => Some(value),
-            None => self.parse_var(true, None, false)?,
-        };
+        let mut value = parse_value(self)?;
         if let Some(column) = value
             && self.ast.is(column, Kind::Column)
         {
@@ -1465,13 +1490,7 @@ impl Parser {
             "CLUSTER BY" => Some(self.parse_cluster_property()?),
             "CLUSTERED" => Some(self.parse_clustered_by()?),
             "CONTAINS" => self.parse_sql_read_write(&["SQL"], "CONTAINS SQL")?,
-            "COPY" => match self.match_text_seq(&["GRANTS"]) {
-                true => Some(self.expression(Kind::CopyGrantsProperty, [])?),
-                false => {
-                    self.retreat(self.index - 1);
-                    None
-                }
-            },
+            "COPY" => self.parse_copy_property()?,
             "DATABLOCKSIZE" => Some(self.parse_datablocksize(args)?),
             "DATA_DELETION" => Some(self.parse_data_deletion_property()?),
             "DEFINER" => self.parse_definer()?,
@@ -2181,7 +2200,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_with_property
-    pub(crate) fn parse_with_property(&mut self) -> Res<Vec<NodeId>> {
+    pub(crate) fn parse_with_property_base(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_with_property");
         let flags = self.flags;
         if self.match_text_seq(&["(", "SYSTEM_VERSIONING"]) {
@@ -3120,6 +3139,12 @@ impl Parser {
     // py: parser.py::Parser.ALTER_PARSERS
     fn run_alter(&mut self, name: &str) -> Res<Vec<NodeId>> {
         let entry = self.alter_entry(name);
+        // Snowflake's `ALTER` and `MODIFY` answer with a list, which `ParseFn` cannot.
+        if matches!(entry, Some(Entry::Ported(ParserClass::Snowflake)))
+            && matches!(name, "ALTER" | "MODIFY")
+        {
+            return self.parse_wrapped_csv(true, Self::parse_alter_table_alter);
+        }
         if !matches!(entry, Some(Entry::Ported(ParserClass::Root))) {
             let found = match self.parser_entry(entry, Table::Alter, Key::Str(name))? {
                 Some(parse) => parse(self)?,
