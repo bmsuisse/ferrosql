@@ -20,6 +20,7 @@ hooks! { primary;
     parse_string => parse_string_base() -> Res;
     parse_star_ops => parse_star_ops_base() -> Res;
     parse_placeholder => parse_placeholder_base() -> Res;
+    parse_bracket_key_value => parse_bracket_key_value_base(is_map: bool, is_subscript: bool) -> Res;
     parse_bracket => parse_bracket_base(this: Option<NodeId>) -> Res;
     parse_dcolon => parse_dcolon_base() -> Res;
     parse_column_def => parse_column_def_base(this: Option<NodeId>, computed_column: bool) -> Res;
@@ -625,7 +626,7 @@ impl Parser {
     }
 
     /// `COLUMN_OPERATORS[op_token](self, this, field)`.
-    fn parse_column_operator(
+    pub(super) fn parse_column_operator(
         &mut self,
         op: Entry<crate::dialects::ParserClass>,
         op_token: TokenType,
@@ -972,7 +973,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_bracket_key_value
-    pub fn parse_bracket_key_value(&mut self, _is_map: bool, _is_subscript: bool) -> Res {
+    pub fn parse_bracket_key_value_base(&mut self, _is_map: bool, _is_subscript: bool) -> Res {
         self.reach("_parse_bracket_key_value");
         let this = self.parse_disjunction()?;
         let this = self.parse_alias(this, true)?;

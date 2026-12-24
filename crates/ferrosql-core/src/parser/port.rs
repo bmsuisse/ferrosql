@@ -702,7 +702,7 @@ fn sort_array(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 }
 
 // py: parser.py::build_extract_json_with_path
-fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> {
+pub(crate) fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> {
     let path = p.to_json_path(args.get(1).copied())?;
     let node = p.ast.create(
         kind,

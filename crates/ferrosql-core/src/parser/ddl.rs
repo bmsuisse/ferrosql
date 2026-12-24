@@ -11,6 +11,8 @@ use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
     parse_create => parse_create_base() -> Res;
+    parse_function_properties => parse_function_properties_base() -> Res;
+    parse_trigger_execute => parse_trigger_execute_base() -> Res;
     parse_drop => parse_drop_base(exists: bool, kind: Option<String>) -> Res;
     parse_alter => parse_alter_base() -> Res;
     parse_property => parse_property_base() -> Res<Vec<NodeId>>;
@@ -21,7 +23,7 @@ hooks! { ddl;
 
 /// The keyword arguments which Teradata writes before a property name.
 #[derive(Default)]
-struct PropertyArgs {
+pub(crate) struct PropertyArgs {
     args: Vec<(&'static str, Value)>,
 }
 
@@ -625,7 +627,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_trigger_execute
-    fn parse_trigger_execute(&mut self) -> Res {
+    pub fn parse_trigger_execute_base(&mut self) -> Res {
         self.reach("_parse_trigger_execute");
         if !self.match_(TokenType::EXECUTE) {
             return Ok(None);
@@ -1069,7 +1071,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_function_properties
-    fn parse_function_properties(&mut self) -> Res {
+    pub fn parse_function_properties_base(&mut self) -> Res {
         self.reach("_parse_function_properties");
         let mut properties = Vec::new();
         loop {
@@ -1342,7 +1344,11 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_property_assignment
-    fn parse_property_assignment(&mut self, kind: Kind, args: &PropertyArgs) -> Res<NodeId> {
+    pub(crate) fn parse_property_assignment(
+        &mut self,
+        kind: Kind,
+        args: &PropertyArgs,
+    ) -> Res<NodeId> {
         self.reach("_parse_property_assignment");
         self.match_(TokenType::EQ);
         self.match_(TokenType::ALIAS);
