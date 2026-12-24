@@ -96,7 +96,7 @@ impl Parser {
             return self.parse_command().map(Some);
         }
         if self.match_text_seq(&["WHILE"]) {
-            return Err(crate::not_ported("parser.py::Parser._parse_whileblock"));
+            return self.parse_whileblock().map(Some);
         }
         if self.is_table_query() {
             return self.parse_select(SelectArgs::default());
@@ -113,6 +113,17 @@ impl Parser {
             expression => expression,
         };
         self.parse_query_modifiers(expression)
+    }
+
+    // py: parser.py::Parser._parse_whileblock
+    fn parse_whileblock(&mut self) -> Res<NodeId> {
+        // `_parse_condition`
+        let condition = self.parse_wrapped(true, |p| p.parse_expression())?;
+        let body = self.parse_block()?;
+        self.expression(
+            Kind::WhileBlock,
+            [("this", condition.into()), ("body", body.into())],
+        )
     }
 
     // py: parser.py::Parser._parse_command
