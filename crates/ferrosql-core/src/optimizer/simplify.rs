@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use super::annotate_types::TypeAnnotator;
 use super::normalize::normalized;
 use super::py_values::{Delta, Number, Temporal};
+use super::schema::{Mapping, MappingSchema};
 use crate::ast::{Ast, DType, Kind, NodeId, Value, Walk, str_repr};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
@@ -921,15 +923,17 @@ impl<'a> Simplifier<'a> {
         }
     }
 
-    /// `TypeAnnotator(overwrite_types=False)` on `node`: a node whose type is known is left
-    /// alone, and inferring any other needs `annotate_types`.
-    fn annotate(&self, ast: &Ast, node: NodeId) -> Result<(), Raise> {
-        if ast.type_of(node).is_some() && !ast.is_type(node, &[DType::UNKNOWN]) {
-            return Ok(());
-        }
-        Err(Raise::Error(not_ported(
-            "optimizer/annotate_types.py::annotate_types",
-        )))
+    /// Runs `TypeAnnotator(schema=ensure_schema(None, dialect), overwrite_types=False)`, which
+    /// leaves alone the nodes whose type is known.
+    fn with_annotator(
+        &self,
+        ast: &mut Ast,
+        run: impl FnOnce(&mut TypeAnnotator) -> Result<(), SqlglotError>,
+    ) -> Result<(), Raise> {
+        let empty = || Mapping::Dict(Vec::new());
+        let dialect = self.dialect.clone();
+        let mut schema = MappingSchema::new(empty(), empty(), Ast::new(), dialect, true)?;
+        Ok(run(&mut TypeAnnotator::new(ast, &mut schema, false))?)
     }
 
     /// Annotates what a rule replaced `expression` with.
@@ -937,7 +941,7 @@ impl<'a> Simplifier<'a> {
     fn on_change(&self, ast: &mut Ast, expression: NodeId, new: Rule) -> Rule {
         let new = new?;
         if self.annotate_new_expressions && !ast.eq(expression, new) {
-            self.annotate(ast, new)?;
+            self.with_annotator(ast, |annotator| annotator.annotate(new, false))?;
             // The new expression keeps the original type
             ast[new].dtype = ast.type_of(expression);
         }
@@ -1873,7 +1877,9 @@ impl<'a> Simplifier<'a> {
             {
                 return Ok(None);
             }
-            self.annotate(ast, expression)?;
+            self.with_annotator(ast, |annotator| {
+                annotator.annotate_expression(expression, None)
+            })?;
             // An exact multiple of a day produces a date, and a remainder a datetime, which
             // Presto rejects for DATE +/- INTERVAL
             if ast.is_type(expression, &[DType::DATE]) && result.is_datetime() {

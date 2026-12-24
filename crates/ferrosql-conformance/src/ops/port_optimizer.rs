@@ -4,12 +4,15 @@ use ferrosql_core::ast::{Ast, NodeId, Value};
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::GeneratorOptions;
+use ferrosql_core::optimizer::annotate_types::annotate_types;
 use ferrosql_core::optimizer::normalize::{MAX_DISTANCE, normalize};
 use ferrosql_core::optimizer::normalize_identifiers::normalize_identifiers;
 use ferrosql_core::optimizer::optimize_joins::optimize_joins;
 use ferrosql_core::optimizer::simplify::simplify;
 use ferrosql_core::parser::ParserOptions;
+use serde_json::json;
 
+use super::annotate::schema;
 use crate::{Case, Outcome};
 
 pub fn run(case: &Case) -> Outcome {
@@ -33,18 +36,17 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
     let func = case.opts["func"].as_str().unwrap_or_default();
     let new = match func {
         "sqlglot.optimizer.normalize_identifiers.normalize_identifiers" => {
-            normalize_identifiers(&mut ast, root, &dialect, false);
-            root
+            normalize_identifiers(&mut ast, root, &dialect, false)
         }
         "sqlglot.optimizer.optimize_joins.optimize_joins" => optimize_joins(&mut ast, root)?,
         // Both annotate the types of the input first
         "tests.test_optimizer.simplify" => {
-            annotate_types(&mut ast, root)?;
+            annotate(&mut ast, root, case, case.read.as_deref())?;
             simplify(&mut ast, root, true, true, &dialect)?
         }
         "tests.test_optimizer.normalize" => {
             let normal = normalize(&mut ast, root, false, MAX_DISTANCE)?;
-            annotate_types(&mut ast, normal)?;
+            annotate(&mut ast, normal, case, None)?;
             let base = Dialect::get_or_raise("")?;
             simplify(&mut ast, normal, false, false, &base)?
         }
@@ -60,11 +62,17 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
     Ok(Some(dialect.generate(&mut ast, new, options)?))
 }
 
-/// `annotate_types(expression, schema=..., dialect=...)`, not ported yet.
-fn annotate_types(_ast: &mut Ast, _expression: NodeId) -> Result<(), SqlglotError> {
-    Err(SqlglotError::NotPorted(
-        "optimizer/annotate_types.py::annotate_types".to_owned(),
-    ))
+/// `annotate_types(expression, schema=opts["schema"], dialect=dialect)`.
+fn annotate(
+    ast: &mut Ast,
+    expression: NodeId,
+    case: &Case,
+    dialect: Option<&str>,
+) -> Result<(), SqlglotError> {
+    let opts = json!({"schema": case.opts["schema"], "dialect": dialect});
+    let mut schema = schema(&opts)?;
+    annotate_types(ast, expression, &mut schema, true)?;
+    Ok(())
 }
 
 /// Whether every child points back at its parent and arg, as `parse_and_optimize` asserts.

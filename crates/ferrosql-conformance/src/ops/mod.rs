@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::Outcome;
 
 pub mod analysis;
+pub mod annotate;
 pub mod core;
 #[cfg(feature = "engine")]
 pub mod optimizer;

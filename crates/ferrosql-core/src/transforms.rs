@@ -1,4 +1,4 @@
-//! Port of `sqlglot/transforms.py`, with the few functions of `optimizer/scope.py` and
+//! Port of `sqlglot/transforms.py`, with the few functions of
 //! `optimizer/canonicalize.py` that it calls.
 //!
 //! A transform rewrites the tree and returns the node that takes the place of its input.
@@ -12,6 +12,7 @@ use crate::expressions::{Convert, JoinOptions, Name};
 use crate::generator::{Generator, Sql, SqlFn};
 use crate::helper::{find_new_name, name_sequence};
 use crate::not_ported;
+pub use crate::optimizer::scope::{find_all_in_scope, find_in_scope, source_names, walk_in_scope};
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
 
@@ -142,123 +143,6 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
         ),
         _ => return None,
     })
-}
-
-// ---- optimizer/scope.py ----
-
-/// `isinstance(expression, exp.UNWRAPPED_QUERIES)`.
-fn is_unwrapped_query(ast: &Ast, id: NodeId) -> bool {
-    ast.is_any(id, &[Kind::Select, Kind::SetOperation])
-}
-
-// py: optimizer/scope.py::_is_derived_table
-fn is_derived_table(ast: &Ast, id: NodeId) -> bool {
-    ast.is(id, Kind::Subquery)
-        && (!ast.alias(id).is_empty()
-            || ast.get(id, "pivots").truthy()
-            || ast
-                .child(id, "this")
-                .is_some_and(|this| is_unwrapped_query(ast, this)))
-}
-
-// py: optimizer/scope.py::_is_from_or_join
-fn is_from_or_join(ast: &Ast, id: NodeId) -> bool {
-    let mut parent = ast[id].parent;
-    while let Some(node) = parent.filter(|node| ast[*node].kind == Kind::Subquery) {
-        parent = ast[node].parent;
-    }
-    parent.is_some_and(|node| matches!(ast[node].kind, Kind::From | Kind::Join))
-}
-
-/// The nodes of the scope rooted at `expression`, without those of child scopes.
-// py: optimizer/scope.py::walk_in_scope
-pub fn walk_in_scope(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
-    let mut found = Vec::new();
-    let mut stack = vec![expression];
-    while let Some(node) = stack.pop() {
-        found.push(node);
-        let parent = ast[node].parent;
-        let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
-        let is_root = node == expression;
-        if !is_root
-            && ast.is_any(node, &[Kind::CTE, Kind::Query])
-            && (ast.is(node, Kind::CTE)
-                || ((parent_is(Kind::From) || parent_is(Kind::Join))
-                    && is_derived_table(ast, node))
-                || parent_is(Kind::Lateral)
-                || (parent.is_some_and(|parent| {
-                    ast.is(parent, Kind::Unnest) && is_from_or_join(ast, parent)
-                }))
-                || is_unwrapped_query(ast, node))
-        {
-            if ast.is_any(node, &[Kind::Subquery, Kind::UDTF]) {
-                for key in ["joins", "laterals", "pivots"] {
-                    for arg in nodes(ast, node, key) {
-                        found.extend(walk_in_scope(ast, arg));
-                    }
-                }
-            }
-            continue;
-        }
-        if !is_root
-            && ast.is(node, Kind::UDTF)
-            && (ast[node].kind == Kind::Lateral
-                || parent_is(Kind::From)
-                || parent_is(Kind::Join)
-                || (ast.is(node, Kind::VectorSearch) && parent_is(Kind::Table)))
-        {
-            continue;
-        }
-        let children: Vec<_> = ast.iter_expressions(node).collect();
-        stack.extend(children.into_iter().rev());
-    }
-    found
-}
-
-// py: optimizer/scope.py::find_all_in_scope
-pub fn find_all_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Vec<NodeId> {
-    let mut found = walk_in_scope(ast, expression);
-    found.retain(|node| ast.is(*node, kind));
-    found
-}
-
-// py: optimizer/scope.py::find_in_scope
-pub fn find_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Option<NodeId> {
-    find_all_in_scope(ast, expression, kind).first().copied()
-}
-
-/// The names of `Scope(expression).references`.
-// py: optimizer/scope.py::Scope.references
-pub fn source_names(ast: &Ast, expression: NodeId) -> Vec<String> {
-    let mut names = Vec::new();
-    for node in walk_in_scope(ast, expression) {
-        if node == expression {
-            continue;
-        }
-        let parent = ast[node].parent;
-        let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
-        if ast.is(node, Kind::Table) && !parent_is(Kind::JoinHint) {
-            if !parent_is(Kind::TableArgument) {
-                names.push(ast.alias_or_name(node).to_owned());
-            }
-        } else if ast[node].kind == Kind::Lateral
-            || (ast.is(node, Kind::UDTF) && (parent_is(Kind::From) || parent_is(Kind::Join)))
-            || (is_derived_table(ast, node) && is_from_or_join(ast, node))
-        {
-            // py: optimizer/scope.py::_get_source_alias
-            let mut name = ast.alias(node).to_owned();
-            let alias = ast.child(node, "alias");
-            if name.is_empty()
-                && let Some(alias) = alias.filter(|alias| ast.is(*alias, Kind::TableAlias))
-                && let [column] = ast.get(alias, "columns").items()
-                && let Some(column) = column.as_node()
-            {
-                name = ast.name(column).to_owned();
-            }
-            names.push(name);
-        }
-    }
-    names
 }
 
 // ---- small builders shared below ----

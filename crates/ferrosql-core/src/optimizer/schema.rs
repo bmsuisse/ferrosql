@@ -1,0 +1,583 @@
+//! Port of `sqlglot/schema.py`.
+//!
+//! A schema owns the arena of its data types; a caller copies the type it looks up.
+
+use std::collections::HashMap;
+
+use super::normalize_identifiers::normalize_identifier;
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::dialects::Dialect;
+use crate::errors::{ErrorLevel, SqlglotError};
+use crate::parser::ParserOptions;
+
+type Res<T> = Result<T, SqlglotError>;
+
+/// The columns of one table and their types, nodes of `MappingSchema::types`.
+pub type Columns = Vec<(String, Option<NodeId>)>;
+
+pub const TABLE_PARTS: [&str; 3] = ["this", "db", "catalog"];
+
+/// One value of the nested schema dict.
+#[derive(Debug, Clone, Default)]
+pub enum Mapping {
+    Dict(Vec<(String, Mapping)>),
+    /// A column type in SQL.
+    Type(String),
+    /// A column type already built, in `MappingSchema::types`.
+    DataType(NodeId),
+    #[default]
+    Other,
+}
+
+impl Mapping {
+    pub fn get(&self, key: &str) -> Option<&Mapping> {
+        match self {
+            Mapping::Dict(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn entries(&self) -> &[(String, Mapping)] {
+        match self {
+            Mapping::Dict(entries) => entries,
+            _ => &[],
+        }
+    }
+
+    fn is_dict(&self) -> bool {
+        matches!(self, Mapping::Dict(_))
+    }
+
+    // py: helper.py::dict_depth
+    fn depth(&self) -> usize {
+        match self {
+            Mapping::Dict(entries) => 1 + entries.first().map_or(0, |(_, value)| value.depth()),
+            _ => 0,
+        }
+    }
+
+    // py: schema.py::nested_set
+    fn set(&mut self, keys: &[String], value: Mapping) {
+        let Some((first, rest)) = keys.split_first() else {
+            return;
+        };
+        if !self.is_dict() {
+            *self = Mapping::Dict(Vec::new());
+        }
+        let Mapping::Dict(entries) = self else { return };
+        let at = entries.iter().position(|(k, _)| k == first);
+        let at = at.unwrap_or_else(|| {
+            entries.push((first.clone(), Mapping::Dict(Vec::new())));
+            entries.len() - 1
+        });
+        match rest.is_empty() {
+            true => entries[at].1 = value,
+            false => entries[at].1.set(rest, value),
+        }
+    }
+}
+
+// py: schema.py::flatten_schema
+fn flatten_schema(schema: &Mapping, depth: usize, keys: &[String], out: &mut Vec<Vec<String>>) {
+    for (key, value) in schema.entries() {
+        let mut path = keys.to_vec();
+        path.push(key.clone());
+        if depth == 1 || !value.is_dict() {
+            out.push(path);
+        } else if depth >= 2 {
+            flatten_schema(value, depth - 1, &path, out);
+        }
+    }
+}
+
+fn flattened(schema: &Mapping, depth: usize) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    flatten_schema(schema, depth, &[], &mut out);
+    out
+}
+
+/// The paths of a `mapping_trie`: the table name first.
+#[derive(Debug, Default)]
+struct Paths(Vec<Vec<String>>);
+
+impl Paths {
+    fn new(mapping: &Mapping, depth: usize) -> Self {
+        let paths = flattened(mapping, depth).into_iter();
+        Self(
+            paths
+                .map(|mut path| {
+                    path.reverse();
+                    path
+                })
+                .collect(),
+        )
+    }
+
+    // py: schema.py::AbstractMappingSchema._find_in_trie
+    fn find(&self, mut parts: Vec<String>, raise_on_missing: bool) -> Res<Option<Vec<String>>> {
+        let below: Vec<&Vec<String>> = self.0.iter().filter(|p| p.starts_with(&parts)).collect();
+        if below.is_empty() {
+            return Ok(None);
+        }
+        if below.iter().any(|path| path.len() == parts.len()) {
+            return Ok(Some(parts));
+        }
+        if let [only] = below[..] {
+            parts.extend_from_slice(&only[parts.len()..]);
+            return Ok(Some(parts));
+        }
+        if raise_on_missing {
+            let possibilities: Vec<String> =
+                below.iter().map(|p| p[parts.len()..].join(".")).collect();
+            return Err(SqlglotError::Schema(format!(
+                "Ambiguous mapping for {}: {}.",
+                parts.join("."),
+                possibilities.join(", ")
+            )));
+        }
+        Ok(None)
+    }
+}
+
+// py: schema.py::nested_get
+fn nested_get<'a>(
+    mapping: &'a Mapping,
+    names: &[&str],
+    keys: &[String],
+    raise_on_missing: bool,
+) -> Res<Option<&'a Mapping>> {
+    let mut result = mapping;
+    for (name, key) in names.iter().zip(keys) {
+        match result.get(key) {
+            Some(found) => result = found,
+            None if raise_on_missing => {
+                let name = if *name == "this" { "table" } else { name };
+                return Err(SqlglotError::Value(format!("Unknown {name}: {key}")));
+            }
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(result))
+}
+
+// py: schema.py::MappingSchema
+#[derive(Debug)]
+pub struct MappingSchema {
+    pub mapping: Mapping,
+    pub udf_mapping: Mapping,
+    pub visible: Mapping,
+    pub dialect: Dialect,
+    pub normalize: bool,
+    /// The data types of the schema.
+    pub types: Ast,
+    paths: Paths,
+    udf_paths: Paths,
+    type_cache: HashMap<String, NodeId>,
+    name_cache: HashMap<(String, bool), String>,
+    depth: usize,
+}
+
+impl MappingSchema {
+    /// `types` holds the nodes that `mapping` and `udf_mapping` name.
+    // py: schema.py::MappingSchema.__init__
+    pub fn new(
+        mapping: Mapping,
+        udf_mapping: Mapping,
+        types: Ast,
+        dialect: Dialect,
+        normalize: bool,
+    ) -> Res<Self> {
+        let mut schema = Self {
+            mapping: Mapping::Dict(Vec::new()),
+            udf_mapping: Mapping::Dict(Vec::new()),
+            visible: Mapping::Dict(Vec::new()),
+            dialect,
+            normalize,
+            types,
+            paths: Paths::default(),
+            udf_paths: Paths::default(),
+            type_cache: HashMap::new(),
+            name_cache: HashMap::new(),
+            depth: 0,
+        };
+        schema.mapping = match normalize {
+            true => schema.normalize_mapping(&mapping)?,
+            false => mapping,
+        };
+        schema.udf_mapping = match normalize {
+            true => schema.normalize_udfs(&udf_mapping)?,
+            false => udf_mapping,
+        };
+        let depth = schema.depth();
+        schema.paths = Paths::new(&schema.mapping, depth);
+        let udf_depth = schema.udf_mapping.depth();
+        schema.udf_paths = Paths::new(&schema.udf_mapping, udf_depth);
+        Ok(schema)
+    }
+
+    pub fn empty(dialect: Dialect) -> Res<Self> {
+        let none = || Mapping::Dict(Vec::new());
+        Self::new(none(), none(), Ast::new(), dialect, true)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.mapping.entries().is_empty()
+    }
+
+    // py: schema.py::MappingSchema.depth
+    pub fn depth(&mut self) -> usize {
+        if !self.is_empty() && self.depth == 0 {
+            self.depth = self.mapping.depth().saturating_sub(1);
+        }
+        self.depth
+    }
+
+    // py: schema.py::AbstractMappingSchema.supported_table_args
+    pub fn supported_table_args(&mut self) -> Res<&'static [&'static str]> {
+        if self.is_empty() {
+            return Ok(&[]);
+        }
+        match self.depth() {
+            depth @ 0..=3 => Ok(&TABLE_PARTS[..depth]),
+            depth => Err(SqlglotError::Schema(format!(
+                "Invalid mapping shape. Depth: {depth}"
+            ))),
+        }
+    }
+
+    // py: schema.py::MappingSchema._normalize
+    fn normalize_mapping(&mut self, schema: &Mapping) -> Res<Mapping> {
+        let mut normalized = Mapping::Dict(Vec::new());
+        let flat = flattened(schema, schema.depth().saturating_sub(1));
+        let level = flat.first().map_or(0, Vec::len);
+        let mismatch = |name: String| {
+            SqlglotError::Schema(format!(
+                "Table {name} must match the schema's nesting level: {level}."
+            ))
+        };
+        for keys in &flat {
+            let names = vec![""; keys.len()];
+            let columns = nested_get(schema, &names, keys, true)?;
+            let prefix = || keys[..keys.len() - 1].join(".");
+            let Some(columns) = columns.filter(|columns| columns.is_dict()) else {
+                return Err(mismatch(prefix()));
+            };
+            let Some((_, first)) = columns.entries().first() else {
+                return Err(SqlglotError::Schema(format!(
+                    "Table {} must have at least one column",
+                    prefix()
+                )));
+            };
+            if first.is_dict() {
+                let mut path = keys.clone();
+                let below = flattened(columns, columns.depth().saturating_sub(1));
+                path.extend(below.into_iter().next().unwrap_or_default());
+                return Err(mismatch(path.join(".")));
+            }
+            let mut path: Vec<String> = keys.iter().map(|k| self.normalize_name(k, true)).collect();
+            for (column, kind) in columns.entries() {
+                path.push(self.normalize_name(column, false));
+                normalized.set(&path, kind.clone());
+                path.pop();
+            }
+        }
+        Ok(normalized)
+    }
+
+    // py: schema.py::MappingSchema._normalize_udfs
+    fn normalize_udfs(&mut self, udfs: &Mapping) -> Res<Mapping> {
+        let mut normalized = Mapping::Dict(Vec::new());
+        for keys in flattened(udfs, udfs.depth()) {
+            let names = vec![""; keys.len()];
+            let udf_type = nested_get(udfs, &names, &keys, true)?.cloned();
+            let path: Vec<String> = keys.iter().map(|k| self.normalize_name(k, true)).collect();
+            normalized.set(&path, udf_type.unwrap_or_default());
+        }
+        Ok(normalized)
+    }
+
+    /// `_normalize_name` of a string, which is parsed as an identifier of the dialect.
+    // py: schema.py::MappingSchema._normalize_name
+    pub fn normalize_name(&mut self, name: &str, is_table: bool) -> String {
+        if let Some(found) = self.name_cache.get(&(name.to_owned(), is_table)) {
+            return found.clone();
+        }
+        let options = ParserOptions {
+            error_level: ErrorLevel::Immediate,
+            ..Default::default()
+        };
+        // py: expressions/builders.py::parse_identifier
+        let parsed = self.dialect.parse_into(Kind::Identifier, name, options);
+        let (mut ast, root) = match parsed {
+            Ok((ast, statements)) if matches!(statements[..], [Some(_)]) => {
+                let root = statements[0];
+                (ast, root)
+            }
+            _ => (Ast::new(), None),
+        };
+        let root = root.unwrap_or_else(|| ast.identifier(name, None));
+        let result = match self.normalize {
+            true => self.normalize_node(&mut ast, root, is_table),
+            false => ast.name(root).to_owned(),
+        };
+        self.name_cache
+            .insert((name.to_owned(), is_table), result.clone());
+        result
+    }
+
+    /// `normalize_name` of an identifier node, which is left as it is.
+    // py: schema.py::normalize_name
+    fn normalize_node(&self, ast: &mut Ast, identifier: NodeId, is_table: bool) -> String {
+        let copy = ast.copy(identifier);
+        ast[copy].meta.insert("is_table".into(), is_table);
+        normalize_identifier(ast, copy, &self.dialect);
+        ast.name(copy).to_owned()
+    }
+
+    /// The parts of a table of `ast`, table name first.
+    // py: schema.py::MappingSchema._normalize_table_parts
+    fn table_parts(&mut self, ast: &mut Ast, table: NodeId) -> Res<Vec<String>> {
+        let parts = ast.parts(table).map_err(super::scope::expr_error)?;
+        Ok(parts
+            .into_iter()
+            .rev()
+            .map(
+                |part| match self.normalize && ast.is(part, Kind::Identifier) {
+                    true => self.normalize_node(ast, part, true),
+                    false => ast.name(part).to_owned(),
+                },
+            )
+            .collect())
+    }
+
+    /// `_find`: the columns of a table.
+    // py: schema.py::AbstractMappingSchema._find
+    fn find_parts(
+        &mut self,
+        mut parts: Vec<String>,
+        raise_on_missing: bool,
+    ) -> Res<Option<Mapping>> {
+        let args = self.supported_table_args()?;
+        parts.truncate(args.len());
+        let Some(mut resolved) = self.paths.find(parts, raise_on_missing)? else {
+            return Ok(None);
+        };
+        resolved.reverse();
+        Ok(nested_get(&self.mapping, args, &resolved, raise_on_missing)?.cloned())
+    }
+
+    /// The columns of a table node with their types built.
+    // py: schema.py::AbstractMappingSchema.find
+    pub fn find(
+        &mut self,
+        ast: &Ast,
+        table: NodeId,
+        raise_on_missing: bool,
+    ) -> Res<Option<Columns>> {
+        let parts = ast.clone_parts(table)?;
+        let Some(columns) = self.find_parts(parts, raise_on_missing)? else {
+            return Ok(None);
+        };
+        let mut found = Vec::new();
+        for (name, value) in columns.entries() {
+            let kind = match value {
+                Mapping::Type(sql) => Some(self.to_data_type(sql)?),
+                Mapping::DataType(node) => Some(*node),
+                _ => None,
+            };
+            found.push((name.clone(), kind));
+        }
+        Ok(Some(found))
+    }
+
+    // py: schema.py::MappingSchema.add_table
+    pub fn add_table(
+        &mut self,
+        ast: &mut Ast,
+        table: NodeId,
+        columns: Vec<(String, Mapping)>,
+        match_depth: bool,
+    ) -> Res<()> {
+        let parts = self.table_parts(ast, table)?;
+        if match_depth && !self.is_empty() && parts.len() != self.depth() {
+            return Err(SqlglotError::Schema(format!(
+                "Table {} must match the schema's nesting level: {}.",
+                parts.iter().rev().cloned().collect::<Vec<_>>().join("."),
+                self.depth()
+            )));
+        }
+        let columns: Vec<(String, Mapping)> = columns
+            .into_iter()
+            .map(|(key, value)| (self.normalize_name(&key, false), value))
+            .collect();
+        let known = self.find_parts(parts.clone(), false)?;
+        if known.is_some_and(|known| !known.entries().is_empty()) && columns.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<String> = parts.iter().rev().cloned().collect();
+        self.mapping.set(&keys, Mapping::Dict(columns));
+        if !self.paths.0.contains(&parts) {
+            self.paths.0.push(parts);
+        }
+        Ok(())
+    }
+
+    // py: schema.py::MappingSchema.column_names
+    pub fn column_names(
+        &mut self,
+        ast: &mut Ast,
+        table: NodeId,
+        only_visible: bool,
+    ) -> Res<Vec<String>> {
+        let parts = self.table_parts(ast, table)?;
+        let Some(schema) = self.find_parts(parts.clone(), true)? else {
+            return Ok(Vec::new());
+        };
+        let mut names: Vec<String> = schema.entries().iter().map(|(k, _)| k.clone()).collect();
+        if only_visible && !self.visible.entries().is_empty() {
+            let args = self.supported_table_args()?;
+            let keys: Vec<String> = parts.into_iter().rev().collect();
+            let visible = nested_get(&self.visible, args, &keys, true)?;
+            names.retain(|name| visible.is_some_and(|visible| visible.get(name).is_some()));
+        }
+        Ok(names)
+    }
+
+    fn column_entry(
+        &mut self,
+        ast: &mut Ast,
+        table: NodeId,
+        column: NodeId,
+    ) -> Res<Option<Mapping>> {
+        let parts = self.table_parts(ast, table)?;
+        let identifier = match ast.is(column, Kind::Column) {
+            true => ast.child(column, "this"),
+            false => Some(column),
+        };
+        let name = match identifier {
+            Some(identifier) if self.normalize => self.normalize_node(ast, identifier, false),
+            Some(identifier) => ast.name(identifier).to_owned(),
+            None => String::new(),
+        };
+        let schema = self.find_parts(parts, false)?;
+        Ok(schema.and_then(|schema| schema.get(&name).cloned()))
+    }
+
+    /// The type of `column`, a node of `self.types`; `None` is UNKNOWN.
+    // py: schema.py::MappingSchema.get_column_type
+    pub fn get_column_type(
+        &mut self,
+        ast: &mut Ast,
+        table: NodeId,
+        column: NodeId,
+    ) -> Res<Option<NodeId>> {
+        Ok(match self.column_entry(ast, table, column)? {
+            Some(Mapping::DataType(node)) => Some(node),
+            Some(Mapping::Type(sql)) => Some(self.to_data_type(&sql)?),
+            _ => None,
+        })
+    }
+
+    // py: schema.py::MappingSchema.has_column
+    pub fn has_column(&mut self, ast: &mut Ast, table: NodeId, column: NodeId) -> Res<bool> {
+        Ok(self.column_entry(ast, table, column)?.is_some())
+    }
+
+    /// The type of the UDF an `Anonymous` node calls; `None` is UNKNOWN.
+    // py: schema.py::MappingSchema.get_udf_type
+    pub fn get_udf_type(&mut self, ast: &mut Ast, udf: NodeId) -> Res<Option<NodeId>> {
+        // py: schema.py::AbstractMappingSchema.udf_parts
+        let mut parts = match ast[udf].parent.filter(|p| ast.is(*p, Kind::Dot)) {
+            Some(dot) => ast
+                .flatten(dot, true)
+                .map(|part| ast.name(part).to_owned())
+                .collect(),
+            None => vec![ast.name(udf).to_owned()],
+        };
+        parts.reverse();
+        parts.truncate(self.udf_mapping.depth());
+        if self.normalize {
+            parts = parts
+                .iter()
+                .map(|part| self.normalize_name(part, true))
+                .collect();
+        }
+        let Some(resolved) = self.udf_paths.find(parts, false)? else {
+            return Ok(None);
+        };
+        let keys: Vec<String> = resolved.into_iter().rev().collect();
+        let names = vec![""; keys.len()];
+        Ok(
+            match nested_get(&self.udf_mapping, &names, &keys, false)?.cloned() {
+                Some(Mapping::DataType(node)) => Some(node),
+                Some(Mapping::Type(sql)) => Some(self.to_data_type(&sql)?),
+                _ => None,
+            },
+        )
+    }
+
+    // py: schema.py::MappingSchema._to_data_type
+    pub fn to_data_type(&mut self, schema_type: &str) -> Res<NodeId> {
+        if let Some(&node) = self.type_cache.get(schema_type) {
+            return Ok(node);
+        }
+        let udt = self.dialect.supports_user_defined_types;
+        let (mut ast, root) = parse_data_type(&self.dialect, schema_type, udt)?;
+        let nodes: Vec<NodeId> = ast.walk(root, true).collect();
+        for node in nodes {
+            normalize_identifier(&mut ast, node, &self.dialect);
+        }
+        let node = self.types.copy_from(&ast, root);
+        self.type_cache.insert(schema_type.to_owned(), node);
+        Ok(node)
+    }
+}
+
+impl Ast {
+    /// The names of `table.parts`, table name first, without changing the tree.
+    fn clone_parts(&self, table: NodeId) -> Res<Vec<String>> {
+        let mut parts = Vec::new();
+        for key in ["this", "db", "catalog"] {
+            let Some(part) = self.child(table, key) else {
+                continue;
+            };
+            if self.is(part, Kind::Dot) {
+                let flat: Vec<NodeId> = self.flatten(part, true).collect();
+                parts.extend(flat.into_iter().rev().map(|p| self.name(p).to_owned()));
+            } else {
+                parts.push(self.name(part).to_owned());
+            }
+        }
+        Ok(parts)
+    }
+}
+
+/// `exp.DataType.from_str` in an arena of its own.
+// py: expressions/datatypes.py::DataType.from_str
+pub(crate) fn parse_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<(Ast, NodeId)> {
+    let unknown = sql.to_uppercase() == "UNKNOWN";
+    let mut ast = Ast::new();
+    if unknown {
+        let root = ast.data_type(DType::UNKNOWN);
+        return Ok((ast, root));
+    }
+    let options = ParserOptions {
+        error_level: ErrorLevel::Ignore,
+        ..Default::default()
+    };
+    let (parsed, statements) = dialect.parse_into(Kind::DataType, sql, options)?;
+    match statements[..] {
+        [Some(only)] => Ok((parsed, only)),
+        _ if udt => {
+            let args = [
+                ("this", DType::USERDEFINED.into()),
+                ("kind", Value::Str(sql.to_owned())),
+            ];
+            let root = ast.create(Kind::DataType, args);
+            Ok((ast, root))
+        }
+        _ => Err(SqlglotError::Schema(format!(
+            "Failed to build type '{sql}'."
+        ))),
+    }
+}
