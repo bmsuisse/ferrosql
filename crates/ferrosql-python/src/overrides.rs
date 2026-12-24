@@ -108,6 +108,10 @@ fn _class_attribute<'py>(
             let keys = keys.iter().map(|key| format!("{key:?}")).collect();
             Some(("dtypes", names(keys)?))
         }
+        Some(Attribute::Names(found)) => {
+            let found = found.iter().map(|&name| name.to_owned()).collect();
+            Some(("names", names(found)?))
+        }
         Some(Attribute::Kinds(kinds)) => {
             let kinds = kinds.iter().map(|kind| format!("{kind:?}")).collect();
             Some(("kinds", names(kinds)?))

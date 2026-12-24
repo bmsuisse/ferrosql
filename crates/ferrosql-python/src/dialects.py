@@ -26,6 +26,8 @@ _UNPORTED_OVERRIDES = {"Tokenizer", "JSONPathTokenizer"}
 
 
 def _value(kind, value):
+    if kind == "names":
+        return set(value)
     if kind == "dtypes":
         return {expressions.DType[name]: None for name in value}
     if kind == "kinds":
@@ -155,10 +157,10 @@ class Dialect(metaclass=_Dialect):
         return self.generator_class(**opts)
 
     def __init__(self, **kwargs):
-        if kwargs:
-            settings = (f"{key}={getattr(value, 'value', value)}" for key, value in kwargs.items())
-            self._spec = ", ".join([self.name, *settings])
-        self.version, strategy = _settings(self)
+        cls = type(self)
+        self._spec, self.version, strategy, self.settings = _settings(
+            cls._spec, kwargs, cls.SUPPORTED_SETTINGS
+        )
         self.normalization_strategy = _STRATEGIES[strategy.upper()]
 
     def __eq__(self, other):
@@ -177,13 +179,10 @@ class Dialect(metaclass=_Dialect):
             return dialect
         if not isinstance(dialect, str):
             raise ValueError(f"Invalid dialect type for '{dialect}': '{type(dialect)}'.")
-        spec = str.__str__(dialect)
-        _settings(spec)
-        result = _CLASSES[spec.split(",")[0].strip() or "dialect"]()
-        result._spec = spec
-        result.version, strategy = _settings(spec)
-        result.normalization_strategy = _STRATEGIES[strategy.upper()]
-        return result
+        name, kwargs = _split_spec(str.__str__(dialect))
+        if name not in _CLASSES:
+            _settings(name, {}, set())  # raises
+        return _CLASSES[name](**kwargs)
 
     def parse(self, sql, **opts):
         return _parse(sql, self, **opts)

@@ -3,7 +3,7 @@
 use crate::expressions::overrides;
 use ferrosql_core::errors::{self, ErrorDetail, SqlglotError as Error};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyNotImplementedError, PyValueError};
+use pyo3::exceptions::{PyAttributeError, PyException, PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -107,6 +107,7 @@ pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
         Error::Token(_) => TokenError::new_err(message),
         Error::Unsupported(_) => UnsupportedError::new_err(message),
         Error::Value(_) => PyValueError::new_err(message),
+        Error::Attribute(_) => PyAttributeError::new_err(message),
         Error::NotPorted(_) => PyNotImplementedError::new_err(message),
         Error::Optimize(_) => OptimizeError::new_err(message),
         Error::Schema(_) => SchemaError::new_err(message),

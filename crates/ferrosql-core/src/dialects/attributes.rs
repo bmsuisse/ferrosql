@@ -9,6 +9,8 @@ pub enum Attribute {
     Str(&'static str),
     /// The keys of a `dict` keyed by data types, in insertion order.
     DTypes(Vec<DType>),
+    /// A `set` of strings.
+    Names(&'static [&'static str]),
     /// A tuple of expression classes.
     Kinds(&'static [Kind]),
     /// A `dict` from a character to its code point.
@@ -36,6 +38,7 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "IDENTIFIER_END" => Attribute::Str(dialect.identifier_end),
         "QUOTE_START" => Attribute::Str(dialect.quote_start),
         "QUOTE_END" => Attribute::Str(dialect.quote_end),
+        "SUPPORTED_SETTINGS" => Attribute::Names(dialect.supported_settings),
         "INITCAP_DEFAULT_DELIMITER_CHARS" => {
             Attribute::Str(dialect.initcap_default_delimiter_chars)
         }

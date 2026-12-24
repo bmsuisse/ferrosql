@@ -19,6 +19,7 @@ use crate::ast::{Ast, Kind, NodeId};
 use crate::athena::athena_tokenize;
 use crate::dialect_tokenizers::tokenizer_config;
 use crate::errors::SqlglotError as Error;
+use crate::helper::{BoolOrStr, to_bool};
 use crate::parser::{Parser, ParserOptions};
 use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType, TokenizerConfig};
@@ -188,6 +189,50 @@ pub struct Dialect {
     pub user: Option<Rc<dyn Overrides>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
+    /// Settings other than the two above, in the order given.
+    pub settings: Vec<(String, Setting)>,
+}
+
+/// The value of one dialect setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setting {
+    None,
+    Bool(bool),
+    Str(String),
+}
+
+/// `str(value)`.
+impl std::fmt::Display for Setting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Setting::None => "None",
+            Setting::Bool(true) => "True",
+            Setting::Bool(false) => "False",
+            Setting::Str(value) => value,
+        })
+    }
+}
+
+/// The name and the settings of `"name, key = value, flag"`.
+// py: dialects/dialect.py::Dialect.get_or_raise
+pub fn split_spec(spec: &str) -> (&str, Vec<(String, Setting)>) {
+    let mut parts = spec.split(',');
+    let name = parts.next().unwrap_or("").trim();
+    let settings = parts
+        .map(|part| {
+            let pair: Vec<_> = part.split('=').collect();
+            let value = match pair[..] {
+                [_] => Setting::Bool(true),
+                [_, value] => match to_bool(value.trim()) {
+                    BoolOrStr::Bool(value) => Setting::Bool(value),
+                    BoolOrStr::Str(value) => Setting::Str(value.to_owned()),
+                },
+                _ => Setting::None,
+            };
+            (pair.first().map_or("", |key| key.trim()).to_owned(), value)
+        })
+        .collect();
+    (name, settings)
 }
 
 impl std::ops::Deref for Dialect {
@@ -243,40 +288,74 @@ impl Dialect {
 
     // py: dialects/dialect.py::Dialect.get_or_raise
     pub fn get_or_raise(dialect: &str) -> Result<Self, Error> {
-        let mut parts = dialect.split(',');
-        let name = parts.next().unwrap_or("").trim();
-        let mut version = (i64::MAX, 0, 0);
-        let mut strategy = None;
-        for part in parts {
-            let pair: Vec<_> = part.split('=').map(str::trim).collect();
-            match pair[..] {
-                ["version", value] => {
-                    let mut numbers = value.split('.').chain(["0", "0"]);
-                    let mut next = || version_part(numbers.next().unwrap_or("0"));
-                    version = (next()?, next()?, next()?);
-                }
-                ["normalization_strategy", value] => strategy = Some(strategy_from(value)?),
-                [_] | [_, _] => return Err(crate::not_ported("dialect settings")),
-                _ => {
-                    return Err(Error::Value(format!(
-                        "Invalid dialect format: '{dialect}'. Please use the correct format: \
-                         'dialect [, k1 = v2 [, ...]]'."
-                    )));
-                }
-            }
-        }
+        let (name, settings) = split_spec(dialect);
         let Some(data) = DIALECTS.iter().find(|data| data.name == name) else {
             let names: Vec<_> = DIALECTS.iter().map(|data| data.name).skip(1).collect();
             let Err(error) = crate::helper::suggest_closest_match_and_fail("dialect", name, &names);
             let message = error.to_string();
             return Err(Error::Value(message));
         };
-        Ok(Self {
+        Self {
             data,
             user: None,
-            version,
-            normalization_strategy: strategy.unwrap_or(data.flags.normalization_strategy),
-        })
+            version: (i64::MAX, 0, 0),
+            normalization_strategy: data.flags.normalization_strategy,
+            settings: Vec::new(),
+        }
+        .with_settings(settings, data.flags.supported_settings)
+    }
+
+    /// The dialect with these settings; a later entry of a name wins. `supported` is the
+    /// `SUPPORTED_SETTINGS` of the class, which a user's subclass extends.
+    // py: dialects/dialect.py::Dialect.__init__
+    pub fn with_settings<S: AsRef<str>>(
+        mut self,
+        settings: Vec<(String, Setting)>,
+        supported: &[S],
+    ) -> Result<Self, Error> {
+        let mut kept: Vec<(String, Setting)> = Vec::new();
+        for (key, value) in settings {
+            match kept.iter_mut().find(|(name, _)| *name == key) {
+                Some(found) => found.1 = value,
+                None => kept.push((key, value)),
+            }
+        }
+        let mut take = |name: &str| {
+            let at = kept.iter().position(|(key, _)| key == name)?;
+            Some(kept.remove(at).1)
+        };
+        if let Some(version) = take("version") {
+            let text = version.to_string();
+            let mut numbers = text.split('.').chain(["0", "0"]);
+            let mut next = || version_part(numbers.next().unwrap_or("0"));
+            self.version = (next()?, next()?, next()?);
+        }
+        match take("normalization_strategy") {
+            None | Some(Setting::None) => {}
+            Some(Setting::Str(value)) => self.normalization_strategy = strategy_from(&value)?,
+            Some(Setting::Bool(_)) => {
+                return Err(Error::Attribute(
+                    "'bool' object has no attribute 'upper'".to_owned(),
+                ));
+            }
+        }
+        let names: Vec<&str> = supported.iter().map(AsRef::as_ref).collect();
+        if let Some((key, _)) = kept.iter().find(|(key, _)| !names.contains(&key.as_str())) {
+            let Err(error) = crate::helper::suggest_closest_match_and_fail("setting", key, &names);
+            return Err(Error::Value(error.to_string()));
+        }
+        self.settings = kept;
+        Ok(self)
+    }
+
+    /// `bool(self.settings.get(name, default))`.
+    pub fn setting_is_true(&self, name: &str, default: bool) -> bool {
+        match self.settings.iter().find(|(key, _)| key == name) {
+            None => default,
+            Some((_, Setting::None)) => false,
+            Some((_, Setting::Bool(value))) => *value,
+            Some((_, Setting::Str(value))) => !value.is_empty(),
+        }
     }
 
     pub fn tokenizer_config(&self) -> Result<&'static TokenizerConfig, Error> {
