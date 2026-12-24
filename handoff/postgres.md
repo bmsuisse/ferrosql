@@ -44,3 +44,14 @@ Small base fixes: `explodinggenerateseries_sql` added; `arrow_json_extract_sql` 
 - A join mark whose new `FROM` could be several tables takes the first in join order; sqlglot
   takes the first of a set.
 - The new base methods are checked by the recorded cases only, not on extra inputs.
+
+## Closing pass (port/close-pg)
+| sqlglot | Rule | Example | Pitfall |
+|---|---|---|---|
+| `generator.py::Generator.datatype_param_bound_limiter` | caps parameters above the class bound | BigQuery `BIGNUMERIC(76, 38)` to DuckDB `DECIMAL(38, 38)` | Compared as `f64`; a fraction just above the bound is not capped. |
+| `dialects/duckdb.py`, `doris.py`, `starrocks.py::INT_LITERAL_TYPES` | bounds beyond `i128` | `2**127` is `UNKNOWN` in Doris | `int_of` and `gen_typing.py::clamped` must map alike. |
+| `typing/*.py` `returns` data types | parsed in the base dialect | DuckDB `SPLIT` is `ARRAY<VARCHAR>`, not `ARRAY<TEXT>` | `Rule::BaseType`, apart from `Rule::Type`. |
+
+Known difference: the two `test_lineage` cases (`all_columns_shares_nodes_across_outputs`,
+`subquery`) expect the CPython set order of `source_columns` in `lineage.py`.
+

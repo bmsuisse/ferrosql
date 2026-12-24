@@ -480,6 +480,7 @@ fn druid(kind: Kind) -> Option<Rule> {
 
 fn duckdb(kind: Kind) -> Option<Rule> {
     Some(match kind {
+        Kind::Split => BaseType("ARRAY<VARCHAR>"),
         Kind::DateBin => ByArgs(&["expression"], false, false),
         Kind::ArrayFilter
         | Kind::BitwiseAndAgg
@@ -519,13 +520,14 @@ fn duckdb(kind: Kind) -> Option<Rule> {
         Kind::Localtimestamp | Kind::TimestampFromParts => Returns(DType::TIMESTAMP),
         Kind::Encode | Kind::Unhex => Returns(DType::VARBINARY),
         Kind::Decode | Kind::Format | Kind::Reverse => Returns(DType::VARCHAR),
-        Kind::Split => Type("ARRAY<VARCHAR>"),
         _ => return dialect(kind),
     })
 }
 
 fn hive(kind: Kind) -> Option<Rule> {
     Some(match kind {
+        Kind::RegexpSplit => BaseType("ARRAY<TEXT>"),
+        Kind::StrToMap => BaseType("MAP<TEXT, TEXT>"),
         Kind::ArrayIntersect => ByArgs(&["expressions"], false, false),
         Kind::ApproxQuantile | Kind::Quantile => ByArgs(&["quantile"], false, false),
         Kind::Coalesce => ByArgs(&["this", "expressions"], true, false),
@@ -563,8 +565,6 @@ fn hive(kind: Kind) -> Option<Rule> {
         | Kind::Replace
         | Kind::Soundex
         | Kind::SplitPart => Returns(DType::VARCHAR),
-        Kind::RegexpSplit => Type("ARRAY<TEXT>"),
-        Kind::StrToMap => Type("MAP<TEXT, TEXT>"),
         _ => return dialect(kind),
     })
 }
@@ -651,6 +651,7 @@ fn postgres(kind: Kind) -> Option<Rule> {
 
 fn presto(kind: Kind) -> Option<Rule> {
     Some(match kind {
+        Kind::RegexpExtractAll | Kind::RegexpSplit | Kind::Split => BaseType("ARRAY<VARCHAR>"),
         Kind::Mod => ByArgs(&["this", "expression"], false, false),
         Kind::ArrayFilter
         | Kind::DateTrunc
@@ -675,7 +676,6 @@ fn presto(kind: Kind) -> Option<Rule> {
         | Kind::WidthBucket => Returns(DType::BIGINT),
         Kind::CurrentTimestamp => Returns(DType::TIMESTAMPTZ),
         Kind::MD5Digest => Returns(DType::VARBINARY),
-        Kind::RegexpExtractAll | Kind::RegexpSplit | Kind::Split => Type("ARRAY<VARCHAR>"),
         _ => return dialect(kind),
     })
 }
@@ -1126,7 +1126,7 @@ pub fn typing(class_name: &str) -> Typing {
                 (Some(-2147483648), DType::BIGINT),
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
-                (Some(170141183460469231731687303715884105726), DType::INT128),
+                (Some(170141183460469231731687303715884105724), DType::INT128),
                 (
                     Some(170141183460469231731687303715884105726),
                     DType::UINT128,
@@ -1273,7 +1273,7 @@ pub fn typing(class_name: &str) -> Typing {
                 (Some(32767), DType::SMALLINT),
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
-                (Some(170141183460469231731687303715884105726), DType::INT128),
+                (Some(170141183460469231731687303715884105724), DType::INT128),
                 (None, DType::UNKNOWN),
             ],
         },
@@ -1359,9 +1359,9 @@ pub fn typing(class_name: &str) -> Typing {
                 (Some(32767), DType::SMALLINT),
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
-                (Some(170141183460469231731687303715884105726), DType::INT128),
+                (Some(170141183460469231731687303715884105724), DType::INT128),
                 (
-                    Some(170141183460469231731687303715884105726),
+                    Some(170141183460469231731687303715884105725),
                     DType::UNKNOWN,
                 ),
                 (None, DType::DECIMAL),

@@ -1124,17 +1124,23 @@ tests.dialects.test_bigquery.TestBigQuery.test_avoid_generating_nested_comment:b
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:0ee08506d821
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:291d915650a4
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:33e1977fa2f4
+tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:3447d67ae61f
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:46d37bf1b6a1
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:4a3b36b00a31
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:528e57cb32fd
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:5e314208ceb6
+tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:6b977cce3e63
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:776689e5c995
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:9df21296d459
+tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:ad66f83e3b57
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:aebd6ad15030
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:bca4372f7ca4
+tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:c8b54999bfcb
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:c9e6506b84f2
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:ca46efeeca8d
+tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:cb1848e37b39
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:ccc57dc44316
+tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:cf24f1a31c05
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:cfa4e56a717a
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:cfaac1d4b40b
 tests.dialects.test_bigquery.TestBigQuery.test_bignumeric:cfe5de7d11c7
@@ -1629,6 +1635,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6c4d042fa469
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6cabf5887510
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6cd86afa2df4
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6cfe0e59c3af
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6d5c7903ca79
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6d8ab0ee98c4
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6da1042eb0d6
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:6dbcfd49a726
@@ -12212,6 +12219,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_time:89451d054fbe
 tests.dialects.test_duckdb.TestDuckDB.test_time:927726095e76
 tests.dialects.test_duckdb.TestDuckDB.test_time:93bdc4aba3a2
 tests.dialects.test_duckdb.TestDuckDB.test_time:95137e3b70e1
+tests.dialects.test_duckdb.TestDuckDB.test_time:9a4a0ad8885c
 tests.dialects.test_duckdb.TestDuckDB.test_time:a1ab59f84d18
 tests.dialects.test_duckdb.TestDuckDB.test_time:a1dd4c26f057
 tests.dialects.test_duckdb.TestDuckDB.test_time:a4bdd1b687c0
@@ -40389,6 +40397,7 @@ tests.test_optimizer.TestOptimizer.test_multiple_pivots_annotate_types:d71e93089
 tests.test_optimizer.TestOptimizer.test_multiple_pivots_annotate_types:da2e8dfba38c
 tests.test_optimizer.TestOptimizer.test_multiple_pivots_annotate_types:efb05fe456ab
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:037626ab20c1
+tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:041cbe90a724
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:0be6ffa5891c
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:12e09e55298e
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:21e89bd1d673
@@ -40404,6 +40413,7 @@ tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:8f4a5c853f
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:953a9e3d65b7
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:9c4e0d352241
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:9e4218241e2d
+tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:a633bf7b3911
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:b01f7236f0b8
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:b860aa6d1cd7
 tests.test_optimizer.TestOptimizer.test_mysql_family_integer_overflow:c228e86e65c7
@@ -48730,6 +48740,7 @@ tests.test_transpile.TestTranspile.test_typed_subscript_inputs:45347a19c30b
 tests.test_transpile.TestTranspile.test_typed_subscript_inputs:4acf0a6610a4
 tests.test_transpile.TestTranspile.test_typed_subscript_inputs:4c86ec80e9bc
 tests.test_transpile.TestTranspile.test_typed_subscript_inputs:5bce987a7d6e
+tests.test_transpile.TestTranspile.test_typed_subscript_inputs:69c1f80853be
 tests.test_transpile.TestTranspile.test_typed_subscript_inputs:722a81f4c8f5
 tests.test_transpile.TestTranspile.test_typed_subscript_inputs:76a866a37483
 tests.test_transpile.TestTranspile.test_typed_subscript_inputs:7d59c0508046

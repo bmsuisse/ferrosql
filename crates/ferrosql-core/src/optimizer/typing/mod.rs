@@ -18,6 +18,8 @@ pub enum Rule {
     Returns(DType),
     /// `_annotate_by_args(e, *args, promote=..., array=...)`.
     ByArgs(&'static [&'static str], bool, bool),
+    /// A `returns` data type, written in the base dialect.
+    BaseType(&'static str),
     /// A type from SQL, built by the dialect.
     Type(&'static str),
     /// The first type if the arg is set, else the second.

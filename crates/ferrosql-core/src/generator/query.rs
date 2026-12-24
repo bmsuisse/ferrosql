@@ -5,7 +5,6 @@ use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
-use crate::not_ported;
 
 hooks! { query;
     join_sql => join_sql_base(id: NodeId, join_op: Option<&str>) -> Sql;
@@ -278,6 +277,32 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 
+    /// The `SELECT AS STRUCT` branch of `select_sql`: one struct literal of the projections.
+    // py: generator.py::Generator.select_sql
+    fn select_as_struct(&mut self, id: NodeId) -> Sql {
+        let projections: Vec<NodeId> = self
+            .ast
+            .expressions(id)
+            .iter()
+            .filter_map(Value::as_node)
+            .collect();
+        let mut fields = Vec::with_capacity(projections.len());
+        for projection in projections {
+            if !self.ast.is(projection, Kind::Alias) {
+                fields.push(Value::Node(projection));
+                continue;
+            }
+            let this = self.ast.get(projection, "alias").clone();
+            let expression = self.ast.get(projection, "this").clone();
+            let args = [("this", this), ("expression", expression)];
+            fields.push(Value::Node(self.ast.create(Kind::PropertyEQ, args)));
+        }
+        let fields = Value::List(fields);
+        let node = self.ast.create(Kind::Struct, [("expressions", fields)]);
+        let sql = Value::from(self.sql(node)?);
+        self.join_expressions(&[sql], Expressions::default())
+    }
+
     // py: generator.py::Generator.select_sql
     pub fn select_sql(&mut self, id: NodeId) -> Sql {
         self.reach("select_sql");
@@ -306,7 +331,7 @@ impl Generator {
                 kind = format!(" AS {kind}");
             } else {
                 if kind == "STRUCT" {
-                    return Err(not_ported("generator.py::Generator.select_sql AS STRUCT"));
+                    expressions = self.select_as_struct(id)?;
                 }
                 kind.clear();
             }
