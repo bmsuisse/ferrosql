@@ -96,7 +96,7 @@ fn data_type<'py>(py: Python<'py>, types: &Ast, id: Option<NodeId>) -> PyResult<
 type Call<'a, 'py> = (Option<&'a Object<'py>>, Option<bool>);
 
 #[pyclass(name = "_MappingSchema", subclass, unsendable)]
-pub(super) struct PySchema(RefCell<MappingSchema>);
+pub(super) struct PySchema(pub(super) RefCell<MappingSchema>);
 
 impl PySchema {
     fn fail<T>(py: Python<'_>, result: Result<T, SqlglotError>) -> PyResult<T> {

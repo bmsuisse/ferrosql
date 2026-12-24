@@ -146,6 +146,25 @@ impl<'a> PythonExecutor<'a> {
         self.subquery_plans.iter().map(|p| p.cache.len()).collect()
     }
 
+    /// Compiles and evaluates an expression which reads no table, as `context({}).eval` of
+    /// `generate(expression)`.
+    ///
+    /// ```
+    /// use ferrosql_core::dialects::Dialect;
+    /// use ferrosql_core::executor::{PythonExecutor, Tables, Value};
+    /// use ferrosql_core::parser::ParserOptions;
+    ///
+    /// let dialect = Dialect::get_or_raise("")?;
+    /// let (mut ast, root) = dialect.parse_one("1 + 2", ParserOptions::default())?;
+    /// let value = PythonExecutor::new(&mut ast, Tables::default()).evaluate(root)?;
+    /// assert_eq!(value, Value::Int(3));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn evaluate(&mut self, expression: NodeId) -> Result<Value, PyError> {
+        let code = self.generate(expression)?;
+        self.context(Vec::new()).eval(self, &code)
+    }
+
     // py: executor/python.py::PythonExecutor.execute
     pub fn execute(&mut self, plan: &Plan) -> Result<Table, StepError> {
         self.run(plan, None)

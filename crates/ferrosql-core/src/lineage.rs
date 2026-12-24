@@ -1,5 +1,5 @@
-//! Port of `sqlglot/lineage.py`. `GraphHTML`, the `on_node` hook and `Node.payload` are not
-//! ported: the finished graph holds every node.
+//! Port of `sqlglot/lineage.py`. Instead of the `on_node` hook and `Node.payload`, the finished
+//! graph lists its nodes in the order the hook would see them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,6 +39,16 @@ pub struct Lineage {
     pub nodes: Vec<Node>,
     /// Each output column asked for, and its node.
     pub roots: Vec<(String, usize)>,
+    /// The nodes in the order `on_node` is called: each after its downstream.
+    pub finished: Vec<usize>,
+}
+
+/// A [`Lineage`] whose tree the caller keeps.
+#[derive(Debug)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    pub roots: Vec<(String, usize)>,
+    pub finished: Vec<usize>,
 }
 
 impl Lineage {
@@ -71,6 +81,8 @@ pub struct Options<'a> {
     pub sources: &'a [(&'a str, Query<'a>)],
     /// Trim each select to the column it is followed for.
     pub trim_selects: bool,
+    /// The query is already qualified, as with sqlglot's `scope=`.
+    pub qualified: bool,
     pub qualify: qualify::Options<'a>,
 }
 
@@ -79,6 +91,7 @@ impl Default for Options<'_> {
         Self {
             sources: &[],
             trim_selects: true,
+            qualified: false,
             qualify: qualify::Options {
                 validate_qualify_columns: false,
                 identify: false,
@@ -118,17 +131,35 @@ pub fn lineage(
 pub fn lineage_of(
     column: Option<&str>,
     mut ast: Ast,
-    mut expression: NodeId,
+    expression: NodeId,
     schema: &mut MappingSchema,
     dialect: &Dialect,
     options: Options<'_>,
 ) -> Res<Lineage> {
+    let graph = lineage_in(column, &mut ast, expression, schema, dialect, options)?;
+    Ok(Lineage {
+        ast,
+        nodes: graph.nodes,
+        roots: graph.roots,
+        finished: graph.finished,
+    })
+}
+
+/// [`lineage`] in the caller's tree, which it rewrites, as sqlglot does with `copy=False`.
+pub fn lineage_in(
+    column: Option<&str>,
+    ast: &mut Ast,
+    mut expression: NodeId,
+    schema: &mut MappingSchema,
+    dialect: &Dialect,
+    options: Options<'_>,
+) -> Res<Graph> {
     if !options.sources.is_empty() {
         let mut sources = Vec::new();
         for &(name, query) in options.sources {
             let (other, root) = schema.parse_table(name)?;
             let table = ast.copy_from(&other, root);
-            let name = normalize_table_name(&mut ast, table, dialect)?;
+            let name = normalize_table_name(ast, table, dialect)?;
             let query = match query {
                 Query::Sql(sql) => {
                     let (other, root) = dialect.parse_one(sql, ParserOptions::default())?;
@@ -138,11 +169,13 @@ pub fn lineage_of(
             };
             sources.push((name, query));
         }
-        expression = expand(&mut ast, expression, &sources, dialect, 0)?;
+        expression = expand(ast, expression, &sources, dialect, 0)?;
     }
-    let expression = qualify(&mut ast, expression, dialect, schema, options.qualify)?;
+    if !options.qualified {
+        expression = qualify(ast, expression, dialect, schema, options.qualify)?;
+    }
     let build = |message: &str| SqlglotError::Optimize(message.to_owned());
-    let (scopes, root) = build_scope(&mut ast, expression)?
+    let (scopes, root) = build_scope(ast, expression)?
         .ok_or_else(|| build("Cannot build lineage, sql must be SELECT"))?;
     let selectable = scopes[root].expression;
     if !ast.is(selectable, Kind::Selectable) {
@@ -151,8 +184,8 @@ pub fn lineage_of(
     let projections = ast.selects(selectable).map_err(expr_error)?;
     let names: Vec<String> = match column {
         Some(column) => {
-            let identifier = schema.parse_column(&mut ast, column)?;
-            let identifier = normalize_identifiers(&mut ast, identifier, dialect, false);
+            let identifier = schema.parse_column(ast, column)?;
+            let identifier = normalize_identifiers(ast, identifier, dialect, false);
             let name = ast.name(identifier).to_owned();
             if !projections
                 .iter()
@@ -169,7 +202,7 @@ pub fn lineage_of(
             for select in projections {
                 let name = ast.alias_or_name(select).to_owned();
                 if name.is_empty() {
-                    let sql = dialect.generate(&mut ast, select, GeneratorOptions::default())?;
+                    let sql = dialect.generate(ast, select, GeneratorOptions::default())?;
                     return Err(SqlglotError::Optimize(format!(
                         "Cannot fetch lineage for unnamed projection: {sql}."
                     )));
@@ -186,6 +219,7 @@ pub fn lineage_of(
         dialect,
         trim_selects: options.trim_selects,
         nodes: Vec::new(),
+        finished: Vec::new(),
         cache: HashMap::new(),
     };
     let mut roots = Vec::new();
@@ -197,10 +231,10 @@ pub fn lineage_of(
             None => roots.push((name, node)),
         }
     }
-    Ok(Lineage {
-        ast: builder.ast,
+    Ok(Graph {
         nodes: builder.nodes,
         roots,
+        finished: builder.finished,
     })
 }
 
@@ -341,12 +375,13 @@ fn entry<'a, T: Default>(entries: &'a mut Vec<(String, T)>, name: &str) -> &'a m
 }
 
 struct Builder<'a> {
-    ast: Ast,
+    ast: &'a mut Ast,
     scopes: Scopes,
     schema: &'a mut MappingSchema,
     dialect: &'a Dialect,
     trim_selects: bool,
     nodes: Vec<Node>,
+    finished: Vec<usize>,
     cache: HashMap<CacheKey, usize>,
 }
 
@@ -385,6 +420,7 @@ impl Builder<'_> {
         let step = Step::new(Column::Index(0), ScopeId(0));
         let leaf = self.push(name, expression, expression, &step);
         self.link(Some(node), leaf);
+        self.finished.push(leaf);
     }
 
     fn sql_without_comments(&mut self, node: NodeId) -> Res<String> {
@@ -443,6 +479,7 @@ impl Builder<'_> {
             )?;
         }
         if created {
+            self.finished.push(upstream);
             self.cache.insert(key, upstream);
         }
         Ok(upstream)
@@ -938,5 +975,78 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     let context = builder.context(node, step, source)?;
     builder.follow_columns(context, columns)?;
     builder.cache.insert(key, node);
+    builder.finished.push(node);
     Ok(node)
 }
+
+/// The `label`, `title` and `group` of a node in [`graph_html`]. As sqlglot does, it marks
+/// `expression` inside the tree of `source` with `<b>` tags.
+// py: lineage.py::Node.to_html
+pub fn html_node(
+    ast: &mut Ast,
+    name: &str,
+    expression: NodeId,
+    source: NodeId,
+    dialect: &Dialect,
+) -> Res<(String, String, u8)> {
+    if ast.is(expression, Kind::Table) {
+        let base = Dialect::get_or_raise("")?;
+        let this = match ast.child(expression, "this") {
+            Some(this) => base.generate(ast, this, GeneratorOptions::default())?,
+            None => "None".to_owned(),
+        };
+        let title = format!("<pre>SELECT {name} FROM {this}</pre>");
+        return Ok((format!("FROM {this}"), title, 1));
+    }
+    let pretty = || GeneratorOptions {
+        pretty: true,
+        ..GeneratorOptions::default()
+    };
+    let label = dialect.generate(ast, expression, pretty())?;
+    let tagged = ast.transform(source, |ast, node| {
+        if node != expression {
+            return node.into();
+        }
+        let tag = ast.push(Kind::Tag);
+        ast.set(tag, "this", Value::Node(node));
+        ast.set(tag, "prefix", Value::Str("<b>".to_owned()));
+        ast.set(tag, "postfix", Value::Str("</b>".to_owned()));
+        tag.into()
+    });
+    let tagged = tagged.as_node().unwrap_or(source);
+    let title = dialect.generate(ast, tagged, pretty())?;
+    Ok((label, format!("<pre>{title}</pre>"), 0))
+}
+
+/// The page of sqlglot's `GraphHTML`, from its nodes, edges and vis.js options as JSON.
+/// `imports` loads vis.js.
+// py: lineage.py::GraphHTML.__str__
+pub fn graph_html(nodes: &str, edges: &str, options: &str, imports: bool) -> String {
+    let imports = match imports {
+        true => VIS_IMPORTS,
+        false => "",
+    };
+    format!(
+        r#"<div>
+  <div id="sqlglot-lineage"></div>
+  {imports}
+  <script type="text/javascript">
+    var nodes = new vis.DataSet({nodes})
+    nodes.forEach(row => row["title"] = new DOMParser().parseFromString(row["title"], "text/html").body.childNodes[0])
+
+    new vis.Network(
+        document.getElementById("sqlglot-lineage"),
+        {{
+            nodes: nodes,
+            edges: new vis.DataSet({edges})
+        }},
+        {options},
+    )
+  </script>
+</div>"#
+    )
+}
+
+const VIS_IMPORTS: &str = r#"<script type="text/javascript" src="https://unpkg.com/vis-data@latest/peer/umd/vis-data.min.js"></script>
+  <script type="text/javascript" src="https://unpkg.com/vis-network@latest/peer/umd/vis-network.min.js"></script>
+  <link rel="stylesheet" type="text/css" href="https://unpkg.com/vis-network/styles/vis-network.min.css" />"#;
