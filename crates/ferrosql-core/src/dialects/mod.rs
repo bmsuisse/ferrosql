@@ -272,6 +272,9 @@ impl Dialect {
         sql: &str,
         options: ParserOptions,
     ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        if self.data.parser == ParserClass::Athena {
+            return crate::parsers::athena::parse(None, self.tokenize(sql)?, sql, options);
+        }
         Parser::new(self.clone(), options)?.parse(self.tokenize(sql)?, sql)
     }
 
@@ -282,6 +285,9 @@ impl Dialect {
         sql: &str,
         options: ParserOptions,
     ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        if self.data.parser == ParserClass::Athena {
+            return crate::parsers::athena::parse(Some(kind), self.tokenize(sql)?, sql, options);
+        }
         Parser::new(self.clone(), options)?.parse_into(kind, self.tokenize(sql)?, sql)
     }
 

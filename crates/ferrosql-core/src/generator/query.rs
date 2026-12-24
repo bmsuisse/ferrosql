@@ -12,11 +12,14 @@ hooks! { query;
     limit_sql => limit_sql_base(id: NodeId, top: bool) -> Sql;
     table_parts => table_parts_base(id: NodeId) -> Sql;
     set_operations => set_operations_base(id: NodeId) -> Sql;
+    set_operation => set_operation_base(id: NodeId) -> Sql;
     options_modifier => options_modifier_base(id: NodeId) -> Sql;
     createable_sql => createable_sql_base(id: NodeId) -> Sql;
     lateral_op => lateral_op_base(id: NodeId) -> Sql;
     offset_limit_modifiers => offset_limit_modifiers_base(id: NodeId, fetch: bool, limit: Option<NodeId>) -> Result<[String; 2], SqlglotError>;
     after_limit_modifiers => after_limit_modifiers_base(id: NodeId) -> Result<Vec<String>, SqlglotError>;
+    refresh_options => refresh_options_base(id: NodeId) -> Sql;
+    locate_properties => locate_properties_base(id: NodeId) -> Result<Vec<(crate::dialects::PropertiesLocation, NodeId)>, SqlglotError>;
     with_properties => with_properties_base(id: NodeId) -> Sql;
     root_properties => root_properties_base(id: NodeId) -> Sql;
 }
@@ -1195,7 +1198,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.set_operation
-    fn set_operation(&mut self, id: NodeId) -> Sql {
+    pub fn set_operation_base(&mut self, id: NodeId) -> Sql {
         self.reach("set_operation");
         let kind = self.ast[id].kind;
         let name = kind.info().key.to_uppercase();

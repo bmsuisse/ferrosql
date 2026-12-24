@@ -402,7 +402,9 @@ fn parse_iif(p: &mut Parser) -> Res {
     }
 
     let ifs: Vec<NodeId> = args
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let pairs = [("this", pair[0].into()), ("true", pair[1].into())];
             p.ast.create(Kind::If, pairs)

@@ -174,9 +174,9 @@ fn function(name: &str) -> Option<FunctionFn> {
             Ok(p.ast.create(Kind::Rand, pairs))
         },
         "TRUNC" => |p, args| {
-            Ok(helpers::build_formatted_trunc(
+            helpers::build_formatted_trunc(
                 &mut p.ast, &args, &p.dialect,
-            )?)
+            )
         },
         _ => return None,
     })

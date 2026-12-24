@@ -155,9 +155,9 @@ fn function(name: &str) -> Option<FunctionFn> {
             Ok(p.ast.create(Kind::Pow, pairs))
         },
         "TO_CHAR" => |p, args| {
-            Ok(helpers::build_timetostr_or_tochar(
+            helpers::build_timetostr_or_tochar(
                 &mut p.ast, &args, &p.dialect,
-            )?)
+            )
         },
         // py: parsers/oracle.py::_build_to_timestamp
         "TO_TIMESTAMP" => |p, args| {
@@ -168,9 +168,9 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "TO_DATE" => |p, args| Ok(build_str_to_time(p, &args, Kind::StrToDate)),
         "TRUNC" => |p, args| {
-            Ok(helpers::build_formatted_trunc(
+            helpers::build_formatted_trunc(
                 &mut p.ast, &args, &p.dialect,
-            )?)
+            )
         },
         "VARIANCE" => |p, args| {
             let pairs = [

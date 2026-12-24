@@ -174,14 +174,14 @@ fn function(name: &str) -> Option<FunctionFn> {
             Ok(p.ast.create(Kind::RegexpReplace, pairs))
         },
         "TRUNC" | "TRUNCATE" => |p, a| {
-            Ok(helpers::build_formatted_trunc(
+            helpers::build_formatted_trunc(
                 &mut p.ast, &a, &p.dialect,
-            )?)
+            )
         },
         "TO_CHAR" => |p, a| {
-            Ok(helpers::build_timetostr_or_tochar(
+            helpers::build_timetostr_or_tochar(
                 &mut p.ast, &a, &p.dialect,
-            )?)
+            )
         },
         "TO_DATE" => |p, a| {
             let kind = Kind::TsOrDsToDate;
