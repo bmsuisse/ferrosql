@@ -143,6 +143,9 @@ pub(super) fn round(g: &mut Generator, id: NodeId) -> Sql {
     {
         decimals = Some(match int_of(&g.ast, value) {
             Some(n) => num(&mut g.ast, n.max(0)),
+            // an integer too big for `int_of` is its own maximum, unless negated
+            None if g.ast.is_int(value) && !g.ast.is(value, Kind::Neg) => value,
+            None if g.ast.is_int(value) => num(&mut g.ast, 0),
             None => {
                 this = cast(&mut g.ast, this, DType::DOUBLE)?;
                 let negative = op_n(&mut g.ast, value, Kind::LT, 0);
@@ -154,7 +157,7 @@ pub(super) fn round(g: &mut Generator, id: NodeId) -> Sql {
     }
     if let Some(value) = decimals
         && g.flag(id, "casts_non_integer_decimals")
-        && !(int_of(&g.ast, value).is_some() || is_round_scale_integer(&g.ast, value))
+        && !(g.ast.is_int(value) || is_round_scale_integer(&g.ast, value))
     {
         decimals = Some(cast(&mut g.ast, value, DType::INT)?);
     }
@@ -192,7 +195,7 @@ pub(super) fn ceil_floor(g: &mut Generator, id: NodeId) -> Sql {
         this = g.ast.paren(this, false);
     }
     let mut n = decimals;
-    if !(int_of(&g.ast, decimals).is_some() || is_round_scale_integer(&g.ast, decimals)) {
+    if !(g.ast.is_int(decimals) || is_round_scale_integer(&g.ast, decimals)) {
         n = cast(&mut g.ast, decimals, DType::INT)?;
     }
     let ten = num(&mut g.ast, 10);

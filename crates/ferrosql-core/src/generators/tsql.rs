@@ -948,7 +948,11 @@ fn create(g: &mut Generator, id: NodeId) -> Sql {
                 ("TABLE_SCHEMA", "db"),
                 ("TABLE_CATALOG", "catalog"),
             ] {
-                let value = g.ast.text(table, key).to_owned();
+                // `table.name` also reads a `Dot` of more than three parts
+                let value = match key {
+                    "this" => g.ast.name(table).to_owned(),
+                    _ => g.ast.text(table, key).to_owned(),
+                };
                 if key == "this" || !value.is_empty() {
                     conditions.push(column_equals(g, column, &value)?);
                 }

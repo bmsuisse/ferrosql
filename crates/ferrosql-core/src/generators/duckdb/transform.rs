@@ -329,7 +329,8 @@ pub(super) const REAL_TYPES: &[DType] = &[
 pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
     let paths = helpers::nodes(&g.ast, id, "expressions");
     if g.ast.is(id, Kind::JSONExtract) && !paths.is_empty() {
-        let mut all = vec![required(&g.ast, id, "expression")?];
+        // Exasol builds the node with `expressions` alone
+        let mut all: Vec<NodeId> = g.ast.child(id, "expression").into_iter().collect();
         all.extend(paths);
         let list = g.ast.create(Kind::Array, [("expressions", all.into())]);
         let args = [arg(&g.ast, id, "this"), list.into()];

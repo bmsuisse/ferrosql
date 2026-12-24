@@ -2,6 +2,7 @@
 
 use super::GeneratorPort;
 use super::hive::{self, func_of, value};
+use crate::generator::INTEGER_TYPES;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::expressions::{Convert, Name};
@@ -264,35 +265,13 @@ fn columndef_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.find(id, identity, true).is_some()
         && let Some(kind) = g.ast.child(id, "kind")
         && g.ast.is(kind, Kind::DataType)
-        && g.ast.this(kind).as_dtype().is_some_and(is_integer_type)
+        && g.ast.this(kind).as_dtype().is_some_and(|t| INTEGER_TYPES.contains(&t))
     {
         // only BIGINT generated identity constraints are supported
         let bigint = g.ast.data_type(DType::BIGINT);
         g.ast.set(id, "kind", bigint);
     }
     hive::columndef_sql(g, id)
-}
-
-/// `DataType.INTEGER_TYPES`.
-fn is_integer_type(dtype: DType) -> bool {
-    matches!(
-        dtype,
-        DType::BIGINT
-            | DType::BIT
-            | DType::INT
-            | DType::INT128
-            | DType::INT256
-            | DType::MEDIUMINT
-            | DType::SMALLINT
-            | DType::TINYINT
-            | DType::UBIGINT
-            | DType::UINT
-            | DType::UINT128
-            | DType::UINT256
-            | DType::UMEDIUMINT
-            | DType::USMALLINT
-            | DType::UTINYINT
-    )
 }
 
 // py: generators/databricks.py::DatabricksGenerator.uniform_sql

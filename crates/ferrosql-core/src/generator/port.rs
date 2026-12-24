@@ -120,7 +120,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         | Kind::JSONPathSlice
         | Kind::JSONPathSubscript
         | Kind::JSONPathUnion
-        | Kind::JSONPathWildcard => Generator::json_path_part_sql,
+        | Kind::JSONPathWildcard => Generator::json_path_dispatch,
         Kind::ConvertToCharset => convert_to_charset,
         Kind::Int64 => int64,
         Kind::UtcDate | Kind::UtcTime | Kind::UtcTimestamp => utc,

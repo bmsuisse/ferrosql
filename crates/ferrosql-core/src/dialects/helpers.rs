@@ -899,18 +899,20 @@ pub fn timestamptrunc_sql(g: &mut Generator, id: NodeId, func: &str, zone: bool)
 
 // py: dialects/dialect.py::no_timestamp_sql
 pub fn no_timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = g.ast.child(id, "this");
+    // `exp.cast(None, ...)`
+    let required = || this.ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()));
     let Some(zone) = g.ast.child(id, "zone") else {
         inferred_type(&mut g.ast, id, &g.dialect)?;
         let target = match g.ast.type_of(id) {
             Some(data_type) => Value::Node(data_type),
             None => Value::DType(DType::TIMESTAMP),
         };
-        let cast = g.ast.cast(this, &target, &[], true)?;
+        let cast = g.ast.cast(required()?, &target, &[], true)?;
         return g.sql(cast);
     };
     if is_timezone(&g.ast.name(zone).to_lowercase()) {
-        let time = cast(&mut g.ast, this, DType::TIMESTAMP)?;
+        let time = cast(&mut g.ast, required()?, DType::TIMESTAMP)?;
         let args = [("this", time.into()), ("zone", zone.into())];
         let shifted = g.ast.create(Kind::AtTimeZone, args);
         return g.sql(shifted);
