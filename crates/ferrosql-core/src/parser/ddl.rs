@@ -22,13 +22,17 @@ hooks! { ddl;
     parse_alter => parse_alter_base() -> Res;
     parse_property => parse_property_base() -> Res<Vec<NodeId>>;
     parse_constraint => parse_constraint_base() -> Res;
+    parse_drop_column => parse_drop_column_base() -> Res;
+    parse_generated_as_identity => parse_generated_as_identity_base() -> Res<NodeId>;
+    parse_primary_key_part => parse_primary_key_part_base() -> Res;
+    parse_cluster_property => parse_cluster_property_base() -> Res<NodeId>;
     parse_user_defined_function => parse_user_defined_function_base(kind: Option<TokenType>) -> Res;
     parse_user_defined_function_expression => parse_user_defined_function_expression_base() -> Res;
 }
 
 /// The keyword arguments which Teradata writes before a property name.
 #[derive(Default)]
-struct PropertyArgs {
+pub(crate) struct PropertyArgs {
     args: Vec<(&'static str, Value)>,
 }
 
@@ -1399,7 +1403,11 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_property_assignment
-    fn parse_property_assignment(&mut self, kind: Kind, args: &PropertyArgs) -> Res<NodeId> {
+    pub(crate) fn parse_property_assignment(
+        &mut self,
+        kind: Kind,
+        args: &PropertyArgs,
+    ) -> Res<NodeId> {
         self.reach("_parse_property_assignment");
         self.match_(TokenType::EQ);
         self.match_(TokenType::ALIAS);
@@ -1672,7 +1680,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_cluster_property
-    fn parse_cluster_property(&mut self) -> Res<NodeId> {
+    pub fn parse_cluster_property_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_cluster_property");
         let columns = self.parse_wrapped_csv(false, |p| p.parse_column())?;
         self.list_of(Kind::ClusterProperty, columns)
@@ -2628,7 +2636,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_generated_as_identity
-    fn parse_generated_as_identity(&mut self) -> Res<NodeId> {
+    pub fn parse_generated_as_identity_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_generated_as_identity");
         let this = if self.match_text_seq(&["BY", "DEFAULT"]) {
             let on_null = self.match_pair(TokenType::ON, TokenType::NULL);
@@ -3133,7 +3141,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_drop_column
-    pub fn parse_drop_column(&mut self) -> Res {
+    pub fn parse_drop_column_base(&mut self) -> Res {
         self.reach("_parse_drop_column");
         if !self.match_(TokenType::DROP) {
             return Ok(None);
