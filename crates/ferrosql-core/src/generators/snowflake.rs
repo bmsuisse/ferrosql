@@ -1,6 +1,7 @@
 //! Port of `sqlglot/generators/snowflake.py`.
 
 use super::GeneratorPort;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
@@ -510,7 +511,7 @@ fn trycast(g: &mut Generator, id: NodeId) -> Sql {
     }
     if let Some(value) = g.ast.child(id, "this")
         && (g.ast.is_string(value)
-            || helpers::TEXT_TYPES.contains(&helpers::known_type(&g.ast, value)?))
+            || helpers::TEXT_TYPES.contains(&inferred_type(&mut g.ast, value, &g.dialect)?))
     {
         return g.trycast_sql(id);
     }
@@ -975,7 +976,7 @@ fn log(g: &mut Generator, id: NodeId) -> Sql {
 fn dot(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(this) = g.ast.child(id, "this")
         && !g.ast.is(this, Kind::Dot)
-        && helpers::known_type(&g.ast, this)? == DType::STRUCT
+        && inferred_type(&mut g.ast, this, &g.dialect)? == DType::STRUCT
     {
         // Colon notation for the top level STRUCT
         let this = g.sql(this)?;

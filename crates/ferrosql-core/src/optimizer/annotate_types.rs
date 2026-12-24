@@ -196,6 +196,19 @@ pub fn annotate_types(
     Ok(expression)
 }
 
+/// Annotates a node that has no type yet and returns `type.this`, or UNKNOWN for a type that
+/// is no member.
+// py: generator.py::Generator._with_inferred_type
+pub(crate) fn inferred_type(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Res<DType> {
+    if ast.type_of(expression).is_none() || ast.is_type(expression, &[DType::UNKNOWN]) {
+        let mut schema = MappingSchema::empty(dialect.clone())?;
+        annotate_types(ast, expression, &mut schema, false)?;
+    }
+    let data_type = ast.type_of(expression);
+    let member = data_type.and_then(|t| ast.this(t).as_dtype());
+    Ok(member.unwrap_or(DType::UNKNOWN))
+}
+
 impl<'a> TypeAnnotator<'a> {
     // py: optimizer/annotate_types.py::TypeAnnotator.__init__
     pub fn new(ast: &'a mut Ast, schema: &'a mut MappingSchema, overwrite_types: bool) -> Self {
@@ -1304,8 +1317,15 @@ impl<'a> TypeAnnotator<'a> {
             Some(digits) => (true, digits),
             None => (false, text.strip_prefix('+').unwrap_or(text)),
         };
-        let value = digits.parse::<i128>().unwrap_or(i128::MAX);
-        if minus != negated { -value } else { value }
+        let negative = minus != negated;
+        let text = match negative {
+            true => format!("-{digits}"),
+            false => digits.to_owned(),
+        };
+        // `i128::MIN` stands for every smaller number, and `i128::MAX` for every larger one.
+        let beyond = if negative { i128::MIN } else { i128::MAX };
+        let value: Result<i128, _> = text.parse();
+        value.map_or(beyond, |v| v.clamp(i128::MIN + 1, i128::MAX - 1))
     }
 
     // py: optimizer/annotate_types.py::TypeAnnotator._annotate_literal
