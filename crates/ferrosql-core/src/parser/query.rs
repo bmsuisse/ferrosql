@@ -1407,7 +1407,16 @@ impl Parser {
         if !self.match_text_seq(&["CHANGES", "(", "INFORMATION", "=>"]) {
             return Ok(None);
         }
-        Err(not_ported("parser.py::Parser._parse_changes"))
+        let information = self.parse_var(true, None, false)?;
+        self.match_r_paren(None)?;
+        let at_before = self.parse_historical_data()?;
+        let end = self.parse_historical_data()?;
+        let args = [
+            ("information", information.into()),
+            ("at_before", at_before.into()),
+            ("end", end.into()),
+        ];
+        self.expression(Kind::Changes, args).map(Some)
     }
 
     // py: parser.py::Parser._parse_historical_data

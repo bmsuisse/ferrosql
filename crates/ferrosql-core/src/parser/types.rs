@@ -187,9 +187,10 @@ impl Parser {
                 }
                 parsed
             } else {
-                let parsed = self.parse_csv(|parser| parser.parse_type_size())?;
+                let mut parsed = self.parse_csv(|parser| parser.parse_type_size())?;
+                // https://docs.snowflake.com/en/sql-reference/data-types-vector
                 if type_token == TokenType::VECTOR && parsed.len() == 2 {
-                    return Err(not_ported("parser.py::Parser._parse_vector_expressions"));
+                    parsed[0] = self.parse_vector_element(parsed[0])?;
                 }
                 parsed
             });
@@ -506,6 +507,13 @@ impl Parser {
             name = format!("{name}.{part}");
         }
         self.data_type_from_str(&name, true)
+    }
+
+    // py: parser.py::Parser._parse_vector_expressions
+    fn parse_vector_element(&mut self, first: NodeId) -> Res<NodeId> {
+        self.reach("_parse_vector_expressions");
+        let name = self.ast.name(first).to_owned();
+        self.data_type_from_str(&name, false)
     }
 
     // py: expressions/datatypes.py::DataType.from_str
