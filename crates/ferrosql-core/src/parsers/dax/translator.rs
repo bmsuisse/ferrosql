@@ -743,11 +743,13 @@ fn two(args: &[NodeId]) -> Res<(NodeId, NodeId)> {
 // py: parsers/dax.py::_pairs
 fn pairs(ast: &Ast, args: &[NodeId], names_first: bool) -> Vec<(String, NodeId)> {
     // "name", expression, ... or, if names aren't first, expression, "name", ...
-    args.chunks_exact(2)
-        .map(|pair| {
+    args.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[first, second]| {
             let (name, value) = match names_first {
-                true => (pair[0], pair[1]),
-                false => (pair[1], pair[0]),
+                true => (first, second),
+                false => (second, first),
             };
             (ast.name(name).to_owned(), value)
         })

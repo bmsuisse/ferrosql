@@ -1035,11 +1035,7 @@ impl Parser {
     }
 
     /// `self.FUNCTIONS.get(name)` called with `args`.
-    pub(crate) fn build_function(
-        &mut self,
-        name: &str,
-        args: Vec<NodeId>,
-    ) -> Res<Option<NodeId>> {
+    pub(crate) fn build_function(&mut self, name: &str, args: Vec<NodeId>) -> Res<Option<NodeId>> {
         Ok(match self.function_builder(name)? {
             Some(Builder::FromArgList(kind)) => {
                 let args = args.into_iter().map(Value::Node).collect();
