@@ -1060,19 +1060,9 @@ impl Parser {
             self.retreat(index);
             return Ok(this);
         }
-        let args = self.parse_csv(|parser| {
-            let constraint = parser.peek(TokenType::CONSTRAINT)
-                || parser
-                    .class
-                    .entry(
-                        |flags| flags.constraint_parsers,
-                        parser.curr_upper().as_str(),
-                    )
-                    .is_some();
-            if constraint {
-                return Err(not_ported("parser.py::Parser._parse_constraint"));
-            }
-            parser.parse_field_def()
+        let args = self.parse_csv(|parser| match parser.parse_constraint()? {
+            Some(constraint) => Ok(Some(constraint)),
+            None => parser.parse_field_def(),
         })?;
         self.match_r_paren(None)?;
         self.expression(
@@ -1183,7 +1173,19 @@ impl Parser {
                 .entry(|flags| flags.constraint_parsers, self.curr_upper().as_str())
                 .is_some()
         {
-            return Err(not_ported("parser.py::Parser.CONSTRAINT_PARSERS"));
+            let index = self.index;
+            self.advance();
+            let name = self.prev_upper();
+            let Some(kind) = self.run_constraint(&name)? else {
+                self.retreat(index);
+                return Ok(None);
+            };
+            return self
+                .expression(
+                    Kind::ColumnConstraint,
+                    [("this", this.into()), ("kind", kind.into())],
+                )
+                .map(Some);
         }
 
         if self.match_(TokenType::CHARACTER_SET) || self.match_pair(TokenType::CHAR, TokenType::SET)

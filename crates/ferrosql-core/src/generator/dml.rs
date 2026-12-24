@@ -1,0 +1,388 @@
+//! `INSERT`, `UPDATE`, `DELETE` and `MERGE`.
+
+use super::{Expressions, Generator, Sql, SqlFn};
+use crate::ast::{Kind, NodeId, Value};
+
+/// The DML methods of `generator.py`.
+pub(super) fn method(kind: Kind) -> Option<SqlFn> {
+    Some(match kind {
+        Kind::Insert => Generator::insert_sql,
+        Kind::Update => Generator::update_sql,
+        Kind::Delete => Generator::delete_sql,
+        Kind::Merge => Generator::merge_sql,
+        Kind::When => Generator::when_sql,
+        Kind::Whens => Generator::whens_sql,
+        Kind::Directory => Generator::directory_sql,
+        Kind::OnConflict => Generator::onconflict_sql,
+        Kind::Returning => Generator::returning_sql,
+        _ => return None,
+    })
+}
+
+impl Generator {
+    // py: generator.py::Generator.directory_sql
+    pub fn directory_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("directory_sql");
+        let local = if self.flag(id, "local") { "LOCAL " } else { "" };
+        let format = self.clause_of(id, "row_format", " ")?;
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{local}DIRECTORY {this}{format}"))
+    }
+
+    // py: generator.py::Generator.delete_sql
+    pub fn delete_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("delete_sql");
+        let hint = self.sql_key(id, "hint")?;
+        let this = self.clause_of(id, "this", " FROM ")?;
+        let mut using = self.expressions(id, Expressions::key("using"))?;
+        if !using.is_empty() {
+            using = format!(" USING {using}");
+        }
+        let cluster = self.clause_of(id, "cluster", " ")?;
+        let where_ = self.sql_key(id, "where")?;
+        let returning = self.sql_key(id, "returning")?;
+        let order = self.sql_key(id, "order")?;
+        let limit = self.sql_key(id, "limit")?;
+        let mut tables = self.expressions(id, Expressions::key("tables"))?;
+        if !tables.is_empty() {
+            tables.insert(0, ' ');
+        }
+        let body = match self.flags.returning_end {
+            true => format!("{this}{using}{cluster}{where_}{returning}{order}{limit}"),
+            false => format!("{returning}{this}{using}{cluster}{where_}{order}{limit}"),
+        };
+        self.prepend_ctes(id, format!("DELETE{hint}{tables}{body}"))
+    }
+
+    // py: generator.py::Generator.insert_sql
+    pub fn insert_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("insert_sql");
+        let hint = self.sql_key(id, "hint")?;
+        let overwrite = self.flag(id, "overwrite");
+        let directory = self
+            .ast
+            .child(id, "this")
+            .is_some_and(|this| self.ast.is(this, Kind::Directory));
+        let mut this = match (overwrite, directory) {
+            (true, true) => " OVERWRITE",
+            (true, false) => self.flags.insert_overwrite,
+            (false, _) => " INTO",
+        }
+        .to_owned();
+
+        let stored = self.clause_of(id, "stored", " ")?;
+        let alternative = match self.ast.text(id, "alternative") {
+            "" => String::new(),
+            alternative => format!(" OR {alternative}"),
+        };
+        let ignore = if self.flag(id, "ignore") {
+            " IGNORE"
+        } else {
+            ""
+        };
+        if self.flag(id, "is_function") {
+            this.push_str(" FUNCTION");
+        }
+        let target = self.sql_key(id, "this")?;
+        let this = format!("{this} {target}");
+
+        let exists = if self.flag(id, "exists") {
+            " IF EXISTS"
+        } else {
+            ""
+        };
+        let mut where_ = self.sql_key(id, "where")?;
+        if !where_.is_empty() {
+            where_ = format!("{}REPLACE WHERE {where_}", self.sep(" "));
+        }
+        let mut using = self.expressions(id, Expressions::flat("using"))?;
+        if !using.is_empty() {
+            using = format!("{}REPLACE USING ({using})", self.sep(" "));
+        }
+        let expression = format!("{}{}", self.sep(" "), self.sql_key(id, "expression")?);
+        let conflict = self.clause_of(id, "conflict", " ")?;
+        let by_name = if self.flag(id, "by_name") {
+            " BY NAME"
+        } else {
+            ""
+        };
+        let default = if self.flag(id, "default") {
+            "DEFAULT VALUES"
+        } else {
+            ""
+        };
+        let returning = self.sql_key(id, "returning")?;
+        let body = match self.flags.returning_end {
+            true => format!("{expression}{conflict}{default}{returning}"),
+            false => format!("{returning}{expression}{conflict}"),
+        };
+        let partition = self.clause_of(id, "partition", " ")?;
+        let settings = self.clause_of(id, "settings", " ")?;
+        let source = self.clause_of(id, "source", "TABLE ")?;
+        let sql = format!(
+            "INSERT{hint}{alternative}{ignore}{this}{stored}{by_name}{exists}{partition}{settings}{where_}{using}{body}{source}"
+        );
+        self.prepend_ctes(id, sql)
+    }
+
+    // py: generator.py::Generator.onconflict_sql
+    pub fn onconflict_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("onconflict_sql");
+        let conflict = match self.flag(id, "duplicate") {
+            true => "ON DUPLICATE KEY",
+            false => "ON CONFLICT",
+        };
+        let constraint = self.clause_of(id, "constraint", " ON CONSTRAINT ")?;
+        let mut keys = self.expressions(id, Expressions::flat("conflict_keys"))?;
+        if !keys.is_empty() {
+            keys = format!("({keys})");
+        }
+        let predicate = self.sql_key(id, "index_predicate")?;
+        let action = self.sql_key(id, "action")?;
+        let mut expressions = self.expressions(id, Expressions::flat("expressions"))?;
+        if !expressions.is_empty() {
+            let set = match self.flags.duplicate_key_update_with_set {
+                true => "SET ",
+                false => "",
+            };
+            expressions = format!(" {set}{expressions}");
+        }
+        let where_ = self.sql_key(id, "where")?;
+        Ok(format!(
+            "{conflict}{constraint}{keys}{predicate} {action}{expressions}{where_}"
+        ))
+    }
+
+    // py: generator.py::Generator.returning_sql
+    pub fn returning_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("returning_sql");
+        let items = self.expressions(id, Expressions::flat("expressions"))?;
+        Ok(format!("{} {items}", self.seg("RETURNING", " ")))
+    }
+
+    // py: generator.py::Generator._update_from_joins_sql
+    fn update_from_joins_sql(
+        &mut self,
+        id: NodeId,
+    ) -> Result<(String, String), crate::errors::SqlglotError> {
+        self.reach("_update_from_joins_sql");
+        let from = self.ast.child(id, "from_");
+        let Some(from) = from.filter(|_| !self.flags.update_statement_supports_from) else {
+            return Ok((String::new(), self.sql_key(id, "from_")?));
+        };
+
+        // MySQL requires qualified column names in a multi table UPDATE
+        if let Some(target) = self.ast.child(id, "this")
+            && self.ast.is(target, Kind::Table)
+        {
+            let name = self.ast.alias_or_name(target).to_owned();
+            let name = self.ast.identifier(&name, None);
+            for eq in self.nodes(id, "expressions") {
+                if let Some(column) = self.ast.child(eq, "this")
+                    && self.ast.is(column, Kind::Column)
+                    && self.ast.text(column, "table").is_empty()
+                {
+                    let name = self.ast.copy(name);
+                    self.ast.set(column, "table", name);
+                }
+            }
+        }
+
+        let Some(table) = self.ast.child(from, "this") else {
+            return Ok((String::new(), String::new()));
+        };
+        let nested = self.nodes(table, "joins");
+        if !nested.is_empty() {
+            self.ast.set(table, "joins", Value::None);
+        }
+        let on = self.ast.create(Kind::Boolean, [("this", true.into())]);
+        let join = self
+            .ast
+            .create(Kind::Join, [("this", table.into()), ("on", on.into())]);
+        let mut sql = self.sql(join)?;
+        for join in nested {
+            if !self.ast.get(join, "on").truthy() && !self.ast.get(join, "using").truthy() {
+                let on = self.ast.create(Kind::Boolean, [("this", true.into())]);
+                self.ast.set(join, "on", on);
+            }
+            sql.push_str(&self.sql(join)?);
+        }
+        Ok((sql, String::new()))
+    }
+
+    // py: generator.py::Generator.update_sql
+    pub fn update_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("update_sql");
+        let hint = self.sql_key(id, "hint")?;
+        let mut alternative = self.sql_key(id, "alternative")?;
+        if !alternative.is_empty() {
+            if self.dialect.supports_update_or || self.dialect.data.name.is_empty() {
+                alternative = format!(" OR {alternative}");
+            } else {
+                self.unsupported(&format!("UPDATE OR {alternative} is not supported"))?;
+                alternative.clear();
+            }
+        }
+        let this = self.sql_key(id, "this")?;
+        let (join, from) = self.update_from_joins_sql(id)?;
+        let set = self.expressions(id, Expressions::flat("expressions"))?;
+        let where_ = self.sql_key(id, "where")?;
+        let returning = self.sql_key(id, "returning")?;
+        let order = self.sql_key(id, "order")?;
+        let limit = self.sql_key(id, "limit")?;
+        let body = match self.flags.returning_end {
+            true => format!("{from}{where_}{returning}"),
+            false => format!("{returning}{from}{where_}"),
+        };
+        let mut options = self.expressions(id, Expressions::key("options"))?;
+        if !options.is_empty() {
+            options = format!(" OPTION({options})");
+        }
+        let sql = format!(
+            "UPDATE{hint}{alternative} {this}{join} SET {set}{body}{order}{limit}{options}"
+        );
+        self.prepend_ctes(id, sql)
+    }
+
+    // py: generator.py::Generator.when_sql
+    pub fn when_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("when_sql");
+        let matched = match self.flag(id, "matched") {
+            true => "MATCHED",
+            false => "NOT MATCHED",
+        };
+        let source = match self.flags.matched_by_source && self.flag(id, "source") {
+            true => " BY SOURCE",
+            false => "",
+        };
+        let condition = self.clause_of(id, "condition", " AND ")?;
+
+        let then_node = self.ast.child(id, "then");
+        let then_kind = then_node.map(|node| self.ast[node].kind);
+        let all_by_name = self.flags.merge_all_by_name;
+        let then = match (then_node, then_kind) {
+            (Some(insert), Some(Kind::Insert)) => {
+                let star = self
+                    .ast
+                    .child(insert, "this")
+                    .is_some_and(|this| self.ast.is(this, Kind::Star));
+                let this = match all_by_name && star {
+                    true => "ALL BY NAME".to_owned(),
+                    false => self.sql_key(insert, "this")?,
+                };
+                let this = match this.is_empty() {
+                    true => "INSERT".to_owned(),
+                    false => format!("INSERT {this}"),
+                };
+                let values = self.sql_key(insert, "expression")?;
+                match values.is_empty() {
+                    true => this,
+                    false => format!("{this} VALUES {values}"),
+                }
+            }
+            (Some(update), Some(Kind::Update)) => {
+                let expressions = self.ast.get(update, "expressions");
+                let is_star = expressions
+                    .as_node()
+                    .is_some_and(|node| self.ast.is(node, Kind::Star));
+                let only_star = match expressions.items() {
+                    [Value::Node(node)] => self.ast.is(*node, Kind::Star),
+                    _ => false,
+                };
+                if is_star {
+                    match all_by_name {
+                        true => "UPDATE ALL BY NAME".to_owned(),
+                        false => format!("UPDATE {}", self.sql_key(update, "expressions")?),
+                    }
+                } else if all_by_name && only_star {
+                    "UPDATE ALL BY NAME".to_owned()
+                } else {
+                    let items = self.expressions(update, Expressions::default())?;
+                    match items.is_empty() {
+                        true => "UPDATE".to_owned(),
+                        false => format!("UPDATE SET{}{items}", self.sep(" ")),
+                    }
+                }
+            }
+            _ => self.sql_key(id, "then")?,
+        };
+
+        let mut then = then;
+        if let (Some(node), Some(kind @ (Kind::Insert | Kind::Update))) = (then_node, then_kind) {
+            let mut where_ = self.sql_key(node, "where")?;
+            if !where_.is_empty() && !self.flags.supports_merge_where {
+                let clause = if kind == Kind::Insert {
+                    "INSERT"
+                } else {
+                    "UPDATE"
+                };
+                self.unsupported(&format!("WHERE clause in MERGE {clause} is not supported"))?;
+                where_.clear();
+            }
+            then.push_str(&where_);
+        }
+        Ok(format!("WHEN {matched}{source}{condition} THEN {then}"))
+    }
+
+    // py: generator.py::Generator.whens_sql
+    pub fn whens_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("whens_sql");
+        self.expressions(
+            id,
+            Expressions {
+                sep: " ",
+                indent: false,
+                ..Expressions::default()
+            },
+        )
+    }
+
+    // py: generator.py::Generator.merge_sql
+    pub fn merge_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("merge_sql");
+        let mut evolution = "";
+        if self.flag(id, "schema_evolution") {
+            let version = self.dialect.version;
+            let supported = self
+                .flags
+                .merge_schema_evolution_min_version
+                .is_some_and(|min| [version.0, version.1, version.2].as_slice() >= min);
+            if supported {
+                evolution = " WITH SCHEMA EVOLUTION";
+            } else {
+                self.unsupported("MERGE WITH SCHEMA EVOLUTION is not supported")?;
+            }
+        }
+
+        let table = self.ast.child(id, "this");
+        let mut table_alias = String::new();
+        if let Some(table) = table
+            && !self.ast.alias(table).is_empty()
+            && self
+                .nodes(table, "hints")
+                .first()
+                .is_some_and(|hint| self.ast.is(*hint, Kind::WithTableHint))
+            && let Some(alias) = self.ast.child(table, "alias")
+        {
+            // T-SQL writes the hint before the alias
+            self.ast.pop(alias);
+            table_alias = format!(" AS {}", self.sql(alias)?);
+        }
+
+        let this = self.sql_key(id, "this")?;
+        let using = format!("USING {}", self.sql_key(id, "using")?);
+        let mut whens = self.sql_key(id, "whens")?;
+        let mut on = self.clause_of(id, "on", "ON ")?;
+        if on.is_empty() {
+            on = self.expressions(id, Expressions::key("using_cond"))?;
+            if !on.is_empty() {
+                on = format!("USING ({on})");
+            }
+        }
+        whens.push_str(&self.sql_key(id, "returning")?);
+        let sep = self.sep(" ");
+        let sql =
+            format!("MERGE{evolution} INTO {this}{table_alias}{sep}{using}{sep}{on}{sep}{whens}");
+        self.prepend_ctes(id, sql)
+    }
+}

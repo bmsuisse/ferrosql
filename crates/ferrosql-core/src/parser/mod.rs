@@ -23,6 +23,8 @@ macro_rules! hooks {
     };
 }
 
+pub mod ddl;
+pub mod dml;
 pub mod expr;
 pub mod functions;
 pub(crate) use functions::TEMPORAL_TYPES;
@@ -74,6 +76,8 @@ impl Default for ParserOptions {
 #[derive(Clone, Copy)]
 pub struct ParserHooks {
     pub statement: statement::Hooks,
+    pub ddl: ddl::Hooks,
+    pub dml: dml::Hooks,
     pub query: query::Hooks,
     pub expr: expr::Hooks,
     pub primary: primary::Hooks,
@@ -84,6 +88,8 @@ pub struct ParserHooks {
 impl ParserHooks {
     pub const BASE: Self = Self {
         statement: statement::HOOKS,
+        ddl: ddl::HOOKS,
+        dml: dml::HOOKS,
         query: query::HOOKS,
         expr: expr::HOOKS,
         primary: primary::HOOKS,
