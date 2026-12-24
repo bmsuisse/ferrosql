@@ -570,7 +570,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.cast_sql
-    fn cast_sql_base(&mut self, id: NodeId, safe_prefix: Option<&str>) -> Sql {
+    pub(crate) fn cast_sql_base(&mut self, id: NodeId, safe_prefix: Option<&str>) -> Sql {
         self.reach("cast_sql");
         let format = prefixed(" FORMAT ", self.sql_key(id, "format")?);
         let to = prefixed(" ", self.sql_key(id, "to")?);
@@ -695,7 +695,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.extract_date_part
-    fn extract_date_part(&mut self, extract: NodeId) -> Result<NodeId, SqlglotError> {
+    pub(crate) fn extract_date_part(&mut self, extract: NodeId) -> Result<NodeId, SqlglotError> {
         let Some(part) = self.ast.child(extract, "this") else {
             return Err(SqlglotError::Value("EXTRACT without a part".to_owned()));
         };
