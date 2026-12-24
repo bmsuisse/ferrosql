@@ -319,7 +319,8 @@ fn transpile(
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
     let write = match identity {
-        true => either(write, read)?,
+        // An empty name is the base dialect, not "no dialect".
+        true => write.or(read),
         false => write,
     };
     let parser = ParserOptions {
