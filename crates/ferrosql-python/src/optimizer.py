@@ -1,6 +1,7 @@
 """`ferrosql.schema` and `ferrosql.optimizer`, over the functions of `ferrosql.expressions`."""
 
 import enum
+import inspect
 
 ferrosql, exp = _parent, _parent.expressions
 
@@ -11,22 +12,32 @@ class Schema:
 
 
 class MappingSchema(exp._MappingSchema, Schema):
+    # Pickling replays the calls: `multiprocessing` pickles on a thread of its own, which must not
+    # touch the Rust object.
+    def __new__(cls, *args, **kwargs):
+        self = super().__new__(cls, *args, **kwargs)
+        self._calls = (args, kwargs, [])
+        return self
+
+    def add_table(self, table, *args, **kwargs):
+        super().add_table(table, *args, **kwargs)
+        # As SQL, so that the schema does not keep the query of the node alive
+        if not isinstance(table, str):
+            table = table.sql(dialect=self._dialect_name)
+        self._calls[2].append(((table, *args), kwargs))
+
     def __reduce__(self):
-        # The names are normalized already, so they must not be again
-        return _unpickle, (
-            type(self),
-            (self.mapping, self.visible, self._dialect_name, False, self.udf_mapping),
-            self.normalize,
-        )
+        return _unpickle, (type(self), *self._calls)
 
     @property
     def dialect(self):
         return ferrosql.Dialect.get_or_raise(self._dialect_name)
 
 
-def _unpickle(cls, arguments, normalize):
-    schema = cls(*arguments)
-    schema._set_normalize(normalize)
+def _unpickle(cls, args, kwargs, added):
+    schema = cls(*args, **kwargs)
+    for table_args, table_kwargs in added:
+        schema.add_table(*table_args, **table_kwargs)
     return schema
 
 
@@ -155,15 +166,13 @@ def qualify_columns(
     schema,
     expand_alias_refs=True,
     expand_stars=True,
-    infer_schema=None,
     allow_partial_qualification=False,
+    dialect=None,
     max_nodes=-1,
 ):
-    if infer_schema is not None:
-        raise NotImplementedError("qualify_columns(infer_schema=)")
     return exp._qualify_columns(
         expression,
-        ensure_schema(schema),
+        ensure_schema(schema, dialect=dialect),
         expand_alias_refs,
         expand_stars,
         allow_partial_qualification,
@@ -222,6 +231,98 @@ class TypeAnnotator:
         pass
 
 
+def merge_subqueries(
+    expression, leave_tables_isolated=False, max_copy_factor=8, min_copy_budget=1000
+):
+    return exp._merge_subqueries(
+        expression, leave_tables_isolated, max_copy_factor, min_copy_budget
+    )
+
+
+def pushdown_predicates(expression, dialect=None):
+    return exp._pushdown_predicates(expression, dialect)
+
+
+def pushdown_projections(expression, journal=None):
+    if journal is not None:
+        raise NotImplementedError("pushdown_projections(journal=)")
+    return exp._tree_rule("pushdown_projections", expression)
+
+
+def eliminate_ctes(expression, journal=None):
+    if journal is not None:
+        raise NotImplementedError("eliminate_ctes(journal=)")
+    return exp._tree_rule("eliminate_ctes", expression)
+
+
+def eliminate_joins(expression):
+    return exp._tree_rule("eliminate_joins", expression)
+
+
+def eliminate_subqueries(expression):
+    return exp._tree_rule("eliminate_subqueries", expression)
+
+
+def unnest_subqueries(expression):
+    return exp._tree_rule("unnest_subqueries", expression)
+
+
+def canonicalize_internal_names(expression):
+    return exp._tree_rule("canonicalize_internal_names", expression)
+
+
+# optimizer.py. The loop is here because `rules` may hold any Python callable.
+RULES = (
+    qualify,
+    pushdown_projections,
+    normalize,
+    unnest_subqueries,
+    pushdown_predicates,
+    optimize_joins,
+    eliminate_subqueries,
+    merge_subqueries,
+    eliminate_joins,
+    eliminate_ctes,
+    quote_identifiers,
+    annotate_types,
+    canonicalize,
+    simplify,
+)
+
+
+def optimize(
+    expression,
+    schema=None,
+    db=None,
+    catalog=None,
+    dialect=None,
+    rules=RULES,
+    sql=None,
+    copy=True,
+    **kwargs,
+):
+    possible_kwargs = {
+        "db": db,
+        "catalog": catalog,
+        "schema": ensure_schema(schema, dialect=dialect),
+        "dialect": dialect,
+        "sql": sql,
+        "isolate_tables": True,
+        "quote_identifiers": False,
+        **kwargs,
+    }
+    if isinstance(expression, str):
+        optimized = ferrosql.parse_one(expression, dialect=dialect)
+    else:
+        optimized = expression.copy() if copy else expression
+    for rule in rules:
+        parameters = inspect.getfullargspec(rule).args
+        optimized = rule(
+            optimized, **{p: possible_kwargs[p] for p in parameters if p in possible_kwargs}
+        )
+    return optimized
+
+
 # scope
 class ScopeType(enum.Enum):
     ROOT = enum.auto()
@@ -232,14 +333,43 @@ class ScopeType(enum.Enum):
     UDTF = enum.auto()
 
 
+_LAZY = frozenset(
+    (
+        "columns",
+        "external_columns",
+        "local_columns",
+        "unqualified_columns",
+        "pivots",
+        "references",
+        "_selected_sources",
+    )
+)
+
+
 class Scope:
     """A snapshot of one scope of the core: it does not follow later changes of the tree."""
 
+    def __getattr__(self, name):
+        if name not in _LAZY:
+            raise AttributeError(name)
+        if "columns" in vars(self):
+            raise AttributeError(name)
+        root, at, scopes = self._origin
+        members = exp._scope_members(root, at)
+        if "_selected_sources" in members:
+            members["_selected_sources"] = {
+                name: (node, scopes[source] if isinstance(source, int) else source)
+                for name, (node, source) in members["_selected_sources"].items()
+            }
+        vars(self).update(members)
+        return getattr(self, name)
+
     @property
     def selected_sources(self):
-        if "_error" in vars(self):
+        found = getattr(self, "_selected_sources", None)
+        if found is None:
             raise self._error
-        return self._selected_sources
+        return found
 
     def walk(self, prune=None):
         return walk_in_scope(self.expression, prune)
@@ -303,17 +433,13 @@ def traverse_scope(expression):
     def resolve(source):
         return scopes[source] if isinstance(source, int) else source
 
-    for scope, members in zip(scopes, found):
+    for at, (scope, members) in enumerate(zip(scopes, found)):
+        members["_origin"] = (expression, at, scopes)
         members["scope_type"] = ScopeType[members["scope_type"]]
         if members["parent"] is not None:
             members["parent"] = scopes[members["parent"]]
         for key in ("sources", "lateral_sources", "cte_sources"):
             members[key] = {name: resolve(source) for name, source in members[key].items()}
-        if "_selected_sources" in members:
-            members["_selected_sources"] = {
-                name: (node, resolve(source))
-                for name, (node, source) in members["_selected_sources"].items()
-            }
         for key in members:
             if key.endswith("_scopes"):
                 members[key] = [scopes[at] for at in members[key]]
@@ -345,6 +471,14 @@ def find_in_scope(expression, *expression_types):
 _SCOPE = (Scope, build_scope, find_all_in_scope, find_in_scope, traverse_scope, walk_in_scope)
 
 for _module_name, _functions in (
+    ("canonicalize_internal_names", (canonicalize_internal_names,)),
+    ("eliminate_ctes", (eliminate_ctes,)),
+    ("eliminate_joins", (eliminate_joins,)),
+    ("eliminate_subqueries", (eliminate_subqueries,)),
+    ("merge_subqueries", (merge_subqueries,)),
+    ("pushdown_predicates", (pushdown_predicates,)),
+    ("pushdown_projections", (pushdown_projections,)),
+    ("unnest_subqueries", (unnest_subqueries,)),
     ("annotate_types", (annotate_types, TypeAnnotator)),
     ("canonicalize", (canonicalize,)),
     ("isolate_table_selects", (isolate_table_selects,)),
@@ -368,4 +502,5 @@ for _module_name, _functions in (
 ):
     _module(f"optimizer.{_module_name}", *_functions)
 
-_module("optimizer", *_SCOPE)
+_module("optimizer.optimizer", optimize, RULES=RULES)
+_module("optimizer", *_SCOPE, optimize, RULES=RULES)
