@@ -1,18 +1,33 @@
-//! Port of `sqlglot/generators/oracle.py`. `_extremum_coalesce_sql` is only reached from the
-//! unported `_rewrite_extremum_sql`.
+//! Port of `sqlglot/generators/oracle.py`.
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, StrPosition};
 use crate::errors::SqlglotError;
-use crate::generator::{Expressions, Generator, Sql, SqlFn};
+use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
 use crate::transforms::{self, preprocess};
 
 pub const PORT: GeneratorPort = GeneratorPort {
+    ported: &["_extremum_coalesce_sql"],
+    hooks,
     method,
     transform,
-    ..GeneratorPort::NONE
 };
+
+fn hooks(hooks: &mut GeneratorHooks) {
+    hooks.expr.extremum_coalesce_sql = extremum_coalesce;
+}
+
+// py: generators/oracle.py::OracleGenerator._extremum_coalesce_sql
+/// COALESCE rejects mixed types; NVL converts like LEAST/GREATEST, keyed on its first argument.
+fn extremum_coalesce(g: &mut Generator, args: &[Value]) -> Sql {
+    let mut args = args.iter().rev();
+    let mut result = args.next().cloned().unwrap_or(Value::None);
+    for arg in args {
+        result = Value::Str(g.func("NVL", &[arg.clone(), result])?);
+    }
+    g.sql_value(&result)
+}
 
 fn method(kind: Kind) -> Option<SqlFn> {
     let method: SqlFn = match kind {
@@ -234,7 +249,11 @@ fn into(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/oracle.py::OracleGenerator.hint_sql
 fn hint(g: &mut Generator, id: NodeId) -> Sql {
     let mut hints: Vec<Value> = Vec::new();
-    for hint in helpers::nodes(&g.ast, id, "expressions") {
+    for item in g.ast.expressions(id).to_vec() {
+        let Some(hint) = item.as_node() else {
+            hints.push(item);
+            continue;
+        };
         let sql = if g.ast.is(hint, Kind::Anonymous) {
             let args = g.ast.expressions(hint).to_vec();
             let args = g.format_args(&args, " ")?;

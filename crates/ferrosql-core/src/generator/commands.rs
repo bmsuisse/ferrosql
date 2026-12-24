@@ -31,7 +31,15 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Cache => Generator::cache_sql,
         Kind::Uncache => Generator::uncache_sql,
         Kind::Use => Generator::use_sql,
+        Kind::Match => Generator::match_sql,
+        Kind::Attach => Generator::attach_sql,
+        Kind::ModuleProperty => Generator::moduleproperty_sql,
+        Kind::ConditionalInsert => Generator::conditionalinsert_sql,
+        Kind::LockingStatement => Generator::lockingstatement_sql,
+        Kind::QueryBand => Generator::queryband_sql,
         Kind::Kill => Generator::kill_sql,
+        // py: generator.py::Generator.pseudocolumn_sql
+        Kind::Pseudocolumn => Generator::column_sql,
         Kind::LoadData => Generator::loaddata_sql,
         _ => return None,
     })
@@ -513,6 +521,79 @@ impl Generator {
             this.insert(0, ' ');
         }
         Ok(format!("USE{kind}{this}"))
+    }
+
+    // py: generator.py::Generator.match_sql
+    pub fn match_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("match_sql");
+        if self.flag(id, "kind") || self.flag(id, "analyzer") {
+            self.unsupported(
+                "MATCH variants and USING ANALYZER are not supported in this dialect",
+            )?;
+        }
+        self.binary(id, "MATCH")
+    }
+
+    // py: generator.py::Generator.attach_sql
+    pub fn attach_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("attach_sql");
+        let this = self.sql_key(id, "this")?;
+        let exists = match self.flag(id, "exists") {
+            true => " IF NOT EXISTS",
+            false => "",
+        };
+        let mut expressions = self.expressions(id, Expressions::default())?;
+        if !expressions.is_empty() {
+            expressions = format!(" ({expressions})");
+        }
+        Ok(format!("ATTACH{exists} {this}{expressions}"))
+    }
+
+    // py: generator.py::Generator.moduleproperty_sql
+    pub fn moduleproperty_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("moduleproperty_sql");
+        let mut expressions = self.expressions(id, Expressions::flat("expressions"))?;
+        if !expressions.is_empty() {
+            expressions = format!("({expressions})");
+        }
+        Ok(format!("USING {}{expressions}", self.sql_key(id, "this")?))
+    }
+
+    // py: generator.py::Generator.conditionalinsert_sql
+    pub fn conditionalinsert_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("conditionalinsert_sql");
+        let otherwise = if self.flag(id, "else_") { "ELSE " } else { "" };
+        let mut condition = self.sql_key(id, "expression")?;
+        condition = match condition.is_empty() {
+            true => otherwise.to_owned(),
+            false => format!("WHEN {condition} THEN "),
+        };
+        let insert: String = self
+            .sql_key(id, "this")?
+            .chars()
+            .skip("INSERT".len())
+            .collect();
+        Ok(format!("{condition}{}", insert.trim()))
+    }
+
+    // py: generator.py::Generator.lockingstatement_sql
+    pub fn lockingstatement_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("lockingstatement_sql");
+        self.unsupported("LOCKING request modifier is not supported")?;
+        self.sql_key(id, "expression")
+    }
+
+    // py: generator.py::Generator.queryband_sql
+    pub fn queryband_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("queryband_sql");
+        let this = self.sql_key(id, "this")?;
+        let update = if self.flag(id, "update") {
+            " UPDATE"
+        } else {
+            ""
+        };
+        let scope = self.around(id, "scope", " FOR ", "")?;
+        Ok(format!("QUERY_BAND = {this}{update}{scope}"))
     }
 
     // py: generator.py::Generator.kill_sql

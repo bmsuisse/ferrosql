@@ -502,7 +502,7 @@ fn constant_projection_empties_group_by_all(
     }
     let windows = nodes(ast, outer.select, "windows");
     for select in ast.selects(outer.select).map_err(expr_error)? {
-        if projection_has_aggregate(ast, select, &windows) {
+        if projection_has_aggregate(ast, select, &windows, None) {
             continue;
         }
         let kept = walk_in_scope(ast, select).into_iter().any(|column| {

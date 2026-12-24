@@ -33,8 +33,14 @@ pub fn has_implicit_grouping(ast: &Ast, select: NodeId) -> bool {
 }
 
 /// Whether `projection` aggregates, itself or through a named window of `windows`.
+/// With an `aggregate_filter` only the aggregates it accepts count, and nothing is cached.
 // py: optimizer/helpers.py::projection_has_aggregate
-pub fn projection_has_aggregate(ast: &mut Ast, projection: NodeId, windows: &[NodeId]) -> bool {
+pub fn projection_has_aggregate(
+    ast: &mut Ast,
+    projection: NodeId,
+    windows: &[NodeId],
+    aggregate_filter: Option<fn(&Ast, NodeId) -> bool>,
+) -> bool {
     let mut windowed = Vec::new();
     let mut remaining: Vec<(String, NodeId)> = Vec::new();
     for &window in windows {
@@ -59,20 +65,28 @@ pub fn projection_has_aggregate(ast: &mut Ast, projection: NodeId, windows: &[No
                     break;
                 };
                 let (_, window) = remaining.remove(at);
-                let has = match ast[window].meta.get("window_has_aggregate") {
-                    Value::Bool(has) => *has,
-                    _ => {
-                        let has = !find_all_in_scope(ast, window, Kind::AggFunc).is_empty();
-                        ast[window].meta.insert("window_has_aggregate".into(), has);
-                        has
-                    }
+                let has = match aggregate_filter {
+                    Some(filter) => find_all_in_scope(ast, window, Kind::AggFunc)
+                        .into_iter()
+                        .any(|agg| filter(ast, agg)),
+                    None => match ast[window].meta.get("window_has_aggregate") {
+                        Value::Bool(has) => *has,
+                        _ => {
+                            let has = !find_all_in_scope(ast, window, Kind::AggFunc).is_empty();
+                            ast[window].meta.insert("window_has_aggregate".into(), has);
+                            has
+                        }
+                    },
                 };
                 if has {
                     return true;
                 }
                 name = ast.alias(window).to_owned();
             }
-        } else if ast.is(node, Kind::AggFunc) && !windowed.contains(&node) {
+        } else if ast.is(node, Kind::AggFunc)
+            && !windowed.contains(&node)
+            && aggregate_filter.is_none_or(|filter| filter(ast, node))
+        {
             return true;
         }
     }

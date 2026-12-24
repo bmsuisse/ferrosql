@@ -8,19 +8,29 @@ Hook slots added: `parse_is`, `parse_is_rhs`, `parse_factor_operand`, `parse_str
 `parse_insert_table`, `root_properties`. Also `TokenSet::without`, `jsonobject_sql_named`,
 `table_sql_sep`, `subquery_sql_sep`, `columndef_sql_sep`.
 
-## Open, needs a base method that is not ported
+Second pass added the hooks `parse_ddl_on_conflict`, `parse_batch_end`, `parse_type_literal`,
+`match_recognize_binds_to_join` and `extremum_coalesce_sql`, plus `optimizer/helpers.rs`.
 
-| Where | Needs | Example |
-|---|---|---|
-| SQLite `_parse_batch_end` | the base parser drops consumed chunks | trigger body with `;` |
-| SQLite `ON CONFLICT` after `NOT NULL`, `PRIMARY KEY`, `UNIQUE` | `_parse_ddl_on_conflict` calls in the base constraint parsers | `x INT UNIQUE ON CONFLICT FAIL` |
-| SQLite `GROUP BY ()` without `HAVING` | `optimizer/helpers.py::projection_has_aggregate` | |
-| SQLite multi argument `GREATEST`/`LEAST` | `_rewrite_extremum_sql` (also Oracle `_extremum_coalesce_sql`) | |
-| Oracle `NEXT VALUE FOR` | `_parse_next_value_for` | |
-| Oracle `DATE '..'`, `TIMESTAMP '..'` | `TYPE_LITERAL_PARSERS` in the port tables | |
-| Oracle `_match_recognize_binds_to_join` | match recognize on joins in the base | |
-| Teradata `SET QUERY_BAND` | base `SET` statement | |
-| Exasol `SHOW`, other day of week, `USE <kind>` | `show_sql`, `dayofweek_sql`, `use_sql` | |
+Every recorded case of the four dialects passes except those the scorer cannot run
+(`NotImplemented`: expected log warnings and the like).
+
+## Rules worth keeping
+
+- `generators/sqlite.py::_coerce_date_comparison`: `exp.func` copies its arguments, so the
+  operand stays inside its own replacement (`t.d` becomes `JULIANDAY(t.d)`). Copy before replace.
+- `generator.py::datatype_sql`: a type that is a node (`Interval`) is rendered by `str(node)`,
+  so with the base dialect, not the target one (`CAST(x AS INTERVAL DAY TO SECOND)`).
+- `parser.py::_parse_group` stops at `QUERY_MODIFIER_TOKENS`; other loops use the keys of
+  `QUERY_MODIFIER_PARSERS`. Oracle's two differ (`GROUP BY sample`, `WITH READ ONLY`).
+- `parser.py::_parse_connect_with_prior` adds `PRIOR` to the no paren functions, which the
+  column fast path reads too.
+- `parser.py::_advance_chunk`: Python keeps consumed chunks; `_parse_batch_end` of SQLite
+  reads them, so the port puts each back.
+
+## Open
+
+- Exasol `SHOW` other than `TABLES` and `DATABASES` has no base `show_sql` (Python raises too).
+- Exasol other day of week spellings.
 
 ## Pitfalls and differences
 

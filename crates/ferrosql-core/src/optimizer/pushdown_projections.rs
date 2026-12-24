@@ -210,7 +210,7 @@ pub fn projection_reachability(
         let count = projections.len();
         let is_agg = projections
             .into_iter()
-            .any(|s| projection_has_aggregate(ast, s, &windows));
+            .any(|s| projection_has_aggregate(ast, s, &windows, None));
         let ordinals = group_by_ordinal_refs(ast, query)?;
         return Ok(ProjectionReachability {
             live: HashMap::from([(scope, Bits::with(0))]),
@@ -670,7 +670,7 @@ fn projection_properties(
         has_column |= ast.is(node, Kind::Column);
         has_srf |= ast.is_any(node, &returning);
     }
-    let aggregate = aggregate_or_window && projection_has_aggregate(ast, selection, windows);
+    let aggregate = aggregate_or_window && projection_has_aggregate(ast, selection, windows, None);
     (aggregate, has_column, has_srf)
 }
 

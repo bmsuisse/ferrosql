@@ -1,6 +1,4 @@
-//! Port of `sqlglot/generators/exasol.py`. Not ported: `show_sql` (the base `SHOW` is not) and
-//! the non default day of week (`_native_dayofweek_sql`). `_qualify_unscoped_star` reads the
-//! `FROM` and `JOIN` sources instead of building a scope.
+//! Port of `sqlglot/generators/exasol.py`.
 
 use super::GeneratorPort;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
@@ -41,11 +39,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::JSONExtract => jsonextract,
         Kind::RegexpLike => regexplike,
         Kind::Select => select,
+        Kind::Show => show,
         Kind::Use => |g, id| {
             let kind = g.sql_key(id, "kind")?;
             if !kind.is_empty() && !kind.eq_ignore_ascii_case("SCHEMA") {
                 g.unsupported(&format!("'USE {kind}' is not supported in Exasol"))?;
-                return Err(crate::not_ported("generator.py::Generator.use_sql"));
+                return g.use_sql(id);
             }
             Ok(format!("OPEN SCHEMA {}", g.sql_key(id, "this")?))
         },
@@ -555,4 +554,44 @@ fn regexplike(g: &mut Generator, id: NodeId) -> Sql {
         g.ast.set(id, "expression", replacement);
     }
     g.binary(id, "REGEXP_LIKE")
+}
+
+// py: generators/exasol.py::ExasolGenerator.show_sql
+fn show(g: &mut Generator, id: NodeId) -> Sql {
+    let name = g.ast.name(id).to_owned();
+    let (column, table) = match name.as_str() {
+        "TABLES" => ("TABLE_NAME", "EXA_ALL_TABLES"),
+        "DATABASES" => ("SCHEMA_NAME", "EXA_SCHEMAS"),
+        _ => return Err(crate::not_ported("generator.py::Generator.show_sql")),
+    };
+    let column = column_of(g, column);
+    let table_name = g.ast.identifier(table, None);
+    let db = g.ast.identifier("SYS", None);
+    let table = g
+        .ast
+        .create(Kind::Table, [("this", table_name.into()), ("db", db.into())]);
+    let from = g.ast.create(Kind::From, [("this", table.into())]);
+    let select = g.ast.create(
+        Kind::Select,
+        [("expressions", vec![column].into()), ("from_", from.into())],
+    );
+    if name == "TABLES" {
+        let db_name = g.ast.text(id, "db").to_uppercase();
+        let filter = match db_name.is_empty() {
+            true => g.ast.create(Kind::CurrentSchema, []),
+            false => g.ast.string(&db_name),
+        };
+        let schema = column_of(g, "TABLE_SCHEMA");
+        let condition = g
+            .ast
+            .create(Kind::EQ, [("this", schema.into()), ("expression", filter.into())]);
+        let filtered = g.ast.create(Kind::Where, [("this", condition.into())]);
+        g.ast.set(select, "where", filtered);
+    }
+    g.sql(select)
+}
+
+fn column_of(g: &mut Generator, name: &str) -> NodeId {
+    let identifier = g.ast.identifier(name, None);
+    g.ast.create(Kind::Column, [("this", identifier.into())])
 }
