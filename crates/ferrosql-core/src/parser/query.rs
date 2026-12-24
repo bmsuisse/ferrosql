@@ -19,6 +19,7 @@ hooks! { query;
     parse_join_parts => parse_join_parts_base() -> (Option<crate::tokens::Token>, Option<crate::tokens::Token>, Option<crate::tokens::Token>);
     parse_join => parse_join_base(skip_join_token: bool, parse_bracket: bool, alias_tokens: Option<TokenSet>) -> Res;
     parse_table_part => parse_table_part_base(schema: bool) -> Res;
+    parse_table_parts_fast => parse_table_parts_fast_base(allow_keywords: bool) -> Res;
     parse_table_parts => parse_table_parts_base(schema: bool, is_db_reference: bool, wildcard: bool) -> Res;
     parse_table => parse_table_base(args: TableArgs) -> Res;
     parse_unnest => parse_unnest_base(with_alias: bool) -> Res;
@@ -838,7 +839,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table_parts_fast
-    pub fn parse_table_parts_fast(&mut self, allow_keywords: bool) -> Res {
+    pub fn parse_table_parts_fast_base(&mut self, allow_keywords: bool) -> Res {
         let index = self.index;
         let flags = self.flags;
         let identifier_tokens = if allow_keywords {

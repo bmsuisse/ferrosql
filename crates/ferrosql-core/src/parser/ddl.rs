@@ -823,7 +823,7 @@ impl Parser {
     // py: parser.py::Parser._parse_block
     pub fn parse_block(&mut self) -> Res<NodeId> {
         self.reach("_parse_block");
-        let statements = self.parse_batch_statements(|p| p.parse_statement(), false)?;
+        let statements = self.parse_batch_statements(|p| p.parse_statement(), true)?;
         let items = statements.into_iter().map(Value::from).collect();
         self.expression(Kind::Block, [("expressions", Value::List(items))])
     }

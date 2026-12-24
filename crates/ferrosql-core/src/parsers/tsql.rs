@@ -67,6 +67,11 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.parse_table = parse_table;
     hooks.query.parse_table_part = parse_table_part;
     hooks.query.parse_table_parts = parse_table_parts;
+    hooks.query.parse_table_parts_fast = |p, allow_keywords| {
+        let table = p.parse_table_parts_fast_base(allow_keywords)?;
+        strip_temporary_prefix(p, table);
+        Ok(table)
+    };
     hooks.statement.parse_projections = parse_projections;
     hooks.statement.parse_wrapped_select = parse_wrapped_select;
 }
@@ -602,6 +607,12 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
 // py: parsers/tsql.py::TSQLParser._parse_table_parts
 fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, wildcard: bool) -> Res {
     let table = p.parse_table_parts_base(schema, is_db_reference, wildcard)?;
+    strip_temporary_prefix(p, table);
+    Ok(table)
+}
+
+/// The end of `_parse_table_parts`, which the fast path runs through too.
+fn strip_temporary_prefix(p: &mut Parser, table: Option<NodeId>) {
     if let Some(node) = table
         && p.ast.is(node, Kind::Table)
         && let Some(identifier) = p.ast.child(node, "this")
@@ -616,7 +627,6 @@ fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, wildca
         p.ast.set(identifier, "this", name);
         p.ast.set(identifier, flag, true);
     }
-    Ok(table)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_create

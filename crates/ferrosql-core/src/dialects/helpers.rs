@@ -1035,7 +1035,9 @@ pub fn timestrtotime_sql(g: &mut Generator, id: NodeId, include_precision: bool)
             g.ast.set(data_type, "expressions", vec![param]);
         }
     }
-    let cast = g.ast.cast(this, &data_type.into(), &[], true)?;
+    let cast = g
+        .ast
+        .cast(this, &data_type.into(), g.flags.type_mapping, true)?;
     g.sql(cast)
 }
 

@@ -912,8 +912,8 @@ fn create(g: &mut Generator, id: NodeId) -> Sql {
             .ast
             .alias_(query, Some(Name::Str("temp")), Some(&[]), None, true)?;
         let star = g.ast.create(Kind::Star, []);
-        let select_into = g.ast.create(Kind::Select, [("expressions", vec![star].into())]);
-        g.ast.from_(select_into, aliased, true);
+        let select = g.ast.create(Kind::Select, [("expressions", vec![star].into())]);
+        let select_into = g.ast.from_(select, aliased, false);
         let into_args = [("this", table.into()), ("temporary", temporary.into())];
         let into = g.ast.create(Kind::Into, into_args);
         g.ast.set(select_into, "into", into);
