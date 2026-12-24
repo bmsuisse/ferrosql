@@ -16,6 +16,7 @@ use ferrosql_core::ast::{
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::{ErrorLevel, SqlglotError};
 use ferrosql_core::expressions::{ExprError, PyScalar};
+use ferrosql_core::generator::{Generator, GeneratorOptions};
 use ferrosql_core::helper;
 use ferrosql_core::parser::Parser;
 use pyo3::exceptions::{
@@ -40,6 +41,7 @@ mod lineage;
 mod modules;
 #[path = "optimizer.rs"]
 mod optimizer;
+pub use optimizer::PySchema;
 #[path = "overrides.rs"]
 pub mod overrides;
 #[path = "transforms.rs"]
@@ -1177,6 +1179,52 @@ fn _validate(
         .collect())
 }
 
+// py: expressions/builders.py::apply_index_offset
+#[pyfunction]
+#[pyo3(signature = (this, expressions, offset, dialect=None, positional=false))]
+fn apply_index_offset<'py>(
+    this: &Bound<'py, Node>,
+    expressions: &Bound<'py, PyAny>,
+    offset: i64,
+    dialect: Option<&Bound<'py, PyAny>>,
+    positional: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = this.py();
+    if offset == 0 && expressions.is_exact_instance_of::<PyList>() {
+        return Ok(expressions.clone());
+    }
+    let items = PyList::new(py, expressions.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    if offset == 0 || items.len() != 1 {
+        return Ok(items.into_any());
+    }
+    let dialect = resolve(dialect)?;
+    let item = items.get_item(0)?;
+    let other = handle(item.cast()?)?;
+    let adjusted = handle(this)?.with(&[other], |tree, id, ids| {
+        let mut generator = Generator::new(
+            dialect,
+            GeneratorOptions::default(),
+            std::mem::take(tree.ast),
+        )?;
+        // The caller's index is left as it is
+        let index = generator.ast.copy(ids[0]);
+        let found = generator.apply_index_offset(Some(id), vec![index], offset, positional);
+        *tree.ast = std::mem::take(&mut generator.ast);
+        Ok::<_, SqlglotError>(found?.first().copied().filter(|&found| found != index).map(
+            |found| {
+                let mut ast = Ast::new();
+                let root = ast.copy_from(tree.ast, found);
+                (ast, root)
+            },
+        ))
+    });
+    emit_logs(py)?;
+    if let Some((ast, root)) = adjusted.map_err(|error| to_py(py, &error))? {
+        items.set_item(0, wrap(py, &Handle::new(ast, root))?)?;
+    }
+    Ok(items.into_any())
+}
+
 /// sqlglot's `bfs` and `dfs` generators: a node's children are read when the next one is asked for.
 /// The live generator of `iter_expressions`.
 #[pyclass(module = "ferrosql.expressions")]
@@ -1413,6 +1461,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let module = PyModule::new(py, "ferrosql.expressions")?;
     module.add_class::<Node>()?;
     module.add_function(wrap_pyfunction!(_validate, &module)?)?;
+    module.add_function(wrap_pyfunction!(apply_index_offset, &module)?)?;
     module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
     module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;

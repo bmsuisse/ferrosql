@@ -271,13 +271,14 @@ impl Generator {
         let base = index_offset.filter(|&offset| offset != 0);
         let delta = base.unwrap_or(self.dialect.index_offset) - own;
         let positional = !self.ast.get(id, "offset").is_none();
-        self.apply_index_offset(id, items, delta, positional)
+        let this = self.ast.child(id, "this");
+        self.apply_index_offset(this, items, delta, positional)
     }
 
     // py: expressions/builders.py::apply_index_offset
-    fn apply_index_offset(
+    pub fn apply_index_offset(
         &mut self,
-        bracket: NodeId,
+        this: Option<NodeId>,
         items: Vec<NodeId>,
         offset: i64,
         positional: bool,
@@ -295,10 +296,7 @@ impl Generator {
         {
             return Ok(items);
         }
-        let this = self
-            .ast
-            .child(bracket, "this")
-            .map(|this| self.container_of(this));
+        let this = this.map(|this| self.container_of(this));
         if positional {
             let keyed = [DType::MAP, DType::JSON, DType::JSONB];
             if this.is_some_and(|this| self.ast.is_type(this, &keyed)) {

@@ -33,6 +33,7 @@ pub(crate) use functions::TEMPORAL_TYPES;
 pub mod port;
 pub mod primary;
 pub mod query;
+pub mod schema;
 pub mod statement;
 pub mod types;
 

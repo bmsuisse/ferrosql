@@ -8,6 +8,7 @@ use ferrosql_core::dialects::{Dialect, Identify};
 use ferrosql_core::errors::{ParseError as CoreParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
+use ferrosql_core::parser::schema::infer_types;
 use ferrosql_core::parser::{ParserOptions, class_repr};
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -15,7 +16,7 @@ use pyo3::types::{PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, ParseError, level, to_py};
 use crate::expressions::overrides;
-use crate::expressions::wrap_roots;
+use crate::expressions::{PySchema, wrap_roots};
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
     let spec = match dialect.filter(|dialect| !dialect.is_none()) {
@@ -60,7 +61,8 @@ pub fn parser_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ParserOpti
             "error_message_context" => options.error_message_context = value.extract()?,
             "max_errors" => options.max_errors = value.extract()?,
             "max_nodes" => options.max_nodes = value.extract()?,
-            "schema" => return Err(PyNotImplementedError::new_err("parsing with a schema")),
+            // Applied to the parsed tree by `infer`
+            "schema" => {}
             _ => return Err(unexpected(&key)),
         }
     }
@@ -165,7 +167,35 @@ fn parsed(
         },
     };
     Python::attach(emit_logs)?;
-    result.map_err(|error| to_py_attached(&error))
+    let mut parsed = result.map_err(|error| to_py_attached(&error))?;
+    if let Some(schema) = kwargs.and_then(|kwargs| kwargs.get_item("schema").transpose()) {
+        infer(sql, dialect, &schema?, &mut parsed, options.max_nodes)?;
+    }
+    Ok(parsed)
+}
+
+/// Types the tree from the `schema` argument, a dict or a `Schema`.
+fn infer(
+    sql: &str,
+    dialect: &Dialect,
+    schema: &Bound<'_, PyAny>,
+    (ast, statements): &mut Parsed,
+    max_nodes: i64,
+) -> PyResult<()> {
+    if schema.is_none() {
+        return Ok(());
+    }
+    let py = schema.py();
+    let kwargs = PyDict::new(py);
+    // `ensure_schema(schema, dialect=self.dialect)`
+    kwargs.set_item("dialect", dialect.data.name)?;
+    let found = py.import("ferrosql.schema")?;
+    let found = found.call_method("ensure_schema", (schema,), Some(&kwargs))?;
+    let found = found.cast::<PySchema>()?.borrow();
+    let mut schema = found.0.borrow_mut();
+    let inferred = infer_types(ast, statements, dialect, &mut schema, sql, max_nodes);
+    emit_logs(py)?;
+    inferred.map_err(|error| to_py(py, &error))
 }
 
 /// The first of several classes that parses.
@@ -300,11 +330,21 @@ fn transpile(
         },
         ..ParserOptions::default()
     };
-    let found = resolve(read)?.parse(sql, parser);
+    let read = resolve(read)?;
+    let found = read.parse(sql, parser);
     emit_logs(py)?;
-    let (mut ast, statements) = found.map_err(|error| to_py(py, &error))?;
+    let mut parsed = found.map_err(|error| to_py(py, &error))?;
+    // `schema` is for the parser, the other options for the generator
+    let opts = opts.map(|opts| opts.copy()).transpose()?;
+    if let Some(opts) = &opts
+        && let Some(schema) = opts.get_item("schema")?
+    {
+        opts.del_item("schema")?;
+        infer(sql, &read, &schema, &mut parsed, parser.max_nodes)?;
+    }
+    let (mut ast, statements) = parsed;
     let write = resolve(write)?;
-    let options = generator_options(py, opts)?;
+    let options = generator_options(py, opts.as_ref())?;
     let sqls: Result<_, _> = statements
         .into_iter()
         .map(|statement| match statement {
