@@ -191,7 +191,7 @@ pub fn lineage_in(
                 .iter()
                 .any(|&select| ast.alias_or_name(select) == name)
             {
-                return Err(SqlglotError::Optimize(format!(
+                return Err(SqlglotError::Other(format!(
                     "Cannot find column '{name}' in query."
                 )));
             }
@@ -918,7 +918,7 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
             None => {
                 let options = GeneratorOptions::default();
                 let sql = builder.dialect.generate(builder.ast, query, options)?;
-                return Err(SqlglotError::Optimize(format!(
+                return Err(SqlglotError::Other(format!(
                     "Cannot find column's source with index {index} in query: {sql}"
                 )));
             }

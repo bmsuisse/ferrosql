@@ -9,7 +9,11 @@ Items were checked by reading code, nothing was built. *(unverified)* = taken fr
 - [ ] optimizer, schema and executor tests of sqlglot
 - [ ] Athena tokenizer hook and lazy dialect load
 - [ ] remaining 88 recorded cases
-- [ ] 1,152 corpus mismatches (`handoff/corpus.md`, written at `70d705f`, so partly stale)
+- [ ] External corpora (PLAN.md): no real difference on the four priority targets. With `--targets all` on the
+  postgres, spark, sqlfluff and SQLAlchemy inputs: 108 not ported (`show_sql`, Exasol `dayofweek` and others),
+  103 starrocks table-level PRIMARY KEY, 44 athena/dune/trino empty `ELSE ;`, 19 mysql `NATURAL FULL JOIN`
+  error type, 8 doris `TO_DATE`, then dune `DELETE`, snowflake parentheses, sqlite `JULIANDAY`
+- [ ] Full `--targets all` run over the ClickHouse and DuckDB inputs
 
 ## P1: parity
 - [ ] List every remaining sqlglot test failure with its reason (PLAN stage 6)
@@ -38,7 +42,7 @@ Items were checked by reading code, nothing was built. *(unverified)* = taken fr
 - [ ] Make the whole sqlglot feature set public Rust API, usable without Python *(unverified how far)*
 - [ ] sqlparser fallback behind a cargo feature of the port (the old facade, `crates/ferrosql/src/transpile` at `0396367`, has the earlier fallback)
 - [ ] Rename `ferrosql-core` to `ferrosql`, `ferrosql-conformance` to `ferrosql-parity`, `conformance/` to `parity/`
-- [ ] Move `PORTING.md` and `handoff/` under `docs/`, `tools/gen_*.py` under `tools/codegen/`; update README credits
+- [ ] Move `PORTING.md` under `docs/`, `tools/gen_*.py` under `tools/codegen/`; update README credits
 
 ## P4: docs and release
 - [ ] `crates/ferrosql-python/tests/diff_expressions.py` is run by nothing and fails at its first check

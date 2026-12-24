@@ -473,6 +473,7 @@ impl<'a> TypeAnnotator<'a> {
     }
 
     fn pop_meta(&mut self, id: NodeId, key: &str) {
+        self.ast[id].empty_meta = true;
         self.ast[id].meta.remove(key);
     }
 

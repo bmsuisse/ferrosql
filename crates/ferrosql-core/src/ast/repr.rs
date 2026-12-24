@@ -6,18 +6,31 @@ use super::{Ast, Kind, NodeId, Value};
 impl Ast {
     // py: expressions/core.py::Expression.__repr__
     pub fn repr(&self, id: NodeId) -> String {
-        self.to_s(&Value::Node(id), 0, false)
+        self.to_s(&Value::Node(id), 0, false, false)
     }
 
-    // py: expressions/core.py::_to_s (without `verbose`)
-    fn to_s(&self, value: &Value, level: usize, repr_str: bool) -> String {
+    /// `expression.to_s()`: [`Ast::repr`] with missing and empty args and the node ids.
+    ///
+    /// ```
+    /// # use ferrosql_core::ast::{Ast, Kind};
+    /// let mut ast = Ast::default();
+    /// let null = ast.create(Kind::Null, []);
+    /// assert!(ast.repr_verbose(null).starts_with("Null(_type=None, _comments="));
+    /// ```
+    // py: expressions/core.py::Expression.to_s
+    pub fn repr_verbose(&self, id: NodeId) -> String {
+        self.to_s(&Value::Node(id), 0, false, true)
+    }
+
+    // py: expressions/core.py::_to_s
+    fn to_s(&self, value: &Value, level: usize, repr_str: bool, verbose: bool) -> String {
         let mut indent = format!("\n{}", "  ".repeat(level + 1));
         let text = match value {
-            Value::Node(id) => return self.node_to_s(*id, level, indent),
+            Value::Node(id) => return self.node_to_s(*id, level, indent, verbose),
             Value::List(values) => {
                 let items: Vec<_> = values
                     .iter()
-                    .map(|value| self.to_s(value, level + 1, false))
+                    .map(|value| self.to_s(value, level + 1, false, verbose))
                     .collect();
                 let items = items.join(&format!(",{indent}"));
                 if items.is_empty() {
@@ -37,7 +50,7 @@ impl Ast {
         splitlines(&dedent(text.trim_matches('\n'))).join(&indent)
     }
 
-    fn node_to_s(&self, id: NodeId, level: usize, mut indent: String) -> String {
+    fn node_to_s(&self, id: NodeId, level: usize, mut indent: String, verbose: bool) -> String {
         let node = &self[id];
         let mut delim = format!(",{indent}");
         // Inline leaves for a more compact representation
@@ -48,12 +61,14 @@ impl Ast {
 
         let repr_str = self.is_string(id)
             || (self.is(id, Kind::Identifier) && node.args.get("quoted").truthy());
-        let item =
-            |key: &str, value: &Value| format!("{key}={}", self.to_s(value, level + 1, repr_str));
+        let item = |key: &str, value: &Value| {
+            let value = self.to_s(value, level + 1, repr_str, verbose);
+            format!("{key}={value}")
+        };
         let mut items: Vec<_> = node
             .args
             .iter()
-            .filter(|(_, value)| !value.is_none() && **value != Value::List(Vec::new()))
+            .filter(|(_, value)| verbose || !value.is_none() && **value != Value::List(Vec::new()))
             .map(|(key, value)| item(key, value))
             .collect();
         let info = node.kind.info();
@@ -64,12 +79,20 @@ impl Ast {
                 false => Value::None,
             };
             let dtype = node.dtype.map_or_else(to, Value::Node);
-            if dtype.truthy() {
+            if verbose || dtype.truthy() {
                 items.push(item("_type", &dtype));
             }
         }
-        if !node.comments.is_empty() {
-            items.push(item("_comments", &node.comments.clone().into()));
+        if verbose || !node.comments.is_empty() {
+            // Python holds `None` until a comment is added
+            let comments = match node.comments.is_empty() {
+                true => Value::None,
+                false => node.comments.clone().into(),
+            };
+            items.push(item("_comments", &comments));
+        }
+        if verbose {
+            items.push(format!("_id={}", id.0));
         }
         let name = node
             .subclass
