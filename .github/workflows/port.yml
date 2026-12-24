@@ -35,10 +35,7 @@ jobs:
       - name: Record the cases
         if: ${{ !cancelled() }}
         run: python tools/upstream.py record
-      - name: Recorded-case ratchet (port)
-        if: ${{ !cancelled() }}
-        run: cargo run --release -p ferrosql-conformance --no-default-features
-      - name: Recorded-case ratchet (frozen engine)
+      - name: Recorded-case ratchet
         if: ${{ !cancelled() }}
         run: cargo run --release -p ferrosql-conformance
       - name: sqlglot tests
