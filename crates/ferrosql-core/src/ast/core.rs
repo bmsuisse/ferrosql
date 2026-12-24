@@ -12,6 +12,27 @@ use super::{
 const SQLGLOT_META: &str = "sqlglot.meta";
 const POSITION_META_KEYS: [&str; 4] = ["line", "col", "start", "end"];
 
+/// The order CPython iterates `required_args` in, under `PYTHONHASHSEED=0`: the keys land in a
+/// hash table (SipHash13 with a zero key, as `DefaultHasher::new` is) and are read slot by slot.
+fn set_order<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let keys: Vec<&str> = keys.collect();
+    // the set grows once it is three fifths full
+    let mut table = vec![None; if keys.len() < 5 { 8 } else { 32 }];
+    let mask = table.len() - 1;
+    for key in keys {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(key.as_bytes());
+        let mut perturb = hasher.finish() as usize;
+        let mut slot = perturb & mask;
+        while table[slot].is_some() {
+            perturb >>= 5;
+            slot = (slot * 5 + 1 + perturb) & mask;
+        }
+        table[slot] = Some(key);
+    }
+    table.into_iter().flatten().collect()
+}
+
 impl Ast {
     pub fn new() -> Self {
         Self::default()
@@ -768,20 +789,15 @@ impl Ast {
             Value::List(values) => values.is_empty(),
             value => value.is_none(),
         };
-        let mut errors: Vec<_> = signature
-            .arg_types
-            .iter()
-            .filter(|(key, required)| *required && is_missing(key))
-            .map(|(key, _)| {
+        let required = signature.arg_types.iter().filter(|(_, required)| *required);
+        let mut errors: Vec<_> = set_order(required.map(|(key, _)| *key))
+            .into_iter()
+            .filter(|key| is_missing(key))
+            .map(|key| {
                 let class = self.class_repr(id);
                 format!("Required keyword: '{key}' missing for {class}")
             })
             .collect();
-        // Python iterates the `required_args` set, which has this pair reversed (PYTHONHASHSEED=0)
-        let required = signature.arg_types.iter().filter(|(_, required)| *required);
-        if required.map(|(key, _)| *key).eq(["this", "expression"]) {
-            errors.reverse();
-        }
         let max = signature.arg_types.len();
         if let Some(len) = args_len.filter(|len| *len > max)
             && self.is(id, Kind::Func)

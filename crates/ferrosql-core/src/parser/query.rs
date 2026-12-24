@@ -17,6 +17,7 @@ hooks! { query;
     parse_connect_with_prior => parse_connect_with_prior_base() -> Res;
     parse_value => parse_value_base(values: bool) -> Res;
     parse_pivot_aggregation => parse_pivot_aggregation_base() -> Res;
+    parse_pivot => parse_pivot_base() -> Res;
     parse_lateral => parse_lateral_base() -> Res;
     parse_partition => parse_partition_base() -> Res;
     parse_into_clause => parse_into_clause_base() -> Res;
@@ -790,6 +791,7 @@ impl Parser {
         self.match_r_paren(None)?;
 
         let alias = self.parse_table_alias(None)?;
+        let sample = self.parse_table_sample(false)?;
         self.expression(
             Kind::MatchRecognize,
             [
@@ -803,6 +805,7 @@ impl Parser {
                 ("subset", subset.into()),
                 ("define", define.into()),
                 ("alias", alias.into()),
+                ("sample", sample.into()),
             ],
         )
     }
@@ -1777,7 +1780,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_pivot
-    pub fn parse_pivot(&mut self) -> Res {
+    pub fn parse_pivot_base(&mut self) -> Res {
         self.reach("_parse_pivot");
         let index = self.index;
         let mut include_nulls = None;

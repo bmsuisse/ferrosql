@@ -264,6 +264,13 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Paren => Generator::paren_sql,
         Kind::Parameter => Generator::parameter_sql,
         Kind::Placeholder => Generator::placeholder_sql,
+        Kind::Introducer => Generator::introducer_sql,
+        Kind::ExecuteImmediate => Generator::executeimmediate_sql,
+        Kind::JSONExtractQuote => Generator::jsonextractquote_sql,
+        Kind::SessionParameter => Generator::sessionparameter_sql,
+        Kind::RenameIndex => Generator::renameindex_sql,
+        Kind::IndexTableHint => Generator::indextablehint_sql,
+        Kind::IndexConstraintOption => Generator::indexconstraintoption_sql,
         Kind::Qualify => Generator::qualify_sql,
         Kind::RawString => Generator::rawstring_sql,
         Kind::Rollup => Generator::rollup_sql,
@@ -398,6 +405,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::XMLKeyValueOption => xml_key_value_option,
         Kind::Block => block,
         Kind::Detach => detach,
+        Kind::Attach => attach,
+        Kind::AttachOption => attach_option,
         Kind::ParameterizedAgg | Kind::CombinedParameterizedAgg => parameterized_agg,
         Kind::AnonymousAggFunc | Kind::CombinedAggFunc => anonymous_agg,
         Kind::AlterModifySqlSecurity => alter_modify_sql_security,
@@ -455,6 +464,30 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
         true => format!("BEGIN {expressions}"),
         false => expressions,
     })
+}
+
+// py: generator.py::Generator.attach_sql
+fn attach(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let exists = match generator.flag(id, "exists") {
+        true => " IF NOT EXISTS",
+        false => "",
+    };
+    let mut options = generator.expressions(id, Expressions::flat("expressions"))?;
+    if !options.is_empty() {
+        options = format!(" ({options})");
+    }
+    Ok(format!("ATTACH{exists} {this}{options}"))
+}
+
+// py: generator.py::Generator.attachoption_sql
+fn attach_option(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let mut value = generator.sql_key(id, "expression")?;
+    if !value.is_empty() {
+        value.insert(0, ' ');
+    }
+    Ok(format!("{this}{value}"))
 }
 
 // py: generator.py::Generator.detach_sql

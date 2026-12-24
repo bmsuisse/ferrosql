@@ -5,15 +5,24 @@ use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::optimizer::annotate_types::annotate_types;
+use ferrosql_core::optimizer::canonicalize_internal_names::canonicalize_internal_names;
+use ferrosql_core::optimizer::eliminate_ctes::eliminate_ctes;
+use ferrosql_core::optimizer::eliminate_joins::eliminate_joins;
+use ferrosql_core::optimizer::eliminate_subqueries::eliminate_subqueries;
 use ferrosql_core::optimizer::isolate_table_selects::isolate_table_selects;
 use ferrosql_core::optimizer::normalize::{MAX_DISTANCE, normalize};
 use ferrosql_core::optimizer::normalize_identifiers::normalize_identifiers;
 use ferrosql_core::optimizer::optimize_joins::optimize_joins;
+use ferrosql_core::optimizer::pushdown_predicates::pushdown_predicates;
+use ferrosql_core::optimizer::pushdown_projections::pushdown_projections;
 use ferrosql_core::optimizer::qualify::{Options as QualifyOptions, qualify};
+use ferrosql_core::optimizer::qualify_columns::qualify_columns;
 use ferrosql_core::optimizer::qualify_columns::{pushdown_cte_alias_columns, quote_identifiers};
 use ferrosql_core::optimizer::qualify_tables::{self, qualify_tables};
 use ferrosql_core::optimizer::scope::build_scope;
 use ferrosql_core::optimizer::simplify::simplify;
+use ferrosql_core::optimizer::unnest_subqueries::unnest_subqueries;
+use ferrosql_core::optimizer::{Options as OptimizeOptions, RULES, Rule, optimize};
 use ferrosql_core::parser::ParserOptions;
 use serde_json::json;
 
@@ -75,6 +84,55 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
             qualify(&mut ast, root, &dialect, &mut schema, options)?
         }
         "sqlglot.optimizer.optimize_joins.optimize_joins" => optimize_joins(&mut ast, root)?,
+        "sqlglot.optimizer.eliminate_ctes.eliminate_ctes" => eliminate_ctes(&mut ast, root)?,
+        "sqlglot.optimizer.eliminate_joins.eliminate_joins" => eliminate_joins(&mut ast, root)?,
+        "sqlglot.optimizer.eliminate_subqueries.eliminate_subqueries" => {
+            eliminate_subqueries(&mut ast, root)?
+        }
+        "sqlglot.optimizer.unnest_subqueries.unnest_subqueries" => {
+            unnest_subqueries(&mut ast, root)?
+        }
+        "sqlglot.optimizer.pushdown_predicates.pushdown_predicates" => {
+            pushdown_predicates(&mut ast, root, &dialect)?
+        }
+        "tests.test_optimizer.pushdown_projections" => {
+            let options = qualify_tables::Options::default();
+            let tables = qualify_tables(&mut ast, root, &Dialect::get_or_raise("")?, options)?;
+            let named = normalize_identifiers(&mut ast, tables, &dialect, false);
+            let mut schema = schema(&json!({"schema": case.opts["schema"], "dialect": case.read}))?;
+            let columns = qualify_columns(&mut ast, named, &mut schema, Default::default())?;
+            pushdown_projections(&mut ast, columns)?
+        }
+        "tests.test_optimizer.qualify_then_canonicalize" => {
+            let mut schema = schema(&json!({"schema": case.opts["schema"], "dialect": case.read}))?;
+            let options = QualifyOptions {
+                tables: qualify_tables_options(case),
+                validate_qualify_columns: case.opts["validate_qualify_columns"]
+                    .as_bool()
+                    .unwrap_or(true),
+                ..QualifyOptions::default()
+            };
+            let qualified = qualify(&mut ast, root, &dialect, &mut schema, options)?;
+            canonicalize_internal_names(&mut ast, qualified)?
+        }
+        "sqlglot.optimizer.optimizer.optimize" => {
+            let rules: Option<Vec<Rule>> = match case.opts["rules"].as_array() {
+                Some(rules) => rules.iter().map(rule).collect(),
+                None => Some(RULES.to_vec()),
+            };
+            let Some(rules) = rules else {
+                return Ok(None);
+            };
+            let mut schema = schema(&json!({"schema": case.opts["schema"], "dialect": case.read}))?;
+            let options = OptimizeOptions {
+                rules: &rules,
+                leave_tables_isolated: case.opts["leave_tables_isolated"]
+                    .as_bool()
+                    .unwrap_or(false),
+                ..OptimizeOptions::default()
+            };
+            optimize(&mut ast, root, &dialect, &mut schema, options)?
+        }
         // Both annotate the types of the input first
         "tests.test_optimizer.simplify" => {
             annotate(&mut ast, root, case, case.read.as_deref())?;
@@ -96,6 +154,11 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
         ..GeneratorOptions::default()
     };
     Ok(Some(dialect.generate(&mut ast, new, options)?))
+}
+
+/// A rule by the dotted name of the Python function.
+fn rule(name: &serde_json::Value) -> Option<Rule> {
+    Rule::from_name(name.as_str()?.rsplit('.').next()?)
 }
 
 fn qualify_tables_options(case: &Case) -> qualify_tables::Options<'_> {
