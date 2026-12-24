@@ -43,6 +43,20 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 fn statement(token: TokenType) -> Option<ParseFn> {
     Some(match token {
         TokenType::ALTER => |p| p.parse_alter(),
+        TokenType::ANALYZE => |p| p.parse_analyze().map(Some),
+        TokenType::CACHE => |p| p.parse_cache().map(Some),
+        TokenType::COMMENT => |p| p.parse_comment().map(Some),
+        TokenType::COPY => |p| p.parse_copy().map(Some),
+        TokenType::DECLARE => |p| p.parse_declare().map(Some),
+        TokenType::DESC | TokenType::DESCRIBE => |p| p.parse_describe().map(Some),
+        TokenType::GRANT => |p| p.parse_grant().map(Some),
+        TokenType::KILL => |p| p.parse_kill().map(Some),
+        TokenType::LOAD => |p| p.parse_load().map(Some),
+        TokenType::PRAGMA => |p| p.parse_pragma().map(Some),
+        TokenType::REVOKE => |p| p.parse_revoke().map(Some),
+        TokenType::TRUNCATE => |p| p.parse_truncate_table(),
+        TokenType::UNCACHE => |p| p.parse_uncache().map(Some),
+        TokenType::USE => |p| p.parse_use().map(Some),
         TokenType::BEGIN => |p| p.parse_transaction(),
         TokenType::COMMIT | TokenType::ROLLBACK => |p| p.parse_commit_or_rollback(),
         TokenType::CREATE => |p| p.parse_create(),
@@ -820,7 +834,7 @@ fn pad(p: &mut Parser, args: Vec<NodeId>, is_left: bool) -> NodeId {
 }
 
 // py: parser.py::build_trim
-fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
+pub(crate) fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
     let args = [
         ("this", arg(0)),

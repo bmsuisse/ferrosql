@@ -193,7 +193,7 @@ pub fn load_pinned(dir: &Path) -> Result<Vec<Case>, Error> {
 }
 
 /// The ops the port in `ferrosql-core` is scored on.
-pub const PORT_OPS: [&str; 7] = [
+pub const PORT_OPS: [&str; 15] = [
     "tokenize",
     "serde",
     "jsonpath",
@@ -201,6 +201,14 @@ pub const PORT_OPS: [&str; 7] = [
     "validate_identity",
     "validate_all",
     "transpile",
+    "diff",
+    "generate",
+    "parse",
+    "validate",
+    "validate_transpile",
+    "assert_duckdb_sql",
+    "anonymize",
+    "anonymize_render",
 ];
 
 /// Runs one case through the port in `ferrosql-core` alone.
@@ -209,6 +217,9 @@ pub fn run_port(case: &Case) -> Outcome {
         "tokenize" => ops::tokens::run(case),
         "serde" => ops::serde::run(case),
         "jsonpath" => ops::analysis::run(case),
+        "diff" => ops::diff::run(case),
+        "generate" | "parse" | "validate" | "validate_transpile" | "assert_duckdb_sql"
+        | "anonymize" | "anonymize_render" => ops::leaf::run(case),
         "parse_one" | "validate_identity" | "validate_all" | "transpile" => ops::core::run(case),
         _ => Outcome::NotImplemented,
     }
@@ -222,7 +233,8 @@ pub fn run(case: &Case) -> Outcome {
         "tokenize" => return ops::tokens::run(case),
         "check_file" | "annotate_types" => return ops::optimizer::run(case),
         "serde" => return ops::serde::run(case),
-        "jsonpath" | "diff" | "lineage" | "schema" => return ops::analysis::run(case),
+        "jsonpath" | "lineage" | "schema" => return ops::analysis::run(case),
+        "diff" => return ops::diff::run(case),
         _ => {}
     }
     let wired = matches!(

@@ -25,6 +25,7 @@ macro_rules! hooks {
     };
 }
 
+mod commands;
 mod ddl;
 mod dml;
 mod expr;

@@ -5,11 +5,13 @@ use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::expressions::Name;
+use crate::expressions::PyScalar;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
 hooks! { primary;
+    parse_wrapped_id_vars => parse_wrapped_id_vars_base(optional: bool) -> Res<Vec<NodeId>>;
     parse_bracket_key_value => parse_bracket_key_value_base(is_map: bool, is_subscript: bool) -> Res;
     parse_primary => parse_primary_base() -> Res;
     parse_paren => parse_paren_base() -> Res;
@@ -97,7 +99,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_wrapped_id_vars
-    pub fn parse_wrapped_id_vars(&mut self, optional: bool) -> Res<Vec<NodeId>> {
+    pub fn parse_wrapped_id_vars_base(&mut self, optional: bool) -> Res<Vec<NodeId>> {
         self.reach("_parse_wrapped_id_vars");
         self.parse_wrapped_csv(optional, |parser| parser.parse_id_var_default())
     }
@@ -375,6 +377,125 @@ impl Parser {
         Ok(field)
     }
 
+    // py: parser.py::Parser._build_json_extract
+    fn build_json_extract(&mut self, this: Res, path: &mut Vec<NodeId>) -> Res {
+        self.reach("_build_json_extract");
+        let this = this?;
+        if path.len() <= 1 {
+            return Ok(this);
+        }
+        let json_path = self.expression(
+            Kind::JSONPath,
+            [("expressions", std::mem::take(path).into())],
+        )?;
+        let requires_json = self.flags.json_extract_requires_json_expression;
+        let extract = self.expression(
+            Kind::JSONExtract,
+            [
+                ("this", this.into()),
+                ("expression", json_path.into()),
+                ("variant_extract", true.into()),
+                ("requires_json", requires_json.into()),
+            ],
+        )?;
+        path.push(self.ast.create(Kind::JSONPathRoot, []));
+        Ok(Some(extract))
+    }
+
+    /// A key of a `:` path: `_parse_id_var(any_token=True, tokens=(SELECT,))`.
+    fn parse_variant_key(&mut self) -> Res {
+        let tokens = TokenSet::new(&[TokenType::SELECT]);
+        let Some(key) = self.parse_id_var(true, Some(tokens))? else {
+            return Ok(None);
+        };
+        let quoted = self.ast.is(key, Kind::Identifier) && self.ast.get(key, "quoted").truthy();
+        let name = self.ast.name(key).to_owned();
+        Ok(Some(self.ast.create(
+            Kind::JSONPathKey,
+            [("this", name.into()), ("quoted", quoted.into())],
+        )))
+    }
+
+    // py: parser.py::Parser._parse_colon_as_variant_extract
+    pub fn parse_colon_as_variant_extract(&mut self, this: Option<NodeId>) -> Res {
+        self.reach("_parse_colon_as_variant_extract");
+        let mut this = this;
+        let mut path = vec![self.ast.create(Kind::JSONPathRoot, [])];
+
+        while self.match_(TokenType::COLON) {
+            if !self.flags.colon_chain_is_single_extract {
+                this = self.build_json_extract(Ok(this), &mut path)?;
+            }
+            path.extend(self.parse_variant_key()?);
+
+            loop {
+                if self.match_(TokenType::DOT) {
+                    path.extend(self.parse_variant_key()?);
+                } else if self.match_(TokenType::L_BRACKET) {
+                    let bracket = self.parse_bracket_key_value(false, false)?;
+                    if !self.match_(TokenType::R_BRACKET) {
+                        self.raise_error("Expected ]")?;
+                    }
+                    let Some(bracket) = bracket else { continue };
+                    if self.ast.is_string(bracket) {
+                        let name = self.ast.name(bracket).to_owned();
+                        path.push(self.ast.create(
+                            Kind::JSONPathKey,
+                            [("this", name.into()), ("quoted", true.into())],
+                        ));
+                    } else if self.ast.is_star(bracket) {
+                        let wildcard = self.ast.create(Kind::JSONPathWildcard, []);
+                        path.push(
+                            self.ast
+                                .create(Kind::JSONPathSubscript, [("this", wildcard.into())]),
+                        );
+                    } else if self.ast.is_number(bracket) {
+                        let index = match self.ast.to_py(bracket)? {
+                            PyScalar::Int(digits) => digits.parse::<i64>().ok(),
+                            _ => None,
+                        };
+                        let Some(index) = index else {
+                            return Err(not_ported(
+                                "parser.py::Parser._parse_colon_as_variant_extract (to_py)",
+                            ));
+                        };
+                        path.push(
+                            self.ast
+                                .create(Kind::JSONPathSubscript, [("this", Value::Int(index))]),
+                        );
+                    } else {
+                        this = self.build_json_extract(Ok(this), &mut path)?;
+                        let access = self.expression(
+                            Kind::Bracket,
+                            [
+                                ("this", this.into()),
+                                ("expressions", vec![bracket].into()),
+                                ("json_access", true.into()),
+                            ],
+                        )?;
+                        this = Some(access);
+                    }
+                } else if self.match_(TokenType::DCOLON) {
+                    this = self.build_json_extract(Ok(this), &mut path)?;
+                    match self.parse_types(false, false, true, false)? {
+                        Some(to) => {
+                            let cast = self.expression(
+                                Kind::Cast,
+                                [("this", this.into()), ("to", to.into())],
+                            )?;
+                            this = Some(cast);
+                        }
+                        None => self.raise_error("Expected type after '::'")?,
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        self.build_json_extract(Ok(this), &mut path)
+    }
+
     // py: parser.py::Parser._parse_column
     pub fn parse_column_base(&mut self) -> Res {
         self.reach("_parse_column");
@@ -395,9 +516,7 @@ impl Parser {
                 self.ast.set(node, "join_mark", true);
             }
             if self.flags.colon_is_variant_extract && self.peek(TokenType::COLON) {
-                return Err(not_ported(
-                    "parser.py::Parser._parse_colon_as_variant_extract",
-                ));
+                column = self.parse_colon_as_variant_extract(column)?;
             }
         }
         Ok(column)
@@ -1121,7 +1240,31 @@ impl Parser {
         if (kind.is_none() && self.match_(TokenType::ALIAS))
             || self.match_texts(&["ALIAS", "MATERIALIZED"])
         {
-            return Err(not_ported("parser.py::Parser._parse_column_def (computed)"));
+            let mut persisted = self.prev_upper() == "MATERIALIZED";
+            let expression = self.parse_disjunction()?;
+            if !persisted {
+                if self.match_text_seq(&["PERSISTED"]) {
+                    persisted = true;
+                } else if self.match_texts(&["STORED", "VIRTUAL"]) {
+                    persisted = self.prev_upper() == "STORED";
+                }
+            }
+            let data_type = match self.match_text_seq(&["AUTO"]) {
+                true => Some(self.ast.create(Kind::Var, [("this", "AUTO".into())])),
+                false => self.parse_types(false, false, true, false)?,
+            };
+            let not_null = self.match_pair(TokenType::NOT, TokenType::NULL);
+            let computed = self.ast.create(
+                Kind::ComputedColumnConstraint,
+                [
+                    ("this", expression.into()),
+                    ("persisted", persisted.into()),
+                    ("data_type", data_type.into()),
+                    ("not_null", not_null.into()),
+                ],
+            );
+            let args = [("kind", computed.into())];
+            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
         } else if kind.is_none() && (self.peek(TokenType::IN) || self.peek(TokenType::OUT)) {
             let input = self.match_(TokenType::IN);
             let output = self.match_(TokenType::OUT);
@@ -1136,7 +1279,16 @@ impl Parser {
             && (!self.flags.wrapped_transform_column_constraint
                 || self.next_type() == TokenType::L_PAREN)
         {
-            return Err(not_ported("parser.py::Parser._parse_column_def (computed)"));
+            self.advance();
+            let this = self.parse_disjunction()?;
+            let persisted =
+                self.match_texts(&["STORED", "VIRTUAL"]) && self.prev_upper() == "STORED";
+            let computed = self.ast.create(
+                Kind::ComputedColumnConstraint,
+                [("this", this.into()), ("persisted", persisted.into())],
+            );
+            let args = [("kind", computed.into())];
+            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
         }
 
         while let Some(constraint) = self.parse_column_constraint()? {

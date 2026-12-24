@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::athena::athena_tokenize;
 use crate::dialect_tokenizers::tokenizer_config;
+use crate::dialects::Dialect;
 use crate::tokenizer_core::{TokenizerCore, py_isspace};
 use crate::tokens::{Token, TokenType, TokenizerConfig};
 
@@ -31,6 +32,17 @@ fn is_quoted(token_type: TokenType) -> bool {
             | TokenType::UNICODE_STRING
             | TokenType::UNICODE_IDENTIFIER
     )
+}
+
+/// The `is_function` sqlglot uses: a name in `FUNCTIONS` or `FUNCTION_PARSERS` of the dialect's
+/// parser. `false` for an unknown dialect.
+// py: sqlglot/anonymize.py::anonymize (parser_class)
+pub fn is_function(dialect: &str, name: &str) -> bool {
+    Dialect::get_or_raise(dialect).is_ok_and(|dialect| {
+        let parser = dialect.data.parser;
+        parser.entry(|flags| flags.functions, name).is_some()
+            || parser.entry(|flags| flags.function_parsers, name).is_some()
+    })
 }
 
 fn dialect_tokenizer(dialect: &str) -> Option<(TokenizerConfig, TokenizerCore)> {

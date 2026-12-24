@@ -10,6 +10,10 @@ use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
+    parse_on_property => parse_on_property_base() -> Res;
+    parse_definer => parse_definer_base() -> Res;
+    parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
+    parse_check_constraint => parse_check_constraint_base() -> Res;
     parse_create => parse_create_base() -> Res;
     parse_ddl_select => parse_ddl_select_base() -> Res;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
@@ -31,7 +35,6 @@ hooks! { ddl;
     parse_foreign_key => parse_foreign_key_base() -> Res<NodeId>;
     parse_alter_table_rename => parse_alter_table_rename_base() -> Res;
     parse_alter_drop_action => parse_alter_drop_action_base() -> Res;
-    parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
     parse_refresh => parse_refresh_base() -> Res;
     parse_cluster_property => parse_cluster_property_base() -> Res<NodeId>;
     parse_user_defined_function => parse_user_defined_function_base(kind: Option<TokenType>) -> Res;
@@ -1086,7 +1089,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_on_property
-    pub fn parse_on_property(&mut self) -> Res {
+    pub fn parse_on_property_base(&mut self) -> Res {
         self.reach("_parse_on_property");
         if self.match_text_seq(&["COMMIT", "PRESERVE", "ROWS"]) {
             return Ok(Some(self.ast.create(Kind::OnCommitProperty, [])));
@@ -2240,7 +2243,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_definer
-    fn parse_definer(&mut self) -> Res {
+    fn parse_definer_base(&mut self) -> Res {
         self.reach("_parse_definer");
         self.match_(TokenType::EQ);
         let user = self.parse_id_var_default()?;
@@ -2662,7 +2665,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_check_constraint
-    fn parse_check_constraint(&mut self) -> Res {
+    fn parse_check_constraint_base(&mut self) -> Res {
         self.reach("_parse_check_constraint");
         if !self.peek(TokenType::L_PAREN) {
             return Ok(None);
