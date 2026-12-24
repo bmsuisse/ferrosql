@@ -1,6 +1,7 @@
 //! The functions behind `DuckDBGenerator.TRANSFORMS`.
 
 use super::*;
+use super::{arrays, build, scalar, temporal};
 use crate::ast::Ast;
 use crate::expressions::Name;
 
@@ -37,7 +38,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::ArrayCompact => helpers::array_compact_sql,
         Kind::ArrayConcat => |g, id| helpers::array_concat_sql(g, id, "LIST_CONCAT"),
         Kind::ArraySort => array_sort,
-        Kind::ArrayContains => array_contains,
+        Kind::ArrayContains => arrays::array_contains,
         Kind::ArrayRemove => |g, id| helpers::remove_from_array_using_filter(g, id, None, true),
         Kind::BitwiseAnd => |g, id| bitwise_op(g, id, "&"),
         Kind::BitwiseOr => |g, id| bitwise_op(g, id, "|"),
@@ -149,7 +150,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             g.sql(extract)
         },
         Kind::Explode => |g, id| call(g, id, "UNNEST", &["this"]),
-        _ => return None,
+        _ => return more(kind),
     })
 }
 
@@ -204,15 +205,6 @@ fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
     g.func("LIST_SORT", &args)
 }
 
-// py: generators/duckdb.py::_array_contains_sql
-fn array_contains(g: &mut Generator, id: NodeId) -> Sql {
-    let func = call(g, id, "ARRAY_CONTAINS", &["this", "expression"])?;
-    if !g.flag(id, "check_null") {
-        return Ok(func);
-    }
-    Err(not_ported("generators/duckdb.py::_array_contains_sql check_null"))
-}
-
 // py: generators/duckdb.py::DuckDBGenerator._bitwise_op
 fn bitwise_op(g: &mut Generator, id: NodeId, op: &str) -> Sql {
     prepare_binary_bitwise_args(g, id)?;
@@ -262,7 +254,7 @@ pub(super) fn gen_with_cast_to_blob(g: &mut Generator, id: NodeId, sql: String) 
 // py: generators/duckdb.py::_cast_to_varchar
 pub(super) fn cast_to_varchar(ast: &mut Ast, id: NodeId) -> Res {
     let typed = !ast.is_type(id, TEXT_TYPES) && !ast.is_type(id, &[DType::UNKNOWN]);
-    match typed && ast.child(id, "_type").is_some() {
+    match typed && ast.type_of(id).is_some() {
         true => cast(ast, id, DType::VARCHAR),
         false => Ok(id),
     }
@@ -290,19 +282,24 @@ fn current_timestamp(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::_date_delta_to_binary_interval_op
 fn date_delta(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
-    let nanos = unit.is_some_and(|unit| {
-        g.ast.is_any(unit, &[Kind::Var, Kind::Literal])
-            && g.ast.name(unit).eq_ignore_ascii_case("NANOSECOND")
-    });
     let value = g.ast.child(id, "expression");
-    if nanos {
-        return Err(not_ported("generators/duckdb.py NANOSECOND date delta"));
+    if temporal::is_nanosecond(&g.ast, unit) {
+        let mut value = required(&g.ast, id, "expression")?;
+        if g.ast.is(value, Kind::Interval) {
+            value = required(&g.ast, value, "this")?;
+        }
+        let this = required(&g.ast, id, "this")?;
+        let this = cast(&mut g.ast, this, DType::TIMESTAMPNS)?;
+        let epoch = build::template(&mut g.ast, "EPOCH_NS(:x)", &[("x", this)])?;
+        let sum = build::node2(&mut g.ast, Kind::Add, epoch, value);
+        return build::sql_of(g, "MAKE_TIMESTAMP_NS(:x)", &[("x", sum)]);
     }
     if let Some(value) = value
         && !g.ast.is(value, Kind::Interval)
         && g.ast.is_type(value, REAL_TYPES)
     {
-        return Err(not_ported("generators/duckdb.py fractional date delta"));
+        let rounded = build::template(&mut g.ast, "CAST(ROUND(:x) AS INT)", &[("x", value)])?;
+        g.ast.set(id, "expression", rounded);
     }
     helpers::date_delta_to_binary_interval_op(g, id, true)
 }
@@ -479,32 +476,257 @@ fn unqualify_pivot_columns(ast: &mut Ast, id: NodeId) -> Res {
 
 // py: generators/duckdb.py::_implicit_datetime_cast
 fn implicit_datetime_cast(ast: &mut Ast, id: NodeId) -> Res {
+    implicit_cast_to(ast, id, DType::DATE)
+}
+
+pub(super) fn implicit_cast_to(ast: &mut Ast, id: NodeId, mut to: DType) -> Res {
     if !(ast.is(id, Kind::Literal) && ast.is_string(id)) {
         return Ok(id);
     }
-    if ast.name(id).contains(':') {
-        return Err(not_ported("generators/duckdb.py::TIMEZONE_PATTERN"));
+    // `TIMEZONE_PATTERN` tells a time with an offset from a plain one
+    if to == DType::DATE && ast.name(id).contains(':') {
+        to = match has_offset(ast.name(id)) {
+            true => DType::TIMESTAMPTZ,
+            false => DType::TIMESTAMP,
+        };
     }
-    cast(ast, id, DType::DATE)
+    cast(ast, id, to)
+}
+
+/// `TIMEZONE_PATTERN.search`: `:\d{2}.*?[+\-]\d{2}(?::\d{2})?`.
+fn has_offset(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let digits = |at: usize| {
+        bytes.get(at..at + 2)
+            .is_some_and(|two| two.iter().all(u8::is_ascii_digit))
+    };
+    let Some(start) = (0..bytes.len()).find(|&i| bytes[i] == b':' && digits(i + 1)) else {
+        return false;
+    };
+    (start + 3..bytes.len()).any(|i| matches!(bytes[i], b'+' | b'-') && digits(i + 1))
 }
 
 // py: generators/duckdb.py::_date_diff_sql
-fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
+pub(super) fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
-    if unit.is_some_and(|unit| {
-        g.ast.is_any(unit, &[Kind::Var, Kind::Literal])
-            && g.ast.name(unit).eq_ignore_ascii_case("NANOSECOND")
-    }) {
-        return Err(not_ported("generators/duckdb.py NANOSECOND date diff"));
+    let mut end = required(&g.ast, id, "this")?;
+    let mut start = required(&g.ast, id, "expression")?;
+    if temporal::is_nanosecond(&g.ast, unit) {
+        return temporal::nanosecond_diff(g, end, start);
     }
-    let week = unit.and_then(|unit| helpers::week_unit_to_dow(&g.ast, unit));
-    if g.flag(id, "date_part_boundary") && week.is_some_and(|dow| dow != 0) {
-        return Err(not_ported("generators/duckdb.py week boundary date diff"));
+    end = implicit_datetime_cast(&mut g.ast, end)?;
+    start = implicit_datetime_cast(&mut g.ast, start)?;
+    let week = unit
+        .and_then(|unit| helpers::week_unit_to_dow(&g.ast, unit))
+        .filter(|&dow| dow != 0);
+    if g.flag(id, "date_part_boundary")
+        && let Some(week) = week
+    {
+        let name = g.ast.string("WEEK");
+        g.ast.set(id, "unit", name);
+        end = temporal::week_trunc(g, end, week, false, true)?;
+        start = temporal::week_trunc(g, start, week, false, true)?;
     }
-    let end = required(&g.ast, id, "this")?;
-    let start = required(&g.ast, id, "expression")?;
-    let end = implicit_datetime_cast(&mut g.ast, end)?;
-    let start = implicit_datetime_cast(&mut g.ast, start)?;
     let unit = helpers::unit_to_str(&mut g.ast, id, "DAY");
     g.func("DATE_DIFF", &[unit.into(), start.into(), end.into()])
+}
+
+fn more(kind: Kind) -> Option<SqlFn> {
+    Some(match kind {
+        Kind::Initcap => scalar::initcap,
+        Kind::LastDay => temporal::last_day,
+        Kind::Date => temporal::date,
+        Kind::DateFromParts => temporal::date_from_parts,
+        Kind::NextDay | Kind::PreviousDay => temporal::day_navigation,
+        Kind::TimeDiff => temporal::time_diff,
+        Kind::Lateral => lateral,
+        Kind::ArrayInsert => arrays::array_insert,
+        Kind::ArrayRemoveAt => arrays::array_remove_at,
+        Kind::ArrayOverlaps => arrays::array_overlaps,
+        Kind::ArrayConstructCompact => |g, id| {
+            let items = helpers::nodes(&g.ast, id, "expressions");
+            let array = g
+                .ast
+                .create(Kind::Array, [("expressions", items.into())]);
+            let node = build::node1(&mut g.ast, Kind::ArrayCompact, array);
+            g.sql(node)
+        },
+        Kind::ArrayPosition => array_position,
+        Kind::ArraySum => |g, id| helpers::rename_func(g, id, "LIST_SUM"),
+        Kind::ArrayMax => |g, id| helpers::rename_func(g, id, "LIST_MAX"),
+        Kind::ArrayMin => |g, id| helpers::rename_func(g, id, "LIST_MIN"),
+        Kind::ArrayFilter => |g, id| helpers::rename_func(g, id, "LIST_FILTER"),
+        Kind::Transform => |g, id| helpers::rename_func(g, id, "LIST_TRANSFORM"),
+        Kind::ArgMax | Kind::ArgMin => arrays::arg_max_or_min,
+        Kind::BoolxorAgg => arrays::bool_xor_agg,
+        Kind::RegrValx | Kind::RegrValy => arrays::regr_val,
+        Kind::Boolnot => scalar::bool_not,
+        Kind::Booland | Kind::Boolor => scalar::bool_and_or,
+        Kind::Xor => scalar::xor,
+        Kind::BitwiseAndAgg | Kind::BitwiseOrAgg | Kind::BitwiseXorAgg => scalar::bitwise_agg,
+        Kind::BitwiseLeftShift | Kind::BitwiseRightShift => scalar::bitshift,
+        Kind::BitwiseCount => |g, id| helpers::rename_func(g, id, "BIT_COUNT"),
+        Kind::Base64DecodeBinary => |g, id| scalar::base64_decode(g, id, false),
+        Kind::Base64DecodeString => |g, id| scalar::base64_decode(g, id, true),
+        Kind::SHA => |g, id| scalar::sha(g, id, "SHA1", false),
+        Kind::SHA1Digest => |g, id| scalar::sha(g, id, "SHA1", true),
+        Kind::SHA2 => |g, id| scalar::sha(g, id, "SHA256", false),
+        Kind::SHA2Digest => |g, id| scalar::sha(g, id, "SHA256", true),
+        Kind::MD5Digest => |g, id| {
+            let digest = call(g, id, "MD5", &["this"])?;
+            g.func("UNHEX", &[digest.into()])
+        },
+        Kind::Ceil | Kind::Floor => scalar::ceil_floor,
+        _ => return others(kind),
+    })
+}
+
+fn others(kind: Kind) -> Option<SqlFn> {
+    Some(match kind {
+        Kind::CosineDistance => |g, id| helpers::rename_func(g, id, "LIST_COSINE_DISTANCE"),
+        Kind::EuclideanDistance => |g, id| helpers::rename_func(g, id, "LIST_DISTANCE"),
+        Kind::CurrentSchemas => |g, id| {
+            let this = match g.ast.child(id, "this") {
+                Some(this) => this,
+                None => build::boolean(&mut g.ast, true),
+            };
+            g.func("current_schemas", &[this.into()])
+        },
+        Kind::CurrentVersion => |g, id| helpers::rename_func(g, id, "version"),
+        Kind::DayOfMonth => |g, id| helpers::rename_func(g, id, "DAYOFMONTH"),
+        Kind::DayOfWeekIso => |g, id| helpers::rename_func(g, id, "ISODOW"),
+        Kind::DayOfYear => |g, id| helpers::rename_func(g, id, "DAYOFYEAR"),
+        Kind::WeekOfYear => |g, id| helpers::rename_func(g, id, "WEEKOFYEAR"),
+        Kind::HexDecodeString => |g, id| {
+            let this = required(&g.ast, id, "this")?;
+            let bytes = build::node1(&mut g.ast, Kind::Unhex, this);
+            let node = build::node1(&mut g.ast, Kind::Decode, bytes);
+            g.sql(node)
+        },
+        Kind::EqualNull => |g, id| {
+            let this = required(&g.ast, id, "this")?;
+            let other = required(&g.ast, id, "expression")?;
+            let node = build::node2(&mut g.ast, Kind::NullSafeEQ, this, other);
+            g.sql(node)
+        },
+        Kind::IsInf => |g, id| helpers::rename_func(g, id, "ISINF"),
+        Kind::IsNan => |g, id| helpers::rename_func(g, id, "ISNAN"),
+        Kind::IsNullValue => |g, id| json_type_is(g, id, "NULL"),
+        Kind::IsArray => |g, id| json_type_is(g, id, "ARRAY"),
+        Kind::JSONBExists => |g, id| helpers::rename_func(g, id, "JSON_EXISTS"),
+        Kind::JSONObjectAgg | Kind::JSONBObjectAgg => {
+            |g, id| helpers::rename_func(g, id, "JSON_GROUP_OBJECT")
+        }
+        Kind::JSONArray => |g, id| json_constructor(g, id, "JSON_ARRAY"),
+        Kind::JSONObject => |g, id| json_constructor(g, id, "JSON_OBJECT"),
+        Kind::Max => |g, id| helpers::rename_func(g, id, "MAX"),
+        Kind::Min => |g, id| helpers::rename_func(g, id, "MIN"),
+        Kind::PercentileCont => |g, id| helpers::rename_func(g, id, "QUANTILE_CONT"),
+        Kind::PercentileDisc => |g, id| helpers::rename_func(g, id, "QUANTILE_DISC"),
+        Kind::RegexpSplit => |g, id| helpers::rename_func(g, id, "STR_SPLIT_REGEX"),
+        Kind::ToVariant => |g, id| cast_this(g, id, DType::VARIANT),
+        Kind::TimeToUnix => |g, id| helpers::rename_func(g, id, "EPOCH"),
+        Kind::TsOrDsDiff => |g, id| {
+            let unit = g.ast.text(id, "unit");
+            let unit = if unit.is_empty() { "DAY" } else { unit }.to_owned();
+            let unit = g.ast.string(&unit);
+            let end = required(&g.ast, id, "this")?;
+            let start = required(&g.ast, id, "expression")?;
+            let start = cast(&mut g.ast, start, DType::TIMESTAMP)?;
+            let end = cast(&mut g.ast, end, DType::TIMESTAMP)?;
+            g.func("DATE_DIFF", &[unit.into(), start.into(), end.into()])
+        },
+        Kind::UnixMicros => |g, id| epoch_of(g, id, "EPOCH_US"),
+        Kind::UnixMillis => |g, id| epoch_of(g, id, "EPOCH_MS"),
+        Kind::UnixSeconds => |g, id| {
+            let seconds = epoch_of(g, id, "EPOCH")?;
+            let seconds = build::var(&mut g.ast, &seconds);
+            let node = cast(&mut g.ast, seconds, DType::BIGINT)?;
+            g.sql(node)
+        },
+        Kind::VariancePop => |g, id| helpers::rename_func(g, id, "VAR_POP"),
+        Kind::DateBin => |g, id| helpers::rename_func(g, id, "TIME_BUCKET"),
+        _ => return None,
+    })
+}
+
+fn epoch_of(g: &mut Generator, id: NodeId, name: &str) -> Sql {
+    let this = required(&g.ast, id, "this")?;
+    let this = implicit_datetime_cast(&mut g.ast, this)?;
+    g.func(name, &[this.into()])
+}
+
+fn json_type_is(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
+    let this = required(&g.ast, id, "this")?;
+    let json = build::template(&mut g.ast, "JSON_TYPE(:x)", &[("x", this)])?;
+    let text = g.ast.string(kind);
+    let node = g.ast.binop(
+        json,
+        Kind::EQ,
+        &crate::expressions::Convert::Node(text),
+        false,
+    );
+    g.sql(node)
+}
+
+// py: generators/duckdb.py::_json_constructor_sql
+fn json_constructor(g: &mut Generator, id: NodeId, name: &str) -> Sql {
+    helpers::unsupported_args(g, id, &["unique_keys", "return_type", "encoding", "strict"])?;
+    if g.ast.text(id, "null_handling") == "ABSENT ON NULL" {
+        g.unsupported("ABSENT ON NULL is not supported in DuckDB")?;
+    }
+    let items = g.ast.expressions(id).to_vec();
+    g.func(name, &items)
+}
+
+fn array_position(g: &mut Generator, id: NodeId) -> Sql {
+    if !g.flag(id, "zero_based") {
+        return call(g, id, "ARRAY_POSITION", &["this", "expression"]);
+    }
+    let this = arg(&g.ast, id, "this");
+    let value = arg(&g.ast, id, "expression");
+    let args = [("this", this), ("expression", value)];
+    let found = g.ast.create(Kind::ArrayPosition, args);
+    let one = build::num(&mut g.ast, 1);
+    let node = build::node2(&mut g.ast, Kind::Sub, found, one);
+    g.sql(node)
+}
+
+// py: generators/duckdb.py::_explode_to_unnest_sql
+fn lateral(g: &mut Generator, id: NodeId) -> Sql {
+    let explode = required(&g.ast, id, "this")?;
+    if !g.ast.is(explode, Kind::Inline) {
+        return helpers::explode_to_unnest_sql(g, id, true);
+    }
+    let this = required(&g.ast, explode, "this")?;
+    let depth = build::var(&mut g.ast, "max_depth");
+    let two = build::num(&mut g.ast, 2);
+    let option = build::node2(&mut g.ast, Kind::Kwarg, depth, two);
+    let args = [("expressions", vec![this, option].into())];
+    let unnest = g.ast.create(Kind::Unnest, args);
+    let select = g
+        .ast
+        .create(Kind::Select, [("expressions", vec![unnest].into())]);
+    let subquery = build::node1(&mut g.ast, Kind::Subquery, select);
+    let alias = g.ast.child(id, "alias");
+    if let Some(alias) = alias
+        && g.ast.child(alias, "this").is_none()
+    {
+        return Err(not_ported("generators/duckdb.py::_explode_to_unnest_sql index"));
+    }
+    let args = [("this", subquery.into()), ("alias", alias.into())];
+    let joined = g.ast.create(Kind::Lateral, args);
+    let join = if g.flag(id, "outer") {
+        let on = build::boolean(&mut g.ast, true);
+        let args = [
+            ("this", joined.into()),
+            ("side", "LEFT".into()),
+            ("on", on.into()),
+        ];
+        g.ast.create(Kind::Join, args)
+    } else {
+        let args = [("this", joined.into()), ("kind", "CROSS".into())];
+        g.ast.create(Kind::Join, args)
+    };
+    g.sql(join)
 }
