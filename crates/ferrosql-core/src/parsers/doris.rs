@@ -29,6 +29,20 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_refresh = parse_refresh;
     hooks.expr.parse_range = parse_range;
     hooks.types.parse_types = parse_types;
+    hooks.expr.parse_type_literal = parse_type_literal;
+}
+
+// py: parsers/doris.py::DorisParser.TYPE_LITERAL_PARSERS
+fn parse_type_literal(p: &mut Parser, dtype: DType, this: Option<NodeId>, data_type: NodeId) -> Res {
+    if dtype != DType::DATETIME {
+        return p.parse_type_literal_base(dtype, this, data_type);
+    }
+    if p.ast.expressions(data_type).is_empty() {
+        p.expression(Kind::TsOrDsToDatetime, [("this", this.into())])
+    } else {
+        p.expression(Kind::Cast, [("this", this.into()), ("to", data_type.into())])
+    }
+    .map(Some)
 }
 
 // py: parsers/doris.py::DorisParser.UNARY_PARSERS

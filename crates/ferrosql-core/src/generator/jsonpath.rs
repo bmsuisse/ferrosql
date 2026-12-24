@@ -189,6 +189,15 @@ impl Generator {
     // py: generator.py::Generator._jsonpathkey_sql
     fn jsonpath_key_sql(&mut self, id: NodeId) -> Sql {
         let this = self.ast.this(id).clone();
+        // py: generators/hive.py::HiveGenerator._jsonpathkey_sql
+        if this
+            .as_node()
+            .is_some_and(|part| self.ast.is(part, Kind::JSONPathWildcard))
+            && self.class.lineage().contains(&GeneratorClass::Hive)
+        {
+            self.unsupported("Unsupported wildcard in JSONPathKey expression")?;
+            return Ok(String::new());
+        }
         let Value::Str(key) = &this else {
             let part = self.json_path_value(&this)?;
             return Ok(match part.is_empty() {

@@ -6,7 +6,8 @@ use super::transform::{
     prepare_binary_bitwise_args,
 };
 use super::*;
-use crate::optimizer::annotate_types::inferred_type;
+use crate::optimizer::annotate_types::{annotate_types, inferred_type};
+use crate::optimizer::schema::MappingSchema;
 use super::{arrays, scalar, temporal};
 use super::build::int_of;
 use crate::generator::Expressions;
@@ -482,12 +483,28 @@ pub(super) fn after_limit_modifiers(g: &mut Generator, id: NodeId) -> Res<Vec<St
 
 // py: generators/duckdb.py::DuckDBGenerator.bracket_sql
 fn bracket(g: &mut Generator, id: NodeId) -> Sql {
-    if g.dialect.version < (1, 2, 0) {
-        return Err(not_ported(
-            "generators/duckdb.py::bracket_sql before DuckDB 1.2",
-        ));
+    if g.dialect.version >= (1, 2, 0) {
+        return g.bracket_sql(id);
     }
-    g.bracket_sql(id)
+    // https://duckdb.org/2025/02/05/announcing-duckdb-120.html#breaking-changes
+    let this = g.ast.child(id, "this");
+    if let Some(array) = this.filter(|&this| g.ast.is(this, Kind::Array)) {
+        let paren = g.ast.paren(array, true);
+        g.ast.replace(array, paren);
+    }
+    let mut bracket = g.bracket_sql(id)?;
+    if !g.flag(id, "returns_list_for_maps")
+        && let Some(this) = this
+    {
+        if g.ast.type_of(this).is_none() {
+            let mut schema = MappingSchema::empty(g.dialect.clone())?;
+            annotate_types(&mut g.ast, this, &mut schema, true)?;
+        }
+        if g.ast.is_type(this, &[DType::MAP]) {
+            bracket = format!("({bracket})[1]");
+        }
+    }
+    Ok(bracket)
 }
 
 // py: generators/duckdb.py::_unwrap_aggregate_modifiers

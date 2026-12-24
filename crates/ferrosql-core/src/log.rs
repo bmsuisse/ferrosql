@@ -11,6 +11,8 @@ pub enum Source {
     ParserError,
     /// `generator.logger.warning`
     GeneratorWarning,
+    /// `logger.info` of `expressions/builders.py`
+    BuilderInfo,
 }
 
 /// A caller that never takes the records must not make them grow for ever.
