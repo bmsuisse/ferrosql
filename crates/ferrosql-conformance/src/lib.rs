@@ -193,7 +193,8 @@ pub fn load_pinned(dir: &Path) -> Result<Vec<Case>, Error> {
 }
 
 /// The ops the port in `ferrosql-core` is scored on.
-pub const PORT_OPS: [&str; 7] = [
+pub const PORT_OPS: [&str; 8] = [
+    "annotate_types",
     "tokenize",
     "serde",
     "jsonpath",
@@ -209,6 +210,7 @@ pub fn run_port(case: &Case) -> Outcome {
         "tokenize" => ops::tokens::run(case),
         "serde" => ops::serde::run(case),
         "jsonpath" => ops::analysis::run(case),
+        "annotate_types" => ops::annotate::run(case),
         "parse_one" | "validate_identity" | "validate_all" | "transpile" => ops::core::run(case),
         _ => Outcome::NotImplemented,
     }
