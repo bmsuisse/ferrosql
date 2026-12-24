@@ -85,6 +85,7 @@ def _module(name, **members):
 
 
 sys.modules["sqlglot.expressions"] = sys.modules["sqlglot.expressions.core"] = exp
+exp.core = exp
 
 _module(
     "errors",
@@ -102,7 +103,23 @@ _module("tokens", Tokenizer=Tokenizer, TokenType=TokenType)
 # The core logs through `ferrosql.parser.logger`, which tests patch as `sqlglot.parser.logger`
 ferrosql.parser = _module("parser", logger=ferrosql.parser.logger)
 ferrosql.generator = _module("generator", logger=ferrosql.generator.logger)
-_module("helper", logger=logging.getLogger("ferrosql"))
+
+
+def _alias(name, source):
+    """`sqlglot.<name>`, with what `ferrosql.<name>` has."""
+    members = vars(sys.modules[f"ferrosql.{source}"])
+    return _module(name, **{k: v for k, v in members.items() if not k.startswith("__")})
+
+
+for _name in ("serde", "jsonpath", "diff", "helper", "schema"):
+    _alias(_name, _name)
+_module("optimizer")
+for _name in ("annotate_types", "simplify", "normalize", "normalize_identifiers", "optimize_joins"):
+    _module(f"optimizer.{_name}", **{
+        k: v
+        for k, v in vars(sys.modules[f"ferrosql.optimizer.{_name}"]).items()
+        if not k.startswith("__")
+    })
 
 dialects = _module("dialects", **{k: v for k, v in vars(ferrosql.dialects).items() if k[0] != "_"})
 _module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,

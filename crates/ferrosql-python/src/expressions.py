@@ -344,9 +344,10 @@ Expr.or_ = lambda self, *expressions, **kwargs: or_(self, *expressions, **kwargs
 Expr.not_ = lambda self, copy=True: not_(self, copy=copy)
 Expr.as_ = lambda self, alias, **kwargs: alias_(self, alias, **kwargs)
 
-# Members that need serde
-for _name in ("__reduce__", "to_s", "dump", "load"):
-    setattr(Expr, _name, _unported(f"Expr.{_name}"))
+Expr.dump = lambda self: _dump(self)
+Expr.load = classmethod(lambda cls, obj: _load(obj))
+Expr.__reduce__ = lambda self: (_load, (_dump(self),))
+Expr.to_s = _unported("Expr.to_s")
 
 
 class _AutoName(Enum):

@@ -8,6 +8,8 @@ pub mod helpers;
 use crate::generator::{Generator, GeneratorOptions};
 use crate::overrides::Overrides;
 use std::borrow::Borrow;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -257,12 +259,21 @@ impl Dialect {
 
     // py: dialects/dialect.py::Dialect.tokenize
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
-        let mut core = TokenizerCore::_init_core(self.tokenizer_config()?);
-        let tokens = if self.data.name == "athena" {
-            athena_tokenize(&mut core, sql)
-        } else {
-            core.tokenize(sql)
-        };
+        let config = self.tokenizer_config()?;
+        // Python derives a tokenizer's tables once, per class; here once per dialect and thread.
+        thread_local! {
+            static CORES: RefCell<HashMap<&'static str, TokenizerCore>> = RefCell::default();
+        }
+        let tokens = CORES.with_borrow_mut(|cores| {
+            let core = cores
+                .entry(self.data.name)
+                .or_insert_with(|| TokenizerCore::_init_core(config));
+            if self.data.name == "athena" {
+                athena_tokenize(core, sql)
+            } else {
+                core.tokenize(sql)
+            }
+        });
         Ok(tokens?)
     }
 
