@@ -2110,7 +2110,7 @@ impl Parser {
     }
 
     /// `_parse_ordered(parse_method)` once `parse_method` has run.
-    fn parse_ordered_with(&mut self, this: Option<NodeId>) -> Res {
+    pub(crate) fn parse_ordered_with(&mut self, this: Option<NodeId>) -> Res {
         let Some(this) = this else {
             return Ok(None);
         };
