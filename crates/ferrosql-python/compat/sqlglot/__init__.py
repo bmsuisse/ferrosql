@@ -63,7 +63,10 @@ class _Module(types.ModuleType):
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path=None, target=None):
-        if name.startswith("sqlglot."):
+        parent, _, child = name.rpartition(".")
+        # `mock.patch("sqlglot.x.logger.warning")` first tries to import the logger as a module
+        member = getattr(sys.modules.get(parent), "__dict__", {}).get(child)
+        if name.startswith("sqlglot.") and not isinstance(member, logging.Logger):
             return importlib.util.spec_from_loader(name, self, is_package=True)
 
     def create_module(self, spec):
