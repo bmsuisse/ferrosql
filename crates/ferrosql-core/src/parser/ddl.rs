@@ -14,7 +14,6 @@ hooks! { ddl;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
     parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
     parse_unique => parse_unique_base() -> Res<NodeId>;
-    parse_primary_key_part => parse_primary_key_part_base() -> Res;
     parse_returns => parse_returns_base() -> Res<NodeId>;
     parse_transaction => parse_transaction_base() -> Res;
     parse_commit_or_rollback => parse_commit_or_rollback_base() -> Res;
