@@ -2,7 +2,7 @@
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, singlestore};
 use crate::ast::{Kind, NodeId, Value};
-use crate::dialects::{Dialect, Entry, ParserClass, helpers};
+use crate::dialects::{Dialect, Entry, ParserClass, TokenSet, helpers, is_safe_identifier};
 use crate::expressions::Name;
 use crate::parser::ddl::PropertyArgs;
 use crate::parser::{Parser, ParserHooks, Res};
@@ -13,6 +13,7 @@ pub const PORT: ParserPort = ParserPort {
         "_parse_alter_drop_action",
         "_parse_alter_table_rename",
         "_parse_bitwise",
+        "_parse_charset_name",
         "_parse_column_constraint",
         "_parse_conjunction",
         "_parse_foreign_key",
@@ -42,6 +43,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.expr.parse_conjunction = parse_conjunction;
     hooks.expr.parse_range = parse_range;
     hooks.expr.parse_type = parse_type;
+    hooks.functions.parse_charset_name = parse_charset_name;
     hooks.primary.parse_column_constraint = parse_column_constraint;
 }
 
@@ -1025,4 +1027,17 @@ fn parse_primary_key(
         p.ast.set(this, "options", Value::List(options));
     }
     Ok(this)
+}
+
+// py: parsers/mysql.py::MySQLParser._parse_charset_name
+fn parse_charset_name(p: &mut Parser) -> Res {
+    if let Some(identifier) = p.parse_identifier()? {
+        let name = p.ast.name(identifier).to_owned();
+        if !is_safe_identifier(&name) {
+            return Ok(Some(identifier));
+        }
+        return p.expression(Kind::Var, [("this", name.into())]).map(Some);
+    }
+    let tokens = TokenSet::new(&[TokenType::BINARY]);
+    p.parse_var(false, Some(tokens), false)
 }

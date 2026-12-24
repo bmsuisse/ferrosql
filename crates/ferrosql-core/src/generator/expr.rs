@@ -13,6 +13,7 @@ hooks! { expr;
     cast_sql => cast_sql_base(id: NodeId, safe_prefix: Option<&str>) -> Sql;
     scope_resolution => scope_resolution_base(this: Value, rhs: String) -> Sql;
     function_name => function_name_base(id: NodeId) -> String;
+    in_unnest_op => in_unnest_op_base(id: NodeId) -> Sql;
 }
 
 /// `name x`, or nothing for an empty `x`.
@@ -49,7 +50,7 @@ const TEXT_TYPES: [DType; 8] = [
     DType::LONGTEXT,
     DType::VARCHAR,
 ];
-const INTEGER_TYPES: [DType; 16] = [
+pub(crate) const INTEGER_TYPES: [DType; 16] = [
     DType::BIGINT,
     DType::BIGNUM,
     DType::INT,
@@ -70,7 +71,7 @@ const INTEGER_TYPES: [DType; 16] = [
 
 impl Generator {
     // py: generator.py::Generator.column_parts
-    fn column_parts_base(&mut self, id: NodeId) -> Sql {
+    pub(crate) fn column_parts_base(&mut self, id: NodeId) -> Sql {
         self.reach("column_parts");
         if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
             return self.sql_key(id, "this");
@@ -109,7 +110,7 @@ impl Generator {
             false => name.to_owned(),
         };
         let (start, end) = (self.dialect.identifier_start, self.dialect.identifier_end);
-        for (char, escaped) in self.dialect.identifier_escaped_sequences {
+        for (char, escaped) in self.identifier_escapes() {
             text = text.replace(char, escaped);
         }
         text = text.replace(end, &self.escaped_identifier_end);
@@ -415,6 +416,12 @@ impl Generator {
         Ok(format!("{begin}:{sql}"))
     }
 
+    // py: generator.py::Generator.in_unnest_op
+    fn in_unnest_op_base(&mut self, unnest: NodeId) -> Sql {
+        self.reach("in_unnest_op");
+        Ok(format!("(SELECT {})", self.sql(unnest)?))
+    }
+
     // py: generator.py::Generator.in_sql
     pub fn in_sql(&mut self, id: NodeId) -> Sql {
         self.reach("in_sql");
@@ -426,8 +433,8 @@ impl Generator {
         let set = if self.flag(id, "query") {
             self.sql_key(id, "query")?
         } else if self.flag(id, "unnest") {
-            self.reach("in_unnest_op");
-            format!("(SELECT {})", self.sql_key(id, "unnest")?)
+            let unnest = self.required(self.ast.child(id, "unnest"))?;
+            self.in_unnest_op(unnest)?
         } else if self.flag(id, "field") {
             self.sql_key(id, "field")?
         } else {
@@ -2143,6 +2150,41 @@ impl Generator {
         }
         self.ast.set(id, "expressions", expressions);
         self.function_fallback_sql(id)
+    }
+
+    // py: generator.py::Generator.explodinggenerateseries_sql
+    pub fn explodinggenerateseries_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("explodinggenerateseries_sql");
+        let pairs: Vec<(&'static str, Value)> = self.ast[id]
+            .kind
+            .info()
+            .arg_types
+            .iter()
+            .map(|&(key, _)| (key, self.ast.get(id, key).clone()))
+            .filter(|(_, value)| !value.is_none())
+            .collect();
+        let mut parent = self.ast[id].parent;
+        if let Some(node) = parent
+            && self.ast.is_any(node, &[Kind::Alias, Kind::TableAlias])
+        {
+            parent = self.ast[node].parent;
+        }
+        let series = self.ast.create(Kind::GenerateSeries, []);
+        for (key, value) in pairs {
+            self.ast.set(series, key, value);
+        }
+        let in_table =
+            parent.is_some_and(|parent| self.ast.is_any(parent, &[Kind::Table, Kind::Unnest]));
+        if self.flags.supports_exploding_projections && !in_table {
+            let unnest = self
+                .ast
+                .create(Kind::Unnest, [("expressions", vec![series].into())]);
+            return self.sql(unnest);
+        }
+        if parent.is_some_and(|parent| self.ast.is(parent, Kind::Select)) {
+            self.unsupported("GenerateSeries projection unnesting is not supported.")?;
+        }
+        self.sql(series)
     }
 
     // py: generator.py::Generator.scoperesolution_sql

@@ -1195,6 +1195,9 @@ impl Parser {
         if let Some(list) = crate::parsers::mysql::list_property(self, name, entry)? {
             return Ok(list);
         }
+        if let (Some(Entry::Ported(ParserClass::BigQuery)), "OPTIONS") = (entry, name) {
+            return self.parse_with_property();
+        }
         let found = match self.parser_entry(entry, Table::Property, Key::Str(name))? {
             Some(parse) => parse(self)?,
             None => None,
@@ -2175,7 +2178,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_with_property
-    fn parse_with_property(&mut self) -> Res<Vec<NodeId>> {
+    pub(crate) fn parse_with_property(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_with_property");
         let flags = self.flags;
         if self.match_text_seq(&["(", "SYSTEM_VERSIONING"]) {
@@ -2806,7 +2809,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_key_constraint_options
-    fn parse_key_constraint_options(&mut self) -> Res<Value> {
+    pub(crate) fn parse_key_constraint_options(&mut self) -> Res<Value> {
         self.reach("_parse_key_constraint_options");
         let flags = self.flags;
         let mut options = Vec::new();

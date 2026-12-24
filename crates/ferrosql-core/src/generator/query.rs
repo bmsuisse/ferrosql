@@ -19,6 +19,7 @@ hooks! { query;
     after_limit_modifiers => after_limit_modifiers_base(id: NodeId) -> Result<Vec<String>, SqlglotError>;
     refresh_options => refresh_options_base(id: NodeId) -> Sql;
     locate_properties => locate_properties_base(id: NodeId) -> Result<Vec<(crate::dialects::PropertiesLocation, NodeId)>, SqlglotError>;
+    with_properties => with_properties_base(id: NodeId) -> Sql;
 }
 
 /// `QUERY_MODIFIERS`.
@@ -135,7 +136,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.table_parts
-    fn table_parts_base(&mut self, id: NodeId) -> Sql {
+    pub(crate) fn table_parts_base(&mut self, id: NodeId) -> Sql {
         self.reach("table_parts");
         let mut parts = Vec::new();
         for key in ["catalog", "db", "this"] {
@@ -845,7 +846,9 @@ impl Generator {
             change = " NULLS LAST";
         }
 
-        if !change.is_empty() && self.flags.null_ordering_supported != Some(true) {
+        if !change.is_empty() && self.flags.null_ordering_supported == Some(false) {
+            change = self.unsupported_null_ordering(id, change, sort_order)?;
+        } else if !change.is_empty() && self.flags.null_ordering_supported != Some(true) {
             return Err(not_ported(
                 "generator.py::Generator.ordered_sql NULL ordering simulation",
             ));
@@ -853,6 +856,83 @@ impl Generator {
 
         let with_fill = spaced(self.sql_key(id, "with_fill")?);
         Ok(format!("{this}{sort_order}{change}{with_fill}"))
+    }
+
+    /// The `NULL_ORDERING_SUPPORTED is False` branch of `ordered_sql`, which only BigQuery
+    /// takes: the `change` that is kept.
+    // py: generator.py::Generator.ordered_sql
+    fn unsupported_null_ordering(
+        &mut self,
+        id: NodeId,
+        change: &'static str,
+        sort_order: &str,
+    ) -> Result<&'static str, SqlglotError> {
+        /// `BigQueryGenerator.WINDOW_FUNCS_WITH_NULL_ORDERING`.
+        const WITH_NULL_ORDERING: [Kind; 11] = [
+            Kind::CumeDist,
+            Kind::DenseRank,
+            Kind::FirstValue,
+            Kind::Lag,
+            Kind::LastValue,
+            Kind::Lead,
+            Kind::NthValue,
+            Kind::Ntile,
+            Kind::PercentRank,
+            Kind::Rank,
+            Kind::RowNumber,
+        ];
+        let window = self.ast.find_ancestor(id, &[Kind::Window, Kind::Select]);
+        let window = window.filter(|&node| self.ast.is(node, Kind::Window));
+        let mut function = window.and_then(|window| self.ast.child(window, "this"));
+        if let Some(node) = function
+            && self
+                .ast
+                .is_any(node, &[Kind::IgnoreNulls, Kind::RespectNulls])
+        {
+            function = self.ast.child(node, "this");
+        }
+        let spec = window.and_then(|window| self.ast.child(window, "spec"));
+        let rows = spec.is_none_or(|spec| self.ast.text(spec, "kind").to_uppercase() == "ROWS");
+        if rows && function.is_some_and(|node| WITH_NULL_ORDERING.contains(&self.ast[node].kind)) {
+            return Ok(change);
+        }
+        if let (Some(function), Some(_)) = (function, spec) {
+            let name = self.ast[function].kind.info().sql_names.first();
+            let message = format!(
+                "'{}' translation not supported in window function {}",
+                change.trim(),
+                name.copied().unwrap_or_default()
+            );
+            self.unsupported(&message)?;
+            return Ok("");
+        }
+        // BigQuery refuses these under an aggregate, or under a window holding one
+        let restricted = match sort_order == " DESC" {
+            true => change == " NULLS FIRST",
+            false => change == " NULLS LAST",
+        };
+        if !restricted {
+            return Ok(change);
+        }
+        let mut ancestor = self
+            .ast
+            .find_ancestor(id, &[Kind::AggFunc, Kind::Window, Kind::Select]);
+        if let Some(node) = ancestor
+            && self.ast.is(node, Kind::Window)
+        {
+            ancestor = self.ast.child(node, "this");
+        }
+        let Some(function) = ancestor.filter(|&node| self.ast.is(node, Kind::AggFunc)) else {
+            return Ok(change);
+        };
+        let name = self.ast[function].kind.info().sql_names.first();
+        let message = format!(
+            "'{}' translation not supported for aggregate function {} with {sort_order} sort order",
+            change.trim(),
+            name.copied().unwrap_or_default()
+        );
+        self.unsupported(&message)?;
+        Ok("")
     }
 
     // py: generator.py::Generator._simplify_unless_literal

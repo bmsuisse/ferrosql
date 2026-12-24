@@ -13,8 +13,12 @@ use crate::parsers::{FunctionFn, Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { functions;
+    parse_charset_name => parse_charset_name_base() -> Res;
     build_cast => build_cast_base(strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId>;
+    build_extract => build_extract_base(part: Option<NodeId>, value: Option<NodeId>) -> Res<NodeId>;
+    parse_convert => parse_convert_base(strict: bool, safe: Option<bool>) -> Res;
     parse_substring => parse_substring_base() -> Res;
+    parse_json_object => parse_json_object_base(agg: bool) -> Res;
     parse_function => parse_function_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_call => parse_function_call_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_args => parse_function_args_base(alias: bool) -> Res<Vec<NodeId>>;
@@ -22,7 +26,6 @@ hooks! { functions;
     parse_lambda_arg => parse_lambda_arg_base() -> Res;
     parse_case => parse_case_base() -> Res;
     parse_if => parse_if_base() -> Res;
-    parse_convert => parse_convert_base(strict: bool, safe: Option<bool>) -> Res;
     parse_cast => parse_cast_base(strict: bool, safe: Option<bool>) -> Res;
     parse_window => parse_window_base(this: Option<NodeId>, alias: bool) -> Res;
     to_prop_eq => to_prop_eq_base(expression: NodeId, index: usize) -> Res<NodeId>;
@@ -767,12 +770,20 @@ impl Parser {
             }
         }
 
+        self.build_extract(this, expression).map(Some)
+    }
+
+    // py: parser.py::Parser._build_extract
+    pub fn build_extract_base(
+        &mut self,
+        part: Option<NodeId>,
+        value: Option<NodeId>,
+    ) -> Res<NodeId> {
         self.reach("_build_extract");
         self.expression(
             Kind::Extract,
-            [("this", this.into()), ("expression", expression.into())],
+            [("this", part.into()), ("expression", value.into())],
         )
-        .map(Some)
     }
 
     // py: parser.py::Parser._parse_named_window
@@ -1060,7 +1071,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_charset_name
-    pub fn parse_charset_name(&mut self) -> Res {
+    pub fn parse_charset_name_base(&mut self) -> Res {
         self.reach("_parse_charset_name");
         let tokens = TokenSet::new(&[TokenType::BINARY, TokenType::IDENTIFIER]);
         self.parse_var(false, Some(tokens), false)
@@ -1144,7 +1155,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table_argument
-    fn parse_table_argument(&mut self) -> Res {
+    pub(crate) fn parse_table_argument(&mut self) -> Res {
         self.reach("_parse_table_argument");
         let token = self.match_(TokenType::TABLE).then(|| self.prev().clone());
         let relation = match token {
@@ -1456,7 +1467,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_json_object
-    pub(super) fn parse_json_object(&mut self, agg: bool) -> Res {
+    pub fn parse_json_object_base(&mut self, agg: bool) -> Res {
         self.reach("_parse_json_object");
         let expressions = match self.parse_star()? {
             Some(star) => vec![star],

@@ -219,6 +219,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::AggregateKeyProperty => |g, id| wrapped_key(g, id, "AGGREGATE KEY"),
         Kind::UniqueKeyProperty => |g, id| wrapped_key(g, id, "UNIQUE KEY"),
         Kind::RollupProperty => |g, id| wrapped_key(g, id, "ROLLUP"),
+        Kind::RollupIndex => Generator::rollupindex_sql,
         Kind::PartitionByRangePropertyDynamic => Generator::partitionbyrangepropertydynamic_sql,
         Kind::DistributedByProperty => Generator::distributedbyproperty_sql,
         Kind::ClusteredByProperty => Generator::clusteredbyproperty_sql,
@@ -350,7 +351,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.with_properties
-    pub fn with_properties(&mut self, id: NodeId) -> Sql {
+    pub fn with_properties_base(&mut self, id: NodeId) -> Sql {
         self.reach("with_properties");
         let prefix = self.seg(self.flags.with_properties_prefix, "");
         self.properties(id, &prefix, ", ", true)
@@ -763,6 +764,27 @@ impl Generator {
         let every = self.sql_key(id, "every")?;
         let [start, end, every] = [start, end, every].map(|sql| self.wrap_sql(&sql));
         Ok(format!("START {start} END {end} EVERY {every}"))
+    }
+
+    // py: generator.py::Generator.rollupindex_sql
+    pub fn rollupindex_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("rollupindex_sql");
+        let this = self.sql_key(id, "this")?;
+        let columns = self.expressions(id, Expressions::flat("expressions"))?;
+        let mut from = self.sql_key(id, "from_index")?;
+        if !from.is_empty() {
+            from = format!(" FROM {from}");
+        }
+        let properties = match self.ast.child(id, "properties") {
+            Some(properties) => {
+                format!(
+                    " {}",
+                    self.properties(properties, "PROPERTIES", ", ", true)?
+                )
+            }
+            None => String::new(),
+        };
+        Ok(format!("{this}({columns}){from}{properties}"))
     }
 
     // py: generator.py::Generator.duplicatekeyproperty_sql

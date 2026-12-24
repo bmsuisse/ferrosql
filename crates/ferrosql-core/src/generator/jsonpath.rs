@@ -2,7 +2,7 @@
 
 use super::{Generator, Sql};
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::GeneratorClass;
+use crate::dialects::{Entry, GeneratorClass};
 
 impl Ast {
     // py: generator.py::Generator.jsonpath_sql
@@ -111,12 +111,23 @@ impl Generator {
 
     /// `json_path_part(expression)` for any argument value.
     // py: generator.py::Generator.json_path_part
-    fn json_path_value(&mut self, value: &Value) -> Sql {
+    pub(crate) fn json_path_value(&mut self, value: &Value) -> Sql {
         Ok(match value {
-            Value::Node(id) => return self.json_path_part_sql(*id),
+            Value::Node(id) => {
+                let kind = self.ast[*id].kind;
+                return match self.class.entry(|flags| flags.transforms, &kind) {
+                    // A dialect's own `TRANSFORMS` entry for the part
+                    Some(Entry::Ported(class)) if class != GeneratorClass::Root => {
+                        self.dispatch(*id)
+                    }
+                    _ => self.json_path_part_sql(*id),
+                };
+            }
             Value::Int(value) => value.to_string(),
             Value::BigInt(digits) => digits.clone(),
-            Value::Str(text) if self.flags.json_path_single_quote_escape => {
+            Value::Str(text)
+                if self.quote_json_path_keys && self.flags.json_path_single_quote_escape =>
+            {
                 format!("'{}'", text.replace('\'', "\\'"))
             }
             Value::Str(text) => format!("\"{}\"", text.replace('"', "\\\"")),
@@ -184,10 +195,12 @@ impl Generator {
             return Ok(format!(".{key}"));
         }
         let part = self.json_path_value(&this)?;
-        Ok(match self.flags.json_path_bracketed_key_supported {
-            true => format!("[{part}]"),
-            false => format!(".{part}"),
-        })
+        Ok(
+            match self.quote_json_path_keys && self.flags.json_path_bracketed_key_supported {
+                true => format!("[{part}]"),
+                false => format!(".{part}"),
+            },
+        )
     }
 
     /// `SAFE_JSON_PATH_KEY_RE.match`, which BigQuery and Hive widen with `-`.
