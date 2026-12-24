@@ -476,15 +476,18 @@ impl Generator {
     }
 
     // py: generator.py::Generator.join_sql
-    pub fn join_sql_base(&mut self, id: NodeId, join_op: Option<&str>) -> Sql {
+    pub fn join_sql_base(&mut self, mut id: NodeId, join_op: Option<&str>) -> Sql {
         self.reach("join_sql");
         if self.flag(id, "match_condition") && !self.flags.supports_match_condition {
-            if self.flags.match_condition_in_on && !self.flag(id, "using") {
-                return Err(not_ported(
-                    "generator.py::Generator.join_sql MATCH_CONDITION in ON",
-                ));
+            match self.ast.child(id, "match_condition") {
+                Some(condition) if self.flags.match_condition_in_on && !self.flag(id, "using") => {
+                    id = self.ast.on(id, &[condition], true, true)?;
+                    self.ast.set(id, "match_condition", Value::None);
+                    // Snowflake ASOF joins preserve unmatched left rows.
+                    self.ast.set(id, "side", "LEFT");
+                }
+                _ => self.unsupported("MATCH_CONDITION is not supported")?,
             }
-            self.unsupported("MATCH_CONDITION is not supported")?;
         }
 
         let kind = self.ast.text(id, "kind").to_uppercase();
@@ -1064,14 +1067,32 @@ impl Generator {
     // py: generator.py::Generator.set_operations
     pub fn set_operations_base(&mut self, id: NodeId) -> Sql {
         self.reach("set_operations");
-        if !self.flags.set_op_modifiers
-            && ["limit", "order", "offset"]
-                .iter()
-                .any(|key| self.flag(id, key))
-        {
-            return Err(not_ported(
-                "generator.py::Generator.set_operations modifiers on a subquery",
-            ));
+        const MODIFIERS: [&str; 3] = ["limit", "order", "offset"];
+        if !self.flags.set_op_modifiers && MODIFIERS.iter().any(|key| self.flag(id, key)) {
+            let alias = Some(Name::Str("_l_0"));
+            let select = self.ast.select_from_subquery(id, alias, false)?;
+            let star = self.ast.create(Kind::Star, []);
+            self.ast.append(select, "expressions", star);
+            // py: generator.py::Generator._move_ctes_to_top_level
+            let nested = self
+                .flags
+                .expressions_without_nested_ctes
+                .contains(&Kind::Select)
+                && self
+                    .ast
+                    .find_all(select, &[Kind::With], true)
+                    .any(|with| self.ast[with].parent != Some(select));
+            let select = match nested {
+                true => crate::transforms::move_ctes_to_top_level(&mut self.ast, select)?,
+                false => select,
+            };
+            for key in MODIFIERS {
+                if let Some(value) = self.ast.child(id, key) {
+                    self.ast.pop(value);
+                    self.ast.set(select, key, value);
+                }
+            }
+            return self.sql(select);
         }
 
         enum Step {

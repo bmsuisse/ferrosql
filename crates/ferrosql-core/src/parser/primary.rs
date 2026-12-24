@@ -1121,7 +1121,31 @@ impl Parser {
         if (kind.is_none() && self.match_(TokenType::ALIAS))
             || self.match_texts(&["ALIAS", "MATERIALIZED"])
         {
-            return Err(not_ported("parser.py::Parser._parse_column_def (computed)"));
+            let mut persisted = self.prev_upper() == "MATERIALIZED";
+            let expression = self.parse_disjunction()?;
+            if !persisted {
+                if self.match_text_seq(&["PERSISTED"]) {
+                    persisted = true;
+                } else if self.match_texts(&["STORED", "VIRTUAL"]) {
+                    persisted = self.prev_upper() == "STORED";
+                }
+            }
+            let data_type = match self.match_text_seq(&["AUTO"]) {
+                true => Some(self.ast.create(Kind::Var, [("this", "AUTO".into())])),
+                false => self.parse_types(false, false, true, false)?,
+            };
+            let not_null = self.match_pair(TokenType::NOT, TokenType::NULL);
+            let computed = self.ast.create(
+                Kind::ComputedColumnConstraint,
+                [
+                    ("this", expression.into()),
+                    ("persisted", persisted.into()),
+                    ("data_type", data_type.into()),
+                    ("not_null", not_null.into()),
+                ],
+            );
+            let args = [("kind", computed.into())];
+            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
         } else if kind.is_none() && (self.peek(TokenType::IN) || self.peek(TokenType::OUT)) {
             let input = self.match_(TokenType::IN);
             let output = self.match_(TokenType::OUT);
@@ -1136,7 +1160,16 @@ impl Parser {
             && (!self.flags.wrapped_transform_column_constraint
                 || self.next_type() == TokenType::L_PAREN)
         {
-            return Err(not_ported("parser.py::Parser._parse_column_def (computed)"));
+            self.advance();
+            let this = self.parse_disjunction()?;
+            let persisted =
+                self.match_texts(&["STORED", "VIRTUAL"]) && self.prev_upper() == "STORED";
+            let computed = self.ast.create(
+                Kind::ComputedColumnConstraint,
+                [("this", this.into()), ("persisted", persisted.into())],
+            );
+            let args = [("kind", computed.into())];
+            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
         }
 
         while let Some(constraint) = self.parse_column_constraint()? {
