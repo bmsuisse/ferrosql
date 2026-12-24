@@ -259,7 +259,7 @@ impl Generator {
     }
 
     /// A `Properties` node over nodes which stay where they are in the tree.
-    pub(super) fn detached_properties(
+    pub(crate) fn detached_properties(
         &mut self,
         expressions: Vec<NodeId>,
         parent: Option<NodeId>,

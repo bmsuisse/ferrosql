@@ -10,6 +10,7 @@ use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
+    parse_index_params => parse_index_params_base() -> Res<NodeId>;
     parse_create => parse_create_base() -> Res;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
     parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
@@ -946,7 +947,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_index_params
-    pub fn parse_index_params(&mut self) -> Res<NodeId> {
+    pub fn parse_index_params_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_index_params");
         let tablespace_clause = &["USING", "INDEX", "TABLESPACE"];
         let using = match !self.peek_text_seq(tablespace_clause) && self.match_(TokenType::USING) {
@@ -1789,7 +1790,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_locking
-    fn parse_locking(&mut self) -> Res<NodeId> {
+    pub(crate) fn parse_locking(&mut self) -> Res<NodeId> {
         self.reach("_parse_locking");
         let kind = if self.match_(TokenType::TABLE) {
             Some("TABLE")

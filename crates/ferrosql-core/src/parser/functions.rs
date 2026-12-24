@@ -24,6 +24,7 @@ hooks! { functions;
     parse_lambda => parse_lambda_base(alias: bool) -> Res;
     parse_lambda_arg => parse_lambda_arg_base() -> Res;
     parse_string_agg => parse_string_agg_base() -> Res;
+    parse_atom => parse_atom_base() -> Res;
     parse_case => parse_case_base() -> Res;
     parse_if => parse_if_base() -> Res;
     parse_cast => parse_cast_base(strict: bool, safe: Option<bool>) -> Res;
@@ -358,7 +359,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_atom
-    pub fn parse_atom(&mut self) -> Res {
+    pub fn parse_atom_base(&mut self) -> Res {
         self.reach("_parse_atom");
         if self.flags.identifier_tokens.contains(self.curr_type())
             && let Some(column) = self.parse_column()?
