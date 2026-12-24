@@ -2,6 +2,7 @@
 //! A child module of `expressions`, for its node handles.
 
 use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
+use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::expressions::{Convert, ExprError, JoinOptions, Name};
 use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
@@ -122,7 +123,10 @@ fn parse<'py>(
         };
     }
     if value.is_none() {
-        return Err(ParseError::new_err("SQL cannot be None"));
+        return Err(to_py(
+            py,
+            &SqlglotError::parse("SQL cannot be None".to_owned()),
+        ));
     }
     let mut sql = value.str()?.to_string();
     if !prefix.is_empty() {
@@ -130,7 +134,12 @@ fn parse<'py>(
     }
     let into = into.map(|kind| PyString::new(py, kind.info().name).into_any());
     let found = parse_one(py, &sql, None, dialect, into.as_ref(), None)?;
-    let found = found.ok_or_else(|| ParseError::new_err("No expression was parsed"))?;
+    let found = found.ok_or_else(|| {
+        to_py(
+            py,
+            &SqlglotError::parse("No expression was parsed".to_owned()),
+        )
+    })?;
     Ok(found.cast_into()?)
 }
 

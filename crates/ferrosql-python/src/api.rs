@@ -16,7 +16,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
-use crate::errors::{self, ParseError, level, to_py};
+use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
 use crate::expressions::{PySchema, wrap_roots};
 
@@ -252,7 +252,7 @@ fn single(sql: &str, (mut ast, statements): Parsed) -> PyResult<Parsed> {
     let root = match statements[..] {
         [] | [None, ..] => {
             let message = format!("No expression was parsed from '{sql}'");
-            return Err(ParseError::new_err(message));
+            return Err(to_py_attached(&SqlglotError::parse(message)));
         }
         [Some(only)] => only,
         _ => {
