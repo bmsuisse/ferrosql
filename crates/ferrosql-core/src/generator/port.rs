@@ -315,6 +315,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ArrayAny => Generator::arrayany_sql,
         Kind::Struct => Generator::struct_sql,
         Kind::ScopeResolution => Generator::scoperesolution_sql,
+        Kind::ExplodingGenerateSeries => Generator::explodinggenerateseries_sql,
         Kind::ParseJSON => Generator::parsejson_sql,
         Kind::Rand => Generator::rand_sql,
         Kind::Pad => Generator::pad_sql,

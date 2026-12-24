@@ -2142,6 +2142,41 @@ impl Generator {
         self.function_fallback_sql(id)
     }
 
+    // py: generator.py::Generator.explodinggenerateseries_sql
+    pub fn explodinggenerateseries_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("explodinggenerateseries_sql");
+        let pairs: Vec<(&'static str, Value)> = self.ast[id]
+            .kind
+            .info()
+            .arg_types
+            .iter()
+            .map(|&(key, _)| (key, self.ast.get(id, key).clone()))
+            .filter(|(_, value)| !value.is_none())
+            .collect();
+        let mut parent = self.ast[id].parent;
+        if let Some(node) = parent
+            && self.ast.is_any(node, &[Kind::Alias, Kind::TableAlias])
+        {
+            parent = self.ast[node].parent;
+        }
+        let series = self.ast.create(Kind::GenerateSeries, []);
+        for (key, value) in pairs {
+            self.ast.set(series, key, value);
+        }
+        let in_table =
+            parent.is_some_and(|parent| self.ast.is_any(parent, &[Kind::Table, Kind::Unnest]));
+        if self.flags.supports_exploding_projections && !in_table {
+            let unnest = self
+                .ast
+                .create(Kind::Unnest, [("expressions", vec![series].into())]);
+            return self.sql(unnest);
+        }
+        if parent.is_some_and(|parent| self.ast.is(parent, Kind::Select)) {
+            self.unsupported("GenerateSeries projection unnesting is not supported.")?;
+        }
+        self.sql(series)
+    }
+
     // py: generator.py::Generator.scoperesolution_sql
     pub fn scoperesolution_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;

@@ -4,7 +4,7 @@
 use super::GeneratorPort;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
-use crate::dialects::{Dialect, Entry};
+use crate::dialects::{Dialect, Entry, NormalizationStrategy};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
@@ -154,6 +154,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Max => helpers::max_or_greatest,
         Kind::MapFromEntries => helpers::no_map_from_entries_sql,
         Kind::Min => helpers::min_or_least,
+        Kind::Merge => merge_without_target,
         Kind::PartitionedByProperty => {
             |g, id| Ok(format!("PARTITION BY {}", g.sql_key(id, "this")?))
         }
@@ -619,6 +620,70 @@ fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
         modifiers.into(),
     ];
     g.func("REGEXP_REPLACE", &args)
+}
+
+/// `self.dialect.normalize_identifier(identifier).name`, for the strategies these dialects and
+/// their `normalization_strategy` setting can have.
+// py: dialects/dialect.py::Dialect.normalize_identifier
+fn normalized(g: &Generator, identifier: Option<NodeId>) -> Result<Option<String>, SqlglotError> {
+    let Some(identifier) = identifier else {
+        return Ok(None);
+    };
+    let name = g.ast.name(identifier);
+    let quoted = g.flag(identifier, "quoted");
+    Ok(Some(match g.dialect.normalization_strategy {
+        NormalizationStrategy::CaseSensitive => name.to_owned(),
+        NormalizationStrategy::Lowercase if quoted => name.to_owned(),
+        NormalizationStrategy::Uppercase if quoted => name.to_owned(),
+        NormalizationStrategy::Lowercase | NormalizationStrategy::CaseInsensitive => {
+            name.to_lowercase()
+        }
+        NormalizationStrategy::Uppercase => name.to_uppercase(),
+        NormalizationStrategy::CaseInsensitiveExceptTables => {
+            return Err(not_ported("dialects/dialect.py::Dialect.normalize_identifier"));
+        }
+    }))
+}
+
+/// Removes references to the target table from the columns written in `WHEN` clauses.
+// py: dialects/dialect.py::merge_without_target_sql
+fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
+    let (Some(table), Some(whens)) = (g.ast.child(id, "this"), g.ast.child(id, "whens")) else {
+        return Err(SqlglotError::Value("'whens'".to_owned()));
+    };
+    let mut targets = vec![normalized(g, g.ast.child(table, "this"))?];
+    if let Some(alias) = g.ast.child(table, "alias") {
+        targets.push(normalized(g, g.ast.child(alias, "this"))?);
+    }
+
+    let is_target = |g: &Generator, column: NodeId| -> Result<bool, SqlglotError> {
+        Ok(targets.contains(&normalized(g, g.ast.child(column, "table"))?))
+    };
+    for when in helpers::nodes(&g.ast, whens, "expressions") {
+        let Some(then) = g.ast.child(when, "then") else {
+            continue;
+        };
+        let columns = if g.ast.is(then, Kind::Update) {
+            let equals = transforms::find_all_in_scope(&g.ast, then, Kind::EQ);
+            let left = equals.into_iter().filter_map(|eq| g.ast.child(eq, "this"));
+            left.filter(|&node| g.ast.is(node, Kind::Column)).collect()
+        } else if g.ast.is(then, Kind::Insert)
+            && let Some(list) = g.ast.child(then, "this")
+            && g.ast.is(list, Kind::Tuple)
+        {
+            helpers::nodes(&g.ast, list, "expressions")
+        } else {
+            Vec::new()
+        };
+        for column in columns {
+            if is_target(g, column)? {
+                let this = g.ast.get(column, "this").clone();
+                let bare = g.ast.create(Kind::Column, [("this", this)]);
+                g.ast.replace(column, bare);
+            }
+        }
+    }
+    g.merge_sql(id)
 }
 
 // ---- methods ----
