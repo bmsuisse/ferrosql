@@ -68,7 +68,14 @@ TEMPLATES = [
     "EVALUATE SUMMARIZE({t}, Sales[Region])",
 ]
 
+# iterations, sorts given twice, CALCULATE outside a measure and filters over computed columns
 QUERIES = [
+    *[f"EVALUATE ROW(\"a\", {f}(Sales, Sales[Amount]), \"b\", {f}(FILTER(Sales, Sales[Qty] > 1), Sales[Qty]))" for f in ("AVERAGEX", "COUNTX", "MAXX", "MINX", "SUMX")],
+    *[f"EVALUATE TOPN(2, Sales, Sales[Amount], {d})" for d in ("-1", "-0", "1.0", "2", "Sales[Qty]", "\"x\"")],
+    "EVALUATE TOPN(3, Sales, Sales[Amount]) ORDER BY Sales[Amount] DESC", "EVALUATE TOPN(3, Sales, Sales[Amount]) ORDER BY Sales[Qty] DESC",
+    "EVALUATE TOPN(3, Sales, [Revenue]) ORDER BY [Revenue] DESC", "EVALUATE FILTER(Sales, CALCULATE(Sales[Amount]) > 0)",
+    "EVALUATE TOPN(3, Sales, CALCULATE(Sales[Amount]))", "EVALUATE FILTER(SUMMARIZECOLUMNS(Sales[Region], \"m\", [Revenue] + 1, \"n\", [Revenue] > 1), [m] > 0 && [n])",
+    "EVALUATE FILTER(SUMMARIZECOLUMNS(Sales[Region], \"m\", [Revenue] + 1), [m] * 2 > 0)", "EVALUATE SUMMARIZECOLUMNS(Sales[Region], FILTER(VALUES(Sales[Qty]), Sales[Qty] > 1 && Sales[Qty] < 9), \"m\", [Revenue])",
     "EVALUATE", "DEFINE VAR x", "DEFINE VAR x = EVALUATE Sales", "DEFINE VAR = 1", "EVALUATE Sales x y",
     "DEFINE FOO EVALUATE Sales", "DEFINE VAR x = 1 SELECT 1", "EVALUATE Sales; EVALUATE Customer;",
     "EVALUATE FILTER(Sales)", "EVALUATE TOPN(1)", "EVALUATE Sales[Region] IN {1", "SELECT 1",
@@ -79,16 +86,29 @@ QUERIES = [
 ]
 
 
+# tables and columns that only mean something with a schema
+SCHEMA_TABLES = [
+    "SALES", "ADDCOLUMNS(Sales, \"t\", [Revenue], \"c\", Customer[Name])", "SELECTCOLUMNS(Sales, \"a\", sales[amount], \"c\", Customer[Name])",
+    "FILTER(Sales, Customer[Margin] > 1 && Sales[Amount] > 0)", "FILTER(Sales, Customer[Name] = \"a\")", "FILTER(Sales, Other[x] > 1)",
+    "NATURALLEFTOUTERJOIN(Customer, Sales)", "TREATAS(Customer, Sales[Region])", "TOPN(2, Sales, [Revenue], ASC)",
+    "SUBSTITUTEWITHINDEX(Sales, \"i\", Customer, Customer[Name])", "SUMMARIZE(Sales, sales[REGION], \"m\", [Revenue])",
+]
+
+
+def tree(package, sql, into, schema):
+    kwargs = {"read": "dax", "schema": schema}
+    if into:
+        kwargs["into"] = getattr(package.expressions, into)
+    parsed = package.parse_one(sql, **kwargs)
+    return repr(parsed), parsed.sql()
+
+
 class TestDax(Differences, unittest.TestCase):
     def compare(self, sql, schemas=(None,)):
         for schema in schemas:
             for write in (None, "duckdb"):
                 expected = outcome(sqlglot.transpile, sql, read="dax", write=write, schema=schema)
                 got = outcome(ferrosql.transpile, sql, read="dax", write=write, schema=schema)
-                # Known: joining an unknown table function raises ValueError("'this'") in the port.
-                joins = "NATURALLEFTOUTERJOIN" in sql or "SUBSTITUTEWITHINDEX" in sql
-                if joins and "FOO(x)" in sql and expected[0] == "ok" and got == ("error", "other"):
-                    continue
                 self.check((sql, bool(schema), write), expected, got)
 
     def test_queries(self):
@@ -103,11 +123,24 @@ class TestDax(Differences, unittest.TestCase):
             self.compare(f"EVALUATE ADDCOLUMNS(VALUES(Sales[Region]), \"m\", {scalar})")
             self.compare(f"DEFINE VAR v = {scalar} EVALUATE ROW(\"m\", v)")
 
-    # Known difference: the port's DAX translator ignores the parser's `schema`.
-    @unittest.expectedFailure
     def test_schema(self):
-        for sql in ("EVALUATE ADDCOLUMNS(Sales, \"d\", 1)", "EVALUATE NATURALLEFTOUTERJOIN(Sales, Customer)"):
-            self.compare(sql, (SCHEMA,))
+        for template in TEMPLATES:
+            for table in TABLES + SCHEMA_TABLES:
+                self.compare(template.format(t=table), (SCHEMA,))
+        for scalar in SCALARS:
+            for table in ("Sales", "'SALES'", "VALUES(Sales[Region])", "SUMMARIZECOLUMNS(Sales[Region], \"m\", [Revenue])"):
+                self.compare(f"EVALUATE FILTER({table}, {scalar})", (SCHEMA,))
+                self.compare(f"EVALUATE ADDCOLUMNS({table}, \"m\", {scalar})", (SCHEMA,))
+        for sql in QUERIES:
+            self.compare(sql, (SCHEMA, {}))
+
+    def test_schema_parse(self):
+        nested = {"db": {"Sales": {"Amount": "double"}}}
+        for sql in ("EVALUATE Sales", "EVALUATE ADDCOLUMNS(Sales, \"d\", sales[AMOUNT] + 1)", "SELECT 1"):
+            for schema in (SCHEMA, nested, {"Sales": {}}):
+                for into in (None, "Select", "Expression"):
+                    expected = outcome(tree, sqlglot, sql, into, schema)
+                    self.check((sql, str(schema), into), expected, outcome(tree, ferrosql, sql, into, schema))
 
     def test_statements(self):
         for sql in QUERIES:

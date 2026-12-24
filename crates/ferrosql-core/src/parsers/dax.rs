@@ -256,7 +256,7 @@ fn parse_evaluate(p: &mut Parser, variables: &[Variable]) -> Res {
         return Ok(None);
     };
 
-    match Translator::new(&mut p.ast, variables).evaluate(query, &order) {
+    match Translator::new(&mut p.ast, variables, p.schema.clone()).evaluate(query, &order) {
         Ok(select) => Ok(Some(select)),
         Err(SqlglotError::Parse(error)) => {
             p.raise_at(&error.to_string(), Some(&token))?;
