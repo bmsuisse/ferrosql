@@ -4,7 +4,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
-use crate::dialects::helpers::generator_format_time;
+use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
@@ -858,6 +858,21 @@ impl Generator {
             true => self.call(&name, &args),
             false => self.func(&name, &args),
         }
+    }
+
+    // py: generator.py::Generator.dateadd_sql
+    pub fn dateadd_sql(&mut self, id: NodeId) -> Sql {
+        let unit = unit_to_str(&mut self.ast, id, "DAY");
+        let this = self.ast.get(id, "this").clone();
+        let expression = self.ast.get(id, "expression").clone();
+        self.func("DATE_ADD", &[this, expression, unit.into()])
+    }
+
+    // py: generator.py::Generator.strtodate_sql
+    pub fn strtodate_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.ast.get(id, "this").clone();
+        let format = self.ast.get(id, "format").clone();
+        self.func("STR_TO_DATE", &[this, format])
     }
 
     // py: generator.py::Generator.concat_sql
