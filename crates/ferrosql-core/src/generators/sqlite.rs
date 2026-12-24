@@ -896,7 +896,7 @@ fn greatest_least(g: &mut Generator, id: NodeId, name: &str) -> Sql {
         return g.rename_func_sql(name, id);
     }
     // SQLite's multi-argument MAX/MIN return NULL if any argument is NULL.
-    Err(not_ported("generator.py::Generator._rewrite_extremum_sql"))
+    g.rewrite_extremum_sql(id, name, true)
 }
 
 // py: generators/sqlite.py::SQLiteGenerator.jsonobjectagg

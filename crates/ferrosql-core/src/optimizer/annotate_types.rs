@@ -672,6 +672,11 @@ impl<'a> TypeAnnotator<'a> {
             Some(Rule::ByArgs(args, promote, array)) => {
                 self.annotate_by_args(expr, args, promote, array)
             }
+            Some(Rule::BaseType(sql)) => {
+                let dialect = Dialect::get_or_raise("")?;
+                let dtype = self.from_str(sql, &dialect)?;
+                self.set_type(expr, Ty::N(dtype))
+            }
             Some(Rule::Type(sql)) => {
                 let dialect = self.dialect.clone();
                 let dtype = self.from_str(sql, &dialect)?;
@@ -1362,10 +1367,19 @@ impl<'a> TypeAnnotator<'a> {
             true => format!("-{digits}"),
             false => digits.to_owned(),
         };
-        // `i128::MIN` stands for every smaller number, and `i128::MAX` for every larger one.
-        let beyond = if negative { i128::MIN } else { i128::MAX };
-        let value: Result<i128, _> = text.parse();
-        value.map_or(beyond, |v| v.clamp(i128::MIN + 1, i128::MAX - 1))
+        // The type bounds reach just past `i128`, so its ends stand for the numbers beyond:
+        // `MIN` below -2^127, `MIN + 1` for -2^127, `MAX - 2` for 2^127, `MAX - 1` up to
+        // 2^128 - 1 and `MAX` above. `tools/gen_typing.py` maps the bounds the same way.
+        match text.parse::<i128>() {
+            Ok(i128::MIN) => i128::MIN + 1,
+            Ok(value) => value.clamp(i128::MIN + 2, i128::MAX - 3),
+            Err(_) if negative => i128::MIN,
+            Err(_) => match text.parse::<u128>() {
+                Ok(value) if value == 1 << 127 => i128::MAX - 2,
+                Ok(_) => i128::MAX - 1,
+                Err(_) => i128::MAX,
+            },
+        }
     }
 
     // py: optimizer/annotate_types.py::TypeAnnotator._annotate_literal

@@ -132,7 +132,8 @@ def rule(spec):
         return f"Call(rules::{module}_{func.__name__.lstrip('_')})"
     returns = spec["returns"]
     if isinstance(returns, exp.DataType):
-        return f'Type("{returns.sql()}")'
+        # evaluated when sqlglot imports, so in the base dialect
+        return f'BaseType("{returns.sql()}")'
     return f"Returns({member(returns)})"
 
 
@@ -199,14 +200,26 @@ def flag(value):
     return str(bool(value)).lower()
 
 
+def clamped(value):
+    """`TypeAnnotator::int_of`: the ends of `i128` stand for the numbers beyond them."""
+    if value < -(2**127):
+        return -(2**127)
+    if value == -(2**127):
+        return -(2**127) + 1
+    if value == 2**127:
+        return 2**127 - 3
+    if value > 2**127:
+        return 2**127 - 2 if value < 2**128 else 2**127 - 1
+    return max(-(2**127) + 2, min(value, 2**127 - 4))
+
+
 def bounds(cls):
     items = []
     for bound, dtype in cls.INT_LITERAL_TYPES:
         if bound is None:
             text = "None"
         else:
-            # `int_of` keeps `i128::MIN` and `i128::MAX` for numbers beyond them.
-            text = f"Some({max(-(2**127), min(bound, 2**127 - 2))})"
+            text = f"Some({clamped(bound)})"
         items.append(f"({text}, {member(dtype)})")
     return ", ".join(items)
 

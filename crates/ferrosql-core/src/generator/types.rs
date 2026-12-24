@@ -4,7 +4,6 @@ use super::{Expressions, Generator, Sql};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 use crate::generators::tsql::base_sql;
-use crate::not_ported;
 
 impl Generator {
     // py: generator.py::Generator.datatype_sql
@@ -124,11 +123,36 @@ impl Generator {
             }
             return Ok(());
         }
-        if !bounds.is_empty() {
-            // the generated table cannot say which bounds are `None`
-            return Err(not_ported(
-                "generator.py::Generator.datatype_param_bound_limiter bounds",
-            ));
+        // a class bounds every parameter or none, so the generated table needs no `None`
+        let params = self.ast.expressions(id).to_vec();
+        for (i, (param, &bound)) in params.iter().zip(bounds).enumerate() {
+            let Some(param) = param.as_node() else {
+                continue;
+            };
+            let value = match self.ast.is(param, Kind::DataTypeParam) {
+                true => self.ast.child(param, "this"),
+                false => Some(param),
+            };
+            let Some(value) = value else { continue };
+            if !self.ast.is(value, Kind::Literal) || self.ast.is_string(value) {
+                continue;
+            }
+            let text = self.ast.name(value).to_owned();
+            if !text.parse::<f64>().is_ok_and(|v| v > bound as f64) {
+                continue;
+            }
+            let class = self.dialect.data.class_name;
+            self.unsupported(&format!(
+                "{} parameter {text} exceeds {class}'s maximum of {bound}; capping",
+                dtype.value()
+            ))?;
+            let number = self.ast.number(&bound.to_string());
+            let capped = self
+                .ast
+                .create(Kind::DataTypeParam, [("this", Value::Node(number))]);
+            let mut capped_params = self.ast.expressions(id).to_vec();
+            capped_params[i] = Value::Node(capped);
+            self.ast.set(id, "expressions", capped_params);
         }
         Ok(())
     }

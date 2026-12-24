@@ -1,8 +1,8 @@
-//! Port of `sqlglot/parsers/oracle.py`. Not ported: `NEXT VALUE FOR` (needs
-//! `_parse_next_value_for`), `TYPE_LITERAL_PARSERS` and `_match_recognize_binds_to_join`.
+//! Port of `sqlglot/parsers/oracle.py`. Not ported:
+//! `_match_recognize_binds_to_join`.
 
 use super::{FunctionFn, Key, ModifierFn, ParseFn, ParserPort, Table};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::expressions::Name;
 use crate::parser::query::TableArgs;
@@ -51,6 +51,7 @@ const STORAGE_OPTIONS: [&str; 11] = [
 // py: parsers/oracle.py::OracleParser.PROPERTY_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
+        (Table::NoParenFunction, Key::Str("NEXT")) => super::tsql::parse_next_value_for,
         (Table::NoParenFunction, Key::Str("PRIOR")) => |p| {
             let this = p.parse_bitwise()?;
             p.expression(Kind::Prior, [("this", this.into())]).map(Some)
@@ -118,6 +119,19 @@ fn build_str_to_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let node = helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None);
     p.ast.set(node, "nlsparam", arg(args, 2));
     node
+}
+
+// py: parsers/oracle.py::OracleParser.TYPE_LITERAL_PARSERS
+pub(crate) fn parse_type_literal(p: &mut Parser, this: NodeId, dtype: DType) -> Res {
+    let node = match dtype {
+        DType::DATE => p.ast.create(Kind::DateStrToDate, [("this", this.into())]),
+        // https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/NLS_TIMESTAMP_FORMAT.html
+        _ => {
+            let format = p.ast.string("%Y-%m-%d %H:%M:%S.%f");
+            build_str_to_time(p, &[this, format], Kind::StrToTime)
+        }
+    };
+    p.finish(node, Vec::new()).map(Some)
 }
 
 // py: parsers/oracle.py::OracleParser.FUNCTIONS

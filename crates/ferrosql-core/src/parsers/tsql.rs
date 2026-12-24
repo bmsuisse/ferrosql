@@ -289,7 +289,7 @@ fn parse_json_arrayagg(p: &mut Parser) -> Res {
 }
 
 // py: parser.py::Parser._parse_next_value_for
-fn parse_next_value_for(p: &mut Parser) -> Res {
+pub(crate) fn parse_next_value_for(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["VALUE", "FOR"]) {
         p.retreat(p.index - 1);
         return Ok(None);

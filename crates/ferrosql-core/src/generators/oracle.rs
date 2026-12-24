@@ -1,5 +1,5 @@
-//! Port of `sqlglot/generators/oracle.py`. `_extremum_coalesce_sql` is only reached from the
-//! unported `_rewrite_extremum_sql`.
+//! Port of `sqlglot/generators/oracle.py`. `_extremum_coalesce_sql` lives with
+//! `_rewrite_extremum_sql` in `generator/expr.rs`.
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};

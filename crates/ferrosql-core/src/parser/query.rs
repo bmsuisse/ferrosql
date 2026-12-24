@@ -1410,7 +1410,16 @@ impl Parser {
         if !self.match_text_seq(&["CHANGES", "(", "INFORMATION", "=>"]) {
             return Ok(None);
         }
-        Err(not_ported("parser.py::Parser._parse_changes"))
+        let information = self.parse_var(true, None, false)?;
+        self.match_r_paren(None)?;
+        let at_before = self.parse_historical_data()?;
+        let end = self.parse_historical_data()?;
+        let args = [
+            ("information", information.into()),
+            ("at_before", at_before.into()),
+            ("end", end.into()),
+        ];
+        self.expression(Kind::Changes, args).map(Some)
     }
 
     // py: parser.py::Parser._parse_historical_data
@@ -2626,27 +2635,24 @@ impl Parser {
         alias_cte: Option<NodeId>,
     ) -> Res<NodeId> {
         self.reach("_build_pipe_cte");
-        let alias = match alias_cte {
-            Some(alias) => alias,
+        // A name becomes a `Table` in `FROM`; a given `TableAlias` is used as it is
+        let (alias, source) = match alias_cte {
+            Some(alias) => (alias, self.ast.copy(alias)),
             None => {
                 self.pipe_cte_counter += 1;
                 let name = format!("__tmp{}", self.pipe_cte_counter);
                 let this = self.ast.identifier(&name, None);
-                self.ast.create(Kind::TableAlias, [("this", this.into())])
+                let alias = self.ast.create(Kind::TableAlias, [("this", this.into())]);
+                let this = self.ast.identifier(&name, None);
+                (alias, self.ast.create(Kind::Table, [("this", this.into())]))
             }
         };
         let ctes = self.ast.child(query, "with_");
         if let Some(ctes) = ctes {
             self.ast.pop(ctes);
         }
-        let name = match self.ast.child(alias, "this") {
-            Some(this) => self.ast.name(this).to_owned(),
-            None => String::new(),
-        };
-        let this = self.ast.identifier(&name, None);
-        let table = self.ast.create(Kind::Table, [("this", this.into())]);
         let select = self.ast.select(expressions, false)?;
-        let select = self.ast.from_(select, table, false);
+        let select = self.ast.from_(select, source, false);
         if let Some(ctes) = ctes {
             self.ast.set(select, "with_", ctes);
         }

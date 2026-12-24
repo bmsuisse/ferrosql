@@ -78,6 +78,7 @@ impl Generator {
     // py: generator.py::Generator.into_sql
     pub fn into_sql(&mut self, id: NodeId) -> Sql {
         self.reach("into_sql");
+        self.warn_unsupported_arg(id, "expressions")?;
         let kind = if self.flag(id, "temporary") {
             " TEMPORARY"
         } else if self.flag(id, "unlogged") {

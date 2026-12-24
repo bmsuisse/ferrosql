@@ -199,7 +199,9 @@ lines so that they merge.
 
 - Unported code raises `NotPorted` (`NotImplementedError` in Python), overridden dialect methods
   included (see above).
-- No log messages: `unsupported_level=WARN`, `error_level=WARN` and command fallbacks are silent.
+- Warnings are kept in `ferrosql_core::log` until taken. The `info` record of an applied array
+  index offset is not written.
+- A property a dialect does not list raises `SqlglotError::Value` where Python raises `KeyError`.
 - Recursion limits: parsing stops at 200 nested levels, generating at 2000, both with an error;
   Python's limit is its recursion limit.
 - With several missing required arguments, the messages follow declaration order. sqlglot follows
