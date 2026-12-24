@@ -135,6 +135,28 @@ fn parse<'py>(
 }
 
 // py: expressions/builders.py::func
+/// Returns a Func expression.
+///
+/// Examples:
+///     >>> func("abs", 5).sql()
+///     'ABS(5)'
+///
+///     >>> func("cast", this=5, to=DataType.build("DOUBLE")).sql()
+///     'CAST(5 AS DOUBLE)'
+///
+/// Args:
+///     name: the name of the function to build.
+///     args: the args used to instantiate the function of interest.
+///     copy: whether to copy the argument expressions.
+///     dialect: the source dialect.
+///     kwargs: the kwargs used to instantiate the function of interest.
+///
+/// Note:
+///     The arguments `args` and `kwargs` are mutually exclusive.
+///
+/// Returns:
+///     An instance of the function of interest, or an anonymous function, if `name` doesn't
+///     correspond to an existing `sqlglot.expressions.Func` class.
 #[pyfunction]
 #[pyo3(signature = (name, *args, copy=true, dialect=None, **kwargs))]
 fn func<'py>(
@@ -193,6 +215,27 @@ fn _dot_build<'py>(py: Python<'py>, expressions: Vec<Bound<'py, Node>>) -> Built
     })
 }
 
+/// Gracefully handle a possible string or expression.
+///
+/// Example:
+///     >>> maybe_parse("1")
+///     Literal(this=1, is_string=False)
+///     >>> maybe_parse(to_identifier("x"))
+///     Identifier(this=x, quoted=False)
+///
+/// Args:
+///     sql_or_expression: the SQL code string or an expression
+///     into: the SQLGlot Expr to parse into
+///     dialect: the dialect used to parse the input expressions (in the case that an
+///         input expression is a SQL string).
+///     prefix: a string to prefix the sql with before it gets parsed
+///         (automatically includes a space)
+///     copy: whether to copy the expression.
+///     **opts: other options to use to parse the input expressions (again, in the case
+///         that an input expression is a SQL string).
+///
+/// Returns:
+///     Expr: the parsed or given expression.
 #[pyfunction]
 #[pyo3(signature = (sql_or_expression, *, into=None, dialect=None, prefix=None, copy=false))]
 fn maybe_parse<'py>(
@@ -643,24 +686,101 @@ fn connector<'py>(
     combine(&expressions, kind, &options, wrap_operands)
 }
 
+/// Combine multiple conditions with an AND logical operator.
+///
+/// Example:
+///     >>> and_("x=1", and_("y=1", "z=1")).sql()
+///     'x = 1 AND (y = 1 AND z = 1)'
+///
+/// Args:
+///     *expressions: the SQL code strings to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     dialect: the dialect used to parse the input expression.
+///     copy: whether to copy `expressions` (only applies to Exprs).
+///     wrap: whether to wrap the operands in `Paren`s. This is true by default to avoid
+///         precedence issues, but can be turned off when the produced AST is too deep and
+///         causes recursion-related issues.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     The new condition
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn and_<'py>(expressions: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) -> Built<'py> {
     connector(Kind::And, expressions, kwargs)
 }
 
+/// Combine multiple conditions with an OR logical operator.
+///
+/// Example:
+///     >>> or_("x=1", or_("y=1", "z=1")).sql()
+///     'x = 1 OR (y = 1 OR z = 1)'
+///
+/// Args:
+///     *expressions: the SQL code strings to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     dialect: the dialect used to parse the input expression.
+///     copy: whether to copy `expressions` (only applies to Exprs).
+///     wrap: whether to wrap the operands in `Paren`s. This is true by default to avoid
+///         precedence issues, but can be turned off when the produced AST is too deep and
+///         causes recursion-related issues.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     The new condition
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn or_<'py>(expressions: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) -> Built<'py> {
     connector(Kind::Or, expressions, kwargs)
 }
 
+/// Combine multiple conditions with an XOR logical operator.
+///
+/// Example:
+///     >>> xor("x=1", xor("y=1", "z=1")).sql()
+///     'x = 1 XOR (y = 1 XOR z = 1)'
+///
+/// Args:
+///     *expressions: the SQL code strings to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     dialect: the dialect used to parse the input expression.
+///     copy: whether to copy `expressions` (only applies to Exprs).
+///     wrap: whether to wrap the operands in `Paren`s. This is true by default to avoid
+///         precedence issues, but can be turned off when the produced AST is too deep and
+///         causes recursion-related issues.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     The new condition
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn xor<'py>(expressions: &Bound<'py, PyTuple>, kwargs: Option<&Bound<'py, PyDict>>) -> Built<'py> {
     connector(Kind::Xor, expressions, kwargs)
 }
 
+/// Initialize a logical condition expression.
+///
+/// Example:
+///     >>> condition("x=1").sql()
+///     'x = 1'
+///
+///     This is helpful for composing larger logical syntax trees:
+///     >>> where = condition("x=1")
+///     >>> where = where.and_("y=1")
+///     >>> where.sql()
+///     'x = 1 AND y = 1'
+///
+/// Args:
+///     *expression: the SQL code string to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     dialect: the dialect used to parse the input expression (in the case that the
+///         input expression is a SQL string).
+///     copy: Whether to copy `expression` (only applies to expressions).
+///     **opts: other options to use to parse the input expressions (again, in the case
+///         that the input expression is a SQL string).
+///
+/// Returns:
+///     The new Condition instance
 #[pyfunction]
 #[pyo3(signature = (expression, dialect=None, copy=true))]
 fn condition<'py>(
@@ -671,6 +791,21 @@ fn condition<'py>(
     parse(expression, Some(Kind::Condition), "", dialect, copy)
 }
 
+/// Wrap a condition with a NOT operator.
+///
+/// Example:
+///     >>> not_("this_suit='black'").sql()
+///     "NOT this_suit = 'black'"
+///
+/// Args:
+///     expression: the SQL code string to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     dialect: the dialect used to parse the input expression.
+///     copy: whether to copy the expression or not.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     The new condition.
 #[pyfunction]
 #[pyo3(signature = (expression, dialect=None, copy=true))]
 fn not_<'py>(expression: &Object<'py>, dialect: Option<&Object<'py>>, copy: bool) -> Built<'py> {
@@ -680,6 +815,19 @@ fn not_<'py>(expression: &Object<'py>, dialect: Option<&Object<'py>>, copy: bool
     })
 }
 
+/// Wrap an expression in parentheses.
+///
+/// Example:
+///     >>> paren("5 + 3").sql()
+///     '(5 + 3)'
+///
+/// Args:
+///     expression: the SQL code string to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     copy: whether to copy the expression or not.
+///
+/// Returns:
+///     The wrapped expression.
 #[pyfunction]
 #[pyo3(signature = (expression, copy=true))]
 fn paren<'py>(expression: &Object<'py>, copy: bool) -> Built<'py> {
@@ -690,6 +838,28 @@ fn paren<'py>(expression: &Object<'py>, copy: bool) -> Built<'py> {
 }
 
 // py: expressions/core.py::alias_
+/// Create an Alias expression.
+///
+/// Example:
+///     >>> alias_('foo', 'bar').sql()
+///     'foo AS bar'
+///
+///     >>> alias_('(select 1, 2)', 'bar', table=['a', 'b']).sql()
+///     '(SELECT 1, 2) AS bar(a, b)'
+///
+/// Args:
+///     expression: the SQL code strings to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     alias: the alias name to use. If the name has
+///         special characters it is quoted.
+///     table: Whether to create a table alias, can also be a list of columns.
+///     quoted: whether to quote the alias
+///     dialect: the dialect used to parse the input expression.
+///     copy: Whether to copy the expression.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     Alias: the aliased expression
 #[pyfunction]
 #[pyo3(signature = (expression, alias, table=None, quoted=None, dialect=None, copy=true))]
 fn alias_<'py>(
@@ -732,6 +902,29 @@ fn alias_<'py>(
 }
 
 // py: expressions/builders.py::cast
+/// Cast an expression to a data type.
+///
+/// Example:
+///     >>> cast('x + 1', 'int').sql()
+///     'CAST(x + 1 AS INT)'
+///
+/// Args:
+///     expression: The expression to cast.
+///     to: The datatype to cast to.
+///     copy: Whether to copy the supplied expressions.
+///     dialect: The target dialect. This is used to prevent a re-cast in the following scenario:
+///         - The expression to be cast is already a exp.Cast expression
+///         - The existing cast is to a type that is logically equivalent to new type
+///
+///         For example, if :expression='CAST(x as DATETIME)' and :to=Type.TIMESTAMP,
+///         but in the target dialect DATETIME is mapped to TIMESTAMP, then we will NOT return `CAST(x (as DATETIME) as TIMESTAMP)`
+///         and instead just return the original expression `CAST(x as DATETIME)`.
+///
+///         This is to prevent it being output as a double cast `CAST(x (as TIMESTAMP) as TIMESTAMP)` once the DATETIME -> TIMESTAMP
+///         mapping is applied in the target dialect generator.
+///
+/// Returns:
+///     The new Cast instance.
 #[pyfunction]
 #[pyo3(signature = (expression, to, copy=true, dialect=None))]
 fn cast<'py>(
@@ -756,6 +949,20 @@ fn cast<'py>(
 }
 
 // py: expressions/builders.py::var
+/// Build a SQL variable.
+///
+/// Example:
+///     >>> repr(var('x'))
+///     'Var(this=x)'
+///
+///     >>> repr(var(column('x', table='y')))
+///     'Var(this=x)'
+///
+/// Args:
+///     name: The name of the var or an expression who's name will become the var.
+///
+/// Returns:
+///     The new variable node.
 #[pyfunction]
 #[pyo3(signature = (name))]
 fn var<'py>(name: &Object<'py>) -> Built<'py> {
@@ -805,6 +1012,22 @@ fn set_operation<'py>(
     })
 }
 
+/// Initializes a syntax tree for the `UNION` operation.
+///
+/// Example:
+///     >>> union("SELECT * FROM foo", "SELECT * FROM bla").sql()
+///     'SELECT * FROM foo UNION SELECT * FROM bla'
+///
+/// Args:
+///     expressions: the SQL code strings, corresponding to the `UNION`'s operands.
+///         If `Expr` instances are passed, they will be used as-is.
+///     distinct: set the DISTINCT flag if and only if this is true.
+///     dialect: the dialect used to parse the input expression.
+///     copy: whether to copy the expression.
+///     opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     The new Union instance.
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn union<'py>(
@@ -814,6 +1037,22 @@ fn union<'py>(
     set_operation(Kind::Union, None, expressions, kwargs)
 }
 
+/// Initializes a syntax tree for the `INTERSECT` operation.
+///
+/// Example:
+///     >>> intersect("SELECT * FROM foo", "SELECT * FROM bla").sql()
+///     'SELECT * FROM foo INTERSECT SELECT * FROM bla'
+///
+/// Args:
+///     expressions: the SQL code strings, corresponding to the `INTERSECT`'s operands.
+///         If `Expr` instances are passed, they will be used as-is.
+///     distinct: set the DISTINCT flag if and only if this is true.
+///     dialect: the dialect used to parse the input expression.
+///     copy: whether to copy the expression.
+///     opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     The new Intersect instance.
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn intersect<'py>(
@@ -823,6 +1062,22 @@ fn intersect<'py>(
     set_operation(Kind::Intersect, None, expressions, kwargs)
 }
 
+/// Initializes a syntax tree for the `EXCEPT` operation.
+///
+/// Example:
+///     >>> except_("SELECT * FROM foo", "SELECT * FROM bla").sql()
+///     'SELECT * FROM foo EXCEPT SELECT * FROM bla'
+///
+/// Args:
+///     expressions: the SQL code strings, corresponding to the `EXCEPT`'s operands.
+///         If `Expr` instances are passed, they will be used as-is.
+///     distinct: set the DISTINCT flag if and only if this is true.
+///     dialect: the dialect used to parse the input expression.
+///     copy: whether to copy the expression.
+///     opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     The new Except instance.
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn except_<'py>(

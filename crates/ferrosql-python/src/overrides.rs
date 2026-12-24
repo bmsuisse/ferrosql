@@ -12,7 +12,7 @@ use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::{Expressions, Generator, GeneratorOptions, Sql};
 use ferrosql_core::overrides::Overrides;
 use ferrosql_core::parser::{Parser, Res};
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRecursionError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
@@ -230,7 +230,10 @@ impl Overrides for PyOverrides {
             let built = args
                 .and_then(|args| builder.bind(py).call1((args,)))
                 .and_then(|built| adopt(built.cast()?, &mut parser.ast));
-            built.map_err(stash)
+            built.map_err(|error| match error.is_instance_of::<PyRecursionError>(py) {
+                true => parser.recursion_error(),
+                false => stash(error),
+            })
         })
     }
 

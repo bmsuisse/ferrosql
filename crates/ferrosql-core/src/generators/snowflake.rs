@@ -427,7 +427,7 @@ fn regexp_ilike(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/snowflake.py::_unqualify_pivot_columns
-fn unqualify_pivot_columns(
+pub fn unqualify_pivot_columns(
     ast: &mut crate::ast::Ast,
     expression: NodeId,
 ) -> Result<NodeId, SqlglotError> {

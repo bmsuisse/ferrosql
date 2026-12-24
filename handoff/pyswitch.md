@@ -67,3 +67,17 @@ File owners are now in `handoff/python-owners.md`.
 ### Open
 `func()`, `optimizer.scope` bindings (scopes hold `NodeId`s, which handle merges invalidate),
 `Tokenizer`/`Parser` subclassing beyond `FUNCTIONS`, `qualify`, `optimize`, `lineage`, executor.
+
+## Parser tests round
+
+- `parser.py::Parser._parse` with `schema`: `parser::schema::infer_types` qualifies and annotates a copy and
+  carries types back; example `SELECT n FROM t` with `{"t": {"n": "INT"}}`. Pitfall: the SQL stays as written.
+- `parser.py::Parser.parse_into`: a recursion error is raised as is, not collected into "Failed to parse into".
+- `dialects/dialect.py::_Dialect._try_load`: `Dialect.get("name")` loads the entry point `sqlglot.dialects`.
+- `ErrorLevel` is a Python `Enum` built by the binding.
+- A user class takes its most specific base (`class Udf(Expression, Func)` is a `Func`).
+
+### Differences from sqlglot
+- `Dialect.get_or_raise` still rejects a plugin dialect's name; only `Dialect.get` and `Dialect[...]` load it.
+- `Parser(...)` offers `expression` and `errors` only.
+- `tests.test_sqlglotc` tests sqlglot's own mypyc `sqlglotc/setup.py`, which the port does not have.

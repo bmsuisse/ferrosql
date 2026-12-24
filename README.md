@@ -15,7 +15,7 @@ ferrosql is a SQL parser and transpiler in Rust, with Python bindings through Py
 ## Why
 
 We love [sqlglot](https://github.com/tobymao/sqlglot). We missed a Rust version of it, so we are
-building one: we are taking sqlglot over to Rust, function by function. It will be called `sqlox`.
+building one: we are taking sqlglot over to Rust, function by function.
 
 All credit goes to the awesome sqlglot package, by Toby Mao and its contributors. The design, the
 behaviour and the tests are theirs.
@@ -61,9 +61,9 @@ cd ferrosql
 ### Python (3.10 or later)
 
 ```sh
-python -m venv .venv
+uv venv
 source .venv/bin/activate
-pip install ./crates/ferrosql-python
+uv pip install ./crates/ferrosql-python
 ```
 
 ```python
@@ -120,7 +120,7 @@ Recorded checks (the case file is large and not committed, so record it first; t
 Python 3.13):
 
 ```sh
-pip install pandas duckdb numpy python-dateutil pytz typing_extensions
+uv pip install pandas duckdb numpy python-dateutil pytz typing_extensions
 mkdir -p target/record
 python tools/record/record.py ../sqlglot target/record/cases.jsonl
 cp target/record/cases.jsonl conformance/
@@ -141,4 +141,4 @@ See [NOTICE](NOTICE) for the licence texts of included code.
 
 ## Licence
 
-No licence has been chosen for ferrosql yet. The notices above cover the third-party code only.
+ferrosql is MIT licensed, see [LICENSE](LICENSE). The notices above cover the third-party code.

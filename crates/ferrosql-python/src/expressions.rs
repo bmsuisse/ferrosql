@@ -13,8 +13,12 @@ use ferrosql_core::ast::{
     Ast, ChildCursor, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass,
     UnexpectedKeyword, Value,
 };
+use ferrosql_core::dialects::Dialect;
+use ferrosql_core::errors::{ErrorLevel, SqlglotError};
 use ferrosql_core::expressions::{ExprError, PyScalar};
+use ferrosql_core::generator::{Generator, GeneratorOptions};
 use ferrosql_core::helper;
+use ferrosql_core::parser::Parser;
 use pyo3::exceptions::{
     PyAssertionError, PyKeyError, PyNotImplementedError, PyRecursionError, PyRuntimeError,
     PyTypeError, PyValueError,
@@ -25,7 +29,7 @@ use pyo3::types::{
     PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
 };
 
-use crate::api::{emit_logs, generator_options, resolve};
+use crate::api::{emit_logs, generator_options, parser_options, resolve, to_py_attached};
 
 #[path = "builders.rs"]
 mod builders;
@@ -37,6 +41,7 @@ mod lineage;
 mod modules;
 #[path = "optimizer.rs"]
 mod optimizer;
+pub use optimizer::PySchema;
 #[path = "overrides.rs"]
 pub mod overrides;
 #[path = "transforms.rs"]
@@ -96,15 +101,26 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
     let var_len_key = cls.getattr("var_len_arg_key")?;
     let var_len_arg_key = is_var_len.then(|| var_len_key.extract().map(intern));
     let var_len_arg_key = var_len_arg_key.transpose()?;
-    for base in cls.mro() {
-        let Some((kind, _)) = registry().classes.get(&address(&base)).copied() else {
-            continue;
-        };
+    // The most telling base: `class Udf(Expression, Func)` is a `Func`
+    let bases: Vec<Kind> = {
+        let registry = registry();
+        let mro = cls.mro();
+        let found = mro
+            .iter()
+            .filter_map(|base| registry.classes.get(&address(&base)));
+        found.map(|&(kind, _)| kind).collect()
+    };
+    let generic = |kind: &&Kind| !matches!(kind, Kind::Expr | Kind::Expression);
+    if let Some(&kind) = bases.iter().find(generic).or(bases.first()) {
         let mut class = Subclass::new(kind, &path);
         class.name = name;
         class.key = key;
         class.arg_types = arg_types;
         class.var_len_arg_key = var_len_arg_key;
+        // Only functions have one
+        if cls.hasattr("sql_name")? {
+            class.sql_name = Some(cls.call_method0("sql_name")?.extract()?);
+        }
         let subclass = class.register();
         let mut registry = registry();
         registry
@@ -674,7 +690,7 @@ impl Node {
         // The generator always works on a copy of the tree
         let _ = copy;
         let dialect = resolve(dialect)?;
-        let options = generator_options(opts)?;
+        let options = generator_options(slf.py(), opts)?;
         // An override runs Python, so then the generator gets a copy outside the lock
         let sql = match dialect.user.is_some() {
             true => {
@@ -723,6 +739,18 @@ impl Node {
         read(slf, |ast, id| ast.alias_or_name(id).to_owned())
     }
 
+    /// Name of the output column if this expression is a selection.
+    ///
+    /// If the Expr has no output name, an empty string is returned.
+    ///
+    /// Example:
+    ///     >>> from sqlglot import parse_one
+    ///     >>> parse_one("SELECT a").expressions[0].output_name
+    ///     'a'
+    ///     >>> parse_one("SELECT b AS c").expressions[0].output_name
+    ///     'c'
+    ///     >>> parse_one("SELECT 1 + 2").expressions[0].output_name
+    ///     ''
     #[getter]
     fn output_name(slf: &Bound<'_, Self>) -> PyResult<String> {
         read(slf, |ast, id| ast.output_name(id).to_owned())
@@ -932,6 +960,23 @@ impl Node {
     }
 
     // py: expressions/core.py::Expression.replace
+    /// Swap out this expression with a new expression.
+    ///
+    /// For example::
+    ///
+    ///     >>> import sqlglot
+    ///     >>> tree = sqlglot.parse_one("SELECT x FROM tbl")
+    ///     >>> tree.find(sqlglot.exp.Column).replace(sqlglot.exp.column("y"))
+    ///     Column(
+    ///       this=Identifier(this=y, quoted=False))
+    ///     >>> tree.sql()
+    ///     'SELECT y FROM tbl'
+    ///
+    /// Args:
+    ///     expression (T): new node
+    ///
+    /// Returns:
+    ///     T: The new expression or expressions.
     fn replace<'py>(
         slf: &Bound<'py, Self>,
         expression: Bound<'py, PyAny>,
@@ -1139,6 +1184,85 @@ enum Filter {
     Prune(Option<Py<PyAny>>),
     Types(Py<PyTuple>),
     Flatten { class: Py<PyType>, unnest: bool },
+}
+
+/// `Parser.validate_expression`: the errors it collects, as `ParseError`s.
+#[pyfunction]
+#[pyo3(signature = (instance, dialect, **opts))]
+fn _validate(
+    instance: &Bound<'_, Node>,
+    dialect: &str,
+    opts: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Vec<PyErr>> {
+    let options = parser_options(opts)?;
+    let dialect = Dialect::get_or_raise(dialect).map_err(|error| to_py_attached(&error))?;
+    let mut parser = Parser::new(dialect, options).map_err(|error| to_py_attached(&error))?;
+    let ignored = options.error_level == ErrorLevel::Ignore;
+    let testing = instance
+        .py()
+        .import("ferrosql.expressions")?
+        .getattr("UNITTEST")?
+        .is_truthy()?;
+    let root = read(instance, |ast, id| {
+        if testing && !ignored {
+            ast.check_args(id)?;
+        }
+        Ok(parser.ast.copy_from(ast, id))
+    })?
+    .map_err(|error: UnexpectedKeyword| PyTypeError::new_err(error.to_string()))?;
+    parser
+        .validate_expression(root, None)
+        .map_err(|error| to_py_attached(&error))?;
+    let errors = parser.errors().iter().cloned();
+    Ok(errors
+        .map(|error| to_py_attached(&SqlglotError::Parse(error)))
+        .collect())
+}
+
+// py: expressions/builders.py::apply_index_offset
+#[pyfunction]
+#[pyo3(signature = (this, expressions, offset, dialect=None, positional=false))]
+fn apply_index_offset<'py>(
+    this: &Bound<'py, Node>,
+    expressions: &Bound<'py, PyAny>,
+    offset: i64,
+    dialect: Option<&Bound<'py, PyAny>>,
+    positional: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = this.py();
+    if offset == 0 && expressions.is_exact_instance_of::<PyList>() {
+        return Ok(expressions.clone());
+    }
+    let items = PyList::new(py, expressions.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    if offset == 0 || items.len() != 1 {
+        return Ok(items.into_any());
+    }
+    let dialect = resolve(dialect)?;
+    let item = items.get_item(0)?;
+    let other = handle(item.cast()?)?;
+    let adjusted = handle(this)?.with(&[other], |tree, id, ids| {
+        let mut generator = Generator::new(
+            dialect,
+            GeneratorOptions::default(),
+            std::mem::take(tree.ast),
+        )?;
+        // The caller's index is left as it is
+        let index = generator.ast.copy(ids[0]);
+        let found = generator.apply_index_offset(Some(id), vec![index], offset, positional);
+        *tree.ast = std::mem::take(&mut generator.ast);
+        Ok::<_, SqlglotError>(found?.first().copied().filter(|&found| found != index).map(
+            |found| {
+                let mut ast = Ast::new();
+                let root = ast.copy_from(tree.ast, found);
+                (ast, root)
+            },
+        ))
+    });
+    emit_logs(py)?;
+    if let Some((ast, root)) = adjusted.map_err(|error| to_py(py, &error))? {
+        items.set_item(0, wrap(py, &Handle::new(ast, root))?)?;
+    }
+    Ok(items.into_any())
 }
 
 /// sqlglot's `bfs` and `dfs` generators: a node's children are read when the next one is asked for.
@@ -1376,6 +1500,8 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "ferrosql.expressions")?;
     module.add_class::<Node>()?;
+    module.add_function(wrap_pyfunction!(_validate, &module)?)?;
+    module.add_function(wrap_pyfunction!(apply_index_offset, &module)?)?;
     module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
     module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;

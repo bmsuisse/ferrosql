@@ -151,7 +151,7 @@ fn other_table_names(ast: &Ast, join: NodeId) -> BTreeSet<String> {
 
 /// Whether joins can be reordered without changing query semantics.
 // py: optimizer/optimize_joins.py::_is_reorderable
-fn is_reorderable(ast: &Ast, joins: &[NodeId]) -> bool {
+pub fn is_reorderable(ast: &Ast, joins: &[NodeId]) -> bool {
     !joins.iter().any(|&join| {
         let kind = ast.text(join, "kind").to_uppercase();
         let method = ast.text(join, "method").to_uppercase();

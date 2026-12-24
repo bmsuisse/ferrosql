@@ -1,29 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="128" viewBox="0 0 512 128" role="img" aria-label="ferrosql">
-  <title>ferrosql</title>
-  <style>
-    @media (prefers-reduced-motion: no-preference) {
-      .a, .b, .c, .s, .q, .l { animation: rise 3s cubic-bezier(.45,0,.25,1) infinite }
-      .b { animation-delay: .14s }
-      .c { animation-delay: .28s }
-      .s { animation-delay: .50s }
-      .q { animation-delay: .62s }
-      .l { animation-delay: .74s }
-    }
-    @keyframes rise { 0%, 36%, 100% { transform: translateY(0) } 16% { transform: translateY(-9px) } }
-  </style>
-  <g fill="#FF7A1A">
-    <g class="a"><path fill="#8B96A5" d="M14 78L53 98Q64 104 75 98L114 78Q124 84 114 91L75 113Q64 120 53 113L14 91Q4 84 14 78Z"/></g>
-    <g class="b"><path d="M14 54L53 74Q64 80 75 74L114 54Q124 60 114 67L75 88Q64 94 53 88L14 67Q4 60 14 54Z"/></g>
-    <g class="c"><path fill="#FF9438" d="M53 12Q64 6 75 12L114 33Q124 39 114 45L75 66Q64 72 53 66L14 45Q4 39 14 33Z"/></g>
-  </g>
-  <g transform="translate(140 42)" fill="#EDF0F5" fill-rule="evenodd">
-    <path d="M7 52V12H0V0H7V-3Q7-22 27-22H36V-10H29Q21-10 21-2V0H35V12H21V52Z"/>
-    <path transform="translate(36)" d="M14 31C16 43 32 45 39 36L50 42C45 50 37 53 27 53C11 53 0 42 0 26C0 10 11-1 26-1C43-1 53 11 52 31ZM14 21H38C36 7 16 7 14 21Z"/>
-    <path transform="translate(95)" d="M0 52V0H14V9Q19-2 33 0V14C21 12 14 18 14 30V52Z"/>
-    <path transform="translate(134)" d="M0 52V0H14V9Q19-2 33 0V14C21 12 14 18 14 30V52Z"/>
-    <path transform="translate(169)" d="M27-1C63-1 63 53 27 53C-9 53-9-1 27-1ZM27 12C10 12 10 40 27 40C44 40 44 12 27 12Z"/>
-    <g class="s"><path fill="#FF8A24" transform="translate(227)" d="M1 42L11 35C16 44 33 44 33 37C33 30 2 34 2 15C2-4 35-7 45 9L35 16C30 8 16 8 16 14C16 21 47 17 47 36C47 56 12 59 1 42Z"/></g>
-    <g class="q"><path fill="#FF8A24" transform="translate(279)" d="M40 0H54V72H40V46C28 61 0 52 0 26C0 0 28-9 40 6ZM27 12C10 12 10 40 27 40C45 40 45 12 27 12Z"/></g>
-    <g class="l"><path fill="#FF8A24" d="M343-22H357V52H343Z"/></g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="128" viewBox="0 0 512 128" role="img" aria-label="ferrosql" shape-rendering="crispEdges">
+<title>ferrosql</title>
+<style>
+.g { opacity: 0 }
+@media (prefers-reduced-motion: no-preference) {
+.c { animation: top 4s step-end infinite }
+.b { animation: mid 4s step-end infinite }
+.g { animation: glint 4s step-end infinite }
+}
+@keyframes top { 0% { transform: translate(0px,0px) } 9% { transform: translate(0px,-4px) } 15% { transform: translate(0px,-8px) } 46% { transform: translate(0px,-4px) } 54% { transform: translate(0px,0px) } 60% { transform: translate(0px,-4px) } 65% { transform: translate(0px,0px) } 100% { transform: translate(0px,0px) } }
+@keyframes mid { 0% { transform: translate(0px,0px) } 15% { transform: translate(0px,-4px) } 50% { transform: translate(0px,0px) } 100% { transform: translate(0px,0px) } }
+@keyframes glint { 68% { opacity: 1; transform: translate(0px,8px) } 72% { opacity: 1; transform: translate(16px,4px) } 76% { opacity: 1; transform: translate(32px,0px) } 80% { opacity: 1; transform: translate(48px,4px) } 84% { opacity: 1; transform: translate(64px,8px) } 0%, 88%, 100% { opacity: 0 } }
+</style>
+<defs>
+<g id="disk">
+<path fill="#BB4318" d="M8 36H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/>
+<path fill="#EF520C" d="M8 36H64V64H48V60H36V56H24V52H16V48H8Z"/>
+<path fill="#C7400B" d="M64 36H120V48H112V52H104V56H92V60H80V64H64Z"/>
+<path fill="#FF892D" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V40H112V44H104V48H92V52H80V56H48V52H36V48H24V44H16V40H8Z"/>
+<path fill="#FFB653" d="M8 36H16V40H24V44H36V48H48V52H64V56H48V52H36V48H24V44H16V40H8Z"/>
+</g>
+<mask id="ga" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="140"><path fill="#fff" d="M0 0H128V140H0Z"/><path fill="#000" transform="translate(0 36)" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/></mask>
+<mask id="gb" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="140"><path fill="#fff" d="M0 0H128V140H0Z"/><path fill="#000" transform="translate(0 8)" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/></mask>
+</defs>
+<g transform="translate(0 -4)">
+<g class="a"><g mask="url(#ga)"><use href="#disk" y="56"/></g></g>
+<g class="b"><g mask="url(#gb)"><use href="#disk" y="28"/></g></g>
+<g class="c">
+<use href="#disk"/>
+<path fill="#FFDA86" d="M20 32H28V28H40V24H52V20H68V24H52V28H40V32H28V36H20Z"/>
+<path class="g" fill="#FFF3CC" d="M24 32H32V36H24ZM32 28H40V32H32Z"/>
+</g>
+</g>
+<g fill="#EDF0F5" fill-rule="evenodd">
+<path d="M148 94V52H136V40H148V28H154V22H160V16H184V28H166V34H160V40H178V52H160V94Z"/>
+<path d="M184 46H190V40H220V46H226V70H196V82H220V88H214V94H190V88H184ZM196 52V60H214V52Z"/>
+<path id="r" d="M236 94V40H248V46H254V40H272V52H254V58H248V94Z"/>
+<use href="#r" x="44"/>
+<path d="M324 46H330V40H360V46H366V88H360V94H330V88H324ZM336 52V82H354V52Z"/>
+<g fill="#FF892D">
+<path d="M376 46H382V40H418V52H388V60H412V66H418V88H412V94H376V82H406V72H382V66H376Z"/>
+<path d="M428 46H434V40H458V46H464V40H476V112H464V88H458V94H434V88H428ZM440 52V82H458V76H464V58H458V52Z"/>
+<path d="M488 16H500V94H488Z"/>
+</g>
+</g>
 </svg>

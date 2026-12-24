@@ -81,6 +81,8 @@ pub struct Subclass {
     pub arg_types: Vec<(&'static str, bool)>,
     /// `var_len_arg_key` when `is_var_len_args`.
     pub var_len_arg_key: Option<&'static str>,
+    /// `cls.sql_name()` of a function.
+    pub sql_name: Option<String>,
 }
 
 /// The class attributes that say which args a node takes.

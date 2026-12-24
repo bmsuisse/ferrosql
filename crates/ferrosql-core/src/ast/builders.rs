@@ -42,6 +42,7 @@ impl Ast {
     pub fn copy_from(&mut self, source: &Ast, id: NodeId) -> NodeId {
         let node = &source[id];
         let copy = self.push(node.kind);
+        self[copy].subclass = node.subclass;
         self[copy].comments = node.comments.clone();
         self[copy].dtype = node.dtype.map(|dtype| self.copy_from(source, dtype));
         for (key, value) in node.meta.iter() {

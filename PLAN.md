@@ -11,9 +11,7 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 Goal: 100% parity with the pinned sqlglot through PyO3, and 100% test coverage.
 - Rust first: a Rust program can do everything sqlglot does with the crate alone, no Python. Every feature
   is public Rust API; PyO3 and the Python layer only bind it.
-- The project is renamed to `sqlox` (2026-12-24). Rename crates, Python package, README, logo (branch
-  docs/logo) in one step after the port branches are merged. The project later moves to a new repository,
-  so do not rename the current GitHub repository.
+- The name stays `ferrosql` (2026-12-24): no rename of crates, packages or README.
 - ferrosql-engine is frozen (2026-12-24): no new fixes; all work goes into the port. It is deleted at stage 3.
 - sqlparser (datafusion-sqlparser-rs) stays, behind a cargo feature, as fallback for what the port cannot
   parse yet. Parity always comes from the port's own parser.
@@ -154,9 +152,9 @@ No sqlglot tests, polyglot build or python2rust translation were run. Polyglot's
 Agreed from two reviews. Restructure in one step, after the open port branches are merged.
 
 ```text
-crates/sqlox/              the library, pure Rust, one module per sqlglot file (from ferrosql-core)
-crates/sqlox-python/       PyO3 and the thin Python package (from ferrosql-python)
-crates/sqlox-parity/       scores parity with sqlglot, not published (from ferrosql-conformance)
+crates/ferrosql/           the library, pure Rust, one module per sqlglot file (from ferrosql-core)
+crates/ferrosql-python/    PyO3 and the thin Python package (from ferrosql-python)
+crates/ferrosql-parity/    scores parity with sqlglot, not published (from ferrosql-conformance)
 parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/)  assets/
 ```
 
@@ -166,8 +164,59 @@ parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/
   1. Merge the open port branches.
   2. Move `ferrosql-core-python/tests/test_core.py` and its coverage script to the real package, then
      delete `ferrosql-core-python`.
-  3. Rename crates, packages, README and logo to `sqlox` together: `sqlox`, `sqlox-python`,
-     `sqlox-parity`, and `conformance/` to `parity/`.
+  3. Rename `ferrosql-core` to `ferrosql` once the old facade is gone, and `conformance/` to `parity/`.
   4. Move `PORTING.md` and `handoff/` under `docs/`; group `tools/gen_*.py` under `tools/codegen/`.
   5. At parity, delete `ferrosql-engine`, the `ferrosql` facade and the sqlparser fallback, and keep
      one ratchet file.
+
+## External corpora (measured 2026-12-24)
+
+Goal: 100% on every source and dialect. Expected output is whatever the pinned Python sqlglot does, errors
+included, never the source project's expectation. SQL is data only: nothing runs it, and it never enters
+this repository (third-party licences). Mismatches by root cause: `handoff/corpus.md`.
+
+```sh
+C=../sqlox-corpora   # any directory outside every repository; about 350 MB
+python3 -I tools/corpus.py $C/engines
+python3 -I tools/corpus_differential.py ../sqlglot --cache $C/other --out $C/findings.jsonl \
+    --jsonl $C/engines/{clickhouse,postgres,duckdb,spark}.jsonl
+python3 tools/differential.py ../sqlglot   # random and mutated SQL, shrinks failures
+```
+
+Run from the repository root with cargo on PATH (Python 3.13 used). Each statement is compared on its parse
+tree, round trip and transpilation to postgres, tsql, databricks and duckdb; `pretty=True` only in the random run.
+
+| Source | Statements | Identical | Rate |
+|---|---|---|---|
+| ClickHouse `tests/queries/0_stateless` | 289,235 | 288,985 | 99.91% |
+| DuckDB `.test` files | 96,577 | 96,288 | 99.70% |
+| PostgreSQL regression and contrib SQL | 52,798 | 52,578 | 99.58% |
+| Spark `sql-tests/inputs` | 21,013 | 20,955 | 99.72% |
+| SQLFluff dialect fixtures | 18,510 | 18,186 | 98.25% |
+| SQLAlchemy `assert_compile` strings | 2,299 | 2,286 | 99.43% |
+| **Total** | **480,432** | **479,278** | **99.76%** |
+| Random and mutated (seed 0, `--count 20`), comparisons | 7,656 | 7,622 | 99.56% |
+
+| Read dialect (all sources) | Statements | Identical | Rate |
+|---|---|---|---|
+| clickhouse | 290,400 | 290,115 | 99.90% |
+| duckdb | 97,124 | 96,822 | 99.69% |
+| postgres | 55,675 | 55,448 | 99.59% |
+| spark | 22,016 | 21,949 | 99.70% |
+| (base) | 2,944 | 2,925 | 99.35% |
+| snowflake | 2,782 | 2,733 | 98.24% |
+| tsql | 1,980 | 1,921 | 97.02% |
+| oracle | 1,778 | 1,757 | 98.82% |
+| mysql | 1,674 | 1,590 | 94.98% |
+| databricks | 900 | 893 | 99.22% |
+| redshift | 770 | 770 | 100.00% |
+| bigquery | 645 | 639 | 99.07% |
+| sqlite | 402 | 401 | 99.75% |
+| exasol | 370 | 365 | 98.65% |
+| trino | 226 | 212 | 93.81% |
+| materialize | 179 | 179 | 100.00% |
+| hive | 174 | 174 | 100.00% |
+| athena | 172 | 171 | 99.42% |
+| teradata | 134 | 134 | 100.00% |
+| doris | 48 | 45 | 93.75% |
+| starrocks | 39 | 35 | 89.74% |
