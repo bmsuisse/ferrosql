@@ -270,7 +270,7 @@ pub(super) fn time_slice(g: &mut Generator, id: NodeId) -> Sql {
     let date = required(&g.ast, id, "this")?;
     let length = required(&g.ast, id, "expression")?;
     let mut unit = required(&g.ast, id, "unit")?;
-    unit = helpers::map_date_part(&mut g.ast, unit, g.dialect.date_part_mapping);
+    unit = helpers::map_date_part(&mut g.ast, unit, &g.dialect);
     let end = g.ast.text(id, "kind").eq_ignore_ascii_case("END");
     let interval = g
         .ast

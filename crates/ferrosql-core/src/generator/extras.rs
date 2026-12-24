@@ -1,11 +1,12 @@
 //! Base methods of `generator.py` that the Postgres, Redshift, T-SQL and Fabric cases reach.
 
 use super::{Expressions, Generator, Sql};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::errors::SqlglotError;
 use crate::generators::postgres::latin1_hex;
 use crate::generators::tsql::base_sql;
+use crate::optimizer::annotate_types::inferred_type;
 
 impl Generator {
     fn optional(&mut self, id: NodeId, key: &str, prefix: &str) -> Sql {
@@ -14,6 +15,64 @@ impl Generator {
             true => sql,
             false => format!("{prefix}{sql}"),
         })
+    }
+
+    // py: generator.py::Generator.changes_sql
+    pub fn changes_sql(&mut self, id: NodeId) -> Sql {
+        let information = self.sql_key(id, "information")?;
+        let mut sql = format!("CHANGES (INFORMATION => {information})");
+        for key in ["at_before", "end"] {
+            let clause = self.sql_key(id, key)?;
+            if !clause.is_empty() {
+                sql = format!("{sql}{}{clause}", self.seg("", " "));
+            }
+        }
+        Ok(sql)
+    }
+
+    // py: generator.py::Generator.includeproperty_sql
+    pub fn includeproperty_sql(&mut self, id: NodeId) -> Sql {
+        let include = format!("INCLUDE {}", self.sql_key(id, "this")?);
+        let column_def = self.optional(id, "column_def", " ")?;
+        let alias = self.optional(id, "alias", " AS ")?;
+        Ok(format!("{include}{column_def}{alias}"))
+    }
+
+    // py: generator.py::Generator.dynamicidentifier_sql
+    pub fn dynamicidentifier_sql(&mut self, id: NodeId) -> Sql {
+        if let Some(this) = self.ast.child(id, "this")
+            && self.ast.is_string(this)
+        {
+            let text = self.ast.name(this).to_owned();
+            let parsed = helpers::maybe_parse(&mut self.ast, &text)?;
+            let resolved = self.sql(parsed)?;
+            if self.ast[id].args.contains_key("expressions") {
+                self.unsupported(
+                    "Transpiling dynamically-invoked IDENTIFIER() functions is unsupported",
+                )?;
+            }
+            return Ok(resolved);
+        }
+        self.unsupported("IDENTIFIER() with non-literal arguments is not supported")?;
+        let this = helpers::arg(&self.ast, id, "this");
+        self.func("IDENTIFIER", &[this])
+    }
+
+    // py: generator.py::Generator.getextract_sql
+    pub fn getextract_sql(&mut self, id: NodeId) -> Sql {
+        let this = helpers::required(&self.ast, id, "this")?;
+        let expression = self.ast.child(id, "expression");
+        let inferred = inferred_type(&mut self.ast, this, &self.dialect)?;
+        let node = if matches!(inferred, DType::ARRAY | DType::MAP) {
+            let expressions: Vec<_> = expression.into_iter().collect();
+            let args = [("this", this.into()), ("expressions", expressions.into())];
+            self.ast.create(Kind::Bracket, args)
+        } else {
+            let path = self.dialect.to_json_path(&mut self.ast, expression)?;
+            let args = [("this", this.into()), ("expression", path.into())];
+            self.ast.create(Kind::JSONExtract, args)
+        };
+        self.sql(node)
     }
 
     // py: generator.py::Generator.bytestring_sql

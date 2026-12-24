@@ -544,6 +544,11 @@ class TypeAnnotator(exp._TypeAnnotator):
         self._run(step, expression, self.schema, self.overwrite_types, coercions)
         return expression
 
+    @property
+    def expression_metadata(self):
+        """`EXPRESSION_METADATA`, of which the core offers each class's `annotator`."""
+        return _Metadata()
+
     def annotate(self, expression, annotate_scope=True):
         return self._step("annotate" if annotate_scope else "expression", expression)
 
@@ -555,6 +560,14 @@ class TypeAnnotator(exp._TypeAnnotator):
 
     def _annotate_div(self, expression):
         return self._step("div", expression)
+
+
+class _Metadata:
+    def __getitem__(self, cls):
+        def annotator(annotator, expression):
+            return annotator._step("node", expression)
+
+        return {"annotator": annotator}
 
 
 def merge_subqueries(

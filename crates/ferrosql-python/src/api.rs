@@ -1,10 +1,11 @@
 //! `parse`, `parse_one`, `transpile` and `generate` over `ferrosql-core`. A dialect is a name (with
 //! settings), or a class or instance of `ferrosql.dialects`, which holds that string in `_spec`.
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
-use ferrosql_core::dialects::{Dialect, Identify};
+use ferrosql_core::dialects::{Dialect, Identify, Setting, split_spec};
 use ferrosql_core::errors::{ParseError as CoreParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
@@ -13,7 +14,7 @@ use ferrosql_core::parser::{ParserOptions, class_repr};
 use ferrosql_core::serde::class_name;
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, ParseError, level, to_py};
 use crate::expressions::overrides;
@@ -374,10 +375,66 @@ fn _dialects() -> Vec<(&'static str, &'static str)> {
 
 /// `(version, normalization_strategy)` of a dialect string, checking it.
 #[pyfunction]
-fn _settings(spec: &Bound<'_, PyAny>) -> PyResult<((i64, i64, i64), String)> {
-    let dialect = resolve(Some(spec))?;
+fn _split_spec<'py>(py: Python<'py>, spec: &str) -> PyResult<(String, Bound<'py, PyDict>)> {
+    let (name, settings) = split_spec(spec);
+    Ok((name.to_owned(), settings_dict(py, &settings)?))
+}
+
+fn settings_dict<'py>(
+    py: Python<'py>,
+    settings: &[(String, Setting)],
+) -> PyResult<Bound<'py, PyDict>> {
+    let found = PyDict::new(py);
+    for (key, value) in settings {
+        match value {
+            Setting::None => found.set_item(key, py.None())?,
+            Setting::Bool(value) => found.set_item(key, value)?,
+            Setting::Str(value) => found.set_item(key, value)?,
+        }
+    }
+    Ok(found)
+}
+
+type Settings<'py> = (String, (i64, i64, i64), String, Bound<'py, PyDict>);
+
+/// What `Dialect(**kwargs)` holds: the spec that hands it to the core, its version, its
+/// strategy and its other settings.
+#[pyfunction]
+fn _settings<'py>(
+    py: Python<'py>,
+    base: &str,
+    kwargs: &Bound<'py, PyDict>,
+    supported: BTreeSet<String>,
+) -> PyResult<Settings<'py>> {
+    let mut settings = Vec::new();
+    for (key, value) in kwargs {
+        let value = if value.is_none() {
+            Setting::None
+        } else if let Ok(value) = value.cast::<PyBool>() {
+            Setting::Bool(value.is_true())
+        } else if let Ok(value) = value.cast::<PyString>() {
+            Setting::Str(value.to_cow()?.into_owned())
+        } else {
+            Setting::Str(value.str()?.to_cow()?.into_owned())
+        };
+        settings.push((key.extract::<String>()?, value));
+    }
+    let core = Dialect::get_or_raise(base).map_err(|error| to_py(py, &error))?;
+    // The core is not told what only a user's subclass knows
+    let spec = settings
+        .iter()
+        .filter(|(key, value)| {
+            core.supported_settings.contains(&key.as_str()) && *value != Setting::None
+        })
+        .fold(base.to_owned(), |spec, (key, value)| {
+            format!("{spec}, {key}={value}")
+        });
+    let dialect = core
+        .with_settings(settings, &Vec::from_iter(supported))
+        .map_err(|error| to_py(py, &error))?;
     let strategy = format!("{:?}", dialect.normalization_strategy);
-    Ok((dialect.version, strategy))
+    let others = settings_dict(py, &dialect.settings)?;
+    Ok((spec, dialect.version, strategy, others))
 }
 
 /// Adds `ferrosql.dialects`, after the functions it calls.
@@ -388,6 +445,7 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "_parse",
         "_dialects",
         "_settings",
+        "_split_spec",
         "Tokenizer",
         "expressions",
     ] {
@@ -411,6 +469,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transpile, module)?)?;
     module.add_function(wrap_pyfunction!(_dialects, module)?)?;
     module.add_function(wrap_pyfunction!(_settings, module)?)?;
+    module.add_function(wrap_pyfunction!(_split_spec, module)?)?;
     module.add("pretty", false)?;
     install_loggers(module)?;
     install_dialects(module)

@@ -3546,12 +3546,10 @@ impl Parser {
         } else if self.match_text_seq(&["FILE", "FORMAT"]) || self.match_text_seq(&["FILEFORMAT"]) {
             let field = self.parse_field(false, None, false)?;
             ("file_format", Value::List(vec![field.into()]))
-        } else if self.match_text_seq(&["STAGE_FILE_FORMAT"])
-            || self.match_text_seq(&["STAGE_COPY_OPTIONS"])
-        {
-            return Err(crate::not_ported(
-                "parser.py::Parser._parse_wrapped_options",
-            ));
+        } else if self.match_text_seq(&["STAGE_FILE_FORMAT"]) {
+            ("file_format", self.parse_wrapped_options()?.into())
+        } else if self.match_text_seq(&["STAGE_COPY_OPTIONS"]) {
+            ("copy_options", self.parse_wrapped_options()?.into())
         } else if self.match_text_seq(&["TAG"]) || self.match_text_seq(&["TAGS"]) {
             let tags = self.parse_csv(|p| p.parse_assignment())?;
             ("tag", tags.into())

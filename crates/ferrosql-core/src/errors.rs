@@ -128,6 +128,8 @@ pub enum SqlglotError {
     Execute(String),
     /// Python's `ValueError`, which the parser and generator raise.
     Value(String),
+    /// Python's `AttributeError`.
+    Attribute(String),
     /// The Python code at this place has no port yet.
     NotPorted(String),
 }
@@ -139,7 +141,8 @@ impl fmt::Display for SqlglotError {
             | SqlglotError::Optimize(message)
             | SqlglotError::Schema(message)
             | SqlglotError::Execute(message)
-            | SqlglotError::Value(message) => f.write_str(message),
+            | SqlglotError::Value(message)
+            | SqlglotError::Attribute(message) => f.write_str(message),
             SqlglotError::NotPorted(place) => write!(f, "not ported: {place}"),
             SqlglotError::Parse(error) => fmt::Display::fmt(error, f),
             SqlglotError::Token(error) => fmt::Display::fmt(error, f),

@@ -270,7 +270,7 @@ fn parse_datepart(p: &mut Parser) -> Res {
         true => Value::from(p.parse_bitwise()?),
         false => Value::Bool(false),
     };
-    let name = this.map(|this| helpers::map_date_part(&mut p.ast, this, p.dialect.date_part_mapping));
+    let name = this.map(|this| helpers::map_date_part(&mut p.ast, this, &p.dialect));
     let args = [("this", name.into()), ("expression", expression)];
     p.expression(Kind::Extract, args).map(Some)
 }

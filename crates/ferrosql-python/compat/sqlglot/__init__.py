@@ -6,6 +6,7 @@ Everything ferrosql does not offer is a placeholder that fails as soon as it is 
 import importlib.abc
 import importlib.util
 import logging
+import re
 import sys
 import types
 
@@ -63,7 +64,10 @@ class _Module(types.ModuleType):
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path=None, target=None):
-        if name.startswith("sqlglot."):
+        parent, _, child = name.rpartition(".")
+        # `mock.patch("sqlglot.x.logger.warning")` first tries to import the logger as a module
+        member = getattr(sys.modules.get(parent), "__dict__", {}).get(child)
+        if name.startswith("sqlglot.") and not isinstance(member, logging.Logger):
             return importlib.util.spec_from_loader(name, self, is_package=True)
 
     def create_module(self, spec):
@@ -149,8 +153,15 @@ def _dialect_class(name):
 dialects.__getattr__ = _dialect_class
 for _value in list(vars(ferrosql.dialects).values()):
     if isinstance(_value, type) and issubclass(_value, Dialect) and _value is not Dialect:
-        _constants = {"WS_CONTROL_CHARS_TO_DUCK": _value.WS_CONTROL_CHARS_TO_DUCK} if _value.name == "duckdb" else {}
+        _names = {"duckdb": "WS_CONTROL_CHARS_TO_DUCK", "exasol": "DATE_UNITS"}
+        _constants = {n: getattr(_value, n) for k, n in _names.items() if k == _value.name}
         _module(f"dialects.{_value.name}", **{_value.__name__: _value}, **_constants)
+
+
+_hive = ferrosql.dialects.Dialect["hive"]
+importlib.import_module("sqlglot.generators")
+_module("generators.hive", CANONICAL_TIME_FORMAT=re.compile(_hive.CANONICAL_TIME_FORMAT),
+        LAX_TO_NON_PADDED_FORMATS=_hive.LAX_TO_NON_PADDED_FORMATS)
 
 
 class _Root(types.ModuleType):

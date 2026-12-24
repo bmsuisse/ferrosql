@@ -795,7 +795,8 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    fn apply(&mut self, expr: NodeId) -> Res<()> {
+    /// The `annotator` of the dialect's `EXPRESSION_METADATA` for this one node.
+    pub fn apply(&mut self, expr: NodeId) -> Res<()> {
         match (self.typing.metadata)(self.ast[expr].kind) {
             Some(Rule::Keep) => Ok(()),
             Some(Rule::Returns(dtype)) => self.set_type(expr, dtype),

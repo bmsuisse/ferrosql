@@ -59,10 +59,9 @@ fn arg(args: &[NodeId], index: usize) -> Value {
 
 // py: parsers/redshift.py::_build_date_delta
 fn build_date_delta(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    let mapping = p.dialect.date_part_mapping;
     let unit = args
         .first()
-        .map(|&part| helpers::map_date_part(&mut p.ast, part, mapping));
+        .map(|&part| helpers::map_date_part(&mut p.ast, part, &p.dialect));
     let pairs = [
         ("this", arg(args, 2)),
         ("expression", arg(args, 1)),

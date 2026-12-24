@@ -26,7 +26,11 @@ fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
     // ARRAY_SORT puts NULLs last, while SORT_ARRAY puts them first exactly when ascending
     let Some((asc, nulls_first)) = helpers::array_sort_order(&g.ast, id) else {
-        if g.ast.get(id, "nulls_first") != g.ast.get(id, "asc") {
+        let same = match (g.ast.child(id, "nulls_first"), g.ast.child(id, "asc")) {
+            (Some(nulls_first), Some(asc)) => g.ast.eq(nulls_first, asc),
+            _ => g.ast.get(id, "nulls_first") == g.ast.get(id, "asc"),
+        };
+        if !same {
             g.unsupported("SORT_ARRAY puts NULLs first exactly when ascending")?;
         }
         return func_of(g, id, "SORT_ARRAY", &["this", "asc"]);

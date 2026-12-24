@@ -502,7 +502,7 @@ pub(super) fn unicode(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.bytestring_sql
 pub(super) fn byte_string(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "is_bytes") {
-        return Err(not_ported("generator.py::Generator.bytestring_sql"));
+        return g.bytestring_sql(id);
     }
     let mut text = String::new();
     for c in g.ast.this(id).as_str().unwrap_or("").chars() {

@@ -91,3 +91,35 @@ pub fn athena_tokenize(core: &mut TokenizerCore, sql: &str) -> Result<Vec<Token>
     }
     trino.map_or_else(|| run("athena_trino"), Ok)
 }
+
+// sqlglot's two tests of this count calls of Python's `Tokenizer.tokenize`; this pins what
+// the routing yields.
+// py: tests/dialects/test_athena.py::TestAthena.test_tokenize_dml_once
+// py: tests/dialects/test_athena.py::TestAthena.test_tokenize_trino_fallback
+#[cfg(test)]
+mod tests {
+    use crate::dialects::Dialect;
+    use crate::errors::SqlglotError;
+    use crate::tokens::TokenType;
+
+    #[test]
+    fn routes_between_trino_and_hive() -> Result<(), SqlglotError> {
+        let athena = Dialect::get_or_raise("athena")?;
+        let hive = |sql: &str| -> Result<bool, SqlglotError> {
+            let tokens = athena.tokenize(sql)?;
+            Ok(tokens
+                .first()
+                .is_some_and(|token| token.token_type == TokenType::HIVE_TOKEN_STREAM))
+        };
+        for sql in [
+            "SELECT 1",
+            "DELETE FROM foo WHERE id > 10",
+            r"CREATE TABLE t AS SELECT '\' AS x",
+            r"CREATE VIEW v AS SELECT '\' AS x",
+        ] {
+            assert!(!hive(sql)?, "{sql}");
+        }
+        assert!(hive("CREATE EXTERNAL TABLE t (a INT)")?);
+        Ok(())
+    }
+}

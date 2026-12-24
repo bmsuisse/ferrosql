@@ -226,6 +226,11 @@ fn parse_primary(p: &mut Parser) -> Res {
         ];
         let node = p.ast.create(Kind::HexString, pairs);
         let expression = p.finish_at(node, &token, Vec::new())?;
+        // The literal ends at its suffix
+        let (end, col) = (p.curr().end, p.curr().col);
+        let meta = &mut p.ast[expression].meta;
+        meta.insert("end".into(), Value::from(end as i64));
+        meta.insert("col".into(), Value::from(col as i64));
         p.advance();
         p.add_comments(Some(expression));
         return Ok(Some(expression));

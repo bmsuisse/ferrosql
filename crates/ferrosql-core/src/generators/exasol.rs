@@ -148,7 +148,7 @@ fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.func(name, &[this, format.map_or(Value::None, Value::Str)])
 }
 
-const DATE_UNITS: [&str; 7] = ["DAY", "WEEK", "MONTH", "YEAR", "HOUR", "MINUTE", "SECOND"];
+pub(crate) const DATE_UNITS: [&str; 7] = ["DAY", "WEEK", "MONTH", "YEAR", "HOUR", "MINUTE", "SECOND"];
 
 fn unit_of(g: &Generator, id: NodeId) -> String {
     match g.ast.text(id, "unit").to_uppercase() {
@@ -323,8 +323,8 @@ fn key(g: &Generator, identifier: NodeId) -> String {
     let quoted = g.ast.get(identifier, "quoted").truthy();
     match g.dialect.normalization_strategy {
         NormalizationStrategy::CaseInsensitive => name.to_lowercase(),
-        NormalizationStrategy::Uppercase if !quoted => name.to_uppercase(),
         NormalizationStrategy::CaseInsensitiveUppercase => name.to_uppercase(),
+        NormalizationStrategy::Uppercase if !quoted => name.to_uppercase(),
         NormalizationStrategy::Lowercase if !quoted => name.to_lowercase(),
         _ => name.to_owned(),
     }

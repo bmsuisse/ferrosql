@@ -592,7 +592,8 @@ impl PyAnnotator {
         Self::default()
     }
 
-    /// `step` names the method: `annotate`, `expression`, `scope`, `binary` or `div`.
+    /// `step` names the method: `annotate`, `expression`, `scope`, `binary` or `div`; `node` is the
+    /// `expression_metadata` annotator of one node.
     /// `coercions` maps the values of two types to a callable, or to None for the built in one.
     fn _run<'py>(
         &self,
@@ -630,6 +631,7 @@ impl PyAnnotator {
                     "expression" => annotator.annotate(id, false),
                     "scope" => annotator.annotate_scope_of(id),
                     "binary" => annotator.annotate_binary(id),
+                    "node" => annotator.apply(id),
                     _ => annotator.annotate_div(id, false),
                 };
                 annotator.swap(memory);

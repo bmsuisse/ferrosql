@@ -922,10 +922,39 @@ fn delete_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/presto.py::PrestoGenerator.jsonextract_sql
 pub(super) fn jsonextract_sql(g: &mut Generator, id: NodeId) -> Sql {
-    // The `variant_extract_is_json_extract` setting is not supported, so this is always true
+    if g.flag(id, "variant_extract")
+        && !g
+            .dialect
+            .setting_is_true("variant_extract_is_json_extract", true)
+    {
+        return variant_row_access(g, id);
+    }
     let mut args = vec![value(g, id, "this"), value(g, id, "expression")];
     args.extend_from_slice(g.ast.expressions(id));
     g.func("JSON_EXTRACT", &args)
+}
+
+/// `JSON_EXTRACT(col, '$.x.y')` as the ROW access `col.x.y`.
+// py: generators/presto.py::PrestoGenerator.jsonextract_sql
+fn variant_row_access(g: &mut Generator, id: NodeId) -> Sql {
+    let mut sql = g.sql_key(id, "this")?;
+    let path = crate::dialects::helpers::required(&g.ast, id, "expression")?;
+    let segments = g.ast.expressions(path).to_vec();
+    for segment in segments.iter().skip(1).filter_map(Value::as_node) {
+        if !g.ast.is(segment, Kind::JSONPathKey) {
+            let segment = g.sql(segment)?;
+            g.unsupported(&format!(
+                "Cannot transpile JSONPath segment '{segment}' to ROW access"
+            ))?;
+            continue;
+        }
+        let key = g.ast.name(segment);
+        sql = match crate::dialects::is_safe_identifier(key) {
+            true => format!("{sql}.{key}"),
+            false => format!("{sql}.\"{key}\""),
+        };
+    }
+    Ok(sql)
 }
 
 // py: generators/presto.py::PrestoGenerator.execute_sql

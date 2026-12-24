@@ -362,7 +362,7 @@ fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         && p.ast.is_any(unit, &[Kind::Literal, Kind::Var])
     {
         let base = Dialect::get_or_raise("")?;
-        let part = helpers::map_date_part(&mut p.ast, unit, base.date_part_mapping);
+        let part = helpers::map_date_part(&mut p.ast, unit, &base);
         if p.ast.name(part).eq_ignore_ascii_case("CENTURY") {
             // DuckDB truncates centuries to multiples of 100, rather than years 1, 101, etc.
             p.ast.set(trunc, "century_from_zero", true);
@@ -768,21 +768,25 @@ fn parse_primary(p: &mut Parser) -> Res {
 
 // py: dialects/duckdb.py::DuckDB.to_json_path
 /// The paths DuckDB reads itself; `None` leaves the literal to `Dialect.to_json_path`.
-pub(crate) fn to_json_path(p: &mut Parser, path: NodeId) -> Res<Option<NodeId>> {
-    let text = p.ast.name(path).to_owned();
+pub(crate) fn to_json_path(
+    ast: &mut Ast,
+    version: (i64, i64, i64),
+    path: NodeId,
+) -> Result<Option<NodeId>, crate::errors::SqlglotError> {
+    let text = ast.name(path).to_owned();
     // Unprefixed strings name a single key, so dots and brackets are literal
-    if p.ast.is_string(path) && !text.is_empty() && !text.starts_with(['$', '/']) {
+    if ast.is_string(path) && !text.is_empty() && !text.starts_with(['$', '/']) {
         if is_int(&text) {
             return Ok(Some(path));
         }
-        let key: Value = match text == "*" && p.dialect.version < (2, 0, 1) {
-            true => p.ast.create(Kind::JSONPathWildcard, []).into(),
+        let key: Value = match text == "*" && version < (2, 0, 1) {
+            true => ast.create(Kind::JSONPathWildcard, []).into(),
             false => text.into(),
         };
-        let root = p.ast.create(Kind::JSONPathRoot, []);
-        let key = p.ast.create(Kind::JSONPathKey, [("this", key)]);
+        let root = ast.create(Kind::JSONPathRoot, []);
+        let key = ast.create(Kind::JSONPathKey, [("this", key)]);
         let parts = [("expressions", vec![root, key].into())];
-        return Ok(Some(p.ast.create(Kind::JSONPath, parts)));
+        return Ok(Some(ast.create(Kind::JSONPath, parts)));
     }
     // JSON pointers and `[#-i]` are not JSON paths
     Ok((text.starts_with('/') || text.contains("[#")).then_some(path))

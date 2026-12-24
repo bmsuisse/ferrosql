@@ -27,11 +27,28 @@ _UNPORTED_OVERRIDES = {"Tokenizer", "JSONPathTokenizer"}
 
 
 def _value(kind, value):
+    if kind == "tokens":
+        return {getattr(sys.modules["ferrosql"].TokenType, name) for name in value}
+    if kind == "names":
+        return set(value)
     if kind == "dtypes":
         return {expressions.DType[name]: None for name in value}
     if kind == "kinds":
         return tuple(getattr(expressions, name) for name in value)
     return value
+
+
+_OVERRIDABLE = (
+    "DATE_PART_MAPPING",
+    "SUPPORTS_FORWARD_ALIAS_REFS",
+    "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS",
+)
+
+
+def _flags(dialect):
+    """The `_OVERRIDABLE` attributes set on a dialect instance or on one of its classes."""
+    classes = dialect.__mro__ if isinstance(dialect, type) else (dialect, *type(dialect).__mro__)
+    return {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
 
 
 def _attribute(cls, spec, name):
@@ -194,10 +211,10 @@ class Dialect(metaclass=_Dialect):
         return self.generator_class(**opts)
 
     def __init__(self, **kwargs):
-        if kwargs:
-            settings = (f"{key}={getattr(value, 'value', value)}" for key, value in kwargs.items())
-            self._spec = ", ".join([self.name, *settings])
-        self.version, strategy = _settings(self)
+        cls = type(self)
+        self._spec, self.version, strategy, self.settings = _settings(
+            cls._spec, kwargs, cls.SUPPORTED_SETTINGS
+        )
         self.normalization_strategy = _STRATEGIES[strategy.upper()]
 
     def __eq__(self, other):
@@ -231,13 +248,11 @@ class Dialect(metaclass=_Dialect):
             return dialect
         if not isinstance(dialect, str):
             raise ValueError(f"Invalid dialect type for '{dialect}': '{type(dialect)}'.")
-        spec = str.__str__(dialect)
-        _settings(spec)
-        result = Dialect[spec.split(",")[0].strip() or "dialect"]()
-        result._spec = spec
-        result.version, strategy = _settings(spec)
-        result.normalization_strategy = _STRATEGIES[strategy.upper()]
-        return result
+        name, kwargs = _split_spec(str.__str__(dialect))
+        found = Dialect.get(name or "dialect")
+        if found is None:
+            _settings(name, {}, set())  # raises
+        return found(**kwargs)
 
     def parse(self, sql, **opts):
         return _parse(sql, self, **opts)
