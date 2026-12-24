@@ -1,8 +1,8 @@
 //! `parser.py` statements which fit no other topic.
 
 use super::{Parser, Res};
-use crate::ast::{Kind, NodeId};
-use crate::tokens::{Token, TokenType};
+use crate::ast::Kind;
+use crate::tokens::TokenType;
 
 impl Parser {
     // py: parser.py::Parser._parse_simplified_pivot
@@ -62,40 +62,5 @@ impl Parser {
         };
         let args = [("this", this.into()), ("expressions", expressions.into())];
         self.expression(Kind::UnpivotColumns, args).map(Some)
-    }
-
-    // py: parser.py::Parser._parse_session_parameter
-    pub fn parse_session_parameter(&mut self) -> Res<NodeId> {
-        let mut kind = None;
-        let mut this = match self.parse_id_var(true, None)? {
-            Some(id) => Some(id),
-            None => self.parse_primary()?,
-        };
-        if let Some(scope) = this
-            && self.match_(TokenType::DOT)
-        {
-            kind = Some(self.ast.name(scope).to_owned());
-            this = match self.parse_var(false, None, false)? {
-                Some(var) => Some(var),
-                None => self.parse_primary()?,
-            };
-        }
-        let args = [("this", this.into()), ("kind", kind.into())];
-        self.expression(Kind::SessionParameter, args)
-    }
-
-    // py: parser.py::Parser._parse_introducer
-    pub fn parse_introducer(&mut self, token: &Token) -> Res<NodeId> {
-        match self.parse_primary()? {
-            Some(literal) => {
-                let args = [
-                    ("this", token.text.as_str().into()),
-                    ("expression", literal.into()),
-                ];
-                let node = self.ast.create(Kind::Introducer, args);
-                self.finish_at(node, token, Vec::new())
-            }
-            None => self.identifier_expression(None),
-        }
     }
 }

@@ -19,11 +19,8 @@ comments.
 - Fixed: `_parse_as_command` no longer attaches the last comments to the `Command`;
   `helpers::explode_to_unnest_sql` kept an empty `SELECT` for `POSEXPLODE`.
 
-## Open (base methods missing, raise `NotPorted`)
-- Parser: `_parse_declare`, `_parse_set` (routine statements), `DESCRIBE`.
-- Generator: `dayofweek_sql` (then `PrestoGenerator._native_dayofweek_sql`), `transaction_sql`,
-  `show_sql` and `execute_sql` for other targets, `executeimmediate_sql`, `jsonextractquote_sql`,
-  `oncondition_sql`, `functionspecification_sql` for other targets.
+Third MySQL/Presto pass: `amend_exploded_column_table`, `_native_dayofweek_sql`, `executeimmediate_sql`,
+`jsonextractquote_sql` and `TABLESAMPLE` after `MATCH_RECOGNIZE` are ported.
 
 ## Known differences
 - No annotator: `_date_delta_sql`, `jsonformat_sql` and `struct_sql` raise `NotPorted` for a type

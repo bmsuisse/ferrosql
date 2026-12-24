@@ -1,9 +1,10 @@
-//! Port of `sqlglot/parsers/starrocks.py`. `_parse_pivot` (pivot column names) is not ported.
+//! Port of `sqlglot/parsers/starrocks.py`.
 
 use super::doris::{matched_word, parse_composite_key_property, partition_by_range, wrapped_string};
 use super::mysql::{self, Partitioned};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::generator::{Generator, GeneratorOptions};
 use crate::dialects::helpers;
 use crate::expressions::Name;
 use crate::parser::{Parser, ParserHooks, Res};
@@ -15,6 +16,7 @@ pub const PORT: ParserPort = ParserPort {
         "_parse_create",
         "_parse_partition_property",
         "_parse_partitioned_by",
+        "_parse_pivot",
         "_parse_refresh",
         "_parse_unnest",
     ],
@@ -30,6 +32,68 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_refresh = parse_refresh;
     hooks.primary.parse_bracket = parse_bracket;
     hooks.query.parse_unnest = parse_unnest;
+    hooks.query.parse_pivot = parse_pivot;
+}
+
+// py: parsers/starrocks.py::StarRocksParser._parse_pivot
+fn parse_pivot(p: &mut Parser) -> Res {
+    let Some(pivot) = p.parse_pivot_base()? else {
+        return Ok(None);
+    };
+    if p.ast.get(pivot, "unpivot").truthy() {
+        return Ok(Some(pivot));
+    }
+    let aggregations: Vec<NodeId> = nodes(p.ast.expressions(pivot));
+    let names: Vec<String> = match aggregations.len() > 1 {
+        true => aggregations.iter().map(|&a| p.ast.alias(a).to_owned()).collect(),
+        false => vec![String::new()],
+    };
+    if names.len() > 1 && names.iter().any(String::is_empty) {
+        // Unaliased aggregate names depend on StarRocks' column resolution.
+        p.ast.set(pivot, "columns", Vec::<NodeId>::new());
+        return Ok(Some(pivot));
+    }
+
+    let mut columns = Vec::new();
+    let field = p.ast.get(pivot, "fields").items().first().and_then(Value::as_node);
+    let values: Vec<NodeId> = field.map_or_else(Vec::new, |f| nodes(p.ast.expressions(f)));
+    for value in values {
+        let name = if p.ast.is(value, Kind::PivotAlias) {
+            p.ast.alias(value).to_owned()
+        } else if p.ast.is(value, Kind::Tuple) {
+            let parts: Vec<String> = nodes(p.ast.expressions(value))
+                .into_iter()
+                .map(|e| sql_without_comments(p, e))
+                .collect::<Res<_>>()?;
+            format!("{{{}}}", parts.join(","))
+        } else {
+            sql_without_comments(p, value)?
+        };
+        for agg in &names {
+            let column = match agg.is_empty() {
+                true => p.ast.identifier(&name, None),
+                false => p.ast.identifier(&format!("{name}_{agg}"), None),
+            };
+            columns.push(column);
+        }
+    }
+    p.ast.set(pivot, "columns", columns);
+    Ok(Some(pivot))
+}
+
+fn nodes(values: &[Value]) -> Vec<NodeId> {
+    values.iter().filter_map(Value::as_node).collect()
+}
+
+/// `node.sql(dialect=self.dialect, comments=False)`.
+fn sql_without_comments(p: &Parser, node: NodeId) -> Res<String> {
+    let mut ast = Ast::new();
+    let root = ast.copy_from(&p.ast, node);
+    let options = GeneratorOptions {
+        comments: false,
+        ..GeneratorOptions::default()
+    };
+    Generator::new(p.dialect.clone(), options, ast)?.generate(root)
 }
 
 // py: parsers/starrocks.py::StarRocksParser.PROPERTY_PARSERS

@@ -201,6 +201,7 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::Having => |p| p.parse_having(),
         Kind::Identifier => |p| p.parse_id_var_default(),
         Kind::Join => |p| p.parse_join(false, false, None),
+        Kind::PartitionedByProperty => |p| p.parse_partitioned_by().map(Some),
         Kind::Lambda => |p| p.parse_lambda(false),
         Kind::Lateral => |p| p.parse_lateral(),
         Kind::Limit => |p| p.parse_limit(None, false, false),
@@ -240,6 +241,45 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
         p.finish_at(node, token, Vec::new()).map(Some)
     }
     Some(match token_type {
+        // py: parser.py::Parser._parse_introducer
+        TokenType::INTRODUCER => |p, token| {
+            let Some(literal) = p.parse_primary()? else {
+                let args = [
+                    ("this", token.text.as_str().into()),
+                    ("quoted", Value::None),
+                ];
+                let node = p.ast.create(Kind::Identifier, args);
+                return p.finish_at(node, token, Vec::new()).map(Some);
+            };
+            let args = [
+                ("this", token.text.as_str().into()),
+                ("expression", literal.into()),
+            ];
+            let node = p.ast.create(Kind::Introducer, args);
+            p.finish_at(node, token, Vec::new()).map(Some)
+        },
+        // py: parser.py::Parser._parse_session_parameter
+        TokenType::SESSION_PARAMETER => |p, _| {
+            let mut kind = None;
+            let mut this = p.parse_id_var_default()?;
+            if this.is_none() {
+                this = p.parse_primary()?;
+            }
+            if let Some(scope) = this
+                && p.match_(TokenType::DOT)
+            {
+                kind = Some(p.ast.name(scope).to_owned());
+                this = p.parse_var(false, None, false)?;
+                if this.is_none() {
+                    this = p.parse_primary()?;
+                }
+            }
+            p.expression(
+                Kind::SessionParameter,
+                [("this", this.into()), ("kind", kind.into())],
+            )
+            .map(Some)
+        },
         TokenType::HEREDOC_STRING | TokenType::RAW_STRING => {
             |p, token| leaf(p, Kind::RawString, token)
         }
@@ -282,8 +322,6 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
                 .map(Some)
         },
         TokenType::STAR => |p, _| p.parse_star_ops(),
-        TokenType::SESSION_PARAMETER => |p, _| p.parse_session_parameter().map(Some),
-        TokenType::INTRODUCER => |p, token| p.parse_introducer(token).map(Some),
         _ => return None,
     })
 }
