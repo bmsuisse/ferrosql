@@ -29,11 +29,26 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::Statement, Key::Token(TokenType::SEMICOLON)) => {
             |p| Ok(Some(p.ast.create(Kind::Semicolon, [])))
         }
+        (Table::Statement, Key::Token(token)) => statement(token)?,
         (Table::Unary, Key::Token(token)) => unary(token)?,
         (Table::Placeholder, Key::Token(token)) => placeholder(token)?,
         (Table::NoParenFunction, Key::Str(name)) => no_paren_function(name)?,
         (Table::FunctionParser, Key::Str(name)) => function_parser(name)?,
         (Table::Expression, Key::Kind(kind)) => expression(kind)?,
+        _ => return None,
+    })
+}
+
+// py: parser.py::Parser.STATEMENT_PARSERS
+fn statement(token: TokenType) -> Option<ParseFn> {
+    Some(match token {
+        TokenType::ALTER => |p| p.parse_alter(),
+        TokenType::CREATE => |p| p.parse_create(),
+        TokenType::DELETE => |p| p.parse_delete(None),
+        TokenType::DROP => |p| p.parse_drop(false, None),
+        TokenType::INSERT => |p| p.parse_insert(),
+        TokenType::MERGE => |p| p.parse_merge(),
+        TokenType::UPDATE => |p| p.parse_update(),
         _ => return None,
     })
 }

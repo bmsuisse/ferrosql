@@ -128,7 +128,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::WithOperator => with_operator,
         Kind::JSONObject | Kind::JSONObjectAgg => Generator::jsonobject_sql,
         Kind::VarMap => var_map,
-        _ => return from_table(kind),
+        _ => {
+            return super::ddl::transform(kind)
+                .or_else(|| super::properties::transform(kind))
+                .or_else(|| from_table(kind));
+        }
     })
 }
 
@@ -362,7 +366,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::JSONPath => Generator::jsonpath_entry,
         Kind::JoinHint => join_hint,
         Kind::Semicolon => semicolon,
-        _ => return from_table(kind),
+        _ => {
+            return super::ddl::method(kind)
+                .or_else(|| super::dml::method(kind))
+                .or_else(|| super::properties::method(kind))
+                .or_else(|| from_table(kind));
+        }
     })
 }
 

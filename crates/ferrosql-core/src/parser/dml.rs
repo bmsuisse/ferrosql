@@ -1,0 +1,584 @@
+//! `INSERT`, `UPDATE`, `DELETE` and `MERGE`.
+
+use super::ddl::after;
+use super::query::TableArgs;
+use super::{Parser, Res};
+use crate::ast::{Kind, NodeId, Value};
+use crate::expressions::Name;
+use crate::tokens::TokenType;
+
+hooks! { dml;
+    parse_insert => parse_insert_base() -> Res;
+    parse_delete => parse_delete_base(alias_tokens: Option<crate::dialects::TokenSet>) -> Res;
+    parse_update => parse_update_base() -> Res;
+    parse_merge => parse_merge_base() -> Res;
+}
+
+impl Parser {
+    fn parse_table_joined(&mut self, alias_tokens: Option<crate::dialects::TokenSet>) -> Res {
+        self.parse_table(TableArgs {
+            joins: true,
+            alias_tokens,
+            consume_pipe: false,
+            ..Default::default()
+        })
+    }
+
+    fn parse_table_plain(&mut self) -> Res {
+        self.parse_table(TableArgs {
+            consume_pipe: false,
+            ..Default::default()
+        })
+    }
+
+    // py: parser.py::Parser._parse_insert
+    pub fn parse_insert_base(&mut self) -> Res {
+        self.reach("_parse_insert");
+        let flags = self.flags;
+        let mut comments = Vec::new();
+        let hint = self.parse_hint()?;
+        let overwrite = Value::Bool(self.match_(TokenType::OVERWRITE));
+        let ignore = Value::Bool(self.match_(TokenType::IGNORE));
+        let local = Value::Bool(self.match_text_seq(&["LOCAL"]));
+        let mut alternative = Value::None;
+        let mut is_function = Value::None;
+
+        let mut this = if self.match_text_seq(&["DIRECTORY"]) {
+            let path = self.parse_var_or_string(false)?;
+            let row_format = self.parse_row_format(true)?;
+            Some(self.expression(
+                Kind::Directory,
+                [
+                    ("this", path.into()),
+                    ("local", local),
+                    ("row_format", row_format.into()),
+                ],
+            )?)
+        } else {
+            // Oracle's conditional form defaults to ALL when the keyword is omitted
+            if self.match_any(&[TokenType::FIRST, TokenType::ALL]) {
+                comments.extend(self.prev_comments.clone());
+                return self.parse_multitable_inserts(comments, None).map(Some);
+            }
+            if self.peek(TokenType::WHEN) {
+                return self
+                    .parse_multitable_inserts(comments, Some("ALL"))
+                    .map(Some);
+            }
+            if self.match_(TokenType::OR) && self.match_texts(flags.insert_alternatives) {
+                alternative = self.prev_text().into();
+            }
+            self.match_(TokenType::INTO);
+            comments.extend(self.prev_comments.clone());
+            self.match_(TokenType::TABLE);
+            is_function = Value::Bool(self.match_(TokenType::FUNCTION));
+            match is_function.truthy() {
+                true => self.parse_function(false, true, false)?,
+                false => self.parse_insert_table()?,
+            }
+        };
+
+        // MySQL's INSERT ... SET is normalized into INSERT ... (cols) VALUES (vals)
+        let mut set_values = None;
+        if self.match_(TokenType::SET) {
+            let mut columns = Vec::new();
+            let mut values = Vec::new();
+            self.parse_csv(|p| {
+                let target = p.parse_column()?;
+                if let Some(target) = target
+                    && p.ast.is(target, Kind::Column)
+                    && p.match_(TokenType::EQ)
+                {
+                    let value = if p.dialect.supports_values_default && p.match_(TokenType::DEFAULT)
+                    {
+                        let text = p.prev_upper();
+                        Some(p.ast.var(Name::Str(&text))?)
+                    } else {
+                        p.parse_disjunction()?
+                    };
+                    if let Some(value) = value {
+                        columns.push(p.ast.get(target, "this").clone());
+                        values.push(Value::from(value));
+                        return Ok(Some(value));
+                    }
+                }
+                p.raise_error("Expected column assignment in INSERT ... SET")?;
+                Ok(None)
+            })?;
+            this = Some(self.expression(
+                Kind::Schema,
+                [("this", this.into()), ("expressions", Value::List(columns))],
+            )?);
+            let tuple = self.expression(Kind::Tuple, [("expressions", Value::List(values))])?;
+            let alias = self.parse_table_alias(None)?;
+            set_values = Some(self.expression(
+                Kind::Values,
+                [("expressions", vec![tuple].into()), ("alias", alias.into())],
+            )?);
+        }
+
+        let returning = self.parse_returning()?; // TSQL allows RETURNING before source
+
+        let stored = match self.match_text_seq(&["STORED"]) {
+            true => self.parse_stored()?.into(),
+            false => Value::Bool(false),
+        };
+        let by_name = Value::Bool(self.match_text_seq(&["BY", "NAME"]));
+        let exists = Value::Bool(self.parse_exists(false));
+        let mut replace_where = None;
+        let mut replace_using = Value::None;
+        if self.match_(TokenType::REPLACE) {
+            if self.match_(TokenType::WHERE) {
+                replace_where = self.parse_disjunction()?;
+            } else if self.match_(TokenType::USING) {
+                replace_using = self.parse_using_identifiers()?.into();
+            }
+        }
+
+        let partition = match self.match_(TokenType::PARTITION_BY) {
+            true => self.parse_partitioned_by()?.into(),
+            false => Value::Bool(false),
+        };
+        let settings = match self.match_text_seq(&["SETTINGS"]) {
+            true => self.parse_settings_property()?.into(),
+            false => Value::Bool(false),
+        };
+        let default = Value::Bool(self.match_text_seq(&["DEFAULT", "VALUES"]));
+        let expression = match set_values {
+            Some(values) => Some(values),
+            None => match self.parse_derived_table_values(true)? {
+                Some(values) => Some(values),
+                None => self.parse_ddl_select()?,
+            },
+        };
+        let conflict = self.parse_on_conflict()?;
+        let returning = match returning {
+            Some(returning) => Some(returning),
+            None => self.parse_returning()?,
+        };
+        let source = match self.match_(TokenType::TABLE) {
+            true => self.parse_table_plain()?.into(),
+            false => Value::Bool(false),
+        };
+        let insert = self.ast.create(
+            Kind::Insert,
+            [
+                ("hint", hint.into()),
+                ("is_function", is_function),
+                ("this", this.into()),
+                ("stored", stored),
+                ("by_name", by_name),
+                ("exists", exists),
+                ("where", replace_where.into()),
+                ("using", replace_using),
+                ("partition", partition),
+                ("settings", settings),
+                ("default", default),
+                ("expression", expression.into()),
+                ("conflict", conflict.into()),
+                ("returning", returning.into()),
+                ("overwrite", overwrite),
+                ("alternative", alternative),
+                ("ignore", ignore),
+                ("source", source),
+            ],
+        );
+        self.finish(insert, comments).map(Some)
+    }
+
+    // py: parser.py::Parser._parse_insert_table
+    fn parse_insert_table(&mut self) -> Res {
+        self.reach("_parse_insert_table");
+        let this = self.parse_table(TableArgs {
+            schema: true,
+            parse_partition: true,
+            consume_pipe: false,
+            ..Default::default()
+        })?;
+        if let Some(table) = this
+            && self.ast.is(table, Kind::Table)
+            && self.match_(TokenType::ALIAS)
+        {
+            // The column list after the alias belongs to the INSERT
+            if let Some(alias) = self.parse_id_var_default()? {
+                let comments = self.ast.pop_comments(alias);
+                let node = self.ast.create(Kind::TableAlias, [("this", alias.into())]);
+                let node = self.finish(node, comments)?;
+                self.ast.set(table, "alias", node);
+            }
+            return self.parse_schema(this);
+        }
+        Ok(this)
+    }
+
+    // py: parser.py::Parser._parse_multitable_inserts
+    fn parse_multitable_inserts(
+        &mut self,
+        comments: Vec<String>,
+        kind: Option<&str>,
+    ) -> Res<NodeId> {
+        self.reach("_parse_multitable_inserts");
+        let kind = kind.map_or_else(|| self.prev_upper(), str::to_owned);
+        let mut expressions = Vec::new();
+        loop {
+            let expression = match self.match_(TokenType::WHEN) {
+                true => {
+                    let condition = self.parse_disjunction()?;
+                    self.match_(TokenType::THEN);
+                    condition
+                }
+                false => None,
+            };
+            let else_ = Value::Bool(self.match_(TokenType::ELSE));
+            if !self.match_(TokenType::INTO) {
+                break;
+            }
+            let table = self.parse_table(TableArgs {
+                schema: true,
+                consume_pipe: false,
+                ..Default::default()
+            })?;
+            let values = self.parse_derived_table_values(false)?;
+            let insert = self.expression(
+                Kind::Insert,
+                [("this", table.into()), ("expression", values.into())],
+            )?;
+            expressions.push(self.expression(
+                Kind::ConditionalInsert,
+                [
+                    ("this", insert.into()),
+                    ("expression", expression.into()),
+                    ("else_", else_),
+                ],
+            )?);
+        }
+        let source = self.parse_table_plain()?;
+        let node = self.ast.create(
+            Kind::MultitableInserts,
+            [
+                ("kind", kind.into()),
+                ("expressions", expressions.into()),
+                ("source", source.into()),
+            ],
+        );
+        self.finish(node, comments)
+    }
+
+    // py: parser.py::Parser._parse_on_conflict
+    pub fn parse_on_conflict(&mut self) -> Res {
+        self.reach("_parse_on_conflict");
+        let conflict = self.match_text_seq(&["ON", "CONFLICT"]);
+        let duplicate = self.match_text_seq(&["ON", "DUPLICATE", "KEY"]);
+        if !conflict && !duplicate {
+            return Ok(None);
+        }
+        let mut conflict_keys = Value::None;
+        let mut constraint = None;
+        if conflict {
+            if self.match_text_seq(&["ON", "CONSTRAINT"]) {
+                constraint = self.parse_id_var_default()?;
+            } else if self.match_(TokenType::L_PAREN) {
+                conflict_keys = self.parse_csv(|p| p.parse_indexed_column())?.into();
+                self.match_r_paren(None)?;
+            }
+        }
+        let index_predicate = self.parse_where(false)?;
+        let flags = self.flags;
+        let action = self.parse_var_from_options(flags.conflict_actions, true)?;
+        let expressions = match self.prev_type() == TokenType::UPDATE {
+            true => {
+                self.match_(TokenType::SET);
+                self.parse_csv(|p| p.parse_update_assignment())?.into()
+            }
+            false => Value::None,
+        };
+        let where_ = self.parse_where(false)?;
+        self.expression(
+            Kind::OnConflict,
+            [
+                ("duplicate", Value::Bool(duplicate)),
+                ("expressions", expressions),
+                ("action", action.into()),
+                ("conflict_keys", conflict_keys),
+                ("index_predicate", index_predicate.into()),
+                ("constraint", constraint.into()),
+                ("where", where_.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_returning
+    pub fn parse_returning(&mut self) -> Res {
+        self.reach("_parse_returning");
+        if !self.match_(TokenType::RETURNING) {
+            return Ok(None);
+        }
+        let expressions = self.parse_csv(|p| p.parse_expression())?;
+        let into = match self.match_(TokenType::INTO) {
+            true => self.parse_table_part(false)?.into(),
+            false => Value::Bool(false),
+        };
+        self.expression(
+            Kind::Returning,
+            [("expressions", expressions.into()), ("into", into)],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_delete
+    pub fn parse_delete_base(&mut self, alias_tokens: Option<crate::dialects::TokenSet>) -> Res {
+        self.reach("_parse_delete");
+        let hint = self.parse_hint()?;
+
+        // MySQL's "Multiple-Table Syntax"
+        let mut tables = Value::None;
+        if !self.peek(TokenType::FROM) {
+            let found = self.parse_csv(|p| {
+                p.parse_table(TableArgs {
+                    alias_tokens,
+                    consume_pipe: false,
+                    ..Default::default()
+                })
+            })?;
+            if !found.is_empty() {
+                tables = found.into();
+            }
+        }
+
+        let returning = self.parse_returning()?;
+        let this = match self.match_(TokenType::FROM) {
+            true => self.parse_table_joined(alias_tokens)?.into(),
+            false => Value::Bool(false),
+        };
+        let using = match self.match_(TokenType::USING) {
+            true => self.parse_csv(|p| p.parse_table_joined(None))?.into(),
+            false => Value::Bool(false),
+        };
+        let cluster = match self.match_(TokenType::ON) {
+            true => self.parse_on_property()?.into(),
+            false => Value::Bool(false),
+        };
+        let where_ = self.parse_where(false)?;
+        let returning = match returning {
+            Some(returning) => Some(returning),
+            None => self.parse_returning()?,
+        };
+        let order = self.parse_order(None, false, true)?;
+        let limit = self.parse_limit(None, false, false)?;
+        self.expression(
+            Kind::Delete,
+            [
+                ("hint", hint.into()),
+                ("tables", tables),
+                ("this", this),
+                ("using", using),
+                ("cluster", cluster),
+                ("where", where_.into()),
+                ("returning", returning.into()),
+                ("order", order.into()),
+                ("limit", limit.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_update_assignment
+    pub fn parse_update_assignment(&mut self) -> Res {
+        self.reach("_parse_update_assignment");
+        let this = self.parse_comparison(None)?;
+        if self.match_(TokenType::EQ) {
+            let comments = self.prev_comments.clone();
+            let value = self.parse_disjunction()?;
+            let node = self.ast.create(
+                Kind::EQ,
+                [("this", this.into()), ("expression", value.into())],
+            );
+            return self.finish(node, comments).map(Some);
+        }
+        Ok(this)
+    }
+
+    // py: parser.py::Parser._parse_update
+    pub fn parse_update_base(&mut self) -> Res {
+        self.reach("_parse_update");
+        let flags = self.flags;
+        let hint = self.parse_hint()?;
+        let mut args: Vec<(&'static str, Value)> = vec![("hint", hint.into())];
+        if (self.dialect.supports_update_or || self.dialect.data.name.is_empty())
+            && self.match_(TokenType::OR)
+        {
+            if self.match_texts(flags.conflict_algorithms) {
+                args.push(("alternative", self.prev_upper().into()));
+            } else {
+                self.raise_error("Expected conflict resolution algorithm after UPDATE OR")?;
+            }
+        }
+        let table = self.parse_table_joined(Some(flags.update_alias_tokens))?;
+        args.push(("this", table.into()));
+
+        let mut set = |name: &'static str, value: Value| {
+            args.retain(|(key, _)| *key != name);
+            args.push((name, value));
+        };
+        while self.has_curr() {
+            if self.match_(TokenType::SET) {
+                let items = self.parse_csv(|p| p.parse_update_assignment())?;
+                set("expressions", items.into());
+            } else if self.peek(TokenType::RETURNING) {
+                set("returning", self.parse_returning()?.into());
+            } else if self.peek(TokenType::FROM) {
+                let from = self.parse_from(true, false, true)?;
+                let table = from.and_then(|from| self.ast.child(from, "this"));
+                if let Some(table) = table
+                    && self.ast.is(table, Kind::Subquery)
+                    && self.peek(TokenType::JOIN)
+                {
+                    let joins = self.parse_joins(None)?;
+                    let joins = match joins.is_empty() {
+                        true => Value::None,
+                        false => joins.into(),
+                    };
+                    self.ast.set(table, "joins", joins);
+                }
+                set("from_", from.into());
+            } else if self.peek(TokenType::WHERE) {
+                set("where", self.parse_where(false)?.into());
+            } else if self.peek(TokenType::ORDER_BY) {
+                set("order", self.parse_order(None, false, true)?.into());
+            } else if self.peek(TokenType::LIMIT) {
+                set("limit", self.parse_limit(None, false, false)?.into());
+            } else {
+                break;
+            }
+        }
+        let update = self.ast.create(Kind::Update, args);
+        self.finish(update, Vec::new()).map(Some)
+    }
+
+    // py: parser.py::Parser._parse_merge
+    pub fn parse_merge_base(&mut self) -> Res {
+        self.reach("_parse_merge");
+        let evolution = match self.match_text_seq(&["WITH", "SCHEMA", "EVOLUTION"]) {
+            true => Value::Bool(true),
+            false => Value::None,
+        };
+        self.match_(TokenType::INTO);
+        let target = self.parse_table_plain()?;
+        if let Some(target) = target
+            && self.peek(TokenType::ALIAS)
+        {
+            let alias = self.parse_table_alias(None)?;
+            self.ast.set(target, "alias", Value::from(alias));
+        }
+        self.match_(TokenType::USING);
+        let using = self.parse_table_plain()?;
+        let matched = self.match_(TokenType::ON);
+        let on = match matched {
+            true => self.parse_disjunction()?,
+            false => None,
+        };
+        let on = after(matched, on);
+        let using_cond = match self.match_(TokenType::USING) {
+            true => self.parse_using_identifiers()?.into(),
+            false => Value::Bool(false),
+        };
+        let whens = self.parse_when_matched()?;
+        let returning = self.parse_returning()?;
+        self.expression(
+            Kind::Merge,
+            [
+                ("this", target.into()),
+                ("using", using.into()),
+                ("on", on),
+                ("using_cond", using_cond),
+                ("whens", whens.into()),
+                ("returning", returning.into()),
+                ("schema_evolution", evolution),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_when_matched
+    pub fn parse_when_matched(&mut self) -> Res<NodeId> {
+        self.reach("_parse_when_matched");
+        let flags = self.flags;
+        let mut whens = Vec::new();
+        while self.match_(TokenType::WHEN) {
+            let matched = !self.match_(TokenType::NOT);
+            self.match_text_seq(&["MATCHED"]);
+            let source = match self.match_text_seq(&["BY", "TARGET"]) {
+                true => Value::Bool(false),
+                false => Value::Bool(self.match_text_seq(&["BY", "SOURCE"])),
+            };
+            let condition = match self.match_(TokenType::AND) {
+                true => self.parse_disjunction()?,
+                false => None,
+            };
+            self.match_(TokenType::THEN);
+
+            let then = if self.match_(TokenType::INSERT) {
+                let star = match self.match_text_seq(&["ALL", "BY", "NAME"]) {
+                    true => Some(self.ast.create(Kind::Star, [])),
+                    false => self.parse_star()?,
+                };
+                Some(match star {
+                    Some(star) => self.expression(Kind::Insert, [("this", star.into())])?,
+                    None => {
+                        let this = match self.match_text_seq(&["ROW"]) {
+                            true => Some(self.ast.var(Name::Str("ROW"))?),
+                            false => self.parse_value(false)?,
+                        };
+                        let values = match self.match_text_seq(&["VALUES"]) {
+                            true => self.parse_value(true)?.into(),
+                            false => Value::Bool(false),
+                        };
+                        let where_ = self.parse_where(false)?;
+                        self.expression(
+                            Kind::Insert,
+                            [
+                                ("this", this.into()),
+                                ("expression", values),
+                                ("where", where_.into()),
+                            ],
+                        )?
+                    }
+                })
+            } else if self.match_(TokenType::UPDATE) {
+                Some(if let Some(star) = self.parse_star()? {
+                    self.expression(Kind::Update, [("expressions", star.into())])?
+                } else if self.match_text_seq(&["ALL", "BY", "NAME"]) {
+                    let star = self.ast.create(Kind::Star, []);
+                    self.expression(Kind::Update, [("expressions", vec![star].into())])?
+                } else {
+                    let items = match self.match_(TokenType::SET) {
+                        true => self.parse_csv(|p| p.parse_update_assignment())?.into(),
+                        false => Value::Bool(false),
+                    };
+                    let where_ = self.parse_where(false)?;
+                    self.expression(
+                        Kind::Update,
+                        [("expressions", items), ("where", where_.into())],
+                    )?
+                })
+            } else if self.match_(TokenType::DELETE) {
+                let text = self.prev_text();
+                Some(self.expression(Kind::Var, [("this", text.into())])?)
+            } else {
+                self.parse_var_from_options(flags.conflict_actions, true)?
+            };
+
+            whens.push(self.expression(
+                Kind::When,
+                [
+                    ("matched", matched.into()),
+                    ("source", source),
+                    ("condition", condition.into()),
+                    ("then", then.into()),
+                ],
+            )?);
+        }
+        self.expression(Kind::Whens, [("expressions", whens.into())])
+    }
+}
