@@ -1839,8 +1839,17 @@ impl Parser {
         }
         Ok(match crate::jsonpath::parse(&text, name) {
             Ok((ast, root)) => Some(self.ast.copy_from(&ast, root)),
-            // Python logs a warning and keeps the literal
-            Err(_) => path,
+            Err(error) => {
+                let start = text.trim_start();
+                if self.dialect.strict_json_path_syntax
+                    && !start.starts_with("lax")
+                    && !start.starts_with("strict")
+                {
+                    let message = format!("Invalid JSON path syntax. {error}");
+                    crate::log::log(crate::log::Source::ParserWarning, message);
+                }
+                path
+            }
         })
     }
 }
