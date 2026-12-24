@@ -7,24 +7,39 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 - Mechanical translation goes to Codex CLI on `gpt-6-luna`, one piece at a time.
 - Pin: sqlglot `e43ff35` (just after v30.41.0).
 
-## Current direction (replaces the recommendations and milestones below where they differ)
-1. Build on `sqlparser` (apache/datafusion-sqlparser-rs) for parsing and printing. No hand-written parser. Item 1 is superseded by the engine change below.
-2. First: pass as many of sqlglot's tests as possible, starting with Postgres, T-SQL, Databricks, DuckDB.
-3. Then: the Python package covers sqlglot's API (likely by converting `sqlparser` trees into the ported
-   sqlglot tree in `ferrosql-core`; not yet proven).
-4. Publish as Rust crates.
+## Current direction: port sqlglot (2026-12-24, replaces everything below where it differs)
+Goal: 100% parity with sqlglot e43ff35 through PyO3, and 100% test coverage.
+- Rust first: a Rust program can do everything sqlglot does with the crate alone, no Python. Every feature
+  is public Rust API; PyO3 and the Python layer only bind it.
+- ferrosql-engine is frozen (2026-12-24): no new fixes; all work goes into the port. It is deleted at stage 3.
+- sqlparser (datafusion-sqlparser-rs) stays, behind a cargo feature, as fallback for what the port cannot
+  parse yet. Parity always comes from the port's own parser.
+- Parity: the Python package is a drop-in for sqlglot. Its whole public API, its own tests unchanged, and
+  user subclasses of Dialect, Parser and Generator, which Rust calls back into.
+- Coverage: all of sqlglot's tests run, and every ported line is executed by a test (measured with
+  `cargo llvm-cov`; not set up yet). Lines sqlglot's tests miss get tests with values from real sqlglot. Translate function by function onto the tree in `ferrosql-core`;
+generate tables and flags from the live Python classes. `ferrosql-engine` (from polyglot) stays in use
+until the port scores higher, then goes, together with the `sqlparser` fallback.
 
-| Crate | Contents |
-|---|---|
-| `ferrosql` | Transpiler: `sqlparser` plus per-dialect rewrites in `src/transpile/` |
-| `ferrosql-core` | Parts of sqlglot ported function by function (tree, tokenizer, errors, helpers) |
-| `ferrosql-python` | PyO3 package `ferrosql` |
-| `ferrosql-conformance` | Scorer and ratchet |
+| Stage | Contents | Done when |
+|---|---|---|
+| 0 | Dialect design, `SELECT` path, scorer comparing syntax trees | Slice matches trees and SQL; design reviewed |
+| 1 | Whole base parser and printer | Generic-dialect cases pass; random inputs match Python |
+| 2 | Dialects: postgres, tsql, databricks, duckdb (with their parents), then the rest | Their cases pass |
+| 3 | Switch `ferrosql` and the Python package to the port; delete the old engine | Port beats 28,144 and loses nothing that matters |
+| 4 | Full PyO3 API: node classes, `.args`, builders, Python subclasses | sqlglot's parser, dialect and expression tests pass |
+| 5 | Optimizer, type annotation, schema, lineage, diff, serialization | Their cases pass |
+| 6 | Executor and leftovers | Every remaining failure is listed with its reason |
 
-Engine change (2026-12-23): `polyglot-sql` 0.14.11 answers first, `sqlparser` only when it fails.
-Score on 2026-12-24: 28,144 of 47,817 recorded cases; 1,171 of them (tokenize, jsonpath) exercise only `ferrosql-core` (`cargo run -p ferrosql-conformance`). The ratchet baseline was
-reset once for this: 399 cases that only the `sqlparser` route matched no longer pass.
-Risk: 100% is unlikely on this route (comments, formatting, optimizer, executor).
+Swarm order (Sonnet agents, one worktree each, merged only after checks):
+1. Now: the skeleton (stage 0); and, needing only the tree: Python node classes, expression methods and
+   builders, serialization, test and coverage tooling.
+2. After the skeleton: 6 or 7 agents on the split it proposes (parser, printer, dialects).
+3. After the switch: optimizer, type annotation, lineage, diff, executor.
+
+Rules: never special-case a test; compare with Python on random inputs; scores only go up.
+Borrow lookup tables and single rules from polyglot and sql-glot-rust where they behave like sqlglot.
+Limit: tests that patch or subclass sqlglot's Python internals may never pass against Rust.
 
 ## Recommendations
 | Question | Recommendation |

@@ -1,5 +1,6 @@
 //! Function calls and the constructs written like them: lambdas, CASE, IF, CAST, EXTRACT, windows.
 
+use crate::expressions::Name;
 use std::rc::Rc;
 
 use super::{Parser, Res, token_get};
@@ -269,7 +270,7 @@ impl Parser {
                         false => {
                             let key = self.ast.child(e, "this");
                             let name = key.map_or("", |key| self.ast.name(key)).to_owned();
-                            self.ast.to_identifier(&name, None).into()
+                            self.ast.identifier(&name, None).into()
                         }
                     };
                     let expression = self.ast.get(e, "expression").clone();
@@ -494,7 +495,11 @@ impl Parser {
                         .is_some_and(|this| self.ast.name(this).eq_ignore_ascii_case("END"))
             });
             if interval_end {
-                default = Some(self.ast.column("interval"));
+                default =
+                    Some(
+                        self.ast
+                            .column(Name::Str("interval"), [None; 3], &[], None, true)?,
+                    );
             } else {
                 let prev = self.prev().clone();
                 self.raise_at("Expected END after CASE", Some(&prev))?;

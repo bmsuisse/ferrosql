@@ -1047,7 +1047,7 @@ impl Generator {
                         && self.ast.is(node, Kind::Select)
                         && self.flag(node, "limit")
                     {
-                        node = self.ast.subquery(node, None);
+                        node = self.ast.subquery(node, None, false)?;
                     }
                     if !self.flags.set_op_parenthesized_operands
                         && self.ast.is(node, Kind::Subquery)

@@ -4,6 +4,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, Res};
 use crate::ast::{DType, Kind, NodeId, Value};
+use crate::expressions::Name;
 use crate::parsers::{
     ColumnOperatorFn, FunctionFn, Key, LambdaFn, ModifierFn, ParseFn, ParserPort, RangeFn, Table,
     TokenFn,
@@ -301,7 +302,7 @@ fn lambda(token: TokenType) -> Option<LambdaFn> {
                 .first()
                 .map_or("", |&e| p.ast.name(e))
                 .to_owned();
-            let this = p.ast.var(&name);
+            let this = p.ast.var(Name::Str(&name))?;
             let mut expression = p.parse_disjunction()?;
             if expression.is_none() {
                 expression = p.parse_select(SelectArgs::default())?;
@@ -520,7 +521,7 @@ impl Parser {
 
         let columns: Vec<NodeId> = self.ast.find_all(node, &[Kind::Column], true).collect();
         for column in columns {
-            let parts = self.ast.parts(column);
+            let parts = self.ast.parts(column)?;
             let first = parts.first().map_or("", |&part| self.ast.name(part));
             let Some(&(_, typ)) = lambda_types.iter().rev().find(|(name, _)| name == first) else {
                 continue;
@@ -528,7 +529,7 @@ impl Parser {
             let mut replacement = if self.ast.text(column, "table").is_empty() {
                 self.ast.child(column, "this").unwrap_or(column)
             } else {
-                self.ast.to_dot(column, true)
+                self.ast.to_dot(column, true)?
             };
             if let Some(typ) = typ
                 && self.ast.is(typ, Kind::DataType)

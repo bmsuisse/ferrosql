@@ -3,6 +3,7 @@
 use super::{Parser, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
+use crate::expressions::Name;
 use crate::not_ported;
 use crate::tokens::TokenType;
 
@@ -19,7 +20,7 @@ impl Parser {
         };
         if self.ast.is(this, Kind::Column) && self.ast.text(this, "table").is_empty() {
             let name = self.ast.name(this).to_uppercase();
-            this = self.ast.var(&name);
+            this = self.ast.var(Name::Str(&name))?;
         }
         let expression = self.parse_var(true, None, false)?;
         self.expression(
@@ -401,7 +402,7 @@ impl Parser {
             if let Some(column) = argument
                 && self.ast.is(column, Kind::Column)
             {
-                argument = Some(self.ast.to_dot(column, true));
+                argument = Some(self.ast.to_dot(column, true)?);
             }
             return self
                 .expression(
@@ -418,10 +419,10 @@ impl Parser {
             return Ok(None);
         }
 
-        if self.ast.parts(column).len() == 1 && self.match_(TokenType::EQ) {
+        if self.ast.parts(column)?.len() == 1 && self.match_(TokenType::EQ) {
             let param = self.ast.name(column).to_owned();
             let value = self.parse_primary()?;
-            let param = self.ast.var(&param);
+            let param = self.ast.var(Name::Str(&param))?;
             return self
                 .expression(
                     Kind::EQ,
@@ -430,7 +431,7 @@ impl Parser {
                 .map(Some);
         }
 
-        let column = self.ast.to_dot(column, true);
+        let column = self.ast.to_dot(column, true)?;
         let kind = self.parse_types(false, false, false, false)?;
         self.expression(
             Kind::ColumnDef,

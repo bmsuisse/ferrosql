@@ -4,6 +4,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
+use crate::expressions::Name;
 use crate::not_ported;
 
 hooks! { expr;
@@ -685,12 +686,12 @@ impl Generator {
             mapping = self.dialect.date_part_mapping;
         }
         // py: dialects/dialect.py::map_date_part
-        if self.ast.is(part, Kind::Column) && self.ast.parts(part).len() != 1 {
+        if self.ast.is(part, Kind::Column) && self.ast.parts(part)?.len() != 1 {
             return Ok(part);
         }
         Ok(match lookup(mapping).filter(|mapped| !mapped.is_empty()) {
             Some(mapped) if self.ast.is_string(part) => self.ast.string(mapped),
-            Some(mapped) => self.ast.var(mapped),
+            Some(mapped) => self.ast.var(Name::Str(mapped))?,
             None => part,
         })
     }

@@ -4,6 +4,7 @@ use super::statement::SelectArgs;
 use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
+use crate::expressions::Name;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -770,7 +771,7 @@ impl Parser {
 
         // Bubble up comments from identifier parts to the Table
         let mut comments = Vec::new();
-        for part in self.ast.parts(table) {
+        for part in self.ast.parts(table)? {
             comments.extend(self.ast.pop_comments(part));
         }
         if !comments.is_empty() {
@@ -1184,7 +1185,7 @@ impl Parser {
             let tokens = self.flags.unnest_offset_alias_tokens;
             let name = match self.parse_id_var(false, Some(tokens))? {
                 Some(name) => name,
-                None => self.ast.to_identifier("offset", None),
+                None => self.ast.identifier("offset", None),
             };
             offset = name.into();
         }
@@ -1235,7 +1236,7 @@ impl Parser {
             let expressions = self.parse_csv(|parser| {
                 if parser.dialect.supports_values_default && parser.match_(TokenType::DEFAULT) {
                     let name = parser.prev_upper();
-                    return Ok(Some(parser.ast.var(&name)));
+                    return Ok(Some(parser.ast.var(Name::Str(&name))?));
                 }
                 parser.parse_expression()
             })?;
@@ -1321,7 +1322,7 @@ impl Parser {
         if method.is_none()
             && let Some(name) = flags.default_sampling_method
         {
-            method = Some(self.ast.var(name));
+            method = Some(self.ast.var(Name::Str(name))?);
         }
 
         self.expression(
@@ -1634,7 +1635,7 @@ impl Parser {
             && !self.peek(TokenType::COMMA)
         {
             let comments = self.ast[column].comments.clone();
-            let all = self.ast.var("ALL");
+            let all = self.ast.var(Name::Str("ALL"))?;
             let all = self.finish_at(all, &token, comments)?;
             self.ast.set(ordered, "this", all);
         }
@@ -1689,7 +1690,7 @@ impl Parser {
                     expression = self.parse_number()?;
                 }
             } else if self.dialect.supports_limit_all && self.match_(TokenType::ALL) {
-                expression = Some(self.ast.var("ALL"));
+                expression = Some(self.ast.var(Name::Str("ALL"))?);
             } else {
                 // Parsing LIMIT x% as a modulo operator would be ambiguous here
                 expression = self.parse_term(false)?;

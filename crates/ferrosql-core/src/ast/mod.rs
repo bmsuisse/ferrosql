@@ -206,6 +206,11 @@ impl<K: Borrow<str>> Dict<K> {
         }
     }
 
+    /// The entries with the stored keys, which [`Ast::set`] takes back.
+    pub fn entries(&self) -> &[(K, Value)] {
+        &self.0
+    }
+
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, &Value)> + ExactSizeIterator {
         self.0.iter().map(|(key, value)| (key.borrow(), value))
     }
@@ -224,6 +229,8 @@ pub struct Node {
     /// `_type`: the inferred DataType, a detached node. Read it through [`Ast::type_of`].
     pub dtype: Option<NodeId>,
     pub meta: Meta,
+    /// `_meta` is `{}` rather than `None`; only `dump` can tell them apart.
+    pub empty_meta: bool,
     hash: Cell<Option<u64>>,
 }
 

@@ -4,6 +4,7 @@ use super::statement::SelectArgs;
 use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
+use crate::expressions::Name;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -179,7 +180,7 @@ impl Parser {
             self.retreat(index);
             return Ok(None);
         }
-        Ok(Some(self.ast.var(&option)))
+        Ok(Some(self.ast.var(Name::Str(&option))?))
     }
 
     /// `TABLE[token_type](self, token)` for the parsers which take the token.
@@ -548,13 +549,22 @@ impl Parser {
                 && self.ast.is_any(node, &[Kind::Func, Kind::Window])
             {
                 let copy = self.ast.copy(target);
+                let mut failed = None;
                 this = self
                     .ast
-                    .transform(copy, |ast, node| match ast.is(node, Kind::Column) {
-                        true => ast.to_dot(node, false).into(),
-                        false => node.into(),
+                    .transform(copy, |ast, node| {
+                        if ast.is(node, Kind::Column) {
+                            match ast.to_dot(node, false) {
+                                Ok(dot) => return dot.into(),
+                                Err(error) => failed = Some(error),
+                            }
+                        }
+                        node.into()
                     })
                     .as_node();
+                if let Some(error) = failed {
+                    return Err(error.into());
+                }
             }
 
             if has_op {
@@ -722,7 +732,7 @@ impl Parser {
             return None;
         }
         let token = self.prev().clone();
-        let output = self.ast.to_identifier(&token.text, Some(true));
+        let output = self.ast.identifier(&token.text, Some(true));
         self.update_positions(output, &token);
         Some(output)
     }

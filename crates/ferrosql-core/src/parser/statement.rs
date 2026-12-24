@@ -3,6 +3,7 @@
 use super::query::TableArgs;
 use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
+use crate::expressions::Name;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
 
@@ -281,7 +282,7 @@ impl Parser {
             let flags = self.flags;
             while self.has_curr() && self.match_texts(flags.operation_modifiers) {
                 let name = self.prev_upper();
-                operation_modifiers.push(self.ast.var(&name));
+                operation_modifiers.push(self.ast.var(Name::Str(&name))?);
             }
 
             let limit = self.parse_limit(None, true, false)?;
@@ -580,7 +581,7 @@ impl Parser {
         // Both `alias_` and `from_` copy
         let mut source = self.ast.copy(values);
         if self.ast.alias(values).is_empty() {
-            let name = self.ast.to_identifier("_values", None);
+            let name = self.ast.identifier("_values", None);
             let alias = self.ast.create(Kind::TableAlias, [("this", name.into())]);
             self.ast.set(source, "alias", alias);
             source = self.ast.copy(source);
@@ -787,7 +788,7 @@ impl Parser {
                 && let Some(left) = self.ast.child(setop, "this")
                 && self.ast.is_any(left, &[Kind::Union, Kind::Except])
             {
-                let subquery = self.ast.subquery(left, None);
+                let subquery = self.ast.subquery(left, None, false)?;
                 self.ast.set(setop, "this", subquery);
             } else if !is_intersect && intersect_binds_tighter {
                 let start = self.ast.child(setop, "expression");
@@ -799,7 +800,7 @@ impl Parser {
                 if operand != start
                     && let Some(operand) = operand
                 {
-                    let subquery = self.ast.subquery(operand, None);
+                    let subquery = self.ast.subquery(operand, None, false)?;
                     self.ast.set(setop, "expression", subquery);
                 }
             }

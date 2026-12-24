@@ -4,6 +4,7 @@ use super::statement::SelectArgs;
 use super::{Parser, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, IsPredicatePrecedence};
+use crate::expressions::Name;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -219,14 +220,20 @@ impl Parser {
         if this.is_none() && token_get(flags.assignment, self.next_type()).is_some() {
             // This allows us to parse <non-identifier token> := <expr>
             let name = self.advance_any(true).then(|| self.prev_text());
-            this = Some(self.ast.column(name.as_deref().unwrap_or("")));
+            this = Some(self.ast.column(
+                Name::Str(name.as_deref().unwrap_or("")),
+                [None; 3],
+                &[],
+                None,
+                true,
+            )?);
         }
 
         while let Some(kind) = token_get(flags.assignment, self.curr_type()) {
             self.advance();
             if let Some(column) = this
                 && self.ast.is(column, Kind::Column)
-                && self.ast.parts(column).len() == 1
+                && self.ast.parts(column)?.len() == 1
             {
                 this = self.ast.child(column, "this");
             }
@@ -617,7 +624,9 @@ impl Parser {
             result = match expressions[..] {
                 [query] if self.ast.is(query, Kind::Query) => {
                     let query = self.parse_query_modifiers(Some(query))?;
-                    let subquery = query.map(|query| self.ast.subquery(query, None));
+                    let subquery = query
+                        .map(|query| self.ast.subquery(query, None, false))
+                        .transpose()?;
                     self.expression(
                         Kind::In,
                         [("this", this.into()), ("query", subquery.into())],
@@ -899,19 +908,19 @@ impl Parser {
             if let Some(collate) = this
                 && self.ast.is(collate, Kind::Collate)
             {
-                self.normalize_collate(collate);
+                self.normalize_collate(collate)?;
             }
         }
         Ok(this)
     }
 
     // py: parser.py::Parser._normalize_collate
-    fn normalize_collate(&mut self, collate: NodeId) {
+    fn normalize_collate(&mut self, collate: NodeId) -> Res<()> {
         let Some(column) = self.ast.child(collate, "expression") else {
-            return;
+            return Ok(());
         };
         if self.ast.is(column, Kind::Column)
-            && self.ast.parts(column).len() == 1
+            && self.ast.parts(column)?.len() == 1
             && let Some(identifier) = self.ast.child(column, "this")
             && self.ast.is(identifier, Kind::Identifier)
         {
@@ -919,10 +928,11 @@ impl Parser {
                 identifier
             } else {
                 let name = self.ast.name(identifier).to_owned();
-                self.ast.var(&name)
+                self.ast.var(Name::Str(&name))?
             };
             self.ast.set(collate, "expression", replacement);
         }
+        Ok(())
     }
 
     // py: parser.py::Parser._parse_factor_operand

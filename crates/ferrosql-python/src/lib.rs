@@ -1,5 +1,6 @@
 //! Python module `ferrosql`. The goal is sqlglot's API; today it offers parsing and printing SQL.
 
+mod anonymize;
 mod ported;
 
 use std::panic::catch_unwind;
@@ -167,6 +168,9 @@ mod ferrosql {
 
     #[pymodule_export]
     use super::{ErrorLevel, ParseError, SqlglotError, TokenError, UnsupportedError};
+
+    #[pymodule_export]
+    use super::anonymize::{_anonymize, _anonymize_tokens, _render};
 
     #[pymodule_export]
     use super::ported::{Tokenizer, format_time, highlight_sql, subsecond_precision};
