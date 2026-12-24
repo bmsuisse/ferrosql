@@ -10,6 +10,7 @@ use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { expr;
+    negate_range => negate_range_base(this: Option<NodeId>) -> Res;
     parse_expression => parse_expression_base() -> Res;
     parse_alias => parse_alias_base(this: Option<NodeId>, explicit: bool) -> Res;
     parse_assignment => parse_assignment_base() -> Res;
@@ -503,7 +504,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._negate_range
-    fn negate_range(&mut self, this: Option<NodeId>) -> Res {
+    pub fn negate_range_base(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_negate_range");
         let Some(node) = this else {
             return Ok(this);

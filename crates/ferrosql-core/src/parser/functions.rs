@@ -13,6 +13,8 @@ use crate::parsers::{FunctionFn, Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { functions;
+    build_cast => build_cast_base(strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId>;
+    parse_substring => parse_substring_base() -> Res;
     parse_function => parse_function_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_call => parse_function_call_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_args => parse_function_args_base(alias: bool) -> Res<Vec<NodeId>>;
@@ -685,7 +687,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser.build_cast
-    pub fn build_cast(
+    pub fn build_cast_base(
         &mut self,
         strict: bool,
         mut args: Vec<(&'static str, Value)>,

@@ -953,7 +953,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_substring
-    fn parse_substring(&mut self) -> Res {
+    pub fn parse_substring_base(&mut self) -> Res {
         self.reach("_parse_substring");
         let mut args = self.parse_csv(|parser| parser.parse_bitwise())?;
 

@@ -10,6 +10,7 @@ use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { primary;
+    parse_bracket_key_value => parse_bracket_key_value_base(is_map: bool, is_subscript: bool) -> Res;
     parse_primary => parse_primary_base() -> Res;
     parse_paren => parse_paren_base() -> Res;
     parse_field => parse_field_base(any_token: bool, tokens: Option<TokenSet>, anonymous_func: bool) -> Res;
@@ -972,7 +973,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_bracket_key_value
-    pub fn parse_bracket_key_value(&mut self, _is_map: bool, _is_subscript: bool) -> Res {
+    pub fn parse_bracket_key_value_base(&mut self, _is_map: bool, _is_subscript: bool) -> Res {
         self.reach("_parse_bracket_key_value");
         let this = self.parse_disjunction()?;
         let this = self.parse_alias(this, true)?;
