@@ -1,6 +1,7 @@
 //! `serde`, `jsonpath`, `diff` and `helper` of `ferrosql-core`: Python values in and out.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Handle, Meta, NodeId, Value};
 use ferrosql_core::diff::{DiffError, DiffOptions, Edit, diff};
@@ -323,6 +324,36 @@ fn is_iso_date(text: &str) -> bool {
 #[pyfunction]
 fn is_iso_datetime(text: &str) -> bool {
     helper::is_iso_datetime(text)
+}
+
+/// The Python wrappers over the functions of `ferrosql.expressions`, one file per owner.
+/// `modules.py` goes first: it defines the `_module` the others add their modules with.
+const WRAPPERS: [(&str, &str); 5] = [
+    ("modules", include_str!("modules.py")),
+    ("optimizer", include_str!("optimizer.py")),
+    ("executor", include_str!("executor.py")),
+    ("lineage", include_str!("lineage.py")),
+    ("transforms", include_str!("transforms.py")),
+];
+
+pub(super) fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = parent.py();
+    let modules = py.import("sys")?.getattr("modules")?;
+    let mut define: Option<Bound<'_, PyAny>> = None;
+    for (name, code) in WRAPPERS {
+        let full = format!("ferrosql._wrappers_{name}");
+        let wrappers = PyModule::new(py, &full)?;
+        wrappers.add("_parent", parent)?;
+        if let Some(define) = &define {
+            wrappers.add("_module", define)?;
+        }
+        modules.set_item(&full, &wrappers)?;
+        py.run(&CString::new(code)?, Some(&wrappers.dict()), None)?;
+        if define.is_none() {
+            define = Some(wrappers.getattr("_module")?);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

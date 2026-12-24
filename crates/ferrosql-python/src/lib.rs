@@ -4,7 +4,8 @@ mod anonymize;
 mod api;
 mod errors;
 mod expressions;
-mod ported;
+mod time;
+mod tokens;
 
 use pyo3::prelude::*;
 
@@ -21,12 +22,15 @@ mod ferrosql {
     use super::errors::highlight_sql;
 
     #[pymodule_export]
-    use super::ported::{Tokenizer, format_time, subsecond_precision};
+    use super::time::{format_time, subsecond_precision};
+
+    #[pymodule_export]
+    use super::tokens::Tokenizer;
 
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
         super::expressions::install(m)?;
         super::api::register(m)?;
-        m.add("TokenType", super::ported::token_types(m.py())?)
+        m.add("TokenType", super::tokens::token_types(m.py())?)
     }
 }

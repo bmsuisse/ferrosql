@@ -1,8 +1,5 @@
-//! Python names for the parts of sqlglot that `ferrosql-core` ports: tokenizer, time and error text.
+//! `Tokenizer`, `Token` and `TokenType` of `ferrosql-core`.
 
-use std::collections::HashMap;
-
-use ferrosql_core::time;
 use ferrosql_core::tokenizer_core::{TokenizerCore, cached};
 use ferrosql_core::tokens;
 use pyo3::prelude::*;
@@ -10,18 +7,6 @@ use pyo3::types::{PyDict, PyList};
 
 use crate::api::resolve;
 use crate::errors::{TokenError, to_py};
-
-// py: sqlglot/time.py::format_time
-#[pyfunction]
-pub fn format_time(string: &str, mapping: HashMap<String, String>) -> Option<String> {
-    time::format_time(string, &mapping, None)
-}
-
-// py: sqlglot/time.py::subsecond_precision
-#[pyfunction]
-pub fn subsecond_precision(timestamp_literal: &str) -> u8 {
-    time::subsecond_precision(timestamp_literal)
-}
 
 #[pyclass(frozen, eq, hash)]
 #[derive(PartialEq, Hash)]

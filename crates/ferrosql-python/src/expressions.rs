@@ -29,12 +29,18 @@ use crate::api::{emit_logs, generator_options, resolve};
 
 #[path = "builders.rs"]
 mod builders;
+#[path = "executor.rs"]
+mod executor;
+#[path = "lineage.rs"]
+mod lineage;
 #[path = "modules.rs"]
 mod modules;
 #[path = "optimizer.rs"]
 mod optimizer;
 #[path = "overrides.rs"]
 pub mod overrides;
+#[path = "transforms.rs"]
+mod transforms;
 use crate::errors::to_py;
 
 /// The Python classes and objects of nodes. Never locked while Python code runs.
@@ -1378,6 +1384,9 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<overrides::PyGenerator>()?;
     modules::register(&module)?;
     optimizer::register(&module)?;
+    executor::register(&module)?;
+    lineage::register(&module)?;
+    transforms::register(&module)?;
 
     let marker = py.import("builtins")?.getattr("object")?.call0()?;
     module.add("_LIST", &marker)?;
@@ -1406,10 +1415,5 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     modules.set_item("ferrosql.expressions", &module)?;
     parent.add("expressions", module)?;
 
-    // `ferrosql.serde`, `schema`, `optimizer` and the like, which wrap the functions above
-    let wrappers = PyModule::new(py, "ferrosql.modules")?;
-    wrappers.add("_parent", parent)?;
-    modules.set_item("ferrosql.modules", &wrappers)?;
-    let code = CString::new(include_str!("modules.py"))?;
-    py.run(&code, Some(&wrappers.dict()), None)
+    modules::install(parent)
 }

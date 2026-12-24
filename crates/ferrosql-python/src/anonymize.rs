@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
 use crate::api::resolve;
-use crate::ported::Token as PyToken;
+use crate::tokens::Token as PyToken;
 
 /// `(token_type name, text, line, col, start, end, comments)`
 type Row = (String, String, usize, usize, usize, usize, Vec<String>);
