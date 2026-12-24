@@ -546,13 +546,17 @@ fn str_to_datetime_sql(g: &mut Generator, id: NodeId, dtype: &str) -> Sql {
     let this = g.sql_key(id, "this")?;
     if g.ast.get(id, "safe").truthy() {
         let format = g.sql_key(id, "format")?;
-        let mapping = g
-            .dialect
-            .format_mapping
+        let mapping = match g.dialect.inverse_format_mapping {
+            [] => g.dialect.inverse_time_mapping,
+            mapping => mapping,
+        };
+        let mapping = mapping
             .iter()
-            .map(|&(from, to)| (to.to_owned(), from.to_owned()))
+            .map(|&(from, to)| (from.to_owned(), to.to_owned()))
             .collect();
-        let format = crate::time::format_time(&format, &mapping, None).unwrap_or_default();
+        // Python formats a missing format as "None"
+        let format = crate::time::format_time(&format, &mapping, None)
+            .unwrap_or_else(|| "None".to_owned());
         return Ok(format!("SAFE_CAST({this} AS {dtype} FORMAT {format})"));
     }
     let format = helpers::generator_format_time(g, id)?;
