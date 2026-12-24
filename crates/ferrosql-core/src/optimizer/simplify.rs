@@ -1536,7 +1536,7 @@ impl<'a> Simplifier<'a> {
         let mut arr: Vec<(String, NodeId)> = Vec::new();
         let mut positions = BTreeMap::new();
         for &e in &flattened {
-            let sql = generate(ast, e)?;
+            let sql = generate(ast, e, false)?;
             match positions.get(&sql) {
                 Some(&at) if kind != Kind::Xor => {
                     let entry: &mut (String, NodeId) = &mut arr[at];
@@ -2273,7 +2273,7 @@ impl<'a> Simplifier<'a> {
         if (l_column && !r_column) || (r_const && !l_const) || ast.is(r, Kind::SubqueryPredicate) {
             return Ok(expression);
         }
-        if (r_column && !l_column) || (l_const && !r_const) || generate(ast, l)? > generate(ast, r)?
+        if (r_column && !l_column) || (l_const && !r_const) || generate(ast, l, false)? > generate(ast, r, false)?
         {
             let args = [("this", r.into()), ("expression", l.into())];
             let new = ast.create(inverse_comparison(ast[expression].kind), args);
@@ -2400,13 +2400,19 @@ enum Item<'a> {
 /// A minimal SQL generator for sortable and unique strings, `gen` in sqlglot.
 // py: optimizer/simplify.py::gen
 // py: optimizer/simplify.py::Gen.gen
-pub fn generate(ast: &Ast, expression: NodeId) -> Result<String, SqlglotError> {
+pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String, SqlglotError> {
     let mut stack = vec![Item::Node(expression)];
     let mut sql = String::new();
     while let Some(item) = stack.pop() {
         match item {
             Item::Text(text) => sql.push_str(&text),
-            Item::Node(node) => gen_node(ast, node, &mut stack)?,
+            Item::Node(node) => {
+                let found = &ast[node].comments;
+                if comments && !found.is_empty() {
+                    stack.push(Item::Text(format!(" /*{}*/", found.join(",")).into()));
+                }
+                gen_node(ast, node, &mut stack)?;
+            }
             Item::Value(value) => match value {
                 Value::None => {}
                 Value::Node(node) => stack.push(Item::Node(*node)),

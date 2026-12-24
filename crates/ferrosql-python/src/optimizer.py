@@ -99,9 +99,7 @@ def flatten(expression):
 
 
 def gen(expression, comments=False):
-    if comments:
-        raise NotImplementedError("gen(comments=True)")
-    return exp._gen(expression)
+    return exp._gen(expression, comments)
 
 
 def _name(value, dialect):

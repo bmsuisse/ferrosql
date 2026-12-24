@@ -949,9 +949,9 @@ fn _flatten<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
 }
 
 #[pyfunction]
-fn _gen(expression: &Object<'_>) -> PyResult<String> {
+fn _gen(expression: &Object<'_>, comments: bool) -> PyResult<String> {
     let py = expression.py();
-    super::read(node(expression)?, generate)?.map_err(|error| to_py(py, &error))
+    super::read(node(expression)?, |ast, id| generate(ast, id, comments))?.map_err(|error| to_py(py, &error))
 }
 
 #[pyfunction]
