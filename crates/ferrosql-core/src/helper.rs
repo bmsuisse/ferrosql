@@ -43,7 +43,7 @@ impl fmt::Display for HelperError {
             }
             Self::EmptySeparator => f.write_str("empty separator"),
             Self::InvalidUnicodeEscape => f.write_str("Invalid Unicode escape"),
-            Self::CodePointOutOfRange(cp) => write!(f, "chr() arg not in range: {cp:#x}"),
+            Self::CodePointOutOfRange(_) => f.write_str("chr() arg not in range(0x110000)"),
             Self::InvalidUtf16 => f.write_str("illegal UTF-16 surrogate"),
             Self::CycleError => f.write_str("Cycle error"),
             Self::IntegerTooLarge => f.write_str("integer does not fit in i128"),

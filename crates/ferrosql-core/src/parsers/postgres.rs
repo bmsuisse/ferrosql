@@ -113,8 +113,9 @@ fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::DAT => Some(|p, this| {
             let target = p.parse_bitwise()?;
-            let expressions: Vec<NodeId> = this.into_iter().collect();
-            let args = [("this", target.into()), ("expressions", expressions.into())];
+            // `[this]` even without a left operand: the list `[None]` passes validation
+            let expressions = Value::List(vec![this.into()]);
+            let args = [("this", target.into()), ("expressions", expressions)];
             p.expression(Kind::MatchAgainst, args).map(Some)
         }),
         _ => None,

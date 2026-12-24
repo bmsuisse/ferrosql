@@ -1010,8 +1010,8 @@ fn bracket(g: &mut Generator, id: NodeId) -> Sql {
 fn matchagainst(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut parts = Vec::new();
-    for node in g.nodes(id, "expressions") {
-        parts.push(format!("{} @@ {this}", g.sql(node)?));
+    for node in g.ast.get(id, "expressions").items().to_vec() {
+        parts.push(format!("{} @@ {this}", g.sql_value(&node)?));
     }
     let sql = parts.join(" OR ");
     Ok(match parts.len() > 1 {

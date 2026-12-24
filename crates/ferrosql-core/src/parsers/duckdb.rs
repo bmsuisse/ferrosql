@@ -63,7 +63,8 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::NoParenFunction, Key::Str("MAP")) => parse_map,
         (Table::NoParenFunction, Key::Str("@")) => |p| {
             let this = p.parse_bitwise()?;
-            p.expression(Kind::Abs, [("this", this.into())]).map(Some)
+            // Built without `self.expression`, so a missing operand is not reported
+            Ok(Some(p.ast.create(Kind::Abs, [("this", this.into())])))
         },
         (Table::FunctionParser, Key::Str(name)) => function_parser(name)?,
         _ => return None,

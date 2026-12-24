@@ -273,7 +273,9 @@ impl Generator {
         let delta = base.unwrap_or(self.dialect.index_offset) - own;
         let positional = !self.ast.get(id, "offset").is_none();
         let this = self.ast.child(id, "this");
-        self.apply_index_offset(this, items, delta, positional)
+        // The generator names no dialect, so the index is typed as the base dialect types it
+        let types = Dialect::get_or_raise("")?;
+        self.apply_index_offset(this, items, delta, positional, types)
     }
 
     // py: expressions/builders.py::apply_index_offset
@@ -283,6 +285,7 @@ impl Generator {
         items: Vec<NodeId>,
         offset: i64,
         positional: bool,
+        dialect: Dialect,
     ) -> Result<Vec<NodeId>, SqlglotError> {
         let &[item] = &items[..] else {
             return Ok(items);
@@ -305,7 +308,7 @@ impl Generator {
             }
         } else {
             if self.ast.type_of(index).is_none() && !self.ast.is_int(index) {
-                let mut schema = MappingSchema::empty(self.dialect.clone())?;
+                let mut schema = MappingSchema::empty(dialect)?;
                 annotate_types(&mut self.ast, index, &mut schema, false)?;
             }
             if !self.shifts_index(this, index)? {
