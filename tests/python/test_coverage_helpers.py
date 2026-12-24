@@ -194,7 +194,38 @@ gen(lambda: e.select(e.Concat(expressions=[])), "redshift"), gen(lambda: e.selec
 """
 
 
+ISO_AND_SETTINGS = """
+import random
+r = random.Random(0)
+heads = ("2024", "0001", "9999", "0000")
+dates = ["-01-02", "0102", "-W01-1", "W011", "-W01", "W01", "-W53-7", "W537", "-13-01", "-02-30", "-W011", "-W0110", "W0111", "W01111", "-W01-11"]
+times = ["", "T10", "T10:11", "T10:11:12", "T101112", "T1011", " 10:11:12.5", "T10:11:12,123456789", "T10:11:12.1234567x", "T101112123", "T10:11:12:123"]
+zones = ["", "Z", "+01", "+01:00", "-0100", "+010000", "+01:00:00", "+01:00:00.5", "+0100005", "+01:00:00:5", "+24:00", "+01x", "+0100x", "+01:0000", "Z0", "+", "+01\\x00", "+01.5"]
+texts = [h + d + t + z for h in heads[:1] for d in dates for t in times for z in zones]
+texts += [h + d for h in heads for d in dates]
+texts += ["".join(r.choice("0123456789-W:T.,+Z é\\x00") for _ in range(r.randint(6, 24))) for _ in range(4000)]
+texts += [(lambda s, i: s[:i] + r.choice("0123456789-W:T.,+Z é\\x00") + s[i + r.randint(0, 1):])(r.choice(texts[:2000]), r.randint(0, 20)) for _ in range(6000)]
+"".join("01"[helper.is_iso_datetime(s)] for s in texts)
+"".join("01"[helper.is_iso_date(s)] for s in texts)
+def message(f):
+    try:
+        return str(f())
+    except Exception as error:
+        return "raised " + str(error)
+[message(lambda: type(sg.Dialect.get_or_raise(s)).__name__) for s in ("tsq", "postgre", "spark3", "bigquer", "duck", "presot", "sql", "x" * 250, "mysql, normalisation_strategy=x", "snowflake, versio=1")]
+settings = ("mysql, normalization_strategy=a=b", "mysql, normalization_strategy=a, normalization_strategy=case_sensitive", "databricks, variant_extract_is_json_extract=a=b", "databricks, variant_extract_is_json_extract=abc", "databricks, variant_extract_is_json_extract=false", "databricks")
+[err(lambda: sg.Dialect.get_or_raise(s).settings) for s in settings]
+[err(lambda: p("SELECT c:a.b, CAST(c:d AS STRING)", read=s).sql(s)) for s in settings if s.startswith("databricks")]
+[message(lambda: sg.parse_one("SELECT (", into=k)) for k in ([e.Select, e.From], (e.Select, e.From))]
+[err(lambda: sg.parse_one(s).sql()) for s in ("", ";", "SELECT 1; SELECT 2")]
+"""
+
+
 class TestHelpers(Differences, unittest.TestCase):
+    def test_iso_dates_and_settings(self):
+        Cases.check_all(self, ISO_AND_SETTINGS)
+
+
     def test_generator_edges(self):
         Cases.check_all(self, GENERATOR_EDGES)
 

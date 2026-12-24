@@ -827,8 +827,8 @@ fn parse_time(t: &[u8]) -> Option<IsoTime> {
         p += 2;
         let c = t.get(p).copied();
         p += 1;
-        // A fraction follows seconds only.
-        if i == 2 && matches!(c, Some(b'.' | b',')) {
+        // 3.11 to 3.13 take a fraction after the hour or the minute as well.
+        if matches!(c, Some(b'.' | b',')) {
             frac = Some(p);
             break;
         }
