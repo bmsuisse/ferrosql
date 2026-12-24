@@ -17,6 +17,7 @@ hooks! { query;
     lateral_op => lateral_op_base(id: NodeId) -> Sql;
     offset_limit_modifiers => offset_limit_modifiers_base(id: NodeId, fetch: bool, limit: Option<NodeId>) -> Result<[String; 2], SqlglotError>;
     after_limit_modifiers => after_limit_modifiers_base(id: NodeId) -> Result<Vec<String>, SqlglotError>;
+    refresh_options => refresh_options_base(id: NodeId) -> Sql;
     locate_properties => locate_properties_base(id: NodeId) -> Result<Vec<(crate::dialects::PropertiesLocation, NodeId)>, SqlglotError>;
 }
 
@@ -147,6 +148,11 @@ impl Generator {
 
     // py: generator.py::Generator.table_sql
     pub fn table_sql(&mut self, id: NodeId) -> Sql {
+        self.table_sql_sep(id, " AS ")
+    }
+
+    /// `table_sql(expression, sep=sep)`.
+    pub(crate) fn table_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("table_sql");
         let mut table = self.table_parts(id)?;
         let only = if self.flag(id, "only") { "ONLY " } else { "" };
@@ -155,7 +161,7 @@ impl Generator {
         let alias = self.sql_key(id, "alias")?;
         let mut alias = match alias.is_empty() {
             true => alias,
-            false => format!(" AS {alias}"),
+            false => format!("{sep}{alias}"),
         };
         let sample = self.sql_key(id, "sample")?;
         let (mut pre_alias, mut post_alias) = match self.dialect.alias_post_tablesample {

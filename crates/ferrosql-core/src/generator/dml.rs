@@ -422,4 +422,35 @@ impl Generator {
         };
         Ok(format!("{keyword}{tag} {expressions}"))
     }
+
+    // py: generator.py::Generator.refresh_sql
+    pub fn refresh_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("refresh_sql");
+        let this = self.sql_key(id, "this")?;
+        let literal = self
+            .ast
+            .child(id, "this")
+            .is_some_and(|this| self.ast.is(this, Kind::Literal));
+        let kind = match literal {
+            true => String::new(),
+            false => format!("{} ", self.ast.text(id, "kind")),
+        };
+        let options = self.refresh_options(id)?;
+        Ok(format!("REFRESH {kind}{this}{options}"))
+    }
+
+    // py: generator.py::Generator.refresh_options
+    pub(crate) fn refresh_options_base(&mut self, id: NodeId) -> Sql {
+        self.reach("refresh_options");
+        let args = [
+            "partition_start",
+            "partition_end",
+            "force",
+            "mode",
+            "method",
+            "partitions",
+        ];
+        crate::dialects::helpers::unsupported_args(self, id, &args)?;
+        Ok(String::new())
+    }
 }

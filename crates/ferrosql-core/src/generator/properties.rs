@@ -214,6 +214,8 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::DictRange => Generator::dictrange_sql,
         Kind::DictSubProperty => Generator::dictsubproperty_sql,
         Kind::DuplicateKeyProperty => Generator::duplicatekeyproperty_sql,
+        Kind::BuildProperty => |g, id| Ok(format!("BUILD {}", g.sql_key(id, "this")?)),
+        Kind::RefreshTriggerProperty => Generator::refreshtriggerproperty_sql,
         Kind::DistributedByProperty => Generator::distributedbyproperty_sql,
         Kind::ClusteredByProperty => Generator::clusteredbyproperty_sql,
         Kind::InputOutputFormat => Generator::inputoutputformat_sql,
@@ -718,6 +720,25 @@ impl Generator {
         self.reach("dictsubproperty_sql");
         let this = self.sql_key(id, "this")?;
         Ok(format!("{this} {}", self.sql_key(id, "value")?))
+    }
+
+    // py: generator.py::Generator.refreshtriggerproperty_sql
+    pub fn refreshtriggerproperty_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("refreshtriggerproperty_sql");
+        let method = self.sql_key(id, "method")?;
+        let kind = self.sql_key(id, "kind")?;
+        if self.ast.get(id, "kind") == &Value::None {
+            return Ok(format!("REFRESH {method}"));
+        }
+        let mut every = self.sql_key(id, "every")?;
+        if !every.is_empty() {
+            every = format!(" EVERY {every} {}", self.sql_key(id, "unit")?);
+        }
+        let mut starts = self.sql_key(id, "starts")?;
+        if !starts.is_empty() {
+            starts = format!(" STARTS {starts}");
+        }
+        Ok(format!("REFRESH {method} ON {kind}{every}{starts}"))
     }
 
     // py: generator.py::Generator.duplicatekeyproperty_sql
