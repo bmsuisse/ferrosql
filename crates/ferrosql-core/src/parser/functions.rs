@@ -15,6 +15,7 @@ use crate::tokens::TokenType;
 hooks! { functions;
     build_cast => build_cast_base(strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId>;
     parse_substring => parse_substring_base() -> Res;
+    parse_json_object => parse_json_object_base(agg: bool) -> Res;
     parse_function => parse_function_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_call => parse_function_call_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_args => parse_function_args_base(alias: bool) -> Res<Vec<NodeId>>;
@@ -1143,7 +1144,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table_argument
-    fn parse_table_argument(&mut self) -> Res {
+    pub(crate) fn parse_table_argument(&mut self) -> Res {
         self.reach("_parse_table_argument");
         let token = self.match_(TokenType::TABLE).then(|| self.prev().clone());
         let relation = match token {
@@ -1455,7 +1456,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_json_object
-    pub(super) fn parse_json_object(&mut self, agg: bool) -> Res {
+    pub fn parse_json_object_base(&mut self, agg: bool) -> Res {
         self.reach("_parse_json_object");
         let expressions = match self.parse_star()? {
             Some(star) => vec![star],

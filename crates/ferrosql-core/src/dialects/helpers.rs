@@ -2035,7 +2035,7 @@ pub fn build_formatted_time(
 
 /// `Dialect.format_time` of an expression or string literal.
 // py: dialects/dialect.py::Dialect.format_time
-fn target_format_time(ast: &mut Ast, format: NodeId, target: &Dialect) -> NodeId {
+pub(crate) fn target_format_time(ast: &mut Ast, format: NodeId, target: &Dialect) -> NodeId {
     if !ast.is_string(format) {
         return format;
     }

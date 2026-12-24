@@ -1179,7 +1179,7 @@ fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
 
 /// The capture groups of `pattern`; `None` for unbalanced parentheses or an open class.
 // py: dialects/dialect.py::regexp_capture_group_count
-fn capture_groups(pattern: &str) -> Option<i32> {
+pub(super) fn capture_groups(pattern: &str) -> Option<i32> {
     let mut chars = pattern.chars().peekable();
     let (mut in_class, mut depth, mut groups) = (false, 0_i32, 0);
     while let Some(c) = chars.next() {

@@ -18,6 +18,8 @@ hooks! { query;
     parse_join => parse_join_base(skip_join_token: bool, parse_bracket: bool, alias_tokens: Option<TokenSet>) -> Res;
     parse_table_part => parse_table_part_base(schema: bool) -> Res;
     parse_table_parts => parse_table_parts_base(schema: bool, is_db_reference: bool, wildcard: bool) -> Res;
+    parse_table_parts_fast => parse_table_parts_fast_base(allow_keywords: bool) -> Res;
+    pivot_column_value_name => pivot_column_value_name_base(field: NodeId, has_prefix: bool) -> Res<String>;
     parse_table => parse_table_base(args: TableArgs) -> Res;
     parse_table_sample => parse_table_sample_base(as_modifier: bool) -> Res;
     pivot_column_names => pivot_column_names_base(aggregations: &[NodeId]) -> Res<Vec<String>>;
@@ -838,7 +840,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table_parts_fast
-    pub fn parse_table_parts_fast(&mut self, allow_keywords: bool) -> Res {
+    pub fn parse_table_parts_fast_base(&mut self, allow_keywords: bool) -> Res {
         let index = self.index;
         let flags = self.flags;
         let identifier_tokens = if allow_keywords {
@@ -1773,7 +1775,7 @@ impl Parser {
             }
             let mut column = Vec::with_capacity(values.len());
             for value in values {
-                column.push(self.pivot_column_value_name(value)?);
+                column.push(self.pivot_column_value_name(value, prefixed)?);
             }
             all_fields.push(column);
         }
@@ -1821,7 +1823,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._pivot_column_value_name
-    fn pivot_column_value_name(&mut self, field: NodeId) -> Res<String> {
+    pub fn pivot_column_value_name_base(&mut self, field: NodeId, _: bool) -> Res<String> {
         self.reach("_pivot_column_value_name");
         if !self.flags.identify_pivot_strings || self.ast.is(field, Kind::PivotAlias) {
             return Ok(self.ast.alias_or_name(field).to_owned());
