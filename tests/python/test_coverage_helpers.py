@@ -66,10 +66,6 @@ KNOWN_HELPERS = {
     ("is_int", "١"), ("is_float", "١"), ("to_int", "١"), ("to_int", "9" * 50),
     ("merge_ranges", "[(1.5, 2.0), (1.0, 1.6)]"), ("merge_ranges", "[('a', 'c'), ('b', 'd')]"),
 }
-KNOWN_TRANSFORMS = {
-    ("explode_projection_to_unnest", "SELECT EXPLODE(x) AS y, POSEXPLODE(z) AS (p, v) FROM t", ""),
-    ("explode_projection_to_unnest", "SELECT POSEXPLODE(x), EXPLODE(y) FROM t", ""),
-}
 
 
 def helper(package, name, args):
@@ -137,10 +133,7 @@ class TestHelpers(Differences, unittest.TestCase):
                 for read in ("", "hive", "presto"):
                     expected = outcome(transformed, "sqlglot", name, sql, read)
                     got = outcome(transformed, "ferrosql", name, sql, read)
-                    if (name, sql, read) in KNOWN_TRANSFORMS:
-                        self.assertNotEqual(got, expected, (name, sql))
-                    else:
-                        self.check((name, sql, read), expected, got)
+                    self.check((name, sql, read), expected, got)
 
     def test_custom_generator(self):
         for sql in ("SELECT a, 1, 'x'", "SELECT a + b", "SELECT a / b", "SELECT a * b", "SELECT -a", "SELECT a - b"):

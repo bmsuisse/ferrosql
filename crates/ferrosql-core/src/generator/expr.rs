@@ -320,10 +320,12 @@ impl Generator {
             format!("Applying array index offset ({offset})"),
         );
         let adjusted = if self.ast.is_int(index) {
-            let Ok(PyScalar::Int(text)) = self.ast.to_py(index) else {
-                return Err(not_ported("expressions/builders.py::apply_index_offset"));
+            // ponytail: i128, not Python's unbounded int
+            let value = match self.ast.to_py(index) {
+                Ok(PyScalar::Int(text)) => text.parse::<i128>().ok(),
+                _ => None,
             };
-            let Some(value) = text.parse::<i64>().ok().and_then(|v| v.checked_add(offset)) else {
+            let Some(value) = value.and_then(|value| value.checked_add(offset.into())) else {
                 return Err(not_ported("expressions/builders.py::apply_index_offset"));
             };
             self.ast.number(&value.to_string())
@@ -638,7 +640,7 @@ impl Generator {
             let this = self
                 .ast
                 .child(id, "this")
-                .ok_or_else(|| SqlglotError::Value("IS without a value".to_owned()))?;
+                .ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()))?;
             let negated = self.ast.not_(this, true);
             return self.sql(negated);
         }
@@ -1084,28 +1086,33 @@ impl Generator {
     // py: generator.py::Generator.extract_sql
     pub fn extract_sql(&mut self, id: NodeId) -> Sql {
         self.reach("extract_sql");
-        let part = self.extract_date_part(id)?;
-        let this = match self.flags.extract_allows_quotes {
-            true => self.sql(part)?,
-            false if self.ast.is(part, Kind::WeekStart) => {
-                crate::dialects::helpers::weekstart_name(self, part)?.to_owned()
-            }
-            false => {
-                let name = self.ast.name(part);
-                match !name.ends_with('\n') && crate::dialects::is_safe_identifier(name) {
-                    true => name.to_owned(),
-                    false => self.sql(part)?,
+        let this = match self.extract_date_part(id)? {
+            None => String::new(),
+            Some(part) => match self.flags.extract_allows_quotes {
+                true => self.sql(part)?,
+                false if self.ast.is(part, Kind::WeekStart) => {
+                    crate::dialects::helpers::weekstart_name(self, part)?.to_owned()
                 }
-            }
+                false => {
+                    let name = self.ast.name(part);
+                    match !name.ends_with('\n') && crate::dialects::is_safe_identifier(name) {
+                        true => name.to_owned(),
+                        false => self.sql(part)?,
+                    }
+                }
+            },
         };
         let expression = self.sql_key(id, "expression")?;
         Ok(format!("EXTRACT({this} FROM {expression})"))
     }
 
     // py: generator.py::Generator.extract_date_part
-    pub(crate) fn extract_date_part(&mut self, extract: NodeId) -> Result<NodeId, SqlglotError> {
+    pub(crate) fn extract_date_part(
+        &mut self,
+        extract: NodeId,
+    ) -> Result<Option<NodeId>, SqlglotError> {
         let Some(part) = self.ast.child(extract, "this") else {
-            return Err(SqlglotError::Value("EXTRACT without a part".to_owned()));
+            return Ok(None);
         };
         let name = self.ast.name(part).to_uppercase();
         let extract = self.dialect.extract_date_part_mapping.iter();
@@ -1115,13 +1122,13 @@ impl Generator {
         }
         // py: dialects/dialect.py::map_date_part
         if self.ast.is(part, Kind::Column) && self.ast.parts(part)?.len() != 1 {
-            return Ok(part);
+            return Ok(Some(part));
         }
-        Ok(match found.filter(|mapped| !mapped.is_empty()) {
+        Ok(Some(match found.filter(|mapped| !mapped.is_empty()) {
             Some(mapped) if self.ast.is_string(part) => self.ast.string(mapped),
             Some(mapped) => self.ast.var(Name::Str(mapped))?,
             None => part,
-        })
+        }))
     }
 
     // py: generator.py::Generator.window_sql
@@ -2157,7 +2164,11 @@ impl Generator {
             value => Some(value.truthy()),
         };
         let target = self.dialect.least_greatest_ignores_nulls;
-        if source.is_none() || source == target || self.ast.expressions(id).is_empty() {
+        if source.is_none()
+            || target.is_none()
+            || source == target
+            || self.ast.expressions(id).is_empty()
+        {
             return self.function_fallback_sql(id);
         }
         let name = self.function_name(id);
