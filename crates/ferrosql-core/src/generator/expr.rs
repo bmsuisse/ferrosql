@@ -6,6 +6,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
+use crate::optimizer::annotate_types::inferred_type;
 
 hooks! { expr;
     jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
@@ -892,16 +893,10 @@ impl Generator {
         Ok(args)
     }
 
-    /// `_with_inferred_type(e).is_type(ARRAY)` for the nodes whose type needs no annotator.
-    fn is_array_arg(&self, id: NodeId) -> Result<bool, SqlglotError> {
-        if self.ast.is_type(id, &[DType::ARRAY]) || self.ast.is(id, Kind::Array) {
-            return Ok(true);
-        }
-        let plain = [Kind::Column, Kind::Literal, Kind::Cast, Kind::Identifier];
-        if plain.contains(&self.ast[id].kind) {
-            return Ok(false);
-        }
-        Err(not_ported("generator.py::Generator._with_inferred_type"))
+    /// `_with_inferred_type(e).is_type(ARRAY)`.
+    fn is_array_arg(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        inferred_type(&mut self.ast, id, &self.dialect)?;
+        Ok(self.ast.is_type(id, &[DType::ARRAY]))
     }
 
     // py: dialects/dialect.py::concat_to_dpipe_sql

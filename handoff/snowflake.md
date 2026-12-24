@@ -28,10 +28,8 @@ Each ported function carries a `// py:` comment naming its sqlglot source.
   _qualify_unnested_columns, _eliminate_dot_variant_lookup.
 - Not ported: unnest_sql, array_sql of `SELECT AS STRUCT`.
 - Need missing base methods: log_sql with a base, format_sql with `is_fmt`, VALUES as a union,
-  format_time, annotate_types.
+  format_time.
 
 ## Known differences
 - `capture_groups` only counts parentheses: a pattern invalid for another reason (`a**`) counts.
-- Python's TRUNC and TO_CHAR builders annotate types on the tree; `known_type` leaves no `_type`, so
-  those trees differ in that field (SQL is the same).
 - `parse_undrop` raises `NotPorted` where Python falls back to a Command.

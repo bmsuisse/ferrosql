@@ -1129,7 +1129,7 @@ fn trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         fractions_supported: true,
         ..Trunc::default()
     };
-    let trunc = helpers::build_trunc(&mut p.ast, &args, options)?;
+    let trunc = helpers::build_trunc(&mut p.ast, &args, options, &p.dialect)?;
     if p.ast.is(trunc, Kind::DateTrunc) {
         p.ast.set(trunc, "input_type_preserved", true);
     }
