@@ -385,11 +385,8 @@ pub fn arrow_json_extract_sql(g: &mut Generator, id: NodeId, op: Option<&str>) -
         let cast = cast(&mut g.ast, this, DType::JSON)?;
         g.ast.replace(this, cast);
     }
-    let wrapped = [
-        Kind::JSONPathFilter,
-        Kind::JSONPathSlice,
-        Kind::JSONPathUnion,
-    ];
+    // py: dialects/dialect.py::WRAPPED_JSON_PATH_EXPRESSIONS
+    let wrapped = [Kind::Binary, Kind::Predicate, Kind::Not, Kind::Concat];
     if let Some(path) = g.ast.child(id, "expression")
         && g.ast.is_any(path, &wrapped)
     {

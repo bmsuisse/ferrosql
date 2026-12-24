@@ -125,8 +125,8 @@ fn parse_operator_entry(p: &mut Parser, this: Option<NodeId>) -> Res {
     let kind = match operator {
         TokenType::LT_EQ_GT => {
             let args = [
-                ("this", this.into()),
                 ("operator", "<=>".into()),
+                ("this", this.into()),
                 ("expression", rhs.into()),
             ];
             return p.expression(Kind::Operator, args).map(Some);
@@ -330,7 +330,7 @@ fn build_regexp_replace(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() > 3
         && let Some((&last, rest)) = args.split_last()
         && !is_int(p.ast.name(last))
-        && helpers::TEXT_TYPES.contains(&helpers::known_type(&p.ast, last)?)
+        && helpers::TEXT_TYPES.contains(&annotate(p, last)?)
     {
         let node = from_values(p, Kind::RegexpReplace, rest.to_vec());
         p.ast.set(node, "modifiers", last);
@@ -342,6 +342,20 @@ fn build_regexp_replace(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     };
     p.ast.set(replace, "single_replace", true);
     Ok(replace)
+}
+
+/// `annotate_types` as far as `known_type` knows it: it leaves `_type` on the tree.
+fn annotate(p: &mut Parser, node: NodeId) -> Res<DType> {
+    let dtype = helpers::known_type(&p.ast, node)?;
+    if p.ast.type_of(node).is_none() {
+        let mut typed = vec![node];
+        typed.extend(p.ast.child(node, "this"));
+        for node in typed {
+            let data_type = p.ast.data_type(dtype);
+            p.ast[node].dtype = Some(data_type);
+        }
+    }
+    Ok(dtype)
 }
 
 // py: parsers/postgres.py::_build_levenshtein_less_equal

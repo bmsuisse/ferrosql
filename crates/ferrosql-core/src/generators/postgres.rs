@@ -145,7 +145,10 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::ParseJSON => |g, id| cast_of(g, id, DType::JSON),
         Kind::JSONPathKey => helpers::json_path_key_only_name,
         Kind::JSONPathRoot => |_, _| Ok(String::new()),
-        Kind::JSONPathSubscript => |g, id| Ok(g.ast.json_path_part(g.ast.this(id))),
+        Kind::JSONPathSubscript => |g, id| {
+            let part = g.ast.this(id).clone();
+            g.json_path_value(&part)
+        },
         Kind::LastDay => helpers::no_last_day_sql,
         Kind::Left | Kind::Right => left_right,
         Kind::Max => helpers::max_or_greatest,
@@ -738,7 +741,7 @@ pub(super) fn latin1_hex(text: &str) -> Sql {
 // py: generators/postgres.py::PostgresGenerator.hexstring_sql
 fn hexstring(g: &mut Generator, id: NodeId) -> Sql {
     // PostgreSQL's X'...' syntax denotes bits, even when the digits form whole bytes
-    let binary = g.ast.get(id, "literal_type").as_dtype() == Some(DType::BINARY);
+    let binary = !(g.flag(id, "is_character") || g.flag(id, "is_integer") || g.flag(id, "is_bit"));
     if g.dialect.hex_start.is_some_and(|start| !start.is_empty()) && binary {
         let mut digits = g.ast.this(id).as_str().unwrap_or("").to_owned();
         if digits.chars().count() % 2 == 1 {
