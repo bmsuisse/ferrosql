@@ -3,7 +3,7 @@
 use super::query::TableArgs;
 use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
-use crate::dialects::{Entry, ParserClass};
+use crate::dialects::{Entry, ParserClass, ParserFlags};
 use crate::expressions::Name;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -849,11 +849,14 @@ impl Parser {
     }
 }
 
+/// `SET_PARSERS` or `SHOW_PARSERS` of one class.
+type ParserTable = &'static [(&'static str, Option<Entry<ParserClass>>)];
+
 impl Parser {
     // py: parser.py::Parser._find_parser
     pub(crate) fn find_parser(
         &mut self,
-        parsers: &'static [(&'static str, Option<Entry<ParserClass>>)],
+        table: fn(&'static ParserFlags) -> ParserTable,
     ) -> Option<(&'static str, Entry<ParserClass>)> {
         if !self.has_curr() {
             return None;
@@ -865,11 +868,12 @@ impl Parser {
             words.extend(self.curr_upper().split(' ').map(str::to_owned));
             self.advance();
             let mut prefix = false;
-            for &(name, entry) in parsers {
+            let tables = self.class.lineage().iter();
+            for &(name, _) in tables.flat_map(|class| table(class.flags())) {
                 let mut key = name.split(' ');
                 if words.iter().all(|word| key.next() == Some(word.as_str())) {
                     if key.next().is_none() {
-                        return entry.map(|entry| (name, entry));
+                        return self.class.entry(table, name).map(|entry| (name, entry));
                     }
                     prefix = true;
                 }
@@ -907,7 +911,7 @@ impl Parser {
     // py: parser.py::Parser.SET_PARSERS
     fn parse_set_item(&mut self) -> Res {
         self.reach("_parse_set_item");
-        let Some((name, entry)) = self.find_parser(self.flags.set_parsers) else {
+        let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
             return self.parse_set_item_assignment(None);
         };
         if !matches!(entry, Entry::Ported(ParserClass::Root | ParserClass::MySQL)) {

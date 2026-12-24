@@ -206,6 +206,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Cube => Generator::cube_sql,
         Kind::CurrentDate => Generator::currentdate_sql,
         Kind::DPipe => Generator::dpipe_sql,
+        Kind::Set => Generator::set_sql,
+        Kind::SetItem => Generator::setitem_sql,
         Kind::DataType => Generator::datatype_sql,
         Kind::DataTypeParam => Generator::datatypeparam_sql,
         Kind::Distinct => Generator::distinct_sql,

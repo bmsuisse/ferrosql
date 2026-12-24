@@ -386,3 +386,40 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 }
+
+impl Generator {
+    // py: generator.py::Generator.setitem_sql
+    pub fn setitem_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("setitem_sql");
+        let mut kind = self.sql_key(id, "kind")?;
+        if !self.flags.set_assignment_requires_variable_keyword && kind == "VARIABLE" {
+            kind.clear();
+        } else if !kind.is_empty() {
+            kind.push(' ');
+        }
+        let this = self.sql_key(id, "this")?;
+        let expressions = self.expressions(id, Expressions::default())?;
+        let mut collate = self.sql_key(id, "collate")?;
+        if !collate.is_empty() {
+            collate = format!(" COLLATE {collate}");
+        }
+        let global = match self.flag(id, "global_") {
+            true => "GLOBAL ",
+            false => "",
+        };
+        Ok(format!("{global}{kind}{this}{expressions}{collate}"))
+    }
+
+    // py: generator.py::Generator.set_sql
+    pub fn set_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("set_sql");
+        let expressions = self.expressions(id, Expressions::flat("expressions"))?;
+        let tag = if self.flag(id, "tag") { " TAG" } else { "" };
+        let keyword = if self.flag(id, "unset") {
+            "UNSET"
+        } else {
+            "SET"
+        };
+        Ok(format!("{keyword}{tag} {expressions}"))
+    }
+}

@@ -351,7 +351,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.locate_properties
-    pub fn locate_properties(
+    pub fn locate_properties_base(
         &mut self,
         id: NodeId,
     ) -> Result<Vec<(PropertiesLocation, NodeId)>, crate::errors::SqlglotError> {

@@ -676,7 +676,7 @@ fn show_args(name: &str) -> Option<ShowArgs> {
 
 // py: parser.py::Parser._parse_show
 fn parse_show(p: &mut Parser) -> Res {
-    if let Some((name, _)) = p.find_parser(p.flags.show_parsers) {
+    if let Some((name, _)) = p.find_parser(|flags| flags.show_parsers) {
         let args = match p.class.lineage().contains(&ParserClass::SingleStore) {
             true => singlestore::show_args(name).or_else(|| show_args(name)),
             false => show_args(name),
