@@ -2157,7 +2157,11 @@ impl Generator {
             value => Some(value.truthy()),
         };
         let target = self.dialect.least_greatest_ignores_nulls;
-        if source.is_none() || source == target || self.ast.expressions(id).is_empty() {
+        if source.is_none()
+            || target.is_none()
+            || source == target
+            || self.ast.expressions(id).is_empty()
+        {
             return self.function_fallback_sql(id);
         }
         let name = self.function_name(id);
