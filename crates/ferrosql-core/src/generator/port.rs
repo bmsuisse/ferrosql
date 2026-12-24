@@ -260,6 +260,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Parameter => Generator::parameter_sql,
         Kind::Placeholder => Generator::placeholder_sql,
         Kind::Introducer => Generator::introducer_sql,
+        Kind::ExecuteImmediate => Generator::executeimmediate_sql,
+        Kind::JSONExtractQuote => Generator::jsonextractquote_sql,
         Kind::SessionParameter => Generator::sessionparameter_sql,
         Kind::RenameIndex => Generator::renameindex_sql,
         Kind::IndexTableHint => Generator::indextablehint_sql,

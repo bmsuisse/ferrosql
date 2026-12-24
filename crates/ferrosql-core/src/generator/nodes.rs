@@ -75,4 +75,30 @@ impl Generator {
         self.unsupported("Unsupported index constraint option.")?;
         Ok(String::new())
     }
+
+    // py: generator.py::Generator.executeimmediate_sql
+    pub fn executeimmediate_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("executeimmediate_sql");
+        if !self.flags.supports_execute_immediate {
+            self.unsupported("EXECUTE IMMEDIATE is not supported")?;
+            return Ok(String::new());
+        }
+        let mut using = self.expressions(id, Expressions::flat("expressions"))?;
+        if !using.is_empty() {
+            using = format!(" USING {using}");
+        }
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("EXECUTE IMMEDIATE {this}{using}"))
+    }
+
+    // py: generator.py::Generator.jsonextractquote_sql
+    pub fn jsonextractquote_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("jsonextractquote_sql");
+        let scalar = match self.flag(id, "scalar") {
+            true => " ON SCALAR STRING",
+            false => "",
+        };
+        let option = self.sql_key(id, "option")?;
+        Ok(format!("{option} QUOTES{scalar}"))
+    }
 }
