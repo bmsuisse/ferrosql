@@ -934,16 +934,16 @@ fn parse_generate(p: &mut Parser, kind: Kind) -> Res {
         TokenType::TABLE | TokenType::L_PAREN => p.parse_table_argument()?,
         _ => p.parse_bitwise()?,
     };
-    let params = match p.match_(TokenType::COMMA) {
-        true => p.parse_bitwise()?,
-        false => None,
+    let params: Value = match p.match_(TokenType::COMMA) {
+        true => p.parse_bitwise()?.into(),
+        false => false.into(),
     };
     p.expression(
         kind,
         [
             ("this", this.into()),
             ("expression", expression.into()),
-            ("params_struct", params.into()),
+            ("params_struct", params),
         ],
     )
     .map(Some)
@@ -1051,24 +1051,26 @@ fn parse_vector_search(p: &mut Parser) -> Res {
 // py: parsers/bigquery.py::BigQueryParser._parse_export_data
 fn parse_export_data(p: &mut Parser) -> Res {
     p.match_text_seq(&["DATA"]);
-    let connection = match p.match_text_seq(&["WITH", "CONNECTION"]) {
-        true => p.parse_table_parts(false, false, false)?,
-        false => None,
+    let connection: Value = match p.match_text_seq(&["WITH", "CONNECTION"]) {
+        true => p.parse_table_parts(false, false, false)?.into(),
+        false => false.into(),
     };
     let options = p.parse_properties(false)?;
-    let this = match p.match_text_seq(&["AS"]) {
-        true => p.parse_select(SelectArgs {
-            nested: true,
-            ..Default::default()
-        })?,
-        false => None,
+    let this: Value = match p.match_text_seq(&["AS"]) {
+        true => p
+            .parse_select(SelectArgs {
+                nested: true,
+                ..Default::default()
+            })?
+            .into(),
+        false => false.into(),
     };
     p.expression(
         Kind::Export,
         [
-            ("connection", connection.into()),
+            ("connection", connection),
             ("options", options.into()),
-            ("this", this.into()),
+            ("this", this),
         ],
     )
     .map(Some)

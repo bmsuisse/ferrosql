@@ -794,7 +794,7 @@ pub(super) fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 /// `text.encode("latin-1").hex()`.
-pub(super) fn latin1_hex(text: &str) -> Sql {
+pub(crate) fn latin1_hex(text: &str) -> Sql {
     text.chars()
         .map(|c| match u8::try_from(c) {
             Ok(byte) => Ok(format!("{byte:02x}")),

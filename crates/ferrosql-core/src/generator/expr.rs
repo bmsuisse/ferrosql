@@ -3,6 +3,7 @@
 
 use super::{Expressions, Generator, Sql, csv, is_space};
 use crate::ast::{DType, Kind, NodeId, Value};
+use crate::dialects::helpers::generator_format_time;
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
@@ -15,6 +16,7 @@ hooks! { expr;
     scope_resolution => scope_resolution_base(this: Value, rhs: String) -> Sql;
     function_name => function_name_base(id: NodeId) -> String;
     in_unnest_op => in_unnest_op_base(id: NodeId) -> Sql;
+    native_dayofweek_sql => native_dayofweek_sql_base(id: NodeId) -> Sql;
 }
 
 /// `name x`, or nothing for an empty `x`.
@@ -146,7 +148,7 @@ impl Generator {
             .replace(self.dialect.quote_end, self.escaped_quote_end())
     }
 
-    fn escape_sequences(&self, text: &str, escape_backslash: bool) -> String {
+    pub(super) fn escape_sequences(&self, text: &str, escape_backslash: bool) -> String {
         let mut out = String::with_capacity(text.len());
         for c in text.chars() {
             let escaped = self
@@ -947,7 +949,7 @@ impl Generator {
         let this = match self.flags.extract_allows_quotes {
             true => self.sql(part)?,
             false if self.ast.is(part, Kind::WeekStart) => {
-                return Err(not_ported("generator.py::Generator.weekstart_name"));
+                crate::dialects::helpers::weekstart_name(self, part)?.to_owned()
             }
             false => {
                 let name = self.ast.name(part);
@@ -1110,9 +1112,7 @@ impl Generator {
         if !self.flag(id, "expression") {
             return Ok(format!("EXISTS{}", self.wrap(id)?));
         }
-        Err(not_ported(
-            "generator.py::Generator.exists_sql with a lambda",
-        ))
+        self.exists_lambda_sql(id)
     }
 
     // py: generator.py::Generator.any_sql
@@ -1183,8 +1183,8 @@ impl Generator {
         self.nullif_zero_divisor(id);
         let typed = self.flag(id, "typed");
         if let (Some(left), Some(right)) = (left, right) {
-            // The divisor may just have been wrapped in NULLIF
-            let right = self.ast.child(id, "expression").unwrap_or(right);
+            // sqlglot tests the operand as it was, and divides by what now stands there
+            let divisor = self.ast.child(id, "expression").unwrap_or(right);
             if self.dialect.typed_division && !typed {
                 if !self.ast.is_type(left, &REAL_TYPES) && !self.ast.is_type(right, &REAL_TYPES) {
                     let copy = self.ast.copy(left);
@@ -1203,11 +1203,11 @@ impl Generator {
                 {
                     let int_div = self.ast.create(
                         Kind::IntDiv,
-                        [("this", left.into()), ("expression", right.into())],
+                        [("this", left.into()), ("expression", divisor.into())],
                     );
                     return self.sql(int_div);
                 }
-                return self.truncated_div_sql(left, right);
+                return self.truncated_div_sql(left, divisor);
             }
         }
         self.binary(id, "/")
@@ -2085,18 +2085,26 @@ impl Generator {
     // py: generator.py::Generator.tsordstotime_sql
     // py: generator.py::Generator.tsordstodate_sql
     pub fn tsords_format_sql(&mut self, id: NodeId) -> Sql {
-        if self.flag(id, "format") {
-            return Err(not_ported("generator.py::Generator.format_time"));
+        let is_time = self.ast[id].kind == Kind::TsOrDsToTime;
+        let to = if is_time { DType::TIME } else { DType::DATE };
+        let format = generator_format_time(self, id)?.filter(|format| !format.is_empty());
+        let safe = self.arg(id, "safe");
+        if format.is_some_and(|format| {
+            is_time || (format != self.dialect.time_format && format != self.dialect.date_format)
+        }) {
+            let [this, format] = ["this", "format"].map(|key| self.arg(id, key));
+            let safe = if is_time { Value::None } else { safe };
+            let parsed = self.ast.create(
+                Kind::StrToTime,
+                [("this", this), ("format", format), ("safe", safe)],
+            );
+            return self.cast_to(Some(parsed), to, false);
         }
-        let to = match self.ast[id].kind {
-            Kind::TsOrDsToTime => DType::TIME,
-            _ => DType::DATE,
-        };
         let this = self.required(self.ast.child(id, "this"))?;
         if self.ast[this].kind == self.ast[id].kind || self.ast.is_type(this, &[to]) {
             return self.sql(this);
         }
-        if to == DType::DATE && self.flag(id, "safe") {
+        if !is_time && safe.truthy() {
             let to = self.ast.data_type(to);
             return self.generated(Kind::TryCast, [("this", this.into()), ("to", to.into())]);
         }
