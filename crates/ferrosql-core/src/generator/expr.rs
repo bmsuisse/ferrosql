@@ -479,20 +479,85 @@ impl Generator {
         Ok(format!("{this} BETWEEN{flag} {low} AND {high}"))
     }
 
-    // py: generator.py::Generator._like_sql
+    // py: generator.py::Generator.like_sql
+    // py: generator.py::Generator.ilike_sql
     pub fn like_sql(&mut self, id: NodeId) -> Sql {
-        let like = if self.ast.is(id, Kind::Like) {
-            "LIKE"
-        } else {
-            "ILIKE"
+        self.like_with_escape(id, None)
+    }
+
+    // py: generator.py::Generator._like_sql
+    fn like_with_escape(&mut self, id: NodeId, escape: Option<NodeId>) -> Sql {
+        let (kind, op) = match self.ast.is(id, Kind::Like) {
+            true => (Kind::Like, "LIKE"),
+            false => (Kind::ILike, "ILIKE"),
         };
         if !self.flags.supports_like_quantifiers && self.is_quantified(id) {
-            return Err(not_ported("generator.py::Generator._like_sql quantifiers"));
+            return self.quantified_like_sql(id, kind, escape);
         }
         match self.flag(id, "negate") {
-            true => self.binary(id, &format!("NOT {like}")),
-            false => self.binary(id, like),
+            true => self.binary(id, &format!("NOT {op}")),
+            false => self.binary(id, op),
         }
+    }
+
+    /// `x LIKE ANY (a, b)` written as `x LIKE a OR x LIKE b`, `ALL` with `AND`.
+    fn quantified_like_sql(&mut self, id: NodeId, kind: Kind, escape: Option<NodeId>) -> Sql {
+        let (Some(this), Some(rhs)) =
+            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        else {
+            return Err(SqlglotError::Value("LIKE without operands".to_owned()));
+        };
+        let quantified = self
+            .ast
+            .child(rhs, "this")
+            .ok_or_else(|| SqlglotError::Value("quantifier without a value".to_owned()))?;
+        let unnested = self.ast.unnest(quantified);
+        let exprs = match self.ast.is(unnested, Kind::Tuple) {
+            true => {
+                let items = self.ast.expressions(unnested).iter();
+                items.filter_map(Value::as_node).collect()
+            }
+            false => vec![unnested],
+        };
+        let negate = self.ast.get(id, "negate").clone();
+        let escape_by = escape.and_then(|escape| self.ast.child(escape, "expression"));
+        let mut likes = Vec::with_capacity(exprs.len());
+        for expression in exprs {
+            let this = self.ast.copy(this);
+            let args = [
+                ("this", this.into()),
+                ("expression", expression.into()),
+                ("negate", negate.clone()),
+            ];
+            let mut like = self.ast.create(kind, args);
+            if let Some(by) = escape_by {
+                let by = self.ast.copy(by);
+                let args = [("this", like.into()), ("expression", by.into())];
+                like = self.ast.create(Kind::Escape, args);
+            }
+            likes.push(like);
+        }
+        let Some((&first, rest)) = likes.split_first() else {
+            return Err(SqlglotError::Value("an empty quantifier".to_owned()));
+        };
+        let any = self.ast.is(rhs, Kind::Any);
+        let mut combined = first;
+        for &like in rest {
+            let pair = [combined, like];
+            combined = match any {
+                true => self.ast.or_(&pair, false, true)?,
+                false => self.ast.and_(&pair, false, true)?,
+            };
+        }
+        if let Some(parent) = self.ast[escape.unwrap_or(id)].parent
+            && !self
+                .ast
+                .is_any(parent, &[self.ast[combined].kind, Kind::Paren])
+            && self.ast.is(parent, Kind::Condition)
+        {
+            combined = self.ast.paren(combined, false);
+        }
+        self.sql(combined)
     }
 
     /// Whether the right side is `ALL (...)` or `ANY (...)`.
@@ -510,7 +575,7 @@ impl Generator {
             && self.ast.is_any(this, &[Kind::Like, Kind::ILike])
             && self.is_quantified(this)
         {
-            return Err(not_ported("generator.py::Generator._like_sql quantifiers"));
+            return self.like_with_escape(this, Some(id));
         }
         self.binary(id, "ESCAPE")
     }
@@ -910,7 +975,7 @@ impl Generator {
     }
 
     /// `_with_inferred_type(e).is_type(ARRAY)`.
-    fn is_array_arg(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+    pub(super) fn is_array_arg(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
         inferred_type(&mut self.ast, id, &self.dialect)?;
         Ok(self.ast.is_type(id, &[DType::ARRAY]))
     }
@@ -2353,16 +2418,51 @@ impl Generator {
     }
 
     // py: generator.py::Generator.arrayagg_sql
-    // py: generator.py::Generator._add_arrayagg_null_filter
     pub fn arrayagg_sql(&mut self, id: NodeId) -> Sql {
         self.reach("arrayagg_sql");
         let sql = self.function_fallback_sql(id)?;
-        if self.dialect.array_agg_includes_nulls != Some(true) || !self.flag(id, "nulls_excluded") {
+        let mut column = self.required(self.ast.child(id, "this"))?;
+        if self.ast.is(column, Kind::Order) {
+            column = self.required(self.ast.child(column, "this"))?;
+        }
+        self.add_arrayagg_null_filter(sql, id, column)
+    }
+
+    // py: generator.py::Generator._add_arrayagg_null_filter
+    pub(crate) fn add_arrayagg_null_filter(
+        &mut self,
+        sql: String,
+        agg: NodeId,
+        column: NodeId,
+    ) -> Sql {
+        if self.dialect.array_agg_includes_nulls != Some(true) || !self.flag(agg, "nulls_excluded")
+        {
             return Ok(sql);
         }
-        Err(not_ported(
-            "generator.py::Generator._add_arrayagg_null_filter",
-        ))
+        let filter = self.ast[agg]
+            .parent
+            .filter(|&parent| self.ast.is(parent, Kind::Filter));
+        if let Some(filter) = filter {
+            let condition = self
+                .ast
+                .child(filter, "expression")
+                .and_then(|filter_where| self.ast.child(filter_where, "this"));
+            let condition = self.required(condition)?;
+            let this = self.ast.copy(column);
+            let null = self.ast.create(Kind::Null, []);
+            let args = [("this", this.into()), ("expression", null.into())];
+            let is_null = self.ast.create(Kind::Is, args);
+            let present = self.ast.not_(is_null, false);
+            let both = self.ast.and_(&[condition, present], true, true)?;
+            self.ast.replace(condition, both);
+        } else if self.ast.find(column, &[Kind::Column], true).is_some() {
+            let column = match self.ast.is(column, Kind::Distinct) {
+                true => self.expressions(column, Expressions::default())?,
+                false => self.sql(column)?,
+            };
+            return Ok(format!("{sql} FILTER(WHERE {column} IS NOT NULL)"));
+        }
+        Ok(sql)
     }
 
     // py: generator.py::Generator.columns_sql

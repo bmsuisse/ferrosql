@@ -208,7 +208,11 @@ impl Parser {
                     && self.peek(TokenType::PIPE_GT)
                     && self.ast.is(query, Kind::Query) =>
             {
-                self.parse_pipe_syntax_query(query).map(Some)
+                let query = self.parse_pipe_syntax_query(query)?;
+                Ok(Some(match args.table {
+                    true => self.ast.subquery(query, None, false)?,
+                    false => query,
+                }))
             }
             query => Ok(query),
         }
