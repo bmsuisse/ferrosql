@@ -1,10 +1,12 @@
 //! Port of `sqlglot/parsers/snowflake.py`.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, Trunc};
 use crate::dialects::{Dialect, TokenSet};
 use crate::expressions::Name;
+use crate::parser::query::TableArgs;
+use crate::parser::statement::SelectArgs;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::{Token, TokenType};
 
@@ -12,6 +14,16 @@ pub const PORT: ParserPort = ParserPort {
     ported: &[
         "_negate_range",
         "_parse_bracket_key_value",
+        "_parse_copy_property",
+        "_parse_create",
+        "_parse_describe",
+        "_parse_file_location",
+        "_parse_foreign_key",
+        "_parse_position",
+        "_parse_property_before",
+        "_parse_set",
+        "_parse_use",
+        "_parse_with_property",
         "_parse_function_call",
         "_parse_id_var",
         "_parse_lambda_arg",
@@ -34,6 +46,16 @@ pub const PORT: ParserPort = ParserPort {
 
 fn hooks(hooks: &mut ParserHooks) {
     hooks.expr.negate_range = negate_range;
+    hooks.ddl.parse_create = parse_create;
+    hooks.ddl.parse_describe = parse_describe;
+    hooks.ddl.parse_use = parse_use;
+    hooks.ddl.parse_set = parse_set;
+    hooks.ddl.parse_file_location = parse_file_location;
+    hooks.ddl.parse_copy_property = parse_copy_property;
+    hooks.ddl.parse_with_property = parse_with_property;
+    hooks.ddl.parse_property_before = parse_property_before;
+    hooks.ddl.parse_foreign_key = parse_foreign_key;
+    hooks.functions.parse_position = parse_position;
     hooks.functions.parse_function_call = parse_function_call;
     hooks.functions.parse_lambda_arg = parse_lambda_arg;
     hooks.functions.parse_window = parse_window;
@@ -59,6 +81,29 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, Key::Str("SUBSTR")) => |p| p.parse_substring(),
         (Table::Statement, Key::Token(TokenType::LIST)) => parse_list_stage,
         (Table::Statement, Key::Token(TokenType::UNDROP)) => parse_undrop,
+        (Table::Statement, Key::Token(TokenType::SHOW)) => parse_show,
+        (Table::Statement, Key::Token(TokenType::PUT)) => parse_put,
+        (Table::Statement, Key::Token(TokenType::GET)) => parse_get,
+        (Table::FunctionParser, Key::Str("LISTAGG")) => parse_listagg,
+        (Table::Property, Key::Str("CREDENTIALS")) => parse_credentials_property,
+        (Table::Property, Key::Str("FILE_FORMAT")) => parse_file_format_property,
+        (Table::Property, Key::Str("HYBRID")) => {
+            |p| p.expression(Kind::HybridProperty, []).map(Some)
+        }
+        (Table::Property, Key::Str("IGNORE")) => parse_ignore_property,
+        (Table::Property, Key::Str("INTERACTIVE")) => {
+            |p| p.expression(Kind::InteractiveProperty, []).map(Some)
+        }
+        (Table::Property, Key::Str("LOCATION")) => parse_location_property,
+        (Table::Property, Key::Str("ROW")) => parse_row_property,
+        (Table::Property, Key::Str("SCOPED")) => parse_scoped_property,
+        (Table::Property, Key::Str("TAG")) => |p| parse_tag(p).map(Some),
+        (Table::Property, Key::Str("USING")) => parse_using_template,
+        (Table::Constraint, Key::Str("WITH" | "MASKING" | "PROJECTION" | "TAG")) => {
+            parse_with_constraint
+        }
+        (Table::Alter, Key::Str("SESSION")) => parse_alter_session,
+        (Table::Alter, Key::Str("UNSET")) => parse_alter_unset,
         _ => return None,
     })
 }
@@ -570,6 +615,7 @@ const THIS_EXPR: [(&str, usize); 2] = [("this", 0), ("expression", 1)];
 // py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
+        "DATE_FROM_PARTS" | "DATEFROMPARTS" => positional!(DateFromParts, ["year": 0, "month": 1, "day": 2], ["allow_overflow"]),
         "CHARINDEX" => positional!(StrPosition, ["this": 1, "substr": 0, "position": 2], ["clamp_position"]),
         "ADD_MONTHS" => positional!(AddMonths, ["this": 0, "expression": 1], ["preserve_end_of_month"]),
         "CURRENT_TIME" => positional!(Localtime, ["this": 0], []),
@@ -1117,7 +1163,7 @@ fn ignore_nulls(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
 fn arg_max_or_min(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     let keys = [("this", 0), ("expression", 1), ("count", 2)];
     let node = positional(p, args, kind, &keys, &[]);
-    p.ast.set(node, "null_if_all_null", true);
+    p.ast.set(node, "include_nulls", true);
     Ok(node)
 }
 
@@ -1264,4 +1310,553 @@ fn get_path(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         ("requires_json", true.into()),
     ];
     Ok(p.ast.create(Kind::JSONExtract, parts))
+}
+
+// py: parsers/snowflake.py::SnowflakeParser.TYPE_CONVERTERS
+pub(crate) fn convert_type(ast: &mut Ast, dtype: DType, node: NodeId) -> NodeId {
+    match dtype {
+        // https://docs.snowflake.com/en/sql-reference/data-types-numeric#number
+        DType::DECIMAL => helpers::build_default_decimal_type(ast, node, Some(38), Some(0)),
+        _ => node,
+    }
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_create
+fn parse_create(p: &mut Parser) -> Res {
+    const NON_TABLE_CREATABLES: [&str; 4] =
+        ["STORAGE INTEGRATION", "TAG", "WAREHOUSE", "STREAMLIT"];
+    let expression = p.parse_create_base()?;
+    if let Some(node) = expression
+        && p.ast.is(node, Kind::Create)
+        && p.ast
+            .get(node, "kind")
+            .as_str()
+            .is_some_and(|kind| NON_TABLE_CREATABLES.contains(&kind))
+        && let Some(table) = p.ast.child(node, "this")
+    {
+        // Replace the Table node with the enclosed Identifier
+        let identifier = p.ast.this(table).clone();
+        p.ast.set(node, "this", identifier);
+    }
+    Ok(expression)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_listagg
+fn parse_listagg(p: &mut Parser) -> Res {
+    let expression = p.parse_string_agg()?;
+    if let Some(node) = expression {
+        p.ast.set(node, "empty_string_on_empty", true);
+    }
+    Ok(expression)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_show
+fn parse_show(p: &mut Parser) -> Res {
+    let start = p.prev().clone();
+    let show = p.try_parse(false, |show: &Option<NodeId>| show.is_some(), |p| {
+        // py: parser.py::Parser._parse_show
+        match p.find_parser(|flags| flags.show_parsers) {
+            Some((name, _)) => parse_show_snowflake(p, name).map(Some),
+            None => {
+                let start = p.prev().clone();
+                p.parse_as_command(&start).map(Some)
+            }
+        }
+    })?;
+    match show {
+        Some(show) if !p.has_curr() => Ok(Some(show)),
+        _ => p.parse_as_command(&start).map(Some),
+    }
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_show_snowflake
+// py: parsers/snowflake.py::SnowflakeParser.SHOW_PARSERS
+fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
+    const SCHEMA_KINDS: [&str; 8] = [
+        "OBJECTS",
+        "TABLES",
+        "VIEWS",
+        "SEMANTIC VIEWS",
+        "INDEXES",
+        "SEQUENCES",
+        "UNIQUE KEYS",
+        "IMPORTED KEYS",
+    ];
+    // TERSE has no semantic effect for KEYS, so it does not set the terse arg
+    let terse = name.starts_with("TERSE ") && !name.ends_with("KEYS");
+    let iceberg = name.contains("ICEBERG ");
+    let this = name.trim_start_matches("TERSE ").trim_start_matches("ICEBERG ");
+
+    let mut scope = None;
+    let mut scope_kind = None;
+    let history = p.match_text_seq(&["HISTORY"]);
+    let like = match p.match_(TokenType::LIKE) {
+        true => p.parse_string()?,
+        false => None,
+    };
+    if p.match_(TokenType::IN) {
+        if p.match_text_seq(&["ACCOUNT"]) {
+            scope_kind = Some("ACCOUNT".to_owned());
+        } else if p.match_text_seq(&["CLASS"]) {
+            scope_kind = Some("CLASS".to_owned());
+            scope = p.parse_table_parts_default()?;
+        } else if p.match_text_seq(&["APPLICATION"]) {
+            scope_kind = Some(match p.match_text_seq(&["PACKAGE"]) {
+                true => "APPLICATION PACKAGE".to_owned(),
+                false => "APPLICATION".to_owned(),
+            });
+            scope = p.parse_table_parts_default()?;
+        } else if this.starts_with("SEMANTIC ")
+            && !matches!(p.curr_type(), TokenType::DATABASE | TokenType::SCHEMA)
+        {
+            if SCHEMA_KINDS.contains(&this) {
+                scope_kind = Some("SCHEMA".to_owned());
+            }
+            scope = p.parse_table_parts_default()?;
+        } else if p.match_set(&p.flags.db_creatables) {
+            scope_kind = Some(p.prev_upper());
+            if p.has_curr()
+                && !p.peek_text_seq(&["STARTS", "WITH"])
+                && !p.peek_pair(TokenType::LIMIT, TokenType::NUMBER)
+            {
+                scope = p.parse_table_parts_default()?;
+            }
+        } else if p.has_curr() {
+            let kind = match SCHEMA_KINDS.contains(&this) {
+                true => "SCHEMA",
+                false => "TABLE",
+            };
+            scope_kind = Some(kind.to_owned());
+            scope = p.parse_table_parts_default()?;
+        }
+    }
+
+    let for_metric = match p.match_text_seq(&["FOR", "METRIC"]) {
+        true => p.parse_column()?.into(),
+        false => Value::Bool(false),
+    };
+    let starts_with = match p.match_text_seq(&["STARTS", "WITH"]) {
+        true => p.parse_string()?.into(),
+        false => Value::Bool(false),
+    };
+    let limit = p.parse_limit(None, false, false)?;
+    let from = match p.match_(TokenType::FROM) {
+        true => p.parse_string()?,
+        false => None,
+    };
+    let privileges = match p.match_text_seq(&["WITH", "PRIVILEGES"]) {
+        true => Value::from(p.parse_csv(|p| p.parse_var(true, None, true))?),
+        false => Value::Bool(false),
+    };
+    p.expression(
+        Kind::Show,
+        [
+            ("terse", terse.into()),
+            ("iceberg", iceberg.into()),
+            ("this", this.to_owned().into()),
+            ("history", history.into()),
+            ("like", like.into()),
+            ("scope", scope.into()),
+            ("scope_kind", scope_kind.into()),
+            ("for_metric", for_metric),
+            ("starts_with", starts_with),
+            ("limit", limit.into()),
+            ("from_", from.into()),
+            ("privileges", privileges),
+        ],
+    )
+}
+
+// py: parsers/snowflake.py::SnowflakeParser.DESCRIBE_QUALIFIER_PARSERS
+fn describe_qualifier(p: &mut Parser) -> Res {
+    let name = p.curr_upper();
+    let known = p
+        .class
+        .entry(|flags| flags.describe_qualifier_parsers, name.as_str())
+        .is_some();
+    if !known || !p.match_texts(&[name.as_str()]) {
+        return Ok(None);
+    }
+    let curr_is = |p: &Parser, text: &str| p.has_curr() && p.curr_upper() == text;
+    let kind = match name.as_str() {
+        "API" => Kind::ApiProperty,
+        "APPLICATION" => Kind::ApplicationProperty,
+        "CATALOG" => Kind::CatalogProperty,
+        "COMPUTE" => Kind::ComputeProperty,
+        "DATABASE" if curr_is(p, "ROLE") => Kind::DatabaseProperty,
+        "DYNAMIC" => Kind::DynamicProperty,
+        "EXTERNAL" => Kind::ExternalProperty,
+        "HYBRID" => Kind::HybridProperty,
+        "ICEBERG" => Kind::IcebergProperty,
+        "MASKING" => Kind::MaskingProperty,
+        "MATERIALIZED" => Kind::MaterializedProperty,
+        "NETWORK" => Kind::NetworkProperty,
+        "ROW" if p.match_text_seq(&["ACCESS"]) => Kind::RowAccessProperty,
+        "SECURITY" if curr_is(p, "INTEGRATION") => Kind::SecurityIntegrationProperty,
+        _ => return Ok(None),
+    };
+    p.expression(kind, []).map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_describe
+fn parse_describe(p: &mut Parser) -> Res<NodeId> {
+    let index = p.index;
+    if let Some(qualifier) = describe_qualifier(p)?
+        && p.match_set(&p.flags.creatables)
+    {
+        let kind = p.prev_upper();
+        let this = p.parse_table(TableArgs {
+            schema: true,
+            ..Default::default()
+        })?;
+        let args = [("expressions", vec![qualifier].into())];
+        let properties = p.expression(Kind::Properties, args)?;
+        let post = p.parse_properties(false)?;
+        let expressions = post.map(|id| p.ast.expressions(id).to_vec());
+        return p.expression(
+            Kind::Describe,
+            [
+                ("this", this.into()),
+                ("kind", kind.into()),
+                ("properties", properties.into()),
+                ("expressions", expressions.map(Value::List).into()),
+            ],
+        );
+    }
+    p.retreat(index);
+    p.parse_describe_base()
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_use
+fn parse_use(p: &mut Parser) -> Res<NodeId> {
+    if !p.match_text_seq(&["SECONDARY", "ROLES"]) {
+        return p.parse_use_base();
+    }
+    let this = match p.match_texts(&["ALL", "NONE"]) {
+        true => {
+            let text = p.prev_upper();
+            Some(p.ast.var(Name::Str(&text))?)
+        }
+        false => None,
+    };
+    let roles = match this {
+        Some(_) => Value::None,
+        None => p
+            .parse_csv(|p| p.parse_table(TableArgs::default()))?
+            .into(),
+    };
+    let args = [
+        ("kind", "SECONDARY ROLES".into()),
+        ("this", this.map_or(Value::Bool(false), Value::from)),
+        ("expressions", roles),
+    ];
+    p.expression(Kind::Use, args)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_set
+fn parse_set(p: &mut Parser, unset: bool, tag: bool) -> Res {
+    let set = p.parse_set_base(unset, tag)?;
+    if let Some(node) = set
+        && p.ast.is(node, Kind::Set)
+    {
+        let items: Vec<NodeId> = p
+            .ast
+            .expressions(node)
+            .iter()
+            .filter_map(Value::as_node)
+            .collect();
+        for item in items {
+            if p.ast.is(item, Kind::SetItem) {
+                p.ast.set(item, "kind", "VARIABLE");
+            }
+        }
+    }
+    Ok(set)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_position
+fn parse_position(p: &mut Parser, haystack_first: bool) -> Res {
+    let result = p.parse_position_base(haystack_first)?;
+    if let Some(node) = result {
+        p.ast.set(node, "clamp_position", true);
+    }
+    Ok(result)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_foreign_key
+fn parse_foreign_key(p: &mut Parser) -> Res<NodeId> {
+    // An inline FK implies the REFERENCES columns
+    if p.peek(TokenType::REFERENCES) {
+        return p.expression(Kind::ForeignKey, []);
+    }
+    p.parse_foreign_key_base()
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_copy_property
+fn parse_copy_property(p: &mut Parser) -> Res {
+    if p.match_text_seq(&["TAGS"]) {
+        return p.expression(Kind::CopyTagsProperty, []).map(Some);
+    }
+    p.parse_copy_property_base()
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_ignore_property
+fn parse_ignore_property(p: &mut Parser) -> Res {
+    if !p.match_text_seq(&["GRANTS"]) {
+        p.retreat(p.index - 1);
+        return Ok(None);
+    }
+    p.expression(Kind::IgnoreGrantsProperty, []).map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_tag
+fn parse_tag(p: &mut Parser) -> Res<NodeId> {
+    let expressions = p.parse_wrapped_csv(false, |p| {
+        let properties = p.parse_property()?;
+        Ok(properties.first().copied())
+    })?;
+    p.expression(Kind::Tags, [("expressions", expressions.into())])
+}
+
+// py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
+fn parse_scoped_property(p: &mut Parser) -> Res {
+    if !p.match_texts(&["TEMP", "TEMPORARY"]) {
+        return Ok(None);
+    }
+    let args = [("scoped", true.into())];
+    p.expression(Kind::TemporaryProperty, args).map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
+fn parse_using_template(p: &mut Parser) -> Res {
+    if !p.match_text_seq(&["TEMPLATE"]) {
+        return Ok(None);
+    }
+    let this = p.parse_statement()?;
+    p.expression(Kind::UsingTemplateProperty, [("this", this.into())])
+        .map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
+fn parse_row_property(p: &mut Parser) -> Res {
+    match p.match_text_seq(&["ACCESS", "POLICY"]) {
+        true => parse_row_access_policy(p).map(Some),
+        false => match p.match_(TokenType::FORMAT) {
+            // py: parser.py::Parser._parse_row
+            true => p.parse_row_format(false),
+            false => Ok(None),
+        },
+    }
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_property_before
+fn parse_property_before(p: &mut Parser) -> Res<Vec<NodeId>> {
+    let prop = p.parse_property_before_base()?;
+    if !prop.is_empty() || p.next_type() != TokenType::EQ {
+        return Ok(prop);
+    }
+    let found = match p.parse_sequence_properties()? {
+        Some(sequence) => Some(sequence),
+        None => p.parse_key_value_property_with(Parser::parse_primary_or_var)?,
+    };
+    Ok(found.into_iter().collect())
+}
+
+/// `this.to_dot() if isinstance(this, exp.Column) else this` of a parsed policy name.
+fn parse_policy(p: &mut Parser) -> Res {
+    let policy = p.parse_column()?;
+    match policy {
+        Some(column) if p.ast.is(column, Kind::Column) => Ok(Some(p.ast.to_dot(column, true)?)),
+        policy => Ok(policy),
+    }
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_with_constraint
+fn parse_with_constraint(p: &mut Parser) -> Res {
+    if p.prev().token_type != TokenType::WITH {
+        p.retreat(p.index - 1);
+    }
+    if p.match_text_seq(&["MASKING", "POLICY"]) {
+        let this = parse_policy(p)?;
+        let expressions = match p.match_(TokenType::USING) {
+            true => p
+                .parse_wrapped_csv(false, |p| p.parse_id_var_default())?
+                .into(),
+            false => Value::None,
+        };
+        let args = [("this", this.into()), ("expressions", expressions)];
+        return p
+            .expression(Kind::MaskingPolicyColumnConstraint, args)
+            .map(Some);
+    }
+    if p.match_text_seq(&["PROJECTION", "POLICY"]) {
+        let this = parse_policy(p)?;
+        let args = [("this", this.into())];
+        return p
+            .expression(Kind::ProjectionPolicyColumnConstraint, args)
+            .map(Some);
+    }
+    if p.match_(TokenType::TAG) {
+        return parse_tag(p).map(Some);
+    }
+    Ok(None)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_with_property
+fn parse_with_property(p: &mut Parser) -> Res<Vec<NodeId>> {
+    if p.match_(TokenType::TAG) {
+        return Ok(vec![parse_tag(p)?]);
+    }
+    if p.match_text_seq(&["ROW", "ACCESS", "POLICY"]) {
+        return Ok(vec![parse_row_access_policy(p)?]);
+    }
+    p.parse_with_property_base()
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_row_access_policy
+fn parse_row_access_policy(p: &mut Parser) -> Res<NodeId> {
+    let mut expressions = Value::None;
+    // GET_DDL outputs #unknown_policy when the user lacks privileges to see the policy name
+    let policy = if p.match_(TokenType::HASH) {
+        match p.parse_var(true, None, false)? {
+            Some(var) => {
+                let name = format!("#{}", p.ast.name(var));
+                Some(p.ast.create(Kind::Var, [("this", name.into())]))
+            }
+            None => None,
+        }
+    } else {
+        let policy = parse_policy(p)?;
+        if !p.match_(TokenType::ON) {
+            p.raise_error("Expected ON after ROW ACCESS POLICY name")?;
+        }
+        expressions = p
+            .parse_wrapped_csv(false, |p| p.parse_id_var_default())?
+            .into();
+        policy
+    };
+    let args = [("this", policy.into()), ("expressions", expressions)];
+    p.expression(Kind::RowAccessProperty, args)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_location_property
+fn parse_location_property(p: &mut Parser) -> Res {
+    p.match_(TokenType::EQ);
+    let this = parse_location_path(p)?;
+    p.expression(Kind::LocationProperty, [("this", this.into())])
+        .map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_file_location
+fn parse_file_location(p: &mut Parser) -> Res {
+    // Either a subquery or a staged file
+    match p.peek(TokenType::L_PAREN) {
+        true => p.parse_select(SelectArgs {
+            table: true,
+            parse_subquery_alias: false,
+            ..Default::default()
+        }),
+        false => p.parse_table_parts_default(),
+    }
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_file_format_property
+fn parse_file_format_property(p: &mut Parser) -> Res {
+    p.match_(TokenType::EQ);
+    let expressions = match p.peek(TokenType::L_PAREN) {
+        true => p.parse_wrapped_options()?,
+        false => vec![p.parse_format_name()?],
+    };
+    let args = [("expressions", expressions.into())];
+    p.expression(Kind::FileFormatProperty, args).map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_credentials_property
+fn parse_credentials_property(p: &mut Parser) -> Res {
+    let expressions = p.parse_wrapped_options()?;
+    let args = [("expressions", expressions.into())];
+    p.expression(Kind::CredentialsProperty, args).map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_put
+fn parse_put(p: &mut Parser) -> Res {
+    if !matches!(p.curr_type(), TokenType::STRING | TokenType::URI_START) {
+        let start = p.prev().clone();
+        return p.parse_as_command(&start).map(Some);
+    }
+    let this = match p.parse_string()? {
+        Some(this) => this,
+        None => {
+            let path = parse_location_path(p)?;
+            let name = p.ast.name(path).to_owned();
+            p.ast.string(&name)
+        }
+    };
+    let target = parse_location_path(p)?;
+    let properties = p.parse_properties(false)?;
+    let args = [
+        ("this", this.into()),
+        ("target", target.into()),
+        ("properties", properties.into()),
+    ];
+    p.expression(Kind::Put, args).map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser._parse_get
+fn parse_get(p: &mut Parser) -> Res {
+    let start = p.prev().clone();
+    // GET( is a function call, not a statement
+    if p.match_(TokenType::L_PAREN) {
+        p.retreat(p.index - 2);
+        return p.parse_expression();
+    }
+    let target = parse_location_path(p)?;
+    // An unquoted file path makes it a command
+    if p.curr_type() == TokenType::URI_START {
+        return p.parse_as_command(&start).map(Some);
+    }
+    let this = p.parse_string()?;
+    let properties = p.parse_properties(false)?;
+    let args = [
+        ("this", this.into()),
+        ("target", target.into()),
+        ("properties", properties.into()),
+    ];
+    p.expression(Kind::Get, args).map(Some)
+}
+
+// py: parser.py::Parser._parse_alter_session
+fn parse_alter_session(p: &mut Parser) -> Res {
+    fn parameter(p: &mut Parser) -> Res {
+        match p.parse_identifier()? {
+            Some(identifier) => Ok(Some(identifier)),
+            None => p.parse_var(false, Some(p.flags.id_var_tokens), false),
+        }
+    }
+    let unset = !p.match_(TokenType::SET);
+    let expressions = match unset {
+        false => p.parse_csv(|p| p.parse_set_item_assignment_with(None, parameter))?,
+        true => {
+            p.match_text_seq(&["UNSET"]);
+            p.parse_csv(|p| {
+                let this = parameter(p)?;
+                p.expression(Kind::SetItem, [("this", this.into())])
+                    .map(Some)
+            })?
+        }
+    };
+    let args = [("expressions", expressions.into()), ("unset", unset.into())];
+    p.expression(Kind::AlterSession, args).map(Some)
+}
+
+// py: parsers/snowflake.py::SnowflakeParser.ALTER_PARSERS
+fn parse_alter_unset(p: &mut Parser) -> Res {
+    let tag = p.match_text_seq(&["TAG"]).into();
+    let expressions = p.parse_csv(Parser::parse_id_var_default)?;
+    let args = [
+        ("tag", tag),
+        ("expressions", expressions.into()),
+        ("unset", true.into()),
+    ];
+    p.expression(Kind::Set, args).map(Some)
 }

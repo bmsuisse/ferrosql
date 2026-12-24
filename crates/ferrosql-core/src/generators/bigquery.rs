@@ -1,5 +1,4 @@
-//! Port of `sqlglot/generators/bigquery.py`. `_native_dayofweek_sql` waits for the base
-//! `dayofweek_sql`.
+//! Port of `sqlglot/generators/bigquery.py`.
 
 mod array_agg;
 mod transforms;
@@ -26,6 +25,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
         "eq_sql",
         "escape_sql",
         "in_unnest_op",
+        "_native_dayofweek_sql",
         "mod_sql",
         "ordered_sql",
         "parsejson_sql",
@@ -50,6 +50,7 @@ const DATE_DIFF_DATETIME_UNITS: [&str; 6] =
 fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.column_parts = column_parts;
     hooks.expr.cast_sql = cast_sql;
+    hooks.expr.native_dayofweek_sql = native_dayofweek_sql;
     hooks.expr.in_unnest_op = |g, unnest| g.sql(unnest);
     hooks.query.table_parts = table_parts;
 }
@@ -301,6 +302,16 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
         ],
     );
     g.sql(bracket)
+}
+
+// py: generators/bigquery.py::BigQueryGenerator._native_dayofweek_sql
+fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
+    let this = value(g, id, "this");
+    let part = g.ast.var(Name::Str("DAYOFWEEK"))?;
+    let extract = g
+        .ast
+        .create(Kind::Extract, [("this", part.into()), ("expression", this)]);
+    g.sql(extract)
 }
 
 // py: generators/bigquery.py::BigQueryGenerator.weekstart_sql

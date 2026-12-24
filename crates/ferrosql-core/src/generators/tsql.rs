@@ -17,6 +17,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
     ported: &[
         "createable_sql",
         "options_modifier",
+        "_native_dayofweek_sql",
         "scope_resolution",
         "set_operations",
         "select_sql",
@@ -34,6 +35,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
         };
         Ok(format!("{scope}::{rhs}"))
     };
+    hooks.expr.native_dayofweek_sql = native_dayofweek;
     hooks.query.set_operations = set_operations;
     hooks.query.options_modifier = options_modifier;
     hooks.query.createable_sql = createable;
@@ -579,6 +581,12 @@ fn prepare_limit_offset(g: &mut Generator, id: NodeId) -> Result<(), SqlglotErro
     Ok(())
 }
 
+// py: generators/tsql.py::TSQLGenerator._native_dayofweek_sql
+fn native_dayofweek(g: &mut Generator, id: NodeId) -> Sql {
+    let this = g.ast.get(id, "this").clone();
+    g.func("DATEPART", &["WEEKDAY".into(), this])
+}
+
 // py: generators/tsql.py::TSQLGenerator.convert_sql
 fn convert(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.flag(id, "safe") {
@@ -816,7 +824,7 @@ fn is(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/tsql.py::TSQLGenerator.createable_sql
-fn createable(g: &mut Generator, id: NodeId) -> Sql {
+fn createable(g: &mut Generator, id: NodeId, _: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql {
     let sql = g.sql_key(id, "this")?;
     let start = g.dialect.identifier_start;
     let temporary = g.ast.child(id, "properties").is_some_and(|properties| {

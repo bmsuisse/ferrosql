@@ -96,7 +96,7 @@ impl Parser {
             return self.parse_command().map(Some);
         }
         if self.match_text_seq(&["WHILE"]) {
-            return Err(crate::not_ported("parser.py::Parser._parse_whileblock"));
+            return self.parse_whileblock().map(Some);
         }
         if self.is_table_query() {
             return self.parse_select(SelectArgs::default());
@@ -113,6 +113,17 @@ impl Parser {
             expression => expression,
         };
         self.parse_query_modifiers(expression)
+    }
+
+    // py: parser.py::Parser._parse_whileblock
+    fn parse_whileblock(&mut self) -> Res<NodeId> {
+        // `_parse_condition`
+        let condition = self.parse_wrapped(true, |p| p.parse_expression())?;
+        let body = self.parse_block()?;
+        self.expression(
+            Kind::WhileBlock,
+            [("this", condition.into()), ("body", body.into())],
+        )
     }
 
     // py: parser.py::Parser._parse_command
@@ -889,7 +900,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_set
-    pub fn parse_set(&mut self, unset: bool, tag: bool) -> Res {
+    pub fn parse_set_base(&mut self, unset: bool, tag: bool) -> Res {
         self.reach("_parse_set");
         let index = self.index;
         let items = self.parse_csv(|p| p.parse_set_item())?;
@@ -916,13 +927,16 @@ impl Parser {
         let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
             return self.parse_set_item_assignment(None);
         };
-        if !matches!(entry, Entry::Ported(ParserClass::Root | ParserClass::MySQL)) {
+        use ParserClass::{MySQL, Root, Spark};
+        if !matches!(entry, Entry::Ported(Root | MySQL | Spark)) {
             return Err(crate::not_ported("parser.py::Parser.SET_PARSERS"));
         }
         match name {
             "GLOBAL" | "LOCAL" | "SESSION" | "PERSIST" | "PERSIST_ONLY" => {
                 self.parse_set_item_assignment(Some(name))
             }
+            // py: parsers/spark.py::SparkParser.SET_PARSERS
+            "VAR" | "VARIABLE" => self.parse_set_item_assignment(Some("VARIABLE")),
             "TRANSACTION" => self.parse_set_transaction(false).map(Some),
             "CHARACTER SET" | "CHARSET" => crate::parsers::mysql::parse_set_item_charset(self),
             "NAMES" => crate::parsers::mysql::parse_set_item_names(self),
@@ -932,15 +946,24 @@ impl Parser {
 
     // py: parser.py::Parser._parse_set_item_assignment
     fn parse_set_item_assignment(&mut self, kind: Option<&str>) -> Res {
+        self.parse_set_item_assignment_with(kind, |p| match p.parse_primary()? {
+            Some(left) => Ok(Some(left)),
+            None => p.parse_column(),
+        })
+    }
+
+    /// `_parse_set_item_assignment` with its `parse_left`.
+    pub(crate) fn parse_set_item_assignment_with(
+        &mut self,
+        kind: Option<&str>,
+        parse_left: impl FnOnce(&mut Self) -> Res,
+    ) -> Res {
         self.reach("_parse_set_item_assignment");
         let index = self.index;
         if matches!(kind, Some("GLOBAL" | "SESSION")) && self.match_text_seq(&["TRANSACTION"]) {
             return self.parse_set_transaction(kind == Some("GLOBAL")).map(Some);
         }
-        let left = match self.parse_primary()? {
-            Some(left) => Some(left),
-            None => self.parse_column()?,
-        };
+        let left = parse_left(self)?;
         let delimiter = self.match_texts(self.flags.set_assignment_delimiters);
         let Some(left) =
             left.filter(|_| delimiter || !self.flags.set_requires_assignment_delimiter)

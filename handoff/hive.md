@@ -10,18 +10,24 @@ comments.
 | `dialect.py::build_date_delta` | `default_unit` defaults to `DAY` | `DATEDIFF(a, b)` | |
 | `generators/hive.py::HiveGenerator.format_time` | Strict dialects parse with non padded `M/d` | `TO_DATE(x, 'yyyy-MM-dd')` | `helpers::time_format` calls the base method, not this one. |
 
-## Base methods that are missing (their owner to port; the dialect side then needs adding)
-- Parser: `_parse_distinct_arg_function` (`PERCENTILE`, `PERCENTILE_APPROX`, `REGR_*`),
-  `_parse_join_hint`, `_parse_connector_function`, `_parse_string_agg`,
-  `_parse_set_item_assignment`, pivot (`_pivot_column_names`, `_parse_pivot_aggregation`).
-- Generator: `ignorenulls_sql`, `struct_sql`, `format_sql`, `version_sql`, `optimize_sql`,
-  `jsonpath_sql` and `_jsonpathkey_sql` as `Generator` methods, `bracket_offset_expressions`
-  (`apply_index_offset`), `arrayinsert_sql`.
+## Base methods added for this family
+- Parser: `_parse_distinct_arg_function` (`parsers/hive.rs`), `_parse_join_hint` and
+  `_parse_connector_function` (`parsers/spark2.rs`), `_parse_cluster` as a query modifier,
+  `PARTITION BY ... EXCLUDING`, `dialect.py::pivot_column_names` (`dialects/helpers.rs`; the DuckDB
+  parser still has its own inline copy).
+- Generator (`generator/hive_base.rs`): `optimize_sql`, `multitableinserts_sql`,
+  `querytransform_sql`, `arrayinsert_sql`, `unixseconds_sql`, `dayofweek_sql`; in `expr.rs`,
+  `EXISTS` with a lambda and `DISTINCT` with several arguments.
+
+## Open
+- `SparkParser.EXTRACT_FUNCTIONS` (`DAYOFWEEK`, `DOW`).
+- Hive `_jsonpathkey_sql` (wildcard is unsupported): needs a hook in `generator/jsonpath.rs`.
+- Base `convert_sql`, `toarray_sql`, `unixdate_sql`, `format_time`, `_add_arrayagg_null_filter`.
 
 ## Hooks added to base code
 `parse_drop_column`, `parse_generated_as_identity`, `parse_primary_key_part`,
 `parse_cluster_property`, `parse_parameter`, `parse_field_def`, `parse_range_rhs`,
-`parse_substring`, `build_cast`, `parse_partition_and_order`; `cast_sql_base` is `pub(crate)`.
+`parse_substring`, `build_cast`, `parse_partition_and_order`; `parse_pivot_aggregation`, `pivot_column_names`; `cast_sql_base` is `pub(crate)`.
 
 ## Known differences
 - `_add_date_sql` with a number that is not a plain integer or decimal raises `NotPorted`.

@@ -1,5 +1,4 @@
-//! Port of `sqlglot/parsers/hive.py`. `_parse_distinct_arg_function` (`PERCENTILE`,
-//! `PERCENTILE_APPROX`) is not in the base parser yet.
+//! Port of `sqlglot/parsers/hive.py`.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -39,6 +38,12 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         return None;
     };
     Some(match (table, name) {
+        (Table::FunctionParser, "PERCENTILE") => {
+            |p| parse_distinct_arg_function(p, Kind::Quantile, 0)
+        }
+        (Table::FunctionParser, "PERCENTILE_APPROX") => {
+            |p| parse_distinct_arg_function(p, Kind::ApproxQuantile, 0)
+        }
         (Table::NoParenFunction, "TRANSFORM") => parse_transform,
         (Table::Property, "SERDEPROPERTIES") => |p| {
             let expressions = p.parse_wrapped_csv(false, |p| {
@@ -52,6 +57,13 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::Alter, "REPLACE") => parse_alter_table_replace_columns,
         _ => return None,
     })
+}
+
+// py: parser.py::Parser._parse_distinct_arg_function
+pub(super) fn parse_distinct_arg_function(p: &mut Parser, kind: Kind, distinct_index: usize) -> Res {
+    let args = p.parse_distinct_args(distinct_index)?;
+    let args = args.into_iter().map(Value::Node).collect();
+    Ok(Some(p.ast.from_arg_list(kind, args)))
 }
 
 /// `seq_get(args, index)`.

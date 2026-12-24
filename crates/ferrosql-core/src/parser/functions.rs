@@ -1,6 +1,7 @@
 //! Function calls and the constructs written like them: lambdas, CASE, IF, CAST, EXTRACT, windows.
 
 use crate::expressions::Name;
+use crate::time::format_time;
 use std::rc::Rc;
 
 use super::query::TableArgs;
@@ -603,7 +604,8 @@ impl Parser {
 
         let index = self.index - 1;
         if self.flags.no_paren_if_commands && index == 0 {
-            return Err(not_ported("parser.py::Parser._parse_as_command"));
+            let start = self.prev().clone();
+            return self.parse_as_command(&start).map(Some);
         }
         let condition = self.parse_disjunction()?;
 
@@ -628,6 +630,60 @@ impl Parser {
             ],
         )
         .map(Some)
+    }
+
+    /// `_parse_cast` of a temporal type with `FORMAT`: a string to date or time conversion.
+    // py: parser.py::Parser._parse_cast
+    fn cast_with_format(
+        &mut self,
+        this: Option<NodeId>,
+        to: NodeId,
+        default: Option<NodeId>,
+        fmt_string: Option<NodeId>,
+        fmt: Option<NodeId>,
+        safe: Option<bool>,
+    ) -> Res {
+        let hex_default = default.is_some_and(|default| {
+            self.ast
+                .find_all(default, &[Kind::HexString], true)
+                .any(|hex| matches!(self.ast.get(hex, "is_character"), Value::Bool(true)))
+        });
+        if hex_default {
+            self.raise_error("Hexadecimal character defaults are not supported with FORMAT")?;
+        }
+        let mapping = match self.dialect.format_mapping {
+            [] => self.dialect.time_mapping,
+            mapping => mapping,
+        };
+        let mapping = mapping
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let text = fmt_string.map_or("", |fmt| self.ast.name(fmt));
+        // `exp.Literal.string(None)` is the string "None"
+        let format = format_time(text, &mapping, None).unwrap_or_else(|| "None".to_owned());
+        let format = self.ast.string(&format);
+        let is_date = self.ast.this(to).as_dtype() == Some(DType::DATE);
+        let kind = match is_date {
+            true => Kind::StrToDate,
+            false => Kind::StrToTime,
+        };
+        let this = self.expression(
+            kind,
+            [
+                ("this", this.into()),
+                ("format", format.into()),
+                ("safe", safe.into()),
+            ],
+        )?;
+        if let Some(zoned) = fmt
+            && !is_date
+            && self.ast.is(zoned, Kind::AtTimeZone)
+        {
+            let zone = self.ast.get(zoned, "zone").clone();
+            self.ast.set(this, "zone", zone);
+        }
+        Ok(Some(this))
     }
 
     // py: parser.py::Parser._parse_cast
@@ -666,7 +722,7 @@ impl Parser {
             };
             to = Some(data_type);
             if self.ast.is_type(data_type, TEMPORAL_TYPES) {
-                return Err(not_ported("parser.py::Parser._parse_cast (FORMAT)"));
+                return self.cast_with_format(this, data_type, default, fmt_string, fmt, safe);
             }
         } else if to.is_none() {
             self.raise_error("Expected TYPE after CAST")?;
@@ -992,9 +1048,12 @@ impl Parser {
         if self.flags.id_var_tokens.contains(self.next_type())
             && self.match_text_seq(&["EXCLUDING"])
         {
-            return Err(not_ported(
-                "parser.py::Parser._parse_partition_by (EXCLUDING)",
-            ));
+            let expressions = self.parse_csv(|parser| parser.parse_disjunction())?;
+            let excluding = self.expression(
+                Kind::PartitionByExcluding,
+                [("expressions", expressions.into())],
+            )?;
+            return Ok(vec![excluding]);
         }
         let expressions = self.parse_csv(|parser| parser.parse_disjunction())?;
         if let Some(&first) = expressions.first()

@@ -6,7 +6,12 @@ use crate::dialects::helpers::{self, TEXT_TYPES, arg, cast, required};
 use crate::generator::{Generator, Sql, SqlFn};
 use crate::{not_ported, transforms};
 
+mod arrays;
+mod build;
 mod methods;
+mod more;
+mod scalar;
+mod temporal;
 mod transform;
 
 pub const PORT: GeneratorPort = GeneratorPort {

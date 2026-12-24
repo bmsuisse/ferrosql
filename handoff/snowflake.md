@@ -12,23 +12,24 @@ Each ported function carries a `// py:` comment naming its sqlglot source.
 - generators/snowflake.py::select_sql: `OFFSET` without `LIMIT` gets `LIMIT NULL`.
 - Base slots added: negate_range, build_cast, parse_substring, parse_bracket_key_value, parse_lateral.
 
+- parsers/snowflake.py::_parse_show_snowflake: `_match_text_seq` answers `False`, so `history`,
+  `for_metric`, `starts_with` and `privileges` are `False`, not absent. Example: `SHOW TABLES`.
+- generators/snowflake.py::altercolumn_sql: `expression.index` is the list position, not an arg.
+  Example: `ALTER TABLE a ALTER COLUMN b COMMENT 'x', COLUMN c DROP NOT NULL`.
+- generators/snowflake.py::createable_sql pops from `create_sql`'s locations; the
+  `createable_sql` hook therefore takes them as `located`.
+
 ## Open: parser
-- Needs base methods that do not exist yet: _parse_show and _parse_show_snowflake (SHOW), _parse_put
-  and _parse_get (`_parse_properties`, `_parse_as_command`), _parse_listagg (`_parse_string_agg`),
-  _parse_create, _parse_describe, _parse_use, _parse_set, _parse_position, _parse_copy_property,
-  _parse_property_before, _parse_with_property, _parse_foreign_key, _parse_file_location, the
-  PROPERTY, CONSTRAINT, ALTER and DESCRIBE_QUALIFIER parser tables.
-- TYPE_CONVERTERS (`DECIMAL` -> `DECIMAL(38, 0)`) is not reachable from a class port.
+- `SELECT ... START WITH (...) CONNECT BY PRIOR id = parent_id` fails to parse (11 cases); not
+  analysed.
 
 ## Open: generator
 - Need `optimizer/scope.py`: _transform_generate_date_array, _unnest_generate_date_array,
-  _qualify_unnested_columns, _eliminate_dot_variant_lookup. A Select with an UNNEST in scope raises.
-- Not ported: unnest_sql, describe_sql, createable_sql, with_properties, arrayagg_sql,
-  altercolumn_sql, array_sql of `SELECT AS STRUCT`.
-- Need missing base methods: log_sql with a base, format_sql with `is_fmt`, VALUES as a union.
+  _qualify_unnested_columns, _eliminate_dot_variant_lookup.
+- Not ported: unnest_sql, array_sql of `SELECT AS STRUCT`.
+- Need missing base methods: log_sql with a base, format_sql with `is_fmt`, VALUES as a union,
+  format_time.
 
 ## Known differences
 - `capture_groups` only counts parentheses: a pattern invalid for another reason (`a**`) counts.
-- Python's TRUNC and TO_CHAR builders annotate types on the tree; `known_type` leaves no `_type`, so
-  those trees differ in that field (SQL is the same).
 - `parse_undrop` raises `NotPorted` where Python falls back to a Command.

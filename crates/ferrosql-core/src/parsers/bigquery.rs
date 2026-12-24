@@ -2,13 +2,14 @@
 
 use super::hive::{arg, of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::dialects::{Dialect, helpers};
 use crate::optimizer::annotate_types::annotate_types;
 use crate::optimizer::schema::MappingSchema;
-use crate::ast::{DType, Kind, NodeId, Value};
-use crate::dialects::helpers;
 use crate::expressions::{Name, PyScalar};
 use crate::helper::split_num_words;
 use crate::errors::SqlglotError;
+use crate::generator::{Generator, GeneratorOptions};
 use crate::parser::port::json_with_path;
 use crate::parser::query::TableArgs;
 use crate::parser::statement::SelectArgs;
@@ -907,16 +908,16 @@ fn parse_generate(p: &mut Parser, kind: Kind) -> Res {
         TokenType::TABLE | TokenType::L_PAREN => p.parse_table_argument()?,
         _ => p.parse_bitwise()?,
     };
-    let params = match p.match_(TokenType::COMMA) {
-        true => p.parse_bitwise()?,
-        false => None,
+    let params: Value = match p.match_(TokenType::COMMA) {
+        true => p.parse_bitwise()?.into(),
+        false => false.into(),
     };
     p.expression(
         kind,
         [
             ("this", this.into()),
             ("expression", expression.into()),
-            ("params_struct", params.into()),
+            ("params_struct", params),
         ],
     )
     .map(Some)
@@ -958,18 +959,29 @@ fn parse_forecast(p: &mut Parser) -> Res {
                 let key = kwarg_key(p, Kind::AIForecast, value)?;
                 p.ast.set(forecast, key, value);
             }
-            None => {
-                p.raise_error("Expected key => value syntax for AI.FORECAST, got None")?;
-                break;
-            }
-            Some(_) => {
-                return Err(crate::not_ported(
-                    "parsers/bigquery.py::BigQueryParser._parse_forecast error message",
-                ));
+            value => {
+                let got = match value {
+                    Some(value) => base_sql(p, value)?,
+                    None => "None".to_owned(),
+                };
+                let message = format!("Expected key => value syntax for AI.FORECAST, got {got}");
+                p.raise_error(&message)?;
+                // Python only goes on here when errors are not raised at once
+                if value.is_none() {
+                    break;
+                }
             }
         }
     }
     Ok(Some(forecast))
+}
+
+/// `str(expression)`: the node in the base dialect.
+fn base_sql(p: &Parser, id: NodeId) -> Res<String> {
+    let mut ast = Ast::new();
+    let root = ast.copy_from(&p.ast, id);
+    let dialect = Dialect::get_or_raise("")?;
+    Generator::new(dialect, GeneratorOptions::default(), ast)?.generate(root)
 }
 
 // py: parsers/bigquery.py::BigQueryParser._parse_features_at_time
@@ -1024,24 +1036,26 @@ fn parse_vector_search(p: &mut Parser) -> Res {
 // py: parsers/bigquery.py::BigQueryParser._parse_export_data
 fn parse_export_data(p: &mut Parser) -> Res {
     p.match_text_seq(&["DATA"]);
-    let connection = match p.match_text_seq(&["WITH", "CONNECTION"]) {
-        true => p.parse_table_parts(false, false, false)?,
-        false => None,
+    let connection: Value = match p.match_text_seq(&["WITH", "CONNECTION"]) {
+        true => p.parse_table_parts(false, false, false)?.into(),
+        false => false.into(),
     };
     let options = p.parse_properties(false)?;
-    let this = match p.match_text_seq(&["AS"]) {
-        true => p.parse_select(SelectArgs {
-            nested: true,
-            ..Default::default()
-        })?,
-        false => None,
+    let this: Value = match p.match_text_seq(&["AS"]) {
+        true => p
+            .parse_select(SelectArgs {
+                nested: true,
+                ..Default::default()
+            })?
+            .into(),
+        false => false.into(),
     };
     p.expression(
         Kind::Export,
         [
-            ("connection", connection.into()),
+            ("connection", connection),
             ("options", options.into()),
-            ("this", this.into()),
+            ("this", this),
         ],
     )
     .map(Some)

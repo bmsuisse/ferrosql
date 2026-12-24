@@ -131,6 +131,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::AnalyzeColumns => Generator::this_sql,
         Kind::AnalyzeWith => Generator::analyzewith_entry,
         Kind::UsingData => Generator::usingdata_entry,
+        Kind::Get | Kind::Put => crate::generators::snowflake::get_put_sql,
         _ => {
             return super::ddl::transform(kind)
                 .or_else(|| super::properties::transform(kind))
@@ -193,6 +194,11 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Anonymous => Generator::anonymous_sql,
         Kind::Any => Generator::any_sql,
         Kind::AtTimeZone => Generator::attimezone_sql,
+        Kind::ArrayInsert
+        | Kind::MultitableInserts
+        | Kind::Optimize
+        | Kind::QueryTransform
+        | Kind::UnixSeconds => return super::hive_base::method(kind),
         Kind::Between => Generator::between_sql,
         Kind::BitString => Generator::bitstring_sql,
         Kind::Boolean => Generator::boolean_sql,
@@ -274,6 +280,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::WindowSpec => Generator::windowspec_sql,
         Kind::With => Generator::with_sql,
         Kind::WithinGroup => Generator::withingroup_sql,
+        Kind::ListStage => crate::generators::snowflake::liststage_sql,
         Kind::JSONCast => Generator::cast_entry,
         Kind::Booland | Kind::Boolor => Generator::boolean_function_sql,
         Kind::All => Generator::all_sql,
@@ -325,6 +332,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ParseJSON => Generator::parsejson_sql,
         Kind::Rand => Generator::rand_sql,
         Kind::Pad => Generator::pad_sql,
+        Kind::Convert => Generator::convert_sql,
         Kind::ConvertTimezone => Generator::converttimezone_sql,
         Kind::JSON => Generator::json_sql,
         Kind::JSONValue => Generator::jsonvalue_sql,
@@ -338,6 +346,15 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::OverflowTruncateBehavior => Generator::overflowtruncatebehavior_sql,
         Kind::ArraySort => Generator::arraysort_sql,
         Kind::Variance => Generator::variance_sql,
+        Kind::ByteString => Generator::bytestring_sql,
+        Kind::Into => Generator::into_sql,
+        Kind::WeekStart => Generator::weekstart_sql,
+        Kind::DayOfWeek => Generator::dayofweek_sql,
+        Kind::OnCondition => Generator::oncondition_sql,
+        Kind::XMLElement => Generator::xmlelement_sql,
+        Kind::XMLNamespace => Generator::xmlnamespace_sql,
+        Kind::XMLTable => Generator::xmltable_sql,
+        Kind::RecursiveWithSearch => Generator::recursivewithsearch_sql,
         Kind::ArraySize => Generator::arraysize_sql,
         Kind::TranslateCharacters => Generator::translatecharacters_sql,
         Kind::DecodeCase => Generator::decodecase_sql,
@@ -387,6 +404,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
                 .or_else(|| super::dml::method(kind))
                 .or_else(|| super::commands::method(kind))
                 .or_else(|| super::properties::method(kind))
+                .or_else(|| super::ml::method(kind))
                 .or_else(|| from_table(kind));
         }
     })

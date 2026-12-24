@@ -1,5 +1,5 @@
-//! Port of `sqlglot/generators/hive.py`. The base generator lacks `ignorenulls_sql`,
-//! `version_sql` and the hooks of `_jsonpathkey_sql`, so those overrides are not here.
+//! Port of `sqlglot/generators/hive.py`. The base generator lacks the hooks of
+//! `_jsonpathkey_sql`, so that override is not here.
 
 use super::GeneratorPort;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
@@ -502,6 +502,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::TimeToStr => timetostr_sql,
         Kind::UsingProperty => usingproperty_sql,
         Kind::FileFormatProperty => fileformatproperty_sql,
+        Kind::IgnoreNulls => ignorenulls_sql,
+        Kind::Version => version_sql,
         _ => return None,
     })
 }
@@ -820,4 +822,32 @@ pub(super) fn fileformatproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
         false => g.ast.name(id).to_uppercase(),
     };
     Ok(format!("STORED AS {this}"))
+}
+
+// py: generators/hive.py::HiveGenerator.ignorenulls_sql
+fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
+    const IGNORE_NULLS_FUNCS: [Kind; 4] =
+        [Kind::First, Kind::Last, Kind::FirstValue, Kind::LastValue];
+    let Some(this) = g
+        .ast
+        .child(id, "this")
+        .filter(|&this| g.ast.is_any(this, &IGNORE_NULLS_FUNCS))
+    else {
+        return g.nulls_sql(id);
+    };
+    let name = g.ast[this]
+        .kind
+        .info()
+        .sql_names
+        .first()
+        .copied()
+        .unwrap_or_default();
+    let argument = value(g, this, "this");
+    let ignore = g.ast.create(Kind::Boolean, [("this", true.into())]);
+    g.func(name, &[argument, ignore.into()])
+}
+
+// py: generators/hive.py::HiveGenerator.version_sql
+fn version_sql(g: &mut Generator, id: NodeId) -> Sql {
+    Ok(g.version_sql(id)?.replacen("FOR ", "", 1))
 }

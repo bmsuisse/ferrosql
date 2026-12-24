@@ -1,5 +1,4 @@
-//! Port of `sqlglot/parsers/spark.py`. Not in the base parser yet: `_parse_string_agg`,
-//! `_parse_set_item_assignment` and `_parse_pivot_aggregation`.
+//! Port of `sqlglot/parsers/spark.py`.
 
 use super::hive::{arg, day_add, with_ignore_nulls};
 use super::spark2::{build_as_cast, build_element_at};
@@ -15,6 +14,7 @@ pub const PORT: ParserPort = ParserPort {
         "_parse_substring",
         "_parse_field_def",
         "_parse_generated_as_identity",
+        "_parse_pivot_aggregation",
     ],
     hooks,
     parser,
@@ -26,6 +26,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.functions.parse_substring = parse_substring;
     hooks.primary.parse_field_def = parse_field_def;
     hooks.ddl.parse_generated_as_identity = parse_generated_as_identity;
+    hooks.query.parse_pivot_aggregation = parse_pivot_aggregation;
 }
 
 // py: parsers/spark.py::SparkParser.PLACEHOLDER_PARSERS
@@ -34,6 +35,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     match (table, key) {
         (Table::Placeholder, Key::Token(TokenType::L_BRACE)) => Some(parse_query_parameter),
         (Table::FunctionParser, Key::Str("SUBSTR")) => Some(|p| p.parse_substring()),
+        (Table::FunctionParser, Key::Str("LISTAGG")) => Some(|p| p.parse_string_agg()),
         _ => None,
     }
 }
@@ -155,4 +157,11 @@ fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
         Kind::ComputedColumnConstraint,
         [("this", expression.into())],
     )
+}
+
+// py: parsers/spark.py::SparkParser._parse_pivot_aggregation
+fn parse_pivot_aggregation(p: &mut Parser) -> Res {
+    // Spark 3+ and Databricks support non aggregate functions in PIVOT too
+    let this = p.parse_disjunction()?;
+    p.parse_alias(this, false)
 }
