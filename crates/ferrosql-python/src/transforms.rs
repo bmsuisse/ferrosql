@@ -1,5 +1,4 @@
-//! `ferrosql.transforms`: converts Python values and calls `ferrosql-core`. Owner C, see
-//! `handoff/python-owners.md`. A child module of `expressions`, for its node handles.
+//! `ferrosql.transforms`: converts Python values and calls `ferrosql-core`. A child module of `expressions`, for its node handles.
 
 use ferrosql_core::ast::{Ast, NodeId};
 use ferrosql_core::errors::SqlglotError;
