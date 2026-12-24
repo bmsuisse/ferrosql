@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use crate::ast::{Ast, DType, KIND_INFO, Kind, Meta, NodeId, Value};
+use crate::ast::{Ast, DType, KIND_INFO, Kind, Meta, NodeId, Subclass, Value};
 
 /// `klass` of a `DType` value, which `dump` writes under `c` with the member's value under `v`.
 pub const DATA_TYPE: &str = "DataType.Type";
@@ -27,6 +27,8 @@ pub struct Payload {
 pub enum Content {
     Expr {
         kind: Kind,
+        /// The user class, when the node has one; `kind` is then its base.
+        subclass: Option<&'static Subclass>,
         /// `t`; empty when absent.
         dtype: Vec<Payload>,
         /// `o`; empty when absent.
@@ -67,7 +69,10 @@ impl fmt::Display for SerdeError {
 impl std::error::Error for SerdeError {}
 
 /// The `c` of an expression class: its qualified name, with the module that defines it.
-pub fn class_name(kind: Kind) -> String {
+pub fn class_name(kind: Kind, subclass: Option<&Subclass>) -> String {
+    if let Some(class) = subclass {
+        return class.path.clone();
+    }
     let info = kind.info();
     if info.module.is_empty() {
         info.name.to_owned()
@@ -76,17 +81,30 @@ pub fn class_name(kind: Kind) -> String {
     }
 }
 
-/// The class a `c` names. Only sqlglot's own expression classes can be found.
+/// The class a `c` names: one of sqlglot's, or one declared with [`Subclass::register`].
+///
+/// ```
+/// use ferrosql_core::ast::{Kind, Subclass};
+/// use ferrosql_core::serde::{class_kind, class_name};
+///
+/// let class = Subclass::new(Kind::Expression, "tests.Custom").register();
+/// assert_eq!(class_kind("tests.Custom"), Ok((Kind::Expression, Some(class))));
+/// assert_eq!(class_name(Kind::Expression, Some(class)), "tests.Custom");
+/// ```
 ///
 /// # Errors
 /// [`SerdeError::UnknownClass`] for any other name.
-pub fn class_kind(name: &str) -> Result<Kind, SerdeError> {
+pub fn class_kind(name: &str) -> Result<(Kind, Option<&'static Subclass>), SerdeError> {
+    if let Some(class) = Subclass::find(name) {
+        return Ok((class.base, Some(class)));
+    }
     let (module, class) = name.rsplit_once('.').unwrap_or((MODULE, name));
     let ours = module
         .strip_prefix(MODULE)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
     Kind::from_name(class)
         .filter(|_| ours)
+        .map(|kind| (kind, None))
         .ok_or_else(|| SerdeError::UnknownClass(name.to_owned()))
 }
 
@@ -112,6 +130,7 @@ pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
                 }
                 Content::Expr {
                     kind: node.kind,
+                    subclass: node.subclass,
                     dtype: ast
                         .type_of(*id)
                         .filter(|dtype| dtype != id)
@@ -161,7 +180,7 @@ pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> 
             .and_then(Value::as_node)
             .ok_or(SerdeError::BadParent(index))?;
         let arg_key = payload.arg_key.ok_or(SerdeError::Missing("k"))?;
-        let arg_key = static_key(ast[parent].kind, &arg_key)?;
+        let arg_key = static_key(ast.signature(parent).arg_types, &arg_key)?;
 
         if payload.is_array {
             ast.append(parent, arg_key, node);
@@ -174,14 +193,15 @@ pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> 
 
 // py: sqlglot/serde.py::_load
 fn _load(ast: &mut Ast, content: Content) -> Result<Value, SerdeError> {
-    let (kind, dtype, comments, meta) = match content {
+    let (kind, subclass, dtype, comments, meta) = match content {
         Content::Value(value) => return Ok(value),
         Content::Expr {
             kind,
+            subclass,
             dtype,
             comments,
             meta,
-        } => (kind, dtype, comments, meta),
+        } => (kind, subclass, dtype, comments, meta),
     };
     let dtype = match load(ast, dtype)? {
         Value::None => None,
@@ -189,6 +209,7 @@ fn _load(ast: &mut Ast, content: Content) -> Result<Value, SerdeError> {
     };
     let id = ast.create(kind, []);
     let node = &mut ast[id];
+    node.subclass = subclass;
     node.dtype = dtype;
     node.comments = comments;
     node.empty_meta = meta.as_ref().is_some_and(|meta| meta.iter().len() == 0);
@@ -197,10 +218,9 @@ fn _load(ast: &mut Ast, content: Content) -> Result<Value, SerdeError> {
 }
 
 /// Args are keyed by `&'static str`, so a loaded key has to be one that some class declares.
-fn static_key(kind: Kind, key: &str) -> Result<&'static str, SerdeError> {
-    std::iter::once(kind.info())
-        .chain(&KIND_INFO)
-        .flat_map(|info| info.arg_types)
+fn static_key(own: &[(&'static str, bool)], key: &str) -> Result<&'static str, SerdeError> {
+    own.iter()
+        .chain(KIND_INFO.iter().flat_map(|info| info.arg_types))
         .find(|(name, _)| *name == key)
         .map(|(name, _)| *name)
         .ok_or_else(|| SerdeError::UnknownArgKey(key.to_owned()))

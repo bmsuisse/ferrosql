@@ -101,6 +101,8 @@ impl Replay {
             Value::Int(value) => format!("i{value}"),
             Value::BigInt(value) => format!("i{value}"),
             Value::Str(value) => format!("s{}", escape(value)),
+            // Only the Python bindings make these
+            Value::Host(host) => format!("h{}", escape(&host.text)),
             Value::DType(value) => format!("d{}", value.value()),
             Value::Node(id) => match self.numbers.get(id) {
                 Some(number) => format!("n{number}"),

@@ -32,6 +32,7 @@ impl Ast {
             Value::Bool(false) => "False".to_owned(),
             Value::Int(value) => value.to_string(),
             Value::DType(value) => format!("DType.{}", value.name()),
+            Value::Host(host) => host.text.clone(),
         };
         splitlines(&dedent(text.trim_matches('\n'))).join(&indent)
     }
@@ -55,15 +56,24 @@ impl Ast {
             .filter(|(_, value)| !value.is_none() && **value != Value::List(Vec::new()))
             .map(|(key, value)| item(key, value))
             .collect();
-        if !node.kind.info().is_data_type
-            && let Some(dtype) = self.type_of(id)
-        {
-            items.push(item("_type", &dtype.into()));
+        let info = node.kind.info();
+        if !info.is_data_type {
+            // `self.type`: a cast without `_type` shows its target, whatever that is
+            let to = || match info.is_cast {
+                true => self.get(id, "to").clone(),
+                false => Value::None,
+            };
+            let dtype = node.dtype.map_or_else(to, Value::Node);
+            if dtype.truthy() {
+                items.push(item("_type", &dtype));
+            }
         }
         if !node.comments.is_empty() {
             items.push(item("_comments", &node.comments.clone().into()));
         }
-        let name = node.kind.info().name;
+        let name = node
+            .subclass
+            .map_or(node.kind.info().name, |class| &class.name);
         format!("{name}({indent}{})", items.join(&delim))
     }
 }

@@ -265,6 +265,8 @@ fn dump(ast: &Ast, value: &Value, container: Option<NodeId>) -> String {
         Value::Int(value) => format!("i{value}"),
         Value::BigInt(value) => format!("i{value}"),
         Value::Str(value) => format!("s{}", escape(value)),
+        // Only the Python bindings make these
+        Value::Host(host) => format!("h{}", escape(&host.text)),
         Value::DType(value) => format!("d{}", escape(value.value())),
         Value::List(values) => {
             let values: Vec<_> = values.iter().map(|v| dump(ast, v, container)).collect();

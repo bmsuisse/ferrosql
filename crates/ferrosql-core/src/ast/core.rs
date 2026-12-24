@@ -5,7 +5,8 @@ use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::{
-    Args, Ast, DType, Kind, Meta, Node, NodeId, UNABBREVIATED_UNIT_NAME, Value, Walk, is_space,
+    Args, Ast, DType, Kind, Meta, Node, NodeId, Signature, Slot, UNABBREVIATED_UNIT_NAME,
+    UnexpectedKeyword, Value, Walk, is_space,
 };
 
 const SQLGLOT_META: &str = "sqlglot.meta";
@@ -17,7 +18,7 @@ impl Ast {
     }
 
     /// `kind()`: a detached node without args.
-    fn push(&mut self, kind: Kind) -> NodeId {
+    pub fn push(&mut self, kind: Kind) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {
             kind,
@@ -26,22 +27,31 @@ impl Ast {
             arg_key: None,
             index: None,
             comments: Vec::new(),
+            empty_comments: false,
+            empty_meta: false,
+            subclass: None,
             dtype: None,
             meta: Meta::default(),
-            empty_meta: false,
             hash: Cell::new(None),
         });
         id
     }
 
     /// `kind(**args)`, including the unit normalisation of `TimeUnit` and `DateTrunc`.
-    // py: expressions/core.py::Expression.__init__
     pub fn create(
         &mut self,
         kind: Kind,
         args: impl IntoIterator<Item = (&'static str, Value)>,
     ) -> NodeId {
         let id = self.push(kind);
+        self.init(id, args);
+        id
+    }
+
+    /// `Expression.__init__` of a node that was just made: stores `args` and links the children.
+    // py: expressions/core.py::Expression.__init__
+    pub fn init(&mut self, id: NodeId, args: impl IntoIterator<Item = (&'static str, Value)>) {
+        let kind = self[id].kind;
         for (key, value) in args {
             self[id].args.insert(key, value);
         }
@@ -58,7 +68,6 @@ impl Ast {
         if kind.is_subclass(Kind::TimeUnit) {
             self.init_time_unit(id);
         }
-        id
     }
 
     // py: expressions/core.py::TimeUnit.__init__
@@ -113,17 +122,22 @@ impl Ast {
     }
 
     /// Builds a function from positional arguments.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let count = ast.from_arg_list(Kind::Abs, vec![1.into()]);
+    /// assert_eq!(ast.repr(count), "Abs(this=1)");
+    /// ```
     // py: expressions/core.py::Func.from_arg_list
-    pub fn from_arg_list(&mut self, kind: Kind, mut args: Vec<Value>) -> NodeId {
-        let info = kind.info();
-        let keys = info.arg_types.iter().map(|(key, _)| *key);
-        if !info.is_var_len_args {
-            return self.create(kind, keys.zip(args));
-        }
-        let fixed = keys.take_while(|key| *key != info.var_len_arg_key);
-        let split = fixed.clone().count().min(args.len());
-        let rest = Value::List(args.split_off(split));
-        self.create(kind, fixed.zip(args).chain([(info.var_len_arg_key, rest)]))
+    pub fn from_arg_list(&mut self, kind: Kind, args: Vec<Value>) -> NodeId {
+        let args = kind.signature().split_arg_list(args);
+        let args = args.into_iter().map(|(key, slot)| match slot {
+            Slot::One(value) => (key, value),
+            Slot::Rest(values) => (key, Value::List(values)),
+        });
+        self.create(kind, args)
     }
 
     /// `isinstance(self, kind)`.
@@ -410,11 +424,13 @@ impl Ast {
     /// Deep copy into the same arena; the result is detached.
     // py: expressions/core.py::Expression.__deepcopy__
     pub fn copy(&mut self, id: NodeId) -> NodeId {
-        let root = self.push(self[id].kind);
-        let mut stack = vec![(id, root)];
+        let mut stack = Vec::new();
+        let root = self.copy_later(id, &mut stack);
 
         while let Some((node, copy)) = stack.pop() {
             self[copy].comments = self[node].comments.clone();
+            self[copy].empty_comments = self[node].empty_comments;
+            self[copy].empty_meta = self[node].empty_meta;
             self[copy].dtype = self[node]
                 .dtype
                 .map(|dtype| self.copy_later(dtype, &mut stack));
@@ -423,7 +439,6 @@ impl Ast {
                 value.each_node_mut(&mut |id| *id = self.copy_later(*id, &mut stack));
             }
             self[copy].meta = meta;
-            self[copy].empty_meta = self[node].empty_meta;
             let hash = self[node].hash.get();
             self[copy].hash.set(hash);
 
@@ -454,6 +469,7 @@ impl Ast {
 
     fn copy_later(&mut self, id: NodeId, stack: &mut Vec<(NodeId, NodeId)>) -> NodeId {
         let copy = self.push(self[id].kind);
+        self[copy].subclass = self[id].subclass;
         stack.push((id, copy));
         copy
     }
@@ -488,6 +504,11 @@ impl Ast {
     // py: expressions/core.py::Expression.pop_comments
     pub fn pop_comments(&mut self, id: NodeId) -> Vec<String> {
         std::mem::take(&mut self[id].comments)
+    }
+
+    /// `self._hash`.
+    pub fn cached_hash(&self, id: NodeId) -> Option<u64> {
+        self[id].hash.get()
     }
 
     /// Clears the cached hash of the node and of its hashed ancestors.
@@ -674,30 +695,86 @@ impl Ast {
         root
     }
 
+    /// The attributes of the node's class that say which args it takes.
+    pub fn signature(&self, id: NodeId) -> Signature<'static> {
+        match self[id].subclass {
+            Some(class) => Signature {
+                arg_types: &class.arg_types,
+                var_len_arg_key: class.var_len_arg_key,
+            },
+            None => self[id].kind.signature(),
+        }
+    }
+
+    /// `str(self.__class__)`.
+    fn class_repr(&self, id: NodeId) -> String {
+        let info = self[id].kind.info();
+        match self[id].subclass {
+            Some(class) => format!("<class '{}'>", class.path),
+            None => format!(
+                "<class 'sqlglot.expressions.{}.{}'>",
+                info.module, info.name
+            ),
+        }
+    }
+
+    /// The check that `error_messages` makes first, which sqlglot makes only under a test runner.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let var = ast.create(Kind::Var, [("nope", 1.into())]);
+    /// assert!(ast.check_args(var).is_err());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`UnexpectedKeyword`] for the first arg the class does not declare.
+    // py: expressions/core.py::Expression.error_messages
+    pub fn check_args(&self, id: NodeId) -> Result<(), UnexpectedKeyword> {
+        let arg_types = self.signature(id).arg_types;
+        let mut keys = self[id].args.0.iter().map(|(key, _)| *key);
+        match keys.find(|key| arg_types.iter().all(|(known, _)| known != key)) {
+            Some(key) => Err(UnexpectedKeyword {
+                key,
+                class: self.class_repr(id),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Messages for missing required args, and for too many positional ones when `args_len` tells
     /// how many a function was called with.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let paren = ast.create(Kind::Paren, []);
+    /// let expected = "Required keyword: 'this' missing for <class 'sqlglot.expressions.core.Paren'>";
+    /// assert_eq!(ast.error_messages(paren, None), [expected]);
+    /// ```
     // py: expressions/core.py::Expression.error_messages
     pub fn error_messages(&self, id: NodeId, args_len: Option<usize>) -> Vec<String> {
-        let info = self[id].kind.info();
+        let signature = self.signature(id);
         let is_missing = |key: &str| match self.get(id, key) {
             Value::List(values) => values.is_empty(),
             value => value.is_none(),
         };
-        let mut errors: Vec<_> = info
+        let mut errors: Vec<_> = signature
             .arg_types
             .iter()
             .filter(|(key, required)| *required && is_missing(key))
             .map(|(key, _)| {
-                format!(
-                    "Required keyword: '{key}' missing for <class 'sqlglot.expressions.{}.{}'>",
-                    info.module, info.name
-                )
+                let class = self.class_repr(id);
+                format!("Required keyword: '{key}' missing for {class}")
             })
             .collect();
-        let max = info.arg_types.len();
+        let max = signature.arg_types.len();
         if let Some(len) = args_len.filter(|len| *len > max)
             && self.is(id, Kind::Func)
-            && !info.is_var_len_args
+            && signature.var_len_arg_key.is_none()
         {
             errors.push(format!(
                 "The number of provided arguments ({len}) is greater than \
@@ -729,7 +806,8 @@ impl Ast {
     /// `self == other`: same class and same structural hash.
     // py: expressions/core.py::Expression.__eq__
     pub fn eq(&self, id: NodeId, other: NodeId) -> bool {
-        id == other || (self[id].kind == self[other].kind && self.hash(id) == self.hash(other))
+        let class = |id: NodeId| (self[id].kind, self[id].subclass);
+        id == other || (class(id) == class(other) && self.hash(id) == self.hash(other))
     }
 
     /// Structural hash. It equates what Python's equates, but the numbers differ, since Python
@@ -756,7 +834,8 @@ impl Ast {
     /// Hash of one node whose children are already hashed.
     fn hash_node(&self, id: NodeId) -> u64 {
         let info = self[id].kind.info();
-        let mut hash = hash_str(info.key);
+        let key = self[id].subclass.map_or(info.key, |class| &class.key);
+        let mut hash = hash_str(key);
         let mut args: Vec<_> = self[id].args.iter().collect();
         args.sort_unstable_by_key(|(key, _)| *key);
 
@@ -797,6 +876,7 @@ impl Ast {
             Value::Str(value) | Value::BigInt(value) => hash_str(value),
             Value::DType(value) => hash_str(value.name()),
             Value::Node(id) => self[*id].hash.get().unwrap_or_default(),
+            Value::Host(host) => host.hash,
             // Python raises TypeError for a list inside a list
             Value::List(values) => {
                 let hashes: Vec<_> = values.iter().map(|value| self.hash_value(value)).collect();

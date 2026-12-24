@@ -5,6 +5,7 @@
 //! between arenas, and frees what becomes unreachable. As in Python, a node may be
 //! referenced from several parents while its own `parent` names only the last one that linked it.
 
+mod class;
 mod core;
 mod handle;
 #[rustfmt::skip]
@@ -12,9 +13,13 @@ mod kinds;
 mod repr;
 mod walk;
 
+use std::any::Any;
 use std::borrow::{Borrow, Cow};
 use std::cell::Cell;
+use std::error::Error;
+use std::fmt;
 use std::ops::{Index, IndexMut};
+use std::sync::Arc;
 
 pub use handle::{Handle, Session};
 pub use kinds::{
@@ -39,7 +44,98 @@ pub enum Value {
     DType(DType),
     Node(NodeId),
     List(Vec<Value>),
+    /// Any other object a host language put in the tree.
+    Host(Arc<Host>),
 }
+
+/// A value only the host language understands, with what the tree needs to know about it,
+/// read when it was stored so that no host code runs inside an arena.
+#[derive(Debug)]
+pub struct Host {
+    pub object: Box<dyn Any + Send + Sync>,
+    pub hash: u64,
+    /// `str(value)`.
+    pub text: String,
+    pub truthy: bool,
+}
+
+impl PartialEq for Host {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+/// A class that a user derived from a [`Kind`]'s class; see [`Subclass::new`].
+#[derive(Debug, Eq, PartialEq)]
+pub struct Subclass {
+    /// Set by [`Subclass::register`].
+    id: usize,
+    /// The class it derives from.
+    pub base: Kind,
+    pub name: String,
+    pub key: String,
+    /// `str(cls)` without the `<class '...'>` around it: module and qualified name.
+    pub path: String,
+    pub arg_types: Vec<(&'static str, bool)>,
+    /// `var_len_arg_key` when `is_var_len_args`.
+    pub var_len_arg_key: Option<&'static str>,
+}
+
+/// The class attributes that say which args a node takes.
+#[derive(Clone, Copy, Debug)]
+pub struct Signature<'a> {
+    /// `(arg key, required)` in declaration order.
+    pub arg_types: &'a [(&'static str, bool)],
+    pub var_len_arg_key: Option<&'static str>,
+}
+
+/// What [`Signature::split_arg_list`] puts under one key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Slot<T> {
+    One(T),
+    /// The variable length tail.
+    Rest(Vec<T>),
+}
+
+impl Signature<'_> {
+    /// The keyword arguments that `Func.from_arg_list(args)` calls the class with.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Kind, Slot};
+    ///
+    /// let split = Kind::Coalesce.signature().split_arg_list(vec![1, 2, 3]);
+    /// assert_eq!(split, [("this", Slot::One(1)), ("expressions", Slot::Rest(vec![2, 3]))]);
+    /// ```
+    // py: expressions/core.py::Func.from_arg_list
+    pub fn split_arg_list<T>(self, mut args: Vec<T>) -> Vec<(&'static str, Slot<T>)> {
+        let keys = self.arg_types.iter().map(|(key, _)| *key);
+        let Some(var_len) = self.var_len_arg_key else {
+            return keys.zip(args.into_iter().map(Slot::One)).collect();
+        };
+        let fixed = keys.take_while(|key| *key != var_len);
+        let split = fixed.clone().count().min(args.len());
+        let rest = (var_len, Slot::Rest(args.split_off(split)));
+        let found = fixed.zip(args.into_iter().map(Slot::One));
+        found.chain([rest]).collect()
+    }
+}
+
+/// `Expression.error_messages` raises `TypeError` on an arg the class does not declare.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnexpectedKeyword {
+    pub key: &'static str,
+    /// The node's class as Python prints it.
+    pub class: String,
+}
+
+impl fmt::Display for UnexpectedKeyword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { key, class } = self;
+        write!(f, "Unexpected keyword: '{key}' for {class}")
+    }
+}
+
+impl Error for UnexpectedKeyword {}
 
 static NONE: Value = Value::None;
 
@@ -57,6 +153,7 @@ impl Value {
             Value::Str(value) => !value.is_empty(),
             Value::BigInt(_) | Value::DType(_) | Value::Node(_) => true,
             Value::List(values) => !values.is_empty(),
+            Value::Host(host) => host.truthy,
         }
     }
 
@@ -224,10 +321,14 @@ pub struct Node {
     pub arg_key: Option<&'static str>,
     pub index: Option<usize>,
     pub comments: Vec<String>,
+    /// `comments` is `[]` rather than `None`; only meaningful while it is empty.
+    pub empty_comments: bool,
+    pub subclass: Option<&'static Subclass>,
     /// `_type`: the inferred DataType, a detached node. Read it through [`Ast::type_of`].
     pub dtype: Option<NodeId>,
     pub meta: Meta,
-    /// `_meta` is `{}` rather than `None`; only `dump` can tell them apart.
+    /// `_meta` is `{}` rather than `None`; only `dump` and the Python `_meta` can tell them
+    /// apart, and it is only meaningful while `meta` is empty.
     pub empty_meta: bool,
     hash: Cell<Option<u64>>,
 }
@@ -259,6 +360,14 @@ impl Kind {
     pub fn from_name(name: &str) -> Option<Kind> {
         let position = KIND_INFO.binary_search_by_key(&name, |info| info.name);
         position.ok().map(|position| KIND_INFO[position].kind)
+    }
+
+    pub fn signature(self) -> Signature<'static> {
+        let info = self.info();
+        Signature {
+            arg_types: info.arg_types,
+            var_len_arg_key: info.is_var_len_args.then_some(info.var_len_arg_key),
+        }
     }
 
     /// `issubclass(self, other)`.
