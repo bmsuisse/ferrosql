@@ -21,7 +21,6 @@ hooks! { query;
     parse_table_part => parse_table_part_base(schema: bool) -> Res;
     parse_table_parts_fast => parse_table_parts_fast_base(allow_keywords: bool) -> Res;
     parse_table_parts => parse_table_parts_base(schema: bool, is_db_reference: bool, wildcard: bool) -> Res;
-    parse_table_parts_fast => parse_table_parts_fast_base(allow_keywords: bool) -> Res;
     pivot_column_value_name => pivot_column_value_name_base(field: NodeId, has_prefix: bool) -> Res<String>;
     parse_table => parse_table_base(args: TableArgs) -> Res;
     parse_table_sample => parse_table_sample_base(as_modifier: bool) -> Res;
