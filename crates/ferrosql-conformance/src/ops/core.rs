@@ -13,12 +13,12 @@ use serde_json::{Value, json};
 
 use super::annotate::schema;
 use super::compare;
+use super::custom::{dialect, supports};
 use super::serde::tree;
 use crate::{Case, Outcome};
 
 pub fn run(case: &Case) -> Outcome {
-    // Patched process state is not set up
-    if case.env.is_some() || case.input_tree.is_some() {
+    if !supports(case.env.as_deref()) || case.input_tree.is_some() {
         return Outcome::NotImplemented;
     }
     let Some(input) = case.input.as_str() else {
@@ -165,21 +165,17 @@ fn level(value: &Value) -> Option<ErrorLevel> {
 /// What the recording of `case` would hold if sqlglot behaved as the port does.
 fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, SqlglotError> {
     let read = case.read.as_deref().unwrap_or("");
+    let env = case.env.as_deref();
     if case.op == "transpile" {
         let write = case.write.as_deref().unwrap_or("");
-        let sql = match &options.schema {
-            None => {
-                ferrosql_core::transpile(input, read, write, options.parser, options.generator)?
-            }
-            Some(recorded) => transpile_typed(input, read, write, recorded, &options)?,
-        };
+        let sql = transpile(input, dialect(read, env)?, dialect(write, env)?, &options)?;
         return Ok(match &sql[..] {
             [only] => json!({"sql": only}),
             _ => json!({"sql": sql}),
         });
     }
 
-    let dialect = Dialect::get_or_raise(read)?;
+    let dialect = self::dialect(read, env)?;
     let (mut ast, root) = match &options.into[..] {
         [] => dialect.parse_one(input, options.parser)?,
         kinds => parse_into(&dialect, kinds, options.into_list, input, options.parser)?,
@@ -208,7 +204,7 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
                 options.generator.unsupported_level = ErrorLevel::Ignore;
                 dialect
             }
-            _ => Dialect::get_or_raise(case.write.as_deref().unwrap_or(""))?,
+            _ => self::dialect(case.write.as_deref().unwrap_or(""), env)?,
         };
         let sql = write.generate(&mut ast, root, options.generator)?;
         got.insert("sql".to_owned(), sql.into());
@@ -240,24 +236,24 @@ pub(super) fn infer(
     )
 }
 
-fn transpile_typed(
+/// `ferrosql_core::transpile` between dialects which may be custom, typed by the recorded schema.
+fn transpile(
     input: &str,
-    read: &str,
-    write: &str,
-    recorded: &Value,
+    read: Dialect,
+    write: Dialect,
     options: &Options,
 ) -> Result<Vec<String>, SqlglotError> {
-    let write = Dialect::get_or_raise(write)?;
-    let dialect = Dialect::get_or_raise(read)?;
-    let (mut ast, statements) = dialect.parse(input, options.parser)?;
-    infer(
-        &mut ast,
-        &statements,
-        &dialect,
-        recorded,
-        input,
-        options.parser,
-    )?;
+    let (mut ast, statements) = read.parse(input, options.parser)?;
+    if let Some(recorded) = &options.schema {
+        infer(
+            &mut ast,
+            &statements,
+            &read,
+            recorded,
+            input,
+            options.parser,
+        )?;
+    }
     statements
         .into_iter()
         .map(|statement| match statement {

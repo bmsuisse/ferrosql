@@ -10,6 +10,7 @@ use ferrosql_core::transforms;
 use serde_json::{Map, Value, json};
 
 use super::core::{Options, error_dict, infer, parse_into, with_logs};
+use super::custom::{self, supports};
 use super::diff::{follow, load};
 use crate::{Case, Outcome};
 
@@ -29,11 +30,10 @@ impl From<SqlglotError> for Stop {
 type Produced = Result<Value, Stop>;
 
 pub fn run(case: &Case) -> Outcome {
-    // Patched process state is not set up
     let deep = case.expect["tree"]
         .as_str()
         .is_some_and(|tree| tree.starts_with("sha256:"));
-    if deep || case.env.is_some() {
+    if deep || !supports(case.env.as_deref()) {
         return Outcome::NotImplemented;
     }
     let got = std::panic::catch_unwind(|| {
@@ -89,7 +89,7 @@ fn source(case: &Case) -> Result<(Ast, NodeId), Stop> {
         let index = opts.get("index").and_then(Value::as_u64);
         opts.retain(|key, _| !["gen", "path", "index", "from_tree"].contains(&key.as_str()));
         let options = options(&Value::Object(opts))?;
-        let dialect = Dialect::get_or_raise(read(case))?;
+        let dialect = custom::dialect(read(case), case.env.as_deref())?;
         (ast, node) = match (index, &options.into[..]) {
             (Some(index), []) => {
                 let (ast, statements) = dialect.parse(input(case)?, options.parser)?;
@@ -109,7 +109,7 @@ fn source(case: &Case) -> Result<(Ast, NodeId), Stop> {
         };
     }
     if let Some(recorded) = case.opts.get("schema") {
-        let dialect = Dialect::get_or_raise(read(case))?;
+        let dialect = custom::dialect(read(case), case.env.as_deref())?;
         let parser = Default::default();
         infer(
             &mut ast,
@@ -128,7 +128,7 @@ fn source(case: &Case) -> Result<(Ast, NodeId), Stop> {
 
 fn generated(case: &Case, gen_opts: &Value) -> Result<String, Stop> {
     let (mut ast, node) = source(case)?;
-    let write = Dialect::get_or_raise(case.write.as_deref().unwrap_or(""))?;
+    let write = custom::dialect(case.write.as_deref().unwrap_or(""), case.env.as_deref())?;
     // only the generation is recorded: the source's own logs belong to its case
     ferrosql_core::log::take();
     Ok(write.generate(&mut ast, node, options(gen_opts)?.generator)?)
