@@ -4,7 +4,6 @@ use super::*;
 use crate::ast::Ast;
 use crate::errors::SqlglotError;
 use crate::expressions::Convert;
-use crate::optimizer::annotate_types::inferred_type;
 
 pub(super) type Res<T = NodeId> = Result<T, SqlglotError>;
 
@@ -102,11 +101,6 @@ pub(super) fn int_of(ast: &Ast, id: NodeId) -> Option<i64> {
     }
     let value: i64 = ast.name(literal).parse().ok()?;
     Some(if negative { -value } else { value })
-}
-
-/// The type of a node, annotated first where it has none.
-pub(super) fn inferred(g: &mut Generator, id: NodeId) -> Res<DType> {
-    inferred_type(&mut g.ast, id, &g.dialect)
 }
 
 pub(super) fn sql_of(g: &mut Generator, sql: &str, args: &[(&str, NodeId)]) -> Sql {

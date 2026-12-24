@@ -6,6 +6,7 @@ use super::transform::{
     prepare_binary_bitwise_args,
 };
 use super::*;
+use crate::optimizer::annotate_types::inferred_type;
 use super::{arrays, scalar, temporal};
 use super::build::int_of;
 use crate::generator::Expressions;
@@ -767,7 +768,7 @@ fn length(g: &mut Generator, id: NodeId) -> Sql {
     let checked = g.flag(id, "binary") || terminated;
     if !checked
         || g.ast.is_string(value)
-        || helpers::TEXT_TYPES.contains(&super::build::inferred(g, value)?)
+        || helpers::TEXT_TYPES.contains(&inferred_type(&mut g.ast, value, &g.dialect)?)
     {
         let value = text_arg(g, value);
         return g.func("LENGTH", &[value.into()]);
