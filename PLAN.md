@@ -168,3 +168,55 @@ parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/
   4. Move `PORTING.md` and `handoff/` under `docs/`; group `tools/gen_*.py` under `tools/codegen/`.
   5. At parity, delete `ferrosql-engine`, the `ferrosql` facade and the sqlparser fallback, and keep
      one ratchet file.
+
+## External corpora (measured 2026-12-24)
+
+Goal: 100% on every source and dialect. Expected output is whatever the pinned Python sqlglot does, errors
+included, never the source project's expectation. SQL is data only: nothing runs it, and it never enters
+this repository (third-party licences). Mismatches by root cause: `handoff/corpus.md`.
+
+```sh
+C=../sqlox-corpora   # any directory outside every repository; about 350 MB
+python3 -I tools/corpus.py $C/engines
+python3 -I tools/corpus_differential.py ../sqlglot --cache $C/other --out $C/findings.jsonl \
+    --jsonl $C/engines/{clickhouse,postgres,duckdb,spark}.jsonl
+python3 tools/differential.py ../sqlglot   # random and mutated SQL, shrinks failures
+```
+
+Run from the repository root with cargo on PATH (Python 3.13 used). Each statement is compared on its parse
+tree, round trip and transpilation to postgres, tsql, databricks and duckdb; `pretty=True` only in the random run.
+
+| Source | Statements | Identical | Rate |
+|---|---|---|---|
+| ClickHouse `tests/queries/0_stateless` | 289,235 | 288,985 | 99.91% |
+| DuckDB `.test` files | 96,577 | 96,288 | 99.70% |
+| PostgreSQL regression and contrib SQL | 52,798 | 52,578 | 99.58% |
+| Spark `sql-tests/inputs` | 21,013 | 20,955 | 99.72% |
+| SQLFluff dialect fixtures | 18,510 | 18,186 | 98.25% |
+| SQLAlchemy `assert_compile` strings | 2,299 | 2,286 | 99.43% |
+| **Total** | **480,432** | **479,278** | **99.76%** |
+| Random and mutated (seed 0, `--count 20`), comparisons | 7,656 | 7,622 | 99.56% |
+
+| Read dialect (all sources) | Statements | Identical | Rate |
+|---|---|---|---|
+| clickhouse | 290,400 | 290,115 | 99.90% |
+| duckdb | 97,124 | 96,822 | 99.69% |
+| postgres | 55,675 | 55,448 | 99.59% |
+| spark | 22,016 | 21,949 | 99.70% |
+| (base) | 2,944 | 2,925 | 99.35% |
+| snowflake | 2,782 | 2,733 | 98.24% |
+| tsql | 1,980 | 1,921 | 97.02% |
+| oracle | 1,778 | 1,757 | 98.82% |
+| mysql | 1,674 | 1,590 | 94.98% |
+| databricks | 900 | 893 | 99.22% |
+| redshift | 770 | 770 | 100.00% |
+| bigquery | 645 | 639 | 99.07% |
+| sqlite | 402 | 401 | 99.75% |
+| exasol | 370 | 365 | 98.65% |
+| trino | 226 | 212 | 93.81% |
+| materialize | 179 | 179 | 100.00% |
+| hive | 174 | 174 | 100.00% |
+| athena | 172 | 171 | 99.42% |
+| teradata | 134 | 134 | 100.00% |
+| doris | 48 | 45 | 93.75% |
+| starrocks | 39 | 35 | 89.74% |

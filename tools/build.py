@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGES = "maturin>=1,<2 duckdb pandas numpy python-dateutil pytz typing_extensions setuptools".split()
 
 
-def build(coverage=False):
+def build(coverage=False, release=False):
     """Returns (venv python, environment for running it). With `coverage`, Rust is instrumented."""
     venv = ROOT / "target" / f"venv-{sys.version_info.major}.{sys.version_info.minor}"
     python = venv / "bin" / "python"
@@ -40,5 +40,5 @@ def build(coverage=False):
                 name, _, value = line[len("export ") :].partition("=")
                 env[name] = "".join(shlex.split(value))
         run("cargo", "llvm-cov", "clean", "--workspace")
-    run(venv / "bin" / "maturin", "develop", "-q", "-m", "crates/ferrosql-python/Cargo.toml")
+    run(venv / "bin" / "maturin", "develop", "-q", *["--release"] * release, "-m", "crates/ferrosql-python/Cargo.toml")
     return str(python), env
