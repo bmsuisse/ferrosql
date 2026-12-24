@@ -20,7 +20,7 @@ use ferrosql_core::optimizer::normalize::{
     MAX_DISTANCE, normalization_distance, normalize, normalized,
 };
 use ferrosql_core::optimizer::normalize_identifiers::normalize_identifiers;
-use ferrosql_core::optimizer::optimize_joins::{optimize_joins, reorder_joins};
+use ferrosql_core::optimizer::optimize_joins::{is_reorderable, optimize_joins, reorder_joins};
 use ferrosql_core::optimizer::pushdown_predicates::pushdown_predicates;
 use ferrosql_core::optimizer::pushdown_projections::pushdown_projections;
 use ferrosql_core::optimizer::qualify::{self, qualify};
@@ -33,7 +33,7 @@ use ferrosql_core::optimizer::schema::{Mapping, MappingSchema, column_mapping};
 use ferrosql_core::optimizer::scope::{
     Dict, ScopeId, ScopeType, Source, traverse_scope, walk_in_scope,
 };
-use ferrosql_core::optimizer::simplify::{flatten, generate, simplify};
+use ferrosql_core::optimizer::simplify::{Simplifier, flatten, generate, simplify};
 use ferrosql_core::optimizer::unnest_subqueries::unnest_subqueries;
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -930,6 +930,33 @@ fn _reorder_joins<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
     rule(expression, reorder_joins)
 }
 
+// py: optimizer/optimize_joins.py::_is_reorderable
+#[pyfunction]
+fn _is_reorderable(joins: Vec<Object<'_>>) -> PyResult<bool> {
+    for join in &joins {
+        let free = super::read(node(join)?, |ast, id| is_reorderable(ast, &[id]))?;
+        if !free {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// py: optimizer/simplify.py::Simplifier.simplify_startswith
+#[pyfunction]
+#[pyo3(signature = (expression, dialect=None, annotate_new_expressions=true))]
+fn _simplify_startswith<'py>(
+    expression: &Object<'py>,
+    dialect: Option<&Object<'py>>,
+    annotate_new_expressions: bool,
+) -> PyResult<Bound<'py, Node>> {
+    let dialect: Dialect = resolve(dialect)?;
+    let simplifier = Simplifier::new(&dialect, annotate_new_expressions);
+    rule(expression, |ast, id| {
+        simplifier.simplify_startswith(ast, id)
+    })
+}
+
 #[pyfunction]
 fn _flatten<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
     rule(expression, |ast, id| Ok(flatten(ast, id)))
@@ -967,6 +994,8 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add!(
         _optimize_joins,
         _reorder_joins,
+        _is_reorderable,
+        _simplify_startswith,
         _flatten,
         _gen,
         _walk_in_scope

@@ -7,7 +7,7 @@ use ferrosql_core::expressions::{Convert, ExprError, Name};
 use ferrosql_core::generator::GeneratorOptions;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use super::{
     Built, Ident, Object, Options, build, convert_value, expr_error, handle, parse, resolve,
@@ -46,6 +46,24 @@ fn optional<'py>(
         .transpose()
 }
 
+/// Creates an update statement.
+///
+/// Example:
+///     >>> update("my_table", {"x": 1, "y": "2", "z": None}, from_="baz_cte", where="baz_cte.id > 1 and my_table.id = baz_cte.id", with_={"baz_cte": "SELECT id FROM foo"}).sql()
+///     "WITH baz_cte AS (SELECT id FROM foo) UPDATE my_table SET x = 1, y = '2', z = NULL FROM baz_cte WHERE baz_cte.id > 1 AND my_table.id = baz_cte.id"
+///
+/// Args:
+///     properties: dictionary of properties to SET which are
+///         auto converted to sql objects eg None -> NULL
+///     where: sql conditional parsed into a WHERE statement
+///     from_: sql statement parsed into a FROM statement
+///     with_: dictionary of CTE aliases / select statements to include in a WITH clause.
+///     dialect: the dialect used to parse the input expressions.
+///     copy: whether to copy the input expressions.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     Update: the syntax tree for the UPDATE statement.
 #[pyfunction]
 #[pyo3(signature = (table, properties=None, r#where=None, from_=None, with_=None, **kwargs))]
 fn update<'py>(
@@ -104,6 +122,20 @@ fn update<'py>(
     })
 }
 
+/// Builds a delete statement.
+///
+/// Example:
+///     >>> delete("my_table", where="id > 1").sql()
+///     'DELETE FROM my_table WHERE id > 1'
+///
+/// Args:
+///     where: sql conditional parsed into a WHERE statement
+///     returning: sql conditional parsed into a RETURNING statement
+///     dialect: the dialect used to parse the input expressions.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     Delete: the syntax tree for the DELETE statement.
 #[pyfunction]
 #[pyo3(signature = (table, r#where=None, returning=None, **kwargs))]
 fn delete<'py>(
@@ -129,6 +161,24 @@ fn delete<'py>(
     })
 }
 
+/// Builds an INSERT statement.
+///
+/// Example:
+///     >>> insert("VALUES (1, 2, 3)", "tbl").sql()
+///     'INSERT INTO tbl VALUES (1, 2, 3)'
+///
+/// Args:
+///     expression: the sql string or expression of the INSERT statement
+///     into: the tbl to insert data to.
+///     columns: optionally the table's column names.
+///     overwrite: whether to INSERT OVERWRITE or not.
+///     returning: sql conditional parsed into a RETURNING statement
+///     dialect: the dialect used to parse the input expressions.
+///     copy: whether to copy the expression.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     Insert: the syntax tree for the INSERT statement.
 #[pyfunction]
 #[pyo3(signature = (expression, into, columns=None, overwrite=None, returning=None, **kwargs))]
 fn insert<'py>(
@@ -162,6 +212,28 @@ fn insert<'py>(
     })
 }
 
+/// Builds a MERGE statement.
+///
+/// Example:
+///     >>> merge("WHEN MATCHED THEN UPDATE SET col1 = source_table.col1",
+///     ...       "WHEN NOT MATCHED THEN INSERT (col1) VALUES (source_table.col1)",
+///     ...       into="my_table",
+///     ...       using="source_table",
+///     ...       on="my_table.id = source_table.id").sql()
+///     'MERGE INTO my_table USING source_table ON my_table.id = source_table.id WHEN MATCHED THEN UPDATE SET col1 = source_table.col1 WHEN NOT MATCHED THEN INSERT (col1) VALUES (source_table.col1)'
+///
+/// Args:
+///     *when_exprs: The WHEN clauses specifying actions for matched and unmatched rows.
+///     into: The target table to merge data into.
+///     using: The source table to merge data from.
+///     on: The join condition for the merge.
+///     returning: The columns to return from the merge.
+///     dialect: The dialect used to parse the input expressions.
+///     copy: Whether to copy the expression.
+///     **opts: Other options to use to parse the input expressions.
+///
+/// Returns:
+///     Merge: The syntax tree for the MERGE statement.
 #[pyfunction]
 #[pyo3(signature = (*when_exprs, into, using, on, returning=None, **kwargs))]
 fn merge<'py>(
@@ -199,6 +271,20 @@ fn merge<'py>(
     })
 }
 
+/// Build VALUES statement.
+///
+/// Example:
+///     >>> values([(1, '2')]).sql()
+///     "VALUES (1, '2')"
+///
+/// Args:
+///     values: values statements that will be converted to SQL
+///     alias: optional alias
+///     columns: Optional list of ordered column names or ordered dictionary of column names to types.
+///      If either are provided then an alias is also required.
+///
+/// Returns:
+///     Values: the Values expression object
 #[pyfunction]
 #[pyo3(signature = (values, alias=None, columns=None))]
 fn values<'py>(
@@ -272,6 +358,20 @@ fn collection<'py>(
     })
 }
 
+/// Returns an array.
+///
+/// Examples:
+///     >>> array(1, 'x').sql()
+///     'ARRAY(1, x)'
+///
+/// Args:
+///     expressions: the expressions to add to the array.
+///     copy: whether to copy the argument expressions.
+///     dialect: the source dialect.
+///     kwargs: the kwargs used to instantiate the function of interest.
+///
+/// Returns:
+///     An array expression.
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn array<'py>(
@@ -281,6 +381,20 @@ fn array<'py>(
     collection(Kind::Array, expressions, kwargs)
 }
 
+/// Returns an tuple.
+///
+/// Examples:
+///     >>> tuple_(1, 'x').sql()
+///     '(1, x)'
+///
+/// Args:
+///     expressions: the expressions to add to the tuple.
+///     copy: whether to copy the argument expressions.
+///     dialect: the source dialect.
+///     kwargs: the kwargs used to instantiate the function of interest.
+///
+/// Returns:
+///     A tuple expression.
 #[pyfunction]
 #[pyo3(signature = (*expressions, **kwargs))]
 fn tuple_<'py>(
@@ -290,6 +404,21 @@ fn tuple_<'py>(
     collection(Kind::Tuple, expressions, kwargs)
 }
 
+/// Build a subquery expression that's selected from.
+///
+/// Example:
+///     >>> subquery('select x from tbl', 'bar').select('x').sql()
+///     'SELECT x FROM (SELECT x FROM tbl) AS bar'
+///
+/// Args:
+///     expression: the SQL code strings to parse.
+///         If an Expr instance is passed, this is used as-is.
+///     alias: the alias name to use.
+///     dialect: the dialect used to parse the input expression.
+///     **opts: other options to use to parse the input expressions.
+///
+/// Returns:
+///     A new Select instance with the subquery expression included.
 #[pyfunction]
 #[pyo3(signature = (expression, alias=None, **kwargs))]
 fn subquery<'py>(
@@ -346,6 +475,22 @@ fn rename_column<'py>(
     })
 }
 
+/// Get the full name of a table as a string.
+///
+/// Args:
+///     table: Table expression node or string.
+///     dialect: The dialect to generate the table name for.
+///     identify: Determines when an identifier should be quoted. Possible values are:
+///         False (default): Never quote, except in cases where it's mandatory by the dialect.
+///         True: Always quote.
+///
+/// Examples:
+///     >>> from sqlglot import exp, parse_one
+///     >>> table_name(parse_one("select * from a.b.c").find(exp.Table))
+///     'a.b.c'
+///
+/// Returns:
+///     The table name.
 #[pyfunction]
 #[pyo3(signature = (table, dialect=None, identify=false))]
 fn table_name(
@@ -379,6 +524,79 @@ fn table_name(
     }
 }
 
+// py: expressions/builders.py::column_table_names
+/// Return all table names referenced through columns in an expression.
+///
+/// Example:
+///     >>> import sqlglot
+///     >>> sorted(column_table_names(sqlglot.parse_one("a.b AND c.d AND c.e")))
+///     ['a', 'c']
+///
+/// Args:
+///     expression: expression to find table names.
+///     exclude: a table name to exclude
+///
+/// Returns:
+///     A list of unique names.
+#[pyfunction]
+#[pyo3(signature = (expression, exclude=""))]
+fn column_table_names<'py>(
+    expression: &Bound<'py, Node>,
+    exclude: &str,
+) -> PyResult<Bound<'py, PySet>> {
+    let names = handle(expression)?.with(&[], |tree, id, _| {
+        let names = tree.ast.column_table_names(id, exclude);
+        names.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    });
+    PySet::new(expression.py(), names)
+}
+
+// py: expressions/builders.py::normalize_table_name
+/// Returns a case normalized table name without quotes.
+///
+/// Args:
+///     table: the table to normalize
+///     dialect: the dialect to use for normalization rules
+///     copy: whether to copy the expression.
+///
+/// Examples:
+///     >>> normalize_table_name("`A-B`.c", dialect="bigquery")
+///     'A-B.c'
+#[pyfunction]
+#[pyo3(signature = (table, dialect=None, copy=true))]
+fn normalize_table_name(
+    table: &Object<'_>,
+    dialect: Option<&Object<'_>>,
+    copy: bool,
+) -> PyResult<String> {
+    let table = parse(table, Some(Kind::Table), "", dialect, copy)?;
+    let dialect = resolve(dialect)?;
+    let found = handle(&table)?.with(&[], |tree, id, _| {
+        tree.ast.normalize_table_name(id, &dialect, false)
+    });
+    found.map_err(expr_error)
+}
+
+// py: expressions/query.py::Pivot.output_columns
+#[pyfunction]
+fn _output_columns<'py>(
+    pivot: &Bound<'py, Node>,
+    pre_pivot_columns: &Object<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let columns: PyResult<Vec<String>> = pre_pivot_columns
+        .try_iter()?
+        .map(|column| column?.extract())
+        .collect();
+    let columns = columns?;
+    let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let found = handle(pivot)?.with(&[], |tree, id, _| tree.ast.output_columns(id, &columns));
+    let renames = PyDict::new(pivot.py());
+    for (output, source) in found {
+        renames.set_item(output, source)?;
+    }
+    Ok(renames)
+}
+
 /// The object of the node a core rewrite gives back.
 fn rewritten<'py>(
     node: &Bound<'py, Node>,
@@ -394,6 +612,23 @@ fn rewritten<'py>(
     wrap(node.py(), &found.map_err(expr_error)?)
 }
 
+/// Replace placeholders in an expression.
+///
+/// Args:
+///     expression: expression node to be transformed and replaced.
+///     args: positional names that will substitute unnamed placeholders in the given order.
+///     kwargs: keyword arguments that will substitute named placeholders.
+///
+/// Examples:
+///     >>> from sqlglot import exp, parse_one
+///     >>> replace_placeholders(
+///     ...     parse_one("select * from :tbl where ? = ?"),
+///     ...     exp.to_identifier("str_col"), "b", tbl=exp.to_identifier("foo")
+///     ... ).sql()
+///     "SELECT * FROM foo WHERE str_col = 'b'"
+///
+/// Returns:
+///     The mapped expression.
 #[pyfunction]
 #[pyo3(signature = (expression, *args, **kwargs))]
 fn replace_placeholders<'py>(
@@ -445,6 +680,21 @@ fn by_table<'py>(
     Ok((names, nodes))
 }
 
+/// Replace all FROM sources (tables, views, table functions...) in expression according to the mapping.
+///
+/// Args:
+///     expression: expression node to be transformed and replaced.
+///     mapping: mapping of table names.
+///     dialect: the dialect of the mapping table
+///     copy: whether to copy the expression.
+///
+/// Examples:
+///     >>> from sqlglot import exp, parse_one
+///     >>> replace_tables(parse_one("select * from a.b"), {"a.b": "c"}).sql()
+///     'SELECT * FROM c /* a.b */'
+///
+/// Returns:
+///     The mapped expression.
 #[pyfunction]
 #[pyo3(signature = (expression, mapping, dialect=None, copy=true))]
 fn replace_tables<'py>(
@@ -463,6 +713,24 @@ fn replace_tables<'py>(
     })
 }
 
+/// Transforms an expression by expanding all referenced sources into subqueries.
+///
+/// Examples:
+///     >>> from sqlglot import parse_one
+///     >>> expand(parse_one("select * from x AS z"), {"x": parse_one("select * from y")}).sql()
+///     'SELECT * FROM (SELECT * FROM y) AS z /* source: x */'
+///
+///     >>> expand(parse_one("select * from x AS z"), {"x": parse_one("select * from y"), "y": parse_one("select * from z")}).sql()
+///     'SELECT * FROM (SELECT * FROM (SELECT * FROM z) AS y /* source: y */) AS z /* source: x */'
+///
+/// Args:
+///     expression: The expression to expand.
+///     sources: A dict of name to query or a callable that provides a query on demand.
+///     dialect: The dialect of the sources dict or the callable.
+///     copy: Whether to copy the expression during transformation. Defaults to True.
+///
+/// Returns:
+///     The transformed expression.
 #[pyfunction]
 #[pyo3(signature = (expression, sources, dialect=None, copy=true))]
 fn expand<'py>(
@@ -686,7 +954,10 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rename_column,
         table_name,
         replace_placeholders,
-        replace_tables
+        replace_tables,
+        column_table_names,
+        normalize_table_name,
+        _output_columns
     );
     add!(expand, to_interval, properties_from_dict, _unwrap);
     Ok(())

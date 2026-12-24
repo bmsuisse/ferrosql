@@ -723,6 +723,18 @@ impl Node {
         read(slf, |ast, id| ast.alias_or_name(id).to_owned())
     }
 
+    /// Name of the output column if this expression is a selection.
+    ///
+    /// If the Expr has no output name, an empty string is returned.
+    ///
+    /// Example:
+    ///     >>> from sqlglot import parse_one
+    ///     >>> parse_one("SELECT a").expressions[0].output_name
+    ///     'a'
+    ///     >>> parse_one("SELECT b AS c").expressions[0].output_name
+    ///     'c'
+    ///     >>> parse_one("SELECT 1 + 2").expressions[0].output_name
+    ///     ''
     #[getter]
     fn output_name(slf: &Bound<'_, Self>) -> PyResult<String> {
         read(slf, |ast, id| ast.output_name(id).to_owned())
@@ -932,6 +944,23 @@ impl Node {
     }
 
     // py: expressions/core.py::Expression.replace
+    /// Swap out this expression with a new expression.
+    ///
+    /// For example::
+    ///
+    ///     >>> import sqlglot
+    ///     >>> tree = sqlglot.parse_one("SELECT x FROM tbl")
+    ///     >>> tree.find(sqlglot.exp.Column).replace(sqlglot.exp.column("y"))
+    ///     Column(
+    ///       this=Identifier(this=y, quoted=False))
+    ///     >>> tree.sql()
+    ///     'SELECT y FROM tbl'
+    ///
+    /// Args:
+    ///     expression (T): new node
+    ///
+    /// Returns:
+    ///     T: The new expression or expressions.
     fn replace<'py>(
         slf: &Bound<'py, Self>,
         expression: Bound<'py, PyAny>,

@@ -72,6 +72,9 @@ class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def exec_module(self, module):
         pass
 
+    def iter_modules(self, prefix=""):
+        return [(f"{prefix}_doctests.{path}", False) for path in _DOCTESTS]
+
 
 sys.meta_path.insert(0, _Finder())
 
@@ -140,3 +143,60 @@ def __getattr__(name):
     if hasattr(exp, _ALIASES.get(name, name)):
         return getattr(exp, _ALIASES.get(name, name))
     return _missing(f"sqlglot.{name}")
+
+
+# sqlglot's test_docs walks the modules of `sqlglot` and runs their doctests. Here those are the
+# docstrings of ferrosql's own objects, listed under the module sqlglot has them in.
+_DOCTESTS = {
+    "dialects.dialect": "Dialect.get_or_raise",
+    "diff": "diff",
+    "expressions.builders": "array cast column_table_names delete expand from_ func insert merge normalize_table_name replace_placeholders replace_tables select subquery table_name tuple_ update values var",
+    "expressions.core": "Expr Expr.and_ Expr.assert_is Expr.not_ Expr.or_ Expr.output_name Expr.replace alias_ and_ condition maybe_parse not_ or_ paren xor",
+    "expressions.dml": "DML.returning Delete.delete Delete.where Insert.with_ Update.from_ Update.set_ Update.table Update.where Update.with_",
+    "expressions.query": "Join.on Join.using Pivot.output_columns Query.except_ Query.intersect Query.limit Query.offset Query.order_by Query.subquery Query.union Query.where Query.with_ Select.cluster_by Select.ctas Select.distinct Select.from_ Select.group_by Select.having Select.hint Select.join Select.lateral Select.lock Select.sort_by except_ intersect union",
+    "generators.snowflake": "_unqualify_pivot_columns",
+    "generators.spark2": "_unalias_pivot",
+    "generators.starrocks": "_eliminate_between_in_delete",
+    "helper": "dict_depth flatten is_iterable merge_ranges split_num_words",
+    "optimizer.annotate_types": "annotate_types",
+    "optimizer.canonicalize_internal_names": "canonicalize_internal_names",
+    "optimizer.eliminate_ctes": "eliminate_ctes",
+    "optimizer.eliminate_joins": "eliminate_joins",
+    "optimizer.eliminate_subqueries": "eliminate_subqueries",
+    "optimizer.merge_subqueries": "merge_subqueries",
+    "optimizer.normalize": "normalization_distance normalize normalized",
+    "optimizer.normalize_identifiers": "normalize_identifiers",
+    "optimizer.optimize_joins": "_is_reorderable optimize_joins",
+    "optimizer.pushdown_predicates": "pushdown_predicates",
+    "optimizer.pushdown_projections": "pushdown_projections",
+    "optimizer.qualify": "qualify",
+    "optimizer.qualify_columns": "qualify_columns",
+    "optimizer.qualify_tables": "qualify_tables",
+    "optimizer.scope": "traverse_scope",
+    "optimizer.simplify": "Simplifier.simplify_startswith simplify",
+    "optimizer.unnest_subqueries": "unnest_subqueries",
+    "schema": "nested_set",
+    "time": "format_time",
+    "transforms": "unqualify_pivot_fields",
+    "trie": "in_trie new_trie",
+}
+
+
+def _doctests():
+    for path, names in _DOCTESTS.items():
+        source = exp if path.startswith("expressions.") else sys.modules[f"sqlglot.{path}"]
+        module = _Module(f"sqlglot._doctests.{path}")
+        # The names sqlglot's module itself would define, which its examples use unimported
+        vars(module).update({k: v for k, v in vars(source).items() if not k.startswith("__")})
+        module.__test__ = {}
+        for name in names.split():
+            value = source
+            for part in name.split("."):
+                value = getattr(value, part)
+            module.__test__[name] = value.__doc__
+        sys.modules[module.__name__] = module
+
+
+_doctests()
+sys.path_importer_cache["<sqlglot>"] = _Finder()
+__path__ = ["<sqlglot>"]

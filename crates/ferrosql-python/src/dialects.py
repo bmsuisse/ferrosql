@@ -169,6 +169,21 @@ class Dialect(metaclass=_Dialect):
 
     @classmethod
     def get_or_raise(cls, dialect):
+        """Look up a dialect in the global dialect registry and return it if it exists.
+
+        Args:
+            dialect: The target dialect. If this is a string, it can be optionally followed by
+                additional key-value pairs that are separated by commas and are used to specify
+                dialect settings, such as whether the dialect's identifiers are case-sensitive.
+
+        Example:
+            >>> from sqlglot.dialects.dialect import Dialect
+            >>> dialect = Dialect.get_or_raise("duckdb")
+            >>> dialect = Dialect.get_or_raise("mysql, normalization_strategy = case_sensitive")
+
+        Returns:
+            The corresponding Dialect instance.
+        """
         if not dialect:
             return cls()
         if isinstance(dialect, _Dialect):

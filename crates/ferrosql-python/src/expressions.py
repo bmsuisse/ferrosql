@@ -163,6 +163,36 @@ def _text(node):
 
 
 class Expr(Node):
+    """The base class for all expressions in a syntax tree. Each Expr encapsulates any necessary
+    context, such as its child expressions, their names (arg keys), and whether a given child expression
+    is optional or not.
+
+    Attributes:
+        key: a unique key for each class in the Expr hierarchy. This is useful for hashing
+            and representing expressions as strings.
+        arg_types: determines the arguments (child nodes) supported by an expression. It maps
+            arg keys to booleans that indicate whether the corresponding args are optional.
+        parent: a reference to the parent expression (or None, in case of root expressions).
+        arg_key: the arg key an expression is associated with, i.e. the name its parent expression
+            uses to refer to it.
+        index: the index of an expression if it is inside of a list argument in its parent.
+        comments: a list of comments that are associated with a given expression. This is used in
+            order to preserve comments when transpiling SQL code.
+        type: the `sqlglot.expressions.DataType` type of an expression. This is inferred by the
+            optimizer, in order to enable some transformations that require type information.
+        meta: a dictionary that can be used to store useful metadata for a given expression.
+
+    Example:
+        >>> class Foo(Expr):
+        ...     arg_types = {"this": True, "expression": False}
+
+        The above definition informs us that Foo is an Expr that requires an argument called
+        "this" and may also optionally receive an argument called "expression".
+
+    Args:
+        args: a mapping used for retrieving the arguments of an expression, given their arg keys.
+    """
+
     __slots__ = ()
     key = "expression"
     arg_types = {"this": True}
@@ -296,6 +326,18 @@ class Expr(Node):
         return self._to_py()
 
     def assert_is(self, type_):
+        """Assert that this `Expr` is an instance of `type_`.
+
+        If it is NOT an instance of `type_`, this raises an assertion error.
+        Otherwise, this returns this expression.
+
+        Examples:
+            This is useful for type security in chained expressions:
+
+            >>> import sqlglot
+            >>> sqlglot.parse_one("SELECT x from y").assert_is(sqlglot.exp.Select).select("z").sql()
+            'SELECT x, z FROM y'
+        """
         if not isinstance(self, type_):
             raise AssertionError(f"{_text(self)} is not {type_}.")
         return self
@@ -343,6 +385,57 @@ Expr.and_ = lambda self, *expressions, **kwargs: and_(self, *expressions, **kwar
 Expr.or_ = lambda self, *expressions, **kwargs: or_(self, *expressions, **kwargs)
 Expr.not_ = lambda self, copy=True: not_(self, copy=copy)
 Expr.as_ = lambda self, alias, **kwargs: alias_(self, alias, **kwargs)
+
+Expr.and_.__doc__ = """AND this condition with one or multiple expressions.
+
+Example:
+    >>> condition("x=1").and_("y=1").sql()
+    'x = 1 AND y = 1'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+    dialect: the dialect used to parse the input expression.
+    copy: whether to copy the involved expressions (only applies to Exprs).
+    wrap: whether to wrap the operands in `Paren`s. This is true by default to avoid
+        precedence issues, but can be turned off when the produced AST is too deep and
+        causes recursion-related issues.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The new And condition.
+"""
+Expr.not_.__doc__ = """Wrap this condition with NOT.
+
+Example:
+    >>> condition("x=1").not_().sql()
+    'NOT x = 1'
+
+Args:
+    copy: whether to copy this object.
+
+Returns:
+    The new Not instance.
+"""
+Expr.or_.__doc__ = """OR this condition with one or multiple expressions.
+
+Example:
+    >>> condition("x=1").or_("y=1").sql()
+    'x = 1 OR y = 1'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+    dialect: the dialect used to parse the input expression.
+    copy: whether to copy the involved expressions (only applies to Exprs).
+    wrap: whether to wrap the operands in `Paren`s. This is true by default to avoid
+        precedence issues, but can be turned off when the produced AST is too deep and
+        causes recursion-related issues.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The new Or condition.
+"""
 
 Expr.dump = lambda self: _dump(self)
 Expr.load = classmethod(lambda cls, obj: _load(obj))
@@ -425,6 +518,7 @@ def _finish():
         cls.returning = _query("returning")
     Update.where, Update.from_, Update.with_ = _query("where"), _query("from_"), _query("with_")
     Update.set_, Insert.with_, Delete.where = _query("set_"), _query("with_"), _query("where")
+    Pivot.output_columns = lambda self, pre_pivot_columns: _output_columns(self, pre_pivot_columns)
     Tuple.isin = lambda self, *expressions, **kwargs: _isin(self, expressions, kwargs)
     Properties.from_dict = classmethod(lambda cls, properties: properties_from_dict(properties))
     Subquery.unwrap = lambda self: _unwrap(self)
@@ -437,6 +531,600 @@ def _finish():
     for name in _UNPORTED_FUNCTIONS:
         if name not in globals():
             globals()[name] = _unported(name)
+    classes["DML"].returning.__doc__ = """Set the RETURNING expression. Not supported by all dialects.
+
+Example:
+    >>> Delete().delete("tbl").returning("*", dialect="postgres").sql()
+    'DELETE FROM tbl RETURNING *'
+
+Args:
+    expression: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    Delete: the modified expression.
+"""
+    classes["Delete"].delete.__doc__ = """Create a DELETE expression or replace the table on an existing DELETE expression.
+
+Example:
+    >>> Delete().delete("tbl").sql()
+    'DELETE FROM tbl'
+
+Args:
+    table: the table from which to delete.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    Delete: the modified expression.
+"""
+    classes["Delete"].where.__doc__ = """Append to or set the WHERE expressions.
+
+Example:
+    >>> Delete().delete("tbl").where("x = 'a' OR x < 'b'").sql()
+    "DELETE FROM tbl WHERE x = 'a' OR x < 'b'"
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+        Multiple expressions are combined with an AND operator.
+    append: if `True`, AND the new expressions to any existing expression.
+        Otherwise, this resets the expression.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    Delete: the modified expression.
+"""
+    classes["Insert"].with_.__doc__ = """Append to or set the common table expressions.
+
+Example:
+    >>> import sqlglot
+    >>> sqlglot.parse_one("INSERT INTO t SELECT x FROM cte").with_("cte", as_="SELECT * FROM tbl").sql()
+    'WITH cte AS (SELECT * FROM tbl) INSERT INTO t SELECT x FROM cte'
+
+Args:
+    alias: the SQL code string to parse as the table name.
+        If an `Expr` instance is passed, this is used as-is.
+    as_: the SQL code string to parse as the table expression.
+        If an `Expr` instance is passed, it will be used as-is.
+    recursive: set the RECURSIVE part of the expression. Defaults to `False`.
+    materialized: set the MATERIALIZED part of the expression.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this resets the expressions.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified expression.
+"""
+    classes["Update"].from_.__doc__ = """Set the FROM expression.
+
+Example:
+    >>> Update().table("my_table").set_("x = 1").from_("baz").sql()
+    'UPDATE my_table SET x = 1 FROM baz'
+
+Args:
+    expression : the SQL code strings to parse.
+        If a `From` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `From`.
+        If nothing is passed in then a from is not applied to the expression
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Update expression.
+"""
+    classes["Update"].set_.__doc__ = """Append to or set the SET expressions.
+
+Example:
+    >>> Update().table("my_table").set_("x = 1").sql()
+    'UPDATE my_table SET x = 1'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If `Expr` instance(s) are passed, they will be used as-is.
+        Multiple expressions are combined with a comma.
+    append: if `True`, add the new expressions to any existing SET expressions.
+        Otherwise, this resets the expressions.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+"""
+    classes["Update"].table.__doc__ = """Set the table to update.
+
+Example:
+    >>> Update().table("my_table").set_("x = 1").sql()
+    'UPDATE my_table SET x = 1'
+
+Args:
+    expression : the SQL code strings to parse.
+        If a `Table` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `Table`.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Update expression.
+"""
+    classes["Update"].where.__doc__ = """Append to or set the WHERE expressions.
+
+Example:
+    >>> Update().table("tbl").set_("x = 1").where("x = 'a' OR x < 'b'").sql()
+    "UPDATE tbl SET x = 1 WHERE x = 'a' OR x < 'b'"
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+        Multiple expressions are combined with an AND operator.
+    append: if `True`, AND the new expressions to any existing expression.
+        Otherwise, this resets the expression.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    Update: the modified expression.
+"""
+    classes["Update"].with_.__doc__ = """Append to or set the common table expressions.
+
+Example:
+    >>> Update().table("my_table").set_("x = 1").from_("baz").with_("baz", "SELECT id FROM foo").sql()
+    'WITH baz AS (SELECT id FROM foo) UPDATE my_table SET x = 1 FROM baz'
+
+Args:
+    alias: the SQL code string to parse as the table name.
+        If an `Expr` instance is passed, this is used as-is.
+    as_: the SQL code string to parse as the table expression.
+        If an `Expr` instance is passed, it will be used as-is.
+    recursive: set the RECURSIVE part of the expression. Defaults to `False`.
+    materialized: set the MATERIALIZED part of the expression.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this resets the expressions.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified expression.
+"""
+    classes["Join"].on.__doc__ = """Append to or set the ON expressions.
+
+Example:
+    >>> import sqlglot
+    >>> sqlglot.parse_one("JOIN x", into=Join).on("y = 1").sql()
+    'JOIN x ON y = 1'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+        Multiple expressions are combined with an AND operator.
+    append: if `True`, AND the new expressions to any existing expression.
+        Otherwise, this resets the expression.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Join expression.
+"""
+    classes["Join"].using.__doc__ = """Append to or set the USING expressions.
+
+Example:
+    >>> import sqlglot
+    >>> sqlglot.parse_one("JOIN x", into=Join).using("foo", "bla").sql()
+    'JOIN x USING (foo, bla)'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+    append: if `True`, concatenate the new expressions to the existing "using" list.
+        Otherwise, this resets the expression.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Join expression.
+"""
+    classes["Pivot"].output_columns.__doc__ = """Returns an ordered map of post-rename output column name -> pre-rename
+source-side name, in the order the (UN)PIVOT produces them.
+
+For callers that just want the names, iterate the dict (or call .keys()):
+    >>> from sqlglot import parse_one, exp
+    >>> piv = parse_one("SELECT * FROM t UNPIVOT(val FOR name IN (a, b))").find(exp.Pivot)
+    >>> list(piv.output_columns(["a", "b", "c"]))
+    ['c', 'name', 'val']
+
+AST shape:
+    PIVOT(SUM(val) FOR name IN ('a', 'b')):
+        expressions: aggregate(s), e.g. [Sum(this=Column(val))]
+        fields:      [In(this=Column(name), expressions=[Literal('a'), Literal('b')])]
+        columns:     optional explicit output identifiers (e.g. set by Snowflake)
+
+    UNPIVOT(val FOR name IN (a, b)):
+        expressions: value Identifier(s), or Tuple(Identifiers) for multi-value
+        fields:      [In(this=Identifier(name), expressions=[Column(a), Column(b)])]
+                     For literal-aliased entries (`a AS 'x'`) the IN expressions
+                     are wrapped in PivotAlias(this=Column, alias=Literal).
+
+Args:
+    pre_pivot_columns: Columns visible to the operator before it runs
+        (e.g. the source table or subquery's projections).
+"""
+    classes["Query"].except_.__doc__ = """Builds an EXCEPT expression.
+
+Example:
+    >>> import sqlglot
+    >>> sqlglot.parse_one("SELECT * FROM foo").except_("SELECT * FROM bla").sql()
+    'SELECT * FROM foo EXCEPT SELECT * FROM bla'
+
+Args:
+    expressions: the SQL code strings.
+        If `Expr` instance are passed, they will be used as-is.
+    distinct: set the DISTINCT flag if and only if this is true.
+    dialect: the dialect used to parse the input expression.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The new Except expression.
+"""
+    classes["Query"].intersect.__doc__ = """Builds an INTERSECT expression.
+
+Example:
+    >>> import sqlglot
+    >>> sqlglot.parse_one("SELECT * FROM foo").intersect("SELECT * FROM bla").sql()
+    'SELECT * FROM foo INTERSECT SELECT * FROM bla'
+
+Args:
+    expressions: the SQL code strings.
+        If `Expr` instances are passed, they will be used as-is.
+    distinct: set the DISTINCT flag if and only if this is true.
+    dialect: the dialect used to parse the input expression.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The new Intersect expression.
+"""
+    classes["Query"].limit.__doc__ = """Adds a LIMIT clause to this query.
+
+Example:
+    >>> Select().select("1").union(Select().select("1")).limit(1).sql()
+    'SELECT 1 UNION SELECT 1 LIMIT 1'
+
+Args:
+    expression: the SQL code string to parse.
+        This can also be an integer.
+        If a `Limit` instance is passed, it will be used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `Limit`.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    A limited Select expression.
+"""
+    classes["Query"].offset.__doc__ = """Set the OFFSET expression.
+
+Example:
+    >>> Select().from_("tbl").select("x").offset(10).sql()
+    'SELECT x FROM tbl OFFSET 10'
+
+Args:
+    expression: the SQL code string to parse.
+        This can also be an integer.
+        If a `Offset` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `Offset`.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
+    classes["Query"].order_by.__doc__ = """Set the ORDER BY expression.
+
+Example:
+    >>> Select().from_("tbl").select("x").order_by("x DESC").sql()
+    'SELECT x FROM tbl ORDER BY x DESC'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If a `Group` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `Order`.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this flattens all the `Order` expression into a single expression.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
+    classes["Query"].subquery.__doc__ = """Returns a `Subquery` that wraps around this query.
+
+Example:
+    >>> subquery = Select().select("x").from_("tbl").subquery()
+    >>> Select().select("x").from_(subquery).sql()
+    'SELECT x FROM (SELECT x FROM tbl)'
+
+Args:
+    alias: an optional alias for the subquery.
+    copy: if `False`, modify this expression instance in-place.
+"""
+    classes["Query"].union.__doc__ = """Builds a UNION expression.
+
+Example:
+    >>> import sqlglot
+    >>> sqlglot.parse_one("SELECT * FROM foo").union("SELECT * FROM bla").sql()
+    'SELECT * FROM foo UNION SELECT * FROM bla'
+
+Args:
+    expressions: the SQL code strings.
+        If `Expr` instances are passed, they will be used as-is.
+    distinct: set the DISTINCT flag if and only if this is true.
+    dialect: the dialect used to parse the input expression.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The new Union expression.
+"""
+    classes["Query"].where.__doc__ = """Append to or set the WHERE expressions.
+
+Examples:
+    >>> Select().select("x").from_("tbl").where("x = 'a' OR x < 'b'").sql()
+    "SELECT x FROM tbl WHERE x = 'a' OR x < 'b'"
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+        Multiple expressions are combined with an AND operator.
+    append: if `True`, AND the new expressions to any existing expression.
+        Otherwise, this resets the expression.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified expression.
+"""
+    classes["Query"].with_.__doc__ = """Append to or set the common table expressions.
+
+Example:
+    >>> Select().with_("tbl2", as_="SELECT * FROM tbl").select("x").from_("tbl2").sql()
+    'WITH tbl2 AS (SELECT * FROM tbl) SELECT x FROM tbl2'
+
+Args:
+    alias: the SQL code string to parse as the table name.
+        If an `Expr` instance is passed, this is used as-is.
+    as_: the SQL code string to parse as the table expression.
+        If an `Expr` instance is passed, it will be used as-is.
+    recursive: set the RECURSIVE part of the expression. Defaults to `False`.
+    materialized: set the MATERIALIZED part of the expression.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this resets the expressions.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    scalar: if `True`, this is a scalar common table expression.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified expression.
+"""
+    classes["Select"].cluster_by.__doc__ = """Set the CLUSTER BY expression.
+
+Example:
+    >>> Select().from_("tbl").select("x").cluster_by("x").sql(dialect="hive")
+    'SELECT x FROM tbl CLUSTER BY x'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If a `Group` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `Cluster`.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this flattens all the `Order` expression into a single expression.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
+    classes["Select"].ctas.__doc__ = """Convert this expression to a CREATE TABLE AS statement.
+
+Example:
+    >>> Select().select("*").from_("tbl").ctas("x").sql()
+    'CREATE TABLE x AS SELECT * FROM tbl'
+
+Args:
+    table: the SQL code string to parse as the table name.
+        If another `Expr` instance is passed, it will be used as-is.
+    properties: an optional mapping of table properties
+    dialect: the dialect used to parse the input table.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input table.
+
+Returns:
+    The new Create expression.
+"""
+    classes["Select"].distinct.__doc__ = """Set the OFFSET expression.
+
+Example:
+    >>> Select().from_("tbl").select("x").distinct().sql()
+    'SELECT DISTINCT x FROM tbl'
+
+Args:
+    ons: the expressions to distinct on
+    distinct: whether the Select should be distinct
+    copy: if `False`, modify this expression instance in-place.
+
+Returns:
+    Select: the modified expression.
+"""
+    classes["Select"].from_.__doc__ = """Set the FROM expression.
+
+Example:
+    >>> Select().from_("tbl").select("x").sql()
+    'SELECT x FROM tbl'
+
+Args:
+    expression : the SQL code strings to parse.
+        If a `From` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `From`.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
+    classes["Select"].group_by.__doc__ = """Set the GROUP BY expression.
+
+Example:
+    >>> Select().from_("tbl").select("x", "COUNT(1)").group_by("x").sql()
+    'SELECT x, COUNT(1) FROM tbl GROUP BY x'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If a `Group` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `Group`.
+        If nothing is passed in then a group by is not applied to the expression
+    append: if `True`, add to any existing expressions.
+        Otherwise, this flattens all the `Group` expression into a single expression.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
+    classes["Select"].having.__doc__ = """Append to or set the HAVING expressions.
+
+Example:
+    >>> Select().select("x", "COUNT(y)").from_("tbl").group_by("x").having("COUNT(y) > 3").sql()
+    'SELECT x, COUNT(y) FROM tbl GROUP BY x HAVING COUNT(y) > 3'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+        Multiple expressions are combined with an AND operator.
+    append: if `True`, AND the new expressions to any existing expression.
+        Otherwise, this resets the expression.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
+    classes["Select"].hint.__doc__ = """Set hints for this expression.
+
+Examples:
+    >>> Select().select("x").from_("tbl").hint("BROADCAST(y)").sql(dialect="spark")
+    'SELECT /*+ BROADCAST(y) */ x FROM tbl'
+
+Args:
+    hints: The SQL code strings to parse as the hints.
+        If an `Expr` instance is passed, it will be used as-is.
+    dialect: The dialect used to parse the hints.
+    copy: If `False`, modify this expression instance in-place.
+
+Returns:
+    The modified expression.
+"""
+    classes["Select"].join.__doc__ = """Append to or set the JOIN expressions.
+
+Example:
+    >>> Select().select("*").from_("tbl").join("tbl2", on="tbl1.y = tbl2.y").sql()
+    'SELECT * FROM tbl JOIN tbl2 ON tbl1.y = tbl2.y'
+
+    >>> Select().select("1").from_("a").join("b", using=["x", "y", "z"]).sql()
+    'SELECT 1 FROM a JOIN b USING (x, y, z)'
+
+    Use `join_type` to change the type of join:
+
+    >>> Select().select("*").from_("tbl").join("tbl2", on="tbl1.y = tbl2.y", join_type="left outer").sql()
+    'SELECT * FROM tbl LEFT OUTER JOIN tbl2 ON tbl1.y = tbl2.y'
+
+Args:
+    expression: the SQL code string to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+    on: optionally specify the join "on" criteria as a SQL string.
+        If an `Expr` instance is passed, it will be used as-is.
+    using: optionally specify the join "using" criteria as a SQL string.
+        If an `Expr` instance is passed, it will be used as-is.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this resets the expressions.
+    join_type: if set, alter the parsed join type.
+    join_alias: an optional alias for the joined source.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    Select: the modified expression.
+"""
+    classes["Select"].lateral.__doc__ = """Append to or set the LATERAL expressions.
+
+Example:
+    >>> Select().select("x").lateral("OUTER explode(y) tbl2 AS z").from_("tbl").sql()
+    'SELECT x FROM tbl LATERAL VIEW OUTER EXPLODE(y) tbl2 AS z'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If an `Expr` instance is passed, it will be used as-is.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this resets the expressions.
+    dialect: the dialect used to parse the input expressions.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
+    classes["Select"].lock.__doc__ = """Set the locking read mode for this expression.
+
+Examples:
+    >>> Select().select("x").from_("tbl").where("x = 'a'").lock().sql("mysql")
+    "SELECT x FROM tbl WHERE x = 'a' FOR UPDATE"
+
+    >>> Select().select("x").from_("tbl").where("x = 'a'").lock(update=False).sql("mysql")
+    "SELECT x FROM tbl WHERE x = 'a' FOR SHARE"
+
+Args:
+    update: if `True`, the locking type will be `FOR UPDATE`, else it will be `FOR SHARE`.
+    copy: if `False`, modify this expression instance in-place.
+
+Returns:
+    The modified expression.
+"""
+    classes["Select"].sort_by.__doc__ = """Set the SORT BY expression.
+
+Example:
+    >>> Select().from_("tbl").select("x").sort_by("x DESC").sql(dialect="hive")
+    'SELECT x FROM tbl SORT BY x DESC'
+
+Args:
+    *expressions: the SQL code strings to parse.
+        If a `Group` instance is passed, this is used as-is.
+        If another `Expr` instance is passed, it will be wrapped in a `SORT`.
+    append: if `True`, add to any existing expressions.
+        Otherwise, this flattens all the `Order` expression into a single expression.
+    dialect: the dialect used to parse the input expression.
+    copy: if `False`, modify this expression instance in-place.
+    opts: other options to use to parse the input expressions.
+
+Returns:
+    The modified Select expression.
+"""
     globals()["EXPR_CLASSES"] = {cls.key: cls for cls in _CLASSES}
 
 
@@ -446,11 +1134,45 @@ def _query(name):
 
 # py: expressions/builders.py::select
 def select(*expressions, **kwargs):
+    """Initializes a syntax tree from one or multiple SELECT expressions.
+
+    Example:
+        >>> select("col1", "col2").from_("tbl").sql()
+        'SELECT col1, col2 FROM tbl'
+
+    Args:
+        *expressions: the SQL code string to parse as the expressions of a
+            SELECT statement. If an Expr instance is passed, this is used as-is.
+        dialect: the dialect used to parse the input expressions (in the case that an
+            input expression is a SQL string).
+        **opts: other options to use to parse the input expressions (again, in the case
+            that an input expression is a SQL string).
+
+    Returns:
+        Select: the syntax tree for the SELECT statement.
+    """
     return Select().select(*expressions, **kwargs)
 
 
 # py: expressions/builders.py::from_
 def from_(expression, **kwargs):
+    """Initializes a syntax tree from a FROM expression.
+
+    Example:
+        >>> from_("tbl").select("col1", "col2").sql()
+        'SELECT col1, col2 FROM tbl'
+
+    Args:
+        *expression: the SQL code string to parse as the FROM expressions of a
+            SELECT statement. If an Expr instance is passed, this is used as-is.
+        dialect: the dialect used to parse the input expression (in the case that the
+            input expression is a SQL string).
+        **opts: other options to use to parse the input expressions (again, in the case
+            that the input expression is a SQL string).
+
+    Returns:
+        Select: the syntax tree for the SELECT statement.
+    """
     return Select().from_(expression, **kwargs)
 
 

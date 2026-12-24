@@ -2135,7 +2135,11 @@ impl<'a> Simplifier<'a> {
 
     /// Reduces a prefix check of two known strings.
     // py: optimizer/simplify.py::Simplifier.simplify_startswith
-    fn simplify_startswith(&self, ast: &mut Ast, expression: NodeId) -> Rule {
+    pub fn simplify_startswith(
+        &self,
+        ast: &mut Ast,
+        expression: NodeId,
+    ) -> Result<NodeId, SqlglotError> {
         if !ast.is(expression, Kind::StartsWith) {
             return Ok(expression);
         }
@@ -2145,7 +2149,7 @@ impl<'a> Simplifier<'a> {
         }
         let starts = ast.name(expression).starts_with(ast.name(prefix));
         let new = boolean_literal(ast, starts);
-        self.on_change(ast, expression, Ok(new))
+        Ok(self.on_change(ast, expression, Ok(new))?)
     }
 
     // py: optimizer/simplify.py::Simplifier._is_datetrunc_predicate
