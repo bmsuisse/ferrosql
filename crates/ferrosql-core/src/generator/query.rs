@@ -899,7 +899,11 @@ impl Generator {
         }
         let spec = window.and_then(|window| self.ast.child(window, "spec"));
         let rows = spec.is_none_or(|spec| self.ast.text(spec, "kind").to_uppercase() == "ROWS");
-        if rows && function.is_some_and(|node| WITH_NULL_ORDERING.contains(&self.ast[node].kind)) {
+        let bigquery = self.flags.null_ordering_supported == Some(false);
+        if bigquery
+            && rows
+            && function.is_some_and(|node| WITH_NULL_ORDERING.contains(&self.ast[node].kind))
+        {
             return Ok(change);
         }
         if let (Some(function), Some(_)) = (function, spec) {
