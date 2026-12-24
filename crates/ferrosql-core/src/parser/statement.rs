@@ -928,8 +928,8 @@ impl Parser {
         let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
             return self.parse_set_item_assignment(None);
         };
-        use ParserClass::{MySQL, Root, Spark};
-        if !matches!(entry, Entry::Ported(Root | MySQL | Spark)) {
+        use ParserClass::{DuckDB, MySQL, Root, Spark};
+        if !matches!(entry, Entry::Ported(Root | MySQL | Spark | DuckDB)) {
             return Err(crate::not_ported("parser.py::Parser.SET_PARSERS"));
         }
         match name {
@@ -937,6 +937,7 @@ impl Parser {
                 self.parse_set_item_assignment(Some(name))
             }
             // py: parsers/spark.py::SparkParser.SET_PARSERS
+            // py: parsers/duckdb.py::DuckDBParser.SET_PARSERS
             "VAR" | "VARIABLE" => self.parse_set_item_assignment(Some("VARIABLE")),
             "TRANSACTION" => self.parse_set_transaction(false).map(Some),
             "CHARACTER SET" | "CHARSET" => crate::parsers::mysql::parse_set_item_charset(self),
