@@ -1163,7 +1163,7 @@ fn ignore_nulls(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
 fn arg_max_or_min(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     let keys = [("this", 0), ("expression", 1), ("count", 2)];
     let node = positional(p, args, kind, &keys, &[]);
-    p.ast.set(node, "null_if_all_null", true);
+    p.ast.set(node, "include_nulls", true);
     Ok(node)
 }
 
@@ -1321,14 +1321,6 @@ pub(crate) fn convert_type(ast: &mut Ast, dtype: DType, node: NodeId) -> NodeId 
     }
 }
 
-/// `True` or `None`, which is what `_match` answers.
-fn flag(matched: bool) -> Value {
-    match matched {
-        true => true.into(),
-        false => Value::None,
-    }
-}
-
 // py: parsers/snowflake.py::SnowflakeParser._parse_create
 fn parse_create(p: &mut Parser) -> Res {
     const NON_TABLE_CREATABLES: [&str; 4] =
@@ -1440,12 +1432,12 @@ fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
     }
 
     let for_metric = match p.match_text_seq(&["FOR", "METRIC"]) {
-        true => p.parse_column()?,
-        false => None,
+        true => p.parse_column()?.into(),
+        false => Value::Bool(false),
     };
     let starts_with = match p.match_text_seq(&["STARTS", "WITH"]) {
-        true => p.parse_string()?,
-        false => None,
+        true => p.parse_string()?.into(),
+        false => Value::Bool(false),
     };
     let limit = p.parse_limit(None, false, false)?;
     let from = match p.match_(TokenType::FROM) {
@@ -1454,7 +1446,7 @@ fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
     };
     let privileges = match p.match_text_seq(&["WITH", "PRIVILEGES"]) {
         true => Value::from(p.parse_csv(|p| p.parse_var(true, None, true))?),
-        false => Value::None,
+        false => Value::Bool(false),
     };
     p.expression(
         Kind::Show,
@@ -1462,12 +1454,12 @@ fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
             ("terse", terse.into()),
             ("iceberg", iceberg.into()),
             ("this", this.to_owned().into()),
-            ("history", flag(history)),
+            ("history", history.into()),
             ("like", like.into()),
             ("scope", scope.into()),
             ("scope_kind", scope_kind.into()),
-            ("for_metric", for_metric.into()),
-            ("starts_with", starts_with.into()),
+            ("for_metric", for_metric),
+            ("starts_with", starts_with),
             ("limit", limit.into()),
             ("from_", from.into()),
             ("privileges", privileges),
@@ -1555,7 +1547,7 @@ fn parse_use(p: &mut Parser) -> Res<NodeId> {
     };
     let args = [
         ("kind", "SECONDARY ROLES".into()),
-        ("this", this.into()),
+        ("this", this.map_or(Value::Bool(false), Value::from)),
         ("expressions", roles),
     ];
     p.expression(Kind::Use, args)
@@ -1859,7 +1851,7 @@ fn parse_alter_session(p: &mut Parser) -> Res {
 
 // py: parsers/snowflake.py::SnowflakeParser.ALTER_PARSERS
 fn parse_alter_unset(p: &mut Parser) -> Res {
-    let tag = flag(p.match_text_seq(&["TAG"]));
+    let tag = p.match_text_seq(&["TAG"]).into();
     let expressions = p.parse_csv(Parser::parse_id_var_default)?;
     let args = [
         ("tag", tag),

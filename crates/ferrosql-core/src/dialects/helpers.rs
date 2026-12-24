@@ -255,6 +255,22 @@ pub(crate) fn known_type(ast: &Ast, id: NodeId) -> Res<DType> {
     }
 }
 
+/// Sets the `_type` which `annotate_types` sets on a literal or a column and its identifiers.
+fn keep_type(ast: &mut Ast, id: NodeId, dtype: DType) {
+    if ast.type_of(id).is_some() || !matches!(ast[id].kind, Kind::Literal | Kind::Column) {
+        return;
+    }
+    let mut ids = vec![id];
+    if ast.is(id, Kind::Column) {
+        let parts = ["this", "table", "db", "catalog"];
+        ids.extend(parts.iter().filter_map(|part| ast.child(id, part)));
+    }
+    for id in ids {
+        let data_type = ast.create(Kind::DataType, [("this", dtype.into())]);
+        ast[id].dtype = Some(data_type);
+    }
+}
+
 /// `int(node.to_py())` where Python needs an integer literal.
 fn int_value(ast: &Ast, id: NodeId) -> Option<i64> {
     if ast.is(id, Kind::Neg) {
@@ -2183,6 +2199,12 @@ pub fn build_trunc(ast: &mut Ast, args: &[NodeId], options: Trunc) -> Res {
     let second = args.get(1).copied();
     let first_type = this.map(|t| known_type(ast, t)).transpose()?;
     let second_type = second.map(|s| known_type(ast, s)).transpose()?;
+    // `annotate_types` leaves its types on the arguments
+    for (node, dtype) in [(this, first_type), (second, second_type)] {
+        if let (Some(node), Some(dtype)) = (node, dtype) {
+            keep_type(ast, node, dtype);
+        }
+    }
     let is = |dtype: Option<DType>, set: &[DType]| dtype.is_some_and(|d| set.contains(&d));
     let default = options.default_date_trunc_unit.filter(|d| !d.is_empty());
 
