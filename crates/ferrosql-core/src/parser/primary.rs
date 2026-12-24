@@ -533,14 +533,14 @@ impl Parser {
             let token = self.prev().clone();
             let mut comments = self.prev_comments.clone();
 
+            let upper = token.text.to_uppercase();
+            // `_parse_connect_with_prior` adds `PRIOR` to `NO_PAREN_FUNCTION_PARSERS`
             if parts.is_empty()
-                && self
-                    .class
-                    .entry(
-                        |flags| flags.no_paren_function_parsers,
-                        token.text.to_uppercase().as_str(),
-                    )
-                    .is_some()
+                && (self.prior_is_function && upper == "PRIOR"
+                    || self
+                        .class
+                        .entry(|flags| flags.no_paren_function_parsers, upper.as_str())
+                        .is_some())
             {
                 self.retreat(index);
                 return Ok(None);
