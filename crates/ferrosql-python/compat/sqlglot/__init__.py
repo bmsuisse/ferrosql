@@ -95,9 +95,9 @@ _module(
 _module("time", format_time=ferrosql.format_time, subsecond_precision=ferrosql.subsecond_precision)
 _module("tokens", Tokenizer=Tokenizer, TokenType=TokenType)
 
-# The port does not log yet: real loggers make `assertLogs` fail rather than crash
+# The port has one logger for all of sqlglot's modules
 for _name in ("generator", "parser", "helper"):
-    _module(_name, logger=logging.getLogger("sqlglot"))
+    _module(_name, logger=logging.getLogger("ferrosql"))
 
 dialects = _module("dialects", **{k: v for k, v in vars(ferrosql.dialects).items() if k[0] != "_"})
 _module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,

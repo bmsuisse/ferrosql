@@ -6,6 +6,7 @@ use std::ffi::CString;
 use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
 use ferrosql_core::dialects::{Dialect, Identify};
 use ferrosql_core::generator::GeneratorOptions;
+use ferrosql_core::log::Level;
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -105,6 +106,24 @@ pub fn generator_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Generat
     Ok(options)
 }
 
+/// Hands what the core logged to Python's `logging`, once no tree is locked.
+pub fn emit_logs(py: Python<'_>) -> PyResult<()> {
+    let records = ferrosql_core::log::take();
+    if records.is_empty() {
+        return Ok(());
+    }
+    let logger = py.import("logging")?;
+    let logger = logger.call_method1("getLogger", ("ferrosql",))?;
+    for (level, message) in records {
+        let method = match level {
+            Level::Warning => "warning",
+            Level::Error => "error",
+        };
+        logger.call_method1(method, (message,))?;
+    }
+    Ok(())
+}
+
 type Parsed = (Ast, Vec<Option<NodeId>>);
 
 fn parsed(
@@ -118,6 +137,7 @@ fn parsed(
         None => dialect.parse(sql, options),
         Some(into) => dialect.parse_into(kind_of(into)?, sql, options),
     };
+    Python::attach(emit_logs)?;
     result.map_err(|error| to_py_attached(&error))
 }
 
@@ -222,20 +242,20 @@ fn transpile(
         error_level: error_level.map_or(ParserOptions::default().error_level, Into::into),
         ..ParserOptions::default()
     };
-    let (mut ast, statements) = resolve(read)?
-        .parse(sql, parser)
-        .map_err(|error| to_py(py, &error))?;
+    let found = resolve(read)?.parse(sql, parser);
+    emit_logs(py)?;
+    let (mut ast, statements) = found.map_err(|error| to_py(py, &error))?;
     let write = resolve(write)?;
     let options = generator_options(opts)?;
-    statements
+    let sqls: Result<_, _> = statements
         .into_iter()
         .map(|statement| match statement {
-            Some(root) => write
-                .generate(&mut ast, root, options.clone())
-                .map_err(|error| to_py(py, &error)),
+            Some(root) => write.generate(&mut ast, root, options.clone()),
             None => Ok(String::new()),
         })
-        .collect()
+        .collect();
+    emit_logs(py)?;
+    sqls.map_err(|error| to_py(py, &error))
 }
 
 /// `(sqlglot name, class name)` of every dialect.

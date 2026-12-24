@@ -620,6 +620,11 @@ impl Parser {
 
     // py: parser.py::Parser.check_errors
     fn check_errors(&mut self) -> Res<()> {
+        if self.options.error_level == ErrorLevel::Warn {
+            for error in &self.errors {
+                crate::log::log(crate::log::Level::Error, error.to_string());
+            }
+        }
         if self.options.error_level == ErrorLevel::Raise && !self.errors.is_empty() {
             return Err(SqlglotError::Parse(ParseError::with_errors(
                 &concat_messages(&self.errors, self.options.max_errors),

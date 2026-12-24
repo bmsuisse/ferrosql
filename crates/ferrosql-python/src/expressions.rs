@@ -25,7 +25,7 @@ use pyo3::types::{
     PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
 };
 
-use crate::api::{generator_options, resolve};
+use crate::api::{emit_logs, generator_options, resolve};
 use crate::errors::to_py;
 
 /// The Python classes and objects of nodes. Never locked while Python code runs.
@@ -661,6 +661,7 @@ impl Node {
         let dialect = resolve(dialect)?;
         let options = generator_options(opts)?;
         let sql = handle(slf)?.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options));
+        emit_logs(slf.py())?;
         sql.map_err(|error| to_py(slf.py(), &error))
     }
 

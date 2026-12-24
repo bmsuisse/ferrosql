@@ -116,6 +116,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_command
     pub fn parse_command(&mut self) -> Res<NodeId> {
+        self.warn_unsupported();
         let comments = self.prev_comments.clone();
         let this = self.prev_upper();
         let expression = self.parse_string()?;

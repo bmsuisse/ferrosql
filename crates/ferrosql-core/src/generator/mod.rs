@@ -203,6 +203,11 @@ impl Generator {
             sql = sql.replace(self.flags.sentinel_line_break, "\n");
         }
 
+        if self.options.unsupported_level == ErrorLevel::Warn {
+            for message in &self.unsupported_messages {
+                crate::log::log(crate::log::Level::Warning, message);
+            }
+        }
         if self.options.unsupported_level == ErrorLevel::Raise
             && !self.unsupported_messages.is_empty()
         {
