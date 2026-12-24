@@ -95,14 +95,25 @@ fn _transform<'py>(
         .find(|(known, _)| *known == name)
         .ok_or_else(|| PyKeyError::new_err(name.to_owned()))?;
     let found = rewrite(expression, |ast, id| transform(ast, id).map(Some));
-    let py = expression.py();
-    found.map_err(|error| match name {
-        // Its `assert` statements, which the core reports as value errors
-        "eliminate_join_marks" if error.is_instance_of::<PyValueError>(py) => {
-            PyAssertionError::new_err(error.value(py).to_string())
-        }
-        _ => error,
-    })
+    match ASSERTING.contains(&name) {
+        true => found.map_err(|error| assertion(expression.py(), error)),
+        false => found,
+    }
+}
+
+/// The transforms whose value errors are `assert` statements in sqlglot.
+const ASSERTING: [&str; 4] = [
+    "eliminate_join_marks",
+    "remove_unique_constraints",
+    "move_schema_columns_to_partitioned_by",
+    "move_partitioned_by_to_schema_columns",
+];
+
+fn assertion(py: Python<'_>, error: PyErr) -> PyErr {
+    match error.is_instance_of::<PyValueError>(py) {
+        true => PyAssertionError::new_err(error.value(py).to_string()),
+        false => error,
+    }
 }
 
 #[pyfunction]
@@ -154,9 +165,10 @@ fn _eliminate_window_clause<'py>(
 fn _ctas_with_tmp_tables<'py>(
     expression: &Bound<'py, PyAny>,
 ) -> PyResult<Option<Bound<'py, Node>>> {
-    rewrite(expression, |ast, id| {
+    let found = rewrite(expression, |ast, id| {
         t::ctas_with_tmp_tables_to_create_tmp_view(ast, id, |_, id| Ok(id)).map(Some)
-    })
+    });
+    found.map_err(|error| assertion(expression.py(), error))
 }
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
