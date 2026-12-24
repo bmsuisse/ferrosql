@@ -708,7 +708,7 @@ fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> 
 
 // py: parser.py::build_var_map
 fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    if args.len() % 2 != 0 {
+    if !args.len().is_multiple_of(2) {
         if let &[star] = args.as_slice()
             && p.ast.is_star(star)
         {

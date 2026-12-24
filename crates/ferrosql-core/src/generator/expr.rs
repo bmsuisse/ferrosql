@@ -22,6 +22,41 @@ fn prefixed(prefix: &str, sql: String) -> String {
     }
 }
 
+/// `exp.DataType.REAL_TYPES` and `INTEGER_TYPES`.
+const REAL_TYPES: [DType; 13] = [
+    DType::DOUBLE,
+    DType::FLOAT,
+    DType::BIGDECIMAL,
+    DType::DECIMAL,
+    DType::DECIMAL32,
+    DType::DECIMAL64,
+    DType::DECIMAL128,
+    DType::DECIMAL256,
+    DType::DECFLOAT,
+    DType::MONEY,
+    DType::SMALLMONEY,
+    DType::UDECIMAL,
+    DType::UDOUBLE,
+];
+const INTEGER_TYPES: [DType; 16] = [
+    DType::BIGINT,
+    DType::BIGNUM,
+    DType::INT,
+    DType::INT128,
+    DType::INT256,
+    DType::MEDIUMINT,
+    DType::SMALLINT,
+    DType::TINYINT,
+    DType::UBIGINT,
+    DType::UINT,
+    DType::UINT128,
+    DType::UINT256,
+    DType::UMEDIUMINT,
+    DType::USMALLINT,
+    DType::UTINYINT,
+    DType::BIT,
+];
+
 impl Generator {
     // py: generator.py::Generator.column_parts
     fn column_parts_base(&mut self, id: NodeId) -> Sql {
@@ -645,20 +680,87 @@ impl Generator {
     // py: generator.py::Generator.concat_sql
     pub fn concat_sql(&mut self, id: NodeId) -> Sql {
         self.reach("concat_sql");
-        if self.dialect.concat_coalesce && !self.flag(id, "coalesce") {
-            return Err(not_ported("dialects/dialect.py::concat_to_dpipe_sql"));
+        let coalescing = self.dialect.concat_coalesce && !self.flag(id, "coalesce");
+        let args = self.nodes(id, "expressions");
+        let args = self.convert_concat_args(id, args)?;
+        if coalescing {
+            return self.concat_to_dpipe_sql(id, &args);
         }
-        // py: generator.py::Generator.convert_concat_args
-        let safe = self.dialect.strict_string_concat && self.flag(id, "safe");
-        let wrap = !self.dialect.concat_coalesce && self.flag(id, "coalesce");
-        if safe || wrap {
-            return Err(not_ported("generator.py::Generator.convert_concat_args"));
-        }
-        let args = self.ast.expressions(id).to_vec();
         if !self.flags.supports_single_arg_concat && args.len() == 1 {
-            return self.sql_value(&args[0]);
+            return self.sql(args[0]);
         }
-        self.func("CONCAT", &args)
+        self.func(
+            "CONCAT",
+            &args.into_iter().map(Value::from).collect::<Vec<_>>(),
+        )
+    }
+
+    // py: generator.py::Generator.convert_concat_args
+    fn convert_concat_args(
+        &mut self,
+        id: NodeId,
+        mut args: Vec<NodeId>,
+    ) -> Result<Vec<NodeId>, SqlglotError> {
+        let concat_ws = self.ast.is(id, Kind::ConcatWs);
+        if self.dialect.strict_string_concat && self.flag(id, "safe") {
+            for arg in &mut args {
+                *arg = self.cast_node(*arg, DType::TEXT, false)?;
+            }
+        }
+        let coalesces = match concat_ws {
+            true => self.dialect.concat_ws_coalesce,
+            false => self.dialect.concat_coalesce,
+        };
+        if coalesces || !self.flag(id, "coalesce") {
+            return Ok(args);
+        }
+        for arg in &mut args {
+            if self.ast.is_string(*arg) || self.is_array_arg(*arg)? {
+                continue;
+            }
+            let empty = self.ast.literal_string("");
+            *arg = self.ast.create(
+                Kind::Coalesce,
+                [("this", (*arg).into()), ("expressions", vec![empty].into())],
+            );
+        }
+        Ok(args)
+    }
+
+    /// `_with_inferred_type(e).is_type(ARRAY)` for the nodes whose type needs no annotator.
+    fn is_array_arg(&self, id: NodeId) -> Result<bool, SqlglotError> {
+        if self.ast.is_type(id, &[DType::ARRAY]) || self.ast.is(id, Kind::Array) {
+            return Ok(true);
+        }
+        let plain = [Kind::Column, Kind::Literal, Kind::Cast, Kind::Identifier];
+        if plain.contains(&self.ast[id].kind) {
+            return Ok(false);
+        }
+        Err(not_ported("generator.py::Generator._with_inferred_type"))
+    }
+
+    // py: dialects/dialect.py::concat_to_dpipe_sql
+    fn concat_to_dpipe_sql(&mut self, id: NodeId, args: &[NodeId]) -> Sql {
+        let Some((&first, rest)) = args.split_first() else {
+            return Err(SqlglotError::Value(
+                "reduce() of empty iterable with no initial value".to_owned(),
+            ));
+        };
+        let mut result = first;
+        for &arg in rest {
+            result = self.ast.create(
+                Kind::DPipe,
+                [("this", result.into()), ("expression", arg.into())],
+            );
+        }
+        let subscripted = self.ast[id]
+            .parent
+            .is_some_and(|parent| self.ast.is(parent, Kind::Bracket))
+            && self.ast[id].arg_key == Some("this");
+        if self.ast.is(result, Kind::DPipe) && subscripted {
+            result = self.ast.create(Kind::Paren, [("this", result.into())]);
+        }
+        self.sql(result)
     }
 
     // py: generator.py::Generator.trim_sql
@@ -911,44 +1013,114 @@ impl Generator {
 
     // py: generator.py::Generator.div_sql
     pub fn div_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("div_sql");
         let (left, right) = (self.ast.child(id, "this"), self.ast.child(id, "expression"));
         self.nullif_zero_divisor(id);
         let typed = self.flag(id, "typed");
         if let (Some(left), Some(right)) = (left, right) {
+            // The divisor may just have been wrapped in NULLIF
+            let right = self.ast.child(id, "expression").unwrap_or(right);
             if self.dialect.typed_division && !typed {
-                const REAL: [DType; 7] = [
-                    DType::BIGDECIMAL,
-                    DType::BIGNUM,
-                    DType::DECFLOAT,
-                    DType::DECIMAL,
-                    DType::DOUBLE,
-                    DType::FLOAT,
-                    DType::MONEY,
-                ];
-                if !self.ast.is_type(left, &REAL) && !self.ast.is_type(right, &REAL) {
-                    return Err(not_ported("generator.py::Generator.div_sql typed division"));
+                if !self.ast.is_type(left, &REAL_TYPES) && !self.ast.is_type(right, &REAL_TYPES) {
+                    let copy = self.ast.copy(left);
+                    let cast = self.cast_node(copy, DType::DOUBLE, false)?;
+                    self.ast.replace(left, cast);
                 }
-            } else if !self.dialect.typed_division && typed {
-                return Err(not_ported("generator.py::Generator.div_sql typed operands"));
+            } else if !self.dialect.typed_division
+                && typed
+                && self.ast.is_type(left, &INTEGER_TYPES)
+                && self.ast.is_type(right, &INTEGER_TYPES)
+            {
+                let exact = |id| self.ast.is_int(id) || self.ast.is(id, Kind::Cast);
+                if exact(left)
+                    && exact(right)
+                    && (self.flag(id, "safe") || !self.flags.safe_int_division)
+                {
+                    let int_div = self.ast.create(
+                        Kind::IntDiv,
+                        [("this", left.into()), ("expression", right.into())],
+                    );
+                    return self.sql(int_div);
+                }
+                return self.truncated_div_sql(left, right);
             }
         }
         self.binary(id, "/")
+    }
+
+    // py: generator.py::Generator._truncated_div_sql
+    fn truncated_div_sql(&mut self, this: NodeId, divisor: NodeId) -> Sql {
+        let mut div = self
+            .ast
+            .binop(this, Kind::Div, &Convert::Node(divisor), false);
+        if self.flags.cast_to_int_rounds {
+            div = self.ast.create(Kind::Trunc, [("this", div.into())]);
+        }
+        let to = self.ast.data_type(DType::BIGINT);
+        let cast = self
+            .ast
+            .create(Kind::Cast, [("this", div.into()), ("to", to.into())]);
+        self.sql(cast)
     }
 
     // py: generator.py::Generator.dpipe_sql
     pub fn dpipe_sql(&mut self, id: NodeId) -> Sql {
         self.reach("dpipe_sql");
         if self.dialect.strict_string_concat && self.flag(id, "safe") {
-            return Err(not_ported("generator.py::Generator.dpipe_sql as CONCAT"));
+            let parts: Vec<NodeId> = self.ast.flatten(id, true).collect();
+            let mut args = Vec::with_capacity(parts.len());
+            for part in parts {
+                args.push(Value::from(self.cast_node(part, DType::TEXT, false)?));
+            }
+            return self.func("CONCAT", &args);
         }
         self.binary(id, "||")
     }
 
     // py: generator.py::Generator.intdiv_sql
-    pub fn intdiv_sql(&mut self, _: NodeId) -> Sql {
-        match self.flags.int_div_operator {
-            Some(_) => Err(not_ported("generator.py::Generator.intdiv_sql operator")),
-            None => Err(not_ported("generator.py::Generator._truncated_div_sql")),
+    pub fn intdiv_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("intdiv_sql");
+        let Some(operator) = self.flags.int_div_operator else {
+            let this = self.required(self.ast.child(id, "this"))?;
+            let divisor = self.required(self.ast.child(id, "expression"))?;
+            return self.truncated_div_sql(this, divisor);
+        };
+        let mut node = Some(id);
+        while let Some(int_div) = node.filter(|&node| self.ast.is(node, Kind::IntDiv)) {
+            let this = self.required(self.ast.child(int_div, "this"))?;
+            if !self
+                .flags
+                .mod_paren_parent_types
+                .contains(&self.ast[this].kind)
+            {
+                self.wrap_binary(int_div, "this", this);
+            }
+            if let Some(expression) = self.ast.child(int_div, "expression") {
+                self.wrap_binary(int_div, "expression", expression);
+            }
+            node = Some(this);
+        }
+        let sql = self.binary(id, operator)?;
+        let wrapped = self.ast[id].parent.is_some_and(|parent| {
+            self.ast.is(parent, Kind::Neg)
+                || self.ast.is(parent, Kind::BitwiseNot)
+                || (self
+                    .flags
+                    .mod_paren_parent_types
+                    .contains(&self.ast[parent].kind)
+                    && self.ast.child(parent, "expression") == Some(id))
+        });
+        Ok(match wrapped {
+            true => format!("({sql})"),
+            false => sql,
+        })
+    }
+
+    /// `node.set(key, exp._wrap(child, exp.Binary))`.
+    fn wrap_binary(&mut self, node: NodeId, key: &'static str, child: NodeId) {
+        if self.ast.is(child, Kind::Binary) {
+            let paren = self.ast.create(Kind::Paren, [("this", child.into())]);
+            self.ast.set(node, key, paren);
         }
     }
 
@@ -1374,12 +1546,14 @@ impl Generator {
             let case = self.ast.else_(case, id, true);
             return self.sql(case);
         }
-        let safe = self.dialect.strict_string_concat && self.flag(id, "safe");
-        let wrap = !self.dialect.concat_ws_coalesce && self.flag(id, "coalesce");
-        if safe || wrap {
-            return Err(not_ported("generator.py::Generator.convert_concat_args"));
+        let mut rest = self.nodes(id, "expressions");
+        let mut args = Vec::with_capacity(rest.len());
+        if !rest.is_empty() {
+            args.push(Value::from(rest[0]));
         }
-        let args = self.ast.expressions(id).to_vec();
+        rest = rest.split_off(args.len());
+        let rest = self.convert_concat_args(id, rest)?;
+        args.extend(rest.into_iter().map(Value::from));
         self.func("CONCAT_WS", &args)
     }
 
@@ -1620,7 +1794,7 @@ impl Generator {
             value => Some(value.truthy()),
         };
         let target = self.dialect.least_greatest_ignores_nulls;
-        if source.is_none() || source == target.into() || self.ast.expressions(id).is_empty() {
+        if source.is_none() || source == target || self.ast.expressions(id).is_empty() {
             return self.function_fallback_sql(id);
         }
         Err(not_ported("generator.py::Generator._rewrite_extremum_sql"))
@@ -2077,7 +2251,7 @@ impl Generator {
             return Err(SqlglotError::Value("missing required argument".to_owned()));
         };
         let mut ifs = Vec::new();
-        for pair in rest.chunks_exact(2) {
+        for pair in rest.as_chunks::<2>().0 {
             let (mut search, result) = (pair[0], pair[1]);
             let condition = if self.ast.is(search, Kind::Literal) {
                 self.ast
