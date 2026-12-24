@@ -25,6 +25,7 @@ macro_rules! hooks {
 
 pub mod expr;
 pub mod functions;
+pub(crate) use functions::TEMPORAL_TYPES;
 pub mod port;
 pub mod primary;
 pub mod query;

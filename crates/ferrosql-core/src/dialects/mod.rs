@@ -3,6 +3,7 @@
 
 #[rustfmt::skip]
 mod data;
+pub mod helpers;
 
 use crate::generator::{Generator, GeneratorOptions};
 use crate::overrides::Overrides;

@@ -1746,7 +1746,7 @@ impl Parser {
 
 /// `DataType.TEMPORAL_TYPES`.
 // py: expressions/datatypes.py::DataType.TEMPORAL_TYPES
-const TEMPORAL_TYPES: &[DType] = &[
+pub(crate) const TEMPORAL_TYPES: &[DType] = &[
     DType::DATE,
     DType::DATE32,
     DType::DATETIME,

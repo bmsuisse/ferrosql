@@ -18,6 +18,7 @@ pub mod serde;
 pub mod time;
 pub mod tokenizer_core;
 pub mod tokens;
+pub mod transforms;
 pub mod trie;
 mod unported;
 
