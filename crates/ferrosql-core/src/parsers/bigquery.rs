@@ -977,7 +977,7 @@ fn parse_forecast(p: &mut Parser) -> Res {
 }
 
 /// `str(expression)`: the node in the base dialect.
-fn base_sql(p: &Parser, id: NodeId) -> Res<String> {
+pub(crate) fn base_sql(p: &Parser, id: NodeId) -> Res<String> {
     let mut ast = Ast::new();
     let root = ast.copy_from(&p.ast, id);
     let dialect = Dialect::get_or_raise("")?;
