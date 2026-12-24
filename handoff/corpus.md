@@ -38,7 +38,7 @@ ClickHouse and DuckDB inputs have only had a partial run with all targets.
 ## Lineage child order
 
 The three recorded cases depend on the order of a Python set. It is identical from run to run with
-`PYTHONHASHSEED=0` (six runs). Matching it needs CPython's string and tuple hashes, `Expression.__hash__`
+`PYTHONHASHSEED=0` (six runs of three sample queries of the same shape). Matching it needs CPython's string and tuple hashes, `Expression.__hash__`
 and set probing in `lineage.rs`; not done (`ast/core.rs` emulates the string case only).
 
 ## Not covered
