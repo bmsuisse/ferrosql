@@ -12,7 +12,7 @@ use crate::errors::SqlglotError;
 /// The arguments of `qualify`, with sqlglot's defaults.
 pub struct Options<'a> {
     pub tables: qualify_tables::Options<'a>,
-    pub columns: qualify_columns::Options,
+    pub columns: qualify_columns::Options<'a>,
     pub isolate_tables: bool,
     pub qualify_columns: bool,
     pub validate_qualify_columns: bool,

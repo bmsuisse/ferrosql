@@ -31,6 +31,8 @@ mod ferrosql {
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
         super::expressions::install(m)?;
         super::api::register(m)?;
+        let optimizer = m.py().import("ferrosql._wrappers_optimizer")?;
+        optimizer.call_method1("_install_alias_flags", (m.getattr("Dialect")?,))?;
         m.add("TokenType", super::tokens::token_types(m.py())?)
     }
 }

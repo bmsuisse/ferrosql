@@ -8,6 +8,7 @@ pub mod eliminate_joins;
 pub mod eliminate_subqueries;
 pub mod helpers;
 pub mod isolate_table_selects;
+pub mod journal;
 pub mod merge_subqueries;
 pub mod normalize;
 pub mod normalize_identifiers;

@@ -169,7 +169,7 @@ pub fn optimize(
                 };
                 qualify(ast, expression, dialect, schema, arguments)?
             }
-            Rule::PushdownProjections => pushdown_projections(ast, expression)?,
+            Rule::PushdownProjections => pushdown_projections(ast, expression, None)?,
             Rule::Normalize => normalize(ast, expression, false, MAX_DISTANCE)?,
             Rule::UnnestSubqueries => unnest_subqueries(ast, expression)?,
             Rule::PushdownPredicates => pushdown_predicates(ast, expression, dialect)?,
@@ -183,7 +183,7 @@ pub fn optimize(
                 merge_subqueries(ast, expression, arguments)?
             }
             Rule::EliminateJoins => eliminate_joins(ast, expression)?,
-            Rule::EliminateCtes => eliminate_ctes(ast, expression)?,
+            Rule::EliminateCtes => eliminate_ctes(ast, expression, None)?,
             Rule::QuoteIdentifiers => quote_identifiers(ast, expression, dialect, options.identify),
             Rule::AnnotateTypes => annotate_types(ast, expression, schema, true)?,
             Rule::Canonicalize => canonicalize(ast, expression, dialect)?,

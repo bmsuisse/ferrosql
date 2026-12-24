@@ -4,6 +4,7 @@ import collections
 import enum
 import inspect
 import logging
+import sys
 
 ferrosql, exp = _parent, _parent.expressions
 
@@ -35,6 +36,14 @@ class MappingSchema(exp._MappingSchema, Schema):
     def dialect(self):
         return ferrosql.Dialect.get_or_raise(self._dialect_name)
 
+    @property
+    def _find_cache(self):
+        return _Cache(self, "find")
+
+    @property
+    def _normalized_table_cache(self):
+        return _Cache(self, "normalized_table")
+
 
 def _unpickle(cls, args, kwargs, added):
     schema = cls(*args, **kwargs)
@@ -50,6 +59,65 @@ def ensure_schema(schema, **kwargs):
 
 
 _module("schema", Schema=Schema, MappingSchema=MappingSchema, ensure_schema=ensure_schema)
+
+
+class _Cache:
+    """`_find_cache` or `_normalized_table_cache`, which the core holds."""
+
+    def __init__(self, schema, name):
+        self.schema, self.name = schema, name
+
+    def __len__(self):
+        return self.schema._cache_len(self.name)
+
+    def clear(self):
+        self.schema._cache_clear(self.name)
+
+
+class _AliasFlag:
+    """A class flag of a dialect that `qualify` reads from the object, so that it can be patched."""
+
+    def __init__(self, index):
+        self.index = index
+
+    def __get__(self, dialect, owner=None):
+        if dialect is None:
+            return self
+        return exp._alias_flags(dialect)[self.index]
+
+
+# Called once `ferrosql.dialects` exists, which is after this module
+def _install_alias_flags(dialect):
+    dialect.SUPPORTS_FORWARD_ALIAS_REFS = _AliasFlag(0)
+    dialect.PREFER_PROJECTION_ALIASES_IN_DOT_PATHS = _AliasFlag(1)
+
+
+# optimizer/journal.py, whose journal is a list of the caller
+def record(journal, node, arg_key):
+    value = node.args.get(arg_key)
+    journal.append((node, arg_key, list(value) if type(value) is list else value))
+
+
+def revert(journal, start=0):
+    for node, arg_key, value in reversed(journal[start:]):
+        node.set(arg_key, value)
+    del journal[start:]
+
+
+class Python:
+    """`executor/python.py::Python`, as far as its `generate` goes."""
+
+    def generate(self, expression):
+        return exp._python_code(expression)
+
+
+def find_tables(expression):
+    """Find all tables referenced in a query."""
+    return exp._find_tables(expression)
+
+
+exp.find_tables = find_tables
+_module("executor.python", Python=Python)
 
 
 # optimizer
@@ -315,7 +383,14 @@ def qualify(
             identify,
             canonicalize_table_aliases,
         ),
-        (on_qualify, sql),
+        (
+            on_qualify,
+            sql,
+            # Looked up in the module, where a test replaces it
+            sys.modules["ferrosql.optimizer.qualify_columns"].TypeAnnotator(
+                ensure_schema(schema, dialect=dialect)
+            ),
+        ),
     )
 
 
@@ -436,7 +511,17 @@ def canonicalize(expression, dialect=None):
     return exp._canonicalize(expression, dialect)
 
 
-class TypeAnnotator:
+def _default_coercion(left, right):
+    found = exp._binary_coercion(left, right)
+    return exp.DType(found) if isinstance(found, str) else found
+
+
+class TypeAnnotator(exp._TypeAnnotator):
+    BINARY_COERCIONS = {
+        (exp.DType(left), exp.DType(right)): _default_coercion
+        for left, right in exp._binary_coercion_pairs()
+    }
+
     def __init__(
         self,
         schema,
@@ -445,18 +530,31 @@ class TypeAnnotator:
         binary_coercions=None,
         overwrite_types=True,
     ):
-        if any(x is not None for x in (expression_metadata, coerces_to, binary_coercions)):
-            raise NotImplementedError("TypeAnnotator with its own metadata or coercions")
+        if expression_metadata is not None or coerces_to is not None:
+            raise NotImplementedError("TypeAnnotator(expression_metadata=, coerces_to=)")
         self.schema = schema
         self.overwrite_types = overwrite_types
+        self.binary_coercions = binary_coercions or None
+
+    def _step(self, step, expression):
+        coercions = self.binary_coercions and {
+            (left.value, right.value): None if function is _default_coercion else function
+            for (left, right), function in self.binary_coercions.items()
+        }
+        self._run(step, expression, self.schema, self.overwrite_types, coercions)
+        return expression
 
     def annotate(self, expression, annotate_scope=True):
-        if not annotate_scope:
-            raise NotImplementedError("TypeAnnotator.annotate(annotate_scope=False)")
-        return exp._annotate_types(expression, self.schema, self.overwrite_types)
+        return self._step("annotate" if annotate_scope else "expression", expression)
 
-    def clear(self):
-        pass
+    def annotate_scope(self, scope):
+        self._step("scope", scope.expression)
+
+    def _annotate_binary(self, expression):
+        return self._step("binary", expression)
+
+    def _annotate_div(self, expression):
+        return self._step("div", expression)
 
 
 def merge_subqueries(
@@ -532,7 +630,7 @@ def pushdown_projections(expression, journal=None):
         The optimized expression.
     """
     if journal is not None:
-        raise NotImplementedError("pushdown_projections(journal=)")
+        return exp._journaled("pushdown_projections", expression, journal)
     return exp._tree_rule("pushdown_projections", expression)
 
 
@@ -552,7 +650,7 @@ def eliminate_ctes(expression, journal=None):
         sqlglot.Expr: optimized expression
     """
     if journal is not None:
-        raise NotImplementedError("eliminate_ctes(journal=)")
+        return exp._journaled("eliminate_ctes", expression, journal)
     return exp._tree_rule("eliminate_ctes", expression)
 
 
@@ -898,6 +996,7 @@ for _module_name, _functions in (
             validate_qualify_columns,
             qualify_outputs,
             pushdown_cte_alias_columns,
+            TypeAnnotator,
         ),
     ),
     ("qualify_tables", (qualify_tables,)),
@@ -905,6 +1004,7 @@ for _module_name, _functions in (
     ("simplify", (simplify, gen, flatten)),
 ):
     _module(f"optimizer.{_module_name}", *_functions)
+_module("optimizer.journal", record, revert)
 _module("optimizer.scope", logger=logging.getLogger("sqlglot"))
 
 _module("optimizer.optimizer", optimize, RULES=RULES)

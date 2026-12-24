@@ -17,20 +17,28 @@ Files: `crates/ferrosql-python/src/optimizer.{rs,py}`.
 - `Scope` does not follow later changes of the tree; no `rename_source`, `replace`.
 - `Scope.ref_count` counts scope sources only, not table nodes.
 - `on_qualify` runs after `qualify_tables` has visited every table, not during the visit.
-- `TypeAnnotator` has `annotate` and `clear` only, with no own metadata or coercions.
+- `TypeAnnotator` takes no `expression_metadata` or `coerces_to`. A `binary_coercions` callable gets
+  copies of the operands (no parents). `annotate_scope` traverses the tree again on each call.
+- `record`/`revert` of a Python journal are in `optimizer.py`, since the list is the caller's.
 - `qualify_columns(infer_schema=)`, `walk_in_scope(prune=, include_udtfs=)`,
-  `journal=` and `annotate_types(expression_metadata=, coerces_to=)` raise `NotImplementedError`.
-- A user's own `Schema` subclass is not accepted.
+  `annotate_types(expression_metadata=, coerces_to=)` raise `NotImplementedError`.
+- Another `Schema` subclass and a replaced `column_names` are called through `SchemaHost`, on a
+  stand-in: only `column_names` and, for a subclass, `get_column_type` are asked.
+- A patched dialect alias flag is read by `qualify` only, not by `qualify_columns`.
 - `db` and `catalog` identifiers are passed as SQL text and parsed again.
+
+## Rules added
+- `schema.py::MappingSchema._find_cache`, `_normalized_table_cache`: in the core; Python sees `len` and `clear`.
+- `schema.py::Schema` (another subclass or a patched method): `with_schema` in `optimizer.rs`. Pitfall: the
+  object must not be borrowed while it is called, so the rule runs on a clone.
+- `optimizer/annotate_types.py::TypeAnnotator`: `Memory` holds `NodeId`s, `_TypeAnnotator` keeps a `Handle`
+  for each and remaps them. Pitfall: an id is only valid inside one `Handle::with`.
+- `generators/python.py`: `executor/python_generator.rs`, an `Overrides` of the base dialect.
 
 ## Open
 - `tests.test_typing` reads the source files of `sqlglot.typing`; there is nothing to bind.
-- `test_schema`: `_find_cache` (a private attribute) and a custom `Schema` subclass.
-- Not bound: `Resolver`, `journal`, `join_condition`, `merge_ctes`, `merge_derived_tables`,
+- Not bound: `Resolver`, `join_condition`, `merge_ctes`, `merge_derived_tables`,
   `projection_reachability`, `prune_projections`.
 
 ## State
-`test_optimizer` 186 of 194. Left: a stateful `TypeAnnotator` (4 tests: binary operand methods,
-`BINARY_COERCIONS`, `_visited`, `annotate_scope`), `journal`, a schema host callback for a patched
-`column_names` and `_find_cache` (also 2 in `test_schema`, with the custom `Schema` subclass),
-dialect class flags patched by `test_projection_alias_flags`.
+`test_optimizer`, `test_schema`, `test_executor` and `test_expressions` pass.
