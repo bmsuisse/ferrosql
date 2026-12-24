@@ -18,9 +18,9 @@ pub use data::{DIALECTS, DialectFlags, GeneratorClass, GeneratorFlags, ParserCla
 use crate::ast::{Ast, Kind, NodeId};
 use crate::athena::athena_tokenize;
 use crate::dialect_tokenizers::tokenizer_config;
-use crate::errors::SqlglotError as Error;
+use crate::errors::{ParseError, SqlglotError as Error, merge_errors};
 use crate::helper::{BoolOrStr, to_bool};
-use crate::parser::{Parser, ParserOptions};
+use crate::parser::{Parser, ParserOptions, class_repr};
 use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType, TokenizerConfig};
 
@@ -434,6 +434,34 @@ impl Dialect {
             return crate::parsers::athena::parse(Some(kind), self.tokenize(sql)?, sql, options);
         }
         Parser::new(self.clone(), options)?.parse_into(kind, self.tokenize(sql)?, sql)
+    }
+
+    /// `parse_into` with a collection of types: the first which parses wins. `tuple` says how
+    /// the error message writes the collection.
+    // py: parser.py::Parser.parse_into
+    pub fn parse_into_any(
+        &self,
+        kinds: &[Kind],
+        tuple: bool,
+        sql: &str,
+        options: ParserOptions,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        let mut errors = Vec::new();
+        for &kind in kinds {
+            match self.parse_into(kind, sql, options) {
+                Err(Error::Parse(error)) if !error.is_recursion() => errors.push(error),
+                result => return result,
+            }
+        }
+        let classes: Vec<String> = kinds.iter().copied().map(class_repr).collect();
+        let classes = classes.join(", ");
+        let classes = match tuple {
+            true => format!("({classes})"),
+            false => format!("[{classes}]"),
+        };
+        let message = format!("Failed to parse '{sql}' into {classes}");
+        let details = merge_errors(&errors).into_iter().cloned().collect();
+        Err(Error::Parse(ParseError::with_errors(&message, details)))
     }
 
     /// `sqlglot.parse_one`: several statements become a `Block`.
