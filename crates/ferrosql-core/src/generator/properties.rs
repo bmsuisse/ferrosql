@@ -148,6 +148,13 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             };
             Ok(format!("{default}CHARACTER SET={}", g.sql_key(id, "this")?))
         },
+        Kind::CredentialsProperty => |g, id| {
+            let options = Expressions {
+                sep: " ",
+                ..Expressions::default()
+            };
+            Ok(format!("CREDENTIALS=({})", g.expressions(id, options)?))
+        },
         Kind::LogProperty => |g, id| {
             let no = if g.flag(id, "no") { "NO " } else { "" };
             Ok(format!("{no}LOG"))

@@ -11,7 +11,6 @@ use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
-use crate::not_ported;
 use crate::transforms::{self, preprocess};
 
 pub const PORT: GeneratorPort = GeneratorPort {
@@ -927,13 +926,10 @@ fn uniform(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/snowflake.py::SnowflakeGenerator.values_sql
 fn values(g: &mut Generator, id: NodeId) -> Sql {
-    // `UNSUPPORTED_VALUES_EXPRESSIONS` turn VALUES into a union, which the base lacks
+    // `UNSUPPORTED_VALUES_EXPRESSIONS` turn VALUES into a union
     let unsupported = [Kind::Map, Kind::StarMap, Kind::Struct, Kind::VarMap];
-    let derived = g.ast.find_ancestor(id, &[Kind::From, Kind::Join]).is_some();
-    if derived && g.ast.find(id, &unsupported, true).is_some() {
-        return Err(not_ported("generator.py::Generator.values_sql as a union of selects"));
-    }
-    g.values_sql(id)
+    let values_as_table = g.ast.find(id, &unsupported, true).is_none();
+    g.values_sql_as(id, values_as_table)
 }
 
 // py: generators/snowflake.py::SnowflakeGenerator.window_sql
@@ -987,7 +983,7 @@ fn log(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "expression") {
         return call(g, "LN", id, &["this"]);
     }
-    Err(not_ported("generator.py::Generator.log_sql"))
+    g.log_sql(id)
 }
 
 // py: generators/snowflake.py::SnowflakeGenerator.dot_sql
@@ -1006,7 +1002,7 @@ fn dot(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/snowflake.py::SnowflakeGenerator.format_sql
 fn format_call(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "is_fmt") {
-        return Err(not_ported("generator.py::Generator.format_sql"));
+        return g.format_sql(id);
     }
     if g.ast.name(id).eq_ignore_ascii_case("%s")
         && let [value] = g.ast.expressions(id)

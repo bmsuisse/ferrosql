@@ -206,6 +206,41 @@ fn version_part(text: &str) -> Result<i64, Error> {
 }
 
 impl Dialect {
+    // py: dialects/dialect.py::Dialect.to_json_path
+    pub fn to_json_path(
+        &self,
+        ast: &mut Ast,
+        path: Option<NodeId>,
+    ) -> Result<Option<NodeId>, Error> {
+        let Some(node) = path.filter(|&node| ast.is(node, Kind::Literal)) else {
+            return Ok(path);
+        };
+        let name = self.data.name;
+        if name == "duckdb"
+            && let Some(path) = crate::parsers::duckdb::to_json_path(ast, self.version, node)?
+        {
+            return Ok(Some(path));
+        }
+        let mut text = ast.name(node).to_owned();
+        if ast.is_number(node) {
+            text = format!("[{text}]");
+        }
+        Ok(match crate::jsonpath::parse(&text, name) {
+            Ok((parsed, root)) => Some(ast.copy_from(&parsed, root)),
+            Err(error) => {
+                let start = text.trim_start();
+                if self.strict_json_path_syntax
+                    && !start.starts_with("lax")
+                    && !start.starts_with("strict")
+                {
+                    let message = format!("Invalid JSON path syntax. {error}");
+                    crate::log::log(crate::log::Source::ParserWarning, message);
+                }
+                path
+            }
+        })
+    }
+
     // py: dialects/dialect.py::Dialect.get_or_raise
     pub fn get_or_raise(dialect: &str) -> Result<Self, Error> {
         let mut parts = dialect.split(',');
