@@ -265,6 +265,10 @@ impl Parser {
     // py: parser.py::Parser._advance_chunk
     pub(crate) fn advance_chunk(&mut self) {
         self.index = -1;
+        // Python keeps every chunk; `_parse_batch_end` looks back at them.
+        if self.chunk_index > 0 {
+            self.chunks[self.chunk_index - 1] = std::mem::take(&mut self.tokens);
+        }
         self.tokens = std::mem::take(&mut self.chunks[self.chunk_index]);
         self.chunk_index += 1;
         self.advance();
@@ -630,6 +634,12 @@ impl Parser {
         Ok(())
     }
 
+    // py: parser.py::Parser._parse_batch_end
+    pub(crate) fn parse_batch_end_base(&mut self) -> Res<NodeId> {
+        self.reach("_parse_batch_end");
+        Ok(self.ast.create(Kind::EndStatement, []))
+    }
+
     // py: parser.py::Parser._parse_batch_statements
     pub(crate) fn parse_batch_statements_base(
         &mut self,
@@ -648,9 +658,7 @@ impl Parser {
                 return Ok(expressions);
             }
             if !expressions.is_empty() && !self.has_next() && self.match_(TokenType::END) {
-                self.reach("_parse_batch_end");
-                let end = self.ast.create(Kind::EndStatement, []);
-                expressions.push(Some(end));
+                expressions.push(Some(self.parse_batch_end()?));
                 continue;
             }
             expressions.push(parse_method(self)?);

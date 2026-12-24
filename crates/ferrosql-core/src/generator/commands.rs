@@ -39,6 +39,8 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::StrToDate => Generator::strtodate_sql,
         Kind::QueryBand => Generator::queryband_sql,
         Kind::Kill => Generator::kill_sql,
+        // py: generator.py::Generator.pseudocolumn_sql
+        Kind::Pseudocolumn => Generator::column_sql,
         Kind::LoadData => Generator::loaddata_sql,
         _ => return None,
     })
@@ -529,7 +531,9 @@ impl Generator {
     pub fn match_sql(&mut self, id: NodeId) -> Sql {
         self.reach("match_sql");
         if self.flag(id, "kind") || self.flag(id, "analyzer") {
-            self.unsupported("MATCH variants and USING ANALYZER are not supported in this dialect")?;
+            self.unsupported(
+                "MATCH variants and USING ANALYZER are not supported in this dialect",
+            )?;
         }
         self.binary(id, "MATCH")
     }
@@ -568,7 +572,11 @@ impl Generator {
             true => otherwise.to_owned(),
             false => format!("WHEN {condition} THEN "),
         };
-        let insert: String = self.sql_key(id, "this")?.chars().skip("INSERT".len()).collect();
+        let insert: String = self
+            .sql_key(id, "this")?
+            .chars()
+            .skip("INSERT".len())
+            .collect();
         Ok(format!("{condition}{}", insert.trim()))
     }
 
@@ -590,7 +598,11 @@ impl Generator {
     pub fn queryband_sql(&mut self, id: NodeId) -> Sql {
         self.reach("queryband_sql");
         let this = self.sql_key(id, "this")?;
-        let update = if self.flag(id, "update") { " UPDATE" } else { "" };
+        let update = if self.flag(id, "update") {
+            " UPDATE"
+        } else {
+            ""
+        };
         let scope = self.around(id, "scope", " FOR ", "")?;
         Ok(format!("QUERY_BAND = {this}{update}{scope}"))
     }

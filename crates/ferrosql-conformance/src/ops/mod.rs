@@ -13,6 +13,7 @@ pub mod leaf;
 #[cfg(feature = "engine")]
 pub mod optimizer;
 pub mod port_optimizer;
+pub mod schema;
 pub mod serde;
 pub mod tokens;
 

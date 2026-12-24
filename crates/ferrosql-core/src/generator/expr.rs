@@ -2013,7 +2013,10 @@ impl Generator {
                 ignore_nulls
                     || !(constant(&self.ast, arg)
                         || self.ast.is_any(arg, &volatile)
-                            && self.ast.iter_expressions(arg).all(|e| constant(&self.ast, e)))
+                            && self
+                                .ast
+                                .iter_expressions(arg)
+                                .all(|e| constant(&self.ast, e)))
             })
             .collect();
         let values: Vec<Value> = args.iter().copied().map(Value::Node).collect();
@@ -2054,9 +2057,10 @@ impl Generator {
         }
         let condition = self.ast.or_(&checks, false, true)?;
         let null = self.ast.create(Kind::Null, []);
-        let branch = self
-            .ast
-            .create(Kind::If, [("this", condition.into()), ("true", null.into())]);
+        let branch = self.ast.create(
+            Kind::If,
+            [("this", condition.into()), ("true", null.into())],
+        );
         let case = self.ast.create(Kind::Case, [("ifs", vec![branch].into())]);
         let default = self.func(name, &values)?;
         self.ast.set(case, "default", default);

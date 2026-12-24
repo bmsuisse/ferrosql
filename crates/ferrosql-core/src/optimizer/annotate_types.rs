@@ -184,7 +184,31 @@ pub struct TypeAnnotator<'a> {
     scope_source_selects: HashMap<(ScopeId, String), Dict<Ty>>,
 }
 
+/// What an annotator remembers between calls, for a caller that owns the tree in between.
+#[derive(Default)]
+pub(crate) struct Memory {
+    visited: HashSet<NodeId>,
+    null_expressions: Vec<NodeId>,
+    setop_column_types: HashMap<NodeId, Vec<(String, Ty)>>,
+    table_column_aliases: HashMap<NodeId, HashMap<String, String>>,
+    scope_source_selects: HashMap<(ScopeId, String), Dict<Ty>>,
+}
+
 /// Annotates `expression` and everything below it with types.
+///
+/// ```
+/// use ferrosql_core::ast::DType;
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::annotate_types::annotate_types;
+/// use ferrosql_core::optimizer::schema::MappingSchema;
+///
+/// let dialect = Dialect::get_or_raise("")?;
+/// let mut schema = MappingSchema::empty(dialect.clone())?;
+/// let (mut ast, root) = dialect.parse_one("1 + 2.5", Default::default())?;
+/// annotate_types(&mut ast, root, &mut schema, true)?;
+/// assert!(ast.is_type(root, &[DType::DOUBLE]));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 // py: optimizer/annotate_types.py::annotate_types
 pub fn annotate_types(
     ast: &mut Ast,
@@ -210,6 +234,22 @@ pub(crate) fn inferred_type(ast: &mut Ast, expression: NodeId, dialect: &Dialect
 }
 
 impl<'a> TypeAnnotator<'a> {
+    /// Exchanges the annotator's memory and `scopes`, whose ids the memory and the calls name.
+    pub(crate) fn swap_memory(&mut self, memory: &mut Memory, scopes: &mut Scopes) {
+        std::mem::swap(&mut self.scopes, scopes);
+        std::mem::swap(&mut self.visited, &mut memory.visited);
+        std::mem::swap(&mut self.null_expressions, &mut memory.null_expressions);
+        std::mem::swap(&mut self.setop_column_types, &mut memory.setop_column_types);
+        std::mem::swap(
+            &mut self.table_column_aliases,
+            &mut memory.table_column_aliases,
+        );
+        std::mem::swap(
+            &mut self.scope_source_selects,
+            &mut memory.scope_source_selects,
+        );
+    }
+
     // py: optimizer/annotate_types.py::TypeAnnotator.__init__
     pub fn new(ast: &'a mut Ast, schema: &'a mut MappingSchema, overwrite_types: bool) -> Self {
         let dialect = schema.dialect.clone();
@@ -548,7 +588,7 @@ impl<'a> TypeAnnotator<'a> {
     }
 
     // py: optimizer/annotate_types.py::TypeAnnotator.annotate_scope
-    fn annotate_scope(&mut self, scope: ScopeId) -> Res<()> {
+    pub(crate) fn annotate_scope(&mut self, scope: ScopeId) -> Res<()> {
         let expression = self.scopes[scope].expression;
         self.annotate_expression(expression, Some(scope))?;
         self.fixup_order_by_aliases(scope)?;

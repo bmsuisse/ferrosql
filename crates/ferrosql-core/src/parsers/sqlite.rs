@@ -1,5 +1,4 @@
-//! Port of `sqlglot/parsers/sqlite.py`. `_parse_batch_end` needs the chunks the base parser
-//! consumes.
+//! Port of `sqlglot/parsers/sqlite.py`.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -11,6 +10,7 @@ use crate::tokens::{Token, TokenType};
 
 pub const PORT: ParserPort = ParserPort {
     ported: &[
+        "_parse_batch_end",
         "_parse_ddl_on_conflict",
         "_parse_factor_operand",
         "_parse_generated_as_identity",
@@ -32,6 +32,7 @@ pub const PORT: ParserPort = ParserPort {
 
 fn hooks(hooks: &mut ParserHooks) {
     hooks.statement.parse_statement = parse_statement;
+    hooks.statement.parse_batch_end = parse_batch_end;
     hooks.ddl.parse_ddl_on_conflict = parse_ddl_on_conflict;
     hooks.expr.parse_is = parse_is;
     hooks.expr.parse_is_rhs = parse_is_rhs;
@@ -425,6 +426,40 @@ fn parse_string_agg(p: &mut Parser) -> Res {
         p.ast.set(node, "null_separator_is_empty", true);
     }
     Ok(expression)
+}
+
+// py: parsers/sqlite.py::SQLiteParser._parse_batch_end
+/// A trigger body can span several semicolon-delimited statements before its `END`.
+fn parse_batch_end(p: &mut Parser) -> Res<NodeId> {
+    for i in (0..p.chunk_index.saturating_sub(1)).rev() {
+        let mut chunk = p.chunks[i].clone();
+        let Some(first) = chunk.first() else {
+            continue;
+        };
+        if first.token_type == TokenType::END {
+            break;
+        }
+        if chunk.len() > 1
+            && first.token_type == TokenType::COMMAND
+            && first.text.to_uppercase() == "EXPLAIN"
+        {
+            // The tokenizer keeps the rest of an EXPLAIN command in a single string.
+            chunk = p.dialect.tokenize(&chunk[1].text)?;
+            if chunk.first().is_some_and(|t| t.text.to_uppercase() == "QUERY") {
+                chunk.drain(..2.min(chunk.len())); // QUERY PLAN
+            }
+        }
+        if chunk.len() >= 2 && chunk[0].token_type == TokenType::CREATE {
+            let kind = match chunk[1].token_type == TokenType::TEMPORARY {
+                true => chunk.get(2),
+                false => chunk.get(1),
+            };
+            if kind.is_some_and(|kind| kind.token_type == TokenType::TRIGGER) {
+                return p.parse_batch_end_base();
+            }
+        }
+    }
+    p.expression(Kind::Commit, [])
 }
 
 // py: parsers/sqlite.py::SQLiteParser._parse_hex_string
