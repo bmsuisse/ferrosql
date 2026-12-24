@@ -26,6 +26,8 @@ _UNPORTED_OVERRIDES = {"Tokenizer", "JSONPathTokenizer"}
 
 
 def _value(kind, value):
+    if kind == "tokens":
+        return {sys.modules["ferrosql"].TokenType[name] for name in value}
     if kind == "names":
         return set(value)
     if kind == "dtypes":
@@ -135,9 +137,13 @@ class Dialect(metaclass=_Dialect):
             if name.endswith("_sql")
         }
         functions, transforms = parser.FUNCTIONS, generator.TRANSFORMS
-        if not (functions or transforms or methods):
+        date_parts = next(
+            (vars(c)["DATE_PART_MAPPING"] for c in cls.__mro__ if "DATE_PART_MAPPING" in vars(c)),
+            None,
+        )
+        if not (functions or transforms or methods or date_parts):
             return None
-        return functions, generator, transforms, methods
+        return functions, generator, transforms, methods, date_parts
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

@@ -2,6 +2,7 @@
 
 use super::DialectData;
 use crate::ast::{DType, Kind};
+use crate::tokens::TokenType;
 
 /// The value of a class attribute.
 #[derive(Debug, PartialEq)]
@@ -11,6 +12,10 @@ pub enum Attribute {
     DTypes(Vec<DType>),
     /// A `set` of strings.
     Names(&'static [&'static str]),
+    /// A `set` of token types.
+    Tokens(Vec<TokenType>),
+    /// A `dict` of strings, in insertion order.
+    Pairs(&'static [(&'static str, &'static str)]),
     /// A tuple of expression classes.
     Kinds(&'static [Kind]),
     /// A `dict` from a character to its code point.
@@ -39,6 +44,21 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "QUOTE_START" => Attribute::Str(dialect.quote_start),
         "QUOTE_END" => Attribute::Str(dialect.quote_end),
         "SUPPORTED_SETTINGS" => Attribute::Names(dialect.supported_settings),
+        "CREATABLES" => {
+            let set = &data.parser.flags().creatables;
+            let tokens = TokenType::VARIANTS.iter();
+            Attribute::Tokens(
+                tokens
+                    .copied()
+                    .filter(|&token| set.contains(token))
+                    .collect(),
+            )
+        }
+        "DATE_PART_MAPPING" => Attribute::Pairs(dialect.date_part_mapping),
+        // py: parsers/exasol.py::DATE_UNITS
+        "DATE_UNITS" if data.name == "exasol" => {
+            Attribute::Names(&crate::generators::exasol::DATE_UNITS)
+        }
         "INITCAP_DEFAULT_DELIMITER_CHARS" => {
             Attribute::Str(dialect.initcap_default_delimiter_chars)
         }

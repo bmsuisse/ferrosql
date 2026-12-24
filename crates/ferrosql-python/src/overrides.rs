@@ -60,17 +60,28 @@ fn registered<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dialects.getattr("Dialect")?.get_item(name)
 }
 
+/// `(functions, generator, transforms, methods, date_parts)`.
+type Found<'py> = (
+    Bound<'py, PyDict>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyDict>,
+    Bound<'py, PyDict>,
+    Option<Bound<'py, PyDict>>,
+);
+
 /// Makes what `_overrides` returned the dialect's [`Overrides`].
 fn install(dialect: &mut Dialect, found: &Bound<'_, PyAny>) -> PyResult<()> {
     if found.is_none() {
         return Ok(());
     }
-    let (functions, generator, transforms, methods): (
-        Bound<'_, PyDict>,
-        Bound<'_, PyAny>,
-        Bound<'_, PyDict>,
-        Bound<'_, PyDict>,
-    ) = found.extract()?;
+    let (functions, generator, transforms, methods, date_parts): Found<'_> = found.extract()?;
+    if let Some(mapping) = date_parts {
+        let pairs: PyResult<Vec<_>> = mapping
+            .iter()
+            .map(|(key, part)| Ok((key.extract()?, part.extract()?)))
+            .collect();
+        dialect.date_parts = Some(pairs?.into());
+    }
     let mut user = PyOverrides {
         functions: Vec::new(),
         transforms: Vec::new(),
@@ -111,6 +122,17 @@ fn _class_attribute<'py>(
         Some(Attribute::Names(found)) => {
             let found = found.iter().map(|&name| name.to_owned()).collect();
             Some(("names", names(found)?))
+        }
+        Some(Attribute::Tokens(tokens)) => {
+            let tokens = tokens.iter().map(|token| format!("{token:?}")).collect();
+            Some(("tokens", names(tokens)?))
+        }
+        Some(Attribute::Pairs(pairs)) => {
+            let found = PyDict::new(py);
+            for &(key, value) in pairs {
+                found.set_item(key, value)?;
+            }
+            Some(("dict", found.into_any()))
         }
         Some(Attribute::Kinds(kinds)) => {
             let kinds = kinds.iter().map(|kind| format!("{kind:?}")).collect();

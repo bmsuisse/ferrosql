@@ -317,8 +317,7 @@ fn jsonextractscalar_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = match g.ast.child(id, "unit") {
         Some(unit) => {
-            let mapping = g.dialect.date_part_mapping;
-            Some(helpers::map_date_part(&mut g.ast, unit, mapping))
+            Some(helpers::map_date_part(&mut g.ast, unit, &g.dialect))
         }
         None => None,
     };

@@ -1405,8 +1405,8 @@ pub fn weekstart_unit_to_str(
             g.unsupported(&format!("Unexpected interval unit: {name}"))?;
         }
         if g.ast.is_any(unit, &[Kind::Literal, Kind::Var]) {
-            let mapping = Dialect::get_or_raise("")?.date_part_mapping;
-            let part = map_date_part(&mut g.ast, unit, mapping);
+            let base = Dialect::get_or_raise("")?;
+            let part = map_date_part(&mut g.ast, unit, &base);
             if g.ast.name(part).to_uppercase() == "CENTURY"
                 && g.flag(id, "century_from_zero") != century_from_zero
             {
@@ -1448,9 +1448,9 @@ pub fn week_unit_to_dow(ast: &Ast, unit: NodeId) -> Option<i64> {
     }
 }
 
-/// `map_date_part(part, mapping=mapping)`; pass the dialect's `date_part_mapping`.
+/// `map_date_part(part, dialect)`.
 // py: dialects/dialect.py::map_date_part
-pub fn map_date_part(ast: &mut Ast, part: NodeId, mapping: &[(&str, &str)]) -> NodeId {
+pub fn map_date_part(ast: &mut Ast, part: NodeId, dialect: &Dialect) -> NodeId {
     let parts = ["catalog", "db", "table", "this"];
     if ast.is(part, Kind::Column)
         && parts
@@ -1462,9 +1462,8 @@ pub fn map_date_part(ast: &mut Ast, part: NodeId, mapping: &[(&str, &str)]) -> N
         return part;
     }
     let name = ast.name(part).to_uppercase();
-    let found = mapping.iter().find(|(key, _)| *key == name);
-    match found {
-        Some(&(_, mapped)) => match ast.is_string(part) {
+    match dialect.date_part(&name) {
+        Some(mapped) => match ast.is_string(part) {
             true => ast.string(mapped),
             false => var(ast, mapped),
         },

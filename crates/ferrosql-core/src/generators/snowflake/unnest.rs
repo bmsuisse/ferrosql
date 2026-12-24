@@ -14,10 +14,9 @@ fn identifiers(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 }
 
 fn map_unit(ast: &mut Ast, unit: NodeId) -> Res {
-    let mapping = Dialect::get_or_raise("snowflake")
-        .map_err(|error| SqlglotError::Value(error.to_string()))?
-        .date_part_mapping;
-    Ok(helpers::map_date_part(ast, unit, mapping))
+    let snowflake = Dialect::get_or_raise("snowflake")
+        .map_err(|error| SqlglotError::Value(error.to_string()))?;
+    Ok(helpers::map_date_part(ast, unit, &snowflake))
 }
 
 // py: generators/snowflake.py::_unnest_generate_date_array

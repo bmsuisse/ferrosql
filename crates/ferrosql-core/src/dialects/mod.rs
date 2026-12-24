@@ -191,6 +191,8 @@ pub struct Dialect {
     pub normalization_strategy: NormalizationStrategy,
     /// Settings other than the two above, in the order given.
     pub settings: Vec<(String, Setting)>,
+    /// A user subclass's `DATE_PART_MAPPING`, which replaces the class's own.
+    pub date_parts: Option<Rc<[(String, String)]>>,
 }
 
 /// The value of one dialect setting.
@@ -301,6 +303,7 @@ impl Dialect {
             version: (i64::MAX, 0, 0),
             normalization_strategy: data.flags.normalization_strategy,
             settings: Vec::new(),
+            date_parts: None,
         }
         .with_settings(settings, data.flags.supported_settings)
     }
@@ -346,6 +349,21 @@ impl Dialect {
         }
         self.settings = kept;
         Ok(self)
+    }
+
+    /// `DATE_PART_MAPPING.get(name)`.
+    pub fn date_part(&self, name: &str) -> Option<&str> {
+        match &self.date_parts {
+            Some(mapping) => mapping
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, part)| part.as_str()),
+            None => self
+                .date_part_mapping
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|&(_, part)| part),
+        }
     }
 
     /// `bool(self.settings.get(name, default))`.

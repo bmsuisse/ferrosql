@@ -129,7 +129,8 @@ _module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,
         NormalizationStrategy=ferrosql.dialects.NormalizationStrategy)
 for _value in list(vars(ferrosql.dialects).values()):
     if isinstance(_value, type) and issubclass(_value, Dialect) and _value is not Dialect:
-        _constants = {"WS_CONTROL_CHARS_TO_DUCK": _value.WS_CONTROL_CHARS_TO_DUCK} if _value.name == "duckdb" else {}
+        _names = {"duckdb": "WS_CONTROL_CHARS_TO_DUCK", "exasol": "DATE_UNITS"}
+        _constants = {n: getattr(_value, n) for k, n in _names.items() if k == _value.name}
         _module(f"dialects.{_value.name}", **{_value.__name__: _value}, **_constants)
 
 

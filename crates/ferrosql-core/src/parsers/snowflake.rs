@@ -256,7 +256,7 @@ fn parse_date_part(p: &mut Parser) -> Res {
         true => p.parse_bitwise()?,
         false => None,
     };
-    let part = helpers::map_date_part(&mut p.ast, this, p.dialect.date_part_mapping);
+    let part = helpers::map_date_part(&mut p.ast, this, &p.dialect);
     let args = [("this", part.into()), ("expression", expression.into())];
     p.expression(Kind::Extract, args).map(Some)
 }
@@ -681,7 +681,7 @@ fn function(name: &str) -> Option<FunctionFn> {
         "MONTHNAME" => positional!(Monthname, ["this": 0], ["abbreviated"]),
         "LAST_DAY" => |p, args| {
             let unit = args.get(1).map(|&unit| {
-                helpers::map_date_part(&mut p.ast, unit, p.dialect.date_part_mapping)
+                helpers::map_date_part(&mut p.ast, unit, &p.dialect)
             });
             let parts = [("this", args.first().copied().into()), ("unit", unit.into())];
             Ok(p.ast.create(Kind::LastDay, parts))
@@ -1116,7 +1116,7 @@ fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let Some(unit) = p.ast.child(trunc, "unit") else {
         return Err(crate::errors::SqlglotError::Value("'unit'".to_owned()));
     };
-    let unit = helpers::map_date_part(&mut p.ast, unit, p.dialect.date_part_mapping);
+    let unit = helpers::map_date_part(&mut p.ast, unit, &p.dialect);
     p.ast.set(trunc, "unit", unit);
     p.ast.set(trunc, "input_type_preserved", true);
     Ok(trunc)
@@ -1140,7 +1140,7 @@ fn trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 fn date_part_call(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let unit = args
         .first()
-        .map(|&unit| helpers::map_date_part(&mut p.ast, unit, p.dialect.date_part_mapping));
+        .map(|&unit| helpers::map_date_part(&mut p.ast, unit, &p.dialect));
     let parts = [
         ("this", args.get(2).copied().into()),
         ("expression", args.get(1).copied().into()),

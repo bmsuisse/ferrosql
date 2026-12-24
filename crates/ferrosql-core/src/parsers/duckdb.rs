@@ -362,7 +362,7 @@ fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         && p.ast.is_any(unit, &[Kind::Literal, Kind::Var])
     {
         let base = Dialect::get_or_raise("")?;
-        let part = helpers::map_date_part(&mut p.ast, unit, base.date_part_mapping);
+        let part = helpers::map_date_part(&mut p.ast, unit, &base);
         if p.ast.name(part).eq_ignore_ascii_case("CENTURY") {
             // DuckDB truncates centuries to multiples of 100, rather than years 1, 101, etc.
             p.ast.set(trunc, "century_from_zero", true);

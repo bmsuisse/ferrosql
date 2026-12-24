@@ -1100,18 +1100,16 @@ impl Generator {
             return Err(SqlglotError::Value("EXTRACT without a part".to_owned()));
         };
         let name = self.ast.name(part).to_uppercase();
-        let lookup = |mapping: &[(&str, &'static str)]| {
-            mapping.iter().find(|(from, _)| *from == name).map(|e| e.1)
-        };
-        let mut mapping = self.dialect.extract_date_part_mapping;
-        if self.flags.normalize_extract_date_parts && lookup(mapping).is_none() {
-            mapping = self.dialect.date_part_mapping;
+        let extract = self.dialect.extract_date_part_mapping.iter();
+        let mut found = { extract }.find(|(from, _)| *from == name).map(|e| e.1);
+        if found.is_none() && self.flags.normalize_extract_date_parts {
+            found = self.dialect.date_part(&name);
         }
         // py: dialects/dialect.py::map_date_part
         if self.ast.is(part, Kind::Column) && self.ast.parts(part)?.len() != 1 {
             return Ok(part);
         }
-        Ok(match lookup(mapping).filter(|mapped| !mapped.is_empty()) {
+        Ok(match found.filter(|mapped| !mapped.is_empty()) {
             Some(mapped) if self.ast.is_string(part) => self.ast.string(mapped),
             Some(mapped) => self.ast.var(Name::Str(mapped))?,
             None => part,
