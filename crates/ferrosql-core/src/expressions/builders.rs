@@ -222,7 +222,7 @@ impl Ast {
                 self.this(data_type).as_dtype(),
             );
             let equivalent = matches!(types, (Some(a), Some(b)) if mapped(a) == mapped(b));
-            if self.data_type_is_type(existing, &[data_type.into()])? || equivalent {
+            if self.data_type_is_type(existing, &[data_type.into()], false)? || equivalent {
                 return Ok(expr);
             }
         }

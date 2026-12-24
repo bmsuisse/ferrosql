@@ -27,6 +27,11 @@ Files: `crates/ferrosql-python/src/expressions{.rs,.py,_classes.py}`; the last i
   declares it in core (the Python binding registers every subclass it sees); `serde::class_kind` looks
   there first, and the latest registration of a path wins. `tests.test_serde.CustomExpression` is declared
   by the scorer op, as the test declares it. Pitfall: its custom arg keys load only through the class.
+- datatypes.py::DataType.build: `Ast::build_data_type`; strings other than UNKNOWN need the parser. A data
+  type passed in is returned or copied and ignores kwargs.
+- datatypes.py::DataType.is_type, core.py::Expression.is_type, functions.py::Cast.is_type:
+  `Ast::expr_is_type`. `INT` with nullable=True is INT unless `check_nullable`. `Ast::is_type(&[DType])`
+  is the shorthand the parser uses.
 
 ## Pitfalls
 - No Python code may run inside `Handle::with`: the arena is locked. Convert before and after.
@@ -35,9 +40,8 @@ Files: `crates/ferrosql-python/src/expressions{.rs,.py,_classes.py}`; the last i
 
 ## Open
 - Logic still in expressions.py, to move to Rust: Literal.number/to_py, Neg.to_py,
-  Func.sql_names, DataType.build/is_type, iter_expressions, update_positions, the list and dict views.
-  DataType.build and Literal.number/to_py are already public on branch port/exprs: call those after it
-  merges, do not write them again.
+  Func.sql_names, the `type` setter, iter_expressions, update_positions, the list and dict views.
+  Literal.number/to_py are public in `expressions/core.rs`: bind those, do not write them again.
 - Not ported: sql, parsing, builders, operators, serde, pickle, query methods.
 - Known differences: list views are not `type(x) is list` and json rejects them; lists passed in are
   copied; `name`/`alias`/`text` give "" where sqlglot gives a non-str; sqlglot's TypeError on

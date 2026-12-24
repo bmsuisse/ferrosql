@@ -257,8 +257,7 @@ class Expr(Node):
         self._type = dtype
 
     def is_type(self, *dtypes):
-        dtype = self._type
-        return dtype is not None and dtype.is_type(*dtypes)
+        return self._is_type(dtypes, False)
 
     def set(self, arg_key, value, index=None, overwrite=True):
         if index is None:
@@ -400,38 +399,6 @@ def _default_parser_mappings(cls):
     return {name: cls.from_arg_list for name in cls.sql_names()}
 
 
-# py: expressions/datatypes.py::DataType.build (strings need the parser)
-def _build(cls, dtype, dialect=None, udt=False, copy=True, **kwargs):
-    if isinstance(dtype, str):
-        raise NotImplementedError("DataType.build of a string needs the parser")
-    if isinstance(dtype, DType):
-        return cls(this=dtype).set_kwargs(kwargs)
-    if isinstance(dtype, (Identifier, Dot)) and udt:
-        return cls(this=DType.USERDEFINED, kind=dtype, **kwargs)
-    if isinstance(dtype, cls):
-        return dtype.copy() if copy else dtype
-    raise ValueError(f"Invalid data type: {type(dtype)}. Expected str or DType")
-
-
-# py: expressions/datatypes.py::DataType.is_type
-def _data_type_is_type(self, *dtypes, check_nullable=False):
-    self_is_nullable = self.args.get("nullable")
-    for dtype in dtypes:
-        other = DataType.build(dtype, copy=False, udt=True)
-        if (
-            other.expressions
-            or (check_nullable and (self_is_nullable or other.args.get("nullable")))
-            or self.this == DType.USERDEFINED
-            or other.this == DType.USERDEFINED
-        ):
-            matches = self == other
-        else:
-            matches = self.this == other.this
-        if matches:
-            return True
-    return False
-
-
 def _finish():
     """Attaches what needs the generated classes to exist."""
     for cls in _CLASSES:
@@ -447,8 +414,9 @@ def _finish():
         (Func, {"from_arg_list": classmethod(_from_arg_list), "sql_names": classmethod(_sql_names),
                 "sql_name": classmethod(_sql_name), "_sql_names": [],
                 "default_parser_mappings": classmethod(_default_parser_mappings)}),
-        (DataType, {"build": classmethod(_build), "is_type": _data_type_is_type}),
-        (Cast, {"is_type": lambda self, *dtypes: self.to.is_type(*dtypes)}),
+        (Cast, {"is_type": Expr.is_type}),
+        (DataType, {"build": classmethod(_build_data_type),
+                    "is_type": lambda self, *dtypes, check_nullable=False: self._is_type(dtypes, check_nullable)}),
     ):
         for name, member in members.items():
             setattr(cls, name, member)

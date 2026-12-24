@@ -316,6 +316,51 @@ def messages(found):
     return sorted(found)
 
 
+def data_type_input(rng, module, depth=0):
+    """Something to pass to `DataType.build`, the same for both modules under the same `rng`."""
+    name = rng.choice(["INT", "TEXT", "DECIMAL", "ARRAY", "USERDEFINED", "UNKNOWN", "STRUCT"])
+    action = rng.randrange(9 if depth < 2 else 5)
+    if action < 3:
+        return getattr(module.DType, name)
+    elif action == 3:
+        return rng.choice([None, 1, "unknown", "Unknown", module.Var(this="x")])
+    elif action == 4:
+        return module.Identifier(this=rng.choice("ab"), quoted=False)
+    node = module.DataType(this=getattr(module.DType, name))
+    if action == 5:
+        node.set("nullable", rng.choice([True, False, None]))
+    elif action == 6:
+        node.set("expressions", [module.DataType(this=module.DType.INT)])
+        node.set("nested", True)
+    elif action == 7:
+        node.set("kind", module.Identifier(this=rng.choice("ab"), quoted=False))
+    return node
+
+
+def check_data_types(cases=3000):
+    for seed in range(cases):
+        found = []
+        for module in (exp, fx):
+            rng = random.Random(seed)
+            value = data_type_input(rng, module)
+            udt, copy = rng.random() < 0.6, rng.random() < 0.5
+            kwargs = rng.choice([{}, {}, {"nullable": True}, {"nested": False}])
+            built = outcome(lambda: module.DataType.build(value, udt=udt, copy=copy, **kwargs))
+            detail = repr(built[1]) if built[0] == "ok" else re.sub(r"(?:\w+\.)+(\w+)'>", r"\1'>", built[-1])
+            results = [built[0], detail, built[1] is value]
+            node = built[1] if built[0] == "ok" else module.DataType(this=module.DType.INT)
+            holder = rng.choice(
+                [node, module.Cast(this=module.Var(this="v"), to=node), module.Var(this="v")]
+            )
+            if holder is not node and rng.random() < 0.5:
+                holder.type = node
+            others = [data_type_input(rng, module) for _ in range(rng.randrange(4))]
+            flags = {"check_nullable": True} if holder is node and rng.random() < 0.5 else {}
+            results.append(outcome(lambda: holder.is_type(*others, **flags))[:2])
+            found.append(results)
+        assert found[0] == found[1], (seed, found)
+
+
 def check_custom_classes():
     """A user's class brings its own `arg_types`; both modules see the same."""
     found = []
@@ -352,6 +397,7 @@ def main():
     check_deep()
     check_func_args()
     check_custom_classes()
+    check_data_types()
     trees = list(corpus())
     for sql, real in trees:
         ours = mirror(real, fx)

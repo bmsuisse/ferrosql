@@ -13,9 +13,11 @@ use ferrosql_core::ast::{
     Ast, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass, UnexpectedKeyword,
     Value,
 };
+use ferrosql_core::expressions::ExprError;
 use ferrosql_core::helper;
 use pyo3::exceptions::{
-    PyAssertionError, PyRecursionError, PyRuntimeError, PyTypeError, PyValueError,
+    PyAssertionError, PyKeyError, PyNotImplementedError, PyRecursionError, PyRuntimeError,
+    PyTypeError, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -898,6 +900,25 @@ impl Node {
         })
     }
 
+    // py: expressions/datatypes.py::DataType.is_type
+    fn _is_type(
+        slf: &Bound<'_, Self>,
+        dtypes: &Bound<'_, PyTuple>,
+        check_nullable: bool,
+    ) -> PyResult<bool> {
+        let mut handles = Vec::new();
+        let found: PyResult<Vec<_>> = dtypes
+            .iter()
+            .map(|dtype| input(&dtype, Space::Args, &mut handles))
+            .collect();
+        let found = found?;
+        let outcome = handle(slf)?.with(&handles, |tree, id, ids| {
+            let values: Vec<_> = found.into_iter().map(|dtype| dtype.resolve(ids)).collect();
+            tree.ast.expr_is_type(id, &values, check_nullable)
+        });
+        outcome.map_err(expr_error)
+    }
+
     // py: expressions/core.py::Expression.error_messages
     #[pyo3(signature = (args=None))]
     fn error_messages(
@@ -1039,6 +1060,72 @@ impl Walker {
     }
 }
 
+fn expr_error(error: ExprError) -> PyErr {
+    match error {
+        ExprError::NeedsParser => PyNotImplementedError::new_err(error.to_string()),
+        ExprError::NoAttribute(key) => PyKeyError::new_err(key),
+        ExprError::Invalid(message) => PyValueError::new_err(message),
+    }
+}
+
+// py: expressions/datatypes.py::DataType.build
+#[pyfunction]
+#[pyo3(signature = (cls, dtype, dialect=None, udt=false, copy=true, **kwargs))]
+fn _build_data_type<'py>(
+    cls: &Bound<'py, PyType>,
+    dtype: &Bound<'py, PyAny>,
+    dialect: Option<&Bound<'py, PyAny>>,
+    udt: bool,
+    copy: bool,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, Node>> {
+    // Only reading SQL would use the dialect
+    let _ = dialect;
+    let py = cls.py();
+    let invalid = || {
+        let found = dtype.get_type().repr()?;
+        let message = format!("Invalid data type: {found}. Expected str or DType");
+        Ok::<_, PyErr>(PyValueError::new_err(message))
+    };
+    let (_, subclass) = class_of(cls)?;
+    let mut handles = Vec::new();
+    let value = input(dtype, Space::Args, &mut handles)?;
+    let given = matches!(value, Input::Node(_));
+    let mut found = Vec::new();
+    for (key, value) in kwargs.into_iter().flatten() {
+        let key = intern(key.extract()?);
+        found.push((key, input(&value, Space::Args, &mut handles)?));
+    }
+    // The arena the new node is made in; the placeholder is freed with its handle
+    let mut scratch = Ast::new();
+    let placeholder = scratch.push(Kind::Null);
+    let built = Handle::new(scratch, placeholder).with(&handles, |tree, _, ids| {
+        let value = value.resolve(ids);
+        let is_data_type = value
+            .as_node()
+            .is_some_and(|id| tree.ast.is(id, Kind::DataType));
+        let id = tree.ast.build_data_type(&value, udt, copy)?;
+        // A data type that is returned or copied keeps its class and args
+        if !(given && is_data_type) {
+            tree.ast[id].subclass = subclass;
+            for (key, value) in found {
+                let value = value.resolve(ids);
+                tree.ast.set(id, key, value);
+            }
+        }
+        Ok(tree.handle(id))
+    });
+    let built = match built {
+        Err(ExprError::Invalid(_)) => return Err(invalid()?),
+        built => built.map_err(expr_error)?,
+    };
+    let node = wrap(py, &built)?;
+    if given && !node.is_instance(cls)? {
+        return Err(invalid()?);
+    }
+    Ok(node)
+}
+
 /// The signature of a class, from a user subclass's own attributes.
 fn signature_of(cls: &Bound<'_, PyType>) -> PyResult<Signature<'static>> {
     let (kind, subclass) = class_of(cls)?;
@@ -1081,6 +1168,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Node>()?;
     module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
+    module.add_function(wrap_pyfunction!(_build_data_type, &module)?)?;
 
     let marker = py.import("builtins")?.getattr("object")?.call0()?;
     module.add("_LIST", &marker)?;
