@@ -27,7 +27,7 @@ _UNPORTED_OVERRIDES = {"Tokenizer", "JSONPathTokenizer"}
 
 def _value(kind, value):
     if kind == "tokens":
-        return {sys.modules["ferrosql"].TokenType[name] for name in value}
+        return {getattr(sys.modules["ferrosql"].TokenType, name) for name in value}
     if kind == "names":
         return set(value)
     if kind == "dtypes":

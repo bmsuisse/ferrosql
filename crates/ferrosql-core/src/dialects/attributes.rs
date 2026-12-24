@@ -11,7 +11,7 @@ pub enum Attribute {
     /// The keys of a `dict` keyed by data types, in insertion order.
     DTypes(Vec<DType>),
     /// A `set` of strings.
-    Names(&'static [&'static str]),
+    Names(Vec<&'static str>),
     /// A `set` of token types.
     Tokens(Vec<TokenType>),
     /// A `dict` of strings, in insertion order.
@@ -43,7 +43,7 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "IDENTIFIER_END" => Attribute::Str(dialect.identifier_end),
         "QUOTE_START" => Attribute::Str(dialect.quote_start),
         "QUOTE_END" => Attribute::Str(dialect.quote_end),
-        "SUPPORTED_SETTINGS" => Attribute::Names(dialect.supported_settings),
+        "SUPPORTED_SETTINGS" => Attribute::Names(dialect.supported_settings.to_vec()),
         "CREATABLES" => {
             let set = &data.parser.flags().creatables;
             let tokens = TokenType::VARIANTS.iter();
@@ -54,10 +54,16 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
                     .collect(),
             )
         }
+        // The keys of the `dict`
+        "DESCRIBE_QUALIFIER_PARSERS" => {
+            let lineage = data.parser.lineage().iter();
+            let tables = lineage.map(|class| class.flags().describe_qualifier_parsers);
+            Attribute::Names(tables.flatten().map(|&(key, _)| key).collect())
+        }
         "DATE_PART_MAPPING" => Attribute::Pairs(dialect.date_part_mapping),
         // py: parsers/exasol.py::DATE_UNITS
         "DATE_UNITS" if data.name == "exasol" => {
-            Attribute::Names(&crate::generators::exasol::DATE_UNITS)
+            Attribute::Names(crate::generators::exasol::DATE_UNITS.to_vec())
         }
         "INITCAP_DEFAULT_DELIMITER_CHARS" => {
             Attribute::Str(dialect.initcap_default_delimiter_chars)
