@@ -1,12 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="128" viewBox="0 0 512 128" role="img" aria-label="ferrosql" shape-rendering="crispEdges">
 <title>ferrosql</title>
 <style>
+.g { opacity: 0 }
 @media (prefers-reduced-motion: no-preference) {
-.a,.b,.c { animation: rise 3s steps(4) infinite }
-.b { animation-delay: .14s }
-.c { animation-delay: .28s }
+.c { animation: top 4s step-end infinite }
+.b { animation: mid 4s step-end infinite }
+.g { animation: glint 4s step-end infinite }
 }
-@keyframes rise { 0%,36%,100% { transform: translateY(0) } 16% { transform: translateY(-8px) } }
+@keyframes top { 0% { transform: translate(0px,0px) } 9% { transform: translate(0px,-4px) } 15% { transform: translate(0px,-8px) } 46% { transform: translate(0px,-4px) } 54% { transform: translate(0px,0px) } 60% { transform: translate(0px,-4px) } 65% { transform: translate(0px,0px) } 100% { transform: translate(0px,0px) } }
+@keyframes mid { 0% { transform: translate(0px,0px) } 15% { transform: translate(0px,-4px) } 50% { transform: translate(0px,0px) } 100% { transform: translate(0px,0px) } }
+@keyframes glint { 68% { opacity: 1; transform: translate(0px,8px) } 72% { opacity: 1; transform: translate(16px,4px) } 76% { opacity: 1; transform: translate(32px,0px) } 80% { opacity: 1; transform: translate(48px,4px) } 84% { opacity: 1; transform: translate(64px,8px) } 0%, 88%, 100% { opacity: 0 } }
 </style>
 <defs>
 <g id="disk">
@@ -25,6 +28,7 @@
 <g class="c">
 <use href="#disk"/>
 <path fill="#FFDA86" d="M20 32H28V28H40V24H52V20H68V24H52V28H40V32H28V36H20Z"/>
+<path class="g" fill="#FFF3CC" d="M24 32H32V36H24ZM32 28H40V32H32Z"/>
 </g>
 </g>
 <g fill="#222931" fill-rule="evenodd">
