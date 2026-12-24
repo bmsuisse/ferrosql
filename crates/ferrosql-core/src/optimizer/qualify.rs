@@ -61,10 +61,34 @@ pub fn qualify(
     expression: NodeId,
     dialect: &Dialect,
     schema: &mut MappingSchema,
+    mut options: Options<'_>,
+) -> Result<NodeId, SqlglotError> {
+    let tables = std::mem::take(&mut options.tables);
+    let expression = qualify_names(ast, expression, dialect, tables)?;
+    qualify_rest(ast, expression, dialect, schema, options)
+}
+
+/// The steps of [`qualify`] up to the point where every table has been passed to `on_qualify`.
+// py: optimizer/qualify.py::qualify
+pub fn qualify_names(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+    options: qualify_tables::Options<'_>,
+) -> Result<NodeId, SqlglotError> {
+    let expression = normalize_identifiers(ast, expression, dialect, true);
+    qualify_tables(ast, expression, dialect, options)
+}
+
+/// The steps of [`qualify`] after [`qualify_names`]; `options.tables` is not read.
+// py: optimizer/qualify.py::qualify
+pub fn qualify_rest(
+    ast: &mut Ast,
+    mut expression: NodeId,
+    dialect: &Dialect,
+    schema: &mut MappingSchema,
     options: Options<'_>,
 ) -> Result<NodeId, SqlglotError> {
-    let mut expression = normalize_identifiers(ast, expression, dialect, true);
-    expression = qualify_tables(ast, expression, dialect, options.tables)?;
     if options.isolate_tables {
         expression = isolate_table_selects(ast, expression, schema)?;
     }

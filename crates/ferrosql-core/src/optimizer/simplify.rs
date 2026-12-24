@@ -2273,7 +2273,9 @@ impl<'a> Simplifier<'a> {
         if (l_column && !r_column) || (r_const && !l_const) || ast.is(r, Kind::SubqueryPredicate) {
             return Ok(expression);
         }
-        if (r_column && !l_column) || (l_const && !r_const) || generate(ast, l, false)? > generate(ast, r, false)?
+        if (r_column && !l_column)
+            || (l_const && !r_const)
+            || generate(ast, l, false)? > generate(ast, r, false)?
         {
             let args = [("this", r.into()), ("expression", l.into())];
             let new = ast.create(inverse_comparison(ast[expression].kind), args);

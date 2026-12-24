@@ -1,5 +1,6 @@
 """`ferrosql.schema` and `ferrosql.optimizer`, over the functions of `ferrosql.expressions`."""
 
+import collections
 import enum
 import inspect
 import logging
@@ -372,6 +373,11 @@ class Scope:
         if found is None:
             raise self._error
         return found
+
+    def ref_count(self):
+        root, at, scopes = self._origin
+        found = exp._ref_count(root, at)
+        return collections.defaultdict(int, {id(scopes[i]): count for i, count in found})
 
     def walk(self, prune=None):
         return walk_in_scope(self.expression, prune)
