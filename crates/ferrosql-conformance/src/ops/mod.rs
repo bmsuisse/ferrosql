@@ -7,6 +7,8 @@ use crate::Outcome;
 
 pub mod analysis;
 pub mod core;
+pub mod diff;
+pub mod leaf;
 #[cfg(feature = "engine")]
 pub mod optimizer;
 pub mod serde;

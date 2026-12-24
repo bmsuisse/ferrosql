@@ -5,6 +5,7 @@ pub mod ast;
 pub mod athena;
 pub mod dialect_tokenizers;
 pub mod dialects;
+pub mod diff;
 pub mod errors;
 pub mod expressions;
 pub mod generator;
