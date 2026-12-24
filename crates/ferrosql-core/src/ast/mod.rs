@@ -222,6 +222,8 @@ pub struct Node {
     /// `_type`: the inferred DataType, a detached node. Read it through [`Ast::type_of`].
     pub dtype: Option<NodeId>,
     pub meta: Meta,
+    /// `_meta` is `{}` rather than `None`; only `dump` can tell them apart.
+    pub empty_meta: bool,
     hash: Cell<Option<u64>>,
 }
 
