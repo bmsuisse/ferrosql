@@ -7,24 +7,24 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 - Mechanical translation goes to Codex CLI on `gpt-6-luna`, one piece at a time.
 - Pin: sqlglot `e43ff35` (just after v30.41.0).
 
-## Current direction (replaces the recommendations and milestones below where they differ)
-1. Build on `sqlparser` (apache/datafusion-sqlparser-rs) for parsing and printing. No hand-written parser. Item 1 is superseded by the engine change below.
-2. First: pass as many of sqlglot's tests as possible, starting with Postgres, T-SQL, Databricks, DuckDB.
-3. Then: the Python package covers sqlglot's API (likely by converting `sqlparser` trees into the ported
-   sqlglot tree in `ferrosql-core`; not yet proven).
-4. Publish as Rust crates.
+## Current direction: port sqlglot (2026-12-24, replaces everything below where it differs)
+Goal: 100% parity with sqlglot e43ff35. Translate function by function onto the tree in `ferrosql-core`;
+generate tables and flags from the live Python classes. `ferrosql-engine` (from polyglot) stays in use
+until the port scores higher, then goes, together with the `sqlparser` fallback.
 
-| Crate | Contents |
-|---|---|
-| `ferrosql` | Transpiler: `sqlparser` plus per-dialect rewrites in `src/transpile/` |
-| `ferrosql-core` | Parts of sqlglot ported function by function (tree, tokenizer, errors, helpers) |
-| `ferrosql-python` | PyO3 package `ferrosql` |
-| `ferrosql-conformance` | Scorer and ratchet |
+| Stage | Contents | Done when |
+|---|---|---|
+| 0 | Dialect design, `SELECT` path, scorer comparing syntax trees | Slice matches trees and SQL; design reviewed |
+| 1 | Whole base parser and printer | Generic-dialect cases pass; random inputs match Python |
+| 2 | Dialects: postgres, tsql, databricks, duckdb (with their parents), then the rest | Their cases pass |
+| 3 | Switch `ferrosql` and the Python package to the port; delete the old engine | Port beats 28,144 and loses nothing that matters |
+| 4 | Python API on the real tree: node classes, `.args`, builders | sqlglot's parser, dialect and expression tests pass |
+| 5 | Optimizer, type annotation, schema, lineage, diff, serialization | Their cases pass |
+| 6 | Executor and leftovers | Every remaining failure is listed with its reason |
 
-Engine change (2026-12-23): `polyglot-sql` 0.14.11 answers first, `sqlparser` only when it fails.
-Score on 2026-12-24: 28,144 of 47,817 recorded cases; 1,171 of them (tokenize, jsonpath) exercise only `ferrosql-core` (`cargo run -p ferrosql-conformance`). The ratchet baseline was
-reset once for this: 399 cases that only the `sqlparser` route matched no longer pass.
-Risk: 100% is unlikely on this route (comments, formatting, optimizer, executor).
+Rules: never special-case a test; compare with Python on random inputs; scores only go up.
+Borrow lookup tables and single rules from polyglot and sql-glot-rust where they behave like sqlglot.
+Limit: tests that patch or subclass sqlglot's Python internals may never pass against Rust.
 
 ## Recommendations
 | Question | Recommendation |
