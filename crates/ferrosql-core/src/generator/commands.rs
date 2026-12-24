@@ -285,6 +285,26 @@ impl Generator {
         Ok(format!("DELETE{kind} STATISTICS"))
     }
 
+    // py: generator.py::Generator.TRANSFORMS[AnalyzeWith]
+    pub(super) fn analyzewith_entry(&mut self, id: NodeId) -> Sql {
+        let items = self.expressions(
+            id,
+            Expressions {
+                sep: " ",
+                ..Expressions::default()
+            },
+        )?;
+        Ok(match items.is_empty() {
+            true => items,
+            false => format!("WITH {items}"),
+        })
+    }
+
+    // py: generator.py::Generator.TRANSFORMS[UsingData]
+    pub(super) fn usingdata_entry(&mut self, id: NodeId) -> Sql {
+        Ok(format!("USING DATA {}", self.sql_key(id, "this")?))
+    }
+
     // py: generator.py::Generator.analyzevalidate_sql
     pub fn analyzevalidate_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyzevalidate_sql");
