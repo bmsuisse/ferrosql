@@ -674,6 +674,11 @@ impl Generator {
         Ok(format!("{}{}{this}", self.seg(keyword, " "), self.sep(" ")))
     }
 
+    // py: generator.py::Generator.prewhere_sql
+    pub fn prewhere_sql(&mut self, _id: NodeId) -> Sql {
+        Ok(String::new())
+    }
+
     // py: generator.py::Generator.where_sql
     pub fn where_sql(&mut self, id: NodeId) -> Sql {
         self.clause("WHERE", id)
