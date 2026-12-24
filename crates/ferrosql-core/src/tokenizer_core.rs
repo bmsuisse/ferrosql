@@ -170,7 +170,7 @@ fn pairs_to_map(pairs: &[(String, String)]) -> BTreeMap<String, String> {
 
 // py: int(text, base) accepts only these spellings (a sign, a base prefix, single underscores
 // between digits) and raises ValueError otherwise. Unicode decimal digits are not accepted here.
-fn py_int_valid(text: &str, base: u32) -> bool {
+pub(crate) fn py_int_valid(text: &str, base: u32) -> bool {
     let t = text.trim_matches(py_isspace);
     let t = t.strip_prefix(['+', '-']).unwrap_or(t);
     let prefix = match base {

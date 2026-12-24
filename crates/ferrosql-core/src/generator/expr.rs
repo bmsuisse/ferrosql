@@ -2,7 +2,7 @@
 //! casts, windows and functions.
 
 use super::{Expressions, Generator, Sql, csv, is_space};
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::errors::SqlglotError;
@@ -11,6 +11,7 @@ use crate::log::{Source, log};
 use crate::not_ported;
 use crate::optimizer::annotate_types::{annotate_types, inferred_type};
 use crate::optimizer::schema::MappingSchema;
+use crate::tokenizer_core::{py_int_valid, py_isspace};
 
 hooks! { expr;
     jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
@@ -1523,12 +1524,55 @@ impl Generator {
     }
 }
 
-/// `str(int(text, radix))`, for values that fit in 128 bits.
+/// `str(int(text, radix))` for `radix` 2 or 16: any size, up to CPython's default digit limit.
 fn radix(text: &str, radix: u32) -> Sql {
-    match u128::from_str_radix(text, radix) {
-        Ok(value) => Ok(value.to_string()),
-        Err(_) => Err(not_ported("generator.py int() beyond 128 bits")),
+    if !py_int_valid(text, radix) {
+        let shown: String = str_repr(text).chars().take(200).collect();
+        return Err(SqlglotError::Value(format!(
+            "invalid literal for int() with base {radix}: {shown}"
+        )));
     }
+    let text = text.trim_matches(py_isspace);
+    let negative = text.starts_with('-');
+    let text = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let prefix = if radix == 2 { "0b" } else { "0x" };
+    let text = match text.get(..2) {
+        Some(start) if start.eq_ignore_ascii_case(prefix) => &text[2..],
+        _ => text,
+    };
+
+    // Base 10^9 limbs, least significant first.
+    const LIMB: u64 = 1_000_000_000;
+    let mut limbs: Vec<u64> = Vec::new();
+    for digit in text.chars().filter_map(|c| c.to_digit(radix)) {
+        let mut carry = u64::from(digit);
+        for limb in &mut limbs {
+            let next = *limb * u64::from(radix) + carry;
+            (*limb, carry) = (next % LIMB, next / LIMB);
+        }
+        if carry > 0 {
+            limbs.push(carry);
+        }
+        // More than 4300 decimal digits: stop before the quadratic work grows further.
+        if limbs.len() > 4300 / 9 + 1 {
+            break;
+        }
+    }
+
+    let mut limbs = limbs.iter().rev();
+    let mut out = limbs.next().map_or("0".to_owned(), u64::to_string);
+    out.extend(limbs.map(|limb| format!("{limb:09}")));
+    if out.len() > 4300 {
+        return Err(SqlglotError::Value(
+            "Exceeds the limit (4300 digits) for integer string conversion; \
+             use sys.set_int_max_str_digits() to increase the limit"
+                .to_owned(),
+        ));
+    }
+    if negative && out != "0" {
+        out.insert(0, '-');
+    }
+    Ok(out)
 }
 
 /// `UNSUPPORTED_TEMPLATE`.
@@ -3034,4 +3078,22 @@ fn replace_code_points(text: &str, marker: &str, template: &str) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::radix;
+
+    #[test]
+    fn radix_reads_what_python_int_reads() {
+        assert_eq!(radix("1234_5678", 16).unwrap(), "305419896");
+        assert_eq!(radix("-0x0F", 16).unwrap(), "-15");
+        let max = "f".repeat(33);
+        assert_eq!(
+            radix(&max, 16).unwrap(),
+            "5444517870735015415413993718908291383295"
+        );
+        assert!(radix("_1", 16).is_err());
+        assert!(radix(&"f".repeat(4000), 16).is_err());
+    }
 }
