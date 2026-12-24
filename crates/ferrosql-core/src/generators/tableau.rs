@@ -2,10 +2,13 @@
 
 use super::GeneratorPort;
 use crate::ast::{Kind, NodeId, Value};
+use crate::dialects::helpers;
 use crate::generator::{Generator, Sql, SqlFn};
+use crate::transforms;
 
 pub const PORT: GeneratorPort = GeneratorPort {
     method,
+    transform,
     ..GeneratorPort::NONE
 };
 
@@ -13,6 +16,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Count => count,
         Kind::If => if_then,
+        Kind::StrPosition => strposition,
         _ => return None,
     })
 }
@@ -35,4 +39,26 @@ fn count(generator: &mut Generator, id: NodeId) -> Sql {
         }
         _ => generator.func("COUNT", &[this]),
     }
+}
+
+// py: generators/tableau.py::TableauGenerator.TRANSFORMS
+fn transform(kind: Kind) -> Option<SqlFn> {
+    let entry: SqlFn = match kind {
+        Kind::Select => {
+            |g, id| transforms::preprocess(g, id, &[transforms::eliminate_distinct_on], None)
+        }
+        _ => return None,
+    };
+    Some(entry)
+}
+
+// py: generators/tableau.py::TableauGenerator.strposition_sql
+fn strposition(generator: &mut Generator, id: NodeId) -> Sql {
+    let has_occurrence = generator.ast[id].args.contains_key("occurrence");
+    let options = helpers::StrPosition {
+        func_name: if has_occurrence { "FINDNTH" } else { "FIND" },
+        supports_occurrence: has_occurrence,
+        ..Default::default()
+    };
+    helpers::strposition_sql(generator, id, options)
 }

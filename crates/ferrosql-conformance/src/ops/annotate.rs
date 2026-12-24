@@ -55,7 +55,7 @@ fn annotate(case: &Case) -> Result<String, Failure> {
 }
 
 /// `ensure_schema(opts["schema"], dialect=opts["dialect"])`.
-fn schema(opts: &Value) -> Result<MappingSchema, SqlglotError> {
+pub(super) fn schema(opts: &Value) -> Result<MappingSchema, SqlglotError> {
     let value = &opts["schema"];
     let body = value.get("$schema");
     let dialect = match body {

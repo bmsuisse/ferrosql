@@ -193,7 +193,7 @@ pub fn load_pinned(dir: &Path) -> Result<Vec<Case>, Error> {
 }
 
 /// The ops the port in `ferrosql-core` is scored on.
-pub const PORT_OPS: [&str; 16] = [
+pub const PORT_OPS: [&str; 17] = [
     "annotate_types",
     "tokenize",
     "serde",
@@ -202,6 +202,7 @@ pub const PORT_OPS: [&str; 16] = [
     "validate_identity",
     "validate_all",
     "transpile",
+    "check_file",
     "diff",
     "generate",
     "parse",
@@ -218,6 +219,7 @@ pub fn run_port(case: &Case) -> Outcome {
         "tokenize" => ops::tokens::run(case),
         "serde" => ops::serde::run(case),
         "jsonpath" => ops::analysis::run(case),
+        "check_file" => ops::port_optimizer::run(case),
         "annotate_types" => ops::annotate::run(case),
         "diff" => ops::diff::run(case),
         "generate" | "parse" | "validate" | "validate_transpile" | "assert_duckdb_sql"

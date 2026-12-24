@@ -112,8 +112,8 @@ pub struct Parser {
     pub tokens: Vec<Token>,
     pub index: isize,
     pub prev_comments: Vec<String>,
-    chunks: Vec<Vec<Token>>,
-    chunk_index: usize,
+    pub(crate) chunks: Vec<Vec<Token>>,
+    pub(crate) chunk_index: usize,
     node_count: i64,
     /// `SENTINEL_NONE`, which every position outside the tokens reads as.
     sentinel: Token,
@@ -620,7 +620,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser.check_errors
-    fn check_errors(&mut self) -> Res<()> {
+    pub(crate) fn check_errors(&mut self) -> Res<()> {
         if self.options.error_level == ErrorLevel::Raise && !self.errors.is_empty() {
             return Err(SqlglotError::Parse(ParseError::with_errors(
                 &concat_messages(&self.errors, self.options.max_errors),
@@ -631,7 +631,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_batch_statements
-    pub(crate) fn parse_batch_statements(
+    pub(crate) fn parse_batch_statements_base(
         &mut self,
         parse_method: ParseFn,
         sep_first_statement: bool,

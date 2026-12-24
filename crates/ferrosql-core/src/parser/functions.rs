@@ -26,6 +26,8 @@ hooks! { functions;
     parse_function_args => parse_function_args_base(alias: bool) -> Res<Vec<NodeId>>;
     parse_lambda => parse_lambda_base(alias: bool) -> Res;
     parse_lambda_arg => parse_lambda_arg_base() -> Res;
+    parse_string_agg => parse_string_agg_base() -> Res;
+    parse_atom => parse_atom_base() -> Res;
     parse_case => parse_case_base() -> Res;
     parse_if => parse_if_base() -> Res;
     parse_cast => parse_cast_base(strict: bool, safe: Option<bool>) -> Res;
@@ -360,7 +362,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_atom
-    pub fn parse_atom(&mut self) -> Res {
+    pub fn parse_atom_base(&mut self) -> Res {
         self.reach("_parse_atom");
         if self.flags.identifier_tokens.contains(self.curr_type())
             && let Some(column) = self.parse_column()?
@@ -1029,7 +1031,16 @@ impl Parser {
     pub(crate) fn parse_distinct_arg_function(&mut self) -> Res {
         let name = self.token(self.index - 2).text.to_uppercase();
         let args = self.parse_distinct_args(0)?;
-        Ok(match self.function_builder(&name)? {
+        self.build_function(&name, args)
+    }
+
+    pub(crate) fn has_function(&self, name: &str) -> Res<bool> {
+        Ok(self.function_builder(name)?.is_some())
+    }
+
+    /// `self.FUNCTIONS.get(name)` called with `args`.
+    pub(crate) fn build_function(&mut self, name: &str, args: Vec<NodeId>) -> Res<Option<NodeId>> {
+        Ok(match self.function_builder(name)? {
             Some(Builder::FromArgList(kind)) => {
                 let args = args.into_iter().map(Value::Node).collect();
                 Some(self.ast.from_arg_list(kind, args))
@@ -1255,7 +1266,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_string_agg
-    pub(crate) fn parse_string_agg(&mut self) -> Res {
+    pub(crate) fn parse_string_agg_base(&mut self) -> Res {
         self.reach("_parse_string_agg");
         let mut args = if self.match_(TokenType::DISTINCT) {
             let first = self.parse_disjunction()?;
