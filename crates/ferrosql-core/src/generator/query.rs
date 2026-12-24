@@ -1016,7 +1016,9 @@ impl Generator {
     pub(crate) fn simplify_unless_literal(&mut self, id: NodeId) -> Result<NodeId, SqlglotError> {
         match self.ast.is(id, Kind::Literal) {
             true => Ok(id),
-            false => Err(not_ported("optimizer/simplify.py::simplify")),
+            false => {
+                crate::optimizer::simplify::simplify(&mut self.ast, id, false, false, &self.dialect)
+            }
         }
     }
 
