@@ -282,15 +282,12 @@ pub fn weekstart_name(g: &mut Generator, unit: NodeId) -> Res<&'static str> {
 }
 
 // py: generator.py::Generator.property_name
-pub fn property_name(g: &mut Generator, id: NodeId, string_key: bool) -> Sql {
+fn property_name(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     if this.is_some_and(|this| g.ast.is(this, Kind::Dot)) {
         return g.sql_key(id, "this");
     }
     let name = g.ast.name(id).to_owned();
-    if !string_key {
-        return Ok(name);
-    }
     let literal = g.ast.string(&name);
     g.sql(literal)
 }
@@ -547,7 +544,7 @@ pub fn no_filter_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: dialects/dialect.py::property_sql
 pub fn property_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let name = property_name(g, id, true)?;
+    let name = property_name(g, id)?;
     Ok(format!("{name}={}", g.sql_key(id, "value")?))
 }
 
@@ -904,10 +901,8 @@ pub fn no_timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
     let required = || this.ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()));
     let Some(zone) = g.ast.child(id, "zone") else {
         inferred_type(&mut g.ast, id, &g.dialect)?;
-        let target = match g.ast.type_of(id) {
-            Some(data_type) => Value::Node(data_type),
-            None => Value::DType(DType::TIMESTAMP),
-        };
+        let target = g.ast.type_of(id);
+        let target = target.map_or(Value::DType(DType::TIMESTAMP), Value::Node);
         let cast = g.ast.cast(required()?, &target, &[], true)?;
         return g.sql(cast);
     };
@@ -1127,16 +1122,8 @@ fn reduce(
 
 // py: dialects/dialect.py::concat_to_dpipe_sql
 pub fn concat_to_dpipe_sql(g: &mut Generator, id: NodeId) -> Sql {
-    // py: generator.py::Generator.convert_concat_args
-    let safe = g.dialect.strict_string_concat && g.flag(id, "safe");
-    let coalesce = match g.ast.is(id, Kind::ConcatWs) {
-        true => g.dialect.concat_ws_coalesce,
-        false => g.dialect.concat_coalesce,
-    };
-    if safe || (!coalesce && g.flag(id, "coalesce")) {
-        return Err(not_ported("generator.py::Generator.convert_concat_args"));
-    }
     let items = nodes(&g.ast, id, "expressions");
+    let items = g.convert_concat_args(id, items)?;
     let mut result = reduce(&mut g.ast, &items, |ast, x, y| pair(ast, Kind::DPipe, x, y))?;
     // A subscript binds tighter than ||
     let subscripted = g.ast[id]

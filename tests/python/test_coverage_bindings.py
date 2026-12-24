@@ -332,7 +332,7 @@ def patched(f, sql):
 
 
 # Lines that every later case of their table needs
-SHARED = ("def ", "class ", "from ", " ", "@", "S = ", "names = ", "cls = ", "original = ", "a = importlib", "s = importlib", "j = importlib", "d = importlib", "ts = ", "a, b = ", "tok = ", "T = ", "sqls = ", "dialects = ", "serde = ", "jsonpath = ", "trie = ", "schema = ", "qualify = ")
+SHARED = ("def ", "class ", "from ", " ", "@", "S = ", "names = ", "cls = ", "original = ", "a = importlib", "s = importlib", "j = importlib", "d = importlib", "ts = ", "a, b = ", "tok = ", "T = ", "sqls = ", "dialects = ", "serde = ", "jsonpath = ", "trie = ", "schema = ", "many = ", "qualify = ", "series = ", "ddl = ", "typed = ", "marks = ")
 
 
 TRANSFORM_TREES = """
