@@ -112,6 +112,7 @@ pub struct Parser {
     depth: usize,
     /// `PRIOR` is a no paren function inside `CONNECT BY`.
     pub(crate) prior_is_function: bool,
+    pub(crate) pipe_cte_counter: usize,
     /// Python's subclass or table edits.
     pub user: Option<Rc<dyn Overrides>>,
     unported: Unported<ParserClass>,
@@ -162,6 +163,7 @@ impl Parser {
             sentinel: sentinel(),
             depth: 0,
             prior_is_function: false,
+            pipe_cte_counter: 0,
             unported: Unported::new(class.lineage(), ParserClass::overrides, |class, name| {
                 crate::parsers::port(class).ported.contains(&name)
             }),

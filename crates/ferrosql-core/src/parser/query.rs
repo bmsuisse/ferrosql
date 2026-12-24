@@ -3,9 +3,9 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res};
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::{Dialect, Entry, TokenSet};
+use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
-use crate::expressions::Name;
+use crate::expressions::{JoinOptions, Name, PyScalar};
 use crate::generator::{Generator, GeneratorOptions};
 use crate::not_ported;
 use crate::parsers::{Key, Table};
@@ -2094,7 +2094,13 @@ impl Parser {
     // py: parser.py::Parser._parse_ordered
     pub fn parse_ordered_base(&mut self) -> Res {
         self.reach("_parse_ordered");
-        let Some(this) = self.parse_disjunction()? else {
+        let this = self.parse_disjunction()?;
+        self.parse_ordered_with(this)
+    }
+
+    /// `_parse_ordered(parse_method)` once `parse_method` has run.
+    fn parse_ordered_with(&mut self, this: Option<NodeId>) -> Res {
+        let Some(this) = this else {
             return Ok(None);
         };
 
@@ -2432,5 +2438,374 @@ impl Parser {
         }
         self.parse_csv(|parser| parser.parse_named_window())
             .map(Some)
+    }
+}
+
+/// The pipe syntax operators.
+impl Parser {
+    // py: parser.py::Parser._build_pipe_cte
+    fn build_pipe_cte(
+        &mut self,
+        query: NodeId,
+        expressions: &[NodeId],
+        alias_cte: Option<NodeId>,
+    ) -> Res<NodeId> {
+        self.reach("_build_pipe_cte");
+        let alias = match alias_cte {
+            Some(alias) => alias,
+            None => {
+                self.pipe_cte_counter += 1;
+                let name = format!("__tmp{}", self.pipe_cte_counter);
+                let this = self.ast.identifier(&name, None);
+                self.ast.create(Kind::TableAlias, [("this", this.into())])
+            }
+        };
+        let ctes = self.ast.child(query, "with_");
+        if let Some(ctes) = ctes {
+            self.ast.pop(ctes);
+        }
+        let name = match self.ast.child(alias, "this") {
+            Some(this) => self.ast.name(this).to_owned(),
+            None => String::new(),
+        };
+        let this = self.ast.identifier(&name, None);
+        let table = self.ast.create(Kind::Table, [("this", this.into())]);
+        let select = self.ast.select(expressions, false)?;
+        let select = self.ast.from_(select, table, false);
+        if let Some(ctes) = ctes {
+            self.ast.set(select, "with_", ctes);
+        }
+        Ok(self
+            .ast
+            .with_(select, alias, query, [None; 3], true, false)?)
+    }
+
+    fn pipe_cte_of_all(&mut self, query: NodeId) -> Res<NodeId> {
+        let star = self.ast.create(Kind::Star, []);
+        self.build_pipe_cte(query, &[star], None)
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_select
+    fn parse_pipe_syntax_select(&mut self, query: NodeId) -> Res<NodeId> {
+        let select = self.parse_select(SelectArgs {
+            consume_pipe: false,
+            ..Default::default()
+        })?;
+        let Some(select) = select else {
+            return Ok(query);
+        };
+        let projections = self.node_list(select);
+        let query = self.ast.query_select(query, &projections, false, true)?;
+        self.pipe_cte_of_all(query)
+    }
+
+    fn node_list(&self, id: NodeId) -> Vec<NodeId> {
+        self.ast
+            .expressions(id)
+            .iter()
+            .filter_map(Value::as_node)
+            .collect()
+    }
+
+    /// `limit.expression.to_py()` of an integer count.
+    fn count_of(&self, clause: NodeId) -> Res<i128> {
+        let count = self.ast.child(clause, "expression");
+        count
+            .and_then(|count| match self.ast.to_py(count) {
+                Ok(PyScalar::Int(text)) => text.parse().ok(),
+                _ => None,
+            })
+            .ok_or_else(|| not_ported("parser.py::Parser._parse_pipe_syntax_limit (to_py)"))
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_limit
+    fn parse_pipe_syntax_limit(&mut self, query: NodeId) -> Res<NodeId> {
+        let limit = self.parse_limit(None, false, false)?;
+        let offset = self.parse_offset(None)?;
+        if let Some(limit) = limit
+            && self.ast.is(limit, Kind::Limit)
+        {
+            let current = self.ast.child(query, "limit").unwrap_or(limit);
+            let current_all = self.ast.is(current, Kind::Limit) && self.ast.is_limit_all(current);
+            let replace = if self.ast.is_limit_all(limit) {
+                current_all
+            } else {
+                current_all || self.count_of(current)? >= self.count_of(limit)?
+            };
+            if replace {
+                self.ast.limit(query, limit, false);
+            }
+        }
+        if let Some(offset) = offset {
+            let current = match self.ast.child(query, "offset") {
+                Some(current) => self.count_of(current)?,
+                None => 0,
+            };
+            let total = current + self.count_of(offset)?;
+            let total = self.ast.number(&total.to_string());
+            self.ast.offset(query, total, false);
+        }
+        Ok(query)
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_aggregate_fields
+    fn parse_pipe_syntax_aggregate_fields(&mut self) -> Res {
+        let this = self.parse_disjunction()?;
+        if self.peek_text_seq(&["GROUP", "AND"]) {
+            return Ok(this);
+        }
+        let this = self.parse_alias(this, false)?;
+        if matches!(self.curr_type(), TokenType::ASC | TokenType::DESC) {
+            return self.parse_ordered_with(this);
+        }
+        Ok(this)
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_aggregate_group_order_by
+    fn parse_pipe_syntax_group_order_by(
+        &mut self,
+        query: NodeId,
+        group_by_exists: bool,
+    ) -> Res<NodeId> {
+        let elements = self.parse_csv(Self::parse_pipe_syntax_aggregate_fields)?;
+        let (mut fields, mut orders) = (Vec::new(), Vec::new());
+        for element in elements {
+            let mut this = element;
+            if self.ast.is(element, Kind::Ordered) {
+                this = self.ast.child(element, "this").unwrap_or(element);
+                if self.ast.is(this, Kind::Alias)
+                    && let Some(alias) = self.ast.child(this, "alias")
+                {
+                    self.ast.set(element, "this", alias);
+                }
+                orders.push(element);
+            }
+            fields.push(this);
+        }
+        if group_by_exists {
+            let mut projections = fields.clone();
+            projections.extend(self.node_list(query));
+            let query = self.ast.query_select(query, &projections, false, false)?;
+            let keys: Vec<NodeId> = fields
+                .iter()
+                .map(|&field| self.ast.child(field, "alias").unwrap_or(field))
+                .collect();
+            self.ast.group_by(query, Kind::Group, &keys, true, false)?;
+        } else {
+            self.ast.query_select(query, &fields, false, false)?;
+        }
+        if orders.is_empty() {
+            return Ok(query);
+        }
+        Ok(self.ast.order_by(query, &orders, false, false)?)
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_aggregate
+    fn parse_pipe_syntax_aggregate(&mut self, query: NodeId) -> Res<NodeId> {
+        self.match_text_seq(&["AGGREGATE"]);
+        let mut query = self.parse_pipe_syntax_group_order_by(query, false)?;
+        if self.match_(TokenType::GROUP_BY)
+            || (self.match_text_seq(&["GROUP", "AND"]) && self.match_(TokenType::ORDER_BY))
+        {
+            query = self.parse_pipe_syntax_group_order_by(query, true)?;
+        }
+        self.pipe_cte_of_all(query)
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_set_operator
+    fn parse_pipe_syntax_set_operator(&mut self, query: NodeId) -> Res {
+        let Some(first) = self.parse_set_operation(Some(query), false, false)? else {
+            return Ok(None);
+        };
+        if let Some(this) = self.ast.child(first, "this") {
+            self.ast.pop(this);
+        }
+        let expression = self.ast.child(first, "expression");
+        if let Some(expression) = expression {
+            self.ast.pop(expression);
+        }
+        let mut operands = vec![self.unwrapped_subquery(expression)?];
+        operands.extend(self.parse_csv(|parser| {
+            let paren = parser.parse_paren()?;
+            match paren {
+                Some(paren) => parser.unwrapped_subquery(Some(paren)).map(Some),
+                None => Ok(None),
+            }
+        })?);
+
+        let query = self.pipe_cte_of_all(query)?;
+        let ctes = self.ast.child(query, "with_");
+        if let Some(ctes) = ctes {
+            self.ast.pop(ctes);
+        }
+
+        let kind = self.ast[first].kind;
+        let rest: Vec<(String, Value)> = self.ast[first]
+            .args
+            .iter()
+            .map(|(key, value)| (key.to_owned(), value.clone()))
+            .filter(|(key, _)| key != "this" && key != "expression")
+            .collect();
+        let count = operands.len();
+        operands.insert(0, query);
+        let distinct = self.ast.get(first, "distinct").truthy();
+        let result = self.ast.set_operation(kind, &operands, distinct, false)?;
+        let mut node = Some(result);
+        for _ in 0..count {
+            let Some(current) = node else {
+                break;
+            };
+            for (key, value) in &rest {
+                let key = kind.info().arg_types.iter().find(|(name, _)| name == key);
+                if let Some(&(key, _)) = key {
+                    self.ast.set(current, key, value.clone());
+                }
+            }
+            node = self.ast.child(current, "this");
+        }
+        if let Some(ctes) = ctes {
+            self.ast.set(result, "with_", ctes);
+        }
+        self.pipe_cte_of_all(result).map(Some)
+    }
+
+    /// `expr.assert_is(exp.Subquery).unnest()`.
+    fn unwrapped_subquery(&mut self, node: Option<NodeId>) -> Res<NodeId> {
+        let node = node.ok_or_else(|| SqlglotError::Value("missing query".to_owned()))?;
+        let subquery = self.ast.assert_is(node, Kind::Subquery)?;
+        Ok(self.ast.unnest(subquery))
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_join
+    fn parse_pipe_syntax_join(&mut self, query: NodeId) -> Res {
+        let Some(join) = self.parse_join(false, false, None)? else {
+            return Ok(None);
+        };
+        if self.ast.is(query, Kind::Select) {
+            let options = JoinOptions::default();
+            return Ok(Some(self.ast.join(query, join, options, true, false)?));
+        }
+        Ok(Some(query))
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_pivot
+    fn parse_pipe_syntax_pivot(&mut self, query: NodeId) -> Res<NodeId> {
+        let Some(pivots) = self.parse_pivots()? else {
+            return Ok(query);
+        };
+        if let Some(from) = self.ast.child(query, "from_")
+            && let Some(table) = self.ast.child(from, "this")
+        {
+            self.ast.set(table, "pivots", pivots);
+        }
+        self.pipe_cte_of_all(query)
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_extend
+    fn parse_pipe_syntax_extend(&mut self, query: NodeId) -> Res<NodeId> {
+        self.match_text_seq(&["EXTEND"]);
+        let mut projections = vec![self.ast.create(Kind::Star, [])];
+        projections.extend(self.parse_expressions()?);
+        self.ast.query_select(query, &projections, false, false)?;
+        self.pipe_cte_of_all(query)
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_tablesample
+    fn parse_pipe_syntax_tablesample(&mut self, query: NodeId) -> Res<NodeId> {
+        let sample = self.parse_table_sample(false)?;
+        let last_cte = self
+            .ast
+            .child(query, "with_")
+            .and_then(|with| self.ast.expressions(with).last().and_then(Value::as_node));
+        match last_cte.and_then(|cte| self.ast.child(cte, "this")) {
+            Some(this) => self.ast.set(this, "sample", sample),
+            None => self.ast.set(query, "sample", sample),
+        }
+        Ok(query)
+    }
+
+    /// `PIPE_SYNTAX_TRANSFORM_PARSERS[name](self, query)`; `None` when there is no entry.
+    // py: parser.py::Parser.PIPE_SYNTAX_TRANSFORM_PARSERS
+    fn parse_pipe_syntax_transform(&mut self, name: &str, query: NodeId) -> Res {
+        let entry = self
+            .class
+            .entry(|flags| flags.pipe_syntax_transform_parsers, name);
+        match entry {
+            None | Some(Entry::Null) => return Ok(None),
+            Some(Entry::Ported(ParserClass::Root)) => {}
+            Some(_) => {
+                return Err(not_ported(
+                    "parser.py::Parser.PIPE_SYNTAX_TRANSFORM_PARSERS",
+                ));
+            }
+        }
+        Ok(Some(match name {
+            "AGGREGATE" => self.parse_pipe_syntax_aggregate(query)?,
+            "AS" => {
+                let alias = self.parse_table_alias(None)?;
+                let star = self.ast.create(Kind::Star, []);
+                self.build_pipe_cte(query, &[star], alias)?
+            }
+            "DISTINCT" => {
+                self.advance();
+                self.ast.distinct(query, &[], true, false)
+            }
+            "EXTEND" => self.parse_pipe_syntax_extend(query)?,
+            "LIMIT" => self.parse_pipe_syntax_limit(query)?,
+            "ORDER BY" => {
+                let order: Vec<NodeId> = self.parse_order(None, false, true)?.into_iter().collect();
+                self.ast.order_by(query, &order, false, false)?
+            }
+            "PIVOT" | "UNPIVOT" => self.parse_pipe_syntax_pivot(query)?,
+            "SELECT" => self.parse_pipe_syntax_select(query)?,
+            "TABLESAMPLE" => self.parse_pipe_syntax_tablesample(query)?,
+            "WHERE" => {
+                let condition: Vec<NodeId> = self.parse_where(false)?.into_iter().collect();
+                self.ast.where_(query, &condition, true, false)?
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    // py: parser.py::Parser._parse_pipe_syntax_query
+    pub fn parse_pipe_syntax_query(&mut self, query: NodeId) -> Res<NodeId> {
+        self.reach("_parse_pipe_syntax_query");
+        let mut query = query;
+        if self.ast.is(query, Kind::Subquery) {
+            query = self.select_star_from(query);
+        }
+        if !self.ast.get(query, "from_").truthy() {
+            let subquery = self.ast.subquery(query, None, false)?;
+            query = self.select_star_from(subquery);
+        }
+        while self.match_(TokenType::PIPE_GT) {
+            let start = self.index;
+            let name = self.curr_upper();
+            if let Some(next) = self.parse_pipe_syntax_transform(&name, query)? {
+                query = next;
+                continue;
+            }
+            // Set operators and joins share leading keywords: try one, then the other
+            let mut next = self.parse_pipe_syntax_set_operator(query)?;
+            if next.is_none() {
+                next = self.parse_pipe_syntax_join(query)?;
+            }
+            let Some(next) = next else {
+                self.retreat(start);
+                self.raise_error(&format!("Unsupported pipe syntax operator: '{name}'."))?;
+                break;
+            };
+            query = next;
+        }
+        Ok(query)
+    }
+
+    /// `exp.select("*").from_(source, copy=False)`.
+    fn select_star_from(&mut self, source: NodeId) -> NodeId {
+        let star = self.ast.create(Kind::Star, []);
+        let select = self
+            .ast
+            .create(Kind::Select, [("expressions", vec![star].into())]);
+        self.ast.from_(select, source, false)
     }
 }

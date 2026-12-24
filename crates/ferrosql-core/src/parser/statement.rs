@@ -104,13 +104,12 @@ impl Parser {
             Some(expression) => self.parse_set_operations(Some(expression))?,
             None => self.parse_select(SelectArgs::default())?,
         };
-        if self.peek(TokenType::PIPE_GT)
-            && expression.is_some_and(|e| self.ast.is(e, Kind::Subquery))
-        {
-            return Err(crate::not_ported(
-                "parser.py::Parser._parse_pipe_syntax_query",
-            ));
-        }
+        let expression = match expression {
+            Some(query) if self.peek(TokenType::PIPE_GT) && self.ast.is(query, Kind::Subquery) => {
+                Some(self.parse_pipe_syntax_query(query)?)
+            }
+            expression => expression,
+        };
         self.parse_query_modifiers(expression)
     }
 
@@ -190,15 +189,16 @@ impl Parser {
     // py: parser.py::Parser._parse_select
     pub fn parse_select(&mut self, args: SelectArgs) -> Res {
         let query = self.nested(|parser| parser.parse_select_query(args))?;
-        if args.consume_pipe
-            && self.peek(TokenType::PIPE_GT)
-            && query.is_some_and(|query| self.ast.is(query, Kind::Query))
-        {
-            return Err(crate::not_ported(
-                "parser.py::Parser._parse_pipe_syntax_query",
-            ));
+        match query {
+            Some(query)
+                if args.consume_pipe
+                    && self.peek(TokenType::PIPE_GT)
+                    && self.ast.is(query, Kind::Query) =>
+            {
+                self.parse_pipe_syntax_query(query).map(Some)
+            }
+            query => Ok(query),
         }
-        Ok(query)
     }
 
     // py: parser.py::Parser._parse_select_query
