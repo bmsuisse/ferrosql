@@ -1,11 +1,12 @@
 """Build ferrosql and run sqlglot's own tests, unchanged, against it.
 
-    python3 tools/run_sqlglot_tests.py <sqlglot checkout> [--coverage]
+    python3 tools/run_sqlglot_tests.py <sqlglot checkout> [--coverage [--own-tests]]
 
 Each test module runs in its own process, so a crash loses one module, not the run.
 A module's total is what unittest finds in it with the real sqlglot, so a module that cannot
 even be imported against ferrosql counts against us. The sum is checked against one plain
-unittest discovery. `--coverage` also reports the Rust lines these tests run.
+unittest discovery. `--coverage` also reports the Rust lines these tests run; with `--own-tests` it
+counts the lines run by ferrosql's own Python comparisons with sqlglot too.
 """
 
 import argparse
@@ -96,6 +97,13 @@ def sqlglot_tests(checkout, python, env):
     print(f"{passed}/{total} sqlglot tests pass ({sys.version.split()[0]})")
 
 
+def own_tests(checkout, python, env):
+    env = env | {"SQLGLOT_CHECKOUT": str(checkout), "SQLGLOT_DIR": str(checkout), "PYTHONDONTWRITEBYTECODE": "1"}
+    tests = [*ROOT.glob("tests/python/test_coverage_*.py"), *ROOT.glob("crates/ferrosql-python/tests/test_*.py")]
+    for path in sorted(tests):
+        subprocess.run([python, path], cwd=ROOT, env=env, check=True)
+
+
 def report_coverage(env):
     with tempfile.TemporaryDirectory() as directory:
         out = pathlib.Path(directory) / "coverage.json"
@@ -128,6 +136,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("checkout", type=pathlib.Path)
     parser.add_argument("--coverage", action="store_true")
+    parser.add_argument("--own-tests", action="store_true")
     args = parser.parse_args()
     # Imported here: the children run with -I, which leaves tools/ off the path.
     from build import build
@@ -138,6 +147,8 @@ def main():
     env["PYTHONHASHSEED"] = "0"
     sqlglot_tests(checkout, python, env)
     if args.coverage:
+        if args.own_tests:
+            own_tests(checkout, python, env)
         report_coverage(env)
         # Cargo does not see llvm-cov's compiler wrapper, so a later plain build would reuse these.
         subprocess.run(["cargo", "llvm-cov", "clean", "--workspace"], cwd=ROOT, env=env, check=True)
