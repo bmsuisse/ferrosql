@@ -1,9 +1,11 @@
 //! Port of `sqlglot/parsers/clickhouse.py`.
 
+use std::sync::Arc;
+
 use super::{
     ColumnOperatorFn, FunctionFn, Key, ModifierFn, ParseFn, ParserPort, RangeFn, Table,
 };
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, Host, Kind, NodeId, Value};
 use crate::dialects::{TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
@@ -659,6 +661,18 @@ fn parse_query_parameter(p: &mut Parser) -> Res {
     p.expression(Kind::Placeholder, args).map(Some)
 }
 
+/// `self.dialect`, which `_parse_bracket` stores in the `JSON` type: only its `repr` shows. The
+/// address is left out, as in the recorded cases.
+fn dialect_object() -> Value {
+    let text = "<sqlglot.dialects.clickhouse.ClickHouse object at 0x?>";
+    Value::Host(Arc::new(Host {
+        object: Box::new(()),
+        hash: 0,
+        text: text.to_owned(),
+        truthy: true,
+    }))
+}
+
 // py: parsers/clickhouse.py::ClickHouseParser._parse_bracket
 fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     if let Some(this) = this {
@@ -668,6 +682,7 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
                 Some(inner) => inner,
                 None => {
                     let json = p.ast.data_type(DType::JSON);
+                    p.ast.set(json, "dialect", dialect_object());
                     p.ast.set(json, "nullable", false);
                     json
                 }
