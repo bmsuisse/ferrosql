@@ -1,8 +1,9 @@
 //! The method and `TRANSFORMS` tables of `generator.py::Generator` itself.
 
 use super::{Expressions, Generator, Sql, SqlFn};
-use crate::ast::{Kind, NodeId};
+use crate::ast::{DType, Kind, NodeId};
 use crate::generators::GeneratorPort;
+use crate::not_ported;
 
 pub const PORT: GeneratorPort = GeneratorPort {
     method,
@@ -110,10 +111,58 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Except | Kind::Intersect | Kind::Union => Generator::set_operations,
         Kind::IntervalSpan => interval_span,
         Kind::TableColumn => Generator::this_sql,
+        Kind::JSONPathFilter
+        | Kind::JSONPathKey
+        | Kind::JSONPathRecursive
+        | Kind::JSONPathRoot
+        | Kind::JSONPathScript
+        | Kind::JSONPathSelector
+        | Kind::JSONPathSlice
+        | Kind::JSONPathSubscript
+        | Kind::JSONPathUnion
+        | Kind::JSONPathWildcard => Generator::json_path_part_sql,
+        Kind::ConvertToCharset => convert_to_charset,
+        Kind::Int64 => int64,
+        Kind::UtcDate | Kind::UtcTime | Kind::UtcTimestamp => utc,
+        Kind::ToMap => to_map,
+        Kind::WithOperator => with_operator,
         Kind::JSONObject | Kind::JSONObjectAgg => Generator::jsonobject_sql,
         Kind::VarMap => var_map,
         _ => return from_table(kind),
     })
+}
+
+fn convert_to_charset(generator: &mut Generator, id: NodeId) -> Sql {
+    let args = ["this", "dest", "source"].map(|key| generator.ast.get(id, key).clone());
+    generator.func("CONVERT", &args)
+}
+
+fn int64(generator: &mut Generator, id: NodeId) -> Sql {
+    let Some(this) = generator.ast.child(id, "this") else {
+        return Err(not_ported("generator.py::Generator.TRANSFORMS[Int64]"));
+    };
+    let cast = generator.cast_node(this, DType::BIGINT, false)?;
+    generator.sql(cast)
+}
+
+fn utc(generator: &mut Generator, id: NodeId) -> Sql {
+    let kind = match generator.ast[id].kind {
+        Kind::UtcDate => Kind::CurrentDate,
+        Kind::UtcTime => Kind::CurrentTime,
+        _ => Kind::CurrentTimestamp,
+    };
+    let zone = generator.ast.literal_string("UTC");
+    let node = generator.ast.create(kind, [("this", zone.into())]);
+    generator.sql(node)
+}
+
+fn to_map(generator: &mut Generator, id: NodeId) -> Sql {
+    Ok(format!("MAP {}", generator.sql_key(id, "this")?))
+}
+
+fn with_operator(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    Ok(format!("{this} WITH {}", generator.sql_key(id, "op")?))
 }
 
 fn interval_span(generator: &mut Generator, id: NodeId) -> Sql {
@@ -310,6 +359,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ForClause => Generator::forclause_sql,
         Kind::QueryOption => Generator::queryoption_sql,
         Kind::PartitionByExcluding => Generator::partitionbyexcluding_sql,
+        Kind::JSONPath => Generator::jsonpath_entry,
         Kind::JoinHint => join_hint,
         Kind::Semicolon => semicolon,
         _ => return from_table(kind),

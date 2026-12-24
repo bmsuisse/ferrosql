@@ -1,6 +1,8 @@
 //! The parts of `sqlglot/generator.py` ported so far: JSON paths in the default dialect.
 
+use super::{Generator, Sql};
 use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::GeneratorClass;
 
 impl Ast {
     // py: generator.py::Generator.jsonpath_sql
@@ -85,4 +87,126 @@ fn is_safe_identifier(text: &str) -> bool {
         .next()
         .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
         && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+/// The generator's JSON path methods, which follow the dialect's settings.
+impl Generator {
+    // py: generator.py::Generator.jsonpath_sql
+    pub fn jsonpath_entry(&mut self, id: NodeId) -> Sql {
+        self.reach("jsonpath_sql");
+        let mut path = String::new();
+        for part in self.ast.expressions(id).to_vec() {
+            path.push_str(&self.json_path_value(&part)?);
+        }
+        let path = path.trim_start_matches('.');
+        if !self.flags.quote_json_path {
+            return Ok(path.to_owned());
+        }
+        let path = self.escape_str(path, true);
+        Ok(format!(
+            "{}{path}{}",
+            self.dialect.quote_start, self.dialect.quote_end
+        ))
+    }
+
+    /// `json_path_part(expression)` for any argument value.
+    // py: generator.py::Generator.json_path_part
+    fn json_path_value(&mut self, value: &Value) -> Sql {
+        Ok(match value {
+            Value::Node(id) => return self.json_path_part_sql(*id),
+            Value::Int(value) => value.to_string(),
+            Value::BigInt(digits) => digits.clone(),
+            Value::Str(text) if self.flags.json_path_single_quote_escape => {
+                format!("'{}'", text.replace('\'', "\\'"))
+            }
+            Value::Str(text) => format!("\"{}\"", text.replace('"', "\\\"")),
+            _ => String::new(),
+        })
+    }
+
+    /// The `TRANSFORMS` entry of a path part.
+    // py: jsonpath.py::JSON_PATH_PART_TRANSFORMS
+    pub fn json_path_part_sql(&mut self, id: NodeId) -> Sql {
+        let kind = self.ast[id].kind;
+        if !self.flags.supported_json_path_parts.contains(&kind) {
+            let message = format!("Unsupported JSONPathPart type {}", kind.info().name);
+            self.unsupported(&message)?;
+            return Ok(String::new());
+        }
+        let this = self.ast.this(id).clone();
+        let text = this.as_str().unwrap_or("").to_owned();
+        Ok(match kind {
+            Kind::JSONPathFilter => format!("?{text}"),
+            Kind::JSONPathKey => return self.jsonpath_key_sql(id),
+            Kind::JSONPathRecursive => match this {
+                Value::Node(_) => format!("..{}", self.json_path_value(&this)?),
+                _ => format!("..{text}"),
+            },
+            Kind::JSONPathRoot => "$".to_owned(),
+            Kind::JSONPathScript => format!("({text}"),
+            Kind::JSONPathSelector => format!("[{}]", self.json_path_value(&this)?),
+            Kind::JSONPathSlice => {
+                let mut parts = Vec::new();
+                for key in ["start", "end", "step"] {
+                    let part = self.ast.get(id, key).clone();
+                    if !part.is_none() {
+                        parts.push(self.json_path_value(&part)?);
+                    }
+                }
+                parts.join(":")
+            }
+            // py: generator.py::Generator._jsonpathsubscript_sql
+            Kind::JSONPathSubscript => bracketed(&self.json_path_value(&this)?),
+            Kind::JSONPathUnion => {
+                let mut parts = Vec::new();
+                for part in self.ast.expressions(id).to_vec() {
+                    parts.push(self.json_path_value(&part)?);
+                }
+                format!("[{}]", parts.join(","))
+            }
+            Kind::JSONPathWildcard => "*".to_owned(),
+            _ => String::new(),
+        })
+    }
+
+    // py: generator.py::Generator._jsonpathkey_sql
+    fn jsonpath_key_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.ast.this(id).clone();
+        let Value::Str(key) = &this else {
+            let part = self.json_path_value(&this)?;
+            return Ok(match part.is_empty() {
+                true => part,
+                false => format!(".{part}"),
+            });
+        };
+        let forced = self.flag(id, "quoted") && self.flags.json_path_key_quoted_forces_brackets;
+        if !forced && self.is_safe_json_path_key(key) {
+            return Ok(format!(".{key}"));
+        }
+        let part = self.json_path_value(&this)?;
+        Ok(match self.flags.json_path_bracketed_key_supported {
+            true => format!("[{part}]"),
+            false => format!(".{part}"),
+        })
+    }
+
+    /// `SAFE_JSON_PATH_KEY_RE.match`, which BigQuery and Hive widen with `-`.
+    fn is_safe_json_path_key(&self, key: &str) -> bool {
+        let lineage = self.class.lineage();
+        let word = |c: char| c == '_' || c.is_alphanumeric();
+        let dashed = |c: char| c == '-' || word(c);
+        let key_without_newline = key.strip_suffix('\n').unwrap_or(key);
+        if lineage.contains(&GeneratorClass::BigQuery) {
+            return key_without_newline.chars().all(dashed);
+        }
+        if lineage.contains(&GeneratorClass::Hive) && !lineage.contains(&GeneratorClass::Databricks)
+        {
+            let mut chars = key_without_newline.chars();
+            return chars
+                .next()
+                .is_some_and(|c| c == '_' || c == '-' || c.is_ascii_alphabetic())
+                && chars.all(dashed);
+        }
+        is_safe_identifier(key)
+    }
 }
