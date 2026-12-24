@@ -10,11 +10,12 @@ const DAY: i128 = 86_400_000_000;
 /// The precision of Python's default decimal context.
 const PRECISION: u32 = 28;
 
-/// An `int` or a finite `Decimal`, as `coefficient * 10 ^ exponent`.
+/// An `int`, or a finite `Decimal` as `coefficient * 10 ^ exponent`; the flag is the sign of a
+/// negative zero.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Number {
     Int(i128),
-    Decimal(i128, i64),
+    Decimal(i128, i64, bool),
 }
 
 impl Number {
@@ -32,13 +33,22 @@ impl Number {
         let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         let coefficient = format!("{whole}{fraction}").parse().ok()?;
         let places = i64::try_from(fraction.len()).ok()?;
-        Some(Number::Decimal(coefficient, exponent.checked_sub(places)?))
+        let negative_zero = coefficient == 0 && text.starts_with('-');
+        let exponent = exponent.checked_sub(places)?;
+        Some(Number::Decimal(coefficient, exponent, negative_zero))
+    }
+
+    fn is_negative(self) -> bool {
+        match self {
+            Number::Int(value) => value < 0,
+            Number::Decimal(coefficient, _, negative_zero) => coefficient < 0 || negative_zero,
+        }
     }
 
     fn parts(self) -> (i128, i64) {
         match self {
             Number::Int(value) => (value, 0),
-            Number::Decimal(coefficient, exponent) => (coefficient, exponent),
+            Number::Decimal(coefficient, exponent, _) => (coefficient, exponent),
         }
     }
 
@@ -62,10 +72,10 @@ impl Number {
             let shift = u32::try_from(e.checked_sub(exponent)?).ok()?;
             c.checked_mul(10i128.checked_pow(shift)?)
         };
-        Some(round(
-            scale(a, a_exp)?.checked_add(scale(b, b_exp)?)?,
-            exponent,
-        ))
+        let sum = scale(a, a_exp)?.checked_add(scale(b, b_exp)?)?;
+        // A zero sum is negative only if both terms are
+        let negative = self.is_negative() && other.is_negative() != subtract;
+        Some(round(sum, exponent, negative))
     }
 
     pub fn mul(self, other: Number) -> Option<Number> {
@@ -74,17 +84,18 @@ impl Number {
         if self.is_int() && other.is_int() {
             return Some(Number::Int(product));
         }
-        Some(round(product, a_exp.checked_add(b_exp)?))
+        let negative = self.is_negative() != other.is_negative();
+        Some(round(product, a_exp.checked_add(b_exp)?, negative))
     }
 
     /// `Decimal.__truediv__`; the caller has ruled out a zero divisor and two ints.
     pub fn div(self, other: Number) -> Option<Number> {
         let ((a, a_exp), (b, b_exp)) = (self.parts(), other.parts());
         let ideal = a_exp.checked_sub(b_exp)?;
+        let negative = self.is_negative() != other.is_negative();
         if a == 0 {
-            return Some(Number::Decimal(0, ideal));
+            return Some(Number::Decimal(0, ideal, negative));
         }
-        let negative = (a < 0) != (b < 0);
         let (a, b) = (a.unsigned_abs(), b.unsigned_abs());
         let shift = i64::from(digits(b)) - i64::from(digits(a)) + i64::from(PRECISION) + 1;
         let mut exponent = ideal.checked_sub(shift)?;
@@ -111,7 +122,7 @@ impl Number {
         }
         let quotient = i128::try_from(quotient).ok()?;
         let quotient = if negative { -quotient } else { quotient };
-        Some(round(quotient, exponent))
+        Some(round(quotient, exponent, negative))
     }
 }
 
@@ -119,12 +130,12 @@ fn digits(value: u128) -> u32 {
     value.checked_ilog10().map_or(1, |log| log + 1)
 }
 
-/// Rounds a decimal to the context precision, half to even.
-fn round(coefficient: i128, exponent: i64) -> Number {
+/// Rounds a decimal to the context precision, half to even. `negative` signs a zero.
+fn round(coefficient: i128, exponent: i64, negative: bool) -> Number {
     let magnitude = coefficient.unsigned_abs();
     let excess = digits(magnitude).saturating_sub(PRECISION);
     if excess == 0 {
-        return Number::Decimal(coefficient, exponent);
+        return Number::Decimal(coefficient, exponent, negative && coefficient == 0);
     }
     let unit = 10u128.pow(excess);
     let (mut kept, rest) = (magnitude / unit, magnitude % unit);
@@ -137,7 +148,7 @@ fn round(coefficient: i128, exponent: i64) -> Number {
         }
     }
     let kept = kept as i128;
-    Number::Decimal(if coefficient < 0 { -kept } else { kept }, exponent)
+    Number::Decimal(if coefficient < 0 { -kept } else { kept }, exponent, false)
 }
 
 impl PartialEq for Number {
@@ -182,13 +193,13 @@ impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (coefficient, exponent) = match *self {
             Number::Int(value) => return write!(f, "{value}"),
-            Number::Decimal(coefficient, exponent) => (coefficient, exponent),
+            Number::Decimal(coefficient, exponent, _) => (coefficient, exponent),
         };
         let text = coefficient.unsigned_abs().to_string();
         let length = text.len() as i64;
         let left = exponent.saturating_add(length);
         let point = if exponent <= 0 && left > -6 { left } else { 1 };
-        if coefficient < 0 {
+        if self.is_negative() {
             f.write_str("-")?;
         }
         if point <= 0 {

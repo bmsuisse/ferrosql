@@ -2220,6 +2220,16 @@ impl<'a> Simplifier<'a> {
                 if ranges.is_empty() {
                     return Ok(expression);
                 }
+                // Python cannot order a date against a datetime, nor naive against aware
+                let form = |value: &Temporal| (value.is_datetime(), value.is_aware());
+                if ranges
+                    .windows(2)
+                    .any(|pair| form(&pair[0].0) != form(&pair[1].0))
+                {
+                    return Err(Raise::Error(SqlglotError::Value(
+                        "can't compare the dates of these ranges".to_owned(),
+                    )));
+                }
                 let ranges = merge_ranges(&ranges);
                 let target_type = extract_type(ast, &rs);
                 let mut equalities = Vec::new();
