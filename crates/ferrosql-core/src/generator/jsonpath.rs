@@ -17,7 +17,7 @@ impl Ast {
 
     /// `json_path_part`, with `jsonpath.py::JSON_PATH_PART_TRANSFORMS` for the node kinds.
     // py: generator.py::Generator.json_path_part
-    fn json_path_part(&self, value: &Value) -> String {
+    pub(crate) fn json_path_part(&self, value: &Value) -> String {
         let id = match value {
             Value::Node(id) => *id,
             Value::Str(text) => return format!("\"{}\"", text.replace('"', "\\\"")),

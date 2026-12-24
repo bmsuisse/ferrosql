@@ -540,7 +540,7 @@ pub(super) fn show_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/mysql.py::MySQLGenerator.altercolumn_sql
-fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
+pub(super) fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     let dtype = g.sql_key(id, "dtype")?;
     if dtype.is_empty() {
         return g.altercolumn_sql(id);

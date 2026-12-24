@@ -1474,7 +1474,9 @@ impl Generator {
             None => ("\\".to_owned(), String::new()),
         };
 
-        if !has_start || (escape.is_some() && !self.flags.supports_uescape) {
+        if self.class == crate::dialects::GeneratorClass::SingleStore {
+            this = crate::generators::singlestore::unicode_substitute(&this, &marker);
+        } else if !has_start || (escape.is_some() && !self.flags.supports_uescape) {
             let default = if has_start { r"\\\1" } else { r"\\u\1" };
             this = replace_code_points(&this, &marker, default);
         }
