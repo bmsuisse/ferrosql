@@ -28,6 +28,7 @@ macro_rules! hooks {
 mod ddl;
 mod dml;
 mod expr;
+pub(crate) use expr::INTEGER_TYPES;
 mod jsonpath;
 pub mod port;
 mod properties;

@@ -344,7 +344,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.with_properties
-    pub fn with_properties(&mut self, id: NodeId) -> Sql {
+    pub fn with_properties_base(&mut self, id: NodeId) -> Sql {
         self.reach("with_properties");
         let prefix = self.seg(self.flags.with_properties_prefix, "");
         self.properties(id, &prefix, ", ", true)

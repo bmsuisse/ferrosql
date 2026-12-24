@@ -14,6 +14,7 @@ hooks! { query;
     lateral_op => lateral_op_base(id: NodeId) -> Sql;
     offset_limit_modifiers => offset_limit_modifiers_base(id: NodeId, fetch: bool, limit: Option<NodeId>) -> Result<[String; 2], SqlglotError>;
     after_limit_modifiers => after_limit_modifiers_base(id: NodeId) -> Result<Vec<String>, SqlglotError>;
+    with_properties => with_properties_base(id: NodeId) -> Sql;
 }
 
 /// `QUERY_MODIFIERS`.

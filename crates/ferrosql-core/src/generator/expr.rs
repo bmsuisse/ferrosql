@@ -48,7 +48,7 @@ const TEXT_TYPES: [DType; 8] = [
     DType::LONGTEXT,
     DType::VARCHAR,
 ];
-const INTEGER_TYPES: [DType; 16] = [
+pub(crate) const INTEGER_TYPES: [DType; 16] = [
     DType::BIGINT,
     DType::BIGNUM,
     DType::INT,
