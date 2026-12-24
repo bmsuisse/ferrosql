@@ -644,7 +644,7 @@ fn run(ast: &mut Ast, op: &str, a: &[In]) -> Result<Out, ExprError> {
         }
         "data_type_is_type" => {
             let dtypes: Vec<_> = sequence(&a[1]).into_iter().map(value).collect();
-            plain(ast.data_type_is_type(id(&a[0]), &dtypes)?)
+            plain(ast.data_type_is_type(id(&a[0]), &dtypes, false)?)
         }
         "build_data_type" => ast
             .build_data_type(&value(a[0].clone()), flag(&a[1]), flag(&a[2]))?
