@@ -92,11 +92,7 @@ fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String
     if aggregations.len() == 1 {
         return Ok(Vec::new());
     }
-    Ok(crate::dialects::helpers::pivot_column_names(
-        &mut p.ast,
-        aggregations,
-        "spark",
-    )?)
+    crate::dialects::helpers::pivot_column_names(&mut p.ast, aggregations, "spark")
 }
 
 // py: parsers/spark2.py::build_as_cast

@@ -30,6 +30,7 @@ mod ddl;
 mod dml;
 mod expr;
 pub(crate) use expr::INTEGER_TYPES;
+mod hive_base;
 mod jsonpath;
 pub mod port;
 mod properties;

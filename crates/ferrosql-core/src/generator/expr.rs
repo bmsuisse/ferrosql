@@ -667,10 +667,18 @@ impl Generator {
     // py: generator.py::Generator.distinct_sql
     pub fn distinct_sql(&mut self, id: NodeId) -> Sql {
         let this = self.expressions(id, Expressions::flat("expressions"))?;
+        let mut this = this;
         if !self.flags.multi_arg_distinct && self.ast.expressions(id).len() > 1 {
-            return Err(not_ported(
-                "generator.py::Generator.distinct_sql with several arguments",
-            ));
+            let items = self.nodes(id, "expressions");
+            let case = self.ast.case(None, false);
+            for &item in &items {
+                let condition = self.ast.is_(item, &Convert::Null);
+                let null = self.ast.create(Kind::Null, []);
+                self.ast.when(case, condition, null, false);
+            }
+            let tuple = self.ast.array(Kind::Tuple, &items, true);
+            self.ast.else_(case, tuple, false);
+            this = self.sql(case)?;
         }
         let this = prefixed(" ", this);
         let on = prefixed(" ON ", self.sql_key(id, "on")?);
@@ -1107,12 +1115,25 @@ impl Generator {
     // py: generator.py::Generator.exists_sql
     pub fn exists_sql(&mut self, id: NodeId) -> Sql {
         self.reach("exists_sql");
-        if !self.flag(id, "expression") {
+        let Some(predicate) = self.ast.child(id, "expression") else {
             return Ok(format!("EXISTS{}", self.wrap(id)?));
+        };
+        // Spark's EXISTS(array, lambda)
+        if !self.flags.can_implement_array_any {
+            self.unsupported("EXISTS with a lambda predicate is unsupported")?;
+            return self.function_fallback_sql(id);
         }
-        Err(not_ported(
-            "generator.py::Generator.exists_sql with a lambda",
-        ))
+        let this = self.ast.get(id, "this").clone();
+        let pair = [("this", this), ("expression", predicate.into())];
+        let filtered = self.ast.create(Kind::ArrayFilter, pair);
+        let size = self
+            .ast
+            .create(Kind::ArraySize, [("this", filtered.into())]);
+        let found = self
+            .ast
+            .binop(size, Kind::NEQ, &Convert::Number("0"), false);
+        let paren = self.ast.paren(found, false);
+        self.sql(paren)
     }
 
     // py: generator.py::Generator.any_sql
@@ -1443,7 +1464,7 @@ impl Generator {
         self.sql(cast)
     }
 
-    fn required(&self, node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
+    pub(super) fn required(&self, node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
         node.ok_or_else(|| SqlglotError::Value("missing required argument".to_owned()))
     }
 

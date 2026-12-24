@@ -1,6 +1,4 @@
-//! Port of `sqlglot/generators/spark.py`. The base generator lacks `ignorenulls_sql`,
-//! `arrayinsert_sql` and `bracket_offset_expressions`; `TRY_ELEMENT_AT` and `ARRAY_INSERT`
-//! with an index therefore fail as not ported.
+//! Port of `sqlglot/generators/spark.py`.
 
 use super::GeneratorPort;
 use super::hive::{func_of, value};
@@ -138,6 +136,11 @@ fn method(kind: Kind) -> Option<SqlFn> {
             false => g.placeholder_sql(id),
         },
         Kind::ReadParquet => readparquet_sql,
+        // `Generator.ignorenulls_sql`, past Hive's override
+        Kind::IgnoreNulls => Generator::nulls_sql,
+        // py: generators/spark.py::SparkGenerator.arrayinsert_sql
+        Kind::ArrayInsert => |g, id| g.arrayinsert_sql(id, 1),
+        Kind::IfBlock => ifblock_sql,
         _ => return None,
     })
 }
@@ -270,9 +273,10 @@ fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId,
 // py: generators/spark.py::SparkGenerator.bracket_sql
 fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "safe") {
-        return Err(not_ported(
-            "generator.py::Generator.bracket_offset_expressions",
-        ));
+        let keys = g.bracket_offset_expressions(id, Some(1))?;
+        let key: Value = keys.first().copied().into();
+        let this = value(g, id, "this");
+        return g.func("TRY_ELEMENT_AT", &[this, key]);
     }
     spark2::bracket_sql(g, id)
 }
@@ -297,4 +301,39 @@ fn readparquet_sql(g: &mut Generator, id: NodeId) -> Sql {
         return Ok(String::new());
     };
     Ok(format!("parquet.`{}`", g.ast.name(file)))
+}
+
+// py: generators/spark.py::SparkGenerator.ifblock_sql
+fn ifblock_sql(g: &mut Generator, id: NodeId) -> Sql {
+    let object = g
+        .ast
+        .child(id, "this")
+        .filter(|&condition| g.ast.is(condition, Kind::Not))
+        .and_then(|not| g.ast.child(not, "this"))
+        .filter(|&inner| {
+            g.ast.is(inner, Kind::Is)
+                && g.ast
+                    .child(inner, "expression")
+                    .is_some_and(|null| g.ast.is(null, Kind::Null))
+        })
+        .and_then(|inner| g.ast.child(inner, "this"))
+        .filter(|&object| g.ast.is(object, Kind::ObjectId));
+    if let Some(object) = object {
+        let table = g
+            .ast
+            .child(object, "expression")
+            .is_none_or(|kind| g.ast.name(kind).to_uppercase() == "U");
+        let drop = g
+            .ast
+            .child(id, "true")
+            .filter(|&block| table && g.ast.is(block, Kind::Block))
+            .and_then(|block| g.ast.expressions(block).first().and_then(Value::as_node))
+            .filter(|&drop| g.ast.is(drop, Kind::Drop));
+        if let Some(drop) = drop {
+            g.ast.set(drop, "exists", true);
+            return g.sql(drop);
+        }
+    }
+    g.unsupported("Unsupported If block syntax")?;
+    Ok(String::new())
 }
