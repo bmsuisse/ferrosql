@@ -48,6 +48,7 @@ impl Parser {
         optional_parens: bool,
         any_token: bool,
     ) -> Res {
+        self.reach("_parse_function");
         // This allows us to also parse {fn <function>} syntax (Snowflake, MySQL support this)
         let mut fn_syntax = false;
         if self.peek(TokenType::L_BRACE)
@@ -74,6 +75,7 @@ impl Parser {
         optional_parens: bool,
         any_token: bool,
     ) -> Res {
+        self.reach("_parse_function_call");
         if !self.has_curr() {
             return Ok(None);
         }
@@ -236,11 +238,21 @@ impl Parser {
             Some(Entry::FromArgList(kind)) => Some(Builder::FromArgList(kind)),
             Some(Entry::Ported(class)) => {
                 let Some(build) = (crate::parsers::port(class).function)(name) else {
-                    return Err(crate::parsers::not_ported(Table::Function, Key::Str(name)));
+                    return Err(crate::parsers::not_ported(
+                        Table::Function,
+                        Key::Str(name),
+                        entry,
+                    ));
                 };
                 Some(Builder::Ported(build))
             }
-            Some(_) => return Err(crate::parsers::not_ported(Table::Function, Key::Str(name))),
+            Some(_) => {
+                return Err(crate::parsers::not_ported(
+                    Table::Function,
+                    Key::Str(name),
+                    entry,
+                ));
+            }
         })
     }
 
@@ -298,6 +310,7 @@ impl Parser {
 
     // py: parser.py::Parser._to_prop_eq
     pub fn to_prop_eq_base(&mut self, expression: NodeId, _index: usize) -> Res<NodeId> {
+        self.reach("_to_prop_eq");
         Ok(expression)
     }
 
@@ -320,12 +333,14 @@ impl Parser {
             None => Err(crate::parsers::not_ported(
                 Table::Lambda,
                 Key::Token(token_type),
+                entry,
             )),
         }
     }
 
     // py: parser.py::Parser._parse_atom
     pub fn parse_atom(&mut self) -> Res {
+        self.reach("_parse_atom");
         if self.flags.identifier_tokens.contains(self.curr_type())
             && let Some(column) = self.parse_column()?
         {
@@ -360,6 +375,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_lambda
     pub fn parse_lambda_base(&mut self, alias: bool) -> Res {
+        self.reach("_parse_lambda");
         // Fast path: a simple atom followed by `,` or `)` can't be a lambda
         let next = self.next_type();
         if self.flags.lambda_arg_terminators.contains(next)
@@ -415,6 +431,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_lambda_arg
     pub fn parse_lambda_arg_base(&mut self) -> Res {
+        self.reach("_parse_lambda_arg");
         self.parse_id_var_default()
     }
 
@@ -519,6 +536,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_if
     pub fn parse_if_base(&mut self) -> Res {
+        self.reach("_parse_if");
         // Use a naming check instead of TokenType.L_PAREN to allow IF(cond, then, else)
         if self.match_(TokenType::L_PAREN) {
             let args = self.parse_csv(|parser| {
@@ -632,6 +650,7 @@ impl Parser {
         strict: bool,
         mut args: Vec<(&'static str, Value)>,
     ) -> Res<NodeId> {
+        self.reach("build_cast");
         let kind = if strict { Kind::Cast } else { Kind::TryCast };
         if kind == Kind::TryCast {
             args.push((
@@ -659,6 +678,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_extract
     pub fn parse_extract(&mut self) -> Res {
+        self.reach("_parse_extract");
         let quoted = matches!(
             self.curr_type(),
             TokenType::IDENTIFIER | TokenType::BYTE_STRING
@@ -696,6 +716,7 @@ impl Parser {
             }
         }
 
+        self.reach("_build_extract");
         self.expression(
             Kind::Extract,
             [("this", this.into()), ("expression", expression.into())],
@@ -737,6 +758,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_window
     pub fn parse_window_base(&mut self, this: Option<NodeId>, alias: bool) -> Res {
+        self.reach("_parse_window");
         let func = this;
         let comments = func.map(|func| self.ast[func].comments.clone());
         let mut this = this;
@@ -819,6 +841,7 @@ impl Parser {
             first = Some(false);
         }
 
+        self.reach("_parse_partition_and_order");
         let partition = self.parse_partition_by()?;
         let order = self.parse_order(None, false, false)?;
 

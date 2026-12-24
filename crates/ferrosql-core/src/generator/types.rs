@@ -8,6 +8,7 @@ use crate::not_ported;
 impl Generator {
     // py: generator.py::Generator.datatype_sql
     pub fn datatype_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("datatype_sql");
         let is_nested = self.flag(id, "nested");
         let type_value = self.ast.this(id).clone();
         let dtype = type_value.as_dtype();
@@ -146,6 +147,7 @@ impl Generator {
 
     // py: generator.py::Generator.columndef_sql
     pub fn columndef_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("columndef_sql");
         let column = self.sql_key(id, "this")?;
         let mut kind = self.sql_key(id, "kind")?;
         let constraints = self.expressions(

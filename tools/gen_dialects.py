@@ -1,6 +1,7 @@
 """Generate crates/ferrosql-core/src/dialects/data.rs from sqlglot's live dialect classes.
 
-Usage: python3 -I tools/gen_dialects.py SQLGLOT_CHECKOUT [OUTPUT]
+Usage: PYTHONHASHSEED=0 python3 tools/gen_dialects.py SQLGLOT_CHECKOUT [OUTPUT]
+(sqlglot builds some mappings from sets, so the seed fixes their order)
 
 Everything a Parser, Generator or Dialect class holds as data becomes a struct field; every dict of
 callables becomes a table of keys that says, per key, which class's Rust file implements it; every
@@ -444,6 +445,31 @@ def kinds():
     return seen
 
 
+def overrides(cls, root):
+    """The methods `cls` itself defines over a base class, sorted. `__init__` is left to the port."""
+    bases = [base for base in cls.__mro__[1:] if issubclass(base, root)]
+    out = []
+    for name, value in vars(cls).items():
+        function = value.fget if isinstance(value, property) else getattr(value, "__func__", value)
+        if name.startswith("__") or not inspect.isfunction(function):
+            continue
+        if any(name in vars(base) for base in bases):
+            out.append(name)
+    return sorted(out)
+
+
+def overrides_impl(suffix, classes, root):
+    out = [f"impl {suffix}Class {{",
+           "    /// The methods the class defines over its bases, sorted. The port of the class has to",
+           "    /// provide them: see `unported`.",
+           "    pub fn overrides(self) -> &'static [&'static str] {",
+           "        match self {"]
+    for cls in classes:
+        body = ", ".join(map(text, overrides(cls, root) if cls is not root else []))
+        out.append(f"            Self::{variant(cls, suffix)} => {POOL.ref('O', '&[&str]', f'&[{body}]')},")
+    return out + ["        }", "    }", "}", ""]
+
+
 def class_enum(suffix, classes, root):
     names = [variant(c, suffix) for c in classes]
     assert len(set(names)) == len(names), names
@@ -495,6 +521,9 @@ def generate():
         ref = POOL.ref("G", "&[(Kind, GeneratorClass)]", f"&[{rows}]")
         body.append(f"            Self::{variant(cls, 'Generator')} => {ref},")
     body += ["        }", "    }", "}", ""]
+
+    body += overrides_impl("Parser", parsers, Parser)
+    body += overrides_impl("Generator", generators, Generator)
 
     names = {Dialect.get_or_raise(name).__class__: name for name in dialect_names()}
     body += ["/// Every dialect by its sqlglot name, sorted.",

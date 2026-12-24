@@ -3,7 +3,7 @@
 //! tables, and the methods the class overrides.
 
 use crate::ast::{Kind, NodeId};
-use crate::dialects::ParserClass;
+use crate::dialects::{Entry, ParserClass};
 use crate::errors::SqlglotError;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::{Token, TokenType};
@@ -49,17 +49,24 @@ pub enum Key<'a> {
     Kind(Kind),
 }
 
-pub fn not_ported(table: Table, key: Key) -> SqlglotError {
+/// `entry` of `table` under `key` has no port.
+pub fn not_ported(table: Table, key: Key, entry: Option<Entry<ParserClass>>) -> SqlglotError {
     let key = match key {
         Key::Str(name) => name.to_owned(),
         Key::Token(token) => format!("{token:?}"),
         Key::Kind(kind) => kind.info().name.to_owned(),
     };
-    crate::not_ported(&format!("parser table {table:?}[{key}]"))
+    let owner = match entry {
+        Some(Entry::Ported(class)) => format!(" of {class:?}Parser"),
+        _ => String::new(),
+    };
+    crate::not_ported(&format!("parser table {table:?}[{key}]{owner}"))
 }
 
 /// What the Rust file of one parser class provides.
 pub struct ParserPort {
+    /// The overridden methods, of those `ParserClass::overrides` lists, that the class has.
+    pub ported: &'static [&'static str],
     /// The methods the class overrides, set on top of its bases'.
     pub hooks: fn(&mut ParserHooks),
     pub parser: fn(Table, Key) -> Option<ParseFn>,
@@ -73,6 +80,7 @@ pub struct ParserPort {
 
 impl ParserPort {
     pub const NONE: Self = Self {
+        ported: &[],
         hooks: |_| {},
         parser: |_, _| None,
         token: |_, _| None,

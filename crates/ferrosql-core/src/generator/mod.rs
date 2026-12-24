@@ -38,6 +38,7 @@ use crate::dialects::{Dialect, Entry, GeneratorClass, GeneratorFlags, Identify};
 use crate::errors::{ErrorLevel, SqlglotError, concat_messages};
 use crate::not_ported;
 use crate::overrides::Overrides;
+use crate::unported::Unported;
 
 /// The result of every generating method.
 pub type Sql = Result<String, SqlglotError>;
@@ -108,8 +109,10 @@ pub struct Generator {
     pub user: Option<Rc<dyn Overrides>>,
     pub(crate) hooks: GeneratorHooks,
     escaped_quote_end: String,
+    pub(crate) escaped_identifier_end: String,
     next_name: usize,
     depth: usize,
+    unported: Unported<GeneratorClass>,
 }
 
 impl Generator {
@@ -127,6 +130,11 @@ impl Generator {
         let escape = dialect.tokenizer_config()?.string_escapes.first();
         let escaped_quote_end =
             format!("{}{}", escape.map_or("", String::as_str), dialect.quote_end);
+        // py: generators/bigquery.py::BigQueryGenerator.__init__
+        let escaped_identifier_end = match class.lineage().contains(&GeneratorClass::BigQuery) {
+            true => r"\`".to_owned(),
+            false => dialect.identifier_end.repeat(2),
+        };
         let mut hooks = GeneratorHooks::BASE;
         for class in class.lineage() {
             (crate::generators::port(*class).hooks)(&mut hooks);
@@ -141,13 +149,26 @@ impl Generator {
             ast,
             unsupported_messages: Vec::new(),
             escaped_quote_end,
+            escaped_identifier_end,
             next_name: 0,
             depth: 0,
+            unported: Unported::new(class.lineage(), GeneratorClass::overrides, is_ported),
         })
     }
 
     // py: generator.py::Generator.generate
     pub fn generate(&mut self, root: NodeId) -> Sql {
+        self.reach("generate");
+        let sql = self.generate_unchecked(root);
+        self.unported.finish("Generator", sql)
+    }
+
+    /// The base method `name` is running: see [`Unported`].
+    pub(crate) fn reach(&self, name: &str) {
+        self.unported.reach(name);
+    }
+
+    fn generate_unchecked(&mut self, root: NodeId) -> Sql {
         let copy = self.ast.copy(root);
         let expression = self.preprocess(copy)?;
         self.unsupported_messages.clear();
@@ -655,4 +676,15 @@ pub(crate) fn csv(parts: &[String], sep: &str) -> String {
         .map(String::as_str)
         .collect();
     parts.join(sep)
+}
+
+/// Whether the port of `class` has its own version of the method `name`.
+fn is_ported(class: GeneratorClass, name: &str) -> bool {
+    let port = crate::generators::port(class);
+    let answers = |(kind, owner): &(Kind, GeneratorClass)| {
+        *owner == class
+            && name.strip_suffix("_sql") == Some(kind.info().key)
+            && (port.method)(*kind).is_some()
+    };
+    port.ported.contains(&name) || class.methods().iter().any(answers)
 }

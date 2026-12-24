@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use ferrosql_conformance::{
-    Case, Error, Outcome, PORT_OPS, Report, Tally, load_passing, load_pinned, regressions,
+    Case, Error, Outcome, PORT_OPS, Report, Tally, load_passing, load_pinned, ranked, regressions,
     run_port, save_passing, score_with, updated,
 };
 
@@ -54,6 +54,7 @@ fn cli() -> Result<bool, Error> {
     let mut update = false;
     let mut dialect = None;
     let mut failures = 0;
+    let mut blocked = 30;
     let mut core = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -62,9 +63,10 @@ fn cli() -> Result<bool, Error> {
             "--core" => core = true,
             "--dialect" => dialect = args.next(),
             "--failures" => failures = args.next().and_then(|n| n.parse().ok()).unwrap_or(20),
+            "--blocked" => blocked = args.next().and_then(|n| n.parse().ok()).unwrap_or(blocked),
             other => {
                 return Err(Error::Usage(format!(
-                    "unknown argument `{other}`; usage: ferrosql-conformance [--core] [--update] [--dialect NAME [--failures N]]"
+                    "unknown argument `{other}`; usage: ferrosql-conformance [--core] [--update] [--blocked N] [--dialect NAME [--failures N]]"
                 )));
             }
         }
@@ -90,11 +92,12 @@ fn cli() -> Result<bool, Error> {
         if port {
             cases.retain(|case| PORT_OPS.contains(&case.op.as_str()));
         }
-        print_failures(&cases, failures, run);
+        print_failures(&cases, failures, blocked, run);
         return Ok(true);
     }
     let report = score_with(&cases, run);
     print_report(&report, cases.len());
+    print_blocked(&report.blocked, blocked);
 
     let passing_path = Path::new(CONFORMANCE).join(ratchet);
     let listed = load_passing(&passing_path)?;
@@ -121,26 +124,53 @@ fn cli() -> Result<bool, Error> {
     Ok(true)
 }
 
-fn print_failures(cases: &[Case], limit: usize, run: impl Fn(&Case) -> Outcome) {
+fn print_failures(cases: &[Case], limit: usize, blocked: usize, run: impl Fn(&Case) -> Outcome) {
     let mut passed = 0;
     let mut shown = 0;
+    let mut places = BTreeMap::new();
     for case in cases {
-        match run(case) {
-            Outcome::Pass => passed += 1,
-            Outcome::Fail(got) if shown < limit => {
-                shown += 1;
-                println!(
-                    "{} -> {}\n  in   {}\n  want {}\n  got  {got}",
-                    case.read.as_deref().unwrap_or(""),
-                    case.write.as_deref().unwrap_or(""),
-                    case.input,
-                    case.expect
-                );
+        let got = match run(case) {
+            Outcome::Pass => {
+                passed += 1;
+                continue;
             }
-            Outcome::Fail(_) | Outcome::NotImplemented => {}
+            Outcome::Fail(got) => got,
+            Outcome::NotPorted(place) => {
+                let got = format!("not ported: {place}");
+                *places.entry(place).or_default() += 1;
+                got
+            }
+            Outcome::NotImplemented => continue,
+        };
+        if shown < limit {
+            shown += 1;
+            println!(
+                "{}: {} -> {}\n  in   {}\n  want {}\n  got  {got}",
+                case.id,
+                case.read.as_deref().unwrap_or(""),
+                case.write.as_deref().unwrap_or(""),
+                case.input,
+                case.expect
+            );
         }
     }
     println!("{passed}/{} pass", cases.len());
+    print_blocked(&places, blocked);
+}
+
+/// The places the port lacks, by the number of cases which stopped there first.
+fn print_blocked(places: &BTreeMap<String, usize>, limit: usize) {
+    if places.is_empty() {
+        return;
+    }
+    let ranked = ranked(places);
+    println!(
+        "\nNot ported, by cases blocked ({} places; --blocked N shows more)",
+        ranked.len()
+    );
+    for (place, cases) in ranked.into_iter().take(limit) {
+        println!("  {cases:>6}  {place}");
+    }
 }
 
 fn print_report(report: &Report, total: usize) {

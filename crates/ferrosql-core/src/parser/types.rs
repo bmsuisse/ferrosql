@@ -43,6 +43,7 @@ impl Parser {
         allow_identifiers: bool,
         with_collation: bool,
     ) -> Res {
+        self.reach("_parse_types");
         self.nested(|parser| {
             parser.parse_data_type(check_func, schema, allow_identifiers, with_collation)
         })
@@ -442,6 +443,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_struct_types
     pub fn parse_struct_types_base(&mut self, type_required: bool) -> Res {
+        self.reach("_parse_struct_types");
         let index = self.index;
 
         let this = if self.has_curr()

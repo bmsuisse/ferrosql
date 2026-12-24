@@ -41,6 +41,7 @@ use crate::errors::{
 use crate::overrides::Overrides;
 use crate::parsers::{Key, ParseFn, Table};
 use crate::tokens::{Token, TokenType};
+use crate::unported::Unported;
 
 /// A parsing step: `None` is a Python method returning `None`.
 pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
@@ -111,6 +112,7 @@ pub struct Parser {
     depth: usize,
     /// Python's subclass or table edits.
     pub user: Option<Rc<dyn Overrides>>,
+    unported: Unported<ParserClass>,
 }
 
 fn sentinel() -> Token {
@@ -157,7 +159,15 @@ impl Parser {
             node_count: 0,
             sentinel: sentinel(),
             depth: 0,
+            unported: Unported::new(class.lineage(), ParserClass::overrides, |class, name| {
+                crate::parsers::port(class).ported.contains(&name)
+            }),
         })
+    }
+
+    /// The base method `name` is running: see [`Unported`].
+    pub(crate) fn reach(&self, name: &str) {
+        self.unported.reach(name);
     }
 
     pub fn token(&self, index: isize) -> &Token {
@@ -533,7 +543,7 @@ impl Parser {
         };
         match found {
             Some(parse) => Ok(Some(parse)),
-            None => Err(crate::parsers::not_ported(table, key)),
+            None => Err(crate::parsers::not_ported(table, key, entry)),
         }
     }
 
@@ -543,6 +553,7 @@ impl Parser {
         raw_tokens: Vec<Token>,
         sql: &str,
     ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+        self.reach("parse");
         self.run(Self::parse_statement, raw_tokens, sql)
     }
 
@@ -553,6 +564,7 @@ impl Parser {
         raw_tokens: Vec<Token>,
         sql: &str,
     ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+        self.reach("parse_into");
         let key = Key::Kind(kind);
         let entry = self.class.entry(|flags| flags.expression_parsers, &kind);
         let Some(parse) = self.parser_entry(entry, Table::Expression, key)? else {
@@ -598,6 +610,7 @@ impl Parser {
         parse_method: ParseFn,
         sep_first_statement: bool,
     ) -> Res<Vec<Option<NodeId>>> {
+        self.reach("_parse_batch_statements");
         let mut expressions = Vec::new();
         if sep_first_statement {
             self.match_(TokenType::BEGIN);
@@ -609,6 +622,7 @@ impl Parser {
                 return Ok(expressions);
             }
             if !expressions.is_empty() && !self.has_next() && self.match_(TokenType::END) {
+                self.reach("_parse_batch_end");
                 let end = self.ast.create(Kind::EndStatement, []);
                 expressions.push(Some(end));
                 continue;
@@ -666,7 +680,8 @@ impl Parser {
             }
         }
         self.chunks = chunks;
-        let statements = self.parse_batch_statements(parse_method, false)?;
+        let statements = self.parse_batch_statements(parse_method, false);
+        let statements = self.unported.finish("Parser", statements)?;
         Ok((self.ast, statements))
     }
 }

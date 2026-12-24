@@ -4,6 +4,7 @@ use super::ParserPort;
 use crate::parser::{Parser, ParserHooks, Res};
 
 pub const PORT: ParserPort = ParserPort {
+    ported: &["_parse_lambda_arg"],
     hooks,
     ..ParserPort::NONE
 };

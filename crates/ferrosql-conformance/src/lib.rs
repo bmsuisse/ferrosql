@@ -33,6 +33,8 @@ pub struct Case {
 pub enum Outcome {
     Pass,
     Fail(String),
+    /// The port stopped at this place of sqlglot, which it does not have yet. Counted as a fail.
+    NotPorted(String),
     /// The op is not wired to ferrosql yet. Counted as a fail.
     NotImplemented,
 }
@@ -287,6 +289,8 @@ pub struct Report {
     pub by_op: BTreeMap<String, Tally>,
     pub by_module: BTreeMap<String, Tally>,
     pub by_dialect: BTreeMap<String, Tally>,
+    /// For each place the port lacks, the cases that stopped there first.
+    pub blocked: BTreeMap<String, usize>,
 }
 
 /// Runs every case and tallies the outcomes by op, test module and dialect (the `read` dialect).
@@ -299,7 +303,11 @@ pub fn score(cases: &[Case]) -> Report {
 pub fn score_with(cases: &[Case], run: impl Fn(&Case) -> Outcome) -> Report {
     let mut report = Report::default();
     for case in cases {
-        let passed = run(case) == Outcome::Pass;
+        let outcome = run(case);
+        let passed = outcome == Outcome::Pass;
+        if let Outcome::NotPorted(place) = outcome {
+            *report.blocked.entry(place).or_default() += 1;
+        }
         report
             .by_op
             .entry(case.op.clone())
@@ -321,6 +329,13 @@ pub fn score_with(cases: &[Case], run: impl Fn(&Case) -> Outcome) -> Report {
         }
     }
     report
+}
+
+/// `blocked` with the most cases first, ties by name.
+pub fn ranked(blocked: &BTreeMap<String, usize>) -> Vec<(&str, usize)> {
+    let mut ranked: Vec<_> = blocked.iter().map(|(at, n)| (at.as_str(), *n)).collect();
+    ranked.sort_by_key(|&(_, cases)| std::cmp::Reverse(cases));
+    ranked
 }
 
 /// Reads `passing.txt` (one id per line). A missing file is an error: it would

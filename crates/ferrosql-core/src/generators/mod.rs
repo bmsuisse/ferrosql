@@ -8,6 +8,9 @@ use crate::generator::{GeneratorHooks, SqlFn};
 
 /// What the Rust file of one generator class provides.
 pub struct GeneratorPort {
+    /// The overridden methods, of those `GeneratorClass::overrides` lists, that the class has
+    /// besides the `<key>_sql` ones `method` answers for.
+    pub ported: &'static [&'static str],
     /// The overridden methods that are not reached through a node kind.
     pub hooks: fn(&mut GeneratorHooks),
     /// The `<key>_sql` methods the class defines.
@@ -18,6 +21,7 @@ pub struct GeneratorPort {
 
 impl GeneratorPort {
     pub const NONE: Self = Self {
+        ported: &[],
         hooks: |_| {},
         method: |_| None,
         transform: |_| None,

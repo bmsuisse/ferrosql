@@ -12,6 +12,7 @@ use crate::parsers::{
 use crate::tokens::{Token, TokenType};
 
 pub const PORT: ParserPort = ParserPort {
+    ported: &[],
     hooks: |_| {},
     parser,
     token,
@@ -205,6 +206,7 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
         },
         // py: parser.py::Parser._parse_hex_string
         TokenType::HEX_STRING => |p, token| {
+            p.reach("_parse_hex_string");
             let is_integer = p.dialect.hex_string_is_integer_type.then_some(true);
             let node = p.ast.create(
                 Kind::HexString,
@@ -623,6 +625,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_substring
     fn parse_substring(&mut self) -> Res {
+        self.reach("_parse_substring");
         let mut args = self.parse_csv(|parser| parser.parse_bitwise())?;
 
         let (mut start, mut length) = (None, None);

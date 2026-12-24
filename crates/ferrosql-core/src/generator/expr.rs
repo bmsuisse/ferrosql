@@ -25,6 +25,7 @@ fn prefixed(prefix: &str, sql: String) -> String {
 impl Generator {
     // py: generator.py::Generator.column_parts
     fn column_parts_base(&mut self, id: NodeId) -> Sql {
+        self.reach("column_parts");
         if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
             return self.sql_key(id, "this");
         }
@@ -53,6 +54,7 @@ impl Generator {
 
     // py: generator.py::Generator.identifier_sql
     pub fn identifier_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("identifier_sql");
         let name = self.ast.name(id);
         let lower = name.to_lowercase();
         let quoted = self.flag(id, "quoted");
@@ -64,7 +66,7 @@ impl Generator {
         for (char, escaped) in self.dialect.identifier_escaped_sequences {
             text = text.replace(char, escaped);
         }
-        text = text.replace(end, &end.repeat(2));
+        text = text.replace(end, &self.escaped_identifier_end);
         if quoted
             || self.dialect.can_quote(&self.ast, id, self.options.identify)
             || self.flags.reserved_keywords.contains(&lower.as_str())
@@ -114,6 +116,7 @@ impl Generator {
 
     // py: generator.py::Generator.star_sql
     pub fn star_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("star_sql");
         let mut sql = "*".to_owned();
         let ilike = self.sql_key(id, "ilike")?;
         if !ilike.is_empty() {
@@ -139,6 +142,7 @@ impl Generator {
 
     // py: generator.py::Generator.boolean_sql
     pub fn boolean_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("boolean_sql");
         let sql = if self.flag(id, "this") {
             "TRUE"
         } else {
@@ -154,6 +158,7 @@ impl Generator {
 
     // py: generator.py::Generator.placeholder_sql
     pub fn placeholder_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("placeholder_sql");
         Ok(match self.flag(id, "this") {
             true => format!(
                 "{}{}",
@@ -166,18 +171,21 @@ impl Generator {
 
     // py: generator.py::Generator.parameter_sql
     pub fn parameter_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("parameter_sql");
         let this = self.sql_key(id, "this")?;
         Ok(format!("{}{this}", self.flags.parameter_token))
     }
 
     // py: generator.py::Generator.dot_sql
     pub fn dot_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("dot_sql");
         let this = self.sql_key(id, "this")?;
         Ok(format!("{this}.{}", self.sql_key(id, "expression")?))
     }
 
     // py: generator.py::Generator.bracket_sql
     pub fn bracket_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("bracket_sql");
         // py: helper.py::apply_index_offset
         let items = self.ast.get(id, "expressions").items().to_vec();
         let offset = self.ast.get(id, "offset").as_int().unwrap_or(0);
@@ -217,6 +225,7 @@ impl Generator {
 
     // py: generator.py::Generator.in_sql
     pub fn in_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("in_sql");
         let is_global = if self.flag(id, "is_global") {
             " GLOBAL"
         } else {
@@ -225,6 +234,7 @@ impl Generator {
         let set = if self.flag(id, "query") {
             self.sql_key(id, "query")?
         } else if self.flag(id, "unnest") {
+            self.reach("in_unnest_op");
             format!("(SELECT {})", self.sql_key(id, "unnest")?)
         } else if self.flag(id, "field") {
             self.sql_key(id, "field")?
@@ -246,6 +256,7 @@ impl Generator {
 
     // py: generator.py::Generator.between_sql
     pub fn between_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("between_sql");
         let this = self.sql_key(id, "this")?;
         let low = self.sql_key(id, "low")?;
         let high = self.sql_key(id, "high")?;
@@ -289,6 +300,7 @@ impl Generator {
 
     // py: generator.py::Generator.escape_sql
     pub fn escape_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("escape_sql");
         if !self.flags.supports_like_quantifiers
             && let Some(this) = self.ast.child(id, "this")
             && self.ast.is_any(this, &[Kind::Like, Kind::ILike])
@@ -301,6 +313,7 @@ impl Generator {
 
     // py: generator.py::Generator.is_sql
     pub fn is_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("is_sql");
         let negate = self.flag(id, "negate");
         if !self.flags.is_bool_allowed
             && let Some(boolean) = self.ast.child(id, "expression")
@@ -418,6 +431,7 @@ impl Generator {
 
     // py: generator.py::Generator.not_sql
     pub fn not_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("not_sql");
         Ok(format!("NOT {}", self.sql_key(id, "this")?))
     }
 
@@ -444,6 +458,7 @@ impl Generator {
 
     // py: generator.py::Generator.aliases_sql
     pub fn aliases_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("aliases_sql");
         let this = self.sql_key(id, "this")?;
         let list = self.expressions(id, Expressions::flat("expressions"))?;
         Ok(format!("{this} AS ({list})"))
@@ -490,6 +505,7 @@ impl Generator {
 
     // py: generator.py::Generator.if_sql
     pub fn if_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("if_sql");
         let default = self.ast.get(id, "false").clone();
         let case = self
             .ast
@@ -499,6 +515,7 @@ impl Generator {
 
     // py: generator.py::Generator.interval_sql
     pub fn interval_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("interval_sql");
         let include_keyword = !self.flags.auto_refresh_bare_intervals
             || !self
                 .ast
@@ -554,6 +571,7 @@ impl Generator {
 
     // py: generator.py::Generator.cast_sql
     fn cast_sql_base(&mut self, id: NodeId, safe_prefix: Option<&str>) -> Sql {
+        self.reach("cast_sql");
         let format = prefixed(" FORMAT ", self.sql_key(id, "format")?);
         let to = prefixed(" ", self.sql_key(id, "to")?);
         let action = prefixed(" ", self.sql_key(id, "action")?);
@@ -574,6 +592,7 @@ impl Generator {
 
     // py: generator.py::Generator.trycast_sql
     pub fn trycast_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("trycast_sql");
         self.cast_sql(id, Some("TRY_"))
     }
 
@@ -625,6 +644,7 @@ impl Generator {
 
     // py: generator.py::Generator.concat_sql
     pub fn concat_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("concat_sql");
         if self.dialect.concat_coalesce && !self.flag(id, "coalesce") {
             return Err(not_ported("dialects/dialect.py::concat_to_dpipe_sql"));
         }
@@ -643,6 +663,7 @@ impl Generator {
 
     // py: generator.py::Generator.trim_sql
     pub fn trim_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("trim_sql");
         let name = match self.sql_key(id, "position")?.as_str() {
             "LEADING" => "LTRIM",
             "TRAILING" => "RTRIM",
@@ -654,6 +675,7 @@ impl Generator {
 
     // py: generator.py::Generator.extract_sql
     pub fn extract_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("extract_sql");
         let part = self.extract_date_part(id)?;
         let this = match self.flags.extract_allows_quotes {
             true => self.sql(part)?,
@@ -698,6 +720,7 @@ impl Generator {
 
     // py: generator.py::Generator.window_sql
     pub fn window_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("window_sql");
         let function = self.ast.child(id, "this");
         if let Some(function) = function
             && self.ast.is(function, Kind::Variance)
@@ -771,6 +794,7 @@ impl Generator {
 
     // py: generator.py::Generator.windowspec_sql
     pub fn windowspec_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("windowspec_sql");
         let kind = self.sql_key(id, "kind")?;
         let start = [self.sql_key(id, "start")?, self.sql_key(id, "start_side")?];
         let start = csv(&start, " ");
@@ -794,6 +818,7 @@ impl Generator {
 
     // py: generator.py::Generator.filter_sql
     pub fn filter_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("filter_sql");
         let this = self.sql_key(id, "this")?;
         let condition = self.sql_key(id, "expression")?;
         Ok(format!(
@@ -804,6 +829,7 @@ impl Generator {
 
     // py: generator.py::Generator.withingroup_sql
     pub fn withingroup_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("withingroup_sql");
         let this = self.sql_key(id, "this")?;
         let order = self.sql_key(id, "expression")?;
         let mut chars = order.chars();
@@ -813,6 +839,7 @@ impl Generator {
 
     // py: generator.py::Generator.exists_sql
     pub fn exists_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("exists_sql");
         if !self.flag(id, "expression") {
             return Ok(format!("EXISTS{}", self.wrap(id)?));
         }
@@ -839,6 +866,7 @@ impl Generator {
 
     // py: generator.py::Generator.lambda_sql
     pub fn lambda_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("lambda_sql");
         let mut args = self.expressions(id, Expressions::flat("expressions"))?;
         if args.contains(',') {
             args = format!("({args})");
@@ -848,6 +876,7 @@ impl Generator {
 
     // py: generator.py::Generator.mod_sql
     pub fn mod_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("mod_sql");
         self.nullif_zero_divisor(id);
         let this = self.sql_key(id, "this")?;
         let expression = self.sql_key(id, "expression")?;
@@ -908,6 +937,7 @@ impl Generator {
 
     // py: generator.py::Generator.dpipe_sql
     pub fn dpipe_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("dpipe_sql");
         if self.dialect.strict_string_concat && self.flag(id, "safe") {
             return Err(not_ported("generator.py::Generator.dpipe_sql as CONCAT"));
         }
@@ -924,6 +954,7 @@ impl Generator {
 
     // py: generator.py::Generator.collate_sql
     pub fn collate_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("collate_sql");
         match self.flags.collate_is_func {
             true => self.function_fallback_sql(id),
             false => self.binary(id, "COLLATE"),
@@ -932,12 +963,14 @@ impl Generator {
 
     // py: generator.py::Generator.attimezone_sql
     pub fn attimezone_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("attimezone_sql");
         let this = self.sql_key(id, "this")?;
         Ok(format!("{this} AT TIME ZONE {}", self.sql_key(id, "zone")?))
     }
 
     // py: generator.py::Generator.currentdate_sql
     pub fn currentdate_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("currentdate_sql");
         let zone = self.sql_key(id, "this")?;
         Ok(match zone.is_empty() {
             true => "CURRENT_DATE".to_owned(),
@@ -974,6 +1007,7 @@ impl Generator {
 
     // py: generator.py::Generator.hexstring_sql
     pub fn hexstring_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("hexstring_sql");
         if self.flag(id, "is_character") {
             self.unsupported("Hexadecimal character literals are only supported in Teradata")?;
             let this = self.ast.this(id).as_str().unwrap_or("").replace('\'', "''");

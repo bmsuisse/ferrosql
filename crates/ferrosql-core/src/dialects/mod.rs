@@ -329,6 +329,19 @@ impl Dialect {
         if ast.get(identifier, "quoted").truthy() {
             return true;
         }
+        let parent = ast[identifier].parent;
+        let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
+        // py: dialects/oracle.py::Oracle.can_quote
+        if self.data.name == "oracle" && parent_is(Kind::Pseudocolumn) {
+            return false;
+        }
+        // py: dialects/snowflake.py::Snowflake.can_quote
+        if self.data.name == "snowflake"
+            && parent_is(Kind::Table)
+            && ast.name(identifier).to_lowercase() == "dual"
+        {
+            return false;
+        }
         if identify == Identify::Never {
             return false;
         }

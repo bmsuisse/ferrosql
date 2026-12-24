@@ -39,6 +39,7 @@ pub fn run(case: &Case) -> Outcome {
     });
     match got {
         Ok(Ok(got)) => compare(&got, &case.expect),
+        Ok(Err(SqlglotError::NotPorted(place))) => Outcome::NotPorted(place),
         Ok(Err(error)) => Outcome::Fail(format!("error: {error}")),
         Err(_) => Outcome::Fail("panic".to_owned()),
     }

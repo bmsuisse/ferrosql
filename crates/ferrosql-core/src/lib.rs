@@ -19,6 +19,7 @@ pub mod time;
 pub mod tokenizer_core;
 pub mod tokens;
 pub mod trie;
+mod unported;
 
 /// The Python code at `place` has no port yet.
 fn not_ported(place: &str) -> errors::SqlglotError {

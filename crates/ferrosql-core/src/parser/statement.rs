@@ -67,6 +67,7 @@ impl Default for SelectArgs {
 impl Parser {
     // py: parser.py::Parser._parse_statement
     pub fn parse_statement_base(&mut self) -> Res {
+        self.reach("_parse_statement");
         if !self.has_curr() {
             return Ok(None);
         }
@@ -127,11 +128,13 @@ impl Parser {
 
     // py: parser.py::Parser._parse_projections
     pub fn parse_projections_base(&mut self) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> {
+        self.reach("_parse_projections");
         Ok((self.parse_expressions()?, None))
     }
 
     // py: parser.py::Parser._parse_wrapped_select
     pub fn parse_wrapped_select_base(&mut self, table: bool) -> Res {
+        self.reach("_parse_wrapped_select");
         if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
             return Err(crate::not_ported(
                 "parser.py::Parser._parse_simplified_pivot",
@@ -524,6 +527,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_cte
     pub fn parse_cte_base(&mut self) -> Res {
+        self.reach("_parse_cte");
         let index = self.index;
         let flags = self.flags;
         let alias = self.parse_table_alias(Some(flags.id_var_tokens))?;
@@ -596,6 +600,7 @@ impl Parser {
         &mut self,
         alias_tokens: Option<crate::dialects::TokenSet>,
     ) -> Res {
+        self.reach("_parse_table_alias");
         // In some dialects, LIMIT and OFFSET can act as both identifiers and keywords (clauses)
         // so this section tries to parse the clause version and if it fails, it treats the token
         // as an identifier (alias)

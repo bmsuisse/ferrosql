@@ -24,7 +24,7 @@ Follow [Beautiful Rust](https://www.beautifulrust.dev/) and
 | `super().method()` | call the `*_base` function (or the base class's function) |
 | Python subclasses made by users | `overrides::Overrides`, held by `Dialect::user` |
 
-`dialects/data.rs` is generated: `python3 -I tools/gen_dialects.py SQLGLOT_CHECKOUT`. Never edit
+`dialects/data.rs` is generated: `PYTHONHASHSEED=0 python3 tools/gen_dialects.py SQLGLOT_CHECKOUT`. Never edit
 it. Tokenizer settings come from `tools/gen_tokenizers.py` the same way.
 
 `Entry` is what a table value is: `Null`, `FromArgList(kind)`, `Rename(name)`, `BinaryRange`,
@@ -88,10 +88,16 @@ fn method(kind: Kind) -> Option<SqlFn> {
 }
 ```
 
-**A class whose methods are not ported yet silently behaves like its base class.** Only table
-values raise `NotPorted`; an overridden method does not. Port a class completely (compare its
-`def`s with your file) before calling it done, and only then add it to `DIALECTS` in
-`crates/ferrosql-core-python/tests/test_core.py`.
+**A method the class overrides and its port lacks fails the call.** `dialects/data.rs` lists each
+class's overrides; reaching the base method of one gives `not ported: PostgresParser._parse_x`, not
+the base class's answer. A port says what it has: `<key>_sql` methods through `method`, every other
+override by name in `ported` (with its function in `hooks`). Port a class completely before adding it
+to `DIALECTS` in `crates/ferrosql-core-python/tests/test_core.py`.
+
+The guard is `self.reach("name")`, the first line of the base function. A new base function, or base
+behaviour written inline in its caller, needs one if any dialect overrides it.
+
+The scorer ranks what is missing by the cases that stopped there first (`--blocked N` for more).
 
 ## Python overrides
 
@@ -191,8 +197,8 @@ lines so that they merge.
 
 ## Known differences from sqlglot
 
-- Unported code raises `NotPorted` (`NotImplementedError` in Python), except overridden dialect
-  methods, which fall back to the base class silently (see above).
+- Unported code raises `NotPorted` (`NotImplementedError` in Python), overridden dialect methods
+  included (see above).
 - No log messages: `unsupported_level=WARN`, `error_level=WARN` and command fallbacks are silent.
 - Recursion limits: parsing stops at 200 nested levels, generating at 2000, both with an error;
   Python's limit is its recursion limit.

@@ -134,7 +134,7 @@ impl Parser {
         };
         match found {
             Some(parse) => parse(self),
-            None => Err(crate::parsers::not_ported(Table::QueryModifier, key)),
+            None => Err(crate::parsers::not_ported(Table::QueryModifier, key, entry)),
         }
     }
 
@@ -148,6 +148,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_into
     pub fn parse_into_clause(&mut self) -> Res {
+        self.reach("_parse_into");
         if !self.match_(TokenType::INTO) {
             return Ok(None);
         }
@@ -176,6 +177,7 @@ impl Parser {
         skip_from_token: bool,
         consume_pipe: bool,
     ) -> Res {
+        self.reach("_parse_from");
         if !skip_from_token && !self.match_(TokenType::FROM) {
             return Ok(None);
         }
@@ -191,6 +193,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_lateral
     pub fn parse_lateral(&mut self) -> Res {
+        self.reach("_parse_lateral");
         let cross_apply = if self.match_pair(TokenType::CROSS, TokenType::APPLY) {
             Some(true)
         } else if self.match_pair(TokenType::OUTER, TokenType::APPLY) {
@@ -288,6 +291,7 @@ impl Parser {
         Option<crate::tokens::Token>,
         Option<crate::tokens::Token>,
     ) {
+        self.reach("_parse_join_parts");
         let flags = self.flags;
         let mut part = |types| self.match_set(types).then(|| self.prev().clone());
         (
@@ -317,6 +321,7 @@ impl Parser {
         parse_bracket: bool,
         alias_tokens: Option<TokenSet>,
     ) -> Res {
+        self.reach("_parse_join");
         let flags = self.flags;
         if self.match_(TokenType::COMMA) {
             let table = self.try_parse(false, Option::is_some, |parser| {
@@ -557,6 +562,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_table_hints
     pub fn parse_table_hints(&mut self) -> Res<Option<Vec<NodeId>>> {
+        self.reach("_parse_table_hints");
         let mut hints = Vec::new();
         if self.match_pair(TokenType::WITH, TokenType::L_PAREN) {
             let expressions = self.parse_csv(|parser| {
@@ -591,6 +597,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_table_part
     pub fn parse_table_part_base(&mut self, schema: bool) -> Res {
+        self.reach("_parse_table_part");
         let mut part = None;
         if !schema {
             part = self.parse_function(false, false, false)?;
@@ -708,6 +715,7 @@ impl Parser {
         is_db_reference: bool,
         wildcard: bool,
     ) -> Res {
+        self.reach("_parse_table_parts");
         let mut catalog = Value::None;
         let mut db = Value::None;
         let mut table = Value::from(self.parse_table_part(schema)?);
@@ -813,6 +821,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_table
     pub fn parse_table_base(&mut self, args: TableArgs) -> Res {
+        self.reach("_parse_table");
         let TableArgs {
             schema,
             joins,
@@ -1089,6 +1098,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_partition
     pub fn parse_partition(&mut self) -> Res {
+        self.reach("_parse_partition");
         let flags = self.flags;
         if !self.match_texts(flags.partition_keywords) {
             return Ok(None);
@@ -1148,6 +1158,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_unnest
     pub fn parse_unnest_base(&mut self, with_alias: bool) -> Res {
+        self.reach("_parse_unnest");
         if !self.peek_pair(TokenType::UNNEST, TokenType::L_PAREN) {
             return Ok(None);
         }
@@ -1232,6 +1243,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_value
     pub fn parse_value(&mut self, _values: bool) -> Res {
+        self.reach("_parse_value");
         if self.match_(TokenType::L_PAREN) {
             let expressions = self.parse_csv(|parser| {
                 if parser.dialect.supports_values_default && parser.match_(TokenType::DEFAULT) {
@@ -1255,6 +1267,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_table_sample
     pub fn parse_table_sample(&mut self, as_modifier: bool) -> Res {
+        self.reach("_parse_table_sample");
         if !self.match_(TokenType::TABLE_SAMPLE)
             && !(as_modifier && self.match_text_seq(&["USING", "SAMPLE"]))
         {
@@ -1572,6 +1585,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_ordered
     pub fn parse_ordered_base(&mut self) -> Res {
+        self.reach("_parse_ordered");
         let Some(this) = self.parse_disjunction()? else {
             return Ok(None);
         };
@@ -1669,6 +1683,7 @@ impl Parser {
         top: bool,
         skip_limit_token: bool,
     ) -> Res {
+        self.reach("_parse_limit");
         if skip_limit_token
             || self.match_(if top {
                 TokenType::TOP

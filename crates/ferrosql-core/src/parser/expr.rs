@@ -134,6 +134,7 @@ fn number_text(text: &str, negative: bool) -> Option<String> {
 impl Parser {
     // py: parser.py::Parser._parse_expression
     pub fn parse_expression_base(&mut self) -> Res {
+        self.reach("_parse_expression");
         let this = self.parse_assignment()?;
         self.parse_alias(this, false)
     }
@@ -145,6 +146,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_alias
     pub fn parse_alias_base(&mut self, this: Option<NodeId>, explicit: bool) -> Res {
+        self.reach("_parse_alias");
         // In some dialects, LIMIT and OFFSET can act as both identifiers and keywords (clauses)
         if self.can_parse_limit_or_offset()? {
             return Ok(this);
@@ -215,6 +217,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_assignment
     pub fn parse_assignment_base(&mut self) -> Res {
+        self.reach("_parse_assignment");
         let mut this = self.parse_disjunction()?;
         let flags = self.flags;
         if this.is_none() && token_get(flags.assignment, self.next_type()).is_some() {
@@ -259,6 +262,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_conjunction
     pub fn parse_conjunction_base(&mut self) -> Res {
+        self.reach("_parse_conjunction");
         let mut this = self.parse_equality(true)?;
         let flags = self.flags;
         while let Some(kind) = token_get(flags.conjunction, self.curr_type()) {
@@ -272,6 +276,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_equality
     pub fn parse_equality_base(&mut self, parse_is: bool) -> Res {
+        self.reach("_parse_equality");
         let mut this = self.parse_comparison(None)?;
         let flags = self.flags;
         loop {
@@ -398,6 +403,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_range
     pub fn parse_range_base(&mut self, this: Option<NodeId>, parse_is: bool) -> Res {
+        self.reach("_parse_range");
         let mut this = match this {
             Some(this) => Some(this),
             None => self.parse_bitwise()?,
@@ -474,11 +480,13 @@ impl Parser {
                 None => Err(crate::parsers::not_ported(
                     Table::Range,
                     Key::Token(token_type),
+                    entry,
                 )),
             },
             _ => Err(crate::parsers::not_ported(
                 Table::Range,
                 Key::Token(token_type),
+                entry,
             )),
         }
     }
@@ -496,6 +504,7 @@ impl Parser {
 
     // py: parser.py::Parser._negate_range
     fn negate_range(&mut self, this: Option<NodeId>) -> Res {
+        self.reach("_negate_range");
         let Some(node) = this else {
             return Ok(this);
         };
@@ -515,6 +524,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_is
     pub fn parse_is(&mut self, this: Option<NodeId>) -> Res {
+        self.reach("_parse_is");
         let index = self.index - 1;
         let negate = self.match_(TokenType::NOT);
 
@@ -574,6 +584,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_is_rhs
     fn parse_is_rhs(&mut self, distinct: bool) -> Res {
+        self.reach("_parse_is_rhs");
         if distinct {
             return match self.flags.is_predicate_precedence {
                 IsPredicatePrecedence::Low => self.parse_equality(false),
@@ -590,6 +601,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_in
     pub fn parse_in(&mut self, this: Option<NodeId>, alias: bool) -> Res {
+        self.reach("_parse_in");
         let result;
         if let Some(unnest) = self.parse_unnest(false)? {
             result =
@@ -667,6 +679,7 @@ impl Parser {
             self.match_text_seq(&["ASYMMETRIC"]).then_some(false)
         };
 
+        self.reach("_parse_range_rhs");
         let low = self.parse_bitwise()?;
         self.match_(TokenType::AND);
         let high = self.parse_bitwise()?;
@@ -697,6 +710,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_interval_span
     pub fn parse_interval_span(&mut self, this: NodeId, parse_function_unit: bool) -> Res {
+        self.reach("_parse_interval_span");
         let mut this = this;
         let mut omitted = false;
         let mut fraction_in_string = false;
@@ -793,6 +807,7 @@ impl Parser {
         require_interval: bool,
         parse_function_unit: bool,
     ) -> Res {
+        self.reach("_parse_interval");
         let index = self.index;
 
         if !self.match_(TokenType::INTERVAL) && require_interval {
@@ -849,6 +864,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_bitwise
     pub fn parse_bitwise_base(&mut self) -> Res {
+        self.reach("_parse_bitwise");
         let mut this = self.parse_term(true)?;
         loop {
             let token_type = self.curr_type();
@@ -937,6 +953,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_factor_operand
     fn parse_factor_operand(&mut self) -> Res {
+        self.reach("_parse_factor_operand");
         match self.flags.exponent.is_empty() {
             true => self.parse_unary(),
             false => self.parse_exponent(),
@@ -1020,6 +1037,7 @@ impl Parser {
 
     // py: parser.py::Parser._parse_type
     pub fn parse_type_base(&mut self, parse_interval: bool, fallback_to_identifier: bool) -> Res {
+        self.reach("_parse_type");
         if !fallback_to_identifier && let Some(atom) = self.parse_atom()? {
             return Ok(Some(atom));
         }
