@@ -1,5 +1,4 @@
-//! Port of `sqlglot/generators/spark2.py`. The base generator lacks `struct_sql` and
-//! `format_sql`, so their overrides are not here.
+//! Port of `sqlglot/generators/spark2.py`.
 
 use super::GeneratorPort;
 use super::hive::{self, func_of, value};
@@ -284,6 +283,9 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::AlterColumn => altercolumn_sql,
         Kind::RenameColumn => Generator::renamecolumn_sql,
         Kind::Bracket => bracket_sql,
+        // `Generator.struct_sql`, past Hive's override
+        Kind::Struct => Generator::struct_sql,
+        Kind::Format => format_sql,
         _ => return None,
     })
 }
@@ -399,4 +401,14 @@ pub(super) fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
         return helpers::bracket_to_element_at_sql(g, id);
     }
     g.bracket_sql(id)
+}
+
+// py: generators/spark2.py::Spark2Generator.format_sql
+fn format_sql(g: &mut Generator, id: NodeId) -> Sql {
+    if g.flag(id, "is_fmt") {
+        return g.format_sql(id);
+    }
+    let mut args = vec![value(g, id, "this")];
+    args.extend_from_slice(g.ast.expressions(id));
+    g.func("FORMAT_STRING", &args)
 }

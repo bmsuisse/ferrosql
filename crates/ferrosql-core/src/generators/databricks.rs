@@ -1,5 +1,4 @@
-//! Port of `sqlglot/generators/databricks.py`. The base generator lacks `optimize_sql` and a
-//! `Generator` method for JSON paths, so `jsonpath_sql` is not here.
+//! Port of `sqlglot/generators/databricks.py`.
 
 use super::GeneratorPort;
 use super::hive::{self, func_of, value};
@@ -91,6 +90,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         }
         Kind::Uniform => uniform_sql,
         Kind::ClusterProperty => clusterproperty_sql,
+        Kind::JSONPath => jsonpath_sql,
         _ => return None,
     })
 }
@@ -336,4 +336,20 @@ fn clusterproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
         this = format!("({columns})");
     }
     Ok(format!("CLUSTER BY {this}"))
+}
+
+// py: generators/databricks.py::DatabricksGenerator.jsonpath_sql
+fn jsonpath_sql(g: &mut Generator, id: NodeId) -> Sql {
+    let path = g.jsonpath_entry(id)?;
+    let scalar = g.ast[id]
+        .parent
+        .is_some_and(|parent| g.ast.is(parent, Kind::JSONExtractScalar));
+    if !scalar {
+        return Ok(path);
+    }
+    let path = g.escape_str(&path, true);
+    Ok(format!(
+        "{}{path}{}",
+        g.dialect.quote_start, g.dialect.quote_end
+    ))
 }

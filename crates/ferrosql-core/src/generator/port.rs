@@ -194,6 +194,11 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Anonymous => Generator::anonymous_sql,
         Kind::Any => Generator::any_sql,
         Kind::AtTimeZone => Generator::attimezone_sql,
+        Kind::ArrayInsert
+        | Kind::MultitableInserts
+        | Kind::Optimize
+        | Kind::QueryTransform
+        | Kind::UnixSeconds => return super::hive_base::method(kind),
         Kind::Between => Generator::between_sql,
         Kind::BitString => Generator::bitstring_sql,
         Kind::Boolean => Generator::boolean_sql,

@@ -675,10 +675,18 @@ impl Generator {
     // py: generator.py::Generator.distinct_sql
     pub fn distinct_sql(&mut self, id: NodeId) -> Sql {
         let this = self.expressions(id, Expressions::flat("expressions"))?;
+        let mut this = this;
         if !self.flags.multi_arg_distinct && self.ast.expressions(id).len() > 1 {
-            return Err(not_ported(
-                "generator.py::Generator.distinct_sql with several arguments",
-            ));
+            let items = self.nodes(id, "expressions");
+            let case = self.ast.case(None, false);
+            for &item in &items {
+                let condition = self.ast.is_(item, &Convert::Null);
+                let null = self.ast.create(Kind::Null, []);
+                self.ast.when(case, condition, null, false);
+            }
+            let tuple = self.ast.array(Kind::Tuple, &items, true);
+            self.ast.else_(case, tuple, false);
+            this = self.sql(case)?;
         }
         let this = prefixed(" ", this);
         let on = prefixed(" ON ", self.sql_key(id, "on")?);
@@ -1443,7 +1451,7 @@ impl Generator {
         self.sql(cast)
     }
 
-    fn required(&self, node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
+    pub(super) fn required(&self, node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
         node.ok_or_else(|| SqlglotError::Value("missing required argument".to_owned()))
     }
 
