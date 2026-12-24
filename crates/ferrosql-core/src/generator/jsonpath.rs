@@ -96,7 +96,10 @@ impl Generator {
         self.reach("jsonpath_sql");
         let mut path = String::new();
         for part in self.ast.expressions(id).to_vec() {
-            path.push_str(&self.json_path_value(&part)?);
+            path.push_str(&match part {
+                Value::Node(id) => self.sql(id)?,
+                value => self.json_path_value(&value)?,
+            });
         }
         let path = path.trim_start_matches('.');
         if !self.flags.quote_json_path {
@@ -141,6 +144,17 @@ impl Generator {
     pub(crate) fn jsonpathsubscript_sql_base(&mut self, this: Value) -> Sql {
         self.reach("_jsonpathsubscript_sql");
         Ok(bracketed(&self.json_path_value(&this)?))
+    }
+
+    /// `sql(part)`: a part the generator has no transform for is an error here, while
+    /// `json_path_part` only reports it.
+    pub(crate) fn json_path_dispatch(&mut self, id: NodeId) -> Sql {
+        let kind = self.ast[id].kind;
+        if !self.flags.supported_json_path_parts.contains(&kind) {
+            let message = format!("Unsupported expression type {}", kind.info().name);
+            return Err(crate::errors::SqlglotError::Value(message));
+        }
+        self.json_path_part_sql(id)
     }
 
     pub fn json_path_part_sql(&mut self, id: NodeId) -> Sql {
