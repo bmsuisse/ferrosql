@@ -2,6 +2,7 @@
 
 use super::{Convert, ExprError, Name, invalid};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::dialects::helpers::TEXT_TYPES;
 use crate::dialects::{Dialect, Entry, is_safe_identifier};
 use crate::errors::SqlglotError;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
@@ -620,19 +621,9 @@ impl Ast {
 
     // py: expressions/builders.py::unwrap_text_casts
     pub fn unwrap_text_casts(&self, expression: NodeId) -> NodeId {
-        const TEXT_TYPES: [DType; 8] = [
-            DType::CHAR,
-            DType::NCHAR,
-            DType::NVARCHAR,
-            DType::TEXT,
-            DType::TINYTEXT,
-            DType::MEDIUMTEXT,
-            DType::LONGTEXT,
-            DType::VARCHAR,
-        ];
         let mut expression = self.unnest(expression);
         while self.is(expression, Kind::Cast)
-            && self.is_type(expression, &TEXT_TYPES)
+            && self.is_type(expression, TEXT_TYPES)
             && let Some(this) = self.child(expression, "this")
         {
             expression = self.unnest(this);
