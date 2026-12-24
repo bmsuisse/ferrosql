@@ -1,0 +1,457 @@
+//! Port of `sqlglot/optimizer/pushdown_predicates.py`.
+
+use std::collections::HashMap;
+
+use super::helpers::projection_has_aggregate;
+use super::normalize::normalized;
+use super::scope::{Dict, Scopes, Source, build_scope, expr_error, walk_in_scope};
+use super::simplify::simplify;
+use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::Dialect;
+use crate::dialects::GeneratorClass;
+use crate::errors::SqlglotError;
+
+type Res<T> = Result<T, SqlglotError>;
+type Sources = Dict<(NodeId, Source)>;
+
+/// What the pushdown reads beside the tree.
+struct Context<'a> {
+    scopes: &'a Scopes,
+    ref_count: HashMap<Source, usize>,
+    dialect: &'a Dialect,
+}
+
+/// Moves predicates into the FROM and JOIN clauses they filter.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::pushdown_predicates::pushdown_predicates;
+///
+/// let dialect = Dialect::get_or_raise("")?;
+/// let sql = "SELECT y.a AS a FROM (SELECT x.a AS a FROM x AS x) AS y WHERE y.a = 1";
+/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
+/// let root = pushdown_predicates(&mut ast, root, &dialect)?;
+/// let sql = dialect.generate(&mut ast, root, Default::default())?;
+/// assert_eq!(sql, "SELECT y.a AS a FROM (SELECT x.a AS a FROM x AS x WHERE x.a = 1) AS y WHERE TRUE");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+// py: optimizer/pushdown_predicates.py::pushdown_predicates
+pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Res<NodeId> {
+    let Some((mut scopes, root)) = build_scope(ast, expression)? else {
+        return Ok(expression);
+    };
+    // Athena, Presto and Trino don't support inner joins whose right side is an UNNEST
+    let lineage = dialect.data.generator.lineage();
+    let unnest_requires_cross_join = lineage.contains(&GeneratorClass::Presto);
+    let ref_count = scopes.ref_count(ast, root)?;
+    for scope in scopes.traverse(root).into_iter().rev() {
+        let select = scopes[scope].expression;
+        let where_ = ast.child(select, "where");
+        let joins = nodes(ast, select, "joins");
+        // Filtering join inputs can change which rows these joins pair or select.
+        let pairing = walk_in_scope(ast, select).into_iter().any(|join| {
+            ast.is(join, Kind::Join)
+                && (["ASOF", "POSITIONAL"].contains(&ast.join_method(join).as_str())
+                    || ["ASOF", "ANY", "PASTE"]
+                        .contains(&ast.text(join, "kind").to_uppercase().as_str())
+                    || ast.get(join, "nearest").truthy())
+        });
+        if pairing {
+            continue;
+        }
+        if let Some(where_) = where_ {
+            let selected = scopes.selected_sources(ast, scope)?;
+            let mut positions: HashMap<String, isize> = HashMap::new();
+            // A RIGHT or FULL join can supply unmatched rows for everything to its left.
+            let last_null_extending = joins
+                .iter()
+                .rposition(|&join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()))
+                .map_or(-1, |at| at as isize);
+            let mut allowed = true;
+            let mut reachable = Sources::default();
+            for (name, (node, source)) in &selected.0 {
+                let Some(parent) = ast.find_ancestor(*node, &[Kind::Join, Kind::From]) else {
+                    continue;
+                };
+                let direct = ast[parent].parent == Some(select);
+                let position = if ast.is(parent, Kind::Join) {
+                    if ast.is(*node, Kind::Unnest) && unnest_requires_cross_join {
+                        allowed = false;
+                        break;
+                    }
+                    ast[parent].index.filter(|_| direct).map(|at| at as isize)
+                } else {
+                    direct.then_some(-1)
+                };
+                // Only direct joins have a position in this select.
+                let Some(position) = position else {
+                    continue;
+                };
+                positions.insert(name.clone(), position);
+                if position >= last_null_extending
+                    && !has_nested_right_or_full_join(ast, ast.child(parent, "this"))
+                {
+                    reachable.set(name, (*node, *source));
+                }
+            }
+            if allowed {
+                let context = Context {
+                    scopes: &scopes,
+                    ref_count: ref_count.clone(),
+                    dialect,
+                };
+                let condition = ast.child(where_, "this");
+                pushdown(ast, &context, condition, &reachable, Some(&positions))?;
+            }
+        }
+        // Joins only push down into themselves
+        for join in joins {
+            let name = ast.alias_or_name(join).to_owned();
+            if ["RIGHT", "FULL"].contains(&ast.side(join).as_str()) {
+                continue;
+            }
+            let selected = scopes.selected_sources(ast, scope)?;
+            let Some(&entry) = selected.get(&name) else {
+                continue;
+            };
+            let mut sources = Sources::default();
+            sources.set(&name, entry);
+            let context = Context {
+                scopes: &scopes,
+                ref_count: ref_count.clone(),
+                dialect,
+            };
+            let on = ast.child(join, "on");
+            pushdown(ast, &context, on, &sources, None)?;
+        }
+    }
+    Ok(expression)
+}
+
+fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
+    let items = ast.get(id, key).items();
+    items.iter().filter_map(Value::as_node).collect()
+}
+
+// py: optimizer/pushdown_predicates.py::_has_nested_right_or_full_join
+fn has_nested_right_or_full_join(ast: &Ast, mut source: Option<NodeId>) -> bool {
+    // Parenthesized joins attach to the leftmost table or a wrapper, not the outer SELECT.
+    while let Some(node) =
+        source.filter(|node| ast.is_any(*node, &[Kind::Subquery, Kind::Table, Kind::Final]))
+    {
+        let nested = nodes(ast, node, "joins")
+            .into_iter()
+            .any(|join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()));
+        if nested {
+            return true;
+        }
+        source = ast.child(node, "this");
+    }
+    false
+}
+
+// py: optimizer/pushdown_predicates.py::pushdown
+fn pushdown(
+    ast: &mut Ast,
+    context: &Context<'_>,
+    condition: Option<NodeId>,
+    sources: &Sources,
+    positions: Option<&HashMap<String, isize>>,
+) -> Res<()> {
+    let Some(condition) = condition else {
+        return Ok(());
+    };
+    let simple = simplify(ast, condition, false, false, context.dialect)?;
+    ast.replace(condition, simple);
+    let cnf_like = normalized(ast, simple, false) || !normalized(ast, simple, true);
+    let connector = if cnf_like { Kind::And } else { Kind::Or };
+    let predicates: Vec<NodeId> = match ast.is(simple, connector) {
+        true => ast.flatten(simple, true).collect(),
+        false => vec![simple],
+    };
+    match cnf_like {
+        true => pushdown_cnf(ast, context, &predicates, sources, positions),
+        false => pushdown_dnf(ast, context, &predicates, sources, positions),
+    }
+}
+
+/// Whether every table other than `name` which `predicate` reads precedes `name`.
+fn precedes(
+    ast: &Ast,
+    predicate: NodeId,
+    name: &str,
+    positions: &HashMap<String, isize>,
+) -> Res<bool> {
+    let this = positions
+        .get(name)
+        .ok_or_else(|| SqlglotError::Value(format!("'{name}'")))?;
+    Ok(ast
+        .column_table_names(predicate, name)
+        .iter()
+        .all(|table| positions.get(*table).is_some_and(|at| at < this)))
+}
+
+fn truth(ast: &mut Ast) -> NodeId {
+    ast.create(Kind::Boolean, [("this", true.into())])
+}
+
+/// `replace_aliases` of `predicate`, then `having` or `where` of `select`.
+fn filter(ast: &mut Ast, select: NodeId, predicate: NodeId) -> Res<()> {
+    let inner = replace_aliases(ast, select, predicate)?;
+    if is_scalar_aggregate(ast, select)? {
+        ast.having(select, &[inner], true, false)?;
+    } else {
+        ast.where_(select, &[inner], true, false)?;
+    }
+    Ok(())
+}
+
+/// Predicates in CNF like form can each be replaced in the parent.
+// py: optimizer/pushdown_predicates.py::pushdown_cnf
+fn pushdown_cnf(
+    ast: &mut Ast,
+    context: &Context<'_>,
+    predicates: &[NodeId],
+    sources: &Sources,
+    positions: Option<&HashMap<String, isize>>,
+) -> Res<()> {
+    for &predicate in predicates {
+        for (name, node) in nodes_for_predicate(ast, context, predicate, sources)? {
+            if ast.is(node, Kind::Join)
+                && let Some(positions) = positions
+                // Only push if every other referenced source precedes this join.
+                && precedes(ast, predicate, &name, positions)?
+            {
+                let replacement = truth(ast);
+                ast.replace(predicate, replacement);
+                ast.on(node, &[predicate], true, false)?;
+                break;
+            }
+            if ast.is(node, Kind::Select) {
+                let replacement = truth(ast);
+                ast.replace(predicate, replacement);
+                filter(ast, node, predicate)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Predicates in DNF form: only the conditions of every block move down, and they stay where
+/// they are too.
+// py: optimizer/pushdown_predicates.py::pushdown_dnf
+fn pushdown_dnf(
+    ast: &mut Ast,
+    context: &Context<'_>,
+    predicates: &[NodeId],
+    sources: &Sources,
+    positions: Option<&HashMap<String, isize>>,
+) -> Res<()> {
+    let mut tables: Vec<String> = Vec::new();
+    for (i, &predicate) in predicates.iter().enumerate() {
+        let found = ast.column_table_names(predicate, "");
+        if i == 0 {
+            tables = found.into_iter().map(str::to_owned).collect();
+        } else {
+            tables.retain(|table| found.contains(&table.as_str()));
+        }
+        if tables.is_empty() {
+            break;
+        }
+    }
+    tables.sort();
+    for table in tables {
+        let mut table_node = None;
+        let mut condition = None;
+        let mut incomplete = false;
+        for &predicate in predicates {
+            let found = nodes_for_predicate(ast, context, predicate, sources)?;
+            // An arm that can't be pushed would leave an incomplete OR: skip this table
+            let Some(&(_, node)) = found.iter().find(|(name, _)| *name == table) else {
+                incomplete = true;
+                break;
+            };
+            table_node = Some(node);
+            condition = Some(match condition {
+                Some(condition) => ast.or_(&[condition, predicate], true, true)?,
+                None => predicate,
+            });
+        }
+        let (Some(node), Some(predicate), false) = (table_node, condition, incomplete) else {
+            continue;
+        };
+        if ast.is(node, Kind::Join) {
+            if let Some(positions) = positions
+                && !precedes(ast, predicate, &table, positions)?
+            {
+                continue;
+            }
+            ast.on(node, &[predicate], true, false)?;
+        } else if ast.is(node, Kind::Select) {
+            filter(ast, node, predicate)?;
+        }
+    }
+    Ok(())
+}
+
+// py: optimizer/pushdown_predicates.py::nodes_for_predicate
+fn nodes_for_predicate(
+    ast: &mut Ast,
+    context: &Context<'_>,
+    predicate: NodeId,
+    sources: &Sources,
+) -> Res<Vec<(String, NodeId)>> {
+    let mut found: Vec<(String, NodeId)> = Vec::new();
+    let columns: Vec<NodeId> = ast.find_all(predicate, &[Kind::Column], true).collect();
+    let mut tables: Vec<String> = columns
+        .iter()
+        .map(|&column| ast.text(column, "table").to_owned())
+        .filter(|table| !table.is_empty())
+        .collect();
+    tables.sort();
+    tables.dedup();
+    let where_condition = ast
+        .find_ancestor(predicate, &[Kind::Join, Kind::Where])
+        .is_some_and(|node| ast.is(node, Kind::Where));
+    for table in &tables {
+        let Some(&(node, source)) = sources.get(table) else {
+            continue;
+        };
+        let mut node = Some(node);
+        // In a WHERE, push into the root join or from
+        if where_condition {
+            node = node.and_then(|node| ast.find_ancestor(node, &[Kind::Join, Kind::From]));
+        }
+        // A node can reference a CTE which should be pushed down
+        if node.is_some_and(|node| ast.is(node, Kind::From))
+            && let Source::Scope(scope) = source
+        {
+            let Some(parent) = context.scopes[scope].parent else {
+                return Err(SqlglotError::Value("Source node has no parent".to_owned()));
+            };
+            let with = ast.child(context.scopes[parent].expression, "with_");
+            if with.is_some_and(|with| ast.recursive(with)) {
+                return Ok(Vec::new());
+            }
+            node = Some(context.scopes[scope].expression);
+        }
+        if let Some(join) = node.filter(|node| ast.is(*node, Kind::Join)) {
+            let side = ast.side(join);
+            if side.is_empty() {
+                found.push((table.clone(), join));
+            } else {
+                // A right join preserves its own source, so a WHERE predicate on it can only
+                // be pushed into that source
+                let Source::Scope(scope) = source else {
+                    return Ok(Vec::new());
+                };
+                if side != "RIGHT" {
+                    return Ok(Vec::new());
+                }
+                node = Some(context.scopes[scope].expression);
+            }
+        }
+        let Some(select) = node.filter(|node| ast.is(*node, Kind::Select) && tables.len() == 1)
+        else {
+            continue;
+        };
+        let distinct_on = ast
+            .child(select, "distinct")
+            .is_some_and(|distinct| ast.get(distinct, "on").truthy());
+        // Not into selects referenced in several places, nor past clauses which select rows
+        if !ast.get(select, "group").truthy()
+            && context.ref_count.get(&source).copied().unwrap_or(0) < 2
+            && !ast.get(select, "limit").truthy()
+            && !ast.get(select, "offset").truthy()
+            && !ast.get(select, "qualify").truthy()
+            && !distinct_on
+            && projections_allow_pushdown(ast, select, &columns)?
+        {
+            match found.iter_mut().find(|(name, _)| name == table) {
+                Some(entry) => entry.1 = select,
+                None => found.push((table.clone(), select)),
+            }
+        }
+    }
+    Ok(found)
+}
+
+// py: optimizer/pushdown_predicates.py::_projections_allow_pushdown
+fn projections_allow_pushdown(ast: &mut Ast, select: NodeId, columns: &[NodeId]) -> Res<bool> {
+    let mut seen: Vec<String> = Vec::new();
+    let windowed = [
+        Kind::Window,
+        Kind::Anonymous,
+        Kind::UDTF,
+        Kind::ExplodingGenerateSeries,
+    ];
+    for projection in ast.selects(select).map_err(expr_error)? {
+        let nodes = walk_in_scope(ast, projection);
+        if nodes.iter().any(|&node| ast.is_any(node, &windowed)) {
+            return Ok(false);
+        }
+        let name = ast.alias_or_name(projection).to_owned();
+        if columns.iter().any(|&column| ast.name(column) == name) {
+            // Substitution needs a unique output and would evaluate its expression again.
+            let volatile = [Kind::Rand, Kind::Randn, Kind::Uuid];
+            if seen.contains(&name) || ast.find(projection, &volatile, true).is_some() {
+                return Ok(false);
+            }
+            seen.push(name);
+        }
+    }
+    Ok(true)
+}
+
+// py: optimizer/pushdown_predicates.py::_is_scalar_aggregate
+fn is_scalar_aggregate(ast: &mut Ast, select: NodeId) -> Res<bool> {
+    if ast.get(select, "having").truthy() {
+        return Ok(true);
+    }
+    let windows = nodes(ast, select, "windows");
+    for projection in ast.selects(select).map_err(expr_error)? {
+        if projection_has_aggregate(ast, projection, &windows, None) {
+            return Ok(true);
+        }
+    }
+    Ok(match ast.child(select, "order") {
+        Some(order) => projection_has_aggregate(ast, order, &windows, None),
+        None => false,
+    })
+}
+
+// py: optimizer/pushdown_predicates.py::replace_aliases
+fn replace_aliases(ast: &mut Ast, source: NodeId, predicate: NodeId) -> Res<NodeId> {
+    let mut aliases: HashMap<String, NodeId> = HashMap::new();
+    for select in ast.selects(source).map_err(expr_error)? {
+        if ast.is(select, Kind::Alias) {
+            if let Some(this) = ast.child(select, "this") {
+                aliases.insert(ast.alias(select).to_owned(), this);
+            }
+        } else {
+            aliases.insert(ast.name(select).to_owned(), select);
+        }
+    }
+    let operators = [Kind::Binary, Kind::Unary, Kind::Predicate];
+    let copy = ast.copy(predicate);
+    let result = ast.transform(copy, |ast, node| {
+        if !ast.is(node, Kind::Column) {
+            return node.into();
+        }
+        let Some(&aliased) = aliases.get(ast.name(node)) else {
+            return node.into();
+        };
+        let mut replaced = ast.copy(aliased);
+        if ast.is_any(replaced, &operators)
+            && ast[node]
+                .parent
+                .is_some_and(|parent| ast.is_any(parent, &operators))
+        {
+            replaced = ast.paren(replaced, false);
+        }
+        replaced.into()
+    });
+    result
+        .as_node()
+        .ok_or_else(|| SqlglotError::Value("predicate was removed".to_owned()))
+}

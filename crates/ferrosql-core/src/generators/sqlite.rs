@@ -392,12 +392,13 @@ fn is_sqlite_aggregate(ast: &Ast, func: NodeId) -> bool {
 }
 
 // py: generators/sqlite.py::_has_aggregate_projection
-fn has_aggregate_projection(g: &Generator, select: NodeId) -> bool {
+fn has_aggregate_projection(g: &mut Generator, select: NodeId) -> bool {
     let projections = helpers::nodes(&g.ast, select, "expressions");
     if !g.flag(select, "having") {
         let windows = helpers::nodes(&g.ast, select, "windows");
         return projections.into_iter().any(|projection| {
-            projection_has_aggregate(&g.ast, projection, &windows, is_sqlite_aggregate)
+            let filter = Some(is_sqlite_aggregate as fn(&Ast, NodeId) -> bool);
+            projection_has_aggregate(&mut g.ast, projection, &windows, filter)
         });
     }
     projections.into_iter().any(|projection| {

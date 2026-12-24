@@ -1,6 +1,7 @@
 //! The type and definition methods of `sqlglot/generator.py`.
 
 use super::{Expressions, Generator, Sql};
+use crate::generators::tsql::base_sql;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 use crate::not_ported;
@@ -55,9 +56,9 @@ impl Generator {
                 .find(|(from, _)| *from == dtype)
                 .map_or(dtype.value(), |(_, to)| to)
                 .to_owned(),
-            // An f-string over a node is `str(node)`, the base dialect's rendering.
+            // `type_sql` is the `Interval` itself, which the f-string below prints as base SQL
             None => match type_value.as_node() {
-                Some(node) => self.default_sql(node)?,
+                Some(node) => base_sql(self, node)?,
                 None => self.sql_value(&type_value)?,
             },
         };

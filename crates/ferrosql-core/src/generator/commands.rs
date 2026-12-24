@@ -295,17 +295,14 @@ impl Generator {
 
     // py: generator.py::Generator.TRANSFORMS[AnalyzeWith]
     pub(super) fn analyzewith_entry(&mut self, id: NodeId) -> Sql {
-        let items = self.expressions(
+        self.expressions(
             id,
             Expressions {
+                prefix: "WITH ",
                 sep: " ",
                 ..Expressions::default()
             },
-        )?;
-        Ok(match items.is_empty() {
-            true => items,
-            false => format!("WITH {items}"),
-        })
+        )
     }
 
     // py: generator.py::Generator.TRANSFORMS[UsingData]

@@ -12,9 +12,20 @@ hooks! { types;
     parse_types => parse_types_base(check_func: bool, schema: bool, allow_identifiers: bool, with_collation: bool) -> Res;
     parse_struct_types => parse_struct_types_base(type_required: bool) -> Res;
     parse_user_defined_type => parse_user_defined_type_base(identifier: NodeId) -> Res<NodeId>;
+    parse_vector_expressions => parse_vector_expressions_base(expressions: Vec<NodeId>) -> Res<Vec<NodeId>>;
 }
 
 impl Parser {
+    // py: parser.py::Parser._parse_vector_expressions
+    pub fn parse_vector_expressions_base(&mut self, mut expressions: Vec<NodeId>) -> Res<Vec<NodeId>> {
+        self.reach("_parse_vector_expressions");
+        if let Some(first) = expressions.first().copied() {
+            let name = self.ast.name(first).to_owned();
+            expressions[0] = self.data_type_from_str(&name, false)?;
+        }
+        Ok(expressions)
+    }
+
     // py: parser.py::Parser._parse_type_size
     pub fn parse_type_size(&mut self) -> Res {
         let Some(mut this) = self.parse_type(true, false)? else {
@@ -187,9 +198,9 @@ impl Parser {
                 }
                 parsed
             } else {
-                let parsed = self.parse_csv(|parser| parser.parse_type_size())?;
+                let mut parsed = self.parse_csv(|parser| parser.parse_type_size())?;
                 if type_token == TokenType::VECTOR && parsed.len() == 2 {
-                    return Err(not_ported("parser.py::Parser._parse_vector_expressions"));
+                    parsed = self.parse_vector_expressions(parsed)?;
                 }
                 parsed
             });
