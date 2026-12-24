@@ -9,7 +9,7 @@ use ferrosql_core::tokens::{Token, TokenType};
 use ferrosql_core::transforms;
 use serde_json::{Map, Value, json};
 
-use super::core::{Options, error_dict, parse_into, with_logs};
+use super::core::{Options, error_dict, infer, parse_into, with_logs};
 use super::diff::{follow, load};
 use crate::{Case, Outcome};
 
@@ -90,17 +90,35 @@ fn source(case: &Case) -> Result<(Ast, NodeId), Stop> {
         opts.retain(|key, _| !["gen", "path", "index", "from_tree"].contains(&key.as_str()));
         let options = options(&Value::Object(opts))?;
         let dialect = Dialect::get_or_raise(read(case))?;
-        (ast, node) = match (index, options.into) {
-            (Some(index), None) => {
+        (ast, node) = match (index, &options.into[..]) {
+            (Some(index), []) => {
                 let (ast, statements) = dialect.parse(input(case)?, options.parser)?;
                 let index = usize::try_from(index).map_err(|_| Stop::Unknown)?;
                 let node = statements.get(index).copied().flatten();
                 (ast, node.ok_or(Stop::Unknown)?)
             }
-            (None, Some(kind)) => parse_into(&dialect, kind, input(case)?, options.parser)?,
-            (None, None) => dialect.parse_one(input(case)?, options.parser)?,
-            (Some(_), Some(_)) => return Err(Stop::Unknown),
+            (None, []) => dialect.parse_one(input(case)?, options.parser)?,
+            (None, kinds) => parse_into(
+                &dialect,
+                kinds,
+                options.into_list,
+                input(case)?,
+                options.parser,
+            )?,
+            (Some(_), _) => return Err(Stop::Unknown),
         };
+    }
+    if let Some(recorded) = case.opts.get("schema") {
+        let dialect = Dialect::get_or_raise(read(case))?;
+        let parser = Default::default();
+        infer(
+            &mut ast,
+            &[Some(node)],
+            &dialect,
+            recorded,
+            input(case)?,
+            parser,
+        )?;
     }
     if let Some(path) = case.opts.get("path") {
         node = follow(&ast, node, path).ok_or(Stop::Unknown)?;
@@ -135,6 +153,16 @@ fn parse(case: &Case) -> Produced {
     let options = options(&case.opts)?;
     let dialect = Dialect::get_or_raise(read(case))?;
     let (mut ast, statements) = dialect.parse(input(case)?, options.parser)?;
+    if let Some(recorded) = &options.schema {
+        infer(
+            &mut ast,
+            &statements,
+            &dialect,
+            recorded,
+            input(case)?,
+            options.parser,
+        )?;
+    }
     let trees: Vec<Option<String>> = statements
         .iter()
         .map(|statement| statement.map(|root| ast.repr(root)))

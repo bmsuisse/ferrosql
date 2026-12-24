@@ -7,19 +7,18 @@ use ferrosql_core::dialects::{Dialect, Identify};
 use ferrosql_core::errors::{ErrorDetail, ErrorLevel, ParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
-use ferrosql_core::parser::ParserOptions;
+use ferrosql_core::parser::schema::infer_types;
+use ferrosql_core::parser::{ParserOptions, into_error};
 use serde_json::{Value, json};
 
+use super::annotate::schema;
 use super::compare;
+use super::serde::tree;
 use crate::{Case, Outcome};
 
 pub fn run(case: &Case) -> Outcome {
-    // Patched process state is not set up, and
-    // the `sha256:` form of a very deep tree hashes `dump()`, which is not ported
-    let deep = case.expect["tree"]
-        .as_str()
-        .is_some_and(|tree| tree.starts_with("sha256:"));
-    if deep || case.env.is_some() || case.input_tree.is_some() {
+    // Patched process state is not set up
+    if case.env.is_some() || case.input_tree.is_some() {
         return Outcome::NotImplemented;
     }
     let Some(input) = case.input.as_str() else {
@@ -78,7 +77,11 @@ pub(super) fn with_logs(mut got: Value, case: &Case) -> Value {
 pub(super) struct Options {
     pub(super) parser: ParserOptions,
     pub(super) generator: GeneratorOptions,
-    pub(super) into: Option<Kind>,
+    pub(super) into: Vec<Kind>,
+    /// `into` was a collection, which the error message shows.
+    pub(super) into_list: bool,
+    /// The `schema` the parser types the tree from, as recorded.
+    pub(super) schema: Option<Value>,
 }
 
 impl Options {
@@ -86,7 +89,9 @@ impl Options {
     pub(super) fn of(opts: &Value) -> Option<Self> {
         let mut parser = ParserOptions::default();
         let mut generator = GeneratorOptions::default();
-        let mut into = None;
+        let mut into = Vec::new();
+        let mut into_list = false;
+        let mut schema = None;
         for (key, value) in opts.as_object()? {
             match key.as_str() {
                 "pretty" => generator.pretty = value.as_bool()?,
@@ -94,6 +99,8 @@ impl Options {
                     generator.identify = match value {
                         Value::Bool(true) => Identify::Always,
                         Value::String(text) if text == "true" => Identify::Always,
+                        Value::String(text) if text == "safe" => Identify::Safe,
+                        Value::Bool(false) => Identify::Never,
                         _ => return None,
                     }
                 }
@@ -113,7 +120,21 @@ impl Options {
                 "pad" => generator.pad = value.as_u64()?.try_into().ok()?,
                 "indent" => generator.indent = value.as_u64()?.try_into().ok()?,
                 "max_nodes" => parser.max_nodes = value.as_i64()?,
-                "into" => into = Some(Kind::from_name(value.as_str()?)?),
+                "into" => {
+                    let names = match value {
+                        Value::Array(names) => {
+                            into_list = true;
+                            names.iter().collect()
+                        }
+                        name => vec![name],
+                    };
+                    into = names
+                        .into_iter()
+                        .map(|name| Kind::from_name(name.as_str()?))
+                        .collect::<Option<_>>()?;
+                }
+                "schema" if value.is_null() => {}
+                "schema" => schema = Some(value.clone()),
                 // the recorded `read` and `write` say the rest
                 "direction" | "parse_only" | "check_command_warning" => {}
                 // `transpile(identity=False)` leaves a missing `write` as the base dialect
@@ -125,6 +146,8 @@ impl Options {
             parser,
             generator,
             into,
+            into_list,
+            schema,
         })
     }
 }
@@ -144,7 +167,12 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
     let read = case.read.as_deref().unwrap_or("");
     if case.op == "transpile" {
         let write = case.write.as_deref().unwrap_or("");
-        let sql = ferrosql_core::transpile(input, read, write, options.parser, options.generator)?;
+        let sql = match &options.schema {
+            None => {
+                ferrosql_core::transpile(input, read, write, options.parser, options.generator)?
+            }
+            Some(recorded) => transpile_typed(input, read, write, recorded, &options)?,
+        };
         return Ok(match &sql[..] {
             [only] => json!({"sql": only}),
             _ => json!({"sql": sql}),
@@ -152,11 +180,25 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
     }
 
     let dialect = Dialect::get_or_raise(read)?;
-    let (mut ast, root) = match options.into {
-        Some(kind) => parse_into(&dialect, kind, input, options.parser)?,
-        None => dialect.parse_one(input, options.parser)?,
+    let (mut ast, root) = match &options.into[..] {
+        [] => dialect.parse_one(input, options.parser)?,
+        kinds => parse_into(&dialect, kinds, options.into_list, input, options.parser)?,
     };
-    let tree = ast.repr(root);
+    if let Some(recorded) = &options.schema {
+        let inferred = infer(
+            &mut ast,
+            &[Some(root)],
+            &dialect,
+            recorded,
+            input,
+            options.parser,
+        );
+        inferred.map_err(|error| match options.into[..] {
+            [kind] if !options.into_list => into_error(kind, input, error),
+            _ => error,
+        })?;
+    }
+    let tree = tree(&ast, root);
     let mut got = serde_json::Map::new();
     if case.expect.get("parses").is_some() {
         got.insert("parses".to_owned(), true.into());
@@ -175,13 +217,67 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
     Ok(Value::Object(got))
 }
 
+/// `Parser(schema=...)`, with `ensure_schema(recorded, dialect=dialect)`.
+pub(super) fn infer(
+    ast: &mut Ast,
+    statements: &[Option<NodeId>],
+    dialect: &Dialect,
+    recorded: &Value,
+    sql: &str,
+    options: ParserOptions,
+) -> Result<(), SqlglotError> {
+    if recorded.is_null() {
+        return Ok(());
+    }
+    let mut schema = schema(&json!({"schema": recorded, "dialect": dialect.data.name}))?;
+    infer_types(
+        ast,
+        statements,
+        dialect,
+        &mut schema,
+        sql,
+        options.max_nodes,
+    )
+}
+
+fn transpile_typed(
+    input: &str,
+    read: &str,
+    write: &str,
+    recorded: &Value,
+    options: &Options,
+) -> Result<Vec<String>, SqlglotError> {
+    let write = Dialect::get_or_raise(write)?;
+    let dialect = Dialect::get_or_raise(read)?;
+    let (mut ast, statements) = dialect.parse(input, options.parser)?;
+    infer(
+        &mut ast,
+        &statements,
+        &dialect,
+        recorded,
+        input,
+        options.parser,
+    )?;
+    statements
+        .into_iter()
+        .map(|statement| match statement {
+            Some(root) => write.generate(&mut ast, root, options.generator.clone()),
+            None => Ok(String::new()),
+        })
+        .collect()
+}
+
 pub(super) fn parse_into(
     dialect: &Dialect,
-    kind: Kind,
+    kinds: &[Kind],
+    list: bool,
     sql: &str,
     options: ParserOptions,
 ) -> Result<(Ast, NodeId), SqlglotError> {
-    let (ast, statements) = dialect.parse_into(kind, sql, options)?;
+    let (ast, statements) = match kinds {
+        &[kind] if !list => dialect.parse_into(kind, sql, options)?,
+        kinds => dialect.parse_into_any(kinds, false, sql, options)?,
+    };
     match statements.first() {
         Some(&Some(first)) => Ok((ast, first)),
         _ => {
