@@ -57,7 +57,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         "TIMESTAMPDIFF" => |p, args| {
             let kind = Kind::TimestampDiff;
             Ok(helpers::build_date_delta(
-                &mut p.ast, &args, kind, &[], None, false,
+                &mut p.ast,
+                &args,
+                kind,
+                &[],
+                Some("DAY"),
+                false,
             ))
         },
         "DATEDIFF" | "DATE_DIFF" => build_datediff,

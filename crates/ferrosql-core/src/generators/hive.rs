@@ -515,7 +515,7 @@ pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(original) = g.ast.child(id, "this") else {
         return Err(not_ported("generators/hive.py::dateadd_sql without this"));
     };
-    let mut this = g.ast.cast(original, &DType::TIMESTAMP.into(), &[], true)?;
+    let mut this = g.ast.cast(original, &DType::TIMESTAMP.into(), g.flags.type_mapping, true)?;
     let Some(mut amount) = g.ast.child(id, "expression") else {
         return Err(not_ported("generators/hive.py::dateadd_sql without an amount"));
     };
@@ -646,7 +646,7 @@ fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(this) = g.ast.child(id, "this") else {
         return Err(not_ported("generators/hive.py::trunc_sql without this"));
     };
-    let cast = g.ast.cast(this, &DType::BIGINT.into(), &[], true)?;
+    let cast = g.ast.cast(this, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
     g.sql(cast)
 }
 

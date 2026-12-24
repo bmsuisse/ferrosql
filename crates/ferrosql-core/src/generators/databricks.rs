@@ -133,7 +133,7 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
             .ast
             .column(Name::Str("pos"), [None, None, None], &[], None, true)?;
         if *g.ast.get(id, "offset_base") != Value::Int(0) {
-            let cast = g.ast.cast(position, &DType::BIGINT.into(), &[], true)?;
+            let cast = g.ast.cast(position, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
             position = g
                 .ast
                 .binop(cast, Kind::Add, &Convert::Number("1"), false);

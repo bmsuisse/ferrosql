@@ -1346,7 +1346,11 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_property_assignment
-    pub(crate) fn parse_property_assignment(&mut self, kind: Kind, args: &PropertyArgs) -> Res<NodeId> {
+    pub(crate) fn parse_property_assignment(
+        &mut self,
+        kind: Kind,
+        args: &PropertyArgs,
+    ) -> Res<NodeId> {
         self.reach("_parse_property_assignment");
         self.match_(TokenType::EQ);
         self.match_(TokenType::ALIAS);

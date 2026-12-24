@@ -53,7 +53,7 @@ fn zoned(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
         Some(&this) => this,
         None => p.ast.create(Kind::Var, [("this", "".into())]),
     };
-    let mapping: TypeMapping = &[];
+    let mapping: TypeMapping = p.dialect.data.generator.flags().type_mapping;
     let this = p.ast.cast(this, &DType::TIMESTAMP.into(), mapping, true)?;
     let pair = [("this", this.into()), ("zone", arg(args, 1))];
     Ok(p.ast.create(kind, pair))

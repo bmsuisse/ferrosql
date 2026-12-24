@@ -208,7 +208,7 @@ pub(super) fn with_ignore_nulls(p: &mut Parser, kind: Kind, args: &[NodeId]) -> 
 
 // py: parser.py::build_var_map
 fn build_var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    if args.len() % 2 != 0 {
+    if !args.len().is_multiple_of(2) {
         if let [star] = args[..]
             && p.ast.is_star(star)
         {
@@ -217,7 +217,7 @@ fn build_var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         p.raise_error("Map constructors require an even number of arguments")?;
     }
     let (mut keys, mut values) = (Vec::new(), Vec::new());
-    for pair in args.chunks_exact(2) {
+    for pair in args.as_chunks::<2>().0 {
         keys.push(pair[0]);
         values.push(pair[1]);
     }
@@ -249,7 +249,7 @@ fn to_json_path(p: &mut Parser, path: Option<NodeId>) -> Option<NodeId> {
 // py: parsers/hive.py::_build_named_struct
 fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut expressions = Vec::new();
-    for pair in args.chunks_exact(2) {
+    for pair in args.as_chunks::<2>().0 {
         let name = p.ast.name(pair[0]).to_owned();
         let key = p.ast.to_identifier(Name::Str(&name), None, true)?;
         expressions.push(p.ast.create(
