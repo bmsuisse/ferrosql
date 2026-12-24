@@ -749,35 +749,35 @@ fn _qualify<'py>(
     expression: &Object<'py>,
     schema: &Bound<'py, PySchema>,
     dialect: Option<&Object<'py>>,
-    db: Option<&str>,
-    catalog: Option<&str>,
-    // expand_alias_refs, expand_stars, allow_partial_qualification
-    columns: (bool, bool, bool),
-    max_nodes: i64,
-    // isolate_tables, qualify_columns, validate_qualify_columns, quote_identifiers, identify
-    steps: (bool, bool, bool, bool, bool),
-    canonicalize_table_aliases: bool,
-    on_qualify: Option<&Object<'py>>,
-    sql: Option<&str>,
+    // db, catalog
+    names: (Option<String>, Option<String>),
+    // expand_alias_refs, expand_stars, allow_partial_qualification, max_nodes
+    columns: (bool, bool, bool, i64),
+    // isolate_tables, qualify_columns, validate_qualify_columns, quote_identifiers, identify,
+    // canonicalize_table_aliases
+    steps: (bool, bool, bool, bool, bool, bool),
+    // on_qualify, sql
+    extra: (Option<Object<'py>>, Option<String>),
 ) -> PyResult<Bound<'py, Node>> {
+    let ((db, catalog), (on_qualify, sql)) = (names, extra);
     let dialect = resolve(dialect)?;
     let schema = schema.borrow();
     let mut schema = schema.0.borrow_mut();
-    with_on_qualify(expression, on_qualify, |ast, id, on_qualify| {
+    with_on_qualify(expression, on_qualify.as_ref(), |ast, id, on_qualify| {
         let options = qualify::Options {
             tables: qualify_tables::Options {
-                db,
-                catalog,
-                canonicalize_table_aliases,
+                db: db.as_deref(),
+                catalog: catalog.as_deref(),
+                canonicalize_table_aliases: steps.5,
                 on_qualify: Some(on_qualify),
             },
-            columns: columns_options(columns.0, columns.1, columns.2, max_nodes),
+            columns: columns_options(columns.0, columns.1, columns.2, columns.3),
             isolate_tables: steps.0,
             qualify_columns: steps.1,
             validate_qualify_columns: steps.2,
             quote_identifiers: steps.3,
             identify: steps.4,
-            sql,
+            sql: sql.as_deref(),
         };
         qualify(ast, id, &dialect, &mut schema, options)
     })

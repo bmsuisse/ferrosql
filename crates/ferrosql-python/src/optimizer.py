@@ -132,14 +132,17 @@ def qualify(
         expression,
         ensure_schema(schema, dialect=dialect),
         dialect,
-        _name(db, dialect),
-        _name(catalog, dialect),
-        (expand_alias_refs, expand_stars, allow_partial_qualification),
-        max_nodes,
-        (isolate_tables, qualify_columns, validate_qualify_columns, quote_identifiers, identify),
-        canonicalize_table_aliases,
-        on_qualify,
-        sql,
+        (_name(db, dialect), _name(catalog, dialect)),
+        (expand_alias_refs, expand_stars, allow_partial_qualification, max_nodes),
+        (
+            isolate_tables,
+            qualify_columns,
+            validate_qualify_columns,
+            quote_identifiers,
+            identify,
+            canonicalize_table_aliases,
+        ),
+        (on_qualify, sql),
     )
 
 
