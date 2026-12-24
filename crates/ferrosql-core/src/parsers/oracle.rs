@@ -11,7 +11,6 @@ use crate::tokens::TokenType;
 
 pub const PORT: ParserPort = ParserPort {
     ported: &[
-        "_match_recognize_binds_to_join",
         "_parse_column_ops",
         "_parse_connect_with_prior",
         "_parse_hint_function_call",

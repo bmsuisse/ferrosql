@@ -9,7 +9,6 @@ use crate::generator::{Expressions, Generator, Sql, SqlFn};
 use crate::transforms::{self, preprocess};
 
 pub const PORT: GeneratorPort = GeneratorPort {
-    ported: &["_extremum_coalesce_sql"],
     method,
     transform,
     ..GeneratorPort::NONE
