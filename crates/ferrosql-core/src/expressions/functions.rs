@@ -31,7 +31,7 @@ impl Ast {
     // py: expressions/functions.py::Cast.is_type
     pub fn cast_is_type(&mut self, id: NodeId, dtypes: &[Value]) -> Result<bool, ExprError> {
         let to = self.require(id, "to")?;
-        self.data_type_is_type(to, dtypes)
+        self.data_type_is_type(to, dtypes, false)
     }
 
     // py: expressions/functions.py::VectorSearch.selects

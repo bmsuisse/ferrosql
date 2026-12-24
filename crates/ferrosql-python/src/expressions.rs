@@ -10,12 +10,14 @@ use std::ffi::CString;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ferrosql_core::ast::{
-    Ast, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass, UnexpectedKeyword,
-    Value,
+    Ast, ChildCursor, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass,
+    UnexpectedKeyword, Value,
 };
+use ferrosql_core::expressions::{ExprError, PyScalar};
 use ferrosql_core::helper;
 use pyo3::exceptions::{
-    PyAssertionError, PyRecursionError, PyRuntimeError, PyTypeError, PyValueError,
+    PyAssertionError, PyKeyError, PyNotImplementedError, PyRecursionError, PyRuntimeError,
+    PyTypeError, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -898,6 +900,107 @@ impl Node {
         })
     }
 
+    // py: expressions/core.py::Expression.iter_expressions
+    fn _iter_expressions(slf: &Bound<'_, Self>, reverse: bool) -> Children {
+        Children {
+            node: slf.clone().unbind(),
+            cursor: ChildCursor::new(reverse),
+        }
+    }
+
+    // py: expressions/core.py::Expression.update_positions
+    fn _update_positions(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        positions: [Bound<'_, PyAny>; 4],
+    ) -> PyResult<()> {
+        if let Ok(other) = other.cast::<Node>() {
+            let other = [handle(other)?];
+            handle(slf)?.with(&other, |tree, id, others| {
+                for &other in others {
+                    tree.ast.copy_positions(id, other);
+                }
+            });
+            return Ok(());
+        }
+        // A token gives its own positions
+        let mut handles = Vec::new();
+        let mut found = Vec::new();
+        for (name, value) in ["line", "col", "start", "end"].into_iter().zip(positions) {
+            let value = match other.is_none() {
+                true => value,
+                false => other.getattr(name)?,
+            };
+            found.push(input(&value, Space::Meta, &mut handles)?);
+        }
+        let found: Result<[Input; 4], _> = found.try_into();
+        if let Ok(found) = found {
+            handle(slf)?.with(&handles, |tree, id, ids| {
+                let positions = found.map(|position| position.resolve(ids));
+                tree.ast.update_positions(id, positions);
+            });
+        }
+        Ok(())
+    }
+
+    // py: expressions/core.py::Expression.to_py
+    fn _to_py<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        // An arg that only Python can read: `None`, or an object such as a float
+        let (kind, is_plain, is_number) = read(slf, |ast, id| {
+            let is_plain = matches!(
+                ast.this(id),
+                Value::Str(_) | Value::Int(_) | Value::BigInt(_) | Value::Bool(_)
+            );
+            (ast[id].kind, is_plain, ast.is_number(id))
+        })?;
+        match kind {
+            Kind::Boolean if !is_plain => return slf.getattr("this"),
+            Kind::Literal if !is_plain => {
+                let this = slf.getattr("this")?;
+                if !is_number {
+                    return Ok(this);
+                }
+                let int = py.get_type::<PyInt>().call1((&this,));
+                return int.or_else(|error| match error.is_instance_of::<PyValueError>(py) {
+                    true => decimal(py)?.call1((&this,)),
+                    false => Err(error),
+                });
+            }
+            _ => {}
+        }
+        match read(slf, |ast, id| ast.to_py(id))? {
+            Ok(PyScalar::None) => Ok(py.None().into_bound(py)),
+            Ok(PyScalar::Bool(value)) => Ok(PyBool::new(py, value).to_owned().into_any()),
+            Ok(PyScalar::Int(digits)) => py.get_type::<PyInt>().call1((digits,)),
+            Ok(PyScalar::Decimal(digits)) => decimal(py)?.call1((digits,)),
+            Ok(PyScalar::Str(text)) => Ok(PyString::new(py, &text).into_any()),
+            Err(ExprError::Invalid(message)) if message.starts_with("Invalid numeric") => {
+                Err(PyValueError::new_err(message))
+            }
+            Err(_) => Err(not_convertible(slf)?),
+        }
+    }
+
+    // py: expressions/datatypes.py::DataType.is_type
+    fn _is_type(
+        slf: &Bound<'_, Self>,
+        dtypes: &Bound<'_, PyTuple>,
+        check_nullable: bool,
+    ) -> PyResult<bool> {
+        let mut handles = Vec::new();
+        let found: PyResult<Vec<_>> = dtypes
+            .iter()
+            .map(|dtype| input(&dtype, Space::Args, &mut handles))
+            .collect();
+        let found = found?;
+        let outcome = handle(slf)?.with(&handles, |tree, id, ids| {
+            let values: Vec<_> = found.into_iter().map(|dtype| dtype.resolve(ids)).collect();
+            tree.ast.expr_is_type(id, &values, check_nullable)
+        });
+        outcome.map_err(expr_error)
+    }
+
     // py: expressions/core.py::Expression.error_messages
     #[pyo3(signature = (args=None))]
     fn error_messages(
@@ -964,6 +1067,30 @@ enum Filter {
 }
 
 /// sqlglot's `bfs` and `dfs` generators: a node's children are read when the next one is asked for.
+/// The live generator of `iter_expressions`.
+#[pyclass(module = "ferrosql.expressions")]
+struct Children {
+    node: Py<Node>,
+    cursor: ChildCursor,
+}
+
+#[pymethods]
+impl Children {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, Node>>> {
+        let node = handle(self.node.bind(py))?;
+        let found = node.with(&[], |tree, id, _| {
+            let child = tree.ast.next_expression(id, &mut self.cursor);
+            child.map(|child| child.map(|child| tree.handle(child)))
+        });
+        let found = found.map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        found.map(|child| wrap(py, &child)).transpose()
+    }
+}
+
 #[pyclass(module = "ferrosql.expressions")]
 struct Walker {
     pending: VecDeque<Py<Node>>,
@@ -1039,6 +1166,99 @@ impl Walker {
     }
 }
 
+fn decimal(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    py.import("decimal")?.getattr("Decimal")
+}
+
+fn not_convertible(node: &Bound<'_, Node>) -> PyResult<PyErr> {
+    // `str(self)` once SQL is printed; `repr` until then
+    let text = node.repr()?;
+    let message = format!("{text} cannot be converted to a Python object.");
+    Ok(PyValueError::new_err(message))
+}
+
+// py: expressions/core.py::Literal.number
+#[pyfunction]
+fn _literal_number<'py>(
+    cls: &Bound<'py, PyType>,
+    number: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, Node>> {
+    let (_, subclass) = class_of(cls)?;
+    let text = number.str()?.to_string();
+    let mut ast = Ast::new();
+    let root = ast.literal_number(&text);
+    // A negative number is a `Neg` around the literal
+    let literal = ast.child(root, "this").unwrap_or(root);
+    ast[literal].subclass = subclass;
+    wrap(cls.py(), &Handle::new(ast, root))
+}
+
+fn expr_error(error: ExprError) -> PyErr {
+    match error {
+        ExprError::NeedsParser => PyNotImplementedError::new_err(error.to_string()),
+        ExprError::NoAttribute(key) => PyKeyError::new_err(key),
+        ExprError::Invalid(message) => PyValueError::new_err(message),
+    }
+}
+
+// py: expressions/datatypes.py::DataType.build
+#[pyfunction]
+#[pyo3(signature = (cls, dtype, dialect=None, udt=false, copy=true, **kwargs))]
+fn _build_data_type<'py>(
+    cls: &Bound<'py, PyType>,
+    dtype: &Bound<'py, PyAny>,
+    dialect: Option<&Bound<'py, PyAny>>,
+    udt: bool,
+    copy: bool,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, Node>> {
+    // Only reading SQL would use the dialect
+    let _ = dialect;
+    let py = cls.py();
+    let invalid = || {
+        let found = dtype.get_type().repr()?;
+        let message = format!("Invalid data type: {found}. Expected str or DType");
+        Ok::<_, PyErr>(PyValueError::new_err(message))
+    };
+    let (_, subclass) = class_of(cls)?;
+    let mut handles = Vec::new();
+    let value = input(dtype, Space::Args, &mut handles)?;
+    let given = matches!(value, Input::Node(_));
+    let mut found = Vec::new();
+    for (key, value) in kwargs.into_iter().flatten() {
+        let key = intern(key.extract()?);
+        found.push((key, input(&value, Space::Args, &mut handles)?));
+    }
+    // The arena the new node is made in; the placeholder is freed with its handle
+    let mut scratch = Ast::new();
+    let placeholder = scratch.push(Kind::Null);
+    let built = Handle::new(scratch, placeholder).with(&handles, |tree, _, ids| {
+        let value = value.resolve(ids);
+        let is_data_type = value
+            .as_node()
+            .is_some_and(|id| tree.ast.is(id, Kind::DataType));
+        let id = tree.ast.build_data_type(&value, udt, copy)?;
+        // A data type that is returned or copied keeps its class and args
+        if !(given && is_data_type) {
+            tree.ast[id].subclass = subclass;
+            for (key, value) in found {
+                let value = value.resolve(ids);
+                tree.ast.set(id, key, value);
+            }
+        }
+        Ok(tree.handle(id))
+    });
+    let built = match built {
+        Err(ExprError::Invalid(_)) => return Err(invalid()?),
+        built => built.map_err(expr_error)?,
+    };
+    let node = wrap(py, &built)?;
+    if given && !node.is_instance(cls)? {
+        return Err(invalid()?);
+    }
+    Ok(node)
+}
+
 /// The signature of a class, from a user subclass's own attributes.
 fn signature_of(cls: &Bound<'_, PyType>) -> PyResult<Signature<'static>> {
     let (kind, subclass) = class_of(cls)?;
@@ -1081,6 +1301,8 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Node>()?;
     module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
     module.add_function(wrap_pyfunction!(_from_arg_list, &module)?)?;
+    module.add_function(wrap_pyfunction!(_literal_number, &module)?)?;
+    module.add_function(wrap_pyfunction!(_build_data_type, &module)?)?;
 
     let marker = py.import("builtins")?.getattr("object")?.call0()?;
     module.add("_LIST", &marker)?;

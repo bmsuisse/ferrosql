@@ -25,7 +25,7 @@ pub use handle::{Handle, Session};
 pub use kinds::{
     DTYPES, DType, FUNCTION_BY_NAME, KIND_INFO, Kind, KindInfo, UNABBREVIATED_UNIT_NAME,
 };
-pub use walk::Walk;
+pub use walk::{ArgsChanged, ChildCursor, Walk};
 
 /// Identity of a node inside its [`Ast`]. Using it with another arena is a logic error.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

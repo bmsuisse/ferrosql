@@ -171,6 +171,14 @@ impl Ast {
     }
 
     /// `number` is `str(number)`. A negative one becomes `Neg` of its absolute value.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::Ast;
+    ///
+    /// let mut ast = Ast::new();
+    /// let minus_one = ast.literal_number("-1");
+    /// assert!(ast.repr(minus_one).starts_with("Neg("));
+    /// ```
     // py: expressions/core.py::Literal.number
     pub fn literal_number(&mut self, number: &str) -> NodeId {
         let args = [("this", number.into()), ("is_string", false.into())];
@@ -207,6 +215,20 @@ impl Ast {
         Decimal::parse(text).map(|decimal| PyScalar::Decimal(decimal.to_string()))
     }
 
+    /// The value of a literal, a negated number, a boolean or `NULL`.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::Ast;
+    /// use ferrosql_core::expressions::PyScalar;
+    ///
+    /// let mut ast = Ast::new();
+    /// let number = ast.literal_number("-07");
+    /// assert_eq!(ast.to_py(number), Ok(PyScalar::Int("-7".to_owned())));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// For any other node, and for a number that neither `int` nor `Decimal` reads.
     // py: expressions/core.py::Literal.to_py
     // py: expressions/core.py::Neg.to_py
     // py: expressions/core.py::Null.to_py
@@ -218,6 +240,8 @@ impl Ast {
             Kind::Null => Ok(PyScalar::None),
             Kind::Boolean => Ok(match self.this(id) {
                 Value::Bool(value) => PyScalar::Bool(*value),
+                Value::Int(value) => PyScalar::Int(value.to_string()),
+                Value::BigInt(value) => PyScalar::Int(value.clone()),
                 Value::Str(value) => PyScalar::Str(value.clone()),
                 _ => PyScalar::None,
             }),
@@ -226,6 +250,10 @@ impl Ast {
                     Value::Str(text) => text.clone(),
                     Value::Int(value) => return Ok(PyScalar::Int(value.to_string())),
                     Value::BigInt(value) => return Ok(PyScalar::Int(value.clone())),
+                    // `int(True)` is 1
+                    &Value::Bool(value) if self.is_number(id) => {
+                        return Ok(PyScalar::Int(u8::from(value).to_string()));
+                    }
                     _ => return Err(cannot()),
                 };
                 if !self.is_number(id) {
