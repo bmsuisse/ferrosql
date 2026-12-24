@@ -4,6 +4,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, Res};
 use crate::ast::{DType, Kind, NodeId, Value};
+use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::Name;
 use crate::parsers::{
     ColumnOperatorFn, FunctionFn, Key, LambdaFn, ModifierFn, ParseFn, ParserPort, RangeFn, Table,
@@ -116,6 +117,27 @@ fn function_parser(name: &str) -> Option<ParseFn> {
         "FLOOR" => |p| p.parse_ceil_floor(Kind::Floor),
         "TRIM" => |p| p.parse_trim(),
         "SUBSTRING" => |p| p.parse_substring(),
+        "ARG_MAX" | "ARGMAX" | "MAX_BY" | "ARG_MIN" | "ARGMIN" | "MIN_BY" => {
+            |p| p.parse_distinct_arg_function()
+        }
+        "CONVERT" => |p| p.parse_convert(p.flags.strict_cast, None),
+        "TRY_CONVERT" => |p| p.parse_convert(false, Some(true)),
+        "CHAR" | "CHR" => |p| p.parse_char(),
+        "DECODE" => |p| p.parse_decode(),
+        "GAP_FILL" => |p| p.parse_gap_fill(),
+        "INITCAP" => |p| p.parse_initcap(),
+        "JSON_OBJECT" => |p| p.parse_json_object(false),
+        "JSON_OBJECTAGG" => |p| p.parse_json_object(true),
+        "JSON_TABLE" => |p| p.parse_json_table(),
+        "MATCH" => |p| p.parse_match_against(),
+        "NORMALIZE" => |p| p.parse_normalize(),
+        "OPENJSON" => |p| p.parse_open_json(),
+        "OVERLAY" => |p| p.parse_overlay(),
+        "POSITION" => |p| p.parse_position(false),
+        "STRING_AGG" => |p| p.parse_string_agg(),
+        "WEIGHT_STRING" => |p| p.parse_weight_string(),
+        "XMLELEMENT" => |p| p.parse_xml_element(),
+        "XMLTABLE" => |p| p.parse_xml_table(),
         _ => return None,
     })
 }
@@ -334,6 +356,163 @@ fn function(name: &str) -> Option<FunctionFn> {
             Ok(node)
         },
         "ARRAY" => |p, args| Ok(p.ast.create(Kind::Array, [("expressions", args.into())])),
+        "SORT_ARRAY" => sort_array,
+        "ARRAYAGG" | "ARRAY_AGG" => |p, args| {
+            let excluded = p.dialect.array_agg_includes_nulls.is_none().then_some(true);
+            Ok(p.ast.create(
+                Kind::ArrayAgg,
+                [
+                    ("this", args.first().copied().into()),
+                    ("nulls_excluded", excluded.into()),
+                ],
+            ))
+        },
+        "ARRAY_APPEND" => |p, args| Ok(array_item(p, Kind::ArrayAppend, args)),
+        "ARRAY_PREPEND" => |p, args| Ok(array_item(p, Kind::ArrayPrepend, args)),
+        "ARRAY_CAT" | "ARRAY_CONCAT" => |p, args| {
+            let node = split_first(p, Kind::ArrayConcat, args);
+            let propagates = p.dialect.array_funcs_propagates_nulls;
+            p.ast.set(node, "null_propagation", propagates);
+            Ok(node)
+        },
+        "ARRAY_INTERSECT" | "ARRAY_INTERSECTION" => |p, args| {
+            Ok(p.ast
+                .create(Kind::ArrayIntersect, [("expressions", args.into())]))
+        },
+        "ARRAY_REMOVE" => |p, args| {
+            let propagates = p.dialect.array_remove_propagates_nulls;
+            Ok(p.ast.create(
+                Kind::ArrayRemove,
+                [
+                    ("this", args.first().copied().into()),
+                    ("expression", args.get(1).copied().into()),
+                    ("null_propagation", propagates.into()),
+                ],
+            ))
+        },
+        "ARRAY_UNION" => |p, args| Ok(with_arity(p, Kind::ArrayUnion, 2, args)),
+        "MAP_VALUES" => |p, args| Ok(with_arity(p, Kind::MapValues, 1, args)),
+        "ZIP_WITH" => |p, args| Ok(with_arity(p, Kind::ZipWith, 3, args)),
+        "CONVERT_TIMEZONE" => |p, args| {
+            if args.len() == 2 {
+                return Ok(p.ast.create(
+                    Kind::ConvertTimezone,
+                    [
+                        ("source_tz", Value::None),
+                        ("target_tz", args[0].into()),
+                        ("timestamp", args[1].into()),
+                    ],
+                ));
+            }
+            let args = args.into_iter().map(Value::Node).collect();
+            Ok(p.ast.from_arg_list(Kind::ConvertTimezone, args))
+        },
+        "GENERATE_DATE_ARRAY" => |p, args| {
+            let step = match args.get(2) {
+                Some(&step) => step,
+                None => {
+                    let this = p.ast.string("1");
+                    let unit = p.ast.var(Name::Str("DAY"))?;
+                    p.ast.create(
+                        Kind::Interval,
+                        [("this", this.into()), ("unit", unit.into())],
+                    )
+                }
+            };
+            Ok(p.ast.create(
+                Kind::GenerateDateArray,
+                [
+                    ("start", args.first().copied().into()),
+                    ("end", args.get(1).copied().into()),
+                    ("step", step.into()),
+                ],
+            ))
+        },
+        "GENERATE_UUID" | "UUID" => |p, _| {
+            let is_string = p.dialect.uuid_is_string_type.then_some(true);
+            Ok(p.ast.create(Kind::Uuid, [("is_string", is_string.into())]))
+        },
+        "UUID_STRING" => |p, args| {
+            let is_string = p.dialect.uuid_is_string_type.then_some(true);
+            Ok(p.ast.create(
+                Kind::Uuid,
+                [
+                    ("this", args.first().copied().into()),
+                    ("name", args.get(1).copied().into()),
+                    ("is_string", is_string.into()),
+                ],
+            ))
+        },
+        "JSON_EXTRACT" => |p, args| json_with_path(p, Kind::JSONExtract, args),
+        "JSON_EXTRACT_SCALAR" | "JSON_EXTRACT_PATH_TEXT" => {
+            |p, args| json_with_path(p, Kind::JSONExtractScalar, args)
+        }
+        "JSON_KEYS" => |p, args| {
+            let path = p.to_json_path(args.get(1).copied())?;
+            Ok(p.ast.create(
+                Kind::JSONKeys,
+                [
+                    ("this", args.first().copied().into()),
+                    ("expression", path.into()),
+                ],
+            ))
+        },
+        "SCOPE_RESOLUTION" => |p, args| {
+            let arg = |i: usize| Value::from(args.get(i).copied());
+            Ok(match args.len() {
+                2 => p.ast.create(
+                    Kind::ScopeResolution,
+                    [("this", arg(0)), ("expression", arg(1))],
+                ),
+                _ => p
+                    .ast
+                    .create(Kind::ScopeResolution, [("expression", arg(0))]),
+            })
+        },
+        "ST_GEOGFROMGEOJSON" => |p, args| {
+            let mut make_valid = args.get(1).copied();
+            if let Some(kwarg) = make_valid
+                && p.ast.is(kwarg, Kind::Kwarg)
+                && p.ast.name(kwarg).eq_ignore_ascii_case("make_valid")
+            {
+                make_valid = p.ast.child(kwarg, "expression");
+            }
+            Ok(p.ast.create(
+                Kind::StGeogFromGeoJson,
+                [
+                    ("this", args.first().copied().into()),
+                    ("make_valid", make_valid.into()),
+                ],
+            ))
+        },
+        "CHARINDEX" | "LOCATE" => |p, args| {
+            let arg = |i: usize| Value::from(args.get(i).copied());
+            Ok(p.ast.create(
+                Kind::StrPosition,
+                [("this", arg(1)), ("substr", arg(0)), ("position", arg(2))],
+            ))
+        },
+        "STRPOS" | "INSTR" => |p, args| {
+            let args = args.into_iter().map(Value::Node).collect();
+            Ok(p.ast.from_arg_list(Kind::StrPosition, args))
+        },
+        "TS_OR_DS_TO_DATE_STR" => |p, args| {
+            let to = p.ast.data_type(DType::TEXT);
+            let cast = p.ast.create(
+                Kind::Cast,
+                [("this", args.first().copied().into()), ("to", to.into())],
+            );
+            let (start, length) = (p.ast.number("1"), p.ast.number("10"));
+            Ok(p.ast.create(
+                Kind::Substring,
+                [
+                    ("this", cast.into()),
+                    ("start", start.into()),
+                    ("length", length.into()),
+                ],
+            ))
+        },
+        "VAR_MAP" => var_map,
         "UNNEST" => |p, args| Ok(p.ast.create(Kind::Unnest, [("expressions", args.into())])),
         "CONCAT" => |p, args| {
             let coalesce = p.dialect.concat_coalesce;
@@ -413,6 +592,95 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         _ => return None,
     })
+}
+
+// py: parser.py::build_array_append
+// py: parser.py::build_array_prepend
+fn array_item(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
+    let propagates = p.dialect.array_funcs_propagates_nulls;
+    p.ast.create(
+        kind,
+        [
+            ("this", args.first().copied().into()),
+            ("expression", args.get(1).copied().into()),
+            ("null_propagation", propagates.into()),
+        ],
+    )
+}
+
+// py: parser.py::build_with_arity
+fn with_arity(p: &mut Parser, kind: Kind, arity: usize, args: Vec<NodeId>) -> NodeId {
+    let named = args.len() != arity;
+    let args: Vec<Value> = args.into_iter().map(Value::Node).collect();
+    if !named {
+        return p.ast.from_arg_list(kind, args);
+    }
+    let name = kind.info().sql_names.first().copied().unwrap_or_default();
+    p.ast.create(
+        Kind::Anonymous,
+        [("this", name.into()), ("expressions", args.into())],
+    )
+}
+
+// py: parser.py::build_sort_array
+fn sort_array(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
+    let asc = args.get(1).copied();
+    let nulls_first = match asc {
+        Some(asc) => p.ast.copy(asc),
+        None => p.ast.create(Kind::Boolean, [("this", true.into())]),
+    };
+    Ok(p.ast.create(
+        Kind::ArraySort,
+        [
+            ("this", args.first().copied().into()),
+            ("asc", asc.into()),
+            ("nulls_first", nulls_first.into()),
+        ],
+    ))
+}
+
+// py: parser.py::build_extract_json_with_path
+fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> {
+    let path = p.to_json_path(args.get(1).copied())?;
+    let node = p.ast.create(
+        kind,
+        [
+            ("this", args.first().copied().into()),
+            ("expression", path.into()),
+        ],
+    );
+    if args.len() > 2 && kind == Kind::JSONExtract {
+        p.ast.set(node, "expressions", args[2..].to_vec());
+    }
+    if kind == Kind::JSONExtractScalar {
+        let scalar_only = p.dialect.json_extract_scalar_scalar_only;
+        p.ast.set(node, "scalar_only", scalar_only);
+    }
+    Ok(node)
+}
+
+// py: parser.py::build_var_map
+fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
+    if args.len() % 2 != 0 {
+        if let &[star] = args.as_slice()
+            && p.ast.is_star(star)
+        {
+            return Ok(p.ast.create(Kind::StarMap, [("this", star.into())]));
+        }
+        return Err(SqlglotError::Parse(ParseError {
+            message: "Map constructors require an even number of arguments".to_owned(),
+            errors: Vec::new(),
+        }));
+    }
+    let side = |offset: usize| -> Vec<NodeId> {
+        args.iter().skip(offset).step_by(2).copied().collect()
+    };
+    let keys = p.ast.array(Kind::Array, &side(0), false);
+    let values = p.ast.array(Kind::Array, &side(1), false);
+    Ok(p.ast.create(
+        Kind::VarMap,
+        [("keys", keys.into()), ("values", values.into())],
+    ))
 }
 
 /// `kind(this=seq_get(args, 0), expressions=args[1:])`.

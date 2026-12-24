@@ -3,6 +3,7 @@
 use crate::expressions::Name;
 use std::rc::Rc;
 
+use super::query::TableArgs;
 use super::{Parser, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
@@ -438,9 +439,36 @@ impl Parser {
     // py: parser.py::Parser._parse_per
     pub fn parse_per(&mut self, this: Option<NodeId>) -> Res {
         if self.next_type() == TokenType::L_PAREN && self.match_text_seq(&["PER"]) {
-            return Err(not_ported("parser.py::Parser._parse_per"));
+            let keys = self.parse_wrapped_csv(false, Self::parse_per_key)?;
+            return self
+                .expression(
+                    Kind::Per,
+                    [("this", this.into()), ("expressions", keys.into())],
+                )
+                .map(Some);
         }
         Ok(this)
+    }
+
+    // py: parser.py::Parser._parse_per_key
+    fn parse_per_key(&mut self) -> Res {
+        let this = self.parse_disjunction()?;
+        let with_fill = match this {
+            Some(_) => self.parse_with_fill()?,
+            None => None,
+        };
+        let Some(with_fill) = with_fill else {
+            return Ok(this);
+        };
+        self.expression(
+            Kind::Ordered,
+            [
+                ("this", this.into()),
+                ("nulls_first", false.into()),
+                ("with_fill", with_fill.into()),
+            ],
+        )
+        .map(Some)
     }
 
     // py: parser.py::Parser._parse_respect_or_ignore_nulls
@@ -950,6 +978,751 @@ impl Parser {
             .match_texts(flags.window_sides)
             .then(|| self.prev_text());
         Ok((value, side))
+    }
+}
+
+/// The parsers behind `FUNCTION_PARSERS`.
+impl Parser {
+    /// `self.FUNCTIONS[name](self._parse_distinct_args())`.
+    // py: parser.py::parse_distinct_arg_functions
+    pub(super) fn parse_distinct_arg_function(&mut self) -> Res {
+        let name = self.token(self.index - 2).text.to_uppercase();
+        let args = self.parse_distinct_args(0)?;
+        Ok(match self.function_builder(&name)? {
+            Some(Builder::FromArgList(kind)) => {
+                let args = args.into_iter().map(Value::Node).collect();
+                Some(self.ast.from_arg_list(kind, args))
+            }
+            Some(Builder::Ported(build)) => Some(build(self, args)?),
+            Some(Builder::User(user, name)) => Some(user.function(self, &name, &args)?),
+            None => None,
+        })
+    }
+
+    // py: parser.py::Parser._parse_distinct_args
+    pub fn parse_distinct_args(&mut self, distinct_index: usize) -> Res<Vec<NodeId>> {
+        let is_distinct = self.match_(TokenType::DISTINCT);
+        if !is_distinct {
+            self.match_(TokenType::ALL);
+        }
+        let mut args: Vec<NodeId> = self.parse_lambda(false)?.into_iter().collect();
+        if self.match_(TokenType::COMMA) {
+            args.extend(self.parse_function_args(false)?);
+        }
+        if is_distinct && let Some(&target) = args.get(distinct_index) {
+            args[distinct_index] =
+                self.expression(Kind::Distinct, [("expressions", vec![target].into())])?;
+        }
+        Ok(args)
+    }
+
+    // py: parser.py::Parser._parse_char
+    pub(super) fn parse_char(&mut self) -> Res {
+        self.reach("_parse_char");
+        let expressions = self.parse_csv(Self::parse_assignment)?;
+        let charset = match self.match_(TokenType::USING) {
+            true => Value::from(self.parse_charset_name()?),
+            false => false.into(),
+        };
+        self.expression(
+            Kind::Chr,
+            [("expressions", expressions.into()), ("charset", charset)],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_charset_name
+    pub fn parse_charset_name(&mut self) -> Res {
+        self.reach("_parse_charset_name");
+        let tokens = TokenSet::new(&[TokenType::BINARY, TokenType::IDENTIFIER]);
+        self.parse_var(false, Some(tokens), false)
+    }
+
+    // py: parser.py::Parser._parse_weight_string
+    pub(super) fn parse_weight_string(&mut self) -> Res {
+        let name = self.token(self.index - 2).text.clone();
+        let args = self.parse_csv(Self::parse_assignment)?;
+        let &[this] = args.as_slice() else {
+            return self
+                .expression(
+                    Kind::Anonymous,
+                    [("this", name.into()), ("expressions", args.into())],
+                )
+                .map(Some);
+        };
+        let to = match self.match_(TokenType::ALIAS) {
+            true => Value::from(self.parse_types(false, false, true, false)?),
+            false => false.into(),
+        };
+        self.expression(Kind::WeightString, [("this", this.into()), ("to", to)])
+            .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_convert
+    pub(super) fn parse_convert(&mut self, strict: bool, safe: Option<bool>) -> Res {
+        self.reach("_parse_convert");
+        let this = self.parse_bitwise()?;
+        let to = if self.match_(TokenType::USING) {
+            let kind = self.parse_charset_name()?;
+            let to = self.ast.data_type(DType::CHARACTERSET);
+            self.ast.set(to, "kind", kind);
+            Some(to)
+        } else if self.match_(TokenType::COMMA) {
+            let types = self.parse_types(false, false, true, false)?;
+            self.parse_char_charset(types)?
+        } else {
+            None
+        };
+        self.build_cast(
+            strict,
+            vec![("this", this.into()), ("to", to.into()), ("safe", safe.into())],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_decode
+    pub(super) fn parse_decode(&mut self) -> Res {
+        self.reach("_parse_decode");
+        let args = self.parse_csv(Self::parse_disjunction)?;
+        if args.len() < 3 {
+            return self
+                .expression(
+                    Kind::Decode,
+                    [
+                        ("this", args.first().copied().into()),
+                        ("charset", args.get(1).copied().into()),
+                    ],
+                )
+                .map(Some);
+        }
+        self.expression(Kind::DecodeCase, [("expressions", args.into())])
+            .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_gap_fill
+    pub(super) fn parse_gap_fill(&mut self) -> Res {
+        let this = self.parse_table_argument()?;
+        self.match_(TokenType::COMMA);
+        let mut args: Vec<Value> = vec![this.into()];
+        let rest = self.parse_csv(|parser| parser.parse_lambda(false))?;
+        args.extend(rest.into_iter().map(Value::Node));
+        let count = args.len();
+        let node = self.ast.from_arg_list(Kind::GapFill, args);
+        self.validate_expression(node, Some(count)).map(Some)
+    }
+
+    // py: parser.py::Parser._parse_table_argument
+    fn parse_table_argument(&mut self) -> Res {
+        self.reach("_parse_table_argument");
+        let token = self.match_(TokenType::TABLE).then(|| self.prev().clone());
+        let relation = match token {
+            Some(_) => self.parse_wrapped(true, Self::parse_table_parts_default)?,
+            None => self.parse_table(TableArgs::default())?,
+        };
+        let Some(table) = relation.filter(|&node| self.ast.is(node, Kind::Table)) else {
+            return Ok(relation);
+        };
+        let node = self
+            .ast
+            .create(Kind::TableArgument, [("this", table.into())]);
+        let comments = token.as_ref().map_or_else(Vec::new, |t| t.comments.clone());
+        match token {
+            Some(token) => self.finish_at(node, &token, comments),
+            None => self.finish(node, comments),
+        }
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_initcap
+    pub(super) fn parse_initcap(&mut self) -> Res {
+        self.reach("_parse_initcap");
+        let args = self.parse_function_args(false)?;
+        let args = args.into_iter().map(Value::Node).collect();
+        let node = self.ast.from_arg_list(Kind::Initcap, args);
+        if self.ast.get(node, "expression").is_none() {
+            let chars = self.dialect.initcap_default_delimiter_chars;
+            let chars = self.ast.string(chars);
+            self.ast.set(node, "expression", chars);
+        }
+        Ok(Some(node))
+    }
+
+    // py: parser.py::Parser._parse_normalize
+    pub(super) fn parse_normalize(&mut self) -> Res {
+        let this = self.parse_bitwise()?;
+        let form = match self.match_(TokenType::COMMA) {
+            true => Value::from(self.parse_var(false, None, false)?),
+            false => false.into(),
+        };
+        self.expression(Kind::Normalize, [("this", this.into()), ("form", form)])
+            .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_overlay
+    pub(super) fn parse_overlay(&mut self) -> Res {
+        let this = self.parse_bitwise()?;
+        let expression = self.parse_overlay_arg("PLACING")?;
+        let from = self.parse_overlay_arg("FROM")?;
+        let for_ = self.parse_overlay_arg("FOR")?;
+        self.expression(
+            Kind::Overlay,
+            [
+                ("this", this.into()),
+                ("expression", expression.into()),
+                ("from_", from.into()),
+                ("for_", for_.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    fn parse_overlay_arg(&mut self, text: &str) -> Res {
+        if self.match_(TokenType::COMMA) || self.match_text_seq(&[text]) {
+            return self.parse_bitwise();
+        }
+        Ok(None)
+    }
+
+    // py: parser.py::Parser._parse_position
+    pub fn parse_position(&mut self, haystack_first: bool) -> Res {
+        self.reach("_parse_position");
+        let args = self.parse_csv(Self::parse_bitwise)?;
+        let arg = |i: usize| Value::from(args.get(i).copied());
+        if self.match_(TokenType::IN) {
+            let this = self.parse_bitwise()?;
+            return self
+                .expression(
+                    Kind::StrPosition,
+                    [("this", this.into()), ("substr", arg(0))],
+                )
+                .map(Some);
+        }
+        let (haystack, needle) = if haystack_first { (0, 1) } else { (1, 0) };
+        self.expression(
+            Kind::StrPosition,
+            [
+                ("this", arg(haystack)),
+                ("substr", arg(needle)),
+                ("position", arg(2)),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_string_agg
+    pub(super) fn parse_string_agg(&mut self) -> Res {
+        self.reach("_parse_string_agg");
+        let mut args = if self.match_(TokenType::DISTINCT) {
+            let first = self.parse_disjunction()?;
+            let first: Vec<NodeId> = first.into_iter().collect();
+            let distinct = self.expression(Kind::Distinct, [("expressions", first.into())])?;
+            let mut args = vec![distinct];
+            if self.match_(TokenType::COMMA) {
+                args.extend(self.parse_csv(Self::parse_disjunction)?);
+            }
+            args
+        } else {
+            self.match_(TokenType::ALL);
+            self.parse_csv(Self::parse_disjunction)?
+        };
+
+        if args.len() == 1
+            && let Some(separator) = self.flags.string_agg_default_separator
+        {
+            args.push(self.ast.string(separator));
+        }
+
+        let mut on_overflow = None;
+        if self.match_text_seq(&["ON", "OVERFLOW"]) {
+            if self.match_text_seq(&["ERROR"]) {
+                on_overflow = Some(self.ast.var(Name::Str("ERROR"))?);
+            } else {
+                self.match_text_seq(&["TRUNCATE"]);
+                let this = self.parse_string()?;
+                let with_count = self.match_text_seq(&["WITH", "COUNT"])
+                    || !self.match_text_seq(&["WITHOUT", "COUNT"]);
+                on_overflow = Some(self.expression(
+                    Kind::OverflowTruncateBehavior,
+                    [("this", this.into()), ("with_count", with_count.into())],
+                )?);
+            }
+        }
+
+        let arg = |args: &[NodeId], i: usize| Value::from(args.get(i).copied());
+        let index = self.index;
+        if !self.match_(TokenType::R_PAREN) && !args.is_empty() {
+            let order = self.parse_order(Some(args[0]), false, true)?;
+            let limit = self.parse_limit(order, false, false)?;
+            return self
+                .expression(
+                    Kind::GroupConcat,
+                    [("this", limit.into()), ("separator", arg(&args, 1))],
+                )
+                .map(Some);
+        }
+
+        let comments = self.prev_comments.clone();
+        if !self.match_text_seq(&["WITHIN", "GROUP"]) {
+            self.retreat(index);
+            let count = args.len();
+            let args = args.into_iter().map(Value::Node).collect();
+            let node = self.ast.from_arg_list(Kind::GroupConcat, args);
+            return self.validate_expression(node, Some(count)).map(Some);
+        }
+
+        // The caller matches the corresponding R_PAREN
+        self.match_l_paren(None)?;
+        let order = self.parse_order(args.first().copied(), false, true)?;
+        let node = self.ast.create(
+            Kind::GroupConcat,
+            [
+                ("this", order.into()),
+                ("separator", arg(&args, 1)),
+                ("on_overflow", on_overflow.into()),
+            ],
+        );
+        self.finish(node, comments).map(Some)
+    }
+
+    // py: parser.py::Parser._parse_xml_element
+    pub(super) fn parse_xml_element(&mut self) -> Res {
+        let (evalname, this) = if self.match_text_seq(&["EVALNAME"]) {
+            (Some(true), self.parse_bitwise()?)
+        } else {
+            self.match_text_seq(&["NAME"]);
+            (None, self.parse_id_var_default()?)
+        };
+        let expressions = match self.match_(TokenType::COMMA) {
+            true => Value::from(self.parse_csv(Self::parse_bitwise)?),
+            false => false.into(),
+        };
+        self.expression(
+            Kind::XMLElement,
+            [
+                ("this", this.into()),
+                ("expressions", expressions),
+                ("evalname", evalname.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_xml_table
+    pub(super) fn parse_xml_table(&mut self) -> Res {
+        let mut namespaces = Value::None;
+        let mut passing = Value::None;
+        let mut columns = Value::None;
+        if self.match_text_seq(&["XMLNAMESPACES", "("]) {
+            namespaces = self.parse_xml_namespace()?.into();
+            self.match_text_seq(&[")", ","]);
+        }
+        let this = self.parse_string()?;
+        if self.match_text_seq(&["PASSING"]) {
+            self.match_text_seq(&["BY", "VALUE"]);
+            passing = self.parse_csv(Self::parse_column)?.into();
+        }
+        let by_ref = self.match_text_seq(&["RETURNING", "SEQUENCE", "BY", "REF"]);
+        if self.match_text_seq(&["COLUMNS"]) {
+            columns = self.parse_csv(Self::parse_field_def)?.into();
+        }
+        self.expression(
+            Kind::XMLTable,
+            [
+                ("this", this.into()),
+                ("namespaces", namespaces),
+                ("passing", passing),
+                ("columns", columns),
+                ("by_ref", by_ref.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_xml_namespace
+    fn parse_xml_namespace(&mut self) -> Res<Vec<NodeId>> {
+        let mut namespaces = Vec::new();
+        loop {
+            let uri = if self.match_(TokenType::DEFAULT) {
+                self.parse_string()?
+            } else {
+                let string = self.parse_string()?;
+                self.parse_alias(string, false)?
+            };
+            namespaces.push(self.expression(Kind::XMLNamespace, [("this", uri.into())])?);
+            if !self.match_(TokenType::COMMA) {
+                return Ok(namespaces);
+            }
+        }
+    }
+
+    // py: parser.py::Parser._parse_json_key_value
+    pub fn parse_json_key_value(&mut self) -> Res {
+        self.reach("_parse_json_key_value");
+        self.match_text_seq(&["KEY"]);
+        let key = self.parse_column()?;
+        let separators = self.flags.json_key_value_separator_tokens;
+        self.match_set(&separators);
+        self.match_text_seq(&["VALUE"]);
+        let value = self.parse_bitwise()?;
+        if key.is_none() && value.is_none() {
+            return Ok(None);
+        }
+        self.expression(
+            Kind::JSONKeyValue,
+            [("this", key.into()), ("expression", value.into())],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_format_json
+    pub fn parse_format_json(&mut self, this: Option<NodeId>) -> Res {
+        if this.is_none() || !self.match_text_seq(&["FORMAT", "JSON"]) {
+            return Ok(this);
+        }
+        self.expression(Kind::FormatJson, [("this", this.into())])
+            .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_on_condition
+    pub fn parse_on_condition(&mut self) -> Res {
+        self.reach("_parse_on_condition");
+        let values = self.flags.on_condition_tokens;
+        let (empty, error) = if self.dialect.on_condition_empty_before_error {
+            let empty = self.parse_on_handling("EMPTY", values)?;
+            (empty, self.parse_on_handling("ERROR", values)?)
+        } else {
+            let error = self.parse_on_handling("ERROR", values)?;
+            (self.parse_on_handling("EMPTY", values)?, error)
+        };
+        let null = self.parse_on_handling("NULL", values)?;
+        if empty.is_none() && error.is_none() && null.is_none() {
+            return Ok(None);
+        }
+        self.expression(
+            Kind::OnCondition,
+            [("empty", empty), ("error", error), ("null", null)],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_on_handling
+    pub fn parse_on_handling(&mut self, on: &str, values: &[&str]) -> Res<Value> {
+        for value in values {
+            if self.match_text_seq(&[value, "ON", on]) {
+                return Ok(format!("{value} ON {on}").into());
+            }
+        }
+        let index = self.index;
+        if self.match_(TokenType::DEFAULT) {
+            let default = self.parse_bitwise()?;
+            if self.match_text_seq(&["ON", on]) {
+                return Ok(default.into());
+            }
+            self.retreat(index);
+        }
+        Ok(Value::None)
+    }
+
+    // py: parser.py::Parser._parse_json_object
+    pub(super) fn parse_json_object(&mut self, agg: bool) -> Res {
+        self.reach("_parse_json_object");
+        let expressions = match self.parse_star()? {
+            Some(star) => vec![star],
+            None => self.parse_csv(|parser| {
+                let pair = parser.parse_json_key_value()?;
+                parser.parse_format_json(pair)
+            })?,
+        };
+        let null_handling = self.parse_on_handling("NULL", &["NULL", "ABSENT"])?;
+
+        let unique_keys = if self.match_text_seq(&["WITH", "UNIQUE"]) {
+            Some(true)
+        } else if self.match_text_seq(&["WITHOUT", "UNIQUE"]) {
+            Some(false)
+        } else {
+            None
+        };
+        self.match_text_seq(&["KEYS"]);
+
+        let return_type = match self.match_text_seq(&["RETURNING"]) {
+            true => {
+                let typ = self.parse_type(true, false)?;
+                Value::from(self.parse_format_json(typ)?)
+            }
+            false => false.into(),
+        };
+        let encoding = match self.match_text_seq(&["ENCODING"]) {
+            true => Value::from(self.parse_var(false, None, false)?),
+            false => false.into(),
+        };
+        let kind = if agg {
+            Kind::JSONObjectAgg
+        } else {
+            Kind::JSONObject
+        };
+        self.expression(
+            kind,
+            [
+                ("expressions", expressions.into()),
+                ("null_handling", null_handling),
+                ("unique_keys", unique_keys.into()),
+                ("return_type", return_type),
+                ("encoding", encoding),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_json_column_def
+    fn parse_json_column_def(&mut self) -> Res {
+        let (mut this, mut ordinality, mut kind, mut nested) =
+            (None, Value::None, None, Value::None);
+        if !self.match_text_seq(&["NESTED"]) {
+            this = self.parse_id_var_default()?;
+            ordinality = self
+                .match_pair(TokenType::FOR, TokenType::ORDINALITY)
+                .into();
+            kind = self.parse_types(false, false, false, false)?;
+        } else {
+            nested = true.into();
+        }
+        let format_json = self.match_text_seq(&["FORMAT", "JSON"]);
+        let path = match self.match_text_seq(&["PATH"]) {
+            true => Value::from(self.parse_string()?),
+            false => false.into(),
+        };
+        let nested_schema = match nested.truthy() {
+            true => Value::from(self.parse_json_schema()?),
+            false => Value::None,
+        };
+        self.expression(
+            Kind::JSONColumnDef,
+            [
+                ("this", this.into()),
+                ("kind", kind.into()),
+                ("path", path),
+                ("nested_schema", nested_schema),
+                ("ordinality", ordinality),
+                ("format_json", format_json.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_json_schema
+    pub fn parse_json_schema(&mut self) -> Res<NodeId> {
+        self.match_text_seq(&["COLUMNS"]);
+        let columns = self.parse_wrapped_csv(true, Self::parse_json_column_def)?;
+        self.expression(Kind::JSONSchema, [("expressions", columns.into())])
+    }
+
+    // py: parser.py::Parser._parse_json_table
+    pub(super) fn parse_json_table(&mut self) -> Res {
+        let this = self.parse_bitwise()?;
+        let this = self.parse_format_json(this)?;
+        let path = match self.match_(TokenType::COMMA) {
+            true => Value::from(self.parse_string()?),
+            false => false.into(),
+        };
+        let error_handling = self.parse_on_handling("ERROR", &["ERROR", "NULL"])?;
+        let empty_handling = self.parse_on_handling("EMPTY", &["ERROR", "NULL"])?;
+        let schema = self.parse_json_schema()?;
+        Ok(Some(self.ast.create(
+            Kind::JSONTable,
+            [
+                ("this", this.into()),
+                ("schema", schema.into()),
+                ("path", path),
+                ("error_handling", error_handling),
+                ("empty_handling", empty_handling),
+            ],
+        )))
+    }
+
+    // py: parser.py::Parser._parse_match_against
+    pub(super) fn parse_match_against(&mut self) -> Res {
+        self.reach("_parse_match_against");
+        let expressions = if self.match_text_seq(&["TABLE"]) {
+            self.parse_table(TableArgs::default())?.into_iter().collect()
+        } else {
+            self.parse_csv(Self::parse_column)?
+        };
+        self.match_text_seq(&[")", "AGAINST", "("]);
+        let this = self.parse_string()?;
+
+        let modifier = if self.match_text_seq(&["IN", "NATURAL", "LANGUAGE", "MODE"]) {
+            match self.match_text_seq(&["WITH", "QUERY", "EXPANSION"]) {
+                true => Some("IN NATURAL LANGUAGE MODE WITH QUERY EXPANSION"),
+                false => Some("IN NATURAL LANGUAGE MODE"),
+            }
+        } else if self.match_text_seq(&["IN", "BOOLEAN", "MODE"]) {
+            Some("IN BOOLEAN MODE")
+        } else if self.match_text_seq(&["WITH", "QUERY", "EXPANSION"]) {
+            Some("WITH QUERY EXPANSION")
+        } else {
+            None
+        };
+        self.expression(
+            Kind::MatchAgainst,
+            [
+                ("this", this.into()),
+                ("expressions", expressions.into()),
+                ("modifier", modifier.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_open_json
+    pub(super) fn parse_open_json(&mut self) -> Res {
+        let this = self.parse_bitwise()?;
+        let path = match self.match_(TokenType::COMMA) {
+            true => Value::from(self.parse_string()?),
+            false => false.into(),
+        };
+        let mut expressions = Value::None;
+        if self.match_pair(TokenType::R_PAREN, TokenType::WITH) {
+            self.match_l_paren(None)?;
+            expressions = self
+                .parse_csv(|parser| {
+                    let this = parser.parse_field(true, None, false)?;
+                    let kind = parser.parse_types(false, false, true, false)?;
+                    let path = parser.parse_string()?;
+                    let as_json = parser.match_pair(TokenType::ALIAS, TokenType::JSON);
+                    parser
+                        .expression(
+                            Kind::OpenJSONColumnDef,
+                            [
+                                ("this", this.into()),
+                                ("kind", kind.into()),
+                                ("path", path.into()),
+                                ("as_json", as_json.into()),
+                            ],
+                        )
+                        .map(Some)
+                })?
+                .into();
+        }
+        self.expression(
+            Kind::OpenJSON,
+            [
+                ("this", this.into()),
+                ("path", path),
+                ("expressions", expressions),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_json_value
+    pub fn parse_json_value(&mut self, json_path: bool) -> Res {
+        let this = self.parse_bitwise()?;
+        self.match_(TokenType::COMMA);
+        let mut path = self.parse_bitwise()?;
+        let returning = match self.match_(TokenType::RETURNING) {
+            true => Value::from(self.parse_types(false, false, true, false)?),
+            false => false.into(),
+        };
+        if json_path {
+            path = self.to_json_path(path)?;
+        }
+        let on_condition = self.parse_on_condition()?;
+        self.expression(
+            Kind::JSONValue,
+            [
+                ("this", this.into()),
+                ("path", path.into()),
+                ("returning", returning),
+                ("on_condition", on_condition.into()),
+            ],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_group_concat
+    pub fn parse_group_concat(&mut self) -> Res {
+        self.reach("_parse_group_concat");
+        let mut args = self.parse_csv(|parser| parser.parse_lambda(false))?;
+        let mut this = None;
+        if let Some(&last) = args.last() {
+            // ORDER BY is the last (or only) expression and has consumed the one before it
+            if self.ast.is(last, Kind::Order) {
+                let inner = self.ast.child(last, "this");
+                args.pop();
+                args.extend(inner);
+                let joined = match inner {
+                    Some(inner) => Some(self.concat_group_args(inner, &args)?),
+                    None => None,
+                };
+                self.ast.set(last, "this", joined);
+                this = Some(last);
+            } else {
+                this = Some(self.concat_group_args(args[0], &args)?);
+            }
+        }
+        let separator = match self.match_(TokenType::SEPARATOR) {
+            true => self.parse_field(false, None, false)?,
+            false => None,
+        };
+        self.expression(
+            Kind::GroupConcat,
+            [("this", this.into()), ("separator", separator.into())],
+        )
+        .map(Some)
+    }
+
+    /// `concat_exprs` of `_parse_group_concat`.
+    fn concat_group_args(&mut self, node: NodeId, args: &[NodeId]) -> Res<NodeId> {
+        let distinct: Vec<NodeId> = match self.ast.is(node, Kind::Distinct) {
+            true => self
+                .ast
+                .expressions(node)
+                .iter()
+                .filter_map(Value::as_node)
+                .collect(),
+            false => Vec::new(),
+        };
+        if distinct.len() <= 1
+            && let &[only] = args
+        {
+            return Ok(only);
+        }
+        let merge = distinct.len() > 1;
+        let parts = if merge { distinct } else { args.to_vec() };
+        let coalesce = self.dialect.concat_coalesce;
+        let concat = self.expression(
+            Kind::Concat,
+            [
+                ("expressions", parts.into()),
+                ("safe", true.into()),
+                ("coalesce", coalesce.into()),
+            ],
+        )?;
+        if merge {
+            self.ast.set(node, "expressions", vec![concat]);
+            return Ok(node);
+        }
+        Ok(concat)
+    }
+
+    // py: dialects/dialect.py::Dialect.to_json_path
+    pub fn to_json_path(&mut self, path: Option<NodeId>) -> Res {
+        let Some(node) = path.filter(|&node| self.ast.is(node, Kind::Literal)) else {
+            return Ok(path);
+        };
+        let name = self.dialect.data.name;
+        if name == "duckdb" {
+            return Err(not_ported("dialects/duckdb.py::DuckDB.to_json_path"));
+        }
+        let mut text = self.ast.name(node).to_owned();
+        if self.ast.is_number(node) {
+            text = format!("[{text}]");
+        }
+        Ok(match crate::jsonpath::parse(&text, name) {
+            Ok((ast, root)) => Some(self.ast.copy_from(&ast, root)),
+            // Python logs a warning and keeps the literal
+            Err(_) => path,
+        })
     }
 }
 
