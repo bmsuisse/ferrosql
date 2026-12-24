@@ -1026,7 +1026,20 @@ impl Parser {
     pub(crate) fn parse_distinct_arg_function(&mut self) -> Res {
         let name = self.token(self.index - 2).text.to_uppercase();
         let args = self.parse_distinct_args(0)?;
-        Ok(match self.function_builder(&name)? {
+        self.build_function(&name, args)
+    }
+
+    pub(crate) fn has_function(&self, name: &str) -> Res<bool> {
+        Ok(self.function_builder(name)?.is_some())
+    }
+
+    /// `self.FUNCTIONS.get(name)` called with `args`.
+    pub(crate) fn build_function(
+        &mut self,
+        name: &str,
+        args: Vec<NodeId>,
+    ) -> Res<Option<NodeId>> {
+        Ok(match self.function_builder(name)? {
             Some(Builder::FromArgList(kind)) => {
                 let args = args.into_iter().map(Value::Node).collect();
                 Some(self.ast.from_arg_list(kind, args))

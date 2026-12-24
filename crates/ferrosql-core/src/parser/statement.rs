@@ -9,6 +9,7 @@ use crate::tokens::TokenType;
 
 hooks! { statement;
     parse_statement => parse_statement_base() -> Res;
+    parse_batch_statements => parse_batch_statements_base(parse_method: crate::parsers::ParseFn, sep_first_statement: bool) -> Res<Vec<Option<NodeId>>>;
     parse_cte => parse_cte_base() -> Res;
     parse_projections => parse_projections_base() -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)>;
     parse_wrapped_select => parse_wrapped_select_base(table: bool) -> Res;
