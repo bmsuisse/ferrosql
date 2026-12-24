@@ -2494,12 +2494,12 @@ impl Parser {
         let Some(select) = select else {
             return Ok(query);
         };
-        let projections = self.node_list(select);
+        let projections = self.projections(select);
         let query = self.ast.query_select(query, &projections, false, true)?;
         self.pipe_cte_of_all(query)
     }
 
-    fn node_list(&self, id: NodeId) -> Vec<NodeId> {
+    fn projections(&self, id: NodeId) -> Vec<NodeId> {
         self.ast
             .expressions(id)
             .iter()
@@ -2584,7 +2584,7 @@ impl Parser {
         }
         if group_by_exists {
             let mut projections = fields.clone();
-            projections.extend(self.node_list(query));
+            projections.extend(self.projections(query));
             let query = self.ast.query_select(query, &projections, false, false)?;
             let keys: Vec<NodeId> = fields
                 .iter()
