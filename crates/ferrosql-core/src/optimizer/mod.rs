@@ -2,6 +2,7 @@
 
 pub mod annotate_types;
 pub mod canonicalize;
+pub mod helpers;
 pub mod normalize;
 pub mod normalize_identifiers;
 pub mod optimize_joins;

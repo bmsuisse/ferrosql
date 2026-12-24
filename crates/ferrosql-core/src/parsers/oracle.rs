@@ -1,8 +1,7 @@
-//! Port of `sqlglot/parsers/oracle.py`. Not ported: `NEXT VALUE FOR` (needs
-//! `_parse_next_value_for`), `TYPE_LITERAL_PARSERS` and `_match_recognize_binds_to_join`.
+//! Port of `sqlglot/parsers/oracle.py`.
 
 use super::{FunctionFn, Key, ModifierFn, ParseFn, ParserPort, Table};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::expressions::Name;
 use crate::parser::query::TableArgs;
@@ -16,6 +15,7 @@ pub const PORT: ParserPort = ParserPort {
         "_parse_hint_function_call",
         "_parse_insert_table",
         "_parse_into",
+        "_match_recognize_binds_to_join",
     ],
     hooks,
     parser,
@@ -30,6 +30,8 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.parse_hint_function_call = parse_hint_function_call;
     hooks.query.parse_into_clause = parse_into;
     hooks.dml.parse_insert_table = parse_insert_table;
+    hooks.expr.parse_type_literal = parse_type_literal;
+    hooks.query.match_recognize_binds_to_join = match_recognize_binds_to_join;
 }
 
 const STORAGE_OPTIONS: [&str; 11] = [
@@ -51,6 +53,7 @@ const STORAGE_OPTIONS: [&str; 11] = [
 // py: parsers/oracle.py::OracleParser.PROPERTY_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
+        (Table::NoParenFunction, Key::Str("NEXT")) => crate::parsers::tsql::parse_next_value_for,
         (Table::NoParenFunction, Key::Str("PRIOR")) => |p| {
             let this = p.parse_bitwise()?;
             p.expression(Kind::Prior, [("this", this.into())]).map(Some)
@@ -69,7 +72,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, Key::Str("JSON_ARRAY")) => parse_oracle_json_array,
         (Table::FunctionParser, Key::Str("JSON_ARRAYAGG")) => parse_oracle_json_arrayagg,
         (Table::FunctionParser, Key::Str("JSON_EXISTS")) => parse_json_exists,
-        (Table::FunctionParser, Key::Str("JSON_VALUE")) => |p| p.parse_json_value(false),
+        (Table::FunctionParser, Key::Str("JSON_VALUE")) => |p| p.parse_json_value(true),
         (Table::FunctionParser, Key::Str("LISTAGG")) => |p| p.parse_string_agg(),
         (Table::FunctionParser, Key::Str("TO_NUMBER")) => parse_to_number,
         (Table::Property, Key::Str("GLOBAL")) => |p| parse_temporary(p, "GLOBAL"),
@@ -457,4 +460,29 @@ fn parse_insert_table(p: &mut Parser) -> Res {
     }
     // Now parse the schema (column list) if present
     p.parse_schema(this)
+}
+
+// py: parsers/oracle.py::OracleParser.TYPE_LITERAL_PARSERS
+fn parse_type_literal(p: &mut Parser, dtype: DType, this: Option<NodeId>, data_type: NodeId) -> Res {
+    let Some(literal) = this else {
+        return p.parse_type_literal_base(dtype, this, data_type);
+    };
+    match dtype {
+        DType::DATE => p
+            .expression(Kind::DateStrToDate, [("this", literal.into())])
+            .map(Some),
+        // https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/NLS_TIMESTAMP_FORMAT.html
+        DType::TIMESTAMP => {
+            let format = p.ast.string("%Y-%m-%d %H:%M:%S.%f");
+            Ok(Some(build_str_to_time(p, &[literal, format], Kind::StrToTime)))
+        }
+        _ => p.parse_type_literal_base(dtype, this, data_type),
+    }
+}
+
+// py: parsers/oracle.py::OracleParser._match_recognize_binds_to_join
+fn match_recognize_binds_to_join(p: &mut Parser, join: NodeId) -> bool {
+    !p.ast.get(join, "on").truthy()
+        && !p.ast.get(join, "using").truthy()
+        && p.match_recognize_binds_to_join_base(join)
 }

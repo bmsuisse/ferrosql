@@ -926,8 +926,8 @@ impl Parser {
         let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
             return self.parse_set_item_assignment(None);
         };
-        use ParserClass::{MySQL, Root, Spark};
-        if !matches!(entry, Entry::Ported(Root | MySQL | Spark)) {
+        use ParserClass::{MySQL, Root, Spark, Teradata};
+        if !matches!(entry, Entry::Ported(Root | MySQL | Spark | Teradata)) {
             return Err(crate::not_ported("parser.py::Parser.SET_PARSERS"));
         }
         match name {
@@ -939,6 +939,7 @@ impl Parser {
             "TRANSACTION" => self.parse_set_transaction(false).map(Some),
             "CHARACTER SET" | "CHARSET" => crate::parsers::mysql::parse_set_item_charset(self),
             "NAMES" => crate::parsers::mysql::parse_set_item_names(self),
+            "QUERY_BAND" => crate::parsers::teradata::parse_query_band(self),
             _ => Err(crate::not_ported("parser.py::Parser.SET_PARSERS")),
         }
     }

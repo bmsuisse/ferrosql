@@ -190,6 +190,7 @@ fn expression(kind: Kind) -> Option<ParseFn> {
             p.parse_column_def(column, true)
         },
         Kind::Condition => |p| p.parse_disjunction(),
+        Kind::Whens => |p| p.parse_when_matched().map(Some),
         Kind::DataType => |p| p.parse_types(false, true, false, false),
         Kind::Expr => |p| p.parse_expression(),
         Kind::From => |p| p.parse_from(true, false, false),

@@ -45,7 +45,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
             let kind = g.sql_key(id, "kind")?;
             if !kind.is_empty() && !kind.eq_ignore_ascii_case("SCHEMA") {
                 g.unsupported(&format!("'USE {kind}' is not supported in Exasol"))?;
-                return Err(crate::not_ported("generator.py::Generator.use_sql"));
+                return g.use_sql(id);
             }
             Ok(format!("OPEN SCHEMA {}", g.sql_key(id, "this")?))
         },

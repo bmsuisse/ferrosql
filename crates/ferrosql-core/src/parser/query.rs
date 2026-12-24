@@ -8,6 +8,7 @@ use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
 use crate::generator::{Generator, GeneratorOptions};
+use crate::dialects::helpers;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -15,6 +16,7 @@ use crate::tokens::TokenType;
 hooks! { query;
     parse_hint_function_call => parse_hint_function_call_base() -> Res;
     parse_connect_with_prior => parse_connect_with_prior_base() -> Res;
+    match_recognize_binds_to_join => match_recognize_binds_to_join_base(join: NodeId) -> bool;
     parse_value => parse_value_base(values: bool) -> Res;
     parse_pivot_aggregation => parse_pivot_aggregation_base() -> Res;
     parse_lateral => parse_lateral_base() -> Res;
@@ -728,10 +730,77 @@ impl Parser {
             this = self.append_table_join(this, join);
             if self.flags.match_recognize_applies_to_joins && self.peek(TokenType::MATCH_RECOGNIZE)
             {
-                return Err(not_ported("parser.py::Parser._match_recognize_joins"));
+                this = self.match_recognize_joins(this, join)?;
             }
         }
         Ok(this)
+    }
+
+    // py: parser.py::Parser._match_recognize_binds_to_join
+    pub(crate) fn match_recognize_binds_to_join_base(&mut self, join: NodeId) -> bool {
+        self.reach("_match_recognize_binds_to_join");
+        JOIN_QUALIFIERS
+            .iter()
+            .any(|key| self.ast.get(join, key).truthy())
+    }
+
+    // py: parser.py::Parser._match_recognize_joins
+    fn match_recognize_joins(&mut self, this: NodeId, join: NodeId) -> Res<NodeId> {
+        let mut matched = None;
+        if let Some(inner) = self.ast.child(join, "this")
+            && self.ast.is(inner, Kind::MatchRecognize)
+            && self.match_recognize_binds_to_join(join)
+        {
+            matched = Some(inner);
+            let relation = self.ast.get(inner, "this").clone();
+            self.ast.set(join, "this", relation);
+        } else if self.curr_type() != TokenType::MATCH_RECOGNIZE {
+            return Ok(this);
+        }
+
+        let joins = helpers::nodes(&self.ast, this, "joins");
+        let mut start = joins.len();
+        while start > 0
+            && JOIN_QUALIFIERS
+                .iter()
+                .any(|key| self.ast.get(joins[start - 1], key).truthy())
+        {
+            start -= 1;
+        }
+
+        let parent = match start {
+            0 => self.ast.child(this, "from_"),
+            _ => Some(joins[start - 1]),
+        };
+        let mut relation = this;
+        if let Some(parent) = parent
+            && let Some(inner) = self.ast.child(parent, "this")
+        {
+            relation = inner;
+            let kept = match start {
+                0 => Value::None,
+                _ => Value::from(joins[..start].to_vec()),
+            };
+            self.ast.set(this, "joins", kept);
+            for &joined in &joins[start..] {
+                relation = self.append_table_join(relation, joined);
+            }
+        }
+
+        let matched = match matched {
+            Some(matched) => {
+                self.ast.set(matched, "this", relation);
+                matched
+            }
+            None => self.parse_match_recognize(relation)?,
+        };
+        match parent {
+            Some(parent) => {
+                self.ast.set(parent, "this", matched);
+                Ok(this)
+            }
+            None => Ok(matched),
+        }
     }
 
     // py: parser.py::Parser._parse_match_recognize
@@ -2049,7 +2118,7 @@ impl Parser {
 
         let mut parse_elements = true;
         loop {
-            if self.peek_query_modifier() {
+            if self.flags.query_modifier_tokens.contains(self.curr_type()) {
                 break;
             }
             if parse_elements {

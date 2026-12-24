@@ -1,5 +1,5 @@
 //! Port of `sqlglot/parsers/sqlite.py`. `_parse_batch_end` needs the chunks the base parser
-//! consumes, and `_parse_ddl_on_conflict` is only reached from the `NULL` constraint.
+//! consumes.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -11,6 +11,7 @@ use crate::tokens::{Token, TokenType};
 
 pub const PORT: ParserPort = ParserPort {
     ported: &[
+        "_parse_ddl_on_conflict",
         "_parse_factor_operand",
         "_parse_generated_as_identity",
         "_parse_hex_string",
@@ -31,6 +32,7 @@ pub const PORT: ParserPort = ParserPort {
 
 fn hooks(hooks: &mut ParserHooks) {
     hooks.statement.parse_statement = parse_statement;
+    hooks.ddl.parse_ddl_on_conflict = parse_ddl_on_conflict;
     hooks.expr.parse_is = parse_is;
     hooks.expr.parse_is_rhs = parse_is_rhs;
     hooks.expr.parse_factor_operand = parse_factor_operand;
@@ -56,7 +58,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, Key::Str("GROUP_CONCAT")) => |p| p.parse_string_agg(),
         (Table::FunctionParser, Key::Str("IF" | "IIF")) => parse_iif,
         (Table::Constraint, Key::Str("NULL")) => |p| {
-            let on_conflict = parse_ddl_on_conflict(p)?;
+            let on_conflict = p.parse_ddl_on_conflict()?;
             let args = [
                 ("allow_null", true.into()),
                 ("on_conflict", on_conflict.into()),

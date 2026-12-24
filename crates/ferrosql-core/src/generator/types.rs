@@ -55,7 +55,11 @@ impl Generator {
                 .find(|(from, _)| *from == dtype)
                 .map_or(dtype.value(), |(_, to)| to)
                 .to_owned(),
-            None => self.sql_value(&type_value)?,
+            // An f-string over a node is `str(node)`, the base dialect's rendering.
+            None => match type_value.as_node() {
+                Some(node) => self.default_sql(node)?,
+                None => self.sql_value(&type_value)?,
+            },
         };
 
         let mut nested = String::new();

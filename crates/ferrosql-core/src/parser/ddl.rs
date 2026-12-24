@@ -11,6 +11,7 @@ use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
     parse_index_params => parse_index_params_base() -> Res<NodeId>;
+    parse_ddl_on_conflict => parse_ddl_on_conflict_base() -> Res;
     parse_on_property => parse_on_property_base() -> Res;
     parse_definer => parse_definer_base() -> Res;
     parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
@@ -2763,11 +2764,17 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._parse_ddl_on_conflict
+    pub(crate) fn parse_ddl_on_conflict_base(&mut self) -> Res {
+        self.reach("_parse_ddl_on_conflict");
+        self.parse_on_conflict()
+    }
+
     // py: parser.py::Parser._parse_not_constraint
     fn parse_not_constraint(&mut self) -> Res {
         self.reach("_parse_not_constraint");
         if self.match_text_seq(&["NULL"]) {
-            let on_conflict = self.parse_on_conflict()?;
+            let on_conflict = self.parse_ddl_on_conflict()?;
             return self
                 .expression(
                     Kind::NotNullColumnConstraint,
@@ -2817,7 +2824,7 @@ impl Parser {
             true => Value::from(self.prev_text()),
             false => Value::Bool(false),
         };
-        let on_conflict = self.parse_on_conflict()?;
+        let on_conflict = self.parse_ddl_on_conflict()?;
         let options = self.parse_key_constraint_options()?;
         self.expression(
             Kind::UniqueColumnConstraint,
@@ -2977,7 +2984,7 @@ impl Parser {
             this = self.parse_id_var_default()?;
         }
         if !in_props && !self.peek(TokenType::L_PAREN) {
-            let on_conflict = self.parse_on_conflict()?;
+            let on_conflict = self.parse_ddl_on_conflict()?;
             let options = self.parse_key_constraint_options()?;
             return self.expression(
                 Kind::PrimaryKeyColumnConstraint,
