@@ -8,6 +8,7 @@ use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
 
 hooks! { expr;
+    jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
     column_parts => column_parts_base(id: NodeId) -> Sql;
     case_sql => case_sql_base(id: NodeId) -> Sql;
     cast_sql => cast_sql_base(id: NodeId, safe_prefix: Option<&str>) -> Sql;

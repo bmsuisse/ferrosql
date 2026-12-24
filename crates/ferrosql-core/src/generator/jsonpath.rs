@@ -137,6 +137,12 @@ impl Generator {
 
     /// The `TRANSFORMS` entry of a path part.
     // py: jsonpath.py::JSON_PATH_PART_TRANSFORMS
+    // py: generator.py::Generator._jsonpathsubscript_sql
+    pub(crate) fn jsonpathsubscript_sql_base(&mut self, this: Value) -> Sql {
+        self.reach("_jsonpathsubscript_sql");
+        Ok(bracketed(&self.json_path_value(&this)?))
+    }
+
     pub fn json_path_part_sql(&mut self, id: NodeId) -> Sql {
         let kind = self.ast[id].kind;
         if !self.flags.supported_json_path_parts.contains(&kind) {
@@ -167,7 +173,7 @@ impl Generator {
                 parts.join(":")
             }
             // py: generator.py::Generator._jsonpathsubscript_sql
-            Kind::JSONPathSubscript => bracketed(&self.json_path_value(&this)?),
+            Kind::JSONPathSubscript => self.jsonpathsubscript_sql(this)?,
             Kind::JSONPathUnion => {
                 let mut parts = Vec::new();
                 for part in self.ast.expressions(id).to_vec() {

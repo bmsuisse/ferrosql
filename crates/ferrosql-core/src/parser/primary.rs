@@ -10,6 +10,7 @@ use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
 hooks! { primary;
+    parse_wrapped_id_vars => parse_wrapped_id_vars_base(optional: bool) -> Res<Vec<NodeId>>;
     parse_bracket_key_value => parse_bracket_key_value_base(is_map: bool, is_subscript: bool) -> Res;
     parse_primary => parse_primary_base() -> Res;
     parse_paren => parse_paren_base() -> Res;
@@ -96,7 +97,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_wrapped_id_vars
-    pub fn parse_wrapped_id_vars(&mut self, optional: bool) -> Res<Vec<NodeId>> {
+    pub fn parse_wrapped_id_vars_base(&mut self, optional: bool) -> Res<Vec<NodeId>> {
         self.reach("_parse_wrapped_id_vars");
         self.parse_wrapped_csv(optional, |parser| parser.parse_id_var_default())
     }

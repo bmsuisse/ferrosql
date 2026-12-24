@@ -712,7 +712,7 @@ pub(crate) fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> R
 }
 
 // py: parser.py::build_var_map
-fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
+pub(crate) fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if !args.len().is_multiple_of(2) {
         if let &[star] = args.as_slice()
             && p.ast.is_star(star)
@@ -818,7 +818,7 @@ fn pad(p: &mut Parser, args: Vec<NodeId>, is_left: bool) -> NodeId {
 }
 
 // py: parser.py::build_trim
-fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
+pub(crate) fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
     let args = [
         ("this", arg(0)),

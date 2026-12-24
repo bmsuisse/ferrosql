@@ -10,6 +10,10 @@ use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
+    parse_on_property => parse_on_property_base() -> Res;
+    parse_definer => parse_definer_base() -> Res;
+    parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
+    parse_check_constraint => parse_check_constraint_base() -> Res;
     parse_create => parse_create_base() -> Res;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
     parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
@@ -1081,7 +1085,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_on_property
-    pub fn parse_on_property(&mut self) -> Res {
+    pub fn parse_on_property_base(&mut self) -> Res {
         self.reach("_parse_on_property");
         if self.match_text_seq(&["COMMIT", "PRESERVE", "ROWS"]) {
             return Ok(Some(self.ast.create(Kind::OnCommitProperty, [])));
@@ -1901,7 +1905,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_partitioned_by
-    pub fn parse_partitioned_by(&mut self) -> Res<NodeId> {
+    pub fn parse_partitioned_by_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_partitioned_by");
         self.match_(TokenType::EQ);
         let this = match self.parse_schema(None)? {
@@ -2204,7 +2208,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_definer
-    fn parse_definer(&mut self) -> Res {
+    fn parse_definer_base(&mut self) -> Res {
         self.reach("_parse_definer");
         self.match_(TokenType::EQ);
         let user = self.parse_id_var_default()?;
@@ -2626,7 +2630,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_check_constraint
-    fn parse_check_constraint(&mut self) -> Res {
+    fn parse_check_constraint_base(&mut self) -> Res {
         self.reach("_parse_check_constraint");
         if !self.peek(TokenType::L_PAREN) {
             return Ok(None);
