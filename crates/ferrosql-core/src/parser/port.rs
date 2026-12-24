@@ -146,6 +146,12 @@ fn function_parser(name: &str) -> Option<ParseFn> {
 fn expression(kind: Kind) -> Option<ParseFn> {
     Some(match kind {
         Kind::Column => |p| p.parse_column(),
+        Kind::Cluster => |p| {
+            let node = p.parse_sort(Kind::Cluster, TokenType::CLUSTER_BY)?;
+            Ok(node)
+        },
+        Kind::Sort => |p| p.parse_sort(Kind::Sort, TokenType::SORT_BY),
+        Kind::Hint => |p| p.parse_hint_body(),
         Kind::ColumnDef => |p| {
             let column = p.parse_column()?;
             p.parse_column_def(column, true)
@@ -259,6 +265,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
         TokenType::BETWEEN => |p, this| p.parse_between(this),
         TokenType::IN => |p, this| p.parse_in(this, false),
         TokenType::IS => |p, this| p.parse_is(this),
+        TokenType::OPERATOR => |p, this| p.parse_operator(this),
         _ => return None,
     })
 }
@@ -304,6 +311,46 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
         TokenType::DOTCOLON => |p, this, to| {
             p.expression(Kind::JSONCast, [("this", this.into()), ("to", to.into())])
                 .map(Some)
+        },
+        TokenType::ARROW => |p, this, path| {
+            let only_json_types = p.flags.json_arrows_require_json_type;
+            let path = p.to_json_path(path)?;
+            p.expression(
+                Kind::JSONExtract,
+                [
+                    ("this", this.into()),
+                    ("expression", path.into()),
+                    ("only_json_types", only_json_types.into()),
+                ],
+            )
+            .map(Some)
+        },
+        TokenType::DARROW => |p, this, path| {
+            let only_json_types = p.flags.json_arrows_require_json_type;
+            let scalar_only = p.dialect.json_extract_scalar_scalar_only;
+            let path = p.to_json_path(path)?;
+            p.expression(
+                Kind::JSONExtractScalar,
+                [
+                    ("this", this.into()),
+                    ("expression", path.into()),
+                    ("only_json_types", only_json_types.into()),
+                    ("scalar_only", scalar_only.into()),
+                ],
+            )
+            .map(Some)
+        },
+        TokenType::HASH_ARROW => |p, this, path| {
+            let args = [("this", this.into()), ("expression", path.into())];
+            p.expression(Kind::JSONBExtract, args).map(Some)
+        },
+        TokenType::DHASH_ARROW => |p, this, path| {
+            let args = [("this", this.into()), ("expression", path.into())];
+            p.expression(Kind::JSONBExtractScalar, args).map(Some)
+        },
+        TokenType::PLACEHOLDER => |p, this, key| {
+            let args = [("this", this.into()), ("expression", key.into())];
+            p.expression(Kind::JSONBContainsTopKey, args).map(Some)
         },
         _ => return None,
     })

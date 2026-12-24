@@ -110,6 +110,8 @@ pub struct Parser {
     /// `SENTINEL_NONE`, which every position outside the tokens reads as.
     sentinel: Token,
     depth: usize,
+    /// `PRIOR` is a no paren function inside `CONNECT BY`.
+    pub(crate) prior_is_function: bool,
     /// Python's subclass or table edits.
     pub user: Option<Rc<dyn Overrides>>,
     unported: Unported<ParserClass>,
@@ -159,6 +161,7 @@ impl Parser {
             node_count: 0,
             sentinel: sentinel(),
             depth: 0,
+            prior_is_function: false,
             unported: Unported::new(class.lineage(), ParserClass::overrides, |class, name| {
                 crate::parsers::port(class).ported.contains(&name)
             }),

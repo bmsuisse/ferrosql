@@ -1,10 +1,12 @@
 //! FROM, joins, tables and the query modifiers.
 
 use super::statement::SelectArgs;
-use super::{Parser, Res};
-use crate::ast::{Kind, NodeId, Value};
-use crate::dialects::{Entry, TokenSet};
+use super::{Parser, ParserOptions, Res};
+use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::{Dialect, Entry, TokenSet};
+use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::Name;
+use crate::generator::{Generator, GeneratorOptions};
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -140,10 +142,68 @@ impl Parser {
 
     // py: parser.py::Parser._parse_hint
     pub fn parse_hint(&mut self) -> Res {
-        if self.match_(TokenType::HINT) && !self.prev_comments.is_empty() {
-            return Err(not_ported("parser.py::Parser._parse_hint"));
+        self.reach("_parse_hint");
+        if !self.match_(TokenType::HINT) || self.prev_comments.is_empty() {
+            return Ok(None);
         }
-        Ok(None)
+        let comment = self.prev_comments[0].clone();
+        let tokens = self.dialect.tokenize(&comment)?;
+        let parser = Parser::new(self.dialect.clone(), ParserOptions::default())?;
+        let (ast, parsed) = parser.parse_into(Kind::Hint, tokens, &comment)?;
+        match parsed.first().copied().flatten() {
+            Some(hint) => Ok(Some(self.ast.copy_from(&ast, hint))),
+            None => Err(SqlglotError::Parse(ParseError {
+                message: format!("No expression was parsed from '{comment}'"),
+                errors: Vec::new(),
+            })),
+        }
+    }
+
+    // py: parser.py::Parser._parse_hint_body
+    pub fn parse_hint_body(&mut self) -> Res {
+        self.reach("_parse_hint_body");
+        let start = self.index;
+        let mut hints = Vec::new();
+        let mut fallback = false;
+        loop {
+            let parsed = self.parse_csv(|parser| match parser.parse_hint_function_call()? {
+                Some(hint) => Ok(Some(hint)),
+                None => parser.parse_var(false, None, true),
+            });
+            match parsed {
+                Ok(parsed) if parsed.is_empty() => break,
+                Ok(parsed) => hints.extend(parsed),
+                Err(SqlglotError::Parse(_)) => {
+                    fallback = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if fallback || self.has_curr() {
+            self.retreat(start);
+            return self.parse_hint_fallback_to_string();
+        }
+        self.expression(Kind::Hint, [("expressions", hints.into())])
+            .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_hint_function_call
+    fn parse_hint_function_call(&mut self) -> Res {
+        self.reach("_parse_hint_function_call");
+        self.parse_function_default()
+    }
+
+    // py: parser.py::Parser._parse_hint_fallback_to_string
+    fn parse_hint_fallback_to_string(&mut self) -> Res {
+        let start = self.curr().clone();
+        while self.has_curr() {
+            self.advance();
+        }
+        let end = self.token(self.index - 1).clone();
+        let text = self.find_sql(&start, &end);
+        let text = Value::from(vec![Value::from(text)]);
+        Ok(Some(self.ast.create(Kind::Hint, [("expressions", text)])))
     }
 
     // py: parser.py::Parser._parse_into
@@ -554,10 +614,170 @@ impl Parser {
 
     // py: parser.py::Parser._parse_match_recognize
     pub fn parse_match_recognize(&mut self, this: NodeId) -> Res<NodeId> {
+        self.reach("_parse_match_recognize");
         if !self.match_(TokenType::MATCH_RECOGNIZE) {
             return Ok(this);
         }
-        Err(not_ported("parser.py::Parser._parse_match_recognize"))
+        self.match_l_paren(None)?;
+        let partition = self.parse_partition_by()?;
+        let order = self.parse_order(None, false, true)?;
+
+        let measures = match self.match_text_seq(&["MEASURES"]) {
+            true => Some(self.parse_csv(Self::parse_match_recognize_measure)?),
+            false => None,
+        };
+
+        let rows = if self.match_text_seq(&["ONE", "ROW", "PER", "MATCH"]) {
+            Some("ONE ROW PER MATCH".to_owned())
+        } else if self.match_text_seq(&["ALL", "ROWS", "PER", "MATCH"]) {
+            let suffix = if self.match_text_seq(&["SHOW", "EMPTY", "MATCHES"]) {
+                " SHOW EMPTY MATCHES"
+            } else if self.match_text_seq(&["OMIT", "EMPTY", "MATCHES"]) {
+                " OMIT EMPTY MATCHES"
+            } else if self.match_text_seq(&["WITH", "UNMATCHED", "ROWS"]) {
+                " WITH UNMATCHED ROWS"
+            } else {
+                ""
+            };
+            Some(format!("ALL ROWS PER MATCH{suffix}"))
+        } else {
+            None
+        };
+        let rows = self.optional_var(rows)?;
+
+        let after = match self.match_text_seq(&["AFTER", "MATCH", "SKIP"]) {
+            true => Some(self.parse_match_recognize_after()?),
+            false => None,
+        };
+        let after = self.optional_var(after)?;
+
+        let pattern = match self.match_text_seq(&["PATTERN"]) {
+            true => Some(self.parse_match_recognize_pattern()?),
+            false => None,
+        };
+        let pattern = self.optional_var(pattern)?;
+
+        let subset = match self.match_text_seq(&["SUBSET"]) {
+            true => Some(self.parse_csv(Self::parse_match_recognize_subset)?),
+            false => None,
+        };
+        let define = match self.match_text_seq(&["DEFINE"]) {
+            true => Some(self.parse_csv(Self::parse_name_as_expression)?),
+            false => None,
+        };
+        self.match_r_paren(None)?;
+
+        let alias = self.parse_table_alias(None)?;
+        self.expression(
+            Kind::MatchRecognize,
+            [
+                ("this", this.into()),
+                ("partition_by", partition.into()),
+                ("order", order.into()),
+                ("measures", measures.into()),
+                ("rows", rows.into()),
+                ("after", after.into()),
+                ("pattern", pattern.into()),
+                ("subset", subset.into()),
+                ("define", define.into()),
+                ("alias", alias.into()),
+            ],
+        )
+    }
+
+    fn optional_var(&mut self, text: Option<String>) -> Res {
+        Ok(match text {
+            Some(text) => Some(self.ast.var(Name::Str(&text))?),
+            None => None,
+        })
+    }
+
+    fn parse_match_recognize_after(&mut self) -> Res<String> {
+        let text = "AFTER MATCH SKIP";
+        if self.match_text_seq(&["PAST", "LAST", "ROW"]) {
+            return Ok(format!("{text} PAST LAST ROW"));
+        }
+        if self.match_text_seq(&["TO", "NEXT", "ROW"]) {
+            return Ok(format!("{text} TO NEXT ROW"));
+        }
+        if !self.match_text_seq(&["TO", "FIRST"]) && !self.match_text_seq(&["TO", "LAST"]) {
+            return Ok(text.to_owned());
+        }
+        let direction = self.prev_upper();
+        let variable = self.advance_any(false).then(|| self.prev_text());
+        if variable.is_none() {
+            self.raise_error(&format!(
+                "Expecting pattern variable after AFTER MATCH SKIP TO {direction}"
+            ))?;
+        }
+        let variable = variable.unwrap_or_default();
+        Ok(format!("{text} TO {direction} {variable}"))
+    }
+
+    /// The text between the parentheses of `PATTERN (...)`.
+    fn parse_match_recognize_pattern(&mut self) -> Res<String> {
+        self.match_l_paren(None)?;
+        if !self.has_curr() {
+            self.raise_error("Expecting )")?;
+        }
+        let mut paren = 1;
+        let start = self.curr().clone();
+        let mut end = self.prev().clone();
+        while self.has_curr() && paren > 0 {
+            match self.curr_type() {
+                TokenType::L_PAREN => paren += 1,
+                TokenType::R_PAREN => paren -= 1,
+                _ => {}
+            }
+            end = self.prev().clone();
+            self.advance();
+        }
+        if paren > 0 {
+            self.raise_error("Expecting )")?;
+        }
+        Ok(self.find_sql(&start, &end))
+    }
+
+    // py: parser.py::Parser._parse_match_recognize_measure
+    fn parse_match_recognize_measure(&mut self) -> Res {
+        let frame = match self.match_texts(&["FINAL", "RUNNING"]) {
+            true => Value::from(self.prev_upper()),
+            false => false.into(),
+        };
+        let this = self.parse_expression()?;
+        self.expression(
+            Kind::MatchRecognizeMeasure,
+            [("window_frame", frame), ("this", this.into())],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_match_recognize_subset
+    fn parse_match_recognize_subset(&mut self) -> Res {
+        let this = self.parse_id_var_default()?;
+        self.match_(TokenType::EQ);
+        let columns = self.parse_wrapped_id_vars(false)?;
+        let tuple = self.expression(Kind::Tuple, [("expressions", columns.into())])?;
+        self.expression(
+            Kind::EQ,
+            [("this", this.into()), ("expression", tuple.into())],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_name_as_expression
+    pub fn parse_name_as_expression(&mut self) -> Res {
+        self.reach("_parse_name_as_expression");
+        let this = self.parse_id_var(true, None)?;
+        if !self.match_(TokenType::ALIAS) {
+            return Ok(this);
+        }
+        let value = self.parse_disjunction()?;
+        self.expression(
+            Kind::Alias,
+            [("alias", this.into()), ("this", value.into())],
+        )
+        .map(Some)
     }
 
     // py: parser.py::Parser._parse_table_hints
@@ -1356,10 +1576,270 @@ impl Parser {
 
     // py: parser.py::Parser._parse_pivots
     pub fn parse_pivots(&mut self) -> Res<Option<Vec<NodeId>>> {
-        if !matches!(self.curr_type(), TokenType::PIVOT | TokenType::UNPIVOT) {
+        let mut pivots = Vec::new();
+        while matches!(self.curr_type(), TokenType::PIVOT | TokenType::UNPIVOT) {
+            let Some(pivot) = self.parse_pivot()? else {
+                break;
+            };
+            pivots.push(pivot);
+        }
+        Ok((!pivots.is_empty()).then_some(pivots))
+    }
+
+    // py: parser.py::Parser._parse_pivot_in
+    fn parse_pivot_in(&mut self) -> Res {
+        self.reach("_parse_pivot_in");
+        let value = self.parse_column()?;
+        if !self.match_(TokenType::IN) {
+            self.raise_error("Expecting IN")?;
+        }
+        if !self.match_(TokenType::L_PAREN) {
+            let field = self.parse_id_var_default()?;
+            return self
+                .expression(Kind::In, [("this", value.into()), ("field", field.into())])
+                .map(Some);
+        }
+        let expressions = if self.match_(TokenType::ANY) {
+            let order = self.parse_order(None, false, true)?;
+            let any = self.expression(Kind::PivotAny, [("this", order.into())])?;
+            vec![any]
+        } else {
+            self.parse_csv(Self::parse_pivot_value)?
+        };
+        self.match_r_paren(None)?;
+        self.expression(
+            Kind::In,
+            [("this", value.into()), ("expressions", expressions.into())],
+        )
+        .map(Some)
+    }
+
+    /// `_parse_aliased_expression` of `_parse_pivot_in`.
+    fn parse_pivot_value(&mut self) -> Res {
+        let this = self.parse_select_or_expression(false)?;
+        self.match_(TokenType::ALIAS);
+        let Some(mut alias) = self.parse_bitwise()? else {
+            return Ok(this);
+        };
+        if self.ast.is(alias, Kind::Column)
+            && self.ast.text(alias, "db").is_empty()
+            && let Some(name) = self.ast.child(alias, "this")
+        {
+            alias = name;
+        }
+        self.expression(
+            Kind::PivotAlias,
+            [("this", this.into()), ("alias", alias.into())],
+        )
+        .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_pivot_aggregation
+    fn parse_pivot_aggregation(&mut self) -> Res {
+        self.reach("_parse_pivot_aggregation");
+        let Some(function) = self.parse_function_default()? else {
+            if self.prev_type() == TokenType::COMMA {
+                return Ok(None);
+            }
+            self.raise_error("Expecting an aggregation function in PIVOT")?;
+            return self.parse_alias(None, false);
+        };
+        self.parse_alias(Some(function), false)
+    }
+
+    // py: parser.py::Parser._parse_pivot
+    pub fn parse_pivot(&mut self) -> Res {
+        self.reach("_parse_pivot");
+        let index = self.index;
+        let mut include_nulls = None;
+        let unpivot = if self.match_(TokenType::PIVOT) {
+            false
+        } else if self.match_(TokenType::UNPIVOT) {
+            if self.match_text_seq(&["INCLUDE", "NULLS"]) {
+                include_nulls = Some(true);
+            } else if self.match_text_seq(&["EXCLUDE", "NULLS"]) {
+                include_nulls = Some(false);
+            }
+            true
+        } else {
+            return Ok(None);
+        };
+
+        if !self.match_(TokenType::L_PAREN) {
+            self.retreat(index);
             return Ok(None);
         }
-        Err(not_ported("parser.py::Parser._parse_pivot"))
+        let expressions = if unpivot {
+            self.parse_csv(Self::parse_column)?
+        } else {
+            self.parse_csv(Self::parse_pivot_aggregation)?
+        };
+        if expressions.is_empty() {
+            self.raise_error("Failed to parse PIVOT's aggregation list")?;
+        }
+        if !self.match_(TokenType::FOR) {
+            self.raise_error("Expecting FOR")?;
+        }
+
+        let mut fields = Vec::new();
+        while let Some(field) = self.try_parse(false, Option::is_some, Self::parse_pivot_in)? {
+            fields.push(field);
+        }
+
+        let default_on_null = match self.match_text_seq(&["DEFAULT", "ON", "NULL"]) {
+            true => Value::from(self.parse_wrapped(false, Self::parse_bitwise)?),
+            false => false.into(),
+        };
+        let group = self.parse_group()?;
+        self.match_r_paren(None)?;
+
+        let pivot = self.expression(
+            Kind::Pivot,
+            [
+                ("expressions", expressions.clone().into()),
+                ("fields", fields.clone().into()),
+                ("unpivot", unpivot.into()),
+                ("include_nulls", include_nulls.into()),
+                ("default_on_null", default_on_null),
+                ("group", group.into()),
+            ],
+        )?;
+
+        if unpivot {
+            let targets: Vec<NodeId> = expressions
+                .iter()
+                .map(|&e| self.unpivot_target(e))
+                .collect();
+            self.ast.set(pivot, "expressions", targets);
+            for &field in &fields {
+                if self.ast.is(field, Kind::In)
+                    && let Some(this) = self.ast.child(field, "this")
+                {
+                    let target = self.unpivot_target(this);
+                    self.ast.set(field, "this", target);
+                }
+            }
+            let first = self.flags.unpivot_value_columns_first;
+            self.ast.set(pivot, "value_columns_first", first);
+        }
+
+        if !matches!(self.curr_type(), TokenType::PIVOT | TokenType::UNPIVOT) {
+            let alias = self.parse_table_alias(None)?;
+            self.ast.set(pivot, "alias", alias);
+        }
+
+        if !unpivot {
+            self.set_pivot_columns(pivot, &expressions, &fields)?;
+        }
+        Ok(Some(pivot))
+    }
+
+    /// The output column names of a `PIVOT`: every combination of the `IN` values and aliases.
+    fn set_pivot_columns(
+        &mut self,
+        pivot: NodeId,
+        aggregations: &[NodeId],
+        fields: &[NodeId],
+    ) -> Res<()> {
+        self.reach("_pivot_column_names");
+        let names: Vec<String> = aggregations
+            .iter()
+            .map(|&agg| self.ast.alias(agg).to_owned())
+            .filter(|alias| !alias.is_empty())
+            .collect();
+        let prefixed = !names.is_empty() && self.flags.prefixed_pivot_columns;
+
+        let mut all_fields = Vec::new();
+        for &field in fields {
+            let values: Vec<NodeId> = self
+                .ast
+                .expressions(field)
+                .iter()
+                .filter_map(Value::as_node)
+                .collect();
+            if values
+                .first()
+                .is_some_and(|&value| self.ast.is(value, Kind::PivotAny))
+            {
+                continue;
+            }
+            let mut column = Vec::with_capacity(values.len());
+            for value in values {
+                column.push(self.pivot_column_value_name(value)?);
+            }
+            all_fields.push(column);
+        }
+
+        let mut columns = Vec::new();
+        if !all_fields.is_empty() {
+            if !names.is_empty() {
+                all_fields.push(names);
+            }
+            let mut product: Vec<Vec<String>> = vec![Vec::new()];
+            for field in &all_fields {
+                product = product
+                    .iter()
+                    .flat_map(|prefix| {
+                        field.iter().map(move |value| {
+                            let mut parts = prefix.clone();
+                            parts.push(value.clone());
+                            parts
+                        })
+                    })
+                    .collect();
+            }
+            for mut parts in product {
+                if prefixed {
+                    parts.rotate_right(1);
+                }
+                columns.push(self.ast.identifier(&parts.join("_"), None));
+            }
+        }
+        self.ast.set(pivot, "columns", columns);
+        let flags = self.flags;
+        self.ast.set(
+            pivot,
+            "identify_pivot_strings",
+            flags.identify_pivot_strings,
+        );
+        self.ast.set(
+            pivot,
+            "prefixed_pivot_columns",
+            flags.prefixed_pivot_columns,
+        );
+        self.ast
+            .set(pivot, "pivot_column_naming", flags.pivot_column_naming);
+        Ok(())
+    }
+
+    // py: parser.py::Parser._pivot_column_value_name
+    fn pivot_column_value_name(&mut self, field: NodeId) -> Res<String> {
+        self.reach("_pivot_column_value_name");
+        if !self.flags.identify_pivot_strings || self.ast.is(field, Kind::PivotAlias) {
+            return Ok(self.ast.alias_or_name(field).to_owned());
+        }
+        let mut ast = Ast::new();
+        let root = ast.copy_from(&self.ast, field);
+        let dialect = Dialect::get_or_raise("")?;
+        Generator::new(dialect, GeneratorOptions::default(), ast)?.generate(root)
+    }
+
+    // py: parser.py::_unpivot_target
+    fn unpivot_target(&mut self, node: NodeId) -> NodeId {
+        if self.ast.is(node, Kind::Column) && self.ast.text(node, "table").is_empty() {
+            return self.ast.child(node, "this").unwrap_or(node);
+        }
+        if self.ast.is(node, Kind::Tuple) {
+            let items: Vec<NodeId> = self
+                .ast
+                .expressions(node)
+                .iter()
+                .filter_map(Value::as_node)
+                .collect();
+            let targets: Vec<NodeId> = items.into_iter().map(|e| self.unpivot_target(e)).collect();
+            self.ast.set(node, "expressions", targets);
+        }
+        node
     }
 
     // py: parser.py::Parser._parse_where
@@ -1535,12 +2015,40 @@ impl Parser {
         })
     }
 
+    // py: parser.py::Parser._parse_connect_with_prior
+    fn parse_connect_with_prior(&mut self) -> Res {
+        self.reach("_parse_connect_with_prior");
+        let previous = std::mem::replace(&mut self.prior_is_function, true);
+        let connect = self.parse_disjunction();
+        self.prior_is_function = previous;
+        connect
+    }
+
     // py: parser.py::Parser._parse_connect
     pub fn parse_connect(&mut self, skip_start_token: bool) -> Res {
-        if !skip_start_token && !self.match_text_seq(&["START", "WITH"]) {
-            return Ok(None);
+        self.reach("_parse_connect");
+        let mut start = None;
+        if !skip_start_token {
+            if !self.match_text_seq(&["START", "WITH"]) {
+                return Ok(None);
+            }
+            start = self.parse_disjunction()?;
         }
-        Err(not_ported("parser.py::Parser._parse_connect"))
+        self.match_(TokenType::CONNECT_BY);
+        let nocycle = self.match_text_seq(&["NOCYCLE"]);
+        let connect = self.parse_connect_with_prior()?;
+        if start.is_none() && self.match_text_seq(&["START", "WITH"]) {
+            start = self.parse_disjunction()?;
+        }
+        self.expression(
+            Kind::Connect,
+            [
+                ("start", start.into()),
+                ("connect", connect.into()),
+                ("nocycle", nocycle.into()),
+            ],
+        )
+        .map(Some)
     }
 
     // py: parser.py::Parser._parse_order
@@ -1628,10 +2136,36 @@ impl Parser {
 
     // py: parser.py::Parser._parse_with_fill
     pub fn parse_with_fill(&mut self) -> Res {
+        self.reach("_parse_with_fill");
         if !self.match_text_seq(&["WITH", "FILL"]) {
             return Ok(None);
         }
-        Err(not_ported("parser.py::Parser._parse_with_fill"))
+        let from = match self.match_(TokenType::FROM) {
+            true => Value::from(self.parse_bitwise()?),
+            false => false.into(),
+        };
+        let to = match self.match_text_seq(&["TO"]) {
+            true => Value::from(self.parse_bitwise()?),
+            false => false.into(),
+        };
+        let step = match self.match_text_seq(&["STEP"]) {
+            true => Value::from(self.parse_bitwise()?),
+            false => false.into(),
+        };
+        let interpolate = match self.match_text_seq(&["INTERPOLATE"]) {
+            true => Some(self.parse_wrapped_csv(false, Self::parse_name_as_expression)?),
+            false => None,
+        };
+        self.expression(
+            Kind::WithFill,
+            [
+                ("from_", from),
+                ("to", to),
+                ("step", step),
+                ("interpolate", interpolate.into()),
+            ],
+        )
+        .map(Some)
     }
 
     // py: parser.py::Parser._parse_ordered_with_all

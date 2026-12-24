@@ -89,6 +89,17 @@ impl Parser {
         let flags = self.flags;
 
         let after_dot = prev_type == TokenType::DOT;
+        if self.prior_is_function
+            && optional_parens
+            && upper == "PRIOR"
+            && !flags.invalid_func_name_tokens.contains(token_type)
+            && !after_dot
+        {
+            self.advance();
+            let this = self.parse_bitwise()?;
+            let prior = self.expression(Kind::Prior, [("this", this.into())])?;
+            return self.parse_window(Some(prior), false);
+        }
         let no_paren = self
             .class
             .entry(|flags| flags.no_paren_function_parsers, upper.as_str());

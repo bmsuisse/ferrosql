@@ -1081,7 +1081,16 @@ impl Parser {
                         .entry(|flags| flags.type_literal_parsers, &dtype)
                         .is_some()
                 {
-                    return Err(not_ported("parser.py::Parser.TYPE_LITERAL_PARSERS"));
+                    // `TYPE_LITERAL_PARSERS` holds JSON alone
+                    if self.ast.this(data_type).as_dtype() != Some(DType::JSON) {
+                        return Err(not_ported("parser.py::Parser.TYPE_LITERAL_PARSERS"));
+                    }
+                    return self
+                        .expression(
+                            Kind::ParseJSON,
+                            [("this", this.into()), ("is_literal", true.into())],
+                        )
+                        .map(Some);
                 }
 
                 return self
@@ -1117,4 +1126,31 @@ fn has_time_zone(literal: &str) -> bool {
                 .any(|c| c.is_ascii_alphabetic() || c == '+' || c == '-')
         })
     })
+}
+
+impl Parser {
+    // py: parser.py::Parser._parse_operator
+    pub fn parse_operator(&mut self, this: Option<NodeId>) -> Res {
+        self.reach("_parse_operator");
+        if !self.match_(TokenType::L_PAREN) {
+            self.retreat(self.index - 1);
+            return Ok(None);
+        }
+        let mut operator = String::new();
+        while self.has_curr() && !self.match_(TokenType::R_PAREN) {
+            operator.push_str(&self.curr().text);
+            self.advance();
+        }
+        let comments = self.prev_comments.clone();
+        let expression = self.parse_bitwise()?;
+        let node = self.ast.create(
+            Kind::Operator,
+            [
+                ("this", this.into()),
+                ("operator", operator.into()),
+                ("expression", expression.into()),
+            ],
+        );
+        self.finish(node, comments).map(Some)
+    }
 }

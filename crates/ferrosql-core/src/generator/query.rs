@@ -1,7 +1,8 @@
 //! The query methods of `sqlglot/generator.py`: clauses, joins, set operations and modifiers.
 
-use super::{Expressions, Generator, Sql, csv};
-use crate::ast::{Kind, NodeId, Value};
+use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
+use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::not_ported;
 
@@ -1249,5 +1250,448 @@ impl Generator {
             true => format!("{values}{pivots}"),
             false => format!("{values} AS {alias}{pivots}"),
         })
+    }
+}
+
+impl Generator {
+    /// `self.sql(expression, key)` behind `prefix`, or nothing when it is empty.
+    fn prefixed_key(&mut self, id: NodeId, prefix: &str, key: &str) -> Sql {
+        let sql = self.sql_key(id, key)?;
+        Ok(match sql.is_empty() {
+            true => sql,
+            false => format!("{prefix}{sql}"),
+        })
+    }
+
+    // py: generator.py::Generator.hint_sql
+    pub fn hint_sql(&mut self, id: NodeId) -> Sql {
+        if !self.flags.query_hints {
+            self.unsupported("Hints are not supported")?;
+            return Ok(String::new());
+        }
+        let args = Expressions {
+            sep: self.flags.query_hint_sep,
+            ..Default::default()
+        };
+        let hints = self.expressions(id, args)?;
+        Ok(format!(" /*+ {} */", hints.trim_matches(is_space)))
+    }
+
+    // py: generator.py::Generator.historicaldata_sql
+    pub fn historicaldata_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let kind = self.sql_key(id, "kind")?;
+        let expression = self.sql_key(id, "expression")?;
+        Ok(format!("{this} ({kind} => {expression})"))
+    }
+
+    // py: generator.py::Generator.tableargument_sql
+    pub fn tableargument_sql(&mut self, id: NodeId) -> Sql {
+        let Some(table) = self.ast.child(id, "this") else {
+            return Ok("TABLE ".to_owned());
+        };
+        let parts = self.table_parts(table)?;
+        Ok(format!("TABLE {}", self.maybe_comment(parts, table)))
+    }
+
+    // py: generator.py::Generator.tablefromrows_sql
+    pub fn tablefromrows_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.ast.get(id, "this").clone();
+        let table = self.func("TABLE", &[this])?;
+        let alias = self.prefixed_key(id, " AS ", "alias")?;
+        let sample = self.sql_key(id, "sample")?;
+        let pivots = self.expressions(
+            id,
+            Expressions {
+                sep: "",
+                ..Expressions::flat("pivots")
+            },
+        )?;
+        let joins = self.expressions(
+            id,
+            Expressions {
+                sep: "",
+                ..Expressions::flat("joins")
+            },
+        )?;
+        let joins = self.indent(&joins, 0, None, true, false);
+        Ok(format!("{table}{alias}{pivots}{sample}{joins}"))
+    }
+
+    // py: generator.py::Generator.tablesample_sql
+    pub fn tablesample_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("tablesample_sql");
+        if !self.ast.expressions(id).is_empty() {
+            self.unsupported("Multiple sample sets are not supported")?;
+            return Ok(String::new());
+        }
+        let mut method = self.sql_key(id, "method")?;
+        method = match !method.is_empty() && self.flags.tablesample_with_method {
+            true => format!("{method} "),
+            false => String::new(),
+        };
+        let numerator = self.sql_key(id, "bucket_numerator")?;
+        let denominator = self.sql_key(id, "bucket_denominator")?;
+        let field = self.prefixed_key(id, " ON ", "bucket_field")?;
+        let bucket = match numerator.is_empty() {
+            true => numerator,
+            false => format!("BUCKET {numerator} OUT OF {denominator}{field}"),
+        };
+        let mut seed = self.sql_key(id, "seed")?;
+        if !seed.is_empty() {
+            seed = format!(" {} ({seed})", self.flags.tablesample_seed_keyword);
+        }
+        let mut size = self.sql_key(id, "size")?;
+        if !size.is_empty() && self.flags.tablesample_size_is_rows {
+            size = format!("{size} ROWS");
+        }
+        let mut percent = self.sql_key(id, "percent")?;
+        if !percent.is_empty() && !self.dialect.tablesample_size_is_percent {
+            percent = format!("{percent} PERCENT");
+        }
+        let mut expression = format!("{bucket}{percent}{size}");
+        if self.flags.tablesample_requires_parens {
+            expression = format!("({expression})");
+        }
+        let keywords = self.flags.tablesample_keywords;
+        Ok(format!(" {keywords} {method}{expression}{seed}"))
+    }
+
+    // py: generator.py::Generator._pivot_in_value_aliases
+    fn pivot_in_value_aliases(&mut self, id: NodeId) -> Result<Option<Vec<NodeId>>, SqlglotError> {
+        let columns = self.nodes(id, "columns");
+        let fields = self.nodes(id, "fields");
+        let (false, &[field]) = (columns.is_empty(), fields.as_slice()) else {
+            return Ok(None);
+        };
+        let target = self.dialect.data.parser.flags();
+        let flag = |key: &str, default: bool| match self.ast.get(id, key) {
+            Value::None => default,
+            value => value.truthy(),
+        };
+        let source_identify = flag("identify_pivot_strings", target.identify_pivot_strings);
+        let source_prefixed = flag("prefixed_pivot_columns", target.prefixed_pivot_columns);
+        let naming = self.ast.get(id, "pivot_column_naming");
+        if source_identify == target.identify_pivot_strings
+            && source_prefixed == target.prefixed_pivot_columns
+            && naming
+                .as_str()
+                .is_none_or(|naming| naming == target.pivot_column_naming)
+        {
+            return Ok(None);
+        }
+
+        let values = self.nodes(field, "expressions");
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let step = columns.len() / values.len();
+        let aggregations = self.nodes(id, "expressions");
+
+        let mut suffix = String::new();
+        if aggregations.len() != 1 || !self.ast.alias(aggregations[0]).is_empty() {
+            let first_base = match source_identify {
+                true => self.default_sql(values[0])?,
+                false => self.ast.alias_or_name(values[0]).to_owned(),
+            };
+            let Some(rest) = self.ast.name(columns[0]).strip_prefix(&first_base) else {
+                return Ok(None);
+            };
+            suffix = rest.to_owned();
+        }
+
+        let target_has_suffix = (aggregations.len() > 1
+            || target.pivot_column_naming != "agg_name_if_multiple")
+            && aggregations.iter().any(|&a| !self.ast.alias(a).is_empty());
+        let source_has_suffix = !suffix.is_empty();
+
+        let mut rewritten = Vec::with_capacity(values.len());
+        let mut modified = false;
+        for (index, &value) in values.iter().enumerate() {
+            if self.ast.is(value, Kind::PivotAlias) {
+                rewritten.push(value);
+                continue;
+            }
+            let Some(&column) = columns.get(index * step) else {
+                return Err(SqlglotError::Value("list index out of range".to_owned()));
+            };
+            let stored_full = self.ast.name(column).to_owned();
+            // `stored_full[: -len(suffix)]`
+            let keep = stored_full
+                .chars()
+                .count()
+                .saturating_sub(suffix.chars().count());
+            let stored: String = stored_full.chars().take(keep).collect();
+            let target_value = match target.identify_pivot_strings {
+                true => self.default_sql(value)?,
+                false => self.ast.alias_or_name(value).to_owned(),
+            };
+            let alias = if source_has_suffix && !target_has_suffix {
+                Some(stored_full)
+            } else if stored != target_value {
+                Some(stored)
+            } else {
+                None
+            };
+            match alias {
+                Some(alias) => {
+                    let alias = self.ast.identifier(&alias, Some(true));
+                    rewritten.push(self.ast.create(
+                        Kind::PivotAlias,
+                        [("this", value.into()), ("alias", alias.into())],
+                    ));
+                    modified = true;
+                }
+                None => rewritten.push(value),
+            }
+        }
+        Ok(modified.then_some(rewritten))
+    }
+
+    /// `node.sql()`: the base dialect's rendering.
+    fn default_sql(&self, node: NodeId) -> Sql {
+        let mut ast = Ast::new();
+        let root = ast.copy_from(&self.ast, node);
+        let dialect = Dialect::get_or_raise("")?;
+        Generator::new(dialect, GeneratorOptions::default(), ast)?.generate(root)
+    }
+
+    // py: generator.py::Generator.pivot_sql
+    pub fn pivot_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("pivot_sql");
+        let expressions = self.expressions(id, Expressions::flat("expressions"))?;
+        let unpivot = self.ast.unpivot(id);
+        let direction = if unpivot { "UNPIVOT" } else { "PIVOT" };
+        let group = self.sql_key(id, "group")?;
+
+        if self.flag(id, "this") {
+            let this = self.sql_key(id, "this")?;
+            let sql = if expressions.is_empty() {
+                format!("UNPIVOT {this}")
+            } else {
+                let on = format!("{} {expressions}", self.seg("ON", " "));
+                let into = self.seg_clause(id, "INTO", "into")?;
+                let mut using = self.expressions(id, Expressions::flat("using"))?;
+                if !using.is_empty() {
+                    using = format!("{} {using}", self.seg("USING", " "));
+                }
+                format!("{direction} {this}{on}{into}{using}{group}")
+            };
+            return self.prepend_ctes(id, sql);
+        }
+
+        if !unpivot
+            && let Some(values) = self.pivot_in_value_aliases(id)?
+            && let Some(&field) = self.nodes(id, "fields").first()
+        {
+            self.ast.set(field, "expressions", values);
+        }
+
+        let mut alias = self.sql_key(id, "alias")?;
+        if !alias.is_empty() {
+            alias = match self.flags.pivot_alias_with_as {
+                true => format!(" AS {alias}"),
+                false => format!(" {alias}"),
+            };
+        }
+        let fields = self.expressions(
+            id,
+            Expressions {
+                sep: " ",
+                dynamic: true,
+                new_line: true,
+                skip_first: true,
+                skip_last: true,
+                ..Expressions::key("fields")
+            },
+        )?;
+        let nulls = match self.ast.get(id, "include_nulls") {
+            Value::None => "",
+            value if value.truthy() => " INCLUDE NULLS ",
+            _ => " EXCLUDE NULLS ",
+        };
+        let mut default_on_null = self.sql_key(id, "default_on_null")?;
+        if !default_on_null.is_empty() {
+            default_on_null = format!(" DEFAULT ON NULL ({default_on_null})");
+        }
+        let start = self.seg(direction, " ");
+        let sql =
+            format!("{start}{nulls}({expressions} FOR {fields}{default_on_null}{group}){alias}");
+        self.prepend_ctes(id, sql)
+    }
+
+    /// `f"{self.seg(word)} {value}"`, or nothing when the value is empty.
+    fn seg_clause(&mut self, id: NodeId, word: &str, key: &str) -> Sql {
+        let sql = self.sql_key(id, key)?;
+        Ok(match sql.is_empty() {
+            true => sql,
+            false => format!("{} {sql}", self.seg(word, " ")),
+        })
+    }
+
+    // py: generator.py::Generator.version_sql
+    pub fn version_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("version_sql");
+        let this = format!("FOR {}", self.ast.name(id));
+        let kind = self.ast.text(id, "kind").to_owned();
+        let expression = self.sql_key(id, "expression")?;
+        Ok(format!("{this} {kind} {expression}"))
+    }
+
+    // py: generator.py::Generator.connectto_sql
+    pub fn connectto_sql(&mut self, id: NodeId) -> Sql {
+        Ok(format!("CONNECT {}", self.sql_key(id, "this")?))
+    }
+
+    // py: generator.py::Generator.connect_sql
+    pub fn connect_sql(&mut self, id: NodeId) -> Sql {
+        let mut start = self.sql_key(id, "start")?;
+        if !start.is_empty() {
+            start = self.seg(&format!("START WITH {start}"), " ");
+        }
+        let nocycle = if self.flag(id, "nocycle") {
+            " NOCYCLE"
+        } else {
+            ""
+        };
+        let connect = self.sql_key(id, "connect")?;
+        let connect = self.seg(&format!("CONNECT BY{nocycle} {connect}"), " ");
+        Ok(start + &connect)
+    }
+
+    // py: generator.py::Generator.nearest_sql
+    pub fn nearest_sql(&mut self, id: NodeId) -> Sql {
+        if !self.flags.supports_nearest_join {
+            self.unsupported("NEAREST joins are not supported")?;
+        }
+        let approximate = if self.flag(id, "approximate") {
+            "APPROX "
+        } else {
+            ""
+        };
+        let metric = match self.flag(id, "similarity") {
+            true => "SIMILARITY",
+            false => "DISTANCE",
+        };
+        let count = self.sql_key(id, "count")?;
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{approximate}NEAREST {count} BY {metric} {this}"))
+    }
+
+    // py: generator.py::Generator.withfill_sql
+    pub fn withfill_sql(&mut self, id: NodeId) -> Sql {
+        self.reach("withfill_sql");
+        let from = self.prefixed_key(id, " FROM ", "from_")?;
+        let to = self.prefixed_key(id, " TO ", "to")?;
+        let step = self.prefixed_key(id, " STEP ", "step")?;
+        let mut values = Vec::new();
+        for node in self.nodes(id, "interpolate") {
+            values.push(match self.ast.is(node, Kind::Alias) {
+                true => {
+                    let alias = self.sql_key(node, "alias")?;
+                    format!("{alias} AS {}", self.sql_key(node, "this")?)
+                }
+                false => self.sql_key(node, "this")?,
+            });
+        }
+        let interpolate = match values.is_empty() {
+            true => String::new(),
+            false => format!(" INTERPOLATE ({})", values.join(", ")),
+        };
+        Ok(format!("WITH FILL{from}{to}{step}{interpolate}"))
+    }
+
+    // py: generator.py::Generator.matchrecognizemeasure_sql
+    pub fn matchrecognizemeasure_sql(&mut self, id: NodeId) -> Sql {
+        let mut frame = self.sql_key(id, "window_frame")?;
+        if !frame.is_empty() {
+            frame.push(' ');
+        }
+        Ok(format!("{frame}{}", self.sql_key(id, "this")?))
+    }
+
+    /// `self.seg(f"{word}{self.seg(body)}")`, or nothing for an empty body.
+    fn block_clause(&self, word: &str, body: &str) -> String {
+        match body.is_empty() {
+            true => String::new(),
+            false => self.seg(&format!("{word}{}", self.seg(body, " ")), " "),
+        }
+    }
+
+    // py: generator.py::Generator.matchrecognize_sql
+    pub fn matchrecognize_sql(&mut self, id: NodeId) -> Sql {
+        let partition = self.partition_by_sql(id)?;
+        let order = self.sql_key(id, "order")?;
+        let measures = self.expressions(id, Expressions::key("measures"))?;
+        let measures = self.block_clause("MEASURES", &measures);
+        let mut rows = self.sql_key(id, "rows")?;
+        if !rows.is_empty() {
+            rows = self.seg(&rows, " ");
+        }
+        let mut after = self.sql_key(id, "after")?;
+        if !after.is_empty() {
+            after = self.seg(&after, " ");
+        }
+        let mut pattern = self.sql_key(id, "pattern")?;
+        if !pattern.is_empty() {
+            pattern = self.seg(&format!("PATTERN ({pattern})"), " ");
+        }
+        let subset = self.expressions(id, Expressions::key("subset"))?;
+        let subset = self.block_clause("SUBSET", &subset);
+        let mut definitions = Vec::new();
+        for node in self.nodes(id, "define") {
+            let alias = self.sql_key(node, "alias")?;
+            let this = self.sql_key(node, "this")?;
+            definitions.push(Value::from(format!("{alias} AS {this}")));
+        }
+        let definitions = self.join_expressions(&definitions, Expressions::default())?;
+        let define = self.block_clause("DEFINE", &definitions);
+        let body = format!("{partition}{order}{measures}{rows}{after}{pattern}{subset}{define}");
+        let body = body.trim_start_matches(is_space);
+        let alias = self.prefixed_key(id, " ", "alias")?;
+        let sample = self.sql_key(id, "sample")?;
+        let joins = self.expressions(
+            id,
+            Expressions {
+                sep: "",
+                ..Expressions::flat("joins")
+            },
+        )?;
+        let joins = self.indent(&joins, 0, None, true, false);
+        let source = self.sql_key(id, "this")?;
+        let keyword = self.seg("MATCH_RECOGNIZE", " ");
+        Ok(format!(
+            "{source}{keyword} {}{alias}{sample}{joins}",
+            self.wrap_sql(body)
+        ))
+    }
+
+    // py: generator.py::Generator.forclause_sql
+    pub fn forclause_sql(&mut self, id: NodeId) -> Sql {
+        let kind = self.sql_key(id, "kind")?;
+        if kind == "BROWSE" {
+            return Ok(format!("{}FOR BROWSE", self.sep(" ")));
+        }
+        let options = self.expressions(id, Expressions::default())?;
+        if options.is_empty() {
+            return Ok(options);
+        }
+        Ok(format!(
+            "{}FOR {kind}{}",
+            self.sep(" "),
+            self.seg(&options, " ")
+        ))
+    }
+
+    // py: generator.py::Generator.queryoption_sql
+    pub fn queryoption_sql(&mut self, _: NodeId) -> Sql {
+        self.unsupported("Unsupported query option.")?;
+        Ok(String::new())
+    }
+
+    // py: generator.py::Generator.partitionbyexcluding_sql
+    pub fn partitionbyexcluding_sql(&mut self, id: NodeId) -> Sql {
+        let list = self.expressions(id, Expressions::flat("expressions"))?;
+        Ok(format!("EXCLUDING {list}"))
     }
 }
