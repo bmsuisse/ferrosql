@@ -7,7 +7,7 @@ use ferrosql_core::expressions::{Convert, ExprError, Name};
 use ferrosql_core::generator::GeneratorOptions;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use super::{
     Built, Ident, Object, Options, build, convert_value, expr_error, handle, parse, resolve,
@@ -379,6 +379,56 @@ fn table_name(
     }
 }
 
+// py: expressions/builders.py::column_table_names
+#[pyfunction]
+#[pyo3(signature = (expression, exclude=""))]
+fn column_table_names<'py>(
+    expression: &Bound<'py, Node>,
+    exclude: &str,
+) -> PyResult<Bound<'py, PySet>> {
+    let names = handle(expression)?.with(&[], |tree, id, _| {
+        let names = tree.ast.column_table_names(id, exclude);
+        names.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    });
+    PySet::new(expression.py(), names)
+}
+
+// py: expressions/builders.py::normalize_table_name
+#[pyfunction]
+#[pyo3(signature = (table, dialect=None, copy=true))]
+fn normalize_table_name(
+    table: &Object<'_>,
+    dialect: Option<&Object<'_>>,
+    copy: bool,
+) -> PyResult<String> {
+    let table = parse(table, Some(Kind::Table), "", dialect, copy)?;
+    let dialect = resolve(dialect)?;
+    let found = handle(&table)?.with(&[], |tree, id, _| {
+        tree.ast.normalize_table_name(id, &dialect, false)
+    });
+    found.map_err(expr_error)
+}
+
+// py: expressions/query.py::Pivot.output_columns
+#[pyfunction]
+fn _output_columns<'py>(
+    pivot: &Bound<'py, Node>,
+    pre_pivot_columns: &Object<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let columns: PyResult<Vec<String>> = pre_pivot_columns
+        .try_iter()?
+        .map(|column| column?.extract())
+        .collect();
+    let columns = columns?;
+    let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let found = handle(pivot)?.with(&[], |tree, id, _| tree.ast.output_columns(id, &columns));
+    let renames = PyDict::new(pivot.py());
+    for (output, source) in found {
+        renames.set_item(output, source)?;
+    }
+    Ok(renames)
+}
+
 /// The object of the node a core rewrite gives back.
 fn rewritten<'py>(
     node: &Bound<'py, Node>,
@@ -686,7 +736,10 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rename_column,
         table_name,
         replace_placeholders,
-        replace_tables
+        replace_tables,
+        column_table_names,
+        normalize_table_name,
+        _output_columns
     );
     add!(expand, to_interval, properties_from_dict, _unwrap);
     Ok(())

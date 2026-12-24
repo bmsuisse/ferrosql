@@ -51,3 +51,19 @@ _module(
     eliminate_window_clause,
     ctas_with_tmp_tables_to_create_tmp_view,
 )
+
+
+def _rewrite(name):
+    def transform(expression):
+        return exp._transform(name, expression)
+
+    transform.__name__ = transform.__qualname__ = name
+    return transform
+
+
+for _dialect, _name in (
+    ("spark2", "_unalias_pivot"),
+    ("snowflake", "_unqualify_pivot_columns"),
+    ("starrocks", "_eliminate_between_in_delete"),
+):
+    _module(f"generators.{_dialect}", _rewrite(_name))

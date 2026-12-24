@@ -126,7 +126,7 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/spark2.py::_unalias_pivot
-fn unalias_pivot(ast: &mut crate::ast::Ast, id: NodeId) -> Result<NodeId, crate::errors::SqlglotError> {
+pub fn unalias_pivot(ast: &mut crate::ast::Ast, id: NodeId) -> Result<NodeId, crate::errors::SqlglotError> {
     if !ast.is(id, Kind::From) {
         return Ok(id);
     }

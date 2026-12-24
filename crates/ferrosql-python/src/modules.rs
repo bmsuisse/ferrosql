@@ -10,7 +10,7 @@ use ferrosql_core::jsonpath::{self, JsonPathError};
 use ferrosql_core::serde::{self, Content, DATA_TYPE, Payload, SerdeError};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet};
+use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PySet, PyString};
 
 use super::{Input, Node, Output, Space, class_of, handle, input, object, wrap};
 use crate::api::resolve;
@@ -327,6 +327,134 @@ fn is_iso_datetime(text: &str) -> bool {
 }
 
 /// The Python wrappers over the functions of `ferrosql.expressions`, one file per owner.
+// py: helper.py::dict_depth
+#[pyfunction]
+fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
+    let Ok(values) = d.getattr("values") else {
+        return Ok(0);
+    };
+    match values.call0()?.try_iter()?.next() {
+        Some(first) => Ok(1 + dict_depth(&first?)?),
+        None => Ok(1),
+    }
+}
+
+// py: helper.py::is_iterable
+#[pyfunction]
+fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
+    let text = value.is_instance_of::<PyString>() || value.is_instance_of::<PyBytes>();
+    Ok(value.hasattr("__iter__")? && !text && value.cast::<Node>().is_err())
+}
+
+/// Python's is a generator; this one reads `values` whole and returns an iterator over them.
+// py: helper.py::flatten
+#[pyfunction]
+fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
+    fn push<'py>(values: &Object<'py>, out: &Bound<'py, PyList>) -> PyResult<()> {
+        for value in values.try_iter()? {
+            let value = value?;
+            match is_iterable(&value)? {
+                true => push(&value, out)?,
+                false => out.append(value)?,
+            }
+        }
+        Ok(())
+    }
+    let out = PyList::empty(values.py());
+    push(values, &out)?;
+    out.try_iter()
+}
+
+// py: helper.py::split_num_words
+#[pyfunction]
+#[pyo3(signature = (value, sep, min_num_words, fill_from_start=true))]
+fn split_num_words<'py>(
+    py: Python<'py>,
+    value: &str,
+    sep: &str,
+    min_num_words: isize,
+    fill_from_start: bool,
+) -> PyResult<Bound<'py, PyList>> {
+    let words = helper::split_num_words(value, sep, min_num_words, fill_from_start)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    PyList::new(py, words)
+}
+
+// py: schema.py::nested_set
+#[pyfunction]
+fn nested_set<'py>(
+    d: Bound<'py, PyDict>,
+    keys: &Object<'py>,
+    value: &Object<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let keys = keys.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    let Some((last, path)) = keys.split_last() else {
+        return Ok(d);
+    };
+    let mut subd = d.clone().into_any();
+    for key in path {
+        if !subd.contains(key)? {
+            subd.set_item(key, PyDict::new(d.py()))?;
+        }
+        subd = subd.get_item(key)?;
+    }
+    subd.set_item(last, value)?;
+    Ok(d)
+}
+
+// A Python trie is a dict that the caller keeps and changes, so it is not `ferrosql_core::trie`.
+// py: trie.py::new_trie
+#[pyfunction]
+#[pyo3(signature = (keywords, trie=None))]
+fn new_trie<'py>(
+    keywords: &Object<'py>,
+    trie: Option<Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = keywords.py();
+    let trie = trie.unwrap_or_else(|| PyDict::new(py));
+    for key in keywords.try_iter()? {
+        let mut current = trie.clone();
+        for token in key?.try_iter()? {
+            let token = token?;
+            current = match current.get_item(&token)? {
+                Some(next) => next.cast_into::<PyDict>()?,
+                None => {
+                    let next = PyDict::new(py);
+                    current.set_item(token, &next)?;
+                    next
+                }
+            };
+        }
+        current.set_item(0, true)?;
+    }
+    Ok(trie)
+}
+
+/// `(TrieResult value, sub trie)`.
+// py: trie.py::in_trie
+#[pyfunction]
+fn _in_trie<'py>(trie: Object<'py>, key: &Object<'py>) -> PyResult<(u8, Object<'py>)> {
+    const FAILED: u8 = 1;
+    const PREFIX: u8 = 2;
+    const EXISTS: u8 = 3;
+    if !key.is_truthy()? {
+        return Ok((FAILED, trie));
+    }
+    let mut current = trie;
+    for token in key.try_iter()? {
+        let token = token?;
+        if !current.contains(&token)? {
+            return Ok((FAILED, current));
+        }
+        current = current.get_item(&token)?;
+    }
+    let found = match current.contains(0)? {
+        true => EXISTS,
+        false => PREFIX,
+    };
+    Ok((found, current))
+}
+
 /// `modules.py` goes first: it defines the `_module` the others add their modules with.
 const WRAPPERS: [(&str, &str); 5] = [
     ("modules", include_str!("modules.py")),
@@ -365,5 +493,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add!(_dump, _load, _jsonpath, _diff);
     add!(tsort, name_sequence, merge_ranges, to_int, find_new_name);
     add!(is_int, is_float, is_iso_date, is_iso_datetime);
+    add!(dict_depth, is_iterable, flatten, split_num_words);
+    add!(nested_set, new_trie, _in_trie);
     Ok(())
 }

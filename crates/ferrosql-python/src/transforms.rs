@@ -3,6 +3,7 @@
 
 use ferrosql_core::ast::{Ast, NodeId};
 use ferrosql_core::errors::SqlglotError;
+use ferrosql_core::generators::{snowflake, spark2, starrocks};
 use ferrosql_core::transforms::{self as t, Transform};
 use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -49,6 +50,15 @@ const TRANSFORMS: &[(&str, Transform)] = &[
     ("move_ctes_to_top_level", t::move_ctes_to_top_level),
     ("ensure_bools", t::ensure_bools),
     ("unqualify_columns", t::unqualify_columns),
+    ("_unalias_pivot", spark2::unalias_pivot),
+    (
+        "_unqualify_pivot_columns",
+        snowflake::unqualify_pivot_columns,
+    ),
+    (
+        "_eliminate_between_in_delete",
+        starrocks::eliminate_between_in_delete,
+    ),
     ("unqualify_pivot_fields", t::unqualify_pivot_fields),
     ("remove_unique_constraints", t::remove_unique_constraints),
     (

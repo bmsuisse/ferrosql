@@ -425,6 +425,7 @@ def _finish():
         cls.returning = _query("returning")
     Update.where, Update.from_, Update.with_ = _query("where"), _query("from_"), _query("with_")
     Update.set_, Insert.with_, Delete.where = _query("set_"), _query("with_"), _query("where")
+    Pivot.output_columns = lambda self, pre_pivot_columns: _output_columns(self, pre_pivot_columns)
     Tuple.isin = lambda self, *expressions, **kwargs: _isin(self, expressions, kwargs)
     Properties.from_dict = classmethod(lambda cls, properties: properties_from_dict(properties))
     Subquery.unwrap = lambda self: _unwrap(self)

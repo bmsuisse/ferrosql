@@ -507,3 +507,23 @@ for _module_name, _functions in (
 
 _module("optimizer.optimizer", optimize, RULES=RULES)
 _module("optimizer", *_SCOPE, optimize, RULES=RULES)
+
+
+def _is_reorderable(joins):
+    return exp._is_reorderable(joins)
+
+
+class Simplifier:
+    """The rules of sqlglot's `Simplifier` offered so far."""
+
+    def __init__(self, dialect=None, annotate_new_expressions=True):
+        self.dialect = dialect
+        self.annotate_new_expressions = annotate_new_expressions
+
+    def simplify_startswith(self, expression):
+        return exp._simplify_startswith(expression, self.dialect, self.annotate_new_expressions)
+
+
+_module("optimizer.optimize_joins", _is_reorderable)
+_module("optimizer.simplify", Simplifier=Simplifier)
+_module("schema", exp.nested_set)

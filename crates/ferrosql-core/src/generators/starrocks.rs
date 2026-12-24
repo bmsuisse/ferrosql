@@ -103,7 +103,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
 }
 
 // py: generators/starrocks.py::_eliminate_between_in_delete
-fn eliminate_between_in_delete(
+pub fn eliminate_between_in_delete(
     ast: &mut crate::ast::Ast,
     expression: NodeId,
 ) -> Result<NodeId, crate::errors::SqlglotError> {
