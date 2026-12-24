@@ -13,6 +13,8 @@ use crate::parsers::{FunctionFn, Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { functions;
+    build_cast => build_cast_base(strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId>;
+    parse_substring => parse_substring_base() -> Res;
     parse_function => parse_function_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_call => parse_function_call_base(anonymous: bool, optional_parens: bool, any_token: bool) -> Res;
     parse_function_args => parse_function_args_base(alias: bool) -> Res<Vec<NodeId>>;
@@ -23,6 +25,7 @@ hooks! { functions;
     parse_cast => parse_cast_base(strict: bool, safe: Option<bool>) -> Res;
     parse_window => parse_window_base(this: Option<NodeId>, alias: bool) -> Res;
     to_prop_eq => to_prop_eq_base(expression: NodeId, index: usize) -> Res<NodeId>;
+    parse_partition_and_order => parse_partition_and_order_base() -> Res<(Vec<NodeId>, Option<NodeId>)>;
 }
 
 /// `SQLGLOT_ANONYMOUS`.
@@ -685,7 +688,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser.build_cast
-    pub fn build_cast(
+    pub fn build_cast_base(
         &mut self,
         strict: bool,
         mut args: Vec<(&'static str, Value)>,
@@ -888,9 +891,7 @@ impl Parser {
             first = Some(false);
         }
 
-        self.reach("_parse_partition_and_order");
-        let partition = self.parse_partition_by()?;
-        let order = self.parse_order(None, false, false)?;
+        let (partition, order) = self.parse_partition_and_order()?;
 
         let kind = (self.match_any(&[TokenType::ROWS, TokenType::RANGE])
             || self.match_text_seq(&["GROUPS"]))
@@ -957,6 +958,13 @@ impl Parser {
     fn match_window_start(&mut self) -> bool {
         let tokens = self.flags.window_before_paren_tokens;
         self.match_set(&tokens)
+    }
+
+    // py: parser.py::Parser._parse_partition_and_order
+    pub fn parse_partition_and_order_base(&mut self) -> Res<(Vec<NodeId>, Option<NodeId>)> {
+        self.reach("_parse_partition_and_order");
+        let partition = self.parse_partition_by()?;
+        Ok((partition, self.parse_order(None, false, false)?))
     }
 
     // py: parser.py::Parser._parse_partition_by

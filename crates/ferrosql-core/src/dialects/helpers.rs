@@ -2131,12 +2131,10 @@ pub fn date_trunc_to_time(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     let unit = nth(args, 0);
     let this = args.get(1).copied();
     let is_date = this.is_some_and(|t| ast.is(t, Kind::Cast) && ast.is_type(t, &[DType::DATE]));
+    let this = ("this", this.into());
     match is_date {
-        true => ast.create(Kind::DateTrunc, [("unit", unit), ("this", this.into())]),
-        false => ast.create(
-            Kind::TimestampTrunc,
-            [("this", this.into()), ("unit", unit)],
-        ),
+        true => ast.create(Kind::DateTrunc, [("unit", unit), this]),
+        false => ast.create(Kind::TimestampTrunc, [this, ("unit", unit)]),
     }
 }
 
