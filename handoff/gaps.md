@@ -11,7 +11,7 @@ Every function carries a `// py:` comment. `SET` and `REFRESH` live where the di
 | `generator.py::_embed_ignore_nulls` | wraps the modifier's argument, marked `inline` | `ARRAY_AGG(x IGNORE NULLS ORDER BY y)` | It edits the tree. |
 
 ## Open (base)
-`_parse_simplified_pivot` (`PIVOT`/`UNPIVOT` statements), `_parse_partition_by` `EXCLUDING`,
+`_parse_partition_by` `EXCLUDING`,
 `ordered_sql` NULL ordering simulation, `TYPE_CONVERTERS` for Snowflake, `TYPE_LITERAL_PARSERS` of
 Presto, Trino, Oracle and Doris, `FOR` ranges, `CAST ... FORMAT`, `format_time`, LIKE quantifiers,
 `values_sql` as a union, `bytestring_sql`, `convert_sql`, `_parse_show` of the base class,

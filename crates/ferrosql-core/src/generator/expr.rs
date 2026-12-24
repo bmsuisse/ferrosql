@@ -990,7 +990,7 @@ impl Generator {
     }
 
     /// `_with_inferred_type(e).is_type(ARRAY)`.
-    fn is_array_arg(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+    pub(super) fn is_array_arg(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
         inferred_type(&mut self.ast, id, &self.dialect)?;
         Ok(self.ast.is_type(id, &[DType::ARRAY]))
     }

@@ -149,13 +149,11 @@ impl Parser {
     // py: parser.py::Parser._parse_wrapped_select
     pub fn parse_wrapped_select_base(&mut self, table: bool) -> Res {
         self.reach("_parse_wrapped_select");
-        if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
-            return Err(crate::not_ported(
-                "parser.py::Parser._parse_simplified_pivot",
-            ));
-        }
         // Support parentheses for duckdb FROM-first syntax
-        let mut this = if table && !self.peek(TokenType::FROM) && !self.is_table_query() {
+        let mut this = if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
+            let unpivot = self.prev_type() == TokenType::UNPIVOT;
+            self.parse_simplified_pivot(Some(unpivot))?
+        } else if table && !self.peek(TokenType::FROM) && !self.is_table_query() {
             self.parse_table(TableArgs {
                 consume_pipe: true,
                 ..Default::default()
@@ -210,7 +208,11 @@ impl Parser {
                     && self.peek(TokenType::PIPE_GT)
                     && self.ast.is(query, Kind::Query) =>
             {
-                self.parse_pipe_syntax_query(query).map(Some)
+                let query = self.parse_pipe_syntax_query(query)?;
+                Ok(Some(match args.table {
+                    true => self.ast.subquery(query, None, false)?,
+                    false => query,
+                }))
             }
             query => Ok(query),
         }
@@ -937,6 +939,7 @@ impl Parser {
                 self.parse_set_item_assignment(Some(name))
             }
             // py: parsers/spark.py::SparkParser.SET_PARSERS
+            // py: parsers/duckdb.py::DuckDBParser.SET_PARSERS
             "VAR" | "VARIABLE" => self.parse_set_item_assignment(Some("VARIABLE")),
             "TRANSACTION" => self.parse_set_transaction(false).map(Some),
             "CHARACTER SET" | "CHARSET" => crate::parsers::mysql::parse_set_item_charset(self),
