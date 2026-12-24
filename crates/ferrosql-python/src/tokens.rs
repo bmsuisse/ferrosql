@@ -86,8 +86,8 @@ impl Token {
     }
 }
 
-/// `sqlglot.tokens.Tokenizer` of the default dialect.
-#[pyclass]
+/// `sqlglot.tokens.Tokenizer`; `ferrosql.dialects` has a subclass per dialect.
+#[pyclass(subclass)]
 pub struct Tokenizer(TokenizerCore);
 
 #[pymethods]

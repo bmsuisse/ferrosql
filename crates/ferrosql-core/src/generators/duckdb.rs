@@ -11,6 +11,7 @@ mod build;
 mod methods;
 mod more;
 mod scalar;
+pub(crate) use scalar::WS_CONTROL_CHARS;
 mod temporal;
 mod transform;
 
