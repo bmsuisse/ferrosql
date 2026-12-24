@@ -70,6 +70,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ToNumber => tonumber,
         Kind::TryCast => trycast,
         Kind::Undrop => undrop,
+        Kind::Unnest => unnest::unnest_sql,
         Kind::Uniform => uniform,
         Kind::Values => values,
         Kind::Window => window,

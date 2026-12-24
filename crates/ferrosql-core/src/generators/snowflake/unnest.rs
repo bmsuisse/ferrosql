@@ -4,6 +4,7 @@ use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
+use crate::generator::{Generator, Sql};
 use crate::optimizer::scope::{Dict, build_scope, find_all_in_scope, find_new_name, walk_in_scope};
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
@@ -337,4 +338,67 @@ pub(super) fn dot_variant_lookup(ast: &mut Ast, expression: NodeId) -> Res {
         ast.replace(column, replacement);
     }
     Ok(expression)
+}
+
+// py: generators/snowflake.py::SnowflakeGenerator.unnest_sql
+pub(super) fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
+    let alias = g.ast.child(id, "alias");
+    let offset = g.ast.child(id, "offset");
+    let columns = alias.map_or_else(Vec::new, |alias| identifiers(&g.ast, alias, "columns"));
+    let value = match columns.first() {
+        Some(&column) => column,
+        None => g.ast.to_identifier(Name::Str("value"), None, false)?,
+    };
+    let mut names = Vec::with_capacity(6);
+    for name in ["seq", "key", "path"] {
+        names.push(g.ast.to_identifier(Name::Str(name), None, false)?);
+    }
+    names.push(match offset {
+        Some(offset) => {
+            g.ast.pop(offset);
+            offset
+        }
+        None => g.ast.to_identifier(Name::Str("index"), None, false)?,
+    });
+    names.push(value);
+    names.push(g.ast.to_identifier(Name::Str("this"), None, false)?);
+    let alias = match alias {
+        Some(alias) => {
+            g.ast.set(alias, "columns", names);
+            alias
+        }
+        None => {
+            let this = g.ast.to_identifier(Name::Str("_u"), None, false)?;
+            let args = [("this", this.into()), ("columns", names.into())];
+            g.ast.create(Kind::TableAlias, args)
+        }
+    };
+
+    let input = match helpers::nodes(&g.ast, id, "expressions").first() {
+        Some(&input) => g.sql(input)?,
+        None => return Err(SqlglotError::Value("UNNEST without an input".to_owned())),
+    };
+    let input = match input.starts_with("INPUT =>") {
+        true => input,
+        false => format!("INPUT => {input}"),
+    };
+    let parent = g.ast[id].parent;
+    let parent_is = |g: &Generator, kind| parent.is_some_and(|parent| g.ast.is(parent, kind));
+    let explode = match parent_is(g, Kind::Lateral) {
+        true => format!("FLATTEN({input})"),
+        false => format!("TABLE(FLATTEN({input}))"),
+    };
+    let alias = g.sql(alias)?;
+    let alias = match alias.is_empty() {
+        true => alias,
+        false => format!(" AS {alias}"),
+    };
+    let in_source = [Kind::From, Kind::Join, Kind::Lateral]
+        .into_iter()
+        .any(|kind| parent_is(g, kind));
+    let value = match in_source {
+        true => String::new(),
+        false => format!("{} FROM ", g.sql(value)?),
+    };
+    Ok(format!("{value}{explode}{alias}"))
 }
