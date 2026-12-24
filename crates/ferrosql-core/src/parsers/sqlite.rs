@@ -146,10 +146,6 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "DATETIME" => |p, args| Ok(helpers::anonymous(&mut p.ast, "DATETIME", args.into())),
         "TIME" => |p, args| Ok(helpers::anonymous(&mut p.ast, "TIME", args.into())),
-        "EDITDIST3" => |p, args| {
-            let args = args.into_iter().map(Value::Node).collect();
-            Ok(p.ast.from_arg_list(Kind::Levenshtein, args))
-        },
         // py: parsers/sqlite.py::_build_json_extract
         "JSON_EXTRACT" => |p, args| {
             if args.len() == 2 {
@@ -158,10 +154,6 @@ fn function(name: &str) -> Option<FunctionFn> {
                 return Ok(extract);
             }
             json_with_path(p, Kind::JSONExtract, args)
-        },
-        "JSON_GROUP_ARRAY" => |p, args| {
-            let args = args.into_iter().map(Value::Node).collect();
-            Ok(p.ast.from_arg_list(Kind::JSONArrayAgg, args))
         },
         "JSON_GROUP_OBJECT" => |p, args| {
             Ok(p.ast
@@ -196,10 +188,6 @@ fn function(name: &str) -> Option<FunctionFn> {
                 return Ok(p.ast.create(Kind::TimeToStr, pairs));
             }
             Ok(helpers::anonymous(&mut p.ast, "STRFTIME", args.into()))
-        },
-        "SQLITE_VERSION" => |p, args| {
-            let args = args.into_iter().map(Value::Node).collect();
-            Ok(p.ast.from_arg_list(Kind::CurrentVersion, args))
         },
         "UNICODE" => |p, args| {
             let pairs = [("this", arg(&args, 0)), ("empty_is_null", true.into())];
@@ -462,19 +450,36 @@ fn parse_batch_end(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::Commit, [])
 }
 
+/// `str(int(digits, 16) - (1 << 64))` for more than 128 bits, borrowing above the low 64.
+fn less_two_to_64(digits: &str) -> Option<String> {
+    let (high, low) = digits.split_at_checked(digits.len().checked_sub(16)?)?;
+    let mut high: Vec<char> = high.chars().collect();
+    for c in high.iter_mut().rev() {
+        let digit = c.to_digit(16)?;
+        *c = char::from_digit(digit.checked_sub(1).unwrap_or(15), 16)?;
+        if digit > 0 {
+            break;
+        }
+    }
+    super::hex_to_decimal(&(high.into_iter().collect::<String>() + low))
+}
+
+/// `int()`'s error for text that is no hex number.
+fn invalid_int() -> crate::errors::SqlglotError {
+    crate::errors::SqlglotError::Value("invalid literal for int() with base 16".to_owned())
+}
+
 // py: parsers/sqlite.py::SQLiteParser._parse_hex_string
 fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
     let raw: String = p.sql.chars().skip(token.start).take(2).collect();
     if raw.eq_ignore_ascii_case("0x") {
-        let Ok(value) = u128::from_str_radix(&token.text.replace('_', ""), 16) else {
-            return Err(crate::not_ported(
-                "parsers/sqlite.py::SQLiteParser._parse_hex_string",
-            ));
-        };
+        let digits = token.text.replace('_', "");
         // SQLite interprets hex integers as signed 64-bit two's-complement values.
-        let text = match (1_u128 << 63..1_u128 << 64).contains(&value) {
-            true => format!("-{}", (1_u128 << 64) - value),
-            false => value.to_string(),
+        let text = match u128::from_str_radix(&digits, 16) {
+            Ok(value) if value < 1 << 63 => value.to_string(),
+            Ok(value) if value < 1 << 64 => format!("-{}", (1_u128 << 64) - value),
+            Ok(value) => (value - (1 << 64)).to_string(),
+            Err(_) => less_two_to_64(&digits).ok_or_else(invalid_int)?,
         };
         let number = p.ast.number(&text);
         return p.finish_at(number, token, Vec::new());

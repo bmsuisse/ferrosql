@@ -53,6 +53,27 @@ pub enum Key<'a> {
     Kind(Kind),
 }
 
+/// `str(int(digits, 16))`, for any size; `None` where `int` raises.
+pub(crate) fn hex_to_decimal(digits: &str) -> Option<String> {
+    let mut decimal = vec![0_u32];
+    for c in digits.chars() {
+        let mut carry = c.to_digit(16)?;
+        for d in &mut decimal {
+            let value = *d * 16 + carry;
+            (*d, carry) = (value % 10, value / 10);
+        }
+        while carry > 0 {
+            decimal.push(carry % 10);
+            carry /= 10;
+        }
+    }
+    let text = decimal
+        .iter()
+        .rev()
+        .filter_map(|&d| char::from_digit(d, 10));
+    (!digits.is_empty()).then(|| text.collect())
+}
+
 /// `entry` of `table` under `key` has no port.
 pub fn not_ported(table: Table, key: Key, entry: Option<Entry<ParserClass>>) -> SqlglotError {
     let key = match key {

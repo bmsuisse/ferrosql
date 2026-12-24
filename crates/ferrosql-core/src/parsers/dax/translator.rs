@@ -1,6 +1,7 @@
 //! Port of the `_Table` and `_Translator` classes of `sqlglot/parsers/dax.py`, which translate an
-//! `EVALUATE`'s table expression into a `SELECT`. sqlglot's optional `schema` is not ported.
+//! `EVALUATE`'s table expression into a `SELECT`.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::is_null_node;
@@ -8,8 +9,12 @@ use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::expressions::{JoinOptions, Name};
+use crate::optimizer::schema::MappingSchema;
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
+
+/// The parser's `schema`.
+type Schema = Option<Rc<RefCell<MappingSchema>>>;
 
 /// A `DEFINE VAR`.
 pub(super) struct Variable {
@@ -100,6 +105,18 @@ fn shared(ast: &Ast, a: &str, a_column: NodeId, b: &str, b_column: NodeId) -> bo
     a_column == b_column && a.to_lowercase() == b.to_lowercase()
 }
 
+// py: parsers/dax.py::_is_measure
+fn is_measure(ast: &mut Ast, schema: &mut MappingSchema, column: NodeId) -> Res<bool> {
+    // A table's reference to none of its columns is to a measure, if the schema has the table.
+    let name = require(ast.child(column, "table"), "table")?;
+    let table = table_node(ast, name);
+    if schema.column_names(ast, table, false)?.is_empty() {
+        return Ok(false);
+    }
+    let this = require(ast.child(column, "this"), "this")?;
+    Ok(!schema.has_column(ast, table, this)?)
+}
+
 // py: parsers/dax.py::_is_call
 fn is_call(ast: &Ast, node: NodeId, name: &str) -> bool {
     ast.is(node, Kind::Anonymous) && ast.name(node).to_uppercase() == name
@@ -157,6 +174,8 @@ struct Table {
     query: NodeId,
     columns: Option<Columns>,
     model: bool,
+    /// Set for a model table read from the schema.
+    schema: Schema,
     context: Option<Rc<Table>>,
     qualifier: Option<NodeId>,
 }
@@ -167,6 +186,7 @@ impl Table {
             query,
             columns,
             model,
+            schema: None,
             context: None,
             qualifier: None,
         }
@@ -327,9 +347,15 @@ impl Table {
             }
             return Ok(qualified(ast, &name, self.qualifier));
         }
-        // A reference to none of them is a measure, unless it's an argument of a call this
-        // doesn't translate.
+        // A reference to none of them is a measure, unless the schema says it's another table's
+        // column, or it's an argument of a call this doesn't translate.
         if !measures || ast.find_ancestor(node, &[Kind::Anonymous]).is_some() {
+            return Ok(node);
+        }
+        if let Some(schema) = &self.schema
+            && !ast.text(node, "table").is_empty()
+            && !is_measure(ast, &mut schema.borrow_mut(), node)?
+        {
             return Ok(node);
         }
         let agg = ast.create(Kind::Agg, [("this", node.into())]);
@@ -464,18 +490,19 @@ impl Table {
         let names: Vec<String> = self.entries().iter().map(|(n, _)| n.clone()).collect();
         let selects: Vec<NodeId> = names
             .iter()
-            .map(|name| qualified(ast, name, Some(joined.left)))
+            .map(|name| qualified(ast, name, joined.left))
             .collect();
         ast.query_select(joined.query, &selects, true, false)?;
         let table = Table {
+            schema: self.schema.clone(),
             context: self.source(),
-            qualifier: Some(joined.left),
+            qualifier: joined.left,
             ..Table::new(joined.query, self.columns.clone(), false)
         };
         let refs: Vec<_> = measures
             .into_iter()
             .zip(grouped.entries().iter().skip(model.len()))
-            .map(|((key, _), (name, _))| (key, qualified(ast, name, Some(joined.right))))
+            .map(|((key, _), (name, _))| (key, qualified(ast, name, joined.right)))
             .collect();
 
         let mut scoped = Vec::with_capacity(expressions.len());
@@ -826,8 +853,9 @@ fn matching(ast: &mut Ast, columns: &[NodeId], table: &Table, names: &[String]) 
 struct Joined {
     query: NodeId,
     on: Vec<(String, String)>,
-    left: NodeId,
-    right: NodeId,
+    /// The sources' identifiers; `None` for a source read as an unknown function.
+    left: Option<NodeId>,
+    right: Option<NodeId>,
 }
 
 // py: parsers/dax.py::_joined
@@ -849,15 +877,15 @@ fn joined(ast: &mut Ast, left: &Table, right: &Table, join_type: Option<&str>) -
     // Columns are qualified by the sources' identifiers, which keep their quotes.
     let identifier = |ast: &Ast, source: NodeId| {
         let holder = ast.child(source, "alias").unwrap_or(source);
-        require(ast.child(holder, "this"), "this")
+        ast.child(holder, "this")
     };
-    let left_alias = identifier(ast, left_source)?;
-    let right_alias = identifier(ast, right_source)?;
+    let left_alias = identifier(ast, left_source);
+    let right_alias = identifier(ast, right_source);
     // Total rows have blank keys, which match.
     let mut conditions = Vec::new();
     for (a, b) in &on {
-        let this = qualified(ast, a, Some(left_alias));
-        let other = qualified(ast, b, Some(right_alias));
+        let this = qualified(ast, a, left_alias);
+        let other = qualified(ast, b, right_alias);
         let pairs = [("this", this.into()), ("expression", other.into())];
         conditions.push(ast.create(Kind::NullSafeEQ, pairs));
     }
@@ -917,9 +945,15 @@ pub(super) struct Translator<'a> {
 }
 
 impl<'a> Translator<'a> {
-    pub(super) fn new(ast: &'a mut Ast, variables: &'a [Variable]) -> Self {
+    pub(super) fn new(
+        ast: &'a mut Ast,
+        variables: &'a [Variable],
+        schema: Option<MappingSchema>,
+    ) -> Self {
         let state = State {
             variables,
+            schema: schema.map(|schema| Rc::new(RefCell::new(schema))),
+            names: Vec::new(),
             uses: Vec::new(),
             active: Vec::new(),
             tables: Vec::new(),
@@ -938,6 +972,9 @@ struct State<'a> {
     /// The variables being translated, whose names, in their own expressions, name tables.
     active: Vec<String>,
     tables: Vec<(String, Table)>,
+    schema: Schema,
+    /// The names of the model's columns, as the query writes them, by their lower-cased keys.
+    names: Vec<((String, String), NodeId)>,
 }
 
 impl State<'_> {
@@ -993,6 +1030,24 @@ impl State<'_> {
 
     // py: parsers/dax.py::_Translator.evaluate
     fn evaluate(&mut self, ast: &mut Ast, query: NodeId, order: &[NodeId]) -> Res {
+        if self.schema.is_some() {
+            let mut expressions = vec![query];
+            expressions.extend_from_slice(order);
+            expressions.extend(self.variables.iter().map(|v| v.value));
+            for expression in expressions {
+                for column in ast.find_all(expression, &[Kind::Column], true) {
+                    if !ast.text(column, "table").is_empty()
+                        && let Some(this) = ast.child(column, "this")
+                    {
+                        let key = key(ast, column);
+                        if get(&self.names, &key).is_none() {
+                            self.names.push((key, this));
+                        }
+                    }
+                }
+            }
+        }
+
         self.count_uses(ast, query)?;
         let mut table = self.table(ast, query)?;
         if !order.is_empty() {
@@ -1023,10 +1078,32 @@ impl State<'_> {
     }
 
     // py: parsers/dax.py::_Translator._model_table
-    fn model_table(ast: &mut Ast, name: NodeId) -> Res<Table> {
-        // A model table read whole: without a schema, its columns are unknown.
+    fn model_table(&self, ast: &mut Ast, name: NodeId) -> Res<Table> {
+        // A model table read whole: its columns are the schema's, named as the query writes them.
         let table = table_node(ast, name);
-        Ok(Table::new(select_all(ast, table)?, None, true))
+        let found = match &self.schema {
+            Some(schema) => schema.borrow_mut().column_names(ast, table, false)?,
+            None => Vec::new(),
+        };
+        let query = select_all(ast, table)?;
+        if found.is_empty() {
+            return Ok(Table::new(query, None, true));
+        }
+        let mut columns = Columns::new();
+        for column_name in found {
+            let key = (ast.name(name).to_lowercase(), column_name.to_lowercase());
+            let this = match get(&self.names, &key) {
+                Some(&this) => ast.copy(this),
+                None => quoted(ast, &column_name),
+            };
+            let table = ast.copy(name);
+            let column = ast.create(Kind::Column, [("this", this.into()), ("table", table.into())]);
+            put(&mut columns, ast.name(column).to_owned(), column);
+        }
+        Ok(Table {
+            schema: self.schema.clone(),
+            ..Table::new(query, Some(columns), true)
+        })
     }
 
     // py: parsers/dax.py::_Translator.table
@@ -1036,7 +1113,7 @@ impl State<'_> {
         }
         if ast.is(node, Kind::Column) && ast.text(node, "table").is_empty() {
             let name = require(ast.child(node, "this"), "this")?;
-            return Self::model_table(ast, name);
+            return self.model_table(ast, name);
         }
         let mut table = None;
         if ast.is(node, Kind::Anonymous) {
@@ -1206,7 +1283,7 @@ impl State<'_> {
         let arg = arguments(args, 1)?[0];
         if ast.is(arg, Kind::Column) && !ast.text(arg, "table").is_empty() {
             let name = require(ast.child(arg, "table"), "table")?;
-            let table = Self::model_table(ast, name)?;
+            let table = self.model_table(ast, name)?;
             return summarized(ast, table, &[arg]);
         }
         let table = self.table(ast, arg)?;
@@ -1342,7 +1419,7 @@ impl State<'_> {
         let mut columns = Vec::new();
         for (n, column) in left.entries() {
             if index.is_none() || !joined.on.iter().any(|(a, _)| a == n) {
-                columns.push((*column, qualified(ast, n, Some(joined.left))));
+                columns.push((*column, qualified(ast, n, joined.left)));
             }
         }
         let right_names: Vec<&str> = match index {
@@ -1357,7 +1434,7 @@ impl State<'_> {
         for n in right_names {
             let found = right.entries().iter().find(|(name, _)| name == n);
             let column = require(found.map(|(_, c)| *c), n)?;
-            columns.push((column, qualified(ast, n, Some(joined.right))));
+            columns.push((column, qualified(ast, n, joined.right)));
         }
         // A left join's rows are its left table's.
         let table = Table {

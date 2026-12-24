@@ -134,14 +134,6 @@ fn function(name: &str) -> Option<FunctionFn> {
             ];
             Ok(p.ast.create(Kind::AddMonths, pairs))
         },
-        "CONVERT" => |p, args| {
-            let args = args.into_iter().map(Value::Node).collect();
-            Ok(p.ast.from_arg_list(Kind::ConvertToCharset, args))
-        },
-        "L2_DISTANCE" => |p, args| {
-            let args = args.into_iter().map(Value::Node).collect();
-            Ok(p.ast.from_arg_list(Kind::EuclideanDistance, args))
-        },
         "NVL" => |p, args| {
             let rest: Vec<NodeId> = args.iter().skip(1).copied().collect();
             let pairs = [
