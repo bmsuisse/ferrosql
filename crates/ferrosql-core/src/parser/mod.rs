@@ -147,6 +147,15 @@ impl Parser {
     // py: parser.py::Parser.__init__
     pub fn new(dialect: Dialect, options: ParserOptions) -> Res<Self> {
         let class = dialect.data.parser;
+        Self::with_class(dialect, class, options)
+    }
+
+    /// A parser whose class is not its dialect's, as Athena builds them.
+    pub(crate) fn with_class(
+        dialect: Dialect,
+        class: ParserClass,
+        options: ParserOptions,
+    ) -> Res<Self> {
         let mut hooks = ParserHooks::BASE;
         for class in class.lineage() {
             (crate::parsers::port(*class).hooks)(&mut hooks);
@@ -246,6 +255,10 @@ impl Parser {
 
     pub fn advance(&mut self) {
         self.advance_by(1);
+    }
+
+    pub(crate) fn has_next_chunk(&self) -> bool {
+        self.chunk_index < self.chunks.len()
     }
 
     // py: parser.py::Parser._advance_chunk
