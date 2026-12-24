@@ -2,33 +2,14 @@
 
 use std::collections::HashMap;
 
-use ferrosql_core::errors;
 use ferrosql_core::time;
 use ferrosql_core::tokenizer_core::TokenizerCore;
 use ferrosql_core::tokens;
-use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use super::TokenError;
-
-// py: sqlglot/errors.py::highlight_sql
-#[pyfunction]
-#[pyo3(signature = (sql, positions, context_length=100))]
-pub fn highlight_sql(
-    sql: &str,
-    positions: Vec<(i64, i64)>,
-    context_length: i64,
-) -> PyResult<(String, String, String, String)> {
-    let found = errors::highlight_sql(sql, &positions, context_length)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    Ok((
-        found.formatted_sql,
-        found.start_context,
-        found.highlight,
-        found.end_context,
-    ))
-}
+use crate::api::resolve;
+use crate::errors::{TokenError, to_py};
 
 // py: sqlglot/time.py::format_time
 #[pyfunction]
@@ -129,10 +110,10 @@ impl Tokenizer {
     #[new]
     #[pyo3(signature = (dialect=None))]
     fn new(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
-        if dialect.is_some() {
-            return Err(PyNotImplementedError::new_err("Tokenizer(dialect)"));
-        }
-        Ok(Self(TokenizerCore::_init_core(&Default::default())))
+        let dialect = resolve(dialect)?;
+        let config = dialect.tokenizer_config();
+        let config = config.map_err(|error| Python::attach(|py| to_py(py, &error)))?;
+        Ok(Self(TokenizerCore::_init_core(config)))
     }
 
     fn tokenize(&mut self, py: Python<'_>, sql: &str) -> PyResult<Vec<Token>> {

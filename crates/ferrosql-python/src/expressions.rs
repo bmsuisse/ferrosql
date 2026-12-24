@@ -25,6 +25,9 @@ use pyo3::types::{
     PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
 };
 
+use crate::api::{generator_options, resolve};
+use crate::errors::to_py;
+
 /// The Python classes and objects of nodes. Never locked while Python code runs.
 #[derive(Default)]
 struct Registry {
@@ -161,6 +164,29 @@ fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     node.get().0.get_or_init(|| handle.clone());
     remember(&node, handle.clone())?;
     Ok(node)
+}
+
+/// The objects of the statements of one parse, which share its arena.
+pub fn wrap_roots<'py>(
+    py: Python<'py>,
+    ast: Ast,
+    roots: &[Option<NodeId>],
+) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+    let Some(first) = roots.iter().flatten().next().copied() else {
+        return Ok(roots.iter().map(|_| None).collect());
+    };
+    // All handles are taken at once, so that no collection moves the ids in between
+    let found = Handle::new(ast, first).with(&[], |tree, _, _| {
+        let roots = roots.iter().map(|root| root.map(|root| tree.handle(root)));
+        roots.collect::<Vec<_>>()
+    });
+    found
+        .into_iter()
+        .map(|handle| {
+            let node = handle.map(|handle| wrap(py, &handle)).transpose()?;
+            Ok(node.map(Bound::into_any))
+        })
+        .collect()
 }
 
 fn wrap_all<'py>(py: Python<'py>, handles: &[Handle]) -> PyResult<Vec<Bound<'py, Node>>> {
@@ -620,6 +646,27 @@ impl Node {
 
     fn __ne__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(!Self::__eq__(slf, other)?)
+    }
+
+    // py: expressions/core.py::Expression.sql
+    #[pyo3(signature = (dialect=None, copy=true, **opts))]
+    fn sql(
+        slf: &Bound<'_, Self>,
+        dialect: Option<&Bound<'_, PyAny>>,
+        copy: bool,
+        opts: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        // The generator always works on a copy of the tree
+        let _ = copy;
+        let dialect = resolve(dialect)?;
+        let options = generator_options(opts)?;
+        let sql = handle(slf)?.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options));
+        sql.map_err(|error| to_py(slf.py(), &error))
+    }
+
+    // py: expressions/core.py::Expression.__str__
+    fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        Self::sql(slf, None, true, None)
     }
 
     // py: expressions/core.py::Expression.__repr__
@@ -1171,8 +1218,7 @@ fn decimal(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 fn not_convertible(node: &Bound<'_, Node>) -> PyResult<PyErr> {
-    // `str(self)` once SQL is printed; `repr` until then
-    let text = node.repr()?;
+    let text = node.str()?;
     let message = format!("{text} cannot be converted to a Python object.");
     Ok(PyValueError::new_err(message))
 }

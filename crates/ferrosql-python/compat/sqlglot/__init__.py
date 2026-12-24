@@ -5,24 +5,28 @@ Everything ferrosql does not offer is a placeholder that fails as soon as it is 
 
 import importlib.abc
 import importlib.util
+import logging
 import sys
 import types
 
+import ferrosql
 from ferrosql import (
+    Dialect,
+    Dialects,
     ErrorLevel,
-    Expression,
     ParseError,
     SqlglotError,
     TokenError,
     Tokenizer,
     TokenType,
     UnsupportedError,
-    format_time,
-    highlight_sql,
+    parse,
     parse_one,
-    subsecond_precision,
     transpile,
 )
+
+expressions = exp = ferrosql.expressions
+Expr, Expression = exp.Expr, exp.Expression
 
 
 class _Missing(type):
@@ -68,22 +72,48 @@ class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
 sys.meta_path.insert(0, _Finder())
 
-errors = sys.modules["sqlglot.errors"] = _Module("sqlglot.errors")
-for _name in ("ErrorLevel", "ParseError", "SqlglotError", "TokenError", "UnsupportedError"):
-    setattr(errors, _name, globals()[_name])
-errors.highlight_sql = highlight_sql
-errors.ANSI_UNDERLINE, errors.ANSI_RESET = "\033[4m", "\033[0m"
 
-time = sys.modules["sqlglot.time"] = _Module("sqlglot.time")
-time.format_time, time.subsecond_precision = format_time, subsecond_precision
+def _module(name, **members):
+    module = sys.modules[f"sqlglot.{name}"] = _Module(f"sqlglot.{name}")
+    vars(module).update(members)
+    parent, _, child = name.rpartition(".")
+    setattr(sys.modules[f"sqlglot.{parent}" if parent else "sqlglot"], child, module)
+    return module
 
-tokens = sys.modules["sqlglot.tokens"] = _Module("sqlglot.tokens")
-tokens.Tokenizer, tokens.TokenType = Tokenizer, TokenType
+
+sys.modules["sqlglot.expressions"] = sys.modules["sqlglot.expressions.core"] = exp
+
+_module(
+    "errors",
+    **{name: getattr(ferrosql, name) for name in (
+        "ErrorLevel", "ExecuteError", "OptimizeError", "ParseError", "SchemaError",
+        "SqlglotError", "TokenError", "UnsupportedError", "highlight_sql",
+    )},
+    ANSI_UNDERLINE="\033[4m",
+    ANSI_RESET="\033[0m",
+)
+_module("time", format_time=ferrosql.format_time, subsecond_precision=ferrosql.subsecond_precision)
+_module("tokens", Tokenizer=Tokenizer, TokenType=TokenType)
+
+# The port does not log yet: real loggers make `assertLogs` fail rather than crash
+for _name in ("generator", "parser", "helper"):
+    _module(_name, logger=logging.getLogger("sqlglot"))
+
+dialects = _module("dialects", **{k: v for k, v in vars(ferrosql.dialects).items() if k[0] != "_"})
+_module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,
+        NormalizationStrategy=ferrosql.dialects.NormalizationStrategy)
+for _value in list(vars(ferrosql.dialects).values()):
+    if isinstance(_value, type) and issubclass(_value, Dialect) and _value is not Dialect:
+        _module(f"dialects.{_value.name}", **{_value.__name__: _value})
+
+
+def tokenize(sql, read=None, dialect=None):
+    return Dialect.get_or_raise(read or dialect).tokenize(sql)
 
 
 def __getattr__(name):
     if name.startswith("__"):
         raise AttributeError(name)
-    if name == "exp":
-        return importlib.import_module("sqlglot.expressions")
+    if hasattr(exp, name):
+        return getattr(exp, name)
     return _missing(f"sqlglot.{name}")

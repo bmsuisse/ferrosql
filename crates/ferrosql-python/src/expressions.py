@@ -318,7 +318,7 @@ class Expression(Expr):
 
 # Members of sqlglot's `Expr` that need the parser, the generator, builders or serde.
 for _name in (
-    "sql __str__ __reduce__ to_s dump load and_ or_ not_ as_ _binop __getitem__ isin between is_ like ilike eq neq "
+    "__reduce__ to_s dump load and_ or_ not_ as_ _binop __getitem__ isin between is_ like ilike eq neq "
     "rlike div asc desc __lt__ __le__ __gt__ __ge__ __add__ __radd__ __sub__ __rsub__ __mul__ __rmul__ "
     "__truediv__ __rtruediv__ __floordiv__ __rfloordiv__ __mod__ __rmod__ __pow__ __rpow__ __and__ __rand__ "
     "__or__ __ror__ __neg__ __invert__"
