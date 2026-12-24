@@ -346,7 +346,7 @@ pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
             )
         });
     Ok(match wrap {
-        true => format!("({sql})"),
+        true => g.wrap_sql(&sql),
         false => sql,
     })
 }

@@ -687,7 +687,8 @@ pub(super) fn bitshift(g: &mut Generator, id: NodeId) -> Sql {
         .parent
         .is_some_and(|parent| g.ast.is_any(parent, &[Kind::Binary]))
     {
-        sql = format!("({sql})");
+        // `Paren` of the SQL so far, which indents it in pretty output
+        sql = g.wrap_sql(&sql);
     }
     if blob {
         sql = format!("CAST({sql} AS BLOB)");
