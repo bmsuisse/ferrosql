@@ -128,6 +128,9 @@ for _full in sorted(n for n in sys.modules if n.startswith("ferrosql.")):
     else:
         _module(_name, **_members)
 
+# The same for the warning of `optimizer/scope.py`
+ferrosql.optimizer.scope = sys.modules["sqlglot.optimizer.scope"]
+
 dialects = _module("dialects", **{k: v for k, v in vars(ferrosql.dialects).items() if k[0] != "_"})
 _dialect = _module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,
                    NormalizationStrategy=ferrosql.dialects.NormalizationStrategy,

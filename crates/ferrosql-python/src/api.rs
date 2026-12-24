@@ -11,6 +11,7 @@ use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
 use ferrosql_core::parser::schema::infer_types;
 use ferrosql_core::parser::{ParserOptions, class_repr};
+use ferrosql_core::serde::class_name;
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
@@ -126,6 +127,14 @@ pub fn emit_logs(py: Python<'_>) -> PyResult<()> {
     let package = py.import("ferrosql")?;
     for (source, message) in records {
         let (module, method) = match source {
+            Source::ScopeWarning(kind) => {
+                let scope = package.getattr("optimizer")?.getattr("scope")?;
+                let logger = scope.getattr("logger")?;
+                let class = format!("<class '{}'>", class_name(kind, None));
+                let template = "Cannot traverse scope %s with type '%s'";
+                logger.call_method1("warning", (template, message, class))?;
+                continue;
+            }
             Source::ParserWarning => ("parser", "warning"),
             Source::ParserError => ("parser", "error"),
             Source::GeneratorWarning => ("generator", "warning"),

@@ -2,6 +2,8 @@
 
 use std::cell::RefCell;
 
+use crate::ast::Kind;
+
 /// The module whose `logger` sqlglot calls, and how.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Source {
@@ -11,6 +13,8 @@ pub enum Source {
     ParserError,
     /// `generator.logger.warning`
     GeneratorWarning,
+    /// `logger.warning` of `optimizer/scope.py`; the message is the SQL of a node of this kind
+    ScopeWarning(Kind),
     /// `logger.info` of `expressions/builders.py`
     BuilderInfo,
 }

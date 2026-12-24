@@ -23,7 +23,7 @@ use ferrosql_core::optimizer::normalize_identifiers::normalize_identifiers;
 use ferrosql_core::optimizer::optimize_joins::{is_reorderable, optimize_joins, reorder_joins};
 use ferrosql_core::optimizer::pushdown_predicates::pushdown_predicates;
 use ferrosql_core::optimizer::pushdown_projections::pushdown_projections;
-use ferrosql_core::optimizer::qualify::{self, qualify};
+use ferrosql_core::optimizer::qualify;
 use ferrosql_core::optimizer::qualify_columns::{
     self, pushdown_cte_alias_columns, qualify_columns, qualify_outputs, quote_identifiers,
     validate_qualify_columns,
@@ -38,10 +38,10 @@ use ferrosql_core::optimizer::unnest_subqueries::unnest_subqueries;
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyString};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
 use super::{Node, handle, wrap};
-use crate::api::resolve;
+use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
 type Object<'py> = Bound<'py, PyAny>;
@@ -67,6 +67,7 @@ fn rule<'py>(
         let new = fun(tree.ast, id)?;
         Ok::<_, SqlglotError>(tree.handle(new))
     });
+    emit_logs(py)?;
     wrap(py, &found.map_err(|error| to_py(py, &error))?)
 }
 
@@ -84,6 +85,17 @@ fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
     if let Ok(node) = value.cast::<Node>() {
         let copy = handle(node)?.with(&[], |tree, id, _| types.copy_from(tree.ast, id));
         return Ok(Mapping::DataType(copy));
+    }
+    // A collection of column names, as in `visible`: Python only takes `list()` of it
+    if value.is_instance_of::<PySet>()
+        || value.is_instance_of::<PyFrozenSet>()
+        || value.is_instance_of::<PyList>()
+        || value.is_instance_of::<PyTuple>()
+    {
+        let names = value
+            .try_iter()?
+            .map(|name| Ok((name?.str()?.to_string(), Mapping::Other)));
+        return Ok(Mapping::Dict(names.collect::<PyResult<_>>()?));
     }
     Ok(Mapping::Other)
 }
@@ -662,6 +674,7 @@ fn set_nodes(dict: &Bound<'_, PyDict>, name: &str, nodes: &[Handle]) -> PyResult
 fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let py = expression.py();
     let found = handle(node(expression)?)?.with(&[], |tree, id, _| snapshot(tree, id));
+    emit_logs(py)?;
     let found = found.map_err(|error| to_py(py, &error))?;
     found
         .into_iter()
@@ -693,6 +706,30 @@ fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, PyD
 }
 
 /// The lazy attributes of the scope at position `at` of `_traverse_scope(expression)`.
+/// `Scope.ref_count` of the scope at `at`, as (position of a source scope, count). Table sources
+/// are left out: Python keys them by `id`, and each wrapper of a node is a new object.
+#[pyfunction]
+fn _ref_count(expression: &Object<'_>, at: usize) -> PyResult<Vec<(usize, usize)>> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let (mut scopes, order) = traverse_scope(tree.ast, id)?;
+        let positions = positions(&order);
+        let Some(&scope) = order.get(at) else {
+            return Ok(Vec::new());
+        };
+        let counts = scopes.ref_count(tree.ast, scope)?.into_iter();
+        Ok::<_, SqlglotError>(
+            counts
+                .filter_map(|(source, count)| match source {
+                    Source::Scope(child) => positions.get(&child).map(|&at| (at, count)),
+                    Source::Table(_) => None,
+                })
+                .collect(),
+        )
+    });
+    found.map_err(|error| to_py(py, &error))
+}
+
 #[pyfunction]
 fn _scope_members<'py>(expression: &Object<'py>, at: usize) -> PyResult<Bound<'py, PyDict>> {
     let py = expression.py();
@@ -778,14 +815,19 @@ fn _qualify<'py>(
     let dialect = resolve(dialect)?;
     let schema = schema.borrow();
     let mut schema = schema.0.borrow_mut();
-    with_on_qualify(expression, on_qualify.as_ref(), |ast, id, on_qualify| {
+    // In two parts, so that what `on_qualify` changes reaches the rest of the rule
+    let named = with_on_qualify(expression, on_qualify.as_ref(), |ast, id, on_qualify| {
+        let options = qualify_tables::Options {
+            db: db.as_deref(),
+            catalog: catalog.as_deref(),
+            canonicalize_table_aliases: steps.5,
+            on_qualify: Some(on_qualify),
+        };
+        qualify::qualify_names(ast, id, &dialect, options)
+    })?;
+    rule(named.as_any(), |ast, id| {
         let options = qualify::Options {
-            tables: qualify_tables::Options {
-                db: db.as_deref(),
-                catalog: catalog.as_deref(),
-                canonicalize_table_aliases: steps.5,
-                on_qualify: Some(on_qualify),
-            },
+            tables: Default::default(),
             columns: columns_options(columns.0, columns.1, columns.2, columns.3),
             isolate_tables: steps.0,
             qualify_columns: steps.1,
@@ -794,7 +836,7 @@ fn _qualify<'py>(
             identify: steps.4,
             sql: sql.as_deref(),
         };
-        qualify(ast, id, &dialect, &mut schema, options)
+        qualify::qualify_rest(ast, id, &dialect, &mut schema, options)
     })
 }
 
@@ -978,9 +1020,10 @@ fn _flatten<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
 }
 
 #[pyfunction]
-fn _gen(expression: &Object<'_>) -> PyResult<String> {
+fn _gen(expression: &Object<'_>, comments: bool) -> PyResult<String> {
     let py = expression.py();
-    super::read(node(expression)?, generate)?.map_err(|error| to_py(py, &error))
+    super::read(node(expression)?, |ast, id| generate(ast, id, comments))?
+        .map_err(|error| to_py(py, &error))
 }
 
 #[pyfunction]
@@ -1031,7 +1074,8 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         _isolate_table_selects,
         _canonicalize,
         _traverse_scope,
-        _scope_members
+        _scope_members,
+        _ref_count
     );
     add!(_merge_subqueries, _pushdown_predicates, _tree_rule);
     Ok(())

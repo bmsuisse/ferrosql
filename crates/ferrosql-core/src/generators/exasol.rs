@@ -325,6 +325,7 @@ fn key(g: &Generator, identifier: NodeId) -> String {
         NormalizationStrategy::CaseInsensitive => name.to_lowercase(),
         NormalizationStrategy::CaseInsensitiveUppercase => name.to_uppercase(),
         NormalizationStrategy::Uppercase if !quoted => name.to_uppercase(),
+        NormalizationStrategy::CaseInsensitiveUppercase => name.to_uppercase(),
         NormalizationStrategy::Lowercase if !quoted => name.to_lowercase(),
         _ => name.to_owned(),
     }
