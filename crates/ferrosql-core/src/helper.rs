@@ -515,6 +515,21 @@ pub fn is_iso_datetime(text: &str) -> bool {
 /// rejects `text`. This is the crate's only ISO datetime parser: `is_iso_datetime` and
 /// `time::subsecond_precision` both use it. It follows CPython 3.13 `Modules/_datetimemodule.c`.
 pub(crate) fn iso_datetime_microsecond(text: &str) -> Option<u32> {
+    iso_datetime(text).map(|(_, time)| time.map_or(0, |time| time.micro))
+}
+
+/// The time of day of an ISO datetime, with its UTC offset in microseconds.
+#[derive(Clone, Copy)]
+pub(crate) struct IsoTime {
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub micro: u32,
+    pub offset: Option<i64>,
+}
+
+/// `datetime.datetime.fromisoformat(text)` as days since 1970-01-01 and the time, if any.
+pub(crate) fn iso_datetime(text: &str) -> Option<(i64, Option<IsoTime>)> {
     let mut chars: Vec<char> = text.chars().collect();
     if chars.len() < 7 {
         return None;
@@ -531,11 +546,10 @@ pub(crate) fn iso_datetime_microsecond(text: &str) -> Option<u32> {
     let bytes = text.as_bytes();
     let sep = datetime_separator(bytes)?;
     if sep >= bytes.len() {
-        parse_date(bytes)?;
-        return Some(0);
+        return Some((parse_date(bytes)?, None));
     }
-    parse_date(&bytes[..sep])?;
-    parse_time(&bytes[sep + 1..])
+    let days = parse_date(&bytes[..sep])?;
+    Some((days, Some(parse_time(&bytes[sep + 1..])?)))
 }
 
 /// Index of the character that separates date from time. Any character qualifies, so the
@@ -583,7 +597,7 @@ fn datetime_separator(d: &[u8]) -> Option<usize> {
 /// Date forms CPython accepts: `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-Www-D`, `YYYYWwwD`, `YYYY-Www`
 /// and `YYYYWww`. Like CPython's `parse_isoformat_date`, this reads the components it needs and
 /// ignores anything after them, so `2023W01113` is the date `2023W011`.
-fn parse_date(d: &[u8]) -> Option<()> {
+fn parse_date(d: &[u8]) -> Option<i64> {
     if !matches!(d.len(), 7 | 8 | 10) {
         return None;
     }
@@ -624,19 +638,20 @@ fn parse_date(d: &[u8]) -> Option<()> {
     }
 }
 
-fn ymd(year: u32, month: u32, day: u32) -> Option<()> {
+fn ymd(year: u32, month: u32, day: u32) -> Option<i64> {
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => 28 + u32::from(is_leap(year)),
         _ => return None,
     };
-    ((1..=9999).contains(&year) && (1..=days).contains(&day)).then_some(())
+    ((1..=9999).contains(&year) && (1..=days).contains(&day))
+        .then(|| days_from_civil(year.into(), month.into(), day.into()))
 }
 
 /// ISO week date, checked the way CPython does: week 53 only in years that start on a Thursday,
 /// or on a Wednesday in a leap year. The result must fall within years 1 to 9999.
-fn iso_week_date(year: u32, week: u32, day: u32) -> Option<()> {
+fn iso_week_date(year: u32, week: u32, day: u32) -> Option<i64> {
     if !(1..=9999).contains(&year) {
         return None;
     }
@@ -654,15 +669,15 @@ fn iso_week_date(year: u32, week: u32, day: u32) -> Option<()> {
     let jan4 = days_from_civil(year, 1, 4);
     let monday_week1 = jan4 - weekday(jan4);
     let days = monday_week1 + i64::from(week - 1) * 7 + i64::from(day - 1);
-    (days >= days_from_civil(1, 1, 1) && days <= days_from_civil(9999, 12, 31)).then_some(())
+    (days >= days_from_civil(1, 1, 1) && days <= days_from_civil(9999, 12, 31)).then_some(days)
 }
 
-fn is_leap(year: u32) -> bool {
+pub(crate) fn is_leap(year: u32) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 /// Days since 1970-01-01 in the proleptic Gregorian calendar.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -673,13 +688,13 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// Monday is 0 and Sunday is 6. 1970-01-01 was a Thursday.
-fn weekday(days: i64) -> i64 {
+pub(crate) fn weekday(days: i64) -> i64 {
     (days + 3).rem_euclid(7)
 }
 
 /// The time after the separator, as CPython's `parse_isoformat_time` reads it. Returns the
 /// microsecond field. A `Z` followed by nothing or a NUL is the zone and comes before any sign.
-fn parse_time(t: &[u8]) -> Option<u32> {
+fn parse_time(t: &[u8]) -> Option<IsoTime> {
     let utc = t
         .iter()
         .enumerate()
@@ -742,14 +757,25 @@ fn parse_time(t: &[u8]) -> Option<u32> {
     if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    if let Some(Zone::Offset(negative, tz)) = zone {
-        let total = parse_offset(tz)?;
-        let total = if negative { -total } else { total };
-        if total.abs() >= 86_400_000_000 {
-            return None;
+    let offset = match zone {
+        Some(Zone::Offset(negative, tz)) => {
+            let total = parse_offset(tz)?;
+            let total = if negative { -total } else { total };
+            if total.abs() >= 86_400_000_000 {
+                return None;
+            }
+            Some(total)
         }
-    }
-    Some(micro)
+        Some(Zone::Utc) => Some(0),
+        None => None,
+    };
+    Some(IsoTime {
+        hour,
+        minute,
+        second,
+        micro,
+        offset,
+    })
 }
 
 enum Zone<'a> {

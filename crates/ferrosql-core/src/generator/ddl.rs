@@ -185,7 +185,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.token_sql
-    fn token_sql(&self, token_type: TokenType) -> String {
+    pub(crate) fn token_sql(&self, token_type: TokenType) -> String {
         let found = self
             .flags
             .token_mapping

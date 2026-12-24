@@ -8,6 +8,7 @@ use crate::expressions::Name;
 use crate::tokens::TokenType;
 
 hooks! { dml;
+    parse_insert_table => parse_insert_table_base() -> Res;
     parse_insert => parse_insert_base() -> Res;
     parse_delete => parse_delete_base(alias_tokens: Option<crate::dialects::TokenSet>) -> Res;
     parse_update => parse_update_base() -> Res;
@@ -187,7 +188,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_insert_table
-    fn parse_insert_table(&mut self) -> Res {
+    pub(crate) fn parse_insert_table_base(&mut self) -> Res {
         self.reach("_parse_insert_table");
         let this = self.parse_table(TableArgs {
             schema: true,
