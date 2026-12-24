@@ -54,6 +54,116 @@ SQL = [
     "SELECT CAST(a AS)",
 ]
 
+PRESTO_SQL = [
+    'SELECT approx_percentile(a, 0.5)',
+    'SELECT approx_percentile(a, 1, 0.5)',
+    'SELECT approx_percentile(a, 1, 0.5, 0.1)',
+    'SELECT approx_percentile(a)',
+    'SELECT array_sort(x)',
+    'SELECT array_sort(x, f)',
+    "SELECT at_timezone(t, 'UTC')",
+    'SELECT bitwise_and(a, 1)',
+    'SELECT bitwise_not(a)',
+    'SELECT bitwise_xor(a, b)',
+    "SELECT date_add('day', 1, d)",
+    "SELECT date_add('week', '1', d)",
+    "SELECT date_add('day', -x, d)",
+    "SELECT date_diff('month', a, b)",
+    "SELECT date_format(d, '%Y-%m-%d %H:%i:%s')",
+    "SELECT date_parse(s, '%Y')",
+    "SELECT date_trunc('month', d)",
+    "SELECT date_trunc('day', CAST(d AS DATE))",
+    'SELECT element_at(x, 1)',
+    "SELECT format_datetime(d, 'yyyy-MM-dd')",
+    "SELECT format_datetime(d, 'ss.SSSS')",
+    "SELECT format_datetime(d, 'd')",
+    "SELECT format_datetime(d, 'yyyy''T''')",
+    'SELECT from_unixtime(a)',
+    "SELECT from_unixtime(a, 'UTC')",
+    'SELECT from_unixtime(a, 1, 2)',
+    'SELECT from_utf8(x)',
+    "SELECT from_utf8(x, '?')",
+    'SELECT json_format(CAST(x AS JSON))',
+    'SELECT json_format(x)',
+    "SELECT regexp_extract(a, 'b')",
+    "SELECT regexp_extract(a, '(b)', 1)",
+    "SELECT regexp_extract_all(a, 'b')",
+    "SELECT regexp_replace(a, 'b')",
+    "SELECT replace(a, 'b')",
+    "SELECT strpos(a, 'b', 2)",
+    'SELECT slice(x, 1, 2)',
+    "SELECT to_char(d, 'yyyy-mm-dd')",
+    'SELECT to_utf8(x)',
+    'SELECT sha256(x)',
+    'SELECT sha512(x)',
+    'SELECT md5(x)',
+    "SELECT sha1(to_utf8('a'))",
+    "SELECT with_timezone('2020-01-01 00:00:00', 'UTC')",
+    'SELECT from_hex(x)',
+    'SELECT levenshtein_distance(a, b)',
+    'SELECT strpos(a, b)',
+    "SELECT row(1, 'a')",
+    'SELECT cardinality(x)',
+    'SELECT greatest(a, b)',
+    'SELECT least(a)',
+    'SELECT sequence(1, 10, 2)',
+    'SELECT day_of_week(d)',
+    'SELECT last_day_of_month(d)',
+    'SELECT set_agg(x)',
+    'SELECT arbitrary(x)',
+    'SELECT contains(x, 1)',
+    'SELECT to_unixtime(d)',
+    "SELECT listagg(a, ',')",
+    "SELECT trim('a' from b)",
+    'SHOW CATALOGS',
+    "SHOW SCHEMAS FROM c LIKE 'a%' ESCAPE '!'",
+    'SHOW TABLES FROM a.b',
+    'SHOW TABLES IN a.b.c',
+    'SHOW COLUMNS',
+    'SHOW COLUMNS FROM a.b.c',
+    'SHOW STATS FOR t',
+    'SHOW STATS t',
+    'SHOW FUNCTIONS -- c\\n;SELECT 1',
+    'SHOW TABLES /* ; */ extra /* x */; SELECT 1',
+    'SHOW TABLES LIKE',
+    'START TRANSACTION',
+    'START TRANSACTION READ ONLY, ISOLATION LEVEL SERIALIZABLE',
+    "SELECT INTERVAL -'1' DAY, INTERVAL - /* c */ '+1.5' DAY, INTERVAL -' 1' DAY, INTERVAL '2' WEEK, INTERVAL a WEEK",
+    "SELECT TIMESTAMP '2020-01-01 10:00:00.123', TIME '10:00:00 +01:00', TIMESTAMP '2020-01-01 UTC'",
+    'DELETE FROM t AS a WHERE a.x = 1',
+    'CREATE VIEW v (a, b) AS SELECT 1, 2',
+    "EXECUTE s USING 1, 'a'",
+    "EXECUTE IMMEDIATE 'SELECT ?' USING 1",
+    'EXECUTE IMMEDIATE',
+    'EXECUTE s USING',
+    "SELECT JSON_QUERY(a, 'lax $.x' WITH CONDITIONAL ARRAY WRAPPER OMIT QUOTES ON SCALAR STRING NULL ON ERROR)",
+    'WITH FUNCTION f(x INT) RETURNS INT RETURN x + 1 SELECT f(1)',
+    'WITH FUNCTION f(x INT) RETURNS INT BEGIN IF x > 0 THEN RETURN 1; ELSEIF x < 0 THEN RETURN 2; ELSE RETURN 0; END IF; END SELECT f(1)',
+    'WITH FUNCTION f(x INT) RETURNS INT BEGIN CASE x WHEN 1 THEN RETURN 1; ELSE RETURN 0; END CASE; a: WHILE x > 0 DO LEAVE a; END WHILE; END SELECT 1',
+    'WITH FUNCTION f(x INT) RETURNS INT BEGIN b: LOOP ITERATE b; END LOOP; REPEAT RETURN 1; UNTIL x END REPEAT; END SELECT 1',
+    'SELECT a EXCEPT ALL SELECT b INTERSECT SELECT c',
+    'SELECT * FROM a UNION ALL CORRESPONDING SELECT * FROM b',
+    'SELECT * FROM UNNEST(x) WITH ORDINALITY AS t(a, b)',
+    'SELECT EXTRACT(EPOCH_MILLISECOND FROM a), EXTRACT(dow FROM a)',
+    "SELECT X'0A', U&'a\\\\0062'",
+    'SELECT CAST(a AS TIMESTAMP(6)), CAST(b AS TIME(3) WITH TIME ZONE)',
+    "CREATE TABLE t (a INT) WITH (format='ORC', partitioned_by=ARRAY['a'])",
+    'ALTER TABLE t ADD COLUMN a INT',
+    "CREATE EXTERNAL TABLE t (a STRING) LOCATION 's3://x'",
+    "CREATE TABLE t WITH (table_type='iceberg', location='s3://x', partitioning=ARRAY['a']) AS SELECT 1",
+    'DROP VIEW v',
+    'DROP TABLE t',
+    'DESCRIBE t',
+    'MSCK REPAIR TABLE t',
+    'CREATE SCHEMA s',
+    "UNLOAD (SELECT 1) TO 's3://x'",
+    'SELECT * FROM t WHERE a = 1 LIMIT 1 OFFSET 2',
+    'SELECT * FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY a) = 1',
+    'SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b',
+    'SELECT UNNEST([1, 2]) FROM t',
+    'SELECT EXPLODE(x), POSEXPLODE(y) FROM t',
+]
+
 # The dialects whose classes are ported. The others still behave like their base classes
 # wherever their own methods are missing; add each here once it is ported.
 DIALECTS = ["", "tableau"]
@@ -99,6 +209,34 @@ class Compare(unittest.TestCase):
                     lambda m: repr(m.parse_one(sql, read=read)), (sql, read)
                 )
         self.assertGreater(compared, len(SQL))
+
+    def test_escape_sequences(self):
+        """Every dialect's escape tables, which `dialects/data.rs` is generated with."""
+        texts = ["\a\b\f\n\r\t\v\\", "\\a\\b\\f\\n\\r\\t\\v\\\\", "\x00\x01\x1f\x7f"]
+        compared = 0
+        for name in sorted(sqlglot.dialects.DIALECTS):
+            name = name.lower()
+            for body in texts:
+                for read, write in ((name, name), ("", name), (name, "")):
+                    compared += self.check(
+                        lambda m: m.transpile(f"SELECT '{body}'", read=read, write=write),
+                        (body, read, write),
+                    )
+        self.assertGreater(compared, 100)
+
+    def test_presto_family(self):
+        """Inputs for the code of the Presto, Trino, Athena and Dune classes."""
+        dialects = ["presto", "trino", "athena", "dune"]
+        compared = 0
+        for sql in PRESTO_SQL:
+            for read in dialects:
+                for write in dialects + ["", "hive", "spark"]:
+                    for options in ({}, {"pretty": True}):
+                        compared += self.check(
+                            lambda m: m.transpile(sql, read=read, write=write, **options),
+                            (sql, read, write, options),
+                        )
+        self.assertGreater(compared, len(PRESTO_SQL) * 20)
 
     def test_error_levels(self):
         for sql in SQL[-5:] + ["SELECT CASE END", "SELECT 1 FROM t WHERE ) ("]:
