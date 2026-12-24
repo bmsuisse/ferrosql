@@ -18,6 +18,7 @@ hooks! { expr;
     parse_equality => parse_equality_base(parse_is: bool) -> Res;
     parse_comparison => parse_comparison_base(this: Option<NodeId>) -> Res;
     parse_range => parse_range_base(this: Option<NodeId>, parse_is: bool) -> Res;
+    parse_range_rhs => parse_range_rhs_base() -> Res;
     parse_bitwise => parse_bitwise_base() -> Res;
     parse_term => parse_term_base(parse_mod: bool) -> Res;
     parse_factor => parse_factor_base(parse_mod: bool) -> Res;
@@ -395,7 +396,7 @@ impl Parser {
     }
 
     /// `token_type in self.RANGE_PARSERS`.
-    fn is_range_token(&self, token_type: TokenType) -> bool {
+    pub(crate) fn is_range_token(&self, token_type: TokenType) -> bool {
         self.class
             .entry(|flags| flags.range_parsers, &token_type)
             .is_some()
@@ -491,9 +492,15 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._parse_range_rhs
+    pub fn parse_range_rhs_base(&mut self) -> Res {
+        self.reach("_parse_range_rhs");
+        self.parse_bitwise()
+    }
+
     // py: parser.py::binary_range_parser
     pub fn binary_range(&mut self, kind: Kind, reverse_args: bool, this: Option<NodeId>) -> Res {
-        let mut expression = self.parse_bitwise()?;
+        let mut expression = self.parse_range_rhs()?;
         let mut this = this;
         if reverse_args {
             std::mem::swap(&mut this, &mut expression);
@@ -679,10 +686,9 @@ impl Parser {
             self.match_text_seq(&["ASYMMETRIC"]).then_some(false)
         };
 
-        self.reach("_parse_range_rhs");
-        let low = self.parse_bitwise()?;
+        let low = self.parse_range_rhs()?;
         self.match_(TokenType::AND);
-        let high = self.parse_bitwise()?;
+        let high = self.parse_range_rhs()?;
 
         self.expression(
             Kind::Between,
