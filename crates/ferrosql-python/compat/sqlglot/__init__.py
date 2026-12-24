@@ -122,8 +122,23 @@ for _full in sorted(n for n in sys.modules if n.startswith("ferrosql.")):
         _module(_name, **_members)
 
 dialects = _module("dialects", **{k: v for k, v in vars(ferrosql.dialects).items() if k[0] != "_"})
-_module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,
-        NormalizationStrategy=ferrosql.dialects.NormalizationStrategy)
+_dialect = _module("dialects.dialect", Dialect=Dialect, Dialects=Dialects,
+                   NormalizationStrategy=ferrosql.dialects.NormalizationStrategy,
+                   entry_points=ferrosql.dialects.entry_points)
+# Tests patch `sqlglot.dialects.dialect.entry_points`
+ferrosql.dialects.entry_points = lambda: _dialect.entry_points()
+
+
+def _dialect_class(name):
+    """`sqlglot.dialects.<ClassName>`, imported once as sqlglot's lazy package does."""
+    if name.upper() not in Dialects.__members__:
+        raise AttributeError(name)
+    value = getattr(importlib.import_module(f"sqlglot.dialects.{name.lower()}"), name)
+    setattr(dialects, name, value)
+    return value
+
+
+dialects.__getattr__ = _dialect_class
 for _value in list(vars(ferrosql.dialects).values()):
     if isinstance(_value, type) and issubclass(_value, Dialect) and _value is not Dialect:
         _constants = {"WS_CONTROL_CHARS_TO_DUCK": _value.WS_CONTROL_CHARS_TO_DUCK} if _value.name == "duckdb" else {}

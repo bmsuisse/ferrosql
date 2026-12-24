@@ -928,7 +928,10 @@ impl Generator {
             .filter(|name| !name.is_empty());
         match original {
             Some(name) => name.to_owned(),
-            None => match self.ast[id].subclass.and_then(|class| class.sql_name.clone()) {
+            None => match self.ast[id]
+                .subclass
+                .and_then(|class| class.sql_name.clone())
+            {
                 Some(name) => name,
                 None => self.ast[id]
                     .kind

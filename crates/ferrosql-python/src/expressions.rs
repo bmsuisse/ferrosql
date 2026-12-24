@@ -105,7 +105,9 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
     let bases: Vec<Kind> = {
         let registry = registry();
         let mro = cls.mro();
-        let found = mro.iter().filter_map(|base| registry.classes.get(&address(&base)));
+        let found = mro
+            .iter()
+            .filter_map(|base| registry.classes.get(&address(&base)));
         found.map(|&(kind, _)| kind).collect()
     };
     let generic = |kind: &&Kind| !matches!(kind, Kind::Expr | Kind::Expression);

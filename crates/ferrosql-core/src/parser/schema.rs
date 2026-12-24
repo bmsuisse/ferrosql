@@ -26,6 +26,21 @@ type ListKey = (NodeId, &'static str);
 type Snapshot = (Vec<NodeId>, Vec<bool>);
 
 /// The last step of `Parser._parse` when the parser has a schema.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
+/// use ferrosql_core::parser::schema::infer_types;
+///
+/// let tables = Mapping::from_iter([("t", Mapping::from_iter([("n", "INT".into())]))]);
+/// let dialect = Dialect::get_or_raise("")?;
+/// let mut schema = MappingSchema::from_mapping(tables, dialect.clone(), true)?;
+/// let sql = "SELECT n FROM t";
+/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
+/// infer_types(&mut ast, &[Some(root)], &dialect, &mut schema, sql, -1)?;
+/// assert!(ast.type_of(ast.expressions(root)[0].as_node().unwrap()).is_some());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 // py: parser.py::Parser._parse
 pub fn infer_types(
     ast: &mut Ast,
