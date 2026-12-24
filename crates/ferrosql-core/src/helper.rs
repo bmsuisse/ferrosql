@@ -5,6 +5,8 @@
 //! `SingleValuedMapping`, `while_changing`, `is_date_unit`, `DATE_UNITS`,
 //! the mypyc shims and the logger and version constants.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::error::Error;
@@ -245,10 +247,96 @@ pub fn find_new_name<S: AsRef<str>>(taken: &[S], base: &str) -> String {
     }
 }
 
+/// The zero of every non-ASCII run of decimal digits (Unicode 15.1.0).
+const DIGIT_ZEROS: &[char] = &[
+    '\u{660}',
+    '\u{6f0}',
+    '\u{7c0}',
+    '\u{966}',
+    '\u{9e6}',
+    '\u{a66}',
+    '\u{ae6}',
+    '\u{b66}',
+    '\u{be6}',
+    '\u{c66}',
+    '\u{ce6}',
+    '\u{d66}',
+    '\u{de6}',
+    '\u{e50}',
+    '\u{ed0}',
+    '\u{f20}',
+    '\u{1040}',
+    '\u{1090}',
+    '\u{17e0}',
+    '\u{1810}',
+    '\u{1946}',
+    '\u{19d0}',
+    '\u{1a80}',
+    '\u{1a90}',
+    '\u{1b50}',
+    '\u{1bb0}',
+    '\u{1c40}',
+    '\u{1c50}',
+    '\u{a620}',
+    '\u{a8d0}',
+    '\u{a900}',
+    '\u{a9d0}',
+    '\u{a9f0}',
+    '\u{aa50}',
+    '\u{abf0}',
+    '\u{ff10}',
+    '\u{104a0}',
+    '\u{10d30}',
+    '\u{11066}',
+    '\u{110f0}',
+    '\u{11136}',
+    '\u{111d0}',
+    '\u{112f0}',
+    '\u{11450}',
+    '\u{114d0}',
+    '\u{11650}',
+    '\u{116c0}',
+    '\u{11730}',
+    '\u{118e0}',
+    '\u{11950}',
+    '\u{11c50}',
+    '\u{11d50}',
+    '\u{11da0}',
+    '\u{11f50}',
+    '\u{16a60}',
+    '\u{16ac0}',
+    '\u{16b50}',
+    '\u{1d7ce}',
+    '\u{1d7d8}',
+    '\u{1d7e2}',
+    '\u{1d7ec}',
+    '\u{1d7f6}',
+    '\u{1e140}',
+    '\u{1e2f0}',
+    '\u{1e4f0}',
+    '\u{1e950}',
+    '\u{1fbf0}',
+];
+
+/// Python's `int`, `float` and `Decimal` read every Unicode decimal digit.
+fn ascii_digits(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
+    let ascii = |c: char| {
+        let at = DIGIT_ZEROS.partition_point(|&zero| zero <= c);
+        let zero = DIGIT_ZEROS.get(at.wrapping_sub(1));
+        zero.and_then(|&zero| char::from_digit(u32::from(c) - u32::from(zero), 10))
+            .unwrap_or(c)
+    };
+    Cow::Owned(text.chars().map(ascii).collect())
+}
+
 // py: sqlglot/helper.py::is_int
 /// Python `int(text)` succeeds: optional sign, digits with single underscores between them,
-/// at most 4300 digits. ASCII digits only; Unicode decimal digits are not accepted.
+/// at most 4300 digits.
 pub fn is_int(text: &str) -> bool {
+    let text = ascii_digits(text);
     let s = text.trim_matches(is_int_space);
     let body = s.strip_prefix(['+', '-']).unwrap_or(s);
     is_digit_group(body) && body.chars().filter(char::is_ascii_digit).count() <= 4300
@@ -256,8 +344,9 @@ pub fn is_int(text: &str) -> bool {
 
 // py: sqlglot/helper.py::is_float
 /// Python `float(text)` succeeds: the same underscore and whitespace rules as `int`, then a
-/// decimal or `inf`/`nan` literal. ASCII digits only.
+/// decimal or `inf`/`nan` literal.
 pub fn is_float(text: &str) -> bool {
+    let text = ascii_digits(text);
     let s = text.trim_matches(is_int_space);
     let chars: Vec<char> = s.chars().collect();
     let underscores_ok = chars.iter().enumerate().all(|(i, &c)| {
@@ -307,7 +396,15 @@ fn is_decimal_space(c: char) -> bool {
 /// `Decimal(str)`, so `"1e10"` is accepted and `"1e1000000000"` is rejected without building
 /// the number. `Err` only when the value is a valid integer but exceeds `i128`.
 pub fn to_int(value: &str, max_digits: usize) -> Result<Option<i128>, HelperError> {
-    decimal_to_int(value, i64::try_from(max_digits).unwrap_or(i64::MAX))
+    to_int_digits(value, max_digits)
+        .map(|digits| digits.parse().map_err(|_| HelperError::IntegerTooLarge))
+        .transpose()
+}
+
+/// [`to_int`] of any size: the sign and the digits of the integer.
+pub fn to_int_digits(value: &str, max_digits: usize) -> Option<String> {
+    let max_digits = i64::try_from(max_digits).unwrap_or(i64::MAX);
+    decimal_digits(&ascii_digits(value), max_digits)
 }
 
 /// Exponent range of the combined literal (after the fraction digits are folded in) that
@@ -315,7 +412,7 @@ pub fn to_int(value: &str, max_digits: usize) -> Result<Option<i128>, HelperErro
 const DECIMAL_EXP_MIN: i128 = -1_999_999_999_999_999_997;
 const DECIMAL_EXP_MAX: i128 = 999_999_999_999_999_999;
 
-fn decimal_to_int(text: &str, max_digits: i64) -> Result<Option<i128>, HelperError> {
+fn decimal_digits(text: &str, max_digits: i64) -> Option<String> {
     // Surrounding whitespace goes first, then libmpdec ignores underscores anywhere in the
     // number (unlike int() and float()). Whitespace left in the middle is then an error.
     let s = text.trim_matches(is_decimal_space);
@@ -331,20 +428,18 @@ fn decimal_to_int(text: &str, max_digits: i64) -> Result<Option<i128>, HelperErr
         None => ("", rest),
     };
     if int_part.is_empty() && frac.is_empty() {
-        return Ok(None); // includes inf, nan and signalling NaN
+        return None; // includes inf, nan and signalling NaN
     }
     let exp_lit = if rest.is_empty() {
         0
     } else {
-        let Some(exp_text) = rest.strip_prefix(['e', 'E']) else {
-            return Ok(None);
-        };
+        let exp_text = rest.strip_prefix(['e', 'E'])?;
         let (exp_neg, digits) = match exp_text.strip_prefix('-') {
             Some(d) => (true, d),
             None => (false, exp_text.strip_prefix('+').unwrap_or(exp_text)),
         };
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok(None);
+            return None;
         }
         // Saturates: anything this large is out of range below anyway.
         let magnitude = digits.bytes().fold(0i128, |acc, b| {
@@ -354,7 +449,7 @@ fn decimal_to_int(text: &str, max_digits: i64) -> Result<Option<i128>, HelperErr
     };
     let exp = exp_lit - frac.len() as i128;
     if !(DECIMAL_EXP_MIN..=DECIMAL_EXP_MAX).contains(&exp) {
-        return Ok(None);
+        return None;
     }
 
     let coefficient = format!("{int_part}{frac}");
@@ -366,10 +461,10 @@ fn decimal_to_int(text: &str, max_digits: i64) -> Result<Option<i128>, HelperErr
         exp + coefficient.len() as i128 - 1
     };
     if adjusted >= i128::from(max_digits) {
-        return Ok(None);
+        return None;
     }
     if coefficient.is_empty() {
-        return Ok(Some(0));
+        return Some("0".to_owned());
     }
     let digits = if exp >= 0 {
         format!("{coefficient}{}", "0".repeat(exp as usize))
@@ -377,14 +472,12 @@ fn decimal_to_int(text: &str, max_digits: i64) -> Result<Option<i128>, HelperErr
         let k = exp.unsigned_abs() as usize;
         let trailing = coefficient.len() - coefficient.trim_end_matches('0').len();
         if trailing < k {
-            return Ok(None); // not integral
+            return None; // not integral
         }
         coefficient[..coefficient.len() - k].to_string()
     };
-    let magnitude = digits
-        .parse::<i128>()
-        .map_err(|_| HelperError::IntegerTooLarge)?;
-    Ok(Some(if negative { -magnitude } else { magnitude }))
+    let sign = if negative { "-" } else { "" };
+    Some(format!("{sign}{digits}"))
 }
 
 fn split_leading_digits(s: &str) -> (&str, &str) {
@@ -470,24 +563,38 @@ pub fn to_bool(value: &str) -> BoolOrStr<'_> {
 ///
 /// assert_eq!(merge_ranges(&[(1, 3), (2, 6)]), vec![(1, 6)]);
 /// ```
-pub fn merge_ranges<T: Ord + Clone>(ranges: &[(T, T)]) -> Vec<(T, T)> {
+pub fn merge_ranges<T: PartialOrd + Clone>(ranges: &[(T, T)]) -> Vec<(T, T)> {
     let mut sorted = ranges.to_vec();
-    sorted.sort();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let at_most = |a: &T, b: &T| Ok::<_, Infallible>(a <= b);
+    let more = |a: &T, b: &T| Ok(a > b);
+    match merge_sorted_ranges(sorted, at_most, more) {
+        Ok(merged) => merged,
+        Err(never) => match never {},
+    }
+}
+
+/// The merging step of [`merge_ranges`], for values whose comparisons can fail.
+pub fn merge_sorted_ranges<T, E>(
+    sorted: Vec<(T, T)>,
+    mut at_most: impl FnMut(&T, &T) -> Result<bool, E>,
+    mut more: impl FnMut(&T, &T) -> Result<bool, E>,
+) -> Result<Vec<(T, T)>, E> {
     let mut merged: Vec<(T, T)> = Vec::with_capacity(sorted.len());
     for (start, end) in sorted {
         if let Some(last) = merged.last_mut()
-            && start <= last.1
+            && at_most(&start, &last.1)?
         {
             // Python's max() keeps the first argument on ties, so only a strictly larger end
             // replaces the current one.
-            if end > last.1 {
+            if more(&end, &last.1)? {
                 last.1 = end;
             }
             continue;
         }
         merged.push((start, end));
     }
-    merged
+    Ok(merged)
 }
 
 // ---------------------------------------------------------------------------------------------
