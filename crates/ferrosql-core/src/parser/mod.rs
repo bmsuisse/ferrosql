@@ -141,6 +141,7 @@ impl Parser {
         }
         Ok(Self {
             flags: class.flags(),
+            user: dialect.user.clone(),
             dialect,
             class,
             hooks,
@@ -156,7 +157,6 @@ impl Parser {
             node_count: 0,
             sentinel: sentinel(),
             depth: 0,
-            user: None,
         })
     }
 

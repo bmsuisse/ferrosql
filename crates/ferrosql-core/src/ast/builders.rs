@@ -116,4 +116,46 @@ impl Ast {
         }
         dot
     }
+
+    /// A deep copy of a node of another arena, comments, types and meta included.
+    pub fn copy_from(&mut self, source: &Ast, id: NodeId) -> NodeId {
+        let node = &source[id];
+        let copy = self.push(node.kind);
+        self[copy].comments = node.comments.clone();
+        self[copy].dtype = node.dtype.map(|dtype| self.copy_from(source, dtype));
+        for (key, value) in node.meta.iter() {
+            let value = self.value_from(source, value);
+            self[copy].meta.insert(key.to_owned().into(), value);
+        }
+        for &(key, ref value) in &node.args.0 {
+            match value {
+                Value::Node(child) => {
+                    let child = self.copy_from(source, *child);
+                    self.set(copy, key, child);
+                }
+                Value::List(values) => {
+                    self[copy].args.insert(key, Value::List(Vec::new()));
+                    for value in values {
+                        let value = self.value_from(source, value);
+                        self.append(copy, key, value);
+                    }
+                }
+                value => self[copy].args.insert(key, value.clone()),
+            }
+        }
+        copy
+    }
+
+    fn value_from(&mut self, source: &Ast, value: &Value) -> Value {
+        match value {
+            Value::Node(id) => Value::Node(self.copy_from(source, *id)),
+            Value::List(values) => Value::List(
+                values
+                    .iter()
+                    .map(|value| self.value_from(source, value))
+                    .collect(),
+            ),
+            value => value.clone(),
+        }
+    }
 }

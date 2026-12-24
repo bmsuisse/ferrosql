@@ -134,12 +134,12 @@ impl Generator {
         Ok(Self {
             hooks,
             flags: class.flags(),
+            user: dialect.user.clone(),
             dialect,
             class,
             options,
             ast,
             unsupported_messages: Vec::new(),
-            user: None,
             escaped_quote_end,
             next_name: 0,
             depth: 0,
@@ -212,12 +212,11 @@ impl Generator {
 
     /// The `TRANSFORMS` entry, else the class which defines `<key>_sql`, else the fallbacks.
     fn dispatch(&mut self, id: NodeId) -> Sql {
-        if let Some(user) = self.user.clone()
-            && let Some(sql) = user.sql(self, id)
-        {
+        let kind = self.ast[id].kind;
+        let user = self.user.clone();
+        if let Some(sql) = user.as_ref().and_then(|user| user.transform(self, id)) {
             return sql;
         }
-        let kind = self.ast[id].kind;
         match self.class.entry(|flags| flags.transforms, &kind) {
             Some(Entry::Rename(name)) => return self.rename_func_sql(name, id),
             Some(Entry::Ported(class)) => {
@@ -236,6 +235,9 @@ impl Generator {
             }
         }
 
+        if let Some(sql) = user.as_ref().and_then(|user| user.method(self, id)) {
+            return sql;
+        }
         let owner = self.class.lineage().iter().rev().find_map(|class| {
             let methods = class.methods();
             let at = methods

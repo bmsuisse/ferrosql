@@ -17,7 +17,7 @@ impl Ast {
     }
 
     /// `kind()`: a detached node without args.
-    fn push(&mut self, kind: Kind) -> NodeId {
+    pub(super) fn push(&mut self, kind: Kind) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {
             kind,

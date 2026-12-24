@@ -5,7 +5,9 @@
 mod data;
 
 use crate::generator::{Generator, GeneratorOptions};
+use crate::overrides::Overrides;
 use std::borrow::Borrow;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 pub use data::{DIALECTS, DialectFlags, GeneratorClass, GeneratorFlags, ParserClass, ParserFlags};
@@ -173,6 +175,8 @@ pub struct DialectData {
 #[derive(Clone, Debug)]
 pub struct Dialect {
     pub data: &'static DialectData,
+    /// What a Python subclass of the dialect, its parser or its generator overrides.
+    pub user: Option<Rc<dyn Overrides>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
 }
@@ -225,6 +229,7 @@ impl Dialect {
         };
         Ok(Self {
             data,
+            user: None,
             version,
             normalization_strategy: strategy.unwrap_or(data.flags.normalization_strategy),
         })
