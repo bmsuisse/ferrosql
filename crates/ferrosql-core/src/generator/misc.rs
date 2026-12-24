@@ -171,4 +171,21 @@ impl Generator {
         let values = self.flat(id)?;
         Ok(format!("NAME {name} VALUE {values}"))
     }
+
+    // py: generator.py::Generator.whileblock_sql
+    // py: generator.py::Generator.loopblock_sql
+    // py: generator.py::Generator.repeatblock_sql
+    // py: generator.py::Generator.leave_sql
+    // py: generator.py::Generator.iterate_sql
+    pub fn block_statement_sql(&mut self, id: NodeId) -> Sql {
+        let name = match self.ast[id].kind {
+            Kind::WhileBlock => "While block",
+            Kind::LoopBlock => "Loop block",
+            Kind::RepeatBlock => "Repeat block",
+            Kind::Leave => "Leave",
+            _ => "Iterate",
+        };
+        self.unsupported(&format!("Unsupported {name} syntax"))?;
+        Ok(String::new())
+    }
 }

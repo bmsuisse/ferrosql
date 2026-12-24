@@ -1,6 +1,6 @@
 //! Port of `sqlglot/parsers/spark.py`.
 
-use super::hive::{arg, day_add, with_ignore_nulls};
+use super::hive::{arg, day_add, of_date, with_ignore_nulls};
 use super::spark2::{build_as_cast, build_element_at};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -43,6 +43,8 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 // py: parsers/spark.py::SparkParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
+        // py: parsers/spark.py::SparkParser.EXTRACT_FUNCTIONS
+        "DAYOFWEEK" | "DOW" => |p, args| Ok(of_date(p, Kind::DayOfWeek, &args)),
         "ANY_VALUE" => |p, args| Ok(with_ignore_nulls(p, Kind::AnyValue, &args)),
         "ARRAY_INSERT" => |p, args| {
             Ok(p.ast.create(

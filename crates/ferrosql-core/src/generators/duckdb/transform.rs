@@ -190,7 +190,9 @@ fn any_value(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_array_sort_sql
 fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
-    helpers::unsupported_args(g, id, &["expression"])?;
+    if g.ast.get(id, "expression").truthy() {
+        g.unsupported("DuckDB's LIST_SORT does not support a comparator.")?;
+    }
     let Some((asc, nulls_first)) = helpers::array_sort_order(&g.ast, id) else {
         g.unsupported("LIST_SORT only takes literal orders")?;
         return call(g, id, "LIST_SORT", &["this"]);

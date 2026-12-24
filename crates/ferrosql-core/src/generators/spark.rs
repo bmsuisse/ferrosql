@@ -255,12 +255,15 @@ fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId,
         ],
     );
     let rows = g.ast.create(Kind::ArrayAgg, [("this", row.into())]);
+    // `exp.func("SORT_ARRAY", ..)` runs `build_sort_array`
     let direction = g.ast.create(Kind::Boolean, [("this", asc.into())]);
+    let nulls_first = g.ast.create(Kind::Boolean, [("this", asc.into())]);
     let sorted = g.ast.create(
-        Kind::Anonymous,
+        Kind::ArraySort,
         [
-            ("this", "SORT_ARRAY".into()),
-            ("expressions", vec![rows, direction].into()),
+            ("this", rows.into()),
+            ("asc", direction.into()),
+            ("nulls_first", nulls_first.into()),
         ],
     );
     let name = g.ast.to_identifier(Name::Str("value"), None, true)?;

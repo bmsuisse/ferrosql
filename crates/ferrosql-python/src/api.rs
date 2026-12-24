@@ -123,6 +123,7 @@ pub fn emit_logs(py: Python<'_>) -> PyResult<()> {
             Source::ParserWarning => ("parser", "warning"),
             Source::ParserError => ("parser", "error"),
             Source::GeneratorWarning => ("generator", "warning"),
+            Source::BuilderInfo => ("generator", "info"),
         };
         let logger = package.getattr(module)?.getattr("logger")?;
         logger.call_method1(method, (message,))?;

@@ -7,8 +7,10 @@ use crate::dialects::Dialect;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
+use crate::log::{Source, log};
 use crate::not_ported;
-use crate::optimizer::annotate_types::inferred_type;
+use crate::optimizer::annotate_types::{annotate_types, inferred_type};
+use crate::optimizer::schema::MappingSchema;
 
 hooks! { expr;
     jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
@@ -302,9 +304,19 @@ impl Generator {
             if this.is_some_and(|this| self.ast.is_type(this, &keyed)) {
                 return Ok(items);
             }
-        } else if !self.shifts_index(this, index)? {
-            return Ok(items);
+        } else {
+            if self.ast.type_of(index).is_none() && !self.ast.is_int(index) {
+                let mut schema = MappingSchema::empty(self.dialect.clone())?;
+                annotate_types(&mut self.ast, index, &mut schema, false)?;
+            }
+            if !self.shifts_index(this, index)? {
+                return Ok(items);
+            }
         }
+        log(
+            Source::BuilderInfo,
+            format!("Applying array index offset ({offset})"),
+        );
         let adjusted = if self.ast.is_int(index) {
             let Ok(PyScalar::Int(text)) = self.ast.to_py(index) else {
                 return Err(not_ported("expressions/builders.py::apply_index_offset"));
@@ -321,14 +333,45 @@ impl Generator {
         Ok(vec![adjusted])
     }
 
-    /// Whether a subscript written without `OFFSET` moves. Only answers that need no annotator.
-    // py: expressions/builders.py::_is_shiftable_container
-    fn shifts_index(&self, this: Option<NodeId>, index: NodeId) -> Result<bool, SqlglotError> {
-        let unknown = || not_ported("expressions/builders.py::_literal_type");
-        let this = this.ok_or_else(unknown)?;
-        if self.ast.is_type(this, &[DType::VARIANT, DType::STRUCT]) {
-            return Err(unknown());
+    /// Whether a subscript written without `OFFSET` moves.
+    fn shifts_index(&mut self, this: Option<NodeId>, index: NodeId) -> Result<bool, SqlglotError> {
+        if !self.ast.is_int(index) {
+            let kind = self.literal_type(index)?;
+            if !self.ast.is_type(kind, &INTEGER_TYPES) {
+                return Ok(false);
+            }
         }
+        let Some(this) = this else {
+            return Ok(false);
+        };
+        if self.is_shiftable_container(this) {
+            return Ok(true);
+        }
+        let annotated = self.literal_type(this)?;
+        Ok(self.is_shiftable_container(annotated))
+    }
+
+    /// Annotates a copy of a column-free expression, e.g. a literal array or integer arithmetic.
+    // py: expressions/builders.py::_literal_type
+    fn literal_type(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
+        let leaves = [
+            Kind::Column,
+            Kind::Identifier,
+            Kind::Placeholder,
+            Kind::Parameter,
+        ];
+        if self.ast.type_of(expression).is_some()
+            || self.ast.find(expression, &leaves, true).is_some()
+        {
+            return Ok(expression);
+        }
+        let copy = self.ast.copy(expression);
+        let mut schema = MappingSchema::empty(Dialect::get_or_raise("")?)?;
+        annotate_types(&mut self.ast, copy, &mut schema, true)
+    }
+
+    // py: expressions/builders.py::_is_shiftable_container
+    fn is_shiftable_container(&self, this: NodeId) -> bool {
         let containers = [
             Kind::Array,
             Kind::ArraySort,
@@ -336,25 +379,24 @@ impl Generator {
             Kind::RegexpSplit,
             Kind::RegexpExtractAll,
         ];
-        if !self.ast.is_type(this, &[DType::ARRAY]) && !containers.contains(&self.ast[this].kind) {
-            let leaves = [
-                Kind::Column,
-                Kind::Identifier,
-                Kind::Placeholder,
-                Kind::Parameter,
-                Kind::Literal,
-            ];
-            let decided =
-                self.ast[this].dtype.is_some() || self.ast.find(this, &leaves, true).is_some();
-            return if decided { Ok(false) } else { Err(unknown()) };
+        if self.ast.is_type(this, &[DType::ARRAY]) || containers.contains(&self.ast[this].kind) {
+            return true;
         }
-        if self.ast.is_int(index) || self.ast.is_type(index, &INTEGER_TYPES) {
-            return Ok(true);
+        if !self.ast.is_type(this, &[DType::VARIANT, DType::STRUCT]) {
+            return false;
         }
-        match self.ast.is(index, Kind::Column) {
-            true => Ok(false),
-            false => Err(unknown()),
+        // py: expressions/builders.py::_is_parsed_json
+        let mut inner = this;
+        while self
+            .ast
+            .is_any(inner, &[Kind::Bracket, Kind::Dot, Kind::Paren])
+        {
+            match self.ast.child(inner, "this") {
+                Some(child) => inner = child,
+                None => break,
+            }
         }
+        !self.ast.is(inner, Kind::ParseJSON)
     }
 
     /// The expression whose type `apply_index_offset` reads for the bracket's `this`.

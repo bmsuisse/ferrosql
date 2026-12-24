@@ -46,7 +46,7 @@ pub fn run(case: &Case) -> Outcome {
 }
 
 /// Adds the `logs` and `warning` of the recording; a recording without them is not held to it.
-fn with_logs(mut got: Value, case: &Case) -> Value {
+pub(super) fn with_logs(mut got: Value, case: &Case) -> Value {
     let logs = ferrosql_core::log::take();
     if let Some(got) = got.as_object_mut() {
         if case.expect.get("logs").is_some() {
@@ -55,6 +55,7 @@ fn with_logs(mut got: Value, case: &Case) -> Value {
                 .map(|(source, message)| {
                     let level = match source {
                         Source::ParserError => "error",
+                        Source::BuilderInfo => "info",
                         Source::ParserWarning | Source::GeneratorWarning => "warning",
                     };
                     json!([level, message])
@@ -112,7 +113,7 @@ impl Options {
                 "max_nodes" => parser.max_nodes = value.as_i64()?,
                 "into" => into = Some(Kind::from_name(value.as_str()?)?),
                 // the recorded `read` and `write` say the rest
-                "direction" | "parse_only" => {}
+                "direction" | "parse_only" | "check_command_warning" => {}
                 // `transpile(identity=False)` leaves a missing `write` as the base dialect
                 "identity" if value == &Value::Bool(false) => {}
                 _ => return None,

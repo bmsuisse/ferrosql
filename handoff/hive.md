@@ -33,3 +33,19 @@ comments.
 - `_add_date_sql` with a number that is not a plain integer or decimal raises `NotPorted`.
 - `columndef_sql` inside a struct replaces the separator after the base method ran.
 - `_parse_key_value_property(optional=True)` is a copy in `parsers/spark2.rs`.
+
+## Closing pass (Spark, Hive, Databricks, Presto, Trino, ClickHouse, MySQL, Doris, StarRocks)
+
+| sqlglot | Rule | Example | Pitfall |
+|---|---|---|---|
+| `expressions/builders.py::apply_index_offset` | the index and the container are typed with the annotator, then `info` is logged | `SPLIT(x, ',')[1]` from Trino | `_literal_type` annotates a copy. |
+| `generators/duckdb.py::DuckDBGenerator.bracket_sql` | before 1.2 an array literal is parenthesized and a map subscript gets `[1]` | `TRY_ELEMENT_AT(MAP(..), 2)` | |
+| `parsers/spark.py::SparkParser.EXTRACT_FUNCTIONS` | `DAYOFWEEK` and `DOW` build `DayOfWeek` | `EXTRACT(DOW FROM d)` | |
+| `generators/spark.py::SparkGenerator.groupconcat_sql` | `exp.func("SORT_ARRAY", ..)` is an `ArraySort` | ordered `LISTAGG` before Spark 4 | not an `Anonymous`. |
+| `parsers/doris.py::DorisParser.TYPE_LITERAL_PARSERS` | `DATETIME` literals become `TsOrDsToDatetime` | `TIMESTAMP '2022-01-01'` | |
+
+### Open
+- `Dialect.parse(schema=...)` (`parser.py`, qualify and annotate a copy, carry types back): 12 cases.
+- The scorer does not run `schema` options or `sha256:` trees.
+- `test_clickhouse_forward_alias`: the two downstream nodes are in Python set order (`lineage.py`,
+  `source_columns = set(..)`); the port keeps tree order. sqlglot's test ignores the order.
