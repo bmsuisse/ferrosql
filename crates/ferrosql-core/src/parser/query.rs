@@ -791,6 +791,7 @@ impl Parser {
         self.match_r_paren(None)?;
 
         let alias = self.parse_table_alias(None)?;
+        let sample = self.parse_table_sample(false)?;
         self.expression(
             Kind::MatchRecognize,
             [
@@ -804,6 +805,7 @@ impl Parser {
                 ("subset", subset.into()),
                 ("define", define.into()),
                 ("alias", alias.into()),
+                ("sample", sample.into()),
             ],
         )
     }
