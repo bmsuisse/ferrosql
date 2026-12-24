@@ -620,7 +620,7 @@ fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, wildca
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_create
-fn parse_create(p: &mut Parser) -> Res {
+pub(super) fn parse_create(p: &mut Parser) -> Res {
     let create = p.parse_create_base()?;
     let Some(node) = create.filter(|&node| p.ast.is(node, Kind::Create)) else {
         return Ok(create);

@@ -11,6 +11,7 @@ hooks! { expr;
     column_parts => column_parts_base(id: NodeId) -> Sql;
     case_sql => case_sql_base(id: NodeId) -> Sql;
     cast_sql => cast_sql_base(id: NodeId, safe_prefix: Option<&str>) -> Sql;
+    scope_resolution => scope_resolution_base(this: Value, rhs: String) -> Sql;
     function_name => function_name_base(id: NodeId) -> String;
 }
 
@@ -2157,8 +2158,13 @@ impl Generator {
             true => Value::None,
             false => this.into(),
         };
+        self.scope_resolution(this, expression)
+    }
+
+    // py: generator.py::Generator.scope_resolution
+    pub fn scope_resolution_base(&mut self, this: Value, rhs: String) -> Sql {
         self.reach("scope_resolution");
-        self.func("SCOPE_RESOLUTION", &[this, expression.into()])
+        self.func("SCOPE_RESOLUTION", &[this, rhs.into()])
     }
 
     // py: generator.py::Generator.parsejson_sql
@@ -2564,6 +2570,11 @@ impl Generator {
 
     // py: generator.py::Generator.chr_sql
     pub fn chr_sql(&mut self, id: NodeId) -> Sql {
+        self.chr_sql_named(id, "CHR")
+    }
+
+    /// `self.chr_sql(expression, name)`.
+    pub(crate) fn chr_sql_named(&mut self, id: NodeId, name: &str) -> Sql {
         self.reach("chr_sql");
         let args = self.nodes(id, "expressions");
         if args.len() > 1 && !self.flags.supports_multi_arg_chr {
@@ -2586,7 +2597,7 @@ impl Generator {
         }
         let this = self.expressions(id, Expressions::default())?;
         let using = prefixed(" USING ", self.sql_key(id, "charset")?);
-        self.func("CHR", &[format!("{this}{using}").into()])
+        self.func(name, &[format!("{this}{using}").into()])
     }
 
     // py: generator.py::Generator.weightstring_sql
