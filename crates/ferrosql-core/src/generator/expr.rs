@@ -1630,9 +1630,21 @@ impl Generator {
         let inline = self.ast[id].meta.get("inline").truthy();
         if self.flags.ignore_nulls_in_func && !inline {
             if self.flags.ignore_nulls_before_order {
-                return Err(not_ported(
-                    "generator.py::Generator._embed_ignore_nulls before ORDER",
-                ));
+                // The modifier closest to the aggregate's argument comes first
+                let modifier = [Kind::HavingMax, Kind::Order, Kind::Limit]
+                    .into_iter()
+                    .find_map(|kind| crate::transforms::find_in_scope(&self.ast, id, kind));
+                if let Some(modifier) = modifier {
+                    let inner = self.required(self.ast.child(modifier, "this"))?;
+                    let copy = self.ast.copy(inner);
+                    let kind = self.ast[id].kind;
+                    let wrapper = self.ast.create(kind, [("this", copy.into())]);
+                    self.ast[wrapper]
+                        .meta
+                        .insert("inline".into(), Value::Bool(true));
+                    self.ast.replace(inner, wrapper);
+                    return self.sql_key(id, "this");
+                }
             }
             let agg = self.ast.find_all(id, &[Kind::AggFunc], true).next();
             if let Some(agg) = agg {
@@ -1810,6 +1822,14 @@ impl Generator {
 
     // py: generator.py::Generator._jsonobject_sql
     pub fn jsonobject_sql(&mut self, id: NodeId) -> Sql {
+        let name = match self.ast.is(id, Kind::JSONObject) {
+            true => "JSON_OBJECT",
+            false => "JSON_OBJECTAGG",
+        };
+        self.jsonobject_sql_named(id, name)
+    }
+
+    pub(crate) fn jsonobject_sql_named(&mut self, id: NodeId, name: &str) -> Sql {
         let null_handling = self.null_handling(id)?;
         let unique_keys = match self.ast.get(id, "unique_keys") {
             Value::None => "",
@@ -1818,10 +1838,6 @@ impl Generator {
         };
         let return_type = prefixed(" RETURNING ", self.sql_key(id, "return_type")?);
         let encoding = prefixed(" ENCODING ", self.sql_key(id, "encoding")?);
-        let name = match self.ast.is(id, Kind::JSONObject) {
-            true => "JSON_OBJECT",
-            false => "JSON_OBJECTAGG",
-        };
         let args = self.ast.expressions(id).to_vec();
         let suffix = format!("{null_handling}{unique_keys}{return_type}{encoding})");
         self.func_with_suffix(name, &args, &suffix)

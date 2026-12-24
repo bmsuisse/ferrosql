@@ -600,7 +600,13 @@ impl Ast {
     }
 
     // py: expressions/core.py::Expression._set_parent
-    fn set_parent(&mut self, id: NodeId, key: &'static str, value: &Value, index: Option<usize>) {
+    pub(crate) fn set_parent(
+        &mut self,
+        id: NodeId,
+        key: &'static str,
+        value: &Value,
+        index: Option<usize>,
+    ) {
         let mut link = |child: &Value, index| {
             if let Value::Node(child) = child {
                 let child = &mut self[*child];

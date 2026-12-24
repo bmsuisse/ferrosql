@@ -3,7 +3,6 @@
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId, Value};
-use crate::not_ported;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::TokenType;
 
@@ -352,10 +351,10 @@ fn parse_routine_statement(p: &mut Parser) -> Res {
         return parse_routine_case(p).map(Some);
     }
     if p.match_(TokenType::DECLARE) {
-        return Err(not_ported("parser.py::Parser._parse_declare"));
+        return p.parse_declare().map(Some);
     }
     if p.match_(TokenType::SET) {
-        return Err(not_ported("parser.py::Parser._parse_set"));
+        return p.parse_set(false, false);
     }
     for (keyword, kind) in [("ITERATE", Kind::Iterate), ("LEAVE", Kind::Leave)] {
         if p.match_text_seq(&[keyword]) {

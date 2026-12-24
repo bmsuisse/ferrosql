@@ -22,6 +22,7 @@ hooks! { query;
     refresh_options => refresh_options_base(id: NodeId) -> Sql;
     locate_properties => locate_properties_base(id: NodeId) -> Result<Vec<(crate::dialects::PropertiesLocation, NodeId)>, SqlglotError>;
     with_properties => with_properties_base(id: NodeId) -> Sql;
+    root_properties => root_properties_base(id: NodeId) -> Sql;
 }
 
 /// `QUERY_MODIFIERS`.
@@ -149,12 +150,11 @@ impl Generator {
         Ok(parts.join("."))
     }
 
-    // py: generator.py::Generator.table_sql
     pub fn table_sql(&mut self, id: NodeId) -> Sql {
         self.table_sql_sep(id, " AS ")
     }
 
-    /// `table_sql(expression, sep=sep)`.
+    // py: generator.py::Generator.table_sql
     pub(crate) fn table_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("table_sql");
         let mut table = self.table_parts(id)?;
@@ -250,13 +250,17 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.subquery_sql
     pub fn subquery_sql(&mut self, id: NodeId) -> Sql {
+        self.subquery_sql_sep(id, " AS ")
+    }
+
+    // py: generator.py::Generator.subquery_sql
+    pub(crate) fn subquery_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("subquery_sql");
         let alias = self.sql_key(id, "alias")?;
         let mut alias = match alias.is_empty() {
             true => alias,
-            false => format!(" AS {alias}"),
+            false => format!("{sep}{alias}"),
         };
         let sample = self.sql_key(id, "sample")?;
         if self.dialect.alias_post_tablesample && !sample.is_empty() {
@@ -446,7 +450,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.offset_limit_modifiers
-    fn offset_limit_modifiers_base(
+    pub(crate) fn offset_limit_modifiers_base(
         &mut self,
         id: NodeId,
         fetch: bool,
@@ -944,7 +948,9 @@ impl Generator {
     pub(crate) fn simplify_unless_literal(&mut self, id: NodeId) -> Result<NodeId, SqlglotError> {
         match self.ast.is(id, Kind::Literal) {
             true => Ok(id),
-            false => Err(not_ported("optimizer/simplify.py::simplify")),
+            false => {
+                crate::optimizer::simplify::simplify(&mut self.ast, id, false, false, &self.dialect)
+            }
         }
     }
 
@@ -1634,7 +1640,7 @@ impl Generator {
     }
 
     /// `node.sql()`: the base dialect's rendering.
-    fn default_sql(&self, node: NodeId) -> Sql {
+    pub(super) fn default_sql(&self, node: NodeId) -> Sql {
         let mut ast = Ast::new();
         let root = ast.copy_from(&self.ast, node);
         let dialect = Dialect::get_or_raise("")?;
