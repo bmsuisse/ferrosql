@@ -5,7 +5,7 @@ use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
 use ferrosql_core::dialects::Identify;
 use ferrosql_core::expressions::{Convert, ExprError, Name};
 use ferrosql_core::generator::GeneratorOptions;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyAssertionError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
@@ -772,7 +772,12 @@ fn to_interval<'py>(interval: &Object<'py>) -> Built<'py> {
         }
     }
     let sql = PyString::new(py, &format!("INTERVAL {}", text.str()?)).into_any();
-    parse(&sql, None, "", None, false)
+    let found = parse(&sql, None, "", None, false)?;
+    // `assert isinstance(interval, Interval)`
+    match crate::expressions::read(&found, |ast, id| ast.is(id, Kind::Interval))? {
+        true => Ok(found),
+        false => Err(PyAssertionError::new_err("")),
+    }
 }
 
 /// A method's call into the core: the node, then the parsed arguments.
