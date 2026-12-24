@@ -23,6 +23,7 @@ macro_rules! hooks {
     };
 }
 
+pub mod commands;
 pub mod ddl;
 pub mod dml;
 pub mod expr;

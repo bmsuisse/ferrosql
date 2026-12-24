@@ -373,6 +373,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         _ => {
             return super::ddl::method(kind)
                 .or_else(|| super::dml::method(kind))
+                .or_else(|| super::commands::method(kind))
                 .or_else(|| super::properties::method(kind))
                 .or_else(|| from_table(kind));
         }

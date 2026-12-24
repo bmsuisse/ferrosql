@@ -1390,7 +1390,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_unquoted_field
-    fn parse_unquoted_field(&mut self) -> Res {
+    pub(super) fn parse_unquoted_field(&mut self) -> Res {
         self.reach("_parse_unquoted_field");
         let field = self.parse_field(false, None, false)?;
         match field {

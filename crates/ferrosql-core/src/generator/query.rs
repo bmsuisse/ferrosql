@@ -1532,7 +1532,7 @@ impl Generator {
     }
 
     /// `node.sql()`: the base dialect's rendering.
-    fn default_sql(&self, node: NodeId) -> Sql {
+    pub(super) fn default_sql(&self, node: NodeId) -> Sql {
         let mut ast = Ast::new();
         let root = ast.copy_from(&self.ast, node);
         let dialect = Dialect::get_or_raise("")?;
