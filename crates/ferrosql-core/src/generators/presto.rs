@@ -336,7 +336,7 @@ pub(super) fn amend_exploded_column_table(ast: &mut Ast, id: NodeId) -> Res {
 
         // When transpiling a LATERAL VIEW EXPLODE Spark query, the exploded fields may be qualified
         // with the struct column, resulting in invalid Presto references that need to be amended
-        let mut columns = walk_scope(ast, id, true);
+        let mut columns = walk_scope(ast, id, true, &|_| false);
         columns.retain(|&node| ast.is(node, Kind::Column));
         for column in columns {
             if ast.text(column, "db").to_lowercase() == old_table {

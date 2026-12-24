@@ -1,7 +1,8 @@
-# Scope, schema and type annotation
+# Scope, schema, type annotation and qualify
 
 In `crates/ferrosql-core/src/optimizer/`: `scope.rs`, `schema.rs`, `annotate_types.rs`,
-`normalize_identifiers.rs`, `typing/`.
+`normalize_identifiers.rs`, `typing/`, `resolver.rs`, `qualify_tables.rs`, `qualify_columns.rs`,
+`isolate_table_selects.rs`, `qualify.rs`.
 
 ## Rules
 
@@ -20,11 +21,22 @@ In `crates/ferrosql-core/src/optimizer/`: `scope.rs`, `schema.rs`, `annotate_typ
 - Integer literals beyond `i128` saturate at `i128::MIN` or `i128::MAX`; `int_of` keeps those two
   values for them and the generated bounds are clamped to match.
 
+- `optimizer/qualify.py::qualify`: normalize_identifiers, qualify_tables, isolate (off by default),
+  qualify_columns, quote_identifiers, validate. Example: `SELECT col FROM tbl` gives
+  `SELECT "tbl"."col" AS "col" FROM "tbl" AS "tbl"`. Pitfall: `check_file` passes `identify=False`.
+- `resolver.py::Resolver`: it holds only its scope; tree, schema and scopes come in a `Context`.
+  Outer resolvers are moved out with `mem::take` while the chain is walked.
+- `qualify_columns.py`: dialect methods (`column_alias_precedence`, `pseudocolumn_in_scope`,
+  `generate_values_aliases`) are matches on the dialect name beside their caller.
+- `scope.py::Scope.columns`: the `rename` test is on the parent's `arg_key`.
+- `schema.py::MappingSchema.add_table`: the mismatch message is written in the schema's own dialect,
+  also when the call names another.
+
 ## Open
 
-- `qualify_tables`, `qualify_columns` with `resolver.py`, `isolate_table_selects`, `qualify`, and
-  their `check_file` cases. `normalize_identifiers` is ported but no scorer op calls it.
-- The `schema` op (recorded `MappingSchema` method calls) is not wired in the scorer.
+- `check_file` `qualify_then_canonicalize` (77) needs `canonicalize_internal_names.py`.
+- Remaining qualify cases stop in the generator or parser of a dialect: `ROWS FROM`, BROADCAST
+  hint, `Pseudocolumn`, DuckDB `ignorenulls`, `unnest`, `Lateral`; Snowflake `CONNECT BY PRIOR`.
 - `annotate_types` cases still failing stop mostly in parser stubs other areas own
   (`ClickHouseParser._parse_types`, `Parser.TYPE_CONVERTERS`).
 - `parser.py` line 2522 (`annotate_types(qualified, schema=schema)`) is not wired.
@@ -36,5 +48,11 @@ In `crates/ferrosql-core/src/optimizer/`: `scope.rs`, `schema.rs`, `annotate_typ
 - `NormalizationStrategy.CASE_INSENSITIVE_UPPERCASE` does not exist in the port yet.
 - No warning is logged for a badly formed binary expression.
 - `Schema` is one struct; a user's own `Schema` subclass is not supported.
-- `add_table` takes a parsed table node and an ordered column list, not `str` or `dict` mappings.
-- `MappingSchema.find` without a match through `raise_on_missing` names the ambiguity only.
+- `add_table` takes a parsed table node and an ordered column list; `parse_table` and
+  `column_mapping` turn strings into them.
+- `qualify` takes the schema as a `MappingSchema`, never a dict or `None`; `MappingSchema::empty`
+  and `from_mapping` make one.
+- `qualify_tables` takes `db` and `catalog` as strings only.
+- The `ilike` star filter is matched by hand instead of with `re`.
+- Snowflake, Oracle, DuckDB and ClickHouse hooks are chosen by dialect name, so a user's own
+  subclass of a dialect cannot override them.

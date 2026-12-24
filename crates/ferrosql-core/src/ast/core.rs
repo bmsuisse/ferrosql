@@ -798,6 +798,11 @@ impl Ast {
                 format!("Required keyword: '{key}' missing for {class}")
             })
             .collect();
+        // Python iterates the `required_args` set, which has this pair reversed (PYTHONHASHSEED=0)
+        let required = signature.arg_types.iter().filter(|(_, required)| *required);
+        if required.map(|(key, _)| *key).eq(["this", "expression"]) {
+            errors.reverse();
+        }
         let max = signature.arg_types.len();
         if let Some(len) = args_len.filter(|len| *len > max)
             && self.is(id, Kind::Func)
