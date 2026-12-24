@@ -887,7 +887,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator._alter_column_null_constraint_sql
-    fn alter_column_null_constraint_sql(&mut self, id: NodeId) -> Sql {
+    pub(crate) fn alter_column_null_constraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("_alter_column_null_constraint_sql");
         if self.ast.get(id, "allow_null").is_none() {
             return Ok(String::new());

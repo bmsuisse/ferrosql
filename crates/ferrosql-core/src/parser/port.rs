@@ -50,6 +50,8 @@ fn statement(token: TokenType) -> Option<ParseFn> {
         TokenType::DROP => |p| p.parse_drop(false, None),
         TokenType::INSERT => |p| p.parse_insert(),
         TokenType::MERGE => |p| p.parse_merge(),
+        TokenType::REFRESH => |p| p.parse_refresh(),
+        TokenType::SET => |p| p.parse_set(false, false),
         TokenType::UPDATE => |p| p.parse_update(),
         _ => return None,
     })

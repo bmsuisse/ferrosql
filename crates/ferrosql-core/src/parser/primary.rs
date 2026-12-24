@@ -29,6 +29,7 @@ hooks! { primary;
     parse_column_def => parse_column_def_base(this: Option<NodeId>, computed_column: bool) -> Res;
     parse_parameter => parse_parameter_base() -> Res;
     parse_field_def => parse_field_def_base() -> Res;
+    parse_column_constraint => parse_column_constraint_base() -> Res;
 }
 
 /// One entry of an `OPTIONS_TYPE` table: the keywords which may follow an option.
@@ -1203,7 +1204,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_column_constraint
-    pub fn parse_column_constraint(&mut self) -> Res {
+    pub fn parse_column_constraint_base(&mut self) -> Res {
         self.reach("_parse_column_constraint");
         let flags = self.flags;
         let this = if self.match_(TokenType::CONSTRAINT)
