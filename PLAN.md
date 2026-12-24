@@ -220,3 +220,13 @@ tree, round trip and transpilation to postgres, tsql, databricks and duckdb; `pr
 | teradata | 134 | 134 | 100.00% |
 | doris | 48 | 45 | 93.75% |
 | starrocks | 39 | 35 | 89.74% |
+
+## Roadmap after parity (2026-12-24, in this order)
+1. All of sqlglot's tests pass (named exceptions only).
+2. Add the new tests (external corpora, differential findings) and pass them.
+3. Remove the parity scaffolding, so only the product is left.
+4. Clean up the codebase.
+5. Run nanolize over the repo.
+6. Make it blazing fast: cut run time and memory, measured against a baseline.
+
+Steps 3 to 6 keep every test from steps 1 and 2 passing; the tests are the safety net, not scaffolding.
