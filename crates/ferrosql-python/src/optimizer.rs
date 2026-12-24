@@ -1,23 +1,36 @@
 //! `MappingSchema` and the optimizer rules of `ferrosql-core`.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
-use ferrosql_core::ast::{Ast, DType, Handle, Kind, NodeId};
+use ferrosql_core::ast::{Ast, DType, Handle, Kind, NodeId, Session};
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::expressions::Name;
 use ferrosql_core::optimizer::annotate_types::annotate_types;
+use ferrosql_core::optimizer::canonicalize::canonicalize;
+use ferrosql_core::optimizer::isolate_table_selects::isolate_table_selects;
 use ferrosql_core::optimizer::normalize::{
     MAX_DISTANCE, normalization_distance, normalize, normalized,
 };
 use ferrosql_core::optimizer::normalize_identifiers::normalize_identifiers;
-use ferrosql_core::optimizer::optimize_joins::optimize_joins;
+use ferrosql_core::optimizer::optimize_joins::{optimize_joins, reorder_joins};
+use ferrosql_core::optimizer::qualify::{self, qualify};
+use ferrosql_core::optimizer::qualify_columns::{
+    self, pushdown_cte_alias_columns, qualify_columns, qualify_outputs, quote_identifiers,
+    validate_qualify_columns,
+};
+use ferrosql_core::optimizer::qualify_tables::{self, qualify_tables};
 use ferrosql_core::optimizer::schema::{Mapping, MappingSchema, column_mapping};
-use ferrosql_core::optimizer::simplify::simplify;
+use ferrosql_core::optimizer::scope::{
+    Dict, ScopeId, ScopeType, Source, traverse_scope, walk_in_scope,
+};
+use ferrosql_core::optimizer::simplify::{flatten, generate, simplify};
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::{PyDict, PyList, PySet, PyString};
 
 use super::{Node, handle, wrap};
 use crate::api::resolve;
@@ -351,6 +364,11 @@ impl PySchema {
         mapping_object(py, &schema.visible, &schema.types)
     }
 
+    /// For unpickling: the names of a pickled mapping are normalized already.
+    fn _set_normalize(&self, normalize: bool) {
+        self.0.borrow_mut().normalize = normalize;
+    }
+
     #[getter]
     fn normalize(&self) -> bool {
         self.0.borrow().normalize
@@ -449,6 +467,407 @@ fn _optimize_joins<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> 
     rule(expression, optimize_joins)
 }
 
+/// A source of a scope: a table node, or the position of a scope in the traversal.
+enum From {
+    Table(Handle),
+    Scope(usize),
+}
+
+impl From {
+    fn object<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
+        Ok(match self {
+            From::Table(table) => wrap(py, table)?.into_any(),
+            From::Scope(at) => at.into_pyobject(py)?.into_any(),
+        })
+    }
+}
+
+type Selected = Result<Vec<(String, Handle, From)>, SqlglotError>;
+
+/// What Python reads of one scope, taken while the tree is locked.
+struct Found {
+    expression: Handle,
+    scope_type: &'static str,
+    parent: Option<usize>,
+    can_be_correlated: bool,
+    outer_columns: Vec<String>,
+    sources: [(&'static str, Vec<(String, From)>); 3],
+    children: [(&'static str, Vec<usize>); 6],
+    nodes: [(&'static str, Vec<Handle>); 12],
+    semi_or_anti_join_tables: Vec<String>,
+    references: Vec<(String, Handle)>,
+    selected_sources: Selected,
+}
+
+fn scope_type_name(scope_type: ScopeType) -> &'static str {
+    match scope_type {
+        ScopeType::Root => "ROOT",
+        ScopeType::Subquery => "SUBQUERY",
+        ScopeType::DerivedTable => "DERIVED_TABLE",
+        ScopeType::Cte => "CTE",
+        ScopeType::SetOperation => "SET_OPERATION",
+        ScopeType::Udtf => "UDTF",
+    }
+}
+
+fn snapshot(tree: &mut Session<'_>, expression: NodeId) -> Result<Vec<Found>, SqlglotError> {
+    let (mut scopes, order) = traverse_scope(tree.ast, expression)?;
+    let positions: HashMap<ScopeId, usize> =
+        order.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+    let at = |ids: &[ScopeId]| -> Vec<usize> {
+        ids.iter()
+            .filter_map(|id| positions.get(id).copied())
+            .collect()
+    };
+    let mut found = Vec::with_capacity(order.len());
+    for id in &order {
+        let id = *id;
+        let columns = scopes.columns(tree.ast, id)?;
+        let external = scopes.external_columns(tree.ast, id)?;
+        let local = scopes.local_columns(tree.ast, id)?;
+        let unqualified = scopes.unqualified_columns(tree.ast, id)?;
+        let pivots = scopes.pivots(tree.ast, id);
+        let references = scopes.references(tree.ast, id);
+        let selected = scopes.selected_sources(tree.ast, id);
+        let collected = scopes.collected(tree.ast, id);
+        let nodes = [
+            ("columns", columns),
+            ("external_columns", external),
+            ("local_columns", local),
+            ("unqualified_columns", unqualified),
+            ("pivots", pivots),
+            ("tables", collected.tables.clone()),
+            ("ctes", collected.ctes.clone()),
+            ("derived_tables", collected.derived_tables.clone()),
+            ("udtfs", collected.udtfs.clone()),
+            ("subqueries", collected.subqueries.clone()),
+            ("stars", collected.stars.clone()),
+            ("join_hints", collected.join_hints.clone()),
+        ];
+        let semi: Vec<String> = collected.semi_anti_join_tables.iter().cloned().collect();
+        let mut source = |source: &Source| match source {
+            Source::Table(table) => From::Table(tree.handle(*table)),
+            Source::Scope(scope) => From::Scope(positions.get(scope).copied().unwrap_or(0)),
+        };
+        let scope = &scopes[id];
+        let mut named = |sources: &Dict<Source>| -> Vec<(String, From)> {
+            let sources = sources.0.iter();
+            sources.map(|(name, s)| (name.clone(), source(s))).collect()
+        };
+        let sources = [
+            ("sources", named(&scope.sources)),
+            ("lateral_sources", named(&scope.lateral_sources)),
+            ("cte_sources", named(&scope.cte_sources)),
+        ];
+        let selected = selected.map(|selected| {
+            let selected = selected.0.into_iter();
+            selected
+                .map(|(name, (node, from))| {
+                    (
+                        name,
+                        tree.handle(node),
+                        match from {
+                            Source::Table(table) => From::Table(tree.handle(table)),
+                            Source::Scope(scope) => {
+                                From::Scope(positions.get(&scope).copied().unwrap_or(0))
+                            }
+                        },
+                    )
+                })
+                .collect()
+        });
+        found.push(Found {
+            expression: tree.handle(scope.expression),
+            scope_type: scope_type_name(scope.scope_type),
+            parent: scope.parent.and_then(|id| positions.get(&id).copied()),
+            can_be_correlated: scope.can_be_correlated,
+            outer_columns: scope.outer_columns.clone(),
+            sources,
+            children: [
+                ("subquery_scopes", at(&scope.subquery_scopes)),
+                ("derived_table_scopes", at(&scope.derived_table_scopes)),
+                ("table_scopes", at(&scope.table_scopes)),
+                ("cte_scopes", at(&scope.cte_scopes)),
+                ("set_operation_scopes", at(&scope.set_operation_scopes)),
+                ("udtf_scopes", at(&scope.udtf_scopes)),
+            ],
+            nodes: nodes.map(|(name, nodes)| {
+                (
+                    name,
+                    nodes.into_iter().map(|node| tree.handle(node)).collect(),
+                )
+            }),
+            semi_or_anti_join_tables: semi,
+            references: references
+                .into_iter()
+                .map(|(name, node)| (name, tree.handle(node)))
+                .collect(),
+            selected_sources: selected,
+        });
+    }
+    Ok(found)
+}
+
+/// The attributes of each scope of `expression`, root last. A scope is named by its position;
+/// a source which is a number is a scope.
+#[pyfunction]
+fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| snapshot(tree, id));
+    let found = found.map_err(|error| to_py(py, &error))?;
+    let wrap_all = |nodes: &[Handle]| -> PyResult<Vec<Bound<'py, Node>>> {
+        nodes.iter().map(|node| wrap(py, node)).collect()
+    };
+    found
+        .into_iter()
+        .map(|scope| {
+            let dict = PyDict::new(py);
+            dict.set_item("expression", wrap(py, &scope.expression)?)?;
+            dict.set_item("scope_type", scope.scope_type)?;
+            dict.set_item("parent", scope.parent)?;
+            dict.set_item("can_be_correlated", scope.can_be_correlated)?;
+            dict.set_item("outer_columns", scope.outer_columns)?;
+            for (name, sources) in scope.sources {
+                let entries = PyDict::new(py);
+                for (key, source) in sources {
+                    entries.set_item(key, source.object(py)?)?;
+                }
+                dict.set_item(name, entries)?;
+            }
+            for (name, children) in scope.children {
+                dict.set_item(name, children)?;
+            }
+            for (name, nodes) in scope.nodes {
+                dict.set_item(name, wrap_all(&nodes)?)?;
+            }
+            let semi = PySet::new(py, scope.semi_or_anti_join_tables)?;
+            dict.set_item("semi_or_anti_join_tables", semi)?;
+            let references: PyResult<Vec<_>> = scope
+                .references
+                .iter()
+                .map(|(name, node)| Ok((name, wrap(py, node)?)))
+                .collect();
+            dict.set_item("references", references?)?;
+            match scope.selected_sources {
+                Ok(selected) => {
+                    let entries = PyDict::new(py);
+                    for (name, node, source) in selected {
+                        entries.set_item(name, (wrap(py, &node)?, source.object(py)?))?;
+                    }
+                    dict.set_item("_selected_sources", entries)?;
+                }
+                Err(error) => dict.set_item("_error", to_py(py, &error).into_value(py))?,
+            }
+            Ok(dict)
+        })
+        .collect()
+}
+
+/// A rule which calls `on_qualify` for tables. The calls happen after it, unlocked.
+fn with_on_qualify<'py>(
+    expression: &Object<'py>,
+    on_qualify: Option<&Object<'py>>,
+    fun: impl FnOnce(&mut Ast, NodeId, &mut qualify_tables::OnQualify) -> Result<NodeId, SqlglotError>,
+) -> PyResult<Bound<'py, Node>> {
+    let py = expression.py();
+    let (new, tables) = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let tables = Rc::new(RefCell::new(Vec::new()));
+        let found = Rc::clone(&tables);
+        let mut push = move |_: &mut Ast, table| found.borrow_mut().push(table);
+        let new = fun(tree.ast, id, &mut push);
+        let tables: Vec<Handle> = tables.take().into_iter().map(|t| tree.handle(t)).collect();
+        (new.map(|new| tree.handle(new)), tables)
+    });
+    if let Some(callback) = on_qualify.filter(|callback| !callback.is_none()) {
+        for table in tables {
+            callback.call1((wrap(py, &table)?,))?;
+        }
+    }
+    wrap(py, &new.map_err(|error| to_py(py, &error))?)
+}
+
+fn columns_options(
+    expand_alias_refs: bool,
+    expand_stars: bool,
+    allow_partial_qualification: bool,
+    max_nodes: i64,
+) -> qualify_columns::Options {
+    qualify_columns::Options {
+        expand_alias_refs,
+        expand_stars,
+        allow_partial_qualification,
+        max_nodes: usize::try_from(max_nodes).ok(),
+    }
+}
+
+#[pyfunction]
+fn _qualify<'py>(
+    expression: &Object<'py>,
+    schema: &Bound<'py, PySchema>,
+    dialect: Option<&Object<'py>>,
+    db: Option<&str>,
+    catalog: Option<&str>,
+    // expand_alias_refs, expand_stars, allow_partial_qualification
+    columns: (bool, bool, bool),
+    max_nodes: i64,
+    // isolate_tables, qualify_columns, validate_qualify_columns, quote_identifiers, identify
+    steps: (bool, bool, bool, bool, bool),
+    canonicalize_table_aliases: bool,
+    on_qualify: Option<&Object<'py>>,
+    sql: Option<&str>,
+) -> PyResult<Bound<'py, Node>> {
+    let dialect = resolve(dialect)?;
+    let schema = schema.borrow();
+    let mut schema = schema.0.borrow_mut();
+    with_on_qualify(expression, on_qualify, |ast, id, on_qualify| {
+        let options = qualify::Options {
+            tables: qualify_tables::Options {
+                db,
+                catalog,
+                canonicalize_table_aliases,
+                on_qualify: Some(on_qualify),
+            },
+            columns: columns_options(columns.0, columns.1, columns.2, max_nodes),
+            isolate_tables: steps.0,
+            qualify_columns: steps.1,
+            validate_qualify_columns: steps.2,
+            quote_identifiers: steps.3,
+            identify: steps.4,
+            sql,
+        };
+        qualify(ast, id, &dialect, &mut schema, options)
+    })
+}
+
+#[pyfunction]
+fn _qualify_tables<'py>(
+    expression: &Object<'py>,
+    db: Option<&str>,
+    catalog: Option<&str>,
+    dialect: Option<&Object<'py>>,
+    on_qualify: Option<&Object<'py>>,
+    canonicalize_table_aliases: bool,
+) -> PyResult<Bound<'py, Node>> {
+    let dialect = resolve(dialect)?;
+    with_on_qualify(expression, on_qualify, |ast, id, on_qualify| {
+        let options = qualify_tables::Options {
+            db,
+            catalog,
+            canonicalize_table_aliases,
+            on_qualify: Some(on_qualify),
+        };
+        qualify_tables(ast, id, &dialect, options)
+    })
+}
+
+#[pyfunction]
+fn _qualify_columns<'py>(
+    expression: &Object<'py>,
+    schema: &Bound<'py, PySchema>,
+    expand_alias_refs: bool,
+    expand_stars: bool,
+    allow_partial_qualification: bool,
+    max_nodes: i64,
+) -> PyResult<Bound<'py, Node>> {
+    let options = columns_options(
+        expand_alias_refs,
+        expand_stars,
+        allow_partial_qualification,
+        max_nodes,
+    );
+    let schema = schema.borrow();
+    let mut schema = schema.0.borrow_mut();
+    rule(expression, |ast, id| {
+        qualify_columns(ast, id, &mut schema, options)
+    })
+}
+
+#[pyfunction]
+fn _quote_identifiers<'py>(
+    expression: &Object<'py>,
+    dialect: Option<&Object<'py>>,
+    identify: bool,
+) -> PyResult<Bound<'py, Node>> {
+    let dialect = resolve(dialect)?;
+    rule(expression, |ast, id| {
+        Ok(quote_identifiers(ast, id, &dialect, identify))
+    })
+}
+
+#[pyfunction]
+fn _validate_qualify_columns<'py>(
+    expression: &Object<'py>,
+    sql: Option<&str>,
+) -> PyResult<Bound<'py, Node>> {
+    rule(expression, |ast, id| validate_qualify_columns(ast, id, sql))
+}
+
+#[pyfunction]
+fn _qualify_outputs<'py>(expression: &Object<'py>, dialect: Option<&Object<'py>>) -> PyResult<()> {
+    let dialect = resolve(dialect)?;
+    rule(expression, |ast, id| {
+        qualify_outputs(ast, id, &dialect).map(|()| id)
+    })?;
+    Ok(())
+}
+
+#[pyfunction]
+fn _pushdown_cte_alias_columns(ctes: Vec<Object<'_>>) -> PyResult<()> {
+    for cte in &ctes {
+        rule(cte, |ast, id| {
+            pushdown_cte_alias_columns(ast, &[id]).map(|()| id)
+        })?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn _isolate_table_selects<'py>(
+    expression: &Object<'py>,
+    schema: &Bound<'py, PySchema>,
+) -> PyResult<Bound<'py, Node>> {
+    let schema = schema.borrow();
+    let mut schema = schema.0.borrow_mut();
+    rule(expression, |ast, id| {
+        isolate_table_selects(ast, id, &mut schema)
+    })
+}
+
+#[pyfunction]
+fn _canonicalize<'py>(
+    expression: &Object<'py>,
+    dialect: Option<&Object<'py>>,
+) -> PyResult<Bound<'py, Node>> {
+    let dialect = resolve(dialect)?;
+    rule(expression, |ast, id| canonicalize(ast, id, &dialect))
+}
+
+#[pyfunction]
+fn _reorder_joins<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
+    rule(expression, reorder_joins)
+}
+
+#[pyfunction]
+fn _flatten<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
+    rule(expression, |ast, id| Ok(flatten(ast, id)))
+}
+
+#[pyfunction]
+fn _gen(expression: &Object<'_>) -> PyResult<String> {
+    let py = expression.py();
+    super::read(node(expression)?, generate)?.map_err(|error| to_py(py, &error))
+}
+
+#[pyfunction]
+fn _walk_in_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, Node>>> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let found = walk_in_scope(tree.ast, id).into_iter();
+        found.map(|id| tree.handle(id)).collect::<Vec<_>>()
+    });
+    found.iter().map(|found| wrap(py, found)).collect()
+}
+
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySchema>()?;
     module.add_function(wrap_pyfunction!(_annotate_types, module)?)?;
@@ -457,6 +876,29 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalized_, module)?)?;
     module.add_function(wrap_pyfunction!(_normalization_distance, module)?)?;
     module.add_function(wrap_pyfunction!(_normalize_identifiers, module)?)?;
-    module.add_function(wrap_pyfunction!(_optimize_joins, module)?)?;
+    macro_rules! add {
+        ($($name:ident),*) => {
+            $(module.add_function(wrap_pyfunction!($name, module)?)?;)*
+        };
+    }
+    add!(
+        _optimize_joins,
+        _reorder_joins,
+        _flatten,
+        _gen,
+        _walk_in_scope
+    );
+    add!(
+        _qualify,
+        _qualify_tables,
+        _qualify_columns,
+        _qualify_outputs
+    );
+    add!(
+        _quote_identifiers,
+        _validate_qualify_columns,
+        _pushdown_cte_alias_columns
+    );
+    add!(_isolate_table_selects, _canonicalize, _traverse_scope);
     Ok(())
 }
