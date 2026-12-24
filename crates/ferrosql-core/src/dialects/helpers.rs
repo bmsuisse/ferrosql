@@ -385,11 +385,8 @@ pub fn arrow_json_extract_sql(g: &mut Generator, id: NodeId, op: Option<&str>) -
         let cast = cast(&mut g.ast, this, DType::JSON)?;
         g.ast.replace(this, cast);
     }
-    let wrapped = [
-        Kind::JSONPathFilter,
-        Kind::JSONPathSlice,
-        Kind::JSONPathUnion,
-    ];
+    // py: dialects/dialect.py::WRAPPED_JSON_PATH_EXPRESSIONS
+    let wrapped = [Kind::Binary, Kind::Predicate, Kind::Not, Kind::Concat];
     if let Some(path) = g.ast.child(id, "expression")
         && g.ast.is_any(path, &wrapped)
     {
@@ -2134,12 +2131,13 @@ pub fn date_trunc_to_time(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     let unit = nth(args, 0);
     let this = args.get(1).copied();
     let is_date = this.is_some_and(|t| ast.is(t, Kind::Cast) && ast.is_type(t, &[DType::DATE]));
-    let pair = [("unit", unit), ("this", this.into())];
-    let kind = match is_date {
-        true => Kind::DateTrunc,
-        false => Kind::TimestampTrunc,
-    };
-    ast.create(kind, pair)
+    match is_date {
+        true => ast.create(Kind::DateTrunc, [("unit", unit), ("this", this.into())]),
+        false => ast.create(
+            Kind::TimestampTrunc,
+            [("this", this.into()), ("unit", unit)],
+        ),
+    }
 }
 
 // py: dialects/dialect.py::build_dayofweek_zero_based

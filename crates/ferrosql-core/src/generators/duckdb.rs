@@ -14,6 +14,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
         "arrayagg_sql",
         "attimezone_sql",
         "bracket_sql",
+        "chr_sql",
         "collate_sql",
         "concat_sql",
         "datatype_sql",
@@ -36,5 +37,4 @@ pub const PORT: GeneratorPort = GeneratorPort {
     },
     method: methods::method,
     transform: transform::transform,
-    ..GeneratorPort::NONE
 };

@@ -1,6 +1,7 @@
 //! The `<key>_sql` methods of `DuckDBGenerator`.
 
 use super::transform::{
+    REAL_TYPES,
     arrow_json_extract, call, cast_to_bit, cast_to_varchar, gen_with_cast_to_blob, is_binary,
     prepare_binary_bitwise_args,
 };
@@ -24,6 +25,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::BitwiseXor => bitwise_xor,
         Kind::BitwiseNot => bitwise_not,
         Kind::Lower => |g, id| case_change(g, id, "LOWER"),
+        Kind::Replace => replace,
         Kind::Upper => |g, id| case_change(g, id, "UPPER"),
         Kind::Interval => interval,
         Kind::Join => |g, id| join(g, id, None),
@@ -55,6 +57,8 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
             g.function_fallback_sql(id)
         },
         Kind::ParseJSON => parse_json,
+        Kind::Chr => chr,
+        Kind::Length => length,
         Kind::DateTrunc => date_trunc,
         Kind::TimestampTrunc => timestamp_trunc,
         _ => return None,
@@ -755,4 +759,51 @@ fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
         ],
     );
     g.sql(node)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.chr_sql
+fn chr(g: &mut Generator, id: NodeId) -> Sql {
+    if g.ast.expressions(id).len() > 1 {
+        return g.chr_sql(id);
+    }
+    let mut value = g
+        .ast
+        .expressions(id)
+        .first()
+        .and_then(Value::as_node)
+        .ok_or_else(|| crate::errors::SqlglotError::Value("list index out of range".into()))?;
+    if g.ast.is_type(value, REAL_TYPES) {
+        value = cast(&mut g.ast, value, DType::INT)?;
+    }
+    g.func("CHR", &[value.into()])
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.length_sql
+fn length(g: &mut Generator, id: NodeId) -> Sql {
+    let value = required(&g.ast, id, "this")?;
+    let checked = g.flag(id, "binary") || g.flag(id, "null_terminated");
+    if !checked || g.ast.is_string(value) {
+        if g.flag(id, "null_terminated") {
+            return Err(not_ported(
+                "generators/duckdb.py::length_sql null_terminated",
+            ));
+        }
+        return g.func("LENGTH", &[value.into()]);
+    }
+    Err(not_ported(
+        "generators/duckdb.py::length_sql of a binary argument",
+    ))
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.replace_sql
+fn replace(g: &mut Generator, id: NodeId) -> Sql {
+    let mut args = Vec::with_capacity(3);
+    for key in ["this", "expression", "replacement"] {
+        args.push(match g.ast.child(id, key) {
+            Some(side) => cast_to_varchar(&mut g.ast, side)?.into(),
+            None => Value::None,
+        });
+    }
+    let sql = g.func("REPLACE", &args)?;
+    gen_with_cast_to_blob(g, id, sql)
 }
