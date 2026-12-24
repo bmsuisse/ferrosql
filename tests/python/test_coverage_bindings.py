@@ -1,0 +1,417 @@
+"""The Python API of the expressions, builders and helpers, and Python overrides, against sqlglot.
+
+Each case is Python source run once per package; its last line is the value compared (nodes by repr).
+"""
+
+import importlib
+import unittest
+
+from parity import Differences, ferrosql, outcome, sqlglot  # noqa: F401
+
+PRELUDE = """
+import copy, datetime, decimal, enum, math, pickle, collections, types
+e = exp = sg.expressions
+helper = importlib.import_module(sg.__name__ + ".helper")
+transforms = importlib.import_module(sg.__name__ + ".transforms")
+p = sg.parse_one
+def err(f):
+    try:
+        return f()
+    except Exception as error:
+        return "raised " + (type(error).__name__ if type(error).__name__.endswith("Error") else "")
+def q():
+    return p("SELECT a, b AS c, 1 FROM t AS u WHERE a > 1 AND b = 'x' /* note */")
+"""
+
+
+def run(package, source):
+    lines = source.strip().split("\n")
+    namespace = {"sg": importlib.import_module(package), "importlib": importlib, "__name__": "cases"}
+    exec(PRELUDE + "\n".join(lines[:-1]), namespace)
+    return repr(eval(lines[-1], namespace)).replace("ferrosql", "sqlglot")
+
+
+class Cases(Differences):
+    def check_all(self, table):
+        for case in blocks(table):
+            expected = outcome(run, "sqlglot", case)
+            with self.subTest(case=case):
+                # a case that sqlglot cannot run would compare nothing
+                self.assertEqual(expected[0], "ok", expected)
+            self.check(case, expected, outcome(run, "ferrosql", case))
+
+
+HELPERS = """
+helper.is_int("١٢"), helper.is_float("١.٥e٢"), helper.to_int("-١_0"), helper.is_int("²"), helper.to_int("９９")
+helper.to_int("9" * 60), helper.to_int("-1e50"), err(lambda: helper.to_int("1e5000")), helper.to_int("1e5000", 6000) % 10**9
+helper.to_int(10**45), helper.to_int(1.5), helper.to_int(2.0), helper.to_int(1e40), helper.to_int(decimal.Decimal("3.00"))
+err(lambda: helper.to_int(None)), helper.to_int("x"), helper.to_int("nan"), helper.to_int("1e"), helper.to_int("1.5e1")
+helper.merge_ranges([(1.5, 2.0), (1.0, 1.6)]), helper.merge_ranges([("a", "c"), ("b", "d"), ("e", "e")])
+helper.merge_ranges([(decimal.Decimal(3), 4), (1, 3.5)]), helper.merge_ranges(iter([(1, 2), (2, 3)]))
+helper.merge_ranges([(datetime.date(2020, 1, 1), datetime.date(2020, 2, 1)), (datetime.date(2020, 1, 5), datetime.date(2020, 3, 1))])
+err(lambda: helper.merge_ranges([(1, 2), ("a", "b")]))
+"""
+
+DIALECT_ARGUMENTS = """
+[sg.transpile("SELECT `a`, CAST(b AS STRING)", read="hive", write=w) for w in ("", None, "duckdb")]
+sg.transpile("SELECT `a`", read="hive", write="", identity=False), sg.transpile("SELECT `a`", "hive", identity=False)
+sg.transpile('SELECT "a"', read="", write=""), sg.transpile("SELECT `a`", read="mysql", write=None)
+[p("SELECT `a`", read="", dialect="mysql").sql(""), p('SELECT "a"', read=None, dialect="").sql(None)]
+q().sql(""), q().sql(0), q().sql(False), sg.parse("SELECT 1", read="", dialect="")
+"""
+
+ARGS = """
+x = q(); x.set("big", 10**30); x.set("nest", [[1, [2.5, None]], {"k": 1}]); x.set("o", (1, 2))
+x.args["big"], x.args["nest"], x.args["o"], len(x.args), "big" in x.args, list(x.args)
+x = q(); x.set("big", -10**40)
+x.args["big"], x.sql()
+x = q(); err(lambda: x.expressions[10]), err(lambda: x.expressions[-10]), x.expressions[-1], x.expressions[0:2]
+x = q(); err(lambda: x.expressions.pop(10)), x.expressions.index(x.expressions[1])
+x = q(); x.comments = ["a", "b"]; first = x.sql(); x.comments.append("c"); second = x.sql(); x.comments = None
+first, second, x.comments, x.sql()
+x = q(); x.comments = []; x.comments.extend(["z"]); x.comments.reverse()
+x.comments, x.sql(), repr(x)
+x = q(); x.add_comments(["1", "sqlglot.meta k=v, flag"]); x.add_comments(["0"], prepend=True); x.add_comments(); x.add_comments([])
+x.comments, x.meta, repr(x)
+x = q(); x.add_comments(["1"])
+x.pop_comments(), x.pop_comments(), x.comments, repr(x)
+x = q(); x.meta["k"] = [1]; x.meta["j"] = 2; del x.meta["j"]
+x.meta, "j" in x.meta, err(lambda: x.meta.pop("j")), x.meta.get("k"), repr(x)
+x = q(); c = x.expressions[0]; c.parent = None
+c.parent, c.depth, c.root().sql(), c.arg_key, c.index, c.same_parent
+x = q(); c = x.expressions[0]; c.parent = x.expressions[1]; c.arg_key = "this"; c.index = None
+c.parent.sql(), c.arg_key, c.index, c.depth
+x = q(); c = x.expressions[0]; c.arg_key = None; c.index = 3
+c.arg_key, c.index
+x = q(); [(n.is_leaf(), n.depth, n.same_parent, type(n.unalias()).__name__) for n in x.walk()]
+x = p("SELECT ((a)), (SELECT 1) + ((SELECT 2)) FROM ((SELECT 3))")
+[n.unnest_operands() for n in x.walk()], [n.unnest().sql() for n in x.walk()]
+x = q(); [type(n).__name__ for n in x.bfs(prune=lambda n: isinstance(n, e.Where))], [type(n).__name__ for n in x.dfs(prune=lambda n: isinstance(n, e.Where))]
+x = q(); col = x.find(e.Column); col.find_ancestor(e.Where, e.Select).sql(), col.find_ancestor(e.Insert), col.find_ancestor(), col.parent_select.sql()
+x = p("SELECT a FROM t WHERE a AND (b AND c) OR d")
+[n.sql() for n in x.args["where"].this.flatten()], [n.sql() for n in x.args["where"].this.flatten(unnest=False)]
+x = p("(SELECT 1) UNION (SELECT 2) UNION SELECT 3")
+[n.sql() for n in x.flatten()], [n.sql() for n in x.flatten(unnest=False)]
+x = q(); x.meta["o"] = {"a": [1]}; x.expressions[0].meta["s"] = {1}; c = copy.deepcopy(x)
+c.meta, c.meta["o"] is x.meta["o"], c.expressions[0].meta, c == x
+x = q(); x.meta["o"] = [1]; c = x.copy(); d = copy.copy(x)
+c.meta["o"] is x.meta["o"], c == x, d == x, hash(c) == hash(x)
+x = q(); y = pickle.loads(pickle.dumps(x))
+y, y == x, y.sql()
+x = q(); list(iter(x.iter_expressions())), list(x.iter_expressions(reverse=True)), list(iter(iter(x.walk())))
+"""
+
+POSITIONS = """
+x = q().expressions[0].this; x.update_positions(line=1, col=2, start=3, end=4)
+x.meta
+y = q().expressions[0].this; y.meta.update(line=9, col=8, start=7, end=6); x = q().expressions[1]; x.update_positions(y)
+x.meta, repr(x)
+x = q(); t = sg.Tokenizer().tokenize("select  abc")[1]; x.update_positions(t)
+x.meta
+"""
+
+SCALARS = """
+[err(lambda: n.to_py()) for n in (e.Literal.number("1.50"), e.Literal.number(10**30), e.Literal.number("-2e3"), e.Literal.string("s"))]
+[err(lambda: e.Literal(this=v, is_string=s).to_py()) for v in (5, 2.5, decimal.Decimal("1.1"), True) for s in (True, False)]
+[err(lambda: e.Literal(this=v, is_string=False).to_py()) for v in ("abc", "1_0", " 7 ", "inf", "0x1")]
+[err(lambda: e.Boolean(this=v).to_py()) for v in ("x", 0, 1, None, True)]
+[err(lambda: n.to_py()) for n in (e.null(), e.Neg(this=e.Literal.number(1)), e.Neg(this=e.column("a")), e.column("a"), q())]
+[e.convert(v) for v in (10**30, -5, 1.5, float("nan"), float("inf"), decimal.Decimal("1.10"), None, True, "s", b"\\x00a")]
+[err(lambda: e.convert(v)) for v in (datetime.datetime(2020, 1, 2, 3, 4, 5), datetime.datetime(2020, 1, 2, tzinfo=datetime.timezone.utc), datetime.date(2020, 1, 2), datetime.time(1, 2))]
+[err(lambda: e.convert(v)) for v in ((1, "a"), [1, [2]], {"a": 1, "b": [None]}, types.SimpleNamespace(x=1, y="z"), collections.namedtuple("P", "x y")(1, 2), object(), {1, 2}, int)]
+x = e.column("a"); e.convert(x, copy=True) is x, e.convert(x) is x
+"""
+
+VALIDATION = """
+err(lambda: e.Select(foo=1).error_messages()), err(lambda: e.Select(foo=1).error_messages(args=[1, 2]))
+e.If().error_messages(), e.If(this=1).error_messages(args=[1, 2, 3, 4])
+err(lambda: e.Column(zzz=1).error_messages())
+err(lambda: q().transform(lambda n: None))
+q().transform(lambda n, a, b=2: n if a else None, 1, b=3).sql()
+q().transform(lambda n: e.column("z") if isinstance(n, e.Column) else n, copy=False).sql()
+[e.apply_index_offset(e.column("x"), v, 0) for v in ([e.Literal.number(1)], (e.Literal.number(1),), [])]
+[e.apply_index_offset(e.column("x"), [e.Literal.number(1)], o) for o in (1, -1)]
+e.apply_index_offset(e.column("x"), [e.Literal.number(1), e.Literal.number(2)], 1), e.apply_index_offset(e.column("x"), [e.column("i")], 1, "duckdb")
+[err(lambda: e.DataType.build(v)) for v in (1, None, 1.5, [], "int", "array<struct<a int>>", "nonsense(")]
+e.DataType.build("int", nested=True, expressions=[e.DataType.build("text")]), e.DataType.build(e.DType.INT, prefix="p")
+x = e.DataType.build("int"); e.DataType.build(x) is x, e.DataType.build(x, copy=False, nested=True) is x
+[err(lambda: e.DataType.build(v)) for v in (e.column("a"), e.Identifier(this="x"), e.Interval())]
+e.DataType.build("foo", udt=True), err(lambda: e.DataType.build("foo")), e.DataType.build("int64", dialect="bigquery")
+class D(e.DataType): pass
+err(lambda: D.build(e.DataType.build("int"))), D.build(e.DType.TEXT)
+"""
+
+SUBCLASSES = """
+class A(e.Expression): arg_types = {"this": True, "expression": False}
+class F(e.Expression, e.Func): arg_types = {"expressions": False}; is_var_len_args = True
+A(this=e.column("a")), F(expressions=[e.column("a")]), F.sql_name()
+class B(e.Column): pass
+x = B(this=e.to_identifier("a")); isinstance(x, e.Column), type(x).__name__, x.key, x
+class C(B): pass
+C(this=e.to_identifier("a")), C.key
+"""
+
+BUILDERS = """
+[err(lambda: e.maybe_parse(v)) for v in (None, "", "a + 1", 1, "-- only a comment", ";")]
+[err(lambda: e.maybe_parse("a", into=c, prefix=x)) for c in (e.Column, e.Table) for x in (None, "")], e.maybe_parse("x = 1", prefix="SELECT")
+class D(e.Column): pass
+err(lambda: e.maybe_parse("a", into=D))
+x = e.column("a"); e.maybe_parse(x) is x, e.maybe_parse(x, copy=True) is x
+e.select("a").from_("t", copy=0).sql(), e.select("a", append=False).select("b", append=False, copy="").sql()
+[err(lambda: e.to_identifier(v)) for v in (None, "a", "a b", 1, e.to_identifier("z"), e.column("a"))]
+[err(lambda: e.parse_identifier(v)) for v in ("a", "a b", "1a", "`a`", '"a', "'", "a.b", "select", "", e.to_identifier("q"), e.column("a"))]
+[err(lambda: e.parse_identifier(v, dialect=d)) for v in ("`a`", "[a]", "a'b") for d in ("mysql", "tsql")]
+e.column("c", "t", "d", "g", fields=["x", "y"], quoted=True), e.column("c", fields=[]), e.column(e.to_identifier("c"), table=e.to_identifier("t"))
+err(lambda: e.column(1)), err(lambda: e.column("c", table=1.5))
+[err(lambda: e.to_table(v)) for v in ("a", "a.b.c", "a.b.c.d", "a b c", "a..b", "a.", "", "x y.z", "1.2.3", "db.'t'", "a-b.c")]
+e.to_table("a b.c d", db="z"), e.to_table("t", copy=False, alias="q"), e.to_table(e.to_table("t"))
+x = e.to_table("t"); e.to_table(x) is x, e.to_table(x, copy=False) is x
+[err(lambda: e.to_column(v)) for v in ("a", "a.b.c.d.e", "a b", "x y.z w", "a..b", "", "1 2.3")]
+e.to_column("a b", table="t"), e.to_column("a", quoted=True, table="t"), e.to_column("a", copy=False), e.to_column(e.column("a"))
+x = e.column("a"); e.to_column(x) is x, e.to_column(x, copy=False) is x
+err(lambda: e.to_column("a.b c", table="t", db="d")), err(lambda: e.to_column("a b", quoted=True, table="t")), err(lambda: e.to_column("a b.c.d.e.f"))
+[err(lambda: e.maybe_parse("a", into=c)) for c in (e.Where,)]
+err(lambda: sg.parse_one("a", into="nope")) == "raised TypeError"
+[err(lambda: f(v)) for f in (e.var, e.to_interval) for v in ("", "a", None, 0, e.column("x", "y"), "1 day", "1 day 2", "day", e.Literal.string("2 weeks"), e.Literal.number(1))]
+err(lambda: e.to_interval(e.Interval(this=e.Literal.string("1"), unit=e.var("DAY"))))
+[err(lambda: e.and_(*v)) for v in ((), (None,), (None, "a"), ("", "a"), ("a", "b OR c", None))]
+e.or_("a", "b", wrap=False), e.xor("a", "b AND c"), e.not_("a OR b"), e.paren("a"), e.condition("x=1", dialect="tsql"), e.not_("x", copy=False)
+[e.alias_("a", "b", table=t) for t in (None, False, True, ["x", e.to_identifier("y")], [], "xy")], e.alias_("a b", "c d", quoted=True), e.alias_("a", e.to_identifier("b"))
+e.alias_("SELECT 1", "x", table=["a"]).sql(), e.alias_("t", None, table=True)
+e.select("x").from_("y").subquery(e.to_identifier("z")), e.select("x").subquery(), e.select("x").subquery("z", copy=False)
+e.select("x").subquery(alias="z")
+[err(lambda: e.select("a").from_("t").join(*a, **k).sql()) for a, k in [((), {}), ((), {"expression": "u"}), (("u",), {"on": "x", "join_type": ""}), (("LEFT JOIN u",), {}), (("u ON a = b",), {}), (("x + y",), {}), (("(SELECT 1)",), {"join_alias": e.to_identifier("j")}), (("u",), {"using": [e.to_identifier("k"), "l"], "join_type": "nonsense"}), (("u",), {"join_type": "full outer", "join_alias": "v"}), (("select 1",), {}), ((e.to_table("w"),), {"on": [e.condition("a"), "b"], "copy": False})]]
+e.select("a").from_("t").with_("c", as_="SELECT 1"), e.select("a").with_(alias="c(x)", as_="SELECT 1", recursive=True, materialized=False, scalar=True).sql()
+err(lambda: e.select("a").with_()), err(lambda: e.select("a").with_("c"))
+e.column("a").isin(query=""), e.column("a").isin(query="SELECT 1", unnest=["x"]), e.column("a").isin(1, "x", e.column("y"), copy=False), e.column("a").isin()
+e.column("a").between(1, 2, symmetric=True), e.column("a").between("x", e.column("y"), copy=False, symmetric=False)
+[f(e.column("a")) for f in (lambda c: c + 1, lambda c: 1 - c, lambda c: c * "x", lambda c: c / 2, lambda c: 2 / c, lambda c: c // 2, lambda c: c % 2, lambda c: c ** 2, lambda c: 2 ** c, lambda c: c & True, lambda c: c | None, lambda c: -c, lambda c: ~c, lambda c: c < 1, lambda c: c[1], lambda c: c[1, 2])]
+x = e.column("a"); x.eq(1), x.neq(None), x.is_(None), x.like("x%"), x.ilike("y"), x.rlike("z"), x.as_("n"), x.as_("n", quoted=True), x.asc(), x.desc(nulls_first=True)
+x = e.column("a"); x.div(2), x.div(2, typed=True, safe=True), x.and_("b"), x.or_("b"), x.not_(), x.not_(copy=False), x.assert_is(e.Column)
+[err(lambda: e.cast(v, t)) for v in ("a", 1) for t in ("int", "nope(", e.DType.TEXT)]
+"""
+
+
+ERRORS = """
+err(lambda: q().sql(dialect=1.5)), err(lambda: q().sql(bogus=1)), err(lambda: sg.parse_one("a", bogus=1)), err(lambda: sg.transpile("a", read=object()))
+sg.parse_one("SELECT 1", error_message_context=5, max_errors=1, max_nodes=100, schema=None), err(lambda: sg.parse_one("SELECT (", error_message_context=1, max_errors=1))
+q().sql(identify="safe"), q().sql(identify="unsafe"), err(lambda: q().sql(identify="yes")), q().sql(identify=""), q().sql(identify=None), q().sql(max_unsupported=1, pretty=True, max_text_width=1)
+err(lambda: p("SELECT a FROM t QUALIFY x", read="snowflake").sql("mysql", unsupported_level=sg.ErrorLevel.RAISE))
+err(lambda: sg.parse_one("SELECT 1", into=[e.Column, e.Table])), err(lambda: sg.parse_one("a", into=(e.Column, e.Table)))
+[err(lambda: sg.Dialect.get_or_raise(v)) for v in ("mysql, normalization_strategy = bogus", "nope", 1)]
+[err(lambda: sg.Dialect.get_or_raise(v).normalization_strategy.value) for v in ("mysql, normalization_strategy", "mysql, normalization_strategy=None")]
+sg.Dialect.get_or_raise("duckdb, version=1.2").version, err(lambda: sg.Dialect.get_or_raise("duckdb, version=x").version), sg.Dialect(normalization_strategy="uppercase").normalization_strategy.value
+err(lambda: sg.Dialect(version=None).version), err(lambda: sg.Dialect(version=3).version)
+"""
+
+ATTRIBUTES = """
+names = ["QUOTE_START", "QUOTE_END", "IDENTIFIER_START", "IDENTIFIER_END", "SUPPORTED_SETTINGS", "CREATABLES", "CANONICAL_TIME_FORMAT", "LAX_TO_NON_PADDED_FORMATS", "TIME_MAPPING", "FORMAT_MAPPING", "INVERSE_TIME_MAPPING", "DATE_PART_MAPPING", "DATE_UNITS", "INITCAP_DEFAULT_DELIMITER_CHARS", "CHAR_CAST_MAPPING", "SIGNED_CAST_MAPPING", "STRING_TYPE_MAPPING", "IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS", "WS_CONTROL_CHARS_TO_DUCK"]
+def value(v):
+    if isinstance(v, dict): return sorted((value(k), value(x)) for k, x in v.items())
+    if isinstance(v, (set, frozenset, tuple, list)): return sorted(value(x) for x in v)
+    return str(getattr(v, "__name__", getattr(v, "name", v)))
+def lookup(d, n):
+    dialect = sg.Dialect.get_or_raise(d)
+    targets = [t for t in (dialect, dialect.parser_class, dialect.generator_class) if hasattr(t, n)]
+    return value(getattr(targets[0], n)) if targets else "nowhere"
+[(d, n, lookup(d, n)) for d in ("", "bigquery", "hive", "duckdb", "exasol", "tsql", "mysql") for n in names if (d, n) not in {("exasol", "DATE_UNITS"), ("duckdb", "WS_CONTROL_CHARS_TO_DUCK"), ("hive", "CANONICAL_TIME_FORMAT"), ("hive", "LAX_TO_NON_PADDED_FORMATS")}]
+def constant(d, module, n):
+    return value(getattr(sg.Dialect.get_or_raise(d) if sg.__name__ == "ferrosql" else importlib.import_module("sqlglot." + module), n))
+[constant(*c) for c in (("exasol", "parsers.exasol", "DATE_UNITS"), ("duckdb", "generators.duckdb", "WS_CONTROL_CHARS_TO_DUCK"), ("hive", "generators.hive", "LAX_TO_NON_PADDED_FORMATS"))]
+[err(lambda: sg.Dialect.get_or_raise("duckdb").Parser.NOPE), err(lambda: sg.Dialect.get_or_raise("duckdb").nope)]
+"""
+
+TOKENS = """
+ts = sg.Tokenizer().tokenize("SELECT a, 'x' -- c\\nFROM t"); t = ts[1]
+[(str(t), repr(t), bool(t), t == t, t == ts[0], len({t, t}), t.text, t.line, t.col, t.start, t.end, t.comments) for t in ts]
+err(lambda: sg.Tokenizer().tokenize("'"))
+"""
+
+ANONYMIZE = """
+a = importlib.import_module("sqlglot.anonymize") if sg.__name__ == "sqlglot" else sg
+[err(lambda: a.anonymize(s, d)) for s in ("SELECT secret_col, 'pw', 12 FROM db.tbl /* c */", "") for d in ("", "mysql", "nope")]
+ts = sg.Tokenizer().tokenize("SELECT x, count(y) FROM z WHERE w = 'v'")
+[err(lambda: [(t.token_type.name, t.text) for t in a.anonymize(list(ts), d)]) for d in ("", "nope")]
+err(lambda: a.render("SELECT  x", a.anonymize("SELECT  x")))
+"""
+
+HELPER_MODULE = """
+sorted(helper.tsort({"a": set(), "b": {"a"}})), err(lambda: helper.tsort({"a": ["b"]})), err(lambda: helper.find_new_name([1], "a"))
+n = helper.name_sequence("_t"); n(), n()
+helper.split_num_words("a.b", ".", 3), err(lambda: helper.split_num_words("a.b", "", 1)), helper.dict_depth(None), helper.dict_depth({"a": {"b": 1}})
+helper.is_iso_date("2020-01-01"), helper.is_iso_datetime("2020-01-01 1")
+"""
+
+SERDE = """
+s = importlib.import_module(sg.__name__ + ".serde")
+x = q(); x.meta["k"] = [1, "a", None, [2.5]]; x.meta["b"] = 10**30; y = s.load(s.dump(x)); y, y.meta
+err(lambda: s.load([])), err(lambda: s.load(None)), err(lambda: s.load([{}]))
+"""
+
+JSONPATH = """
+j = importlib.import_module(sg.__name__ + ".jsonpath")
+[err(lambda: j.parse(v, dialect=d)) for v in ("$.a[0]", "a.b", "$[", "$[?(@.x)]", "$.a[1:2]", "lax $.a") for d in (None, "bigquery", "nope")]
+"""
+
+DIFF = """
+d = importlib.import_module(sg.__name__ + ".diff")
+a, b = p("SELECT a, b, c FROM t"), p("SELECT c, a, d FROM t WHERE 1")
+[err(lambda: [repr(x) for x in d.diff(a, b)]), err(lambda: [repr(x) for x in d.diff(a, b, delta_only=True)])]
+err(lambda: [repr(x) for x in d.diff(a, b, matchings=[(a, b)])]), err(lambda: d.diff(a, b, matchings=[(p("x"), b)]))
+err(lambda: d.diff(a, b, dialect="nope"))
+"""
+
+TRANSFORM_ERRORS = """
+err(lambda: transforms.preprocess([transforms.eliminate_qualify])(e.Select(), None))
+[err(lambda: transforms.preprocess([f], generator=g)) is None for f, g in ((transforms.eliminate_qualify, None),)]
+[err(lambda: f(p(s)).sql()) for f in (transforms.eliminate_join_marks, transforms.unnest_to_explode, transforms.struct_kv_to_alias) for s in ("SELECT * FROM a, b WHERE a.x (+) = b.y (+)", "SELECT * FROM a, b WHERE a.x (+) = 1", "SELECT * FROM a, b, c WHERE a.x (+) = b.y AND a.x (+) = c.y", "SELECT * FROM t CROSS JOIN UNNEST(x)", "SELECT * FROM a, b WHERE a.x (+) = b.y OR 1", "SELECT STRUCT(a.b := 1)")]
+"""
+
+
+OVERRIDES = """
+S = "SELECT a, b + 1, c AS d FROM t WHERE x = 'y' /* note */"
+def gen(body, sql=S, read="", base="", **opts):
+    parent = sg.Dialect.get_or_raise(base).__class__
+    namespace = {}
+    exec("def method(self, e):\\n    " + body, {"exp": exp, "sg": sg}, namespace)
+    class Custom(parent):
+        class Generator(parent.generator_class):
+            TRANSFORMS = {**parent.generator_class.TRANSFORMS, exp.Column: namespace["method"]}
+    return err(lambda: sg.parse_one(sql, read=read).sql(dialect=Custom, **opts))
+[gen(b) for b in ("return self.sql(e, 'this')", "return self.sql(e, key='table') + '|'", "return self.sql(None) + self.sql('') + self.sql('lit')", "return self.sql(expression=e.this, comment=False)")]
+[gen(b) for b in ("return self.func('f', e.this, None, 'g', normalize=False)", "return self.func('f', e.this, prefix='[', suffix=']')", "return self.func('f', True, e.this)", "return self.format_args(e.this, 'x', sep=' | ')")]
+[gen("return self.format_args(e.this, 'y' * 100)", pretty=p) for p in (True, False)]
+[gen("return self.expressions(sqls=[e.this, '', 'z'], " + a + ")", pretty=p) for a in ("flat=True", "flat=False", "indent=False", "skip_first=True, skip_last=True", "sep=' + ', prefix='# '", "dynamic=True", "new_line=True", "dynamic=True, new_line=True") for p in (True, False)]
+[gen(b) for b in ("return self.expressions()", "return self.expressions(sqls=None)", "return self.expressions(e, key='nope')", "return self.expressions(sqls=[e.this], bogus=1)", "return self.expressions(None, None, [e.this])")]
+[gen(b, unsupported_level=lvl) for b in ("self.unsupported('nope'); return 'x'",) for lvl in (sg.ErrorLevel.IGNORE, sg.ErrorLevel.WARN, sg.ErrorLevel.RAISE, sg.ErrorLevel.IMMEDIATE)]
+[gen(b, pretty=p) for b in ("return self.sep()", "return self.sep(' AND ')", "return self.seg('x')", "return self.seg('x', sep='')", "return self.indent('a' + chr(10) + 'b', level=1, pad=0)", "return self.indent('a' + chr(10) + 'b', skip_first=True, skip_last=True)", "return self.wrap(e.this)", "return self.wrap('q')", "return self.wrap(exp.select('1'))", "return self.normalize_func('Abc')") for p in (True, False)]
+[gen(b) for b in ("return self.maybe_comment('s', e)", "return self.maybe_comment('s', comments=['c'])", "return self.maybe_comment('s', e, ['d'], True)", "return self.maybe_comment('s')")]
+[gen(b) for b in ("return self.column_sql(e) + '!'", "return super(type(self), self).column_sql(e)", "return self.identifier_sql(e.this)", "return self.function_fallback_sql(exp.Abs(this=e.this.copy()))", "return self.binary(exp.Add(this=e.this.copy(), expression=e.this.copy()), '##')", "return self.op_expressions('OP', exp.Tuple(expressions=[e.this.copy()]), flat=True)", "return self.naked_property(exp.EngineProperty(this=e.this.copy()))", "return self.prepend_ctes(exp.select('1').with_('w', 'SELECT 2'), 'body')", "return self.query_modifiers(exp.select('1').where('1').limit(1), 'S', 'T')", "return self.query_modifiers(exp.select('1'))")]
+gen("raise KeyError('k')"), gen("return 1"), gen("return self.sql(1)"), gen("return self.sql(0) + self.sql(False)")
+def method_override(name, body, sql):
+    namespace = {}
+    exec("def method(self, expression):\\n    " + body, {"exp": exp}, namespace)
+    Custom = type("Custom", (sg.Dialect,), {"Generator": type("Generator", (sg.Dialect.generator_class,), {name: namespace["method"]})})
+    return err(lambda: sg.parse_one(sql).sql(dialect=Custom))
+[method_override(n, "return 'S:' + super(type(self), self)." + n + "(expression)", s) for n, s in (("literal_sql", "SELECT 1, 'a'"), ("add_sql", "SELECT a + b"), ("select_sql", "SELECT a FROM t"), ("column_sql", "SELECT t.a"), ("anonymous_sql", "SELECT f(x)"), ("cast_sql", "SELECT CAST(a AS INT)"), ("datatype_sql", "SELECT CAST(a AS DECIMAL(1, 2))"), ("cte_sql", "WITH x AS (SELECT 1) SELECT * FROM x"))]
+"""
+
+PARSERS = """
+def parse(functions, sql, **kwargs):
+    class Custom(sg.Dialect):
+        class Parser(sg.Dialect.parser_class):
+            FUNCTIONS = {**sg.Dialect.parser_class.FUNCTIONS, **functions}
+    return err(lambda: sg.parse_one(sql, read=Custom, **kwargs).sql())
+def boom(args):
+    raise KeyError("k")
+def deep(args):
+    raise RecursionError("deep")
+[parse({"F": f}, "SELECT F(a, 1)") for f in (lambda args: exp.Abs(this=args[0]), lambda args: exp.Add(this=args[0], expression=args[1]), boom, deep)]
+class Flags(sg.Dialect):
+    DATE_PART_MAPPING = {**sg.Dialect.DATE_PART_MAPPING, "DD": "MONTH"}
+    SUPPORTS_FORWARD_ALIAS_REFS = True
+    PREFER_PROJECTION_ALIASES_IN_DOT_PATHS = True
+sg.parse_one("SELECT DATE_PART(DD, x)", read=Flags).sql(), sg.parse_one("SELECT EXTRACT(dd FROM x)", read=Flags).sql(Flags)
+"""
+
+ATHENA = """
+from unittest import mock
+cls = sg.Dialect.get_or_raise("athena").tokenizer_class
+original = cls.tokenize
+def plain(self, sql):
+    return original(self, sql)
+def broken(self, sql):
+    raise sg.TokenError("nope")
+def crash(self, sql):
+    raise KeyError("k")
+def patched(f, sql):
+    with mock.patch.object(cls, "tokenize", f):
+        return err(lambda: sg.parse_one(sql, read="athena").sql("athena"))
+[patched(f, s) for f in (plain, broken, crash) for s in ("SELECT 1", "DROP TABLE t", "CREATE TABLE t (a INT)")]
+"""
+
+
+# Lines that every later case of their table needs
+SHARED = ("def ", "class ", "from ", " ", "@", "S = ", "names = ", "cls = ", "original = ", "a = importlib", "s = importlib", "j = importlib", "d = importlib", "ts = ", "a, b = ")
+
+
+def blocks(table):
+    """One case per expression line, with the shared lines and the statement lines before it."""
+    shared, own = [], []
+    for line in table.strip().split("\n"):
+        if line.startswith(SHARED):
+            shared.append(line)
+            continue
+        own.append(line)
+        try:
+            compile(line, "", "eval")
+        except SyntaxError:
+            continue
+        yield "\n".join(shared + own)
+        own = []
+
+
+class TestBindings(Cases, unittest.TestCase):
+    def test_helpers(self):
+        self.check_all(HELPERS)
+
+    def test_errors(self):
+        self.check_all(ERRORS)
+
+    def test_attributes(self):
+        self.check_all(ATTRIBUTES)
+
+    def test_tokens(self):
+        self.check_all(TOKENS)
+
+    def test_anonymize(self):
+        self.check_all(ANONYMIZE)
+
+    def test_helper_module(self):
+        self.check_all(HELPER_MODULE)
+
+    def test_serde(self):
+        self.check_all(SERDE)
+
+    def test_jsonpath(self):
+        self.check_all(JSONPATH)
+
+    def test_diff(self):
+        self.check_all(DIFF)
+
+    def test_transform_errors(self):
+        self.check_all(TRANSFORM_ERRORS)
+
+    def test_overrides(self):
+        self.check_all(OVERRIDES)
+
+    def test_parsers(self):
+        self.check_all(PARSERS)
+
+    def test_athena(self):
+        self.check_all(ATHENA)
+
+    def test_dialect_arguments(self):
+        self.check_all(DIALECT_ARGUMENTS)
+
+    def test_args(self):
+        self.check_all(ARGS)
+
+    def test_positions(self):
+        self.check_all(POSITIONS)
+
+    def test_scalars(self):
+        self.check_all(SCALARS)
+
+    def test_validation(self):
+        self.check_all(VALIDATION)
+
+    def test_subclasses(self):
+        self.check_all(SUBCLASSES)
+
+    def test_builders(self):
+        self.check_all(BUILDERS)
+
+
+if __name__ == "__main__":
+    unittest.main()
