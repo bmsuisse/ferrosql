@@ -9,7 +9,7 @@ use ferrosql_core::tokens::{Token, TokenType};
 use ferrosql_core::transforms;
 use serde_json::{Map, Value, json};
 
-use super::core::{Options, error_dict, parse_into};
+use super::core::{Options, error_dict, parse_into, with_logs};
 use super::diff::{follow, load};
 use crate::{Case, Outcome};
 
@@ -29,16 +29,20 @@ impl From<SqlglotError> for Stop {
 type Produced = Result<Value, Stop>;
 
 pub fn run(case: &Case) -> Outcome {
-    // Logs are not reproduced and patched process state is not set up
+    // Patched process state is not set up
     let deep = case.expect["tree"]
         .as_str()
         .is_some_and(|tree| tree.starts_with("sha256:"));
-    if deep || case.expect.get("logs").is_some() || case.env.is_some() {
+    if deep || case.env.is_some() {
         return Outcome::NotImplemented;
     }
-    let got = std::panic::catch_unwind(|| match produce(case) {
-        Err(Stop::Sql(error)) => error_dict(&error).ok_or(Stop::Sql(error)),
-        got => got,
+    let got = std::panic::catch_unwind(|| {
+        ferrosql_core::log::take();
+        let got = match produce(case) {
+            Err(Stop::Sql(error)) => error_dict(&error).ok_or(Stop::Sql(error)),
+            got => got,
+        };
+        got.map(|got| with_logs(got, case))
     });
     match got {
         Ok(Ok(got)) => super::compare(&got, &case.expect),
@@ -107,6 +111,8 @@ fn source(case: &Case) -> Result<(Ast, NodeId), Stop> {
 fn generated(case: &Case, gen_opts: &Value) -> Result<String, Stop> {
     let (mut ast, node) = source(case)?;
     let write = Dialect::get_or_raise(case.write.as_deref().unwrap_or(""))?;
+    // only the generation is recorded: the source's own logs belong to its case
+    ferrosql_core::log::take();
     Ok(write.generate(&mut ast, node, options(gen_opts)?.generator)?)
 }
 

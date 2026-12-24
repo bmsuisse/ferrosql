@@ -313,7 +313,10 @@ impl Generator {
                 return Ok(items);
             }
         }
-        log(Source::BuilderInfo, format!("Applying array index offset ({offset})"));
+        log(
+            Source::BuilderInfo,
+            format!("Applying array index offset ({offset})"),
+        );
         let adjusted = if self.ast.is_int(index) {
             let Ok(PyScalar::Int(text)) = self.ast.to_py(index) else {
                 return Err(not_ported("expressions/builders.py::apply_index_offset"));
