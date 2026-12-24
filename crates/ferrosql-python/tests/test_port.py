@@ -373,7 +373,7 @@ class Overrides(unittest.TestCase):
                     return "SELECT " + self.listed(expression.expressions)
 
                 def listed(self, expressions):
-                    return self.expressions(expressions)
+                    return self.expressions(sqls=expressions, flat=True)
 
         self.assertEqual(port.transpile("SELECT a, t.b FROM t", write=Shout), ["SELECT A, B"])
 

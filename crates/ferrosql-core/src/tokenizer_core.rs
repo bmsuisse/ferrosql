@@ -173,16 +173,11 @@ fn pairs_to_map(pairs: &[(String, String)]) -> BTreeMap<String, String> {
 pub(crate) fn py_int_valid(text: &str, base: u32) -> bool {
     let t = text.trim_matches(py_isspace);
     let t = t.strip_prefix(['+', '-']).unwrap_or(t);
-    let prefix = match base {
-        2 => "0b",
-        16 => "0x",
-        _ => "",
-    };
+    // every caller passes 2 or 16
+    let prefix = if base == 2 { "0b" } else { "0x" };
     let mut rest = t;
-    let had_prefix = !prefix.is_empty()
-        && rest.len() >= 2
-        && rest.is_char_boundary(2)
-        && rest[..2].eq_ignore_ascii_case(prefix);
+    let had_prefix =
+        rest.len() >= 2 && rest.is_char_boundary(2) && rest[..2].eq_ignore_ascii_case(prefix);
     if had_prefix {
         rest = &rest[2..];
         rest = rest.strip_prefix('_').unwrap_or(rest);
@@ -1001,8 +996,9 @@ impl TokenizerCore {
                 TokenType::HEX_STRING => base = Some(16),
                 TokenType::BIT_STRING => base = Some(2),
                 TokenType::HEREDOC_STRING => {
-                    let tag = if self.heredoc_tag_pattern.is_some() {
-                        let tag = self._match_heredoc_tag(self._current);
+                    let tag = if let Some(pattern) = self.heredoc_tag_pattern {
+                        let rest = self.sql.get(self._current..).unwrap_or_default();
+                        let tag: String = rest[..pattern.match_len(rest)].iter().collect();
                         if !self._starts_with_at(&end, self._current + tag.chars().count()) {
                             let alternative = self.heredoc_string_alternative;
                             self._add(alternative, None)?;
@@ -1097,17 +1093,6 @@ impl TokenizerCore {
             }
         }
         Ok(true)
-    }
-
-    // py: `self.heredoc_tag_pattern.match(self.sql, pos)`, returning `match[0]` or ""
-    fn _match_heredoc_tag(&self, pos: usize) -> String {
-        match self.heredoc_tag_pattern {
-            Some(pattern) => {
-                let rest = self.sql.get(pos..).unwrap_or_default();
-                rest[..pattern.match_len(rest)].iter().collect()
-            }
-            None => String::new(),
-        }
     }
 
     // py: sql.startswith(s, pos)
@@ -1487,18 +1472,14 @@ impl TokenizerCore {
             let char_is_quote = self
                 ._char
                 .is_some_and(|c| self.quotes.contains_key(&c.to_string()));
-            if (self.string_escapes_allowed_in_raw_strings || !raw_string)
-                && char_escapes
-                && (escaped_delimiter || peek_escapes)
-                && (!char_is_quote || self._char == self._peek)
-            {
-                let (Some(c), Some(p)) = (self._char, self._peek) else {
-                    return Err(TokenError::new(
-                        &format!("Missing {delimiter} from {}:{}", self._line, self._current),
-                        None,
-                        None,
-                    ));
-                };
+            // both are Some when the condition holds
+            let pair = self._char.zip(self._peek).filter(|_| {
+                (self.string_escapes_allowed_in_raw_strings || !raw_string)
+                    && char_escapes
+                    && (escaped_delimiter || peek_escapes)
+                    && (!char_is_quote || self._char == self._peek)
+            });
+            if let Some((c, p)) = pair {
                 if escaped_delimiter {
                     if raw_string {
                         text.push(c);

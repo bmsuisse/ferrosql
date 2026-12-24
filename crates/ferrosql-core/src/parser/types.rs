@@ -532,17 +532,25 @@ impl Parser {
             ..Default::default()
         };
         let (ast, statements) = self.dialect.parse_into(Kind::DataType, dtype, options)?;
-        match statements[..] {
-            [Some(only)] => Ok(self.ast.copy_from(&ast, only)),
-            [] | [None, ..] if udt => Ok(self.new_data_type([
-                ("this", DType::USERDEFINED.into()),
-                ("kind", dtype.to_owned().into()),
-            ])),
-            [] | [None, ..] => {
-                let message = format!("No expression was parsed from '{dtype}'");
-                Err(ParseError::with_errors(&message, Vec::new()).into())
+        // py: `parse_one` rejects any empty statement and wraps several in a `Block`
+        let found: Vec<NodeId> = statements.iter().copied().flatten().collect();
+        if found.is_empty() || found.len() < statements.len() {
+            if udt {
+                return Ok(self.new_data_type([
+                    ("this", DType::USERDEFINED.into()),
+                    ("kind", dtype.to_owned().into()),
+                ]));
             }
-            _ => Err(not_ported("__init__.py::parse_one (several statements)")),
+            let message = format!("No expression was parsed from '{dtype}'");
+            return Err(ParseError::with_errors(&message, Vec::new()).into());
+        }
+        let copies: Vec<Value> = found
+            .iter()
+            .map(|&id| Value::Node(self.ast.copy_from(&ast, id)))
+            .collect();
+        match copies.as_slice() {
+            [Value::Node(only)] => Ok(*only),
+            _ => self.expression(Kind::Block, [("expressions", Value::List(copies))]),
         }
     }
 }

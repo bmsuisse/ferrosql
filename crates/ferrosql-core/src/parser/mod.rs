@@ -137,6 +137,8 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
         return SqlglotError::Parse(error);
     }
     let errors = merge_errors(std::slice::from_ref(&error));
+    // py: `sql or raw_tokens`, and no SQL means no tokens
+    let sql = if sql.is_empty() { "[]" } else { sql };
     SqlglotError::Parse(ParseError::with_errors(
         &format!("Failed to parse '{sql}' into {}", class_repr(kind)),
         errors.into_iter().cloned().collect(),

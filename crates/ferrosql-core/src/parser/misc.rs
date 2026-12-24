@@ -55,13 +55,13 @@ impl Parser {
         if !self.match_(TokenType::INTO) {
             return Ok(None);
         }
-        let this = match self.match_text_seq(&["NAME"]) {
-            true => Value::from(self.parse_column()?),
+        // py: a failed `_match_text_seq` leaves a non-None value, which is not a missing argument
+        let this: Value = match self.match_text_seq(&["NAME"]) {
+            true => self.parse_column()?.into(),
             false => false.into(),
         };
-        // an unmatched keyword leaves `False`, which passes the required argument check
-        let expressions = match self.match_text_seq(&["VALUE"]) {
-            true => Value::from(self.parse_csv(Self::parse_column)?),
+        let expressions: Value = match self.match_text_seq(&["VALUE"]) {
+            true => self.parse_csv(Self::parse_column)?.into(),
             false => false.into(),
         };
         let args = [("this", this), ("expressions", expressions)];
