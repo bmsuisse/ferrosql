@@ -19,6 +19,8 @@
 | generator.py `_add_arrayagg_null_filter` | `FILTER(WHERE x IS NOT NULL)`; DuckDB calls it too | `ARRAY_AGG(x)` from Spark | edits an enclosing `Filter` in place |
 | parser.py `_parse_simplified_pivot` | `PIVOT`/`UNPIVOT` statements | `PIVOT t ON c USING SUM(v)` | `unpivot` is unset for the `PIVOT` statement |
 | parser.py `parse_into` `Whens`, `GrantPrincipal`, `GrantPrivilege` | | | the scorer takes the first statement, as `parse_one` does |
+| `logger.warning` calls | `log::log`, scored against a case's `logs` | command fallback, `unsupported`, invalid JSON path | copied from `port/pyswitch` |
+| generator.py `PROPERTIES_LOCATION[...]` | an unlisted property raises | `ON CLUSTER` outside ClickHouse | |
 | generator.py single node methods | in `generator/misc.rs` | `UNIXDATE(x)` | |
 
 ## Open
@@ -34,7 +36,7 @@
 - Everything listed under Open raises `NotPorted`.
 - Without the annotator, `apply_index_offset` (no `OFFSET`), `_with_inferred_type` and `_literal_type`
   raise `NotPorted` when the type decides the output and is not on the node.
-- No log warning for an invalid JSON path or an applied index offset.
+- No log record for an applied index offset.
 - `unicodestring_sql` matches `\d` with `is_numeric`; SingleStore `UNICODE_SUBSTITUTE` is not ported.
 - An empty hint gives a `ParseError` without the structured error list.
 - `PRIOR` in `CONNECT BY` is a parser flag, where sqlglot adds a temporary `FUNCTIONS`-style entry.
