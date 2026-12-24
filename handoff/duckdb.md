@@ -42,7 +42,7 @@ JSON, random), `build.rs` (Python builders: `template` covers `replace_placehold
 ## Closing pass (port/close-duck, includes port/base3)
 - expressions/builders.py::apply_index_offset, _literal_type, _is_shiftable_container,
   _is_parsed_json: a subscript shifts by the annotated type. Example: `ARRAY(ARRAY(1, 2))[0][0]`.
-  It logs `Applying array index offset (1)` at info level (`log::Source::ExpressionsInfo`).
+  It logs `Applying array index offset (1)` at info level (`log::Source::BuilderInfo`).
 - generator.py::Generator.datatype_param_bound_limiter: caps number parameters. Example:
   `BIGNUMERIC(76, 38)` becomes `DECIMAL(38, 38)`. Pitfall: compared as `f64`.
 - generators/postgres.py::PostgresGenerator.interval_sql: quarters go through `to_int`
