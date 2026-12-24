@@ -2,11 +2,12 @@
 
 use super::hive::{arg, of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
-use crate::ast::{DType, Kind, NodeId, Value};
-use crate::dialects::helpers;
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::dialects::{Dialect, helpers};
 use crate::expressions::{Name, PyScalar};
 use crate::helper::split_num_words;
 use crate::errors::SqlglotError;
+use crate::generator::{Generator, GeneratorOptions};
 use crate::parser::port::json_with_path;
 use crate::parser::query::TableArgs;
 use crate::parser::statement::SelectArgs;
@@ -985,18 +986,29 @@ fn parse_forecast(p: &mut Parser) -> Res {
                 let key = kwarg_key(p, Kind::AIForecast, value)?;
                 p.ast.set(forecast, key, value);
             }
-            None => {
-                p.raise_error("Expected key => value syntax for AI.FORECAST, got None")?;
-                break;
-            }
-            Some(_) => {
-                return Err(crate::not_ported(
-                    "parsers/bigquery.py::BigQueryParser._parse_forecast error message",
-                ));
+            value => {
+                let got = match value {
+                    Some(value) => base_sql(p, value)?,
+                    None => "None".to_owned(),
+                };
+                let message = format!("Expected key => value syntax for AI.FORECAST, got {got}");
+                p.raise_error(&message)?;
+                // Python only goes on here when errors are not raised at once
+                if value.is_none() {
+                    break;
+                }
             }
         }
     }
     Ok(Some(forecast))
+}
+
+/// `str(expression)`: the node in the base dialect.
+fn base_sql(p: &Parser, id: NodeId) -> Res<String> {
+    let mut ast = Ast::new();
+    let root = ast.copy_from(&p.ast, id);
+    let dialect = Dialect::get_or_raise("")?;
+    Generator::new(dialect, GeneratorOptions::default(), ast)?.generate(root)
 }
 
 // py: parsers/bigquery.py::BigQueryParser._parse_features_at_time
