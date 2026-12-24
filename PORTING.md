@@ -209,7 +209,8 @@ lines so that they merge.
 - `SET_OP_MODIFIERS` is applied in the order Python uses with `PYTHONHASHSEED=0`.
 - An identifier starting with a non ASCII numeric character may be quoted differently
   (`char::is_numeric` against `str.isdigit`).
-- Hex and bit literals beyond 128 bits, data type parameter bounds, and dialect settings other than
-  `version` and `normalization_strategy` raise `NotPorted`.
+- Hex and bit literals beyond 128 bits, data type parameter bounds raise `NotPorted`.
+- `annotator.expression_metadata[cls]["annotator"]` also annotates children whose type is unknown;
+  Python's rule leaves them.
 - The Python package is a slice: `transpile`, `parse_one`, a small `Expression`, and the overrides
   above. `transpile` takes only `pretty`, `identify` and `error_level`.
