@@ -10,6 +10,7 @@ use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
+    parse_index_params => parse_index_params_base() -> Res<NodeId>;
     parse_on_property => parse_on_property_base() -> Res;
     parse_definer => parse_definer_base() -> Res;
     parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
@@ -954,7 +955,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_index_params
-    pub fn parse_index_params(&mut self) -> Res<NodeId> {
+    pub fn parse_index_params_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_index_params");
         let tablespace_clause = &["USING", "INDEX", "TABLESPACE"];
         let using = match !self.peek_text_seq(tablespace_clause) && self.match_(TokenType::USING) {
@@ -1033,7 +1034,7 @@ impl Parser {
     }
 
     /// `_parse_ordered(self._parse_opclass)`: the ordering suffix of an already parsed column.
-    fn parse_ordered_of(&mut self, this: NodeId, start: isize) -> Res {
+    pub(crate) fn parse_ordered_of(&mut self, this: NodeId, start: isize) -> Res {
         let asc = self.match_(TokenType::ASC);
         let desc: Value = if self.match_(TokenType::DESC) {
             true.into()
@@ -1800,7 +1801,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_locking
-    fn parse_locking(&mut self) -> Res<NodeId> {
+    pub(crate) fn parse_locking(&mut self) -> Res<NodeId> {
         self.reach("_parse_locking");
         let kind = if self.match_(TokenType::TABLE) {
             Some("TABLE")

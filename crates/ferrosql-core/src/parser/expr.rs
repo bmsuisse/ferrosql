@@ -28,6 +28,9 @@ hooks! { expr;
     parse_type => parse_type_base(parse_interval: bool, fallback_to_identifier: bool) -> Res;
     parse_interval => parse_interval_base(require_interval: bool, parse_function_unit: bool) -> Res;
     parse_interval_span => parse_interval_span_base(this: NodeId, parse_function_unit: bool) -> Res;
+    parse_is => parse_is_base(this: Option<NodeId>) -> Res;
+    parse_is_rhs => parse_is_rhs_base(distinct: bool) -> Res;
+    parse_factor_operand => parse_factor_operand_base() -> Res;
     parse_operator_entry => parse_operator_entry_base(this: Option<NodeId>) -> Res;
 }
 
@@ -533,7 +536,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_is
-    pub fn parse_is(&mut self, this: Option<NodeId>) -> Res {
+    pub fn parse_is_base(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_is");
         let index = self.index - 1;
         let negate = self.match_(TokenType::NOT);
@@ -593,7 +596,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_is_rhs
-    fn parse_is_rhs(&mut self, distinct: bool) -> Res {
+    pub(crate) fn parse_is_rhs_base(&mut self, distinct: bool) -> Res {
         self.reach("_parse_is_rhs");
         if distinct {
             return match self.flags.is_predicate_precedence {
@@ -949,7 +952,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._normalize_collate
-    fn normalize_collate(&mut self, collate: NodeId) -> Res<()> {
+    pub(crate) fn normalize_collate(&mut self, collate: NodeId) -> Res<()> {
         let Some(column) = self.ast.child(collate, "expression") else {
             return Ok(());
         };
@@ -970,7 +973,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_factor_operand
-    fn parse_factor_operand(&mut self) -> Res {
+    pub(crate) fn parse_factor_operand_base(&mut self) -> Res {
         self.reach("_parse_factor_operand");
         match self.flags.exponent.is_empty() {
             true => self.parse_unary(),

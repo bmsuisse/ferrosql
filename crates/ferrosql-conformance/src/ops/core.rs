@@ -45,15 +45,15 @@ pub fn run(case: &Case) -> Outcome {
     }
 }
 
-struct Options {
-    parser: ParserOptions,
-    generator: GeneratorOptions,
-    into: Option<Kind>,
+pub(super) struct Options {
+    pub(super) parser: ParserOptions,
+    pub(super) generator: GeneratorOptions,
+    pub(super) into: Option<Kind>,
 }
 
 impl Options {
     /// `None` for an option this runner does not know.
-    fn of(opts: &Value) -> Option<Self> {
+    pub(super) fn of(opts: &Value) -> Option<Self> {
         let mut parser = ParserOptions::default();
         let mut generator = GeneratorOptions::default();
         let mut into = None;
@@ -76,6 +76,12 @@ impl Options {
                 }
                 "unsupported_level" => generator.unsupported_level = level(value)?,
                 "error_level" => parser.error_level = level(value)?,
+                "comments" => generator.comments = value.as_bool()?,
+                "normalize" => generator.normalize = value.as_bool()?,
+                "leading_comma" => generator.leading_comma = value.as_bool()?,
+                "max_text_width" => generator.max_text_width = value.as_u64()?.try_into().ok()?,
+                "pad" => generator.pad = value.as_u64()?.try_into().ok()?,
+                "indent" => generator.indent = value.as_u64()?.try_into().ok()?,
                 "max_nodes" => parser.max_nodes = value.as_i64()?,
                 "into" => into = Some(Kind::from_name(value.as_str()?)?),
                 // the recorded `read` and `write` say the rest
@@ -137,7 +143,7 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
     Ok(Value::Object(got))
 }
 
-fn parse_into(
+pub(super) fn parse_into(
     dialect: &Dialect,
     kind: Kind,
     sql: &str,
@@ -153,7 +159,7 @@ fn parse_into(
 }
 
 /// `common.py::error_dict`. `None` for an error sqlglot would not raise.
-fn error_dict(error: &SqlglotError) -> Option<Value> {
+pub(super) fn error_dict(error: &SqlglotError) -> Option<Value> {
     let message = error.to_string();
     Some(match error {
         SqlglotError::Parse(parse) => json!({

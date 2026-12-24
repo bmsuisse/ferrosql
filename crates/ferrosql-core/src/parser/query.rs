@@ -3,6 +3,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res};
 use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::NormalizationStrategy;
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
@@ -12,6 +13,8 @@ use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
 
 hooks! { query;
+    parse_hint_function_call => parse_hint_function_call_base() -> Res;
+    parse_connect_with_prior => parse_connect_with_prior_base() -> Res;
     parse_value => parse_value_base(values: bool) -> Res;
     parse_lateral => parse_lateral_base() -> Res;
     parse_partition => parse_partition_base() -> Res;
@@ -123,14 +126,123 @@ impl Parser {
 
         if self.flags.supports_implicit_unnest
             && let Some(node) = this
-            && let Some(_) = self.ast.child(node, "from_")
-            && self.ast.get(node, "joins").truthy()
+            && self.ast.child(node, "from_").is_some()
         {
-            return Err(not_ported(
-                "parser.py::Parser._implicit_unnests_to_explicit",
-            ));
+            self.implicit_unnests_to_explicit(node)?;
         }
         Ok(this)
+    }
+
+    // py: parser.py::Parser._implicit_unnests_to_explicit
+    fn implicit_unnests_to_explicit(&mut self, this: NodeId) -> Res<()> {
+        self.reach("_implicit_unnests_to_explicit");
+        let joins: Vec<NodeId> = self
+            .ast
+            .get(this, "joins")
+            .items()
+            .iter()
+            .filter_map(Value::as_node)
+            .collect();
+        let implicit = |p: &Self, join: NodeId| {
+            p.ast
+                .child(join, "this")
+                .filter(|&table| p.ast.is(table, Kind::Table) && !p.ast.get(join, "on").truthy())
+        };
+        let mut candidates = false;
+        for &join in &joins {
+            if let Some(table) = implicit(self, join) {
+                candidates |= self.ast.parts(table)?.len() > 1;
+            }
+        }
+        if !candidates {
+            return Ok(());
+        }
+
+        let source = self
+            .ast
+            .child(this, "from_")
+            .and_then(|from| self.ast.child(from, "this"));
+        let Some(source) = source else {
+            return Ok(());
+        };
+        let mut refs = vec![self.normalized_ref(source, source, false)];
+        for join in joins {
+            let Some(table) = self.ast.child(join, "this") else {
+                continue;
+            };
+            let reference = self.normalized_ref(table, table, true);
+            if implicit(self, join).is_some() {
+                let parts = self.ast.parts(table)?;
+                if let [first, _, ..] = parts[..]
+                    && refs.contains(&self.normalized_name(first, table, true))
+                {
+                    let column = self.ast.table_to_column(table, true)?;
+                    let unnest = self
+                        .ast
+                        .create(Kind::Unnest, [("expressions", vec![column].into())]);
+                    // `to_column` wraps an aliased column: its alias moves to the `Unnest`
+                    if let Some(alias) = self.ast.child(table, "alias")
+                        && self.ast.is(alias, Kind::TableAlias)
+                        && let Some(inner) = self.ast.child(column, "this")
+                    {
+                        self.ast.replace(column, inner);
+                        let name = self.ast.child(alias, "this").map(Name::Node);
+                        self.ast
+                            .alias_(unnest, None, name.as_slice().into(), None, false)?;
+                    }
+                    self.ast.replace(table, unnest);
+                }
+            }
+            refs.push(reference);
+        }
+        Ok(())
+    }
+
+    /// `_norm(table.copy()).alias_or_name`, where `parent` is the table itself.
+    fn normalized_ref(&self, node: NodeId, parent: NodeId, maybe_column: bool) -> String {
+        let alias = self.ast.child(node, "alias");
+        let identifier = match alias {
+            Some(alias) => self.ast.child(alias, "this"),
+            None => self.ast.child(node, "this"),
+        };
+        match identifier {
+            // An alias sits below `TableAlias`, which is not a table
+            Some(identifier) if alias.is_some() => {
+                self.normalized_name(identifier, identifier, maybe_column)
+            }
+            Some(identifier) => self.normalized_name(identifier, parent, maybe_column),
+            None => self.ast.alias_or_name(node).to_owned(),
+        }
+    }
+
+    /// The name `normalize_identifiers` would give an identifier under `parent`.
+    // py: dialects/dialect.py::Dialect.normalize_identifier
+    fn normalized_name(&self, identifier: NodeId, parent: NodeId, maybe_column: bool) -> String {
+        let name = self.ast.name(identifier);
+        if !self.ast.is(identifier, Kind::Identifier) {
+            return name.to_owned();
+        }
+        let strategy = self.dialect.normalization_strategy;
+        let unchanged = match strategy {
+            NormalizationStrategy::CaseSensitive => true,
+            NormalizationStrategy::CaseInsensitiveExceptTables => {
+                let meta = |id: NodeId, key: &str| self.ast[id].meta.get(key).truthy();
+                (self.ast.is(parent, Kind::Table)
+                    && self.ast.get(parent, "db").truthy()
+                    && (meta(parent, "quoted_table") || !maybe_column))
+                    || meta(identifier, "is_table")
+            }
+            NormalizationStrategy::CaseInsensitive => false,
+            _ => self.ast.get(identifier, "quoted").truthy(),
+        };
+        let ascii = self.dialect.ascii_only_normalization;
+        match (unchanged, strategy, ascii) {
+            (true, ..) => name.to_owned(),
+            (false, NormalizationStrategy::Uppercase, true) => name.to_ascii_uppercase(),
+            (false, NormalizationStrategy::Uppercase, false) => name.to_uppercase(),
+            (false, _, true) => name.to_ascii_lowercase(),
+            (false, _, false) => name.to_lowercase(),
+        }
     }
 
     /// `QUERY_MODIFIER_PARSERS[token_type](self)`: the argument name and its value.
@@ -198,7 +310,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_hint_function_call
-    fn parse_hint_function_call(&mut self) -> Res {
+    pub(crate) fn parse_hint_function_call_base(&mut self) -> Res {
         self.reach("_parse_hint_function_call");
         self.parse_function_default()
     }
@@ -2030,7 +2142,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_connect_with_prior
-    fn parse_connect_with_prior(&mut self) -> Res {
+    pub(crate) fn parse_connect_with_prior_base(&mut self) -> Res {
         self.reach("_parse_connect_with_prior");
         let previous = std::mem::replace(&mut self.prior_is_function, true);
         let connect = self.parse_disjunction();

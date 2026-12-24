@@ -66,7 +66,7 @@ pub(crate) fn tree(ast: &Ast, root: NodeId) -> String {
 }
 
 /// Reads payloads; `null` and `[]` are none.
-pub(crate) fn payloads(ast: &mut Ast, input: &Value) -> Result<Vec<Payload>, SerdeError> {
+pub(super) fn payloads(ast: &mut Ast, input: &Value) -> Result<Vec<Payload>, SerdeError> {
     let items = input.as_array().map_or(&[][..], Vec::as_slice);
     items.iter().map(|item| payload(ast, item)).collect()
 }
