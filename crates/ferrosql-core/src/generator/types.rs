@@ -133,14 +133,17 @@ impl Generator {
                 true => self.ast.child(node, "this"),
                 false => Some(node),
             };
-            let Some(value) = value.filter(|&value| {
-                self.ast.is(value, Kind::Literal) && !self.ast.is_string(value)
-            }) else {
+            let Some(value) = value
+                .filter(|&value| self.ast.is(value, Kind::Literal) && !self.ast.is_string(value))
+            else {
                 continue;
             };
             let name = self.ast.name(value).to_owned();
             // a float tells which side of a small bound any number literal is on
-            if name.parse::<f64>().is_ok_and(|number| number > bound as f64) {
+            if name
+                .parse::<f64>()
+                .is_ok_and(|number| number > bound as f64)
+            {
                 let dialect = self.dialect.data.class_name;
                 self.unsupported(&format!(
                     "{} parameter {name} exceeds {dialect}'s maximum of {bound}; capping",

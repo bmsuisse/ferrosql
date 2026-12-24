@@ -362,12 +362,15 @@ impl Generator {
         ];
         self.ast.is_type(this, &[DType::ARRAY])
             || containers.contains(&self.ast[this].kind)
-            || self.ast.is_type(this, &[DType::VARIANT, DType::STRUCT]) && !self.is_parsed_json(this)
+            || self.ast.is_type(this, &[DType::VARIANT, DType::STRUCT])
+                && !self.is_parsed_json(this)
     }
 
     // py: expressions/builders.py::_is_parsed_json
     fn is_parsed_json(&self, mut this: NodeId) -> bool {
-        while self.ast.is_any(this, &[Kind::Bracket, Kind::Dot, Kind::Paren])
+        while self
+            .ast
+            .is_any(this, &[Kind::Bracket, Kind::Dot, Kind::Paren])
             && let Some(inner) = self.ast.child(this, "this")
         {
             this = inner;
@@ -376,11 +379,7 @@ impl Generator {
     }
 
     /// Whether a subscript written without `OFFSET` moves.
-    fn shifts_index(
-        &mut self,
-        this: Option<NodeId>,
-        index: NodeId,
-    ) -> Result<bool, SqlglotError> {
+    fn shifts_index(&mut self, this: Option<NodeId>, index: NodeId) -> Result<bool, SqlglotError> {
         let Some(this) = this else {
             return Ok(false);
         };

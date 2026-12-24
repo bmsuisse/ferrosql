@@ -522,7 +522,6 @@ impl Parser {
         self.data_type_from_str(&name, true)
     }
 
-
     // py: expressions/datatypes.py::DataType.from_str
     pub(crate) fn data_type_from_str(&mut self, dtype: &str, udt: bool) -> Res<NodeId> {
         if dtype.to_uppercase() == "UNKNOWN" {
