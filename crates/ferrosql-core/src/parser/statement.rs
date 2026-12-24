@@ -392,7 +392,7 @@ impl Parser {
                 )
                 .map(Some);
         } else if self.match_(TokenType::DESCRIBE) {
-            return Err(crate::not_ported("parser.py::Parser._parse_describe"));
+            return self.parse_describe().map(Some);
         } else {
             None
         };

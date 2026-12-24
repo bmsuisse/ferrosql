@@ -128,6 +128,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::WithOperator => with_operator,
         Kind::JSONObject | Kind::JSONObjectAgg => Generator::jsonobject_sql,
         Kind::VarMap => var_map,
+        Kind::AnalyzeColumns => Generator::this_sql,
+        Kind::AnalyzeWith => Generator::analyzewith_entry,
+        Kind::UsingData => Generator::usingdata_entry,
         _ => {
             return super::ddl::transform(kind)
                 .or_else(|| super::properties::transform(kind))
@@ -382,6 +385,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         _ => {
             return super::ddl::method(kind)
                 .or_else(|| super::dml::method(kind))
+                .or_else(|| super::commands::method(kind))
                 .or_else(|| super::properties::method(kind))
                 .or_else(|| from_table(kind));
         }
