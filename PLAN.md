@@ -11,9 +11,7 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 Goal: 100% parity with the pinned sqlglot through PyO3, and 100% test coverage.
 - Rust first: a Rust program can do everything sqlglot does with the crate alone, no Python. Every feature
   is public Rust API; PyO3 and the Python layer only bind it.
-- The project is renamed to `sqlox` (2026-12-24). Rename crates, Python package, README, logo (branch
-  docs/logo) in one step after the port branches are merged. The project later moves to a new repository,
-  so do not rename the current GitHub repository.
+- The name stays `ferrosql` (2026-12-24): no rename of crates, packages or README.
 - ferrosql-engine is frozen (2026-12-24): no new fixes; all work goes into the port. It is deleted at stage 3.
 - sqlparser (datafusion-sqlparser-rs) stays, behind a cargo feature, as fallback for what the port cannot
   parse yet. Parity always comes from the port's own parser.
@@ -154,9 +152,9 @@ No sqlglot tests, polyglot build or python2rust translation were run. Polyglot's
 Agreed from two reviews. Restructure in one step, after the open port branches are merged.
 
 ```text
-crates/sqlox/              the library, pure Rust, one module per sqlglot file (from ferrosql-core)
-crates/sqlox-python/       PyO3 and the thin Python package (from ferrosql-python)
-crates/sqlox-parity/       scores parity with sqlglot, not published (from ferrosql-conformance)
+crates/ferrosql/           the library, pure Rust, one module per sqlglot file (from ferrosql-core)
+crates/ferrosql-python/    PyO3 and the thin Python package (from ferrosql-python)
+crates/ferrosql-parity/    scores parity with sqlglot, not published (from ferrosql-conformance)
 parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/)  assets/
 ```
 
@@ -166,8 +164,7 @@ parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/
   1. Merge the open port branches.
   2. Move `ferrosql-core-python/tests/test_core.py` and its coverage script to the real package, then
      delete `ferrosql-core-python`.
-  3. Rename crates, packages, README and logo to `sqlox` together: `sqlox`, `sqlox-python`,
-     `sqlox-parity`, and `conformance/` to `parity/`.
+  3. Rename `ferrosql-core` to `ferrosql` once the old facade is gone, and `conformance/` to `parity/`.
   4. Move `PORTING.md` and `handoff/` under `docs/`; group `tools/gen_*.py` under `tools/codegen/`.
   5. At parity, delete `ferrosql-engine`, the `ferrosql` facade and the sqlparser fallback, and keep
      one ratchet file.
