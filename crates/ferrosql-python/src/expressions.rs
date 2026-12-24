@@ -1,0 +1,1039 @@
+//! `ferrosql.expressions`: the nodes of `ferrosql-core` as Python objects, one per node.
+//!
+//! No Python code runs while a tree is locked: values are converted before and after
+//! [`Handle::with`].
+
+use std::any::Any;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::CString;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use ferrosql_core::ast::{Ast, DTYPES, Handle, Host, Kind, NodeId, Session, Subclass, Value};
+use ferrosql_core::helper;
+use pyo3::exceptions::{PyAssertionError, PyRecursionError, PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{
+    PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
+};
+
+/// The Python classes and objects of nodes. Never locked while Python code runs.
+#[derive(Default)]
+struct Registry {
+    /// By address of the type object. The registry keeps the types alive.
+    classes: HashMap<usize, (Kind, Option<&'static Subclass>)>,
+    kinds: HashMap<Kind, Py<PyType>>,
+    /// Indexed by `Subclass::id`.
+    subclasses: Vec<Py<PyType>>,
+    objects: HashMap<Handle, Py<PyWeakrefReference>>,
+    /// Arg keys that `Args` borrows for ever.
+    keys: HashSet<&'static str>,
+}
+
+fn registry() -> MutexGuard<'static, Registry> {
+    static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+    let registry = REGISTRY.get_or_init(Mutex::default);
+    registry.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `ferrosql.expressions.DType`'s members, in `DTYPES` order.
+static DTYPE_MEMBERS: PyOnceLock<Vec<Py<PyAny>>> = PyOnceLock::new();
+/// What `_lookup` returns for a list arg, which Python reads through a live view.
+static LIST: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+fn intern(key: &str) -> &'static str {
+    let mut registry = registry();
+    if let Some(found) = registry.keys.get(key) {
+        return found;
+    }
+    let key: &'static str = String::leak(key.to_owned());
+    registry.keys.insert(key);
+    key
+}
+
+/// The kind of a class, registering a user's subclass under its first known base.
+fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass>)> {
+    let address = |cls: &Bound<'_, PyAny>| cls.as_ptr() as usize;
+    if let Some(found) = registry().classes.get(&address(cls)) {
+        return Ok(*found);
+    }
+    let name = cls.name()?.to_string();
+    let key: String = cls.getattr("key")?.extract()?;
+    for base in cls.mro() {
+        let Some((kind, _)) = registry().classes.get(&address(&base)).copied() else {
+            continue;
+        };
+        let mut registry = registry();
+        let id = registry.subclasses.len() as u32;
+        let subclass: &'static Subclass = Box::leak(Box::new(Subclass { id, name, key }));
+        registry.subclasses.push(cls.clone().unbind());
+        let entry = (kind, Some(subclass));
+        registry.classes.insert(address(cls), entry);
+        return Ok(entry);
+    }
+    Err(PyRuntimeError::new_err(format!(
+        "{name} is not an expression class"
+    )))
+}
+
+/// The one Python object of a node.
+#[pyclass(frozen, subclass, weakref, module = "ferrosql.expressions")]
+struct Node(OnceLock<Handle>);
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.get() {
+            let entry = registry().objects.remove(handle);
+            drop(entry);
+        }
+    }
+}
+
+fn remember(node: &Bound<'_, Node>, handle: Handle) -> PyResult<()> {
+    let weak = PyWeakrefReference::new(node)?.unbind();
+    let old = registry().objects.insert(handle, weak);
+    drop(old);
+    Ok(())
+}
+
+/// The node of an object; `__init__` or the first use makes an empty one.
+fn handle(node: &Bound<'_, Node>) -> PyResult<Handle> {
+    if let Some(handle) = node.get().0.get() {
+        return Ok(handle.clone());
+    }
+    let (kind, subclass) = class_of(&node.get_type())?;
+    let mut ast = Ast::new();
+    let id = ast.push(kind);
+    ast[id].subclass = subclass;
+    let handle = node.get().0.get_or_init(|| Handle::new(ast, id)).clone();
+    remember(node, handle.clone())?;
+    Ok(handle)
+}
+
+/// The object of a node: the live one, else a new instance of its class.
+fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
+    let weak = registry()
+        .objects
+        .get(handle)
+        .map(|weak| weak.clone_ref(py));
+    if let Some(found) = weak.and_then(|weak| weak.bind(py).upgrade()) {
+        return Ok(found.cast_into()?);
+    }
+    let (kind, subclass) = handle.with(&[], |tree, id, _| {
+        (tree.ast[id].kind, tree.ast[id].subclass)
+    });
+    let cls = {
+        let registry = registry();
+        let cls = match subclass {
+            Some(subclass) => registry.subclasses.get(subclass.id as usize),
+            None => registry.kinds.get(&kind),
+        };
+        cls.map(|cls| cls.clone_ref(py))
+    };
+    let cls = cls.ok_or_else(|| PyRuntimeError::new_err("unregistered expression class"))?;
+    let node = py.get_type::<Node>().call_method1("__new__", (cls,))?;
+    let node: Bound<'py, Node> = node.cast_into()?;
+    node.get().0.get_or_init(|| handle.clone());
+    remember(&node, handle.clone())?;
+    Ok(node)
+}
+
+fn wrap_all<'py>(py: Python<'py>, handles: &[Handle]) -> PyResult<Vec<Bound<'py, Node>>> {
+    handles.iter().map(|handle| wrap(py, handle)).collect()
+}
+
+/// A Python value on its way into a tree: nodes are still handles.
+enum Input {
+    Value(Value),
+    Node(usize),
+    List(Vec<Input>),
+}
+
+impl Input {
+    /// `ids` are the ids of the collected handles, in the arena the value goes into.
+    fn resolve(self, ids: &[NodeId]) -> Value {
+        match self {
+            Input::Value(value) => value,
+            Input::Node(at) => Value::Node(ids[at]),
+            Input::List(items) => {
+                Value::List(items.into_iter().map(|item| item.resolve(ids)).collect())
+            }
+        }
+    }
+}
+
+/// Converts exactly the types that sqlglot tells apart; anything else is kept as it is.
+/// Lists in `meta` are not converted: they must stay the caller's objects.
+fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> PyResult<Input> {
+    let py = value.py();
+    let scalar = |value| Ok(Input::Value(value));
+    if value.is_none() {
+        return scalar(Value::None);
+    }
+    if let Ok(node) = value.cast::<Node>() {
+        handles.push(handle(node)?);
+        return Ok(Input::Node(handles.len() - 1));
+    }
+    if value.is_exact_instance_of::<PyBool>() {
+        return scalar(Value::Bool(value.extract()?));
+    }
+    if value.is_exact_instance_of::<PyInt>() {
+        return scalar(match value.extract() {
+            Ok(number) => Value::Int(number),
+            Err(_) => Value::BigInt(value.str()?.to_string()),
+        });
+    }
+    if value.is_exact_instance_of::<PyString>()
+        && let Ok(text) = value.extract::<String>()
+    {
+        return scalar(Value::Str(text));
+    }
+    if let Some(members) = DTYPE_MEMBERS.get(py)
+        && let Some(at) = members.iter().position(|member| value.is(member))
+    {
+        return scalar(Value::DType(DTYPES[at].0));
+    }
+    // A live view of a list passes `isinstance` but not `cast_exact`
+    if space == Space::Args
+        && (value.is_exact_instance_of::<PyList>()
+            || value.getattr("__class__")?.is(py.get_type::<PyList>()))
+    {
+        let items = value.try_iter()?;
+        let items: PyResult<_> = items.map(|item| input(&item?, space, handles)).collect();
+        return Ok(Input::List(items?));
+    }
+    scalar(Value::Host(Arc::new(Host {
+        hash: value.hash().map_or(0, |hash| hash as u64),
+        text: value.str()?.to_string(),
+        truthy: value.is_truthy()?,
+        object: Box::new(value.clone().unbind()),
+    })))
+}
+
+/// A value on its way out of a tree.
+enum Output {
+    Value(Value),
+    Node(Handle),
+    List(Vec<Output>),
+}
+
+fn output(tree: &mut Session, value: &Value) -> Output {
+    match value {
+        Value::Node(id) => Output::Node(tree.handle(*id)),
+        Value::List(values) => Output::List(values.iter().map(|v| output(tree, v)).collect()),
+        value => Output::Value(value.clone()),
+    }
+}
+
+fn host_object(host: &Host) -> Option<&Py<PyAny>> {
+    let object: &dyn Any = &*host.object;
+    object.downcast_ref()
+}
+
+fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        Output::Node(handle) => wrap(py, &handle)?.into_any(),
+        Output::List(values) => {
+            let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
+            PyList::new(py, values?)?.into_any()
+        }
+        Output::Value(value) => match value {
+            Value::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
+            Value::Int(value) => value.into_pyobject(py)?.into_any(),
+            Value::Str(value) => value.into_pyobject(py)?.into_any(),
+            Value::BigInt(digits) => py.get_type::<PyInt>().call1((digits,))?,
+            Value::DType(value) => DTYPE_MEMBERS
+                .get(py)
+                .and_then(|members| members.get(value as usize))
+                .map_or_else(|| py.None(), |member| member.clone_ref(py))
+                .into_bound(py),
+            Value::Host(host) => host_object(&host)
+                .map_or_else(|| py.None(), |object| object.clone_ref(py))
+                .into_bound(py),
+            Value::None | Value::Node(_) | Value::List(_) => py.None().into_bound(py),
+        },
+    })
+}
+
+/// Which dict of a node: `args` or `meta`.
+#[derive(Clone, Copy, PartialEq)]
+enum Space {
+    Args,
+    Meta,
+}
+
+impl<'py> FromPyObject<'_, 'py> for Space {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        match value.extract::<&str>()? {
+            "args" => Ok(Space::Args),
+            "meta" => Ok(Space::Meta),
+            space => Err(PyValueError::new_err(format!("unknown space {space}"))),
+        }
+    }
+}
+
+impl Space {
+    fn get<'a>(self, ast: &'a Ast, id: NodeId, key: &str) -> Option<&'a Value> {
+        let node = &ast[id];
+        match self {
+            Space::Args => node.args.contains_key(key).then(|| node.args.get(key)),
+            Space::Meta => node.meta.contains_key(key).then(|| node.meta.get(key)),
+        }
+    }
+}
+
+/// Reads one node of the object's tree.
+fn read<R>(node: &Bound<'_, Node>, fun: impl FnOnce(&Ast, NodeId) -> R) -> PyResult<R> {
+    Ok(handle(node)?.with(&[], |tree, id, _| fun(tree.ast, id)))
+}
+
+/// The objects of the nodes that `fun` picks.
+fn related<'py>(
+    node: &Bound<'py, Node>,
+    fun: impl FnOnce(&Ast, NodeId) -> Vec<NodeId>,
+) -> PyResult<Vec<Bound<'py, Node>>> {
+    let found = handle(node)?.with(&[], |tree, id, _| {
+        let ids = fun(tree.ast, id);
+        ids.into_iter()
+            .map(|id| tree.handle(id))
+            .collect::<Vec<_>>()
+    });
+    wrap_all(node.py(), &found)
+}
+
+fn one<'py>(
+    node: &Bound<'py, Node>,
+    fun: impl FnOnce(&Ast, NodeId) -> Option<NodeId>,
+) -> PyResult<Option<Bound<'py, Node>>> {
+    Ok(related(node, |ast, id| fun(ast, id).into_iter().collect())?.pop())
+}
+
+fn parent<'py>(node: &Bound<'py, Node>) -> PyResult<Option<Bound<'py, Node>>> {
+    one(node, |ast, id| ast[id].parent)
+}
+
+/// Runs `fun` on the node with `value` moved into its arena.
+fn write(
+    node: &Bound<'_, Node>,
+    value: &Bound<'_, PyAny>,
+    space: Space,
+    fun: impl FnOnce(&mut Ast, NodeId, Value),
+) -> PyResult<()> {
+    let mut handles = Vec::new();
+    let value = input(value, space, &mut handles)?;
+    handle(node)?.with(&handles, |tree, id, ids| {
+        fun(tree.ast, id, value.resolve(ids))
+    });
+    Ok(())
+}
+
+/// `Ast::repr` recurses, so a deeper tree would overflow the stack and end the process.
+const MAX_REPR_DEPTH: usize = 4000;
+
+fn is_deeper(ast: &Ast, id: NodeId, limit: usize) -> bool {
+    let mut level = vec![id];
+    for _ in 0..limit {
+        level = level
+            .iter()
+            .flat_map(|id| ast.iter_expressions(*id))
+            .collect();
+        if level.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+#[pymethods]
+impl Node {
+    #[new]
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
+        Self(OnceLock::new())
+    }
+
+    #[staticmethod]
+    fn _register(cls: &Bound<'_, PyType>, name: &str) -> PyResult<()> {
+        let kind = Kind::from_name(name)
+            .ok_or_else(|| PyRuntimeError::new_err(format!("unknown expression class {name}")))?;
+        let mut registry = registry();
+        registry.classes.insert(cls.as_ptr() as usize, (kind, None));
+        registry.kinds.insert(kind, cls.clone().unbind());
+        registry
+            .keys
+            .extend(kind.info().arg_types.iter().map(|(key, _)| *key));
+        Ok(())
+    }
+
+    // py: expressions/core.py::Expression.__init__
+    fn _init(slf: &Bound<'_, Self>, args: &Bound<'_, PyDict>) -> PyResult<()> {
+        let mut handles = Vec::new();
+        let mut found = Vec::new();
+        for (key, value) in args {
+            let key = intern(key.extract()?);
+            found.push((key, input(&value, Space::Args, &mut handles)?));
+        }
+        handle(slf)?.with(&handles, |tree, id, ids| {
+            let args = found
+                .into_iter()
+                .map(|(key, value)| (key, value.resolve(ids)));
+            tree.ast.init(id, args);
+        });
+        Ok(())
+    }
+
+    fn _keys(slf: &Bound<'_, Self>, space: Space) -> PyResult<Vec<String>> {
+        read(slf, |ast, id| {
+            let owned = |(key, _): (&str, &Value)| key.to_owned();
+            match space {
+                Space::Args => ast[id].args.iter().map(owned).collect(),
+                Space::Meta => ast[id].meta.iter().map(owned).collect(),
+            }
+        })
+    }
+
+    /// `(found, value)`; a list arg reads as the `_LIST` marker.
+    fn _lookup<'py>(
+        slf: &Bound<'py, Self>,
+        space: Space,
+        key: &str,
+    ) -> PyResult<(bool, Bound<'py, PyAny>)> {
+        let py = slf.py();
+        let found = handle(slf)?.with(&[], |tree, id, _| {
+            let value = space.get(tree.ast, id, key)?;
+            // A list is not copied out: Python views it live
+            let value = (!matches!(value, Value::List(_))).then(|| value.clone());
+            Some(value.map(|value| output(tree, &value)))
+        });
+        Ok(match found {
+            None => (false, py.None().into_bound(py)),
+            Some(Some(value)) => (true, object(py, value)?),
+            Some(None) => {
+                let marker = LIST.get(py).map(|marker| marker.clone_ref(py));
+                (true, marker.unwrap_or_else(|| py.None()).into_bound(py))
+            }
+        })
+    }
+
+    /// `node.args[key] = value`: no parent links, no hash invalidation.
+    fn _put(
+        slf: &Bound<'_, Self>,
+        space: Space,
+        key: &str,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let arg = (space == Space::Args).then(|| intern(key));
+        write(slf, value, space, |ast, id, value| match arg {
+            Some(key) => ast[id].args.insert(key, value),
+            None => ast[id].meta.insert(Cow::Owned(key.to_owned()), value),
+        })
+    }
+
+    fn _del(slf: &Bound<'_, Self>, space: Space, key: &str) -> PyResult<bool> {
+        handle(slf)?.with(&[], |tree, id, _| {
+            let found = space.get(tree.ast, id, key).is_some();
+            match space {
+                Space::Args => tree.ast[id].args.remove(key),
+                Space::Meta => tree.ast[id].meta.remove(key),
+            };
+            Ok(found)
+        })
+    }
+
+    /// The items of the list arg `key`, or of the comments when `key` is None.
+    fn _read<'py>(slf: &Bound<'py, Self>, key: Option<&str>) -> PyResult<Bound<'py, PyList>> {
+        let py = slf.py();
+        let Some(key) = key else {
+            let comments = read(slf, |ast, id| ast[id].comments.clone())?;
+            return PyList::new(py, comments);
+        };
+        let items = handle(slf)?.with(&[], |tree, id, _| {
+            let items = tree.ast.get(id, key).items().to_vec();
+            items
+                .iter()
+                .map(|item| output(tree, item))
+                .collect::<Vec<_>>()
+        });
+        let items: PyResult<Vec<_>> = items.into_iter().map(|item| object(py, item)).collect();
+        PyList::new(py, items?)
+    }
+
+    fn _len(slf: &Bound<'_, Self>, key: Option<&str>) -> PyResult<usize> {
+        read(slf, |ast, id| match key {
+            Some(key) => ast.get(id, key).items().len(),
+            None => ast[id].comments.len(),
+        })
+    }
+
+    fn _item<'py>(
+        slf: &Bound<'py, Self>,
+        key: Option<&str>,
+        index: isize,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let Some(key) = key else {
+            return Self::_read(slf, None)?.as_any().get_item(index);
+        };
+        let item = handle(slf)?.with(&[], |tree, id, _| {
+            let items = tree.ast.get(id, key).items();
+            let at = if index < 0 {
+                index.checked_add_unsigned(items.len())?
+            } else {
+                index
+            };
+            let item = items.get(usize::try_from(at).ok()?)?.clone();
+            Some(output(tree, &item))
+        });
+        match item {
+            Some(item) => object(slf.py(), item),
+            None => Err(pyo3::exceptions::PyIndexError::new_err(
+                "list index out of range",
+            )),
+        }
+    }
+
+    /// Stores a mutated list (or the comments) as Python's in-place mutation leaves it.
+    fn _write(slf: &Bound<'_, Self>, key: Option<&str>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let Some(key) = key else {
+            let comments: Option<Vec<String>> = value.extract()?;
+            return handle(slf)?.with(&[], |tree, id, _| {
+                tree.ast[id].empty_comments = comments.is_some();
+                tree.ast[id].comments = comments.unwrap_or_default();
+                Ok(())
+            });
+        };
+        Self::_put(slf, Space::Args, key, value)
+    }
+
+    fn _has_comments(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        read(slf, |ast, id| {
+            ast[id].empty_comments || !ast[id].comments.is_empty()
+        })
+    }
+
+    /// Sets (`Some`) or reads whether `_meta` is a dict, possibly empty.
+    #[pyo3(signature = (value=None))]
+    fn _has_meta(slf: &Bound<'_, Self>, value: Option<bool>) -> PyResult<bool> {
+        handle(slf)?.with(&[], |tree, id, _| {
+            let node = &mut tree.ast[id];
+            node.empty_meta = value.unwrap_or(node.empty_meta);
+            Ok(node.empty_meta || node.meta.iter().next().is_some())
+        })
+    }
+
+    #[getter]
+    fn get_parent<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, Node>>> {
+        parent(slf)
+    }
+
+    #[setter]
+    fn set_parent(slf: &Bound<'_, Self>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        write(slf, value, Space::Meta, |ast, id, value| {
+            ast[id].parent = value.as_node()
+        })
+    }
+
+    #[getter]
+    fn get_arg_key(slf: &Bound<'_, Self>) -> PyResult<Option<&'static str>> {
+        read(slf, |ast, id| ast[id].arg_key)
+    }
+
+    #[setter]
+    fn set_arg_key(slf: &Bound<'_, Self>, value: Option<&str>) -> PyResult<()> {
+        let value = value.map(intern);
+        handle(slf)?.with(&[], |tree, id, _| tree.ast[id].arg_key = value);
+        Ok(())
+    }
+
+    #[getter]
+    fn get_index(slf: &Bound<'_, Self>) -> PyResult<Option<usize>> {
+        read(slf, |ast, id| ast[id].index)
+    }
+
+    #[setter]
+    fn set_index(slf: &Bound<'_, Self>, value: Option<usize>) -> PyResult<()> {
+        handle(slf)?.with(&[], |tree, id, _| tree.ast[id].index = value);
+        Ok(())
+    }
+
+    #[getter(_type)]
+    fn dtype<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, Node>>> {
+        one(slf, |ast, id| ast[id].dtype)
+    }
+
+    #[setter(_type)]
+    fn set_dtype(slf: &Bound<'_, Self>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        write(slf, value, Space::Meta, |ast, id, value| {
+            ast[id].dtype = value.as_node()
+        })
+    }
+
+    #[getter]
+    fn _hash(slf: &Bound<'_, Self>) -> PyResult<Option<isize>> {
+        read(slf, |ast, id| ast.cached_hash(id).map(|hash| hash as isize))
+    }
+
+    // py: expressions/core.py::Expression.__hash__
+    fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
+        read(slf, |ast, id| ast.hash(id) as isize)
+    }
+
+    // py: expressions/core.py::Expression.__eq__
+    fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        if slf.is(other) {
+            return Ok(true);
+        }
+        match other.cast::<Node>() {
+            // Hashed one after the other: comparing must not merge the trees
+            Ok(node) if slf.get_type().is(other.get_type()) => {
+                Ok(Self::__hash__(slf)? == Self::__hash__(node)?)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn __ne__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(!Self::__eq__(slf, other)?)
+    }
+
+    // py: expressions/core.py::Expression.__repr__
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        let sys = slf.py().import("sys")?;
+        let limit: usize = sys.call_method0("getrecursionlimit")?.extract()?;
+        let limit = limit.min(MAX_REPR_DEPTH);
+        let text = read(slf, |ast, id| {
+            (!is_deeper(ast, id, limit)).then(|| ast.repr(id))
+        })?;
+        text.ok_or_else(|| PyRecursionError::new_err("maximum recursion depth exceeded"))
+    }
+
+    fn text(slf: &Bound<'_, Self>, key: &str) -> PyResult<String> {
+        read(slf, |ast, id| ast.text(id, key).to_owned())
+    }
+
+    #[getter]
+    fn name(slf: &Bound<'_, Self>) -> PyResult<String> {
+        read(slf, |ast, id| ast.name(id).to_owned())
+    }
+
+    #[getter]
+    fn alias(slf: &Bound<'_, Self>) -> PyResult<String> {
+        read(slf, |ast, id| ast.alias(id).to_owned())
+    }
+
+    #[getter]
+    fn alias_or_name(slf: &Bound<'_, Self>) -> PyResult<String> {
+        read(slf, |ast, id| ast.alias_or_name(id).to_owned())
+    }
+
+    #[getter]
+    fn output_name(slf: &Bound<'_, Self>) -> PyResult<String> {
+        read(slf, |ast, id| ast.output_name(id).to_owned())
+    }
+
+    #[getter]
+    fn alias_column_names(slf: &Bound<'_, Self>) -> PyResult<Vec<String>> {
+        read(slf, |ast, id| {
+            ast.alias_column_names(id)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
+    }
+
+    #[getter]
+    fn is_star(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        read(slf, |ast, id| ast.is_star(id))
+    }
+
+    #[getter]
+    fn is_string(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        read(slf, |ast, id| ast.is_string(id))
+    }
+
+    #[getter]
+    fn is_number(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        read(slf, |ast, id| ast.is_number(id))
+    }
+
+    #[getter]
+    fn is_int(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        read(slf, |ast, id| ast.is_int(id))
+    }
+
+    fn is_leaf(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        read(slf, |ast, id| ast.is_leaf(id))
+    }
+
+    #[getter]
+    fn depth(slf: &Bound<'_, Self>) -> PyResult<usize> {
+        read(slf, |ast, id| ast.depth(id))
+    }
+
+    fn root<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, Node>>> {
+        one(slf, |ast, id| Some(ast.root(id)))
+    }
+
+    // py: expressions/core.py::Expression.find_ancestor
+    #[pyo3(signature = (*expression_types))]
+    fn find_ancestor<'py>(
+        slf: &Bound<'py, Self>,
+        expression_types: &Bound<'py, PyTuple>,
+    ) -> PyResult<Option<Bound<'py, Node>>> {
+        let mut ancestor = parent(slf)?;
+        while let Some(node) = &ancestor {
+            if node.is_instance(expression_types)? {
+                break;
+            }
+            ancestor = parent(node)?;
+        }
+        Ok(ancestor)
+    }
+
+    #[getter]
+    fn parent_select<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, Node>>> {
+        one(slf, |ast, id| ast.parent_select(id))
+    }
+
+    #[getter]
+    fn same_parent(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        Ok(parent(slf)?.is_some_and(|parent| parent.get_type().is(slf.get_type())))
+    }
+
+    // py: expressions/core.py::Expression.unnest
+    // py: expressions/query.py::Subquery.unnest
+    fn unnest<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let kind = |node: &Bound<'_, Node>| read(node, |ast, id| (ast[id].kind, ast[id].subclass));
+        let is_subquery = kind(slf)?.0.is_subclass(Kind::Subquery);
+        let mut found = slf.clone().into_any();
+        while let Ok(node) = found.cast::<Node>() {
+            let (kind, subclass) = kind(node)?;
+            // `isinstance(x, Subquery)`, but `type(x) is Paren`
+            let is_wrapper = match is_subquery {
+                true => kind.is_subclass(Kind::Subquery),
+                false => kind == Kind::Paren && subclass.is_none(),
+            };
+            if !is_wrapper {
+                break;
+            }
+            found = node.getattr("this")?;
+        }
+        Ok(found)
+    }
+
+    // py: expressions/core.py::Expression.unalias
+    fn unalias<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        match read(slf, |ast, id| ast.is(id, Kind::Alias))? {
+            true => slf.getattr("this"),
+            false => Ok(slf.clone().into_any()),
+        }
+    }
+
+    // py: expressions/core.py::Expression.unnest_operands
+    fn unnest_operands<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        let children = related(slf, |ast, id| ast.iter_expressions(id).collect())?;
+        let found: PyResult<Vec<_>> = children.iter().map(Node::unnest).collect();
+        PyTuple::new(slf.py(), found?)
+    }
+
+    // py: expressions/core.py::Expression.walk
+    #[pyo3(signature = (bfs=true, prune=None))]
+    fn walk(slf: &Bound<'_, Self>, bfs: bool, prune: Option<Py<PyAny>>) -> Walker {
+        Walker::new(slf, bfs, Filter::Prune(prune))
+    }
+
+    #[pyo3(signature = (prune=None))]
+    fn bfs(slf: &Bound<'_, Self>, prune: Option<Py<PyAny>>) -> Walker {
+        Walker::new(slf, true, Filter::Prune(prune))
+    }
+
+    #[pyo3(signature = (prune=None))]
+    fn dfs(slf: &Bound<'_, Self>, prune: Option<Py<PyAny>>) -> Walker {
+        Walker::new(slf, false, Filter::Prune(prune))
+    }
+
+    // py: expressions/core.py::Expression.find_all
+    #[pyo3(signature = (*expression_types, bfs=true))]
+    fn find_all(slf: &Bound<'_, Self>, expression_types: &Bound<'_, PyTuple>, bfs: bool) -> Walker {
+        let types = expression_types.clone().unbind();
+        Walker::new(slf, bfs, Filter::Types(types))
+    }
+
+    // py: expressions/core.py::Expression.find
+    #[pyo3(signature = (*expression_types, bfs=true))]
+    fn find<'py>(
+        slf: &Bound<'py, Self>,
+        expression_types: &Bound<'py, PyTuple>,
+        bfs: bool,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        Self::find_all(slf, expression_types, bfs).__next__(slf.py())
+    }
+
+    // py: expressions/core.py::Expression.flatten
+    #[pyo3(signature = (unnest=true))]
+    fn flatten(slf: &Bound<'_, Self>, unnest: bool) -> Walker {
+        let class = slf.get_type().unbind();
+        Walker::new(slf, false, Filter::Flatten { class, unnest })
+    }
+
+    // py: expressions/core.py::Expression.__deepcopy__
+    fn copy<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, Node>> {
+        let py = slf.py();
+        let (copy, meta) = handle(slf)?.with(&[], |tree, id, _| {
+            let root = tree.ast.copy(id);
+            let mut meta = Vec::new();
+            let nodes: Vec<_> = tree.ast.dfs(root).collect();
+            for node in nodes {
+                let found: Vec<_> = tree.ast[node]
+                    .meta
+                    .iter()
+                    .filter_map(|(key, value)| match value {
+                        Value::Host(host) => Some((key.to_owned(), Arc::clone(host))),
+                        _ => None,
+                    })
+                    .collect();
+                for (key, host) in found {
+                    meta.push((tree.handle(node), key, host));
+                }
+            }
+            (tree.handle(root), meta)
+        });
+        if !meta.is_empty() {
+            let deepcopy = py.import("copy")?.getattr("deepcopy")?;
+            for (node, key, host) in meta {
+                let Some(value) = host_object(&host) else {
+                    continue;
+                };
+                let value = deepcopy.call1((value,))?;
+                Self::_put(&wrap(py, &node)?, Space::Meta, &key, &value)?;
+            }
+        }
+        wrap(py, &copy)
+    }
+
+    // py: expressions/core.py::Expression.set
+    fn _set(
+        slf: &Bound<'_, Self>,
+        arg_key: &str,
+        value: &Bound<'_, PyAny>,
+        index: Option<isize>,
+        overwrite: bool,
+    ) -> PyResult<()> {
+        let key = intern(arg_key);
+        write(slf, value, Space::Args, |ast, id, value| match index {
+            Some(index) => ast.set_at(id, key, value, index, overwrite),
+            None => ast.set(id, key, value),
+        })
+    }
+
+    // py: expressions/core.py::Expression.append
+    fn append(slf: &Bound<'_, Self>, arg_key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let key = intern(arg_key);
+        write(slf, value, Space::Args, |ast, id, value| {
+            ast.append(id, key, value)
+        })
+    }
+
+    // py: expressions/core.py::Expression.replace
+    fn replace<'py>(
+        slf: &Bound<'py, Self>,
+        expression: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        write(slf, &expression, Space::Args, |ast, id, value| {
+            ast.replace(id, value);
+        })?;
+        Ok(expression)
+    }
+
+    // py: expressions/core.py::Expression.pop
+    fn pop<'a, 'py>(slf: &'a Bound<'py, Self>) -> PyResult<&'a Bound<'py, Self>> {
+        handle(slf)?.with(&[], |tree, id, _| tree.ast.pop(id));
+        Ok(slf)
+    }
+
+    // py: expressions/core.py::Expression.add_comments
+    #[pyo3(signature = (comments=None, prepend=false))]
+    fn add_comments(
+        slf: &Bound<'_, Self>,
+        comments: Option<Vec<String>>,
+        prepend: bool,
+    ) -> PyResult<()> {
+        handle(slf)?.with(&[], |tree, id, _| {
+            tree.ast[id].empty_comments = true;
+            tree.ast
+                .add_comments(id, &comments.unwrap_or_default(), prepend);
+        });
+        Ok(())
+    }
+
+    // py: expressions/core.py::Expression.pop_comments
+    fn pop_comments(slf: &Bound<'_, Self>) -> PyResult<Vec<String>> {
+        handle(slf)?.with(&[], |tree, id, _| {
+            tree.ast[id].empty_comments = false;
+            Ok(tree.ast.pop_comments(id))
+        })
+    }
+
+    // py: expressions/core.py::Expression.transform
+    #[pyo3(signature = (fun, *args, copy=true, **kwargs))]
+    fn transform<'py>(
+        slf: &Bound<'py, Self>,
+        fun: &Bound<'py, PyAny>,
+        args: &Bound<'py, PyTuple>,
+        copy: bool,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let start = if copy { Self::copy(slf)? } else { slf.clone() };
+        let mut root: Option<Bound<'py, PyAny>> = None;
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            let parent = parent(&node)?;
+            let (arg_key, index) = read(&node, |ast, id| (ast[id].arg_key, ast[id].index))?;
+            let mut call = vec![node.clone().into_any()];
+            call.extend(args);
+            let new = fun.call(PyTuple::new(py, call)?, kwargs)?;
+            let is_same = new.is(&node);
+            match (&root, parent, arg_key) {
+                (Some(found), Some(parent), Some(key)) if found.is_truthy()? && !is_same => {
+                    let index = index.map(|index| index as isize);
+                    parent.call_method1("set", (key, &new, index))?;
+                }
+                (Some(found), ..) if found.is_truthy()? => {}
+                _ => root = Some(new),
+            }
+            if is_same {
+                let mut children = related(&node, |ast, id| ast.iter_expressions(id).collect())?;
+                children.reverse();
+                stack.append(&mut children);
+            }
+        }
+        root.filter(|root| root.is_truthy().unwrap_or(false))
+            .ok_or_else(|| PyAssertionError::new_err(""))
+    }
+}
+
+/// What a [`Walker`] yields and where it stops.
+enum Filter {
+    Prune(Option<Py<PyAny>>),
+    Types(Py<PyTuple>),
+    Flatten { class: Py<PyType>, unnest: bool },
+}
+
+/// sqlglot's `bfs` and `dfs` generators: a node's children are read when the next one is asked for.
+#[pyclass(module = "ferrosql.expressions")]
+struct Walker {
+    pending: VecDeque<Py<Node>>,
+    last: Option<Py<Node>>,
+    bfs: bool,
+    filter: Filter,
+}
+
+impl Walker {
+    fn new(root: &Bound<'_, Node>, bfs: bool, filter: Filter) -> Self {
+        Self {
+            pending: VecDeque::from([root.clone().unbind()]),
+            last: None,
+            bfs,
+            filter,
+        }
+    }
+}
+
+#[pymethods]
+impl Walker {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    // py: expressions/core.py::Expression.bfs
+    // py: expressions/core.py::Expression.dfs
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        loop {
+            if let Some(last) = self.last.take() {
+                let last = last.into_bound(py);
+                let is_pruned = match &self.filter {
+                    Filter::Prune(Some(prune)) => prune.bind(py).call1((&last,))?.is_truthy()?,
+                    Filter::Flatten { class, .. } => {
+                        parent(&last)?.is_some() && !last.get_type().is(class)
+                    }
+                    _ => false,
+                };
+                if !is_pruned {
+                    let mut children =
+                        related(&last, |ast, id| ast.iter_expressions(id).collect())?;
+                    if !self.bfs {
+                        children.reverse();
+                    }
+                    self.pending.extend(children.into_iter().map(Bound::unbind));
+                }
+            }
+            let next = if self.bfs {
+                self.pending.pop_front()
+            } else {
+                self.pending.pop_back()
+            };
+            let Some(node) = next else {
+                return Ok(None);
+            };
+            let node = node.into_bound(py);
+            self.last = Some(node.clone().unbind());
+            match &self.filter {
+                Filter::Prune(_) => return Ok(Some(node.into_any())),
+                Filter::Types(types) if node.is_instance(types.bind(py))? => {
+                    return Ok(Some(node.into_any()));
+                }
+                Filter::Flatten { class, unnest } if !node.get_type().is(class) => {
+                    let is_subquery = node.getattr("is_subquery")?.is_truthy()?;
+                    return match *unnest && !is_subquery {
+                        true => Node::unnest(&node).map(Some),
+                        false => Ok(Some(node.into_any())),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[pyfunction]
+fn _camel_to_snake_case(name: &str) -> String {
+    helper::camel_to_snake_case(name)
+}
+
+/// Adds `ferrosql.expressions` to the module.
+pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = parent.py();
+    let module = PyModule::new(py, "ferrosql.expressions")?;
+    module.add_class::<Node>()?;
+    module.add_function(wrap_pyfunction!(_camel_to_snake_case, &module)?)?;
+
+    let marker = py.import("builtins")?.getattr("object")?.call0()?;
+    module.add("_LIST", &marker)?;
+    // A second initialisation keeps the first marker
+    let _ = LIST.set(py, marker.unbind());
+    let dtypes: Vec<_> = DTYPES
+        .iter()
+        .map(|(_, name, value)| (*name, *value))
+        .collect();
+    module.add("_DTYPES", dtypes)?;
+    let modules = py.import("sys")?.getattr("modules")?;
+    let unittest = modules.contains("unittest")? || modules.contains("pytest")?;
+    module.add("UNITTEST", unittest)?;
+
+    let code = concat!(
+        include_str!("expressions.py"),
+        include_str!("expressions_classes.py")
+    );
+    py.run(&CString::new(code)?, Some(&module.dict()), None)?;
+
+    let members = module.getattr("DType")?.try_iter()?;
+    let members = members
+        .map(|member| member.map(Bound::unbind))
+        .collect::<PyResult<_>>()?;
+    let _ = DTYPE_MEMBERS.set(py, members);
+    modules.set_item("ferrosql.expressions", &module)?;
+    parent.add("expressions", module)
+}

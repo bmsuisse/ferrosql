@@ -12,9 +12,11 @@ mod kinds;
 mod repr;
 mod walk;
 
+use std::any::Any;
 use std::borrow::{Borrow, Cow};
 use std::cell::Cell;
 use std::ops::{Index, IndexMut};
+use std::sync::Arc;
 
 pub use handle::{Handle, Session};
 pub use kinds::{
@@ -39,6 +41,33 @@ pub enum Value {
     DType(DType),
     Node(NodeId),
     List(Vec<Value>),
+    /// Any other object a host language put in the tree.
+    Host(Arc<Host>),
+}
+
+/// A value only the host language understands, with what the tree needs to know about it,
+/// read when it was stored so that no host code runs inside an arena.
+#[derive(Debug)]
+pub struct Host {
+    pub object: Box<dyn Any + Send + Sync>,
+    pub hash: u64,
+    /// `str(value)`.
+    pub text: String,
+    pub truthy: bool,
+}
+
+impl PartialEq for Host {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+/// A class that a host language derived from a [`Kind`]'s class.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Subclass {
+    pub id: u32,
+    pub name: String,
+    pub key: String,
 }
 
 static NONE: Value = Value::None;
@@ -57,6 +86,7 @@ impl Value {
             Value::Str(value) => !value.is_empty(),
             Value::BigInt(_) | Value::DType(_) | Value::Node(_) => true,
             Value::List(values) => !values.is_empty(),
+            Value::Host(host) => host.truthy,
         }
     }
 
@@ -219,6 +249,11 @@ pub struct Node {
     pub arg_key: Option<&'static str>,
     pub index: Option<usize>,
     pub comments: Vec<String>,
+    /// `comments` is `[]` rather than `None`; only meaningful while it is empty.
+    pub empty_comments: bool,
+    /// `_meta` is `{}` rather than `None`; only meaningful while `meta` is empty.
+    pub empty_meta: bool,
+    pub subclass: Option<&'static Subclass>,
     /// `_type`: the inferred DataType, a detached node. Read it through [`Ast::type_of`].
     pub dtype: Option<NodeId>,
     pub meta: Meta,

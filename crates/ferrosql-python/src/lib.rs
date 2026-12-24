@@ -1,5 +1,6 @@
 //! Python module `ferrosql`. The goal is sqlglot's API; today it offers parsing and printing SQL.
 
+mod expressions;
 mod ported;
 
 use std::panic::catch_unwind;
@@ -173,6 +174,7 @@ mod ferrosql {
 
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        super::expressions::install(m)?;
         m.add("TokenType", super::ported::token_types(m.py())?)
     }
 

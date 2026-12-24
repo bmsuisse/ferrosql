@@ -17,7 +17,7 @@ impl Ast {
     }
 
     /// `kind()`: a detached node without args.
-    fn push(&mut self, kind: Kind) -> NodeId {
+    pub fn push(&mut self, kind: Kind) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {
             kind,
@@ -26,6 +26,9 @@ impl Ast {
             arg_key: None,
             index: None,
             comments: Vec::new(),
+            empty_comments: false,
+            empty_meta: false,
+            subclass: None,
             dtype: None,
             meta: Meta::default(),
             hash: Cell::new(None),
@@ -34,13 +37,20 @@ impl Ast {
     }
 
     /// `kind(**args)`, including the unit normalisation of `TimeUnit` and `DateTrunc`.
-    // py: expressions/core.py::Expression.__init__
     pub fn create(
         &mut self,
         kind: Kind,
         args: impl IntoIterator<Item = (&'static str, Value)>,
     ) -> NodeId {
         let id = self.push(kind);
+        self.init(id, args);
+        id
+    }
+
+    /// `Expression.__init__` of a node that was just made: stores `args` and links the children.
+    // py: expressions/core.py::Expression.__init__
+    pub fn init(&mut self, id: NodeId, args: impl IntoIterator<Item = (&'static str, Value)>) {
+        let kind = self[id].kind;
         for (key, value) in args {
             self[id].args.insert(key, value);
         }
@@ -57,7 +67,6 @@ impl Ast {
         if kind.is_subclass(Kind::TimeUnit) {
             self.init_time_unit(id);
         }
-        id
     }
 
     // py: expressions/core.py::TimeUnit.__init__
@@ -409,11 +418,13 @@ impl Ast {
     /// Deep copy into the same arena; the result is detached.
     // py: expressions/core.py::Expression.__deepcopy__
     pub fn copy(&mut self, id: NodeId) -> NodeId {
-        let root = self.push(self[id].kind);
-        let mut stack = vec![(id, root)];
+        let mut stack = Vec::new();
+        let root = self.copy_later(id, &mut stack);
 
         while let Some((node, copy)) = stack.pop() {
             self[copy].comments = self[node].comments.clone();
+            self[copy].empty_comments = self[node].empty_comments;
+            self[copy].empty_meta = self[node].empty_meta;
             self[copy].dtype = self[node]
                 .dtype
                 .map(|dtype| self.copy_later(dtype, &mut stack));
@@ -452,6 +463,7 @@ impl Ast {
 
     fn copy_later(&mut self, id: NodeId, stack: &mut Vec<(NodeId, NodeId)>) -> NodeId {
         let copy = self.push(self[id].kind);
+        self[copy].subclass = self[id].subclass;
         stack.push((id, copy));
         copy
     }
@@ -486,6 +498,11 @@ impl Ast {
     // py: expressions/core.py::Expression.pop_comments
     pub fn pop_comments(&mut self, id: NodeId) -> Vec<String> {
         std::mem::take(&mut self[id].comments)
+    }
+
+    /// `self._hash`.
+    pub fn cached_hash(&self, id: NodeId) -> Option<u64> {
+        self[id].hash.get()
     }
 
     /// Clears the cached hash of the node and of its hashed ancestors.
@@ -727,7 +744,8 @@ impl Ast {
     /// `self == other`: same class and same structural hash.
     // py: expressions/core.py::Expression.__eq__
     pub fn eq(&self, id: NodeId, other: NodeId) -> bool {
-        id == other || (self[id].kind == self[other].kind && self.hash(id) == self.hash(other))
+        let class = |id: NodeId| (self[id].kind, self[id].subclass);
+        id == other || (class(id) == class(other) && self.hash(id) == self.hash(other))
     }
 
     /// Structural hash. It equates what Python's equates, but the numbers differ, since Python
@@ -754,7 +772,8 @@ impl Ast {
     /// Hash of one node whose children are already hashed.
     fn hash_node(&self, id: NodeId) -> u64 {
         let info = self[id].kind.info();
-        let mut hash = hash_str(info.key);
+        let key = self[id].subclass.map_or(info.key, |class| &class.key);
+        let mut hash = hash_str(key);
         let mut args: Vec<_> = self[id].args.iter().collect();
         args.sort_unstable_by_key(|(key, _)| *key);
 
@@ -795,6 +814,7 @@ impl Ast {
             Value::Str(value) | Value::BigInt(value) => hash_str(value),
             Value::DType(value) => hash_str(value.name()),
             Value::Node(id) => self[*id].hash.get().unwrap_or_default(),
+            Value::Host(host) => host.hash,
             // Python raises TypeError for a list inside a list
             Value::List(values) => {
                 let hashes: Vec<_> = values.iter().map(|value| self.hash_value(value)).collect();
