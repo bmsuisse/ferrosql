@@ -2,6 +2,9 @@
 //! Positions are character indexes. Python's `_char` and `_peek` are `Option<char>`, where
 //! `None` is Python's empty string.
 
+use std::borrow::Borrow;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::errors::TokenError;
@@ -14,7 +17,35 @@ pub fn tokenize(sql: &str, config: &TokenizerConfig) -> Result<Vec<Token>, Token
     TokenizerCore::_init_core(config).tokenize(sql)
 }
 
+/// Runs `fun` with this thread's tokenizer for `key`, built from `config` the first time: Python
+/// derives a tokenizer's tables once, per class.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::tokenizer_core::cached;
+///
+/// let config = Dialect::get_or_raise("").unwrap().tokenizer_config().unwrap();
+/// let count = cached("", || config, |core| core.tokenize("SELECT 1").unwrap().len());
+/// assert_eq!(count, 2);
+/// ```
+pub fn cached<C: Borrow<TokenizerConfig>, R>(
+    key: &str,
+    config: impl FnOnce() -> C,
+    fun: impl FnOnce(&mut TokenizerCore) -> R,
+) -> R {
+    thread_local! {
+        static CORES: RefCell<HashMap<String, TokenizerCore>> = RefCell::default();
+    }
+    // Taken out while it runs, so that `fun` may ask for another one
+    let found = CORES.with_borrow_mut(|cores| cores.remove(key));
+    let mut core = found.unwrap_or_else(|| TokenizerCore::_init_core(config().borrow()));
+    let result = fun(&mut core);
+    CORES.with_borrow_mut(|cores| cores.insert(key.to_owned(), core));
+    result
+}
+
 // py: sqlglot.tokenizer_core::TokenizerCore
+#[derive(Clone)]
 pub struct TokenizerCore {
     single_tokens: BTreeMap<char, TokenType>,
     keywords: BTreeMap<String, TokenType>,

@@ -8,8 +8,6 @@ pub mod helpers;
 use crate::generator::{Generator, GeneratorOptions};
 use crate::overrides::Overrides;
 use std::borrow::Borrow;
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -20,7 +18,7 @@ use crate::athena::athena_tokenize;
 use crate::dialect_tokenizers::tokenizer_config;
 use crate::errors::SqlglotError as Error;
 use crate::parser::{Parser, ParserOptions};
-use crate::tokenizer_core::TokenizerCore;
+use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType, TokenizerConfig};
 
 /// What a class's table holds for one key.
@@ -260,20 +258,15 @@ impl Dialect {
     // py: dialects/dialect.py::Dialect.tokenize
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
         let config = self.tokenizer_config()?;
-        // Python derives a tokenizer's tables once, per class; here once per dialect and thread.
-        thread_local! {
-            static CORES: RefCell<HashMap<&'static str, TokenizerCore>> = RefCell::default();
-        }
-        let tokens = CORES.with_borrow_mut(|cores| {
-            let core = cores
-                .entry(self.data.name)
-                .or_insert_with(|| TokenizerCore::_init_core(config));
-            if self.data.name == "athena" {
-                athena_tokenize(core, sql)
-            } else {
-                core.tokenize(sql)
-            }
-        });
+        let athena = self.data.name == "athena";
+        let tokens = cached(
+            self.data.name,
+            || config,
+            |core| match athena {
+                true => athena_tokenize(core, sql),
+                false => core.tokenize(sql),
+            },
+        );
         Ok(tokens?)
     }
 

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use ferrosql_core::time;
-use ferrosql_core::tokenizer_core::TokenizerCore;
+use ferrosql_core::tokenizer_core::{TokenizerCore, cached};
 use ferrosql_core::tokens;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -113,7 +113,8 @@ impl Tokenizer {
         let dialect = resolve(dialect)?;
         let config = dialect.tokenizer_config();
         let config = config.map_err(|error| Python::attach(|py| to_py(py, &error)))?;
-        Ok(Self(TokenizerCore::_init_core(config)))
+        let name = dialect.data.name;
+        Ok(Self(cached(name, || config, |core| core.clone())))
     }
 
     fn tokenize(&mut self, py: Python<'_>, sql: &str) -> PyResult<Vec<Token>> {
