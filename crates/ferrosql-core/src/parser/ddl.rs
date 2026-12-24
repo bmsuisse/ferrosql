@@ -11,6 +11,7 @@ use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
     parse_create => parse_create_base() -> Res;
+    parse_ddl_select => parse_ddl_select_base() -> Res;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
     parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
     parse_unique => parse_unique_base() -> Res<NodeId>;
@@ -902,7 +903,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_ddl_select
-    pub fn parse_ddl_select(&mut self) -> Res {
+    pub fn parse_ddl_select_base(&mut self) -> Res {
         self.reach("_parse_ddl_select");
         let select = self.parse_select(SelectArgs {
             nested: true,

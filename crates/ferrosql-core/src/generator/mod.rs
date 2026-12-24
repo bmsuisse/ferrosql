@@ -123,12 +123,18 @@ pub struct Generator {
 
 impl Generator {
     // py: generator.py::Generator.__init__
-    pub fn new(
+    pub fn new(dialect: Dialect, options: GeneratorOptions, ast: Ast) -> Result<Self, SqlglotError> {
+        let class = dialect.data.generator;
+        Self::with_class(dialect, class, options, ast)
+    }
+
+    /// A generator whose class is not its dialect's, as Athena builds them.
+    pub(crate) fn with_class(
         dialect: Dialect,
+        class: GeneratorClass,
         mut options: GeneratorOptions,
         ast: Ast,
     ) -> Result<Self, SqlglotError> {
-        let class = dialect.data.generator;
         if options.normalize_functions.is_none() {
             options.normalize_functions =
                 Some(dialect.normalize_functions.unwrap_or("").to_owned());
@@ -166,6 +172,9 @@ impl Generator {
     // py: generator.py::Generator.generate
     pub fn generate(&mut self, root: NodeId) -> Sql {
         self.reach("generate");
+        if self.class == GeneratorClass::Athena {
+            return crate::generators::athena::generate(self, root);
+        }
         let sql = self.generate_unchecked(root);
         self.unported.finish("Generator", sql)
     }

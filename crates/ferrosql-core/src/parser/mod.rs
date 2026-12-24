@@ -147,6 +147,11 @@ impl Parser {
     // py: parser.py::Parser.__init__
     pub fn new(dialect: Dialect, options: ParserOptions) -> Res<Self> {
         let class = dialect.data.parser;
+        Self::with_class(dialect, class, options)
+    }
+
+    /// A parser whose class is not its dialect's, as Athena builds them.
+    pub(crate) fn with_class(dialect: Dialect, class: ParserClass, options: ParserOptions) -> Res<Self> {
         let mut hooks = ParserHooks::BASE;
         for class in class.lineage() {
             (crate::parsers::port(*class).hooks)(&mut hooks);
