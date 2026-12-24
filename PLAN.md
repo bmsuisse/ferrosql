@@ -8,7 +8,11 @@ Written by an Opus planning agent on 2026-12-23. Counts come from reading files,
 - Pin: sqlglot `e43ff35` (just after v30.41.0).
 
 ## Current direction: port sqlglot (2026-12-24, replaces everything below where it differs)
-Goal: 100% parity with sqlglot e43ff35. Translate function by function onto the tree in `ferrosql-core`;
+Goal: 100% parity with sqlglot e43ff35 through PyO3, and 100% test coverage.
+- Parity: the Python package is a drop-in for sqlglot. Its whole public API, its own tests unchanged, and
+  user subclasses of Dialect, Parser and Generator, which Rust calls back into.
+- Coverage: all of sqlglot's tests run, and every ported line is executed by a test (measured with
+  `cargo llvm-cov`; not set up yet). Lines sqlglot's tests miss get tests with values from real sqlglot. Translate function by function onto the tree in `ferrosql-core`;
 generate tables and flags from the live Python classes. `ferrosql-engine` (from polyglot) stays in use
 until the port scores higher, then goes, together with the `sqlparser` fallback.
 
@@ -18,7 +22,7 @@ until the port scores higher, then goes, together with the `sqlparser` fallback.
 | 1 | Whole base parser and printer | Generic-dialect cases pass; random inputs match Python |
 | 2 | Dialects: postgres, tsql, databricks, duckdb (with their parents), then the rest | Their cases pass |
 | 3 | Switch `ferrosql` and the Python package to the port; delete the old engine | Port beats 28,144 and loses nothing that matters |
-| 4 | Python API on the real tree: node classes, `.args`, builders | sqlglot's parser, dialect and expression tests pass |
+| 4 | Full PyO3 API: node classes, `.args`, builders, Python subclasses | sqlglot's parser, dialect and expression tests pass |
 | 5 | Optimizer, type annotation, schema, lineage, diff, serialization | Their cases pass |
 | 6 | Executor and leftovers | Every remaining failure is listed with its reason |
 
