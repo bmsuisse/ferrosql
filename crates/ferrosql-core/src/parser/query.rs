@@ -728,8 +728,7 @@ impl Parser {
         // Joins are appended as they are parsed, so each one sees the previous ones
         while let Some(join) = self.parse_join(false, false, alias_tokens)? {
             this = self.append_table_join(this, join);
-            if self.flags.match_recognize_applies_to_joins && self.peek(TokenType::MATCH_RECOGNIZE)
-            {
+            if self.flags.match_recognize_applies_to_joins {
                 this = self.match_recognize_joins(this, join)?;
             }
         }
