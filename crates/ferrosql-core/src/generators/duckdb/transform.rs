@@ -417,13 +417,10 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
         Some("6") => return g.func("MAKE_TIMESTAMP", &[timestamp.into()]),
         None | Some("0") => {}
         Some(_) => {
+            // `exp.func("POW", 10, scale)` builds a `Pow`
             let ten = g.ast.number("10");
-            let pow = helpers::anonymous(&mut g.ast, "POW", vec![ten].into());
-            if let Some(scale) = scale {
-                let ten = g.ast.number("10");
-                g.ast
-                    .set(pow, "expressions", vec![ten, scale]);
-            }
+            let parts = [("this", ten.into()), ("expression", scale.into())];
+            let pow = g.ast.create(Kind::Pow, parts);
             let parts = [("this", timestamp.into()), ("expression", pow.into())];
             timestamp = g.ast.create(Kind::Div, parts);
         }

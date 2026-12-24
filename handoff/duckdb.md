@@ -25,3 +25,8 @@
 ## Known differences from sqlglot
 - `Install.from_` is generated with `self.sql`; sqlglot formats the node object into the string.
 - `is_int` accepts ASCII digits only (crate helper).
+
+## Found, outside this area
+- `generator/jsonpath.rs::jsonpath_sql` ignores a class's JSON path `TRANSFORMS`. Snowflake maps
+  `JSONPathRoot` to `''`, so `duckdb -> snowflake` of `x -> 'a'` prints `GET_PATH(x, '$.a')` where
+  sqlglot prints `GET_PATH(x, 'a')` (two `test_duckdb` cases).
