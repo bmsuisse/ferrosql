@@ -6,7 +6,7 @@
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, TEMPORAL_TYPES, maybe_parse, nodes};
-use crate::dialects::{Entry, GeneratorClass};
+use crate::dialects::{Dialect, Entry, GeneratorClass};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, JoinOptions, Name};
 use crate::generator::{Generator, Sql, SqlFn};
@@ -14,6 +14,8 @@ use crate::helper::{find_new_name, name_sequence};
 use crate::optimizer::normalize::{MAX_DISTANCE, normalize, normalized};
 use crate::optimizer::scope::traverse_scope;
 pub use crate::optimizer::scope::{find_all_in_scope, find_in_scope, source_names, walk_in_scope};
+use crate::parser::ParserOptions;
+use std::collections::VecDeque;
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
 
@@ -447,7 +449,16 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
                 let this = ast.identifier(&name, Some(quoted));
                 ast.create(Kind::Column, [("this", this.into())])
             }
-            None => maybe_parse(ast, &name)?,
+            // `exp.select` parses a string `into=Expr`, which words a parse error differently
+            None => {
+                let base = Dialect::get_or_raise("")?;
+                let (other, roots) =
+                    base.parse_into(Kind::Expr, &name, ParserOptions::default())?;
+                match roots.first().copied().flatten() {
+                    Some(root) => ast.copy_from(&other, root),
+                    None => maybe_parse(ast, &name)?,
+                }
+            }
         });
     }
     let outer = select(ast, &outer_selects)?;
@@ -1257,8 +1268,9 @@ pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
 /// Converts numeric values and boolean casts in conditions into explicit comparisons.
 // py: transforms.py::ensure_bools
 pub fn ensure_bools(ast: &mut Ast, expression: NodeId) -> Res {
-    let walked: Vec<_> = ast.walk(expression, true).collect();
-    for node in walked {
+    // breadth first over the live tree: the children are read after the node was rewritten
+    let mut queue = VecDeque::from([expression]);
+    while let Some(node) = queue.pop_front() {
         // py: optimizer/canonicalize.py::ensure_bools
         let parent_case = ast[node].parent.filter(|p| ast.is(*p, Kind::Case));
         let keys: &[&str] = match () {
@@ -1277,6 +1289,7 @@ pub fn ensure_bools(ast: &mut Ast, expression: NodeId) -> Res {
                 ensure_bool(ast, child)?;
             }
         }
+        queue.extend(ast.iter_expressions(node));
     }
     Ok(expression)
 }

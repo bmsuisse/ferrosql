@@ -365,7 +365,7 @@ fn transpile(
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
     let write = match identity {
-        // `is None`, not falsiness
+        // `write is None`, not truthiness: `""` names the base dialect
         true => write.or(read),
         false => write,
     };

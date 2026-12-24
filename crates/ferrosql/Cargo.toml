@@ -3,8 +3,7 @@ name = "ferrosql"
 version = "0.0.1"
 edition = "2024"
 license = "MIT"
-description = "SQL parser and transpiler, inspired by sqlglot"
+description = "SQL parser and transpiler, a port of sqlglot"
 
 [dependencies]
-ferrosql-engine = { path = "../ferrosql-engine" }
-sqlparser = { version = "0.64", features = ["visitor"] }
+ferrosql-core = { path = "../ferrosql-core" }

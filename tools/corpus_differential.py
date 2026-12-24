@@ -172,8 +172,9 @@ def alarm(*_):
     raise Hang
 
 
-def start(checkout, python, env):
-    global library, worker
+def start(checkout, python, env, flags):
+    global library, worker, pretty, targets
+    pretty, targets = flags
     sys.path.insert(0, checkout)
     logging.disable(logging.CRITICAL)
     import sqlglot
@@ -190,9 +191,9 @@ def clip(value, start):
 
 def compare(item):
     suite, dialect, sql, source = item
-    writes = [dialect] + [other for other in PRIORITY if other != dialect]
-    cases = [["tree", sql, dialect, dialect, False]]
-    cases += [["identity" if w == dialect else "transpile", sql, dialect, w, False] for w in writes]
+    writes = [dialect] + [other for other in targets if other != dialect]
+    cases = [] if pretty else [["tree", sql, dialect, dialect, False]]
+    cases += [["identity" if w == dialect else "transpile", sql, dialect, w, pretty] for w in writes]
     found = []
     for case in cases:
         signal.alarm(TIMEOUT)
@@ -240,6 +241,8 @@ def main():
     parser.add_argument("--sources", default="sqlfluff,sqlalchemy", help="comma separated; may be empty")
     parser.add_argument("--jsonl", type=pathlib.Path, nargs="*", default=[], help="files, or directories of them")
     parser.add_argument("--out", type=pathlib.Path, help="findings JSONL; default: beside the fetched sources")
+    parser.add_argument("--pretty", action="store_true", help="compare pretty=True output instead")
+    parser.add_argument("--targets", help=f"comma separated write dialects, or all; default: {','.join(PRIORITY)}")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--debug", action="store_true", help="debug build: overflow checks, deeper stack frames")
     args = parser.parse_args()
@@ -266,6 +269,9 @@ def main():
             return True
         except Exception:
             return False
+
+    names = [d.value for d in Dialects] if args.targets == "all" else (args.targets or ",".join(PRIORITY)).split(",")
+    flags = (args.pretty, names)
 
     skipped = collections.Counter()
     suites = {}
@@ -300,7 +306,7 @@ def main():
     by_suite = collections.defaultdict(collections.Counter)
     by_dialect = collections.defaultdict(lambda: collections.defaultdict(collections.Counter))
     context = multiprocessing.get_context("spawn")
-    with out.open("w", encoding="utf-8") as findings, context.Pool(args.jobs, start, (checkout, python, env)) as pool:
+    with out.open("w", encoding="utf-8") as findings, context.Pool(args.jobs, start, (checkout, python, env, flags)) as pool:
         for done, result in enumerate(pool.imap_unordered(compare, items, chunksize=8), 1):
             suite, dialect, sql, source, status, found = result
             by_suite[suite][status] += 1

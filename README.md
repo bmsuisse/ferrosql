@@ -5,140 +5,105 @@
   </picture>
 </p>
 
-ferrosql is a SQL parser and transpiler in Rust, with Python bindings through PyO3. It ports
-[sqlglot](https://github.com/tobymao/sqlglot), pinned at commit `e43ff35`.
+ferrosql is a SQL parser and transpiler in Rust with Python bindings, ported from
+[sqlglot](https://github.com/tobymao/sqlglot).
 
-> [!WARNING]
-> **Early work, not ready for use.** Much of sqlglot is missing, and output can differ from sqlglot.
-> Nothing is published to PyPI or crates.io.
+> [!NOTE]
+> Early work: nothing is on PyPI or crates.io yet, and the API is not stable.
 
-## Why
+## Install
 
-We love [sqlglot](https://github.com/tobymao/sqlglot). We missed a Rust version of it, so we are
-building one: we are taking sqlglot over to Rust, function by function.
-
-All credit goes to the awesome sqlglot package, by Toby Mao and its contributors. The design, the
-behaviour and the tests are theirs.
-
-## Goals
-
-These are targets, not a description of today.
-
-- **Built in Rust.** A Rust program can do everything sqlglot does with the crate alone, no Python.
-- **100% API parity with sqlglot** from Python, including sqlglot's quirks.
-- **100% test coverage**, with sqlglot's own tests as the measure.
-
-## Status (2026-12-24)
-
-| Measure | Result |
-|---|---|
-| Checks recorded from sqlglot's test suite | 29,181 of 47,817 pass |
-| sqlglot's own tests, unchanged, through the Python package | 374 of 1,917 pass |
-| Test coverage | being set up, no figure yet |
-
-The second row counts tests the way Python's `unittest` finds them. The runner in this repository counts
-`def test_` functions instead, so it prints `374/1812`.
-
-**Works in part:** transpiling and pretty printing SQL strings, tokenizing, and a few helpers such as
-`format_time` and `highlight_sql`.
-
-**Missing from Python:** the expression tree (`sqlglot.expressions`), builders, the optimizer, and
-custom dialects. `parse_one` returns an object that only prints SQL. Unsupported options raise
-`NotImplementedError`.
-
-The SQL engine is currently derived from polyglot-sql, with `sqlparser` as a fallback. A function by
-function port of sqlglot is replacing both; see [PLAN.md](PLAN.md).
-
-## Build from source
-
-You need a recent Rust toolchain (tested with 1.100).
-
-```sh
-git clone https://github.com/bmsuisse/ferrosql
-cd ferrosql
-```
-
-### Python (3.10 or later)
+You need [uv](https://docs.astral.sh/uv/), `git` and a recent Rust toolchain (tested with 1.100.1).
+Python 3.10 or later.
 
 ```sh
 uv venv
-source .venv/bin/activate
-uv pip install ./crates/ferrosql-python
+uv pip install "git+https://github.com/bmsuisse/ferrosql#subdirectory=crates/ferrosql-python"
 ```
+
+## Python
 
 ```python
 import ferrosql
 
-ferrosql.transpile("SELECT TOP 5 name FROM users", read="tsql", write="postgres")
+print(ferrosql.transpile("SELECT TOP 5 name FROM users", read="tsql", write="postgres"))
 # ['SELECT name FROM users LIMIT 5']
 
-ferrosql.parse_one("SELECT IFNULL(a, 0) FROM t", read="mysql").sql("postgres")
-# 'SELECT COALESCE(a, 0) FROM t'
-
-print(ferrosql.transpile("select a, b from t where a > 1", pretty=True)[0])
-# SELECT
-#   a,
-#   b
-# FROM t
-# WHERE
-#   a > 1
+print(ferrosql.parse_one("SELECT IFNULL(a, 0) FROM t", read="mysql").sql("postgres"))
+# SELECT COALESCE(a, 0) FROM t
 ```
 
-### Rust
+Save it as `example.py` and run `uv run --no-project example.py`.
+
+## Rust
 
 ```toml
 [dependencies]
-ferrosql = { git = "https://github.com/bmsuisse/ferrosql" }
+ferrosql-core = { git = "https://github.com/bmsuisse/ferrosql" }
 ```
 
 ```rust
-use ferrosql::transpile::{TranspileError, transpile};
+use ferrosql_core::errors::SqlglotError;
+use ferrosql_core::transpile;
 
-fn main() -> Result<(), TranspileError> {
-    let sql = transpile("SELECT TOP 5 name FROM users", "tsql", "postgres")?;
+fn main() -> Result<(), SqlglotError> {
+    let sql = transpile(
+        "SELECT TOP 5 name FROM users",
+        "tsql",
+        "postgres",
+        Default::default(),
+        Default::default(),
+    )?;
     assert_eq!(sql, ["SELECT name FROM users LIMIT 5"]);
     Ok(())
 }
 ```
 
-## Reproduce the numbers
+## Status
 
-Both need a sqlglot checkout at the pinned commit, next to this repository:
+ferrosql ports sqlglot v30.41.0 (commit `e43ff35`, see [upstream.json](upstream.json)).
+
+| Measure | Passing |
+|---|---|
+| sqlglot's own tests, unchanged, through the Python package | 1,913 of 1,917 |
+| Cases recorded from sqlglot's test suite, against `ferrosql-core` | 48,919 of 48,924 |
+
+The exceptions:
+
+- **4 tests** are about sqlglot's own build and sources: three in `test_sqlglotc` test its mypyc
+  build, and one in `test_typing` reads the source files of `sqlglot.typing`.
+- **5 cases**: in three lineage cases the graph is the same but its child nodes come in another
+  order, which in sqlglot follows Python's set order. The other two set the global
+  `sqlglot.pretty = True`, which `ferrosql-core` does not have.
+
+Some sqlglot code is not ported and raises `NotImplementedError`. A custom dialect has to be passed
+as a class (`write=My`), its name (`write="my"`) is not found.
+
+## Run the checks
+
+From a clone, with `rustfmt` and `clippy` installed:
 
 ```sh
-git clone https://github.com/tobymao/sqlglot ../sqlglot
-git -C ../sqlglot checkout e43ff35
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p ferrosql-core
+
+# Recorded cases: record them from sqlglot (not committed), then score.
+uv run --no-project --python 3.13 python tools/upstream.py record
+cargo run --release -p ferrosql-conformance --no-default-features
+
+# sqlglot's tests against the Python package.
+uv run --no-project --python 3.13 python tools/run_sqlglot_tests.py \
+  "$(uv run --no-project --python 3.13 python tools/upstream.py checkout e43ff350b195336b1890ed1785d97d165f8889cd)" \
+  --strict
 ```
 
-sqlglot's tests against the installed Python package:
+One case, `test_simplify:d105da43643c`, is only recorded on some machines. Elsewhere it is skipped
+and the total is one lower.
 
-```sh
-python -I tools/run_sqlglot_tests.py ../sqlglot
-```
+## Credits and licence
 
-Recorded checks (the case file is large and not committed, so record it first; tested with
-Python 3.13):
+ferrosql ports [sqlglot](https://github.com/tobymao/sqlglot) by Toby Mao and its contributors (MIT):
+the design, the behaviour and the tests are theirs. Their licence text is in [NOTICE](NOTICE).
 
-```sh
-uv pip install pandas duckdb numpy python-dateutil pytz typing_extensions
-mkdir -p target/record
-python tools/record/record.py ../sqlglot target/record/cases.jsonl
-cp target/record/cases.jsonl conformance/
-cargo run --release -p ferrosql-conformance
-```
-
-## Credits
-
-- [sqlglot](https://github.com/tobymao/sqlglot) by Toby Mao (MIT): the design, behaviour and tests that
-  ferrosql ports.
-- [polyglot](https://github.com/tobilg/polyglot) by TobiLG (MIT): `crates/ferrosql-engine` is derived
-  from `polyglot-sql` 0.14.11.
-- [sqlparser](https://github.com/apache/datafusion-sqlparser-rs) (Apache-2.0): the fallback parser.
-- [sql-glot-rust](https://github.com/protegrity/sql-glot-rust) (MIT): another Rust take on sqlglot,
-  used as a reference for lookup tables and single rules.
-
-See [NOTICE](NOTICE) for the licence texts of included code.
-
-## Licence
-
-ferrosql is MIT licensed, see [LICENSE](LICENSE). The notices above cover the third-party code.
+ferrosql is [MIT licensed](LICENSE).

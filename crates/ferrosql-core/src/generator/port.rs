@@ -120,7 +120,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         | Kind::JSONPathSlice
         | Kind::JSONPathSubscript
         | Kind::JSONPathUnion
-        | Kind::JSONPathWildcard => Generator::json_path_part_sql,
+        | Kind::JSONPathWildcard => Generator::json_path_dispatch,
         Kind::ConvertToCharset => convert_to_charset,
         Kind::Int64 => int64,
         Kind::UtcDate | Kind::UtcTime | Kind::UtcTimestamp => utc,
@@ -427,7 +427,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::XMLKeyValueOption => xml_key_value_option,
         Kind::Block => block,
         Kind::Detach => detach,
-        Kind::Attach => attach,
+        Kind::Attach => Generator::attach_sql,
         Kind::AttachOption => attach_option,
         Kind::ParameterizedAgg | Kind::CombinedParameterizedAgg => parameterized_agg,
         Kind::AnonymousAggFunc | Kind::CombinedAggFunc => anonymous_agg,
@@ -486,20 +486,6 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
         true => format!("BEGIN {expressions}"),
         false => expressions,
     })
-}
-
-// py: generator.py::Generator.attach_sql
-fn attach(generator: &mut Generator, id: NodeId) -> Sql {
-    let this = generator.sql_key(id, "this")?;
-    let exists = match generator.flag(id, "exists") {
-        true => " IF NOT EXISTS",
-        false => "",
-    };
-    let mut options = generator.expressions(id, Expressions::flat("expressions"))?;
-    if !options.is_empty() {
-        options = format!(" ({options})");
-    }
-    Ok(format!("ATTACH{exists} {this}{options}"))
 }
 
 // py: generator.py::Generator.attachoption_sql

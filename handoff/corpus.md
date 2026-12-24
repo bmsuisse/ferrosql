@@ -14,24 +14,35 @@ repository. A statement is counted once, under its first differing operation.
 | 14 | `IndexError`, `UnicodeDecodeError`, `AssertionError` |
 | 24 | hits its recursion limit |
 
-## Open real differences (13)
+## Branch `port/diff`
 
-| Count | Where | Difference |
-|---|---|---|
-| 2 | clickhouse to duckdb, `ceil(x, 18446744073709551614)` | the port adds `CAST(... AS INT)` |
-| 2 | duckdb to tsql, `CREATE TABLE IF NOT EXISTS a.b.c.s AS ...` | `TABLE_NAME = ''` instead of `'s'` |
-| 2 | duckdb to tsql, `json_extract(j, '$.**')` | sqlglot raises "Unsupported expression type JSONPathWildcard" |
-| 1 | clickhouse to postgres, `SELECT timestamp()` | `ValueError` instead of `ParseError: SQL cannot be None` |
-| 1 | clickhouse to postgres | a different `ParseError` |
-| 1 | clickhouse to tsql | `<> 0` missing around `NOT` in a `BIT` cast |
-| 1 | duckdb to databricks | `BIGNUM` kept instead of `BIGINT` |
-| 1 | duckdb, `UNPIVOT ... INTO NAME` with several groups | a different `ParseError` |
-| 1 | spark, `map('a' COLLATE UTF8_LCASE, 'b', 'c')` | the error message gains a position |
-| 1 | spark, `ORDER BY ALL` in a window | `Column` instead of `Var(ALL)` |
+The 13 open differences are fixed: 453 of 480,432 differ with the four priority targets, all of them in the
+"deliberately not reproduced" class. `--pretty` went from 730 real differences to 0 the same way.
+
+`--targets all` found these (fixed): `transpile(write="")` used the read dialect; LEAST/GREATEST rewritten for
+dialects with no NULL rule; nested ROW field types lost in the presto family.
+
+Still open, from `--targets all` on the postgres, spark, sqlfluff and SQLAlchemy inputs (biggest first):
+
+| Count | Difference |
+|---|---|
+| 108 | not ported: `show_sql`, `ExasolGenerator._native_dayofweek_sql` and others |
+| 103 | starrocks keeps a table-level PRIMARY KEY in place |
+| 44 | athena, dune, trino: `ELSE ;` of an empty IF branch is dropped |
+| 19 | mysql `NATURAL FULL JOIN`: another internal error than sqlglot's `TypeError` |
+| 8 | doris adds `TO_DATE` around `DATE_ADD` |
+| rest | dune `DELETE`, snowflake parentheses, sqlite `JULIANDAY` |
+
+ClickHouse and DuckDB inputs have only had a partial run with all targets.
+
+## Lineage child order
+
+The three recorded cases depend on the order of a Python set. It is identical from run to run with
+`PYTHONHASHSEED=0` (six runs of three sample queries of the same shape). Matching it needs CPython's string and tuple hashes, `Expression.__hash__`
+and set probing in `lineage.rs`; not done (`ast/core.rs` emulates the string case only).
 
 ## Not covered
 
-- `pretty=True` on the corpora, and transpilation to other dialects than the four priority ones.
 - 300 SQLAlchemy `assert_compile` calls without a literal string, one file that needs Python 3.14, 6 statements
   over 100,000 characters, non UTF-8 engine test files.
 - The SQL splitter cuts procedural `BEGIN ... END` blocks at semicolons; both parsers get the same pieces.
