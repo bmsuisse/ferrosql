@@ -147,13 +147,11 @@ impl Parser {
     // py: parser.py::Parser._parse_wrapped_select
     pub fn parse_wrapped_select_base(&mut self, table: bool) -> Res {
         self.reach("_parse_wrapped_select");
-        if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
-            return Err(crate::not_ported(
-                "parser.py::Parser._parse_simplified_pivot",
-            ));
-        }
         // Support parentheses for duckdb FROM-first syntax
-        let mut this = if table && !self.peek(TokenType::FROM) && !self.is_table_query() {
+        let mut this = if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
+            let unpivot = self.prev_type() == TokenType::UNPIVOT;
+            self.parse_simplified_pivot(Some(unpivot))?
+        } else if table && !self.peek(TokenType::FROM) && !self.is_table_query() {
             self.parse_table(TableArgs {
                 consume_pipe: true,
                 ..Default::default()

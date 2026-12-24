@@ -378,6 +378,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::EncodeProperty => Generator::encodeproperty_sql,
         Kind::TimeseriesKey => Generator::timeserieskey_sql,
         Kind::Disconnect => Generator::disconnect_sql,
+        Kind::Introducer => Generator::introducer_sql,
+        Kind::SessionParameter => Generator::sessionparameter_sql,
         Kind::DateFromUnixDate => Generator::datefromunixdate_sql,
         Kind::Space => Generator::space_sql,
         Kind::Uuid => Generator::uuid_sql,

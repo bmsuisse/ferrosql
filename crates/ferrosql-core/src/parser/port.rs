@@ -52,10 +52,12 @@ fn statement(token: TokenType) -> Option<ParseFn> {
         TokenType::GRANT => |p| p.parse_grant().map(Some),
         TokenType::KILL => |p| p.parse_kill().map(Some),
         TokenType::LOAD => |p| p.parse_load().map(Some),
+        TokenType::PIVOT => |p| p.parse_simplified_pivot(None),
         TokenType::PRAGMA => |p| p.parse_pragma().map(Some),
         TokenType::REVOKE => |p| p.parse_revoke().map(Some),
         TokenType::TRUNCATE => |p| p.parse_truncate_table(),
         TokenType::UNCACHE => |p| p.parse_uncache().map(Some),
+        TokenType::UNPIVOT => |p| p.parse_simplified_pivot(Some(true)),
         TokenType::USE => |p| p.parse_use().map(Some),
         TokenType::BEGIN => |p| p.parse_transaction(),
         TokenType::COMMIT | TokenType::ROLLBACK => |p| p.parse_commit_or_rollback(),
@@ -193,6 +195,8 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::DataType => |p| p.parse_types(false, true, false, false),
         Kind::Expr => |p| p.parse_expression(),
         Kind::From => |p| p.parse_from(true, false, false),
+        Kind::GrantPrincipal => |p| p.parse_grant_principal(),
+        Kind::GrantPrivilege => |p| p.parse_grant_privilege(),
         Kind::Group => |p| p.parse_group(),
         Kind::Having => |p| p.parse_having(),
         Kind::Identifier => |p| p.parse_id_var_default(),
@@ -208,6 +212,7 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::Table => |p| p.parse_table_parts_default(),
         Kind::TableAlias => |p| p.parse_table_alias(None),
         Kind::Tuple => |p| p.parse_value(false),
+        Kind::Whens => |p| p.parse_when_matched().map(Some),
         Kind::Where => |p| p.parse_where(false),
         Kind::Window => |p| p.parse_named_window(),
         Kind::Returning => |p| p.parse_returning(),
@@ -277,6 +282,8 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
                 .map(Some)
         },
         TokenType::STAR => |p, _| p.parse_star_ops(),
+        TokenType::SESSION_PARAMETER => |p, _| p.parse_session_parameter().map(Some),
+        TokenType::INTRODUCER => |p, token| p.parse_introducer(token).map(Some),
         _ => return None,
     })
 }

@@ -4,7 +4,7 @@
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
 use ferrosql_core::dialects::{Dialect, Identify};
-use ferrosql_core::errors::{ErrorDetail, ErrorLevel, SqlglotError};
+use ferrosql_core::errors::{ErrorDetail, ErrorLevel, ParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::parser::ParserOptions;
 use serde_json::{Value, json};
@@ -150,11 +150,12 @@ pub(super) fn parse_into(
     options: ParserOptions,
 ) -> Result<(Ast, NodeId), SqlglotError> {
     let (ast, statements) = dialect.parse_into(kind, sql, options)?;
-    match statements[..] {
-        [Some(only)] => Ok((ast, only)),
-        _ => Err(SqlglotError::NotPorted(
-            "parse_one(into=...) without exactly one statement".to_owned(),
-        )),
+    match statements.first() {
+        Some(&Some(first)) => Ok((ast, first)),
+        _ => {
+            let message = format!("No expression was parsed from '{sql}'");
+            Err(ParseError::with_errors(&message, Vec::new()).into())
+        }
     }
 }
 

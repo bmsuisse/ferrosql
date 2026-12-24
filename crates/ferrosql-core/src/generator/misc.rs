@@ -237,4 +237,21 @@ impl Generator {
     pub fn disconnect_sql(&mut self, _id: NodeId) -> Sql {
         Ok("DISCONNECT".to_owned())
     }
+
+    // py: generator.py::Generator.introducer_sql
+    pub fn introducer_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let expression = self.sql_key(id, "expression")?;
+        Ok(format!("{this} {expression}"))
+    }
+
+    // py: generator.py::Generator.sessionparameter_sql
+    pub fn sessionparameter_sql(&mut self, id: NodeId) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        let mut kind = self.ast.text(id, "kind").to_owned();
+        if !kind.is_empty() {
+            kind.push('.');
+        }
+        Ok(format!("@@{kind}{this}"))
+    }
 }

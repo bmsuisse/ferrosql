@@ -28,6 +28,7 @@ pub mod ddl;
 pub mod dml;
 pub mod expr;
 pub mod functions;
+mod misc;
 pub(crate) use functions::TEMPORAL_TYPES;
 pub mod port;
 pub mod primary;
