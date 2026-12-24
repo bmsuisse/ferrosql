@@ -122,13 +122,17 @@ line of `AGENTS.md`.
 ```sh
 tools/test_core_python.sh SQLGLOT_CHECKOUT              # build and test
 tools/test_core_python.sh SQLGLOT_CHECKOUT --coverage   # plus Rust line coverage (cargo-llvm-cov)
-cargo run --release -p ferrosql-conformance -- --core   # recorded cases, strict tree and SQL
-cargo run --release -p ferrosql-conformance -- --core --dialect base --failures 20
+cargo run -p ferrosql-conformance --no-default-features                # port only, ratchet checked
+cargo run -p ferrosql-conformance --no-default-features -- --update     # add newly passing ids
+cargo run -p ferrosql-conformance --no-default-features -- --dialect base --failures 20
 ```
 
-`--dialect` takes a dialect name, `base` or `all`. The score counts `parse_one`,
-`validate_identity`, `validate_all` and `transpile`. Cases that expect logs or warnings, patch
-process state, or record a very deep tree as a hash do not pass yet.
+`--dialect` takes a dialect name, `base` or `all`. The port has its own ratchet,
+`conformance/passing_port.txt`: every id listed there must still pass. It scores `tokenize`, `serde`,
+`jsonpath`, `parse_one`, `validate_identity`, `validate_all` and `transpile`; the other ops count as
+failures. With default features the same scorer scores the engine, and `--core` switches to the port.
+Cases that expect logs or warnings, patch process state, or record a very deep tree as a hash do not
+pass yet.
 
 Every ported line is to be tested: take sqlglot's tests for the feature first, then add inputs for
 each line they miss, with expected values from the real sqlglot at run time (never typed by hand).

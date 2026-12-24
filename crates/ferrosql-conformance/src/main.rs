@@ -1,23 +1,36 @@
 //! Prints ferrosql's conformance pass counts and enforces the ratchet in `conformance/passing.txt`.
+//! `--core`, or a build with `--no-default-features`, scores the port in ferrosql-core instead,
+//! against `conformance/passing_port.txt`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
 use ferrosql_conformance::{
-    Case, Error, Outcome, Report, Tally, load_passing, load_pinned, regressions, run, run_core,
-    save_passing, score, score_with, updated,
+    Case, Error, Outcome, PORT_OPS, Report, Tally, load_passing, load_pinned, regressions,
+    run_port, save_passing, score_with, updated,
 };
 
 const CONFORMANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance");
-const PASSING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/passing.txt");
-const CORE_OPS: [&str; 4] = [
-    "parse_one",
-    "validate_identity",
-    "validate_all",
-    "transpile",
-];
-const PASSING_LABEL: &str = "conformance/passing.txt";
+
+/// What is scored: the runner and the ratchet file it has to keep passing.
+type Target = (fn(&Case) -> Outcome, &'static str);
+
+const PORT: Target = (run_port, "passing_port.txt");
+
+/// The engine, unless the port is asked for.
+#[cfg(feature = "engine")]
+fn target(port: bool) -> Target {
+    match port {
+        true => PORT,
+        false => (ferrosql_conformance::run, "passing.txt"),
+    }
+}
+
+#[cfg(not(feature = "engine"))]
+fn target(_port: bool) -> Target {
+    PORT
+}
 
 fn main() -> ExitCode {
     // parsing recurses once per nesting level
@@ -51,13 +64,19 @@ fn cli() -> Result<bool, Error> {
             "--failures" => failures = args.next().and_then(|n| n.parse().ok()).unwrap_or(20),
             other => {
                 return Err(Error::Usage(format!(
-                    "unknown argument `{other}`; usage: ferrosql-conformance [--update | --core] [--dialect NAME [--failures N]]"
+                    "unknown argument `{other}`; usage: ferrosql-conformance [--core] [--update] [--dialect NAME [--failures N]]"
                 )));
             }
         }
     }
 
+    let port = core || cfg!(not(feature = "engine"));
+    let (run, ratchet) = target(port);
     let mut cases = load_pinned(Path::new(CONFORMANCE))?;
+    if port {
+        // the outcome says so; the message and backtrace would drown the report
+        std::panic::set_hook(Box::new(|_| {}));
+    }
     if let Some(name) = &dialect {
         // A focused view for one dialect: no ratchet.
         // `base` is the dialect the cases record as none, `all` every case
@@ -68,28 +87,17 @@ fn cli() -> Result<bool, Error> {
                 .iter()
                 .any(|d| d.as_deref() == Some(name)),
         });
-        if core {
-            std::panic::set_hook(Box::new(|_| {}));
-            cases.retain(|case| CORE_OPS.contains(&case.op.as_str()));
+        if port {
+            cases.retain(|case| PORT_OPS.contains(&case.op.as_str()));
         }
-        match core {
-            true => print_failures(&cases, failures, run_core),
-            false => print_failures(&cases, failures, run),
-        }
+        print_failures(&cases, failures, run);
         return Ok(true);
     }
-    if core {
-        // The port in ferrosql-core has no ratchet yet.
-        std::panic::set_hook(Box::new(|_| {}));
-        cases.retain(|case| CORE_OPS.contains(&case.op.as_str()));
-        print_report(&score_with(&cases, run_core), cases.len());
-        return Ok(true);
-    }
-    let report = score(&cases);
+    let report = score_with(&cases, run);
     print_report(&report, cases.len());
 
-    let passing_path = Path::new(PASSING);
-    let listed = load_passing(passing_path)?;
+    let passing_path = Path::new(CONFORMANCE).join(ratchet);
+    let listed = load_passing(&passing_path)?;
     let regressed = regressions(&listed, &report.passing);
     if !regressed.is_empty() {
         println!(
@@ -104,8 +112,8 @@ fn cli() -> Result<bool, Error> {
 
     let newly = report.passing.difference(&listed).count();
     if update {
-        save_passing(passing_path, &updated(&listed, &report.passing))?;
-        println!("\nAdded {newly} newly passing id(s) to {PASSING_LABEL}");
+        save_passing(&passing_path, &updated(&listed, &report.passing))?;
+        println!("\nAdded {newly} newly passing id(s) to conformance/{ratchet}");
     } else if newly > 0 {
         println!("\n{newly} passing id(s) not yet listed; run with --update to add them");
     }

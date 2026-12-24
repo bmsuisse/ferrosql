@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 mod ops;
-pub use ops::core::run as run_core;
 use sha2::{Digest, Sha256};
 
 /// One recorded check: one line of `conformance/cases.jsonl`.
@@ -191,8 +190,31 @@ pub fn load_pinned(dir: &Path) -> Result<Vec<Case>, Error> {
     Ok(cases)
 }
 
+/// The ops the port in `ferrosql-core` is scored on.
+pub const PORT_OPS: [&str; 7] = [
+    "tokenize",
+    "serde",
+    "jsonpath",
+    "parse_one",
+    "validate_identity",
+    "validate_all",
+    "transpile",
+];
+
+/// Runs one case through the port in `ferrosql-core` alone.
+pub fn run_port(case: &Case) -> Outcome {
+    match case.op.as_str() {
+        "tokenize" => ops::tokens::run(case),
+        "serde" => ops::serde::run(case),
+        "jsonpath" => ops::analysis::run(case),
+        "parse_one" | "validate_identity" | "validate_all" | "transpile" => ops::core::run(case),
+        _ => Outcome::NotImplemented,
+    }
+}
+
 /// Runs one case through ferrosql. Ops without an implementation return `NotImplemented`.
 /// Error and warning expectations are not implemented, so that failing to parse never passes.
+#[cfg(feature = "engine")]
 pub fn run(case: &Case) -> Outcome {
     match case.op.as_str() {
         "tokenize" => return ops::tokens::run(case),
@@ -268,6 +290,7 @@ pub struct Report {
 }
 
 /// Runs every case and tallies the outcomes by op, test module and dialect (the `read` dialect).
+#[cfg(feature = "engine")]
 pub fn score(cases: &[Case]) -> Report {
     score_with(cases, run)
 }
@@ -360,6 +383,7 @@ mod tests {
         assert!(err.to_string().contains("`opts`"));
     }
 
+    #[cfg(feature = "engine")]
     #[test]
     fn unimplemented_ops_are_not_passes() {
         let mut case = Case::parse(LINE, 1).unwrap();
