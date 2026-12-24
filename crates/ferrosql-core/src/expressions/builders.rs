@@ -2,11 +2,86 @@
 
 use super::{Convert, ExprError, Name, invalid};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
-use crate::dialects::{Dialect, is_safe_identifier};
+use crate::dialects::{Dialect, Entry, is_safe_identifier};
+use crate::errors::SqlglotError;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
+use crate::parser::{Parser, ParserOptions};
 
 /// A generator's `TYPE_MAPPING`, which decides whether [`Ast::cast`] would repeat a cast.
 pub type TypeMapping<'a> = &'a [(DType, &'a str)];
+
+impl Dialect {
+    /// `func(name, *args, **kwargs)`: the function this dialect knows as `name`, else an
+    /// [`Kind::Anonymous`] one. The arguments are nodes of `ast` and become children.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    /// use ferrosql_core::dialects::Dialect;
+    ///
+    /// let mut ast = Ast::new();
+    /// let x = ast.create(Kind::Var, [("this", "x".into())]);
+    /// let abs = Dialect::default().func(&mut ast, "abs", &[x], &[])?;
+    /// assert_eq!(ast.repr(abs), "Abs(\n  this=Var(this=x))");
+    /// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// For both kinds of arguments, a function that only parsing can build from keywords, or a
+    /// missing required argument.
+    // py: expressions/builders.py::func
+    pub fn func(
+        &self,
+        ast: &mut Ast,
+        name: &str,
+        args: &[NodeId],
+        kwargs: &[(&'static str, NodeId)],
+    ) -> Result<NodeId, SqlglotError> {
+        if !args.is_empty() && !kwargs.is_empty() {
+            return Err(SqlglotError::Value(
+                "Can't use both args and kwargs to instantiate a function.".to_owned(),
+            ));
+        }
+        let upper = name.to_uppercase();
+        let kwargs = kwargs.iter().map(|&(key, value)| (key, Value::Node(value)));
+        let mut parser = Parser::new(self.clone(), ParserOptions::default())?;
+        let entry = parser.class.entry(|flags| flags.functions, upper.as_str());
+        let known = parser.has_function(&upper)?;
+        let function = if !known {
+            let this = ("this", Value::Str(name.to_owned()));
+            let mut all: Vec<_> = kwargs.collect();
+            if all.is_empty() {
+                all.push(("expressions", args.to_vec().into()));
+            }
+            ast.create(Kind::Anonymous, [this].into_iter().chain(all))
+        } else if !args.is_empty() {
+            std::mem::swap(&mut parser.ast, ast);
+            let built = parser.build_function(&upper, args.to_vec());
+            std::mem::swap(&mut parser.ast, ast);
+            built?.ok_or_else(|| unknown_function(name))?
+        } else {
+            let kind = match entry {
+                Some(Entry::FromArgList(kind)) => Some(kind),
+                _ => Kind::from_function_name(&upper),
+            };
+            ast.create(
+                kind.ok_or_else(|| unknown_function(name))?,
+                kwargs.collect::<Vec<_>>(),
+            )
+        };
+        match ast.error_messages(function, Some(args.len())).first() {
+            Some(message) => Err(SqlglotError::Value(message.clone())),
+            None => Ok(function),
+        }
+    }
+}
+
+fn unknown_function(name: &str) -> SqlglotError {
+    SqlglotError::Value(format!(
+        "Unable to convert '{name}' into a Func. Either manually construct the Func \
+         expression of interest or parse the function call."
+    ))
+}
 
 impl Ast {
     // py: expressions/builders.py::select

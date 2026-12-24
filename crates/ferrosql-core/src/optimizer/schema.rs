@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::normalize_identifiers::normalize_identifier;
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
-use crate::errors::{ErrorLevel, SqlglotError};
+use crate::errors::{ErrorLevel, ParseError, SqlglotError};
 use crate::parser::ParserOptions;
 
 type Res<T> = Result<T, SqlglotError>;
@@ -705,14 +705,41 @@ impl Ast {
     }
 }
 
-/// `exp.DataType.from_str` in an arena of its own.
+/// `exp.DataType.from_str` in an arena of its own. What the dialect cannot parse is a user
+/// defined type if `udt` is set.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::schema::data_type_from_str;
+///
+/// let (ast, dtype) = data_type_from_str(&Dialect::default(), "foo", true)?;
+/// assert_eq!(ast.text(dtype, "kind"), "foo");
+/// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
+/// ```
+///
+/// # Errors
+///
+/// When `sql` names no data type and `udt` is not set.
 // py: expressions/datatypes.py::DataType.from_str
+pub fn data_type_from_str(dialect: &Dialect, sql: &str, udt: bool) -> Res<(Ast, NodeId)> {
+    built_data_type(dialect, sql, udt)?.ok_or_else(|| {
+        let message = format!("No expression was parsed from '{sql}'");
+        ParseError::with_errors(&message, Vec::new()).into()
+    })
+}
+
+/// [`data_type_from_str`] for a schema, which reports what it cannot build as its own error.
 pub(crate) fn parse_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<(Ast, NodeId)> {
+    built_data_type(dialect, sql, udt)?
+        .ok_or_else(|| SqlglotError::Schema(format!("Failed to build type '{sql}'.")))
+}
+
+fn built_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<Option<(Ast, NodeId)>> {
     let unknown = sql.to_uppercase() == "UNKNOWN";
     let mut ast = Ast::new();
     if unknown {
         let root = ast.data_type(DType::UNKNOWN);
-        return Ok((ast, root));
+        return Ok(Some((ast, root)));
     }
     let options = ParserOptions {
         error_level: ErrorLevel::Ignore,
@@ -720,17 +747,15 @@ pub(crate) fn parse_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<(A
     };
     let (parsed, statements) = dialect.parse_into(Kind::DataType, sql, options)?;
     match statements[..] {
-        [Some(only)] => Ok((parsed, only)),
+        [Some(only)] => Ok(Some((parsed, only))),
         _ if udt => {
             let args = [
                 ("this", DType::USERDEFINED.into()),
                 ("kind", Value::Str(sql.to_owned())),
             ];
             let root = ast.create(Kind::DataType, args);
-            Ok((ast, root))
+            Ok(Some((ast, root)))
         }
-        _ => Err(SqlglotError::Schema(format!(
-            "Failed to build type '{sql}'."
-        ))),
+        _ => Ok(None),
     }
 }

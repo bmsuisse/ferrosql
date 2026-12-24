@@ -428,6 +428,12 @@ def _finish():
     Tuple.isin = lambda self, *expressions, **kwargs: _isin(self, expressions, kwargs)
     Properties.from_dict = classmethod(lambda cls, properties: properties_from_dict(properties))
     Subquery.unwrap = lambda self: _unwrap(self)
+    for cls in (Column, Table, Dot):
+        cls.parts = property(_parts)
+    Dot.build = classmethod(lambda cls, expressions: _dot_build(list(expressions)))
+    DataType.from_str = classmethod(
+        lambda cls, dtype, dialect=None, udt=False, **kwargs: cls.build(dtype, dialect, udt, **kwargs)
+    )
     for name in _UNPORTED_FUNCTIONS:
         if name not in globals():
             globals()[name] = _unported(name)

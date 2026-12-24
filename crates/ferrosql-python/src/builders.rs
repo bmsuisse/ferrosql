@@ -1,15 +1,16 @@
 //! The builders of `sqlglot/expressions`: strings are parsed here, the tree is built by the core.
 //! A child module of `expressions`, for its node handles.
 
-use ferrosql_core::ast::{Ast, DType, Handle, Kind, NodeId, Value};
+use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
 use ferrosql_core::expressions::{Convert, ExprError, JoinOptions, Name};
 use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
-use super::{Node, expr_error, handle, wrap};
-use crate::api::{parse_one, resolve};
-use crate::errors::{ParseError, TokenError};
+use super::{Node, expr_error, handle, intern, related, wrap};
+use crate::api::{emit_logs, parse_one, resolve};
+use crate::errors::{ParseError, TokenError, to_py};
+use ferrosql_core::optimizer::schema::data_type_from_str;
 
 #[path = "statements.rs"]
 mod statements;
@@ -127,12 +128,69 @@ fn parse<'py>(
     if !prefix.is_empty() {
         sql = format!("{prefix} {sql}");
     }
-    // Every statement is an `Expr`
-    let into = into.filter(|&kind| kind != Kind::Expr);
     let into = into.map(|kind| PyString::new(py, kind.info().name).into_any());
     let found = parse_one(py, &sql, None, dialect, into.as_ref(), None)?;
     let found = found.ok_or_else(|| ParseError::new_err("No expression was parsed"))?;
     Ok(found.cast_into()?)
+}
+
+// py: expressions/builders.py::func
+#[pyfunction]
+#[pyo3(signature = (name, *args, copy=true, dialect=None, **kwargs))]
+fn func<'py>(
+    name: &str,
+    args: &Bound<'py, PyTuple>,
+    copy: bool,
+    dialect: Option<&Object<'py>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> Built<'py> {
+    let py = args.py();
+    let resolved = resolve(dialect)?;
+    let parsed = |value: Object<'py>| parse(&value, None, "", dialect, copy);
+    let converted: Vec<_> = args.iter().map(parsed).collect::<PyResult<_>>()?;
+    let mut keys = Vec::new();
+    let mut nodes: Vec<_> = converted.iter().collect();
+    let mut values = Vec::new();
+    for (key, value) in kwargs.into_iter().flatten() {
+        keys.push(intern(key.extract()?));
+        values.push(parsed(value)?);
+    }
+    nodes.extend(&values);
+    let mut failure = None;
+    let function = build(py, &nodes, |ast, ids| {
+        let (args, values) = ids.split_at(converted.len());
+        let kwargs: Vec<_> = keys.into_iter().zip(values.iter().copied()).collect();
+        let found = resolved.func(ast, name, args, &kwargs);
+        found.map_err(|error| {
+            failure = Some(error);
+            ExprError::Invalid(String::new())
+        })
+    });
+    emit_logs(py)?;
+    if let Some(error) = failure {
+        return Err(to_py(py, &error));
+    }
+    let function = function?;
+    // Under unittest this also rejects unknown keywords
+    function.call_method1("error_messages", (PyList::new(py, &converted)?,))?;
+    Ok(function)
+}
+
+// py: expressions/core.py::Column.parts
+// py: expressions/query.py::Table.parts
+// py: expressions/core.py::Dot.parts
+#[pyfunction]
+fn _parts<'py>(expression: &Bound<'py, Node>) -> PyResult<Vec<Bound<'py, Node>>> {
+    // Only the three classes that have parts are given this
+    related(expression, |ast, id| ast.parts(id).unwrap_or_default())
+}
+
+// py: expressions/core.py::Dot.build
+#[pyfunction]
+fn _dot_build<'py>(py: Python<'py>, expressions: Vec<Bound<'py, Node>>) -> Built<'py> {
+    build(py, &expressions.iter().collect::<Vec<_>>(), |ast, ids| {
+        ast.dot_build(ids)
+    })
 }
 
 #[pyfunction]
@@ -168,18 +226,11 @@ pub fn parse_type<'py>(
     if !dtype.is_exact_instance_of::<PyString>() || sql.to_str()?.to_uppercase() == "UNKNOWN" {
         return Ok(None);
     }
-    match parse(dtype, Some(Kind::DataType), "", dialect, false) {
-        Err(error) if udt && error.is_instance_of::<ParseError>(py) => {
-            let kind = sql.to_str()?;
-            let built = build(py, &[], |ast, _| {
-                let dtype = ast.data_type(DType::USERDEFINED);
-                ast.set(dtype, "kind", kind);
-                Ok(dtype)
-            })?;
-            Ok(Some(built))
-        }
-        found => found.map(Some),
-    }
+    let dialect = resolve(dialect)?;
+    let parsed = data_type_from_str(&dialect, sql.to_str()?, udt);
+    emit_logs(py)?;
+    let (ast, root) = parsed.map_err(|error| to_py(py, &error))?;
+    Ok(Some(wrap(py, &Handle::new(ast, root))?))
 }
 
 // py: expressions/core.py::convert
@@ -270,10 +321,12 @@ fn convert_value<'py>(value: &Object<'py>, copy: bool) -> Built<'py> {
         let pair = |name: String| Ok::<_, PyErr>((name.clone(), value.getattr(name.as_str())?));
         names.into_iter().map(pair).collect::<PyResult<_>>()?
     } else if value.hasattr("__dict__")? {
-        value
-            .getattr("__dict__")?
-            .cast_into::<PyDict>()?
-            .extract()?
+        // A class has a `mappingproxy`, not a dict
+        let items = value.getattr("__dict__")?.call_method0("items")?;
+        items
+            .try_iter()?
+            .map(|item| item?.extract())
+            .collect::<PyResult<_>>()?
     } else {
         return Err(PyValueError::new_err(format!("Cannot convert {value}")));
     };
@@ -984,7 +1037,7 @@ fn with_<'py>(
         options.flag("scalar")?,
     ];
     let alias = options.parse(&alias, Some(Kind::TableAlias), "")?;
-    let as_ = options.parse(&as_, Some(Kind::Expr), "")?;
+    let as_ = options.parse(&as_, None, "")?;
     build(py, &[node, &alias, &as_], |ast, ids| {
         ast.with_(ids[0], ids[1], ids[2], flags, append, copy)
     })
@@ -1158,6 +1211,9 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         };
     }
     add!(
+        _parts,
+        _dot_build,
+        func,
         maybe_parse,
         convert,
         to_identifier,
