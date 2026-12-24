@@ -21,6 +21,10 @@ ferrosql is a Rust port of sqlglot at commit `e43ff35`, with PyO3 bindings. See 
 - Derive repeated cases from one data table.
 - No unrequested features or dependencies.
 
+## Clean from the start
+Follow https://www.beautifulrust.dev/ and https://github.com/NVlabs/nanolize (lean code). Code is clean when
+written, not tidied later; the integrator sends unclean work back. Parity with sqlglot wins where they differ.
+
 ## Done
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` all pass.
 Never weaken, skip or delete a test. If a signature is wrong or a helper is missing, stop and report it.
