@@ -523,7 +523,15 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
     if g.ast.is(agg, Kind::ApproxQuantile)
         && g.ast.is_type(agg, &[DType::DOUBLE, DType::FLOAT])
     {
-        return Err(not_ported("generators/duckdb.py::_wrapped_aggregate_sql"));
+        // A DOUBLE result: cast around FILTER and OVER, with the copied aggregate's type
+        // cleared so that the cast is not applied again
+        let cast = helpers::cast(&mut g.ast, id, DType::DOUBLE)?;
+        let inner = required(&g.ast, cast, "this")?;
+        g.ast.pop_comments(inner);
+        if let Some(agg) = unwrap_aggregate(g, inner) {
+            g.ast[agg].dtype = None;
+        }
+        return g.sql(cast).map(Some);
     }
     if !(g.ast.is_any(agg, &[Kind::ArgMax, Kind::ArgMin])
         && g.flag(agg, "count")
