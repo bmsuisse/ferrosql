@@ -12,6 +12,7 @@ pub mod generator;
 pub mod generators;
 pub mod helper;
 pub mod jsonpath;
+pub mod log;
 pub mod optimizer;
 pub mod overrides;
 pub mod parser;

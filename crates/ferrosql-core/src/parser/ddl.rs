@@ -132,9 +132,22 @@ impl Parser {
             .nth(size)
             .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
+        self.warn_unsupported();
         // `exp.Command` is built without `self.expression`: the last token's comments are in `text`
         let args = [("this", this.into()), ("expression", expression.into())];
         Ok(self.ast.create(Kind::Command, args))
+    }
+
+    // py: parser.py::Parser._warn_unsupported
+    pub(crate) fn warn_unsupported(&self) {
+        let [first, .., last] = &self.tokens[..] else {
+            return;
+        };
+        let context = usize::try_from(self.options.error_message_context).unwrap_or(0);
+        let sql: String = self.find_sql(first, last).chars().take(context).collect();
+        let message =
+            format!("'{sql}' contains unsupported syntax. Falling back to parsing as a 'Command'.");
+        crate::log::log(crate::log::Source::ParserWarning, message);
     }
 
     // py: parser.py::Parser._parse_drop
