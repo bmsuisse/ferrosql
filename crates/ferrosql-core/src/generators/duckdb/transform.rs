@@ -15,6 +15,10 @@ pub(super) fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> 
 // py: generators/duckdb.py::DuckDBGenerator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
+        Kind::Pivot => {
+            |g, id| transforms::preprocess(g, id, &[unqualify_pivot_columns], None)
+        }
+        Kind::DateDiff | Kind::DatetimeDiff => date_diff,
         Kind::Select => |g, id| {
             transforms::preprocess(g, id, &[connect_by_to_recursive_cte, seq_to_range], None)
         },
@@ -458,4 +462,52 @@ fn seq_to_range(ast: &mut Ast, id: NodeId) -> Res {
         true => Err(not_ported("generators/duckdb.py::_seq_to_range_in_generator")),
         false => Ok(id),
     }
+}
+
+// py: generators/duckdb.py::_unqualify_pivot_columns
+fn unqualify_pivot_columns(ast: &mut Ast, id: NodeId) -> Res {
+    // DuckDB requires unqualified pivot expressions; the source and CTEs have their own scope
+    let mut clauses = Vec::new();
+    for &(key, _) in ast[id].kind.info().arg_types {
+        if key != "this" && key != "with_" {
+            clauses.extend(ast.child(id, key));
+            clauses.extend(helpers::nodes(ast, id, key));
+        }
+    }
+    for clause in clauses {
+        transforms::unqualify_columns(ast, clause)?;
+    }
+    Ok(id)
+}
+
+// py: generators/duckdb.py::_implicit_datetime_cast
+fn implicit_datetime_cast(ast: &mut Ast, id: NodeId) -> Res {
+    if !(ast.is(id, Kind::Literal) && ast.is_string(id)) {
+        return Ok(id);
+    }
+    if ast.name(id).contains(':') {
+        return Err(not_ported("generators/duckdb.py::TIMEZONE_PATTERN"));
+    }
+    cast(ast, id, DType::DATE)
+}
+
+// py: generators/duckdb.py::_date_diff_sql
+fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
+    let unit = g.ast.child(id, "unit");
+    if unit.is_some_and(|unit| {
+        g.ast.is_any(unit, &[Kind::Var, Kind::Literal])
+            && g.ast.name(unit).eq_ignore_ascii_case("NANOSECOND")
+    }) {
+        return Err(not_ported("generators/duckdb.py NANOSECOND date diff"));
+    }
+    let week = unit.and_then(|unit| helpers::week_unit_to_dow(&g.ast, unit));
+    if g.flag(id, "date_part_boundary") && week.is_some_and(|dow| dow != 0) {
+        return Err(not_ported("generators/duckdb.py week boundary date diff"));
+    }
+    let end = required(&g.ast, id, "this")?;
+    let start = required(&g.ast, id, "expression")?;
+    let end = implicit_datetime_cast(&mut g.ast, end)?;
+    let start = implicit_datetime_cast(&mut g.ast, start)?;
+    let unit = helpers::unit_to_str(&mut g.ast, id, "DAY");
+    g.func("DATE_DIFF", &[unit.into(), start.into(), end.into()])
 }

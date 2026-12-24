@@ -29,6 +29,34 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Join => |g, id| join(g, id, None),
         Kind::In => in_sql,
         Kind::TableSample => tablesample,
+        Kind::Bracket => bracket,
+        Kind::Window => window,
+        Kind::Filter => filter,
+        Kind::Corr => corr,
+        Kind::ApproxQuantile => approx_quantile,
+        Kind::Concat => |g, id| {
+            let sql = g.concat_sql(id)?;
+            binary_concat(g, id, sql)
+        },
+        Kind::DPipe => |g, id| {
+            let sql = g.dpipe_sql(id)?;
+            binary_concat(g, id, sql)
+        },
+        Kind::Left => |g, id| left_right(g, id, "LEFT"),
+        Kind::Right => |g, id| left_right(g, id, "RIGHT"),
+        Kind::AtTimeZone => at_time_zone,
+        Kind::Extract => extract,
+        Kind::ArrayToString => array_to_string,
+        Kind::ArrayAgg => array_agg,
+        Kind::Substring => substring,
+        Kind::Collate => collate,
+        Kind::Collation => |g, id| {
+            g.unsupported("COLLATION function is not supported by DuckDB")?;
+            g.function_fallback_sql(id)
+        },
+        Kind::ParseJSON => parse_json,
+        Kind::DateTrunc => date_trunc,
+        Kind::TimestampTrunc => timestamp_trunc,
         _ => return None,
     })
 }
@@ -437,4 +465,294 @@ pub(super) fn after_limit_modifiers(g: &mut Generator, id: NodeId) -> Res<Vec<St
         true => locks,
         false => format!(" {locks}"),
     }])
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.bracket_sql
+fn bracket(g: &mut Generator, id: NodeId) -> Sql {
+    if g.dialect.version < (1, 2, 0) {
+        return Err(not_ported(
+            "generators/duckdb.py::bracket_sql before DuckDB 1.2",
+        ));
+    }
+    g.bracket_sql(id)
+}
+
+// py: generators/duckdb.py::_unwrap_aggregate_modifiers
+fn unwrap_aggregate(g: &Generator, mut id: NodeId) -> Option<NodeId> {
+    while g.ast.is_any(id, &[Kind::Window, Kind::Filter]) {
+        id = g.ast.child(id, "this")?;
+    }
+    Some(id)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator._wrapped_aggregate_sql
+fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<String>> {
+    let Some(agg) = unwrap_aggregate(g, id) else {
+        return Ok(None);
+    };
+    let float = g.ast.is(agg, Kind::ApproxQuantile)
+        && g.ast.is_type(agg, &[DType::DOUBLE, DType::FLOAT]);
+    let ranked = g.ast.is_any(agg, &[Kind::ArgMax, Kind::ArgMin])
+        && g.flag(agg, "count")
+        && g.flag(agg, "include_nulls");
+    match float || ranked {
+        true => Err(not_ported("generators/duckdb.py::_wrapped_aggregate_sql")),
+        false => Ok(None),
+    }
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.window_sql
+fn window(g: &mut Generator, id: NodeId) -> Sql {
+    let this = g.ast.child(id, "this");
+    let is_corr = this.is_some_and(|this| {
+        g.ast.is(this, Kind::Corr)
+            || (g.ast.is(this, Kind::Filter)
+                && g.ast
+                    .child(this, "this")
+                    .is_some_and(|inner| g.ast.is(inner, Kind::Corr)))
+    });
+    if is_corr {
+        return corr(g, id);
+    }
+    match wrapped_aggregate(g, id)? {
+        Some(sql) => Ok(sql),
+        None => g.window_sql(id),
+    }
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.filter_sql
+fn filter(g: &mut Generator, id: NodeId) -> Sql {
+    if g.ast
+        .child(id, "this")
+        .is_some_and(|this| g.ast.is(this, Kind::Corr))
+    {
+        return corr(g, id);
+    }
+    match wrapped_aggregate(g, id)? {
+        Some(sql) => Ok(sql),
+        None => g.filter_sql(id),
+    }
+}
+
+// py: generators/duckdb.py::DuckDBGenerator._corr_sql
+// py: generators/duckdb.py::_maybe_corr_null_to_false
+fn corr(g: &mut Generator, id: NodeId) -> Sql {
+    let null_on_zero = unwrap_aggregate(g, id)
+        .filter(|&agg| g.ast.is(agg, Kind::Corr) && g.flag(agg, "null_on_zero_variance"));
+    let Some(agg) = null_on_zero else {
+        return match g.ast[id].kind {
+            Kind::Window => g.window_sql(id),
+            Kind::Filter => g.filter_sql(id),
+            _ => call(g, id, "CORR", &["this", "expression"]),
+        };
+    };
+    g.ast.set(agg, "null_on_zero_variance", false);
+    Err(not_ported("generators/duckdb.py::_corr_sql ISNAN case"))
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.approxquantile_sql
+fn approx_quantile(g: &mut Generator, id: NodeId) -> Sql {
+    match wrapped_aggregate(g, id)? {
+        Some(sql) => Ok(sql),
+        None => call(g, id, "APPROX_QUANTILE", &["this", "quantile"]),
+    }
+}
+
+// py: generators/duckdb.py::DuckDBGenerator._binary_concat_sql
+fn binary_concat(g: &mut Generator, id: NodeId, sql: String) -> Sql {
+    // DuckDB binds BLOB || NULL as untyped NULL, which a flattened chain can hide
+    let mixed = is_binary(&g.ast, id)
+        && ["this", "expression"]
+            .into_iter()
+            .filter_map(|key| g.ast.child(id, key))
+            .chain(helpers::nodes(&g.ast, id, "expressions"))
+            .any(|arg| g.ast.is(arg, Kind::DPipe) || !is_binary(&g.ast, arg));
+    match mixed {
+        true => gen_with_cast_to_blob(g, id, sql),
+        false => Ok(sql),
+    }
+}
+
+// py: generators/duckdb.py::DuckDBGenerator._left_right_sql
+fn left_right(g: &mut Generator, id: NodeId, name: &str) -> Sql {
+    let text = required(&g.ast, id, "this")?;
+    let length = required(&g.ast, id, "expression")?;
+    if g.flag(id, "negative_length_returns_empty") || is_binary(&g.ast, text) {
+        return Err(not_ported("generators/duckdb.py::_left_right_sql"));
+    }
+    let node = helpers::anonymous(&mut g.ast, name, vec![text, length].into());
+    g.sql(node)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.attimezone_sql
+fn at_time_zone(g: &mut Generator, id: NodeId) -> Sql {
+    match helpers::session_at_time_zone_sql(g, id)? {
+        Some(sql) => Ok(sql),
+        None => g.attimezone_sql(id),
+    }
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.extract_sql
+fn extract(g: &mut Generator, id: NodeId) -> Sql {
+    let this = required(&g.ast, id, "this")?;
+    let value = required(&g.ast, id, "expression")?;
+    if g.ast
+        .is_type(value, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ])
+    {
+        g.unsupported(
+            "EXTRACT from TIMESTAMPTZ / TIMESTAMPLTZ may produce different results due to \
+             timezone handling differences",
+        )?;
+    }
+    let part = g.ast.name(this).to_uppercase();
+    let strftime = match part.as_str() {
+        "WEEKISO" => Some(("%V", DType::INT)),
+        "YEAROFWEEK" | "YEAROFWEEKISO" => Some(("%G", DType::INT)),
+        "NANOSECOND" => Some(("%n", DType::BIGINT)),
+        _ => None,
+    };
+    if let Some((format, to)) = strftime {
+        let mut input = value;
+        if part == "NANOSECOND" {
+            if g.ast.is_type(value, &[DType::TIME, DType::TIMETZ]) {
+                return Err(not_ported(
+                    "generators/duckdb.py::extract_sql NANOSECOND of a TIME",
+                ));
+            }
+            input = cast(&mut g.ast, value, DType::TIMESTAMPNS)?;
+        }
+        let format = g.ast.string(format);
+        let node = helpers::anonymous(&mut g.ast, "STRFTIME", vec![input, format].into());
+        let node = cast(&mut g.ast, node, to)?;
+        return g.sql(node);
+    }
+    let epoch = match part.as_str() {
+        "EPOCH_SECOND" => "EPOCH",
+        "EPOCH_MILLISECOND" => "EPOCH_MS",
+        "EPOCH_MICROSECOND" => "EPOCH_US",
+        "EPOCH_NANOSECOND" => "EPOCH_NS",
+        _ => return g.extract_sql(id),
+    };
+    let mut node = helpers::anonymous(&mut g.ast, epoch, vec![value].into());
+    if part == "EPOCH_SECOND" {
+        node = cast(&mut g.ast, node, DType::BIGINT)?;
+    }
+    g.sql(node)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.arraytostring_sql
+fn array_to_string(g: &mut Generator, id: NodeId) -> Sql {
+    if g.flag(id, "null_is_empty") || g.flag(id, "null") {
+        return Err(not_ported(
+            "generators/duckdb.py::arraytostring_sql with NULL replacement",
+        ));
+    }
+    call(g, id, "ARRAY_TO_STRING", &["this", "expression"])
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.arrayagg_sql
+fn array_agg(g: &mut Generator, id: NodeId) -> Sql {
+    if g.ast
+        .child(id, "this")
+        .is_some_and(|this| g.ast.is(this, Kind::Limit))
+    {
+        g.unsupported("LIMIT inside ARRAY_AGG is not supported in DuckDB")?;
+    }
+    g.arrayagg_sql(id)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.substring_sql
+fn substring(g: &mut Generator, id: NodeId) -> Sql {
+    if g.flag(id, "zero_start") {
+        return Err(not_ported("generators/duckdb.py::substring_sql zero_start"));
+    }
+    g.function_fallback_sql(id)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.collate_sql
+fn collate(g: &mut Generator, id: NodeId) -> Sql {
+    let expression = required(&g.ast, id, "expression")?;
+    if !g.ast.is_string(expression) {
+        return g.collate_sql(id);
+    }
+    let raw = g.ast.name(expression).to_owned();
+    if raw.is_empty() {
+        return g.sql_key(id, "this");
+    }
+    let mut parts = Vec::new();
+    for part in raw.split('-') {
+        let lower = part.to_lowercase();
+        // The Snowflake defaults have no DuckDB spelling
+        if ["cs", "as", "ps"].contains(&lower.as_str()) {
+            continue;
+        }
+        if ["pi", "ci", "ai", "upper", "lower", "utf8", "bin", "bin2"].contains(&lower.as_str()) {
+            return Err(not_ported("generators/duckdb.py::collate_sql unsupported"));
+        }
+        parts.push(lower);
+    }
+    if parts.is_empty() {
+        return g.sql_key(id, "this");
+    }
+    let name = parts.join(".");
+    let var = g.ast.var(crate::expressions::Name::Str(&name))?;
+    let this = required(&g.ast, id, "this")?;
+    let node = g
+        .ast
+        .create(Kind::Collate, [("this", this.into()), ("expression", var.into())]);
+    g.collate_sql(node)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.parsejson_sql
+fn parse_json(g: &mut Generator, id: NodeId) -> Sql {
+    if g.flag(id, "safe") {
+        return Err(not_ported("generators/duckdb.py::parsejson_sql safe"));
+    }
+    call(g, id, "JSON", &["this"])
+}
+
+// py: generators/duckdb.py::_week_trunc_start_dow
+fn week_start(g: &Generator, id: NodeId) -> Option<i64> {
+    let unit = g.ast.child(id, "unit")?;
+    // DuckDB's weeks are ISO 8601, so ISOWEEK maps to its plain WEEK unit
+    if g.ast.is(unit, Kind::Literal) && g.ast.name(unit).eq_ignore_ascii_case("ISOWEEK") {
+        return Some(1);
+    }
+    helpers::week_unit_to_dow(&g.ast, unit).filter(|&dow| dow != 0)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.datetrunc_sql
+fn date_trunc(g: &mut Generator, id: NodeId) -> Sql {
+    if week_start(g, id).is_some() || g.flag(id, "input_type_preserved") {
+        return Err(not_ported(
+            "generators/duckdb.py::datetrunc_sql week start or input type",
+        ));
+    }
+    let unit = helpers::weekstart_unit_to_str(g, id, "DAY", true)?;
+    let args = [unit.into(), arg(&g.ast, id, "this")];
+    g.func("DATE_TRUNC", &args)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.timestamptrunc_sql
+fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
+    if week_start(g, id).is_some()
+        || g.flag(id, "input_type_preserved")
+        || g.flag(id, "zone")
+    {
+        return Err(not_ported(
+            "generators/duckdb.py::timestamptrunc_sql week start, zone or input type",
+        ));
+    }
+    let unit = helpers::weekstart_unit_to_str(g, id, "DAY", true)?;
+    let this = required(&g.ast, id, "this")?;
+    let century = arg(&g.ast, id, "century_from_zero");
+    let node = g.ast.create(
+        Kind::DateTrunc,
+        [
+            ("unit", unit.into()),
+            ("this", this.into()),
+            ("century_from_zero", century),
+        ],
+    );
+    g.sql(node)
 }

@@ -11,7 +11,16 @@ mod transform;
 
 pub const PORT: GeneratorPort = GeneratorPort {
     ported: &[
+        "arrayagg_sql",
+        "attimezone_sql",
+        "bracket_sql",
+        "collate_sql",
+        "concat_sql",
         "datatype_sql",
+        "dpipe_sql",
+        "extract_sql",
+        "filter_sql",
+        "window_sql",
         "hexstring_sql",
         "lambda_sql",
         "placeholder_sql",
