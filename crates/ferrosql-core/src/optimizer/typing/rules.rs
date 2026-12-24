@@ -175,6 +175,10 @@ pub(super) fn doris_neg(a: A, e: NodeId) -> Res<()> {
     negated_literal(a, e, &[DType::TINYINT, DType::SMALLINT, DType::INT])
 }
 
+pub(super) fn singlestore_neg(a: A, e: NodeId) -> Res<()> {
+    negated_literal(a, e, &[DType::UBIGINT])
+}
+
 // py: typing/__init__.py::_array_type
 fn set_array_of(a: A, e: NodeId, element: Ty) -> Res<()> {
     let element = a.build(element);
@@ -1075,8 +1079,8 @@ pub(super) fn bigquery_dot(a: A, e: NodeId) -> Res<()> {
 
 const NAIVE_DATETIMES: [DType; 6] = [
     DType::DATE,
-    DType::DATETIME,
     DType::TIMESTAMP,
+    DType::TIMESTAMPNTZ,
     DType::TIMESTAMPS,
     DType::TIMESTAMPMS,
     DType::TIMESTAMPNS,
