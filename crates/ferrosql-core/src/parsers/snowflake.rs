@@ -259,8 +259,8 @@ fn var_map(p: &mut Parser, args: &[NodeId]) -> Res<VarMap> {
         return Ok(VarMap::Star(Some(star)));
     }
     if !args.len().is_multiple_of(2) {
-        return Err(crate::errors::SqlglotError::Value(
-            "list index out of range".to_owned(),
+        return Err(crate::errors::SqlglotError::parse(
+            "Map constructors require an even number of arguments".to_owned(),
         ));
     }
     Ok(VarMap::Pairs(
@@ -1140,10 +1140,12 @@ fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     if inferred_group {
         let extracts =
             parameters.is_some_and(|x| p.ast.is_string(x) && p.ast.name(x).contains('e'));
+        // A pattern Python cannot count (no literal, or an invalid one) counts as capturing
         let captures = extracts
-            && args
-                .get(1)
-                .is_some_and(|&pattern| has_capture_group(p.ast.name(pattern)));
+            && args.get(1).is_none_or(|&pattern| {
+                let literal = p.ast.is_string(pattern) || p.ast.is(pattern, Kind::RawString);
+                !literal || capture_groups(p.ast.name(pattern)) != Some(0)
+            });
         group = Some(p.ast.number(if captures { "1" } else { "0" }));
     }
     let mut parts = vec![
@@ -1175,9 +1177,9 @@ fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     p.ast.create(kind, parts)
 }
 
-/// `regexp_capture_group_count(pattern) != 0`; an invalid pattern counts as none.
+/// The capture groups of `pattern`; `None` for unbalanced parentheses or an open class.
 // py: dialects/dialect.py::regexp_capture_group_count
-fn has_capture_group(pattern: &str) -> bool {
+fn capture_groups(pattern: &str) -> Option<i32> {
     let mut chars = pattern.chars().peekable();
     let (mut in_class, mut depth, mut groups) = (false, 0_i32, 0);
     while let Some(c) = chars.next() {
@@ -1199,10 +1201,10 @@ fn has_capture_group(pattern: &str) -> bool {
             _ => {}
         }
         if depth < 0 {
-            return false;
+            return None;
         }
     }
-    groups > 0 && depth == 0 && !in_class
+    (depth == 0 && !in_class).then_some(groups)
 }
 
 // py: parsers/snowflake.py::_build_timestamp_from_parts

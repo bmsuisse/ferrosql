@@ -2145,12 +2145,11 @@ pub fn date_trunc_to_time(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     let unit = nth(args, 0);
     let this = args.get(1).copied();
     let is_date = this.is_some_and(|t| ast.is(t, Kind::Cast) && ast.is_type(t, &[DType::DATE]));
-    let pair = [("unit", unit), ("this", this.into())];
-    let kind = match is_date {
-        true => Kind::DateTrunc,
-        false => Kind::TimestampTrunc,
-    };
-    ast.create(kind, pair)
+    let this = ("this", this.into());
+    match is_date {
+        true => ast.create(Kind::DateTrunc, [("unit", unit), this]),
+        false => ast.create(Kind::TimestampTrunc, [this, ("unit", unit)]),
+    }
 }
 
 // py: dialects/dialect.py::build_dayofweek_zero_based
