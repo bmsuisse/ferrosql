@@ -6,10 +6,10 @@
     }
     @keyframes pulse { 50% { transform: translateY(-6px) } }
   </style>
-  <g fill="#F0672B">
+  <g fill="#FF7A1A">
     <path fill="#8B96A5" d="M14 78L53 98Q64 104 75 98L114 78Q124 84 114 91L75 113Q64 120 53 113L14 91Q4 84 14 78Z"/>
     <path d="M14 54L53 74Q64 80 75 74L114 54Q124 60 114 67L75 88Q64 94 53 88L14 67Q4 60 14 54Z"/>
-    <path class="lid" fill="#FF8A4C" d="M53 12Q64 6 75 12L114 33Q124 39 114 45L75 66Q64 72 53 66L14 45Q4 39 14 33Z"/>
+    <path class="lid" fill="#FF9438" d="M53 12Q64 6 75 12L114 33Q124 39 114 45L75 66Q64 72 53 66L14 45Q4 39 14 33Z"/>
   </g>
   <g transform="translate(140 42)" fill="#EDF0F5" fill-rule="evenodd">
     <path d="M7 52V12H0V0H7V-3Q7-22 27-22H36V-10H29Q21-10 21-2V0H35V12H21V52Z"/>
@@ -17,8 +17,8 @@
     <path transform="translate(95)" d="M0 52V0H14V9Q19-2 33 0V14C21 12 14 18 14 30V52Z"/>
     <path transform="translate(134)" d="M0 52V0H14V9Q19-2 33 0V14C21 12 14 18 14 30V52Z"/>
     <path transform="translate(169)" d="M27-1C63-1 63 53 27 53C-9 53-9-1 27-1ZM27 12C10 12 10 40 27 40C44 40 44 12 27 12Z"/>
-    <path transform="translate(227)" d="M1 42L11 35C16 44 33 44 33 37C33 30 2 34 2 15C2-4 35-7 45 9L35 16C30 8 16 8 16 14C16 21 47 17 47 36C47 56 12 59 1 42Z"/>
-    <path transform="translate(279)" d="M40 0H54V72H40V46C28 61 0 52 0 26C0 0 28-9 40 6ZM27 12C10 12 10 40 27 40C45 40 45 12 27 12Z"/>
-    <path d="M343-22H357V52H343Z"/>
+    <path fill="#FF8A24" transform="translate(227)" d="M1 42L11 35C16 44 33 44 33 37C33 30 2 34 2 15C2-4 35-7 45 9L35 16C30 8 16 8 16 14C16 21 47 17 47 36C47 56 12 59 1 42Z"/>
+    <path fill="#FF8A24" transform="translate(279)" d="M40 0H54V72H40V46C28 61 0 52 0 26C0 0 28-9 40 6ZM27 12C10 12 10 40 27 40C45 40 45 12 27 12Z"/>
+    <path fill="#FF8A24" d="M343-22H357V52H343Z"/>
   </g>
 </svg>
