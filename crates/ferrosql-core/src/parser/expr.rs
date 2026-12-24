@@ -20,6 +20,7 @@ hooks! { expr;
     parse_comparison => parse_comparison_base(this: Option<NodeId>) -> Res;
     parse_range => parse_range_base(this: Option<NodeId>, parse_is: bool) -> Res;
     parse_range_rhs => parse_range_rhs_base() -> Res;
+    parse_in => parse_in_base(this: Option<NodeId>, alias: bool) -> Res;
     parse_bitwise => parse_bitwise_base() -> Res;
     parse_term => parse_term_base(parse_mod: bool) -> Res;
     parse_factor => parse_factor_base(parse_mod: bool) -> Res;
@@ -613,7 +614,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_in
-    pub fn parse_in(&mut self, this: Option<NodeId>, alias: bool) -> Res {
+    pub fn parse_in_base(&mut self, this: Option<NodeId>, alias: bool) -> Res {
         self.reach("_parse_in");
         let result;
         if let Some(unnest) = self.parse_unnest(false)? {
