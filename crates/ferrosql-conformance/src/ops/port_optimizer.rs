@@ -84,7 +84,7 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
             qualify(&mut ast, root, &dialect, &mut schema, options)?
         }
         "sqlglot.optimizer.optimize_joins.optimize_joins" => optimize_joins(&mut ast, root)?,
-        "sqlglot.optimizer.eliminate_ctes.eliminate_ctes" => eliminate_ctes(&mut ast, root)?,
+        "sqlglot.optimizer.eliminate_ctes.eliminate_ctes" => eliminate_ctes(&mut ast, root, None)?,
         "sqlglot.optimizer.eliminate_joins.eliminate_joins" => eliminate_joins(&mut ast, root)?,
         "sqlglot.optimizer.eliminate_subqueries.eliminate_subqueries" => {
             eliminate_subqueries(&mut ast, root)?
@@ -101,7 +101,7 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
             let named = normalize_identifiers(&mut ast, tables, &dialect, false);
             let mut schema = schema(&json!({"schema": case.opts["schema"], "dialect": case.read}))?;
             let columns = qualify_columns(&mut ast, named, &mut schema, Default::default())?;
-            pushdown_projections(&mut ast, columns)?
+            pushdown_projections(&mut ast, columns, None)?
         }
         "tests.test_optimizer.qualify_then_canonicalize" => {
             let mut schema = schema(&json!({"schema": case.opts["schema"], "dialect": case.read}))?;

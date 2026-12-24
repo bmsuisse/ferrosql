@@ -4,17 +4,21 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ferrosql_core::ast::{Ast, DType, Handle, Kind, NodeId, Session};
+use ferrosql_core::ast::{Ast, DType, Handle, Kind, NodeId, Session, Value};
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
-use ferrosql_core::expressions::Name;
-use ferrosql_core::optimizer::annotate_types::{TypeAnnotator, annotate_types};
+use ferrosql_core::executor::python_code;
+use ferrosql_core::expressions::{Name, find_tables};
+use ferrosql_core::optimizer::annotate_types::{
+    Memory, Ty, TypeAnnotator, annotate_types, binary_coercion, binary_coercion_pairs,
+};
 use ferrosql_core::optimizer::canonicalize::canonicalize;
 use ferrosql_core::optimizer::canonicalize_internal_names::canonicalize_internal_names;
 use ferrosql_core::optimizer::eliminate_ctes::eliminate_ctes;
 use ferrosql_core::optimizer::eliminate_joins::eliminate_joins;
 use ferrosql_core::optimizer::eliminate_subqueries::eliminate_subqueries;
 use ferrosql_core::optimizer::isolate_table_selects::isolate_table_selects;
+use ferrosql_core::optimizer::journal::Journal;
 use ferrosql_core::optimizer::merge_subqueries::{self, merge_subqueries};
 use ferrosql_core::optimizer::normalize::{
     MAX_DISTANCE, normalization_distance, normalize, normalized,
@@ -29,7 +33,9 @@ use ferrosql_core::optimizer::qualify_columns::{
     validate_qualify_columns,
 };
 use ferrosql_core::optimizer::qualify_tables::{self, qualify_tables};
-use ferrosql_core::optimizer::schema::{Mapping, MappingSchema, column_mapping};
+use ferrosql_core::optimizer::schema::{
+    Mapping, MappingSchema, SchemaCache, SchemaHost, column_mapping,
+};
 use ferrosql_core::optimizer::scope::{
     Dict, ScopeId, ScopeType, Source, traverse_scope, walk_in_scope,
 };
@@ -226,6 +232,14 @@ impl PySchema {
         Ok(Self(RefCell::new(found)))
     }
 
+    fn _cache_len(&self, name: &str) -> usize {
+        self.0.borrow().cache_len(cache(name))
+    }
+
+    fn _cache_clear(&self, name: &str) {
+        self.0.borrow_mut().clear_cache(cache(name));
+    }
+
     #[pyo3(signature = (table, column_mapping=None, dialect=None, normalize=None, match_depth=true))]
     fn add_table<'py>(
         &self,
@@ -403,31 +417,390 @@ impl PySchema {
     }
 }
 
-/// `annotator.expression_metadata[type(e)]["annotator"](annotator, e)`.
+fn cache(name: &str) -> SchemaCache {
+    match name {
+        "find" => SchemaCache::Find,
+        _ => SchemaCache::NormalizedTable,
+    }
+}
+
+/// Calls the methods of a Python schema. Its first exception is kept for the caller.
+struct PyHost {
+    schema: Py<PyAny>,
+    /// Whether it is no `MappingSchema`, so that column types are its own too.
+    custom: bool,
+    error: Rc<RefCell<Option<PyErr>>>,
+}
+
+impl std::fmt::Debug for PyHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PyHost")
+    }
+}
+
+impl PyHost {
+    fn catch<T>(&self, result: PyResult<T>) -> Result<T, SqlglotError> {
+        result.map_err(|error| {
+            let message = error.to_string();
+            self.error.borrow_mut().get_or_insert(error);
+            SqlglotError::Schema(message)
+        })
+    }
+}
+
+impl SchemaHost for PyHost {
+    fn column_names(
+        &self,
+        ast: &Ast,
+        table: NodeId,
+        only_visible: bool,
+    ) -> Result<Vec<String>, SqlglotError> {
+        self.catch(Python::attach(|py| {
+            let kwargs = PyDict::new(py);
+            if only_visible {
+                kwargs.set_item("only_visible", true)?;
+            }
+            let args = (copied(py, ast, table)?,);
+            let schema = self.schema.bind(py);
+            let found = schema.call_method("column_names", args, Some(&kwargs))?;
+            found.try_iter()?.map(|name| name?.extract()).collect()
+        }))
+    }
+
+    fn column_type(
+        &self,
+        ast: &Ast,
+        table: NodeId,
+        column: NodeId,
+    ) -> Option<Result<(Ast, NodeId), SqlglotError>> {
+        self.custom.then(|| {
+            self.catch(Python::attach(|py| {
+                let args = (copied(py, ast, table)?, copied(py, ast, column)?);
+                let found = self.schema.bind(py).call_method1("get_column_type", args)?;
+                Ok(handle(node(&found)?)?.with(&[], |tree, id, _| {
+                    let mut types = Ast::new();
+                    let root = types.copy_from(tree.ast, id);
+                    (types, root)
+                }))
+            }))
+        })
+    }
+}
+
+/// A new object for a copy of a node.
+fn copied<'py>(py: Python<'py>, source: &Ast, id: NodeId) -> PyResult<Bound<'py, Node>> {
+    let mut ast = Ast::new();
+    let root = ast.copy_from(source, id);
+    owned(py, ast, root)
+}
+
+/// Runs a rule with the `MappingSchema` of a schema object. A replaced `column_names` and another
+/// `Schema` subclass are called back, on a copy so that they can use the object meanwhile.
+fn with_schema<R>(
+    schema: &Object<'_>,
+    fun: impl FnOnce(&mut MappingSchema) -> PyResult<R>,
+) -> PyResult<R> {
+    let py = schema.py();
+    let own = schema.cast::<PySchema>().ok();
+    let replaced = match own {
+        None => true,
+        Some(_) => {
+            let base = py.get_type::<PySchema>().getattr("column_names")?;
+            !schema.get_type().getattr("column_names")?.is(&base)
+                || schema.getattr("__dict__")?.contains("column_names")?
+        }
+    };
+    if let Some(own) = own
+        && !replaced
+    {
+        return fun(&mut own.borrow().0.borrow_mut());
+    }
+    let mut stand_in = match own {
+        Some(own) => own.borrow().0.borrow().clone(),
+        None => PySchema::fail(py, MappingSchema::empty(resolve(None)?))?,
+    };
+    let error = Rc::new(RefCell::new(None));
+    stand_in.host = Some(Rc::new(PyHost {
+        schema: schema.clone().unbind(),
+        custom: own.is_none(),
+        error: Rc::clone(&error),
+    }));
+    let result = fun(&mut stand_in);
+    match error.take() {
+        Some(error) => Err(error),
+        None => result,
+    }
+}
+
+/// The `_TypeAnnotator` behind `TypeAnnotator`: what it remembers between calls.
+#[pyclass(name = "_TypeAnnotator", subclass, unsendable)]
+#[derive(Default)]
+pub struct PyAnnotator {
+    memory: RefCell<Memory>,
+    /// The nodes `memory` names, under the ids it uses.
+    nodes: RefCell<Vec<(NodeId, Handle)>>,
+}
+
+impl PyAnnotator {
+    /// Runs `fun` on the tree of `expression`, with the memory in its ids.
+    fn with<R>(
+        &self,
+        expression: &Object<'_>,
+        fun: impl FnOnce(&mut Session, NodeId, &mut Memory) -> R,
+    ) -> PyResult<R> {
+        let in_use = |_| PyValueError::new_err("the type annotator is in use");
+        let mut memory = self.memory.try_borrow_mut().map_err(in_use)?;
+        let in_use = |_| PyValueError::new_err("the type annotator is in use");
+        let mut nodes = self.nodes.try_borrow_mut().map_err(in_use)?;
+        let (ids, others): (Vec<NodeId>, Vec<Handle>) = nodes.drain(..).unzip();
+        Ok(
+            handle(node(expression)?)?.with(&others, |tree, id, current| {
+                let moved: HashMap<NodeId, NodeId> =
+                    ids.iter().copied().zip(current.iter().copied()).collect();
+                memory.remap(|id| moved.get(&id).copied().unwrap_or(id));
+                let result = fun(tree, id, &mut memory);
+                let named = memory.nodes().into_iter();
+                nodes.extend(named.map(|id| (id, tree.handle(id))));
+                result
+            }),
+        )
+    }
+}
+
+/// A `BINARY_COERCIONS` entry written in Python, run on copies of the operands.
+fn coerce(ast: &mut Ast, function: &Object<'_>, left: NodeId, right: NodeId) -> PyResult<Ty> {
+    let py = function.py();
+    let found = function.call1((copied(py, ast, left)?, copied(py, ast, right)?))?;
+    if found.is_none() {
+        return Ok(Ty::D(DType::UNKNOWN));
+    }
+    if let Ok(found) = node(&found) {
+        let copy = handle(found)?.with(&[], |tree, id, _| ast.copy_from(tree.ast, id));
+        return Ok(Ty::N(copy));
+    }
+    let value: String = found.getattr("value")?.extract()?;
+    let dtype = DType::from_value(&value)
+        .ok_or_else(|| PyValueError::new_err(format!("unknown data type: {value}")))?;
+    Ok(Ty::D(dtype))
+}
+
+#[pymethods]
+impl PyAnnotator {
+    #[new]
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
+        Self::default()
+    }
+
+    /// `step` names the method: `annotate`, `expression`, `scope`, `binary` or `div`; `node` is the
+    /// `expression_metadata` annotator of one node.
+    /// `coercions` maps the values of two types to a callable, or to None for the built in one.
+    fn _run<'py>(
+        &self,
+        step: &str,
+        expression: &Object<'py>,
+        schema: &Object<'py>,
+        overwrite_types: bool,
+        coercions: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<()> {
+        let mut raised = None;
+        let found = with_schema(schema, |schema| {
+            self.with(expression, |tree, id, memory| {
+                let mut annotator = TypeAnnotator::new(tree.ast, schema, overwrite_types);
+                if let Some(table) = coercions {
+                    let raised = &mut raised;
+                    annotator.binary_coercions = Some(Box::new(move |ast, left, right, types| {
+                        let key = (types.0.value(), types.1.value());
+                        let entry = table.get_item(key).and_then(|entry| match entry {
+                            None => Ok(None),
+                            Some(function) if function.is_none() => {
+                                Ok(binary_coercion(ast, left, right, types))
+                            }
+                            Some(function) => coerce(ast, &function, left, right).map(Some),
+                        });
+                        entry.map_err(|error| {
+                            let message = error.to_string();
+                            *raised = Some(error);
+                            SqlglotError::Value(message)
+                        })
+                    }));
+                }
+                annotator.swap(memory);
+                let result = match step {
+                    "annotate" => annotator.annotate(id, true),
+                    "expression" => annotator.annotate(id, false),
+                    "scope" => annotator.annotate_scope_of(id),
+                    "binary" => annotator.annotate_binary(id),
+                    "node" => annotator.apply(id),
+                    _ => annotator.annotate_div(id, false),
+                };
+                annotator.swap(memory);
+                result
+            })
+        });
+        emit_logs(expression.py())?;
+        if let Some(error) = raised {
+            return Err(error);
+        }
+        found?.map_err(|error| to_py(expression.py(), &error))
+    }
+
+    /// `_visited`: the annotated nodes by the `id` of their objects.
+    #[getter]
+    fn _visited<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let visited: Vec<NodeId> = self.memory.borrow().visited().collect();
+        let dict = PyDict::new(py);
+        for (id, found) in self.nodes.borrow().iter() {
+            if visited.contains(id) {
+                let found = wrap(py, found)?;
+                dict.set_item(found.as_ptr() as usize, found)?;
+            }
+        }
+        Ok(dict)
+    }
+
+    fn clear(&self) {
+        self.memory.take();
+        self.nodes.borrow_mut().clear();
+    }
+}
+
+/// The pairs of types of `TypeAnnotator.BINARY_COERCIONS`, by value.
 #[pyfunction]
-fn _annotate_node<'py>(
+fn _binary_coercion_pairs() -> Vec<(&'static str, &'static str)> {
+    let pairs = binary_coercion_pairs().into_iter();
+    pairs.map(|(l, r)| (l.value(), r.value())).collect()
+}
+
+/// A built in `BINARY_COERCIONS` entry: a data type node, the value of a type, or None.
+#[pyfunction]
+fn _binary_coercion<'py>(left: &Object<'py>, right: &Object<'py>) -> PyResult<Object<'py>> {
+    let py = left.py();
+    let mut ast = Ast::new();
+    let mut operand = |value: &Object<'py>| {
+        let copy = handle(node(value)?)?.with(&[], |tree, id, _| {
+            let copy = ast.copy_from(tree.ast, id);
+            (
+                copy,
+                tree.ast.type_of(id).map(|t| ast.copy_from(tree.ast, t)),
+            )
+        });
+        PyResult::Ok(copy)
+    };
+    let ((left, left_type), (right, right_type)) = (operand(left)?, operand(right)?);
+    let kind = |ast: &Ast, t: Option<NodeId>| t.and_then(|t| ast.this(t).as_dtype());
+    let types = kind(&ast, left_type).zip(kind(&ast, right_type));
+    Ok(
+        match types.and_then(|t| binary_coercion(&ast, left, right, t)) {
+            Some(Ty::D(dtype)) => PyString::new(py, dtype.value()).into_any(),
+            Some(Ty::N(id)) => copied(py, &ast, id)?.into_any(),
+            None => py.None().into_bound(py),
+        },
+    )
+}
+
+/// `find_tables`: the table objects of a query.
+#[pyfunction]
+fn _find_tables<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, PySet>> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let found = find_tables(tree.ast, id)?.into_iter();
+        Ok::<_, SqlglotError>(found.map(|id| tree.handle(id)).collect::<Vec<_>>())
+    });
+    let found = found.map_err(|error| to_py(py, &error))?;
+    let tables: PyResult<Vec<_>> = found.iter().map(|found| wrap(py, found)).collect();
+    PySet::new(py, tables?)
+}
+
+/// `Python().generate(expression)`.
+#[pyfunction]
+fn _python_code(expression: &Object<'_>) -> PyResult<String> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| python_code(tree.ast, id));
+    found.map_err(|error| to_py(py, &error))
+}
+
+/// `eliminate_ctes` or `pushdown_projections` with a `journal`, which gets the entries.
+#[pyfunction]
+fn _journaled<'py>(
+    name: &str,
     expression: &Object<'py>,
-    schema: &Bound<'py, PySchema>,
-    overwrite_types: bool,
+    journal: &Bound<'py, PyList>,
 ) -> PyResult<Bound<'py, Node>> {
-    let schema = schema.borrow();
-    let mut schema = schema.0.borrow_mut();
-    rule(expression, |ast, id| {
-        TypeAnnotator::new(ast, &mut schema, overwrite_types).apply(id)?;
-        Ok(id)
-    })
+    enum Before {
+        Node(Handle),
+        List(Vec<Handle>),
+        Other(Option<String>),
+    }
+    let py = expression.py();
+    let (found, entries) = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let mut entries = Journal::new();
+        let found = match name {
+            "eliminate_ctes" => eliminate_ctes(tree.ast, id, Some(&mut entries)),
+            _ => pushdown_projections(tree.ast, id, Some(&mut entries)),
+        };
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|(node, key, value)| {
+                let before = match value {
+                    Value::Node(id) => Before::Node(tree.handle(id)),
+                    Value::List(items) => {
+                        let items = items.iter().filter_map(Value::as_node);
+                        Before::List(items.map(|id| tree.handle(id)).collect())
+                    }
+                    other => Before::Other(other.as_str().map(str::to_owned)),
+                };
+                (tree.handle(node), key, before)
+            })
+            .collect();
+        (found.map(|id| tree.handle(id)), entries)
+    });
+    for (node, key, before) in entries {
+        let before = match before {
+            Before::Node(found) => wrap(py, &found)?.into_any(),
+            Before::List(items) => {
+                let items: PyResult<Vec<_>> = items.iter().map(|item| wrap(py, item)).collect();
+                PyList::new(py, items?)?.into_any()
+            }
+            Before::Other(Some(text)) => PyString::new(py, &text).into_any(),
+            Before::Other(None) => py.None().into_bound(py),
+        };
+        journal.append((wrap(py, &node)?, key, before))?;
+    }
+    wrap(py, &found.map_err(|error| to_py(py, &error))?)
+}
+
+/// `SUPPORTS_FORWARD_ALIAS_REFS` and `PREFER_PROJECTION_ALIASES_IN_DOT_PATHS` of a dialect.
+#[pyfunction]
+fn _alias_flags(dialect: &Object<'_>) -> PyResult<(bool, bool)> {
+    let dialect = resolve(Some(dialect))?;
+    Ok((
+        dialect.supports_forward_alias_refs,
+        dialect.prefer_projection_aliases_in_dot_paths,
+    ))
+}
+
+/// The alias flags as the dialect object has them, which tests patch.
+fn alias_flags(dialect: Option<&Object<'_>>) -> PyResult<Option<(bool, bool)>> {
+    let Some(dialect) = dialect else {
+        return Ok(None);
+    };
+    let flag = |name| dialect.getattr_opt(name)?.map(|v| v.extract()).transpose();
+    let forward: Option<bool> = flag("SUPPORTS_FORWARD_ALIAS_REFS")?;
+    let dotted: Option<bool> = flag("PREFER_PROJECTION_ALIASES_IN_DOT_PATHS")?;
+    Ok(forward.zip(dotted))
 }
 
 #[pyfunction]
 fn _annotate_types<'py>(
     expression: &Object<'py>,
-    schema: &Bound<'py, PySchema>,
+    schema: &Object<'py>,
     overwrite_types: bool,
 ) -> PyResult<Bound<'py, Node>> {
-    let schema = schema.borrow();
-    let mut schema = schema.0.borrow_mut();
-    rule(expression, |ast, id| {
-        annotate_types(ast, id, &mut schema, overwrite_types)
+    with_schema(schema, |schema| {
+        rule(expression, |ast, id| {
+            annotate_types(ast, id, schema, overwrite_types)
+        })
     })
 }
 
@@ -787,19 +1160,20 @@ fn columns_options(
     expand_stars: bool,
     allow_partial_qualification: bool,
     max_nodes: i64,
-) -> qualify_columns::Options {
+) -> qualify_columns::Options<'static> {
     qualify_columns::Options {
         expand_alias_refs,
         expand_stars,
         allow_partial_qualification,
         max_nodes: usize::try_from(max_nodes).ok(),
+        ..Default::default()
     }
 }
 
 #[pyfunction]
 fn _qualify<'py>(
     expression: &Object<'py>,
-    schema: &Bound<'py, PySchema>,
+    schema: &Object<'py>,
     dialect: Option<&Object<'py>>,
     // db, catalog
     names: (Option<String>, Option<String>),
@@ -808,13 +1182,16 @@ fn _qualify<'py>(
     // isolate_tables, qualify_columns, validate_qualify_columns, quote_identifiers, identify,
     // canonicalize_table_aliases
     steps: (bool, bool, bool, bool, bool, bool),
-    // on_qualify, sql
-    extra: (Option<Object<'py>>, Option<String>),
+    // on_qualify, sql, annotator
+    extra: (
+        Option<Object<'py>>,
+        Option<String>,
+        Option<Bound<'py, PyAnnotator>>,
+    ),
 ) -> PyResult<Bound<'py, Node>> {
-    let ((db, catalog), (on_qualify, sql)) = (names, extra);
+    let ((db, catalog), (on_qualify, sql, annotator)) = (names, extra);
+    let alias_flags = alias_flags(dialect)?;
     let dialect = resolve(dialect)?;
-    let schema = schema.borrow();
-    let mut schema = schema.0.borrow_mut();
     // In two parts, so that what `on_qualify` changes reaches the rest of the rule
     let named = with_on_qualify(expression, on_qualify.as_ref(), |ast, id, on_qualify| {
         let options = qualify_tables::Options {
@@ -825,19 +1202,37 @@ fn _qualify<'py>(
         };
         qualify::qualify_names(ast, id, &dialect, options)
     })?;
-    rule(named.as_any(), |ast, id| {
-        let options = qualify::Options {
-            tables: Default::default(),
-            columns: columns_options(columns.0, columns.1, columns.2, columns.3),
-            isolate_tables: steps.0,
-            qualify_columns: steps.1,
-            validate_qualify_columns: steps.2,
-            quote_identifiers: steps.3,
-            identify: steps.4,
-            sql: sql.as_deref(),
-        };
-        qualify::qualify_rest(ast, id, &dialect, &mut schema, options)
-    })
+    let own = PyAnnotator::default();
+    let borrowed = annotator.as_ref().map(|found| found.borrow());
+    let annotator = borrowed.as_deref().unwrap_or(&own);
+    let found = with_schema(schema, |schema| {
+        annotator.with(named.as_any(), |tree, id, memory| {
+            let cell = RefCell::new(std::mem::take(memory));
+            let options = qualify::Options {
+                tables: Default::default(),
+                columns: qualify_columns::Options {
+                    memory: Some(&cell),
+                    alias_flags,
+                    ..columns_options(columns.0, columns.1, columns.2, columns.3)
+                },
+                isolate_tables: steps.0,
+                qualify_columns: steps.1,
+                validate_qualify_columns: steps.2,
+                quote_identifiers: steps.3,
+                identify: steps.4,
+                sql: sql.as_deref(),
+            };
+            // The handle is taken here: ids move once the tree is unlocked
+            let result = qualify::qualify_rest(tree.ast, id, &dialect, schema, options)
+                .map(|id| tree.handle(id));
+            *memory = cell.into_inner();
+            result
+        })
+    })?;
+    let py = expression.py();
+    emit_logs(py)?;
+    let found = found.map_err(|error| to_py(py, &error))?;
+    wrap(py, &found)
 }
 
 #[pyfunction]
@@ -864,7 +1259,7 @@ fn _qualify_tables<'py>(
 #[pyfunction]
 fn _qualify_columns<'py>(
     expression: &Object<'py>,
-    schema: &Bound<'py, PySchema>,
+    schema: &Object<'py>,
     expand_alias_refs: bool,
     expand_stars: bool,
     allow_partial_qualification: bool,
@@ -876,10 +1271,10 @@ fn _qualify_columns<'py>(
         allow_partial_qualification,
         max_nodes,
     );
-    let schema = schema.borrow();
-    let mut schema = schema.0.borrow_mut();
-    rule(expression, |ast, id| {
-        qualify_columns(ast, id, &mut schema, options)
+    with_schema(schema, |schema| {
+        rule(expression, |ast, id| {
+            qualify_columns(ast, id, schema, options)
+        })
     })
 }
 
@@ -925,12 +1320,10 @@ fn _pushdown_cte_alias_columns(ctes: Vec<Object<'_>>) -> PyResult<()> {
 #[pyfunction]
 fn _isolate_table_selects<'py>(
     expression: &Object<'py>,
-    schema: &Bound<'py, PySchema>,
+    schema: &Object<'py>,
 ) -> PyResult<Bound<'py, Node>> {
-    let schema = schema.borrow();
-    let mut schema = schema.0.borrow_mut();
-    rule(expression, |ast, id| {
-        isolate_table_selects(ast, id, &mut schema)
+    with_schema(schema, |schema| {
+        rule(expression, |ast, id| isolate_table_selects(ast, id, schema))
     })
 }
 
@@ -970,12 +1363,12 @@ fn _pushdown_predicates<'py>(
 /// The rules which take only the tree.
 #[pyfunction]
 fn _tree_rule<'py>(name: &str, expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
-    let fun = match name {
+    let fun: fn(&mut Ast, NodeId) -> Result<NodeId, SqlglotError> = match name {
         "canonicalize_internal_names" => canonicalize_internal_names,
-        "eliminate_ctes" => eliminate_ctes,
+        "eliminate_ctes" => |ast, id| eliminate_ctes(ast, id, None),
         "eliminate_joins" => eliminate_joins,
         "eliminate_subqueries" => eliminate_subqueries,
-        "pushdown_projections" => pushdown_projections,
+        "pushdown_projections" => |ast, id| pushdown_projections(ast, id, None),
         "unnest_subqueries" => unnest_subqueries,
         _ => return Err(PyValueError::new_err(format!("unknown rule: {name}"))),
     };
@@ -1039,7 +1432,6 @@ fn _walk_in_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, Node
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySchema>()?;
     module.add_function(wrap_pyfunction!(_annotate_types, module)?)?;
-    module.add_function(wrap_pyfunction!(_annotate_node, module)?)?;
     module.add_function(wrap_pyfunction!(_simplify, module)?)?;
     module.add_function(wrap_pyfunction!(_normalize, module)?)?;
     module.add_function(wrap_pyfunction!(normalized_, module)?)?;
@@ -1078,5 +1470,14 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         _ref_count
     );
     add!(_merge_subqueries, _pushdown_predicates, _tree_rule);
+    module.add_class::<PyAnnotator>()?;
+    add!(
+        _binary_coercion_pairs,
+        _binary_coercion,
+        _find_tables,
+        _python_code,
+        _journaled,
+        _alias_flags
+    );
     Ok(())
 }

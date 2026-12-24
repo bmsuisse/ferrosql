@@ -339,7 +339,11 @@ class Expr(Node):
             'SELECT x, z FROM y'
         """
         if not isinstance(self, type_):
-            raise AssertionError(f"{_text(self)} is not {type_}.")
+            name = getattr(type_, "__name__", "")
+            found = (module for module, names in _SQLGLOT_MODULES.items() if name in names.split())
+            module = next(found, None) if globals().get(name) is type_ else None
+            shown = f"<class '{module}.{name}'>" if module else type_
+            raise AssertionError(f"{_text(self)} is not {shown}.")
         return self
 
     def update_positions(self, other=None, line=None, col=None, start=None, end=None):

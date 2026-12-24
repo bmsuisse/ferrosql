@@ -1,5 +1,6 @@
 //! Port of `sqlglot/optimizer/pushdown_projections.py`. The journal arguments are not ported.
 
+use super::journal::{Journal, record};
 use std::collections::{HashMap, VecDeque};
 
 use super::helpers::{has_implicit_grouping, projection_has_aggregate};
@@ -149,15 +150,19 @@ impl Graph {
 /// let dialect = Dialect::get_or_raise("")?;
 /// let sql = "SELECT y.a AS a FROM (SELECT x.a AS a, x.b AS b FROM x) AS y";
 /// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
-/// let root = pushdown_projections(&mut ast, root)?;
+/// let root = pushdown_projections(&mut ast, root, None)?;
 /// let sql = dialect.generate(&mut ast, root, Default::default())?;
 /// assert_eq!(sql, "SELECT y.a AS a FROM (SELECT x.a AS a FROM x) AS y");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 // py: optimizer/pushdown_projections.py::pushdown_projections
-pub fn pushdown_projections(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
+pub fn pushdown_projections(
+    ast: &mut Ast,
+    expression: NodeId,
+    journal: Option<&mut Journal>,
+) -> Res<NodeId> {
     let reachability = projection_reachability(ast, expression, true)?;
-    prune_projections(ast, &reachability, 0, true)?;
+    prune_projections(ast, &reachability, 0, true, journal)?;
     Ok(expression)
 }
 
@@ -580,6 +585,7 @@ pub fn prune_projections(
     reachability: &ProjectionReachability,
     root: usize,
     remove_ctes: bool,
+    mut journal: Option<&mut Journal>,
 ) -> Res<()> {
     let scopes = &reachability.scopes;
     // Visit parents before their children when removing unused CTEs.
@@ -592,10 +598,17 @@ pub fn prune_projections(
                 && ast.is(cte, Kind::CTE)
             {
                 let with = ast[cte].parent;
+                if let (Some(journal), Some(with)) = (journal.as_deref_mut(), with) {
+                    record(journal, ast, with, "expressions");
+                }
                 ast.pop(cte);
                 if let Some(with) = with
                     && ast.expressions(with).is_empty()
                 {
+                    let parent = ast[with].parent;
+                    if let (Some(journal), Some(parent)) = (journal.as_deref_mut(), parent) {
+                        record(journal, ast, parent, "with_");
+                    }
                     ast.pop(with);
                 }
             }
@@ -643,11 +656,17 @@ pub fn prune_projections(
             }
             subset = vec![placeholder];
         }
+        if let Some(journal) = journal.as_deref_mut() {
+            record(journal, ast, expression, "expressions");
+        }
         ast.set(expression, "expressions", subset.clone());
         for &(literal, old) in ordinals {
             if let Some(at) = subset.iter().position(|&s| s == old) {
                 let position = (at + 1).to_string();
                 if ast.text(literal, "this") != position {
+                    if let Some(journal) = journal.as_deref_mut() {
+                        record(journal, ast, literal, "this");
+                    }
                     ast.set(literal, "this", position);
                 }
             }

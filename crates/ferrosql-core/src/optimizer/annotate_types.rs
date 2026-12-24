@@ -165,6 +165,19 @@ fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
     })
 }
 
+// py: optimizer/annotate_types.py::_coerce_date_literal
+fn coerce_date_literal(ast: &Ast, literal: NodeId, unit: Option<NodeId>) -> DType {
+    let text = ast.name(literal);
+    let is_date = is_iso_date(text);
+    if is_date && is_date_unit(ast, unit) {
+        DType::DATE
+    } else if is_date || is_iso_datetime(text) {
+        DType::DATETIME
+    } else {
+        DType::UNKNOWN
+    }
+}
+
 fn missing(what: &str) -> SqlglotError {
     SqlglotError::Value(format!("annotate_types: node without {what}"))
 }
@@ -182,16 +195,106 @@ pub struct TypeAnnotator<'a> {
     table_column_aliases: HashMap<NodeId, HashMap<String, String>>,
     overwrite_types: bool,
     scope_source_selects: HashMap<(ScopeId, String), Dict<Ty>>,
+    pub binary_coercions: Option<Box<Coercion<'a>>>,
 }
 
 /// What an annotator remembers between calls, for a caller that owns the tree in between.
-#[derive(Default)]
-pub(crate) struct Memory {
+#[derive(Debug, Default)]
+pub struct Memory {
     visited: HashSet<NodeId>,
     null_expressions: Vec<NodeId>,
     setop_column_types: HashMap<NodeId, Vec<(String, Ty)>>,
     table_column_aliases: HashMap<NodeId, HashMap<String, String>>,
     scope_source_selects: HashMap<(ScopeId, String), Dict<Ty>>,
+}
+
+impl Memory {
+    /// The annotated nodes, `_visited`.
+    pub fn visited(&self) -> impl Iterator<Item = NodeId> {
+        self.visited.iter().copied()
+    }
+
+    /// Every node that is remembered.
+    pub fn nodes(&self) -> Vec<NodeId> {
+        let mut nodes: Vec<NodeId> = self.visited().collect();
+        let typed = |ty: &Ty| match ty {
+            Ty::N(node) => Some(*node),
+            Ty::D(_) => None,
+        };
+        let columns = self.setop_column_types.values().flatten();
+        nodes.extend(columns.filter_map(|(_, ty)| typed(ty)));
+        let selects = self.scope_source_selects.values().flat_map(|d| &d.0);
+        nodes.extend(selects.filter_map(|(_, ty)| typed(ty)));
+        nodes.extend(&self.null_expressions);
+        nodes.extend(self.setop_column_types.keys());
+        nodes.extend(self.table_column_aliases.keys());
+        nodes
+    }
+
+    /// Follows nodes that moved, e.g. between arenas.
+    pub fn remap(&mut self, moved: impl Fn(NodeId) -> NodeId) {
+        let ty = |ty: &mut Ty| {
+            if let Ty::N(node) = ty {
+                *node = moved(*node);
+            }
+        };
+        self.visited = self.visited.iter().map(|&n| moved(n)).collect();
+        self.null_expressions
+            .iter_mut()
+            .for_each(|n| *n = moved(*n));
+        self.setop_column_types = std::mem::take(&mut self.setop_column_types)
+            .into_iter()
+            .map(|(node, mut columns)| {
+                columns.iter_mut().for_each(|(_, t)| ty(t));
+                (moved(node), columns)
+            })
+            .collect();
+        self.table_column_aliases = std::mem::take(&mut self.table_column_aliases)
+            .into_iter()
+            .map(|(node, aliases)| (moved(node), aliases))
+            .collect();
+        for selects in self.scope_source_selects.values_mut() {
+            selects.0.iter_mut().for_each(|(_, t)| ty(t));
+        }
+    }
+}
+
+/// A replacement of `BINARY_COERCIONS`: the type of a binary node with these operands, or `None`
+/// for a pair of types the table does not hold.
+pub type Coercion<'a> = dyn FnMut(&mut Ast, NodeId, NodeId, (DType, DType)) -> Res<Option<Ty>> + 'a;
+
+/// The pairs of `TypeAnnotator.BINARY_COERCIONS`.
+// py: optimizer/annotate_types.py::TypeAnnotator.BINARY_COERCIONS
+pub fn binary_coercion_pairs() -> Vec<(DType, DType)> {
+    let numeric = numeric_types();
+    let mut pairs = Vec::new();
+    for &text in TEXT_TYPES {
+        pairs.extend([(text, DType::INTERVAL), (DType::INTERVAL, text)]);
+        for &number in &numeric {
+            pairs.extend([(text, number), (number, text)]);
+        }
+    }
+    pairs
+}
+
+/// The built in `BINARY_COERCIONS` entry of two operand types.
+pub fn binary_coercion(
+    ast: &Ast,
+    left: NodeId,
+    right: NodeId,
+    types: (DType, DType),
+) -> Option<Ty> {
+    let numeric = numeric_types();
+    let text = |t| TEXT_TYPES.contains(&t);
+    let literal =
+        |literal, other| Ty::D(coerce_date_literal(ast, literal, ast.child(other, "unit")));
+    Some(match types {
+        (l, DType::INTERVAL) if text(l) => literal(left, right),
+        (DType::INTERVAL, r) if text(r) => literal(right, left),
+        (l, r) if text(l) && numeric.contains(&r) => Ty::from(ast.type_of(right)),
+        (l, r) if numeric.contains(&l) && text(r) => Ty::from(ast.type_of(left)),
+        _ => return None,
+    })
 }
 
 /// Annotates `expression` and everything below it with types.
@@ -234,6 +337,32 @@ pub(crate) fn inferred_type(ast: &mut Ast, expression: NodeId, dialect: &Dialect
 }
 
 impl<'a> TypeAnnotator<'a> {
+    /// Exchanges what the annotator remembers with `memory`, to carry it between annotators.
+    pub fn swap(&mut self, memory: &mut Memory) {
+        let mut scopes = std::mem::take(&mut self.scopes);
+        self.swap_memory(memory, &mut scopes);
+        self.scopes = scopes;
+    }
+
+    /// `annotate_scope` of the scope whose expression is `expression`.
+    // ponytail: traverses the whole tree for every call; keep the scopes if callers loop over many
+    pub fn annotate_scope_of(&mut self, expression: NodeId) -> Res<()> {
+        let mut root = expression;
+        while let Some(parent) = self.ast[root].parent {
+            root = parent;
+        }
+        for root in [root, expression] {
+            let (scopes, order) = traverse_scope(self.ast, root)?;
+            if let Some(&scope) = order.iter().find(|&&s| scopes[s].expression == expression) {
+                self.scopes = scopes;
+                return self.annotate_scope(scope);
+            }
+        }
+        Err(SqlglotError::Optimize(
+            "annotate_scope: not the expression of a scope".to_owned(),
+        ))
+    }
+
     /// Exchanges the annotator's memory and `scopes`, whose ids the memory and the calls name.
     pub(crate) fn swap_memory(&mut self, memory: &mut Memory, scopes: &mut Scopes) {
         std::mem::swap(&mut self.scopes, scopes);
@@ -266,6 +395,7 @@ impl<'a> TypeAnnotator<'a> {
             table_column_aliases: HashMap::new(),
             overwrite_types,
             scope_source_selects: HashMap::new(),
+            binary_coercions: None,
         }
     }
 
@@ -1228,20 +1358,6 @@ impl<'a> TypeAnnotator<'a> {
         Ty::from(element)
     }
 
-    /// `_coerce_date_literal` and `_coerce_date`.
-    // py: optimizer/annotate_types.py::_coerce_date_literal
-    fn coerce_date_literal(&self, literal: NodeId, unit: Option<NodeId>) -> DType {
-        let text = self.ast.name(literal);
-        let is_date = is_iso_date(text);
-        if is_date && is_date_unit(self.ast, unit) {
-            DType::DATE
-        } else if is_date || is_iso_datetime(text) {
-            DType::DATETIME
-        } else {
-            DType::UNKNOWN
-        }
-    }
-
     // py: optimizer/annotate_types.py::_date_interval_type
     fn date_interval_type(&self, interval: NodeId) -> DType {
         let configured = self.dialect.date_interval_type;
@@ -1281,18 +1397,17 @@ impl<'a> TypeAnnotator<'a> {
         )
     }
 
-    /// The `BINARY_COERCIONS` entry of two operand types.
-    fn binary_coercion(&self, left: NodeId, right: NodeId, types: (DType, DType)) -> Option<Ty> {
-        let numeric = numeric_types();
-        let text = |t| TEXT_TYPES.contains(&t);
-        let unit = |node| self.ast.child(node, "unit");
-        Some(match types {
-            (l, DType::INTERVAL) if text(l) => Ty::D(self.coerce_date_literal(left, unit(right))),
-            (DType::INTERVAL, r) if text(r) => Ty::D(self.coerce_date_literal(right, unit(left))),
-            (l, r) if text(l) && numeric.contains(&r) => Ty::from(self.ty(right)),
-            (l, r) if numeric.contains(&l) && text(r) => Ty::from(self.ty(left)),
-            _ => return None,
-        })
+    fn coercion(
+        &mut self,
+        left: NodeId,
+        right: NodeId,
+        types: Option<(DType, DType)>,
+    ) -> Res<Option<Ty>> {
+        let Some(types) = types else { return Ok(None) };
+        match &mut self.binary_coercions {
+            Some(custom) => custom(self.ast, left, right, types),
+            None => Ok(binary_coercion(self.ast, left, right, types)),
+        }
     }
 
     // py: optimizer/annotate_types.py::TypeAnnotator._annotate_binary
@@ -1311,7 +1426,7 @@ impl<'a> TypeAnnotator<'a> {
             .is_any(expression, &[Kind::Connector, Kind::Predicate])
         {
             self.set_type(expression, DType::BOOLEAN)?;
-        } else if let Some(ty) = types.and_then(|types| self.binary_coercion(left, right, types)) {
+        } else if let Some(ty) = self.coercion(left, right, types)? {
             self.set_type(expression, ty)?;
         } else if matches!(
             types,
@@ -1516,7 +1631,7 @@ impl<'a> TypeAnnotator<'a> {
         let this = self.this(expression)?;
         let unit = self.ast.unit(expression);
         let ty = match self.dtype(this) {
-            Some(t) if TEXT_TYPES.contains(&t) => Ty::D(self.coerce_date_literal(this, unit)),
+            Some(t) if TEXT_TYPES.contains(&t) => Ty::D(coerce_date_literal(self.ast, this, unit)),
             Some(t) if TEMPORAL_TYPES.contains(&t) => {
                 // py: optimizer/annotate_types.py::_coerce_date
                 match t == DType::DATE && !is_date_unit(self.ast, unit) {

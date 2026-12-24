@@ -3,6 +3,7 @@
 //! A schema owns the arena of its data types; a caller copies the type it looks up.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::normalize_identifiers::normalize_identifier;
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
@@ -126,7 +127,7 @@ fn flattened(schema: &Mapping, depth: usize) -> Vec<Vec<String>> {
 }
 
 /// The paths of a `mapping_trie`: the table name first.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Paths(Vec<Vec<String>>);
 
 impl Paths {
@@ -194,7 +195,7 @@ fn nested_get<'a>(
 }
 
 // py: schema.py::MappingSchema
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MappingSchema {
     pub mapping: Mapping,
     pub udf_mapping: Mapping,
@@ -210,6 +211,38 @@ pub struct MappingSchema {
     type_cache: HashMap<String, NodeId>,
     name_cache: HashMap<(String, bool), String>,
     depth: usize,
+    // py: schema.py::MappingSchema._find_cache
+    find_cache: HashMap<(Vec<String>, bool), Option<Mapping>>,
+    // py: schema.py::MappingSchema._normalized_table_cache
+    table_cache: HashMap<TableKey, Vec<String>>,
+    /// Answers in place of the mapping.
+    pub host: Option<Rc<dyn SchemaHost>>,
+}
+
+/// The names of a table with their quoting, the dialect and `normalize`.
+type TableKey = (Vec<(String, Option<bool>)>, &'static str, u8, bool);
+
+/// A schema of the caller, such as another `Schema` subclass or a replaced `column_names`.
+// py: schema.py::Schema
+pub trait SchemaHost: std::fmt::Debug {
+    fn column_names(&self, ast: &Ast, table: NodeId, only_visible: bool) -> Res<Vec<String>>;
+
+    /// The type of a column in an arena of its own; `None` asks the mapping.
+    fn column_type(
+        &self,
+        _ast: &Ast,
+        _table: NodeId,
+        _column: NodeId,
+    ) -> Option<Res<(Ast, NodeId)>> {
+        None
+    }
+}
+
+/// The caches of a [`MappingSchema`].
+#[derive(Clone, Copy, Debug)]
+pub enum SchemaCache {
+    Find,
+    NormalizedTable,
 }
 
 impl MappingSchema {
@@ -235,6 +268,9 @@ impl MappingSchema {
             type_cache: HashMap::new(),
             name_cache: HashMap::new(),
             depth: 0,
+            find_cache: HashMap::new(),
+            table_cache: HashMap::new(),
+            host: None,
         };
         schema.mapping = match normalize {
             true => schema.normalize_mapping(&mapping)?,
@@ -350,6 +386,20 @@ impl MappingSchema {
     pub fn empty(dialect: Dialect) -> Res<Self> {
         let none = || Mapping::Dict(Vec::new());
         Self::new(none(), none(), Ast::new(), dialect, true)
+    }
+
+    pub fn cache_len(&self, cache: SchemaCache) -> usize {
+        match cache {
+            SchemaCache::Find => self.find_cache.len(),
+            SchemaCache::NormalizedTable => self.table_cache.len(),
+        }
+    }
+
+    pub fn clear_cache(&mut self, cache: SchemaCache) {
+        match cache {
+            SchemaCache::Find => self.find_cache.clear(),
+            SchemaCache::NormalizedTable => self.table_cache.clear(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -470,7 +520,23 @@ impl MappingSchema {
     // py: schema.py::MappingSchema._normalize_table_parts
     fn table_parts(&mut self, ast: &mut Ast, table: NodeId) -> Res<Vec<String>> {
         let parts = ast.parts(table).map_err(super::scope::expr_error)?;
-        Ok(parts
+        let key: TableKey = (
+            parts
+                .iter()
+                .map(|&part| {
+                    let quoted = ast.is(part, Kind::Identifier);
+                    let quoted = quoted.then(|| ast.get(part, "quoted").truthy());
+                    (ast.name(part).to_owned(), quoted)
+                })
+                .collect(),
+            self.dialect.data.class_name,
+            self.dialect.normalization_strategy as u8,
+            self.normalize,
+        );
+        if let Some(found) = self.table_cache.get(&key) {
+            return Ok(found.clone());
+        }
+        let names: Vec<String> = parts
             .into_iter()
             .rev()
             .map(
@@ -479,7 +545,9 @@ impl MappingSchema {
                     false => ast.name(part).to_owned(),
                 },
             )
-            .collect())
+            .collect();
+        self.table_cache.insert(key, names.clone());
+        Ok(names)
     }
 
     /// The columns of a table as the mapping holds them.
@@ -491,7 +559,7 @@ impl MappingSchema {
         raise_on_missing: bool,
     ) -> Res<Option<Mapping>> {
         let parts = ast.clone_parts(table)?;
-        self.find_parts(parts, raise_on_missing)
+        self.find_parts(parts, raise_on_missing, false)
     }
 
     /// `_find`: the columns of a table.
@@ -500,10 +568,25 @@ impl MappingSchema {
         &mut self,
         mut parts: Vec<String>,
         raise_on_missing: bool,
+        ensure_data_types: bool,
+    ) -> Res<Option<Mapping>> {
+        let key = (parts.clone(), ensure_data_types);
+        if let Some(Some(found)) = self.find_cache.get(&key) {
+            return Ok(Some(found.clone()));
+        }
+        let found = self.find_uncached(&mut parts, raise_on_missing)?;
+        self.find_cache.insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn find_uncached(
+        &mut self,
+        parts: &mut Vec<String>,
+        raise_on_missing: bool,
     ) -> Res<Option<Mapping>> {
         let args = self.supported_table_args()?;
         parts.truncate(args.len());
-        let Some(mut resolved) = self.paths.find(parts, raise_on_missing)? else {
+        let Some(mut resolved) = self.paths.find(parts.clone(), raise_on_missing)? else {
             return Ok(None);
         };
         resolved.reverse();
@@ -519,7 +602,7 @@ impl MappingSchema {
         raise_on_missing: bool,
     ) -> Res<Option<Columns>> {
         let parts = ast.clone_parts(table)?;
-        let Some(columns) = self.find_parts(parts, raise_on_missing)? else {
+        let Some(columns) = self.find_parts(parts, raise_on_missing, true)? else {
             return Ok(None);
         };
         let mut found = Vec::new();
@@ -563,7 +646,7 @@ impl MappingSchema {
             .into_iter()
             .map(|(key, value)| (self.normalize_name(&key, false), value))
             .collect();
-        let known = self.find_parts(parts.clone(), false)?;
+        let known = self.find_parts(parts.clone(), false, false)?;
         if known.is_some_and(|known| !known.entries().is_empty()) && columns.is_empty() {
             return Ok(());
         }
@@ -572,6 +655,7 @@ impl MappingSchema {
         if !self.paths.0.contains(&parts) {
             self.paths.0.push(parts);
         }
+        self.find_cache.clear();
         Ok(())
     }
 
@@ -582,8 +666,11 @@ impl MappingSchema {
         table: NodeId,
         only_visible: bool,
     ) -> Res<Vec<String>> {
+        if let Some(host) = &self.host {
+            return host.column_names(ast, table, only_visible);
+        }
         let parts = self.table_parts(ast, table)?;
-        let Some(schema) = self.find_parts(parts.clone(), true)? else {
+        let Some(schema) = self.find_parts(parts.clone(), true, false)? else {
             return Ok(Vec::new());
         };
         let mut names: Vec<String> = schema.entries().iter().map(|(k, _)| k.clone()).collect();
@@ -612,7 +699,7 @@ impl MappingSchema {
             Some(identifier) => ast.name(identifier).to_owned(),
             None => String::new(),
         };
-        let schema = self.find_parts(parts, false)?;
+        let schema = self.find_parts(parts, false, false)?;
         Ok(schema.and_then(|schema| schema.get(&name).cloned()))
     }
 
@@ -624,6 +711,12 @@ impl MappingSchema {
         table: NodeId,
         column: NodeId,
     ) -> Res<Option<NodeId>> {
+        if let Some(host) = &self.host
+            && let Some(found) = host.column_type(ast, table, column)
+        {
+            let (types, root) = found?;
+            return Ok(Some(self.types.copy_from(&types, root)));
+        }
         Ok(match self.column_entry(ast, table, column)? {
             Some(Mapping::DataType(node)) => Some(node),
             Some(Mapping::Type(sql)) => Some(self.to_data_type(&sql)?),

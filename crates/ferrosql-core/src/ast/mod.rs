@@ -317,7 +317,7 @@ impl<K: Borrow<str>> Dict<K> {
 
 /// One expression. Writing `args` directly skips parent links and hash invalidation, exactly like
 /// writing `node.args[...]` in Python; use [`Ast::set`] and [`Ast::append`] otherwise.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Node {
     pub kind: Kind,
     pub args: Args,
@@ -337,7 +337,7 @@ pub struct Node {
     hash: Cell<Option<u64>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Ast {
     nodes: Vec<Node>,
 }

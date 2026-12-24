@@ -1,5 +1,7 @@
 //! Port of `sqlglot/optimizer/qualify_columns.py`.
 
+use std::cell::RefCell;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::annotate_types::{Memory, TypeAnnotator};
@@ -29,7 +31,7 @@ const GROUPING_CONTAINERS: [Kind; 6] = [
 
 /// The arguments of `qualify_columns` beside the tree and the schema.
 #[derive(Debug, Clone, Copy)]
-pub struct Options {
+pub struct Options<'a> {
     /// Expand references to aliases.
     pub expand_alias_refs: bool,
     /// Expand star projections. Most other rules need this.
@@ -37,15 +39,22 @@ pub struct Options {
     pub allow_partial_qualification: bool,
     /// The largest tree alias expansion may make.
     pub max_nodes: Option<usize>,
+    /// What the type annotator remembers, for a caller that wants to see it.
+    pub memory: Option<&'a RefCell<Memory>>,
+    /// Replaces the dialect's `SUPPORTS_FORWARD_ALIAS_REFS` and
+    /// `PREFER_PROJECTION_ALIASES_IN_DOT_PATHS`, as a patched dialect instance does.
+    pub alias_flags: Option<(bool, bool)>,
 }
 
-impl Default for Options {
+impl Default for Options<'_> {
     fn default() -> Self {
         Self {
             expand_alias_refs: true,
             expand_stars: true,
             allow_partial_qualification: false,
             max_nodes: None,
+            memory: None,
+            alias_flags: None,
         }
     }
 }
@@ -77,9 +86,10 @@ pub fn qualify_columns(
     ast: &mut Ast,
     expression: NodeId,
     schema: &mut MappingSchema,
-    options: Options,
+    options: Options<'_>,
 ) -> Res<NodeId> {
     let dialect = schema.dialect.clone();
+    let dialect_flags = dialect.data.flags;
     let (scopes, order) = traverse_scope(ast, expression)?;
     let mut c = Context {
         ast,
@@ -87,10 +97,19 @@ pub fn qualify_columns(
         scopes,
         dialect,
     };
-    let mut annotator = Memory::default();
+    let own = RefCell::new(Memory::default());
+    let mut annotator = options
+        .memory
+        .unwrap_or(&own)
+        .try_borrow_mut()
+        .map_err(|_| SqlglotError::Value("the type annotator is in use".to_owned()))?;
+    let (forward, dotted) = options.alias_flags.unwrap_or((
+        dialect_flags.supports_forward_alias_refs,
+        dialect_flags.prefer_projection_aliases_in_dot_paths,
+    ));
     let expand = options.expand_alias_refs;
-    let convert_dots_early = expand && c.dialect.prefer_projection_aliases_in_dot_paths;
-    let expand_forward = expand && c.dialect.supports_forward_alias_refs;
+    let convert_dots_early = expand && dotted;
+    let expand_forward = expand && forward;
     // Qualified scopes that still lack types, sources before dependents
     let mut unannotated: Vec<ScopeId> = Vec::new();
 

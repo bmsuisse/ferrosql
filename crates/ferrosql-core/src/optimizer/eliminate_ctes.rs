@@ -1,6 +1,8 @@
-//! Port of `sqlglot/optimizer/eliminate_ctes.py`. The journal argument is not ported.
+//! Port of `sqlglot/optimizer/eliminate_ctes.py`.
 
 use std::collections::HashMap;
+
+use super::journal::{Journal, record};
 
 use super::scope::{ScopeType, Source, build_scope};
 use crate::ast::{Ast, NodeId};
@@ -14,12 +16,16 @@ use crate::errors::SqlglotError;
 ///
 /// let dialect = Dialect::get_or_raise("")?;
 /// let (mut ast, root) = dialect.parse_one("WITH y AS (SELECT a FROM x) SELECT a FROM z", Default::default())?;
-/// let root = eliminate_ctes(&mut ast, root)?;
+/// let root = eliminate_ctes(&mut ast, root, None)?;
 /// assert_eq!(dialect.generate(&mut ast, root, Default::default())?, "SELECT a FROM z");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 // py: optimizer/eliminate_ctes.py::eliminate_ctes
-pub fn eliminate_ctes(ast: &mut Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
+pub fn eliminate_ctes(
+    ast: &mut Ast,
+    expression: NodeId,
+    mut journal: Option<&mut Journal>,
+) -> Result<NodeId, SqlglotError> {
     let Some((mut scopes, root)) = build_scope(ast, expression)? else {
         return Ok(expression);
     };
@@ -39,11 +45,17 @@ pub fn eliminate_ctes(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
             continue;
         };
         let with = ast[cte].parent;
+        if let (Some(journal), Some(with)) = (journal.as_deref_mut(), with) {
+            record(journal, ast, with, "expressions");
+        }
         ast.pop(cte);
         // Pop the entire WITH clause if this is the last CTE
         if let Some(with) = with
             && ast.expressions(with).is_empty()
         {
+            if let (Some(journal), Some(parent)) = (journal.as_deref_mut(), ast[with].parent) {
+                record(journal, ast, parent, "with_");
+            }
             ast.pop(with);
         }
         // Drop this CTE's direct references, including tables passed to functions.
