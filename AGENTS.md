@@ -5,7 +5,9 @@ ferrosql is a Rust port of sqlglot at commit `e43ff35`, with PyO3 bindings. See 
 ## Parity (wins over any style rule)
 - Behaviour matches sqlglot exactly, bugs and edge cases included. Keep the algorithm; do not substitute your own.
 - Keep the structure traceable: one Rust file per Python file, same function names, and a `// py: path::name` comment on each ported function. Upstream updates depend on this.
-- Port the tests first, one Rust test per Python test, assertions unchanged.
+- All behaviour is Rust. Python only re-exports names from the extension module.
+- Test at the Python level: sqlglot's own tests, unchanged, against the PyO3 package; coverage is Rust line
+  coverage while they run. Add Rust unit tests only for what Python cannot reach.
 - Passing tests is not enough: compare with the Python on extra edge-case and random inputs.
 
 ## Rust (from Beautiful Rust, `rust-port` and `rust-best-practices`)
