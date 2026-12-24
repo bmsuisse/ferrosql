@@ -11,6 +11,9 @@ hooks! { query;
     order_sql => order_sql_base(id: NodeId, flat: bool) -> Sql;
     limit_sql => limit_sql_base(id: NodeId, top: bool) -> Sql;
     table_parts => table_parts_base(id: NodeId) -> Sql;
+    set_operations => set_operations_base(id: NodeId) -> Sql;
+    options_modifier => options_modifier_base(id: NodeId) -> Sql;
+    createable_sql => createable_sql_base(id: NodeId) -> Sql;
     lateral_op => lateral_op_base(id: NodeId) -> Sql;
     offset_limit_modifiers => offset_limit_modifiers_base(id: NodeId, fetch: bool, limit: Option<NodeId>) -> Result<[String; 2], SqlglotError>;
     after_limit_modifiers => after_limit_modifiers_base(id: NodeId) -> Result<Vec<String>, SqlglotError>;
@@ -419,7 +422,7 @@ impl Generator {
 
     /// `Limit.is_limit_all`.
     // py: expressions/query.py::Limit.is_limit_all
-    fn is_limit_all(&self, id: NodeId) -> bool {
+    pub(crate) fn is_limit_all(&self, id: NodeId) -> bool {
         self.ast.child(id, "expression").is_some_and(|expression| {
             self.ast.is(expression, Kind::Var)
                 && self.ast.name(expression).eq_ignore_ascii_case("ALL")
@@ -427,7 +430,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.options_modifier
-    pub fn options_modifier(&mut self, id: NodeId) -> Sql {
+    pub fn options_modifier_base(&mut self, id: NodeId) -> Sql {
         self.reach("options_modifier");
         Ok(spaced(self.expressions(id, Expressions::key("options"))?))
     }
@@ -1056,7 +1059,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.set_operations
-    pub fn set_operations(&mut self, id: NodeId) -> Sql {
+    pub fn set_operations_base(&mut self, id: NodeId) -> Sql {
         self.reach("set_operations");
         if !self.flags.set_op_modifiers
             && ["limit", "order", "offset"]

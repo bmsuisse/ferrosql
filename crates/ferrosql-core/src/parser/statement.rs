@@ -820,10 +820,14 @@ impl Parser {
             if let Some(expression) = expression {
                 let flags = self.flags;
                 for arg in flags.set_op_modifiers {
-                    let Some(value) = self.ast.child(expression, arg) else {
+                    let value = self.ast.get(expression, arg).clone();
+                    if !value.truthy() {
                         continue;
-                    };
-                    if !(*arg == "limit" && self.ast[value].meta.get("top").truthy()) {
+                    }
+                    let top = value
+                        .as_node()
+                        .is_some_and(|node| self.ast[node].meta.get("top").truthy());
+                    if !(*arg == "limit" && top) {
                         self.ast.set(expression, arg, Value::None);
                         self.ast.set(root, arg, value);
                     }

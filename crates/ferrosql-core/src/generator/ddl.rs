@@ -379,7 +379,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.createable_sql
-    pub fn createable_sql(&mut self, id: NodeId) -> Sql {
+    pub fn createable_sql_base(&mut self, id: NodeId) -> Sql {
         self.reach("createable_sql");
         self.sql_key(id, "this")
     }

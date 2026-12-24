@@ -43,6 +43,8 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 fn statement(token: TokenType) -> Option<ParseFn> {
     Some(match token {
         TokenType::ALTER => |p| p.parse_alter(),
+        TokenType::BEGIN => |p| p.parse_transaction(),
+        TokenType::COMMIT | TokenType::ROLLBACK => |p| p.parse_commit_or_rollback(),
         TokenType::CREATE => |p| p.parse_create(),
         TokenType::DELETE => |p| p.parse_delete(None),
         TokenType::DROP => |p| p.parse_drop(false, None),
