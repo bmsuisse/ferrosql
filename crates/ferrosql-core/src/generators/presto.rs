@@ -1,5 +1,4 @@
-//! Port of `sqlglot/generators/presto.py`. `_native_dayofweek_sql` needs the base
-//! `dayofweek_sql`, which is not ported; there is no annotator, so `_with_inferred_type` only
+//! Port of `sqlglot/generators/presto.py`. There is no annotator, so `_with_inferred_type` only
 //! answers for literals, casts and columns.
 
 use super::GeneratorPort;
@@ -16,7 +15,7 @@ use crate::time::format_time;
 use crate::transforms;
 
 pub const PORT: GeneratorPort = GeneratorPort {
-    ported: &["offset_limit_modifiers"],
+    ported: &["offset_limit_modifiers", "_native_dayofweek_sql"],
     hooks,
     method,
     transform,
@@ -24,6 +23,18 @@ pub const PORT: GeneratorPort = GeneratorPort {
 
 fn hooks(hooks: &mut GeneratorHooks) {
     hooks.query.offset_limit_modifiers = offset_limit_modifiers;
+    hooks.expr.native_dayofweek_sql = native_dayofweek_sql;
+}
+
+// py: generators/presto.py::PrestoGenerator._native_dayofweek_sql
+fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
+    // ISO Sunday is 7, so modulo 7 gives Sunday = 0.
+    let this = required(g, id, "this")?;
+    let day = node(&mut g.ast, Kind::DayOfWeekIso, this);
+    let seven = g.ast.literal_number("7");
+    let modulo = pair(&mut g.ast, Kind::Mod, day, seven);
+    let paren = g.ast.paren(modulo, false);
+    g.sql(paren)
 }
 
 type Res<T = NodeId> = Result<T, SqlglotError>;

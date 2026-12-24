@@ -34,6 +34,7 @@ pub(crate) use expr::INTEGER_TYPES;
 mod hive_base;
 mod jsonpath;
 mod ml;
+mod nodes;
 pub mod port;
 mod properties;
 mod query;
