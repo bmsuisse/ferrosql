@@ -2,6 +2,7 @@
 //! and the base `bytestring_sql` for text byte strings are not ported.
 
 use super::GeneratorPort;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::dialects::{Dialect, Entry, NormalizationStrategy};
@@ -561,7 +562,7 @@ fn round(g: &mut Generator, id: NodeId) -> Sql {
         return g.func("ROUND", &[this.into()]);
     }
     // ROUND(double precision, integer) is not permitted, so it is cast to decimal first
-    if helpers::known_type(&g.ast, this)? == DType::DOUBLE {
+    if inferred_type(&mut g.ast, this, &g.dialect)? == DType::DOUBLE {
         let decimal = g.ast.data_type(DType::DECIMAL);
         let params = g.ast.get(id, "expressions").clone();
         g.ast.set(decimal, "expressions", params);
@@ -650,7 +651,7 @@ fn normalized(g: &mut Generator, identifier: Option<NodeId>) -> Result<Option<St
 
 /// Removes references to the target table from the columns written in `WHEN` clauses.
 // py: dialects/dialect.py::merge_without_target_sql
-fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
+pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
     let (Some(table), Some(whens)) = (g.ast.child(id, "this"), g.ast.child(id, "whens")) else {
         return Err(SqlglotError::Value("'whens'".to_owned()));
     };

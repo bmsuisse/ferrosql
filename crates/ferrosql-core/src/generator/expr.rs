@@ -6,8 +6,10 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::not_ported;
+use crate::optimizer::annotate_types::inferred_type;
 
 hooks! { expr;
+    jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
     column_parts => column_parts_base(id: NodeId) -> Sql;
     case_sql => case_sql_base(id: NodeId) -> Sql;
     cast_sql => cast_sql_base(id: NodeId, safe_prefix: Option<&str>) -> Sql;
@@ -891,16 +893,10 @@ impl Generator {
         Ok(args)
     }
 
-    /// `_with_inferred_type(e).is_type(ARRAY)` for the nodes whose type needs no annotator.
-    fn is_array_arg(&self, id: NodeId) -> Result<bool, SqlglotError> {
-        if self.ast.is_type(id, &[DType::ARRAY]) || self.ast.is(id, Kind::Array) {
-            return Ok(true);
-        }
-        let plain = [Kind::Column, Kind::Literal, Kind::Cast, Kind::Identifier];
-        if plain.contains(&self.ast[id].kind) {
-            return Ok(false);
-        }
-        Err(not_ported("generator.py::Generator._with_inferred_type"))
+    /// `_with_inferred_type(e).is_type(ARRAY)`.
+    fn is_array_arg(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        inferred_type(&mut self.ast, id, &self.dialect)?;
+        Ok(self.ast.is_type(id, &[DType::ARRAY]))
     }
 
     // py: dialects/dialect.py::concat_to_dpipe_sql
@@ -1481,7 +1477,9 @@ impl Generator {
             None => ("\\".to_owned(), String::new()),
         };
 
-        if !has_start || (escape.is_some() && !self.flags.supports_uescape) {
+        if self.class == crate::dialects::GeneratorClass::SingleStore {
+            this = crate::generators::singlestore::unicode_substitute(&this, &marker);
+        } else if !has_start || (escape.is_some() && !self.flags.supports_uescape) {
             let default = if has_start { r"\\\1" } else { r"\\u\1" };
             this = replace_code_points(&this, &marker, default);
         }
@@ -1627,9 +1625,21 @@ impl Generator {
         let inline = self.ast[id].meta.get("inline").truthy();
         if self.flags.ignore_nulls_in_func && !inline {
             if self.flags.ignore_nulls_before_order {
-                return Err(not_ported(
-                    "generator.py::Generator._embed_ignore_nulls before ORDER",
-                ));
+                // The modifier closest to the aggregate's argument comes first
+                let modifier = [Kind::HavingMax, Kind::Order, Kind::Limit]
+                    .into_iter()
+                    .find_map(|kind| crate::transforms::find_in_scope(&self.ast, id, kind));
+                if let Some(modifier) = modifier {
+                    let inner = self.required(self.ast.child(modifier, "this"))?;
+                    let copy = self.ast.copy(inner);
+                    let kind = self.ast[id].kind;
+                    let wrapper = self.ast.create(kind, [("this", copy.into())]);
+                    self.ast[wrapper]
+                        .meta
+                        .insert("inline".into(), Value::Bool(true));
+                    self.ast.replace(inner, wrapper);
+                    return self.sql_key(id, "this");
+                }
             }
             let agg = self.ast.find_all(id, &[Kind::AggFunc], true).next();
             if let Some(agg) = agg {

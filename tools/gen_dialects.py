@@ -11,6 +11,7 @@ callables becomes a table of keys that says, per key, which class's Rust file im
 import enum
 import inspect
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -36,13 +37,18 @@ SKIP = {
 }
 
 
+def rust_escape(match):
+    """One JSON escape as Rust spells it: \\uXXXX, \\b and \\f differ."""
+    escape = match[1]
+    if escape[0] == "u" and len(escape) > 1:
+        return "\\u{" + escape[1:] + "}"
+    return {"b": "\\u{8}", "f": "\\u{c}"}.get(escape, match[0])
+
+
 def text(value):
     out = json.dumps(value, ensure_ascii=False)
-    # JSON's \uXXXX and \b \f are not Rust escapes
-    out = out.replace("\\b", "\\u{8}").replace("\\f", "\\u{c}")
-    import re
-
-    return re.sub(r"(?<!\\)((?:\\\\)*)\\u([0-9a-f]{4})", r"\1\\u{\2}", out)
+    # whole escapes are matched, so the `b` after an escaped backslash stays a letter
+    return re.sub(r"\\(u[0-9a-f]{4}|.)", rust_escape, out)
 
 
 def camel(name):

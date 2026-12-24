@@ -774,21 +774,7 @@ fn setitem(g: &mut Generator, id: NodeId) -> Sql {
         let left = g.sql(left)?;
         return Ok(format!("{left} {}", g.sql_key(this, "expression")?));
     }
-    // py: generator.py::Generator.setitem_sql
-    let mut kind = g.sql_key(id, "kind")?;
-    if !g.flags.set_assignment_requires_variable_keyword && kind == "VARIABLE" {
-        kind.clear();
-    } else if !kind.is_empty() {
-        kind.push(' ');
-    }
-    let this = g.sql_key(id, "this")?;
-    let expressions = g.expressions(id, Expressions::default())?;
-    let collate = prefixed(g, id, "collate", " COLLATE ")?;
-    let global = match g.flag(id, "global_") {
-        true => "GLOBAL ",
-        false => "",
-    };
-    Ok(format!("{global}{kind}{this}{expressions}{collate}"))
+    g.setitem_sql(id)
 }
 
 // py: generators/tsql.py::TSQLGenerator.boolean_sql

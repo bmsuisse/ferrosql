@@ -1099,8 +1099,17 @@ impl Parser {
                         .entry(|flags| flags.type_literal_parsers, &dtype)
                         .is_some()
                 {
-                    // `TYPE_LITERAL_PARSERS` holds JSON alone
-                    if self.ast.this(data_type).as_dtype() != Some(DType::JSON) {
+                    // `TYPE_LITERAL_PARSERS` holds JSON, and Trino's temporal literals
+                    if let (
+                        Some(literal),
+                        DType::TIMESTAMP | DType::TIMESTAMPTZ | DType::TIME | DType::TIMETZ,
+                    ) = (this, dtype)
+                    {
+                        return crate::parsers::trino::parse_temporal_literal(
+                            self, literal, data_type,
+                        );
+                    }
+                    if dtype != DType::JSON {
                         return Err(not_ported("parser.py::Parser.TYPE_LITERAL_PARSERS"));
                     }
                     return self
