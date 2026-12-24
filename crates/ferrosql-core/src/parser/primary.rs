@@ -1060,19 +1060,9 @@ impl Parser {
             self.retreat(index);
             return Ok(this);
         }
-        let args = self.parse_csv(|parser| {
-            let constraint = parser.peek(TokenType::CONSTRAINT)
-                || parser
-                    .class
-                    .entry(
-                        |flags| flags.constraint_parsers,
-                        parser.curr_upper().as_str(),
-                    )
-                    .is_some();
-            if constraint {
-                return parser.parse_constraint();
-            }
-            parser.parse_field_def()
+        let args = self.parse_csv(|parser| match parser.parse_constraint()? {
+            Some(constraint) => Ok(Some(constraint)),
+            None => parser.parse_field_def(),
         })?;
         self.match_r_paren(None)?;
         self.expression(

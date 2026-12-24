@@ -1,6 +1,6 @@
 //! `INSERT`, `UPDATE`, `DELETE` and `MERGE`.
 
-use super::ddl::flag;
+use super::ddl::after;
 use super::query::TableArgs;
 use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
@@ -37,9 +37,9 @@ impl Parser {
         let flags = self.flags;
         let mut comments = Vec::new();
         let hint = self.parse_hint()?;
-        let overwrite = flag(self.match_(TokenType::OVERWRITE));
-        let ignore = flag(self.match_(TokenType::IGNORE));
-        let local = flag(self.match_text_seq(&["LOCAL"]));
+        let overwrite = Value::Bool(self.match_(TokenType::OVERWRITE));
+        let ignore = Value::Bool(self.match_(TokenType::IGNORE));
+        let local = Value::Bool(self.match_text_seq(&["LOCAL"]));
         let mut alternative = Value::None;
         let mut is_function = Value::None;
 
@@ -65,15 +65,13 @@ impl Parser {
                     .parse_multitable_inserts(comments, Some("ALL"))
                     .map(Some);
             }
-            if self.match_(TokenType::OR)
-                && self.match_texts(flags.insert_alternatives)
-            {
+            if self.match_(TokenType::OR) && self.match_texts(flags.insert_alternatives) {
                 alternative = self.prev_text().into();
             }
             self.match_(TokenType::INTO);
             comments.extend(self.prev_comments.clone());
             self.match_(TokenType::TABLE);
-            is_function = flag(self.match_(TokenType::FUNCTION));
+            is_function = Value::Bool(self.match_(TokenType::FUNCTION));
             match is_function.truthy() {
                 true => self.parse_function(false, true, false)?,
                 false => self.parse_insert_table()?,
@@ -115,21 +113,18 @@ impl Parser {
             let alias = self.parse_table_alias(None)?;
             set_values = Some(self.expression(
                 Kind::Values,
-                [
-                    ("expressions", vec![tuple].into()),
-                    ("alias", alias.into()),
-                ],
+                [("expressions", vec![tuple].into()), ("alias", alias.into())],
             )?);
         }
 
         let returning = self.parse_returning()?; // TSQL allows RETURNING before source
 
         let stored = match self.match_text_seq(&["STORED"]) {
-            true => Some(self.parse_stored()?),
-            false => None,
+            true => self.parse_stored()?.into(),
+            false => Value::Bool(false),
         };
-        let by_name = flag(self.match_text_seq(&["BY", "NAME"]));
-        let exists = flag(self.parse_exists(false));
+        let by_name = Value::Bool(self.match_text_seq(&["BY", "NAME"]));
+        let exists = Value::Bool(self.parse_exists(false));
         let mut replace_where = None;
         let mut replace_using = Value::None;
         if self.match_(TokenType::REPLACE) {
@@ -141,14 +136,14 @@ impl Parser {
         }
 
         let partition = match self.match_(TokenType::PARTITION_BY) {
-            true => Some(self.parse_partitioned_by()?),
-            false => None,
+            true => self.parse_partitioned_by()?.into(),
+            false => Value::Bool(false),
         };
         let settings = match self.match_text_seq(&["SETTINGS"]) {
-            true => Some(self.parse_settings_property()?),
-            false => None,
+            true => self.parse_settings_property()?.into(),
+            false => Value::Bool(false),
         };
-        let default = flag(self.match_text_seq(&["DEFAULT", "VALUES"]));
+        let default = Value::Bool(self.match_text_seq(&["DEFAULT", "VALUES"]));
         let expression = match set_values {
             Some(values) => Some(values),
             None => match self.parse_derived_table_values(true)? {
@@ -162,8 +157,8 @@ impl Parser {
             None => self.parse_returning()?,
         };
         let source = match self.match_(TokenType::TABLE) {
-            true => self.parse_table_plain()?,
-            false => None,
+            true => self.parse_table_plain()?.into(),
+            false => Value::Bool(false),
         };
         let insert = self.ast.create(
             Kind::Insert,
@@ -171,13 +166,13 @@ impl Parser {
                 ("hint", hint.into()),
                 ("is_function", is_function),
                 ("this", this.into()),
-                ("stored", stored.into()),
+                ("stored", stored),
                 ("by_name", by_name),
                 ("exists", exists),
                 ("where", replace_where.into()),
                 ("using", replace_using),
-                ("partition", partition.into()),
-                ("settings", settings.into()),
+                ("partition", partition),
+                ("settings", settings),
                 ("default", default),
                 ("expression", expression.into()),
                 ("conflict", conflict.into()),
@@ -185,7 +180,7 @@ impl Parser {
                 ("overwrite", overwrite),
                 ("alternative", alternative),
                 ("ignore", ignore),
-                ("source", source.into()),
+                ("source", source),
             ],
         );
         self.finish(insert, comments).map(Some)
@@ -207,9 +202,7 @@ impl Parser {
             // The column list after the alias belongs to the INSERT
             if let Some(alias) = self.parse_id_var_default()? {
                 let comments = self.ast.pop_comments(alias);
-                let node = self
-                    .ast
-                    .create(Kind::TableAlias, [("this", alias.into())]);
+                let node = self.ast.create(Kind::TableAlias, [("this", alias.into())]);
                 let node = self.finish(node, comments)?;
                 self.ast.set(table, "alias", node);
             }
@@ -236,7 +229,7 @@ impl Parser {
                 }
                 false => None,
             };
-            let else_ = flag(self.match_(TokenType::ELSE));
+            let else_ = Value::Bool(self.match_(TokenType::ELSE));
             if !self.match_(TokenType::INTO) {
                 break;
             }
@@ -303,7 +296,7 @@ impl Parser {
         self.expression(
             Kind::OnConflict,
             [
-                ("duplicate", flag(duplicate)),
+                ("duplicate", Value::Bool(duplicate)),
                 ("expressions", expressions),
                 ("action", action.into()),
                 ("conflict_keys", conflict_keys),
@@ -323,12 +316,12 @@ impl Parser {
         }
         let expressions = self.parse_csv(|p| p.parse_expression())?;
         let into = match self.match_(TokenType::INTO) {
-            true => self.parse_table_part(false)?,
-            false => None,
+            true => self.parse_table_part(false)?.into(),
+            false => Value::Bool(false),
         };
         self.expression(
             Kind::Returning,
-            [("expressions", expressions.into()), ("into", into.into())],
+            [("expressions", expressions.into()), ("into", into)],
         )
         .map(Some)
     }
@@ -355,16 +348,16 @@ impl Parser {
 
         let returning = self.parse_returning()?;
         let this = match self.match_(TokenType::FROM) {
-            true => self.parse_table_joined(alias_tokens)?,
-            false => None,
+            true => self.parse_table_joined(alias_tokens)?.into(),
+            false => Value::Bool(false),
         };
         let using = match self.match_(TokenType::USING) {
             true => self.parse_csv(|p| p.parse_table_joined(None))?.into(),
-            false => Value::None,
+            false => Value::Bool(false),
         };
         let cluster = match self.match_(TokenType::ON) {
-            true => self.parse_on_property()?,
-            false => None,
+            true => self.parse_on_property()?.into(),
+            false => Value::Bool(false),
         };
         let where_ = self.parse_where(false)?;
         let returning = match returning {
@@ -378,9 +371,9 @@ impl Parser {
             [
                 ("hint", hint.into()),
                 ("tables", tables),
-                ("this", this.into()),
+                ("this", this),
                 ("using", using),
-                ("cluster", cluster.into()),
+                ("cluster", cluster),
                 ("where", where_.into()),
                 ("returning", returning.into()),
                 ("order", order.into()),
@@ -412,7 +405,8 @@ impl Parser {
         let flags = self.flags;
         let hint = self.parse_hint()?;
         let mut args: Vec<(&'static str, Value)> = vec![("hint", hint.into())];
-        if (self.dialect.supports_update_or || self.dialect.data.name.is_empty()) && self.match_(TokenType::OR)
+        if (self.dialect.supports_update_or || self.dialect.data.name.is_empty())
+            && self.match_(TokenType::OR)
         {
             if self.match_texts(flags.conflict_algorithms) {
                 args.push(("alternative", self.prev_upper().into()));
@@ -465,7 +459,10 @@ impl Parser {
     // py: parser.py::Parser._parse_merge
     pub fn parse_merge_base(&mut self) -> Res {
         self.reach("_parse_merge");
-        let evolution = flag(self.match_text_seq(&["WITH", "SCHEMA", "EVOLUTION"]));
+        let evolution = match self.match_text_seq(&["WITH", "SCHEMA", "EVOLUTION"]) {
+            true => Value::Bool(true),
+            false => Value::None,
+        };
         self.match_(TokenType::INTO);
         let target = self.parse_table_plain()?;
         if let Some(target) = target
@@ -476,13 +473,15 @@ impl Parser {
         }
         self.match_(TokenType::USING);
         let using = self.parse_table_plain()?;
-        let on = match self.match_(TokenType::ON) {
+        let matched = self.match_(TokenType::ON);
+        let on = match matched {
             true => self.parse_disjunction()?,
             false => None,
         };
+        let on = after(matched, on);
         let using_cond = match self.match_(TokenType::USING) {
             true => self.parse_using_identifiers()?.into(),
-            false => Value::None,
+            false => Value::Bool(false),
         };
         let whens = self.parse_when_matched()?;
         let returning = self.parse_returning()?;
@@ -491,7 +490,7 @@ impl Parser {
             [
                 ("this", target.into()),
                 ("using", using.into()),
-                ("on", on.into()),
+                ("on", on),
                 ("using_cond", using_cond),
                 ("whens", whens.into()),
                 ("returning", returning.into()),
@@ -511,7 +510,7 @@ impl Parser {
             self.match_text_seq(&["MATCHED"]);
             let source = match self.match_text_seq(&["BY", "TARGET"]) {
                 true => Value::Bool(false),
-                false => flag(self.match_text_seq(&["BY", "SOURCE"])),
+                false => Value::Bool(self.match_text_seq(&["BY", "SOURCE"])),
             };
             let condition = match self.match_(TokenType::AND) {
                 true => self.parse_disjunction()?,
@@ -532,15 +531,15 @@ impl Parser {
                             false => self.parse_value(false)?,
                         };
                         let values = match self.match_text_seq(&["VALUES"]) {
-                            true => self.parse_value(true)?,
-                            false => None,
+                            true => self.parse_value(true)?.into(),
+                            false => Value::Bool(false),
                         };
                         let where_ = self.parse_where(false)?;
                         self.expression(
                             Kind::Insert,
                             [
                                 ("this", this.into()),
-                                ("expression", values.into()),
+                                ("expression", values),
                                 ("where", where_.into()),
                             ],
                         )?
@@ -555,7 +554,7 @@ impl Parser {
                 } else {
                     let items = match self.match_(TokenType::SET) {
                         true => self.parse_csv(|p| p.parse_update_assignment())?.into(),
-                        false => Value::None,
+                        false => Value::Bool(false),
                     };
                     let where_ = self.parse_where(false)?;
                     self.expression(

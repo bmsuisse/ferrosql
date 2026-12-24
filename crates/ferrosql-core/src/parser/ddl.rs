@@ -32,21 +32,17 @@ impl PropertyArgs {
     }
 }
 
-/// `_match*` returns `True` or `None`, never `False`.
-pub(super) fn flag(matched: bool) -> Value {
+/// `self._match(..) and value`: `False` without the keyword.
+pub(super) fn after(matched: bool, value: impl Into<Value>) -> Value {
     match matched {
-        true => Value::Bool(true),
-        false => Value::None,
+        true => value.into(),
+        false => Value::Bool(false),
     }
 }
 
 impl Parser {
     /// `self.expression(kind(**args))` with a list of arguments made at run time.
-    fn expression_from(
-        &mut self,
-        kind: Kind,
-        args: Vec<(&'static str, Value)>,
-    ) -> Res<NodeId> {
+    fn expression_from(&mut self, kind: Kind, args: Vec<(&'static str, Value)>) -> Res<NodeId> {
         let id = self.ast.create(kind, args);
         self.finish(id, Vec::new())
     }
@@ -118,20 +114,15 @@ impl Parser {
         let start = self.prev().clone();
         let flags = self.flags;
         let (temporary, materialized, iceberg, kind) = match kind {
-            Some(kind) => (false.into(), false, false, Some(kind)),
+            Some(kind) => (false, false, false, Some(kind)),
             None => {
-                let temporary = flag(self.match_(TokenType::TEMPORARY));
+                let temporary = self.match_(TokenType::TEMPORARY);
                 let materialized = self.match_text_seq(&["MATERIALIZED"]);
                 let iceberg = self.match_text_seq(&["ICEBERG"]);
-                let kind = self
-                    .match_set(&flags.creatables)
-                    .then(|| self.prev_upper());
+                let kind = self.match_set(&flags.creatables).then(|| self.prev_upper());
                 (temporary, materialized, iceberg, kind)
             }
         };
-        // `materialized` and `iceberg` are `False` when the kind was given
-        let explicit = matches!(temporary, Value::Bool(false));
-        let matched = |value: bool| if explicit { Value::Bool(false) } else { flag(value) };
         let Some(kind) = kind.filter(|kind| !iceberg || kind == "TABLE") else {
             return self.parse_as_command(&start).map(Some);
         };
@@ -139,14 +130,14 @@ impl Parser {
         let concurrently: Value = if kind != "INDEX" {
             false.into()
         } else {
-            flag(
+            Value::Bool(
                 flags.id_var_tokens.contains(self.next_type())
                     && self.match_text_seq(&["CONCURRENTLY"]),
             )
         };
         let if_exists = match exists {
             true => Value::Bool(true),
-            false => flag(self.parse_exists(false)),
+            false => Value::Bool(self.parse_exists(false)),
         };
 
         let tables = if kind == "COLUMN" {
@@ -196,17 +187,19 @@ impl Parser {
             ),
             false => Value::None,
         };
-        let cascade = self.match_texts(&["CASCADE", "RESTRICT"]).then(|| self.prev_upper());
+        let cascade = self
+            .match_texts(&["CASCADE", "RESTRICT"])
+            .then(|| self.prev_upper());
         let kind = self
             .dialect
             .creatable_kind_mapping
             .iter()
             .find(|(key, _)| *key == kind)
             .map_or(kind.clone(), |(_, value)| (*value).to_owned());
-        let constraints = flag(self.match_text_seq(&["CONSTRAINTS"]));
-        let purge = flag(self.match_text_seq(&["PURGE"]));
-        let sync = flag(self.match_text_seq(&["SYNC"]));
-        let force = flag(self.match_text_seq(&["FORCE"]));
+        let constraints = Value::Bool(self.match_text_seq(&["CONSTRAINTS"]));
+        let purge = Value::Bool(self.match_text_seq(&["PURGE"]));
+        let sync = Value::Bool(self.match_text_seq(&["SYNC"]));
+        let force = Value::Bool(self.match_text_seq(&["FORCE"]));
         let drop = self.expression(
             Kind::Drop,
             [
@@ -214,8 +207,8 @@ impl Parser {
                 ("tables", tables.into()),
                 ("expressions", expressions),
                 ("kind", kind.into()),
-                ("temporary", temporary),
-                ("materialized", matched(materialized)),
+                ("temporary", temporary.into()),
+                ("materialized", materialized.into()),
                 ("cascade", (cascade.as_deref() == Some("CASCADE")).into()),
                 ("restrict", (cascade.as_deref() == Some("RESTRICT")).into()),
                 ("constraints", constraints),
@@ -223,7 +216,7 @@ impl Parser {
                 ("cluster", cluster.into()),
                 ("concurrently", concurrently),
                 ("sync", sync),
-                ("iceberg", matched(iceberg)),
+                ("iceberg", iceberg.into()),
                 ("force", force),
             ],
         )?;
@@ -236,13 +229,13 @@ impl Parser {
         let start = self.prev().clone();
         let flags = self.flags;
 
-        let replace = flag(
+        let replace = Value::Bool(
             start.token_type == TokenType::REPLACE
                 || self.match_pair(TokenType::OR, TokenType::REPLACE)
                 || self.match_pair(TokenType::OR, TokenType::ALTER),
         );
-        let refresh = flag(self.match_pair(TokenType::OR, TokenType::REFRESH));
-        let unique = flag(self.match_(TokenType::UNIQUE));
+        let refresh = Value::Bool(self.match_pair(TokenType::OR, TokenType::REFRESH));
+        let unique = Value::Bool(self.match_(TokenType::UNIQUE));
 
         let clustered: Value = if self.match_text_seq(&["CLUSTERED", "COLUMNSTORE"]) {
             true.into()
@@ -259,11 +252,15 @@ impl Parser {
         }
 
         let mut properties = None;
-        let mut create_token = self.match_set(&flags.creatables).then(|| self.prev().clone());
+        let mut create_token = self
+            .match_set(&flags.creatables)
+            .then(|| self.prev().clone());
         if create_token.is_none() {
             // exp.Properties.Location.POST_CREATE
             properties = self.parse_properties(false)?;
-            create_token = self.match_set(&flags.creatables).then(|| self.prev().clone());
+            create_token = self
+                .match_set(&flags.creatables)
+                .then(|| self.prev().clone());
             if properties.is_none() {
                 create_token = None;
             }
@@ -276,9 +273,9 @@ impl Parser {
         let concurrently: Value = if create_type != TokenType::INDEX {
             false.into()
         } else {
-            flag(self.match_text_seq(&["CONCURRENTLY"]))
+            Value::Bool(self.match_text_seq(&["CONCURRENTLY"]))
         };
-        let exists = flag(self.parse_exists(true));
+        let exists = Value::Bool(self.parse_exists(true));
         let mut this = None;
         let mut expression = None;
         let mut indexes = Value::None;
@@ -326,7 +323,7 @@ impl Parser {
                     let command = self.prev().clone();
                     expression = Some(self.parse_as_command(&command)?);
                 } else {
-                    begin = flag(self.match_(TokenType::BEGIN));
+                    begin = Value::Bool(self.match_(TokenType::BEGIN));
                     let return_ = self.match_text_seq(&["RETURN"]);
 
                     if self.peek(TokenType::STRING) {
@@ -346,9 +343,7 @@ impl Parser {
                 }
             }
 
-            if overload_mode
-                && let (Some(udf), Some(body)) = (this, expression)
-            {
+            if overload_mode && let (Some(udf), Some(body)) = (this, expression) {
                 expression = Some(self.parse_macro_overloads(udf, body, is_table)?);
             }
         } else if create_type == TokenType::INDEX {
@@ -455,7 +450,7 @@ impl Parser {
                 self.extend_properties(&mut properties, extra);
             }
 
-            let shallow = flag(self.match_text_seq(&["SHALLOW"]));
+            let shallow = Value::Bool(self.match_text_seq(&["SHALLOW"]));
 
             if self.match_texts(flags.clone_keywords) {
                 let copy = self.prev_upper() == "COPY";
@@ -471,10 +466,7 @@ impl Parser {
             }
         }
 
-        if self.has_curr()
-            && !self.peek(TokenType::R_PAREN)
-            && !self.peek(TokenType::COMMA)
-        {
+        if self.has_curr() && !self.peek(TokenType::R_PAREN) && !self.peek(TokenType::COMMA) {
             return self.parse_as_command(&start).map(Some);
         }
 
@@ -528,13 +520,21 @@ impl Parser {
             if !self.ast.is(item, Kind::SequenceProperties) {
                 continue;
             }
-            for name in ["increment", "minvalue", "maxvalue", "start", "cache", "owned"] {
-                let value = self.ast.get(item, name).clone();
-                if !value.is_none() {
-                    self.ast.set(sequence, name, value);
+            // in the order the property was given its arguments
+            let args: Vec<_> = self.ast[item]
+                .args
+                .iter()
+                .filter_map(|(key, value)| {
+                    let name = SEQUENCE_ARGS.iter().find(|name| **name == key)?;
+                    Some((*name, value.clone()))
+                })
+                .collect();
+            for (key, value) in args {
+                match key {
+                    "options" => options.extend_from_slice(value.items()),
+                    _ => self.ast.set(sequence, key, value),
                 }
             }
-            options.extend_from_slice(self.ast.get(item, "options").items());
             self.ast.pop(item);
         }
         if !options.is_empty() {
@@ -565,35 +565,19 @@ impl Parser {
             false => None,
         };
 
-        let deferrable = self
-            .parse_var_from_options(flags.trigger_deferrable, false)?
-            .map_or(Value::None, |var| self.ast.get(var, "this").clone());
-        let mut initially = None;
-        if deferrable.truthy() && self.match_text_seq(&["INITIALLY"]) {
-            initially = self
-                .match_texts(&["IMMEDIATE", "DEFERRED"])
-                .then(|| self.prev_upper());
-        }
+        let (deferrable, initially) = self.parse_trigger_deferrable()?;
 
         let referencing = self.parse_trigger_referencing()?;
-        let for_each = match self.match_text_seq(&["FOR", "EACH"]) {
-            true => self
-                .match_texts(&["ROW", "STATEMENT"])
-                .then(|| self.prev_upper()),
+        let for_each = self.parse_trigger_for_each();
+        let matched = self.match_text_seq(&["WHEN"]);
+        let condition = match matched {
+            true => self.parse_wrapped_disjunction(true)?,
             false => None,
         };
-        let when = match self.match_text_seq(&["WHEN"]) {
-            true => self.parse_wrapped_disjunction(true)?.into(),
-            false => Value::None,
-        };
-        if !self.match_(TokenType::EXECUTE) {
+        let when = after(matched, condition);
+        let Some(execute) = self.parse_trigger_execute()? else {
             return Ok(None);
-        }
-        if !self.match_any(&[TokenType::FUNCTION, TokenType::PROCEDURE]) {
-            self.raise_error("Expected FUNCTION or PROCEDURE after EXECUTE")?;
-        }
-        let call = self.parse_column()?;
-        let execute = self.node_of(Kind::TriggerExecute, call)?;
+        };
 
         let trigger = self.expression(
             Kind::TriggerProperties,
@@ -612,6 +596,45 @@ impl Parser {
             ],
         )?;
         Ok(Some((name, trigger)))
+    }
+
+    // py: parser.py::Parser._parse_trigger_deferrable
+    fn parse_trigger_deferrable(&mut self) -> Res<(Value, Option<String>)> {
+        self.reach("_parse_trigger_deferrable");
+        let flags = self.flags;
+        let deferrable = self
+            .parse_var_from_options(flags.trigger_deferrable, false)?
+            .map_or(Value::None, |var| self.ast.get(var, "this").clone());
+        let mut initially = None;
+        if deferrable.truthy() && self.match_text_seq(&["INITIALLY"]) {
+            initially = self
+                .match_texts(&["IMMEDIATE", "DEFERRED"])
+                .then(|| self.prev_upper());
+        }
+        Ok((deferrable, initially))
+    }
+
+    // py: parser.py::Parser._parse_trigger_for_each
+    fn parse_trigger_for_each(&mut self) -> Option<String> {
+        self.reach("_parse_trigger_for_each");
+        if !self.match_text_seq(&["FOR", "EACH"]) {
+            return None;
+        }
+        self.match_texts(&["ROW", "STATEMENT"])
+            .then(|| self.prev_upper())
+    }
+
+    // py: parser.py::Parser._parse_trigger_execute
+    fn parse_trigger_execute(&mut self) -> Res {
+        self.reach("_parse_trigger_execute");
+        if !self.match_(TokenType::EXECUTE) {
+            return Ok(None);
+        }
+        if !self.match_any(&[TokenType::FUNCTION, TokenType::PROCEDURE]) {
+            self.raise_error("Expected FUNCTION or PROCEDURE after EXECUTE")?;
+        }
+        let call = self.parse_column()?;
+        self.node_of(Kind::TriggerExecute, call).map(Some)
     }
 
     // py: parser.py::Parser._parse_trigger_events
@@ -648,7 +671,9 @@ impl Parser {
             return Ok(None);
         }
         if !self.match_text_seq(&["TABLE"]) {
-            self.raise_error(&format!("Expected TABLE after {keyword} in REFERENCING clause"))?;
+            self.raise_error(&format!(
+                "Expected TABLE after {keyword} in REFERENCING clause"
+            ))?;
         }
         self.match_text_seq(&["AS"]);
         self.parse_id_var_default()
@@ -799,14 +824,14 @@ impl Parser {
             if !self.match_(TokenType::ALIAS) {
                 break;
             }
-            let is_table = flag(self.match_(TokenType::TABLE));
+            let is_table = self.match_(TokenType::TABLE);
             let body = self.parse_expression()?;
             overloads.push(self.expression(
                 Kind::MacroOverload,
                 [
                     ("this", body.into()),
                     ("expressions", params.into()),
-                    ("is_table", is_table),
+                    ("is_table", is_table.into()),
                 ],
             )?);
         }
@@ -834,9 +859,9 @@ impl Parser {
             self.match_(TokenType::TABLE); // hive
             (index, self.parse_table_parts(true, false, false)?)
         } else {
-            unique = flag(self.match_(TokenType::UNIQUE));
-            primary = flag(self.match_text_seq(&["PRIMARY"]));
-            amp = flag(self.match_text_seq(&["AMP"]));
+            unique = Value::Bool(self.match_(TokenType::UNIQUE));
+            primary = Value::Bool(self.match_text_seq(&["PRIMARY"]));
+            amp = Value::Bool(self.match_text_seq(&["AMP"]));
             if !self.match_(TokenType::INDEX) {
                 return Ok(None);
             }
@@ -878,14 +903,13 @@ impl Parser {
         let partition_by = self.parse_partition_by()?;
         let with_storage = match self.match_(TokenType::WITH) {
             true => self.parse_wrapped_properties()?.into(),
-            false => Value::None,
+            false => Value::Bool(false),
         };
-        let tablespace = match self.match_text_seq(tablespace_clause)
-            || self.match_text_seq(&["TABLESPACE"])
-        {
-            true => self.parse_id_var_default()?,
-            false => None,
-        };
+        let tablespace =
+            match self.match_text_seq(tablespace_clause) || self.match_text_seq(&["TABLESPACE"]) {
+                true => self.parse_id_var_default()?,
+                false => None,
+            };
         let where_ = self.parse_where(false)?;
         let on = match self.match_(TokenType::ON) {
             true => self.parse_field(false, None, false)?,
@@ -986,8 +1010,11 @@ impl Parser {
         }
         let flags = self.flags;
         let op = self.parse_var(true, Some(flags.reserved_tokens), false)?;
-        self.expression(Kind::WithOperator, [("this", this.into()), ("op", op.into())])
-            .map(Some)
+        self.expression(
+            Kind::WithOperator,
+            [("this", this.into()), ("op", op.into())],
+        )
+        .map(Some)
     }
 
     // py: parser.py::Parser._parse_on_property
@@ -1123,7 +1150,8 @@ impl Parser {
         let local = if self.match_text_seq(&["LOCAL"]) {
             Some("LOCAL")
         } else {
-            self.match_text_seq(&["NOT", "LOCAL"]).then_some("NOT LOCAL")
+            self.match_text_seq(&["NOT", "LOCAL"])
+                .then_some("NOT LOCAL")
         };
         if let Some(local) = local {
             args.args.push(("local", local.into()));
@@ -1314,11 +1342,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_property_assignment
-    fn parse_property_assignment(
-        &mut self,
-        kind: Kind,
-        args: &PropertyArgs,
-    ) -> Res<NodeId> {
+    fn parse_property_assignment(&mut self, kind: Kind, args: &PropertyArgs) -> Res<NodeId> {
         self.reach("_parse_property_assignment");
         self.match_(TokenType::EQ);
         self.match_(TokenType::ALIAS);
@@ -1387,7 +1411,7 @@ impl Parser {
                 Some(self.list_of(Kind::EnviromentProperty, items)?)
             }
             "FALLBACK" => {
-                let protection = flag(self.match_text_seq(&["PROTECTION"]));
+                let protection = Value::Bool(self.match_text_seq(&["PROTECTION"]));
                 let no = match args.get("no") {
                     Value::None => Value::Bool(false),
                     no => no,
@@ -1400,7 +1424,7 @@ impl Parser {
             "FREESPACE" => {
                 self.match_(TokenType::EQ);
                 let this = self.parse_number()?;
-                let percent = flag(self.match_(TokenType::PERCENT));
+                let percent = Value::Bool(self.match_(TokenType::PERCENT));
                 Some(self.expression(
                     Kind::FreespaceProperty,
                     [("this", this.into()), ("percent", percent)],
@@ -1423,9 +1447,7 @@ impl Parser {
                 let this = self.parse_schema(None)?;
                 Some(self.node_of(Kind::OutputModelProperty, this)?)
             }
-            "JOURNAL" => {
-                Some(self.expression_from(Kind::JournalProperty, args.args.clone())?)
-            }
+            "JOURNAL" => Some(self.expression_from(Kind::JournalProperty, args.args.clone())?),
             "LAYOUT" => Some(self.parse_dict_property("LAYOUT")?),
             "SOURCE" => Some(self.parse_dict_property("SOURCE")?),
             "LIFETIME" => Some(self.parse_dict_range("LIFETIME")?),
@@ -1471,7 +1493,7 @@ impl Parser {
             "SAMPLE" => {
                 let this = match self.match_text_seq(&["BY"]) {
                     true => self.parse_bitwise()?.into(),
-                    false => Value::None,
+                    false => Value::Bool(false),
                 };
                 Some(self.node_of(Kind::SampleProperty, this)?)
             }
@@ -1588,7 +1610,7 @@ impl Parser {
         } else {
             Value::None
         };
-        let default = flag(self.match_(TokenType::DEFAULT));
+        let default = Value::Bool(self.match_(TokenType::DEFAULT));
         self.expression(Kind::ChecksumProperty, [("on", on), ("default", default)])
     }
 
@@ -1653,10 +1675,10 @@ impl Parser {
     fn parse_blockcompression(&mut self) -> Res<NodeId> {
         self.reach("_parse_blockcompression");
         self.match_(TokenType::EQ);
-        let always = flag(self.match_text_seq(&["ALWAYS"]));
-        let manual = flag(self.match_text_seq(&["MANUAL"]));
-        let never = flag(self.match_text_seq(&["NEVER"]));
-        let default = flag(self.match_text_seq(&["DEFAULT"]));
+        let always = Value::Bool(self.match_text_seq(&["ALWAYS"]));
+        let manual = Value::Bool(self.match_text_seq(&["MANUAL"]));
+        let never = Value::Bool(self.match_text_seq(&["NEVER"]));
+        let default = Value::Bool(self.match_text_seq(&["DEFAULT"]));
         let autotemp = match self.match_text_seq(&["AUTOTEMP"]) {
             true => self.parse_schema(None)?,
             false => None,
@@ -1677,8 +1699,8 @@ impl Parser {
     fn parse_withisolatedloading(&mut self) -> Res {
         self.reach("_parse_withisolatedloading");
         let index = self.index;
-        let no = flag(self.match_text_seq(&["NO"]));
-        let concurrent = flag(self.match_text_seq(&["CONCURRENT"]));
+        let no = Value::Bool(self.match_text_seq(&["NO"]));
+        let concurrent = Value::Bool(self.match_text_seq(&["CONCURRENT"]));
         if !self.match_text_seq(&["ISOLATED", "LOADING"]) {
             self.retreat(index);
             return Ok(None);
@@ -1730,7 +1752,7 @@ impl Parser {
         } else {
             self.match_text_seq(&["CHECKSUM"]).then_some("CHECKSUM")
         };
-        let override_ = flag(self.match_text_seq(&["OVERRIDE"]));
+        let override_ = Value::Bool(self.match_text_seq(&["OVERRIDE"]));
         let text = |value: Option<&str>| value.map_or(Value::None, Value::from);
         self.expression(
             Kind::LockingProperty,
@@ -1761,9 +1783,7 @@ impl Parser {
         let mut from = Value::None;
         let mut to = Value::None;
         if self.match_(TokenType::IN) {
-            this = self
-                .parse_wrapped_csv(false, |p| p.parse_bitwise())?
-                .into();
+            this = self.parse_wrapped_csv(false, |p| p.parse_bitwise())?.into();
         } else if self.match_(TokenType::FROM) {
             from = self.parse_wrapped_csv(false, bound)?.into();
             self.match_text_seq(&["TO"]);
@@ -1868,8 +1888,8 @@ impl Parser {
     fn parse_returns(&mut self) -> Res<NodeId> {
         self.reach("_parse_returns");
         let mut null = Value::None;
-        let is_table = flag(self.match_(TokenType::TABLE));
-        let value = if is_table.truthy() {
+        let is_table = self.match_(TokenType::TABLE);
+        let value = if is_table {
             if self.match_(TokenType::LT) {
                 let columns = self.parse_csv(|p| p.parse_struct_types(false))?;
                 let schema = self.expression(
@@ -1892,7 +1912,11 @@ impl Parser {
         };
         self.expression(
             Kind::ReturnsProperty,
-            [("this", value.into()), ("is_table", is_table), ("null", null)],
+            [
+                ("this", value.into()),
+                ("is_table", is_table.into()),
+                ("null", null),
+            ],
         )
     }
 
@@ -1903,7 +1927,7 @@ impl Parser {
         let flags = self.flags;
         let this = match self.match_texts(flags.security_property_keywords) {
             true => Value::from(self.prev_upper()),
-            false => Value::None,
+            false => Value::Bool(false),
         };
         self.node_of(Kind::SqlSecurityProperty, this)
     }
@@ -2028,7 +2052,7 @@ impl Parser {
         self.reach("_parse_mergeblockratio");
         if self.match_(TokenType::EQ) {
             let this = self.parse_number()?;
-            let percent = flag(self.match_(TokenType::PERCENT));
+            let percent = Value::Bool(self.match_(TokenType::PERCENT));
             return self.expression(
                 Kind::MergeBlockRatioProperty,
                 [("this", this.into()), ("percent", percent)],
@@ -2136,7 +2160,7 @@ impl Parser {
         let index = self.index;
         let with_ = match with_ {
             true => Value::Bool(true),
-            false => flag(self.match_text_seq(&["WITH"])),
+            false => Value::Bool(self.match_text_seq(&["WITH"])),
         };
         if !self.match_(TokenType::SERDE_PROPERTIES) {
             self.retreat(index);
@@ -2365,10 +2389,9 @@ impl Parser {
     fn root_constraint(&mut self, name: &str) -> Res {
         let node = match name {
             "AUTOINCREMENT" | "AUTO_INCREMENT" | "IDENTITY" => self.parse_auto_increment()?,
-            "CASESPECIFIC" => self.expression(
-                Kind::CaseSpecificColumnConstraint,
-                [("not_", false.into())],
-            )?,
+            "CASESPECIFIC" => {
+                self.expression(Kind::CaseSpecificColumnConstraint, [("not_", false.into())])?
+            }
             "CHECK" => return self.parse_check_constraint(),
             "COLLATE" => {
                 let this = match self.parse_identifier()? {
@@ -2383,9 +2406,7 @@ impl Parser {
             }
             "COMPRESS" => {
                 let this: Value = match self.peek(TokenType::L_PAREN) {
-                    true => self
-                        .parse_wrapped_csv(false, |p| p.parse_bitwise())?
-                        .into(),
+                    true => self.parse_wrapped_csv(false, |p| p.parse_bitwise())?.into(),
                     false => self.parse_bitwise()?.into(),
                 };
                 self.node_of(Kind::CompressColumnConstraint, this)?
@@ -2427,10 +2448,9 @@ impl Parser {
             }
             "LIKE" => return self.parse_create_like(),
             "NOT" => return self.parse_not_constraint(),
-            "NULL" => self.expression(
-                Kind::NotNullColumnConstraint,
-                [("allow_null", true.into())],
-            )?,
+            "NULL" => {
+                self.expression(Kind::NotNullColumnConstraint, [("allow_null", true.into())])?
+            }
             "ON" => {
                 if self.match_(TokenType::UPDATE) {
                     let this = self.parse_function(false, true, false)?;
@@ -2542,7 +2562,7 @@ impl Parser {
             return Ok(None);
         }
         let this = self.parse_wrapped(false, |p| p.parse_assignment())?;
-        let enforced = flag(self.match_text_seq(&["ENFORCED"]));
+        let enforced = Value::Bool(self.match_text_seq(&["ENFORCED"]));
         self.expression(
             Kind::CheckColumnConstraint,
             [("this", this.into()), ("enforced", enforced)],
@@ -2569,10 +2589,10 @@ impl Parser {
             if !start {
                 self.match_(TokenType::END);
             }
-            let hidden = flag(self.match_text_seq(&["HIDDEN"]));
+            let hidden = Value::Bool(self.match_text_seq(&["HIDDEN"]));
             return self.expression(
                 Kind::GeneratedAsRowColumnConstraint,
-                [("start", flag(start)), ("hidden", hidden)],
+                [("start", Value::Bool(start)), ("hidden", hidden)],
             );
         }
         let identity = self.match_text_seq(&["IDENTITY"]);
@@ -2661,12 +2681,12 @@ impl Parser {
     fn parse_unique(&mut self) -> Res<NodeId> {
         self.reach("_parse_unique");
         self.match_texts(&["KEY", "INDEX"]);
-        let nulls = flag(self.match_text_seq(&["NULLS", "NOT", "DISTINCT"]));
+        let nulls = Value::Bool(self.match_text_seq(&["NULLS", "NOT", "DISTINCT"]));
         let key = self.parse_unique_key()?;
         let this = self.parse_schema(key)?;
         let index_type = match self.match_(TokenType::USING) && self.advance_any(false) {
             true => Value::from(self.prev_text()),
-            false => Value::None,
+            false => Value::Bool(false),
         };
         let on_conflict = self.parse_on_conflict()?;
         let options = self.parse_key_constraint_options()?;
@@ -2709,8 +2729,7 @@ impl Parser {
                 };
                 options.push(Value::from(format!("ON {on} {action}")));
             } else {
-                let Some(var) =
-                    self.parse_var_from_options(flags.key_constraint_options, false)?
+                let Some(var) = self.parse_var_from_options(flags.key_constraint_options, false)?
                 else {
                     break;
                 };
@@ -2868,8 +2887,8 @@ impl Parser {
         if iceberg && alter_token.token_type != TokenType::TABLE {
             return self.parse_as_command(&start).map(Some);
         }
-        let exists = flag(self.parse_exists(false));
-        let only = flag(self.match_text_seq(&["ONLY"]));
+        let exists = Value::Bool(self.parse_exists(false));
+        let only = Value::Bool(self.match_text_seq(&["ONLY"]));
 
         let mut this = None;
         let mut check = Value::None;
@@ -2884,7 +2903,7 @@ impl Parser {
                 consume_pipe: false,
                 ..Default::default()
             })?;
-            check = flag(self.match_text_seq(&["WITH", "CHECK"]));
+            check = Value::Bool(self.match_text_seq(&["WITH", "CHECK"]));
             if self.match_(TokenType::ON) {
                 cluster = self.parse_on_property()?;
             }
@@ -2937,10 +2956,10 @@ impl Parser {
                 }
             }
 
-            let not_valid = flag(self.match_text_seq(&["NOT", "VALID"]));
+            let not_valid = Value::Bool(self.match_text_seq(&["NOT", "VALID"]));
             options.extend(self.try_parse_properties()?);
             let cascade = match self.dialect.alter_table_supports_cascade {
-                true => flag(self.match_text_seq(&["CASCADE"])),
+                true => Value::Bool(self.match_text_seq(&["CASCADE"])),
                 false => false.into(),
             };
             if !self.has_curr() {
@@ -2959,7 +2978,7 @@ impl Parser {
                             ("not_valid", not_valid),
                             ("check", check),
                             ("cascade", cascade),
-                            ("iceberg", flag(iceberg)),
+                            ("iceberg", Value::Bool(iceberg)),
                         ],
                     )
                     .map(Some);
@@ -3012,10 +3031,12 @@ impl Parser {
             "RENAME" => self.parse_alter_table_rename()?,
             "SET" => Some(self.parse_alter_table_set()?),
             "SWAP" => {
-                let this = match self.match_(TokenType::WITH) {
+                let matched = self.match_(TokenType::WITH);
+                let this = match matched {
                     true => self.parse_table_schema()?,
                     false => None,
                 };
+                let this = after(matched, this);
                 Some(self.node_of(Kind::SwapTable, this)?)
             }
             _ => {
@@ -3032,7 +3053,7 @@ impl Parser {
         self.reach("_parse_column_def_with_exists");
         let start = self.index;
         self.match_(TokenType::COLUMN);
-        let exists = flag(self.match_text_seq(&["IF", "NOT", "EXISTS"]));
+        let exists = Value::Bool(self.match_text_seq(&["IF", "NOT", "EXISTS"]));
         match self.parse_field_def()? {
             Some(column) if self.ast.is(column, Kind::ColumnDef) => {
                 self.ast.set(column, "exists", exists);
@@ -3066,10 +3087,8 @@ impl Parser {
             // A bare `DROP [IF EXISTS] c [CASCADE | RESTRICT]` drops a column
             let index = self.index;
             self.parse_exists(false);
-            if !matches!(
-                self.curr_type(),
-                TokenType::COLUMN | TokenType::CONSTRAINT
-            ) && self.match_set(&flags.id_var_tokens)
+            if !matches!(self.curr_type(), TokenType::COLUMN | TokenType::CONSTRAINT)
+                && self.match_set(&flags.id_var_tokens)
                 && (!self.has_curr()
                     || self.peek(TokenType::COMMA)
                     || self.peek_texts(&["CASCADE", "RESTRICT"]))
@@ -3119,12 +3138,12 @@ impl Parser {
             {
                 return Ok(Some(column));
             }
-            let exists = flag(p.parse_exists(true));
+            let exists = Value::Bool(p.parse_exists(true));
             if p.peek_pair(TokenType::PARTITION, TokenType::L_PAREN) {
                 let this = p.parse_field(true, None, false)?;
                 let location = match p.peek_text_seq(&["LOCATION"]) {
-                    true => p.parse_property()?.first().copied(),
-                    false => None,
+                    true => p.parse_property()?.first().copied().into(),
+                    false => Value::Bool(false),
                 };
                 return p
                     .expression(
@@ -3132,7 +3151,7 @@ impl Parser {
                         [
                             ("exists", exists),
                             ("this", this.into()),
-                            ("location", location.into()),
+                            ("location", location),
                         ],
                     )
                     .map(Some);
@@ -3177,7 +3196,10 @@ impl Parser {
 
         // Many dialects support ALTER [COLUMN], so it is the default without a keyword
         self.match_(TokenType::COLUMN);
-        let exists = flag(self.parse_exists(false));
+        let exists = match self.parse_exists(false) {
+            true => Value::Bool(true),
+            false => Value::None,
+        };
         let column = self.parse_field(true, None, false)?;
 
         let (name, value): (&'static str, Value) =
@@ -3216,22 +3238,26 @@ impl Parser {
                     false => None,
                 };
                 let Some(dtype) = dtype else { return Ok(None) };
-                let collate = match self.match_(TokenType::COLLATE) {
+                let matched = self.match_(TokenType::COLLATE);
+                let collate = match matched {
                     true => self.parse_term(true)?,
                     false => None,
                 };
-                let using = match self.match_(TokenType::USING) {
+                let collate = after(matched, collate);
+                let matched = self.match_(TokenType::USING);
+                let using = match matched {
                     true => self.parse_disjunction()?,
                     false => None,
                 };
+                let using = after(matched, using);
                 return self
                     .expression(
                         Kind::AlterColumn,
                         [
                             ("this", column.into()),
                             ("dtype", dtype.into()),
-                            ("collate", collate.into()),
-                            ("using", using.into()),
+                            ("collate", collate),
+                            ("using", using),
                             ("exists", exists),
                         ],
                     )
@@ -3269,7 +3295,7 @@ impl Parser {
                 Kind::AlterSortKey,
                 [
                     ("expressions", columns.into()),
-                    ("compound", flag(compound)),
+                    ("compound", none_or(compound)),
                 ],
             );
         }
@@ -3278,7 +3304,7 @@ impl Parser {
         let var = self.var_of(&text)?;
         self.expression(
             Kind::AlterSortKey,
-            [("this", var.into()), ("compound", flag(compound))],
+            [("this", var.into()), ("compound", none_or(compound))],
         )
     }
 
@@ -3286,7 +3312,7 @@ impl Parser {
     fn parse_alter_table_drop(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_alter_table_drop");
         let index = self.index - 1;
-        let exists = flag(self.parse_exists(false));
+        let exists = Value::Bool(self.parse_exists(false));
         if self.peek(TokenType::PARTITION) {
             return self.parse_csv(|p| p.parse_drop_partition(exists.clone()).map(Some));
         }
@@ -3310,7 +3336,7 @@ impl Parser {
         if self.match_(TokenType::COLUMN)
             || (!self.flags.alter_rename_requires_column && !self.peek_text_seq(&["TO"]))
         {
-            let exists = flag(self.parse_exists(false));
+            let exists = Value::Bool(self.parse_exists(false));
             let old = self.parse_column()?;
             let to = self.match_text_seq(&["TO"]);
             let new = self.parse_column()?;
@@ -3339,7 +3365,10 @@ impl Parser {
             let items = self.parse_wrapped_csv(false, |p| p.parse_assignment())?;
             ("expressions", items.into())
         } else if self.peek_text_seq(&["FILESTREAM_ON"]) {
-            ("expressions", Value::List(vec![self.parse_assignment()?.into()]))
+            (
+                "expressions",
+                Value::List(vec![self.parse_assignment()?.into()]),
+            )
         } else if self.match_texts(&["LOGGED", "UNLOGGED"]) {
             let text = self.prev_upper();
             ("option", self.var_of(&text)?.into())
@@ -3349,18 +3378,21 @@ impl Parser {
         } else if self.match_text_seq(&["LOCATION"]) {
             ("location", self.parse_field(false, None, false)?.into())
         } else if self.match_text_seq(&["ACCESS", "METHOD"]) {
-            ("access_method", self.parse_field(false, None, false)?.into())
+            (
+                "access_method",
+                self.parse_field(false, None, false)?.into(),
+            )
         } else if self.match_text_seq(&["TABLESPACE"]) {
             ("tablespace", self.parse_field(false, None, false)?.into())
-        } else if self.match_text_seq(&["FILE", "FORMAT"])
-            || self.match_text_seq(&["FILEFORMAT"])
-        {
+        } else if self.match_text_seq(&["FILE", "FORMAT"]) || self.match_text_seq(&["FILEFORMAT"]) {
             let field = self.parse_field(false, None, false)?;
             ("file_format", Value::List(vec![field.into()]))
         } else if self.match_text_seq(&["STAGE_FILE_FORMAT"])
             || self.match_text_seq(&["STAGE_COPY_OPTIONS"])
         {
-            return Err(crate::not_ported("parser.py::Parser._parse_wrapped_options"));
+            return Err(crate::not_ported(
+                "parser.py::Parser._parse_wrapped_options",
+            ));
         } else if self.match_text_seq(&["TAG"]) || self.match_text_seq(&["TAGS"]) {
             let tags = self.parse_csv(|p| p.parse_assignment())?;
             ("tag", tags.into())
@@ -3376,6 +3408,24 @@ impl Parser {
         Ok(alter)
     }
 }
+
+/// A `compound: bool | None = None` argument.
+fn none_or(given: bool) -> Value {
+    match given {
+        true => Value::Bool(true),
+        false => Value::None,
+    }
+}
+
+const SEQUENCE_ARGS: &[&str] = &[
+    "increment",
+    "minvalue",
+    "maxvalue",
+    "start",
+    "cache",
+    "owned",
+    "options",
+];
 
 /// Properties whose parser is `_parse_property_assignment`.
 fn assigned_property(name: &str) -> Option<Kind> {

@@ -27,7 +27,10 @@ const PREFIXED: &[(Kind, &str)] = &[
 const CONSTANT: &[(Kind, &str)] = &[
     (Kind::BinaryColumnConstraint, "BINARY"),
     (Kind::InvisibleColumnConstraint, "INVISIBLE"),
-    (Kind::NotForReplicationColumnConstraint, "NOT FOR REPLICATION"),
+    (
+        Kind::NotForReplicationColumnConstraint,
+        "NOT FOR REPLICATION",
+    ),
     (Kind::UppercaseColumnConstraint, "UPPERCASE"),
     (Kind::ZeroFillColumnConstraint, "ZEROFILL"),
 ];
@@ -57,9 +60,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         return Some(constant_entry);
     }
     Some(match kind {
-        Kind::AssumeColumnConstraint => {
-            |g, id| Ok(format!("ASSUME ({})", g.sql_key(id, "this")?))
-        }
+        Kind::AssumeColumnConstraint => |g, id| Ok(format!("ASSUME ({})", g.sql_key(id, "this")?)),
         Kind::CaseSpecificColumnConstraint => |g, id| {
             let not = if g.flag(id, "not_") { "NOT " } else { "" };
             Ok(format!("{not}CASESPECIFIC"))
@@ -190,10 +191,7 @@ impl Generator {
             .token_mapping
             .iter()
             .find(|(key, _)| *key == token_type);
-        found.map_or_else(
-            || format!("{token_type:?}"),
-            |(_, text)| (*text).to_owned(),
-        )
+        found.map_or_else(|| format!("{token_type:?}"), |(_, text)| (*text).to_owned())
     }
 
     // py: generator.py::Generator.columnposition_sql
@@ -247,10 +245,7 @@ impl Generator {
         let this = match self.ast.get(id, "this") {
             Value::None => String::new(),
             value if value.truthy() => " ALWAYS".to_owned(),
-            _ => format!(
-                " BY DEFAULT{}",
-                word(self.flag(id, "on_null"), " ON NULL")
-            ),
+            _ => format!(" BY DEFAULT{}", word(self.flag(id, "on_null"), " ON NULL")),
         };
         let start = self.clause_of(id, "start", "START WITH ")?;
         let increment = self.clause_of(id, "increment", " INCREMENT BY ")?;
@@ -279,7 +274,11 @@ impl Generator {
     // py: generator.py::Generator.generatedasrowcolumnconstraint_sql
     pub fn generatedasrowcolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("generatedasrowcolumnconstraint_sql");
-        let start = if self.flag(id, "start") { "START" } else { "END" };
+        let start = if self.flag(id, "start") {
+            "START"
+        } else {
+            "END"
+        };
         let hidden = word(self.flag(id, "hidden"), " HIDDEN");
         Ok(format!("GENERATED ALWAYS AS ROW {start}{hidden}"))
     }
@@ -499,7 +498,10 @@ impl Generator {
 
         let concurrently = word(self.flag(id, "concurrently"), " CONCURRENTLY");
         let exists = word(self.flag(id, "exists"), " IF NOT EXISTS");
-        let no_binding = word(self.flag(id, "no_schema_binding"), " WITH NO SCHEMA BINDING");
+        let no_binding = word(
+            self.flag(id, "no_schema_binding"),
+            " WITH NO SCHEMA BINDING",
+        );
         let clone = spaced(self.sql_key(id, "clone")?);
 
         let precedes = self
@@ -963,10 +965,11 @@ impl Generator {
         let table = self.ast.child(id, "this");
         let this = match table {
             // Remove db from tables
-            Some(table)
-                if !self.flags.rename_table_with_db && self.ast.is(table, Kind::Table) =>
-            {
-                let name = self.ast.child(table, "this").map(|name| self.ast.copy(name));
+            Some(table) if !self.flags.rename_table_with_db && self.ast.is(table, Kind::Table) => {
+                let name = self
+                    .ast
+                    .child(table, "this")
+                    .map(|name| self.ast.copy(name));
                 let bare = self.ast.create(Kind::Table, [("this", name.into())]);
                 self.sql(bare)?
             }

@@ -140,7 +140,11 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             Generator::naked_property
         }
         Kind::CharacterSetProperty => |g, id| {
-            let default = if g.flag(id, "default") { "DEFAULT " } else { "" };
+            let default = if g.flag(id, "default") {
+                "DEFAULT "
+            } else {
+                ""
+            };
             Ok(format!("{default}CHARACTER SET={}", g.sql_key(id, "this")?))
         },
         Kind::LogProperty => |g, id| {
@@ -148,7 +152,11 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             Ok(format!("{no}LOG"))
         },
         Kind::OnCommitProperty => |g, id| {
-            let delete = if g.flag(id, "delete") { "DELETE" } else { "PRESERVE" };
+            let delete = if g.flag(id, "delete") {
+                "DELETE"
+            } else {
+                "PRESERVE"
+            };
             Ok(format!("ON COMMIT {delete} ROWS"))
         },
         Kind::ReturnsProperty => |g, id| match g.flag(id, "null") {
@@ -427,9 +435,7 @@ impl Generator {
         let star = self.ast.create(Kind::Star, []);
         let from = self.ast.create(Kind::From, [("this", table.into())]);
         let zero = self.ast.literal_number("0");
-        let limit = self
-            .ast
-            .create(Kind::Limit, [("expression", zero.into())]);
+        let limit = self.ast.create(Kind::Limit, [("expression", zero.into())]);
         let select = self.ast.create(
             Kind::Select,
             [
@@ -764,7 +770,10 @@ impl Generator {
         let recompress = self.clause_of(id, "recompress", " RECOMPRESS ")?;
         let disk = self.clause_of(id, "to_disk", " TO DISK ")?;
         let volume = self.clause_of(id, "to_volume", " TO VOLUME ")?;
-        Ok(csv(&[this, delete.to_owned(), recompress, disk, volume], ""))
+        Ok(csv(
+            &[this, delete.to_owned(), recompress, disk, volume],
+            "",
+        ))
     }
 
     // py: generator.py::Generator.mergetreettl_sql

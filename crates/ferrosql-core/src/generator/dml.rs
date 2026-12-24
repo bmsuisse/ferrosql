@@ -75,14 +75,22 @@ impl Generator {
             "" => String::new(),
             alternative => format!(" OR {alternative}"),
         };
-        let ignore = if self.flag(id, "ignore") { " IGNORE" } else { "" };
+        let ignore = if self.flag(id, "ignore") {
+            " IGNORE"
+        } else {
+            ""
+        };
         if self.flag(id, "is_function") {
             this.push_str(" FUNCTION");
         }
         let target = self.sql_key(id, "this")?;
         let this = format!("{this} {target}");
 
-        let exists = if self.flag(id, "exists") { " IF EXISTS" } else { "" };
+        let exists = if self.flag(id, "exists") {
+            " IF EXISTS"
+        } else {
+            ""
+        };
         let mut where_ = self.sql_key(id, "where")?;
         if !where_.is_empty() {
             where_ = format!("{}REPLACE WHERE {where_}", self.sep(" "));
@@ -93,7 +101,11 @@ impl Generator {
         }
         let expression = format!("{}{}", self.sep(" "), self.sql_key(id, "expression")?);
         let conflict = self.clause_of(id, "conflict", " ")?;
-        let by_name = if self.flag(id, "by_name") { " BY NAME" } else { "" };
+        let by_name = if self.flag(id, "by_name") {
+            " BY NAME"
+        } else {
+            ""
+        };
         let default = if self.flag(id, "default") {
             "DEFAULT VALUES"
         } else {
@@ -226,8 +238,9 @@ impl Generator {
         if !options.is_empty() {
             options = format!(" OPTION({options})");
         }
-        let sql =
-            format!("UPDATE{hint}{alternative} {this}{join} SET {set}{body}{order}{limit}{options}");
+        let sql = format!(
+            "UPDATE{hint}{alternative} {this}{join} SET {set}{body}{order}{limit}{options}"
+        );
         self.prepend_ctes(id, sql)
     }
 
