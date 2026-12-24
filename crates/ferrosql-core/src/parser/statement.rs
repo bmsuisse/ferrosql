@@ -899,7 +899,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_set
-    pub fn parse_set(&mut self, unset: bool, tag: bool) -> Res {
+    pub fn parse_set_base(&mut self, unset: bool, tag: bool) -> Res {
         self.reach("_parse_set");
         let index = self.index;
         let items = self.parse_csv(|p| p.parse_set_item())?;
@@ -945,15 +945,24 @@ impl Parser {
 
     // py: parser.py::Parser._parse_set_item_assignment
     fn parse_set_item_assignment(&mut self, kind: Option<&str>) -> Res {
+        self.parse_set_item_assignment_with(kind, |p| match p.parse_primary()? {
+            Some(left) => Ok(Some(left)),
+            None => p.parse_column(),
+        })
+    }
+
+    /// `_parse_set_item_assignment` with its `parse_left`.
+    pub(crate) fn parse_set_item_assignment_with(
+        &mut self,
+        kind: Option<&str>,
+        parse_left: impl FnOnce(&mut Self) -> Res,
+    ) -> Res {
         self.reach("_parse_set_item_assignment");
         let index = self.index;
         if matches!(kind, Some("GLOBAL" | "SESSION")) && self.match_text_seq(&["TRANSACTION"]) {
             return self.parse_set_transaction(kind == Some("GLOBAL")).map(Some);
         }
-        let left = match self.parse_primary()? {
-            Some(left) => Some(left),
-            None => self.parse_column()?,
-        };
+        let left = parse_left(self)?;
         let delimiter = self.match_texts(self.flags.set_assignment_delimiters);
         let Some(left) =
             left.filter(|_| delimiter || !self.flags.set_requires_assignment_delimiter)

@@ -3,6 +3,7 @@
 use super::build::*;
 use super::transform::{call, date_diff};
 use super::*;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::Ast;
 
 /// The `self.sql` of `exp.cast(self.func(name, *args), to)`.
@@ -651,13 +652,13 @@ pub(super) fn date_from_parts(g: &mut Generator, id: NodeId) -> Sql {
 pub(super) fn add_months(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = required(&g.ast, id, "this")?;
     let months = required(&g.ast, id, "expression")?;
-    let mut this_type = inferred(g, this)?;
+    let mut this_type = inferred_type(&mut g.ast, this, &g.dialect)?;
     if helpers::TEXT_TYPES.contains(&this_type) {
         this = cast(&mut g.ast, this, DType::TIMESTAMP)?;
         this_type = DType::TIMESTAMP;
     }
     let real = matches!(
-        inferred(g, months)?,
+        inferred_type(&mut g.ast, months, &g.dialect)?,
         DType::FLOAT | DType::DOUBLE | DType::DECIMAL
     );
     let step = if real {

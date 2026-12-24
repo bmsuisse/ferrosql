@@ -15,7 +15,7 @@ hooks! { query;
     set_operations => set_operations_base(id: NodeId) -> Sql;
     set_operation => set_operation_base(id: NodeId) -> Sql;
     options_modifier => options_modifier_base(id: NodeId) -> Sql;
-    createable_sql => createable_sql_base(id: NodeId) -> Sql;
+    createable_sql => createable_sql_base(id: NodeId, located: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql;
     lateral_op => lateral_op_base(id: NodeId) -> Sql;
     offset_limit_modifiers => offset_limit_modifiers_base(id: NodeId, fetch: bool, limit: Option<NodeId>) -> Result<[String; 2], SqlglotError>;
     after_limit_modifiers => after_limit_modifiers_base(id: NodeId) -> Result<Vec<String>, SqlglotError>;
