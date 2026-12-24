@@ -1326,6 +1326,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:27a54434508a
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:28e038ad1358
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:29904b93f533
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:2992e30f5ed4
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:29ca09ad6030
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:2a78cc4cfb3c
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:2a8d8c2558a7
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:2aa81ff79a8f
@@ -1419,6 +1420,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:40751ade8f65
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:408add1f7c85
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:412aafd1a076
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4156ea37e9ed
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:41a093c871fb
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:41adebcc620e
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:41b4f662ad32
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4201f2ff7f67
@@ -1447,6 +1449,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:47e0f25e82c4
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:48104e6357f2
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:48169e0e168b
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:48388ac0b60a
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:486d4183a857
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:48702f918b1a
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4871a54efacb
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:4880b567d97d
@@ -1752,6 +1755,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8cf7c21614ca
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8d0db00b583c
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8d3064bce45f
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8d66bfbfd9eb
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8da12c28087d
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8dd2f8646462
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8e0aa9a23962
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:8e104c61438f
@@ -1784,6 +1788,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:91ce4806cede
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:92c42a821bba
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:937fcc0246a2
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:941d2f3b1e30
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:946d07c4e824
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:94771cf91180
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:948d40f82691
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:94b2c3d763f2
@@ -1839,6 +1844,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a070d6cfa402
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a076dced1991
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a0d44c54b817
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a144147bdaf1
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a17d5dc784ca
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a1886e76fb60
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a19695625324
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:a197dbc18508
@@ -2224,6 +2230,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f2b759bdd657
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f2c72539a0fb
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f2f9a05c2015
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f35d8659f1d0
+tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f3d8324bcb43
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f412506f5467
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f4158b0116b4
 tests.dialects.test_bigquery.TestBigQuery.test_bigquery:f494a816b43f
@@ -3189,6 +3196,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_variance:e8371fe2b6bf
 tests.dialects.test_bigquery.TestBigQuery.test_variance:f2903fa958a2
 tests.dialects.test_bigquery.TestBigQuery.test_variance:fc87e49cc0f5
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:0363e8f7e45d
+tests.dialects.test_bigquery.TestBigQuery.test_warnings:0e2d2dd0d9c6
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:244f6c137db1
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:29d80b11ad4e
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:30f5e027a6ac
@@ -3201,6 +3209,7 @@ tests.dialects.test_bigquery.TestBigQuery.test_warnings:5d51d7e1510f
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:6576fcddfba4
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:685d224839d0
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:7ad47c5e4576
+tests.dialects.test_bigquery.TestBigQuery.test_warnings:964d8b27a493
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:ad5855fb78d3
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:afaa7db206bc
 tests.dialects.test_bigquery.TestBigQuery.test_warnings:b28fcf20a633
@@ -4702,6 +4711,7 @@ tests.dialects.test_databricks.TestDatabricks.test_databricks:35c8223c8158
 tests.dialects.test_databricks.TestDatabricks.test_databricks:3652a16232ae
 tests.dialects.test_databricks.TestDatabricks.test_databricks:36eb090d2032
 tests.dialects.test_databricks.TestDatabricks.test_databricks:384785cc402d
+tests.dialects.test_databricks.TestDatabricks.test_databricks:3964d8877b42
 tests.dialects.test_databricks.TestDatabricks.test_databricks:3a4772c0e683
 tests.dialects.test_databricks.TestDatabricks.test_databricks:3a6e824a8c83
 tests.dialects.test_databricks.TestDatabricks.test_databricks:3d1d2328d735
@@ -4912,6 +4922,7 @@ tests.dialects.test_databricks.TestDatabricks.test_match_recognize:f66b7b998ee3
 tests.dialects.test_databricks.TestDatabricks.test_match_recognize:fad044cb164f
 tests.dialects.test_databricks.TestDatabricks.test_match_recognize:fed9712c8f7d
 tests.dialects.test_databricks.TestDatabricks.test_optimize:079cfb3edc7c
+tests.dialects.test_databricks.TestDatabricks.test_optimize:0a037f887e0a
 tests.dialects.test_databricks.TestDatabricks.test_optimize:14529113aa92
 tests.dialects.test_databricks.TestDatabricks.test_optimize:2092cbfa66c2
 tests.dialects.test_databricks.TestDatabricks.test_optimize:297b17d5c446
@@ -4941,12 +4952,14 @@ tests.dialects.test_databricks.TestDatabricks.test_optimize:9655d6d8b73f
 tests.dialects.test_databricks.TestDatabricks.test_optimize:998456a7ae03
 tests.dialects.test_databricks.TestDatabricks.test_optimize:9f8d71b35b8a
 tests.dialects.test_databricks.TestDatabricks.test_optimize:a40c15fe9fe7
+tests.dialects.test_databricks.TestDatabricks.test_optimize:a5770bd4991b
 tests.dialects.test_databricks.TestDatabricks.test_optimize:aab6b6f6daa7
 tests.dialects.test_databricks.TestDatabricks.test_optimize:af5434c00496
 tests.dialects.test_databricks.TestDatabricks.test_optimize:b4c5563f0e73
 tests.dialects.test_databricks.TestDatabricks.test_optimize:be129f6b7b31
 tests.dialects.test_databricks.TestDatabricks.test_optimize:bf8dbfbe3c23
 tests.dialects.test_databricks.TestDatabricks.test_optimize:c47e060a948f
+tests.dialects.test_databricks.TestDatabricks.test_optimize:c4915658a083
 tests.dialects.test_databricks.TestDatabricks.test_optimize:c6b8621555cc
 tests.dialects.test_databricks.TestDatabricks.test_optimize:c8b4f409c607
 tests.dialects.test_databricks.TestDatabricks.test_optimize:ca3601c0a196
@@ -4968,6 +4981,8 @@ tests.dialects.test_databricks.TestDatabricks.test_optimize_comments:c685bb8f4f7
 tests.dialects.test_databricks.TestDatabricks.test_optimize_comments:d2fe23ccb38d
 tests.dialects.test_databricks.TestDatabricks.test_optimize_comments:ecd8be22a3ee
 tests.dialects.test_databricks.TestDatabricks.test_optimize_comments:fccad6443813
+tests.dialects.test_databricks.TestDatabricks.test_optimize_fallback:3389f012ac71
+tests.dialects.test_databricks.TestDatabricks.test_optimize_fallback:6b108361d278
 tests.dialects.test_databricks.TestDatabricks.test_optimize_invalid_clauses:18cd073e968b
 tests.dialects.test_databricks.TestDatabricks.test_optimize_invalid_clauses:49ab64f9c3ac
 tests.dialects.test_databricks.TestDatabricks.test_optimize_invalid_clauses:62f6cd5bea6e
@@ -8801,6 +8816,7 @@ tests.dialects.test_dialect.TestDialect.test_time:c99654018715
 tests.dialects.test_dialect.TestDialect.test_time:ca3f74b6f161
 tests.dialects.test_dialect.TestDialect.test_time:ca5f1dc9bfd3
 tests.dialects.test_dialect.TestDialect.test_time:cb193e09759a
+tests.dialects.test_dialect.TestDialect.test_time:cb2087f8338d
 tests.dialects.test_dialect.TestDialect.test_time:cb2c3c1171ba
 tests.dialects.test_dialect.TestDialect.test_time:cbd14186ec24
 tests.dialects.test_dialect.TestDialect.test_time:cc43fba8b6a1
@@ -10249,6 +10265,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:27ccc1b7eb83
 tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:280a489ba47e
 tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:2c370dc7e625
 tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:2f0674a8266b
+tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:368ac360fc70
 tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:3ca2c78dc759
 tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:61408106947c
 tests.dialects.test_duckdb.TestDuckDB.test_connect_disconnect:6c5fb2946439
@@ -10391,6 +10408,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:0174522ead9a
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:0179ee94cd25
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:01883301f017
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:01a9c79fe721
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:022565c0bce4
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:0237fa8a42c7
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:024a62b80879
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:02d9a2cd0040
@@ -10500,6 +10518,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:1f6c2b830cf4
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:202d63431774
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:209a904ae33c
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:20c9020e43f0
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:213ef042dd3a
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:22187d7e6031
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2318274bb462
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2321263905d8
@@ -10521,6 +10540,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:299aef030dd5
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:29de8f296ed9
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2a2899ae2085
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2b0319bee6fd
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2b132f7636a0
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2b7cc831897d
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2bab539f7b5d
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:2bb383c14819
@@ -10610,6 +10630,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:46d26c38a18b
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:479f190f15fb
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:47f56f75ecc8
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:480f3b0054f3
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:481c818da4c2
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:489e4d862668
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:491e16a32944
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:4939cacd4be3
@@ -10725,6 +10746,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6719153c595d
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:67e10f91a530
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6816635eb697
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6831eb45ae4c
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6850de560462
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:685330233c0b
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:688d34f114be
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:68f60b901525
@@ -10734,6 +10756,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6aa423b9e411
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6af0eaefe871
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6bf14d642ff9
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6c2d35959038
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6c5d3c03f53c
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6c66fbd62d85
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6ccfc2478983
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:6d0ebfee590d
@@ -10770,6 +10793,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:784875565271
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:7998c5439426
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:799def6b11e1
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:79d634392179
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:7a329c797e21
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:7a7d3268ec76
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:7a9b0b56782f
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:7b6418bda4b0
@@ -11079,6 +11103,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:cfdc25295706
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:d056f0314904
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:d06e49695643
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:d0ca9f09d8ce
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:d108b9ca30a2
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:d1e1abb8f3f8
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:d2604cc769bb
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:d36ed6aac8fd
@@ -11121,6 +11146,8 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:df754f2f75d2
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:df96b05638ed
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:dfa08f13d446
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e00f54089e64
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e0909f937c48
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e0f0dcef11a4
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e12dc38b8e4e
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e179fe3b69b2
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e1e73dfe37fe
@@ -11152,6 +11179,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e8a1103ed292
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e9416cad9cf5
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e95d6a877ff1
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e9775622adc4
+tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e9dcceb21a7a
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e9eca3c81b78
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:e9fa8ec236a9
 tests.dialects.test_duckdb.TestDuckDB.test_duckdb:ea004ecd3a40
@@ -11346,6 +11374,7 @@ tests.dialects.test_duckdb.TestDuckDB.test_format_uppercase:ddf99481199d
 tests.dialects.test_duckdb.TestDuckDB.test_format_uppercase:e3949da464c8
 tests.dialects.test_duckdb.TestDuckDB.test_from_first_with_parentheses:289eb6158d9f
 tests.dialects.test_duckdb.TestDuckDB.test_from_first_with_parentheses:827bc72c31d8
+tests.dialects.test_duckdb.TestDuckDB.test_from_first_with_parentheses:9fdec86f119e
 tests.dialects.test_duckdb.TestDuckDB.test_from_first_with_parentheses:cd3b3035d8d6
 tests.dialects.test_duckdb.TestDuckDB.test_from_first_with_parentheses:dd3059234c5f
 tests.dialects.test_duckdb.TestDuckDB.test_from_first_with_parentheses:fc6ec8750e54
@@ -11788,6 +11817,8 @@ tests.dialects.test_duckdb.TestDuckDB.test_parameter_token:4059438370f1
 tests.dialects.test_duckdb.TestDuckDB.test_parameter_token:6d28e1f46187
 tests.dialects.test_duckdb.TestDuckDB.test_parameter_token:9668d85f28f8
 tests.dialects.test_duckdb.TestDuckDB.test_parameter_token:f250f450645c
+tests.dialects.test_duckdb.TestDuckDB.test_pivot_source_qualifiers:6d04158763d8
+tests.dialects.test_duckdb.TestDuckDB.test_pivot_source_qualifiers:ac62b4d66213
 tests.dialects.test_duckdb.TestDuckDB.test_prefix_aliases:02f8151f049b
 tests.dialects.test_duckdb.TestDuckDB.test_prefix_aliases:0bb782c9e607
 tests.dialects.test_duckdb.TestDuckDB.test_prefix_aliases:18c02bf07525
@@ -11870,9 +11901,16 @@ tests.dialects.test_duckdb.TestDuckDB.test_sample:d7bd7a7ef1f8
 tests.dialects.test_duckdb.TestDuckDB.test_sample:e1afe6916f30
 tests.dialects.test_duckdb.TestDuckDB.test_sample:f906d31d35e1
 tests.dialects.test_duckdb.TestDuckDB.test_sample:f9565d471b5b
+tests.dialects.test_duckdb.TestDuckDB.test_set_item:126c03872126
+tests.dialects.test_duckdb.TestDuckDB.test_set_item:168ea1fe2074
+tests.dialects.test_duckdb.TestDuckDB.test_set_item:2db27be1028d
+tests.dialects.test_duckdb.TestDuckDB.test_set_item:313955013eaa
 tests.dialects.test_duckdb.TestDuckDB.test_set_item:552cec0961b8
+tests.dialects.test_duckdb.TestDuckDB.test_set_item:89cac9664abc
+tests.dialects.test_duckdb.TestDuckDB.test_set_item:9b72b68a5fdb
 tests.dialects.test_duckdb.TestDuckDB.test_set_item:abbacb92d7ea
 tests.dialects.test_duckdb.TestDuckDB.test_set_item:c1d3c9dca9d1
+tests.dialects.test_duckdb.TestDuckDB.test_set_item:d81e0f99b7c1
 tests.dialects.test_duckdb.TestDuckDB.test_sha:6f5454821fc2
 tests.dialects.test_duckdb.TestDuckDB.test_sha:8986b7659b02
 tests.dialects.test_duckdb.TestDuckDB.test_sha:a97102780a64
@@ -11896,6 +11934,13 @@ tests.dialects.test_duckdb.TestDuckDB.test_similar_to:c46b170a9ba1
 tests.dialects.test_duckdb.TestDuckDB.test_similar_to:c5861d378ccd
 tests.dialects.test_duckdb.TestDuckDB.test_similar_to:cbcee14ef6e4
 tests.dialects.test_duckdb.TestDuckDB.test_similar_to:dfd13965e1e3
+tests.dialects.test_duckdb.TestDuckDB.test_simplified_pivot_unpivot:24f07a587f50
+tests.dialects.test_duckdb.TestDuckDB.test_simplified_pivot_unpivot:2668ce0c8c5a
+tests.dialects.test_duckdb.TestDuckDB.test_simplified_pivot_unpivot:56b39bf520e5
+tests.dialects.test_duckdb.TestDuckDB.test_simplified_pivot_unpivot:95000a509181
+tests.dialects.test_duckdb.TestDuckDB.test_simplified_pivot_unpivot:a39030d43c50
+tests.dialects.test_duckdb.TestDuckDB.test_simplified_pivot_unpivot:b5b391f7b5d3
+tests.dialects.test_duckdb.TestDuckDB.test_simplified_pivot_unpivot:e5408bfea71c
 tests.dialects.test_duckdb.TestDuckDB.test_spark_array_slice:08833796f562
 tests.dialects.test_duckdb.TestDuckDB.test_spark_array_slice:4149525b76a2
 tests.dialects.test_duckdb.TestDuckDB.test_spark_array_slice:691b57f5601e
@@ -12121,10 +12166,15 @@ tests.dialects.test_duckdb.TestDuckDB.test_timestamps_with_time_zone_precision:e
 tests.dialects.test_duckdb.TestDuckDB.test_timestamps_with_time_zone_precision:f26ffcff178d
 tests.dialects.test_duckdb.TestDuckDB.test_timestamps_with_units:1eec6400ee69
 tests.dialects.test_duckdb.TestDuckDB.test_timestamps_with_units:c1c3114dda75
+tests.dialects.test_duckdb.TestDuckDB.test_to_array:3b2ed05a23f9
+tests.dialects.test_duckdb.TestDuckDB.test_to_array:57428e3bfe75
 tests.dialects.test_duckdb.TestDuckDB.test_to_array:81476d918035
+tests.dialects.test_duckdb.TestDuckDB.test_to_array:8f1b96e9b9d7
 tests.dialects.test_duckdb.TestDuckDB.test_to_array:9199402caedf
 tests.dialects.test_duckdb.TestDuckDB.test_to_array:92b5577c6c1b
+tests.dialects.test_duckdb.TestDuckDB.test_to_array:9bab6893c97e
 tests.dialects.test_duckdb.TestDuckDB.test_to_array:a6357def1ba3
+tests.dialects.test_duckdb.TestDuckDB.test_to_array:b7af37e44b0e
 tests.dialects.test_duckdb.TestDuckDB.test_to_array:bb773008719b
 tests.dialects.test_duckdb.TestDuckDB.test_to_array:d009259a08de
 tests.dialects.test_duckdb.TestDuckDB.test_to_array:e2e91941945d
@@ -13837,6 +13887,7 @@ tests.dialects.test_mysql.TestMySQL.test_analyze:9586b9abe2ad
 tests.dialects.test_mysql.TestMySQL.test_analyze:9d88b259c13f
 tests.dialects.test_mysql.TestMySQL.test_analyze:dcd794085e84
 tests.dialects.test_mysql.TestMySQL.test_analyze:f81c7c0c6a8d
+tests.dialects.test_mysql.TestMySQL.test_at_time_zone:95d37c6bc3fa
 tests.dialects.test_mysql.TestMySQL.test_bits_literal:06cf85b54f9b
 tests.dialects.test_mysql.TestMySQL.test_bits_literal:0ee74b483901
 tests.dialects.test_mysql.TestMySQL.test_bits_literal:11fd1168d856
@@ -15999,10 +16050,14 @@ tests.dialects.test_pipe_syntax.TestPipeSyntax.test_aggregate:e4e85cc308d3
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_aggregate:eacf9b6cd690
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_aggregate:f338cdc91f82
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_aggregate:f4c190f172fc
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_as:097894c582b2
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_as:9498a9a4c169
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_as:98b8186aeda1
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_distinct:0cd65968f01f
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_distinct:5a9e32a07787
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_distinct:5c2596d58b2d
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_distinct:ebc8ebd87426
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_extend:0552435d77e1
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_extend:d3cf787cef27
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_extend:ee4770a18851
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_join:03561e2146ea
@@ -16050,10 +16105,14 @@ tests.dialects.test_pipe_syntax.TestPipeSyntax.test_pivot_unpivot:bc631f1cc29c
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_pivot_unpivot:c9ac47809df4
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:029fa129a338
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:2058a907bfbf
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:3559baa793b0
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:38233b4c6785
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:42e09585a490
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:441eb8685bcf
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:4a0eff1951fd
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:54906b3480ed
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:6f2b8137712c
+tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:702edc0a6860
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:798cb1231f7e
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:81ca1afb3998
 tests.dialects.test_pipe_syntax.TestPipeSyntax.test_select:837e45a41dc1
@@ -18297,6 +18356,7 @@ tests.dialects.test_presto.TestPresto.test_replace:ae0f9ae4ac07
 tests.dialects.test_presto.TestPresto.test_replace:b07a89df0f12
 tests.dialects.test_presto.TestPresto.test_replace:bc8875bda37c
 tests.dialects.test_presto.TestPresto.test_replace:fe48c85e7484
+tests.dialects.test_presto.TestPresto.test_show:021458c4d696
 tests.dialects.test_presto.TestPresto.test_show:08b8314bba79
 tests.dialects.test_presto.TestPresto.test_show:150344260e01
 tests.dialects.test_presto.TestPresto.test_show:1c3ef27a3fef
@@ -18316,6 +18376,7 @@ tests.dialects.test_presto.TestPresto.test_show:de8536e8b119
 tests.dialects.test_presto.TestPresto.test_show:e34695f91350
 tests.dialects.test_presto.TestPresto.test_show:eb40bc15dc73
 tests.dialects.test_presto.TestPresto.test_show:f043ce645ea2
+tests.dialects.test_presto.TestPresto.test_show:f418b510904c
 tests.dialects.test_presto.TestPresto.test_show:f8ba674313cd
 tests.dialects.test_presto.TestPresto.test_signum:398c9164c3d3
 tests.dialects.test_presto.TestPresto.test_signum:3c52a2f47228
@@ -19026,6 +19087,7 @@ tests.dialects.test_risingwave.TestRisingWave.test_datatypes:acb7d1495135
 tests.dialects.test_risingwave.TestRisingWave.test_datatypes:c4954e4a8f0c
 tests.dialects.test_risingwave.TestRisingWave.test_datatypes:ce283aad55e6
 tests.dialects.test_risingwave.TestRisingWave.test_heredoc:e7989c70ed9d
+tests.dialects.test_risingwave.TestRisingWave.test_risingwave:3d42d1f8e95c
 tests.dialects.test_risingwave.TestRisingWave.test_risingwave:51ef4ec03b1f
 tests.dialects.test_risingwave.TestRisingWave.test_risingwave:959bd5932adb
 tests.dialects.test_risingwave.TestRisingWave.test_risingwave:ba6e1cae937c
@@ -19459,9 +19521,12 @@ tests.dialects.test_singlestore.TestSingleStore.test_vector:e64500eddb5c
 tests.dialects.test_singlestore.TestSingleStore.test_vector:f2708c2bbef6
 tests.dialects.test_singlestore.TestSingleStore.test_vector:faf3f7be8ebb
 tests.dialects.test_snowflake.TestSnowflake.test_alter_iceberg_table:153233bfb5b7
+tests.dialects.test_snowflake.TestSnowflake.test_alter_iceberg_table:5136ca08055c
 tests.dialects.test_snowflake.TestSnowflake.test_alter_iceberg_table:ab498ffb57d3
 tests.dialects.test_snowflake.TestSnowflake.test_alter_iceberg_table:b6be026995e0
 tests.dialects.test_snowflake.TestSnowflake.test_alter_iceberg_table:d8e575dec9dd
+tests.dialects.test_snowflake.TestSnowflake.test_alter_session:4b16c7a85415
+tests.dialects.test_snowflake.TestSnowflake.test_alter_session:b284198a2f09
 tests.dialects.test_snowflake.TestSnowflake.test_alter_set_unset:3c2f54ce05d6
 tests.dialects.test_snowflake.TestSnowflake.test_alter_set_unset:569917c22b50
 tests.dialects.test_snowflake.TestSnowflake.test_alter_set_unset:8a0f52d6cb54
@@ -19709,9 +19774,11 @@ tests.dialects.test_snowflake.TestSnowflake.test_ddl:34bd9a378d64
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:372b6c74f96e
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:396d5e5ce0d2
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:3e81af8e4f48
+tests.dialects.test_snowflake.TestSnowflake.test_ddl:40358bf9bc19
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:4278133a016f
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:44a6610dee9d
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:46fd16b9c16d
+tests.dialects.test_snowflake.TestSnowflake.test_ddl:49bd9412d4f2
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:4a1c93f7eda5
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:5272486e61c3
 tests.dialects.test_snowflake.TestSnowflake.test_ddl:532d554c36b1
@@ -20667,6 +20734,7 @@ tests.dialects.test_snowflake.TestSnowflake.test_seq_functions:db5b07bbf0d5
 tests.dialects.test_snowflake.TestSnowflake.test_seq_functions:ef31cacec698
 tests.dialects.test_snowflake.TestSnowflake.test_seq_functions:fb79aaf4ebff
 tests.dialects.test_snowflake.TestSnowflake.test_seq_functions:fc8b1c21cc49
+tests.dialects.test_snowflake.TestSnowflake.test_set_item_kind_attribute:0bff03c1c791
 tests.dialects.test_snowflake.TestSnowflake.test_set_item_kind_attribute:c583fbc2dac2
 tests.dialects.test_snowflake.TestSnowflake.test_set_operation_top:09914a947aed
 tests.dialects.test_snowflake.TestSnowflake.test_set_operation_top:1a14e6c4bad3
@@ -20913,6 +20981,7 @@ tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0b9eaa6cd504
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0bac56e80828
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0bd44f3da2e6
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0c7fab460efa
+tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0c9f1a8818fe
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0cb130971cb9
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0cefd9dd5a8c
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0d22e1799713
@@ -20931,6 +21000,7 @@ tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0ea92bec0ccb
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0ecf60cf46ac
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0f10bfc4a1ae
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0f1c8302ed2a
+tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0f389a4574c9
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0f60509ed8ff
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0f6478b65edd
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:0f8be115fa82
@@ -21786,6 +21856,7 @@ tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8e0ecbebefcd
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8e4f91df90e4
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8e753a2f2503
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8ecc48b341d6
+tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8ed3c5006fc9
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8f06345bf50e
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8f314755b273
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:8f5c39027f27
@@ -22191,6 +22262,7 @@ tests.dialects.test_snowflake.TestSnowflake.test_snowflake:cc85b50c9c9e
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:cc9aee87971e
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:ccc9b0760f05
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:ccd739b30423
+tests.dialects.test_snowflake.TestSnowflake.test_snowflake:cce0320b0f00
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:cce94b0ef709
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:cd5124f6b938
 tests.dialects.test_snowflake.TestSnowflake.test_snowflake:cd5894d2f6ae
@@ -22576,6 +22648,7 @@ tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:749bb1d
 tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:7ae642e8ebf8
 tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:7b0a7eb4a8eb
 tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:7cf1125b0e24
+tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:7d45ad916556
 tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:7fe6ee15ed84
 tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:93ef3e6c00d3
 tests.dialects.test_snowflake.TestSnowflake.test_stage_path_tokenization:94941f70cbcc
@@ -23795,9 +23868,11 @@ tests.dialects.test_spark.TestSpark.test_spark:52b8f2480223
 tests.dialects.test_spark.TestSpark.test_spark:533472a99837
 tests.dialects.test_spark.TestSpark.test_spark:53a1d053604e
 tests.dialects.test_spark.TestSpark.test_spark:53ccbb53bc1c
+tests.dialects.test_spark.TestSpark.test_spark:5423f8181986
 tests.dialects.test_spark.TestSpark.test_spark:5643df9e12a6
 tests.dialects.test_spark.TestSpark.test_spark:5655c87efe2b
 tests.dialects.test_spark.TestSpark.test_spark:56b13746c9f5
+tests.dialects.test_spark.TestSpark.test_spark:56b414894a11
 tests.dialects.test_spark.TestSpark.test_spark:573259c941fe
 tests.dialects.test_spark.TestSpark.test_spark:581f3213d32e
 tests.dialects.test_spark.TestSpark.test_spark:588557c80b18
@@ -23805,9 +23880,11 @@ tests.dialects.test_spark.TestSpark.test_spark:59078d1214ef
 tests.dialects.test_spark.TestSpark.test_spark:5920fa99e539
 tests.dialects.test_spark.TestSpark.test_spark:5a2b2df70a08
 tests.dialects.test_spark.TestSpark.test_spark:5a4d87dc6385
+tests.dialects.test_spark.TestSpark.test_spark:5a6a35951f55
 tests.dialects.test_spark.TestSpark.test_spark:5b3113902cf2
 tests.dialects.test_spark.TestSpark.test_spark:5b7c6f78b8e6
 tests.dialects.test_spark.TestSpark.test_spark:5bb4031ced58
+tests.dialects.test_spark.TestSpark.test_spark:5c5e43bb57f5
 tests.dialects.test_spark.TestSpark.test_spark:5cd57feab527
 tests.dialects.test_spark.TestSpark.test_spark:5cdb3830fdec
 tests.dialects.test_spark.TestSpark.test_spark:5cdc040b4a82
@@ -23920,6 +23997,7 @@ tests.dialects.test_spark.TestSpark.test_spark:92520cd764a4
 tests.dialects.test_spark.TestSpark.test_spark:92677b0536c1
 tests.dialects.test_spark.TestSpark.test_spark:92b9b7790556
 tests.dialects.test_spark.TestSpark.test_spark:931a64729191
+tests.dialects.test_spark.TestSpark.test_spark:9321c6f975fb
 tests.dialects.test_spark.TestSpark.test_spark:93366dee1ee7
 tests.dialects.test_spark.TestSpark.test_spark:933dd780e22c
 tests.dialects.test_spark.TestSpark.test_spark:93554083c1d1
@@ -23937,6 +24015,7 @@ tests.dialects.test_spark.TestSpark.test_spark:9921f6eb277d
 tests.dialects.test_spark.TestSpark.test_spark:994061259d70
 tests.dialects.test_spark.TestSpark.test_spark:995ed649b343
 tests.dialects.test_spark.TestSpark.test_spark:9a4ade06036f
+tests.dialects.test_spark.TestSpark.test_spark:9abc2342b0df
 tests.dialects.test_spark.TestSpark.test_spark:9c74939c55d7
 tests.dialects.test_spark.TestSpark.test_spark:9c786b730400
 tests.dialects.test_spark.TestSpark.test_spark:9caca64e0781
@@ -24103,11 +24182,13 @@ tests.dialects.test_spark.TestSpark.test_spark:fee28a8ea203
 tests.dialects.test_spark.TestSpark.test_spark:ff05ae8c1831
 tests.dialects.test_spark.TestSpark.test_spark:ff19d8287ae5
 tests.dialects.test_spark.TestSpark.test_string:05664ff684fc
+tests.dialects.test_spark.TestSpark.test_string:2b6f7883f850
 tests.dialects.test_spark.TestSpark.test_string:5c536a7af7b1
 tests.dialects.test_spark.TestSpark.test_string:65792c626133
 tests.dialects.test_spark.TestSpark.test_string:6dc6674387b8
 tests.dialects.test_spark.TestSpark.test_string:6ec9c026de6b
 tests.dialects.test_spark.TestSpark.test_string:9bac094355f5
+tests.dialects.test_spark.TestSpark.test_string:a25505d9b085
 tests.dialects.test_spark.TestSpark.test_string:c274640d2839
 tests.dialects.test_spark.TestSpark.test_string:d77cdb704806
 tests.dialects.test_spark.TestSpark.test_string_escapes:2bc8729bee87
@@ -24234,6 +24315,8 @@ tests.dialects.test_sqlite.TestSQLite.test_cast:e5052c72ae42
 tests.dialects.test_sqlite.TestSQLite.test_cast:f0037dce9596
 tests.dialects.test_sqlite.TestSQLite.test_cast:f1f793f89503
 tests.dialects.test_sqlite.TestSQLite.test_cast:f66373bc3a3c
+tests.dialects.test_sqlite.TestSQLite.test_create_trigger:29cfbf6f1562
+tests.dialects.test_sqlite.TestSQLite.test_create_trigger:6b2a9806dc07
 tests.dialects.test_sqlite.TestSQLite.test_date_add_sub_day_units_retain_time:0480f2e40708
 tests.dialects.test_sqlite.TestSQLite.test_date_add_sub_day_units_retain_time:40d260ceacec
 tests.dialects.test_sqlite.TestSQLite.test_date_add_sub_day_units_retain_time:4351e10fc06a
@@ -25078,6 +25161,7 @@ tests.dialects.test_sqlite.TestSQLite.test_sqlite:45028a986977
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:457c754013f1
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:47d2dfca197e
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:482e41030269
+tests.dialects.test_sqlite.TestSQLite.test_sqlite:4a5a482adeab
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:4c3a01bbe86d
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:4e0a787c70ba
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:504f5bacfc36
@@ -25240,6 +25324,7 @@ tests.dialects.test_sqlite.TestSQLite.test_sqlite:e96e9dc07d56
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:ea5aa3d13f24
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:ea767806cf8a
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:ea9a758160b3
+tests.dialects.test_sqlite.TestSQLite.test_sqlite:ed1380eae360
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:ed283628482e
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:ee68ddc4c500
 tests.dialects.test_sqlite.TestSQLite.test_sqlite:efaad1df52a3
@@ -25344,6 +25429,7 @@ tests.dialects.test_sqlite.TestSQLite.test_table_options:8054b8be7318
 tests.dialects.test_sqlite.TestSQLite.test_table_options:97a13a360a6f
 tests.dialects.test_sqlite.TestSQLite.test_table_options:a70a8c9ae13c
 tests.dialects.test_sqlite.TestSQLite.test_trunc:1a69d2bf6f8f
+tests.dialects.test_sqlite.TestSQLite.test_trunc:a02f43484581
 tests.dialects.test_sqlite.TestSQLite.test_unary_plus:1fc430ee2b11
 tests.dialects.test_sqlite.TestSQLite.test_unary_plus:46679fc9a5e7
 tests.dialects.test_sqlite.TestSQLite.test_unary_plus:705037ff9ae9
@@ -25442,6 +25528,7 @@ tests.dialects.test_sqlite.TestSQLite.test_variadic_iif_execution:d8569d8942bb
 tests.dialects.test_sqlite.TestSQLite.test_variadic_iif_execution:e76fe57f8dc0
 tests.dialects.test_sqlite.TestSQLite.test_variadic_iif_execution:eec13709ccaa
 tests.dialects.test_sqlite.TestSQLite.test_variadic_iif_execution:f67fe31bf0e7
+tests.dialects.test_sqlite.TestSQLite.test_warnings:10e7b2751771
 tests.dialects.test_sqlite.TestSQLite.test_warnings:15a74e4efedc
 tests.dialects.test_sqlite.TestSQLite.test_week_date_arithmetic:1a9aa043143d
 tests.dialects.test_sqlite.TestSQLite.test_week_date_arithmetic:2a62f7ad8b71
@@ -28776,6 +28863,7 @@ tests.dialects.test_tsql.TestTSQL.test_tsql:164277530888
 tests.dialects.test_tsql.TestTSQL.test_tsql:174199d8e0c2
 tests.dialects.test_tsql.TestTSQL.test_tsql:176a615e01d2
 tests.dialects.test_tsql.TestTSQL.test_tsql:19c41fb14e19
+tests.dialects.test_tsql.TestTSQL.test_tsql:1c0a095eb39d
 tests.dialects.test_tsql.TestTSQL.test_tsql:1cdc27cc522c
 tests.dialects.test_tsql.TestTSQL.test_tsql:1df91fb58563
 tests.dialects.test_tsql.TestTSQL.test_tsql:1e1e5e8b4842
@@ -30848,6 +30936,7 @@ tests.test_expressions.TestExprs.test_ctes:e512e9885362
 tests.test_expressions.TestExprs.test_data_type_builder:013d54fa0a45
 tests.test_expressions.TestExprs.test_data_type_builder:01953ead319a
 tests.test_expressions.TestExprs.test_data_type_builder:01c3e98dd4f6
+tests.test_expressions.TestExprs.test_data_type_builder:05f3ddb0961c
 tests.test_expressions.TestExprs.test_data_type_builder:0c8870f1dbc8
 tests.test_expressions.TestExprs.test_data_type_builder:0cb5a9319dca
 tests.test_expressions.TestExprs.test_data_type_builder:0f2ce142ce43
@@ -30974,6 +31063,7 @@ tests.test_expressions.TestExprs.test_eq_case_sensitive_text:16fcd38765b4
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:1ca1e234c7b0
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:268585de5919
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:283f237f85af
+tests.test_expressions.TestExprs.test_eq_case_sensitive_text:3473e7d49814
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:394bc049e92e
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:4fa6b33dae85
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:4fdc8f38454e
@@ -30993,9 +31083,12 @@ tests.test_expressions.TestExprs.test_eq_case_sensitive_text:cd3ab7048b05
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:d68314e58ed1
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:d71121c6a819
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:dad4efdbf967
+tests.test_expressions.TestExprs.test_eq_case_sensitive_text:dfc57a1f9da6
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:e46eb6fa5705
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:e5f483385014
 tests.test_expressions.TestExprs.test_eq_case_sensitive_text:f603c8c34bbd
+tests.test_expressions.TestExprs.test_eq_case_sensitive_text:f8173a1bed3b
+tests.test_expressions.TestExprs.test_eq_case_sensitive_text:fe79d7dbe4a6
 tests.test_expressions.TestExprs.test_eq_on_same_instance_short_circuits:74c9193a02d1
 tests.test_expressions.TestExprs.test_expand:6b3dccfa440c
 tests.test_expressions.TestExprs.test_expand:7939f83b23d9
@@ -31149,6 +31242,7 @@ tests.test_expressions.TestExprs.test_is_star:fe159f9e6f44
 tests.test_expressions.TestExprs.test_is_star:ff7f84a29142
 tests.test_expressions.TestExprs.test_is_type:1384ac1d8deb
 tests.test_expressions.TestExprs.test_is_type:2334c35117f7
+tests.test_expressions.TestExprs.test_is_type:5239a3080651
 tests.test_expressions.TestExprs.test_is_type:5a980f6d93c7
 tests.test_expressions.TestExprs.test_is_type:5c9494099389
 tests.test_expressions.TestExprs.test_is_type:6d6e13fc0a33
@@ -31156,6 +31250,8 @@ tests.test_expressions.TestExprs.test_is_type:77baffba590c
 tests.test_expressions.TestExprs.test_is_type:7e25d4f2e820
 tests.test_expressions.TestExprs.test_is_type:8a21557d6ac8
 tests.test_expressions.TestExprs.test_is_type:8c826ef3291b
+tests.test_expressions.TestExprs.test_is_type:8f6f02f7080b
+tests.test_expressions.TestExprs.test_is_type:98fbb4eebb96
 tests.test_expressions.TestExprs.test_is_type:a03ca741de5a
 tests.test_expressions.TestExprs.test_is_type:b01f7236f0b8
 tests.test_expressions.TestExprs.test_is_type:b785fb584cff
@@ -32301,6 +32397,7 @@ tests.test_jsonpath.TestJsonpath.test_cts_file:afc14b78db55
 tests.test_jsonpath.TestJsonpath.test_cts_file:afcde60b8e8f
 tests.test_jsonpath.TestJsonpath.test_cts_file:afce588f3742
 tests.test_jsonpath.TestJsonpath.test_cts_file:afe008162412
+tests.test_jsonpath.TestJsonpath.test_cts_file:b08586b6ded7
 tests.test_jsonpath.TestJsonpath.test_cts_file:b08f4334431c
 tests.test_jsonpath.TestJsonpath.test_cts_file:b0a8f7a73aea
 tests.test_jsonpath.TestJsonpath.test_cts_file:b0caac19dfc8
@@ -32458,6 +32555,7 @@ tests.test_jsonpath.TestJsonpath.test_cts_file:cba1c650c41c
 tests.test_jsonpath.TestJsonpath.test_cts_file:cbd48679918d
 tests.test_jsonpath.TestJsonpath.test_cts_file:cc377df7552a
 tests.test_jsonpath.TestJsonpath.test_cts_file:cc93e4304d30
+tests.test_jsonpath.TestJsonpath.test_cts_file:cc94b39f0cce
 tests.test_jsonpath.TestJsonpath.test_cts_file:ccc4e3853e44
 tests.test_jsonpath.TestJsonpath.test_cts_file:ccecb17171a0
 tests.test_jsonpath.TestJsonpath.test_cts_file:cd1b9acfaf48
@@ -33114,6 +33212,7 @@ tests.test_optimizer.TestOptimizer.test_annotate_funcs:01f2af8d8844
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:01f8f60ee5fa
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:020d85aa0ac3
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:0214259466db
+tests.test_optimizer.TestOptimizer.test_annotate_funcs:02220c0f599a
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:022cb40aff78
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:023da03c82f7
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:025986f69c28
@@ -35415,6 +35514,7 @@ tests.test_optimizer.TestOptimizer.test_annotate_funcs:6d5046d9fcd8
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:6d55ed52b5f8
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:6d66bbdc998e
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:6d6e13fc0a33
+tests.test_optimizer.TestOptimizer.test_annotate_funcs:6d84e969263b
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:6d86ba657031
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:6d9c3affee5b
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:6da87d1cde15
@@ -37383,6 +37483,7 @@ tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8afbdf3f3cd
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8b0f4192a56
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8bf77c7fa2f
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8bfe79acbcd
+tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8e0178338ed
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8e6d4614c24
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8efb0c9a056
 tests.test_optimizer.TestOptimizer.test_annotate_funcs:c8fb35c2df7d
@@ -42518,6 +42619,7 @@ tests.test_optimizer.TestOptimizer.test_simplify:a4c11ae5331f
 tests.test_optimizer.TestOptimizer.test_simplify:a509591a8f00
 tests.test_optimizer.TestOptimizer.test_simplify:a583f7a637a9
 tests.test_optimizer.TestOptimizer.test_simplify:a593bd7e04e0
+tests.test_optimizer.TestOptimizer.test_simplify:a5c3099dd140
 tests.test_optimizer.TestOptimizer.test_simplify:a6a9398b40ca
 tests.test_optimizer.TestOptimizer.test_simplify:a6a9dafd741b
 tests.test_optimizer.TestOptimizer.test_simplify:a6bfb1793bea
@@ -43428,6 +43530,7 @@ tests.test_optimizer.TestOptimizer.test_values_annotation:da851d597f5b
 tests.test_optimizer.TestOptimizer.test_values_annotation:e6a4859bff9d
 tests.test_optimizer.TestOptimizer.test_values_annotation:f16433cfbb0b
 tests.test_optimizer.TestOptimizer.test_values_annotation:fdb7d9fb4912
+tests.test_parser.TestParser.test_alter_mixed_actions:1dd5d61fcb4a
 tests.test_parser.TestParser.test_alter_set:0509502928f4
 tests.test_parser.TestParser.test_alter_set:05ef32f119aa
 tests.test_parser.TestParser.test_alter_set:07010dbeae8f
@@ -43486,6 +43589,8 @@ tests.test_parser.TestParser.test_command:1b9b88ad8f6d
 tests.test_parser.TestParser.test_command:3e763bd1b42d
 tests.test_parser.TestParser.test_command:5e2550048b5a
 tests.test_parser.TestParser.test_command:f46be8246d95
+tests.test_parser.TestParser.test_comment_error_n:0c0f94831b75
+tests.test_parser.TestParser.test_comment_error_r:bee6d95c9263
 tests.test_parser.TestParser.test_comments_delete:9489f1d22325
 tests.test_parser.TestParser.test_comments_delete_cte:7d32fa5ce8bf
 tests.test_parser.TestParser.test_comments_insert:e59f73a1b449
@@ -43518,29 +43623,54 @@ tests.test_parser.TestParser.test_conditionless_join:71013cfd5b07
 tests.test_parser.TestParser.test_conditionless_join:8cbc0f9f80f5
 tests.test_parser.TestParser.test_conditionless_join:9fea242d8fe9
 tests.test_parser.TestParser.test_copy_command_fallback:062346752ecb
+tests.test_parser.TestParser.test_copy_command_fallback:07348cef59e0
+tests.test_parser.TestParser.test_copy_command_fallback:084ebca06f04
 tests.test_parser.TestParser.test_copy_command_fallback:08549827aff2
 tests.test_parser.TestParser.test_copy_command_fallback:086985b4be25
 tests.test_parser.TestParser.test_copy_command_fallback:0b0b55ee05b9
+tests.test_parser.TestParser.test_copy_command_fallback:0c2f3cbae584
 tests.test_parser.TestParser.test_copy_command_fallback:0c820ba9eaf4
+tests.test_parser.TestParser.test_copy_command_fallback:0fe5fd8625b8
+tests.test_parser.TestParser.test_copy_command_fallback:15234dacdbc1
 tests.test_parser.TestParser.test_copy_command_fallback:1cd35403a8d1
 tests.test_parser.TestParser.test_copy_command_fallback:208a735606c5
+tests.test_parser.TestParser.test_copy_command_fallback:22b6850684b4
 tests.test_parser.TestParser.test_copy_command_fallback:22e3cffea372
+tests.test_parser.TestParser.test_copy_command_fallback:2395cc160aea
 tests.test_parser.TestParser.test_copy_command_fallback:23cc2d7549d1
+tests.test_parser.TestParser.test_copy_command_fallback:28784c53d65b
 tests.test_parser.TestParser.test_copy_command_fallback:29f4e16daafc
+tests.test_parser.TestParser.test_copy_command_fallback:2cea69bf1a8b
+tests.test_parser.TestParser.test_copy_command_fallback:3101f91b3713
+tests.test_parser.TestParser.test_copy_command_fallback:3366ca4992bb
+tests.test_parser.TestParser.test_copy_command_fallback:39b8735d1eb3
+tests.test_parser.TestParser.test_copy_command_fallback:4260f9cda7ff
 tests.test_parser.TestParser.test_copy_command_fallback:4714f392f6b0
+tests.test_parser.TestParser.test_copy_command_fallback:4ca14e78fd68
+tests.test_parser.TestParser.test_copy_command_fallback:4fe21780a8d4
+tests.test_parser.TestParser.test_copy_command_fallback:51b2737f7ef3
 tests.test_parser.TestParser.test_copy_command_fallback:534f33a02d83
 tests.test_parser.TestParser.test_copy_command_fallback:637b22637646
+tests.test_parser.TestParser.test_copy_command_fallback:6a4cfe6815e9
 tests.test_parser.TestParser.test_copy_command_fallback:7e0495374f17
+tests.test_parser.TestParser.test_copy_command_fallback:915a8fb550a3
 tests.test_parser.TestParser.test_copy_command_fallback:92d54eaf4acb
+tests.test_parser.TestParser.test_copy_command_fallback:97b9d02fcd38
 tests.test_parser.TestParser.test_copy_command_fallback:98d2737fb2ca
 tests.test_parser.TestParser.test_copy_command_fallback:bd0a1e90bfd9
+tests.test_parser.TestParser.test_copy_command_fallback:c6526447e193
+tests.test_parser.TestParser.test_copy_command_fallback:cd0a7acc8e70
 tests.test_parser.TestParser.test_copy_command_fallback:d1fa528457fb
+tests.test_parser.TestParser.test_copy_command_fallback:d299ef4d26cc
 tests.test_parser.TestParser.test_copy_command_fallback:d3cf2314e7d4
+tests.test_parser.TestParser.test_copy_command_fallback:d45d2f1401c4
 tests.test_parser.TestParser.test_copy_command_fallback:ee2cd78abe2a
+tests.test_parser.TestParser.test_copy_command_fallback:ef30e08c91f8
 tests.test_parser.TestParser.test_copy_command_fallback:f7488a194a21
 tests.test_parser.TestParser.test_copy_command_fallback:f9c7fb9068ae
 tests.test_parser.TestParser.test_copy_command_fallback:fb32eddae395
 tests.test_parser.TestParser.test_copy_command_fallback:fbf586ed189c
+tests.test_parser.TestParser.test_create_table_error:86d0a81054f4
 tests.test_parser.TestParser.test_describe_followed_by_dot:14f5f5e6b225
 tests.test_parser.TestParser.test_describe_followed_by_dot:1de78a1d04f6
 tests.test_parser.TestParser.test_describe_followed_by_dot:222d63a91872
@@ -44103,6 +44233,7 @@ tests.test_parser.TestParser.test_set_expression:19eb432ac455
 tests.test_parser.TestParser.test_set_expression:1bd196d9b52d
 tests.test_parser.TestParser.test_set_expression:6bf28487811e
 tests.test_parser.TestParser.test_set_expression:7b74bdad26c3
+tests.test_parser.TestParser.test_set_expression:d0c9748c9d02
 tests.test_parser.TestParser.test_set_expression:e24edc74ffef
 tests.test_parser.TestParser.test_set_transaction:24008dcc4df3
 tests.test_parser.TestParser.test_set_transaction:268bb12c8662
@@ -46708,6 +46839,33 @@ tests.test_transpile.TestTranspile.test_bigquery_struct_and_safe_subscripts:4c14
 tests.test_transpile.TestTranspile.test_bigquery_struct_and_safe_subscripts:8143b723d6c1
 tests.test_transpile.TestTranspile.test_bigquery_struct_and_safe_subscripts:ab4e846734d3
 tests.test_transpile.TestTranspile.test_bigquery_struct_and_safe_subscripts:fcaf8ee91734
+tests.test_transpile.TestTranspile.test_command_identity:14f62f62cb17
+tests.test_transpile.TestTranspile.test_command_identity:159643b3378e
+tests.test_transpile.TestTranspile.test_command_identity:1c617b505ac8
+tests.test_transpile.TestTranspile.test_command_identity:25fdecea6b29
+tests.test_transpile.TestTranspile.test_command_identity:2a0b67c7d100
+tests.test_transpile.TestTranspile.test_command_identity:30d5cd950438
+tests.test_transpile.TestTranspile.test_command_identity:61fb9befa256
+tests.test_transpile.TestTranspile.test_command_identity:690ba9f73c2e
+tests.test_transpile.TestTranspile.test_command_identity:6f3949904efb
+tests.test_transpile.TestTranspile.test_command_identity:737d78e9da24
+tests.test_transpile.TestTranspile.test_command_identity:74e109abe594
+tests.test_transpile.TestTranspile.test_command_identity:7cbb79d025e0
+tests.test_transpile.TestTranspile.test_command_identity:824cd030410c
+tests.test_transpile.TestTranspile.test_command_identity:846225af0088
+tests.test_transpile.TestTranspile.test_command_identity:8699bbff1ce3
+tests.test_transpile.TestTranspile.test_command_identity:874057b030b3
+tests.test_transpile.TestTranspile.test_command_identity:b13be8c53088
+tests.test_transpile.TestTranspile.test_command_identity:c1e97a7a275a
+tests.test_transpile.TestTranspile.test_command_identity:c1f39cfa85ab
+tests.test_transpile.TestTranspile.test_command_identity:c3ddd3b5b722
+tests.test_transpile.TestTranspile.test_command_identity:c778e3509a93
+tests.test_transpile.TestTranspile.test_command_identity:c8a436d3dda7
+tests.test_transpile.TestTranspile.test_command_identity:e303d8a3535c
+tests.test_transpile.TestTranspile.test_command_identity:e8c002ab2d67
+tests.test_transpile.TestTranspile.test_command_identity:ee096b211d59
+tests.test_transpile.TestTranspile.test_command_identity:fbac17dce085
+tests.test_transpile.TestTranspile.test_command_identity:fda38deba81d
 tests.test_transpile.TestTranspile.test_comment_single_line_with_block_close:16ba0072d523
 tests.test_transpile.TestTranspile.test_comment_single_line_with_block_close:3a69fa72ce92
 tests.test_transpile.TestTranspile.test_comment_single_line_with_block_close:6dbcfc0ef6be
@@ -46783,6 +46941,7 @@ tests.test_transpile.TestTranspile.test_element_at_index_offset:32be80c64d17
 tests.test_transpile.TestTranspile.test_element_at_index_offset:9e55cca21159
 tests.test_transpile.TestTranspile.test_element_at_index_offset:e99ac541f054
 tests.test_transpile.TestTranspile.test_element_at_index_offset:fa2324fe4108
+tests.test_transpile.TestTranspile.test_error_level:13646212be9a
 tests.test_transpile.TestTranspile.test_error_level:3f3a4d3bab6b
 tests.test_transpile.TestTranspile.test_error_level:459c1badcc66
 tests.test_transpile.TestTranspile.test_error_level:6a71ffc0ee1f
@@ -48068,6 +48227,7 @@ tests.test_transpile.TestTranspile.test_transpile_with_schema:8c826ef3291b
 tests.test_transpile.TestTranspile.test_transpile_with_schema:d1c9f485687d
 tests.test_transpile.TestTranspile.test_transpile_with_schema:e43a6509c102
 tests.test_transpile.TestTranspile.test_transpile_with_schema:ea3beeb29a69
+tests.test_transpile.TestTranspile.test_transpile_with_schema:f667c138e914
 tests.test_transpile.TestTranspile.test_typed_index_offset:014795e3db04
 tests.test_transpile.TestTranspile.test_typed_index_offset:1605c415fd6f
 tests.test_transpile.TestTranspile.test_typed_index_offset:1e69232dd17a
@@ -48131,6 +48291,7 @@ tests.test_transpile.TestTranspile.test_unary:19e43d50d747
 tests.test_transpile.TestTranspile.test_unary:c7f963a028a8
 tests.test_transpile.TestTranspile.test_unary:d418bc2c3105
 tests.test_transpile.TestTranspile.test_unsupported_level:580bbf405378
+tests.test_transpile.TestTranspile.test_unsupported_level:670d75450f6b
 tests.test_transpile.TestTranspile.test_unsupported_level:de03d5aa9f32
 tests.test_transpile.TestTranspile.test_weird_chars:7ea788ffa8bd
 tests.test_transpile.TestTranspile.test_weird_chars:b9bd7b9c9ed1

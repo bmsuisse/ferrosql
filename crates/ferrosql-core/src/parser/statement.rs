@@ -931,7 +931,10 @@ impl Parser {
             return self.parse_set_item_assignment(None);
         };
         use ParserClass::{DuckDB, MySQL, Root, Spark, Teradata};
-        if !matches!(entry, Entry::Ported(Root | MySQL | Spark | Teradata | DuckDB)) {
+        if !matches!(
+            entry,
+            Entry::Ported(Root | MySQL | Spark | Teradata | DuckDB)
+        ) {
             return Err(crate::not_ported("parser.py::Parser.SET_PARSERS"));
         }
         match name {
