@@ -249,19 +249,7 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
             );
             p.finish_at(node, token, Vec::new()).map(Some)
         },
-        // py: parser.py::Parser._parse_hex_string
-        TokenType::HEX_STRING => |p, token| {
-            p.reach("_parse_hex_string");
-            let is_integer = p.dialect.hex_string_is_integer_type.then_some(true);
-            let node = p.ast.create(
-                Kind::HexString,
-                [
-                    ("this", token.text.as_str().into()),
-                    ("is_integer", is_integer.into()),
-                ],
-            );
-            p.finish_at(node, token, Vec::new()).map(Some)
-        },
+        TokenType::HEX_STRING => |p, token| p.parse_hex_string(token).map(Some),
         TokenType::NULL => |p, _| p.expression(Kind::Null, []).map(Some),
         TokenType::TRUE => |p, _| {
             p.expression(Kind::Boolean, [("this", true.into())])

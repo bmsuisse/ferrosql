@@ -25,6 +25,7 @@ hooks! { query;
     parse_table => parse_table_base(args: TableArgs) -> Res;
     parse_table_sample => parse_table_sample_base(as_modifier: bool) -> Res;
     pivot_column_names => pivot_column_names_base(aggregations: &[NodeId]) -> Res<Vec<String>>;
+    parse_table_hints => parse_table_hints_base() -> Res<Option<Vec<NodeId>>>;
     parse_unnest => parse_unnest_base(with_alias: bool) -> Res;
     parse_where => parse_where_base(skip_where_token: bool) -> Res;
     parse_group => parse_group_base() -> Res;
@@ -788,7 +789,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table_hints
-    pub fn parse_table_hints(&mut self) -> Res<Option<Vec<NodeId>>> {
+    pub fn parse_table_hints_base(&mut self) -> Res<Option<Vec<NodeId>>> {
         self.reach("_parse_table_hints");
         let mut hints = Vec::new();
         if self.match_pair(TokenType::WITH, TokenType::L_PAREN) {

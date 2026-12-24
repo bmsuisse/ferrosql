@@ -27,6 +27,8 @@ hooks! { expr;
     parse_unary => parse_unary_base() -> Res;
     parse_type => parse_type_base(parse_interval: bool, fallback_to_identifier: bool) -> Res;
     parse_interval => parse_interval_base(require_interval: bool, parse_function_unit: bool) -> Res;
+    parse_interval_span => parse_interval_span_base(this: NodeId, parse_function_unit: bool) -> Res;
+    parse_operator_entry => parse_operator_entry_base(this: Option<NodeId>) -> Res;
 }
 
 /// `INTERVAL_STRING_RE.search`: the match and its sign, value and unit.
@@ -716,7 +718,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_interval_span
-    pub fn parse_interval_span(&mut self, this: NodeId, parse_function_unit: bool) -> Res {
+    pub fn parse_interval_span_base(&mut self, this: NodeId, parse_function_unit: bool) -> Res {
         self.reach("_parse_interval_span");
         let mut this = this;
         let mut omitted = false;
@@ -878,11 +880,13 @@ impl Parser {
             let bitwise = self.class.entry(|flags| flags.bitwise, &token_type);
             if let Some(entry) = bitwise {
                 self.advance();
-                let Entry::Kind(kind) = entry else {
-                    return Err(not_ported("parser.py::Parser.BITWISE"));
+                this = match entry {
+                    Entry::Kind(kind) => {
+                        let expression = self.parse_term(true)?;
+                        self.binary(kind, this, expression, Vec::new())?
+                    }
+                    _ => self.parse_operator_entry(this)?,
                 };
-                let expression = self.parse_term(true)?;
-                this = self.binary(kind, this, expression, Vec::new())?;
             } else if self.dialect.dpipe_is_string_concat && self.match_(TokenType::DPIPE) {
                 let expression = self.parse_term(true)?;
                 let safe = !self.dialect.strict_string_concat;
@@ -906,15 +910,24 @@ impl Parser {
             } else if self.match_pair(TokenType::GT, TokenType::GT) {
                 let expression = self.parse_term(true)?;
                 this = self.binary(Kind::BitwiseRightShift, this, expression, Vec::new())?;
-            } else if let Some(op) = self.class.entry(|flags| flags.json_operators, &token_type) {
+            } else if self
+                .class
+                .entry(|flags| flags.json_operators, &token_type)
+                .is_some()
+            {
                 self.advance();
-                let path = self.parse_term(true)?;
-                this = self.parse_column_operator(op, token_type, this, path)?;
+                this = self.parse_operator_entry(this)?;
             } else {
                 break;
             }
         }
         Ok(this)
+    }
+
+    /// A `BITWISE` or `JSON_OPERATORS` entry that is a callable; the token is consumed.
+    // py: parser.py::Parser._parse_bitwise
+    pub fn parse_operator_entry_base(&mut self, _this: Option<NodeId>) -> Res {
+        Err(not_ported("parser.py::Parser.JSON_OPERATORS"))
     }
 
     // py: parser.py::Parser._parse_term

@@ -39,6 +39,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_property = parse_property;
     hooks.ddl.parse_trigger_execute = parse_trigger_execute;
     hooks.expr.parse_expression = parse_expression;
+    hooks.expr.parse_operator_entry = parse_operator_entry;
     hooks.functions.parse_lambda = parse_lambda;
     hooks.primary.parse_bracket = parse_bracket;
     hooks.primary.parse_bracket_key_value = parse_bracket_key_value;
@@ -785,4 +786,14 @@ pub(crate) fn to_json_path(p: &mut Parser, path: NodeId) -> Res<Option<NodeId>> 
     }
     // JSON pointers and `[#-i]` are not JSON paths
     Ok((text.starts_with('/') || text.contains("[#")).then_some(path))
+}
+
+// py: parser.py::Parser._parse_bitwise, DuckDB's JSON_OPERATORS are column operators
+fn parse_operator_entry(p: &mut Parser, this: Option<NodeId>) -> Res {
+    let token = p.prev_type();
+    let Some(op) = p.class.entry(|flags| flags.json_operators, &token) else {
+        return p.parse_operator_entry_base(this);
+    };
+    let path = p.parse_term(true)?;
+    p.parse_column_operator(op, token, this, path)
 }
