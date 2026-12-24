@@ -15,6 +15,7 @@ hooks! { ddl;
     parse_partitioned_by => parse_partitioned_by_base() -> Res<NodeId>;
     parse_check_constraint => parse_check_constraint_base() -> Res;
     parse_create => parse_create_base() -> Res;
+    parse_ddl_select => parse_ddl_select_base() -> Res;
     parse_alter_table_alter => parse_alter_table_alter_base() -> Res;
     parse_alter_table_set => parse_alter_table_set_base() -> Res<NodeId>;
     parse_unique => parse_unique_base() -> Res<NodeId>;
@@ -119,10 +120,9 @@ impl Parser {
             .nth(size)
             .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
-        self.expression(
-            Kind::Command,
-            [("this", this.into()), ("expression", expression.into())],
-        )
+        // `exp.Command` is built without `self.expression`: the last token's comments are in `text`
+        let args = [("this", this.into()), ("expression", expression.into())];
+        Ok(self.ast.create(Kind::Command, args))
     }
 
     // py: parser.py::Parser._parse_drop
@@ -906,7 +906,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_ddl_select
-    pub fn parse_ddl_select(&mut self) -> Res {
+    pub fn parse_ddl_select_base(&mut self) -> Res {
         self.reach("_parse_ddl_select");
         let select = self.parse_select(SelectArgs {
             nested: true,
@@ -1353,7 +1353,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_key_value_property
-    fn parse_key_value_property(&mut self) -> Res {
+    pub(crate) fn parse_key_value_property(&mut self) -> Res {
         self.reach("_parse_key_value_property");
         let index = self.index;
         let mut key = self.parse_column()?;

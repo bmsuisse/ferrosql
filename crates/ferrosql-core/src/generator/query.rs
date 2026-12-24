@@ -13,6 +13,7 @@ hooks! { query;
     limit_sql => limit_sql_base(id: NodeId, top: bool) -> Sql;
     table_parts => table_parts_base(id: NodeId) -> Sql;
     set_operations => set_operations_base(id: NodeId) -> Sql;
+    set_operation => set_operation_base(id: NodeId) -> Sql;
     options_modifier => options_modifier_base(id: NodeId) -> Sql;
     createable_sql => createable_sql_base(id: NodeId) -> Sql;
     lateral_op => lateral_op_base(id: NodeId) -> Sql;
@@ -1187,7 +1188,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.set_operation
-    fn set_operation(&mut self, id: NodeId) -> Sql {
+    pub fn set_operation_base(&mut self, id: NodeId) -> Sql {
         self.reach("set_operation");
         let kind = self.ast[id].kind;
         let name = kind.info().key.to_uppercase();

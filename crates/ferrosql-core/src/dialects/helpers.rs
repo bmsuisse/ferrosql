@@ -1783,8 +1783,8 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
         ];
         let unnest = g.ast.create(Kind::Unnest, args);
         let select = g.ast.create(Kind::Select, []);
-        g.ast.query_select(select, &projections, true, true)?;
-        g.ast.from_(select, unnest, true);
+        g.ast.query_select(select, &projections, true, false)?;
+        g.ast.from_(select, unnest, false);
         let subquery = g.ast.subquery(select, None, true)?;
         joined = Some(node(&mut g.ast, Kind::Lateral, subquery));
     } else if g.ast.is(this, Kind::Explode) {
