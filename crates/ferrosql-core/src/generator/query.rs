@@ -235,8 +235,7 @@ impl Generator {
         let changes = spaced(self.sql_key(id, "changes")?);
         let rows_from = self.expressions(id, Expressions::key("rows_from"))?;
         if !rows_from.is_empty() {
-            // `self.wrap(str)`: a string has no `this`
-            return Err(not_ported("generator.py::Generator.table_sql ROWS FROM"));
+            table = format!("ROWS FROM {}", self.wrap_sql(&rows_from));
         }
         let indexed = match self.ast.get(id, "indexed") {
             Value::None => String::new(),
@@ -359,9 +358,12 @@ impl Generator {
         sql = self.prepend_ctes(id, sql)?;
 
         if self.flags.star_exclude_requires_derived_table && !exclude.is_empty() {
-            return Err(not_ported(
-                "generator.py::Generator.select_sql EXCLUDE through a derived table",
-            ));
+            self.ast.set(id, "exclude", Value::None);
+            let subquery = self.ast.subquery(id, None, false)?;
+            let star = self.ast.create(Kind::Star, [("except_", exclude.into())]);
+            let select = self.ast.select(&[star], true)?;
+            self.ast.from_(select, subquery, false);
+            sql = self.sql(select)?;
         }
 
         if !self.flags.supports_select_into
@@ -842,7 +844,7 @@ impl Generator {
         let small = self.dialect.null_ordering == "nulls_are_small";
         let last = self.dialect.null_ordering == "nulls_are_last";
 
-        let this = self.sql_key(id, "this")?;
+        let mut this = self.sql_key(id, "this")?;
         let sort_order = match desc_value {
             _ if desc => " DESC",
             Value::Bool(false) => " ASC",
@@ -855,24 +857,21 @@ impl Generator {
             change = " NULLS LAST";
         }
 
-        if !change.is_empty() && self.flags.null_ordering_supported == Some(false) {
-            change = self.unsupported_null_ordering(id, change, sort_order)?;
-        } else if !change.is_empty() && self.flags.null_ordering_supported != Some(true) {
-            return Err(not_ported(
-                "generator.py::Generator.ordered_sql NULL ordering simulation",
-            ));
+        if !change.is_empty() && self.flags.null_ordering_supported != Some(true) {
+            change = self.unsupported_null_ordering(id, &mut this, change, sort_order)?;
         }
 
         let with_fill = spaced(self.sql_key(id, "with_fill")?);
         Ok(format!("{this}{sort_order}{change}{with_fill}"))
     }
 
-    /// The `NULL_ORDERING_SUPPORTED is False` branch of `ordered_sql`, which only BigQuery
-    /// takes: the `change` that is kept.
+    /// The part of `ordered_sql` for a dialect that may lack `NULLS FIRST/LAST`: the `change`
+    /// that is kept. It may put a simulating sort key into `this`.
     // py: generator.py::Generator.ordered_sql
     fn unsupported_null_ordering(
         &mut self,
         id: NodeId,
+        this: &mut String,
         change: &'static str,
         sort_order: &str,
     ) -> Result<&'static str, SqlglotError> {
@@ -902,7 +901,11 @@ impl Generator {
         }
         let spec = window.and_then(|window| self.ast.child(window, "spec"));
         let rows = spec.is_none_or(|spec| self.ast.text(spec, "kind").to_uppercase() == "ROWS");
-        if rows && function.is_some_and(|node| WITH_NULL_ORDERING.contains(&self.ast[node].kind)) {
+        let bigquery = self.flags.null_ordering_supported == Some(false);
+        if bigquery
+            && rows
+            && function.is_some_and(|node| WITH_NULL_ORDERING.contains(&self.ast[node].kind))
+        {
             return Ok(change);
         }
         if let (Some(function), Some(_)) = (function, spec) {
@@ -913,6 +916,10 @@ impl Generator {
                 name.copied().unwrap_or_default()
             );
             self.unsupported(&message)?;
+            return Ok("");
+        }
+        if self.flags.null_ordering_supported.is_none() {
+            self.simulate_null_ordering(id, this, change)?;
             return Ok("");
         }
         // BigQuery refuses these under an aggregate, or under a window holding one
@@ -942,6 +949,73 @@ impl Generator {
         );
         self.unsupported(&message)?;
         Ok("")
+    }
+
+    /// The `NULL_ORDERING_SUPPORTED is None` branch of `ordered_sql`.
+    // py: generator.py::Generator.ordered_sql
+    fn simulate_null_ordering(
+        &mut self,
+        id: NodeId,
+        this: &mut String,
+        change: &str,
+    ) -> Result<(), SqlglotError> {
+        let key = self.ast.child(id, "this");
+        if key.is_some_and(|key| self.ast.is_int(key)) {
+            let message = format!(
+                "'{}' translation not supported with positional ordering",
+                change.trim()
+            );
+            return self.unsupported(&message);
+        }
+        if key.is_some_and(|key| self.ast.is(key, Kind::Rand)) {
+            return Ok(());
+        }
+        let target = match self.resolve_ordered_for_null_ordering_simulation(id)? {
+            Some(resolved) => self.sql(resolved)?,
+            None => this.clone(),
+        };
+        let order = if change == " NULLS FIRST" {
+            " DESC"
+        } else {
+            ""
+        };
+        *this = format!("CASE WHEN {target} IS NULL THEN 1 ELSE 0 END{order}, {target}");
+        Ok(())
+    }
+
+    // py: generator.py::Generator._resolve_ordered_for_null_ordering_simulation
+    fn resolve_ordered_for_null_ordering_simulation(
+        &mut self,
+        id: NodeId,
+    ) -> Result<Option<NodeId>, SqlglotError> {
+        let Some(column) = self.ast.child(id, "this") else {
+            return Ok(None);
+        };
+        if !self.ast.is(column, Kind::Column) || !self.ast.text(column, "table").is_empty() {
+            return Ok(None);
+        }
+        let order = self.ast[id].parent;
+        let select = order
+            .filter(|&order| self.ast.is(order, Kind::Order))
+            .and_then(|order| self.ast[order].parent);
+        let Some(select) = select.filter(|&select| self.ast.is(select, Kind::Select)) else {
+            return Ok(None);
+        };
+        let name = self.ast.name(column).to_string();
+        let mut matched = self.ast.selects(select)?;
+        matched.retain(|&projection| self.ast.output_name(projection) == name);
+        let &[projection] = matched.as_slice() else {
+            return Ok(None);
+        };
+        let resolved = match self.ast.is(projection, Kind::Alias) {
+            true => self.ast.child(projection, "this"),
+            false => Some(projection),
+        };
+        Ok(resolved.filter(|&node| {
+            !(self.ast.is(node, Kind::Column)
+                && self.ast.text(node, "table").is_empty()
+                && self.ast.name(node) == name)
+        }))
     }
 
     // py: generator.py::Generator._simplify_unless_literal

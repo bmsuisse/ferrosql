@@ -3,6 +3,7 @@
 //! answers for literals, casts and columns.
 
 use super::GeneratorPort;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, TEXT_TYPES};
 use crate::dialects::Dialect;
@@ -54,16 +55,6 @@ fn required(g: &Generator, id: NodeId, key: &str) -> Res {
     helpers::required(&g.ast, id, key)
 }
 
-/// `self._with_inferred_type(e)`'s type, for the nodes that need no annotator.
-fn inferred(ast: &Ast, id: NodeId) -> Res<DType> {
-    if ast.type_of(id).is_none()
-        && ast.is_any(id, &[Kind::Neg, Kind::Paren])
-        && let Some(this) = ast.child(id, "this")
-    {
-        return inferred(ast, this);
-    }
-    helpers::known_type(ast, id)
-}
 
 // py: generators/presto.py::_initcap_sql
 fn initcap_sql(g: &mut Generator, id: NodeId) -> Sql {
@@ -221,7 +212,7 @@ fn date_delta_sql(g: &mut Generator, id: NodeId, negate: bool) -> Sql {
     // Presto can retain DOUBLE for computed intervals (e.g. Spark FLOOR returns BIGINT)
     let plain = [Kind::Column, Kind::Cast, Kind::Literal];
     let computed = g.ast.type_of(interval).is_some() && !g.ast.is_any(interval, &plain);
-    if computed || !INTEGER_TYPES.contains(&inferred(&g.ast, interval)?) {
+    if computed || !INTEGER_TYPES.contains(&inferred_type(&mut g.ast, interval, &g.dialect)?) {
         interval = cast(&mut g.ast, interval, DType::BIGINT)?;
     }
     let unit = helpers::unit_to_str(&mut g.ast, id, "DAY");
@@ -636,7 +627,7 @@ fn addmonths_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/presto.py::PrestoGenerator.jsonformat_sql
 fn jsonformat_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
-    if !(g.flag(id, "is_json") || inferred(&g.ast, this)? == DType::JSON) {
+    if !(g.flag(id, "is_json") || inferred_type(&mut g.ast, this, &g.dialect)? == DType::JSON) {
         let json = cast(&mut g.ast, this, DType::JSON)?;
         g.ast.replace(this, json);
     }
@@ -758,7 +749,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
         let data_type = match g.ast.type_of(e).or_else(|| g.ast.type_of(item)) {
             Some(data_type) => data_type,
             None => {
-                let dtype = helpers::known_type(&g.ast, item)?;
+                let dtype = inferred_type(&mut g.ast, item, &g.dialect)?;
                 g.ast.data_type(dtype)
             }
         };

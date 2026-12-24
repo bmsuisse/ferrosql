@@ -1309,7 +1309,14 @@ impl Parser {
         }
 
         if self.ast.is(this, Kind::Table) && self.match_text_seq(&["AT"]) {
-            return Err(not_ported("parser.py::Parser._parse_table (AT)"));
+            let column = self.ast.table_to_column(this, false)?;
+            let index = self.parse_id_var_default()?;
+            return self
+                .expression(
+                    Kind::AtIndex,
+                    [("this", column.into()), ("expression", index.into())],
+                )
+                .map(Some);
         }
 
         let hints = self.parse_table_hints()?;
@@ -2206,6 +2213,44 @@ impl Parser {
             ],
         );
         self.finish(id, comments).map(Some)
+    }
+
+    // py: parser.py::Parser._parse_cluster
+    pub fn parse_cluster(&mut self) -> Res {
+        self.match_(TokenType::CLUSTER_BY);
+        let expressions = self.parse_csv(|parser| parser.parse_column())?;
+        self.expression(Kind::Cluster, [("expressions", expressions.into())])
+            .map(Some)
+    }
+
+    // py: parser.py::Parser._parse_comprehension
+    pub fn parse_comprehension(&mut self, this: Option<NodeId>) -> Res {
+        let index = self.index;
+        let expression = self.parse_id_var_default()?;
+        let position = match self.match_(TokenType::COMMA) {
+            true => self.parse_id_var_default()?,
+            false => None,
+        };
+        if !self.match_(TokenType::IN) {
+            self.retreat(index - 1);
+            return Ok(None);
+        }
+        let iterator = self.parse_column()?;
+        let condition = match self.match_text_seq(&["IF"]) {
+            true => self.parse_disjunction()?,
+            false => None,
+        };
+        self.expression(
+            Kind::Comprehension,
+            [
+                ("this", this.into()),
+                ("expression", expression.into()),
+                ("position", position.into()),
+                ("iterator", iterator.into()),
+                ("condition", condition.into()),
+            ],
+        )
+        .map(Some)
     }
 
     // py: parser.py::Parser._parse_sort

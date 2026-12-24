@@ -29,6 +29,7 @@ mod commands;
 mod ddl;
 mod dml;
 mod expr;
+mod extras;
 pub(crate) use expr::INTEGER_TYPES;
 mod hive_base;
 mod jsonpath;

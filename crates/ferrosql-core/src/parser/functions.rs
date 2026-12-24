@@ -992,9 +992,12 @@ impl Parser {
         if self.flags.id_var_tokens.contains(self.next_type())
             && self.match_text_seq(&["EXCLUDING"])
         {
-            let columns = self.parse_csv(|parser| parser.parse_disjunction())?;
-            let pair = [("expressions", columns.into())];
-            return Ok(vec![self.expression(Kind::PartitionByExcluding, pair)?]);
+            let expressions = self.parse_csv(|parser| parser.parse_disjunction())?;
+            let excluding = self.expression(
+                Kind::PartitionByExcluding,
+                [("expressions", expressions.into())],
+            )?;
+            return Ok(vec![excluding]);
         }
         let expressions = self.parse_csv(|parser| parser.parse_disjunction())?;
         if let Some(&first) = expressions.first()

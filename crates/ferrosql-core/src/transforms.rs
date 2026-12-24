@@ -12,6 +12,8 @@ use crate::expressions::{Convert, JoinOptions, Name};
 use crate::generator::{Generator, Sql, SqlFn};
 use crate::helper::{find_new_name, name_sequence};
 use crate::not_ported;
+use crate::optimizer::normalize::{MAX_DISTANCE, normalize, normalized};
+use crate::optimizer::scope::traverse_scope;
 pub use crate::optimizer::scope::{find_all_in_scope, find_in_scope, source_names, walk_in_scope};
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
@@ -1458,15 +1460,175 @@ pub fn struct_kv_to_alias(ast: &mut Ast, expression: NodeId) -> Res {
     Ok(expression)
 }
 
-/// Oracle's `(+)`. Needs `traverse_scope` and `normalize`, which are not ported.
+/// Turns Oracle's `(+)` predicates in `WHERE` into `LEFT JOIN`s.
 // py: transforms.py::eliminate_join_marks
 pub fn eliminate_join_marks(ast: &mut Ast, expression: NodeId) -> Res {
-    let marked = ast
-        .find_all(expression, &[Kind::Column], true)
-        .any(|column| ast.get(column, "join_mark").truthy());
-    match marked {
-        true => Err(not_ported("transforms.py::eliminate_join_marks")),
-        false => Ok(expression),
+    // Without a mark no scope changes, and building scopes is not free
+    if !has_join_mark(ast, expression) {
+        return Ok(expression);
+    }
+    // Reversed, so that the main query is checked for left correlation
+    let (mut scopes, order) = traverse_scope(ast, expression)?;
+    for &scope in order.iter().rev() {
+        let query = scopes[scope].expression;
+        let Some(clause) = ast.child(query, "where") else {
+            continue;
+        };
+        if !has_join_mark(ast, clause) {
+            continue;
+        }
+        let assert = |holds: bool, message: &str| match holds {
+            true => Ok(()),
+            false => Err(SqlglotError::Value(message.to_owned())),
+        };
+        assert(
+            !scopes.is_correlated_subquery(ast, scope)?,
+            "Correlated queries are not supported",
+        )?;
+        eliminate_in_query(ast, query, clause)?;
+    }
+    Ok(expression)
+}
+
+fn has_join_mark(ast: &Ast, expression: NodeId) -> bool {
+    ast.find_all(expression, &[Kind::Column], true)
+        .any(|column| ast.get(column, "join_mark").truthy())
+}
+
+/// The body of `eliminate_join_marks` for one query whose `WHERE` has a `(+)`.
+// py: transforms.py::eliminate_join_marks
+fn eliminate_in_query(ast: &mut Ast, query: NodeId, clause: NodeId) -> Result<(), SqlglotError> {
+    let fail = |message: &str| SqlglotError::Value(message.to_owned());
+    let joins: Vec<NodeId> = ast
+        .get(query, "joins")
+        .items()
+        .iter()
+        .filter_map(Value::as_node)
+        .collect();
+
+    // Conjunctive normal form gives clear join terms
+    let predicate = ast
+        .child(clause, "this")
+        .ok_or_else(|| fail("Cannot normalize JOIN predicates"))?;
+    let predicate = normalize(ast, predicate, false, MAX_DISTANCE)?;
+    if !normalized(ast, predicate, false) {
+        return Err(fail("Cannot normalize JOIN predicates"));
+    }
+
+    let conditions: Vec<NodeId> = match ast.is(predicate, Kind::And) {
+        true => ast.flatten(predicate, true).collect(),
+        false => vec![predicate],
+    };
+    let mut join_ons: Vec<(String, Vec<NodeId>)> = Vec::new();
+    for condition in conditions {
+        let columns: Vec<NodeId> = ast
+            .find_all(condition, &[Kind::Column], true)
+            .filter(|&column| ast.get(column, "join_mark").truthy())
+            .collect();
+        let Some(&first) = columns.first() else {
+            continue;
+        };
+        let table = ast.text(first, "table").to_owned();
+        if columns
+            .iter()
+            .any(|&column| ast.text(column, "table") != table)
+        {
+            return Err(fail("Cannot combine JOIN predicates from different tables"));
+        }
+        for column in columns {
+            ast.set(column, "join_mark", false);
+        }
+        match join_ons.iter_mut().find(|(name, _)| *name == table) {
+            Some((_, predicates)) => predicates.push(condition),
+            None => join_ons.push((table, vec![condition])),
+        }
+    }
+
+    let mut old_joins: Vec<(String, NodeId)> = Vec::new();
+    for join in joins {
+        set_named(&mut old_joins, ast.alias_or_name(join).to_owned(), join);
+    }
+    let source = ast
+        .child(query, "from_")
+        .ok_or_else(|| fail("Cannot determine which table to use in the new FROM clause"))?;
+    let mut new_joins: Vec<(String, NodeId)> = Vec::new();
+
+    for (table, predicates) in join_ons {
+        let found = old_joins.iter().find(|(name, _)| *name == table);
+        let what = ast
+            .child(found.map_or(source, |&(_, join)| join), "this")
+            .ok_or_else(|| fail("A join without a table"))?;
+        let what = ast.copy(what);
+        let name = ast.alias_or_name(what).to_owned();
+        let on = ast.and_(&predicates, true, true)?;
+        let join = ast.create(
+            Kind::Join,
+            [
+                ("this", what.into()),
+                ("on", on.into()),
+                ("kind", "LEFT".into()),
+            ],
+        );
+        set_named(&mut new_joins, name, join);
+
+        for predicate in predicates {
+            while let Some(parent) = ast[predicate].parent
+                && ast.is(parent, Kind::Paren)
+            {
+                ast.replace(parent, predicate);
+            }
+            let parent = ast[predicate].parent;
+            ast.pop(predicate);
+            let Some(parent) = parent else {
+                continue;
+            };
+            if ast.is(parent, Kind::Binary) {
+                let kept = ast
+                    .child(parent, "this")
+                    .or_else(|| ast.child(parent, "expression"));
+                if let Some(kept) = kept {
+                    ast.replace(parent, kept);
+                }
+            } else if ast.is(parent, Kind::Where) {
+                ast.pop(parent);
+            }
+        }
+    }
+
+    let from_name = ast.alias_or_name(source).to_owned();
+    if new_joins.iter().any(|(name, _)| *name == from_name) {
+        // sqlglot takes the first of a set difference; the first in join order here
+        let kept = old_joins
+            .iter()
+            .find(|(name, _)| !new_joins.iter().any(|(new, _)| new == name))
+            .and_then(|&(_, join)| ast.child(join, "this"))
+            .ok_or_else(|| fail("Cannot determine which table to use in the new FROM clause"))?;
+        let from = ast.create(Kind::From, [("this", kept.into())]);
+        ast.set(query, "from_", from);
+    }
+
+    if !new_joins.is_empty() {
+        for (name, join) in old_joins {
+            let from_name = ast.child(query, "from_").map_or("", |from| ast.name(from));
+            if new_joins.iter().any(|(new, _)| *new == name) || name == from_name {
+                continue;
+            }
+            if ast.text(join, "kind").is_empty() {
+                ast.set(join, "kind", "CROSS");
+            }
+            new_joins.push((name, join));
+        }
+        let joins: Vec<NodeId> = new_joins.into_iter().map(|(_, join)| join).collect();
+        ast.set(query, "joins", joins);
+    }
+    Ok(())
+}
+
+/// `dict[name] = node`, keeping the first insertion's place.
+fn set_named(dict: &mut Vec<(String, NodeId)>, name: String, node: NodeId) {
+    match dict.iter_mut().find(|(key, _)| *key == name) {
+        Some((_, value)) => *value = node,
+        None => dict.push((name, node)),
     }
 }
 

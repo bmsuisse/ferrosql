@@ -2,13 +2,12 @@
 
 use super::{Expressions, Generator, Sql, SqlFn};
 use crate::ast::{DType, Kind, NodeId, Value};
-use crate::expressions::{Convert, Name};
+use crate::expressions::Name;
 
 /// The base methods of this file, for the root method table.
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ArrayInsert => |g, id| g.arrayinsert_sql(id, 0),
-        Kind::DayOfWeek => Generator::dayofweek_sql,
         Kind::MultitableInserts => Generator::multitableinserts_sql,
         Kind::Optimize => Generator::optimize_sql,
         Kind::QueryTransform => Generator::querytransform_sql,
@@ -145,29 +144,5 @@ impl Generator {
             ],
         );
         self.sql(diff)
-    }
-
-    // py: generator.py::Generator.dayofweek_sql
-    pub fn dayofweek_sql(&mut self, id: NodeId) -> Sql {
-        self.reach("dayofweek_sql");
-        let zero_based = self.flags.dayofweek_zero_based;
-        if self.flag(id, "zero_based") == zero_based {
-            // py: generator.py::Generator._native_dayofweek_sql
-            let name = match self.flags.dayofweek_name {
-                "" => self.function_name(id),
-                name => name.to_owned(),
-            };
-            let this = self.ast.get(id, "this").clone();
-            return self.func(&name, &[this]);
-        }
-        let operator = if zero_based { Kind::Add } else { Kind::Sub };
-        let adjusted = self.ast.binop(id, operator, &Convert::Number("1"), false);
-        if let Some(day) = self.ast.child(adjusted, "this") {
-            self.ast.set(day, "zero_based", zero_based);
-            // The outer DayOfWeek already emits the function's comments
-            self.ast.pop_comments(day);
-        }
-        let paren = self.ast.paren(adjusted, false);
-        self.sql(paren)
     }
 }
