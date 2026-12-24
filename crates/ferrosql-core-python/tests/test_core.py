@@ -100,6 +100,20 @@ class Compare(unittest.TestCase):
                 )
         self.assertGreater(compared, len(SQL))
 
+    def test_escape_sequences(self):
+        """Every dialect's escape tables, which `dialects/data.rs` is generated with."""
+        texts = ["\a\b\f\n\r\t\v\\", "\\a\\b\\f\\n\\r\\t\\v\\\\", "\x00\x01\x1f\x7f"]
+        compared = 0
+        for name in sorted(sqlglot.dialects.DIALECTS):
+            name = name.lower()
+            for body in texts:
+                for read, write in ((name, name), ("", name), (name, "")):
+                    compared += self.check(
+                        lambda m: m.transpile(f"SELECT '{body}'", read=read, write=write),
+                        (body, read, write),
+                    )
+        self.assertGreater(compared, 100)
+
     def test_error_levels(self):
         for sql in SQL[-5:] + ["SELECT CASE END", "SELECT 1 FROM t WHERE ) ("]:
             for level in ("IGNORE", "RAISE", "IMMEDIATE"):
