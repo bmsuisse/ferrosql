@@ -30,7 +30,7 @@ CLOCKS = ["CURRENTDATETIME", "CURRENTTIMESTAMP", "CURRENTTIME", "CURRENTDATE"]
 # what returns an object of Python's own (a generator, a `reverse_key`) is looked into instead
 EXPRESSIONS = [
     "ARRAYUNIQUEAGG(ZIPNOTNULL(tup, tup))", "ARRAYUNIQUEAGG(ZIPNOTNULL(i))", "ORDERED(i, FALSE, TRUE)", "ORDERED(NULL, TRUE, FALSE)", "ORDERED(i)",
-    "ARRAYUNIQUEAGG(arr)", "ARRAYUNIQUEAGG(i)", "ARRAYUNIQUEAGG(i, i)", "INT(s, 36)", "INT(s, 99)", "INT(i, 2)",
+    "ARRAYUNIQUEAGG(arr)", "ARRAYUNIQUEAGG(i)", "ARRAYUNIQUEAGG(i, i)", "INT(s, 36)", "STRUCT('k', i, 'k', f)", "INT(s, 99)", "INT(i, 2)",
 ]
 
 

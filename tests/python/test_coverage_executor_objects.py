@@ -97,7 +97,7 @@ OBJECT_EXPRESSIONS = [
     "INTERVAL '1.5' DAYS", "INTERVAL 'a' DAY", "INTERVAL '2' MILLISECONDS",
     "CAST(ARRAY(d, ts, tz, tm, td, s, st, dct, tup, 'a''b', '') AS TEXT)", "CAST(ARRAY(td - td, UNIX_TO_TIME(0.5)) AS TEXT)",
     "CAST(ARRAY(POW(-8, 0.5), 1 / POW(-8, 0.5), CAST('-inf' AS DOUBLE)) AS TEXT)", "POW(-8, 0.5) = 1", "1 / POW(-8, 0.5)",
-    "POW(-1e300, 1.5)", "UNIX_TO_TIME(1e12)", "dct | dct", "arr[1:2:0]",
+    "POW(-1e300, 1.5)", "UNIX_TO_TIME(1e12)", "dct | dct", "arr[1:2:0]", "STRUCT(1 AS a) | STRUCT(2 AS b)",
 ]
 
 # rows of numbers, for what aggregates and sets do with them
@@ -133,6 +133,11 @@ QUERIES = [
     "SELECT i FROM n WHERE i >= ALL (SELECT i FROM m WHERE m.i < n.i)", "SELECT i FROM n WHERE EXISTS (SELECT 1 FROM m WHERE m.i = n.i OR n.i < 0)",
     "SELECT i, (SELECT MAX(f) FROM m WHERE m.i > n.i OR n.a = n.a) AS x FROM n", "SELECT i FROM n WHERE ARRAY_ANY(a, x -> x IN (SELECT i FROM m))",
     "SELECT i FROM n WHERE i IN (SELECT m.i FROM m WHERE m.i = n.i OR n.i IS NULL)", "SELECT ARRAY_UNIQUE_AGG(f) AS x FROM m",
+    "SELECT AVG(f) AS a FROM n WHERE f > 0", "SELECT AVG(f) AS a FROM n WHERE f < 0",
+    "WITH c AS (SELECT DISTINCT i FROM m) SELECT i + 1 AS x FROM c WHERE i > 1",
+    "WITH c AS (SELECT i FROM m ORDER BY i LIMIT 4) SELECT a.i, b.i AS j FROM c AS a JOIN c AS b ON a.i < b.i",
+    "SELECT i FROM n WHERE EXISTS (SELECT i FROM m UNION SELECT i FROM n)", "SELECT i FROM n WHERE COALESCE(ANY (SELECT i FROM m))",
+    "SELECT i FROM n LIMIT 1 + 1",
     "SELECT n.i, m.f FROM n FULL JOIN m ON n.i = m.i AND n.f > 0", "SELECT n.i, m.i AS j FROM n JOIN m ON n.a = ARRAY(m.i)",
 ]
 
@@ -161,7 +166,13 @@ EVALUATED = [
     "STRUCT(1 AS a)", "COUNT(*)", "CONCAT('a')", "COALESCE(NULL)", "a.b.upper('x')", "x.y", "JSON_EXTRACT(1, '$.a')",
     "JSON_EXTRACT(ARRAY(1), '$[0]')", "1 IN UNNEST(ARRAY(1))", "~1", "-(2)",
     "ARRAY(1, 2)[0]", "ARRAY(1, 2)[0, 1]", "'abc'[1:2]", "ROUND(2.5)", "SUBSTRING('abc', 2)", "TRIM(' a ')", "LEFT('abc', 2)",
-    "EXTRACT(YEAR FROM CAST('2024-01-01' AS DATE))", "SAFE_DIVIDE(1, 0)", "1 / 0", "4 DIV 2", "STRPOS('abc', 'b')",
+    "CAST(CAST('01:02' AS TIME) AS TIME)", "(1,)", "1 IN x", "COUNT(DISTINCT 1, 2)", "GREATEST(1, 2)", "LOG(2, 8)",
+    "CONCAT_WS(',')", "CAST(x AS DATE)", "ARRAY_ANY(ARRAY(1, 2), x -> x > 1)", "EXTRACT(YEAR FROM CAST('2024-01-01' AS DATE))", "SAFE_DIVIDE(1, 0)", "1 / 0", "4 DIV 2", "STRPOS('abc', 'b')",
+]
+
+DIALECT_GENERATED = [
+    ("postgres", "a || b"), ("mysql", "CONCAT(a, b)"), ("postgres", "'x' NOTNULL"), ("postgres", "a ISNULL"), ("sqlite", "a IS NOT 1"),
+    ("bigquery", "JSON_EXTRACT(a, '$.x[0]')"), ("duckdb", "a[1:2]"),
 ]
 
 TYPED_DIVISIONS = [(read, sql) for read in ("tsql", "postgres", "mysql", "snowflake") for sql in ("a / b", "1.5 / b", "a / 2", "CAST(a AS DOUBLE) / b")]
@@ -286,7 +297,7 @@ class TestExecutorObjects(Differences, unittest.TestCase):
             del env.ENV["CUSTOM"]
 
     def test_generate(self):
-        for read, sql in [("", sql) for sql in GENERATED] + TYPED_DIVISIONS:
+        for read, sql in [("", sql) for sql in GENERATED] + TYPED_DIVISIONS + DIALECT_GENERATED:
             def generated(module, generator, annotate):
                 expression = module.parse_one(sql, read=read or None)
                 return generator().generate(annotate(expression))
@@ -407,20 +418,52 @@ class TestExecutorObjects(Differences, unittest.TestCase):
             self.check("dialect", outcome(run, sqlglot, expected_executor.execute), outcome(run, ferrosql, executor.execute))
         for schema in ({"t": {"a": 1}}, {"t": {"a": None}}):
             self.compare(str(schema), "SELECT a FROM t", {"t": [{"a": 1}]}, schema=schema)
-        for module, execute_, functions in ((sqlglot, expected_executor.execute, EXPECTED_ENV), (ferrosql, executor.execute, env.ENV)):
-            original = functions.get("CAST")
-            # a replaced CAST gets the `DType` itself, and may give it back
-            functions["CAST"] = lambda this, to: to
-            try:
-                found = rows(execute_, "SELECT CAST(a AS INT) AS x FROM t", tables={"t": [{"a": 5}]})
-            finally:
-                if original is None:
-                    del functions["CAST"]
-                else:
-                    functions["CAST"] = original
-            if module is sqlglot:
-                expected = found
-        self.assertEqual(found, expected)
+        # a replaced function is what the query calls; CAST gets the `DType` itself, and may give it back
+        for name, function, sql in [
+            ("CAST", lambda this, to: to, "SELECT CAST(a AS TEXT) AS x FROM t"),
+            ("EQ", lambda this, e: this != e, "SELECT a FROM t WHERE a = ANY (SELECT a FROM t WHERE a > 5)"),
+        ]:
+            found = []
+            for run, functions in ((expected_executor.execute, EXPECTED_ENV), (executor.execute, env.ENV)):
+                original = functions.get(name)
+                functions[name] = function
+                try:
+                    found.append(rows(run, sql, tables={"t": [{"a": 5}, {"a": 6}]}))
+                finally:
+                    functions.pop(name)
+                    if original:
+                        functions[name] = original
+            self.assertEqual(found[1], found[0], name)
+
+    def test_raw_plans(self):
+        """Plans of expressions as parsed, which the optimizer would have rewritten."""
+        for sql in [
+            "SELECT a FROM x AS x LIMIT ALL", "SELECT a FROM x AS x LIMIT '2' OFFSET 1", "SELECT a FROM x AS x LIMIT 1.5",
+            "SELECT s.a FROM (SELECT a FROM x AS x) AS s", "SELECT a FROM x AS x ORDER BY 1", "SELECT DISTINCT a, a FROM x AS x",
+            "SELECT DISTINCT a AS k FROM x AS x ORDER BY k + 1, a, k", "SELECT DISTINCT SUM(a) AS s FROM x AS x ORDER BY s",
+            "SELECT a, SUM(b) FROM x AS x GROUP BY a, a HAVING a > 1 ORDER BY SUM(b + 1)", "SELECT SUM(a + 1), MAX(a + 1) FROM x AS x",
+            "SELECT * FROM x AS x JOIN y AS y ON x.a = y.a JOIN y AS y ON x.b = y.c", "SELECT * FROM x AS x, y AS y",
+            "SELECT a FROM x AS x UNION SELECT a FROM y AS y UNION ALL SELECT 1", "(SELECT a FROM x AS x) LIMIT 1",
+            "WITH c AS (SELECT 1 AS a), c AS (SELECT 2 AS a) SELECT a FROM c AS c", "SELECT COUNT(DISTINCT a, b) FROM x AS x",
+        ]:
+            def view(module, plan_class):
+                return normalized(plan_class(module.parse_one(sql)))
+
+            self.check(sql, outcome(view, sqlglot, ExpectedPlan), outcome(view, ferrosql, planner.Plan))
+
+    def test_executor_env(self):
+        tables = {"x": [{"a": 1}, {"a": 2}]}
+        for sql in ["SELECT DOUBLE_IT(a) AS d FROM x AS x", "SELECT NOPE(a) AS d FROM x AS x"]:
+            def run(module, executor_class, plan_class, ensure):
+                plan = plan_class(module.parse_one(sql))
+                found = executor_class(env={"DOUBLE_IT": lambda v: v * 2}, tables=ensure(tables))
+                return list(found.execute(plan).rows)
+
+            self.check(
+                sql,
+                outcome(run, sqlglot, ExpectedPythonExecutor, ExpectedPlan, expected_ensure_tables),
+                outcome(run, ferrosql, python.PythonExecutor, planner.Plan, table_module.ensure_tables),
+            )
 
     def test_evaluate(self):
         for sql in EVALUATED:
