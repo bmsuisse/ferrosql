@@ -23,6 +23,10 @@ Files: `crates/ferrosql-python/src/expressions{.rs,.py,_classes.py}`; the last i
 - core.py::Expression.error_messages: `Ast::check_args` (only under unittest or pytest) then
   `Ast::error_messages`. `Paren()` reports `this` missing. sqlglot's order comes from a set; ours is
   `arg_types` order, so compare sorted.
+- serde.py::dump/_load with a user class: `c` is `module.qualname`. `Subclass::new(base, path).register()`
+  declares it in core (the Python binding registers every subclass it sees); `serde::class_kind` looks
+  there first, and the latest registration of a path wins. `tests.test_serde.CustomExpression` is declared
+  by the scorer op, as the test declares it. Pitfall: its custom arg keys load only through the class.
 
 ## Pitfalls
 - No Python code may run inside `Handle::with`: the arena is locked. Convert before and after.

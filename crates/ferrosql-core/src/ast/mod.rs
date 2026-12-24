@@ -5,6 +5,7 @@
 //! between arenas, and frees what becomes unreachable. As in Python, a node may be
 //! referenced from several parents while its own `parent` names only the last one that linked it.
 
+mod class;
 mod core;
 mod handle;
 #[rustfmt::skip]
@@ -64,10 +65,13 @@ impl PartialEq for Host {
     }
 }
 
-/// A class that a host language derived from a [`Kind`]'s class.
+/// A class that a user derived from a [`Kind`]'s class; see [`Subclass::new`].
 #[derive(Debug, Eq, PartialEq)]
 pub struct Subclass {
-    pub id: u32,
+    /// Set by [`Subclass::register`].
+    id: usize,
+    /// The class it derives from.
+    pub base: Kind,
     pub name: String,
     pub key: String,
     /// `str(cls)` without the `<class '...'>` around it: module and qualified name.
@@ -297,6 +301,11 @@ impl<K: Borrow<str>> Dict<K> {
         }
     }
 
+    /// The entries with the stored keys, which [`Ast::set`] takes back.
+    pub fn entries(&self) -> &[(K, Value)] {
+        &self.0
+    }
+
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, &Value)> + ExactSizeIterator {
         self.0.iter().map(|(key, value)| (key.borrow(), value))
     }
@@ -314,12 +323,13 @@ pub struct Node {
     pub comments: Vec<String>,
     /// `comments` is `[]` rather than `None`; only meaningful while it is empty.
     pub empty_comments: bool,
-    /// `_meta` is `{}` rather than `None`; only meaningful while `meta` is empty.
-    pub empty_meta: bool,
     pub subclass: Option<&'static Subclass>,
     /// `_type`: the inferred DataType, a detached node. Read it through [`Ast::type_of`].
     pub dtype: Option<NodeId>,
     pub meta: Meta,
+    /// `_meta` is `{}` rather than `None`; only `dump` and the Python `_meta` can tell them
+    /// apart, and it is only meaningful while `meta` is empty.
+    pub empty_meta: bool,
     hash: Cell<Option<u64>>,
 }
 

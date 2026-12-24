@@ -7,6 +7,7 @@ use crate::Outcome;
 
 pub mod analysis;
 pub mod optimizer;
+pub mod serde;
 pub mod tokens;
 
 /// Passes only when the whole recorded expectation is reproduced.

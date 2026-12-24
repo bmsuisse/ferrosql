@@ -29,8 +29,8 @@ struct Registry {
     /// By address of the type object. The registry keeps the types alive.
     classes: HashMap<usize, (Kind, Option<&'static Subclass>)>,
     kinds: HashMap<Kind, Py<PyType>>,
-    /// Indexed by `Subclass::id`.
-    subclasses: Vec<Py<PyType>>,
+    /// By `Subclass::id`.
+    subclasses: HashMap<usize, Py<PyType>>,
     objects: HashMap<Handle, Py<PyWeakrefReference>>,
     /// Arg keys that `Args` borrows for ever.
     keys: HashSet<&'static str>,
@@ -80,17 +80,16 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
         let Some((kind, _)) = registry().classes.get(&address(&base)).copied() else {
             continue;
         };
+        let mut class = Subclass::new(kind, &path);
+        class.name = name;
+        class.key = key;
+        class.arg_types = arg_types;
+        class.var_len_arg_key = var_len_arg_key;
+        let subclass = class.register();
         let mut registry = registry();
-        let id = registry.subclasses.len() as u32;
-        let subclass: &'static Subclass = Box::leak(Box::new(Subclass {
-            id,
-            name,
-            key,
-            path,
-            arg_types,
-            var_len_arg_key,
-        }));
-        registry.subclasses.push(cls.clone().unbind());
+        registry
+            .subclasses
+            .insert(subclass.id(), cls.clone().unbind());
         let entry = (kind, Some(subclass));
         registry.classes.insert(address(cls), entry);
         return Ok(entry);
@@ -149,7 +148,7 @@ fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     let cls = {
         let registry = registry();
         let cls = match subclass {
-            Some(subclass) => registry.subclasses.get(subclass.id as usize),
+            Some(subclass) => registry.subclasses.get(&subclass.id()),
             None => registry.kinds.get(&kind),
         };
         cls.map(|cls| cls.clone_ref(py))
