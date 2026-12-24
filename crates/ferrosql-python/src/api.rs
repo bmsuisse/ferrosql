@@ -319,7 +319,7 @@ fn transpile(
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
     let write = match identity {
-        true => either(write, read)?,
+        true => write.filter(|found| !found.is_none()).or(read),
         false => write,
     };
     let parser = ParserOptions {
