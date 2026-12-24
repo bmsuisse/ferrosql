@@ -111,6 +111,12 @@ impl TokenSet {
         Self(bits)
     }
 
+    /// `self - {token}`.
+    pub fn without(mut self, token: TokenType) -> Self {
+        self.0[token as usize / 64] &= !(1 << (token as usize % 64));
+        self
+    }
+
     pub fn contains(&self, token: TokenType) -> bool {
         self.0[token as usize / 64] & (1 << (token as usize % 64)) != 0
     }
