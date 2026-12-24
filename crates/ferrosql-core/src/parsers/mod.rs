@@ -40,6 +40,10 @@ pub enum Table {
     QueryModifier,
     ColumnOperator,
     Lambda,
+    Property,
+    Constraint,
+    Alter,
+    AlterAlter,
 }
 
 #[derive(Clone, Copy, Debug)]

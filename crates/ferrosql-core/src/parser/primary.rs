@@ -1070,7 +1070,7 @@ impl Parser {
                     )
                     .is_some();
             if constraint {
-                return Err(not_ported("parser.py::Parser._parse_constraint"));
+                return parser.parse_constraint();
             }
             parser.parse_field_def()
         })?;
@@ -1183,7 +1183,19 @@ impl Parser {
                 .entry(|flags| flags.constraint_parsers, self.curr_upper().as_str())
                 .is_some()
         {
-            return Err(not_ported("parser.py::Parser.CONSTRAINT_PARSERS"));
+            let index = self.index;
+            self.advance();
+            let name = self.prev_upper();
+            let Some(kind) = self.run_constraint(&name)? else {
+                self.retreat(index);
+                return Ok(None);
+            };
+            return self
+                .expression(
+                    Kind::ColumnConstraint,
+                    [("this", this.into()), ("kind", kind.into())],
+                )
+                .map(Some);
         }
 
         if self.match_(TokenType::CHARACTER_SET) || self.match_pair(TokenType::CHAR, TokenType::SET)
