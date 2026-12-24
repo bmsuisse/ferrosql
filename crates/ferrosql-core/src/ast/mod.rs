@@ -204,6 +204,11 @@ impl<K: Borrow<str>> Dict<K> {
         }
     }
 
+    /// The entries with the stored keys, which [`Ast::set`] takes back.
+    pub fn entries(&self) -> &[(K, Value)] {
+        &self.0
+    }
+
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, &Value)> + ExactSizeIterator {
         self.0.iter().map(|(key, value)| (key.borrow(), value))
     }

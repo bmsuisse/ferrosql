@@ -1,0 +1,52 @@
+//! The parts of `sqlglot/expressions/*.py` beyond the tree itself: per-class properties and the
+//! builders, as methods of [`Ast`](crate::ast::Ast), one file per Python file.
+//!
+//! Where Python takes `str | Expr`, these take nodes, since parsing is not ported yet. Strings
+//! that Python does not parse (identifiers, variables, data) are still accepted.
+//! Properties that already live in [`crate::ast`] (`name`, `output_name`, `alias_or_name`,
+//! `is_star`, ...) are not repeated here.
+
+mod array;
+mod builders;
+mod constraints;
+mod core;
+mod datatypes;
+mod ddl;
+mod dml;
+mod functions;
+mod properties;
+mod query;
+mod temporal;
+
+use std::fmt;
+
+pub use builders::TypeMapping;
+pub use core::{Convert, Name, PyScalar};
+pub use query::JoinOptions;
+
+/// Where Python raises.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExprError {
+    /// `AttributeError`: the node's class has no such member.
+    NoAttribute(&'static str),
+    /// `ValueError` or `AssertionError`, with sqlglot's message where it has one.
+    Invalid(String),
+    /// Python would call the SQL parser, which is not ported.
+    NeedsParser,
+}
+
+impl fmt::Display for ExprError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExprError::NoAttribute(name) => write!(f, "no attribute '{name}'"),
+            ExprError::Invalid(message) => f.write_str(message),
+            ExprError::NeedsParser => f.write_str("parsing SQL strings is not supported yet"),
+        }
+    }
+}
+
+impl std::error::Error for ExprError {}
+
+fn invalid(message: impl Into<String>) -> ExprError {
+    ExprError::Invalid(message.into())
+}
