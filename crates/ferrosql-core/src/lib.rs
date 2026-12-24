@@ -21,3 +21,24 @@ pub mod trie;
 fn not_ported(place: &str) -> errors::SqlglotError {
     errors::SqlglotError::NotPorted(place.to_owned())
 }
+
+/// One SQL string per statement of `sql`, read as `read` and written as `write`.
+/// `""` names the base dialect.
+// py: sqlglot/__init__.py::transpile
+pub fn transpile(
+    sql: &str,
+    read: &str,
+    write: &str,
+    parser: parser::ParserOptions,
+    generator: generator::GeneratorOptions,
+) -> Result<Vec<String>, errors::SqlglotError> {
+    let write = dialects::Dialect::get_or_raise(write)?;
+    let (mut ast, statements) = dialects::Dialect::get_or_raise(read)?.parse(sql, parser)?;
+    statements
+        .into_iter()
+        .map(|statement| match statement {
+            Some(root) => write.generate(&mut ast, root, generator.clone()),
+            None => Ok(String::new()),
+        })
+        .collect()
+}

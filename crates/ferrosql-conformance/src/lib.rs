@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 mod ops;
+pub use ops::core::run as run_core;
 use sha2::{Digest, Sha256};
 
 /// One recorded check: one line of `conformance/cases.jsonl`.
@@ -267,6 +268,11 @@ pub struct Report {
 
 /// Runs every case and tallies the outcomes by op, test module and dialect (the `read` dialect).
 pub fn score(cases: &[Case]) -> Report {
+    score_with(cases, run)
+}
+
+/// As [`score`], through another runner.
+pub fn score_with(cases: &[Case], run: impl Fn(&Case) -> Outcome) -> Report {
     let mut report = Report::default();
     for case in cases {
         let passed = run(case) == Outcome::Pass;

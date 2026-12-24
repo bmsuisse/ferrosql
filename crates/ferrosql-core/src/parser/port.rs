@@ -73,11 +73,8 @@ fn placeholder(token: TokenType) -> Option<ParseFn> {
         TokenType::PLACEHOLDER => |p| p.expression(Kind::Placeholder, []).map(Some),
         TokenType::PARAMETER => |p| p.parse_parameter(),
         TokenType::COLON => |p| {
-            // `COLON_PLACEHOLDER_TOKENS` is `ID_VAR_TOKENS` and `NUMBER`
-            if p.match_(TokenType::NUMBER) || {
-                let tokens = p.flags.id_var_tokens;
-                p.match_set(&tokens)
-            } {
+            let tokens = p.flags.colon_placeholder_tokens;
+            if p.match_set(&tokens) {
                 let name = p.prev_text();
                 return p
                     .expression(Kind::Placeholder, [("this", name.into())])

@@ -1,0 +1,185 @@
+//! `parse_one`, `validate_identity`, `validate_all` and `transpile` through the line by line
+//! port in ferrosql-core. A case passes only when the recorded tree, SQL or error is
+//! reproduced exactly.
+
+use ferrosql_core::ast::{Ast, Kind, NodeId};
+use ferrosql_core::dialects::{Dialect, Identify};
+use ferrosql_core::errors::{ErrorDetail, ErrorLevel, SqlglotError};
+use ferrosql_core::generator::GeneratorOptions;
+use ferrosql_core::parser::ParserOptions;
+use serde_json::{Value, json};
+
+use super::compare;
+use crate::{Case, Outcome};
+
+pub fn run(case: &Case) -> Outcome {
+    // Recorded logs and warnings are not reproduced, patched process state is not set up, and
+    // the `sha256:` form of a very deep tree hashes `dump()`, which is not ported
+    let deep = case.expect["tree"]
+        .as_str()
+        .is_some_and(|tree| tree.starts_with("sha256:"));
+    if deep
+        || case.expect.get("warning").is_some()
+        || case.expect.get("logs").is_some()
+        || case.env.is_some()
+        || case.input_tree.is_some()
+    {
+        return Outcome::NotImplemented;
+    }
+    let Some(input) = case.input.as_str() else {
+        return Outcome::NotImplemented;
+    };
+    let options = match Options::of(&case.opts) {
+        Some(options) => options,
+        None => return Outcome::NotImplemented,
+    };
+    let got = std::panic::catch_unwind(move || match produce(case, input, options) {
+        Ok(got) => Ok(got),
+        Err(error) => error_dict(&error).ok_or(error),
+    });
+    match got {
+        Ok(Ok(got)) => compare(&got, &case.expect),
+        Ok(Err(error)) => Outcome::Fail(format!("error: {error}")),
+        Err(_) => Outcome::Fail("panic".to_owned()),
+    }
+}
+
+struct Options {
+    parser: ParserOptions,
+    generator: GeneratorOptions,
+    into: Option<Kind>,
+}
+
+impl Options {
+    /// `None` for an option this runner does not know.
+    fn of(opts: &Value) -> Option<Self> {
+        let mut parser = ParserOptions::default();
+        let mut generator = GeneratorOptions::default();
+        let mut into = None;
+        for (key, value) in opts.as_object()? {
+            match key.as_str() {
+                "pretty" => generator.pretty = value.as_bool()?,
+                "identify" => {
+                    generator.identify = match value {
+                        Value::Bool(true) => Identify::Always,
+                        Value::String(text) if text == "true" => Identify::Always,
+                        _ => return None,
+                    }
+                }
+                "normalize_functions" => {
+                    generator.normalize_functions = Some(match value {
+                        Value::Bool(false) => String::new(),
+                        Value::Bool(true) => "upper".to_owned(),
+                        value => value.as_str()?.to_owned(),
+                    })
+                }
+                "unsupported_level" => generator.unsupported_level = level(value)?,
+                "error_level" => parser.error_level = level(value)?,
+                "max_nodes" => parser.max_nodes = value.as_i64()?,
+                "into" => into = Some(Kind::from_name(value.as_str()?)?),
+                // the recorded `read` and `write` say the rest
+                "direction" | "parse_only" => {}
+                _ => return None,
+            }
+        }
+        Some(Self {
+            parser,
+            generator,
+            into,
+        })
+    }
+}
+
+fn level(value: &Value) -> Option<ErrorLevel> {
+    match value.as_str()? {
+        "IGNORE" => Some(ErrorLevel::Ignore),
+        "WARN" => Some(ErrorLevel::Warn),
+        "RAISE" => Some(ErrorLevel::Raise),
+        "IMMEDIATE" => Some(ErrorLevel::Immediate),
+        _ => None,
+    }
+}
+
+/// What the recording of `case` would hold if sqlglot behaved as the port does.
+fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, SqlglotError> {
+    let read = case.read.as_deref().unwrap_or("");
+    if case.op == "transpile" {
+        let write = case.write.as_deref().unwrap_or("");
+        let sql = ferrosql_core::transpile(input, read, write, options.parser, options.generator)?;
+        return Ok(match &sql[..] {
+            [only] => json!({"sql": only}),
+            _ => json!({"sql": sql}),
+        });
+    }
+
+    let dialect = Dialect::get_or_raise(read)?;
+    let (mut ast, root) = match options.into {
+        Some(kind) => parse_into(&dialect, kind, input, options.parser)?,
+        None => dialect.parse_one(input, options.parser)?,
+    };
+    let tree = ast.repr(root);
+    let mut got = serde_json::Map::new();
+    if case.expect.get("parses").is_some() {
+        got.insert("parses".to_owned(), true.into());
+    } else {
+        let write = match case.op.as_str() {
+            "parse_one" => {
+                options.generator.unsupported_level = ErrorLevel::Ignore;
+                dialect
+            }
+            _ => Dialect::get_or_raise(case.write.as_deref().unwrap_or(""))?,
+        };
+        let sql = write.generate(&mut ast, root, options.generator)?;
+        got.insert("sql".to_owned(), sql.into());
+    }
+    got.insert("tree".to_owned(), tree.into());
+    Ok(Value::Object(got))
+}
+
+fn parse_into(
+    dialect: &Dialect,
+    kind: Kind,
+    sql: &str,
+    options: ParserOptions,
+) -> Result<(Ast, NodeId), SqlglotError> {
+    let (ast, statements) = dialect.parse_into(kind, sql, options)?;
+    match statements[..] {
+        [Some(only)] => Ok((ast, only)),
+        _ => Err(SqlglotError::NotPorted(
+            "parse_one(into=...) without exactly one statement".to_owned(),
+        )),
+    }
+}
+
+/// `common.py::error_dict`. `None` for an error sqlglot would not raise.
+fn error_dict(error: &SqlglotError) -> Option<Value> {
+    let message = error.to_string();
+    Some(match error {
+        SqlglotError::Parse(parse) => json!({
+            "error": "ParseError",
+            "message": message,
+            "errors": parse.errors.iter().map(detail).collect::<Vec<_>>(),
+        }),
+        SqlglotError::Token(token) => json!({
+            "error": "TokenError",
+            "message": message,
+            "start": token.start,
+            "end": token.end,
+        }),
+        SqlglotError::Unsupported(_) => json!({"error": "UnsupportedError", "message": message}),
+        SqlglotError::Value(_) => json!({"error": "ValueError", "message": message}),
+        _ => return None,
+    })
+}
+
+fn detail(error: &ErrorDetail) -> Value {
+    json!({
+        "description": error.description,
+        "line": error.line,
+        "col": error.col,
+        "start_context": error.start_context,
+        "highlight": error.highlight,
+        "end_context": error.end_context,
+        "into_expression": error.into_expression,
+    })
+}

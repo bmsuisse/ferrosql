@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::Outcome;
 
 pub mod analysis;
+pub mod core;
 pub mod optimizer;
 pub mod tokens;
 

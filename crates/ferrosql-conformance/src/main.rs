@@ -5,16 +5,28 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use ferrosql_conformance::{
-    Case, Error, Outcome, Report, Tally, load_passing, load_pinned, regressions, run, save_passing,
-    score, updated,
+    Case, Error, Outcome, Report, Tally, load_passing, load_pinned, regressions, run, run_core,
+    save_passing, score, score_with, updated,
 };
 
 const CONFORMANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance");
 const PASSING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/passing.txt");
+const CORE_OPS: [&str; 4] = [
+    "parse_one",
+    "validate_identity",
+    "validate_all",
+    "transpile",
+];
 const PASSING_LABEL: &str = "conformance/passing.txt";
 
 fn main() -> ExitCode {
-    match cli() {
+    // parsing recurses once per nesting level
+    let worker = std::thread::Builder::new().stack_size(256 << 20).spawn(cli);
+    let Ok(Ok(result)) = worker.map(|worker| worker.join()) else {
+        eprintln!("ferrosql-conformance: the run did not finish");
+        return ExitCode::from(2);
+    };
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
@@ -29,15 +41,17 @@ fn cli() -> Result<bool, Error> {
     let mut update = false;
     let mut dialect = None;
     let mut failures = 0;
+    let mut core = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--update" => update = true,
+            "--core" => core = true,
             "--dialect" => dialect = args.next(),
             "--failures" => failures = args.next().and_then(|n| n.parse().ok()).unwrap_or(20),
             other => {
                 return Err(Error::Usage(format!(
-                    "unknown argument `{other}`; usage: ferrosql-conformance [--update] [--dialect NAME [--failures N]]"
+                    "unknown argument `{other}`; usage: ferrosql-conformance [--update | --core] [--dialect NAME [--failures N]]"
                 )));
             }
         }
@@ -46,8 +60,29 @@ fn cli() -> Result<bool, Error> {
     let mut cases = load_pinned(Path::new(CONFORMANCE))?;
     if let Some(name) = &dialect {
         // A focused view for one dialect: no ratchet.
-        cases.retain(|case| [&case.read, &case.write].contains(&&Some(name.clone())));
-        print_failures(&cases, failures);
+        // `base` is the dialect the cases record as none, `all` every case
+        cases.retain(|case| match name.as_str() {
+            "all" => true,
+            "base" => case.read.as_deref().unwrap_or("").is_empty(),
+            name => [&case.read, &case.write]
+                .iter()
+                .any(|d| d.as_deref() == Some(name)),
+        });
+        if core {
+            std::panic::set_hook(Box::new(|_| {}));
+            cases.retain(|case| CORE_OPS.contains(&case.op.as_str()));
+        }
+        match core {
+            true => print_failures(&cases, failures, run_core),
+            false => print_failures(&cases, failures, run),
+        }
+        return Ok(true);
+    }
+    if core {
+        // The port in ferrosql-core has no ratchet yet.
+        std::panic::set_hook(Box::new(|_| {}));
+        cases.retain(|case| CORE_OPS.contains(&case.op.as_str()));
+        print_report(&score_with(&cases, run_core), cases.len());
         return Ok(true);
     }
     let report = score(&cases);
@@ -78,7 +113,7 @@ fn cli() -> Result<bool, Error> {
     Ok(true)
 }
 
-fn print_failures(cases: &[Case], limit: usize) {
+fn print_failures(cases: &[Case], limit: usize, run: impl Fn(&Case) -> Outcome) {
     let mut passed = 0;
     let mut shown = 0;
     for case in cases {

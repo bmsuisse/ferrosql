@@ -322,14 +322,9 @@ impl Generator {
             expressions = format!("{}{expressions}", self.sep(" "));
         }
 
-        let into_sql = match self.ast.child(id, "into") {
-            Some(into) => self.sql_comment(into, false)?,
-            None => String::new(),
-        };
-        let from = match self.ast.child(id, "from_") {
-            Some(from) => self.sql_comment(from, false)?,
-            None => String::new(),
-        };
+        // `comment=False` has no effect when a key is given
+        let into_sql = self.sql_key(id, "into")?;
+        let from = self.sql_key(id, "from_")?;
         let select = format!("SELECT{top_distinct}{modifiers}{kind}{expressions}");
         let mut sql = self.query_modifiers(id, vec![select, into_sql, from])?;
 
@@ -998,7 +993,10 @@ impl Generator {
                         last.push_str(&close);
                     }
                 }
-                Step::Sql(sql) => sqls.push(format!("{}{sql}", std::mem::take(&mut open_parens))),
+                Step::Sql(sql) => {
+                    let sql = self.indent(&sql, depth, Some(0), false, false);
+                    sqls.push(format!("{}{sql}", std::mem::take(&mut open_parens)));
+                }
                 Step::Node(node) if self.ast.is(node, Kind::SetOperation) => {
                     if let Some(right) = self.ast.child(node, "expression") {
                         stack.push(Step::Node(right));

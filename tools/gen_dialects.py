@@ -297,7 +297,20 @@ def key_type(keys):
 
 # `OPTIONS_TYPE` allows a bare string where a sequence of one is meant, and `BRACKET_OFFSETS`
 # mixes `int` with `bool`; both are read the same way by sqlglot.
+# Sets sqlglot iterates where the order shows in the tree. The recordings were made with
+# PYTHONHASHSEED=0, under which these are iterated in this order.
+SET_ORDER = {
+    "SET_OP_MODIFIERS": [
+        "sort", "distribute", "for_", "options", "offset", "cluster", "order", "limit",
+        "settings", "format",
+    ],
+}
+
+
 def normalized(attr, value):
+    if attr in SET_ORDER and isinstance(value, set):
+        assert value <= set(SET_ORDER[attr]), value
+        return [item for item in SET_ORDER[attr] if item in value]
     if attr == "NORMALIZE_FUNCTIONS":
         # `False` turns normalisation off, like `None` would
         return None if value is False else "upper" if value is True else value

@@ -4,6 +4,7 @@
 #[rustfmt::skip]
 mod data;
 
+use crate::generator::{Generator, GeneratorOptions};
 use std::borrow::Borrow;
 use std::sync::OnceLock;
 
@@ -262,6 +263,16 @@ impl Dialect {
         Parser::new(self.clone(), options)?.parse(self.tokenize(sql)?, sql)
     }
 
+    // py: dialects/dialect.py::Dialect.parse_into
+    pub fn parse_into(
+        &self,
+        kind: Kind,
+        sql: &str,
+        options: ParserOptions,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        Parser::new(self.clone(), options)?.parse_into(kind, self.tokenize(sql)?, sql)
+    }
+
     /// `sqlglot.parse_one`: several statements become a `Block`.
     // py: __init__.py::parse_one
     pub fn parse_one(&self, sql: &str, options: ParserOptions) -> Result<(Ast, NodeId), Error> {
@@ -282,6 +293,19 @@ impl Dialect {
             }
         };
         Ok((ast, root))
+    }
+
+    // py: dialects/dialect.py::Dialect.generate
+    pub fn generate(
+        &self,
+        ast: &mut Ast,
+        root: NodeId,
+        options: GeneratorOptions,
+    ) -> Result<String, Error> {
+        let mut generator = Generator::new(self.clone(), options, std::mem::take(ast))?;
+        let sql = generator.generate(root);
+        *ast = generator.ast;
+        sql
     }
 
     // py: dialects/dialect.py::Dialect.case_sensitive

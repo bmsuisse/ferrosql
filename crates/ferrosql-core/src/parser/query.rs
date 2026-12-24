@@ -38,7 +38,7 @@ pub struct TableArgs {
 }
 
 /// `Join.QUALIFIERS`.
-const JOIN_QUALIFIERS: [&str; 4] = ["on", "using", "kind", "method"];
+const JOIN_QUALIFIERS: [&str; 6] = ["on", "using", "side", "kind", "method", "nearest"];
 
 impl Parser {
     // py: parser.py::Parser._parse_query_modifiers
