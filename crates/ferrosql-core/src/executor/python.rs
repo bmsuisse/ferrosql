@@ -1052,9 +1052,7 @@ impl<'a> PythonExecutor<'a> {
             Kind::Null => Code::Const(Value::None),
             Kind::Star => Code::Const(Value::Int(1)),
             Kind::Literal => self.literal(id),
-            Kind::Identifier => match self.ast.get(id, "quoted") {
-                _ => Code::Const(Value::from(self.ast.name(id))),
-            },
+            Kind::Identifier => Code::Const(Value::from(self.ast.name(id))),
             Kind::Var => Code::Name(self.ast.name(id).to_owned()),
             Kind::Neg => Code::Neg(Box::new(self.compile_key(id, "this")?)),
             Kind::BitwiseNot => Code::Invert(Box::new(self.compile_key(id, "this")?)),

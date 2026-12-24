@@ -26,14 +26,8 @@ use crate::ast::{Ast, DType, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::generator::GeneratorOptions;
-use crate::optimizer::annotate_types::annotate_types;
-use crate::optimizer::canonicalize::canonicalize;
-use crate::optimizer::normalize::{MAX_DISTANCE, normalize};
-use crate::optimizer::optimize_joins::optimize_joins;
-use crate::optimizer::qualify::{self, qualify};
-use crate::optimizer::qualify_columns::quote_identifiers;
 use crate::optimizer::schema::{Mapping, MappingSchema};
-use crate::optimizer::simplify::simplify;
+use crate::optimizer::{Options, optimize};
 use crate::parser::ParserOptions;
 use crate::planner::Plan;
 
@@ -119,37 +113,17 @@ pub fn execute_expression(
     }
 
     let copy = ast.copy(expression);
-    let optimized = optimize(ast, copy, &mut schema, &dialect)?;
+    let rules = Options {
+        leave_tables_isolated: true,
+        ..Options::default()
+    };
+    let optimized = optimize(ast, copy, &dialect, &mut schema, rules)?;
     let plan = Plan::new(ast, optimized)?;
     let mut executor = PythonExecutor::new(ast, tables);
     for (name, function) in options.functions {
         executor.set_function(name, function);
     }
     executor.execute(&plan).map_err(ExecuteError::Step)
-}
-
-/// `optimize(expression, schema, leave_tables_isolated=True, dialect=dialect)`, with the
-/// rules which are ported. `pushdown_projections`, `unnest_subqueries`, `pushdown_predicates`,
-/// `eliminate_subqueries`, `merge_subqueries`, `eliminate_joins` and `eliminate_ctes` are not.
-// py: optimizer/optimizer.py::optimize
-fn optimize(
-    ast: &mut Ast,
-    expression: NodeId,
-    schema: &mut MappingSchema,
-    dialect: &Dialect,
-) -> Result<NodeId, SqlglotError> {
-    let options = qualify::Options {
-        isolate_tables: true,
-        quote_identifiers: false,
-        ..qualify::Options::default()
-    };
-    let mut expression = qualify(ast, expression, dialect, schema, options)?;
-    expression = normalize(ast, expression, false, MAX_DISTANCE)?;
-    expression = optimize_joins(ast, expression)?;
-    expression = quote_identifiers(ast, expression, dialect, true);
-    expression = annotate_types(ast, expression, schema, true)?;
-    expression = canonicalize(ast, expression, dialect)?;
-    simplify(ast, expression, false, false, dialect)
 }
 
 /// The types of the first row of each table.

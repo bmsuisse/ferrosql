@@ -50,14 +50,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::DayOfYear => |g, id| renamed_date(g, id, "DAYOFYEAR"),
         Kind::WeekOfYear => |g, id| renamed_date(g, id, "WEEKOFYEAR"),
         Kind::DayOfWeek => |g, id| {
-            let to_sql: fn(&mut Generator, NodeId) -> Sql = |g, id| {
-                if g.flag(id, "zero_based") {
-                    return Err(crate::not_ported("generator.py::Generator.dayofweek_sql"));
-                }
-                let args = [value(g, id, "this")];
-                g.func("DAYOFWEEK", &args)
-            };
-            helpers::remove_ts_or_ds_to_date(g, id, Some(to_sql), &["this"])
+            helpers::remove_ts_or_ds_to_date(g, id, Some(Generator::dayofweek_sql), &["this"])
         },
         Kind::GroupConcat => |g, id| {
             let this = g.sql_key(id, "this")?;

@@ -6,6 +6,7 @@ use super::{Parser, Res};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Entry, ParserClass};
 use crate::expressions::Name;
+use crate::parsers::bigquery::base_sql;
 use crate::parsers::{Key, Table};
 use crate::tokens::{Token, TokenType};
 
@@ -2269,13 +2270,14 @@ impl Parser {
         let user = self.parse_id_var_default()?;
         self.match_(TokenType::PARAMETER);
         let host = match self.parse_id_var_default()? {
-            Some(host) => Some(self.ast.name(host).to_owned()),
+            Some(host) => Some(base_sql(self, host)?),
             None => self.match_(TokenType::MOD).then(|| self.prev_text()),
         };
         let (Some(user), Some(host)) = (user, host) else {
             return Ok(None);
         };
-        let user = self.ast.name(user);
+        // an f-string prints both identifiers as base SQL, quotes included
+        let user = base_sql(self, user)?;
         let this = format!("{user}@{host}");
         Ok(Some(
             self.ast
@@ -2437,16 +2439,18 @@ impl Parser {
         let expressions = self.parse_csv(action)?;
         let where_ = self.parse_where(false)?;
         let group = self.parse_group()?;
-        if group.is_some() && self.match_(TokenType::SET) {
-            return Err(crate::not_ported("parser.py::Parser._parse_set_item"));
-        }
+        let aggregates = if group.is_some() && self.match_(TokenType::SET) {
+            self.parse_csv(|p| p.parse_set_item())?.into()
+        } else {
+            Value::None
+        };
         self.expression(
             Kind::MergeTreeTTL,
             [
                 ("expressions", expressions.into()),
                 ("where", where_.into()),
                 ("group", group.into()),
-                ("aggregates", Value::None),
+                ("aggregates", aggregates),
             ],
         )
     }

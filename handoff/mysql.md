@@ -27,18 +27,22 @@ Each function carries its `// py:` comment.
 - Base methods added: `SET`/`SetItem` parsing and generation, `REFRESH`, build/refresh-trigger/rollup/
   key properties, dynamic range partitions. `table_sql_sep` and `columndef_sql_sep` take Python's `sep`.
 
+## Third pass
+
+| sqlglot | Rule | Example | Pitfall |
+|---|---|---|---|
+| `parsers/starrocks.py::StarRocksParser._parse_pivot` | columns are `value_agg`; unaliased multiple aggregates give none | `PIVOT (SUM(a) AS s FOR k IN ('x'))` | names come from `node.sql(dialect, comments=False)`. |
+| `parsers/doris.py::DorisParser._parse_alter_table_modify` | raw comment text kept in `meta["doris_modify_comment"]` | `MODIFY COMMENT 'a\'b'` | used only while the literal is unchanged. |
+| `expressions/core.py::Expr.error_messages` | missing keys come in CPython set order (`PYTHONHASHSEED=0`) | `DATE_ADD()` reports `expression` | checked equal for all 1091 classes. |
+| `generators/hive.py::HiveGenerator.datesub_sql` | calls `self.dateadd_sql` | Spark `TIMESTAMPADD(HOUR, -n, ts)` | use `class_method_sql(Kind::DateAdd)`. |
+| `generator.py::Generator.expressions` | `prefix` goes before every item | `WITH SYNC MODE WITH 5 BUCKETS` | |
+
 ## Open
 
-- `StarRocksParser._parse_pivot`: column names need `node.sql(dialect)` from inside the parser.
-- `SingleStoreParser._parse_vector_expressions`, `SingleStoreGenerator` `CastToStrType` and `Describe`.
-- `DorisParser._parse_alter_table_modify` with a comment (needs the raw literal text in node meta).
-- `DorisGenerator` comment statements (`comment_sql`, `_comment_value_sql`) and `schemacommentproperty_sql`.
-- Partition values given as tuples in Doris; `dayofweek_sql` with `zero_based`.
-- `match_against`, `ordered_sql` NULL ordering simulation and `DescribeStmt` belong to the base.
+- `TYPE_LITERAL_PARSERS` (`TIMESTAMP '..'`) and `match_sql`: `port/small3` has them.
+- `ExasolGenerator.show_sql` (`SHOW ..` to Exasol).
+- Cases that record warnings or logs do not pass: the port has no logging.
 
 ## Known differences (not in the MySQL files)
 
-- `DATE_ADD()` and `DATE_SUB()` report `'this'` missing; sqlglot reports `'expression'`.
-- `CREATE DEFINER=`a`@`%``: base `parse_definer` drops the quoting sqlglot keeps (`"a"@"%"`).
-- `DATE_SUB(.., INTERVAL .. HOUR)` to Spark does not become `TIMESTAMPADD` (Spark generator).
-- A `ClickHouse`/`BigQuery`/`Presto` side of a transpile pair is often still unported.
+- A `ClickHouse`/`BigQuery` side of a transpile pair may still be unported.

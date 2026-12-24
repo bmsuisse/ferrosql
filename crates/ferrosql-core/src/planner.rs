@@ -333,7 +333,7 @@ impl Planner<'_> {
         };
 
         if !matches!(self.ast.get(expression, "joins"), Value::None) {
-            let join = self.from_joins(expression, &ctes)?;
+            let join = self.join_step(expression, &ctes)?;
             let name = self.steps[step].name.clone();
             self.steps[join].name = name.clone();
             if let StepKind::Join { source_name, .. } = &mut self.steps[join].kind {
@@ -698,7 +698,7 @@ impl Planner<'_> {
     }
 
     // py: planner.py::Join.from_joins
-    fn from_joins(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
+    fn join_step(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let mut joined: Vec<(String, JoinStep)> = Vec::new();
         let mut dependencies = Vec::new();
         for join in nodes(self.ast, expression, "joins") {

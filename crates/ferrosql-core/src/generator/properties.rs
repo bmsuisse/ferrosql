@@ -413,6 +413,16 @@ impl Generator {
         Ok(format!("{} {this}", name.unwrap_or("None")))
     }
 
+    // py: generator.py::Generator.uuidproperty_sql
+    pub fn uuidproperty_sql(&mut self, id: NodeId) -> Sql {
+        Ok(format!("UUID {}", self.sql_key(id, "this")?))
+    }
+
+    // py: generator.py::Generator.oncluster_sql
+    pub fn oncluster_sql(&mut self, _id: NodeId) -> Sql {
+        Ok(String::new())
+    }
+
     // py: generator.py::Generator.likeproperty_sql
     pub fn likeproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("likeproperty_sql");
