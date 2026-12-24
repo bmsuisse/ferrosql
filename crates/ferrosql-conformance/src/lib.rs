@@ -196,6 +196,7 @@ pub fn run(case: &Case) -> Outcome {
     match case.op.as_str() {
         "tokenize" => return ops::tokens::run(case),
         "check_file" | "annotate_types" => return ops::optimizer::run(case),
+        "serde" => return ops::serde::run(case),
         "jsonpath" | "diff" | "lineage" | "schema" => return ops::analysis::run(case),
         _ => {}
     }

@@ -28,6 +28,7 @@ impl Ast {
             comments: Vec::new(),
             dtype: None,
             meta: Meta::default(),
+            empty_meta: false,
             hash: Cell::new(None),
         });
         id
@@ -422,6 +423,7 @@ impl Ast {
                 value.each_node_mut(&mut |id| *id = self.copy_later(*id, &mut stack));
             }
             self[copy].meta = meta;
+            self[copy].empty_meta = self[node].empty_meta;
             let hash = self[node].hash.get();
             self[copy].hash.set(hash);
 
