@@ -251,9 +251,11 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     } else if !all && (repeated.is_some() || no_match) {
         let missing = group.is_some_and(|group| int_of(&g.ast, group) != Some(0));
         if g.flag(id, "empty_if_group_missing") && missing {
-            return Err(not_ported(
-                "generators/duckdb.py::_regexp_extract_sql empty_if_group_missing",
-            ));
+            let x = g.ast.column(crate::expressions::Name::Str("x"), [None, None, None], &[], None, false)?;
+            let empty = g.ast.string("");
+            let args = [("this", x.into()), ("expressions", vec![empty].into())];
+            let body = g.ast.create(Kind::Coalesce, args);
+            result = super::extra::transform_of(&mut g.ast, result, body, "x")?;
         }
         let index = match repeated {
             Some(occurrence) => occurrence,
@@ -349,7 +351,8 @@ fn bytelength(g: &mut Generator, id: NodeId) -> Sql {
 fn bitwise_not(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&g.ast, id, "this")?;
     if is_binary(&g.ast, this) {
-        return Err(not_ported("generators/duckdb.py::bitwisenot_sql of a blob"));
+        let binary = g.ast.data_type(crate::ast::DType::BINARY);
+        g.ast[id].dtype = Some(binary);
     }
     let mut bits = cast_to_bit(&mut g.ast, this)?;
     if g.ast.is(this, Kind::Neg) {
@@ -880,6 +883,6 @@ fn more(kind: Kind) -> Option<SqlFn> {
         Kind::Base64Encode => scalar::base64_encode,
         Kind::BitmapBucketNumber => scalar::bitmap_bucket_number,
         Kind::BitmapBitPosition => scalar::bitmap_bit_position,
-        _ => return super::more::method(kind),
+        _ => return super::extra::method(kind).or_else(|| super::more::method(kind)),
     })
 }

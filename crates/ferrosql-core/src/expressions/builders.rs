@@ -2,7 +2,8 @@
 
 use super::{Convert, ExprError, Name, invalid};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
-use crate::dialects::is_safe_identifier;
+use crate::dialects::{Dialect, is_safe_identifier};
+use crate::optimizer::normalize_identifiers::normalize_identifiers;
 
 /// A generator's `TYPE_MAPPING`, which decides whether [`Ast::cast`] would repeat a cast.
 pub type TypeMapping<'a> = &'a [(DType, &'a str)];
@@ -561,5 +562,146 @@ impl Ast {
             expression = self.unnest(this);
         }
         expression
+    }
+}
+
+impl Ast {
+    /// The names of a table, case normalized and without quotes.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::Kind;
+    /// use ferrosql_core::dialects::Dialect;
+    /// use ferrosql_core::parser::ParserOptions;
+    ///
+    /// let dialect = Dialect::get_or_raise("bigquery").unwrap();
+    /// let options = ParserOptions::default();
+    /// let (mut ast, roots) = dialect.parse_into(Kind::Table, "`A-B`.c", options).unwrap();
+    /// let table = roots[0].unwrap();
+    /// assert_eq!(ast.normalize_table_name(table, &dialect, true).unwrap(), "A-B.c");
+    /// ```
+    ///
+    /// # Errors
+    /// A node without parts.
+    // py: expressions/builders.py::normalize_table_name
+    pub fn normalize_table_name(
+        &mut self,
+        table: NodeId,
+        dialect: &Dialect,
+        copy: bool,
+    ) -> Result<String, ExprError> {
+        let table = self.maybe_copy(table, copy);
+        normalize_identifiers(self, table, dialect, false);
+        let parts = self.parts(table)?;
+        let names: Vec<_> = parts.iter().map(|&part| self.name(part)).collect();
+        Ok(names.join("."))
+    }
+
+    /// Swaps the tables named in `mapping` (normalized names) for copies of the tables given.
+    ///
+    /// # Errors
+    /// A table without parts.
+    // py: expressions/builders.py::replace_tables
+    pub fn replace_tables(
+        &mut self,
+        expression: NodeId,
+        mapping: &[(String, NodeId)],
+        dialect: &Dialect,
+        copy: bool,
+    ) -> Result<Value, ExprError> {
+        let root = self.maybe_copy(expression, copy);
+        let mut failed = None;
+        let found = self.transform(root, |ast, node| {
+            if !ast.is(node, Kind::Table) || ast[node].meta.get("replace") == &Value::Bool(false) {
+                return node.into();
+            }
+            let call = ast.child(node, "this");
+            if call.is_some_and(|c| ast.is(c, Kind::Func) && !ast.is(c, Kind::Anonymous)) {
+                return node.into();
+            }
+            let original = match ast.normalize_table_name(node, dialect, true) {
+                Ok(original) => original,
+                Err(error) => {
+                    failed = Some(error);
+                    return node.into();
+                }
+            };
+            let Some(&(_, new)) = mapping.iter().rev().find(|(name, _)| *name == original) else {
+                return node.into();
+            };
+            let table = ast.copy(new);
+            let rest: Vec<_> = ast[node]
+                .args
+                .entries()
+                .iter()
+                .filter(|(key, _)| !["this", "db", "catalog"].contains(key))
+                .map(|(key, value)| (*key, value.clone()))
+                .collect();
+            for (key, value) in rest {
+                ast.set(table, key, value);
+            }
+            if let Some(call) = call.filter(|&call| ast.is(call, Kind::Anonymous)) {
+                let name = ast.get(table, "this").clone();
+                ast.set(call, "this", name);
+                ast.set(table, "this", call);
+            }
+            ast.add_comments(table, &[original], false);
+            table.into()
+        });
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(found),
+        }
+    }
+
+    /// Puts each query of `sources` (by normalized name) in place of the tables that name it,
+    /// and so on into the queries put there.
+    ///
+    /// # Errors
+    /// A table without parts, or a source that is no query.
+    // py: expressions/builders.py::expand
+    pub fn expand(
+        &mut self,
+        expression: NodeId,
+        sources: &[(String, NodeId)],
+        dialect: &Dialect,
+        copy: bool,
+    ) -> Result<Value, ExprError> {
+        let root = self.maybe_copy(expression, copy);
+        let mut failed = None;
+        let found = self.transform(root, |ast, node| {
+            if !ast.is(node, Kind::Table) {
+                return node.into();
+            }
+            match ast.expand_table(node, sources, dialect) {
+                Ok(found) => found,
+                Err(error) => {
+                    failed = Some(error);
+                    node.into()
+                }
+            }
+        });
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(found),
+        }
+    }
+
+    fn expand_table(
+        &mut self,
+        node: NodeId,
+        sources: &[(String, NodeId)],
+        dialect: &Dialect,
+    ) -> Result<Value, ExprError> {
+        let name = self.normalize_table_name(node, dialect, true)?;
+        let Some(&(_, source)) = sources.iter().rev().find(|(key, _)| *key == name) else {
+            return Ok(node.into());
+        };
+        let alias = match self.alias(node) {
+            "" => name.clone(),
+            alias => alias.to_owned(),
+        };
+        let subquery = self.subquery(source, Some(Name::Str(&alias)), true)?;
+        self[subquery].comments = vec![format!("source: {name}")];
+        self.expand(subquery, sources, dialect, false)
     }
 }

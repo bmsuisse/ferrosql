@@ -523,7 +523,11 @@ impl Generator {
             };
             let negate = self.ast.get(id, "negate").clone();
             let pattern = self.ast.copy(pattern);
-            let args = [("this", this), ("expression", pattern.into()), ("negate", negate)];
+            let args = [
+                ("this", this),
+                ("expression", pattern.into()),
+                ("negate", negate),
+            ];
             let mut like = self.ast.create(kind, args);
             if let Some(escape) = escape.and_then(|e| self.ast.child(e, "expression")) {
                 let escape = self.ast.copy(escape);

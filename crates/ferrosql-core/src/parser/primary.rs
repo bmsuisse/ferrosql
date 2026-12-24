@@ -534,7 +534,7 @@ impl Parser {
             let mut comments = self.prev_comments.clone();
 
             let upper = token.text.to_uppercase();
-            // `_parse_connect_with_prior` adds `PRIOR` to the table while it runs.
+            // `_parse_connect_with_prior` adds `PRIOR` to `NO_PAREN_FUNCTION_PARSERS`
             if parts.is_empty()
                 && (self.prior_is_function && upper == "PRIOR"
                     || self

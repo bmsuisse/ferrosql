@@ -8,10 +8,13 @@ use crate::{not_ported, transforms};
 
 mod arrays;
 mod build;
+mod extra;
 mod methods;
 mod more;
 mod scalar;
+pub(crate) use scalar::WS_CONTROL_CHARS;
 mod temporal;
+mod templates;
 mod transform;
 
 pub const PORT: GeneratorPort = GeneratorPort {

@@ -190,7 +190,6 @@ fn expression(kind: Kind) -> Option<ParseFn> {
             p.parse_column_def(column, true)
         },
         Kind::Condition => |p| p.parse_disjunction(),
-        Kind::Whens => |p| p.parse_when_matched().map(Some),
         Kind::DataType => |p| p.parse_types(false, true, false, false),
         Kind::Expr => |p| p.parse_expression(),
         Kind::From => |p| p.parse_from(true, false, false),
@@ -205,6 +204,10 @@ fn expression(kind: Kind) -> Option<ParseFn> {
         Kind::Offset => |p| p.parse_offset(None),
         Kind::Order => |p| p.parse_order(None, false, true),
         Kind::Ordered => |p| p.parse_ordered_with_all(),
+        Kind::GrantPrincipal => |p| p.parse_grant_principal(),
+        Kind::GrantPrivilege => |p| p.parse_grant_privilege(),
+        Kind::Properties => |p| p.parse_properties(false),
+        Kind::Whens => |p| p.parse_when_matched().map(Some),
         Kind::Qualify => |p| p.parse_qualify(),
         Kind::Select => |p| p.parse_select(SelectArgs::default()),
         Kind::Table => |p| p.parse_table_parts_default(),
@@ -240,11 +243,17 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
         // py: parser.py::Parser._parse_introducer
         TokenType::INTRODUCER => |p, token| {
             let Some(literal) = p.parse_primary()? else {
-                let args = [("this", token.text.as_str().into()), ("quoted", Value::None)];
+                let args = [
+                    ("this", token.text.as_str().into()),
+                    ("quoted", Value::None),
+                ];
                 let node = p.ast.create(Kind::Identifier, args);
                 return p.finish_at(node, token, Vec::new()).map(Some);
             };
-            let args = [("this", token.text.as_str().into()), ("expression", literal.into())];
+            let args = [
+                ("this", token.text.as_str().into()),
+                ("expression", literal.into()),
+            ];
             let node = p.ast.create(Kind::Introducer, args);
             p.finish_at(node, token, Vec::new()).map(Some)
         },

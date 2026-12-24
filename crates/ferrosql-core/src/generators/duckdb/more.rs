@@ -3,6 +3,7 @@
 use super::build::*;
 use super::transform::{arrow_json_extract, call, is_binary};
 use super::*;
+use crate::ast::Ast;
 use crate::expressions::Convert;
 
 const TEXT_TO_DATE_SLASH: &str = "%m/%d/%Y";
@@ -231,7 +232,7 @@ fn str_position(g: &mut Generator, id: NodeId) -> Sql {
         position = Some(if_(&mut g.ast, condition, one, copy));
     }
     if is_binary(&g.ast, this) {
-        return Err(not_ported("generators/duckdb.py::strposition_sql of a blob"));
+        return binary_position(g, id, this, position);
     }
     let mut node = id;
     if clamp && let Some(position) = position {
@@ -360,7 +361,6 @@ fn map_pick(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/duckdb.py::_seq_sql
-// py: generators/duckdb.py::_build_seq_expression
 fn sequence(g: &mut Generator, id: NodeId, byte_width: u32) -> Sql {
     let restricted = [Kind::Where, Kind::Having, Kind::Order, Kind::Select];
     let ancestor = g.ast.ancestors(id).find(|&node| {
@@ -375,19 +375,25 @@ fn sequence(g: &mut Generator, id: NodeId, byte_width: u32) -> Sql {
             g.unsupported("SEQ in restricted context is not supported - use CTE or subquery")?;
         }
     }
-    let bits = byte_width * 8;
-    let max = g.ast.number(&(1_u128 << bits).to_string());
-    let half = g.ast.number(&(1_u128 << (bits - 1)).to_string());
     let base = template(&mut g.ast, "(ROW_NUMBER() OVER (ORDER BY 1) - 1)", &[])?;
-    let text = match g.ast.name(id) == "1" {
+    let signed = g.ast.name(id) == "1";
+    let node = seq_expression(&mut g.ast, base, byte_width, signed)?;
+    g.sql(node)
+}
+
+// py: generators/duckdb.py::_build_seq_expression
+pub(super) fn seq_expression(ast: &mut Ast, base: NodeId, byte_width: u32, signed: bool) -> Res {
+    let bits = byte_width * 8;
+    let max = ast.number(&(1_u128 << bits).to_string());
+    let half = ast.number(&(1_u128 << (bits - 1)).to_string());
+    let text = match signed {
         true => {
             "(CASE WHEN :base % :max_val >= :half THEN :base % :max_val - :max_val \
              ELSE :base % :max_val END)"
         }
         false => ":base % :max_val",
     };
-    let args = [("base", base), ("max_val", max), ("half", half)];
-    sql_of(g, text, &args)
+    template(ast, text, &[("base", base), ("max_val", max), ("half", half)])
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.generator_sql
@@ -604,4 +610,63 @@ fn map_cat(g: &mut Generator, id: NodeId) -> Sql {
          __x -> __x.value IS NOT NULL)) END",
         &[("map1", first), ("map2", second)],
     )
+}
+
+/// The BLOB branch of `strposition_sql`: DuckDB's `STRPOS` takes no BLOB.
+fn binary_position(g: &mut Generator, id: NodeId, this: NodeId, position: Option<NodeId>) -> Sql {
+    let substr = required(&g.ast, id, "substr")?;
+    let mut haystack = node1(&mut g.ast, Kind::Hex, this);
+    let mut offset = num(&mut g.ast, 0);
+    if let Some(position) = position {
+        // The arithmetic is bounded too: DuckDB may fold unreachable CASE branches
+        let length = node1(&mut g.ast, Kind::ByteLength, this);
+        let zero = num(&mut g.ast, 0);
+        let args = [("this", length.into()), ("expressions", vec![zero].into())];
+        let length = g.ast.create(Kind::Coalesce, args);
+        let limit = op_n(&mut g.ast, length, Kind::Add, 1);
+        let args = [
+            ("this", position.into()),
+            ("expressions", vec![limit].into()),
+            ("ignore_nulls", true.into()),
+        ];
+        let least = g.ast.create(Kind::Least, args);
+        offset = op_n(&mut g.ast, least, Kind::Sub, 1);
+        let start = op_n(&mut g.ast, offset, Kind::Mul, 2);
+        let start = op_n(&mut g.ast, start, Kind::Add, 1);
+        let args = [("this", haystack.into()), ("start", start.into())];
+        haystack = g.ast.create(Kind::Substring, args);
+    }
+    // Whole bytes are matched, a two-character sentinel counting as the first byte
+    let sentinel = g.ast.string("xx");
+    let padded = node2(&mut g.ast, Kind::DPipe, sentinel, haystack);
+    let start = g.ast.string("^(xx(?:..)*?)");
+    let hex = node1(&mut g.ast, Kind::Hex, substr);
+    let pattern = node2(&mut g.ast, Kind::DPipe, start, hex);
+    let group = num(&mut g.ast, 1);
+    let args = [
+        ("this", padded.into()),
+        ("expression", pattern.into()),
+        ("group", group.into()),
+    ];
+    let prefix = g.ast.create(Kind::RegexpExtract, args);
+    let length = node1(&mut g.ast, Kind::Length, prefix);
+    let half = op_n(&mut g.ast, length, Kind::IntDiv, 2);
+    let mut result = g.ast.paren(half, false);
+    if let Some(position) = position {
+        let no_this = is_null(&mut g.ast, this);
+        let no_substr = is_null(&mut g.ast, substr);
+        let no_position = is_null(&mut g.ast, position);
+        let unknown = g.ast.or_(&[no_this, no_substr, no_position], true, true)?;
+        let null_result = null(&mut g.ast);
+        let length = node1(&mut g.ast, Kind::ByteLength, this);
+        let past = template(&mut g.ast, "GREATEST(:length, 1)", &[("length", length)])?;
+        let past = op(&mut g.ast, position, Kind::GT, past);
+        let zero = num(&mut g.ast, 0);
+        let found = template(&mut g.ast, "NULLIF(:x, 0)", &[("x", result)])?;
+        let shifted = op(&mut g.ast, found, Kind::Add, offset);
+        let fallback = template(&mut g.ast, "COALESCE(:x, 0)", &[("x", shifted)])?;
+        let branches = [(unknown, null_result), (past, zero)];
+        result = case(&mut g.ast, None, &branches, Some(fallback));
+    }
+    g.sql(result)
 }

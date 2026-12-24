@@ -405,6 +405,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::XMLKeyValueOption => xml_key_value_option,
         Kind::Block => block,
         Kind::Detach => detach,
+        Kind::Attach => attach,
+        Kind::AttachOption => attach_option,
         Kind::ParameterizedAgg | Kind::CombinedParameterizedAgg => parameterized_agg,
         Kind::AnonymousAggFunc | Kind::CombinedAggFunc => anonymous_agg,
         Kind::AlterModifySqlSecurity => alter_modify_sql_security,
@@ -462,6 +464,30 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
         true => format!("BEGIN {expressions}"),
         false => expressions,
     })
+}
+
+// py: generator.py::Generator.attach_sql
+fn attach(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let exists = match generator.flag(id, "exists") {
+        true => " IF NOT EXISTS",
+        false => "",
+    };
+    let mut options = generator.expressions(id, Expressions::flat("expressions"))?;
+    if !options.is_empty() {
+        options = format!(" ({options})");
+    }
+    Ok(format!("ATTACH{exists} {this}{options}"))
+}
+
+// py: generator.py::Generator.attachoption_sql
+fn attach_option(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let mut value = generator.sql_key(id, "expression")?;
+    if !value.is_empty() {
+        value.insert(0, ' ');
+    }
+    Ok(format!("{this}{value}"))
 }
 
 // py: generator.py::Generator.detach_sql
