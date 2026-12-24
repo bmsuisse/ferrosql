@@ -1,7 +1,8 @@
 //! Op: diff. Loads the two recorded dumps, runs the port and compares the `repr` of every edit.
 
 use ferrosql_core::ast::{Ast, NodeId, Value as Arg};
-use ferrosql_core::diff::{DiffOptions, Edit, diff};
+use ferrosql_core::diff::{DiffError, DiffOptions, Edit, diff};
+use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::serde::{self, SerdeError};
 use serde_json::{Value, json};
 
@@ -13,7 +14,12 @@ pub fn run(case: &Case) -> Outcome {
     }
     match replay(case) {
         Ok(got) => super::compare(&got, &case.expect),
-        Err(error) => Outcome::Fail(format!("error: {error}")),
+        Err(error) => match error.downcast_ref() {
+            Some(DiffError::Sql(SqlglotError::NotPorted(place))) => {
+                Outcome::NotPorted(place.clone())
+            }
+            _ => Outcome::Fail(format!("error: {error}")),
+        },
     }
 }
 
