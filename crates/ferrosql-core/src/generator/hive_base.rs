@@ -85,7 +85,7 @@ impl Generator {
     // py: generator.py::Generator.arrayinsert_sql
     pub fn arrayinsert_sql(&mut self, id: NodeId, index_offset: i64) -> Sql {
         self.reach("arrayinsert_sql");
-        let this = self.required(self.ast.child(id, "this"))?;
+        let this = self.ast.child(id, "this");
         let mut position = self.required(self.ast.child(id, "position"))?;
         let own = match self.ast.get(id, "offset") {
             Value::Int(value) => *value,
@@ -107,8 +107,8 @@ impl Generator {
                 }
                 // 1-based -1 appends, which a 0-based position can only express as the size
                 Some(-1) if offset < 0 => {
-                    let copy = self.ast.copy(this);
-                    position = self.ast.create(Kind::ArraySize, [("this", copy.into())]);
+                    let copy = this.map(|this| self.ast.copy(this)).into();
+                    position = self.ast.create(Kind::ArraySize, [("this", copy)]);
                 }
                 // Negative positions count from the end, so they shift the other way
                 Some(value) => position = self.ast.number(&(value - offset).to_string()),

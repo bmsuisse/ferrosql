@@ -22,6 +22,8 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::RegexpInstr => regexp_instr,
         Kind::ArraysZip => arrays_zip,
         Kind::Strtok => strtok,
+        Kind::Stuff => stuff,
+        Kind::StrtokToArray => strtok_to_array,
         Kind::OnConflict => on_conflict,
         Kind::TableFromRows => table_from_rows,
         Kind::BitmapConstructAgg => |g, id| wrapped(g, id, BITMAP_CONSTRUCT_AGG_TEMPLATE),
@@ -78,14 +80,14 @@ fn first_item(ast: &mut Ast, value: NodeId, index: NodeId) -> NodeId {
 
 /// `({template})` with `:arg`/`:expr` replaced by `this`.
 fn wrapped(g: &mut Generator, id: NodeId, sql: &str) -> Sql {
-    let this = required(&g.ast, id, "this")?;
-    let node = template(&mut g.ast, sql, &[("arg", this), ("expr", this)])?;
+    let this = required(&mut g.ast, id, "this")?;
+    let node = fill(&mut g.ast, sql, &[("arg", this), ("expr", this)])?;
     Ok(format!("({})", g.sql(node)?))
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.pad_sql
 fn pad(g: &mut Generator, id: NodeId) -> Sql {
-    let mut value = required(&g.ast, id, "this")?;
+    let mut value = required(&mut g.ast, id, "this")?;
     let pattern = g.ast.child(id, "fill_pattern");
     let value_is_binary = is_binary(&g.ast, value);
     let pattern_is_binary = pattern.is_some_and(|pattern| is_binary(&g.ast, pattern));
@@ -102,7 +104,7 @@ fn pad(g: &mut Generator, id: NodeId) -> Sql {
             cast(&mut g.ast, pattern, DType::BINARY)?
         }
     };
-    let mut length = required(&g.ast, id, "expression")?;
+    let mut length = required(&mut g.ast, id, "expression")?;
     if !g.ast.is_type(length, &INTEGER_TYPES) {
         length = cast(&mut g.ast, length, DType::BIGINT)?;
     }
@@ -166,7 +168,7 @@ fn pad(g: &mut Generator, id: NodeId) -> Sql {
     let null = null(&mut g.ast);
     let joined = node2(&mut g.ast, Kind::DPipe, left, right);
     let branches = [(unknown, null), (fits, truncated)];
-    let result = case(&mut g.ast, None, &branches, Some(joined));
+    let result = case(&mut g.ast, None, &branches, Some(joined))?;
     let Some(fields) = bound else {
         return g.sql(result);
     };
@@ -178,7 +180,7 @@ fn pad(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.posexplode_sql
 fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let parent = g.ast[id].parent;
     let mut pos = g.ast.to_identifier(Name::Str("pos"), None, false)?;
     let mut col = g.ast.to_identifier(Name::Str("col"), None, false)?;
@@ -244,7 +246,7 @@ fn unicode_string(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.mapinsert_sql
 fn map_insert(g: &mut Generator, id: NodeId) -> Sql {
-    let map = required(&g.ast, id, "this")?;
+    let map = required(&mut g.ast, id, "this")?;
     let key = arg(&g.ast, id, "key");
     let mut value = g.ast.child(id, "value");
     if let Some(node) = value
@@ -262,7 +264,7 @@ fn map_insert(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.similarto_sql
 fn similar_to(g: &mut Generator, id: NodeId) -> Sql {
-    let pattern = required(&g.ast, id, "expression")?;
+    let pattern = required(&mut g.ast, id, "expression")?;
     let pattern = g.ast.unnest(pattern);
     let escaped = g.ast[id]
         .parent
@@ -274,7 +276,7 @@ fn similar_to(g: &mut Generator, id: NodeId) -> Sql {
             .name(pattern)
             .contains(|c| SIMILAR_TO_REGEX_CHARS.contains(c))
     {
-        let this = required(&g.ast, id, "this")?;
+        let this = required(&mut g.ast, id, "this")?;
         let like = op(&mut g.ast, this, Kind::Like, pattern);
         return g.sql(like);
     }
@@ -284,8 +286,8 @@ fn similar_to(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.regexpinstr_sql
 fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
-    let original = required(&g.ast, id, "this")?;
-    let expression = required(&g.ast, id, "expression")?;
+    let original = required(&mut g.ast, id, "this")?;
+    let expression = required(&mut g.ast, id, "expression")?;
     let mut this = original;
     let mut pattern = expression;
     let position = g.ast.child(id, "position");
@@ -357,7 +359,11 @@ fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
         parameters,
     ];
     let mut checks = Vec::new();
+    // `if arg` drops the `None`s
     for argument in arguments.into_iter().flatten() {
+        if is_missing(&g.ast, argument) {
+            continue;
+        }
         let copy = g.ast.copy(argument);
         checks.push(is_null(&mut g.ast, copy));
     }
@@ -370,7 +376,7 @@ fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
         (is_empty, num(&mut g.ast, 0)),
         (missing, num(&mut g.ast, 0)),
     ];
-    let result = case(&mut g.ast, None, &branches, Some(base));
+    let result = case(&mut g.ast, None, &branches, Some(base))?;
     g.sql(result)
 }
 
@@ -441,9 +447,78 @@ fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
     sql_of(g, ARRAYS_ZIP_TEMPLATE, &holes)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.stuff_sql
+fn stuff(g: &mut Generator, id: NodeId) -> Sql {
+    let mut base = required(&mut g.ast, id, "this")?;
+    let start = required(&mut g.ast, id, "start")?;
+    let length = required(&mut g.ast, id, "length")?;
+    let mut insertion = required(&mut g.ast, id, "expression")?;
+    let binary = is_binary(&g.ast, base);
+    // DuckDB's SUBSTRING takes no BLOB, so it cuts the hex string, two characters a byte
+    if binary {
+        base = node1(&mut g.ast, Kind::Hex, base);
+        insertion = node1(&mut g.ast, Kind::Hex, insertion);
+    }
+    let substring = |g: &mut Generator, from: NodeId, length: Option<NodeId>| {
+        let this = g.ast.copy(base);
+        let args = [
+            ("this", this.into()),
+            ("start", from.into()),
+            ("length", length.into()),
+        ];
+        g.ast.create(Kind::Substring, args)
+    };
+    let one = num(&mut g.ast, 1);
+    let copy = g.ast.copy(start);
+    let mut before = op_n(&mut g.ast, copy, Kind::Sub, 1);
+    if binary {
+        before = op_n(&mut g.ast, before, Kind::Mul, 2);
+    }
+    let left = substring(g, one, Some(before));
+    let mut after = op(&mut g.ast, start, Kind::Add, length);
+    if binary {
+        after = op_n(&mut g.ast, after, Kind::Sub, 1);
+        after = op_n(&mut g.ast, after, Kind::Mul, 2);
+        after = op_n(&mut g.ast, after, Kind::Add, 1);
+    }
+    let right = substring(g, after, None);
+    let joined = node2(&mut g.ast, Kind::DPipe, left, insertion);
+    let mut result = node2(&mut g.ast, Kind::DPipe, joined, right);
+    if binary {
+        result = node1(&mut g.ast, Kind::Unhex, result);
+    }
+    g.sql(result)
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.strtoktoarray_sql
+fn strtok_to_array(g: &mut Generator, id: NodeId) -> Sql {
+    let text = required(&mut g.ast, id, "this")?;
+    let delimiter = match g.ast.child(id, "expression") {
+        Some(delimiter) => delimiter,
+        None => g.ast.string(" "),
+    };
+    let pattern = g.ast.copy(delimiter);
+    let special = g.ast.string(r"([\[\]^.\-*+?(){}|$\\])");
+    let replacement = g.ast.string(r"\\\1");
+    let global = g.ast.string("g");
+    let args = [
+        ("this", pattern.into()),
+        ("expression", special.into()),
+        ("replacement", replacement.into()),
+        ("modifiers", global.into()),
+    ];
+    let escaped = g.ast.create(Kind::RegexpReplace, args);
+    let holes = [
+        ("string", text),
+        ("delimiter", delimiter),
+        ("escaped", escaped),
+    ];
+    sql_of(g, STRTOK_TO_ARRAY_TEMPLATE, &holes)
+}
+
 // py: generators/duckdb.py::DuckDBGenerator.strtok_sql
 fn strtok(g: &mut Generator, id: NodeId) -> Sql {
-    let text = required(&g.ast, id, "this")?;
+    let text = required(&mut g.ast, id, "this")?;
     let (Some(delimiter), Some(part)) = (
         g.ast.child(id, "delimiter"),
         g.ast.child(id, "part_index"),
@@ -466,7 +541,7 @@ fn strtok(g: &mut Generator, id: NodeId) -> Sql {
         &[("open", open), ("escaped", escaped), ("close", close)],
     )?;
     let empty = g.ast.string("");
-    let pattern = case(&mut g.ast, None, &[(no_delimiter, empty)], Some(class));
+    let pattern = case(&mut g.ast, None, &[(no_delimiter, empty)], Some(class))?;
 
     // STRTOK skips empty strings, so they are filtered out
     let split = template(
@@ -523,12 +598,12 @@ fn table_from_rows(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.minhash_sql
 fn minhash(g: &mut Generator, id: NodeId) -> Sql {
-    let k = required(&g.ast, id, "this")?;
+    let k = required(&mut g.ast, id, "this")?;
     let exprs = helpers::nodes(&g.ast, id, "expressions");
     match exprs[..] {
         [expression] if !g.ast.is(expression, Kind::Star) => {
             let holes = [("expr", expression), ("k", k)];
-            let node = template(&mut g.ast, MINHASH_TEMPLATE, &holes)?;
+            let node = fill(&mut g.ast, MINHASH_TEMPLATE, &holes)?;
             Ok(format!("({})", g.sql(node)?))
         }
         _ => {

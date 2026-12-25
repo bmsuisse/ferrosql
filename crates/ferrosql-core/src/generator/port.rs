@@ -1,9 +1,8 @@
 //! The method and `TRANSFORMS` tables of `generator.py::Generator` itself.
 
 use super::{Expressions, Generator, Sql, SqlFn};
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, Kind, NodeId};
 use crate::generators::GeneratorPort;
-use crate::not_ported;
 
 pub const PORT: GeneratorPort = GeneratorPort {
     method,
@@ -146,9 +145,7 @@ fn convert_to_charset(generator: &mut Generator, id: NodeId) -> Sql {
 }
 
 fn int64(generator: &mut Generator, id: NodeId) -> Sql {
-    let Some(this) = generator.ast.child(id, "this") else {
-        return Err(not_ported("generator.py::Generator.TRANSFORMS[Int64]"));
-    };
+    let this = generator.required(generator.ast.child(id, "this"))?;
     let cast = generator.cast_node(this, DType::BIGINT, false)?;
     generator.sql(cast)
 }
@@ -192,6 +189,10 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Aliases => Generator::aliases_sql,
         Kind::And | Kind::Or | Kind::Xor => Generator::connector_sql,
         Kind::Anonymous => Generator::anonymous_sql,
+        Kind::FunctionSpecification | Kind::ModelAttribute => Generator::unsupported_empty_sql,
+        Kind::Check => Generator::check_sql,
+        Kind::CharacterSet => Generator::characterset_sql,
+        Kind::PartitionByRangeProperty => Generator::partitionbyrangeproperty_sql,
         Kind::Any => Generator::any_sql,
         Kind::AtTimeZone => Generator::attimezone_sql,
         Kind::ArrayInsert
@@ -491,10 +492,11 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
 // py: generator.py::Generator.tag_sql
 fn tag(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.sql_key(id, "this")?;
-    let [prefix, postfix] = ["prefix", "postfix"].map(|key| match generator.ast.get(id, key) {
-        Value::None => "None".to_owned(),
-        _ => generator.ast.text(id, key).to_owned(),
-    });
+    let mut affix = |key: &str| match generator.ast.get(id, key).is_none() {
+        true => Ok("None".to_owned()),
+        false => generator.str_of(id, key),
+    };
+    let (prefix, postfix) = (affix("prefix")?, affix("postfix")?);
     Ok(format!("{prefix}{this}{postfix}"))
 }
 

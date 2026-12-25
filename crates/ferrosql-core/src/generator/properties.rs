@@ -491,7 +491,7 @@ impl Generator {
     pub fn journalproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("journalproperty_sql");
         let no = word(self.flag(id, "no"), "NO ");
-        let mut local = self.ast.text(id, "local").to_owned();
+        let mut local = self.str_of(id, "local")?;
         if !local.is_empty() {
             local.push(' ');
         }
@@ -548,7 +548,7 @@ impl Generator {
                 return Ok(format!("{name} DATABLOCKSIZE"));
             }
         }
-        let units = self.ast.text(id, "units").to_owned();
+        let units = self.str_of(id, "units")?;
         let space = word(!units.is_empty(), " ");
         let size = self.sql_key(id, "size")?;
         Ok(format!("DATABLOCKSIZE={size}{space}{units}"))
@@ -619,12 +619,12 @@ impl Generator {
     // py: generator.py::Generator.lockingproperty_sql
     pub fn lockingproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("lockingproperty_sql");
-        let text = |key: &str| match self.ast.text(id, key) {
-            "" => "None".to_owned(),
-            text => text.to_owned(),
+        let mut required = |key: &str| match self.ast.get(id, key).is_none() {
+            true => Ok("None".to_owned()),
+            false => self.str_of(id, key),
         };
-        let (kind, lock_type) = (text("kind"), text("lock_type"));
-        let mut for_or_in = self.ast.text(id, "for_or_in").to_owned();
+        let (kind, lock_type) = (required("kind")?, required("lock_type")?);
+        let mut for_or_in = self.str_of(id, "for_or_in")?;
         if !for_or_in.is_empty() {
             for_or_in.insert(0, ' ');
         }

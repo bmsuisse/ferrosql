@@ -85,7 +85,10 @@ impl Generator {
 
     // py: generator.py::Generator.usingproperty_sql
     pub fn usingproperty_sql(&mut self, id: NodeId) -> Sql {
-        let kind = self.ast.text(id, "kind").to_owned();
+        let kind = match self.ast.get(id, "kind").is_none() {
+            true => "None".to_owned(),
+            false => self.str_of(id, "kind")?,
+        };
         let this = self.sql_key(id, "this")?;
         Ok(format!("USING {kind} {this}"))
     }
@@ -194,7 +197,7 @@ impl Generator {
     pub fn comment_sql(&mut self, id: NodeId) -> Sql {
         self.reach("comment_sql");
         let this = self.sql_key(id, "this")?;
-        let kind = self.ast.text(id, "kind").to_owned();
+        let kind = self.str_of(id, "kind")?;
         let materialized = if self.flag(id, "materialized") {
             " MATERIALIZED"
         } else {
@@ -524,11 +527,22 @@ impl Generator {
         self.reach("cache_sql");
         let lazy = if self.flag(id, "lazy") { " LAZY" } else { "" };
         let table = self.sql_key(id, "this")?;
-        let options = match *self.ast.get(id, "options").items() {
-            [ref key, ref value, ..] => {
-                let (key, value) = (key.clone(), value.clone());
-                let key = self.sql_value(&key)?;
-                let value = self.sql_value(&value)?;
+        // Python indexes whatever `options` is, which on a node builds `options[0]`
+        let pair = match self.ast.child(id, "options") {
+            Some(node) => [0, 1]
+                .map(|index| {
+                    let this = self.ast.copy(node);
+                    let index = self.ast.number(&index.to_string());
+                    let args = [("this", this.into()), ("expressions", vec![index].into())];
+                    Value::Node(self.ast.create(Kind::Bracket, args))
+                })
+                .to_vec(),
+            None => self.ast.get(id, "options").items().to_vec(),
+        };
+        let options = match &pair[..] {
+            [key, value, ..] => {
+                let key = self.sql_value(key)?;
+                let value = self.sql_value(value)?;
                 format!(" OPTIONS({key} = {value})")
             }
             _ => String::new(),

@@ -1119,7 +1119,7 @@ impl Generator {
 
     // py: generator.py::Generator.fetch_sql
     pub fn fetch_sql(&mut self, id: NodeId) -> Sql {
-        let direction = spaced(self.ast.text(id, "direction").to_owned());
+        let direction = spaced(self.str_of(id, "direction")?);
         let count = spaced(self.sql_key(id, "count")?);
         let mut options = self.sql_key(id, "limit_options")?;
         if options.is_empty() {
@@ -1237,14 +1237,18 @@ impl Generator {
                     sqls.push(format!("{}{sql}", std::mem::take(&mut open_parens)));
                 }
                 Step::Node(node) if self.ast.is(node, Kind::SetOperation) => {
-                    if let Some(right) = self.ast.child(node, "expression") {
-                        stack.push(Step::Node(right));
-                    }
+                    // a missing operand is an empty string, joined like any other
+                    let operand = |child: Option<NodeId>| match child {
+                        Some(child) => Step::Node(child),
+                        None => Step::Sql(String::new()),
+                    };
+                    stack.push(operand(self.ast.child(node, "expression")));
                     let op = self.set_operation(node)?;
                     let comments = self.ast[node].comments.clone();
                     // py appends the operator as one more string of `sqls`
                     stack.push(Step::Sql(self.comment_with(op, None, &comments, true)));
                     let Some(mut left) = self.ast.child(node, "this") else {
+                        stack.push(Step::Sql(String::new()));
                         continue;
                     };
                     let parenthesized = self.flags.set_op_parenthesized_operands;
@@ -1343,18 +1347,16 @@ impl Generator {
             .iter()
             .find(|(op, _)| *op == kind)
             .and_then(|(_, distinct)| *distinct);
-        let distinct = match distinct {
+        // `distinct == default` holds for the default itself and for a boolean equal to it
+        let distinct_or_all = match distinct {
             Value::None => {
                 if default.is_none() {
                     self.unsupported(&format!("{name} requires DISTINCT or ALL to be specified"))?;
                 }
-                default
+                ""
             }
-            value => Some(value.truthy()),
-        };
-        let distinct_or_all = match distinct {
-            distinct if distinct == default => "",
-            Some(true) => " DISTINCT",
+            Value::Bool(value) if Some(value) == default => "",
+            value if value.truthy() => " DISTINCT",
             _ => " ALL",
         };
         let side_kind = csv(

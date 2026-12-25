@@ -23,12 +23,13 @@ fn format_value(g: &mut Generator, id: NodeId) -> Res<Value> {
 fn strptime_default_year(g: &mut Generator, id: NodeId) -> Res<[Value; 2]> {
     let mut value = arg(&g.ast, id, "this");
     let mut format = format_value(g, id)?;
-    if let Some(year) = g.ast.child(id, "default_year")
-        && let Some(this) = value.as_node()
-    {
+    if let Some(year) = g.ast.child(id, "default_year") {
         let prefix = format!("{} ", g.ast.name(year));
         let prefix = g.ast.string(&prefix);
-        value = node2(&mut g.ast, Kind::DPipe, prefix, this).into();
+        value = g
+            .ast
+            .create(Kind::DPipe, [("this", prefix.into()), ("expression", value)])
+            .into();
         let year = g.ast.string("%Y ");
         let format_node: Value = match format.as_str() {
             Some(sql) => {
@@ -67,6 +68,10 @@ pub(super) fn str_to_time(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.strtodate_sql
 pub(super) fn str_to_date(g: &mut Generator, id: NodeId) -> Sql {
+    // the cast parses the call, which a missing value leaves unparsable
+    if g.flag(id, "default_year") && g.ast.get(id, "this").is_none() {
+        return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
+    }
     let args = strptime_default_year(g, id)?;
     let name = match g.flag(id, "safe") {
         true => "TRY_STRPTIME",
@@ -90,7 +95,7 @@ pub(super) fn parse_time(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.tsordstotime_sql
 pub(super) fn ts_or_ds_to_time(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let format = format_value(g, id)?;
     let safe = g.flag(id, "safe");
     let kind = if safe { Kind::TryCast } else { Kind::Cast };
@@ -230,9 +235,9 @@ pub(super) fn timestamp_tz_from_parts(g: &mut Generator, id: NodeId) -> Sql {
 pub(super) fn time_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     let nano = g.ast.child(id, "nano");
     if g.flag(id, "overflow") {
-        let hour = required(&g.ast, id, "hour")?;
-        let minute = required(&g.ast, id, "min")?;
-        let mut sec = required(&g.ast, id, "sec")?;
+        let hour = required(&mut g.ast, id, "hour")?;
+        let minute = required(&mut g.ast, id, "min")?;
+        let mut sec = required(&mut g.ast, id, "sec")?;
         let within = |ast: &Ast, id, max| int_of(ast, id).is_some_and(|v| (0..=max).contains(&v));
         if nano.is_none()
             && within(&g.ast, hour, 23)
@@ -260,7 +265,7 @@ pub(super) fn time_from_parts(g: &mut Generator, id: NodeId) -> Sql {
         return g.sql(node);
     }
     if let Some(nano) = nano {
-        let sec = required(&g.ast, id, "sec")?;
+        let sec = required(&mut g.ast, id, "sec")?;
         let sec = add_fraction(g, sec, nano, "1000000000.0");
         g.ast.set(id, "sec", sec);
     }
@@ -269,9 +274,10 @@ pub(super) fn time_from_parts(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.timeslice_sql
 pub(super) fn time_slice(g: &mut Generator, id: NodeId) -> Sql {
-    let date = required(&g.ast, id, "this")?;
-    let length = required(&g.ast, id, "expression")?;
-    let mut unit = required(&g.ast, id, "unit")?;
+    let date = required(&mut g.ast, id, "this")?;
+    let length = required(&mut g.ast, id, "expression")?;
+    let mut unit = required(&mut g.ast, id, "unit")?;
+    given(&g.ast, [date])?;
     unit = helpers::map_date_part(&mut g.ast, unit, &g.dialect);
     let end = g.ast.text(id, "kind").eq_ignore_ascii_case("END");
     let interval = g
@@ -350,10 +356,13 @@ fn trunc_unit(g: &mut Generator, id: NodeId, week: Option<i64>) -> Res<Option<No
 
 const TEMPORAL: &[DType] = helpers::TEMPORAL_TYPES;
 
-fn cast_to_type_of(g: &mut Generator, sql: String, source: NodeId) -> Sql {
-    let Some(to) = g.ast.type_of(source) else {
-        return Err(not_ported("generators/duckdb.py truncation input type"));
-    };
+/// The type of `node` if it is one of `types`.
+fn type_in(g: &Generator, node: NodeId, types: &[DType]) -> Option<NodeId> {
+    let found = g.ast.type_of(node)?;
+    g.ast.is_type(node, types).then_some(found)
+}
+
+fn cast_to_type_of(g: &mut Generator, sql: String, to: NodeId) -> Sql {
     let value = var(&mut g.ast, &sql);
     let to = g.ast.copy(to);
     let node = g
@@ -364,7 +373,7 @@ fn cast_to_type_of(g: &mut Generator, sql: String, source: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.datetrunc_sql
 pub(super) fn date_trunc(g: &mut Generator, id: NodeId) -> Sql {
-    let date = required(&g.ast, id, "this")?;
+    let date = required(&mut g.ast, id, "this")?;
     let week = week_start(g, id);
     let unit = trunc_unit(g, id, week)?;
     let result = match week {
@@ -374,15 +383,17 @@ pub(super) fn date_trunc(g: &mut Generator, id: NodeId) -> Sql {
         }
         None => g.func("DATE_TRUNC", &[unit.into(), date.into()])?,
     };
-    if g.flag(id, "input_type_preserved") && g.ast.is_type(date, TEMPORAL) {
-        return cast_to_type_of(g, result, date);
+    if g.flag(id, "input_type_preserved")
+        && let Some(to) = type_in(g, date, TEMPORAL)
+    {
+        return cast_to_type_of(g, result, to);
     }
     Ok(result)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.datetimetrunc_sql
 pub(super) fn datetime_trunc(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let this = cast(&mut g.ast, this, DType::DATETIME)?;
     if let Some(start) = week_start(g, id) {
         let node = week_trunc(g, this, start, true, false)?;
@@ -395,7 +406,7 @@ pub(super) fn datetime_trunc(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.timestamptrunc_sql
 pub(super) fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
     let zone = g.ast.child(id, "zone");
-    let mut timestamp = required(&g.ast, id, "this")?;
+    let mut timestamp = required(&mut g.ast, id, "this")?;
     let week = week_start(g, id);
     let unit = trunc_unit(g, id, week)?;
     let date_unit = week.is_some()
@@ -434,15 +445,15 @@ pub(super) fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
     let node = trunc(g, timestamp)?;
     let result = g.sql(node)?;
     if g.flag(id, "input_type_preserved") {
-        if g.ast.is_type(timestamp, &[DType::TIME, DType::TIMETZ]) {
+        if let Some(to) = type_in(g, timestamp, &[DType::TIME, DType::TIMETZ]) {
             let day = g.ast.string("1970-01-01");
             let day = cast(&mut g.ast, day, DType::DATE)?;
             let moment = node2(&mut g.ast, Kind::Add, day, timestamp);
             let result = g.func("DATE_TRUNC", &[unit.into(), moment.into()])?;
-            return cast_to_type_of(g, result, timestamp);
+            return cast_to_type_of(g, result, to);
         }
-        if g.ast.is_type(timestamp, TEMPORAL) {
-            return cast_to_type_of(g, result, timestamp);
+        if let Some(to) = type_in(g, timestamp, TEMPORAL) {
+            return cast_to_type_of(g, result, to);
         }
     }
     Ok(result)
@@ -469,8 +480,8 @@ pub(super) fn nanosecond_diff(g: &mut Generator, end: NodeId, start: NodeId) -> 
 // py: generators/duckdb.py::DuckDBGenerator.timestampdiff_sql
 pub(super) fn timestamp_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
-    let mut this = required(&g.ast, id, "this")?;
-    let mut other = required(&g.ast, id, "expression")?;
+    let mut this = required(&mut g.ast, id, "this")?;
+    let mut other = required(&mut g.ast, id, "expression")?;
     if is_nanosecond(&g.ast, unit) {
         return nanosecond_diff(g, this, other);
     }
@@ -511,8 +522,8 @@ pub(super) fn timestamp_diff(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::_timediff_sql
 pub(super) fn time_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
-    let this = required(&g.ast, id, "this")?;
-    let other = required(&g.ast, id, "expression")?;
+    let this = required(&mut g.ast, id, "this")?;
+    let other = required(&mut g.ast, id, "expression")?;
     if is_nanosecond(&g.ast, unit) {
         return nanosecond_diff(g, other, this);
     }
@@ -524,7 +535,7 @@ pub(super) fn time_diff(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_date_sql
 pub(super) fn date(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
+    let mut this = required(&mut g.ast, id, "this")?;
     if let Some(zone) = g.ast.child(id, "zone")
         && !g.sql(zone)?.is_empty()
     {
@@ -541,7 +552,7 @@ pub(super) fn date(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_last_day_sql
 pub(super) fn last_day(g: &mut Generator, id: NodeId) -> Sql {
-    let date = required(&g.ast, id, "this")?;
+    let date = required(&mut g.ast, id, "this")?;
     let start = g
         .ast
         .child(id, "unit")
@@ -579,8 +590,8 @@ pub(super) fn last_day(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_day_navigation_sql
 pub(super) fn day_navigation(g: &mut Generator, id: NodeId) -> Sql {
-    let date = required(&g.ast, id, "this")?;
-    let day = required(&g.ast, id, "expression")?;
+    let date = required(&mut g.ast, id, "this")?;
+    let day = required(&mut g.ast, id, "expression")?;
     let isodow = template(&mut g.ast, "ISODOW(:d)", &[("d", date)])?;
     let target = if g.ast.is(day, Kind::Literal) {
         let name = g.ast.name(day).to_uppercase();
@@ -652,8 +663,8 @@ pub(super) fn date_from_parts(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.addmonths_sql
 pub(super) fn add_months(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
-    let months = required(&g.ast, id, "expression")?;
+    let mut this = required(&mut g.ast, id, "this")?;
+    let months = required(&mut g.ast, id, "expression")?;
     let mut this_type = inferred_type(&mut g.ast, this, &g.dialect)?;
     if helpers::TEXT_TYPES.contains(&this_type) {
         this = cast(&mut g.ast, this, DType::TIMESTAMP)?;
@@ -675,7 +686,7 @@ pub(super) fn add_months(g: &mut Generator, id: NodeId) -> Sql {
         let last = template(&mut g.ast, "LAST_DAY(:d)", &[("d", this)])?;
         let condition = node2(&mut g.ast, Kind::EQ, last, this);
         let then = template(&mut g.ast, "LAST_DAY(:d)", &[("d", result)])?;
-        result = case(&mut g.ast, None, &[(condition, then)], Some(result));
+        result = case(&mut g.ast, None, &[(condition, then)], Some(result))?;
     }
     if matches!(this_type, DType::DATE | DType::TIMESTAMPTZ) {
         let to = match g.ast.type_of(this) {

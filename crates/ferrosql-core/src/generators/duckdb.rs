@@ -2,9 +2,11 @@
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
-use crate::dialects::helpers::{self, TEXT_TYPES, arg, cast, required};
-use crate::generator::{Generator, Sql, SqlFn};
-use crate::{not_ported, transforms};
+use crate::ast::Ast;
+use crate::dialects::helpers::{self, TEXT_TYPES, arg};
+use crate::errors::SqlglotError;
+use crate::generator::{Generator, Sql, SqlFn, is_missing};
+use crate::transforms;
 
 mod arrays;
 mod build;
@@ -16,6 +18,22 @@ pub(crate) use scalar::WS_CONTROL_CHARS;
 mod temporal;
 mod templates;
 mod transform;
+
+/// `expression.args.get(key)` where Python carries a missing one on as `None`: an argument-less
+/// `Var`, which renders as nothing and which `format_args` leaves out.
+fn required(ast: &mut Ast, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
+    Ok(ast
+        .child(id, key)
+        .unwrap_or_else(|| ast.create(Kind::Var, [])))
+}
+
+/// `exp.cast(expression, to)`, which refuses the `None` that `required` stands in for.
+fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Result<NodeId, SqlglotError> {
+    if is_missing(ast, expression) {
+        return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
+    }
+    helpers::cast(ast, expression, to)
+}
 
 pub const PORT: GeneratorPort = GeneratorPort {
     ported: &[

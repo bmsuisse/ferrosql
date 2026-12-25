@@ -51,7 +51,7 @@ pub(super) fn array_slice(g: &mut Generator, id: NodeId) -> Sql {
             let condition = node2(&mut g.ast, Kind::GTE, left, zero);
             let copy = g.ast.copy(value);
             let then = node2(&mut g.ast, Kind::Add, copy, one);
-            start = Some(case(&mut g.ast, None, &[(condition, then)], Some(value)));
+            start = Some(case(&mut g.ast, None, &[(condition, then)], Some(value))?);
         }
         if let Some(value) = end
             && !is_length
@@ -62,10 +62,10 @@ pub(super) fn array_slice(g: &mut Generator, id: NodeId) -> Sql {
             let condition = node2(&mut g.ast, Kind::LT, left, zero);
             let copy = g.ast.copy(value);
             let then = node2(&mut g.ast, Kind::Sub, copy, one);
-            end = Some(case(&mut g.ast, None, &[(condition, then)], Some(value)));
+            end = Some(case(&mut g.ast, None, &[(condition, then)], Some(value))?);
         }
     }
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     if is_length && let (Some(mut from), Some(length)) = (start, end) {
         if int_of(&g.ast, from).is_none_or(|n| n < 0) {
             let copy = g.ast.copy(this);
@@ -77,7 +77,7 @@ pub(super) fn array_slice(g: &mut Generator, id: NodeId) -> Sql {
             let shifted = op(&mut g.ast, size, Kind::Add, from);
             let shifted = op_n(&mut g.ast, shifted, Kind::Add, 1);
             let branches = [(before, past), (negative, shifted)];
-            from = case(&mut g.ast, None, &branches, Some(from));
+            from = case(&mut g.ast, None, &branches, Some(from))?;
             start = Some(from);
         }
         end = Some(match (int_of(&g.ast, from), int_of(&g.ast, length)) {
@@ -95,9 +95,9 @@ pub(super) fn array_slice(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_array_insert_sql
 pub(super) fn array_insert(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let position = g.ast.child(id, "position");
-    let element = required(&g.ast, id, "expression")?;
+    let element = required(&mut g.ast, id, "expression")?;
     let elements = g
         .ast
         .create(Kind::Array, [("expressions", vec![element].into())]);
@@ -139,7 +139,7 @@ pub(super) fn array_insert(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_array_remove_at_sql
 pub(super) fn array_remove_at(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let position = g.ast.child(id, "position");
     let Some(at) = position.and_then(|p| int_of(&g.ast, p)) else {
         g.unsupported("ARRAY_REMOVE_AT can only be transpiled with a literal position")?;
@@ -192,8 +192,8 @@ pub(super) fn array_contains(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "check_null") {
         return Ok(func);
     }
-    let this = required(&g.ast, id, "this")?;
-    let value = required(&g.ast, id, "expression")?;
+    let this = required(&mut g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "expression")?;
     let different = holds_null(g, this)?;
     let no = boolean(&mut g.ast, false);
     let checked = node2(&mut g.ast, Kind::Nullif, different, no);
@@ -208,8 +208,8 @@ pub(super) fn array_overlaps(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "null_safe") {
         return g.binary(id, "&&");
     }
-    let first = required(&g.ast, id, "this")?;
-    let second = required(&g.ast, id, "expression")?;
+    let first = required(&mut g.ast, id, "this")?;
+    let second = required(&mut g.ast, id, "expression")?;
     let a = holds_null(g, first)?;
     let b = holds_null(g, second)?;
     let both = g.ast.and_(&[a, b], false, true)?;
@@ -224,7 +224,7 @@ pub(super) fn array_overlaps(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.arraydistinct_sql
 pub(super) fn array_distinct(g: &mut Generator, id: NodeId) -> Sql {
-    let array = required(&g.ast, id, "this")?;
+    let array = required(&mut g.ast, id, "this")?;
     let func = g.func("LIST_DISTINCT", &[array.into()])?;
     if !g.flag(id, "check_null") {
         return Ok(func);
@@ -249,7 +249,7 @@ pub(super) fn array_distinct(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator._array_bag_sql
 fn array_bag(g: &mut Generator, condition: &str, first: NodeId, second: NodeId) -> Sql {
     let args = [("arr1", first), ("arr2", second)];
-    let condition = template(&mut g.ast, condition, &args)?;
+    let condition = fill(&mut g.ast, condition, &args)?;
     let condition = g.ast.paren(condition, false);
     let args = [("arr1", first), ("arr2", second), ("cond", condition)];
     sql_of(g, ARRAY_BAG_TEMPLATE, &args)
@@ -268,8 +268,8 @@ pub(super) fn array_intersect(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.arrayexcept_sql
 pub(super) fn array_except(g: &mut Generator, id: NodeId) -> Sql {
-    let first = required(&g.ast, id, "this")?;
-    let second = required(&g.ast, id, "expression")?;
+    let first = required(&mut g.ast, id, "this")?;
+    let second = required(&mut g.ast, id, "expression")?;
     if g.flag(id, "is_multiset") {
         return array_bag(g, ARRAY_EXCEPT_CONDITION, first, second);
     }
@@ -287,7 +287,7 @@ fn where_not_null(g: &mut Generator, value: NodeId) -> NodeId {
 
 // py: generators/duckdb.py::DuckDBGenerator.arrayuniqueagg_sql
 pub(super) fn array_unique_agg(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let condition = where_not_null(g, this);
     let distinct = g
         .ast
@@ -299,13 +299,13 @@ pub(super) fn array_unique_agg(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.arrayconcatagg_sql
 pub(super) fn array_concat_agg(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
+    let mut this = required(&mut g.ast, id, "this")?;
     if g.ast.is(this, Kind::Limit) {
         g.unsupported("LIMIT in ARRAY_CONCAT_AGG cannot be transpiled to DuckDB")?;
-        this = required(&g.ast, this, "this")?;
+        this = required(&mut g.ast, this, "this")?;
     }
     let inner = match g.ast.is(this, Kind::Order) {
-        true => required(&g.ast, this, "this")?,
+        true => required(&mut g.ast, this, "this")?,
         false => this,
     };
     let condition = where_not_null(g, inner);
@@ -316,8 +316,8 @@ pub(super) fn array_concat_agg(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.arrayall_sql
 pub(super) fn array_all(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
-    let predicate = required(&g.ast, id, "expression")?;
+    let this = required(&mut g.ast, id, "this")?;
+    let predicate = required(&mut g.ast, id, "expression")?;
     let transform = node2(&mut g.ast, Kind::Transform, this, predicate);
     let [a, b] = ["_a", "_b"].map(|name| g.ast.identifier(name, None));
     let both = g.ast.and_(&[a, b], true, true)?;
@@ -330,8 +330,8 @@ pub(super) fn array_all(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.arraytostring_sql
 pub(super) fn array_to_string(g: &mut Generator, id: NodeId) -> Sql {
     let null_value = g.ast.child(id, "null");
-    let this = required(&g.ast, id, "this")?;
-    let delimiter = required(&g.ast, id, "expression")?;
+    let this = required(&mut g.ast, id, "this")?;
+    let delimiter = required(&mut g.ast, id, "expression")?;
     let empty = g.flag(id, "null_is_empty");
     if !empty && null_value.is_none() {
         return g.func("ARRAY_TO_STRING", &[this.into(), delimiter.into()]);
@@ -356,7 +356,7 @@ pub(super) fn array_to_string(g: &mut Generator, id: NodeId) -> Sql {
         let copy = g.ast.copy(delimiter);
         let missing = is_null(&mut g.ast, copy);
         let then = null(&mut g.ast);
-        let node = case(&mut g.ast, None, &[(missing, then)], Some(joined));
+        let node = case(&mut g.ast, None, &[(missing, then)], Some(joined))?;
         return g.sql(node);
     }
     g.sql(joined)
@@ -382,7 +382,7 @@ pub(super) fn group_concat(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.withingroup_sql
 pub(super) fn within_group(g: &mut Generator, id: NodeId) -> Sql {
-    let func = required(&g.ast, id, "this")?;
+    let func = required(&mut g.ast, id, "this")?;
     if g.ast.is(func, Kind::ArrayAgg) {
         let Some(order) = g
             .ast
@@ -391,7 +391,7 @@ pub(super) fn within_group(g: &mut Generator, id: NodeId) -> Sql {
         else {
             return g.sql(func);
         };
-        let original = required(&g.ast, func, "this")?;
+        let original = required(&mut g.ast, func, "this")?;
         let copy = g.ast.copy(original);
         let orders = helpers::nodes(&g.ast, order, "expressions");
         let args = [("this", copy.into()), ("expressions", orders.into())];
@@ -430,7 +430,7 @@ fn takes_nulls_clause(g: &Generator, id: NodeId) -> bool {
 
 // py: generators/duckdb.py::DuckDBGenerator.ignorenulls_sql
 pub(super) fn ignore_nulls(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
+    let mut this = required(&mut g.ast, id, "this")?;
     if takes_nulls_clause(g, this) {
         return g.nulls_sql(id);
     }
@@ -439,7 +439,7 @@ pub(super) fn ignore_nulls(g: &mut Generator, id: NodeId) -> Sql {
         return g.sql(this);
     }
     if g.ast.is(this, Kind::First) {
-        let value = required(&g.ast, this, "this")?;
+        let value = required(&mut g.ast, this, "this")?;
         this = node1(&mut g.ast, Kind::AnyValue, value);
     }
     if !g.ast.is_any(this, &[Kind::AnyValue, Kind::ApproxQuantiles]) {
@@ -450,7 +450,7 @@ pub(super) fn ignore_nulls(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.respectnulls_sql
 pub(super) fn respect_nulls(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     if takes_nulls_clause(g, this) {
         return g.nulls_sql(id);
     }
@@ -463,9 +463,10 @@ pub(super) fn count_if(g: &mut Generator, id: NodeId) -> Sql {
     if g.dialect.version < (1, 2, 0) {
         return helpers::count_if_to_sum(g, id);
     }
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let mut node = id;
     if g.flag(id, "zero_on_all_null") && !g.ast.is(this, Kind::Distinct) {
+        given(&g.ast, [this])?;
         let paren = g.ast.paren(this, true);
         let yes = boolean(&mut g.ast, true);
         let checked = g.ast.is_(paren, &Convert::Node(yes));
@@ -491,8 +492,8 @@ pub(super) fn arg_max_or_min(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_boolxor_agg_sql
 pub(super) fn bool_xor_agg(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
-    if !g.ast.is_type(this, &[DType::BOOLEAN]) {
+    let mut this = required(&mut g.ast, id, "this")?;
+    if !is_missing(&g.ast, this) && !g.ast.is_type(this, &[DType::BOOLEAN]) {
         this = cast(&mut g.ast, this, DType::BOOLEAN)?;
     }
     let count = node1(&mut g.ast, Kind::CountIf, this);
@@ -503,8 +504,8 @@ pub(super) fn bool_xor_agg(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_regr_val_sql
 pub(super) fn regr_val(g: &mut Generator, id: NodeId) -> Sql {
-    let y = required(&g.ast, id, "this")?;
-    let x = required(&g.ast, id, "expression")?;
+    let y = required(&mut g.ast, id, "this")?;
+    let x = required(&mut g.ast, id, "expression")?;
     let (checked, returned) = match g.ast.is(id, Kind::RegrValx) {
         true => (y, x),
         false => (x, y),
@@ -520,7 +521,7 @@ pub(super) fn regr_val(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.mapcontainskey_sql
 pub(super) fn map_contains_key(g: &mut Generator, id: NodeId) -> Sql {
-    let key = required(&g.ast, id, "key")?;
+    let key = required(&mut g.ast, id, "key")?;
     let keys = template(&mut g.ast, "MAP_KEYS(:m)", &[("m", key)])?;
     let this = arg(&g.ast, id, "this");
     g.func("ARRAY_CONTAINS", &[keys.into(), this])
@@ -528,7 +529,7 @@ pub(super) fn map_contains_key(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.objectinsert_sql
 pub(super) fn object_insert(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let key = g
         .ast
         .child(id, "key")
@@ -543,8 +544,8 @@ pub(super) fn object_insert(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.split_sql
 pub(super) fn split(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
-    let delimiter = required(&g.ast, id, "expression")?;
+    let this = required(&mut g.ast, id, "this")?;
+    let delimiter = required(&mut g.ast, id, "expression")?;
     let args = [("a", this), ("b", delimiter)];
     let base = template(&mut g.ast, "STR_SPLIT(:a, :b)", &args)?;
     let mut branches = Vec::new();
@@ -566,13 +567,13 @@ pub(super) fn split(g: &mut Generator, id: NodeId) -> Sql {
     if branches.is_empty() {
         return g.sql(base);
     }
-    let node = case(&mut g.ast, None, &branches, Some(base));
+    let node = case(&mut g.ast, None, &branches, Some(base))?;
     g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.splitpart_sql
 pub(super) fn split_part(g: &mut Generator, id: NodeId) -> Sql {
-    let text = required(&g.ast, id, "this")?;
+    let text = required(&mut g.ast, id, "this")?;
     let (Some(delimiter), Some(mut index)) = (
         g.ast.child(id, "delimiter"),
         g.ast.child(id, "part_index"),
@@ -583,7 +584,7 @@ pub(super) fn split_part(g: &mut Generator, id: NodeId) -> Sql {
         let zero = num(&mut g.ast, 0);
         let condition = g.ast.binop(index, Kind::EQ, &Convert::Node(zero), false);
         let one = num(&mut g.ast, 1);
-        let chosen = case(&mut g.ast, None, &[(condition, one)], Some(index));
+        let chosen = case(&mut g.ast, None, &[(condition, one)], Some(index))?;
         index = g.ast.paren(chosen, false);
     }
     let base = helpers::anonymous(&mut g.ast, "SPLIT_PART", vec![text, delimiter, index].into());
@@ -596,23 +597,26 @@ pub(super) fn split_part(g: &mut Generator, id: NodeId) -> Sql {
     let last = g.ast.binop(index, Kind::EQ, &Convert::Node(minus), false);
     let either = g.ast.or_(&[first, last], true, true)?;
     let empty = g.ast.string("");
-    let whole = case(&mut g.ast, None, &[(either, text)], Some(empty));
+    let whole = case(&mut g.ast, None, &[(either, text)], Some(empty))?;
     let whole = g.ast.paren(whole, false);
     let empty = g.ast.string("");
     let condition = g
         .ast
         .binop(delimiter, Kind::EQ, &Convert::Node(empty), false);
-    let node = case(&mut g.ast, None, &[(condition, whole)], Some(base));
+    let node = case(&mut g.ast, None, &[(condition, whole)], Some(base))?;
     g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.unnest_sql
 pub(super) fn unnest(g: &mut Generator, id: NodeId) -> Sql {
+    // Python appends to a fresh list when there are no expressions, which is lost
     if g.flag(id, "explode_array") {
         let depth = var(&mut g.ast, "max_depth");
         let two = num(&mut g.ast, 2);
         let option = node2(&mut g.ast, Kind::Kwarg, depth, two);
-        g.ast.append(id, "expressions", option);
+        if !g.ast.expressions(id).is_empty() {
+            g.ast.append(id, "expressions", option);
+        }
         let mut alias = g.ast.child(id, "alias");
         if let Some(table) = alias
             && g.ast.is(table, Kind::TableAlias)
