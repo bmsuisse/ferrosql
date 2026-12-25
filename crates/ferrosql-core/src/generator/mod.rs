@@ -405,7 +405,9 @@ impl Generator {
 
     // py: generator.py::Generator.seg
     pub fn seg(&self, sql: &str, sep: &str) -> String {
-        format!("{}{sql}", self.sep(sep))
+        let mut found = self.sep(sep);
+        found.push_str(sql);
+        found
     }
 
     // py: generator.py::Generator.sanitize_comment
@@ -493,20 +495,18 @@ impl Generator {
             return sql.to_owned();
         }
         let pad = " ".repeat(level * self.options.indent + pad.unwrap_or(self.options.pad));
-        let lines: Vec<&str> = sql.split('\n').collect();
-        let last = lines.len() - 1;
-        let lines: Vec<String> = lines
-            .iter()
-            .enumerate()
-            .map(|(i, line)| {
-                if (skip_first && i == 0) || (skip_last && i == last) {
-                    (*line).to_owned()
-                } else {
-                    format!("{pad}{line}")
-                }
-            })
-            .collect();
-        lines.join("\n")
+        let last = sql.bytes().filter(|&byte| byte == b'\n').count();
+        let mut indented = String::with_capacity(sql.len() + (last + 1) * pad.len());
+        for (i, line) in sql.split('\n').enumerate() {
+            if i > 0 {
+                indented.push('\n');
+            }
+            if !((skip_first && i == 0) || (skip_last && i == last)) {
+                indented.push_str(&pad);
+            }
+            indented.push_str(line);
+        }
+        indented
     }
 
     // py: generator.py::Generator._replace_line_breaks
