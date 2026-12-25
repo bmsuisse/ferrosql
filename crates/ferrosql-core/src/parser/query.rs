@@ -9,8 +9,10 @@ use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
 use crate::generator::{Generator, GeneratorOptions};
+use crate::helper::is_int;
 use crate::not_ported;
-use crate::parsers::{Key, Table};
+use crate::optimizer::py_values::Number;
+use crate::parsers::{Key, Table, listed, ported};
 use crate::tokens::TokenType;
 
 hooks! { query;
@@ -264,14 +266,10 @@ impl Parser {
         let entry = self
             .class
             .entry(|flags| flags.query_modifier_parsers, &token_type);
-        let found = match entry {
-            Some(Entry::Ported(class)) => (crate::parsers::port(class).modifier)(token_type),
-            _ => None,
-        };
-        match found {
-            Some(parse) => parse(self),
-            None => Err(crate::parsers::not_ported(Table::QueryModifier, key, entry)),
-        }
+        let parse = ported(entry, Table::QueryModifier, key, |port| {
+            (port.modifier)(token_type)
+        })?;
+        parse(self)
     }
 
     // py: parser.py::Parser._parse_hint
@@ -2765,8 +2763,8 @@ impl Parser {
             .collect()
     }
 
-    /// `limit.expression.to_py()` of an integer count.
-    fn count_of(&self, clause: NodeId) -> Res<i128> {
+    /// `str(limit.expression.to_py())` of a numeric count.
+    fn count_of(&self, clause: NodeId) -> Res<String> {
         let count = self.ast.child(clause, "expression");
         // A column, as in `LIMIT after`, raises in `to_py`; `str()` of a bare one is its name
         if let Some(column) = count
@@ -2778,12 +2776,13 @@ impl Parser {
                 self.ast.name(column)
             )));
         }
-        count
-            .and_then(|count| match self.ast.to_py(count) {
-                Ok(PyScalar::Int(text)) => text.parse().ok(),
-                _ => None,
-            })
-            .ok_or_else(|| not_ported("parser.py::Parser._parse_pipe_syntax_limit (to_py)"))
+        match count.map(|count| self.ast.to_py(count)) {
+            Some(Ok(PyScalar::Int(text) | PyScalar::Decimal(text))) => Ok(text),
+            Some(Ok(PyScalar::Bool(value))) => Ok(u8::from(value).to_string()),
+            _ => Err(not_ported(
+                "parser.py::Parser._parse_pipe_syntax_limit (to_py)",
+            )),
+        }
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_limit
@@ -2798,7 +2797,7 @@ impl Parser {
             let replace = if self.ast.is_limit_all(limit) {
                 current_all
             } else {
-                current_all || self.count_of(current)? >= self.count_of(limit)?
+                current_all || at_least(&self.count_of(current)?, &self.count_of(limit)?)?
             };
             if replace {
                 self.ast.limit(query, limit, false);
@@ -2807,12 +2806,10 @@ impl Parser {
         if let Some(offset) = offset {
             let current = match self.ast.child(query, "offset") {
                 Some(current) => self.count_of(current)?,
-                None => 0,
+                None => "0".to_owned(),
             };
-            let total = current
-                .checked_add(self.count_of(offset)?)
-                .ok_or_else(|| not_ported("parser.py::Parser._parse_pipe_syntax_limit (to_py)"))?;
-            let total = self.ast.number(&total.to_string());
+            let total = count_sum(&current, &self.count_of(offset)?, false)?;
+            let total = self.ast.number(&total);
             self.ast.offset(query, total, false);
         }
         Ok(query)
@@ -3002,11 +2999,10 @@ impl Parser {
             .entry(|flags| flags.pipe_syntax_transform_parsers, name);
         match entry {
             None | Some(Entry::Null) => return Ok(None),
-            Some(Entry::Ported(ParserClass::Root)) => {}
-            Some(_) => {
-                return Err(not_ported(
-                    "parser.py::Parser.PIPE_SYNTAX_TRANSFORM_PARSERS",
-                ));
+            // Only the base class writes entries for this table
+            Some(owner) => {
+                let base = owner == Entry::Ported(ParserClass::Root);
+                listed("PIPE_SYNTAX_TRANSFORM_PARSERS", name, base)?;
             }
         }
         Ok(Some(match name {
@@ -3080,5 +3076,78 @@ impl Parser {
             .ast
             .create(Kind::Select, [("expressions", vec![star].into())]);
         self.ast.from_(select, source, false)
+    }
+}
+
+fn unsupported_number() -> SqlglotError {
+    not_ported("a Decimal beyond 128 bits")
+}
+
+/// An `int` or `Decimal` within 128 bits.
+fn py_number(text: &str) -> Res<Number> {
+    let number = match is_int(text) {
+        true => Number::int(text),
+        false => Number::decimal(text),
+    };
+    number.ok_or_else(unsupported_number)
+}
+
+/// `a >= b` of Python numbers written out.
+fn at_least(a: &str, b: &str) -> Res<bool> {
+    if is_int(a) && is_int(b) {
+        return Ok(!count_sum(a, b, true)?.starts_with('-'));
+    }
+    Ok(py_number(a)? >= py_number(b)?)
+}
+
+/// `str(a + b)`, or `str(a - b)` with `subtract`, of Python numbers written out.
+pub(crate) fn count_sum(a: &str, b: &str, subtract: bool) -> Res<String> {
+    if is_int(a) && is_int(b) {
+        let negated = || {
+            b.strip_prefix('-')
+                .map_or_else(|| format!("-{b}"), str::to_owned)
+        };
+        let b = if subtract { negated() } else { b.to_owned() };
+        return Ok(int_sum(a, &b));
+    }
+    let sum = py_number(a)?.add(py_number(b)?, subtract);
+    Ok(sum.ok_or_else(unsupported_number)?.to_string())
+}
+
+/// `int(a) + int(b)` of any size, by ten's complement over the digits.
+fn int_sum(a: &str, b: &str) -> String {
+    let width = a.len().max(b.len()) + 1;
+    let complement = |digits: &mut Vec<u8>| {
+        let mut carry = 1;
+        for d in digits {
+            let value = 9 - *d + carry;
+            (*d, carry) = (value % 10, value / 10);
+        }
+    };
+    let digits = |text: &str| {
+        let mut digits: Vec<u8> = text.bytes().rev().filter(u8::is_ascii_digit).collect();
+        digits.iter_mut().for_each(|d| *d -= b'0');
+        digits.resize(width, 0);
+        if text.starts_with('-') {
+            complement(&mut digits);
+        }
+        digits
+    };
+    let mut carry = 0;
+    let mut sum = digits(a);
+    for (d, other) in sum.iter_mut().zip(digits(b)) {
+        let value = *d + other + carry;
+        (*d, carry) = (value % 10, value / 10);
+    }
+    let negative = sum.last() == Some(&9);
+    if negative {
+        complement(&mut sum);
+    }
+    let text: String = sum.iter().rev().map(|d| char::from(b'0' + d)).collect();
+    let text = text.trim_start_matches('0');
+    match (text.is_empty(), negative) {
+        (true, _) => "0".to_owned(),
+        (false, true) => format!("-{text}"),
+        (false, false) => text.to_owned(),
     }
 }

@@ -5,7 +5,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::errors::ParseError;
 use crate::expressions::Name;
-use crate::not_ported;
+use crate::parsers::listed;
 use crate::tokens::TokenType;
 
 hooks! { types;
@@ -409,10 +409,12 @@ impl Parser {
                 Entry::Ported(crate::dialects::ParserClass::DuckDB) => {
                     crate::parsers::duckdb::convert_type(&mut self.ast, dtype, this)
                 }
-                Entry::Ported(crate::dialects::ParserClass::Snowflake) => {
+                // DuckDB and Snowflake are the two classes with converters
+                _ => {
+                    let known = entry == Entry::Ported(crate::dialects::ParserClass::Snowflake);
+                    listed("TYPE_CONVERTERS", dtype.value(), known)?;
                     crate::parsers::snowflake::convert_type(&mut self.ast, dtype, this)
                 }
-                _ => return Err(not_ported("parser.py::Parser.TYPE_CONVERTERS")),
             };
         }
 

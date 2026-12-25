@@ -7,7 +7,7 @@ use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Entry, ParserClass};
 use crate::expressions::Name;
 use crate::parsers::bigquery::base_sql;
-use crate::parsers::{Key, Table};
+use crate::parsers::{Key, Table, listed};
 use crate::tokens::{Token, TokenType};
 
 hooks! { ddl;
@@ -1048,16 +1048,15 @@ impl Parser {
     // py: parser.py::Parser._parse_indexed_column
     pub fn parse_indexed_column(&mut self) -> Res {
         self.reach("_parse_indexed_column");
-        let index = self.index;
         let this = self.parse_opclass()?;
         match this {
-            Some(this) => self.parse_ordered_of(this, index),
+            Some(this) => self.parse_ordered_of(this),
             None => self.parse_ordered(),
         }
     }
 
     /// `_parse_ordered(self._parse_opclass)`: the ordering suffix of an already parsed column.
-    pub(crate) fn parse_ordered_of(&mut self, this: NodeId, _: isize) -> Res {
+    pub(crate) fn parse_ordered_of(&mut self, this: NodeId) -> Res {
         let asc = self.match_(TokenType::ASC);
         let desc: Value = if self.match_(TokenType::DESC) {
             true.into()
@@ -1221,10 +1220,8 @@ impl Parser {
         if let (Some(Entry::Ported(ParserClass::BigQuery)), "OPTIONS") = (entry, name) {
             return self.parse_with_property();
         }
-        let found = match self.parser_entry(entry, Table::Property, Key::Str(name))? {
-            Some(parse) => parse(self)?,
-            None => None,
-        };
+        let parse = self.parser_entry(entry, Table::Property, Key::Str(name))?;
+        let found = parse.map_or(Ok(None), |parse| parse(self))?;
         Ok(found.into_iter().collect())
     }
 
@@ -1626,11 +1623,9 @@ impl Parser {
             }
             "TTL" => Some(self.parse_ttl()?),
             "VOLATILE" => Some(self.parse_volatile_property()?),
-            "WITH" => return self.parse_with_property(),
             _ => {
-                return Err(crate::not_ported(&format!(
-                    "parser.py::Parser.PROPERTY_PARSERS[{name}]"
-                )));
+                listed("PROPERTY_PARSERS", name, name == "WITH")?;
+                return self.parse_with_property();
             }
         };
         Ok(node.into_iter().collect())
@@ -2120,6 +2115,7 @@ impl Parser {
         self.match_(TokenType::ON);
         if self.match_(TokenType::L_PAREN) {
             while self.has_curr() && !self.match_(TokenType::R_PAREN) {
+                let start = self.index;
                 if self.match_text_seq(&["HISTORY_TABLE", "="]) {
                     let table = self.parse_table_parts(false, false, false)?;
                     self.ast.set(prop, "this", Value::from(table));
@@ -2133,6 +2129,11 @@ impl Parser {
                     self.ast.set(prop, "retention_period", period);
                 }
                 self.match_(TokenType::COMMA);
+                // sqlglot loops forever here
+                if self.index == start {
+                    self.raise_error("Unsupported option")?;
+                    break;
+                }
             }
         }
         Ok(prop)
@@ -2146,6 +2147,7 @@ impl Parser {
         let prop = self.expression(Kind::DataDeletionProperty, [("on", on.into())])?;
         if self.match_(TokenType::L_PAREN) {
             while self.has_curr() && !self.match_(TokenType::R_PAREN) {
+                let start = self.index;
                 if self.match_text_seq(&["FILTER_COLUMN", "="]) {
                     let column = self.parse_column()?;
                     self.ast.set(prop, "filter_column", Value::from(column));
@@ -2154,6 +2156,11 @@ impl Parser {
                     self.ast.set(prop, "retention_period", period);
                 }
                 self.match_(TokenType::COMMA);
+                // sqlglot loops forever here
+                if self.index == start {
+                    self.raise_error("Unsupported option")?;
+                    break;
+                }
             }
         }
         Ok(prop)
@@ -2523,10 +2530,8 @@ impl Parser {
         if let Some(Entry::Ported(ParserClass::Root)) = entry {
             return self.root_constraint(name);
         }
-        match self.parser_entry(entry, Table::Constraint, Key::Str(name))? {
-            Some(parse) => parse(self),
-            None => Ok(None),
-        }
+        let parse = self.parser_entry(entry, Table::Constraint, Key::Str(name))?;
+        parse.map_or(Ok(None), |parse| parse(self))
     }
 
     // py: parser.py::Parser.CONSTRAINT_PARSERS
@@ -2625,11 +2630,10 @@ impl Parser {
                 let properties = self.parse_wrapped_properties()?;
                 self.list_of(Kind::Properties, properties)?
             }
-            "BUCKET" | "TRUNCATE" => return self.parse_partitioned_by_bucket_or_truncate(),
+            "BUCKET" => return self.parse_partitioned_by_bucket_or_truncate(),
             _ => {
-                return Err(crate::not_ported(&format!(
-                    "parser.py::Parser.CONSTRAINT_PARSERS[{name}]"
-                )));
+                listed("CONSTRAINT_PARSERS", name, name == "TRUNCATE")?;
+                return self.parse_partitioned_by_bucket_or_truncate();
             }
         };
         Ok(Some(node))
@@ -3171,10 +3175,8 @@ impl Parser {
             return self.parse_wrapped_csv(true, Self::parse_alter_table_alter);
         }
         if !matches!(entry, Some(Entry::Ported(ParserClass::Root))) {
-            let found = match self.parser_entry(entry, Table::Alter, Key::Str(name))? {
-                Some(parse) => parse(self)?,
-                None => None,
-            };
+            let parse = self.parser_entry(entry, Table::Alter, Key::Str(name))?;
+            let found = parse.map_or(Ok(None), |parse| parse(self))?;
             return Ok(found.into_iter().collect());
         }
         let one = match name {
@@ -3189,7 +3191,8 @@ impl Parser {
             }
             "RENAME" => self.parse_alter_table_rename()?,
             "SET" => Some(self.parse_alter_table_set()?),
-            "SWAP" => {
+            _ => {
+                listed("ALTER_PARSERS", name, name == "SWAP")?;
                 let matched = self.match_(TokenType::WITH);
                 let this = match matched {
                     true => self.parse_table_schema()?,
@@ -3197,11 +3200,6 @@ impl Parser {
                 };
                 let this = after(matched, this);
                 Some(self.node_of(Kind::SwapTable, this)?)
-            }
-            _ => {
-                return Err(crate::not_ported(&format!(
-                    "parser.py::Parser.ALTER_PARSERS[{name}]"
-                )));
             }
         };
         Ok(one.into_iter().collect())
@@ -3347,10 +3345,8 @@ impl Parser {
                     _ => self.parse_alter_sortkey(true).map(Some),
                 };
             }
-            return match self.parser_entry(entry, Table::AlterAlter, Key::Str(&name))? {
-                Some(parse) => parse(self),
-                None => Ok(None),
-            };
+            let parse = self.parser_entry(entry, Table::AlterAlter, Key::Str(&name))?;
+            return parse.map_or(Ok(None), |parse| parse(self));
         }
 
         // Many dialects support ALTER [COLUMN], so it is the default without a keyword

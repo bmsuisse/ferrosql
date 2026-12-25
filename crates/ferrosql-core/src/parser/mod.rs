@@ -46,7 +46,7 @@ use crate::errors::{
 };
 use crate::optimizer::schema::MappingSchema;
 use crate::overrides::Overrides;
-use crate::parsers::{Key, ParseFn, Table};
+use crate::parsers::{Key, ParseFn, Table, ported};
 use crate::tokens::{Token, TokenType};
 use crate::unported::Unported;
 
@@ -626,14 +626,9 @@ impl Parser {
         table: Table,
         key: Key,
     ) -> Res<Option<ParseFn>> {
-        let found = match entry {
-            None | Some(Entry::Null) => return Ok(None),
-            Some(Entry::Ported(class)) => (crate::parsers::port(class).parser)(table, key),
-            Some(_) => None,
-        };
-        match found {
-            Some(parse) => Ok(Some(parse)),
-            None => Err(crate::parsers::not_ported(table, key, entry)),
+        match entry {
+            None | Some(Entry::Null) => Ok(None),
+            Some(_) => ported(entry, table, key, |port| (port.parser)(table, key)).map(Some),
         }
     }
 

@@ -88,6 +88,26 @@ pub fn not_ported(table: Table, key: Key, entry: Option<Entry<ParserClass>>) -> 
     crate::not_ported(&format!("parser table {table:?}[{key}]{owner}"))
 }
 
+/// The callable behind `entry`, from the port of the class which wrote it.
+pub fn ported<F>(
+    entry: Option<Entry<ParserClass>>,
+    table: Table,
+    key: Key,
+    find: impl FnOnce(&'static ParserPort) -> Option<F>,
+) -> Result<F, SqlglotError> {
+    let found = match entry {
+        Some(Entry::Ported(class)) => find(port(class)),
+        _ => None,
+    };
+    found.ok_or_else(|| not_ported(table, key, entry))
+}
+
+/// An entry matched by name where it is run: an error unless `known` to the code about to run it.
+pub fn listed(table: &str, name: &str, known: bool) -> Result<(), SqlglotError> {
+    let missing = || crate::not_ported(&format!("parser.py::Parser.{table}[{name}]"));
+    known.then_some(()).ok_or_else(missing)
+}
+
 /// What the Rust file of one parser class provides.
 pub struct ParserPort {
     /// The overridden methods, of those `ParserClass::overrides` lists, that the class has.
