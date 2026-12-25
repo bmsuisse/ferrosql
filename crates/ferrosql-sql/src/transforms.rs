@@ -1,6 +1,4 @@
-//! Port of `sqlglot/transforms.py`, with the few functions of
-//! `optimizer/canonicalize.py` that it calls.
-//!
+//! Tree rewrites that dialects and generators use.
 //! A transform rewrites the tree and returns the node that takes the place of its input.
 //! [`preprocess`] chains them into a `TRANSFORMS` entry.
 
@@ -23,9 +21,7 @@ type Res<T = NodeId> = Result<T, SqlglotError>;
 /// One step of a `preprocess` chain.
 pub type Transform = fn(&mut Ast, NodeId) -> Res;
 
-/// Runs `transforms` in order and generates the result with `generator`, or with the method or
-/// `TRANSFORMS` entry of the resulting node.
-// py: transforms.py::preprocess
+/// Runs `transforms` in order and generates the result with `generator`.
 #[recursive::recursive]
 pub fn preprocess(
     g: &mut Generator,
@@ -72,8 +68,7 @@ pub fn preprocess(
     )))
 }
 
-/// The `TRANSFORMS` entries that sqlglot builds from transforms of this module alone. A class
-/// file's own entry wins.
+/// The `TRANSFORMS` entries built from this module's transforms alone; a dialect's own entry wins.
 pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
     use GeneratorClass as C;
     macro_rules! chain {
@@ -83,21 +78,16 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
         }};
     }
     Some(match (class, kind) {
-        // py: generators/databricks.py::DatabricksGenerator.TRANSFORMS
         (C::Databricks, Kind::Select) => chain!(eliminate_distinct_on, any_to_exists),
-        // py: generators/drill.py::DrillGenerator.TRANSFORMS
-        // py: generators/teradata.py::TeradataGenerator.TRANSFORMS
         (C::Drill | C::Teradata, Kind::Select) => {
             chain!(eliminate_distinct_on, eliminate_semi_and_anti_joins)
         }
-        // py: generators/hive.py::HiveGenerator.TRANSFORMS
         (C::Hive, Kind::Select) => chain!(
             eliminate_qualify,
             eliminate_distinct_on,
             |ast, id| unnest_to_explode(ast, id, false),
             any_to_exists
         ),
-        // py: generators/mysql.py::MySQLGenerator.TRANSFORMS
         (C::MySQL, Kind::Select) => chain!(
             eliminate_distinct_on,
             eliminate_semi_and_anti_joins,
@@ -105,11 +95,9 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
             eliminate_full_outer_join,
             unnest_generate_date_array_using_recursive_cte
         ),
-        // py: generators/postgres.py::PostgresGenerator.TRANSFORMS
         (C::Postgres, Kind::Select) => {
             chain!(eliminate_semi_and_anti_joins, eliminate_qualify)
         }
-        // py: generators/redshift.py::RedshiftGenerator.TRANSFORMS
         (C::Redshift, Kind::Select) => chain!(
             |ast, id| eliminate_window_clause(ast, id, None),
             eliminate_distinct_on,
@@ -117,14 +105,12 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
             unqualify_unnest,
             unnest_generate_date_array_using_recursive_cte
         ),
-        // py: generators/spark2.py::Spark2Generator.TRANSFORMS
         (C::Spark2, Kind::Select) => chain!(
             eliminate_qualify,
             eliminate_distinct_on,
             |ast, id| unnest_to_explode(ast, id, true),
             any_to_exists
         ),
-        // py: generators/tsql.py::TSQLGenerator.TRANSFORMS
         (C::TSQL, Kind::Select) => chain!(
             eliminate_distinct_on,
             eliminate_semi_and_anti_joins,
@@ -135,8 +121,6 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// ---- small builders shared below ----
-
 fn literal(ast: &mut Ast, number: i64) -> NodeId {
     ast.number(&number.to_string())
 }
@@ -146,7 +130,6 @@ fn column(ast: &mut Ast, name: &str) -> NodeId {
     ast.create(Kind::Column, [("this", this.into())])
 }
 
-/// `exp.column(col, table=table)`.
 fn qualified(ast: &mut Ast, col: Name, table: Name) -> Res {
     Ok(ast.column(col, [Some(table), None, None], &[], None, true)?)
 }
@@ -155,32 +138,27 @@ fn binop(ast: &mut Ast, left: NodeId, kind: Kind, right: NodeId) -> NodeId {
     ast.binop(left, kind, &Convert::Node(right), false)
 }
 
-/// `exp.select(*expressions, copy=False)`.
 fn select(ast: &mut Ast, expressions: &[NodeId]) -> Res {
     let select = ast.create(Kind::Select, []);
     Ok(ast.query_select(select, expressions, true, false)?)
 }
 
-/// `exp.alias_(expression, alias)`, which copies `expression`.
 fn alias(ast: &mut Ast, expression: NodeId, name: &str) -> Res {
     Ok(ast.alias_(expression, Some(Name::Str(name)), None, None, true)?)
 }
 
-/// `exp.alias_(expression, name, table=columns)`.
 fn table_alias(ast: &mut Ast, expression: NodeId, name: &str, columns: &[Name]) -> Res {
     Ok(ast.alias_(expression, Some(Name::Str(name)), Some(columns), None, true)?)
 }
 
 fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
     let cast = ast.cast(expression, &Value::DType(to), &[], true)?;
-    // Python passes the type's name, and a parsed type has `nested=False`
     if let Some(to) = ast.child(cast, "to") {
         ast.set(to, "nested", false);
     }
     Ok(cast)
 }
 
-/// `query.join(expression, copy=False, join_type="CROSS")`.
 fn cross_join(ast: &mut Ast, query: NodeId, expression: NodeId) -> Res {
     let join = JoinOptions::default();
     Ok(ast.join(query, expression, join, true, false)?)
@@ -201,9 +179,6 @@ fn named_table(ast: &mut Ast, name: &str) -> NodeId {
     ast.create(Kind::Table, [("this", this.into())])
 }
 
-// ---- transforms.py ----
-
-// py: transforms.py::unnest_generate_date_array_using_recursive_cte
 pub fn unnest_generate_date_array_using_recursive_cte(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -303,7 +278,6 @@ pub fn unnest_generate_date_array_using_recursive_cte(ast: &mut Ast, expression:
 }
 
 /// Unnests GENERATE_SERIES or SEQUENCE table references.
-// py: transforms.py::unnest_generate_series
 pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
     let this = ast.child(expression, "this");
     let Some(this) = this.filter(|this| ast.is(*this, Kind::GenerateSeries)) else {
@@ -322,7 +296,6 @@ pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Converts SELECT DISTINCT ON into a subquery with a window function.
-// py: transforms.py::eliminate_distinct_on
 pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
     let distinct = ast.child(expression, "distinct");
     let on = distinct.and_then(|distinct| ast.child(distinct, "on"));
@@ -396,7 +369,6 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Converts QUALIFY into a subquery filtered equivalently.
-// py: transforms.py::eliminate_qualify
 pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) || !ast.get(expression, "qualify").truthy() {
         return Ok(expression);
@@ -422,7 +394,6 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
         }
     }
 
-    // py: transforms.py::eliminate_qualify._select_alias_or_name
     let mut outer_selects = Vec::new();
     for item in nodes(ast, expression, "expressions") {
         let name = ast.alias_or_name(item).to_owned();
@@ -436,7 +407,6 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
                 let this = ast.identifier(&name, Some(quoted));
                 ast.create(Kind::Column, [("this", this.into())])
             }
-            // `exp.select` parses a string `into=Expr`, which words a parse error differently
             None => {
                 let base = Dialect::get_or_raise("")?;
                 let (other, roots) =
@@ -511,7 +481,6 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Removes the precision from parameterized types.
-// py: transforms.py::remove_precision_parameterized_types
 pub fn remove_precision_parameterized_types(ast: &mut Ast, expression: NodeId) -> Res {
     let types: Vec<_> = ast.find_all(expression, &[Kind::DataType], true).collect();
     for node in types {
@@ -523,7 +492,6 @@ pub fn remove_precision_parameterized_types(ast: &mut Ast, expression: NodeId) -
 }
 
 /// Exposes zero based offsets from UNNEST WITH ORDINALITY.
-// py: transforms.py::unnest_with_offset
 pub fn unnest_with_offset(
     ast: &mut Ast,
     expression: NodeId,
@@ -571,7 +539,6 @@ pub fn unnest_with_offset(
 }
 
 /// Removes references to unnest table aliases.
-// py: transforms.py::unqualify_unnest
 pub fn unqualify_unnest(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -602,7 +569,6 @@ pub fn unqualify_unnest(ast: &mut Ast, expression: NodeId) -> Res {
     Ok(expression)
 }
 
-/// `_unnest_zip_exprs`.
 fn zip_exprs(ast: &mut Ast, unnest: NodeId, exprs: Vec<NodeId>, zip: bool) -> Res<Vec<NodeId>> {
     if exprs.len() <= 1 {
         return Ok(exprs);
@@ -620,7 +586,6 @@ fn zip_exprs(ast: &mut Ast, unnest: NodeId, exprs: Vec<NodeId>, zip: bool) -> Re
     Ok(vec![zipped])
 }
 
-/// `_udtf_type`.
 fn udtf_type(ast: &Ast, unnest: NodeId, has_multi_expr: bool) -> Kind {
     match () {
         _ if ast.get(unnest, "offset").truthy() => Kind::Posexplode,
@@ -629,7 +594,7 @@ fn udtf_type(ast: &Ast, unnest: NodeId, has_multi_expr: bool) -> Kind {
     }
 }
 
-/// Puts the offset column in front of the alias columns, as `columns.insert(0, ...)`.
+/// Puts the offset column in front of the alias columns.
 fn with_offset(ast: &mut Ast, unnest: NodeId, columns: &mut Vec<NodeId>) {
     if ast.get(unnest, "offset").truthy() {
         let offset = ast
@@ -647,7 +612,6 @@ fn lateral_alias(ast: &mut Ast, table: NodeId, columns: &[NodeId]) -> NodeId {
 }
 
 /// Converts cross join unnest into lateral view explode.
-// py: transforms.py::unnest_to_explode
 pub fn unnest_to_explode(ast: &mut Ast, expression: NodeId, using_arrays_zip: bool) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -748,7 +712,6 @@ fn new_name(names: &mut Vec<String>, base: &str) -> String {
     name
 }
 
-/// `exp.column(series_alias, table=series_table).eq(exp.column(pos, table=unnest_table))`.
 fn pos_matches(ast: &mut Ast, series: (&str, NodeId), pos: &AliasName, unnest: &str) -> Res {
     let left = qualified(ast, Name::Str(series.0), Name::Node(series.1))?;
     let right = qualified(ast, pos.name(), Name::Str(unnest))?;
@@ -756,7 +719,6 @@ fn pos_matches(ast: &mut Ast, series: (&str, NodeId), pos: &AliasName, unnest: &
 }
 
 /// Converts explode and posexplode projections into unnests.
-// py: transforms.py::explode_projection_to_unnest
 pub fn explode_projection_to_unnest(
     ast: &mut Ast,
     expression: NodeId,
@@ -985,7 +947,6 @@ fn is_percentile(ast: &Ast, id: NodeId) -> bool {
 }
 
 /// Transforms percentiles by adding a WITHIN GROUP clause to them.
-// py: transforms.py::add_within_group_for_percentiles
 pub fn add_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) -> Res {
     let parent = ast[expression].parent;
     if !is_percentile(ast, expression)
@@ -1012,7 +973,6 @@ pub fn add_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) -> Re
 }
 
 /// Transforms percentiles by getting rid of their WITHIN GROUP clause.
-// py: transforms.py::remove_within_group_for_percentiles
 pub fn remove_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::WithinGroup) {
         return Ok(expression);
@@ -1037,7 +997,6 @@ pub fn remove_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) ->
 }
 
 /// Uses projection names to define the columns of recursive CTEs.
-// py: transforms.py::add_recursive_cte_column_names
 pub fn add_recursive_cte_column_names(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::With) || !ast.recursive(expression) {
         return Ok(expression);
@@ -1072,7 +1031,6 @@ pub fn add_recursive_cte_column_names(ast: &mut Ast, expression: NodeId) -> Res 
 }
 
 /// Pushes the column names of a CTE or subquery alias down to the projections of its query.
-// py: transforms.py::pushdown_alias_column_names
 pub fn pushdown_alias_column_names(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is_any(expression, &[Kind::CTE, Kind::Subquery]) {
         return Ok(expression);
@@ -1107,7 +1065,6 @@ pub fn pushdown_alias_column_names(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Replaces 'epoch' in casts by the equivalent date literal.
-// py: transforms.py::epoch_cast_to_ts
 pub fn epoch_cast_to_ts(ast: &mut Ast, expression: NodeId) -> Res {
     if ast.is_any(expression, &[Kind::Cast, Kind::TryCast])
         && ast.name(expression).to_lowercase() == "epoch"
@@ -1123,7 +1080,6 @@ pub fn epoch_cast_to_ts(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Converts SEMI and ANTI joins into EXISTS.
-// py: transforms.py::eliminate_semi_and_anti_joins
 pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -1138,7 +1094,6 @@ pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
         }
         let one = maybe_parse(ast, "1")?;
         let subquery = select(ast, &[one])?;
-        // `from_(None)` is sqlglot's parse error
         let Some(this) = ast.child(join, "this") else {
             return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
         };
@@ -1156,7 +1111,6 @@ pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Converts a query with one FULL OUTER join into a union of LEFT and RIGHT OUTER joins.
-// py: transforms.py::eliminate_full_outer_join
 pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -1213,10 +1167,9 @@ pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Moves all CTEs to the top level.
-// py: transforms.py::move_ctes_to_top_level
 pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
     let mut top = ast.child(expression, "with_");
-    // Python walks lazily while editing the tree: find the next WITH after each move
+    // Walk lazily while editing: find the next WITH after each move
     let mut seen = Vec::new();
     loop {
         let next = ast
@@ -1255,12 +1208,10 @@ pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Converts numeric values and boolean casts in conditions into explicit comparisons.
-// py: transforms.py::ensure_bools
 pub fn ensure_bools(ast: &mut Ast, expression: NodeId) -> Res {
     // breadth first over the live tree: the children are read after the node was rewritten
     let mut queue = VecDeque::from([expression]);
     while let Some(node) = queue.pop_front() {
-        // py: optimizer/canonicalize.py::ensure_bools
         let parent_case = ast[node].parent.filter(|p| ast.is(*p, Kind::Case));
         let keys: &[&str] = match () {
             _ if ast.is(node, Kind::Connector) => &["this", "expression"],
@@ -1283,7 +1234,6 @@ pub fn ensure_bools(ast: &mut Ast, expression: NodeId) -> Res {
     Ok(expression)
 }
 
-// py: transforms.py::ensure_bools._ensure_bool
 fn ensure_bool(ast: &mut Ast, node: NodeId) -> Res<()> {
     let untyped_column = ast.is(node, Kind::Column) && ast.type_of(node).is_none();
     let convert = ast.is_number(node)
@@ -1298,7 +1248,6 @@ fn ensure_bool(ast: &mut Ast, node: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: transforms.py::unqualify_columns
 pub fn unqualify_columns(ast: &mut Ast, expression: NodeId) -> Res {
     let columns: Vec<_> = ast.find_all(expression, &[Kind::Column], true).collect();
     for column in columns {
@@ -1311,7 +1260,6 @@ pub fn unqualify_columns(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Unqualifies the columns of a (UN)PIVOT's FOR clause and IN list.
-// py: transforms.py::unqualify_pivot_fields
 pub fn unqualify_pivot_fields(ast: &mut Ast, expression: NodeId) -> Res {
     if ast.is(expression, Kind::Pivot) {
         let mut fields = nodes(ast, expression, "fields");
@@ -1323,7 +1271,7 @@ pub fn unqualify_pivot_fields(ast: &mut Ast, expression: NodeId) -> Res {
     Ok(expression)
 }
 
-/// `assert isinstance(expression, exp.Create)`.
+/// The node must be a CREATE.
 fn assert_create(ast: &Ast, expression: NodeId) -> Res<()> {
     match ast.is(expression, Kind::Create) {
         true => Ok(()),
@@ -1331,7 +1279,6 @@ fn assert_create(ast: &Ast, expression: NodeId) -> Res<()> {
     }
 }
 
-// py: transforms.py::remove_unique_constraints
 pub fn remove_unique_constraints(ast: &mut Ast, expression: NodeId) -> Res {
     assert_create(ast, expression)?;
     let constraints: Vec<_> = ast
@@ -1347,7 +1294,6 @@ pub fn remove_unique_constraints(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// CTAS with temp tables map to CREATE TEMPORARY VIEW.
-// py: transforms.py::ctas_with_tmp_tables_to_create_tmp_view
 pub fn ctas_with_tmp_tables_to_create_tmp_view(
     ast: &mut Ast,
     expression: NodeId,
@@ -1378,7 +1324,6 @@ pub fn ctas_with_tmp_tables_to_create_tmp_view(
 }
 
 /// Turns the column names of PARTITIONED BY into a schema and takes them out of the table's.
-// py: transforms.py::move_schema_columns_to_partitioned_by
 pub fn move_schema_columns_to_partitioned_by(ast: &mut Ast, expression: NodeId) -> Res {
     assert_create(ast, expression)?;
     let kind = ast.kind_name(expression);
@@ -1414,7 +1359,6 @@ pub fn move_schema_columns_to_partitioned_by(ast: &mut Ast, expression: NodeId) 
 }
 
 /// The reverse: the columns of the PARTITIONED BY schema move into the table's schema.
-// py: transforms.py::move_partitioned_by_to_schema_columns
 pub fn move_partitioned_by_to_schema_columns(ast: &mut Ast, expression: NodeId) -> Res {
     assert_create(ast, expression)?;
     let Some(property) = ast.find(expression, &[Kind::PartitionedByProperty], true) else {
@@ -1459,7 +1403,6 @@ pub fn move_partitioned_by_to_schema_columns(ast: &mut Ast, expression: NodeId) 
 }
 
 /// Converts struct arguments to aliases, e.g. STRUCT(1 AS y).
-// py: transforms.py::struct_kv_to_alias
 pub fn struct_kv_to_alias(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Struct) {
         return Ok(expression);
@@ -1485,7 +1428,6 @@ pub fn struct_kv_to_alias(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Turns Oracle's `(+)` predicates in `WHERE` into `LEFT JOIN`s.
-// py: transforms.py::eliminate_join_marks
 pub fn eliminate_join_marks(ast: &mut Ast, expression: NodeId) -> Res {
     // Without a mark no scope changes, and building scopes is not free
     if !has_join_mark(ast, expression) {
@@ -1520,7 +1462,6 @@ fn has_join_mark(ast: &Ast, expression: NodeId) -> bool {
 }
 
 /// The body of `eliminate_join_marks` for one query whose `WHERE` has a `(+)`.
-// py: transforms.py::eliminate_join_marks
 fn eliminate_in_query(ast: &mut Ast, query: NodeId, clause: NodeId) -> Result<(), SqlglotError> {
     let fail = |message: &str| SqlglotError::Value(message.to_owned());
     let joins: Vec<NodeId> = ast
@@ -1621,7 +1562,7 @@ fn eliminate_in_query(ast: &mut Ast, query: NodeId, clause: NodeId) -> Result<()
 
     let from_name = ast.alias_or_name(source).to_owned();
     if new_joins.iter().any(|(name, _)| *name == from_name) {
-        // sqlglot takes the first of a set difference; the first in join order here
+        // The first of a set difference, in join order
         let kept = old_joins
             .iter()
             .find(|(name, _)| !new_joins.iter().any(|(new, _)| new == name))
@@ -1657,7 +1598,6 @@ fn set_named(dict: &mut Vec<(String, NodeId)>, name: String, node: NodeId) {
 }
 
 /// Transforms `x > ANY(array)` into Spark's `EXISTS(array, x -> ...)`.
-// py: transforms.py::any_to_exists
 pub fn any_to_exists(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -1699,7 +1639,6 @@ pub fn any_to_exists(ast: &mut Ast, expression: NodeId) -> Res {
 }
 
 /// Inlines named windows. `should_inline` takes a use and its resolved definition.
-// py: transforms.py::eliminate_window_clause
 pub fn eliminate_window_clause(
     ast: &mut Ast,
     expression: NodeId,
@@ -1716,7 +1655,6 @@ pub fn eliminate_window_clause(
         found.map(|(_, window)| *window)
     };
 
-    // py: transforms.py::eliminate_window_clause._inline
     fn inline(ast: &mut Ast, window: NodeId, inherited: NodeId) {
         ast.set(window, "alias", Value::None);
         for key in ["partition_by", "order", "spec"] {
@@ -1785,7 +1723,6 @@ pub fn eliminate_window_clause(
 }
 
 /// Names the fields of the structs in an array after those of the first one.
-// py: transforms.py::inherit_struct_field_names
 pub fn inherit_struct_field_names(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Array) || !ast.get(expression, "struct_name_inheritance").truthy()
     {

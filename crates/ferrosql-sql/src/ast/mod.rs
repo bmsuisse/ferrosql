@@ -1,9 +1,7 @@
-//! Syntax tree: an arena of uniform nodes, port of `sqlglot/expressions/core.py`.
-//!
-//! [`Ast`] owns every node; a [`NodeId`] stays valid, and keeps naming the same node, for the
-//! arena's whole life. Detaching a node never frees or moves it. A [`Handle`] also survives moves
-//! between arenas, and frees what becomes unreachable. As in Python, a node may be
-//! referenced from several parents while its own `parent` names only the last one that linked it.
+//! Syntax tree: an arena of uniform nodes.
+//! [`Ast`] owns every node; a [`NodeId`] stays valid for the arena's whole life.
+//! Detaching a node never frees or moves it; a [`Handle`] survives moves between arenas.
+//! A node may be referenced from several parents; its own `parent` names only the last one that linked it.
 
 mod builders;
 mod class;
@@ -80,7 +78,7 @@ impl Kind {
     }
 }
 
-/// An argument or meta value: what sqlglot stores in `Expr.args` and `Expr.meta`.
+/// An argument or meta value, as stored in a node's args and meta.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Value {
     #[default]
@@ -97,13 +95,11 @@ pub enum Value {
     Host(Arc<Host>),
 }
 
-/// A value only the host language understands, with what the tree needs to know about it,
-/// read when it was stored so that no host code runs inside an arena.
+/// A value only the host language understands; its facts are read at store time, so no host code runs in an arena.
 #[derive(Debug)]
 pub struct Host {
     pub object: Box<dyn Any + Send + Sync>,
     pub hash: u64,
-    /// `str(value)`.
     pub text: String,
     pub truthy: bool,
 }
@@ -123,12 +119,12 @@ pub struct Subclass {
     pub base: Kind,
     pub name: String,
     pub key: String,
-    /// `str(cls)` without the `<class '...'>` around it: module and qualified name.
+    /// Module and qualified name of the class.
     pub path: String,
     pub arg_types: Vec<(&'static str, bool)>,
     /// `var_len_arg_key` when `is_var_len_args`.
     pub var_len_arg_key: Option<&'static str>,
-    /// `cls.sql_name()` of a function.
+    /// The SQL name of a function.
     pub sql_name: Option<String>,
 }
 
@@ -149,15 +145,7 @@ pub enum Slot<T> {
 }
 
 impl Signature<'_> {
-    /// The keyword arguments that `Func.from_arg_list(args)` calls the class with.
-    ///
-    /// ```
-    /// use ferrosql_core::ast::{Kind, Slot};
-    ///
-    /// let split = Kind::Coalesce.signature().split_arg_list(vec![1, 2, 3]);
-    /// assert_eq!(split, [("this", Slot::One(1)), ("expressions", Slot::Rest(vec![2, 3]))]);
-    /// ```
-    // py: expressions/core.py::Func.from_arg_list
+    /// Keyword arguments the class is built with from a positional list.
     pub fn split_arg_list<T>(self, mut args: Vec<T>) -> Vec<(&'static str, Slot<T>)> {
         let keys = self.arg_types.iter().map(|(key, _)| *key);
         let Some(var_len) = self.var_len_arg_key else {
@@ -171,11 +159,11 @@ impl Signature<'_> {
     }
 }
 
-/// `Expression.error_messages` raises `TypeError` on an arg the class does not declare.
+/// Raised for an arg the class does not declare.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnexpectedKeyword {
     pub key: Key,
-    /// The node's class as Python prints it.
+    /// The node's class, as its repr shows it.
     pub class: String,
 }
 
@@ -195,7 +183,7 @@ impl Value {
         matches!(self, Value::None)
     }
 
-    /// Python truthiness (`if value:`).
+    /// Truthiness of a value: empty lists and `None` are false.
     pub fn truthy(&self) -> bool {
         match self {
             Value::None => false,
@@ -236,7 +224,7 @@ impl Value {
         }
     }
 
-    /// The items of a list; empty for anything else (`args.get(key) or []`).
+    /// The items of a list; empty for anything else.
     pub fn items(&self) -> &[Value] {
         match self {
             Value::List(values) => values,
@@ -244,7 +232,6 @@ impl Value {
         }
     }
 
-    /// Visits every node id in the value.
     fn each_node_mut(&mut self, fun: &mut impl FnMut(&mut NodeId)) {
         match self {
             Value::Node(id) => fun(id),
@@ -308,12 +295,11 @@ impl<T: Into<Value>> From<Option<T>> for Value {
     }
 }
 
-/// A small `dict[str, Value]` that keeps insertion order, as Python's does.
+/// A small map that keeps insertion order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dict<K>(Vec<(K, Value)>);
 
-/// A dict key: borrowed when it is known at compile time, else owned by the node that holds it, so
-/// that keys read from data are freed with their tree.
+/// Borrowed when known at compile time, else owned so that keys read from data are freed with their tree.
 pub type Key = Cow<'static, str>;
 pub type Args = Dict<Key>;
 pub type Meta = Dict<Key>;
@@ -376,7 +362,6 @@ impl<K: Borrow<str>> Dict<K> {
         }
     }
 
-    /// `dict.pop(key, None)`.
     pub fn remove(&mut self, key: &str) -> Value {
         let position = self.iter().position(|(k, _)| k == key);
         match position {
@@ -395,8 +380,7 @@ impl<K: Borrow<str>> Dict<K> {
     }
 }
 
-/// One expression. Writing `args` directly skips parent links and hash invalidation, exactly like
-/// writing `node.args[...]` in Python; use [`Ast::set`] and [`Ast::append`] otherwise.
+/// Writing `args` directly skips parent links and hash invalidation; use [`Ast::set`] and [`Ast::append`].
 #[derive(Clone, Debug)]
 pub struct Node {
     pub kind: Kind,
@@ -411,8 +395,7 @@ pub struct Node {
     /// `_type`: the inferred DataType, a detached node. Read it through [`Ast::type_of`].
     pub dtype: Option<NodeId>,
     pub meta: Meta,
-    /// `_meta` is `{}` rather than `None`; only `dump` and the Python `_meta` can tell them
-    /// apart, and it is only meaningful while `meta` is empty.
+    /// Distinguishes an empty `meta` from an absent one, which only `dump` can tell apart.
     pub empty_meta: bool,
     /// Not a `Cell`: a tree is shared between threads.
     hash: OnceLock<u64>,
@@ -425,8 +408,7 @@ pub struct Ast {
 }
 
 impl Ast {
-    /// Changes whenever a node is borrowed to be edited, so an equal value means that no tree of
-    /// the arena has changed: what a copy of one is checked against.
+    /// Changes whenever a node is borrowed to be edited; an equal value means no tree of the arena has changed.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -447,7 +429,7 @@ impl IndexMut<NodeId> for Ast {
     }
 }
 
-/// `KindInfo::ancestors` as one bit per kind: walks ask `is_subclass` of every node.
+/// Ancestors of each kind as one bit per kind, so walks test `is_subclass` in constant time.
 static ANCESTOR_BITS: [[u64; KIND_INFO.len().div_ceil(64)]; KIND_INFO.len()] = {
     let mut bits = [[0; KIND_INFO.len().div_ceil(64)]; KIND_INFO.len()];
     let mut kind = 0;
@@ -482,14 +464,12 @@ impl Kind {
         }
     }
 
-    /// `issubclass(self, other)`.
     pub fn is_subclass(self, other: Kind) -> bool {
         let other = other as usize;
         self as usize == other
             || ANCESTOR_BITS[self as usize][other / 64] & (1 << (other % 64)) != 0
     }
 
-    /// `FUNCTION_BY_NAME.get(name)`.
     pub fn from_function_name(name: &str) -> Option<Kind> {
         let position = FUNCTION_BY_NAME.binary_search_by_key(&name, |(name, _)| name);
         position.ok().map(|position| FUNCTION_BY_NAME[position].1)
@@ -507,20 +487,18 @@ impl DType {
         DTYPES[self as usize].2
     }
 
-    /// `DType[name]`.
     pub fn from_name(name: &str) -> Option<DType> {
         let entry = DTYPES.iter().find(|(_, member, _)| *member == name);
         entry.map(|(dtype, _, _)| *dtype)
     }
 
-    /// `DType(value)`.
     pub fn from_value(value: &str) -> Option<DType> {
         let entry = DTYPES.iter().find(|(_, _, v)| *v == value);
         entry.map(|(dtype, _, _)| *dtype)
     }
 }
 
-/// `str.isspace` for one character; unlike Rust, Python counts the four ASCII separators.
+/// Whitespace as Python defines it, which also counts the ASCII separators.
 fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }

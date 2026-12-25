@@ -1,4 +1,4 @@
-//! Port of the class members and builders of `sqlglot/expressions/query.py`.
+//! Class members and builders of query expressions.
 
 use super::{ExprError, Name, invalid};
 use crate::ast::{Args, Ast, DType, Kind, NodeId, Value};
@@ -8,22 +8,11 @@ use crate::ast::{Args, Ast, DType, Kind, NodeId, Value};
 pub struct JoinOptions<'a> {
     pub on: &'a [NodeId],
     pub using: &'a [NodeId],
-    /// The `Join` Python parses from `FROM _ {join_type} JOIN _`.
     pub join_type: Option<NodeId>,
     pub join_alias: Option<Name<'a>>,
 }
 
 impl Ast {
-    // py: expressions/query.py::Selectable.selects
-    // py: expressions/query.py::DerivedTable.selects
-    // py: expressions/query.py::UDTF.selects
-    // py: expressions/query.py::Lateral.selects
-    // py: expressions/query.py::Table.selects
-    // py: expressions/query.py::SetOperation.selects
-    // py: expressions/query.py::Select.selects
-    // py: expressions/ddl.py::DDL.selects
-    // py: expressions/array.py::Unnest.selects
-    // py: expressions/functions.py::VectorSearch.selects
     /// Takes `&mut self`: a few classes build identifiers for their columns.
     #[recursive::recursive]
     pub fn selects(&mut self, mut id: NodeId) -> Result<Vec<NodeId>, ExprError> {
@@ -85,7 +74,6 @@ impl Ast {
         Ok(self.nodes(alias, "columns"))
     }
 
-    // py: expressions/query.py::_named_selects
     fn output_names(&mut self, id: NodeId) -> Result<Vec<String>, ExprError> {
         let selects = self.selects(id)?;
         Ok(selects
@@ -94,11 +82,6 @@ impl Ast {
             .collect())
     }
 
-    // py: expressions/query.py::Selectable.named_selects
-    // py: expressions/query.py::Table.named_selects
-    // py: expressions/query.py::SetOperation.named_selects
-    // py: expressions/query.py::Select.named_selects
-    // py: expressions/ddl.py::DDL.named_selects
     #[recursive::recursive]
     pub fn named_selects(&mut self, id: NodeId) -> Result<Vec<String>, ExprError> {
         if self.is(id, Kind::Select) {
@@ -162,20 +145,12 @@ impl Ast {
         Ok(names)
     }
 
-    // py: expressions/query.py::Query.ctes
-    // py: expressions/ddl.py::DDL.ctes
     pub fn ctes(&self, id: NodeId) -> &[Value] {
         let with = self.child(id, "with_");
         with.map_or(&[], |with| self.expressions(with))
     }
 
-    /// `.kind` of the classes that upper-case it. `None` where Python returns a falsy non-string.
-    // py: expressions/query.py::Join.kind
-    // py: expressions/query.py::SetOperation.kind
-    // py: expressions/ddl.py::Create.kind
-    // py: expressions/ddl.py::Drop.kind
-    // py: expressions/ddl.py::Undrop.kind
-    // py: expressions/ddl.py::Alter.kind
+    /// The `kind` of the classes that upper-case it; `None` when there is none.
     pub fn kind_name(&self, id: NodeId) -> Option<String> {
         if self.is_any(id, &[Kind::Join, Kind::SetOperation]) {
             return Some(self.text(id, "kind").to_uppercase());
@@ -183,23 +158,18 @@ impl Ast {
         self.get(id, "kind").as_str().map(str::to_uppercase)
     }
 
-    // py: expressions/query.py::Join.method
     pub fn join_method(&self, id: NodeId) -> String {
         self.text(id, "method").to_uppercase()
     }
 
-    // py: expressions/query.py::Join.side
-    // py: expressions/query.py::SetOperation.side
     pub fn side(&self, id: NodeId) -> String {
         self.text(id, "side").to_uppercase()
     }
 
-    // py: expressions/query.py::Join.hint
     pub fn join_hint(&self, id: NodeId) -> String {
         self.text(id, "hint").to_uppercase()
     }
 
-    // py: expressions/query.py::Join.is_semi_or_anti_join
     pub fn is_semi_or_anti_join(&self, id: NodeId) -> bool {
         matches!(
             self.text(id, "kind").to_uppercase().as_str(),
@@ -207,12 +177,10 @@ impl Ast {
         )
     }
 
-    // py: expressions/query.py::With.recursive
     pub fn recursive(&self, id: NodeId) -> bool {
         self.get(id, "recursive").truthy()
     }
 
-    // py: expressions/query.py::HexString.literal_type
     pub fn literal_type(&self, id: NodeId) -> DType {
         let flags = [
             ("is_character", DType::VARCHAR),
@@ -223,20 +191,17 @@ impl Ast {
         flag.map_or(DType::BINARY, |(_, dtype)| *dtype)
     }
 
-    // py: expressions/query.py::Limit.is_limit_all
     pub fn is_limit_all(&self, id: NodeId) -> bool {
         self.child(id, "expression").is_some_and(|limit| {
             self.is(limit, Kind::Var) && self.name(limit).to_uppercase() == "ALL"
         })
     }
 
-    // py: expressions/query.py::Pivot.unpivot
     pub fn unpivot(&self, id: NodeId) -> bool {
         self.get(id, "unpivot").truthy()
     }
 
     /// `output name -> pre-rename name`, in order.
-    // py: expressions/query.py::Pivot.output_columns
     pub fn output_columns(&self, id: NodeId, pre_pivot_columns: &[&str]) -> Vec<(String, String)> {
         let columns_below = |node| {
             self.find_all(node, &[Kind::Column], true)
@@ -311,7 +276,6 @@ impl Ast {
         mapping
     }
 
-    // py: expressions/query.py::Subquery.unwrap
     pub fn unwrap_subquery(&self, mut id: NodeId) -> NodeId {
         while let Some(parent) = self[id].parent
             && self.same_parent(id)
@@ -322,13 +286,11 @@ impl Ast {
         id
     }
 
-    // py: expressions/query.py::Subquery.is_wrapper
     pub fn is_wrapper(&self, id: NodeId) -> bool {
         let mut args = self[id].args.iter();
         args.all(|(key, value)| key == "this" || value.is_none())
     }
 
-    // py: expressions/query.py::Table.to_column
     pub fn table_to_column(&mut self, id: NodeId, copy: bool) -> Result<NodeId, ExprError> {
         let parts = self.parts(id)?;
         let Some(&last) = parts.last() else {
@@ -351,7 +313,6 @@ impl Ast {
         Ok(col)
     }
 
-    // py: expressions/query.py::Query.subquery
     pub fn subquery(
         &mut self,
         id: NodeId,
@@ -389,10 +350,6 @@ impl Ast {
         self.aliased_subquery(query, alias)
     }
 
-    // py: expressions/query.py::Query.select
-    // py: expressions/query.py::SetOperation.select
-    // py: expressions/query.py::Subquery.select
-    // py: expressions/query.py::Select.select
     #[recursive::recursive]
     pub fn query_select(
         &mut self,
@@ -423,19 +380,16 @@ impl Ast {
         Err(ExprError::NoAttribute("select"))
     }
 
-    // py: expressions/query.py::Query.limit
     pub fn limit(&mut self, id: NodeId, expression: NodeId, copy: bool) -> NodeId {
         let into = Some((Kind::Limit, "expression"));
         self.apply_builder(expression, id, "limit", copy, into)
     }
 
-    // py: expressions/query.py::Query.offset
     pub fn offset(&mut self, id: NodeId, expression: NodeId, copy: bool) -> NodeId {
         let into = Some((Kind::Offset, "expression"));
         self.apply_builder(expression, id, "offset", copy, into)
     }
 
-    // py: expressions/query.py::Query.order_by
     pub fn order_by(
         &mut self,
         id: NodeId,
@@ -448,9 +402,6 @@ impl Ast {
         self.apply_child_list_builder(expressions, id, "order", flags, Kind::Order, properties)
     }
 
-    // py: expressions/query.py::Query.where
-    // py: expressions/dml.py::Delete.where
-    // py: expressions/dml.py::Update.where
     pub fn where_(
         &mut self,
         id: NodeId,
@@ -469,10 +420,6 @@ impl Ast {
         self.apply_conjunction_builder(&expressions, id, "where", into, append, copy)
     }
 
-    // py: expressions/query.py::_apply_cte_builder
-    // py: expressions/query.py::Query.with_
-    // py: expressions/dml.py::Insert.with_
-    // py: expressions/dml.py::Update.with_
     pub fn with_(
         &mut self,
         id: NodeId,
@@ -500,13 +447,6 @@ impl Ast {
         self.apply_child_list_builder(&[cte], id, "with_", [append, copy], Kind::With, properties)
     }
 
-    // py: expressions/query.py::Query.union
-    // py: expressions/query.py::Query.intersect
-    // py: expressions/query.py::Query.except_
-    // py: expressions/query.py::union
-    // py: expressions/query.py::intersect
-    // py: expressions/query.py::except_
-    // py: expressions/core.py::_apply_set_operation
     /// `kind` is `Union`, `Intersect` or `Except`. A method passes `self` as the first operand.
     pub fn set_operation(
         &mut self,
@@ -538,16 +478,11 @@ impl Ast {
         Ok(result)
     }
 
-    // py: expressions/query.py::Select.from_
-    // py: expressions/dml.py::Update.from_
     pub fn from_(&mut self, id: NodeId, expression: NodeId, copy: bool) -> NodeId {
         let into = Some((Kind::From, "this"));
         self.apply_builder(expression, id, "from_", copy, into)
     }
 
-    // py: expressions/query.py::Select.group_by
-    // py: expressions/query.py::Select.sort_by
-    // py: expressions/query.py::Select.cluster_by
     /// `kind` is `Group`, `Sort` or `Cluster`.
     pub fn group_by(
         &mut self,
@@ -567,17 +502,14 @@ impl Ast {
         self.apply_child_list_builder(expressions, id, arg, [append, copy], kind, properties)
     }
 
-    // py: expressions/query.py::Select.lateral
     pub fn lateral(&mut self, id: NodeId, exprs: &[NodeId], append: bool, copy: bool) -> NodeId {
         self.apply_list_builder(exprs, id, "laterals", append, copy)
     }
 
-    // py: expressions/query.py::Select.window
     pub fn window(&mut self, id: NodeId, exprs: &[NodeId], append: bool, copy: bool) -> NodeId {
         self.apply_list_builder(exprs, id, "windows", append, copy)
     }
 
-    // py: expressions/query.py::Select.having
     pub fn having(
         &mut self,
         id: NodeId,
@@ -589,7 +521,6 @@ impl Ast {
         self.apply_conjunction_builder(expressions, id, "having", into, append, copy)
     }
 
-    // py: expressions/query.py::Select.qualify
     pub fn qualify(
         &mut self,
         id: NodeId,
@@ -601,7 +532,6 @@ impl Ast {
         self.apply_conjunction_builder(expressions, id, "qualify", into, append, copy)
     }
 
-    // py: expressions/query.py::Select.join
     pub fn join(
         &mut self,
         id: NodeId,
@@ -655,7 +585,6 @@ impl Ast {
         Ok(self.apply_list_builder(&[join], id, "joins", append, copy))
     }
 
-    // py: expressions/query.py::Join.on
     pub fn on(
         &mut self,
         id: NodeId,
@@ -668,7 +597,6 @@ impl Ast {
         Ok(join)
     }
 
-    // py: expressions/query.py::Join.using
     pub fn using(&mut self, id: NodeId, exprs: &[NodeId], append: bool, copy: bool) -> NodeId {
         let join = self.apply_list_builder(exprs, id, "using", append, copy);
         self.uncross(join);
@@ -681,7 +609,6 @@ impl Ast {
         }
     }
 
-    // py: expressions/query.py::Select.distinct
     pub fn distinct(&mut self, id: NodeId, ons: &[NodeId], distinct: bool, copy: bool) -> NodeId {
         let instance = self.maybe_copy(id, copy);
         let on = (!ons.is_empty()).then(|| {
@@ -693,7 +620,6 @@ impl Ast {
         instance
     }
 
-    // py: expressions/query.py::Select.ctas
     pub fn ctas(
         &mut self,
         id: NodeId,
@@ -711,7 +637,6 @@ impl Ast {
         self.create(Kind::Create, args)
     }
 
-    // py: expressions/query.py::Select.lock
     pub fn lock(&mut self, id: NodeId, update: bool, copy: bool) -> NodeId {
         let instance = self.maybe_copy(id, copy);
         let lock = self.create(Kind::Lock, [("update", update.into())]);
@@ -719,7 +644,6 @@ impl Ast {
         instance
     }
 
-    // py: expressions/query.py::Select.hint
     pub fn hint(&mut self, id: NodeId, hints: &[NodeId], copy: bool) -> NodeId {
         let instance = self.maybe_copy(id, copy);
         let hints: Vec<_> = hints.iter().map(|h| self.maybe_copy(*h, copy)).collect();

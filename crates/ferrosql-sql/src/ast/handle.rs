@@ -1,9 +1,5 @@
-//! Node references that survive moves between arenas, for callers that treat nodes as objects.
-//!
-//! A [`Handle`] is to a node what a Python variable is to an expression: it owns the tree it points
-//! into, and linking nodes of two trees first merges the smaller arena into the larger one. Merging
-//! and collecting renumber nodes and update every live handle, so a [`NodeId`] must not outlive the
-//! [`Handle::with`] call that supplied it. Code that owns its [`Ast`] needs none of this.
+//! Node references that survive moves between arenas.
+//! A [`Handle`] owns the tree it points into; merges and collects renumber nodes, so a [`NodeId`] must not outlive the [`Handle::with`] call that supplied it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,7 +13,6 @@ use super::{Ast, Node, NodeId};
 const MIN_LIMIT: usize = 1024;
 
 thread_local! {
-    /// The arenas that the [`Handle::with`] calls of this thread have locked.
     static HELD: RefCell<Vec<*const Mutex<Tree>>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -30,12 +25,11 @@ impl Drop for Held {
     }
 }
 
-/// A shared reference to one node. Handles are equal when they name the same node (`a is b`);
-/// use [`Ast::eq`] or [`Ast::hash`] for structure.
+/// A shared reference to one node; handles are equal when they name the same node.
 #[derive(Clone, Debug)]
 pub struct Handle(Arc<Mutex<Place>>);
 
-/// Where a node lives now. Changes only while the lock of `tree` is held.
+/// Where a node lives now; changes only while `tree` is locked.
 #[derive(Debug)]
 struct Place {
     tree: Arc<Mutex<Tree>>,
@@ -46,7 +40,7 @@ struct Place {
 #[derive(Debug, Default)]
 struct Tree {
     ast: Ast,
-    /// The one handle of each node that has any. These are the roots of a collection.
+    /// The one handle of each node that has any; these are the roots of a collection.
     handles: HashMap<NodeId, Weak<Mutex<Place>>>,
     /// Collect once the arena has more nodes than this.
     limit: usize,
@@ -61,12 +55,11 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
-    /// The handle of a node if one is alive.
     pub fn live_handle(&self, id: NodeId) -> Option<Handle> {
         self.handles.get(&id).and_then(Weak::upgrade).map(Handle)
     }
 
-    /// The handle of a node: the existing one while any clone of it is alive.
+    /// Returns the existing handle while any clone of it is alive.
     pub fn handle(&mut self, id: NodeId) -> Handle {
         if let Some(found) = self.live_handle(id) {
             return found;
@@ -79,7 +72,6 @@ impl Session<'_> {
 }
 
 impl Handle {
-    /// Hands an arena over to handles, starting with the one of `id`.
     pub fn new(ast: Ast, id: NodeId) -> Self {
         let mut tree = Tree {
             ast,
@@ -92,10 +84,7 @@ impl Handle {
         Session { ast, handles, tree }.handle(id)
     }
 
-    /// Runs `fun` with the arena that holds this node and `others`, merging arenas as needed, and
-    /// with their current ids. `fun` must not use handles other than through its session: the arena
-    /// is locked, so [`Handle::with`] panics on a node of it, see [`Handle::is_held`]. Nodes it
-    /// leaves unreachable may be freed after.
+    /// Runs `fun` with the arena of this node and `others`, merging arenas as needed.
     pub fn with<R>(
         &self,
         others: &[Handle],
@@ -127,8 +116,7 @@ impl Handle {
         }
     }
 
-    /// Frees every node of the arena that no handle reaches. This happens by itself as an arena
-    /// grows; call it when trees were dropped but small parts of them are kept.
+    /// Frees nodes no handle reaches; the arena does this by itself as it grows.
     pub fn collect(&self) {
         self.assert_free();
         loop {
@@ -140,14 +128,13 @@ impl Handle {
         }
     }
 
-    /// Whether a [`Handle::with`] further up this thread has the arena of this node locked, as
-    /// when code that it called comes back for the same tree.
+    /// Whether a `with` further up this thread holds the arena locked, when code reenters it.
     pub fn is_held(&self) -> bool {
         let tree = Arc::as_ptr(&self.tree());
         HELD.with_borrow(|held| held.contains(&tree))
     }
 
-    /// Whether the arena of this node is locked right now, so that [`Handle::with`] would wait.
+    /// Whether the arena is locked right now, so `with` would wait.
     pub fn is_busy(&self) -> bool {
         matches!(self.tree().try_lock(), Err(TryLockError::WouldBlock))
     }
@@ -214,7 +201,7 @@ impl Hash for Handle {
 }
 
 impl Tree {
-    /// Collecting each time an arena has doubled keeps the cost per added node constant.
+    /// Collecting each time an arena doubles keeps the cost per added node constant.
     fn set_limit(&mut self) {
         self.limit = MIN_LIMIT.max(2 * self.ast.nodes.len());
     }
@@ -235,19 +222,17 @@ impl Tree {
 }
 
 impl Ast {
-    /// The nodes of the arena, those no longer linked included.
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    /// Frees the nodes that `root` no longer reaches, and returns its new id. Every other id of
-    /// this arena is invalid afterwards.
+    /// Frees the nodes `root` no longer reaches and returns its new id; other ids are invalid afterwards.
     pub fn compact(&mut self, root: NodeId) -> NodeId {
         let moved = self.retain_reachable([root].into_iter());
         moved[root.0 as usize].unwrap_or(root)
     }
 
-    /// Moves every node of `other` into this arena. Returns the map from its old ids to the new.
+    /// Moves every node of `other` in; returns the map from its old ids to the new.
     pub fn absorb(&mut self, mut other: Ast) -> impl Fn(NodeId) -> NodeId + use<> {
         let offset = self.nodes.len() as u32;
         let moved = move |id: NodeId| NodeId(id.0 + offset);
@@ -260,8 +245,7 @@ impl Ast {
         moved
     }
 
-    /// Frees the nodes that Python would, given references to `roots` only: a node keeps its args,
-    /// type and meta alive, and its parent. Returns the new id of each old one that is left.
+    /// Frees the nodes unreachable from `roots`, keeping args, type, meta and parent alive.
     fn retain_reachable(&mut self, roots: impl Iterator<Item = NodeId>) -> Vec<Option<NodeId>> {
         let mut is_live = vec![false; self.nodes.len()];
         let mut stack: Vec<_> = roots.collect();
@@ -286,7 +270,6 @@ impl Ast {
 }
 
 impl Node {
-    /// Visits every id the node holds.
     fn each_node_mut(&mut self, fun: &mut impl FnMut(&mut NodeId)) {
         self.parent.iter_mut().for_each(&mut *fun);
         self.dtype.iter_mut().for_each(&mut *fun);
@@ -306,19 +289,17 @@ mod tests {
     use super::super::{Kind, Value};
     use super::*;
 
-    /// What the bindings' expression class does. `==` on it is Python's `is`.
+    /// Test-only mirror of the bindings' expression class, where `==` is identity.
     #[derive(Clone, Debug, PartialEq)]
     struct Py(Handle);
 
     impl Py {
-        /// `kind(this=this)`, in an arena of its own like every parse result.
         fn new(kind: Kind, this: impl Into<Value>) -> Self {
             let mut ast = Ast::new();
             let id = ast.create(kind, [("this", this.into())]);
             Self(Handle::new(ast, id))
         }
 
-        /// `Paren(this=Var(this=name))`.
         fn paren(name: &str) -> Self {
             let paren = Self::new(Kind::Paren, Value::None);
             paren.set("this", &Self::new(Kind::Var, name));
@@ -359,7 +340,6 @@ mod tests {
             self.0.with(&[], |tree, id, _| tree.ast.name(id).to_owned())
         }
 
-        /// `list(self.iter_expressions(reverse=True))`.
         fn children_reversed(&self) -> Vec<Self> {
             self.0.with(&[], |tree, id, _| {
                 let children: Vec<_> = tree.ast.iter_expressions(id).rev().collect();
@@ -370,7 +350,7 @@ mod tests {
             })
         }
 
-        /// `self == other`, which must not merge the trees it compares.
+        /// `==` must not merge the trees it compares.
         fn equals(&self, other: &Self) -> bool {
             let key = |node: &Self| {
                 node.0
@@ -384,7 +364,6 @@ mod tests {
         }
     }
 
-    /// Every assertion was checked against sqlglot, with `is` for `==`.
     #[test]
     fn nodes_move_between_trees_like_python_objects() {
         let (a, b) = (Py::paren("a"), Py::paren("b"));
@@ -392,7 +371,6 @@ mod tests {
         assert_eq!(a.this(), x);
         assert!(!a.equals(&b) && !b.0.is_in(&a.0.tree()));
 
-        // `b.set("this", x)`: x now has parent b, but a still refers to it
         b.set("this", &x);
         assert_eq!((b.this(), a.this()), (x.clone(), x.clone()));
         assert_eq!((x.parent(), y.parent()), (Some(b.clone()), Some(b.clone())));
@@ -401,29 +379,26 @@ mod tests {
         // An edit through one reference shows through all of them
         x.0.with(&[], |tree, id, _| tree.ast.set(id, "this", "z"));
         assert_eq!((a.this().name(), b.this().name()), ("z".into(), "z".into()));
-        // sqlglot bug: a keeps the hash cached above, since x no longer names it as parent
         assert!(!a.equals(&b) && a.equals(&Py::paren("a")));
 
-        // `z.replace(x)` into a third tree
         let c = Py::paren("c");
         let z = c.this();
         z.replace(&x);
         assert_eq!((c.this(), b.this()), (x.clone(), x.clone()));
         assert_eq!((x.parent(), z.parent()), (Some(c.clone()), None));
 
-        // `w = Paren(this=c)`
         let w = Py::new(Kind::Paren, Value::None);
         w.set("this", &c);
         assert_eq!(x.parent().and_then(|c| c.parent()), Some(w));
     }
 
-    /// A traversal that is suspended while Python code runs must hold handles, not ids.
+    /// A suspended traversal must hold handles, not ids.
     #[test]
     fn walk_survives_a_graft() {
         let root = Py::new(Kind::And, Value::None);
         root.set("this", &Py::paren("p"));
         root.set("expression", &Py::paren("q"));
-        // Large enough for `root` to be the arena that moves
+        // Large enough that `root`'s arena is the one that moves
         let new = Py::paren("new");
         new.0.with(&[], |tree, _, _| {
             for _ in 0..50 {
@@ -473,7 +448,7 @@ mod tests {
         assert_eq!(leaf.name(), "a");
     }
 
-    /// Replaced nodes do not pile up in a tree that is edited for ever.
+    /// Replaced nodes do not pile up in a tree that is edited forever.
     #[test]
     fn garbage_is_bounded() {
         let root = Py::paren("a");

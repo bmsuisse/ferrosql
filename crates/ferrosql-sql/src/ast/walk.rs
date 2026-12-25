@@ -1,4 +1,4 @@
-//! Traversal, from `sqlglot/expressions/core.py`.
+//! Traversal of expression trees.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -7,8 +7,7 @@ use std::slice;
 
 use super::{Ast, Key, Kind, NodeId, Value};
 
-/// Resumable traversal with the laziness of sqlglot's generators: a node's children are read only
-/// when the next node is requested, so the tree may be edited between calls to [`Walk::next`].
+/// Resumable traversal: a node's children are read only when the next node is asked for, so the tree may be edited between calls.
 #[derive(Clone, Debug)]
 pub struct Walk {
     pending: VecDeque<NodeId>,
@@ -47,8 +46,7 @@ impl Walk {
     }
 }
 
-/// Where a loop over a node's direct children stands. Like Python's generator it holds positions
-/// rather than borrows, so the tree can be edited between steps.
+/// Holds positions rather than borrows, so the tree may be edited between steps.
 #[derive(Clone, Debug, Default)]
 pub struct ChildCursor {
     reverse: bool,
@@ -68,7 +66,7 @@ impl ChildCursor {
     }
 }
 
-/// An arg was added or removed during a loop. Python raises `RuntimeError`.
+/// An arg was added or removed during the loop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArgsChanged;
 
@@ -81,31 +79,7 @@ impl fmt::Display for ArgsChanged {
 impl Error for ArgsChanged {}
 
 impl Ast {
-    /// The next child of `iter_expressions`, for a loop that edits the tree as it goes. A list is
-    /// read by index, so removing a child from it skips the one after, as in Python.
-    ///
-    /// ```
-    /// use ferrosql_core::ast::{Ast, ChildCursor, Kind};
-    ///
-    /// let mut ast = Ast::new();
-    /// let items = ["a", "b", "c"].map(|name| ast.create(Kind::Var, [("this", name.into())]));
-    /// let tuple = ast.create(Kind::Tuple, [("expressions", items.to_vec().into())]);
-    /// let mut cursor = ChildCursor::new(false);
-    /// let mut seen = Vec::new();
-    /// while let Some(child) = ast.next_expression(tuple, &mut cursor)? {
-    ///     seen.push(ast.name(child).to_owned());
-    ///     if seen.len() == 2 {
-    ///         ast.pop(child);
-    ///     }
-    /// }
-    /// assert_eq!(seen, ["a", "b"]);
-    /// # Ok::<(), ferrosql_core::ast::ArgsChanged>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`ArgsChanged`] when the node's args were added to or removed from.
-    // py: expressions/core.py::Expression.iter_expressions
+    /// The next child for a loop that edits the tree as it goes; removing a child from a list skips the one after.
     pub fn next_expression(
         &self,
         id: NodeId,
@@ -157,7 +131,6 @@ impl Ast {
         }
     }
 
-    // py: expressions/core.py::Expression.iter_expressions (use `.rev()` for `reverse=True`)
     pub fn iter_expressions(&self, id: NodeId) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
         self[id].args.iter().flat_map(|(_, value)| {
             let items = match value {
@@ -168,7 +141,6 @@ impl Ast {
         })
     }
 
-    // py: expressions/core.py::Expression.walk
     pub fn walk(&self, id: NodeId, bfs: bool) -> impl Iterator<Item = NodeId> + '_ {
         self.walk_pruned(id, bfs, |_| false)
     }
@@ -189,22 +161,18 @@ impl Ast {
         })
     }
 
-    // py: expressions/core.py::Expression.bfs
     pub fn bfs(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.walk(id, true)
     }
 
-    // py: expressions/core.py::Expression.dfs
     pub fn dfs(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.walk(id, false)
     }
 
-    // py: expressions/core.py::Expression.find
     pub fn find(&self, id: NodeId, kinds: &[Kind], bfs: bool) -> Option<NodeId> {
         self.walk(id, bfs).find(|node| self.is_any(*node, kinds))
     }
 
-    // py: expressions/core.py::Expression.find_all
     pub fn find_all<'a>(
         &'a self,
         id: NodeId,
@@ -214,8 +182,7 @@ impl Ast {
         self.walk(id, bfs).filter(|node| self.is_any(*node, kinds))
     }
 
-    /// Whether putting `value` under `parent` would make a node its own descendant. Python's
-    /// walks then end in `RecursionError`; ours would not end.
+    /// Whether putting `value` under `parent` would make a node its own descendant.
     pub fn closes_cycle(&self, parent: NodeId, value: &Value) -> bool {
         match value {
             Value::Node(id) => *id == parent || self.ancestors(parent).any(|above| above == *id),
@@ -229,34 +196,28 @@ impl Ast {
         std::iter::successors(self[id].parent, |node| self[*node].parent)
     }
 
-    // py: expressions/core.py::Expression.find_ancestor
     pub fn find_ancestor(&self, id: NodeId, kinds: &[Kind]) -> Option<NodeId> {
         self.ancestors(id).find(|node| self.is_any(*node, kinds))
     }
 
-    // py: expressions/core.py::Expression.parent_select
     pub fn parent_select(&self, id: NodeId) -> Option<NodeId> {
         self.find_ancestor(id, &[Kind::Select])
     }
 
-    // py: expressions/core.py::Expression.same_parent
     pub fn same_parent(&self, id: NodeId) -> bool {
         self[id]
             .parent
             .is_some_and(|parent| self[parent].kind == self[id].kind)
     }
 
-    // py: expressions/core.py::Expression.root
     pub fn root(&self, id: NodeId) -> NodeId {
         self.ancestors(id).last().unwrap_or(id)
     }
 
-    // py: expressions/core.py::Expression.depth
     pub fn depth(&self, id: NodeId) -> usize {
         self.ancestors(id).count()
     }
 
-    // py: expressions/core.py::Expression.flatten
     pub fn flatten(&self, id: NodeId, unnest: bool) -> impl Iterator<Item = NodeId> + '_ {
         let kind = self[id].kind;
         self.walk_pruned(id, false, move |node| {

@@ -1,4 +1,4 @@
-//! The expression builders the parser and generator call, from `sqlglot/expressions`.
+//! The expression builders the parser and generator call.
 
 use super::{Ast, DType, Kind, NodeId, Value};
 
@@ -7,7 +7,6 @@ impl Ast {
         self.create(kind, [("this", this.into())])
     }
 
-    // py: expressions/core.py::Literal.string
     pub fn string(&mut self, text: &str) -> NodeId {
         self.create(
             Kind::Literal,
@@ -15,8 +14,7 @@ impl Ast {
         )
     }
 
-    /// `Literal.number(text)`: a negative number is the negation of a positive one.
-    // py: expressions/core.py::Literal.number
+    /// Negative numbers become `Neg` over a positive literal.
     pub fn number(&mut self, text: &str) -> NodeId {
         let digits = text.strip_prefix('-');
         let is_negative = digits.is_some_and(|digits| {
@@ -33,7 +31,6 @@ impl Ast {
         literal
     }
 
-    /// `dtype.into_expr()`.
     pub fn data_type(&mut self, dtype: DType) -> NodeId {
         self.leaf(Kind::DataType, dtype)
     }

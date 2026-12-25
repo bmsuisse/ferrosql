@@ -1,6 +1,5 @@
-//! Behaviour supplied from outside the crate: what Python users do by subclassing `Parser` and
-//! `Generator` or by editing `FUNCTIONS` and `TRANSFORMS`. Both sides are asked before the
-//! generated tables, and cost one `Option` test when nothing is overridden.
+//! Behaviour supplied from outside the crate, asked before the generated tables.
+//! Costs one `Option` test when nothing is overridden.
 
 use std::fmt;
 
@@ -21,8 +20,7 @@ pub trait Overrides: fmt::Debug + Send + Sync {
     /// The replaced `TRANSFORMS` entry for a node, if there is one.
     fn transform(&self, generator: &mut Generator, id: NodeId) -> Option<Sql>;
 
-    /// The overridden `<key>_sql` method for a node, if there is one. A built in `TRANSFORMS`
-    /// entry wins over it, as in Python.
+    /// The overridden `<key>_sql` method for a node, if there is one; a built-in `TRANSFORMS` entry wins over it.
     fn method(&self, generator: &mut Generator, id: NodeId) -> Option<Sql>;
 
     /// The replaced `Tokenizer.tokenize`, if there is one, for one run of `core`. Only Athena,
@@ -37,7 +35,7 @@ pub trait Overrides: fmt::Debug + Send + Sync {
 }
 
 impl Generator {
-    /// `self.<key>_sql(node)` as the generator class defines it, which is what `super()` reaches.
+    /// The generator class's own `<key>_sql`, which `super()` reaches.
     pub fn class_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
         self.class_method_sql(kind, id)
     }

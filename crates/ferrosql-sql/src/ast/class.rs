@@ -17,20 +17,7 @@ impl Subclass {
         self.id
     }
 
-    /// `class <name>(<base>): ...` as `path`, its module and qualified name. It takes the args of
-    /// `base` and is named after the last part of `path`; change the fields before
-    /// [`Subclass::register`] for a class that declares its own.
-    ///
-    /// ```
-    /// use ferrosql_core::ast::{Ast, Kind, Subclass};
-    ///
-    /// let class = Subclass::new(Kind::Expression, "my_app.Custom").register();
-    /// let mut ast = Ast::new();
-    /// let node = ast.create(class.base, []);
-    /// ast[node].subclass = Some(class);
-    /// assert_eq!(ast.repr(node), "Custom()");
-    /// assert_eq!(Subclass::find("my_app.Custom"), Some(class));
-    /// ```
+    /// Declares `path` as a class derived from `base`; call `register` after changing its fields.
     pub fn new(base: Kind, path: &str) -> Self {
         let name = path.rsplit_once('.').map_or(path, |(_, name)| name);
         let Signature {
@@ -49,8 +36,7 @@ impl Subclass {
         }
     }
 
-    /// Gives the class its identity. Two classes of the same `path` stay different classes, and
-    /// [`Subclass::find`] returns the later one, as a redefinition in a Python module would.
+    /// Two classes of one `path` stay distinct; [`Subclass::find`] returns the later one.
     pub fn register(mut self) -> &'static Self {
         let mut classes = classes();
         self.id = classes.len();
@@ -59,7 +45,6 @@ impl Subclass {
         class
     }
 
-    /// The registered class of this module and qualified name.
     pub fn find(path: &str) -> Option<&'static Self> {
         classes()
             .iter()

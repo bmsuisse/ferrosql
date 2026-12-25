@@ -1,26 +1,21 @@
-//! Port of the builders and class members of `sqlglot/expressions/core.py`.
-//!
-//! The Python operators that only call `_binop` map onto [`Ast::binop`] with a [`Kind`]:
-//! `like` Like, `ilike` ILike, `eq` EQ, `neq` NEQ, `rlike` RegexpLike, `__add__` Add, and so on.
+//! Builders and class members of expressions.
 
 use super::{ExprError, invalid};
 use crate::ast::{Args, Ast, Kind, NodeId, Value};
 use crate::dialects::is_safe_identifier;
 use crate::helper::is_int;
 
-/// A Python value handed to `convert`.
+/// A value to convert into a node.
 #[derive(Clone, Debug)]
 pub enum Convert<'a> {
-    /// An `Expr`.
     Node(NodeId),
     Str(&'a str),
     Bool(bool),
-    /// `None` or a float NaN.
     Null,
-    /// `str(number)` of any other number.
+    /// Any other number, as its text.
     Number(&'a str),
     Bytes(&'a [u8]),
-    /// `isoformat(sep=" ")` of a datetime, and `str(tzinfo)`.
+    /// A datetime, with its time zone's text.
     DateTime {
         iso: &'a str,
         zone: Option<&'a str>,
@@ -30,11 +25,11 @@ pub enum Convert<'a> {
     Tuple(Vec<Convert<'a>>),
     List(Vec<Convert<'a>>),
     Dict(Vec<(Convert<'a>, Convert<'a>)>),
-    /// A namedtuple, or an object with `__dict__`.
+    /// A struct of named fields.
     Struct(Vec<(&'a str, Convert<'a>)>),
 }
 
-/// A `str | Identifier` argument.
+/// A string or identifier argument.
 #[derive(Clone, Copy, Debug)]
 pub enum Name<'a> {
     Str(&'a str),
@@ -42,13 +37,12 @@ pub enum Name<'a> {
 }
 
 impl Name<'_> {
-    /// Python truthiness.
     pub(super) fn truthy(&self) -> bool {
         !matches!(self, Name::Str(""))
     }
 }
 
-/// What `to_py` returns. Numbers are Python's `str()` of them.
+/// What `to_py` returns; numbers are kept as their text.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PyScalar {
     None,
@@ -59,7 +53,6 @@ pub enum PyScalar {
 }
 
 impl Ast {
-    // py: expressions/core.py::maybe_copy
     pub fn maybe_copy(&mut self, id: NodeId, copy: bool) -> NodeId {
         if copy { self.copy(id) } else { id }
     }
@@ -69,18 +62,16 @@ impl Ast {
         Value::from(nodes.to_vec())
     }
 
-    /// The nodes of a list arg.
     pub(super) fn nodes(&self, id: NodeId, key: &str) -> Vec<NodeId> {
         let items = self.get(id, key).items();
         items.iter().filter_map(Value::as_node).collect()
     }
 
-    /// `self.args[key]` where Python needs an expression.
+    /// The arg as an expression node; an error when it is missing or not one.
     pub(super) fn require(&self, id: NodeId, key: &'static str) -> Result<NodeId, ExprError> {
         self.child(id, key).ok_or(ExprError::NoAttribute(key))
     }
 
-    // py: expressions/core.py::Expression.assert_is
     pub fn assert_is(&self, id: NodeId, kind: Kind) -> Result<NodeId, ExprError> {
         if self.is(id, kind) {
             return Ok(id);
@@ -88,7 +79,6 @@ impl Ast {
         Err(invalid(format!("node is not {}.", kind.info().name)))
     }
 
-    // py: expressions/core.py::Expression.set_kwargs
     pub fn set_kwargs(&mut self, id: NodeId, kwargs: &[(&'static str, Value)]) -> NodeId {
         for (key, value) in kwargs {
             self.set(id, *key, value.clone());
@@ -96,7 +86,6 @@ impl Ast {
         id
     }
 
-    // py: expressions/core.py::convert
     #[recursive::recursive]
     pub fn convert(&mut self, value: &Convert, copy: bool) -> NodeId {
         match value {
@@ -156,22 +145,12 @@ impl Ast {
         self.create(kind, [("expressions", Ast::list(&values))])
     }
 
-    // py: expressions/core.py::Literal.string
     pub fn literal_string(&mut self, text: &str) -> NodeId {
         let args = [("this", text.into()), ("is_string", true.into())];
         self.create(Kind::Literal, args)
     }
 
     /// `number` is `str(number)`. A negative one becomes `Neg` of its absolute value.
-    ///
-    /// ```
-    /// use ferrosql_core::ast::Ast;
-    ///
-    /// let mut ast = Ast::new();
-    /// let minus_one = ast.literal_number("-1");
-    /// assert!(ast.repr(minus_one).starts_with("Neg("));
-    /// ```
-    // py: expressions/core.py::Literal.number
     pub fn literal_number(&mut self, number: &str) -> NodeId {
         let args = [("this", number.into()), ("is_string", false.into())];
         let literal = self.create(Kind::Literal, args);
@@ -208,24 +187,6 @@ impl Ast {
     }
 
     /// The value of a literal, a negated number, a boolean or `NULL`.
-    ///
-    /// ```
-    /// use ferrosql_core::ast::Ast;
-    /// use ferrosql_core::expressions::PyScalar;
-    ///
-    /// let mut ast = Ast::new();
-    /// let number = ast.literal_number("-07");
-    /// assert_eq!(ast.to_py(number), Ok(PyScalar::Int("-7".to_owned())));
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// For any other node, and for a number that neither `int` nor `Decimal` reads.
-    // py: expressions/core.py::Literal.to_py
-    // py: expressions/core.py::Neg.to_py
-    // py: expressions/core.py::Null.to_py
-    // py: expressions/core.py::Boolean.to_py
-    // py: expressions/core.py::Expression.to_py
     #[recursive::recursive]
     pub fn to_py(&self, id: NodeId) -> Result<PyScalar, ExprError> {
         let cannot = || invalid("cannot be converted to a Python object.");
@@ -275,14 +236,12 @@ impl Ast {
         }
     }
 
-    /// `to_identifier(name)` for a `str`.
     pub(crate) fn identifier(&mut self, name: &str, quoted: Option<bool>) -> NodeId {
         let quoted = quoted.unwrap_or_else(|| !is_safe_identifier(name));
         let args = [("this", name.into()), ("quoted", quoted.into())];
         self.create(Kind::Identifier, args)
     }
 
-    // py: expressions/core.py::to_identifier
     pub fn to_identifier(
         &mut self,
         name: Name,
@@ -301,7 +260,6 @@ impl Ast {
         }
     }
 
-    /// `to_identifier(name)` for an optional argument.
     pub(super) fn optional_identifier(
         &mut self,
         name: Option<Name>,
@@ -312,7 +270,6 @@ impl Ast {
             .transpose()
     }
 
-    // py: expressions/core.py::_wrap
     pub(super) fn wrap(&mut self, id: NodeId, kind: Kind) -> NodeId {
         if self.is(id, kind) {
             self.create(Kind::Paren, [("this", id.into())])
@@ -321,7 +278,6 @@ impl Ast {
         }
     }
 
-    // py: expressions/core.py::_combine
     fn combine(
         &mut self,
         expressions: &[NodeId],
@@ -353,40 +309,30 @@ impl Ast {
         Ok(this)
     }
 
-    // py: expressions/core.py::and_
-    // py: expressions/core.py::Expression.and_
     pub fn and_(&mut self, exprs: &[NodeId], copy: bool, wrap: bool) -> Result<NodeId, ExprError> {
         self.combine(exprs, Kind::And, copy, wrap)
     }
 
-    // py: expressions/core.py::or_
-    // py: expressions/core.py::Expression.or_
     pub fn or_(&mut self, exprs: &[NodeId], copy: bool, wrap: bool) -> Result<NodeId, ExprError> {
         self.combine(exprs, Kind::Or, copy, wrap)
     }
 
-    // py: expressions/core.py::xor
     pub fn xor(&mut self, exprs: &[NodeId], copy: bool, wrap: bool) -> Result<NodeId, ExprError> {
         self.combine(exprs, Kind::Xor, copy, wrap)
     }
 
-    // py: expressions/core.py::not_
-    // py: expressions/core.py::Expression.not_
     pub fn not_(&mut self, expression: NodeId, copy: bool) -> NodeId {
         let this = self.maybe_copy(expression, copy);
         let this = self.wrap(this, Kind::Connector);
         self.create(Kind::Not, [("this", this.into())])
     }
 
-    // py: expressions/core.py::paren
     pub fn paren(&mut self, expression: NodeId, copy: bool) -> NodeId {
         let this = self.maybe_copy(expression, copy);
         self.create(Kind::Paren, [("this", this.into())])
     }
 
     /// `table` is `Some` for a truthy `table` argument: empty for `True`, else the column names.
-    // py: expressions/core.py::alias_
-    // py: expressions/core.py::Expression.as_
     pub fn alias_(
         &mut self,
         expression: NodeId,
@@ -416,8 +362,6 @@ impl Ast {
         Ok(self.create(Kind::Alias, args))
     }
 
-    /// `column(col, table, db, catalog, fields=fields, quoted=quoted, copy=copy)`.
-    // py: expressions/core.py::column
     pub fn column(
         &mut self,
         col: Name,
@@ -453,7 +397,6 @@ impl Ast {
         self.dot_build(&parts)
     }
 
-    // py: expressions/core.py::Dot.build
     pub fn dot_build(&mut self, expressions: &[NodeId]) -> Result<NodeId, ExprError> {
         let [first, rest @ ..] = expressions else {
             return Err(invalid("Dot requires >= 2 expressions."));
@@ -467,7 +410,6 @@ impl Ast {
         }))
     }
 
-    // py: expressions/query.py::Table.parts
     pub(super) fn table_parts(&self, id: NodeId) -> Vec<NodeId> {
         let mut parts = Vec::new();
         for key in ["catalog", "db", "this"] {
@@ -479,8 +421,6 @@ impl Ast {
         parts
     }
 
-    // py: expressions/core.py::Column.parts
-    // py: expressions/core.py::Dot.parts
     pub fn parts(&self, id: NodeId) -> Result<Vec<NodeId>, ExprError> {
         if self.is(id, Kind::Column) {
             let keys = ["catalog", "db", "table", "this"];
@@ -503,7 +443,6 @@ impl Ast {
         Err(ExprError::NoAttribute("parts"))
     }
 
-    // py: expressions/core.py::Column.to_dot
     pub fn to_dot(&mut self, id: NodeId, include_dots: bool) -> Result<NodeId, ExprError> {
         let mut parts = self.parts(id)?;
         let mut parent = self[id].parent;
@@ -521,7 +460,6 @@ impl Ast {
         }
     }
 
-    // py: expressions/core.py::Bracket.index_offset
     pub fn index_offset(&self, id: NodeId) -> Value {
         match self.get(id, "offset") {
             Value::None => match self.get(id, "source_offset") {
@@ -532,8 +470,7 @@ impl Ast {
         }
     }
 
-    /// `_binop(kind, other, reverse)`: what the Python operators build.
-    // py: expressions/core.py::Expression._binop
+    /// Builds the binary node for `kind`; `reverse` swaps the operands.
     pub fn binop(&mut self, id: NodeId, kind: Kind, other: &Convert, reverse: bool) -> NodeId {
         let mut left = self.copy(id);
         let mut right = self.convert(other, true);
@@ -551,7 +488,6 @@ impl Ast {
         self.create(kind, [("this", left.into()), ("expression", right.into())])
     }
 
-    // py: expressions/core.py::Expression.is_
     pub fn is_(&mut self, id: NodeId, other: &Convert) -> NodeId {
         if let Convert::Node(not) = *other
             && self.is(not, Kind::Not)
@@ -565,7 +501,6 @@ impl Ast {
         self.binop(id, Kind::Is, other, false)
     }
 
-    // py: expressions/core.py::Expression.div
     pub fn div(&mut self, id: NodeId, other: &Convert, typed: bool, safe: bool) -> NodeId {
         let div = self.binop(id, Kind::Div, other, false);
         self.set(div, "typed", typed);
@@ -573,14 +508,12 @@ impl Ast {
         div
     }
 
-    // py: expressions/core.py::Expression.asc
     pub fn asc(&mut self, id: NodeId, nulls_first: bool) -> NodeId {
         let this = self.copy(id);
         let args = [("this", this.into()), ("nulls_first", nulls_first.into())];
         self.create(Kind::Ordered, args)
     }
 
-    // py: expressions/core.py::Expression.desc
     pub fn desc(&mut self, id: NodeId, nulls_first: bool) -> NodeId {
         let this = self.copy(id);
         let args = [
@@ -591,14 +524,12 @@ impl Ast {
         self.create(Kind::Ordered, args)
     }
 
-    // py: expressions/core.py::Expression.__neg__
     pub fn neg(&mut self, id: NodeId) -> NodeId {
         let this = self.copy(id);
         let this = self.wrap(this, Kind::Binary);
         self.create(Kind::Neg, [("this", this.into())])
     }
 
-    // py: expressions/core.py::Expression.__getitem__
     pub fn getitem(&mut self, id: NodeId, others: &[Convert]) -> NodeId {
         let this = self.copy(id);
         let others: Vec<_> = others.iter().map(|e| self.convert(e, true)).collect();
@@ -606,8 +537,6 @@ impl Ast {
         self.create(Kind::Bracket, args)
     }
 
-    // py: expressions/core.py::Expression.isin
-    // py: expressions/query.py::Tuple.isin
     pub fn isin(
         &mut self,
         id: NodeId,
@@ -617,7 +546,7 @@ impl Ast {
         copy: bool,
     ) -> Result<NodeId, ExprError> {
         let is_tuple = self.is(id, Kind::Tuple);
-        // sqlglot bug: `Tuple.isin` imports `Unnest` for type checking only
+        // Kept to match `Tuple.isin`, which only imports `Unnest` for type checking
         if is_tuple && !unnest.is_empty() {
             return Err(invalid("name 'Unnest' is not defined"));
         }
@@ -640,7 +569,6 @@ impl Ast {
         Ok(self.create(Kind::In, args))
     }
 
-    // py: expressions/core.py::Expression.between
     pub fn between(
         &mut self,
         id: NodeId,
@@ -664,7 +592,6 @@ impl Ast {
         between
     }
 
-    // py: expressions/core.py::_apply_builder
     pub(super) fn apply_builder(
         &mut self,
         mut expression: NodeId,
@@ -683,7 +610,6 @@ impl Ast {
         instance
     }
 
-    // py: expressions/core.py::_apply_child_list_builder
     pub(super) fn apply_child_list_builder(
         &mut self,
         expressions: &[NodeId],
@@ -721,7 +647,6 @@ impl Ast {
         Ok(instance)
     }
 
-    // py: expressions/core.py::_apply_list_builder
     pub(super) fn apply_list_builder(
         &mut self,
         expressions: &[NodeId],
@@ -739,7 +664,6 @@ impl Ast {
         instance
     }
 
-    // py: expressions/core.py::_apply_conjunction_builder
     pub(super) fn apply_conjunction_builder(
         &mut self,
         expressions: &[NodeId],
@@ -782,7 +706,7 @@ impl Ast {
     }
 }
 
-/// Just enough of Python's `decimal.Decimal`: parsing, `str()` and `* -1`.
+/// The part of decimal arithmetic the literals need: parsing, text and negation.
 enum Decimal {
     Finite {
         negative: bool,

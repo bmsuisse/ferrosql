@@ -1,4 +1,4 @@
-//! The parts of `sqlglot/optimizer/` that the parser and generator use, and `sqlglot/schema.py`.
+//! Optimizer pieces that the parser and generator use.
 //! The other rules are in `ferrosql-optimizer`.
 
 pub mod annotate_types;

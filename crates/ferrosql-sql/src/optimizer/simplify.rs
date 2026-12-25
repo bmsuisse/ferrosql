@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/simplify.py`.
 
 use crate::ast::nodes;
 use std::borrow::Cow;
@@ -27,7 +26,6 @@ const COMPARABLE_TEMPORAL_TYPES: [DType; 5] = [
     DType::TIMESTAMPNS,
 ];
 
-// py: expressions/datatypes.py::DataType.TEMPORAL_TYPES
 pub const TEMPORAL_TYPES: [DType; 15] = [
     DType::DATE,
     DType::DATE32,
@@ -46,7 +44,6 @@ pub const TEMPORAL_TYPES: [DType; 15] = [
     DType::TIMETZ,
 ];
 
-// py: expressions/datatypes.py::DataType.TEXT_TYPES
 pub const TEXT_TYPES: [DType; 9] = [
     DType::CHAR,
     DType::NCHAR,
@@ -59,7 +56,6 @@ pub const TEXT_TYPES: [DType; 9] = [
     DType::NAME,
 ];
 
-// py: expressions/datatypes.py::DataType.SIGNED_INTEGER_TYPES
 const SIGNED_INTEGER_TYPES: [DType; 7] = [
     DType::BIGINT,
     DType::INT,
@@ -70,7 +66,6 @@ const SIGNED_INTEGER_TYPES: [DType; 7] = [
     DType::TINYINT,
 ];
 
-// py: expressions/datatypes.py::DataType.UNSIGNED_INTEGER_TYPES
 const UNSIGNED_INTEGER_TYPES: [DType; 7] = [
     DType::UBIGINT,
     DType::UINT,
@@ -81,7 +76,6 @@ const UNSIGNED_INTEGER_TYPES: [DType; 7] = [
     DType::UTINYINT,
 ];
 
-// py: expressions/datatypes.py::DataType.NUMERIC_TYPES
 const REAL_TYPES: [DType; 15] = [
     DType::BIT,
     DType::DOUBLE,
@@ -145,7 +139,6 @@ const FACTOR_TIER: [Kind; 6] = [
     Kind::Mul,
 ];
 
-// py: optimizer/simplify.py::Simplifier.COMPLEMENT_COMPARISONS
 fn complement_comparison(kind: Kind) -> Option<Kind> {
     Some(match kind {
         Kind::LT => Kind::GTE,
@@ -158,8 +151,6 @@ fn complement_comparison(kind: Kind) -> Option<Kind> {
     })
 }
 
-/// `INVERSE_COMPARISONS.get(kind, kind)`.
-// py: optimizer/simplify.py::Simplifier.INVERSE_COMPARISONS
 fn inverse_comparison(kind: Kind) -> Kind {
     match kind {
         Kind::LT => Kind::GT,
@@ -170,7 +161,6 @@ fn inverse_comparison(kind: Kind) -> Kind {
     }
 }
 
-// py: optimizer/simplify.py::Simplifier.INVERSE_OPS
 fn inverse_op(kind: Kind) -> Option<Kind> {
     Some(match kind {
         Kind::DateAdd | Kind::DatetimeAdd | Kind::Add => Kind::Sub,
@@ -189,7 +179,7 @@ fn is_inverse_date_op(kind: Kind) -> bool {
 /// What a rule raises; `catch` swallows the first two in some rules.
 enum Raise {
     UnsupportedUnit(String),
-    /// Python's `ValueError` or `OverflowError`.
+    /// A value error, or an overflow.
     Value(String),
     Error(SqlglotError),
 }
@@ -234,7 +224,6 @@ pub(crate) fn unwrap_parens(
 }
 
 /// Rewrites an expression to simplify it.
-// py: optimizer/simplify.py::simplify
 pub fn simplify(
     ast: &mut Ast,
     expression: NodeId,
@@ -250,7 +239,6 @@ pub fn simplify(
     )
 }
 
-// py: optimizer/simplify.py::flatten
 pub fn flatten(ast: &mut Ast, expression: NodeId) -> NodeId {
     if ast.is(expression, Kind::Connector) {
         let args: Vec<_> = ast.iter_expressions(expression).collect();
@@ -264,7 +252,6 @@ pub fn flatten(ast: &mut Ast, expression: NodeId) -> NodeId {
     expression
 }
 
-// py: optimizer/simplify.py::_is_pure_mul_chain
 fn is_pure_mul_chain(ast: &Ast, mut node: NodeId) -> bool {
     while ast.is_any(node, &FACTOR_TIER) {
         match ast.child(node, "this") {
@@ -275,7 +262,6 @@ fn is_pure_mul_chain(ast: &Ast, mut node: NodeId) -> bool {
     true
 }
 
-// py: optimizer/simplify.py::simplify_parens
 fn simplify_parens(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Rule {
     if !ast.is(expression, Kind::Paren) {
         return Ok(expression);
@@ -340,7 +326,6 @@ fn is_numeric(ast: &Ast, id: NodeId) -> bool {
         || ast.is_type(id, &REAL_TYPES)
 }
 
-// py: optimizer/simplify.py::propagate_constants
 fn propagate_constants(ast: &mut Ast, expression: NodeId, root: bool) -> Rule {
     if !(ast.is(expression, Kind::And)
         && (root || !ast.same_parent(expression))
@@ -407,12 +392,10 @@ fn node_arg(ast: &Ast, id: NodeId, key: &'static str) -> Result<NodeId, Raise> {
     })
 }
 
-/// `(expression.left, expression.right)`.
 fn operands(ast: &Ast, id: NodeId) -> Result<(NodeId, NodeId), Raise> {
     Ok((node_arg(ast, id, "this")?, node_arg(ast, id, "expression")?))
 }
 
-/// `to_py()` of a numeric node.
 fn number(ast: &Ast, id: NodeId) -> Result<Number, Raise> {
     let number = match ast.to_py(id)? {
         PyScalar::Int(text) => Number::int(&text),
@@ -422,22 +405,18 @@ fn number(ast: &Ast, id: NodeId) -> Result<Number, Raise> {
     number.ok_or_else(|| Raise::Error(not_ported("a number beyond 128 bits or not finite")))
 }
 
-// py: optimizer/simplify.py::_is_number
 fn is_number(ast: &Ast, id: NodeId) -> bool {
     ast.is_number(id)
 }
 
-// py: optimizer/simplify.py::_is_interval
 fn is_interval(ast: &Ast, id: NodeId) -> bool {
     ast.is(id, Kind::Interval) && extract_interval(ast, id).is_some()
 }
 
-// py: optimizer/simplify.py::_is_nonnull_constant
 fn is_nonnull_constant(ast: &Ast, id: NodeId) -> bool {
     ast.is_any(id, &[Kind::Literal, Kind::Boolean]) || is_date_literal(ast, id)
 }
 
-// py: optimizer/simplify.py::_is_constant
 fn is_constant(ast: &Ast, mut id: NodeId) -> bool {
     if ast.is(id, Kind::Neg)
         && let Some(this) = ast.child(id, "this")
@@ -447,7 +426,6 @@ fn is_constant(ast: &Ast, mut id: NodeId) -> bool {
     ast.is_any(id, &[Kind::Literal, Kind::Boolean, Kind::Null]) || is_date_literal(ast, id)
 }
 
-// py: optimizer/simplify.py::_datetrunc_range
 fn datetrunc_range(
     date: Temporal,
     unit: &str,
@@ -461,7 +439,6 @@ fn datetrunc_range(
     Ok(Some((floor, add(floor, interval(unit, 1)?)?)))
 }
 
-// py: optimizer/simplify.py::_datetrunc_eq_expression
 fn datetrunc_eq_expression(
     ast: &mut Ast,
     left: NodeId,
@@ -475,10 +452,6 @@ fn datetrunc_eq_expression(
     Ok(ast.and_(&[low, high], false, true)?)
 }
 
-/// `DATETRUNC_BINARY_COMPARISONS[comparison](left, date, unit, dialect, target_type)`.
-// py: optimizer/simplify.py::_datetrunc_eq
-// py: optimizer/simplify.py::_datetrunc_neq
-// py: optimizer/simplify.py::Simplifier.DATETRUNC_BINARY_COMPARISONS
 fn datetrunc_comparison(
     ast: &mut Ast,
     comparison: Kind,
@@ -523,7 +496,6 @@ fn datetrunc_comparison(
     )))
 }
 
-// py: optimizer/simplify.py::_parenthesize_nested_connector
 fn parenthesize_nested_connector(
     ast: &mut Ast,
     expression: NodeId,
@@ -540,7 +512,6 @@ fn parenthesize_nested_connector(
     }
 }
 
-// py: optimizer/simplify.py::always_true
 fn always_true(ast: &Ast, id: NodeId) -> Result<bool, Raise> {
     Ok(match ast[id].kind {
         Kind::Boolean => ast.this(id).truthy(),
@@ -549,27 +520,22 @@ fn always_true(ast: &Ast, id: NodeId) -> Result<bool, Raise> {
     })
 }
 
-// py: optimizer/simplify.py::always_false
 fn always_false(ast: &Ast, id: NodeId) -> Result<bool, Raise> {
     Ok(is_false(ast, id) || is_null(ast, id) || is_zero(ast, id)?)
 }
 
-// py: optimizer/simplify.py::is_zero
 fn is_zero(ast: &Ast, id: NodeId) -> Result<bool, Raise> {
     Ok(ast[id].kind == Kind::Literal && ast.is_number(id) && number(ast, id)?.is_zero())
 }
 
-// py: optimizer/simplify.py::is_false
 fn is_false(ast: &Ast, id: NodeId) -> bool {
     ast[id].kind == Kind::Boolean && !ast.this(id).truthy()
 }
 
-// py: optimizer/simplify.py::is_null
 fn is_null(ast: &Ast, id: NodeId) -> bool {
     ast[id].kind == Kind::Null
 }
 
-// py: optimizer/simplify.py::eval_boolean
 fn eval_boolean<T: Ord>(ast: &mut Ast, expression: NodeId, a: &T, b: &T) -> Option<NodeId> {
     let condition = match ast[expression].kind {
         Kind::Is if ast.get(expression, "negate").truthy() => a != b,
@@ -585,12 +551,10 @@ fn eval_boolean<T: Ord>(ast: &mut Ast, expression: NodeId, a: &T, b: &T) -> Opti
 }
 
 /// `value.date()` of what [`cast_as_datetime`] makes of it.
-// py: optimizer/simplify.py::cast_as_date
 fn cast_as_date(value: &str) -> Option<Temporal> {
     cast_as_datetime(value).map(Temporal::date)
 }
 
-// py: optimizer/simplify.py::cast_as_datetime
 fn cast_as_datetime(value: &str) -> Option<Temporal> {
     // `fromisoformat` silently drops fractional digits beyond microseconds
     let submicrosecond = value.as_bytes().windows(8).any(|window| {
@@ -602,13 +566,11 @@ fn cast_as_datetime(value: &str) -> Option<Temporal> {
     }
 }
 
-/// `value` of `cast_value`.
 enum DateValue<'a> {
     Text(&'a str),
     Temporal(Temporal),
 }
 
-// py: optimizer/simplify.py::cast_value
 fn cast_value(ast: &Ast, value: DateValue, to: Option<NodeId>) -> Option<Temporal> {
     // `to` is absent for `exp.DType.DATE.into_expr()`
     let is_date = to.is_none_or(|to| ast.is_type(to, &[DType::DATE]));
@@ -623,7 +585,6 @@ fn cast_value(ast: &Ast, value: DateValue, to: Option<NodeId>) -> Option<Tempora
     }
 }
 
-// py: optimizer/simplify.py::extract_date
 #[recursive::recursive]
 fn extract_date_for(ast: &Ast, cast: NodeId, for_comparison: bool) -> Option<Temporal> {
     let to = if ast.is(cast, Kind::Cast) {
@@ -670,12 +631,10 @@ fn extract_date(ast: &Ast, cast: NodeId) -> Option<Temporal> {
     extract_date_for(ast, cast, false)
 }
 
-// py: optimizer/simplify.py::_is_date_literal
 fn is_date_literal(ast: &Ast, id: NodeId) -> bool {
     extract_date(ast, id).is_some()
 }
 
-// py: optimizer/simplify.py::_comparable_datetimes
 fn comparable_datetimes(
     ast: &Ast,
     a: NodeId,
@@ -695,7 +654,6 @@ fn comparable_datetimes(
     Some((left, right))
 }
 
-/// `a == b` of two types.
 fn same_type(ast: &Ast, a: Option<NodeId>, b: Option<NodeId>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => ast.eq(a, b),
@@ -703,7 +661,6 @@ fn same_type(ast: &Ast, a: Option<NodeId>, b: Option<NodeId>) -> bool {
     }
 }
 
-// py: optimizer/simplify.py::extract_interval
 fn extract_interval(ast: &Ast, expression: NodeId) -> Option<Delta> {
     let this = ast.child(expression, "this")?;
     let value = match ast.to_py(this).ok()? {
@@ -716,7 +673,6 @@ fn extract_interval(ast: &Ast, expression: NodeId) -> Option<Delta> {
     interval(&unit, n).ok()
 }
 
-// py: optimizer/simplify.py::_is_exact_interval_move
 fn is_exact_interval_move(
     ast: &Ast,
     op: NodeId,
@@ -760,7 +716,6 @@ fn is_exact_interval_move(
     Ok(add(moved, delta)? == value && add(next, delta)? != value)
 }
 
-// py: sqlglot/helper.py::is_date_unit
 pub fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
     unit.is_some_and(|unit| {
         matches!(
@@ -770,7 +725,6 @@ pub fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
     })
 }
 
-// py: optimizer/simplify.py::extract_type
 fn extract_type(ast: &Ast, expressions: &[NodeId]) -> Option<NodeId> {
     let mut target_type = None;
     for &expression in expressions {
@@ -785,7 +739,6 @@ fn extract_type(ast: &Ast, expressions: &[NodeId]) -> Option<NodeId> {
     target_type
 }
 
-// py: optimizer/simplify.py::date_literal
 fn date_literal(ast: &mut Ast, date: Temporal, target_type: Option<NodeId>) -> Rule {
     let to = match target_type.filter(|to| ast.is_type(*to, &TEMPORAL_TYPES)) {
         Some(to) => Value::Node(to),
@@ -796,7 +749,6 @@ fn date_literal(ast: &mut Ast, date: Temporal, target_type: Option<NodeId>) -> R
     Ok(ast.cast(literal, &to, &[], true)?)
 }
 
-// py: optimizer/simplify.py::interval
 fn interval(unit: &str, n: i128) -> Result<Delta, Raise> {
     const SECOND: i128 = 1_000_000;
     let times = |factor: i128| {
@@ -822,13 +774,11 @@ fn unsupported_unit(unit: &str) -> Raise {
     Raise::UnsupportedUnit(format!("Unsupported unit: {unit}"))
 }
 
-/// `date + delta`.
 fn add(date: Temporal, delta: Delta) -> Result<Temporal, Raise> {
     date.add(delta)
         .map_err(|message| Raise::Value(message.to_owned()))
 }
 
-// py: optimizer/simplify.py::datetime_floor
 fn datetime_floor(d: Temporal, unit: &str, dialect: &Dialect) -> Result<Temporal, Raise> {
     // Truncate sub-day units, only valid for datetime inputs
     if let Some(mut clock) = d.clock {
@@ -869,7 +819,6 @@ fn datetime_floor(d: Temporal, unit: &str, dialect: &Dialect) -> Result<Temporal
     Ok(result)
 }
 
-// py: optimizer/simplify.py::_trunc_unit
 fn trunc_unit(ast: &Ast, unit: Option<NodeId>, dialect: &Dialect) -> Result<String, Raise> {
     let Some(unit) = unit else {
         return Err(Raise::Error(not_ported("DATE_TRUNC without a unit")));
@@ -895,7 +844,6 @@ fn trunc_unit(ast: &Ast, unit: Option<NodeId>, dialect: &Dialect) -> Result<Stri
     Ok(name.to_lowercase())
 }
 
-// py: optimizer/simplify.py::date_ceil
 fn date_ceil(d: Temporal, unit: &str, dialect: &Dialect) -> Result<Temporal, Raise> {
     let floor = datetime_floor(d, unit, dialect)?;
     if floor == d {
@@ -904,7 +852,6 @@ fn date_ceil(d: Temporal, unit: &str, dialect: &Dialect) -> Result<Temporal, Rai
     add(floor, interval(unit, 1)?)
 }
 
-// py: optimizer/simplify.py::boolean_literal
 fn boolean_literal(ast: &mut Ast, condition: bool) -> NodeId {
     ast.create(Kind::Boolean, [("this", condition.into())])
 }
@@ -914,14 +861,12 @@ fn null(ast: &mut Ast) -> NodeId {
 }
 
 /// A class that holds the dialect the rules depend on.
-// py: optimizer/simplify.py::Simplifier
 pub struct Simplifier<'a> {
     dialect: &'a Dialect,
     annotate_new_expressions: bool,
 }
 
 impl<'a> Simplifier<'a> {
-    // py: optimizer/simplify.py::Simplifier.__init__
     pub fn new(dialect: &'a Dialect, annotate_new_expressions: bool) -> Self {
         Self {
             dialect,
@@ -943,7 +888,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Annotates what a rule replaced `expression` with.
-    // py: optimizer/simplify.py::annotate_types_on_change
     fn on_change(&self, ast: &mut Ast, expression: NodeId, new: Rule) -> Rule {
         let new = new?;
         if self.annotate_new_expressions && !ast.eq(expression, new) {
@@ -954,7 +898,6 @@ impl<'a> Simplifier<'a> {
         Ok(new)
     }
 
-    // py: optimizer/simplify.py::Simplifier.simplify
     #[recursive::recursive]
     pub fn simplify(
         &self,
@@ -1066,7 +1009,6 @@ impl<'a> Simplifier<'a> {
         Ok(())
     }
 
-    // py: optimizer/simplify.py::Simplifier._simplify
     fn simplify_one(
         &self,
         ast: &mut Ast,
@@ -1144,7 +1086,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Rewrites x between y and z to x >= y AND x <= z.
-    // py: optimizer/simplify.py::Simplifier.rewrite_between
     pub fn rewrite_between(
         &self,
         ast: &mut Ast,
@@ -1192,7 +1133,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Demorgan's Law.
-    // py: optimizer/simplify.py::Simplifier.simplify_not
     fn simplify_not(&self, ast: &mut Ast, expression: NodeId) -> Rule {
         if !ast.is(expression, Kind::Not) {
             return Ok(expression);
@@ -1259,7 +1199,6 @@ impl<'a> Simplifier<'a> {
         Ok(expression)
     }
 
-    // py: optimizer/simplify.py::Simplifier.simplify_connectors
     fn simplify_connectors(&self, ast: &mut Ast, expression: NodeId, root: bool) -> Rule {
         if !ast.is(expression, Kind::Connector) {
             return Ok(expression);
@@ -1293,7 +1232,6 @@ impl<'a> Simplifier<'a> {
         Ok(new)
     }
 
-    // py: optimizer/simplify.py::Simplifier.simplify_connectors._simplify_connectors
     fn connector_pair(
         &self,
         ast: &mut Ast,
@@ -1344,7 +1282,6 @@ impl<'a> Simplifier<'a> {
         }
     }
 
-    // py: optimizer/simplify.py::Simplifier._simplify_comparison
     fn simplify_comparison(
         &self,
         ast: &mut Ast,
@@ -1475,7 +1412,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// A AND NOT A -> FALSE and A OR NOT A -> TRUE, only for non-NULL A.
-    // py: optimizer/simplify.py::Simplifier.remove_complements
     fn remove_complements(&self, ast: &mut Ast, expression: NodeId, root: bool) -> Rule {
         if !(ast.is_any(expression, &AND_OR) && (root || !ast.same_parent(expression))) {
             return Ok(expression);
@@ -1499,7 +1435,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// C AND A AND B AND B -> A AND B AND C
-    // py: optimizer/simplify.py::Simplifier.uniq_sort
     pub fn uniq_sort(
         &self,
         ast: &mut Ast,
@@ -1566,7 +1501,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Absorption and elimination of the operands of AND and OR.
-    // py: optimizer/simplify.py::Simplifier.absorb_and_eliminate
     fn absorb_and_eliminate(&self, ast: &mut Ast, expression: NodeId, root: bool) -> Rule {
         if !(ast.is_any(expression, &AND_OR) && (root || !ast.same_parent(expression))) {
             return Ok(expression);
@@ -1625,7 +1559,6 @@ impl<'a> Simplifier<'a> {
             let [a, b] = ast.unnest_operands(op)[..] else {
                 continue;
             };
-            // Absorb
             for operand in [a, b] {
                 if let Some(this) = not_of_nonnull(ast, operand)
                     && op_set.contains(&key(ast, this))
@@ -1648,7 +1581,6 @@ impl<'a> Simplifier<'a> {
                 ast.replace(op, value);
                 continue;
             }
-            // Eliminate
             let pair = BTreeSet::from([key(ast, a), key(ast, b)]);
             for &(other, complement) in pairs.get(&pair).into_iter().flatten() {
                 ast.replace(op, complement);
@@ -1659,7 +1591,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// x + 1 = 3 becomes x = 2
-    // py: optimizer/simplify.py::Simplifier.simplify_equality
     fn simplify_equality(&self, ast: &mut Ast, expression: NodeId) -> Rule {
         if !ast.is_any(expression, &COMPARISONS) {
             return Ok(expression);
@@ -1714,7 +1645,6 @@ impl<'a> Simplifier<'a> {
         Ok(ast.create(ast[expression].kind, args))
     }
 
-    // py: optimizer/simplify.py::Simplifier.simplify_literals
     fn simplify_literals(&self, ast: &mut Ast, expression: NodeId, root: bool) -> Rule {
         let new = match self.literals(ast, expression, root) {
             Err(Raise::Value(_)) => Ok(expression),
@@ -1733,7 +1663,6 @@ impl<'a> Simplifier<'a> {
         {
             return node_arg(ast, this, "this");
         }
-        // py: optimizer/simplify.py::Simplifier._is_inverse_date_op
         if is_inverse_date_op(ast[expression].kind) {
             let this = node_arg(ast, expression, "this")?;
             let interval = interval_of(ast, expression);
@@ -1743,7 +1672,6 @@ impl<'a> Simplifier<'a> {
         Ok(expression)
     }
 
-    // py: optimizer/simplify.py::Simplifier._simplify_integer_cast
     #[recursive::recursive]
     fn simplify_integer_cast(&self, ast: &Ast, expr: NodeId) -> Result<NodeId, Raise> {
         if !ast.is(expr, Kind::Cast) {
@@ -1768,7 +1696,6 @@ impl<'a> Simplifier<'a> {
         Ok(expr)
     }
 
-    // py: optimizer/simplify.py::Simplifier._simplify_binary
     fn simplify_binary(
         &self,
         ast: &mut Ast,
@@ -1906,14 +1833,12 @@ impl<'a> Simplifier<'a> {
         date_literal(ast, result, target_type).map(Some)
     }
 
-    // py: optimizer/simplify.py::Simplifier.simplify_coalesce
     fn simplify_coalesce(&self, ast: &mut Ast, expression: NodeId) -> Rule {
         let new = self.coalesce(ast, expression);
         self.on_change(ast, expression, new)
     }
 
     fn coalesce(&self, ast: &mut Ast, expression: NodeId) -> Rule {
-        // COALESCE(x) -> x
         if ast.is(expression, Kind::Coalesce)
             && let Some(this) = ast.child(expression, "this")
             && (ast.expressions(expression).is_empty() || is_nonnull_constant(ast, this))
@@ -1975,7 +1900,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Reduces all groups that contain string literals by concatenating them.
-    // py: optimizer/simplify.py::Simplifier.simplify_concat
     fn simplify_concat(&self, ast: &mut Ast, expression: NodeId) -> Rule {
         if !ast.is_any(expression, &[Kind::Concat, Kind::DPipe]) {
             return Ok(expression);
@@ -2054,7 +1978,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Simplifies IF and CASE if their condition is statically known.
-    // py: optimizer/simplify.py::Simplifier.simplify_conditionals
     fn simplify_conditionals(&self, ast: &mut Ast, expression: NodeId) -> Rule {
         let new = self.conditionals(ast, expression);
         self.on_change(ast, expression, new)
@@ -2068,7 +1991,6 @@ impl<'a> Simplifier<'a> {
         let (ifs, default) = if ast.is(expression, Kind::Case) {
             let ifs = nodes(ast, expression, "ifs");
             if let Some(this) = ast.child(expression, "this") {
-                // Convert CASE x WHEN v ... to CASE WHEN x = v ...
                 ast.pop(this);
                 for case in ifs {
                     let value = node_arg(ast, case, "this")?;
@@ -2130,7 +2052,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Reduces a prefix check of two known strings.
-    // py: optimizer/simplify.py::Simplifier.simplify_startswith
     pub fn simplify_startswith(
         &self,
         ast: &mut Ast,
@@ -2148,7 +2069,6 @@ impl<'a> Simplifier<'a> {
         Ok(self.on_change(ast, expression, Ok(new))?)
     }
 
-    // py: optimizer/simplify.py::Simplifier._is_datetrunc_predicate
     fn is_datetrunc_predicate(&self, ast: &Ast, left: NodeId, right: NodeId) -> bool {
         ast.is_any(left, &DATETRUNCS)
             && !ast.get(left, "zone").truthy()
@@ -2156,7 +2076,6 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Simplifies expressions like `DATE_TRUNC('year', x) >= CAST('2021-01-01' AS DATE)`.
-    // py: optimizer/simplify.py::Simplifier.simplify_datetrunc
     fn simplify_datetrunc(&self, ast: &mut Ast, expression: NodeId) -> Rule {
         let new = match self.datetrunc(ast, expression) {
             Err(Raise::UnsupportedUnit(_)) => Ok(expression),
@@ -2235,7 +2154,7 @@ impl<'a> Simplifier<'a> {
                 if ranges.is_empty() {
                     return Ok(expression);
                 }
-                // Python cannot order a date against a datetime, nor naive against aware
+                // A date cannot be ordered against a datetime, nor a naive value against an aware one
                 let form = |value: &Temporal| (value.is_datetime(), value.is_aware());
                 if ranges
                     .windows(2)
@@ -2259,7 +2178,6 @@ impl<'a> Simplifier<'a> {
         Ok(expression)
     }
 
-    // py: optimizer/simplify.py::Simplifier.sort_comparison
     fn sort_comparison(&self, ast: &mut Ast, expression: NodeId) -> Rule {
         if complement_comparison(ast[expression].kind).is_none() {
             return Ok(expression);
@@ -2284,7 +2202,6 @@ impl<'a> Simplifier<'a> {
         Ok(expression)
     }
 
-    // py: optimizer/simplify.py::Simplifier._flat_simplify
     fn flat_simplify(
         &self,
         ast: &mut Ast,
@@ -2371,7 +2288,7 @@ enum Operand {
     Temporal(Temporal),
 }
 
-/// What Python's sets and dicts know a node by.
+/// The key a node is compared and hashed by.
 type Key = (u16, u64);
 
 fn key(ast: &Ast, id: NodeId) -> Key {
@@ -2382,8 +2299,6 @@ fn set_final(ast: &mut Ast, id: NodeId) {
     ast[id].meta.insert(Cow::Borrowed(FINAL), Value::Bool(true));
 }
 
-/// `IntervalOp.interval()`.
-// py: expressions/core.py::IntervalOp.interval
 fn interval_of(ast: &mut Ast, id: NodeId) -> NodeId {
     let mut args = Vec::new();
     if let Some(expression) = ast.child(id, "expression") {
@@ -2402,13 +2317,10 @@ enum Item<'a> {
     Text(Cow<'a, str>),
     /// A string between `mark`s, which are doubled inside it.
     Quoted(char, &'a str),
-    /// `:key`
     Key(&'a str),
 }
 
-/// A minimal SQL generator for sortable and unique strings, `gen` in sqlglot.
-// py: optimizer/simplify.py::gen
-// py: optimizer/simplify.py::Gen.gen
+/// A minimal generator for sortable and unique strings.
 pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String, SqlglotError> {
     // Sized for a typical operand: growing from empty shows in profiles
     let mut stack = Vec::with_capacity(16);
@@ -2442,14 +2354,14 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
             Item::Value(value) => match value {
                 Value::None => {}
                 Value::Node(node) => stack.push(Item::Node(*node)),
-                // A raw Python object in `args`
+                // A host object in args, written as its text.
                 Value::Host(host) => sql.push_str(&host.text),
                 Value::List(values) => {
                     push_list(
                         &mut stack,
                         values.iter().filter(|v| !v.is_none()).map(Item::Value),
                     );
-                    // Python drops the last separator, or else whatever is on top
+                    // The last separator is dropped.
                     if !values.is_empty() {
                         stack.pop();
                     }
@@ -2485,7 +2397,6 @@ fn arg<'a>(ast: &'a Ast, id: NodeId, key: &str) -> Item<'a> {
 }
 
 /// Pushes `:key,value` pairs of the args from `arg_index` on.
-// py: optimizer/simplify.py::Gen._args
 fn gen_args<'a>(ast: &'a Ast, node: NodeId, arg_index: usize, stack: &mut Vec<Item<'a>>) -> bool {
     let mut any = false;
     // Pushed back to front, so there is no list to reverse
@@ -2521,7 +2432,6 @@ fn gen_parts(ast: &Ast, node: NodeId, stack: &mut Vec<Item<'_>>) -> Result<(), S
 }
 
 /// Pushes what `Gen` writes for one node, in reverse.
-// py: optimizer/simplify.py::Gen
 fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result<(), SqlglotError> {
     let kind = ast[node].kind;
     let binary = |op: &'static str| {

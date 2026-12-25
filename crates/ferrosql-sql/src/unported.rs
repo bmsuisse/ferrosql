@@ -1,6 +1,4 @@
-//! Methods a sqlglot dialect class overrides and the port does not have yet. Running the base
-//! class's method in their place would answer differently without a word, so reaching it makes
-//! the whole call fail.
+//! Dialect methods that have no implementation; reaching one fails the call instead of answering wrongly.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -16,7 +14,6 @@ pub(crate) struct Unported<C> {
 }
 
 impl<C: Copy + Debug> Unported<C> {
-    /// With `missing` as an earlier [`Self::new`] worked it out.
     pub fn of(missing: Arc<[(&'static str, C)]>) -> Self {
         Self {
             missing,
@@ -47,10 +44,8 @@ impl<C: Copy + Debug> Unported<C> {
         }
     }
 
-    /// The base method `name` is running.
     #[inline]
     pub fn reach(&self, name: &str) {
-        // Every port is complete for most classes
         if !self.missing.is_empty() {
             self.record(name);
         }
@@ -90,7 +85,6 @@ mod tests {
         }
     }
 
-    // No dialect has an unported method today, so only this test reaches one
     #[test]
     fn the_first_missing_method_fails_the_call() {
         let unported = Unported::new(&[0, 1], overrides, |class, _| class == 1);

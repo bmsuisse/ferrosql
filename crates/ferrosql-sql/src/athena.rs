@@ -1,5 +1,4 @@
-//! The Athena tokenizer, which routes between Trino's and Hive's, port of
-//! `sqlglot/dialects/athena.py`.
+//! The Athena tokenizer, which routes between Trino's and Hive's.
 
 use crate::dialect_tokenizers::tokenizer_config;
 use crate::errors::SqlglotError;
@@ -7,7 +6,6 @@ use crate::overrides::Overrides;
 use crate::tokenizer_core::{TokenizerCore, cached};
 use crate::tokens::{Token, TokenType};
 
-// py: dialects/athena.py::_may_be_hive
 fn may_be_hive(tokens: &[Token]) -> bool {
     use TokenType::{ALTER, CREATE, DESCRIBE, DROP, SHOW};
     tokens.first().is_some_and(|first| {
@@ -16,7 +14,6 @@ fn may_be_hive(tokens: &[Token]) -> bool {
     })
 }
 
-// py: dialects/athena.py::_tokenize_as_hive
 fn tokenize_as_hive(tokens: &[Token]) -> bool {
     use TokenType::{ALTER, CREATE, DESCRIBE, DROP, SELECT, SHOW, VIEW};
     let [first, second, rest @ ..] = tokens else {
@@ -40,9 +37,7 @@ fn tokenize_as_hive(tokens: &[Token]) -> bool {
     false
 }
 
-/// `core` holds the `"athena"` settings; like Python's `self.tokens`, its tokens are what
-/// remains of a failed run. `user` may replace `Tokenizer.tokenize` of each run.
-// py: dialects/athena.py::Athena.Tokenizer.tokenize
+/// `core` holds the `"athena"` settings; `user` may replace the tokenizing of each run.
 pub fn athena_tokenize(
     core: &mut TokenizerCore,
     sql: &str,
@@ -107,10 +102,7 @@ pub fn athena_tokenize(
     trino.map_or_else(|| run("athena_trino"), Ok)
 }
 
-// sqlglot's two tests of this count calls of Python's `Tokenizer.tokenize`; this pins what
-// the routing yields.
-// py: tests/dialects/test_athena.py::TestAthena.test_tokenize_dml_once
-// py: tests/dialects/test_athena.py::TestAthena.test_tokenize_trino_fallback
+// Pins what the routing yields, counting the tokenizer runs.
 #[cfg(test)]
 mod tests {
     use crate::dialects::Dialect;

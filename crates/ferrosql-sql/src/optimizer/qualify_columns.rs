@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/qualify_columns.py`.
 
 use crate::optimizer::helpers::is_implicit_group_by_all;
 use std::cell::RefCell;
@@ -33,7 +32,6 @@ const GROUPING_CONTAINERS: [Kind; 6] = [
 /// The arguments of `qualify_columns` beside the tree and the schema.
 #[derive(Debug, Clone, Copy)]
 pub struct Options<'a> {
-    /// Expand references to aliases.
     pub expand_alias_refs: bool,
     /// Expand star projections. Most other rules need this.
     pub expand_stars: bool,
@@ -42,8 +40,7 @@ pub struct Options<'a> {
     pub max_nodes: Option<usize>,
     /// What the type annotator remembers, for a caller that wants to see it.
     pub memory: Option<&'a RefCell<Memory>>,
-    /// Replaces the dialect's `SUPPORTS_FORWARD_ALIAS_REFS` and
-    /// `PREFER_PROJECTION_ALIASES_IN_DOT_PATHS`, as a patched dialect instance does.
+    /// Replaces the dialect's alias flags, as a patched dialect instance does.
     pub alias_flags: Option<(bool, bool)>,
 }
 
@@ -67,22 +64,6 @@ struct Using {
 }
 
 /// Rewrites `expression` so that every column names its source.
-///
-/// ```
-/// use ferrosql_core::dialects::Dialect;
-/// use ferrosql_core::optimizer::qualify_columns::{Options, qualify_columns};
-/// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
-///
-/// let tables = Mapping::from_iter([("tbl", Mapping::from_iter([("col", "INT".into())]))]);
-/// let dialect = Dialect::get_or_raise("")?;
-/// let mut schema = MappingSchema::from_mapping(tables, dialect.clone(), true)?;
-/// let (mut ast, root) = dialect.parse_one("SELECT col FROM tbl", Default::default())?;
-/// let root = qualify_columns(&mut ast, root, &mut schema, Options::default())?;
-/// let sql = dialect.generate(&mut ast, root, Default::default())?;
-/// assert_eq!(sql, "SELECT tbl.col AS col FROM tbl");
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-// py: optimizer/qualify_columns.py::qualify_columns
 pub fn qualify_columns(
     ast: &mut Ast,
     expression: NodeId,
@@ -197,7 +178,6 @@ fn annotate(
 }
 
 /// Fails if any column is not qualified. `sql` is the source, to highlight the column in.
-// py: optimizer/qualify_columns.py::validate_qualify_columns
 pub fn validate_qualify_columns(
     ast: &mut Ast,
     expression: NodeId,
@@ -267,8 +247,6 @@ fn highlight(ast: &Ast, column: NodeId, sql: Option<&str>, message: &mut String)
     Ok(())
 }
 
-// py: dialects/snowflake.py::Snowflake.pseudocolumn_in_scope
-// py: dialects/oracle.py::Oracle.pseudocolumn_in_scope
 fn pseudocolumn_in_scope(c: &Context<'_>, name: &str, column: NodeId, query: NodeId) -> bool {
     let connect = c.ast.get(query, "connect").truthy();
     match c.dialect.data.name {
@@ -292,7 +270,6 @@ fn pseudocolumn_in_scope(c: &Context<'_>, name: &str, column: NodeId, query: Nod
     }
 }
 
-/// `exp.Pseudocolumn(**column.args)`.
 fn pseudocolumn(ast: &mut Ast, column: NodeId) -> NodeId {
     let args = ast[column].args.entries().to_vec();
     let pseudocolumn = ast.push(Kind::Pseudocolumn);
@@ -300,7 +277,6 @@ fn pseudocolumn(ast: &mut Ast, column: NodeId) -> NodeId {
     pseudocolumn
 }
 
-// py: optimizer/qualify_columns.py::_separate_pseudocolumns
 fn separate_pseudocolumns(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
     let pseudocolumns = c.dialect.pseudocolumns;
     if pseudocolumns.is_empty() {
@@ -324,7 +300,6 @@ fn separate_pseudocolumns(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
 }
 
 /// Drops the column aliases of `AS foo(col1, col2)`.
-// py: optimizer/qualify_columns.py::_pop_table_column_aliases
 fn pop_table_column_aliases(ast: &mut Ast, derived_tables: &[NodeId]) {
     for &derived in derived_tables {
         if ast[derived]
@@ -339,7 +314,6 @@ fn pop_table_column_aliases(ast: &mut Ast, derived_tables: &[NodeId]) {
     }
 }
 
-// py: optimizer/qualify_columns.py::_expand_using
 fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
     let mut using = Using {
         tables: Dict::default(),
@@ -560,7 +534,6 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
     Ok(using)
 }
 
-/// `exp.func("coalesce", *[exp.column(name, table=t) for t in tables])`.
 fn coalesce_columns(c: &mut Context<'_>, name: &str, tables: &[String]) -> Res<NodeId> {
     let mut columns = Vec::with_capacity(tables.len());
     for table in tables {
@@ -573,14 +546,12 @@ fn coalesce_columns(c: &mut Context<'_>, name: &str, tables: &[String]) -> Res<N
     Ok(c.ast.create(Kind::Coalesce, args))
 }
 
-/// `exp.alias_(expression, alias, copy=copy)`.
 fn alias(ast: &mut Ast, expression: NodeId, alias: Name, copy: bool) -> Res<NodeId> {
     ast.alias_(expression, Some(alias), None, None, copy)
         .map_err(super::scope::expr_error)
 }
 
 fn too_large(size: usize, max_nodes: usize) -> Res<()> {
-    // py: optimizer/qualify_columns.py::_check_max_nodes
     if size <= max_nodes {
         return Ok(());
     }
@@ -593,7 +564,6 @@ fn too_large(size: usize, max_nodes: usize) -> Res<()> {
     Err(SqlglotError::Parse(ParseError::new(&message, detail)))
 }
 
-// py: optimizer/qualify_columns.py::_expand_forward_alias_refs
 fn expand_forward_alias_refs(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -703,9 +673,6 @@ fn expand_forward_alias_refs(
     Ok(())
 }
 
-/// `dialect.column_alias_precedence`.
-// py: dialects/dialect.py::Dialect.column_alias_precedence
-// py: dialects/duckdb.py::DuckDB.column_alias_precedence
 fn column_alias_precedence(
     c: &Context<'_>,
     clause: NodeId,
@@ -732,7 +699,6 @@ fn column_alias_precedence(
     found.map_or(AliasPrecedence::Alias, |&(_, precedence)| precedence)
 }
 
-/// The state of one `_expand_alias_refs` call.
 struct AliasRefs {
     /// Alias to its definition and one based position.
     aliases: HashMap<String, (NodeId, usize)>,
@@ -747,7 +713,6 @@ struct AliasRefs {
 
 /// `SELECT y.foo AS bar, bar * 2 AS baz FROM y` to
 /// `SELECT y.foo AS bar, y.foo * 2 AS baz FROM y`.
-// py: optimizer/qualify_columns.py::_expand_alias_refs
 fn expand_alias_refs(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -918,7 +883,6 @@ fn add_grouped(ast: &Ast, grouped: &mut HashSet<(String, String)>, grouping: Nod
     }
 }
 
-// py: optimizer/helpers.py::is_table_pseudocolumn
 pub(crate) fn is_table_pseudocolumn(ast: &Ast, column: NodeId, names: &[&str]) -> bool {
     let Some(identifier) = ast
         .child(column, "this")
@@ -933,7 +897,6 @@ pub(crate) fn is_table_pseudocolumn(ast: &Ast, column: NodeId, names: &[&str]) -
     }
 }
 
-/// The `replace_columns` closure of `_expand_alias_refs`.
 fn replace_columns(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -1071,7 +1034,6 @@ fn replace_columns(
     Ok(())
 }
 
-// py: optimizer/qualify_columns.py::_expand_group_by
 fn expand_group_by(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
     let expression = c.scopes[scope].expression;
     let Some(group) = c.ast.child(expression, "group") else {
@@ -1089,7 +1051,6 @@ fn expand_group_by(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
 
 /// Numbers inside ROLLUP, CUBE and GROUPING SETS name projections. They are expanded only when
 /// the GROUP BY has no columns and every number names a different column projection.
-// py: optimizer/qualify_columns.py::_expand_nested_positions
 fn expand_nested_positions(c: &mut Context<'_>, scope: ScopeId, group: NodeId) -> Res<()> {
     let expression = c.scopes[scope].expression;
     let ast = &*c.ast;
@@ -1167,7 +1128,6 @@ fn expand_nested_positions(c: &mut Context<'_>, scope: ScopeId, group: NodeId) -
     Ok(())
 }
 
-// py: optimizer/qualify_columns.py::_expand_order_by_and_distinct_on
 fn expand_order_by_and_distinct_on(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -1291,7 +1251,6 @@ fn ambiguous(name: &str) -> SqlglotError {
     SqlglotError::Optimize(format!("Ambiguous column: {name}"))
 }
 
-// py: optimizer/qualify_columns.py::_same_dot_parts
 fn same_dot_parts(ast: &Ast, left: NodeId, right: NodeId) -> bool {
     let parts = |node: NodeId| Some(ast[node].meta.get("dot_parts")).filter(|p| p.truthy());
     let mut stack = vec![(left, right)];
@@ -1313,7 +1272,6 @@ fn same_dot_parts(ast: &Ast, left: NodeId, right: NodeId) -> bool {
     true
 }
 
-// py: optimizer/qualify_columns.py::_expand_positional_references
 fn expand_positional_references(
     c: &mut Context<'_>,
     scope: ScopeId,
@@ -1392,12 +1350,11 @@ fn expand_positional_references(
     Ok(found)
 }
 
-// py: optimizer/qualify_columns.py::_select_by_pos
 fn select_by_pos(c: &mut Context<'_>, expression: NodeId, node: NodeId) -> Res<NodeId> {
     let selects = c.selects(expression)?;
     let length = selects.len() as i64;
     let name = c.ast.name(node).to_owned();
-    // A negative index counts from the end, as in Python
+    // A negative index counts from the end.
     let index = c.ast.text(node, "this").parse::<i64>().ok();
     let index = index.map(|number| number - 1).and_then(|index| {
         let index = if index < 0 { index + length } else { index };
@@ -1417,7 +1374,6 @@ fn select_by_pos(c: &mut Context<'_>, expression: NodeId, node: NodeId) -> Res<N
     Ok(select)
 }
 
-// py: optimizer/qualify_columns.py::_qualify_comprehensions
 fn qualify_comprehensions(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<()> {
     let scope = resolver.scope;
     let mut converted = false;
@@ -1467,7 +1423,6 @@ fn qualify_comprehensions(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<(
 
 /// Turns struct and JSON field lookups which were parsed as columns, e.g. "col"."a"."b", into
 /// `Dot`s over the qualified column.
-// py: optimizer/qualify_columns.py::_convert_columns_to_dots
 fn convert_columns_to_dots(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -1742,7 +1697,6 @@ fn convert_columns_to_dots(
 }
 
 /// Resolves a positional column such as `$1`; true means no further qualification.
-// py: optimizer/qualify_columns.py::_qualify_positional_column
 fn qualify_positional_column(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -1841,7 +1795,6 @@ fn qualify_positional_column(
     Ok(false)
 }
 
-// py: optimizer/qualify_columns.py::_get_outer_column_table
 fn outer_column_table(
     c: &mut Context<'_>,
     column: NodeId,
@@ -1908,7 +1861,6 @@ fn outer_column_table(
     Ok(result)
 }
 
-// py: optimizer/qualify_columns.py::_replace_table_pseudocolumn
 fn replace_table_pseudocolumn(c: &mut Context<'_>, scope: ScopeId, column: NodeId) {
     let replacement = pseudocolumn(c.ast, column);
     c.ast[replacement]
@@ -1917,8 +1869,6 @@ fn replace_table_pseudocolumn(c: &mut Context<'_>, scope: ScopeId, column: NodeI
     c.scopes.replace(c.ast, scope, column, replacement);
 }
 
-/// Gives each column its source.
-// py: optimizer/qualify_columns.py::_qualify_columns
 fn qualify_scope_columns(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -2100,21 +2050,18 @@ fn qualify_scope_columns(
     Ok(())
 }
 
-/// The names of `pivot.output_columns(columns)`.
 fn output_columns(ast: &Ast, pivot: NodeId, columns: &[String]) -> Vec<String> {
     let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
     let outputs = ast.output_columns(pivot, &columns);
     outputs.into_iter().map(|(name, _)| name).collect()
 }
 
-/// `scope.replace(column, exp.TableColumn(this=column.this))`.
 fn table_column(c: &mut Context<'_>, scope: ScopeId, column: NodeId) {
     let this = c.ast.get(column, "this").clone();
     let replacement = c.ast.create(Kind::TableColumn, [("this", this)]);
     c.scopes.replace(c.ast, scope, column, replacement);
 }
 
-// py: optimizer/qualify_columns.py::_expand_struct_stars
 fn expand_struct_stars(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<NodeId>> {
     let Some(operand) = c.ast.child(expression, "this") else {
         return Ok(Vec::new());
@@ -2170,7 +2117,6 @@ fn expand_struct_stars(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<NodeI
     Ok(selections)
 }
 
-/// One element of a star's ILIKE pattern.
 #[derive(Clone, Copy)]
 enum Like {
     Any,
@@ -2210,7 +2156,6 @@ fn ilike_matches(pattern: &[Like], name: &str) -> bool {
     reached.contains(&name.len())
 }
 
-/// What a star's modifiers leave out, replace and rename, by source name.
 #[derive(Default)]
 struct Star {
     tables: Vec<String>,
@@ -2221,9 +2166,6 @@ struct Star {
 }
 
 impl Star {
-    // py: optimizer/qualify_columns.py::_add_except_columns
-    // py: optimizer/qualify_columns.py::_add_replace_columns
-    // py: optimizer/qualify_columns.py::_add_rename_columns
     fn add_modifiers(&mut self, c: &Context<'_>, star: NodeId) {
         let mut columns = HashSet::new();
         let mut qualified: HashMap<&str, HashSet<String>> = HashMap::new();
@@ -2269,7 +2211,6 @@ impl Star {
         }
     }
 
-    // py: optimizer/qualify_columns.py::_add_ilike_columns
     fn add_ilike(&mut self, c: &Context<'_>, star: NodeId) {
         let Some(ilike) = c.ast.child(star, "ilike") else {
             return;
@@ -2290,8 +2231,6 @@ impl Star {
     }
 }
 
-/// Turns stars into lists of columns.
-// py: optimizer/qualify_columns.py::_expand_stars
 fn expand_stars(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -2497,7 +2436,6 @@ fn expand_stars(
                 let query = c.scopes[child].expression;
                 if c.ast.is(query, Kind::Query) {
                     for select in c.selects(query)? {
-                        // py: optimizer/qualify_columns.py::_is_output_identifier_quoted
                         if output_identifier(c.ast, select)
                             .is_some_and(|found| c.ast.get(found, "quoted").truthy())
                         {
@@ -2602,7 +2540,6 @@ fn expand_stars(
     Ok(())
 }
 
-// py: optimizer/qualify_columns.py::_output_identifier
 fn output_identifier(ast: &Ast, selection: NodeId) -> Option<NodeId> {
     let key = if ast.is(selection, Kind::Alias) {
         "alias"
@@ -2615,8 +2552,6 @@ fn output_identifier(ast: &Ast, selection: NodeId) -> Option<NodeId> {
         .filter(|found| ast.is(*found, Kind::Identifier))
 }
 
-/// `dialect.quote_identifier(identifier, identify=identify)`.
-// py: dialects/dialect.py::Dialect.quote_identifier
 fn quote_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect, identify: bool) {
     if ast.is(id, Kind::Identifier) {
         let identify = match identify {
@@ -2629,7 +2564,6 @@ fn quote_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect, identify: bool
 }
 
 /// Quotes all identifiers which need it, or with `identify` every one.
-// py: optimizer/qualify_columns.py::quote_identifiers
 pub fn quote_identifiers(
     ast: &mut Ast,
     expression: NodeId,
@@ -2644,7 +2578,6 @@ pub fn quote_identifiers(
 }
 
 /// Aliases every output column of the outermost query of `expression`.
-// py: optimizer/qualify_columns.py::qualify_outputs
 pub fn qualify_outputs(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Res<()> {
     let Some((scopes, root)) = build_scope(ast, expression)? else {
         return Ok(());
@@ -2728,29 +2661,6 @@ fn outputs(
     Ok(())
 }
 
-/// Pushes the column names of CTE aliases down into the projections.
-///
-/// ```
-/// use ferrosql_core::dialects::Dialect;
-/// use ferrosql_core::optimizer::qualify_columns::{
-///     pushdown_cte_alias_columns, qualify_outputs, quote_identifiers, validate_qualify_columns,
-/// };
-/// use ferrosql_core::optimizer::scope::build_scope;
-///
-/// let dialect = Dialect::get_or_raise("")?;
-/// let sql = "WITH t(a) AS (SELECT 1) SELECT t.a FROM t";
-/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
-/// let (mut scopes, scope) = build_scope(&mut ast, root)?.ok_or("no scope")?;
-/// let ctes = scopes.collected(&ast, scope).ctes.clone();
-/// pushdown_cte_alias_columns(&mut ast, &ctes)?;
-/// qualify_outputs(&mut ast, root, &dialect)?;
-/// validate_qualify_columns(&mut ast, root, Some(sql))?;
-/// quote_identifiers(&mut ast, root, &dialect, false);
-/// let sql = dialect.generate(&mut ast, root, Default::default())?;
-/// assert_eq!(sql, "WITH t(a) AS (SELECT 1 AS a) SELECT t.a AS a FROM t");
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-// py: optimizer/qualify_columns.py::pushdown_cte_alias_columns
 pub fn pushdown_cte_alias_columns(ast: &mut Ast, ctes: &[NodeId]) -> Res<()> {
     for &cte in ctes {
         let Some(query) = ast

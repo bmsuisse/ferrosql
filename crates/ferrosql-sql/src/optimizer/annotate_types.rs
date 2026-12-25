@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/annotate_types.py`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +12,7 @@ use crate::helper::{is_iso_date, is_iso_datetime};
 
 pub(crate) type Res<T> = Result<T, SqlglotError>;
 
-/// The annotator function of an `EXPRESSION_METADATA` entry.
+/// The annotator function of a metadata entry.
 pub type Annotate = fn(&mut TypeAnnotator<'_>, NodeId) -> Res<()>;
 
 /// `exp.DataType | exp.DType`: a data type node of the tree, or a member.
@@ -152,7 +151,6 @@ const LAMBDA_FUNCS: [Kind; 8] = [
     Kind::ZipWith,
 ];
 
-// py: helper.py::DATE_UNITS
 fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
     unit.is_some_and(|unit| {
         let name = ast.name(unit).to_lowercase();
@@ -160,7 +158,6 @@ fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
     })
 }
 
-// py: optimizer/annotate_types.py::_coerce_date_literal
 fn coerce_date_literal(ast: &Ast, literal: NodeId, unit: Option<NodeId>) -> DType {
     let text = ast.name(literal);
     let is_date = is_iso_date(text);
@@ -177,7 +174,6 @@ fn missing(what: &str) -> SqlglotError {
     SqlglotError::Value(format!("annotate_types: node without {what}"))
 }
 
-// py: optimizer/annotate_types.py::TypeAnnotator
 pub struct TypeAnnotator<'a> {
     pub ast: &'a mut Ast,
     pub schema: &'a mut MappingSchema,
@@ -209,7 +205,6 @@ impl Memory {
         self.visited.iter().copied()
     }
 
-    /// Every node that is remembered.
     pub fn nodes(&self) -> Vec<NodeId> {
         let mut nodes: Vec<NodeId> = self.visited().collect();
         let typed = |ty: &Ty| match ty {
@@ -255,11 +250,8 @@ impl Memory {
 }
 
 /// A replacement of `BINARY_COERCIONS`: the type of a binary node with these operands, or `None`
-/// for a pair of types the table does not hold.
 pub type Coercion<'a> = dyn FnMut(&mut Ast, NodeId, NodeId, (DType, DType)) -> Res<Option<Ty>> + 'a;
 
-/// The pairs of `TypeAnnotator.BINARY_COERCIONS`.
-// py: optimizer/annotate_types.py::TypeAnnotator.BINARY_COERCIONS
 pub fn binary_coercion_pairs() -> Vec<(DType, DType)> {
     let numeric = numeric_types();
     let mut pairs = Vec::new();
@@ -272,7 +264,6 @@ pub fn binary_coercion_pairs() -> Vec<(DType, DType)> {
     pairs
 }
 
-/// The built in `BINARY_COERCIONS` entry of two operand types.
 pub fn binary_coercion(
     ast: &Ast,
     left: NodeId,
@@ -292,22 +283,6 @@ pub fn binary_coercion(
     })
 }
 
-/// Annotates `expression` and everything below it with types.
-///
-/// ```
-/// use ferrosql_core::ast::DType;
-/// use ferrosql_core::dialects::Dialect;
-/// use ferrosql_core::optimizer::annotate_types::annotate_types;
-/// use ferrosql_core::optimizer::schema::MappingSchema;
-///
-/// let dialect = Dialect::get_or_raise("")?;
-/// let mut schema = MappingSchema::empty(dialect.clone())?;
-/// let (mut ast, root) = dialect.parse_one("1 + 2.5", Default::default())?;
-/// annotate_types(&mut ast, root, &mut schema, true)?;
-/// assert!(ast.is_type(root, &[DType::DOUBLE]));
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-// py: optimizer/annotate_types.py::annotate_types
 pub fn annotate_types(
     ast: &mut Ast,
     expression: NodeId,
@@ -318,9 +293,7 @@ pub fn annotate_types(
     Ok(expression)
 }
 
-/// Annotates a node that has no type yet and returns `type.this`, or UNKNOWN for a type that
-/// is no member.
-// py: generator.py::Generator._with_inferred_type
+/// Annotates a node without a type and returns its `type.this`, or UNKNOWN.
 pub(crate) fn inferred_type(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Res<DType> {
     if ast.type_of(expression).is_none() || ast.is_type(expression, &[DType::UNKNOWN]) {
         let mut schema = MappingSchema::empty(dialect.clone())?;
@@ -339,7 +312,6 @@ impl<'a> TypeAnnotator<'a> {
         self.scopes = scopes;
     }
 
-    /// `annotate_scope` of the scope whose expression is `expression`.
     // ponytail: traverses the whole tree for every call; keep the scopes if callers loop over many
     pub fn annotate_scope_of(&mut self, expression: NodeId) -> Res<()> {
         let mut root = expression;
@@ -353,7 +325,7 @@ impl<'a> TypeAnnotator<'a> {
                 return self.annotate_scope(scope);
             }
         }
-        // A `Scope` built by hand over an expression `traverse_scope` yields nothing for
+        // A hand-built `Scope` gets nothing from `traverse_scope`, so annotate the expression directly
         self.annotate_expression(expression, None)
     }
 
@@ -373,7 +345,6 @@ impl<'a> TypeAnnotator<'a> {
         );
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator.__init__
     pub fn new(ast: &'a mut Ast, schema: &'a mut MappingSchema, overwrite_types: bool) -> Self {
         let dialect = schema.dialect.clone();
         let typing = typing(dialect.data.class_name);
@@ -393,13 +364,10 @@ impl<'a> TypeAnnotator<'a> {
         }
     }
 
-    // ---- node helpers ----
-
     pub fn ty(&self, id: NodeId) -> Option<NodeId> {
         self.ast.type_of(id)
     }
 
-    /// `node.type.this` when it is a member.
     pub fn dtype(&self, id: NodeId) -> Option<DType> {
         self.ty(id).and_then(|t| self.ast.this(t).as_dtype())
     }
@@ -425,7 +393,6 @@ impl<'a> TypeAnnotator<'a> {
         self.nodes(id, "expressions")
     }
 
-    /// `dtype.expressions[index]`.
     pub fn type_arg(&self, data_type: NodeId, index: usize) -> Option<NodeId> {
         self.ast.expressions(data_type).get(index)?.as_node()
     }
@@ -437,7 +404,6 @@ impl<'a> TypeAnnotator<'a> {
         }
     }
 
-    /// `exp.DataType.build(ty, copy=True)`.
     pub fn build(&mut self, ty: Ty) -> NodeId {
         match ty {
             Ty::D(dtype) => self.ast.data_type(dtype),
@@ -457,7 +423,6 @@ impl<'a> TypeAnnotator<'a> {
         )
     }
 
-    /// `exp.DataType.from_str(sql, dialect=dialect)`.
     pub fn from_str(&mut self, sql: &str, dialect: &Dialect) -> Res<NodeId> {
         let (ast, root) = parse_data_type(dialect, sql, false)?;
         Ok(self.ast.copy_from(&ast, root))
@@ -476,7 +441,6 @@ impl<'a> TypeAnnotator<'a> {
         self.ast[id].meta.remove(key);
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._set_type
     pub fn set_type(&mut self, expression: NodeId, target_type: impl Into<Ty>) -> Res<()> {
         let prev_type = self.ty(expression);
         let dtype = self.data_type(target_type.into());
@@ -495,7 +459,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator.annotate
     pub fn annotate(&mut self, expression: NodeId, annotate_scope: bool) -> Res<()> {
         if annotate_scope {
             let (scopes, order) = traverse_scope(self.ast, expression)?;
@@ -513,7 +476,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._get_scope_source_selects
     #[recursive::recursive]
     fn get_scope_source_selects(&mut self, scope: ScopeId, source_name: &str) -> Res<Dict<Ty>> {
         let key = (scope, source_name.to_owned());
@@ -563,7 +525,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(selects)
     }
 
-    /// `schema.find(table, raise_on_missing=False, ensure_data_types=True) or {}`.
     fn table_types(&mut self, table: NodeId) -> Res<Dict<Ty>> {
         let columns = self.schema.find(self.ast, table, false)?;
         let mut types = Dict::default();
@@ -578,7 +539,6 @@ impl<'a> TypeAnnotator<'a> {
         self.scopes[scope].scope_type == ScopeType::Cte
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._get_source_scope_selects
     fn get_source_scope_selects(&mut self, source: ScopeId) -> Res<Dict<Ty>> {
         let mut expression = self.scopes[source].expression;
         if self.scope_is_cte(source) {
@@ -677,7 +637,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(result)
     }
 
-    // py: optimizer/annotate_types.py::_projected_type
     fn projected_type(&mut self, dtype: Ty, projection: Option<NodeId>) -> Ty {
         let Ty::N(node) = dtype else { return dtype };
         if *self.ast.get(node, "nullable") != Value::Bool(false) {
@@ -713,7 +672,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(types)
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator.annotate_scope
     pub(crate) fn annotate_scope(&mut self, scope: ScopeId) -> Res<()> {
         let expression = self.scopes[scope].expression;
         self.annotate_expression(expression, Some(scope))?;
@@ -746,7 +704,6 @@ impl<'a> TypeAnnotator<'a> {
         children
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator.annotate_expression
     pub fn annotate_expression(&mut self, expression: NodeId, scope: Option<ScopeId>) -> Res<()> {
         let mut stack = vec![(expression, false)];
         while let Some((expr, children_annotated)) = stack.pop() {
@@ -919,7 +876,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(Ty::from(found))
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._bind_lambda_parameters
     fn bind_lambda_parameters(&mut self, expression: NodeId) -> Res<()> {
         let Some(func) = self.ast[expression].parent else {
             return Ok(());
@@ -970,7 +926,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::_parameter_uses
     fn parameter_uses(&self, lambda: NodeId, name: &str) -> Res<Vec<NodeId>> {
         let body = self.this(lambda)?;
         let ast = &*self.ast;
@@ -989,7 +944,6 @@ impl<'a> TypeAnnotator<'a> {
             .collect())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_table_column
     fn annotate_table_column(&mut self, expression: NodeId, scope: ScopeId) -> Res<()> {
         let name = self.ast.name(expression).to_owned();
         let source = self.scopes[scope].sources.get(&name).copied();
@@ -1028,7 +982,6 @@ impl<'a> TypeAnnotator<'a> {
         self.set_type(expression, Ty::N(struct_type))
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._restore_dot_parts
     fn restore_dot_parts(&mut self, expr: NodeId) {
         let dot_parts: Vec<String> = self.ast[expr]
             .meta
@@ -1074,7 +1027,6 @@ impl<'a> TypeAnnotator<'a> {
         self.pop_meta(expr, "dot_parts");
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._fixup_order_by_aliases
     fn fixup_order_by_aliases(&mut self, scope: ScopeId) -> Res<()> {
         let query = self.scopes[scope].expression;
         if !self.ast.is(query, Kind::Query) {
@@ -1131,8 +1083,6 @@ impl<'a> TypeAnnotator<'a> {
             .any(|(k, targets)| *k == from && targets.contains(&to))
     }
 
-    /// `_maybe_coerce`, which only reads the types.
-    // py: optimizer/annotate_types.py::TypeAnnotator._maybe_coerce
     pub fn maybe_coerce(&mut self, type1: Ty, type2: Ty) -> Ty {
         let value = |ast: &Ast, ty: Ty| match ty {
             Ty::D(dtype) => Some(dtype),
@@ -1156,13 +1106,11 @@ impl<'a> TypeAnnotator<'a> {
         }
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._get_setop_column_types
     pub fn get_setop_column_types(&self, expression: NodeId) -> Vec<(String, Ty)> {
         let types = self.setop_column_types.get(&expression);
         types.cloned().unwrap_or_default()
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_set_operation
     fn annotate_set_operation(&mut self, expression: NodeId) -> Res<()> {
         let mut operands = Vec::new();
         for key in ["this", "expression"] {
@@ -1226,7 +1174,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._get_unpivot_column_types
     fn get_unpivot_column_types(&mut self, pivot: NodeId, src_types: &Dict<Ty>) -> Dict<Ty> {
         let mut new_types = Dict::default();
         for field in self.nodes(pivot, "fields") {
@@ -1280,7 +1227,6 @@ impl<'a> TypeAnnotator<'a> {
         result
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._get_pivot_column_types
     fn get_pivot_column_types(&mut self, pivot: NodeId, src_types: &Dict<Ty>) -> Res<Dict<Ty>> {
         let first_field = self.nodes(pivot, "fields").first().copied();
         let Some(first_field) = first_field.filter(|&f| self.ast.is(f, Kind::In)) else {
@@ -1345,9 +1291,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(new_types)
     }
 
-    // ---- shared annotators ----
-
-    // py: typing/__init__.py::element_type
     pub fn element_type(&mut self, expression: NodeId, dtype: DType, index: usize) -> Ty {
         let element = self
             .ty(expression)
@@ -1356,7 +1299,6 @@ impl<'a> TypeAnnotator<'a> {
         Ty::from(element)
     }
 
-    // py: optimizer/annotate_types.py::_date_interval_type
     fn date_interval_type(&self, interval: NodeId) -> DType {
         let configured = self.dialect.date_interval_type;
         let units = self.dialect.date_interval_date_units;
@@ -1377,7 +1319,6 @@ impl<'a> TypeAnnotator<'a> {
         }
     }
 
-    // py: optimizer/annotate_types.py::_is_div_literal_operand
     fn is_div_literal_operand(&self, expression: NodeId) -> bool {
         let unnested = self.ast.unnest(expression);
         let operand = match self.ast.is(unnested, Kind::Neg) {
@@ -1387,7 +1328,6 @@ impl<'a> TypeAnnotator<'a> {
         operand.is_some_and(|operand| self.ast.is(operand, Kind::Literal))
     }
 
-    /// `left` and `right` of a binary expression; `this` for one without them.
     pub fn operands(&self, expression: NodeId) -> (Option<NodeId>, Option<NodeId>) {
         (
             self.ast.child(expression, "this"),
@@ -1408,7 +1348,6 @@ impl<'a> TypeAnnotator<'a> {
         }
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_binary
     pub fn annotate_binary(&mut self, expression: NodeId) -> Res<()> {
         let (Some(left), Some(right)) = self.operands(expression) else {
             return self.set_type(expression, DType::UNKNOWN);
@@ -1445,7 +1384,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_unary
     pub fn annotate_unary(&mut self, expression: NodeId) -> Res<()> {
         let this = self.this(expression)?;
         if self.ast.is(expression, Kind::Not) {
@@ -1460,7 +1398,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: dialects/dialect.py::Dialect.integer_type_for_value
     pub fn integer_type_for_value(&self, value: i128) -> DType {
         let bounds = self.typing.int_literal_types.iter();
         bounds
@@ -1470,7 +1407,7 @@ impl<'a> TypeAnnotator<'a> {
             .unwrap_or(DType::INT)
     }
 
-    /// `int(literal.to_py())` of digits with a sign, saturating beyond `i128`.
+    /// Integer value of signed digits, saturating beyond `i128`.
     pub fn int_of(text: &str, negated: bool) -> i128 {
         let (minus, digits) = match text.strip_prefix('-') {
             Some(digits) => (true, digits),
@@ -1496,14 +1433,12 @@ impl<'a> TypeAnnotator<'a> {
         }
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_literal
     pub fn annotate_literal(&mut self, expression: NodeId) -> Res<()> {
         let dtype = if self.ast.is_string(expression) {
             DType::VARCHAR
         } else if self.ast.is_int(expression) {
             let text = self.ast.name(expression);
             let mut value = Self::int_of(text, false);
-            // py: dialects/trino.py::Trino.int_literal_type
             let negated = self.ast[expression]
                 .parent
                 .is_some_and(|p| self.ast.is(p, Kind::Neg));
@@ -1519,7 +1454,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_by_args
     pub fn annotate_by_args(
         &mut self,
         expression: NodeId,
@@ -1624,14 +1558,12 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_timeunit
     pub fn annotate_timeunit(&mut self, expression: NodeId) -> Res<()> {
         let this = self.this(expression)?;
         let unit = self.ast.unit(expression);
         let ty = match self.dtype(this) {
             Some(t) if TEXT_TYPES.contains(&t) => Ty::D(coerce_date_literal(self.ast, this, unit)),
             Some(t) if TEMPORAL_TYPES.contains(&t) => {
-                // py: optimizer/annotate_types.py::_coerce_date
                 match t == DType::DATE && !is_date_unit(self.ast, unit) {
                     true => Ty::D(DType::DATETIME),
                     false => Ty::from(self.ty(this)),
@@ -1642,7 +1574,6 @@ impl<'a> TypeAnnotator<'a> {
         self.set_type(expression, ty)
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_bracket
     pub fn annotate_bracket(&mut self, expression: NodeId) -> Res<()> {
         let first = self.expressions(expression).first().copied();
         let bracket_arg = self
@@ -1699,7 +1630,7 @@ impl<'a> TypeAnnotator<'a> {
             }
             let offset = match self.ast.index_offset(expression) {
                 Value::Int(offset) => i128::from(offset),
-                // `True` is 1 in Python
+                // `True` is 1
                 Value::Bool(offset) => i128::from(offset),
                 _ => 0,
             };
@@ -1723,7 +1654,6 @@ impl<'a> TypeAnnotator<'a> {
         self.ast.name(identifier).to_owned()
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_div
     pub fn annotate_div(&mut self, expression: NodeId, coerce_integer_operands: bool) -> Res<()> {
         let (Some(left), Some(right)) = self.operands(expression) else {
             return Err(missing("operands"));
@@ -1768,7 +1698,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_dot
     pub fn annotate_dot(&mut self, expression: NodeId) -> Res<()> {
         self.set_type(expression, DType::UNKNOWN)?;
         let member = self.arg(expression, "expression")?;
@@ -1791,7 +1720,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_explode
     pub fn annotate_explode(&mut self, expression: NodeId) -> Res<()> {
         let this = self.this(expression)?;
         let element = self.element_type_or_none(this);
@@ -1805,14 +1733,12 @@ impl<'a> TypeAnnotator<'a> {
             .flatten()
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_unnest
     pub fn annotate_unnest(&mut self, expression: NodeId) -> Res<()> {
         let child = self.expressions(expression).first().copied();
         let element = child.and_then(|child| self.element_type_or_none(child));
         self.set_type(expression, Ty::from(element))
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_subquery
     pub fn annotate_subquery(&mut self, expression: NodeId) -> Res<()> {
         let query = self.ast.unnest(expression);
         if self.ast.is(query, Kind::Query) {
@@ -1830,7 +1756,6 @@ impl<'a> TypeAnnotator<'a> {
     }
 
     /// The type of one field of a struct; `None` when it cannot be known.
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_struct_value
     fn annotate_struct_value(&mut self, expression: NodeId) -> Option<NodeId> {
         let mut this = None;
         let mut kind = self.ty(expression);
@@ -1860,7 +1785,6 @@ impl<'a> TypeAnnotator<'a> {
         }
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_struct
     pub fn annotate_struct(&mut self, expression: NodeId) -> Res<()> {
         let mut fields = Vec::new();
         for expr in self.expressions(expression) {
@@ -1873,7 +1797,6 @@ impl<'a> TypeAnnotator<'a> {
         self.set_type(expression, Ty::N(struct_type))
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_map
     pub fn annotate_map(&mut self, expression: NodeId) -> Res<()> {
         let keys = self.ast.child(expression, "keys");
         let values = self.ast.child(expression, "values");
@@ -1896,12 +1819,11 @@ impl<'a> TypeAnnotator<'a> {
         self.set_type(expression, Ty::N(map_type))
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_to_map
     pub fn annotate_to_map(&mut self, expression: NodeId) -> Res<()> {
         let map_type = self.ast.data_type(DType::MAP);
         let arg = self.this(expression)?;
         if let Some(t) = self.ty(arg).filter(|_| self.is_type(arg, &[DType::STRUCT])) {
-            // The first field, typed or not: Python's `kind != DType.UNKNOWN` always holds
+            // The first field counts whether typed or not
             if let Some(column) = self.expressions(t).first().copied() {
                 let key = self.ast.data_type(DType::VARCHAR);
                 let kind = self.ast.child(column, "kind");
@@ -1913,7 +1835,6 @@ impl<'a> TypeAnnotator<'a> {
         self.set_type(expression, Ty::N(map_type))
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_extract
     pub fn annotate_extract(&mut self, expression: NodeId) -> Res<()> {
         let dtype = match self.ast.name(expression) {
             "TIME" => DType::TIME,
@@ -1925,7 +1846,6 @@ impl<'a> TypeAnnotator<'a> {
         self.set_type(expression, dtype)
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_within_group
     pub fn annotate_within_group(&mut self, expression: NodeId) -> Res<()> {
         let this = self.this(expression)?;
         if self.ast.is(this, Kind::PercentileDisc) {
@@ -1940,7 +1860,6 @@ impl<'a> TypeAnnotator<'a> {
         self.annotate_by_args(expression, &["this"], false, false)
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._annotate_by_array_element
     pub fn annotate_by_array_element(&mut self, expression: NodeId) -> Res<()> {
         let array = self.this(expression)?;
         let element = self.element_type(array, DType::ARRAY, 0);

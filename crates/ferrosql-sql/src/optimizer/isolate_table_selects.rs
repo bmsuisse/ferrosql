@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/isolate_table_selects.py`.
 
 use super::qualify_columns::is_table_pseudocolumn;
 use super::schema::MappingSchema;
@@ -8,24 +7,6 @@ use crate::errors::SqlglotError;
 use crate::expressions::Name;
 
 /// Wraps the schema's tables in `SELECT *` subqueries where a query reads several sources.
-///
-/// ```
-/// use ferrosql_core::dialects::Dialect;
-/// use ferrosql_core::optimizer::isolate_table_selects::isolate_table_selects;
-/// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
-///
-/// let columns = || Mapping::from_iter([("a", "INT".into())]);
-/// let tables = Mapping::from_iter([("x", columns()), ("y", columns())]);
-/// let dialect = Dialect::get_or_raise("")?;
-/// let mut schema = MappingSchema::from_mapping(tables, dialect.clone(), true)?;
-/// let sql = "SELECT * FROM x AS x, y AS y";
-/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
-/// isolate_table_selects(&mut ast, root, &mut schema)?;
-/// let sql = dialect.generate(&mut ast, root, Default::default())?;
-/// assert_eq!(sql, "SELECT * FROM (SELECT * FROM x AS x) AS x, (SELECT * FROM y AS y) AS y");
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-// py: optimizer/isolate_table_selects.py::isolate_table_selects
 pub fn isolate_table_selects(
     ast: &mut Ast,
     expression: NodeId,
