@@ -705,6 +705,7 @@ impl Generator {
                 Step::Node(Some(node)) => node,
             };
             let chained = self.ast[node].kind == kind
+                && !(node != expression && self.loses_grouping(node))
                 && (node == expression
                     || (is_is
                         && !self
@@ -734,6 +735,9 @@ impl Generator {
             stack.push(Step::Node(self.ast.child(node, "expression")));
             stack.push(Step::Sql([" ", &commented, " "].concat()));
             stack.push(Step::Node(self.ast.child(node, "this")));
+        }
+        if self.loses_grouping(expression) {
+            return Ok(format!("({sqls})"));
         }
         Ok(sqls)
     }

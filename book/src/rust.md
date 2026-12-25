@@ -4,6 +4,15 @@ The `ferrosql` crate is `ferrosql-core` under the product's name. A dialect is l
 with `Dialect::get_or_raise`; `""` is the base dialect. Run an example from a clone with
 `cargo run -p ferrosql --example transpile`.
 
+All examples, Python and Rust, are listed in the
+[examples index](https://github.com/bmsuisse/ferrosql/blob/main/examples/README.md).
+
+## Quickstart
+
+```rust
+{{#include ../../crates/ferrosql/examples/quickstart.rs:main}}
+```
+
 ## Transpile
 
 ```rust
@@ -21,6 +30,10 @@ with `Dialect::get_or_raise`; `""` is the base dialect. Run an example from a cl
 ```rust
 {{#include ../../crates/ferrosql/examples/walk_ast.rs:main}}
 ```
+
+## Custom dialects and differences
+
+See [Custom dialects](custom-dialects.md) and [Differences from sqlglot](differences.md).
 
 ## Optimize
 

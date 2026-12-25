@@ -369,6 +369,25 @@ fn mergeable(
         return Ok(false);
     }
 
+    // A window without ORDER BY reads the rows in the subquery's order.
+    let unordered_window = |ast: &Ast| {
+        walk_in_scope(ast, outer.select)
+            .into_iter()
+            .any(|node| ast.is(node, Kind::Window) && !ast.get(node, "order").truthy())
+    };
+    if ast.get(inner_select, "order").truthy() && unordered_window(ast) {
+        return Ok(false);
+    }
+
+    // A merged WHERE or join would change what a window in the inner ORDER BY ranks.
+    if (ast.get(outer.select, "where").truthy() || ast.get(outer.select, "joins").truthy())
+        && ast
+            .child(inner_select, "order")
+            .is_some_and(|order| ast.find(order, &[Kind::Window], true).is_some())
+    {
+        return Ok(false);
+    }
+
     let mut projections = Projections::default();
     let barred = [
         Kind::AggFunc,
@@ -1103,13 +1122,14 @@ fn merge_order(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2])
         return Ok(());
     };
     let select = scopes[outer].expression;
+    let windows = nodes(ast, select, "windows");
     if ["group", "distinct", "having", "order"]
         .iter()
         .any(|key| ast.get(select, key).truthy())
         || scopes.selected_sources(ast, outer)?.0.len() != 1
         || nodes(ast, select, "expressions")
             .into_iter()
-            .any(|expression| ast.find(expression, &[Kind::AggFunc], true).is_some())
+            .any(|expression| projection_has_aggregate(ast, expression, &windows, None))
     {
         return Ok(());
     }
