@@ -508,6 +508,26 @@ fn split_num_words<'py>(
     PyList::new(py, words)
 }
 
+// py: helper.py::seq_get
+#[pyfunction]
+fn seq_get<'py>(seq: &Object<'py>, index: isize) -> PyResult<Option<Object<'py>>> {
+    let items: Vec<_> = seq.try_iter()?.collect::<PyResult<_>>()?;
+    Ok(helper::seq_get(&items, index).cloned())
+}
+
+// py: helper.py::csv
+#[pyfunction]
+#[pyo3(signature = (*args, sep=", "))]
+fn csv(args: Vec<String>, sep: &str) -> String {
+    helper::csv(&args, sep)
+}
+
+// py: helper.py::camel_to_snake_case
+#[pyfunction]
+fn camel_to_snake_case(name: &str) -> String {
+    helper::camel_to_snake_case(name)
+}
+
 // py: schema.py::nested_set
 /// In-place set a value for a nested dictionary
 ///
@@ -656,6 +676,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add!(tsort, name_sequence, merge_ranges, to_int, find_new_name);
     add!(is_int, is_float, is_iso_date, is_iso_datetime);
     add!(dict_depth, is_iterable, flatten, split_num_words);
+    add!(seq_get, csv, camel_to_snake_case);
     add!(nested_set, new_trie, _in_trie);
     Ok(())
 }

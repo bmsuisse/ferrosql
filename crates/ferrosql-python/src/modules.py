@@ -114,7 +114,7 @@ _module(
     *(getattr(exp, name) for name in (
         "tsort", "name_sequence", "merge_ranges", "to_int", "find_new_name",
         "is_int", "is_float", "is_iso_date", "is_iso_datetime", "dict_depth", "is_iterable",
-        "flatten", "split_num_words",
+        "flatten", "split_num_words", "seq_get", "csv", "camel_to_snake_case",
     )),
     logger=logging.getLogger("sqlglot"),
 )

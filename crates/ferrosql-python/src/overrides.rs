@@ -2,7 +2,6 @@
 //! [`Overrides`]. Nodes cross to Python as copies.
 
 use std::cell::{Cell, RefCell};
-use std::fmt;
 use std::mem;
 use std::sync::Arc;
 
@@ -170,6 +169,8 @@ fn _class_attribute<'py>(
             }
             Some(("dict", found.into_any()))
         }
+        Some(Attribute::Int(value)) => Some(("int", value.into_pyobject(py)?.into_any())),
+        Some(Attribute::Null) => Some(("none", py.None().into_bound(py))),
         Some(Attribute::Bool(value)) => {
             Some(("bool", value.into_pyobject(py)?.to_owned().into_any()))
         }
@@ -203,6 +204,7 @@ fn adopt(node: &Bound<'_, Node>, into: &mut Ast) -> PyResult<NodeId> {
     Ok(handle(node)?.with(&[], |tree, id, _| into.copy_from(tree.ast, id)))
 }
 
+#[derive(Debug)]
 struct PyOverrides {
     functions: Vec<(String, Py<PyAny>)>,
     transforms: Vec<(Kind, Py<PyAny>)>,
@@ -211,12 +213,6 @@ struct PyOverrides {
     generator: Py<PyAny>,
     /// The tokenizer class whose replaced `tokenize` Athena calls.
     tokenizer: Option<Py<PyAny>>,
-}
-
-impl fmt::Debug for PyOverrides {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PyOverrides").finish_non_exhaustive()
-    }
 }
 
 impl PyOverrides {
@@ -311,7 +307,7 @@ impl Overrides for PyOverrides {
 /// Runs the `tokenize` method of a `class` instance that holds `core`'s settings.
 fn scan(class: &Bound<'_, PyAny>, core: &TokenizerCore, sql: &str) -> PyResult<Vec<Token>> {
     let instance = class.call0()?;
-    instance.cast::<Tokenizer>()?.borrow_mut().0 = core.clone();
+    instance.cast::<Tokenizer>()?.borrow_mut().set_run(core);
     let found = instance.call_method1("tokenize", (sql,))?;
     found
         .try_iter()?

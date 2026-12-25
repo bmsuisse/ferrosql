@@ -48,7 +48,9 @@ _OVERRIDABLE = (
 def _flags(dialect):
     """The `_OVERRIDABLE` attributes set on a dialect instance or on one of its classes."""
     classes = dialect.__mro__ if isinstance(dialect, type) else (dialect, *type(dialect).__mro__)
-    return {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
+    found = {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
+    # `_AliasFlag` on the base class only reads the core's value back: it overrides nothing
+    return {name: value for name, value in found.items() if not hasattr(value, "__get__")}
 
 
 def _attribute(cls, spec, name):
@@ -115,7 +117,7 @@ def _subclass(base, name, spec):
 
 
 def _tokenizer_new(cls, dialect=None):
-    return _BaseTokenizer.__new__(cls, cls._spec if dialect is None else dialect)
+    return _BaseTokenizer.__new__(cls, cls._spec, dialect)
 
 
 class Tokenizer(_BaseTokenizer):
@@ -291,7 +293,7 @@ class Dialect(metaclass=_Dialect):
         return [s.sql(self, False, **opts) if s else "" for s in self.parse(sql)]
 
     def tokenize(self, sql):
-        return Tokenizer(self).tokenize(sql)
+        return self.tokenizer_class(dialect=self).tokenize(sql)
 
 
 def _module(name, **members):

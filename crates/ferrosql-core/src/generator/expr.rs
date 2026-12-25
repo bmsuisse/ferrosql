@@ -1010,7 +1010,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.convert_concat_args
-    fn convert_concat_args(
+    pub(crate) fn convert_concat_args(
         &mut self,
         id: NodeId,
         mut args: Vec<NodeId>,

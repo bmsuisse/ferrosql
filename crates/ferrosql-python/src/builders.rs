@@ -8,7 +8,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
-use super::{Nesting, Node, expr_error, handle, intern, related, wrap};
+use super::{Nesting, Node, Space, expr_error, handle, input, intern, related, wrap};
 use crate::api::{emit_logs, parse_one, resolve};
 use crate::errors::{ParseError, TokenError, to_py};
 use ferrosql_core::optimizer::schema::data_type_from_str;
@@ -1467,6 +1467,55 @@ fn _named_selects(node: &Bound<'_, Node>) -> PyResult<Vec<String>> {
     found.map_err(expr_error)
 }
 
+// py: expressions/core.py::IntervalOp.interval
+#[pyfunction]
+fn _interval<'py>(node: &Bound<'py, Node>) -> Built<'py> {
+    let found = handle(node)?.with(&[], |tree, id, _| {
+        let new = tree.ast.interval(id);
+        tree.handle(new)
+    });
+    wrap(node.py(), &found)
+}
+
+// py: expressions/builders.py::replace_children
+/// `fun` sees the children in order, before any of them is replaced.
+#[pyfunction]
+#[pyo3(signature = (expression, fun, *args, **kwargs))]
+fn replace_children<'py>(
+    expression: &Bound<'py, Node>,
+    fun: &Object<'py>,
+    args: &Bound<'py, PyTuple>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<()> {
+    let py = expression.py();
+    let children: Vec<_> = handle(expression)?.with(&[], |tree, id, _| {
+        let found: Vec<_> = tree.ast.iter_expressions(id).collect();
+        found.into_iter().map(|child| tree.handle(child)).collect()
+    });
+    let mut handles = Vec::new();
+    let mut found = Vec::new();
+    for child in children {
+        let mut arguments = vec![wrap(py, &child)?.into_any()];
+        arguments.extend(args.iter());
+        let new = fun.call(PyTuple::new(py, arguments)?, kwargs)?;
+        // `ensure_collection`: any other iterable counts as a list
+        let new = match new.cast::<PyString>().is_err() && new.cast::<Node>().is_err() {
+            true if !new.is_none() => {
+                PyList::new(py, new.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any()
+            }
+            _ => new,
+        };
+        found.push(input(&new, Space::Args, &mut handles)?);
+    }
+    handle(expression)?.with(&handles, |tree, id, ids| {
+        let mut found = found.into_iter().map(|new| new.resolve(ids));
+        tree.ast
+            // a child that `fun` added meanwhile stays
+            .replace_children(id, |_, child| found.next().unwrap_or(Value::Node(child)));
+    });
+    Ok(())
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     statements::register(module)?;
     macro_rules! add {
@@ -1475,6 +1524,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         };
     }
     add!(
+        _interval,
+        replace_children,
         _parts,
         _dot_build,
         func,

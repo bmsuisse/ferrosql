@@ -84,12 +84,6 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
     Some(match (class, kind) {
         // py: generators/databricks.py::DatabricksGenerator.TRANSFORMS
         (C::Databricks, Kind::Select) => chain!(eliminate_distinct_on, any_to_exists),
-        // py: generators/doris.py::DorisGenerator.TRANSFORMS
-        // py: generators/starrocks.py::StarRocksGenerator.TRANSFORMS
-        (C::Doris | C::StarRocks, Kind::Select) => chain!(
-            eliminate_distinct_on,
-            unnest_generate_date_array_using_recursive_cte
-        ),
         // py: generators/drill.py::DrillGenerator.TRANSFORMS
         // py: generators/teradata.py::TeradataGenerator.TRANSFORMS
         (C::Drill | C::Teradata, Kind::Select) => {
@@ -110,13 +104,6 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
             eliminate_full_outer_join,
             unnest_generate_date_array_using_recursive_cte
         ),
-        // py: generators/oracle.py::OracleGenerator.TRANSFORMS
-        // py: generators/sqlite.py::SQLiteGenerator.TRANSFORMS
-        (C::Oracle | C::SQLite, Kind::Select) => chain!(
-            eliminate_distinct_on,
-            eliminate_qualify,
-            eliminate_semi_and_anti_joins
-        ),
         // py: generators/postgres.py::PostgresGenerator.TRANSFORMS
         (C::Postgres, Kind::Select) => {
             chain!(eliminate_semi_and_anti_joins, eliminate_qualify)
@@ -136,8 +123,6 @@ pub(crate) fn composed(class: GeneratorClass, kind: Kind) -> Option<SqlFn> {
             |ast, id| unnest_to_explode(ast, id, true),
             any_to_exists
         ),
-        // py: generators/tableau.py::TableauGenerator.TRANSFORMS
-        (C::Tableau, Kind::Select) => chain!(eliminate_distinct_on),
         // py: generators/tsql.py::TSQLGenerator.TRANSFORMS
         (C::TSQL, Kind::Select) => chain!(
             eliminate_distinct_on,
@@ -1152,10 +1137,12 @@ pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
         }
         let one = maybe_parse(ast, "1")?;
         let subquery = select(ast, &[one])?;
-        if let Some(this) = ast.child(join, "this") {
-            let source = ast.copy(this);
-            ast.from_(subquery, source, false);
-        }
+        // `from_(None)` is sqlglot's parse error
+        let Some(this) = ast.child(join, "this") else {
+            return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
+        };
+        let source = ast.copy(this);
+        ast.from_(subquery, source, false);
         ast.where_(subquery, &[on], true, false)?;
         let mut exists = ast.create(Kind::Exists, [("this", subquery.into())]);
         if kind == "ANTI" {
@@ -1446,7 +1433,14 @@ pub fn move_partitioned_by_to_schema_columns(ast: &mut Ast, expression: NodeId) 
     for &e in &columns {
         let name = match ast.child(e, "this") {
             Some(name) if ast.is(name, Kind::Identifier) => ast.copy(name),
-            _ => {
+            // `to_identifier` takes no other node
+            Some(name) => {
+                return Err(SqlglotError::Value(format!(
+                    "Name needs to be a string or an Identifier, got: {}",
+                    ast[name].kind.info().name
+                )));
+            }
+            None => {
                 let name = ast.name(e).to_owned();
                 ast.identifier(&name, None)
             }

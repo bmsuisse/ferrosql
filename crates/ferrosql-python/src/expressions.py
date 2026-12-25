@@ -535,6 +535,7 @@ def _finish():
     for name in _UNPORTED_FUNCTIONS:
         if name not in globals():
             globals()[name] = _unported(name)
+    classes["IntervalOp"].interval = lambda self: _interval(self)
     classes["DML"].returning.__doc__ = """Set the RETURNING expression. Not supported by all dialects.
 
 Example:

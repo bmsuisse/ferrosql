@@ -332,7 +332,7 @@ def patched(f, sql):
 
 
 # Lines that every later case of their table needs
-SHARED = ("def ", "class ", "from ", " ", "@", "S = ", "names = ", "cls = ", "original = ", "a = importlib", "s = importlib", "j = importlib", "d = importlib", "ts = ", "a, b = ")
+SHARED = ("def ", "class ", "from ", " ", "@", "S = ", "names = ", "cls = ", "original = ", "a = importlib", "s = importlib", "j = importlib", "d = importlib", "ts = ", "a, b = ", "tok = ", "T = ", "sqls = ", "dialects = ", "serde = ", "jsonpath = ", "trie = ", "schema = ", "import random", "r = ", "heads = ", "dates = ", "times = ", "zones = ", "texts ", "settings = ", "many = ", "qualify = ", "series = ", "ddl = ", "typed = ", "marks = ")
 
 
 TRANSFORM_TREES = """
@@ -420,7 +420,131 @@ def blocks(table):
         own = []
 
 
+TOKENIZERS = """
+tok = lambda f: [(t.token_type.name, t.text) for t in f()]
+T = sg.Tokenizer
+sqls = ['"a" `b` [c]', "1_000 1abc", "b'x' x'1' 'a\\\\nb'", "SHOW TABLES", "DESCRIBE t", "CREATE EXTERNAL TABLE t (a INT)", "SELECT `a`, \\"b\\"", "ALTER TABLE t ADD c INT"]
+[err(lambda: tok(lambda: T(dialect=d).tokenize(s))) for d in ("", "tsql", "mysql", "hive", "bigquery", "athena") for s in sqls]
+[err(lambda: tok(lambda: T().tokenize(s))) for s in sqls]
+[err(lambda: tok(lambda: sg.Dialect.get_or_raise(d).tokenize(s))) for d in ("athena", "tsql", "") for s in sqls + ["SHOW 'x", "SELECT 'x", "SHOW `x"]]
+[err(lambda: tok(lambda: sg.Dialect.get_or_raise(d).tokenize(s))) for d in ("athena", "mysql") for s in sqls]
+[err(lambda: tok(lambda: sg.Dialect.get_or_raise(d).tokenizer_class().tokenize(s))) for d in ("athena", "tsql", "hive") for s in sqls]
+[err(lambda: tok(lambda: sg.Dialect.get_or_raise("tsql").tokenizer_class(dialect="bigquery").tokenize(s))) for s in sqls]
+"""
+
+CLASS_ATTRIBUTES = """
+names = "ALIAS_POST_TABLESAMPLE INDEX_OFFSET WEEK_OFFSET NORMALIZE_FUNCTIONS NULL_ORDERING TIME_FORMAT DATE_FORMAT DATEINT_FORMAT TYPED_DIVISION SAFE_DIVISION CONCAT_COALESCE CONCAT_WS_COALESCE TABLESAMPLE_SIZE_IS_PERCENT LOG_BASE_FIRST ARRAY_AGG_INCLUDES_NULLS UNNEST_COLUMN_ONLY STRICT_STRING_CONCAT SUPPORTS_USER_DEFINED_TYPES VALID_INTERVAL_UNITS PSEUDOCOLUMNS BIT_START BYTE_START HEX_START UNICODE_START REGEXP_EXTRACT_DEFAULT_GROUP".split()
+dialects = ["", "bigquery", "snowflake", "tsql", "hive", "duckdb", "postgres", "presto", "mysql", "spark", "redshift", "oracle"]
+def plain(v): return sorted(v) if isinstance(v, (set, frozenset)) else v
+[(d, n, err(lambda: plain(getattr(sg.Dialect.get_or_raise(d), n)))) for d in dialects for n in names]
+"""
+
+# every name `attributes.rs` answers for
+DIALECT_NAMES = "athena bigquery clickhouse databricks doris dremio drill druid duckdb dune exasol fabric hive materialize mysql oracle postgres presto prql redshift risingwave singlestore snowflake solr spark spark2 sqlite starrocks tableau teradata trino tsql".split()
+ATTRIBUTE_NAMES = """IDENTIFIER_START IDENTIFIER_END QUOTE_START QUOTE_END SUPPORTED_SETTINGS CREATABLES SUPPORTS_FORWARD_ALIAS_REFS PREFER_PROJECTION_ALIASES_IN_DOT_PATHS TIME_MAPPING FORMAT_MAPPING INVERSE_TIME_MAPPING DESCRIBE_QUALIFIER_PARSERS DATE_PART_MAPPING INITCAP_DEFAULT_DELIMITER_CHARS CHAR_CAST_MAPPING SIGNED_CAST_MAPPING STRING_TYPE_MAPPING IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS ALIAS_POST_TABLESAMPLE ALIAS_POST_VERSION ALTER_TABLE_ADD_REQUIRED_FOR_EACH_COLUMN ALTER_TABLE_DROP_REQUIRED_FOR_EACH_COLUMN ALTER_TABLE_SUPPORTS_CASCADE ANNOTATE_ALL_SCOPES ARRAY_FUNCS_PROPAGATES_NULLS ARRAY_REMOVE_PROPAGATES_NULLS ASCII_ONLY_NORMALIZATION BYTE_STRINGS_SUPPORT_ESCAPED_SEQUENCES BYTE_STRING_IS_BYTES_TYPE COALESCE_COMPARISON_NON_STANDARD CONCAT_COALESCE CONCAT_WS_COALESCE COPY_PARAMS_ARE_CSV DISABLES_ALIAS_REF_EXPANSION DPIPE_IS_STRING_CONCAT EXCLUDES_PSEUDOCOLUMNS_FROM_STAR EXPAND_ONLY_GROUP_ALIAS_REF FOLD_MIXED_TEMPORAL_COMPARISONS FORCE_EARLY_ALIAS_REF_EXPANSION GROUP_BY_POSITIONS HAS_DISTINCT_ARRAY_CONSTRUCTORS HEX_LOWERCASE HEX_STRING_IS_INTEGER_TYPE IDENTIFIERS_CAN_START_WITH_DIGIT INITCAP_SUPPORTS_CUSTOM_DELIMITERS INTERSECT_BINDS_TIGHTER_THAN_UNION_AND_EXCEPT JSON_EXTRACT_SCALAR_SCALAR_ONLY JSON_PATH_SINGLE_DOT_IS_WILDCARD NORMALIZE_NOT_NULL NUMBERS_CAN_BE_UNDERSCORE_SEPARATED ON_CONDITION_EMPTY_BEFORE_ERROR OUTER_COLUMNS_SHADOW_TABLE_ALIASES PREFER_CTE_ALIAS_COLUMN PRIORITIZE_NON_LITERAL_TYPES PROJECTION_ALIASES_SHADOW_SOURCE_NAMES PROMOTE_TO_INFERRED_DATETIME_TYPE QUERY_RESULTS_ARE_STRUCTS REGEXP_EXTRACT_MISSING_GROUP_RETURNS_EMPTY REGEXP_EXTRACT_NO_MATCH_RETURNS_NULL REGEXP_EXTRACT_POSITION_OVERFLOW_RETURNS_NULL REQUIRES_PARENTHESIZED_STRUCT_ACCESS SAFE_DIVISION SAFE_TO_ELIMINATE_DOUBLE_NEGATION STAR_ILIKE_BACKSLASH_ESCAPE STRICT_JSON_PATH_SYNTAX STRICT_STRING_CONCAT STRINGS_SUPPORT_ESCAPED_SEQUENCES SUPPORTS_ALIAS_REFS_IN_JOIN_CONDITIONS SUPPORTS_COLUMN_JOIN_MARKS SUPPORTS_FIXED_SIZE_ARRAYS SUPPORTS_LIMIT_ALL SUPPORTS_NULL_TYPE SUPPORTS_ORDER_BY_ALL SUPPORTS_POSITIONAL_COLUMN_REFS SUPPORTS_STRUCT_STAR_EXPANSION SUPPORTS_UPDATE_OR SUPPORTS_USER_DEFINED_TYPES SUPPORTS_VALUES_DEFAULT TABLESAMPLE_SIZE_IS_PERCENT TABLES_REFERENCEABLE_AS_COLUMNS TABLE_ALIASES_SHADOW_COLUMN_NAMES TYPED_DIVISION UNNEST_COLUMN_ONLY UUID_IS_STRING_TYPE ARRAY_AGG_INCLUDES_NULLS LEAST_GREATEST_IGNORES_NULLS LOCKING_READS_SUPPORTED LOG_BASE_FIRST TRY_CAST_REQUIRES_STRING BIT_END BIT_START BYTE_END BYTE_START HEX_END HEX_START NORMALIZE_FUNCTIONS ORIGINAL_NAME_META_KEY UNICODE_END UNICODE_START CONVERT_FORMAT_MAPPING FORMAT_TIME_MAPPING INVERSE_JODA_TIME_MAPPING JODA_TIME_MAPPING MYSQL_INVERSE_TIME_MAPPING VECTOR_TYPE_ALIASES CREATABLE_KIND_MAPPING ESCAPED_SEQUENCES EXTRACT_DATE_PART_MAPPING IDENTIFIER_ESCAPED_SEQUENCES INVERSE_CREATABLE_KIND_MAPPING INVERSE_FORMAT_MAPPING INVERSE_VECTOR_TYPE_ALIASES UNESCAPED_SEQUENCES DATEINT_FORMAT DATE_FORMAT NULL_ORDERING TIME_FORMAT DATE_INTERVAL_DATE_UNITS PSEUDOCOLUMNS TABLE_PSEUDOCOLUMNS VALID_INTERVAL_UNITS INDEX_OFFSET REGEXP_EXTRACT_DEFAULT_GROUP WEEK_OFFSET""".split()
+
+
+def plain(value):
+    if isinstance(value, dict):
+        return sorted(((plain(k), plain(v)) for k, v in value.items()), key=repr)
+    if isinstance(value, (set, frozenset, tuple, list)):
+        return sorted(map(plain, value), key=repr)
+    return getattr(value, "__name__", getattr(value, "name", value))
+
+
+def holders(package, dialect):
+    found = importlib.import_module(package).Dialect.get_or_raise(dialect)
+    return found, found.parser_class, found.generator_class
+
+HELPER_FUNCTIONS = """
+[helper.seq_get(s, i) for s in ([1, 2, 3], (), "ab", [None]) for i in (-4, -3, -1, 0, 1, 2, 9)]
+[helper.csv(*a) for a in ((), ("a",), ("a", "", "b"), ("", ""))], helper.csv("a", "b", sep=" "), helper.csv("a", "", sep="")
+[helper.camel_to_snake_case(s) for s in ("", "a", "A", "camelCase", "CamelCase", "HTTPServer", "a1B2", "x_Y", "éA")]
+"""
+
+NON_EXPRESSIONS = """
+names = "unnest_generate_date_array_using_recursive_cte eliminate_distinct_on eliminate_qualify unqualify_unnest add_within_group_for_percentiles remove_within_group_for_percentiles add_recursive_cte_column_names pushdown_alias_column_names epoch_cast_to_ts eliminate_semi_and_anti_joins eliminate_full_outer_join unqualify_pivot_fields struct_kv_to_alias eliminate_join_marks any_to_exists inherit_struct_field_names unnest_to_explode".split()
+[getattr(transforms, n)(v) for n in names for v in (5, "x", None)]
+[transforms.explode_projection_to_unnest()(v) for v in (5, "x", None)]
+[err(lambda: transforms.remove_unique_constraints(5)), err(lambda: transforms.move_schema_columns_to_partitioned_by("x"))]
+importlib.import_module(sg.__name__ + ".generators.spark2")._unalias_pivot(5)
+[err(lambda: transforms.unnest_with_offset(p("SELECT * FROM t CROSS JOIN UNNEST(x) AS u(a) WITH ORDINALITY", read="presto"), input_columns=c).sql()) for c in (("_u", "n"), ("t", "a"), ("", ""))]
+[err(lambda: transforms.unnest_with_offset(p("SELECT * FROM UNNEST(x) WITH OFFSET AS n", read="bigquery"), require_alias=r, input_columns=("x", "n")).sql("bigquery")) for r in (True, False)]
+"""
+
+MISC = """
+[err(lambda: p("x", into=k)) for k in (e.Add, e.Anonymous)]
+[err(lambda: sg.parse("x", into=k)) for k in (e.Add,)]
+err(lambda: e.maybe_parse("x", into=e.Add)), err(lambda: e.condition(None))
+[e.Literal(this=v, is_string=False).to_py() for v in (float("nan"), 1.5)], err(lambda: e.Literal(this=float("inf"), is_string=False).to_py())
+[err(lambda: n.to_py()) for n in (e.Boolean(this="x"), e.Boolean(this=1), e.Neg(this=e.true()), e.Neg(this=e.Literal(this=True, is_string=False)))]
+serde = importlib.import_module(sg.__name__ + ".serde")
+jsonpath = importlib.import_module(sg.__name__ + ".jsonpath")
+[err(lambda: jsonpath.parse(s).sql()) for s in ("", "$[", "$.", "$['a", "$[?(", "a..b", "$[1:2:3]", "$[*]")]
+[err(lambda: jsonpath.parse(s, dialect="bigquery").sql()) for s in ("$[", "$.a[", "[")]
+trie = importlib.import_module(sg.__name__ + ".trie")
+trie.in_trie(trie.new_trie(["cat"]), ""), trie.in_trie({}, []), trie.in_trie({"a": {}}, "")
+schema = importlib.import_module(sg.__name__ + ".schema")
+schema.nested_set({"a": 1}, [], 2), schema.nested_set({}, ("a", "b"), 2)
+[e.convert(n, copy=c).sql() for n in (e.column("a"),) for c in (True, False)]
+[err(lambda: e.to_table(s).sql()) for s in ("db.", "a b c d", "a.b c.", "..", "a b.c d", "x y z")]
+err(lambda: e.alias_("x", "y", table=[e.to_identifier("c"), "d"]).sql())
+[err(lambda: e.select("*").from_("t").join("u", join_type=j, on=o).sql()) for j, o in (("garbage ((", None), ("left", "(("), ("inner", ("a", "b = 1")))]
+err(lambda: e.column("a").isin(query="((")), e.column("a").isin(query="SELECT 1").sql()
+e.insert("SELECT 1", "t", columns=[e.to_identifier("a"), "b"], returning="*").sql()
+e.values([(1, "x")], alias=e.to_identifier("v"), columns=[e.to_identifier("a"), "b"]).sql()
+err(lambda: e.case("((")), e.case("x").when("1", "2").sql()
+e.subquery("SELECT 1", e.to_identifier("s")).sql()
+e.select("a").from_("t").ctas("u", properties={"format": "parquet", "x": 1}).sql("spark"), e.select("a").ctas("u", properties={}).sql()
+e.func("abs", 1).sql(), e.column("a").div(2).sql(), (e.column("a") / 2).sql(), (2 / e.column("a")).sql()
+[err(lambda: sg.parse_one("SELECT a", read="dax", schema=None).sql())]
+[err(lambda: sg.Dialect.get_or_raise(s).settings) for s in ("mysql, a", "mysql, a=None", "snowflake, a=1, b=true, c", "dax, x=none")]
+(lambda t: (t[0] == t[0], t[0] != t[1]))(sg.Tokenizer().tokenize("a b"))
+"""
+
+ALIAS_FLAGS = """
+qualify = importlib.import_module(sg.__name__ + ".optimizer.qualify").qualify
+dialects = ("", "postgres", "tsql", "clickhouse", "bigquery")
+[qualify(p(s), schema={"t": {"a": "int", "x": "struct<y int>"}}, dialect=g, validate_qualify_columns=False).sql() for d in dialects for g in (d, sg.Dialect.get_or_raise(d)) for s in ("SELECT b + 1 AS c, a AS b FROM t", "SELECT t.a AS x, x.y AS z FROM t AS t")]
+[(g.SUPPORTS_FORWARD_ALIAS_REFS, g.PREFER_PROJECTION_ALIASES_IN_DOT_PATHS) for g in map(sg.Dialect.get_or_raise, dialects)]
+"""
+
+
 class TestBindings(Cases, unittest.TestCase):
+    def test_alias_flags(self):
+        self.check_all(ALIAS_FLAGS)
+
+    def test_tokenizers_table(self):
+        self.check_all(TOKENIZERS)
+
+    def test_every_class_attribute(self):
+        compared = 0
+        for dialect in ["", *DIALECT_NAMES]:
+            for name in ATTRIBUTE_NAMES:
+                for expected, got in zip(holders("sqlglot", dialect), holders("ferrosql", dialect)):
+                    if hasattr(expected, name):
+                        with self.subTest(dialect=dialect, name=name):
+                            value = getattr(expected, name)
+                            # of a table of parsers ferrosql has the names alone
+                            value = list(value) if name == "DESCRIBE_QUALIFIER_PARSERS" else value
+                            self.assertEqual(plain(getattr(got, name)), plain(value))
+                        compared += 1
+                        break
+        self.assertGreater(compared, 3000)
+
+    def test_attributes_table(self):
+        self.check_all(CLASS_ATTRIBUTES)
+
+    def test_helper_functions_table(self):
+        self.check_all(HELPER_FUNCTIONS)
+
+    def test_non_expressions_table(self):
+        self.check_all(NON_EXPRESSIONS)
+
+    def test_misc_table(self):
+        self.check_all(MISC)
+
+
     def test_helpers(self):
         self.check_all(HELPERS)
 
@@ -489,6 +613,121 @@ class TestBindings(Cases, unittest.TestCase):
 
     def test_builders(self):
         self.check_all(BUILDERS)
+
+
+def custom(package, transforms, **members):
+    """A postgres dialect whose generator has `transforms` and `members`."""
+    glot = importlib.import_module(package)
+    postgres = type(glot.Dialect.get_or_raise("postgres"))
+    generator = type("G", (postgres.generator_class,), {"TRANSFORMS": transforms, **members})
+    return type("Custom", (postgres,), {"Generator": generator})
+
+
+def boom(*_):
+    raise ValueError("boom")
+
+
+HELPER_CALLS = {
+    "sql": lambda exp, col, query: lambda g, e: g.sql(col),
+    "sql_key": lambda exp, col, query: lambda g, e: g.sql(e, "this"),
+    "format_args": lambda exp, col, query: lambda g, e: g.format_args(col),
+    "expressions": lambda exp, col, query: lambda g, e: g.expressions(sqls=[col]),
+    "function_fallback_sql": lambda exp, col, query: lambda g, e: g.function_fallback_sql(exp.Upper(this=col.copy())),
+    "op_expressions": lambda exp, col, query: lambda g, e: g.op_expressions("AND", exp.Tuple(expressions=[col.copy()])),
+    "prepend_ctes": lambda exp, col, query: lambda g, e: g.prepend_ctes(query.copy(), "x"),
+    "query_modifiers": lambda exp, col, query: lambda g, e: g.query_modifiers(query.copy(), "x"),
+    "wrap": lambda exp, col, query: lambda g, e: g.wrap(col.copy()),
+    "binary": lambda exp, col, query: lambda g, e: g.binary(exp.EQ(this=col.copy(), expression=col.copy()), "="),
+    "naked_property": lambda exp, col, query: lambda g, e: g.naked_property(exp.Property(this=col.copy(), value=col.copy())),
+    "no such method": lambda exp, col, query: lambda g, e: g.condition_sql(e),
+}
+
+
+class TestOverrideHelpers(unittest.TestCase):
+    def outcomes(self, run):
+        found = []
+        for package in ("sqlglot", "ferrosql"):
+            try:
+                found.append(("ok", run(package)))
+            except Exception as error:  # noqa: BLE001
+                found.append(("error", type(error).__name__))
+        return found
+
+    def test_errors_of_helpers(self):
+        for name, helper in HELPER_CALLS.items():
+
+            def run(package, helper=helper):
+                exp = importlib.import_module(package + ".expressions")
+                query = importlib.import_module(package).parse_one("WITH c AS (SELECT a FROM t) SELECT a FROM t WHERE a")
+                dialect = custom(package, {exp.Column: boom, exp.Where: helper(exp, exp.column("a"), query)})
+                return exp.select("1").where("x").sql(dialect)
+
+            with self.subTest(name):
+                self.assertEqual(*self.outcomes(run))
+
+    def test_generator_that_cannot_be_built(self):
+        def run(package):
+            exp = importlib.import_module(package + ".expressions")
+
+            def init(*_, **__):
+                raise KeyError("init")
+
+            return exp.column("a").sql(custom(package, {exp.Column: lambda g, e: "x"}, __init__=init))
+
+        self.assertEqual(*self.outcomes(run))
+
+
+class TestBindingGuards(unittest.TestCase):
+    """Refusals that sqlglot, being all Python, has no counterpart for."""
+
+    def setUp(self):
+        self.exp = importlib.import_module("ferrosql.expressions")
+        self.glot = importlib.import_module("ferrosql")
+
+    def test_generator_that_is_no_generator(self):
+        dialect = custom("ferrosql", {self.exp.Column: lambda g, e: "x"}, __new__=lambda *_, **__: 5)
+        with self.assertRaises(TypeError):
+            self.exp.column("a").sql(dialect)
+
+    def test_nested_override_limit(self):
+        tree = self.exp.column("a")
+        for _ in range(140):
+            tree = self.exp.Paren(this=tree)
+        with self.assertRaises(RecursionError):
+            tree.sql(custom("ferrosql", {self.exp.Paren: lambda g, e: g.sql(e, "this")}))
+
+    def test_helper_outside_an_override(self):
+        with self.assertRaises(RuntimeError):
+            self.glot.Dialect().generator_class().wrap(self.exp.column("a"))
+
+    def test_private_arguments(self):
+        node = self.exp.column("a")
+        with self.assertRaises(ValueError):
+            node._keys("nowhere")
+        with self.assertRaises(RuntimeError):
+            self.exp.Expr._register(int, "Nope")
+        # a node that was never initialised can be dropped
+        self.exp.Column.__new__(self.exp.Column)
+
+    def test_private_functions_refuse_unknown_names(self):
+        native = self.glot.ferrosql if hasattr(self.glot, "ferrosql") else importlib.import_module("ferrosql.ferrosql")
+        row = ("NOPE", "x", 1, 1, 0, 0, [])
+        for call in (
+            lambda: native._anonymize("x", "nope", set()),
+            lambda: native._anonymize_tokens([], "nope", set()),
+            lambda: native._anonymize_tokens([row], "", set()),
+            lambda: native._render("x", [], "nope"),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+        with self.assertRaises(KeyError):
+            self.exp._transform("nope", self.exp.column("a"))
+        with self.assertRaises(ValueError):
+            self.exp._binop(self.exp.column("a"), "Nope", 1)
+
+    def test_transform_for_no_expression_class(self):
+        with self.assertRaises(Exception):
+            self.exp.column("a").sql(custom("ferrosql", {int: lambda g, e: "x"}))
 
 
 if __name__ == "__main__":
