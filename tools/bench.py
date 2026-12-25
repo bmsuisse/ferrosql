@@ -8,6 +8,8 @@
     uv run tools/bench.py ../sqlglot --throughput    multi-core: threads, batches, awaitables,
                                                      and the result cache cold and warm
 
+`--pgo` measures ferrosql as a profile-guided wheel (`maturin build --release --pgo`).
+
 Each engine runs in a process and a venv of its own. Results go to stdout and, as JSON and
 markdown, to target/bench/. `$VALGRIND` names the valgrind to use.
 """
@@ -293,9 +295,17 @@ def child(args):
     print(json.dumps({"version": version, "peak MB": peak, "tasks": tasks}))
 
 
-def engine_python(name):
+def engine_python(name, pgo=False):
     if ENGINES[name] is None:
-        return build(release=True)[0]
+        python, env = build(release=True)
+        if pgo:
+            bin, wheels = pathlib.Path(python).parent, ROOT / "target" / "pgo-wheel"
+            shutil.rmtree(wheels, ignore_errors=True)
+            command = [bin / "maturin", "build", "-q", "--release", "--pgo", "-i", python]
+            subprocess.run([*command, "-o", wheels], cwd=ROOT, env=env, check=True)
+            install = [python, "-m", "pip", "install", "-q", "--force-reinstall", "--no-deps"]
+            subprocess.run([*install, *wheels.glob("*.whl")], env=env, check=True)
+        return python
     venv = ROOT / "target" / f"bench-{name}-{sys.version_info.major}.{sys.version_info.minor}"
     python = venv / "bin" / "python"
     if not python.exists():
@@ -382,6 +392,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("checkout", type=pathlib.Path, help="a sqlglot checkout, for its fixtures")
     parser.add_argument("--engines", default=",".join(ENGINES))
+    parser.add_argument("--pgo", action="store_true", help="build ferrosql with PGO")
     parser.add_argument("--iterations", type=int, default=100, help="latency samples per statement")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--instructions", action="store_true")
@@ -395,8 +406,9 @@ def main():
         return child(args)
 
     report = {"machine": machine(args.checkout), "engines": {}}
+    report["machine"]["ferrosql build"] = "release, PGO" if args.pgo else "release"
     for name in args.engines.split(","):
-        command = [engine_python(name), __file__, args.checkout, "--child", name]
+        command = [engine_python(name, args.pgo), __file__, args.checkout, "--child", name]
         if args.instructions:
             report["engines"][name] = instructions(command)
         else:

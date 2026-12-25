@@ -13,6 +13,7 @@ use ferrosql_core::parser::schema::infer_types;
 use ferrosql_core::parser::{ParserOptions, into_error};
 use ferrosql_core::serde::class_name;
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
@@ -25,7 +26,7 @@ pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
         None => String::new(),
         Some(found) => match found.cast::<PyString>() {
             Ok(name) => name.to_cow()?.into_owned(),
-            Err(_) => match found.getattr("_spec") {
+            Err(_) => match found.getattr(intern!(found.py(), "_spec")) {
                 Ok(spec) => spec.extract()?,
                 Err(_) => {
                     let message = format!(
@@ -78,7 +79,10 @@ pub fn generator_options(
 ) -> PyResult<GeneratorOptions> {
     // `sqlglot.pretty`, unless the call says otherwise
     let mut options = GeneratorOptions {
-        pretty: py.import("ferrosql")?.getattr("pretty")?.is_truthy()?,
+        pretty: py
+            .import(intern!(py, "ferrosql"))?
+            .getattr(intern!(py, "pretty"))?
+            .is_truthy()?,
         ..GeneratorOptions::default()
     };
     for (key, value) in kwargs.into_iter().flatten() {
