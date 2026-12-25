@@ -1,9 +1,7 @@
-//! Port of `sqlglot/parser.py`: token navigation, errors and the statement loop. The grammar is
-//! split by topic into the submodules; dialect differences live in [`crate::parsers`].
+//! Token navigation, errors and the statement loop; the grammar is split by topic into submodules.
+//! Dialect differences live in [`crate::parsers`].
 
-/// Declares the overridable methods of one topic: a slot per method, the base implementation as
-/// its default, and the method that dispatches through the slot. A dialect overrides a slot in its
-/// `hooks` function, which is how a Python subclass overrides the method.
+/// Declares a topic's overridable methods, each dispatched through a slot that a dialect may override.
 macro_rules! hooks {
     ($field:ident; $($name:ident => $base:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
         #[derive(Clone, Copy)]
@@ -53,14 +51,13 @@ use crate::parsers::{Key, ParseFn, Table, ported};
 use crate::tokens::{Token, TokenType};
 use crate::unported::Unported;
 
-/// A parsing step: `None` is a Python method returning `None`.
+/// A parsing step; `None` means nothing was parsed.
 pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
 
-/// Above anything sqlglot parses within Python's recursion limit (about 330 levels). The stack grows
-/// on demand; this bounds the memory it takes.
+/// Recursion limit. The stack grows on demand, so this bounds memory rather than stack space.
 const MAX_DEPTH: usize = 1000;
 
-/// `repr` of the Python class of a node.
+/// The `repr` of a node class.
 pub fn class_repr(kind: Kind) -> String {
     let info = kind.info();
     format!(
@@ -69,7 +66,6 @@ pub fn class_repr(kind: Kind) -> String {
     )
 }
 
-/// The keyword arguments of `Parser.__init__`.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct ParserOptions {
@@ -116,8 +112,7 @@ impl ParserHooks {
     };
 }
 
-/// What `parse_into` makes of an error of `_parse`, which includes the schema's type inference.
-// py: parser.py::Parser.parse_into
+/// Error for `parse_into`, including schema type inference.
 pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
     let SqlglotError::Parse(mut error) = error else {
         return error;
@@ -129,7 +124,7 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
         return SqlglotError::Parse(error);
     }
     let errors = merge_errors(std::slice::from_ref(&error));
-    // py: `sql or raw_tokens`, and no SQL means no tokens
+    // An empty SQL string is shown as `[]`.
     let sql = if sql.is_empty() { "[]" } else { sql };
     SqlglotError::Parse(ParseError::with_errors(
         &format!("Failed to parse '{sql}' into {}", class_repr(kind)),
@@ -139,7 +134,6 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
 
 const STRIDE: usize = 64;
 
-// py: parser.py::Parser
 pub struct Parser {
     pub dialect: Dialect,
     pub class: ParserClass,
@@ -157,15 +151,13 @@ pub struct Parser {
     pub(crate) chunks: Vec<Vec<Token>>,
     pub(crate) chunk_index: usize,
     node_count: i64,
-    /// `SENTINEL_NONE`, which every position outside the tokens reads as.
+    /// Read at every position outside the tokens.
     sentinel: Token,
     depth: usize,
     /// `PRIOR` is a no paren function inside `CONNECT BY`.
     pub(crate) prior_is_function: bool,
     pub(crate) pipe_cte_counter: usize,
-    /// The `schema` argument, for the dialects whose parser reads it.
     pub schema: Option<MappingSchema>,
-    /// Python's subclass or table edits.
     pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
 }
@@ -197,7 +189,7 @@ fn sentinel() -> Token {
     }
 }
 
-/// `text.upper() == upper`, allocating only for text outside ASCII.
+/// Case-insensitive equality, allocating only for non-ASCII text.
 fn upper_is(text: &str, upper: &str) -> bool {
     if !text.is_ascii() {
         return text.to_uppercase() == upper;
@@ -206,14 +198,12 @@ fn upper_is(text: &str, upper: &str) -> bool {
     text.len() == upper.len() && pairs.all(|(c, u)| c.to_ascii_uppercase() == u)
 }
 
-/// `dict.get(token_type)` of a token keyed table.
 pub(crate) fn token_get<V: Copy>(table: &[(TokenType, V)], token_type: TokenType) -> Option<V> {
     let entry = table.iter().find(|(key, _)| *key == token_type);
     entry.map(|(_, value)| *value)
 }
 
 impl Parser {
-    // py: parser.py::Parser.__init__
     pub fn new(dialect: Dialect, options: ParserOptions) -> Res<Self> {
         let class = dialect.data.parser;
         Self::with_class(dialect, class, options)
@@ -291,7 +281,6 @@ impl Parser {
         self.prev().token_type
     }
 
-    /// `if self._curr`.
     pub fn has_curr(&self) -> bool {
         self.curr_type() != TokenType::SENTINEL
     }
@@ -312,7 +301,6 @@ impl Parser {
         self.prev().text.to_string()
     }
 
-    // py: parser.py::Parser._advance
     pub fn advance_by(&mut self, times: isize) {
         self.index += times;
         let index = usize::try_from(self.index - 1).ok();
@@ -333,10 +321,9 @@ impl Parser {
         self.chunk_index < self.chunks.len()
     }
 
-    // py: parser.py::Parser._advance_chunk
     pub(crate) fn advance_chunk(&mut self) {
         self.index = -1;
-        // Python keeps every chunk; `_parse_batch_end` looks back at them.
+        // Keep the previous chunk: the batch end may look back at it.
         if self.chunk_index > 0 {
             self.chunks[self.chunk_index - 1] = std::mem::take(&mut self.tokens);
         }
@@ -345,14 +332,12 @@ impl Parser {
         self.advance();
     }
 
-    // py: parser.py::Parser._retreat
     pub fn retreat(&mut self, index: isize) {
         if index != self.index {
             self.advance_by(index - self.index);
         }
     }
 
-    // py: parser.py::Parser._add_comments
     pub fn add_comments(&mut self, expression: Option<NodeId>) {
         if let Some(expression) = expression
             && !self.prev_comments.is_empty()
@@ -362,7 +347,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._match
     pub fn match_(&mut self, token_type: TokenType) -> bool {
         self.match_expr(token_type, None)
     }
@@ -376,12 +360,10 @@ impl Parser {
         false
     }
 
-    /// `_match(token_type, advance=False)`.
     pub fn peek(&self, token_type: TokenType) -> bool {
         self.curr_type() == token_type
     }
 
-    // py: parser.py::Parser._match_set
     pub fn match_set(&mut self, types: &TokenSet) -> bool {
         let matched = types.contains(self.curr_type());
         if matched {
@@ -390,7 +372,6 @@ impl Parser {
         matched
     }
 
-    /// `_match_set` over a few literal token types.
     pub fn match_any(&mut self, types: &[TokenType]) -> bool {
         let matched = types.contains(&self.curr_type());
         if matched {
@@ -399,7 +380,6 @@ impl Parser {
         matched
     }
 
-    // py: parser.py::Parser._match_pair
     pub fn match_pair(&mut self, a: TokenType, b: TokenType) -> bool {
         let matched = self.peek_pair(a, b);
         if matched {
@@ -419,12 +399,10 @@ impl Parser {
             .contains(self.curr_type())
     }
 
-    /// `_match_texts(texts, advance=False)`.
     pub fn peek_texts(&self, texts: &[&str]) -> bool {
         self.curr_matches_text() && texts.iter().any(|text| upper_is(&self.curr().text, text))
     }
 
-    // py: parser.py::Parser._match_texts
     pub fn match_texts(&mut self, texts: &[&str]) -> bool {
         let matched = self.peek_texts(texts);
         if matched {
@@ -433,7 +411,6 @@ impl Parser {
         matched
     }
 
-    /// `_match_text_seq(*texts, advance=False)`.
     pub fn peek_text_seq(&mut self, texts: &[&str]) -> bool {
         let index = self.index;
         let matched = self.step_over(texts);
@@ -454,7 +431,6 @@ impl Parser {
         true
     }
 
-    // py: parser.py::Parser._match_text_seq
     pub fn match_text_seq(&mut self, texts: &[&str]) -> bool {
         let index = self.index;
         if !self.step_over(texts) {
@@ -479,7 +455,6 @@ impl Parser {
         true
     }
 
-    // py: parser.py::Parser._is_connected
     pub fn is_connected(&self) -> bool {
         let (prev, curr) = (self.prev(), self.curr());
         prev.token_type != TokenType::SENTINEL
@@ -487,8 +462,7 @@ impl Parser {
             && prev.end + 1 == curr.start
     }
 
-    /// `self.sql[start:end]`, counted in characters. It costs the length of the piece, not of
-    /// what precedes it, which matters since backtracking builds errors all the time.
+    /// The text between two character positions. Only the piece is measured, not what precedes it.
     pub(crate) fn sql_between(&self, start: usize, end: usize) -> &str {
         let offsets = self.char_offsets.get_or_init(|| {
             let starts = self.sql.char_indices().map(|(at, _)| at);
@@ -504,15 +478,14 @@ impl Parser {
         &self.sql[byte(start)..byte(end.max(start))]
     }
 
-    // py: parser.py::Parser._find_sql
     pub fn find_sql(&self, start: &Token, end: &Token) -> String {
         self.sql_between(start.start, end.end + 1).to_owned()
     }
 
-    /// `highlight_sql(self.sql, [(start, end)], context)`, handed only the text it can show.
+    /// Highlights a span, passing `highlight_sql` only the text around it.
     fn highlight(&self, start: usize, end: usize) -> Result<Highlight, HighlightError> {
         let context = self.options.error_message_context;
-        // Python slices with a negative context count from the end of the whole string
+        // A negative context shows the whole string.
         let (from, to) = match usize::try_from(context) {
             Ok(context) => (
                 start.saturating_sub(context),
@@ -524,7 +497,6 @@ impl Parser {
         highlight_sql(self.sql_between(from, to), &positions, context)
     }
 
-    // py: parser.py::Parser._make_error
     fn make_error(&self, message: &str, token: Option<&Token>) -> SqlglotError {
         let token = [token, Some(self.curr()), Some(self.prev())]
             .into_iter()
@@ -553,7 +525,6 @@ impl Parser {
         SqlglotError::Parse(ParseError::new(&formatted, detail))
     }
 
-    // py: parser.py::Parser.raise_error
     pub fn raise_error(&mut self, message: &str) -> Res<()> {
         self.raise_at(message, None)
     }
@@ -568,12 +539,11 @@ impl Parser {
         }
     }
 
-    /// The errors collected so far, as `Parser.errors`.
+    /// The errors collected so far.
     pub fn errors(&self) -> &[ParseError] {
         &self.errors
     }
 
-    // py: parser.py::Parser.validate_expression
     pub fn validate_expression(&mut self, id: NodeId, args_len: Option<usize>) -> Res<NodeId> {
         if self.options.max_nodes > -1 {
             self.node_count += 1;
@@ -593,8 +563,7 @@ impl Parser {
         Ok(id)
     }
 
-    /// `self._try_parse(parse_method, retreat)`; `ok` is Python's truthiness of the result.
-    // py: parser.py::Parser._try_parse
+    /// Runs `parse`, and retreats if `retreat` is set or `ok` rejects the result.
     pub fn try_parse<T: Default>(
         &mut self,
         retreat: bool,
@@ -615,8 +584,6 @@ impl Parser {
         result
     }
 
-    /// `self.expression(kind(**args))`.
-    // py: parser.py::Parser.expression
     pub fn expression<const N: usize>(
         &mut self,
         kind: Kind,
@@ -626,7 +593,7 @@ impl Parser {
         self.finish(id, Vec::new())
     }
 
-    /// `self.expression(instance, comments=comments)`.
+    /// Completes a node: attaches comments and validates it.
     pub fn finish(&mut self, id: NodeId, comments: Vec<String>) -> Res<NodeId> {
         if comments.is_empty() {
             self.add_comments(Some(id));
@@ -639,7 +606,7 @@ impl Parser {
         self.validate_expression(id, None)
     }
 
-    /// `self.expression(instance, token, comments)`.
+    /// Like `finish`, also taking the token's positions.
     pub fn finish_at(&mut self, id: NodeId, token: &Token, comments: Vec<String>) -> Res<NodeId> {
         self.update_positions(id, token);
         self.finish(id, comments)
@@ -651,7 +618,6 @@ impl Parser {
             .update_positions(id, positions.map(|position| Some(position as i64)));
     }
 
-    /// Guards the recursive productions.
     #[recursive::recursive]
     pub(crate) fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         if self.depth >= MAX_DEPTH {
@@ -663,13 +629,11 @@ impl Parser {
         result
     }
 
-    /// What sqlglot raises for Python's `RecursionError`.
-    // py: parser.py::Parser._parse
+    /// The error for exceeding the recursion limit.
     pub fn recursion_error(&mut self) -> SqlglotError {
         self.make_error(crate::errors::RECURSION, None)
     }
 
-    /// `cls.TABLE.get(key)` of a table of `(self)` parsers.
     pub(crate) fn parser_entry(
         &self,
         entry: Option<Entry<ParserClass>>,
@@ -682,7 +646,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser.parse
     pub fn parse(
         self,
         raw_tokens: Vec<Token>,
@@ -692,7 +655,6 @@ impl Parser {
         self.run(Self::parse_statement, raw_tokens, sql)
     }
 
-    // py: parser.py::Parser.parse_into
     pub fn parse_into(
         self,
         kind: Kind,
@@ -712,7 +674,6 @@ impl Parser {
         result.map_err(|error| into_error(kind, sql, error))
     }
 
-    // py: parser.py::Parser.check_errors
     pub(crate) fn check_errors(&mut self) -> Res<()> {
         if self.options.error_level == ErrorLevel::Warn {
             for error in &self.errors {
@@ -728,13 +689,11 @@ impl Parser {
         Ok(())
     }
 
-    // py: parser.py::Parser._parse_batch_end
     pub(crate) fn parse_batch_end_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_batch_end");
         Ok(self.ast.create(Kind::EndStatement, []))
     }
 
-    // py: parser.py::Parser._parse_batch_statements
     pub(crate) fn parse_batch_statements_base(
         &mut self,
         parse_method: ParseFn,
@@ -764,7 +723,6 @@ impl Parser {
         Ok(expressions)
     }
 
-    // py: parser.py::Parser._parse
     fn run(
         mut self,
         parse_method: ParseFn,
@@ -778,7 +736,7 @@ impl Parser {
         self.ast.reserve(total);
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
-        // Most inputs are one statement, whose tokens are the only chunk as they are.
+        // Most inputs are a single statement, so its tokens are the only chunk.
         let (mut chunks, raw_tokens) = match raw_tokens.iter().any(splits) {
             true => (vec![Vec::new()], raw_tokens),
             false => (vec![raw_tokens], Vec::new()),

@@ -1,4 +1,4 @@
-//! Function calls and the constructs written like them: lambdas, CASE, IF, CAST, EXTRACT, windows.
+//! Function calls and the constructs written like them.
 
 use crate::expressions::Name;
 use crate::time::format_time;
@@ -36,8 +36,6 @@ hooks! { functions;
     parse_partition_and_order => parse_partition_and_order_base() -> Res<(Vec<NodeId>, Option<NodeId>)>;
 }
 
-/// `SQLGLOT_ANONYMOUS`.
-// py: expressions/core.py::SQLGLOT_ANONYMOUS
 const SQLGLOT_ANONYMOUS: &str = "sqlglot.anonymous";
 
 /// A `FUNCTIONS` entry ready to be called.
@@ -48,12 +46,10 @@ enum Builder {
 }
 
 impl Parser {
-    /// `_parse_function()`.
     pub fn parse_function_default(&mut self) -> Res {
         self.parse_function(false, true, false)
     }
 
-    // py: parser.py::Parser._parse_function
     pub fn parse_function_base(
         &mut self,
         anonymous: bool,
@@ -61,7 +57,7 @@ impl Parser {
         any_token: bool,
     ) -> Res {
         self.reach("_parse_function");
-        // This allows us to also parse {fn <function>} syntax (Snowflake, MySQL support this)
+        // Also parses the ODBC {fn <function>} syntax.
         let mut fn_syntax = false;
         if self.peek(TokenType::L_BRACE)
             && self.has_next()
@@ -83,7 +79,6 @@ impl Parser {
         Ok(func)
     }
 
-    // py: parser.py::Parser._parse_function_call
     pub fn parse_function_call_base(
         &mut self,
         anonymous: bool,
@@ -171,7 +166,6 @@ impl Parser {
                     expr = self.parse_select(Default::default())?;
                     self.match_r_paren(None)?;
                 } else if matches!(prev_type, TokenType::LIKE | TokenType::ILIKE) {
-                    // Backtrack one token since we've consumed the L_PAREN here
                     self.advance_by(-1);
                     expr = self.parse_bitwise()?;
                 }
@@ -251,7 +245,6 @@ impl Parser {
         self.parse_window(result, false)
     }
 
-    /// `functions.get(upper)`.
     fn function_builder(&self, name: &str) -> Res<Option<Builder>> {
         if let Some(user) = &self.user
             && user.has_function(name)
@@ -274,12 +267,10 @@ impl Parser {
         })
     }
 
-    // py: parser.py::Parser._parse_function_args
     pub fn parse_function_args_base(&mut self, alias: bool) -> Res<Vec<NodeId>> {
         self.parse_csv(|parser| parser.parse_lambda(alias))
     }
 
-    // py: parser.py::Parser._kv_to_prop_eq
     pub fn kv_to_prop_eq(&mut self, expressions: Vec<NodeId>, parse_map: bool) -> Res<Vec<NodeId>> {
         let flags = self.flags;
         let mut transformed = Vec::with_capacity(expressions.len());
@@ -326,20 +317,17 @@ impl Parser {
         Ok(transformed)
     }
 
-    // py: parser.py::Parser._to_prop_eq
     pub fn to_prop_eq_base(&mut self, expression: NodeId, _index: usize) -> Res<NodeId> {
         self.reach("_to_prop_eq");
         Ok(expression)
     }
 
-    /// `token_type in self.LAMBDAS`.
     fn is_lambda_arrow(&self, token_type: TokenType) -> bool {
         self.class
             .entry(|flags| flags.lambdas, &token_type)
             .is_some()
     }
 
-    /// `self.LAMBDAS[token_type](self, expressions)` once the arrow has matched.
     fn parse_lambda_body(&mut self, token_type: TokenType, expressions: Vec<NodeId>) -> Res {
         let entry = self.class.entry(|flags| flags.lambdas, &token_type);
         let key = Key::Token(token_type);
@@ -347,7 +335,6 @@ impl Parser {
         parse(self, expressions)
     }
 
-    // py: parser.py::Parser._parse_atom
     pub fn parse_atom_base(&mut self) -> Res {
         self.reach("_parse_atom");
         if self.flags.identifier_tokens.contains(self.curr_type())
@@ -382,7 +369,6 @@ impl Parser {
         self.parse_primary_token(&token)
     }
 
-    // py: parser.py::Parser._parse_lambda
     pub fn parse_lambda_base(&mut self, alias: bool) -> Res {
         self.reach("_parse_lambda");
         // Fast path: a simple atom followed by `,` or `)` can't be a lambda
@@ -438,13 +424,11 @@ impl Parser {
         self.parse_limit(this, false, false)
     }
 
-    // py: parser.py::Parser._parse_lambda_arg
     pub fn parse_lambda_arg_base(&mut self) -> Res {
         self.reach("_parse_lambda_arg");
         self.parse_id_var_default()
     }
 
-    // py: parser.py::Parser._parse_per
     pub fn parse_per(&mut self, this: Option<NodeId>) -> Res {
         if self.next_type() == TokenType::L_PAREN && self.match_text_seq(&["PER"]) {
             let keys = self.parse_wrapped_csv(false, Self::parse_per_key)?;
@@ -458,7 +442,6 @@ impl Parser {
         Ok(this)
     }
 
-    // py: parser.py::Parser._parse_per_key
     fn parse_per_key(&mut self) -> Res {
         let this = self.parse_disjunction()?;
         let with_fill = match this {
@@ -479,7 +462,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_respect_or_ignore_nulls
     pub fn parse_respect_or_ignore_nulls(&mut self, this: Option<NodeId>) -> Res {
         if self.curr_type() == TokenType::VAR {
             if self.match_text_seq(&["IGNORE", "NULLS"]) {
@@ -496,7 +478,6 @@ impl Parser {
         Ok(this)
     }
 
-    // py: parser.py::Parser._parse_having_max
     pub fn parse_having_max(&mut self, this: Option<NodeId>) -> Res {
         if !self.match_(TokenType::HAVING) {
             return Ok(this);
@@ -515,10 +496,9 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_case
     pub fn parse_case_base(&mut self) -> Res {
         if self.peek(TokenType::DOT) {
-            // Avoid raising on valid expressions like case.*, supported by, e.g., spark & snowflake
+            // case.* is valid in some dialects, e.g. Spark and Snowflake.
             self.retreat(self.index - 1);
             return Ok(None);
         }
@@ -570,10 +550,9 @@ impl Parser {
         self.finish(id, comments).map(Some)
     }
 
-    // py: parser.py::Parser._parse_if
     pub fn parse_if_base(&mut self) -> Res {
         self.reach("_parse_if");
-        // Use a naming check instead of TokenType.L_PAREN to allow IF(cond, then, else)
+        // Check the name, not TokenType.L_PAREN, so that IF(cond, then, else) works.
         if self.match_(TokenType::L_PAREN) {
             let args = self.parse_csv(|parser| {
                 let this = parser.parse_assignment()?;
@@ -617,8 +596,7 @@ impl Parser {
         .map(Some)
     }
 
-    /// `_parse_cast` of a temporal type with `FORMAT`: a string to date or time conversion.
-    // py: parser.py::Parser._parse_cast
+    /// `CAST(x AS <temporal> FORMAT ...)`: a string to date or time conversion.
     fn cast_with_format(
         &mut self,
         this: Option<NodeId>,
@@ -645,7 +623,7 @@ impl Parser {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         let text = fmt_string.map_or("", |fmt| self.ast.name(fmt));
-        // `exp.Literal.string(None)` is the string "None"
+        // A missing format prints as the string "None".
         let format = format_time(text, &mapping, None).unwrap_or_else(|| "None".to_owned());
         let format = self.ast.string(&format);
         let is_date = self.ast.this(to).as_dtype() == Some(DType::DATE);
@@ -671,7 +649,6 @@ impl Parser {
         Ok(Some(this))
     }
 
-    // py: parser.py::Parser._parse_cast
     pub fn parse_cast_base(&mut self, strict: bool, safe: Option<bool>) -> Res {
         let this = self.parse_assignment()?;
 
@@ -736,7 +713,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser.build_cast
     pub fn build_cast_base(
         &mut self,
         strict: bool,
@@ -754,7 +730,6 @@ impl Parser {
         self.finish(id, Vec::new())
     }
 
-    // py: parser.py::Parser._parse_char_charset
     pub fn parse_char_charset(&mut self, to: Option<NodeId>) -> Res {
         if let Some(node) = to
             && self.ast.is(node, Kind::DataType)
@@ -768,7 +743,6 @@ impl Parser {
         Ok(to)
     }
 
-    // py: parser.py::Parser._parse_extract
     pub fn parse_extract_base(&mut self) -> Res {
         self.reach("_parse_extract");
         let quoted = matches!(
@@ -799,7 +773,7 @@ impl Parser {
             && self.ast.is_any(part, &[Kind::Var, Kind::Literal])
         {
             let name = self.ast.name(part).to_uppercase();
-            // Presto numbers Sunday 7, unlike the `DOW` of the other dialects.
+            // Presto numbers Sunday as 7, unlike the other dialects.
             if matches!(
                 self.dialect.data.name,
                 "presto" | "trino" | "athena" | "dune"
@@ -826,7 +800,6 @@ impl Parser {
         self.build_extract(this, expression).map(Some)
     }
 
-    // py: parser.py::Parser._build_extract
     pub fn build_extract_base(
         &mut self,
         part: Option<NodeId>,
@@ -839,7 +812,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_named_window
     pub fn parse_named_window(&mut self) -> Res {
         let name = self.parse_id_var_default()?;
         self.parse_window(name, true)
@@ -871,7 +843,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_window
     pub fn parse_window_base(&mut self, this: Option<NodeId>, alias: bool) -> Res {
         self.reach("_parse_window");
         let func = this;
@@ -918,7 +889,7 @@ impl Parser {
 
         this = self.parse_respect_or_ignore_nulls(this)?;
 
-        // bigquery select from window x AS (partition by ...)
+        // BigQuery named window: `x AS (PARTITION BY ...)`.
         let mut over = None;
         if alias {
             self.match_(TokenType::ALIAS);
@@ -1025,14 +996,12 @@ impl Parser {
         self.match_set(&tokens)
     }
 
-    // py: parser.py::Parser._parse_partition_and_order
     pub fn parse_partition_and_order_base(&mut self) -> Res<(Vec<NodeId>, Option<NodeId>)> {
         self.reach("_parse_partition_and_order");
         let partition = self.parse_partition_by()?;
         Ok((partition, self.parse_order(None, false, false)?))
     }
 
-    // py: parser.py::Parser._parse_partition_by
     pub fn parse_partition_by(&mut self) -> Res<Vec<NodeId>> {
         if !self.match_(TokenType::PARTITION_BY) {
             return Ok(Vec::new());
@@ -1057,8 +1026,6 @@ impl Parser {
         Ok(expressions)
     }
 
-    /// The `value` and `side` of one window frame bound.
-    // py: parser.py::Parser._parse_window_spec
     fn parse_window_spec(&mut self) -> Res<(Value, Option<String>)> {
         self.match_(TokenType::BETWEEN);
         let value = if self.match_text_seq(&["UNBOUNDED"]) {
@@ -1076,10 +1043,7 @@ impl Parser {
     }
 }
 
-/// The parsers behind `FUNCTION_PARSERS`.
 impl Parser {
-    /// `self.FUNCTIONS[name](self._parse_distinct_args())`.
-    // py: parser.py::parse_distinct_arg_functions
     pub(crate) fn parse_distinct_arg_function(&mut self) -> Res {
         let name = self.token(self.index - 2).text.to_uppercase();
         let args = self.parse_distinct_args(0)?;
@@ -1090,7 +1054,6 @@ impl Parser {
         Ok(self.function_builder(name)?.is_some())
     }
 
-    /// `self.FUNCTIONS.get(name)` called with `args`.
     pub(crate) fn build_function(&mut self, name: &str, args: Vec<NodeId>) -> Res<Option<NodeId>> {
         Ok(match self.function_builder(name)? {
             Some(Builder::FromArgList(kind)) => {
@@ -1103,7 +1066,6 @@ impl Parser {
         })
     }
 
-    // py: parser.py::Parser._parse_distinct_args
     pub fn parse_distinct_args(&mut self, distinct_index: usize) -> Res<Vec<NodeId>> {
         let is_distinct = self.match_(TokenType::DISTINCT);
         if !is_distinct {
@@ -1120,7 +1082,6 @@ impl Parser {
         Ok(args)
     }
 
-    // py: parser.py::Parser._parse_char
     pub(super) fn parse_char(&mut self) -> Res {
         self.reach("_parse_char");
         let expressions = self.parse_csv(Self::parse_assignment)?;
@@ -1135,14 +1096,12 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_charset_name
     pub fn parse_charset_name_base(&mut self) -> Res {
         self.reach("_parse_charset_name");
         let tokens = TokenSet::new(&[TokenType::BINARY, TokenType::IDENTIFIER]);
         self.parse_var(false, Some(tokens), false)
     }
 
-    // py: parser.py::Parser._parse_weight_string
     pub(super) fn parse_weight_string(&mut self) -> Res {
         let name = self.token(self.index - 2).text.clone();
         let args = self.parse_csv(Self::parse_assignment)?;
@@ -1162,7 +1121,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_convert
     pub fn parse_convert_base(&mut self, strict: bool, safe: Option<bool>) -> Res {
         self.reach("_parse_convert");
         let this = self.parse_bitwise()?;
@@ -1188,7 +1146,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_decode
     pub(super) fn parse_decode(&mut self) -> Res {
         self.reach("_parse_decode");
         let args = self.parse_csv(Self::parse_disjunction)?;
@@ -1207,7 +1164,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_gap_fill
     pub(super) fn parse_gap_fill(&mut self) -> Res {
         let this = self.parse_table_argument()?;
         self.match_(TokenType::COMMA);
@@ -1219,7 +1175,6 @@ impl Parser {
         self.validate_expression(node, Some(count)).map(Some)
     }
 
-    // py: parser.py::Parser._parse_table_argument
     pub(crate) fn parse_table_argument(&mut self) -> Res {
         self.reach("_parse_table_argument");
         let token = self.match_(TokenType::TABLE).then(|| self.prev().clone());
@@ -1241,7 +1196,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_initcap
     pub(super) fn parse_initcap(&mut self) -> Res {
         self.reach("_parse_initcap");
         let args = self.parse_function_args(false)?;
@@ -1255,7 +1209,6 @@ impl Parser {
         Ok(Some(node))
     }
 
-    // py: parser.py::Parser._parse_normalize
     pub(super) fn parse_normalize(&mut self) -> Res {
         let this = self.parse_bitwise()?;
         let form = match self.match_(TokenType::COMMA) {
@@ -1266,7 +1219,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_overlay
     pub(super) fn parse_overlay(&mut self) -> Res {
         let this = self.parse_bitwise()?;
         let expression = self.parse_overlay_arg("PLACING")?;
@@ -1291,7 +1243,6 @@ impl Parser {
         Ok(None)
     }
 
-    // py: parser.py::Parser._parse_position
     pub fn parse_position_base(&mut self, haystack_first: bool) -> Res {
         self.reach("_parse_position");
         let args = self.parse_csv(Self::parse_bitwise)?;
@@ -1317,7 +1268,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_string_agg
     pub(crate) fn parse_string_agg_base(&mut self) -> Res {
         self.reach("_parse_string_agg");
         let mut args = if self.match_(TokenType::DISTINCT) {
@@ -1378,7 +1328,7 @@ impl Parser {
             return self.validate_expression(node, Some(count)).map(Some);
         }
 
-        // The caller matches the corresponding R_PAREN
+        // The caller consumes the matching R_PAREN.
         self.match_l_paren(None)?;
         let order = self.parse_order(args.first().copied(), false, true)?;
         let node = self.ast.create(
@@ -1392,7 +1342,6 @@ impl Parser {
         self.finish(node, comments).map(Some)
     }
 
-    // py: parser.py::Parser._parse_xml_element
     pub(super) fn parse_xml_element(&mut self) -> Res {
         let (evalname, this) = if self.match_text_seq(&["EVALNAME"]) {
             (Some(true), self.parse_bitwise()?)
@@ -1415,7 +1364,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_xml_table
     pub(super) fn parse_xml_table(&mut self) -> Res {
         let mut namespaces = Value::None;
         let mut passing = Value::None;
@@ -1446,7 +1394,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_xml_namespace
     fn parse_xml_namespace(&mut self) -> Res<Vec<NodeId>> {
         let mut namespaces = Vec::new();
         loop {
@@ -1463,7 +1410,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_json_key_value
     pub fn parse_json_key_value(&mut self) -> Res {
         self.reach("_parse_json_key_value");
         self.match_text_seq(&["KEY"]);
@@ -1482,7 +1428,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_format_json
     pub fn parse_format_json(&mut self, this: Option<NodeId>) -> Res {
         if this.is_none() || !self.match_text_seq(&["FORMAT", "JSON"]) {
             return Ok(this);
@@ -1491,7 +1436,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_on_condition
     pub fn parse_on_condition(&mut self) -> Res {
         self.reach("_parse_on_condition");
         let values = self.flags.on_condition_tokens;
@@ -1513,7 +1457,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_on_handling
     pub fn parse_on_handling(&mut self, on: &str, values: &[&str]) -> Res<Value> {
         for value in values {
             if self.match_text_seq(&[value, "ON", on]) {
@@ -1531,7 +1474,6 @@ impl Parser {
         Ok(Value::None)
     }
 
-    // py: parser.py::Parser._parse_json_object
     pub fn parse_json_object_base(&mut self, agg: bool) -> Res {
         self.reach("_parse_json_object");
         let expressions = match self.parse_star()? {
@@ -1581,7 +1523,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_json_column_def
     fn parse_json_column_def(&mut self) -> Res {
         let (mut this, mut ordinality, mut kind, mut nested) =
             (None, Value::None, None, Value::None);
@@ -1617,7 +1558,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_json_schema
     #[recursive::recursive]
     pub fn parse_json_schema(&mut self) -> Res<NodeId> {
         self.match_text_seq(&["COLUMNS"]);
@@ -1625,7 +1565,6 @@ impl Parser {
         self.expression(Kind::JSONSchema, [("expressions", columns.into())])
     }
 
-    // py: parser.py::Parser._parse_json_table
     pub(super) fn parse_json_table(&mut self) -> Res {
         let this = self.parse_bitwise()?;
         let this = self.parse_format_json(this)?;
@@ -1648,7 +1587,6 @@ impl Parser {
         )))
     }
 
-    // py: parser.py::Parser._parse_match_against
     pub(super) fn parse_match_against(&mut self) -> Res {
         self.reach("_parse_match_against");
         let expressions = if self.match_text_seq(&["TABLE"]) {
@@ -1684,7 +1622,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_open_json
     pub(super) fn parse_open_json(&mut self) -> Res {
         let this = self.parse_bitwise()?;
         let path = match self.match_(TokenType::COMMA) {
@@ -1725,7 +1662,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_json_value
     pub fn parse_json_value(&mut self, json_path: bool) -> Res {
         let this = self.parse_bitwise()?;
         self.match_(TokenType::COMMA);
@@ -1750,7 +1686,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_group_concat
     pub fn parse_group_concat(&mut self) -> Res {
         self.reach("_parse_group_concat");
         let mut args = self.parse_csv(|parser| parser.parse_lambda(false))?;
@@ -1782,7 +1717,6 @@ impl Parser {
         .map(Some)
     }
 
-    /// `concat_exprs` of `_parse_group_concat`.
     fn concat_group_args(&mut self, node: NodeId, args: &[NodeId]) -> Res<NodeId> {
         let distinct: Vec<NodeId> = match self.ast.is(node, Kind::Distinct) {
             true => self
@@ -1816,14 +1750,11 @@ impl Parser {
         Ok(concat)
     }
 
-    // py: dialects/dialect.py::Dialect.to_json_path
     pub fn to_json_path(&mut self, path: Option<NodeId>) -> Res {
         self.dialect.to_json_path(&mut self.ast, path)
     }
 }
 
-/// `DataType.TEMPORAL_TYPES`.
-// py: expressions/datatypes.py::DataType.TEMPORAL_TYPES
 pub(crate) const TEMPORAL_TYPES: &[DType] = &[
     DType::DATE,
     DType::DATE32,
@@ -1842,7 +1773,6 @@ pub(crate) const TEMPORAL_TYPES: &[DType] = &[
     DType::TIMETZ,
 ];
 
-/// `exp.SAFE_IDENTIFIER_RE.fullmatch`.
 fn is_safe_name(text: &str) -> bool {
     !text.ends_with('\n') && crate::dialects::is_safe_identifier(text)
 }

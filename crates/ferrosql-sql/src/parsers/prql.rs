@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/prql.py`.
-
 use super::{FunctionFn, ParserPort};
 use crate::ast::{Kind, NodeId, Value};
 use crate::errors::SqlglotError;
@@ -21,7 +19,6 @@ pub const PORT: ParserPort = ParserPort {
     ..ParserPort::NONE
 };
 
-/// The keys of `TRANSFORM_PARSERS`.
 const TRANSFORMS: [&str; 9] = [
     "DERIVE",
     "SELECT",
@@ -43,7 +40,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.parse_ordered = parse_ordered;
 }
 
-// py: parsers/prql.py::PRQLParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "SUM" => |p, args| {
@@ -59,7 +55,6 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-// py: parsers/prql.py::PRQLParser._parse_equality
 fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
     let Some(eq) = p.parse_equality_base(parse_is)? else {
         return Ok(None);
@@ -86,7 +81,6 @@ fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
     }))
 }
 
-// py: parsers/prql.py::PRQLParser._parse_statement
 fn parse_statement(p: &mut Parser) -> Res {
     match p.parse_expression()? {
         Some(expression) => Ok(Some(expression)),
@@ -94,7 +88,6 @@ fn parse_statement(p: &mut Parser) -> Res {
     }
 }
 
-// py: parsers/prql.py::PRQLParser._parse_query
 fn parse_query(p: &mut Parser) -> Res {
     let Some(from) = p.parse_from(false, false, false)? else {
         return Ok(None);
@@ -111,15 +104,12 @@ fn parse_query(p: &mut Parser) -> Res {
     Ok(query)
 }
 
-/// `exp.select("*").from_(from_)`, also `_select_all`.
-// py: parsers/prql.py::_select_all
 fn select_all(p: &mut Parser, from: NodeId) -> Res<NodeId> {
     let star = p.ast.create(Kind::Star, []);
     let select = p.ast.select(&[star], false)?;
     Ok(p.ast.from_(select, from, false))
 }
 
-// py: parsers/prql.py::PRQLParser.TRANSFORM_PARSERS
 fn transform(p: &mut Parser, name: &str, query: NodeId) -> Res {
     let query = match name {
         "DERIVE" => parse_selection(p, query, Parser::parse_expression, true)?,
@@ -152,7 +142,6 @@ fn transform(p: &mut Parser, name: &str, query: NodeId) -> Res {
     Ok(Some(query))
 }
 
-// py: parsers/prql.py::PRQLParser._parse_selection
 fn parse_selection(
     p: &mut Parser,
     query: NodeId,
@@ -185,7 +174,6 @@ fn parse_selection(
 
     let mut resolved = Vec::with_capacity(selects.len());
     for select in selects {
-        // py: parsers/prql.py::_resolve_projection
         let replaced = p.ast.transform(select, |ast, node| {
             if ast.is(node, Kind::Column) {
                 let name = ast.name(node);
@@ -201,7 +189,6 @@ fn parse_selection(
     Ok(p.ast.query_select(query, &resolved, append, false)?)
 }
 
-// py: parsers/prql.py::PRQLParser._parse_ordered
 fn parse_ordered(p: &mut Parser) -> Res {
     p.match_(TokenType::PLUS);
     let desc = p.match_(TokenType::DASH);
@@ -215,7 +202,6 @@ fn parse_ordered(p: &mut Parser) -> Res {
     Ok(term)
 }
 
-// py: parsers/prql.py::PRQLParser._parse_order_by
 fn parse_order_by(p: &mut Parser, query: NodeId) -> Res<NodeId> {
     let brace = p.match_(TokenType::L_BRACE);
     let expressions = p.parse_csv(Parser::parse_ordered)?;
@@ -226,7 +212,6 @@ fn parse_order_by(p: &mut Parser, query: NodeId) -> Res<NodeId> {
     Ok(p.ast.order_by(query, &[order], true, false)?)
 }
 
-// py: parsers/prql.py::PRQLParser._parse_aggregate
 fn parse_aggregate(p: &mut Parser) -> Res {
     let mut alias = None;
     if p.next_type() == TokenType::ALIAS {
@@ -251,7 +236,6 @@ fn parse_aggregate(p: &mut Parser) -> Res {
     }
 }
 
-// py: parsers/prql.py::PRQLParser._parse_expression
 fn parse_expression(p: &mut Parser) -> Res {
     if p.next_type() == TokenType::ALIAS {
         let alias = p.parse_id_var(true, None)?;
@@ -263,12 +247,10 @@ fn parse_expression(p: &mut Parser) -> Res {
     p.parse_assignment()
 }
 
-// py: parsers/prql.py::PRQLParser._parse_table
 fn parse_table(p: &mut Parser, _: TableArgs) -> Res {
     p.parse_table_parts(false, false, false)
 }
 
-// py: parsers/prql.py::PRQLParser._parse_from
 fn parse_from(p: &mut Parser, joins: bool, skip_from_token: bool, _: bool) -> Res {
     if !skip_from_token && !p.match_(TokenType::FROM) {
         return Ok(None);

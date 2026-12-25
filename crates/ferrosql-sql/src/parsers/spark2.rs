@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/spark2.py`.
-
 use super::arg;
 use super::hive::{of_date, of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
@@ -33,8 +31,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.pivot_column_names = pivot_column_names;
 }
 
-// py: parsers/spark2.py::Spark2Parser.UNARY_PARSERS
-// py: parsers/spark2.py::Spark2Parser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Unary, Key::Token(TokenType::PLUS)) => parse_unary_plus,
@@ -63,7 +59,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser._parse_join_hint
 fn parse_join_hint(p: &mut Parser, name: &str) -> Res {
     let args = p.parse_csv(|p| p.parse_table(Default::default()))?;
     p.expression(
@@ -73,7 +68,6 @@ fn parse_join_hint(p: &mut Parser, name: &str) -> Res {
     .map(Some)
 }
 
-// py: parser.py::Parser._parse_connector_function
 fn parse_connector_function(p: &mut Parser, connector: Kind) -> Res {
     let args = p.parse_function_args(false)?;
     if args.is_empty() {
@@ -88,7 +82,6 @@ fn parse_connector_function(p: &mut Parser, connector: Kind) -> Res {
         .map(Some)
 }
 
-// py: parsers/spark2.py::Spark2Parser._pivot_column_names
 fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String>> {
     if aggregations.len() == 1 {
         return Ok(Vec::new());
@@ -96,7 +89,6 @@ fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String
     crate::dialects::helpers::pivot_column_names(&mut p.ast, aggregations, "spark")
 }
 
-// py: parsers/spark2.py::build_as_cast
 pub(super) fn build_as_cast(p: &mut Parser, to: DType, args: &[NodeId]) -> NodeId {
     let pair = [("this", to.into()), ("nested", false.into())];
     let to = p.ast.create(Kind::DataType, pair);
@@ -104,7 +96,6 @@ pub(super) fn build_as_cast(p: &mut Parser, to: DType, args: &[NodeId]) -> NodeI
     p.ast.create(Kind::Cast, pair)
 }
 
-/// `exp.cast(seq_get(args, 0) or exp.Var(this=""), TIMESTAMP)`, then the zone.
 fn zoned(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
     let this = match args.first() {
         Some(&this) => this,
@@ -132,7 +123,6 @@ fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     p.ast.create(kind, pair)
 }
 
-// py: parser.py::build_trim
 fn build_trim(p: &mut Parser, args: &[NodeId], is_left: bool) -> NodeId {
     let (mut this, mut expression) = (args.first(), args.get(1));
     if expression.is_some() {
@@ -149,7 +139,6 @@ fn build_trim(p: &mut Parser, args: &[NodeId], is_left: bool) -> NodeId {
     )
 }
 
-// py: parsers/spark2.py::Spark2Parser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ARRAY_SORT" => |p, args| {
@@ -230,7 +219,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-/// `exp.Bracket(..., source_offset=1, safe=safe)` of `ELEMENT_AT` and `TRY_ELEMENT_AT`.
+/// Builds `ELEMENT_AT` and `TRY_ELEMENT_AT` as 1-based bracket access.
 pub(super) fn build_element_at(p: &mut Parser, args: &[NodeId], safe: bool) -> NodeId {
     let expressions: Vec<NodeId> = args.get(1).copied().into_iter().collect();
     let node = of_first(p, Kind::Bracket, args);
@@ -240,7 +229,6 @@ pub(super) fn build_element_at(p: &mut Parser, args: &[NodeId], safe: bool) -> N
     node
 }
 
-// py: parsers/spark2.py::build_int_div
 fn build_int_div(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let (Some(&this), Some(&expression)) = (args.first(), args.get(1)) else {
         let pair = [("this", arg(&args, 0)), ("expression", arg(&args, 1))];
@@ -258,7 +246,6 @@ fn build_int_div(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::Paren, [("this", div.into())]))
 }
 
-// py: parsers/spark2.py::Spark2Parser._wrap_predicate_operand
 fn wrap_predicate_operand(p: &mut Parser, this: Option<NodeId>) -> Option<NodeId> {
     match this {
         Some(node)
@@ -271,7 +258,6 @@ fn wrap_predicate_operand(p: &mut Parser, this: Option<NodeId>) -> Option<NodeId
     }
 }
 
-// py: parsers/spark2.py::Spark2Parser._parse_statement
 fn parse_statement(p: &mut Parser) -> Res {
     if p.is_values_identifier() {
         let query = p.try_parse(false, Option::is_some, |p| {
@@ -284,7 +270,6 @@ fn parse_statement(p: &mut Parser) -> Res {
     p.parse_statement_base()
 }
 
-// py: parsers/spark2.py::Spark2Parser._parse_equality
 fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
     // Spark groups comparisons left to right before applying a range predicate.
     let mut this = p.parse_bitwise()?;
@@ -307,13 +292,11 @@ fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
     Ok(this)
 }
 
-// py: parsers/spark2.py::Spark2Parser._parse_range_rhs
 fn parse_range_rhs(p: &mut Parser) -> Res {
     let this = p.parse_equality(false)?;
     Ok(wrap_predicate_operand(p, this))
 }
 
-// py: parsers/spark2.py::Spark2Parser._parse_unary_plus
 fn parse_unary_plus(p: &mut Parser) -> Res {
     let operand = p.parse_unary()?;
     // In -+2147483648, the plus prevents the minus from being part of the integer literal.
@@ -328,7 +311,6 @@ fn parse_unary_plus(p: &mut Parser) -> Res {
     Ok(operand)
 }
 
-// py: parsers/spark2.py::Spark2Parser._parse_property
 fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     if p.peek_text_seq(&["OPTIONS", "("]) {
         p.advance();
@@ -339,7 +321,6 @@ fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     p.parse_property_base()
 }
 
-// py: parser.py::Parser._parse_key_value_property (optional=True)
 fn parse_optional_key_value(p: &mut Parser) -> Res {
     let mut key = match p.parse_string()? {
         Some(key) => Some(key),
@@ -371,7 +352,6 @@ fn parse_optional_key_value(p: &mut Parser) -> Res {
     p.expression(Kind::Property, pair).map(Some)
 }
 
-// py: parsers/spark2.py::Spark2Parser._parse_drop_column
 fn parse_drop_column(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["DROP", "COLUMNS"]) {
         return p.parse_drop_column_base();

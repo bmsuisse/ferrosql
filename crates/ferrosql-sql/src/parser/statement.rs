@@ -18,8 +18,6 @@ hooks! { statement;
     parse_table_alias => parse_table_alias_base(alias_tokens: Option<crate::dialects::TokenSet>) -> Res;
 }
 
-/// `QUERY_MODIFIERS`.
-// py: expressions/core.py::QUERY_MODIFIERS
 const QUERY_MODIFIERS: [&str; 22] = [
     "laterals",
     "joins",
@@ -45,7 +43,6 @@ const QUERY_MODIFIERS: [&str; 22] = [
     "for_",
 ];
 
-/// The keyword arguments of `_parse_select`.
 #[derive(Clone, Copy, Debug)]
 pub struct SelectArgs {
     pub nested: bool,
@@ -68,7 +65,6 @@ impl Default for SelectArgs {
 }
 
 impl Parser {
-    // py: parser.py::Parser._parse_statement
     pub fn parse_statement_base(&mut self) -> Res {
         self.reach("_parse_statement");
         if !self.has_curr() {
@@ -116,9 +112,7 @@ impl Parser {
         self.parse_query_modifiers(expression)
     }
 
-    // py: parser.py::Parser._parse_whileblock
     fn parse_whileblock(&mut self) -> Res<NodeId> {
-        // `_parse_condition`
         let condition = self.parse_wrapped(true, |p| p.parse_expression())?;
         let body = self.parse_block()?;
         self.expression(
@@ -127,7 +121,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_command
     pub fn parse_command(&mut self) -> Res<NodeId> {
         self.warn_unsupported();
         let comments = self.prev_comments.clone();
@@ -140,16 +133,14 @@ impl Parser {
         self.finish(id, comments)
     }
 
-    // py: parser.py::Parser._parse_projections
     pub fn parse_projections_base(&mut self) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> {
         self.reach("_parse_projections");
         Ok((self.parse_expressions()?, None))
     }
 
-    // py: parser.py::Parser._parse_wrapped_select
     pub fn parse_wrapped_select_base(&mut self, table: bool) -> Res {
         self.reach("_parse_wrapped_select");
-        // Support parentheses for duckdb FROM-first syntax
+        // DuckDB allows FROM-first queries.
         let mut this = if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
             let unpivot = self.prev_type() == TokenType::UNPIVOT;
             self.parse_simplified_pivot(Some(unpivot))?
@@ -165,8 +156,6 @@ impl Parser {
                 ..Default::default()
             })?
         };
-        // Transform exp.Values into a exp.Table to pass through parse_query_modifiers
-        // in case a modifier (e.g. join) is following
         if let Some(values) = this
             && table
             && self.ast.is(values, Kind::Values)
@@ -189,7 +178,7 @@ impl Parser {
         self.parse_query_modifiers(this)
     }
 
-    /// `name in node.arg_types`.
+    /// Whether the node kind has an argument called `name`.
     pub(crate) fn has_arg(&self, id: NodeId, name: &str) -> bool {
         self.ast[id]
             .kind
@@ -199,7 +188,6 @@ impl Parser {
             .any(|(key, _)| *key == name)
     }
 
-    // py: parser.py::Parser._parse_select
     #[recursive::recursive]
     pub fn parse_select(&mut self, args: SelectArgs) -> Res {
         let query = self.nested(|parser| parser.parse_select_query(args))?;
@@ -219,7 +207,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_select_query
     pub fn parse_select_query(&mut self, args: SelectArgs) -> Res {
         if let Some(cte) = self.parse_with(false)? {
             let Some(mut this) = self.parse_statement()? else {
@@ -250,7 +237,6 @@ impl Parser {
             return Ok(Some(this));
         }
 
-        // duckdb supports leading with FROM x
         let mut from = if self.peek(TokenType::FROM) {
             self.parse_from(true, false, true)?
         } else {
@@ -377,8 +363,6 @@ impl Parser {
             if let Some(this) = this {
                 self.ast.add_comments(this, &comments, true);
             }
-            // We return early here so that the UNION isn't attached to the subquery by the
-            // following call to _parse_set_operations, but instead becomes the parent node
             self.match_r_paren(None)?;
             return self.parse_subquery(this, args.parse_subquery_alias);
         } else if self.peek(TokenType::VALUES) {
@@ -430,7 +414,6 @@ impl Parser {
         }
     }
 
-    /// The `DISTINCT [ON (...)]` of `_parse_select_query`.
     fn parse_select_distinct(&mut self, matched: bool) -> Res {
         if !matched {
             return Ok(None);
@@ -444,7 +427,6 @@ impl Parser {
             .map(Some)
     }
 
-    /// `Subquery.is_wrapper`.
     fn is_wrapper(&self, id: NodeId) -> bool {
         self.ast[id]
             .args
@@ -452,7 +434,6 @@ impl Parser {
             .all(|(key, value)| key == "this" || value.is_none())
     }
 
-    // py: parser.py::Parser._parse_with
     pub fn parse_with(&mut self, skip_with_token: bool) -> Res {
         if !skip_with_token && !self.match_(TokenType::WITH) {
             return Ok(None);
@@ -503,7 +484,6 @@ impl Parser {
         self.finish(id, comments).map(Some)
     }
 
-    // py: parser.py::Parser._parse_recursive_with_search
     fn parse_recursive_with_search(&mut self) -> Res {
         self.match_text_seq(&["SEARCH"]);
         let flags = self.flags;
@@ -543,7 +523,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_cte
     pub fn parse_cte_base(&mut self) -> Res {
         self.reach("_parse_cte");
         let index = self.index;
@@ -587,7 +566,6 @@ impl Parser {
         Ok(Some(cte))
     }
 
-    // py: parser.py::Parser._values_to_select
     pub(crate) fn values_to_select(&mut self, values: NodeId) -> NodeId {
         let star = self.ast.create(Kind::Star, []);
         let select = self
@@ -600,7 +578,6 @@ impl Parser {
                 self.ast.set(select, key, modifier);
             }
         }
-        // Both `alias_` and `from_` copy
         let mut source = self.ast.copy(values);
         if self.ast.alias(values).is_empty() {
             let name = self.ast.identifier("_values", None);
@@ -613,19 +590,16 @@ impl Parser {
         select
     }
 
-    // py: parser.py::Parser._parse_table_alias
     pub fn parse_table_alias_base(
         &mut self,
         alias_tokens: Option<crate::dialects::TokenSet>,
     ) -> Res {
         self.reach("_parse_table_alias");
-        // In some dialects, LIMIT and OFFSET can act as both identifiers and keywords (clauses)
-        // so this section tries to parse the clause version and if it fails, it treats the token
-        // as an identifier (alias)
+        // LIMIT and OFFSET are clauses here, not identifier aliases.
         if self.can_parse_limit_or_offset()? {
             return Ok(None);
         }
-        // START is never treated as an implicit alias when followed by WITH
+        // START WITH is a clause, never an alias.
         if self.curr_upper() == "START" && self.next_token().text.to_uppercase() == "WITH" {
             return Ok(None);
         }
@@ -656,7 +630,6 @@ impl Parser {
             Kind::TableAlias,
             [("this", alias.into()), ("columns", columns.into())],
         )?;
-        // We bubble up comments from the Identifier to the TableAlias
         if let Some(alias) = alias
             && self.ast.is(alias, Kind::Identifier)
         {
@@ -666,7 +639,6 @@ impl Parser {
         Ok(Some(table_alias))
     }
 
-    // py: parser.py::Parser._parse_subquery
     pub fn parse_subquery(&mut self, this: Option<NodeId>, parse_alias: bool) -> Res {
         let Some(this) = this else {
             return Ok(None);
@@ -689,7 +661,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser.parse_set_operation
     pub fn parse_set_operation(
         &mut self,
         this: Option<NodeId>,
@@ -795,7 +766,6 @@ impl Parser {
         self.finish(id, comments).map(Some)
     }
 
-    // py: parser.py::Parser._parse_set_operations
     pub fn parse_set_operations(&mut self, this: Option<NodeId>) -> Res {
         let intersect_binds_tighter = self.dialect.intersect_binds_tighter_than_union_and_except;
         let mut this = this;
@@ -858,7 +828,6 @@ impl Parser {
         Ok(this)
     }
 
-    /// `_curr.token_type in QUERY_MODIFIER_PARSERS`.
     pub(crate) fn peek_query_modifier(&self) -> bool {
         self.class
             .entry(|flags| flags.query_modifier_parsers, &self.curr_type())
@@ -866,11 +835,9 @@ impl Parser {
     }
 }
 
-/// `SET_PARSERS` or `SHOW_PARSERS` of one class.
 type ParserTable = &'static [(&'static str, Option<Entry<ParserClass>>)];
 
 impl Parser {
-    // py: parser.py::Parser._find_parser
     pub(crate) fn find_parser(
         &mut self,
         table: fn(&'static ParserFlags) -> ParserTable,
@@ -881,7 +848,6 @@ impl Parser {
         let index = self.index;
         let mut words: Vec<String> = Vec::new();
         loop {
-            // The current token might be multiple words
             words.extend(self.curr_upper().split(' ').map(str::to_owned));
             self.advance();
             let mut prefix = false;
@@ -903,7 +869,6 @@ impl Parser {
         None
     }
 
-    // py: parser.py::Parser._parse_set
     pub fn parse_set_base(&mut self, unset: bool, tag: bool) -> Res {
         self.reach("_parse_set");
         let index = self.index;
@@ -924,8 +889,6 @@ impl Parser {
         Ok(Some(set))
     }
 
-    // py: parser.py::Parser._parse_set_item
-    // py: parser.py::Parser.SET_PARSERS
     pub(crate) fn parse_set_item(&mut self) -> Res {
         self.reach("_parse_set_item");
         let Some((name, entry)) = self.find_parser(|flags| flags.set_parsers) else {
@@ -941,8 +904,6 @@ impl Parser {
             "GLOBAL" | "LOCAL" | "SESSION" | "PERSIST" | "PERSIST_ONLY" => {
                 self.parse_set_item_assignment(Some(name))
             }
-            // py: parsers/spark.py::SparkParser.SET_PARSERS
-            // py: parsers/duckdb.py::DuckDBParser.SET_PARSERS
             "VAR" | "VARIABLE" => self.parse_set_item_assignment(Some("VARIABLE")),
             "TRANSACTION" => self.parse_set_transaction(false).map(Some),
             "CHARACTER SET" | "CHARSET" => crate::parsers::mysql::parse_set_item_charset(self),
@@ -954,7 +915,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_set_item_assignment
     fn parse_set_item_assignment(&mut self, kind: Option<&str>) -> Res {
         self.parse_set_item_assignment_with(kind, |p| match p.parse_primary()? {
             Some(left) => Ok(Some(left)),
@@ -962,7 +922,6 @@ impl Parser {
         })
     }
 
-    /// `_parse_set_item_assignment` with its `parse_left`.
     pub(crate) fn parse_set_item_assignment_with(
         &mut self,
         kind: Option<&str>,
@@ -1002,7 +961,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_set_transaction
     fn parse_set_transaction(&mut self, global: bool) -> Res<NodeId> {
         self.reach("_parse_set_transaction");
         self.match_text_seq(&["TRANSACTION"]);

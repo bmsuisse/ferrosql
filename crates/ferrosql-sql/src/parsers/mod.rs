@@ -1,6 +1,4 @@
-//! Dialect parsers, one file per file of `sqlglot/parsers`. A class file exports a
-//! [`ParserPort`]: the functions behind the `Entry::Ported(class)` entries of the generated
-//! tables, and the methods the class overrides.
+//! One module per dialect parser; each exports a [`ParserPort`].
 
 use crate::ast::Value;
 use crate::ast::{Kind, NodeId};
@@ -9,22 +7,15 @@ use crate::errors::SqlglotError;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::{Token, TokenType};
 
-/// `lambda self: ...`.
 pub type ParseFn = fn(&mut Parser) -> Res;
-/// `lambda self, token: ...`.
 pub type TokenFn = fn(&mut Parser, &Token) -> Res;
-/// A `FUNCTIONS` builder. The caller validates what it returns.
+/// Builds a function node; the caller validates the result.
 pub type FunctionFn = fn(&mut Parser, Vec<NodeId>) -> Res<NodeId>;
-/// `lambda self, this: ...` of `RANGE_PARSERS`.
 pub type RangeFn = fn(&mut Parser, Option<NodeId>) -> Res;
-/// `QUERY_MODIFIER_PARSERS`: the argument name and its value.
 pub type ModifierFn = fn(&mut Parser) -> Res<(&'static str, crate::ast::Value)>;
-/// `lambda self, this, field: ...` of `COLUMN_OPERATORS`.
 pub type ColumnOperatorFn = fn(&mut Parser, Option<NodeId>, Option<NodeId>) -> Res;
-/// `lambda self, expressions: ...` of `LAMBDAS`.
 pub type LambdaFn = fn(&mut Parser, Vec<NodeId>) -> Res;
 
-/// The tables, to say which entry is missing.
 #[derive(Clone, Copy, Debug)]
 pub enum Table {
     Statement,
@@ -54,7 +45,7 @@ pub enum Key<'a> {
     Kind(Kind),
 }
 
-/// `str(int(digits, 16))`, for any size; `None` where `int` raises.
+/// Hex digits to a decimal string of any size; `None` for invalid or empty input.
 pub(crate) fn hex_to_decimal(digits: &str) -> Option<String> {
     let mut decimal = vec![0_u32];
     for c in digits.chars() {
@@ -75,7 +66,6 @@ pub(crate) fn hex_to_decimal(digits: &str) -> Option<String> {
     (!digits.is_empty()).then(|| text.collect())
 }
 
-/// `entry` of `table` under `key` has no port.
 pub fn not_ported(table: Table, key: Key, entry: Option<Entry<ParserClass>>) -> SqlglotError {
     let key = match key {
         Key::Str(name) => name.to_owned(),
@@ -89,7 +79,7 @@ pub fn not_ported(table: Table, key: Key, entry: Option<Entry<ParserClass>>) -> 
     crate::not_ported(&format!("parser table {table:?}[{key}]{owner}"))
 }
 
-/// The callable behind `entry`, from the port of the class which wrote it.
+/// The callable behind `entry`, from the class which registered it.
 pub fn ported<F>(
     entry: Option<Entry<ParserClass>>,
     table: Table,
@@ -103,7 +93,7 @@ pub fn ported<F>(
     found.ok_or_else(|| not_ported(table, key, entry))
 }
 
-/// An entry matched by name where it is run: an error unless `known` to the code about to run it.
+/// Errors unless `known`; the check runs where the entry is used.
 pub fn listed(table: &str, name: &str, known: bool) -> Result<(), SqlglotError> {
     let missing = || crate::not_ported(&format!("parser.py::Parser.{table}[{name}]"));
     known.then_some(()).ok_or_else(missing)
@@ -111,9 +101,9 @@ pub fn listed(table: &str, name: &str, known: bool) -> Result<(), SqlglotError> 
 
 /// What the Rust file of one parser class provides.
 pub struct ParserPort {
-    /// The overridden methods, of those `ParserClass::overrides` lists, that the class has.
+    /// The overridden methods this class has, from `ParserClass::overrides`.
     pub ported: &'static [&'static str],
-    /// The methods the class overrides, set on top of its bases'.
+    /// Overrides, applied on top of the base classes'.
     pub hooks: fn(&mut ParserHooks),
     pub parser: fn(Table, Key) -> Option<ParseFn>,
     pub token: fn(Table, TokenType) -> Option<TokenFn>,
@@ -142,7 +132,7 @@ macro_rules! classes {
     ($($module:ident: $($class:ident => $port:ident),+;)*) => {
         $(pub mod $module;)*
 
-        /// The port of a class; `Root` is `parser.py` itself.
+        /// The entries of a class; `Root` is the base parser.
         pub fn port(class: ParserClass) -> &'static ParserPort {
             match class {
                 ParserClass::Root => &crate::parser::port::PORT,
@@ -189,12 +179,11 @@ classes! {
     tsql: TSQL => PORT;
 }
 
-/// `seq_get(args, index)`.
+/// The argument at `index`; absent when out of range.
 pub(super) fn arg(args: &[NodeId], index: usize) -> Value {
     args.get(index).copied().into()
 }
 
-// py: parsers/spark.py::SparkParser._parse_substring
 pub(super) fn parse_substring(p: &mut Parser) -> Res {
     let result = p.parse_substring_base()?;
     if let Some(node) = result {

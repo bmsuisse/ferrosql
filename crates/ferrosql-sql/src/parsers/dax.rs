@@ -1,5 +1,4 @@
-//! Port of `sqlglot/parsers/dax.py`: the parser. The `_Translator` of `EVALUATE` is in
-//! `dax/translator.rs`.
+//! DAX parser. EVALUATE translation lives in `dax/translator.rs`.
 
 mod translator;
 
@@ -32,7 +31,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.functions.parse_lambda = parse_lambda;
 }
 
-// py: parsers/dax.py::DAXParser.UNARY_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     match (table, key) {
         (Table::Unary, Key::Token(TokenType::AND)) => Some(|p| parse_connector(p, Kind::And)),
@@ -49,7 +47,6 @@ fn parse_connector(p: &mut Parser, kind: Kind) -> Res {
     }))
 }
 
-// py: parsers/dax.py::DAXParser.PRIMARY_PARSERS
 fn token(table: Table, token: TokenType) -> Option<TokenFn> {
     match (table, token) {
         (Table::Primary, TokenType::TRUE) => Some(|p, _| parse_truth_value(p, true)),
@@ -58,14 +55,12 @@ fn token(table: Table, token: TokenType) -> Option<TokenFn> {
     }
 }
 
-// py: parsers/dax.py::DAXParser._parse_truth_value
 fn parse_truth_value(p: &mut Parser, value: bool) -> Res {
     p.match_pair(TokenType::L_PAREN, TokenType::R_PAREN);
     p.expression(Kind::Boolean, [("this", value.into())])
         .map(Some)
 }
 
-// py: parsers/dax.py::DAXParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "BLANK" => |p, _| Ok(p.ast.create(Kind::Null, [])),
@@ -83,7 +78,6 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-// py: parsers/dax.py::_is_null
 fn is_null(p: &mut Parser, expression: Option<NodeId>) -> NodeId {
     is_null_node(&mut p.ast, expression)
 }
@@ -102,7 +96,6 @@ fn is_null_node(ast: &mut crate::ast::Ast, mut expression: Option<NodeId>) -> No
     ast.create(Kind::Is, pairs)
 }
 
-// py: parsers/dax.py::_build_date
 fn build_date(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     // DAX adds 1900 to years before 1900, e.g. DATE(99, 1, 1) is in 1999.
     if let Some(year) = args.first_mut()
@@ -123,7 +116,6 @@ fn build_date(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::DateFromParts, pairs))
 }
 
-// py: parsers/dax.py::_build_extreme
 fn build_extreme(p: &mut Parser, args: &[NodeId], aggregation: Kind, scalar: Kind) -> NodeId {
     // MAX and MIN of a column aggregate it; of several values, they compare them, ignoring BLANK.
     let [first, rest @ ..] = args else {
@@ -140,7 +132,6 @@ fn build_extreme(p: &mut Parser, args: &[NodeId], aggregation: Kind, scalar: Kin
     p.ast.create(scalar, pairs)
 }
 
-// py: parsers/dax.py::_build_divide
 fn build_divide(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     // DIVIDE is blank, or its third argument, when the divisor is 0.
     let arg = |i: usize| Value::from(args.get(i).copied());
@@ -156,9 +147,7 @@ fn build_divide(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::Coalesce, pairs))
 }
 
-// py: parsers/dax.py::_concat
 fn parse_concat(p: &mut Parser, this: Option<NodeId>) -> Res {
-    // `&` is the only `BITWISE` entry that is a function.
     let expression = p.parse_term(true)?;
     // & concatenates strings, to which BLANK is empty.
     let mut parts: Vec<NodeId> = match this {
@@ -179,14 +168,12 @@ fn parse_concat(p: &mut Parser, this: Option<NodeId>) -> Res {
     p.expression(Kind::Concat, pairs).map(Some)
 }
 
-// py: parsers/dax.py::DAXParser._parse_batch_statements
 fn parse_batch_statements(
     p: &mut Parser,
     parse_method: ParseFn,
     sep_first_statement: bool,
 ) -> Res<Vec<Option<NodeId>>> {
-    // A query's EVALUATEs aren't separated by semicolons: each is a statement, and they share its
-    // DEFINE. Anything else, e.g. a column for exp.to_column, is parsed as usual.
+    // EVALUATEs need no semicolons between them and share the query's DEFINE.
     let first = p.chunks.first().and_then(|chunk| chunk.first());
     if !first.is_some_and(|t| ["DEFINE", "EVALUATE"].contains(&t.text.to_uppercase().as_str())) {
         return p.parse_batch_statements_base(parse_method, sep_first_statement);
@@ -212,9 +199,7 @@ fn parse_batch_statements(
     Ok(statements)
 }
 
-// py: parsers/dax.py::DAXParser._parse_define
 fn parse_define(p: &mut Parser) -> Res<Vec<Variable>> {
-    // The query's variables by upper-cased name, as DAX names are case-insensitive
     let mut variables: Vec<Variable> = Vec::new();
     if p.match_text_seq(&["DEFINE"]) {
         while p.match_text_seq(&["VAR"]) {
@@ -238,7 +223,6 @@ fn parse_define(p: &mut Parser) -> Res<Vec<Variable>> {
     Ok(variables)
 }
 
-// py: parsers/dax.py::DAXParser._parse_evaluate
 fn parse_evaluate(p: &mut Parser, variables: &[Variable]) -> Res {
     if !p.match_text_seq(&["EVALUATE"]) {
         p.raise_error("Expecting EVALUATE")?;
@@ -266,7 +250,6 @@ fn parse_evaluate(p: &mut Parser, variables: &[Variable]) -> Res {
     }
 }
 
-// py: parsers/dax.py::DAXParser._parse_lambda
 fn parse_lambda(p: &mut Parser, alias: bool) -> Res {
     // DAX has no DISTINCT or ALL argument modifiers: DISTINCT(...) and ALL(...) are calls.
     if p.peek(TokenType::DISTINCT) || p.peek(TokenType::ALL) {
@@ -275,7 +258,6 @@ fn parse_lambda(p: &mut Parser, alias: bool) -> Res {
     p.parse_lambda_base(alias)
 }
 
-// py: parsers/dax.py::DAXParser._parse_in
 fn parse_in(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
     if p.match_(TokenType::L_BRACE) {
         let values = p.parse_csv(Parser::parse_bitwise)?;
@@ -288,7 +270,6 @@ fn parse_in(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
     p.parse_in_base(this, alias)
 }
 
-// py: parsers/dax.py::DAXParser._parse_column
 fn parse_column(p: &mut Parser) -> Res {
     let this = p.parse_column_base()?;
 

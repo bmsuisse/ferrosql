@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/tsql.py`.
-
 use std::collections::HashMap;
 
 use super::{ColumnOperatorFn, FunctionFn, Key, ModifierFn, ParseFn, ParserPort, RangeFn, Table};
@@ -77,7 +75,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.statement.parse_wrapped_select = parse_wrapped_select;
 }
 
-/// `args`, which `_build_hashbytes` pops its first argument from before the caller counts them.
+/// The argument count, after the args a builder pops first.
 pub(crate) fn builder_arg_count(p: &Parser, name: &str, args: &[NodeId]) -> usize {
     let pops = name == "HASHBYTES"
         && p.class.lineage().contains(&crate::dialects::ParserClass::TSQL)
@@ -94,13 +92,11 @@ pub(crate) fn builder_arg_count(p: &Parser, name: &str, args: &[NodeId]) -> usiz
     {
         return args.len().min(2);
     }
-    // `_build_levenshtein_less_equal` pops its last argument
+    // LEVENSHTEIN_LESS_EQUAL pops its last argument.
     let popped = name == "LEVENSHTEIN_LESS_EQUAL"
         && p.class.lineage().contains(&crate::dialects::ParserClass::Postgres);
     args.len().saturating_sub(usize::from(pops || popped))
 }
-
-// ---- tables ----
 
 const FULL_FORMAT_TIME_MAPPING: [(&str, &str); 6] = [
     ("weekday", "%A"),
@@ -177,9 +173,6 @@ const FOR_JSON_OPTIONS: Options = &[
     ("WITHOUT_ARRAY_WRAPPER", &[]),
 ];
 
-// py: parsers/tsql.py::TSQLParser.STATEMENT_PARSERS
-// py: parsers/tsql.py::TSQLParser.NO_PAREN_FUNCTION_PARSERS
-// py: parsers/tsql.py::TSQLParser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::EXECUTE)) => parse_execute,
@@ -190,7 +183,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parsers/tsql.py::TSQLParser.QUERY_MODIFIER_PARSERS
 fn modifier(token: TokenType) -> Option<ModifierFn> {
     match token {
         TokenType::OPTION => Some(|p| Ok(("options", parse_options(p)?))),
@@ -199,7 +191,6 @@ fn modifier(token: TokenType) -> Option<ModifierFn> {
     }
 }
 
-// py: parsers/tsql.py::TSQLParser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::DCOLON => Some(|p, this| {
@@ -214,7 +205,6 @@ fn range(token: TokenType) -> Option<RangeFn> {
     }
 }
 
-// py: parsers/tsql.py::TSQLParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     match token {
         TokenType::DCOLON => Some(|p, this, to| {
@@ -233,9 +223,6 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     }
 }
 
-// ---- statements and clauses ----
-
-// py: parsers/tsql.py::TSQLParser._parse_execute
 fn parse_execute(p: &mut Parser) -> Res {
     let mut return_status = None;
     let index = p.index;
@@ -266,7 +253,6 @@ fn parse_execute(p: &mut Parser) -> Res {
     p.expression(Kind::ExecuteSql, args).map(Some)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_datepart
 fn parse_datepart(p: &mut Parser) -> Res {
     let tokens = TokenSet::new(&[TokenType::IDENTIFIER]);
     let this = p.parse_var(false, Some(tokens), false)?;
@@ -279,7 +265,6 @@ fn parse_datepart(p: &mut Parser) -> Res {
     p.expression(Kind::Extract, args).map(Some)
 }
 
-// py: parsers/tsql.py::TSQLParser.FUNCTION_PARSERS
 fn parse_json_arrayagg(p: &mut Parser) -> Res {
     let this = p.parse_bitwise()?;
     let order = p.parse_order(None, false, true)?;
@@ -292,7 +277,6 @@ fn parse_json_arrayagg(p: &mut Parser) -> Res {
     p.expression(Kind::JSONArrayAgg, args).map(Some)
 }
 
-// py: parser.py::Parser._parse_next_value_for
 pub(crate) fn parse_next_value_for(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["VALUE", "FOR"]) {
         p.retreat(p.index - 1);
@@ -307,12 +291,10 @@ pub(crate) fn parse_next_value_for(p: &mut Parser) -> Res {
     p.expression(Kind::NextValueFor, args).map(Some)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_alter_table_set
 fn parse_alter_table_set(p: &mut Parser) -> Res<NodeId> {
     p.parse_wrapped(false, |p| p.parse_alter_table_set_base())
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_wrapped_select
 fn parse_wrapped_select(p: &mut Parser, table: bool) -> Res {
     if p.match_(TokenType::MERGE) {
         let comments = p.prev_comments.clone();
@@ -325,7 +307,6 @@ fn parse_wrapped_select(p: &mut Parser, table: bool) -> Res {
     p.parse_wrapped_select_base(table)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_dcolon
 fn parse_dcolon(p: &mut Parser) -> Res {
     if p.has_curr() && p.flags.type_tokens.contains(p.curr_type()) {
         return p.parse_types(false, false, true, false);
@@ -336,7 +317,6 @@ fn parse_dcolon(p: &mut Parser) -> Res {
     }
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_options
 fn parse_options(p: &mut Parser) -> Res<Value> {
     if !p.match_(TokenType::OPTION) {
         return Ok(Value::None);
@@ -353,7 +333,6 @@ fn parse_options(p: &mut Parser) -> Res<Value> {
     Ok(options.into())
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_key_value_option
 fn parse_key_value_option(p: &mut Parser) -> Res<NodeId> {
     let this = p.parse_primary_or_var()?;
     let expression = match p.peek(TokenType::L_PAREN) {
@@ -364,7 +343,6 @@ fn parse_key_value_option(p: &mut Parser) -> Res<NodeId> {
     Ok(p.ast.create(Kind::XMLKeyValueOption, args))
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_for_clause_option
 fn parse_for_clause_option(p: &mut Parser, options: Options) -> Res {
     let this = match p.parse_var_from_options(options, false)? {
         Some(this) => this,
@@ -374,7 +352,6 @@ fn parse_for_clause_option(p: &mut Parser, options: Options) -> Res {
         .map(Some)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_for
 fn parse_for(p: &mut Parser) -> Res {
     for (token, kind, options) in [
         (TokenType::XML, "XML", FOR_XML_OPTIONS),
@@ -394,7 +371,6 @@ fn parse_for(p: &mut Parser) -> Res {
     Ok(None)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_projections
 fn parse_projections(p: &mut Parser) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> {
     let (projections, _) = p.parse_projections_base()?;
     let mut converted = Vec::with_capacity(projections.len());
@@ -418,7 +394,6 @@ fn parse_projections(p: &mut Parser) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> 
     Ok((converted, None))
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_commit_or_rollback
 fn parse_commit_or_rollback(p: &mut Parser) -> Res {
     let rollback = p.prev_type() == TokenType::ROLLBACK;
     p.match_texts(&["TRAN", "TRANSACTION"]);
@@ -444,7 +419,6 @@ fn parse_commit_or_rollback(p: &mut Parser) -> Res {
     p.expression(Kind::Commit, args).map(Some)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_transaction
 fn parse_transaction(p: &mut Parser) -> Res {
     if !p.match_texts(&["TRAN", "TRANSACTION"]) {
         let start = p.prev().clone();
@@ -459,7 +433,6 @@ fn parse_transaction(p: &mut Parser) -> Res {
     Ok(Some(transaction))
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_returns
 fn parse_returns(p: &mut Parser) -> Res<NodeId> {
     let tokens = p.flags.returns_table_tokens;
     let table = p.parse_id_var(false, tokens)?;
@@ -468,7 +441,6 @@ fn parse_returns(p: &mut Parser) -> Res<NodeId> {
     Ok(returns)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_convert
 fn parse_convert(p: &mut Parser, _strict: bool, safe: Option<bool>) -> Res {
     let this = p.parse_types(false, false, true, false)?;
     p.match_(TokenType::COMMA);
@@ -480,7 +452,6 @@ fn parse_convert(p: &mut Parser, _strict: bool, safe: Option<bool>) -> Res {
     Ok(Some(convert))
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_column_def
 fn parse_column_def(p: &mut Parser, this: Option<NodeId>, computed_column: bool) -> Res {
     let Some(this) = p.parse_column_def_base(this, computed_column)? else {
         return Ok(None);
@@ -497,7 +468,6 @@ fn parse_column_def(p: &mut Parser, this: Option<NodeId>, computed_column: bool)
     Ok(Some(this))
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_user_defined_function
 fn parse_user_defined_function(p: &mut Parser, kind: Option<TokenType>) -> Res {
     let this = p.parse_user_defined_function_base(kind)?;
     let is_udf = this.is_some_and(|this| p.ast.is(this, Kind::UserDefinedFunction));
@@ -528,7 +498,6 @@ fn parse_user_defined_function(p: &mut Parser, kind: Option<TokenType>) -> Res {
         .map(Some)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_into
 fn parse_into(p: &mut Parser) -> Res {
     let into = p.parse_into_clause_base()?;
     if let Some(into) = into
@@ -537,13 +506,11 @@ fn parse_into(p: &mut Parser) -> Res {
         && let Some(identifier) = p.ast.child(table, "this")
         && p.ast.get(identifier, "temporary").truthy()
     {
-        // Promote the temporary property from the Identifier to the Into expression
         p.ast.set(into, "temporary", true);
     }
     Ok(into)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_id_var
 fn parse_id_var(p: &mut Parser, any_token: bool, tokens: Option<TokenSet>) -> Res {
     let is_temporary = p.match_(TokenType::HASH);
     let is_global = is_temporary && p.match_(TokenType::HASH);
@@ -558,7 +525,6 @@ fn parse_id_var(p: &mut Parser, any_token: bool, tokens: Option<TokenSet>) -> Re
     Ok(this)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_table_part
 fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
     // Schema mode already skips function parsing; otherwise, '(' may start a bare table hint.
     if !schema && p.next_type() == TokenType::L_PAREN {
@@ -574,7 +540,6 @@ fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
     p.parse_table_part_base(schema)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_table
 fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     let alias_tokens = args.alias_tokens;
     let table = p.parse_table_base(args)?;
@@ -614,14 +579,13 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     Ok(table)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_table_parts
 fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, wildcard: bool) -> Res {
     let table = p.parse_table_parts_base(schema, is_db_reference, wildcard)?;
     strip_temporary_prefix(p, table);
     Ok(table)
 }
 
-/// The end of `_parse_table_parts`, which the fast path runs through too.
+/// Also run by the fast table path.
 fn strip_temporary_prefix(p: &mut Parser, table: Option<NodeId>) {
     if let Some(node) = table
         && p.ast.is(node, Kind::Table)
@@ -639,7 +603,6 @@ fn strip_temporary_prefix(p: &mut Parser, table: Option<NodeId>) {
     }
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_create
 pub(super) fn parse_create(p: &mut Parser) -> Res {
     let create = p.parse_create_base()?;
     let Some(node) = create.filter(|&node| p.ast.is(node, Kind::Create)) else {
@@ -666,7 +629,6 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
     Ok(create)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_if
 fn parse_if(p: &mut Parser) -> Res {
     let this = p.parse_wrapped(true, |p| p.parse_expression())?;
     let on_true = p.parse_block()?;
@@ -682,7 +644,6 @@ fn parse_if(p: &mut Parser) -> Res {
     p.expression(Kind::IfBlock, args).map(Some)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_unique
 fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     let this = if p.match_texts(&["CLUSTERED", "NONCLUSTERED"]) {
         let name = p.prev_upper();
@@ -694,7 +655,6 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::UniqueColumnConstraint, [("this", this.into())])
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_update
 fn parse_update(p: &mut Parser) -> Res {
     let expression = p.parse_update_base()?;
     let options = parse_options(p)?;
@@ -704,7 +664,6 @@ fn parse_update(p: &mut Parser) -> Res {
     Ok(expression)
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_partition
 fn parse_partition(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["WITH", "(", "PARTITIONS"]) {
         return Ok(None);
@@ -728,7 +687,6 @@ fn parse_partition(p: &mut Parser) -> Res {
     Ok(Some(partition))
 }
 
-// py: parsers/tsql.py::TSQLParser._parse_alter_table_alter
 fn parse_alter_table_alter(p: &mut Parser) -> Res {
     let expression = p.parse_alter_table_alter_base()?;
     if let Some(node) = expression {
@@ -752,9 +710,6 @@ fn parse_alter_table_alter(p: &mut Parser) -> Res {
     Ok(expression)
 }
 
-// ---- FUNCTIONS ----
-
-// py: parsers/tsql.py::TSQLParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "CHARINDEX" => |p, args| {
@@ -820,12 +775,10 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-/// `seq_get(args, index)`.
 fn seq(args: &[NodeId], index: usize) -> Value {
     args.get(index).copied().into()
 }
 
-/// `args[from:]`.
 fn rest(args: &[NodeId], from: usize) -> Value {
     args.get(from..).unwrap_or(&[]).to_vec().into()
 }
@@ -855,7 +808,7 @@ fn count(p: &mut Parser, args: &[NodeId], big_int: bool) -> NodeId {
     p.ast.create(Kind::Count, pair)
 }
 
-/// `kind(this=exp.TsOrDsToDate(this=..., default_date='1900-01-01'))`.
+/// A date-part node over the first arg, with default date 1900-01-01.
 fn date_part_of(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let default = p.ast.string("1900-01-01");
     let pair = [("this", seq(args, 0)), ("default_date", default.into())];
@@ -863,7 +816,7 @@ fn date_part_of(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     p.ast.create(kind, [("this", date.into())])
 }
 
-/// `Dialect.TIME_MAPPING` of `TSQL` and its siblings, with `extra` on top.
+/// The time mapping of the TSQL family, with `extra` on top.
 fn mapping(pairs: &[(&str, &str)], extra: &[(&str, &str)]) -> HashMap<String, String> {
     pairs
         .iter()
@@ -872,7 +825,7 @@ fn mapping(pairs: &[(&str, &str)], extra: &[(&str, &str)]) -> HashMap<String, St
         .collect()
 }
 
-/// `exp.Literal.string(format_time(text, mapping))`, `None` printing as `'None'`.
+/// The formatted text as a string literal; `None` becomes 'None'.
 fn formatted(p: &mut Parser, text: &str, mapping: &HashMap<String, String>) -> NodeId {
     let converted = format_time(text, mapping, None);
     p.ast.string(converted.as_deref().unwrap_or("None"))
@@ -882,7 +835,6 @@ fn cast_to(p: &mut Parser, node: NodeId, to: DType) -> Res<NodeId> {
     Ok(p.ast.cast(node, &Value::DType(to), &[], true)?)
 }
 
-// py: parsers/tsql.py::_build_formatted_time
 fn build_datename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let format = match args.first() {
         Some(&fmt) => {
@@ -901,7 +853,7 @@ fn build_datename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::TimeToStr, pair))
 }
 
-/// `DATE_FMT_RE.search(text)`.
+/// Whether `text` contains a date format letter.
 fn has_date_format(text: &str) -> bool {
     let fraction = |c: char| matches!(c, 'f' | 'F');
     text.contains(|c| "dDmMyYhHsS".contains(c))
@@ -911,7 +863,6 @@ fn has_date_format(text: &str) -> bool {
             .any(|(a, b)| fraction(a) && fraction(b))
 }
 
-// py: parsers/tsql.py::_build_format
 fn build_format(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let fmt = args.get(1).copied();
     let number_format = fmt.is_some_and(|fmt| {
@@ -940,7 +891,6 @@ fn build_format(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(kind, pair))
 }
 
-// py: parsers/tsql.py::_build_eomonth
 fn build_eomonth(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let date = p.ast.create(Kind::TsOrDsToDate, [("this", seq(&args, 0))]);
     let this = match args.get(1) {
@@ -958,7 +908,6 @@ fn build_eomonth(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::LastDay, [("this", this.into())]))
 }
 
-// py: parsers/tsql.py::_build_hashbytes
 fn build_hashbytes(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let &[kind, data] = args.as_slice() else {
         let message = match args.len() {
@@ -996,9 +945,9 @@ fn build_hashbytes(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(node)
 }
 
-/// `datetime.date(1900, 1, 1) + timedelta(days)` as `%F`.
+/// The date `days` after 1900-01-01, as `%F`.
 fn days_from_1900(days: &str) -> Res<String> {
-    // Days from 0000-03-01 to 1900-01-01, and the range `datetime.date` holds.
+    // Days from 0000-03-01 to 1900-01-01; FIRST and LAST bound the valid range.
     const EPOCH_1900: i64 = 693_901;
     const FIRST: i64 = -693_595;
     const LAST: i64 = 2_958_463;
@@ -1024,7 +973,6 @@ fn days_from_1900(days: &str) -> Res<String> {
     Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-// py: parsers/tsql.py::_build_date_delta
 fn build_date_delta(p: &mut Parser, args: &[NodeId], big_int: bool) -> Res<NodeId> {
     let unit = args.first().copied();
     let unit = match unit {
@@ -1042,7 +990,7 @@ fn build_date_delta(p: &mut Parser, args: &[NodeId], big_int: bool) -> Res<NodeI
     if let Some(number) = start
         && p.ast.is_number(number)
     {
-        // Numeric types are valid DATETIME values; `to_py` is an `int` exactly when `is_int`
+        // Numbers are valid DATETIME values; only integers count as days.
         match p.ast.to_py(number)? {
             PyScalar::Int(days) => {
                 let adds = days_from_1900(&days)?;
@@ -1072,7 +1020,6 @@ fn build_date_delta(p: &mut Parser, args: &[NodeId], big_int: bool) -> Res<NodeI
     Ok(p.ast.create(Kind::DateDiff, pair))
 }
 
-// py: parsers/tsql.py::_build_with_arg_as_text
 fn build_with_arg_as_text(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
     let this = match args.first() {
         Some(&this) if !p.ast.is_string(this) => Some(cast_to(p, this, DType::TEXT)?),
@@ -1085,9 +1032,9 @@ fn build_with_arg_as_text(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<No
     Ok(node)
 }
 
-/// `str(total - part_index.to_py())`, where the literal is an `int` or a `Decimal`.
+/// `total - part_index`, where the literal is an int or a Decimal.
 fn part_number(p: &mut Parser, total: usize, part_index: NodeId) -> Res<NodeId> {
-    // `str(part_index.to_py())`: a `Decimal` writes its exponent its own way
+    // A Decimal writes its exponent its own way.
     let (PyScalar::Int(part) | PyScalar::Decimal(part)) = p.ast.to_py(part_index)? else {
         let message = "unsupported operand type(s) for -: 'int' and 'str'";
         return Err(SqlglotError::Value(message.to_owned()));
@@ -1096,7 +1043,6 @@ fn part_number(p: &mut Parser, total: usize, part_index: NodeId) -> Res<NodeId> 
     Ok(p.ast.number(&text))
 }
 
-// py: parsers/tsql.py::_build_parsename
 fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if let &[this, part_index] = args.as_slice()
         && p.ast.is(this, Kind::Literal)
@@ -1118,7 +1064,6 @@ fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::Anonymous, pair))
 }
 
-// py: parsers/tsql.py::_build_json_query
 fn build_json_query(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() == 1 {
         // The default value for path is '$', so JSON_QUERY returns the input expression
@@ -1129,7 +1074,6 @@ fn build_json_query(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     Ok(node)
 }
 
-// py: parsers/tsql.py::_build_datetrunc
 fn build_datetrunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut unit = args.first().copied();
     let this = match args.get(1) {

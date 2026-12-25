@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/risingwave.py`.
-
 use super::{Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId, Value};
 use crate::parser::{Parser, ParserHooks, Res};
@@ -16,9 +14,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.parse_table_hints = parse_table_hints;
 }
 
-// py: parsers/risingwave.py::RisingWaveParser.UNARY_PARSERS
-// py: parsers/risingwave.py::RisingWaveParser.PROPERTY_PARSERS
-// py: parsers/risingwave.py::RisingWaveParser.CONSTRAINT_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Unary, Key::Token(TokenType::PLUS)) => |p| p.parse_unary(),
@@ -42,13 +37,11 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parsers/risingwave.py::RisingWaveParser._parse_table_hints
 fn parse_table_hints(_: &mut Parser) -> Res<Option<Vec<NodeId>>> {
     // There is no hint in RisingWave, and `WITH` must not be taken in CREATE SINK
     Ok(None)
 }
 
-// py: parsers/risingwave.py::RisingWaveParser._parse_include_property
 fn parse_include_property(p: &mut Parser) -> Res {
     let this = p.parse_var_or_string(false)?;
     let mut column_def = None;
@@ -71,7 +64,6 @@ fn parse_include_property(p: &mut Parser) -> Res {
     p.expression(Kind::IncludeProperty, pairs).map(Some)
 }
 
-// py: parsers/risingwave.py::RisingWaveParser._parse_encode_property
 fn parse_encode_property(p: &mut Parser, key: Value) -> Res {
     p.match_text_seq(&["ENCODE"]);
     let this = p.parse_var_or_string(false)?;

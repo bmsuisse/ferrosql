@@ -64,7 +64,7 @@ impl PropertyArgs {
     }
 }
 
-/// `self._match(..) and value`: `False` without the keyword.
+/// The value if `matched`, else `Bool(false)`.
 pub(super) fn after(matched: bool, value: impl Into<Value>) -> Value {
     match matched {
         true => value.into(),
@@ -73,13 +73,12 @@ pub(super) fn after(matched: bool, value: impl Into<Value>) -> Value {
 }
 
 impl Parser {
-    /// `self.expression(kind(**args))` with a list of arguments made at run time.
+    /// Creates a node of `kind` from arguments known only at run time.
     fn expression_from(&mut self, kind: Kind, args: Vec<(&'static str, Value)>) -> Res<NodeId> {
         let id = self.ast.create(kind, args);
         self.finish(id, Vec::new())
     }
 
-    /// `self.expression(kind(this=value))`.
     fn node_of(&mut self, kind: Kind, this: impl Into<Value>) -> Res<NodeId> {
         self.expression(kind, [("this", this.into())])
     }
@@ -113,7 +112,6 @@ impl Parser {
         })
     }
 
-    // py: parser.py::Parser._parse_exists
     pub fn parse_exists(&mut self, not_: bool) -> bool {
         match not_ {
             true => self.match_text_seq(&["IF", "NOT", "EXISTS"]),
@@ -121,7 +119,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_as_command
     pub fn parse_as_command(&mut self, start: &Token) -> Res<NodeId> {
         self.reach("_parse_as_command");
         while self.has_curr() {
@@ -135,12 +132,11 @@ impl Parser {
             .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
         self.warn_unsupported();
-        // `exp.Command` is built without `self.expression`: the last token's comments are in `text`
+        // The last token's comments are in `text`.
         let args = [("this", this.into()), ("expression", expression.into())];
         Ok(self.ast.create(Kind::Command, args))
     }
 
-    // py: parser.py::Parser._warn_unsupported
     pub(crate) fn warn_unsupported(&self) {
         let [first, .., last] = &self.tokens[..] else {
             return;
@@ -152,7 +148,6 @@ impl Parser {
         crate::log::log(crate::log::Source::ParserWarning, message);
     }
 
-    // py: parser.py::Parser._parse_drop
     pub fn parse_drop_base(&mut self, exists: bool, kind: Option<String>) -> Res {
         self.reach("_parse_drop");
         let start = self.prev().clone();
@@ -264,7 +259,6 @@ impl Parser {
         Ok(Some(drop))
     }
 
-    // py: parser.py::Parser._parse_create
     pub fn parse_create_base(&mut self) -> Res {
         self.reach("_parse_create");
         let start = self.prev().clone();
@@ -297,7 +291,6 @@ impl Parser {
             .match_set(&flags.creatables)
             .then(|| self.prev().clone());
         if create_token.is_none() {
-            // exp.Properties.Location.POST_CREATE
             properties = self.parse_properties(false)?;
             create_token = self
                 .match_set(&flags.creatables)
@@ -327,7 +320,6 @@ impl Parser {
         if create_type == TokenType::FUNCTION || create_type == TokenType::PROCEDURE {
             this = self.parse_user_defined_function(Some(create_type))?;
 
-            // exp.Properties.Location.POST_SCHEMA ("schema" here is the UDF's type signature)
             let extra = self.parse_properties(false)?;
             self.extend_properties(&mut properties, extra);
 
@@ -388,7 +380,7 @@ impl Parser {
                 expression = Some(self.parse_macro_overloads(udf, body, is_table)?);
             }
         } else if create_type == TokenType::INDEX {
-            // Postgres allows anonymous indexes, eg. CREATE INDEX IF NOT EXISTS ON t(c)
+            // Postgres allows anonymous indexes, e.g. CREATE INDEX ON t(c).
             let (index, anonymous) = match self.match_(TokenType::ON) {
                 false => (self.parse_id_var_default()?, false),
                 true => (None, true),
@@ -430,20 +422,18 @@ impl Parser {
             let table_parts =
                 self.parse_table_parts(true, create_type == TokenType::SCHEMA, false)?;
 
-            // exp.Properties.Location.POST_NAME
             self.match_(TokenType::COMMA);
             let extra = self.parse_properties(true)?;
             self.extend_properties(&mut properties, extra);
 
             this = self.parse_schema(table_parts)?;
 
-            // exp.Properties.Location.POST_SCHEMA and POST_WITH
+            // Properties may also follow the schema or WITH.
             let extra = self.parse_properties(false)?;
             self.extend_properties(&mut properties, extra);
 
             let has_alias = self.match_(TokenType::ALIAS);
             if !self.peek_set(&flags.ddl_select_tokens) {
-                // exp.Properties.Location.POST_ALIAS
                 let extra = self.parse_properties(false)?;
                 self.extend_properties(&mut properties, extra);
             }
@@ -466,7 +456,6 @@ impl Parser {
             }
 
             if create_type == TokenType::TABLE {
-                // exp.Properties.Location.POST_EXPRESSION
                 let extra = self.parse_properties(false)?;
                 self.extend_properties(&mut properties, extra);
 
@@ -474,7 +463,6 @@ impl Parser {
                 loop {
                     let index = self.parse_index(None, false)?;
 
-                    // exp.Properties.Location.POST_INDEX
                     let extra = self.parse_properties(false)?;
                     self.extend_properties(&mut properties, extra);
                     let Some(index) = index else { break };
@@ -540,7 +528,6 @@ impl Parser {
         Ok(Some(create))
     }
 
-    /// `extend_props` of `_parse_create`.
     fn extend_properties(&mut self, properties: &mut Option<NodeId>, extra: Option<NodeId>) {
         match (*properties, extra) {
             (Some(all), Some(extra)) => {
@@ -584,8 +571,7 @@ impl Parser {
         self.ast.append(props, "expressions", sequence);
     }
 
-    /// The trigger branch of `_parse_create`: its name and `TriggerProperties`, `None` for a
-    /// command.
+    /// The trigger branch of CREATE: its name and properties, or `None` for a command.
     fn parse_trigger(&mut self, is_constraint: bool) -> Res<Option<(NodeId, NodeId)>> {
         let flags = self.flags;
         let Some(name) = self.parse_id_var_default()? else {
@@ -639,7 +625,6 @@ impl Parser {
         Ok(Some((name, trigger)))
     }
 
-    // py: parser.py::Parser._parse_trigger_deferrable
     fn parse_trigger_deferrable(&mut self) -> Res<(Value, Option<String>)> {
         self.reach("_parse_trigger_deferrable");
         let flags = self.flags;
@@ -655,7 +640,6 @@ impl Parser {
         Ok((deferrable, initially))
     }
 
-    // py: parser.py::Parser._parse_trigger_for_each
     fn parse_trigger_for_each(&mut self) -> Option<String> {
         self.reach("_parse_trigger_for_each");
         if !self.match_text_seq(&["FOR", "EACH"]) {
@@ -665,7 +649,6 @@ impl Parser {
             .then(|| self.prev_upper())
     }
 
-    // py: parser.py::Parser._parse_trigger_execute
     pub fn parse_trigger_execute_base(&mut self) -> Res {
         self.reach("_parse_trigger_execute");
         if !self.match_(TokenType::EXECUTE) {
@@ -678,7 +661,6 @@ impl Parser {
         self.node_of(Kind::TriggerExecute, call).map(Some)
     }
 
-    // py: parser.py::Parser._parse_trigger_events
     fn parse_trigger_events(&mut self) -> Res<Vec<NodeId>> {
         let flags = self.flags;
         let mut events = Vec::new();
@@ -696,7 +678,7 @@ impl Parser {
             events.push(self.expression(
                 Kind::TriggerEvent,
                 [
-                    // py: a failed `_match_set` leaves False, which is not a missing argument
+                    // A failed match leaves False, which is not a missing argument
                     ("this", event.map_or(Value::Bool(false), Value::from)),
                     ("columns", columns),
                 ],
@@ -707,7 +689,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_trigger_referencing_clause
     fn parse_trigger_referencing_clause(&mut self, keyword: &str) -> Res {
         if !self.match_text_seq(&[keyword]) {
             return Ok(None);
@@ -721,7 +702,6 @@ impl Parser {
         self.parse_id_var_default()
     }
 
-    // py: parser.py::Parser._parse_trigger_referencing
     fn parse_trigger_referencing(&mut self) -> Res {
         if !self.match_text_seq(&["REFERENCING"]) {
             return Ok(None);
@@ -752,7 +732,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_heredoc
     pub fn parse_heredoc(&mut self) -> Res {
         self.reach("_parse_heredoc");
         if self.match_(TokenType::HEREDOC_STRING) {
@@ -802,7 +781,6 @@ impl Parser {
         Ok(None)
     }
 
-    // py: parser.py::Parser._parse_transaction
     pub fn parse_transaction_base(&mut self) -> Res {
         self.reach("_parse_transaction");
         let mut this = Value::None;
@@ -830,7 +808,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_commit_or_rollback
     pub fn parse_commit_or_rollback_base(&mut self) -> Res {
         self.reach("_parse_commit_or_rollback");
         let mut chain = Value::None;
@@ -852,7 +829,6 @@ impl Parser {
         node.map(Some)
     }
 
-    // py: parser.py::Parser._parse_block
     pub fn parse_block(&mut self) -> Res<NodeId> {
         self.reach("_parse_block");
         let statements = self.parse_batch_statements(|p| p.parse_statement(), true)?;
@@ -860,13 +836,11 @@ impl Parser {
         self.expression(Kind::Block, [("expressions", Value::List(items))])
     }
 
-    // py: parser.py::Parser._parse_user_defined_function_expression
     pub fn parse_user_defined_function_expression_base(&mut self) -> Res {
         self.reach("_parse_user_defined_function_expression");
         self.parse_statement()
     }
 
-    // py: parser.py::Parser._parse_user_defined_function
     pub fn parse_user_defined_function_base(&mut self, _kind: Option<TokenType>) -> Res {
         self.reach("_parse_user_defined_function");
         let this = self.parse_table_parts(true, false, false)?;
@@ -886,7 +860,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_macro_overloads
     fn parse_macro_overloads(&mut self, udf: NodeId, body: NodeId, is_table: bool) -> Res<NodeId> {
         let params = self.ast.expressions(udf).to_vec();
         let first = self.expression(
@@ -930,7 +903,6 @@ impl Parser {
         self.list_of(Kind::MacroOverloads, overloads)
     }
 
-    // py: parser.py::Parser._parse_ddl_select
     pub fn parse_ddl_select_base(&mut self) -> Res {
         self.reach("_parse_ddl_select");
         let select = self.parse_select(SelectArgs {
@@ -942,7 +914,6 @@ impl Parser {
         self.parse_query_modifiers(this)
     }
 
-    // py: parser.py::Parser._parse_index
     pub fn parse_index(&mut self, index: Option<NodeId>, anonymous: bool) -> Res {
         self.reach("_parse_index");
         let (mut unique, mut primary, mut amp) = (Value::None, Value::None, Value::None);
@@ -974,7 +945,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_index_params
     pub fn parse_index_params_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_index_params");
         let tablespace_clause = &["USING", "INDEX", "TABLESPACE"];
@@ -1022,7 +992,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_opclass
     fn parse_opclass(&mut self) -> Res {
         self.reach("_parse_opclass");
         let flags = self.flags;
@@ -1042,7 +1011,6 @@ impl Parser {
         Ok(this)
     }
 
-    // py: parser.py::Parser._parse_indexed_column
     pub fn parse_indexed_column(&mut self) -> Res {
         self.reach("_parse_indexed_column");
         let this = self.parse_opclass()?;
@@ -1052,7 +1020,7 @@ impl Parser {
         }
     }
 
-    /// `_parse_ordered(self._parse_opclass)`: the ordering suffix of an already parsed column.
+    /// The ordering suffix of an already parsed column.
     pub(crate) fn parse_ordered_of(&mut self, this: NodeId) -> Res {
         let asc = self.match_(TokenType::ASC);
         let desc: Value = if self.match_(TokenType::DESC) {
@@ -1088,7 +1056,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_with_operator
     fn parse_with_operator(&mut self) -> Res {
         self.reach("_parse_with_operator");
         let this = self.parse_indexed_column()?;
@@ -1104,7 +1071,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_on_property
     pub fn parse_on_property_base(&mut self) -> Res {
         self.reach("_parse_on_property");
         if self.match_text_seq(&["COMMIT", "PRESERVE", "ROWS"]) {
@@ -1121,7 +1087,6 @@ impl Parser {
         self.node_of(Kind::OnProperty, this).map(Some)
     }
 
-    // py: parser.py::Parser._parse_properties
     pub fn parse_properties(&mut self, before: bool) -> Res {
         self.reach("_parse_properties");
         let mut properties = Vec::new();
@@ -1142,7 +1107,6 @@ impl Parser {
         self.list_of(Kind::Properties, properties).map(Some)
     }
 
-    // py: parser.py::Parser._parse_wrapped_properties
     pub fn parse_wrapped_properties(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_wrapped_properties");
         self.parse_wrapped(false, |p| {
@@ -1155,7 +1119,6 @@ impl Parser {
         })
     }
 
-    // py: parser.py::Parser._parse_function_properties
     pub fn parse_function_properties_base(&mut self) -> Res {
         self.reach("_parse_function_properties");
         let mut properties = Vec::new();
@@ -1186,7 +1149,7 @@ impl Parser {
         self.list_of(Kind::Properties, properties).map(Some)
     }
 
-    /// `self._match_texts(self.PROPERTY_PARSERS)`, giving the matched keyword.
+    /// Matches a property keyword and returns it.
     fn match_property_name(&mut self) -> Option<String> {
         if !self.peek_property_name() {
             return None;
@@ -1205,7 +1168,6 @@ impl Parser {
             )
     }
 
-    /// `self.PROPERTY_PARSERS[name](self, **args)`.
     fn run_property(&mut self, name: &str, args: &PropertyArgs) -> Res<Vec<NodeId>> {
         let entry = self.class.entry(|flags| flags.property_parsers, name);
         if let Some(Entry::Ported(ParserClass::Root)) = entry {
@@ -1222,7 +1184,6 @@ impl Parser {
         Ok(found.into_iter().collect())
     }
 
-    // py: parser.py::Parser._parse_property_before
     pub(crate) fn parse_property_before_base(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_property_before");
         // only used for teradata currently
@@ -1282,7 +1243,6 @@ impl Parser {
         Ok(Vec::new())
     }
 
-    // py: parser.py::Parser._parse_property
     pub fn parse_property_base(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_property");
         if let Some(name) = self.match_property_name() {
@@ -1324,7 +1284,6 @@ impl Parser {
         self.node_of(Kind::StabilityProperty, literal)
     }
 
-    // py: parser.py::Parser._parse_copy_property
     pub fn parse_copy_property_base(&mut self) -> Res {
         self.reach("_parse_copy_property");
         if self.match_text_seq(&["GRANTS"]) {
@@ -1334,7 +1293,6 @@ impl Parser {
         Ok(None)
     }
 
-    // py: parser.py::Parser._parse_sequence_properties
     pub(crate) fn parse_sequence_properties(&mut self) -> Res {
         self.reach("_parse_sequence_properties");
         let flags = self.flags;
@@ -1383,7 +1341,6 @@ impl Parser {
         Ok((self.index != index).then_some(sequence))
     }
 
-    // py: parser.py::Parser._parse_key_value_property
     pub(crate) fn parse_key_value_property(&mut self) -> Res {
         self.parse_key_value_property_with(|p| match p.parse_bitwise()? {
             Some(value) => Ok(Some(value)),
@@ -1391,7 +1348,7 @@ impl Parser {
         })
     }
 
-    /// `_parse_key_value_property` with its `parse_value`.
+    /// Parses a key-value property with a custom value parser.
     pub(crate) fn parse_key_value_property_with(
         &mut self,
         parse_value: impl FnOnce(&mut Self) -> Res,
@@ -1404,7 +1361,7 @@ impl Parser {
             return Ok(None);
         }
 
-        // A dotted key becomes exp.Dot, any other column exp.Var
+        // A dotted key is a Dot node; any other column is a Var.
         if let Some(column) = key
             && self.ast.is(column, Kind::Column)
         {
@@ -1432,7 +1389,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_unquoted_field
     pub(crate) fn parse_unquoted_field(&mut self) -> Res {
         self.reach("_parse_unquoted_field");
         let field = self.parse_field(false, None, false)?;
@@ -1450,7 +1406,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_property_assignment
     pub(crate) fn parse_property_assignment(
         &mut self,
         kind: Kind,
@@ -1465,8 +1420,6 @@ impl Parser {
         self.expression_from(kind, all)
     }
 
-    /// `PROPERTY_PARSERS` of `parser.py`.
-    // py: parser.py::Parser.PROPERTY_PARSERS
     fn root_property(&mut self, name: &str, args: &PropertyArgs) -> Res<Vec<NodeId>> {
         if let Some(kind) = assigned_property(name) {
             return Ok(vec![self.parse_property_assignment(kind, args)?]);
@@ -1635,7 +1588,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_auto_property
     fn parse_auto_property(&mut self) -> Res {
         self.reach("_parse_auto_property");
         if !self.match_text_seq(&["REFRESH"]) {
@@ -1646,7 +1598,6 @@ impl Parser {
         self.node_of(Kind::AutoRefreshProperty, this).map(Some)
     }
 
-    // py: parser.py::Parser._parse_stored
     pub fn parse_stored(&mut self) -> Res<NodeId> {
         self.reach("_parse_stored");
         if self.match_text_seq(&["BY"]) {
@@ -1672,7 +1623,7 @@ impl Parser {
             )?)
         } else if let Some(name) = self.parse_var_or_string(false)? {
             Some(name)
-        // no `parse_number`: `parse_var_or_string` takes any token, numbers included
+        // Numbers are taken by the branch above.
         } else {
             self.parse_id_var_default()?
         };
@@ -1682,7 +1633,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_character_set
     fn parse_character_set(&mut self, default: bool) -> Res<NodeId> {
         self.reach("_parse_character_set");
         self.match_(TokenType::EQ);
@@ -1693,7 +1643,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_sortkey
     fn parse_sortkey(&mut self, compound: bool) -> Res<NodeId> {
         self.reach("_parse_sortkey");
         let this = self.parse_wrapped_id_vars(false)?;
@@ -1703,7 +1652,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_checksum
     fn parse_checksum(&mut self) -> Res<NodeId> {
         self.reach("_parse_checksum");
         self.match_(TokenType::EQ);
@@ -1718,14 +1666,12 @@ impl Parser {
         self.expression(Kind::ChecksumProperty, [("on", on), ("default", default)])
     }
 
-    // py: parser.py::Parser._parse_cluster_property
     pub fn parse_cluster_property_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_cluster_property");
         let columns = self.parse_wrapped_csv(false, |p| p.parse_column())?;
         self.list_of(Kind::ClusterProperty, columns)
     }
 
-    // py: parser.py::Parser._parse_clustered_by
     fn parse_clustered_by(&mut self) -> Res<NodeId> {
         self.reach("_parse_clustered_by");
         self.match_text_seq(&["BY"]);
@@ -1754,7 +1700,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_datablocksize
     fn parse_datablocksize(&mut self, args: &PropertyArgs) -> Res<NodeId> {
         self.reach("_parse_datablocksize");
         self.match_(TokenType::EQ);
@@ -1775,7 +1720,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_blockcompression
     fn parse_blockcompression(&mut self) -> Res<NodeId> {
         self.reach("_parse_blockcompression");
         self.match_(TokenType::EQ);
@@ -1799,7 +1743,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_withisolatedloading
     fn parse_withisolatedloading(&mut self) -> Res {
         self.reach("_parse_withisolatedloading");
         let index = self.index;
@@ -1822,7 +1765,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_locking
     pub(crate) fn parse_locking(&mut self) -> Res<NodeId> {
         self.reach("_parse_locking");
         let kind = if self.match_(TokenType::TABLE) {
@@ -1870,7 +1812,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_refresh
     pub fn parse_refresh_base(&mut self) -> Res {
         self.reach("_parse_refresh");
         let start = self.prev().clone();
@@ -1898,7 +1839,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_partition_bound_spec
     fn parse_partition_bound_spec(&mut self) -> Res<NodeId> {
         self.reach("_parse_partition_bound_spec");
         fn bound(p: &mut Parser) -> Res {
@@ -1939,7 +1879,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_partitioned_of
     fn parse_partitioned_of(&mut self) -> Res {
         self.reach("_parse_partitioned_of");
         if !self.match_text_seq(&["OF"]) {
@@ -1962,7 +1901,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_partitioned_by
     pub fn parse_partitioned_by_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_partitioned_by");
         self.match_(TokenType::EQ);
@@ -1976,7 +1914,6 @@ impl Parser {
         self.node_of(Kind::PartitionedByProperty, this)
     }
 
-    // py: parser.py::Parser._parse_withdata
     fn parse_withdata(&mut self, no: bool) -> Res<NodeId> {
         self.reach("_parse_withdata");
         let statistics: Value = if self.match_text_seq(&["AND", "STATISTICS"]) {
@@ -1992,7 +1929,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_create_like
     pub fn parse_create_like(&mut self) -> Res {
         self.reach("_parse_create_like");
         let table = self.parse_table_schema()?;
@@ -2016,7 +1952,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_returns
     pub fn parse_returns_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_returns");
         let mut null = Value::None;
@@ -2052,8 +1987,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_fallback
-    // py: parser.py::Parser._parse_sql_security
     fn parse_sql_security(&mut self) -> Res<NodeId> {
         self.reach("_parse_sql_security");
         let flags = self.flags;
@@ -2064,14 +1997,12 @@ impl Parser {
         self.node_of(Kind::SqlSecurityProperty, this)
     }
 
-    // py: parser.py::Parser._parse_settings_property
     pub fn parse_settings_property(&mut self) -> Res<NodeId> {
         self.reach("_parse_settings_property");
         let items = self.parse_csv(|p| p.parse_assignment())?;
         self.list_of(Kind::SettingsProperty, items)
     }
 
-    // py: parser.py::Parser._parse_volatile_property
     fn parse_volatile_property(&mut self) -> Res<NodeId> {
         self.reach("_parse_volatile_property");
         let flags = self.flags;
@@ -2085,7 +2016,6 @@ impl Parser {
         self.stability("VOLATILE")
     }
 
-    // py: parser.py::Parser._parse_retention_period
     fn parse_retention_period(&mut self) -> Res<NodeId> {
         self.reach("_parse_retention_period");
         let number = self.parse_number()?;
@@ -2096,7 +2026,6 @@ impl Parser {
         self.var_of(&text)
     }
 
-    // py: parser.py::Parser._parse_system_versioning_property
     fn parse_system_versioning_property(&mut self, with_: bool) -> Res<NodeId> {
         self.reach("_parse_system_versioning_property");
         self.match_(TokenType::EQ);
@@ -2125,7 +2054,6 @@ impl Parser {
                     self.ast.set(prop, "retention_period", period);
                 }
                 self.match_(TokenType::COMMA);
-                // sqlglot loops forever here
                 if self.index == start {
                     self.raise_error("Unsupported option")?;
                     break;
@@ -2135,7 +2063,6 @@ impl Parser {
         Ok(prop)
     }
 
-    // py: parser.py::Parser._parse_data_deletion_property
     fn parse_data_deletion_property(&mut self) -> Res<NodeId> {
         self.reach("_parse_data_deletion_property");
         self.match_(TokenType::EQ);
@@ -2152,7 +2079,6 @@ impl Parser {
                     self.ast.set(prop, "retention_period", period);
                 }
                 self.match_(TokenType::COMMA);
-                // sqlglot loops forever here
                 if self.index == start {
                     self.raise_error("Unsupported option")?;
                     break;
@@ -2162,7 +2088,6 @@ impl Parser {
         Ok(prop)
     }
 
-    // py: parser.py::Parser._parse_distributed_property
     fn parse_distributed_property(&mut self) -> Res<NodeId> {
         self.reach("_parse_distributed_property");
         let mut kind = "HASH";
@@ -2191,7 +2116,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_mergeblockratio
     fn parse_mergeblockratio(&mut self, args: &PropertyArgs) -> Res<NodeId> {
         self.reach("_parse_mergeblockratio");
         if self.match_(TokenType::EQ) {
@@ -2215,7 +2139,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_with_property
     pub(crate) fn parse_with_property_base(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_with_property");
         let flags = self.flags;
@@ -2263,7 +2186,6 @@ impl Parser {
         Ok(self.parse_withisolatedloading()?.into_iter().collect())
     }
 
-    // py: parser.py::Parser._parse_procedure_option
     fn parse_procedure_option(&mut self) -> Res {
         self.reach("_parse_procedure_option");
         let flags = self.flags;
@@ -2277,7 +2199,6 @@ impl Parser {
         self.parse_var_from_options(flags.procedure_options, true)
     }
 
-    // py: parser.py::Parser._parse_definer
     fn parse_definer_base(&mut self) -> Res {
         self.reach("_parse_definer");
         self.match_(TokenType::EQ);
@@ -2290,7 +2211,6 @@ impl Parser {
         let (Some(user), Some(host)) = (user, host) else {
             return Ok(None);
         };
-        // an f-string prints both identifiers as base SQL, quotes included
         let user = base_sql(self, user)?;
         let this = format!("{user}@{host}");
         Ok(Some(
@@ -2299,7 +2219,6 @@ impl Parser {
         ))
     }
 
-    // py: parser.py::Parser._parse_serde_properties
     fn parse_serde_properties(&mut self, with_: bool) -> Res {
         self.reach("_parse_serde_properties");
         let index = self.index;
@@ -2319,7 +2238,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_row_format
     pub fn parse_row_format(&mut self, match_row: bool) -> Res {
         self.reach("_parse_row_format");
         if match_row && !self.match_pair(TokenType::ROW, TokenType::FORMAT) {
@@ -2364,7 +2282,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_dict_property
     fn parse_dict_property(&mut self, this: &str) -> Res<NodeId> {
         self.reach("_parse_dict_property");
         let mut settings = Vec::new();
@@ -2399,7 +2316,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_dict_range
     fn parse_dict_range(&mut self, this: &str) -> Res<NodeId> {
         self.reach("_parse_dict_range");
         fn bound(p: &mut Parser) -> Res {
@@ -2428,7 +2344,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_ttl
     fn parse_ttl(&mut self) -> Res<NodeId> {
         self.reach("_parse_ttl");
         fn action(p: &mut Parser) -> Res {
@@ -2469,7 +2384,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_constraint
     pub fn parse_constraint_base(&mut self) -> Res {
         self.reach("_parse_constraint");
         let flags = self.flags;
@@ -2493,7 +2407,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_unnamed_constraint
     fn parse_unnamed_constraint(&mut self, constraints: Option<&[&str]>) -> Res {
         self.reach("_parse_unnamed_constraint");
         let index = self.index;
@@ -2520,7 +2433,7 @@ impl Parser {
         Ok(result)
     }
 
-    /// `self.CONSTRAINT_PARSERS[name](self)`, after the keyword.
+    /// Runs the constraint parser for `name`, after its keyword.
     pub(crate) fn run_constraint(&mut self, name: &str) -> Res {
         let entry = self.class.entry(|flags| flags.constraint_parsers, name);
         if let Some(Entry::Ported(ParserClass::Root)) = entry {
@@ -2530,7 +2443,6 @@ impl Parser {
         parse.map_or(Ok(None), |parse| parse(self))
     }
 
-    // py: parser.py::Parser.CONSTRAINT_PARSERS
     fn root_constraint(&mut self, name: &str) -> Res {
         let node = match name {
             "AUTOINCREMENT" | "AUTO_INCREMENT" | "IDENTITY" => self.parse_auto_increment()?,
@@ -2635,7 +2547,6 @@ impl Parser {
         Ok(Some(node))
     }
 
-    // py: parser.py::Parser._parse_partitioned_by_bucket_or_truncate
     fn parse_partitioned_by_bucket_or_truncate(&mut self) -> Res {
         self.reach("_parse_partitioned_by_bucket_or_truncate");
         if !self.peek(TokenType::L_PAREN) {
@@ -2663,7 +2574,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_auto_increment
     fn parse_auto_increment(&mut self) -> Res<NodeId> {
         self.reach("_parse_auto_increment");
         let (mut start, mut increment, mut order) = (None, None, None);
@@ -2699,7 +2609,6 @@ impl Parser {
         Ok(self.ast.create(Kind::AutoIncrementColumnConstraint, []))
     }
 
-    // py: parser.py::Parser._parse_check_constraint
     fn parse_check_constraint_base(&mut self) -> Res {
         self.reach("_parse_check_constraint");
         if !self.peek(TokenType::L_PAREN) {
@@ -2714,7 +2623,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_generated_as_identity
     pub fn parse_generated_as_identity_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_generated_as_identity");
         let this = if self.match_text_seq(&["BY", "DEFAULT"]) {
@@ -2773,13 +2681,11 @@ impl Parser {
         Ok(this)
     }
 
-    // py: parser.py::Parser._parse_ddl_on_conflict
     pub(crate) fn parse_ddl_on_conflict_base(&mut self) -> Res {
         self.reach("_parse_ddl_on_conflict");
         self.parse_on_conflict()
     }
 
-    // py: parser.py::Parser._parse_not_constraint
     fn parse_not_constraint(&mut self) -> Res {
         self.reach("_parse_not_constraint");
         if self.match_text_seq(&["NULL"]) {
@@ -2805,7 +2711,6 @@ impl Parser {
         Ok(None)
     }
 
-    // py: parser.py::Parser._parse_unique_key
     pub(crate) fn parse_unique_key(&mut self) -> Res {
         self.reach("_parse_unique_key");
         let upper = self.curr_upper();
@@ -2822,7 +2727,6 @@ impl Parser {
         self.parse_id_var(false, Some(flags.id_var_tokens))
     }
 
-    // py: parser.py::Parser._parse_unique
     pub fn parse_unique_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_unique");
         self.match_texts(&["KEY", "INDEX"]);
@@ -2847,7 +2751,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_key_constraint_options
     pub(crate) fn parse_key_constraint_options(&mut self) -> Res<Value> {
         self.reach("_parse_key_constraint_options");
         let flags = self.flags;
@@ -2884,7 +2787,6 @@ impl Parser {
         Ok(Value::List(options))
     }
 
-    // py: parser.py::Parser._parse_references
     fn parse_references(&mut self, match_: bool) -> Res {
         self.reach("_parse_references");
         if match_ && !self.match_(TokenType::REFERENCES) {
@@ -2903,7 +2805,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_foreign_key
     pub fn parse_foreign_key_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_foreign_key");
         let expressions = match self.peek(TokenType::REFERENCES) {
@@ -2911,7 +2812,6 @@ impl Parser {
             true => Value::None,
         };
         let reference = self.parse_references(true)?;
-        // py: `on_options`, in insertion order
         let mut on_options: Vec<(&str, Value)> = Vec::new();
         while self.match_(TokenType::ON) {
             if !self.match_any(&[TokenType::DELETE, TokenType::UPDATE]) {
@@ -2948,7 +2848,6 @@ impl Parser {
         self.finish(node, Vec::new())
     }
 
-    // py: parser.py::Parser._parse_period_for_system_time
     fn parse_period_for_system_time(&mut self) -> Res {
         self.reach("_parse_period_for_system_time");
         if !self.match_text_seq(&["FOR", "SYSTEM_TIME"]) {
@@ -2966,13 +2865,11 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_primary_key_part
     pub fn parse_primary_key_part_base(&mut self) -> Res {
         self.reach("_parse_primary_key_part");
         self.parse_field(false, None, false)
     }
 
-    // py: parser.py::Parser._parse_primary_key
     pub fn parse_primary_key_base(
         &mut self,
         wrapped_optional: bool,
@@ -3022,7 +2919,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_alter
     pub fn parse_alter_base(&mut self) -> Res {
         self.reach("_parse_alter");
         let start = self.prev().clone();
@@ -3146,7 +3042,7 @@ impl Parser {
             .filter(|entry| !matches!(entry, Entry::Null))
     }
 
-    /// `self._match_texts(self.ALTER_PARSERS)`, giving the matched keyword.
+    /// Matches an ALTER keyword and returns it.
     fn match_alter_parser(&mut self) -> Option<String> {
         let name = self.curr_upper();
         if self.alter_entry(&name).is_none() || !self.match_texts(&[name.as_str()]) {
@@ -3155,8 +3051,6 @@ impl Parser {
         Some(name)
     }
 
-    /// `ensure_list(self.ALTER_PARSERS[name](self))`.
-    // py: parser.py::Parser.ALTER_PARSERS
     fn run_alter(&mut self, name: &str) -> Res<Vec<NodeId>> {
         let entry = self.alter_entry(name);
         // Snowflake's `ALTER` and `MODIFY` answer with a list, which `ParseFn` cannot.
@@ -3196,7 +3090,6 @@ impl Parser {
         Ok(one.into_iter().collect())
     }
 
-    // py: parser.py::Parser._parse_column_def_with_exists
     fn parse_column_def_with_exists(&mut self) -> Res {
         self.reach("_parse_column_def_with_exists");
         let start = self.index;
@@ -3214,7 +3107,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_add_column
     pub fn parse_add_column(&mut self) -> Res {
         self.reach("_parse_add_column");
         if self.prev_upper() != "ADD" {
@@ -3223,7 +3115,6 @@ impl Parser {
         self.parse_column_def_with_exists()
     }
 
-    // py: parser.py::Parser._parse_drop_column
     pub fn parse_drop_column_base(&mut self) -> Res {
         self.reach("_parse_drop_column");
         if !self.match_(TokenType::DROP) {
@@ -3248,7 +3139,6 @@ impl Parser {
         self.parse_drop(false, kind)
     }
 
-    // py: parser.py::Parser._parse_alter_drop_action
     pub fn parse_alter_drop_action_base(&mut self) -> Res {
         self.reach("_parse_alter_drop_action");
         let drop = self.parse_drop_column()?;
@@ -3269,7 +3159,6 @@ impl Parser {
         Ok(drop)
     }
 
-    // py: parser.py::Parser._parse_alter_table_add
     fn parse_alter_table_add(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_alter_table_add");
         fn alteration(p: &mut Parser) -> Res {
@@ -3320,7 +3209,6 @@ impl Parser {
         self.parse_csv(alteration)
     }
 
-    // py: parser.py::Parser._parse_alter_table_alter
     pub fn parse_alter_table_alter_base(&mut self) -> Res {
         self.reach("_parse_alter_table_alter");
         let name = self.curr_upper();
@@ -3416,7 +3304,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_alter_diststyle
     fn parse_alter_diststyle(&mut self) -> Res<NodeId> {
         self.reach("_parse_alter_diststyle");
         if self.match_texts(&["ALL", "EVEN", "AUTO"]) {
@@ -3429,7 +3316,6 @@ impl Parser {
         self.node_of(Kind::AlterDistStyle, column)
     }
 
-    // py: parser.py::Parser._parse_alter_sortkey
     fn parse_alter_sortkey(&mut self, compound: bool) -> Res<NodeId> {
         self.reach("_parse_alter_sortkey");
         if compound {
@@ -3454,7 +3340,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_alter_table_drop
     fn parse_alter_table_drop(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_alter_table_drop");
         let index = self.index - 1;
@@ -3466,7 +3351,6 @@ impl Parser {
         self.parse_csv(|p| p.parse_alter_drop_action())
     }
 
-    // py: parser.py::Parser._parse_drop_partition
     pub fn parse_drop_partition(&mut self, exists: Value) -> Res<NodeId> {
         self.reach("_parse_drop_partition");
         let partitions = self.parse_csv(|p| p.parse_partition())?;
@@ -3476,7 +3360,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_alter_table_rename
     pub fn parse_alter_table_rename_base(&mut self) -> Res {
         self.reach("_parse_alter_table_rename");
         if self.match_(TokenType::COLUMN)
@@ -3501,7 +3384,6 @@ impl Parser {
         self.node_of(Kind::AlterRename, table).map(Some)
     }
 
-    // py: parser.py::Parser._parse_alter_table_set
     pub fn parse_alter_table_set_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_alter_table_set");
         let alter = self.expression(Kind::AlterSet, [])?;
@@ -3553,7 +3435,6 @@ impl Parser {
     }
 }
 
-/// A `compound: bool | None = None` argument.
 fn none_or(given: bool) -> Value {
     match given {
         true => Value::Bool(true),
@@ -3571,7 +3452,6 @@ const SEQUENCE_ARGS: &[&str] = &[
     "options",
 ];
 
-/// Properties whose parser is `_parse_property_assignment`.
 fn assigned_property(name: &str) -> Option<Kind> {
     Some(match name {
         "ALGORITHM" => Kind::AlgorithmProperty,

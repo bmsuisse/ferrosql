@@ -1,4 +1,4 @@
-//! `DECLARE`, `GRANT`, `COMMENT`, `ANALYZE`, `COPY` and the other one-off statements.
+//! DECLARE, GRANT, COMMENT, ANALYZE, COPY and other one-off statements.
 
 use super::ddl::after;
 use super::query::TableArgs;
@@ -8,8 +8,6 @@ use crate::ast::{Kind, NodeId, Value};
 use crate::expressions::Name;
 use crate::tokens::TokenType;
 
-/// `ANALYZE_EXPRESSION_PARSERS`, the same for every dialect.
-// py: parser.py::Parser.ANALYZE_EXPRESSION_PARSERS
 const ANALYZE_EXPRESSIONS: [&str; 9] = [
     "ALL",
     "COMPUTE",
@@ -23,7 +21,6 @@ const ANALYZE_EXPRESSIONS: [&str; 9] = [
 ];
 
 impl Parser {
-    // py: parser.py::Parser._parse_declareitem
     pub fn parse_declareitem(&mut self) -> Res {
         self.reach("_parse_declareitem");
         self.match_texts(&["VAR", "VARIABLE"]);
@@ -53,7 +50,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_declare
     pub fn parse_declare(&mut self) -> Res<NodeId> {
         self.reach("_parse_declare");
         let start = self.prev().clone();
@@ -76,7 +72,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_grant_privilege
     pub fn parse_grant_privilege(&mut self) -> Res {
         self.reach("_parse_grant_privilege");
         let flags = self.flags;
@@ -102,7 +97,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_grant_principal
     pub fn parse_grant_principal(&mut self) -> Res {
         self.reach("_parse_grant_principal");
         let kind = after(self.match_texts(&["ROLE", "GROUP"]), self.prev_upper());
@@ -116,7 +110,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_grant_revoke_common
     fn parse_grant_revoke_common(&mut self) -> Res<(Vec<NodeId>, Option<String>, Option<NodeId>)> {
         self.reach("_parse_grant_revoke_common");
         let privileges = self.parse_csv(Self::parse_grant_privilege)?;
@@ -125,12 +118,11 @@ impl Parser {
         let flags = self.flags;
         let kind = self.match_set(&flags.creatables).then(|| self.prev_upper());
 
-        // MySQL allows names such as "foo.*", "*.*" which are not easily parseable yet
+        // MySQL accepts wildcard names such as "foo.*".
         let securable = self.try_parse(false, Option::is_some, Self::parse_table_parts_default)?;
         Ok((privileges, kind, securable))
     }
 
-    // py: parser.py::Parser._parse_grant
     pub fn parse_grant(&mut self) -> Res<NodeId> {
         self.reach("_parse_grant");
         let start = self.prev().clone();
@@ -157,7 +149,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_revoke
     pub fn parse_revoke(&mut self) -> Res<NodeId> {
         self.reach("_parse_revoke");
         let start = self.prev().clone();
@@ -188,7 +179,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_comment
     pub fn parse_comment(&mut self) -> Res<NodeId> {
         self.reach("_parse_comment");
         let start = self.prev().clone();
@@ -230,18 +220,15 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_truncate_table
     pub fn parse_truncate_table(&mut self) -> Res {
         self.reach("_parse_truncate_table");
         let start = self.prev().clone();
 
-        // Not to be confused with TRUNCATE(number, decimals) function call
         if self.match_(TokenType::L_PAREN) {
             self.retreat(self.index - 2);
             return self.parse_function(false, false, true);
         }
 
-        // Clickhouse supports TRUNCATE DATABASE as well
         let is_database = self.match_(TokenType::DATABASE);
         self.match_(TokenType::TABLE);
         let exists = self.parse_exists(false);
@@ -272,7 +259,6 @@ impl Parser {
 
         let partition = self.parse_partition()?;
 
-        // Fallback case
         if self.has_curr() {
             return self.parse_as_command(&start).map(Some);
         }
@@ -291,7 +277,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_use
     pub fn parse_use_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_use");
         let flags = self.flags;
@@ -300,7 +285,6 @@ impl Parser {
         self.expression(Kind::Use, [("kind", kind.into()), ("this", this.into())])
     }
 
-    // py: parser.py::Parser._parse_kill
     pub fn parse_kill(&mut self) -> Res<NodeId> {
         self.reach("_parse_kill");
         let kind = match self.match_texts(&["CONNECTION", "QUERY"]) {
@@ -314,13 +298,11 @@ impl Parser {
         self.expression(Kind::Kill, [("this", this.into()), ("kind", kind.into())])
     }
 
-    // py: parser.py::Parser.STATEMENT_PARSERS
     pub(crate) fn parse_pragma(&mut self) -> Res<NodeId> {
         let this = self.parse_expression()?;
         self.expression(Kind::Pragma, [("this", this.into())])
     }
 
-    // py: parser.py::Parser._parse_cache
     pub fn parse_cache(&mut self) -> Res<NodeId> {
         self.reach("_parse_cache");
         let lazy = self.match_text_seq(&["LAZY"]);
@@ -356,7 +338,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_uncache
     pub fn parse_uncache(&mut self) -> Res<NodeId> {
         self.reach("_parse_uncache");
         if !self.match_(TokenType::TABLE) {
@@ -373,7 +354,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_load
     pub fn parse_load(&mut self) -> Res<NodeId> {
         self.reach("_parse_load");
         if !self.match_text_seq(&["DATA"]) {
@@ -430,7 +410,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_describe
     pub fn parse_describe_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_describe");
         let flags = self.flags;
@@ -485,13 +464,11 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_file_location
     pub fn parse_file_location_base(&mut self) -> Res {
         self.reach("_parse_file_location");
         self.parse_field(false, None, false)
     }
 
-    // py: parser.py::Parser._parse_copy
     pub fn parse_copy(&mut self) -> Res<NodeId> {
         self.reach("_parse_copy");
         let start = self.prev().clone();
@@ -513,7 +490,7 @@ impl Parser {
 
         let mut files = self.parse_csv(Self::parse_file_location)?;
         if self.peek(TokenType::EQ) {
-            // Backtrack one token since the lhs of a parameter assignment was consumed here.
+            // The LHS of a parameter assignment was already consumed.
             self.retreat(self.index - 1);
             files = Vec::new();
         }
@@ -522,7 +499,6 @@ impl Parser {
         self.match_text_seq(&["WITH"]);
         let params = self.parse_wrapped(true, Self::parse_copy_parameters)?;
 
-        // Fallback case
         if self.has_curr() {
             return self.parse_as_command(&start);
         }
@@ -538,7 +514,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_copy_parameters
     pub fn parse_copy_parameters(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_copy_parameters");
         let flags = self.flags;
@@ -551,7 +526,7 @@ impl Parser {
             };
             let prev = self.prev_upper();
 
-            // Different dialects might separate options and values by white space, "=" and "AS"
+            // Options and values may be separated by spaces, "=" or AS.
             self.match_(TokenType::EQ);
             self.match_(TokenType::ALIAS);
 
@@ -563,7 +538,7 @@ impl Parser {
                 let values = self.parse_wrapped_options()?;
                 self.ast.set(param, "expressions", values);
             } else if prev == "FILE_FORMAT" {
-                // T-SQL's external file format case, Snowflake's possibly qualified format name
+                // T-SQL's external file format, and Snowflake's possibly qualified name.
                 let value = match self.parse_string()? {
                     Some(value) => Some(value),
                     None => self.parse_table_parts_default()?,
@@ -595,7 +570,6 @@ impl Parser {
         Ok(options)
     }
 
-    // py: parser.py::Parser._parse_wrapped_options
     pub fn parse_wrapped_options(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_wrapped_options");
         self.match_(TokenType::EQ);
@@ -616,7 +590,6 @@ impl Parser {
         Ok(options)
     }
 
-    // py: parser.py::Parser._parse_format_name
     pub(crate) fn parse_format_name(&mut self) -> Res<NodeId> {
         let this = self.ast.var(Name::Str("FORMAT_NAME"))?;
         let value = match self.parse_string()? {
@@ -629,7 +602,6 @@ impl Parser {
         )
     }
 
-    // py: parser.py::Parser._parse_credentials
     pub fn parse_credentials(&mut self) -> Res {
         self.reach("_parse_credentials");
         let expr = self.expression(Kind::Credentials, [])?;
@@ -639,7 +611,7 @@ impl Parser {
             self.ast.set(expr, "storage", value);
         }
         if self.match_text_seq(&["CREDENTIALS"]) {
-            // Snowflake case: CREDENTIALS = (...), Redshift case: CREDENTIALS <string>
+            // Snowflake: CREDENTIALS = (...); Redshift: CREDENTIALS <string>.
             let value: Value = match self.match_(TokenType::EQ) {
                 true => self.parse_wrapped_options()?.into(),
                 false => self.parse_field(false, None, false)?.into(),
@@ -667,11 +639,9 @@ impl Parser {
         Ok(Some(expr))
     }
 
-    // py: parser.py::Parser._parse_analyze
     pub fn parse_analyze(&mut self) -> Res<NodeId> {
         self.reach("_parse_analyze");
         let start = self.prev().clone();
-        // https://duckdb.org/docs/sql/statements/analyze
         if !self.has_curr() {
             return self.expression(Kind::Analyze, []);
         }
@@ -716,11 +686,9 @@ impl Parser {
         } else if self.match_text_seq(&["CLUSTER"]) {
             tables.extend(self.parse_table(TableArgs::default())?);
         } else if self.match_texts(&ANALYZE_EXPRESSIONS) {
-            // Try matching inner expr keywords before falling back to parse table.
             kind = None;
             inner = self.parse_analyze_expression()?;
         } else {
-            // Empty kind  https://prestodb.io/docs/current/sql/analyze.html
             kind = None;
             tables = self.parse_csv(Self::parse_table_parts_default)?;
         }
@@ -730,7 +698,6 @@ impl Parser {
             return self.parse_as_command(&start);
         }
 
-        // https://docs.starrocks.io/docs/sql-reference/sql-statements/cbo_stats/ANALYZE_TABLE/
         let mode = (self.match_text_seq(&["WITH", "SYNC", "MODE"])
             || self.match_text_seq(&["WITH", "ASYNC", "MODE"]))
         .then(|| {
@@ -757,8 +724,6 @@ impl Parser {
         )
     }
 
-    /// The `ANALYZE_EXPRESSION_PARSERS` entry of the keyword just matched.
-    // py: parser.py::Parser.ANALYZE_EXPRESSION_PARSERS
     fn parse_analyze_expression(&mut self) -> Res {
         match self.prev_upper().as_str() {
             "ALL" | "PREDICATE" => self.parse_analyze_columns(),
@@ -770,7 +735,6 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_analyze_statistics
     fn parse_analyze_statistics(&mut self) -> Res {
         self.reach("_parse_analyze_statistics");
         let mut this = None;
@@ -813,7 +777,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_analyze_validate
     fn parse_analyze_validate(&mut self) -> Res {
         self.reach("_parse_analyze_validate");
         let mut kind = None;
@@ -847,7 +810,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_analyze_columns
     fn parse_analyze_columns(&mut self) -> Res {
         self.reach("_parse_analyze_columns");
         let this = self.prev_upper();
@@ -859,7 +821,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_analyze_delete
     fn parse_analyze_delete(&mut self) -> Res {
         self.reach("_parse_analyze_delete");
         let kind = self.match_text_seq(&["SYSTEM"]).then(|| self.prev_upper());
@@ -870,7 +831,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_analyze_list
     fn parse_analyze_list(&mut self) -> Res {
         self.reach("_parse_analyze_list");
         if !self.match_text_seq(&["CHAINED", "ROWS"]) {
@@ -881,7 +841,6 @@ impl Parser {
             .map(Some)
     }
 
-    // py: parser.py::Parser._parse_analyze_histogram
     fn parse_analyze_histogram(&mut self) -> Res {
         self.reach("_parse_analyze_histogram");
         let this = self.prev_upper();

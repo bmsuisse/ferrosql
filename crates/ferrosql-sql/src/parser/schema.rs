@@ -1,4 +1,4 @@
-//! `Parser(schema=...)`: types inferred from a schema, carried back to the tree as parsed.
+//! Parsing with a schema: types are inferred and carried back to the tree.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,7 +11,6 @@ use crate::optimizer::qualify_columns;
 use crate::optimizer::schema::MappingSchema;
 use crate::parser::{ParserOptions, into_error};
 
-/// A node of the parsed tree, its twin in the copy, and where the twin was before `qualify`.
 struct Twin {
     node: NodeId,
     twin: NodeId,
@@ -23,22 +22,15 @@ struct Twin {
 
 type ListKey = (NodeId, Key);
 
-/// The list arg of a column before `qualify`: its nodes, and which of them are stars.
 type Snapshot = (Vec<NodeId>, Vec<bool>);
 
-/// What [`parse_typed`] reads.
 #[derive(Clone, Copy, Debug)]
 pub enum Target<'a> {
-    /// `parse`.
     Statements,
-    /// `parse_into` one type.
     One(Kind),
-    /// `parse_into` a collection of types; `true` for a tuple, as the error message writes it.
     Any(&'a [Kind], bool),
 }
 
-/// `Parser(schema=schema).parse(...)` or `.parse_into(...)`: the one way to parse with a schema.
-// py: parser.py::Parser._parse
 pub fn parse_typed(
     dialect: &Dialect,
     sql: &str,
@@ -51,7 +43,6 @@ pub fn parse_typed(
         if let Some(schema) = schema.as_deref_mut() {
             let max_nodes = options.max_nodes;
             let inferred = infer_types(&mut ast, &statements, dialect, schema, sql, max_nodes);
-            // `parse_into` wraps the errors of inference too
             inferred.map_err(|error| match kind {
                 Some(kind) => into_error(kind, sql, error),
                 None => error,
@@ -66,7 +57,7 @@ pub fn parse_typed(
     }
 }
 
-/// The last step of `Parser._parse` when the parser has a schema.
+/// The last parsing step when the parser has a schema.
 ///
 /// ```
 /// use ferrosql_core::dialects::Dialect;
@@ -82,7 +73,6 @@ pub fn parse_typed(
 /// assert!(ast.type_of(ast.expressions(root)[0].as_node().unwrap()).is_some());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: parser.py::Parser._parse
 pub fn infer_types(
     ast: &mut Ast,
     statements: &[Option<NodeId>],
@@ -92,7 +82,7 @@ pub fn infer_types(
     max_nodes: i64,
 ) -> Result<(), SqlglotError> {
     for &statement in statements.iter().flatten() {
-        // Qualify runs on a copy, so the parsed SQL stays as written
+        // Qualify runs on a copy, so the parsed SQL stays as written.
         let copy = ast.copy(statement);
         let pairs: Vec<_> = ast
             .walk(statement, true)
@@ -136,9 +126,6 @@ pub fn infer_types(
     Ok(())
 }
 
-/// A node still in the qualified tree keeps its meaning, except a column whose `this` changed. A
-/// replaced column is represented by what took its place. Anything else is left untyped.
-// py: parser.py::Parser._parse
 fn carry_types(
     ast: &mut Ast,
     qualified: NodeId,
@@ -172,7 +159,7 @@ fn carry_types(
                     .get(&index)
                     .copied();
             }
-            // A literal can be a generated ordinal, e.g. in GROUP BY, not the value
+            // A literal can be a generated ordinal, e.g. in GROUP BY.
             typed = typed.filter(|&id| !ast.is(id, Kind::Literal));
         }
         if let Some(dtype) = typed.and_then(|typed| ast[typed].dtype) {
@@ -181,7 +168,6 @@ fn carry_types(
     }
 }
 
-/// The nodes of a list arg.
 fn list(ast: &Ast, id: NodeId, key: &str) -> Option<Vec<NodeId>> {
     match ast.get(id, key) {
         Value::List(items) => Some(items.iter().filter_map(Value::as_node).collect()),
@@ -189,15 +175,13 @@ fn list(ast: &Ast, id: NodeId, key: &str) -> Option<Vec<NodeId>> {
     }
 }
 
-/// Maps positions in a list arg to the nodes that took their place in qualification.
-// py: parser.py::_list_replacements
 fn list_replacements(
     siblings: &[NodeId],
     stars: &[bool],
     current: &[NodeId],
 ) -> HashMap<usize, NodeId> {
-    // Siblings still in the list anchor the alignment. Between two anchors, only stars change the
-    // number of nodes, so positions are matched from a side without one.
+    // Siblings still in the list anchor the alignment. Between two anchors, only
+    // stars change the number of nodes, so positions are matched from a side without one.
     let positions: HashMap<NodeId, usize> = current.iter().copied().zip(0..).collect();
     let anchors = siblings
         .iter()

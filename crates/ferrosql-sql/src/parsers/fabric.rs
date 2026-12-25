@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/fabric.py`.
-
 use super::ParserPort;
 use crate::ast::Kind;
 use crate::parser::{Parser, ParserHooks, Res};
@@ -14,7 +12,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_create = parse_create;
 }
 
-// py: parsers/fabric.py::FabricParser._parse_create
 fn parse_create(p: &mut Parser) -> Res {
     let create = super::tsql::parse_create(p)?;
     if let Some(node) = create.filter(|&node| p.ast.is(node, Kind::Create)) {

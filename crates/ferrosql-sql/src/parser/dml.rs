@@ -1,4 +1,4 @@
-//! `INSERT`, `UPDATE`, `DELETE` and `MERGE`.
+//! INSERT, UPDATE, DELETE and MERGE.
 
 use super::ddl::after;
 use super::query::TableArgs;
@@ -32,7 +32,6 @@ impl Parser {
         })
     }
 
-    // py: parser.py::Parser._parse_insert
     pub fn parse_insert_base(&mut self) -> Res {
         self.reach("_parse_insert");
         let flags = self.flags;
@@ -56,7 +55,7 @@ impl Parser {
                 ],
             )?)
         } else {
-            // Oracle's conditional form defaults to ALL when the keyword is omitted
+            // Oracle's ALL keyword is optional.
             if self.match_any(&[TokenType::FIRST, TokenType::ALL]) {
                 comments.extend(self.prev_comments.clone());
                 return self.parse_multitable_inserts(comments, None).map(Some);
@@ -79,7 +78,7 @@ impl Parser {
             }
         };
 
-        // MySQL's INSERT ... SET is normalized into INSERT ... (cols) VALUES (vals)
+        // MySQL's INSERT ... SET form is a plain INSERT.
         let mut set_values = None;
         if self.match_(TokenType::SET) {
             let mut columns = Vec::new();
@@ -187,7 +186,6 @@ impl Parser {
         self.finish(insert, comments).map(Some)
     }
 
-    // py: parser.py::Parser._parse_insert_table
     pub(crate) fn parse_insert_table_base(&mut self) -> Res {
         self.reach("_parse_insert_table");
         let this = self.parse_table(TableArgs {
@@ -200,7 +198,7 @@ impl Parser {
             && self.ast.is(table, Kind::Table)
             && self.match_(TokenType::ALIAS)
         {
-            // The column list after the alias belongs to the INSERT
+            // The column list belongs to INSERT.
             if let Some(alias) = self.parse_id_var_default()? {
                 let comments = self.ast.pop_comments(alias);
                 let node = self.ast.create(Kind::TableAlias, [("this", alias.into())]);
@@ -212,7 +210,6 @@ impl Parser {
         Ok(this)
     }
 
-    // py: parser.py::Parser._parse_multitable_inserts
     fn parse_multitable_inserts(
         &mut self,
         comments: Vec<String>,
@@ -265,7 +262,6 @@ impl Parser {
         self.finish(node, comments)
     }
 
-    // py: parser.py::Parser._parse_on_conflict
     pub fn parse_on_conflict(&mut self) -> Res {
         self.reach("_parse_on_conflict");
         let conflict = self.match_text_seq(&["ON", "CONFLICT"]);
@@ -309,7 +305,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_returning
     pub fn parse_returning(&mut self) -> Res {
         self.reach("_parse_returning");
         if !self.match_(TokenType::RETURNING) {
@@ -327,12 +322,11 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_delete
     pub fn parse_delete_base(&mut self, alias_tokens: Option<crate::dialects::TokenSet>) -> Res {
         self.reach("_parse_delete");
         let hint = self.parse_hint()?;
 
-        // MySQL's "Multiple-Table Syntax"
+        // MySQL's multiple-table syntax.
         let mut tables = Value::None;
         if !self.peek(TokenType::FROM) {
             let found = self.parse_csv(|p| {
@@ -384,7 +378,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_update_assignment
     pub fn parse_update_assignment(&mut self) -> Res {
         self.reach("_parse_update_assignment");
         let this = self.parse_comparison(None)?;
@@ -400,7 +393,6 @@ impl Parser {
         Ok(this)
     }
 
-    // py: parser.py::Parser._parse_update
     pub fn parse_update_base(&mut self) -> Res {
         self.reach("_parse_update");
         let flags = self.flags;
@@ -419,7 +411,7 @@ impl Parser {
         args.push(("this", table.into()));
 
         let mut set = |name: &'static str, value: Value| {
-            // Like a Python dict: a repeated clause keeps its first position.
+            // Keeps the position of the first occurrence.
             match args.iter_mut().find(|(key, _)| *key == name) {
                 Some(entry) => entry.1 = value,
                 None => args.push((name, value)),
@@ -460,7 +452,6 @@ impl Parser {
         self.finish(update, Vec::new()).map(Some)
     }
 
-    // py: parser.py::Parser._parse_merge
     pub fn parse_merge_base(&mut self) -> Res {
         self.reach("_parse_merge");
         let evolution = match self.match_text_seq(&["WITH", "SCHEMA", "EVOLUTION"]) {
@@ -504,7 +495,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_when_matched
     pub fn parse_when_matched(&mut self) -> Res<NodeId> {
         self.reach("_parse_when_matched");
         let flags = self.flags;

@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/tableau.py`.
-
 use super::{FunctionFn, ParserPort};
 use crate::ast::{Kind, NodeId, Value};
 use crate::parser::{Parser, Res};
@@ -9,7 +7,6 @@ pub const PORT: ParserPort = ParserPort {
     ..ParserPort::NONE
 };
 
-// py: parsers/tableau.py::TableauParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "COUNTD" => countd,

@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/drill.py`.
-
 use super::{FunctionFn, ParserPort};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::helpers::build_formatted_time;
@@ -10,7 +8,6 @@ pub const PORT: ParserPort = ParserPort {
     ..ParserPort::NONE
 };
 
-// py: parsers/drill.py::DrillParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ILIKE" => build_ilike,
@@ -27,7 +24,6 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-// py: parsers/drill.py::_build_ilike
 fn build_ilike(parser: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let arg = |i: usize| Value::from(args.get(i).copied());
     let pairs = [("this", arg(0)), ("expression", arg(1))];

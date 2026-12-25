@@ -1,4 +1,4 @@
-//! Port of `sqlglot/parsers/dune.py`: Trino's parser.
+//! Dune uses Trino's parser.
 
 use super::ParserPort;
 

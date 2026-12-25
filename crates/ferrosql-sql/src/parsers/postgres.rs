@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/postgres.py`.
-
 use crate::ast::nodes;
 use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
@@ -45,11 +43,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.types.parse_user_defined_type = parse_user_defined_type;
 }
 
-// py: parsers/postgres.py::PostgresParser.PROPERTY_PARSERS
-// py: parsers/postgres.py::PostgresParser.PLACEHOLDER_PARSERS
-// py: parsers/postgres.py::PostgresParser.NO_PAREN_FUNCTION_PARSERS
-// py: parsers/postgres.py::PostgresParser.FUNCTION_PARSERS
-// py: parsers/postgres.py::PostgresParser.UNARY_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Property, Key::Str("TABLESPACE")) => |p| {
@@ -100,7 +93,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
             let this = p.parse_term(true)?;
             p.expression(Kind::Abs, [("this", this.into())]).map(Some)
         },
-        // The `~` token is remapped from TILDE to RLIKE due to the binary REGEXP LIKE operator
+        // `~` is remapped to RLIKE, which is also the binary REGEXP LIKE operator.
         (Table::Unary, Key::Token(TokenType::RLIKE)) => |p| {
             let this = p.parse_unary()?;
             p.expression(Kind::BitwiseNot, [("this", this.into())])
@@ -110,7 +103,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parsers/postgres.py::PostgresParser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::DAT => Some(|p, this| {
@@ -124,9 +116,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
     }
 }
 
-/// The `BITWISE` and `JSON_OPERATORS` callables; the operator is the previous token.
-// py: parsers/postgres.py::PostgresParser.BITWISE
-// py: parsers/postgres.py::PostgresParser.JSON_OPERATORS
+/// Bitwise and JSON operators; the operator is the previous token.
 fn parse_operator_entry(p: &mut Parser, this: Option<NodeId>) -> Res {
     let operator = p.prev_type();
     let rhs = p.parse_term(true)?;
@@ -180,7 +170,6 @@ fn json_extract_path(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId>
     helpers::build_json_extract_path(&mut p.ast, args, kind, true, false, None)
 }
 
-// py: parsers/postgres.py::PostgresParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ARRAY_AGG" => |p, args| {
@@ -251,7 +240,6 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-/// `MAKE_INTERVAL_KWARGS`.
 const MAKE_INTERVAL_KWARGS: [(&str, &str); 7] = [
     ("years", "year"),
     ("months", "month"),
@@ -262,7 +250,6 @@ const MAKE_INTERVAL_KWARGS: [(&str, &str); 7] = [
     ("secs", "second"),
 ];
 
-// py: parsers/postgres.py::_build_make_interval
 fn build_make_interval(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let node = p.ast.create(Kind::MakeInterval, []);
     for (&(key, _), &value) in Kind::MakeInterval.info().arg_types.iter().zip(&args) {
@@ -280,8 +267,7 @@ fn build_make_interval(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(node)
 }
 
-/// `SIMPLE_INTERVAL_RE.fullmatch`.
-// py: parsers/postgres.py::SIMPLE_INTERVAL_RE
+/// Whether `text` is a number followed by a unit word.
 fn is_simple_interval(text: &str) -> bool {
     let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let rest = text.trim_start();
@@ -307,7 +293,6 @@ fn is_simple_interval(text: &str) -> bool {
     !unit.is_empty() && unit.chars().all(|c| c.is_ascii_alphabetic())
 }
 
-// py: parsers/postgres.py::_build_generate_series
 fn build_generate_series(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     // Normalize simple interval strings for transpilation, preserving other step expressions.
     if let Some(step) = args.get_mut(2)
@@ -327,10 +312,8 @@ fn build_generate_series(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     Ok(from_values(p, Kind::ExplodingGenerateSeries, args))
 }
 
-// py: parsers/postgres.py::_build_regexp_replace
 fn build_regexp_replace(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    // Any of `start`, `N` and `flags` can be column references, so unless the last argument is
-    // statically a non integer string it's not possible to construct the correct AST
+    // Only a statically non-integer last argument can be the flags; the others may be columns.
     let mut replace = None;
     if args.len() > 3
         && let Some((&last, rest)) = args.split_last()
@@ -349,7 +332,6 @@ fn build_regexp_replace(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(replace)
 }
 
-// py: parsers/postgres.py::_build_levenshtein_less_equal
 fn build_levenshtein_less_equal(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     // max_dist is the last argument of both signatures
     let Some(max_dist) = args.pop() else {
@@ -366,11 +348,10 @@ fn build_levenshtein_less_equal(p: &mut Parser, mut args: Vec<NodeId>) -> Res<No
     Ok(p.ast.create(Kind::Levenshtein, pairs))
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_hex_string
 fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
     let text = p.find_sql(token, token);
     let node = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        // `int(text, 16)` also allows one underscore between digits and after the prefix
+        // Underscores are allowed between digits and after the prefix.
         Some(digits) => match super::hex_to_decimal(&ungrouped(digits)) {
             Some(value) => p.ast.number(&value),
             None => {
@@ -389,7 +370,7 @@ fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
     p.finish_at(node, token, Vec::new())
 }
 
-/// The digits without the underscores `int()` accepts, or as they are when it rejects them.
+/// The digits without grouping underscores, or unchanged where they are invalid.
 fn ungrouped(digits: &str) -> String {
     let body = digits.strip_prefix('_').unwrap_or(digits);
     let grouped = !body.starts_with('_') && !body.ends_with('_') && !body.contains("__");
@@ -400,7 +381,6 @@ fn ungrouped(digits: &str) -> String {
 }
 
 /// The mode keywords a function parameter can start with.
-// py: parsers/postgres.py::PostgresParser.ARG_MODE_TOKENS
 const ARG_MODE_TOKENS: [TokenType; 4] = [
     TokenType::IN,
     TokenType::OUT,
@@ -409,7 +389,6 @@ const ARG_MODE_TOKENS: [TokenType; 4] = [
 ];
 
 /// `IN`, `OUT`, `INOUT` or `VARIADIC` when it is a mode and not the parameter's name.
-// py: parsers/postgres.py::PostgresParser._parse_parameter_mode
 fn parse_parameter_mode(p: &mut Parser) -> Res<Option<TokenType>> {
     let mode = p.curr_type();
     if !ARG_MODE_TOKENS.contains(&mode) || !p.has_next() {
@@ -434,7 +413,6 @@ fn parse_parameter_mode(p: &mut Parser) -> Res<Option<TokenType>> {
     Ok(followed_by_any_type.map(|_| mode))
 }
 
-// py: parsers/postgres.py::PostgresParser._create_mode_constraint
 fn create_mode_constraint(p: &mut Parser, mode: TokenType) -> Res<NodeId> {
     let input = matches!(mode, TokenType::IN | TokenType::INOUT);
     let output = matches!(mode, TokenType::OUT | TokenType::INOUT);
@@ -446,7 +424,6 @@ fn create_mode_constraint(p: &mut Parser, mode: TokenType) -> Res<NodeId> {
     p.expression(Kind::InOutColumnConstraint, args)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_function_parameter
 fn parse_function_parameter(p: &mut Parser) -> Res {
     let mode = parse_parameter_mode(p)?;
     if mode.is_some() {
@@ -454,7 +431,6 @@ fn parse_function_parameter(p: &mut Parser) -> Res {
     }
     let name = p.parse_id_var_default()?;
     let column_def = p.parse_column_def(name, false)?;
-    // Attach mode as constraint
     if let (Some(mode), Some(column_def)) = (mode, column_def) {
         let constraint = create_mode_constraint(p, mode)?;
         let mut constraints = vec![constraint];
@@ -464,7 +440,6 @@ fn parse_function_parameter(p: &mut Parser) -> Res {
     Ok(column_def)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_query_parameter
 fn parse_query_parameter(p: &mut Parser) -> Res {
     let this = match p.peek(TokenType::L_PAREN) {
         true => p.parse_wrapped(false, |p| p.parse_id_var_default())?,
@@ -475,8 +450,7 @@ fn parse_query_parameter(p: &mut Parser) -> Res {
         .map(Some)
 }
 
-/// `ISO_INTERVAL_RE.fullmatch`: whether it is a time, the number and the unit letter.
-// py: parsers/postgres.py::ISO_INTERVAL_RE
+/// Splits an ISO-8601 duration into (is time, number, unit letter).
 fn iso_interval(text: &str) -> Option<(bool, &str, char)> {
     let rest = text.strip_prefix('P')?;
     let (time, rest) = match rest.strip_prefix('T') {
@@ -497,7 +471,7 @@ fn iso_interval(text: &str) -> Option<(bool, &str, char)> {
     valid.then_some((time, value, unit))
 }
 
-/// `f"{Decimal(value):f}"`.
+/// Plain decimal text, with leading zeros of the whole part removed.
 fn decimal_text(value: &str) -> String {
     let (sign, unsigned) = match value.strip_prefix('-') {
         Some(unsigned) => ("-", unsigned),
@@ -514,7 +488,6 @@ fn decimal_text(value: &str) -> String {
     }
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_interval_span
 fn parse_interval_span(p: &mut Parser, this: NodeId, parse_function_unit: bool) -> Res {
     const UNITS: [&str; 6] = ["YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"];
     if p.ast.is_string(this) && p.ast.name(this).starts_with('P') && !p.peek_texts(&UNITS) {
@@ -541,7 +514,6 @@ fn parse_interval_span(p: &mut Parser, this: NodeId, parse_function_unit: bool) 
     p.parse_interval_span_base(this, parse_function_unit)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_date_part
 pub(super) fn parse_date_part(p: &mut Parser, part: Option<NodeId>) -> Res {
     p.match_(TokenType::COMMA);
     let mut part = part;
@@ -560,7 +532,6 @@ pub(super) fn parse_date_part(p: &mut Parser, part: Option<NodeId>) -> Res {
     Ok(Some(extract))
 }
 
-// py: parsers/postgres.py::PostgresParser._build_extract
 fn build_extract(p: &mut Parser, part: Option<NodeId>, value: Option<NodeId>) -> Res<NodeId> {
     let extract = p.build_extract_base(part, value)?;
     if let Some(part) = part
@@ -577,7 +548,6 @@ fn build_extract(p: &mut Parser, part: Option<NodeId>, value: Option<NodeId>) ->
     Ok(extract)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_convert
 fn parse_convert(p: &mut Parser, _strict: bool, _safe: Option<bool>) -> Res {
     let args = p.parse_csv(|p| p.parse_assignment())?;
     let pairs = [
@@ -589,7 +559,6 @@ fn parse_convert(p: &mut Parser, _strict: bool, _safe: Option<bool>) -> Res {
     p.validate_expression(node, Some(args.len())).map(Some)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_unique
 fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     let nulls = Value::Bool(p.match_text_seq(&["NULLS", "NOT", "DISTINCT"]));
     let this = p.parse_schema(None)?;
@@ -604,7 +573,6 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::UniqueColumnConstraint, args)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_primary_key
 fn parse_primary_key(
     p: &mut Parser,
     wrapped_optional: bool,
@@ -624,7 +592,6 @@ fn parse_primary_key(
     Ok(this)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_jsonb_exists
 fn parse_jsonb_exists(p: &mut Parser) -> Res {
     let this = p.parse_bitwise()?;
     let path = match p.match_(TokenType::COMMA) {
@@ -638,7 +605,6 @@ fn parse_jsonb_exists(p: &mut Parser) -> Res {
     p.expression(Kind::JSONBExists, args).map(Some)
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_generated_as_identity
 fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
     let this = p.parse_generated_as_identity_base()?;
     if !p.match_text_seq(&["STORED"]) {
@@ -648,7 +614,6 @@ fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::ComputedColumnConstraint, [("this", expression)])
 }
 
-// py: parsers/postgres.py::PostgresParser._parse_user_defined_type
 fn parse_user_defined_type(p: &mut Parser, identifier: NodeId) -> Res<NodeId> {
     let mut udt = identifier;
     while p.match_(TokenType::DOT) {

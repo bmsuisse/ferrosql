@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/singlestore.py`.
-
 use super::arg;
 use super::mysql::{self, ShowArgs, show, show_of};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table};
@@ -21,7 +19,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.types.parse_vector_expressions = parse_vector_expressions;
 }
 
-// py: parsers/singlestore.py::SingleStoreParser._parse_vector_expressions
 fn parse_vector_expressions(p: &mut Parser, expressions: Vec<NodeId>) -> Res<Vec<NodeId>> {
     let &[size, element] = expressions.as_slice() else {
         return Ok(expressions);
@@ -34,9 +31,6 @@ fn parse_vector_expressions(p: &mut Parser, expressions: Vec<NodeId>) -> Res<Vec
     Ok(vec![p.data_type_from_str(&name, false)?, size])
 }
 
-// py: parsers/singlestore.py::SingleStoreParser.UNARY_PARSERS
-// py: parsers/singlestore.py::SingleStoreParser.FUNCTION_PARSERS
-// py: parsers/singlestore.py::SingleStoreParser.ALTER_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Unary, Key::Token(TokenType::PLUS)) => super::doris::parse_pos,
@@ -56,7 +50,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parsers/singlestore.py::SingleStoreParser.SHOW_PARSERS
 pub(super) fn show_args(name: &str) -> Option<ShowArgs> {
     Some(match name {
         "AGGREGATES" => show("AGGREGATES"),
@@ -97,7 +90,6 @@ pub(super) fn show_args(name: &str) -> Option<ShowArgs> {
     })
 }
 
-/// A node with `keys[i]=seq_get(args, positions[i])`.
 fn from_positions(
     p: &mut Parser,
     kind: Kind,
@@ -108,7 +100,6 @@ fn from_positions(
     p.ast.create(kind, pairs)
 }
 
-// py: parsers/singlestore.py::cast_to_time6
 fn cast_to_time6(p: &mut Parser, expression: Value) -> NodeId {
     let six = p.ast.number("6");
     let param = p.ast.create(Kind::DataTypeParam, [("this", six.into())]);
@@ -123,7 +114,6 @@ fn cast_to_time6(p: &mut Parser, expression: Value) -> NodeId {
         .create(Kind::Cast, [("this", expression), ("to", to.into())])
 }
 
-/// `exp.TimeToStr(this=this, format=MySQL.format_time(exp.Literal.string(format)))`.
 fn time_to_str(p: &mut Parser, this: Value, format: &str) -> Res<NodeId> {
     let format = p.ast.string(format);
     let format = mysql::mysql_format_time(p, Some(format))?;
@@ -138,7 +128,6 @@ fn time_part(p: &mut Parser, args: &[NodeId], format: &str) -> Res<NodeId> {
     helpers::cast(&mut p.ast, text, DType::INT)
 }
 
-/// `build_formatted_time(kind, "mysql")`, or for the parser's own dialect.
 fn formatted(p: &mut Parser, args: &[NodeId], kind: Kind, mysql: bool) -> Res<NodeId> {
     let target = match mysql {
         true => Dialect::get_or_raise("mysql")?,
@@ -169,7 +158,6 @@ fn array_contains(p: &mut Parser, args: &[NodeId], json_type: &str) -> Res<NodeI
     ))
 }
 
-// py: parsers/singlestore.py::SingleStoreParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "TO_DATE" => |p, args| formatted(p, &args, Kind::TsOrDsToDate, false),
@@ -270,7 +258,6 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-// py: parsers/singlestore.py::SingleStoreParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     Some(match token {
         TokenType::COLON_GT => |p, this, to| cast_operator(p, Kind::Cast, this, to),

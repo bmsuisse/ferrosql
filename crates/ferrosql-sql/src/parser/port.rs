@@ -1,4 +1,4 @@
-//! The callables in the class tables of `parser.py` itself: what `Entry::Ported(Root)` refers to.
+//! The parser's class-table entries that are implemented here, and what `Entry::Ported(Root)` refers to.
 //! Entries without an arm report `NotPorted`.
 
 use super::statement::SelectArgs;
@@ -39,7 +39,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser.STATEMENT_PARSERS
 fn statement(token: TokenType) -> Option<ParseFn> {
     Some(match token {
         TokenType::ALTER => |p| p.parse_alter(),
@@ -73,13 +72,12 @@ fn statement(token: TokenType) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser.UNARY_PARSERS
 fn unary(token: TokenType) -> Option<ParseFn> {
     fn node(p: &mut Parser, kind: Kind, this: Option<NodeId>) -> Res {
         p.expression(kind, [("this", this.into())]).map(Some)
     }
     Some(match token {
-        // Unary + is handled as a no-op
+        // Unary plus does nothing.
         TokenType::PLUS => |p| p.parse_unary(),
         TokenType::NOT => |p| {
             let this = p.parse_equality(true)?;
@@ -105,7 +103,6 @@ fn unary(token: TokenType) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser.PLACEHOLDER_PARSERS
 fn placeholder(token: TokenType) -> Option<ParseFn> {
     Some(match token {
         TokenType::PLACEHOLDER => |p| p.expression(Kind::Placeholder, []).map(Some),
@@ -124,7 +121,6 @@ fn placeholder(token: TokenType) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser.NO_PAREN_FUNCTION_PARSERS
 fn no_paren_function(name: &str) -> Option<ParseFn> {
     Some(match name {
         "ANY" => |p| {
@@ -142,7 +138,6 @@ fn no_paren_function(name: &str) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser.FUNCTION_PARSERS
 fn function_parser(name: &str) -> Option<ParseFn> {
     Some(match name {
         "CAST" => |p| p.parse_cast(p.flags.strict_cast, None),
@@ -177,7 +172,6 @@ fn function_parser(name: &str) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser.EXPRESSION_PARSERS
 fn expression(kind: Kind) -> Option<ParseFn> {
     Some(match kind {
         Kind::Column => |p| p.parse_column(),
@@ -223,9 +217,6 @@ fn expression(kind: Kind) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser.STRING_PARSERS
-// py: parser.py::Parser.NUMERIC_PARSERS
-// py: parser.py::Parser.PRIMARY_PARSERS
 fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
     fn leaf(p: &mut Parser, kind: Kind, token: &Token) -> Res {
         let node = p.ast.create(kind, [("this", token.text.as_str().into())]);
@@ -242,7 +233,6 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
         p.finish_at(node, token, Vec::new()).map(Some)
     }
     Some(match token_type {
-        // py: parser.py::Parser._parse_introducer
         TokenType::INTRODUCER => |p, token| {
             let Some(literal) = p.parse_primary()? else {
                 let args = [
@@ -259,7 +249,6 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
             let node = p.ast.create(Kind::Introducer, args);
             p.finish_at(node, token, Vec::new()).map(Some)
         },
-        // py: parser.py::Parser._parse_session_parameter
         TokenType::SESSION_PARAMETER => |p, _| {
             let mut kind = None;
             let mut this = p.parse_id_var_default()?;
@@ -327,7 +316,6 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
     })
 }
 
-// py: parser.py::Parser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     Some(match token {
         TokenType::BETWEEN => |p, this| p.parse_between(this),
@@ -339,7 +327,6 @@ fn range(token: TokenType) -> Option<RangeFn> {
     })
 }
 
-// py: parser.py::Parser.QUERY_MODIFIER_PARSERS
 fn modifier(token: TokenType) -> Option<ModifierFn> {
     Some(match token {
         TokenType::PREWHERE => |p| Ok(("prewhere", p.parse_prewhere()?.into())),
@@ -371,7 +358,6 @@ fn modifier(token: TokenType) -> Option<ModifierFn> {
     })
 }
 
-// py: parser.py::Parser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     Some(match token {
         TokenType::DCOLON => |p, this, to| {
@@ -426,7 +412,6 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     })
 }
 
-// py: parser.py::Parser.LAMBDAS
 fn lambda(token: TokenType) -> Option<LambdaFn> {
     Some(match token {
         TokenType::ARROW => |p, expressions| {
@@ -458,7 +443,6 @@ fn lambda(token: TokenType) -> Option<LambdaFn> {
     })
 }
 
-// py: parser.py::Parser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "COALESCE" | "IFNULL" | "NVL" => |p, args| {
@@ -711,8 +695,6 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-// py: parser.py::build_array_append
-// py: parser.py::build_array_prepend
 fn array_item(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
     let propagates = p.dialect.array_funcs_propagates_nulls;
     p.ast.create(
@@ -725,7 +707,6 @@ fn array_item(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
     )
 }
 
-// py: parser.py::build_with_arity
 fn with_arity(p: &mut Parser, kind: Kind, arity: usize, args: Vec<NodeId>) -> NodeId {
     let named = args.len() != arity;
     let args: Vec<Value> = args.into_iter().map(Value::Node).collect();
@@ -739,7 +720,6 @@ fn with_arity(p: &mut Parser, kind: Kind, arity: usize, args: Vec<NodeId>) -> No
     )
 }
 
-// py: parser.py::build_sort_array
 fn sort_array(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let asc = args.get(1).copied();
     let nulls_first = match asc {
@@ -756,7 +736,6 @@ fn sort_array(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     ))
 }
 
-// py: parser.py::build_extract_json_with_path
 pub(crate) fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> {
     let path = p.to_json_path(args.get(1).copied())?;
     let node = p.ast.create(
@@ -776,7 +755,6 @@ pub(crate) fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> R
     Ok(node)
 }
 
-// py: parser.py::build_var_map
 pub(crate) fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if !args.len().is_multiple_of(2) {
         if let &[star] = args.as_slice()
@@ -799,7 +777,7 @@ pub(crate) fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     ))
 }
 
-/// `kind(this=seq_get(args, 0), expressions=args[1:])`.
+/// `kind(this=first, expressions=rest)`, where `first` is the first argument.
 fn split_first(p: &mut Parser, kind: Kind, mut args: Vec<NodeId>) -> NodeId {
     let first = (!args.is_empty()).then(|| args.remove(0));
     p.ast
@@ -836,7 +814,6 @@ fn log_of(p: &mut Parser, base: &str, args: Vec<NodeId>) -> NodeId {
     )
 }
 
-// py: parser.py::build_logarithm
 fn logarithm(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut this = args.first().copied();
     let mut expression = args.get(1).copied();
@@ -857,8 +834,6 @@ fn logarithm(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 }
 
 /// `build_lower` and `build_upper`: a hex argument folds into the hex function.
-// py: parser.py::build_lower
-// py: parser.py::build_upper
 fn cased(p: &mut Parser, kind: Kind, hex: Kind, args: Vec<NodeId>) -> NodeId {
     let arg = args.first().copied();
     if let Some(node) = arg
@@ -870,7 +845,6 @@ fn cased(p: &mut Parser, kind: Kind, hex: Kind, args: Vec<NodeId>) -> NodeId {
     p.ast.create(kind, [("this", arg.into())])
 }
 
-// py: parser.py::build_pad
 fn pad(p: &mut Parser, args: Vec<NodeId>, is_left: bool) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
     let args = [
@@ -882,7 +856,6 @@ fn pad(p: &mut Parser, args: Vec<NodeId>, is_left: bool) -> NodeId {
     p.ast.create(Kind::Pad, args)
 }
 
-// py: parser.py::build_trim
 pub(crate) fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
     let args = [
@@ -894,12 +867,11 @@ pub(crate) fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId 
 }
 
 impl Parser {
-    // py: parser.py::Parser._replace_lambda
     pub fn replace_lambda(&mut self, node: Option<NodeId>, expressions: &[NodeId]) -> Res {
         let Some(mut node) = node else {
             return Ok(None);
         };
-        // A later argument of the same name wins, as in the Python dict
+        // A later argument of the same name wins.
         let lambda_types: Vec<(String, Option<NodeId>)> = expressions
             .iter()
             .map(|&e| (self.ast.name(e).to_owned(), self.ast.child(e, "to")))
@@ -953,7 +925,6 @@ impl Parser {
         Ok(Some(node))
     }
 
-    // py: parser.py::Parser._parse_ceil_floor
     fn parse_ceil_floor(&mut self, kind: Kind) -> Res {
         let args = self.parse_csv(|parser| parser.parse_lambda(false))?;
         let to = match self.match_text_seq(&["TO"]) {
@@ -971,7 +942,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_trim
     fn parse_trim(&mut self) -> Res {
         let mut position = None;
         let mut collation = None;
@@ -1007,7 +977,6 @@ impl Parser {
         .map(Some)
     }
 
-    // py: parser.py::Parser._parse_substring
     pub fn parse_substring_base(&mut self) -> Res {
         self.reach("_parse_substring");
         let mut args = self.parse_csv(|parser| parser.parse_bitwise())?;

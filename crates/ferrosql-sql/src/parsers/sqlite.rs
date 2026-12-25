@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/sqlite.py`.
-
 use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -46,11 +44,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_generated_as_identity = parse_generated_as_identity;
 }
 
-// py: parsers/sqlite.py::SQLiteParser.UNARY_PARSERS
-// py: parsers/sqlite.py::SQLiteParser.FUNCTION_PARSERS
-// py: parsers/sqlite.py::SQLiteParser.CONSTRAINT_PARSERS
-// py: parsers/sqlite.py::SQLiteParser.PROPERTY_PARSERS
-// py: parsers/sqlite.py::SQLiteParser.STATEMENT_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Unary, Key::Token(TokenType::PLUS)) => |p| {
@@ -83,7 +76,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parsers/sqlite.py::SQLiteParser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::MATCH => Some(|p, this| p.binary_range(Kind::Match, false, this)),
@@ -91,7 +83,6 @@ fn range(token: TokenType) -> Option<RangeFn> {
     }
 }
 
-// py: parsers/sqlite.py::SQLITE_NOW
 pub(crate) fn sqlite_now(ast: &mut Ast) -> NodeId {
     let now = ast.create(Kind::CurrentTimestamp, []);
     let zone = ast.string("UTC");
@@ -99,7 +90,6 @@ pub(crate) fn sqlite_now(ast: &mut Ast) -> NodeId {
     ast.create(Kind::AtTimeZone, args)
 }
 
-// py: parsers/sqlite.py::_build_time_value
 fn build_time_value(p: &mut Parser, value: Option<NodeId>, as_timestamp: bool) -> NodeId {
     match value {
         Some(value)
@@ -129,7 +119,6 @@ fn build_extremum(p: &mut Parser, args: Vec<NodeId>, many: Kind, one: Kind) -> R
     Ok(p.ast.from_arg_list(one, args))
 }
 
-// py: parsers/sqlite.py::SQLiteParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "DATE" => |p, args| {
@@ -143,7 +132,6 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "DATETIME" => |p, args| Ok(helpers::anonymous(&mut p.ast, "DATETIME", args.into())),
         "TIME" => |p, args| Ok(helpers::anonymous(&mut p.ast, "TIME", args.into())),
-        // py: parsers/sqlite.py::_build_json_extract
         "JSON_EXTRACT" => |p, args| {
             if args.len() == 2 {
                 let extract = json_with_path(p, Kind::JSONExtractScalar, args)?;
@@ -176,7 +164,6 @@ fn function(name: &str) -> Option<FunctionFn> {
             ];
             Ok(p.ast.create(Kind::Round, pairs))
         },
-        // py: parsers/sqlite.py::_build_strftime
         "STRFTIME" => |p, args| {
             if let (1..=2, Some(&format)) = (args.len(), args.first()) {
                 let value = build_time_value(p, args.get(1).copied(), true);
@@ -194,7 +181,6 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_statement
 fn parse_statement(p: &mut Parser) -> Res {
     if (!p.has_next() && p.match_(TokenType::END))
         || (p.tokens.len() as isize - p.index == 2 && p.match_text_seq(&["END", "TRANSACTION"]))
@@ -204,7 +190,6 @@ fn parse_statement(p: &mut Parser) -> Res {
     p.parse_statement_base()
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_is
 fn parse_is(p: &mut Parser, this: Option<NodeId>) -> Res {
     let this = p.parse_is_base(this)?;
     let Some(node) = this else {
@@ -236,7 +221,6 @@ fn parse_is(p: &mut Parser, this: Option<NodeId>) -> Res {
     Ok(Some(p.ast.create(kind, pairs)))
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_is_rhs
 fn parse_is_rhs(p: &mut Parser, _distinct: bool) -> Res {
     let mut this = p.parse_bitwise()?;
     loop {
@@ -261,7 +245,6 @@ fn is_arithmetic(p: &Parser, token_type: TokenType) -> bool {
             || p.flags.factor.iter().any(|(t, _)| *t == token_type))
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_factor_operand
 fn parse_factor_operand(p: &mut Parser) -> Res {
     let in_arithmetic_operand = is_arithmetic(p, p.prev_type());
     let mut this = parse_concat_operand(p)?;
@@ -276,15 +259,13 @@ fn parse_factor_operand(p: &mut Parser) -> Res {
             break;
         }
         if token_type != TokenType::DPIPE && this.is_some_and(|n| p.ast.is(n, Kind::DPipe)) {
-            // Parenthesize so that dialects where the arrows bind tighter than || still
-            // produce the same, left-associative grouping
+            // Parens keep the same grouping where these arrows bind tighter than ||.
             this = Some(p.expression(Kind::Paren, [("this", this.into())])?);
         }
         p.advance();
         let rhs = parse_concat_operand(p)?;
         this = match (ROOT.column_operator)(token_type) {
             Some(build) if token_type != TokenType::DPIPE => build(p, this, rhs)?,
-            // py: parsers/sqlite.py::_build_dpipe
             _ => {
                 let safe = !p.dialect.strict_string_concat;
                 let pairs = [
@@ -299,14 +280,12 @@ fn parse_factor_operand(p: &mut Parser) -> Res {
     }
 
     if parsed_op && (in_arithmetic_operand || (p.has_curr() && is_arithmetic(p, p.curr_type()))) {
-        // This tier binds tighter than arithmetic in SQLite but looser elsewhere,
-        // so parenthesize it to preserve the grouping in other dialects
+        // SQLite binds this tier tighter than arithmetic; parens keep the grouping elsewhere.
         this = Some(p.expression(Kind::Paren, [("this", this.into())])?);
     }
     Ok(this)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_concat_operand
 fn parse_concat_operand(p: &mut Parser) -> Res {
     let mut this = p.parse_unary()?;
     // COLLATE binds tighter than any binary operator, including this tier
@@ -320,7 +299,6 @@ fn parse_concat_operand(p: &mut Parser) -> Res {
     Ok(this)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_primary_key_part
 fn parse_primary_key_part(p: &mut Parser) -> Res {
     let mut this = p.parse_field(false, None, false)?;
     if p.match_(TokenType::COLLATE) {
@@ -339,7 +317,6 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
     Ok(this)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_if
 fn parse_if(p: &mut Parser) -> Res {
     if !p.match_(TokenType::L_PAREN) {
         return p.parse_if_base();
@@ -351,7 +328,6 @@ fn parse_if(p: &mut Parser) -> Res {
     Ok(expression)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_iif
 fn parse_iif(p: &mut Parser) -> Res {
     let token: Token = p.token(p.index - 2).clone();
     let args = p.parse_function_args(false)?;
@@ -404,7 +380,6 @@ fn parse_iif(p: &mut Parser) -> Res {
     p.finish_at(node, &token, Vec::new()).map(Some)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_string_agg
 fn parse_string_agg(p: &mut Parser) -> Res {
     let expression = p.parse_string_agg_base()?;
     if let Some(node) = expression {
@@ -413,7 +388,6 @@ fn parse_string_agg(p: &mut Parser) -> Res {
     Ok(expression)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_batch_end
 /// A trigger body can span several semicolon-delimited statements before its `END`.
 fn parse_batch_end(p: &mut Parser) -> Res<NodeId> {
     for i in (0..p.chunk_index.saturating_sub(1)).rev() {
@@ -431,7 +405,7 @@ fn parse_batch_end(p: &mut Parser) -> Res<NodeId> {
             // The tokenizer keeps the rest of an EXPLAIN command in a single string.
             chunk = p.dialect.tokenize(&chunk[1].text)?;
             if chunk.first().is_some_and(|t| t.text.to_uppercase() == "QUERY") {
-                chunk.drain(..2.min(chunk.len())); // QUERY PLAN
+                chunk.drain(..2.min(chunk.len()));
             }
         }
         if chunk.len() >= 2 && chunk[0].token_type == TokenType::CREATE {
@@ -447,7 +421,6 @@ fn parse_batch_end(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::Commit, [])
 }
 
-/// `str(int(digits, 16) - (1 << 64))` for more than 128 bits, borrowing above the low 64.
 fn less_two_to_64(digits: &str) -> Option<String> {
     let (high, low) = digits.split_at_checked(digits.len().checked_sub(16)?)?;
     let mut high: Vec<char> = high.chars().collect();
@@ -461,12 +434,10 @@ fn less_two_to_64(digits: &str) -> Option<String> {
     super::hex_to_decimal(&(high.into_iter().collect::<String>() + low))
 }
 
-/// `int()`'s error for text that is no hex number.
 fn invalid_int() -> crate::errors::SqlglotError {
     crate::errors::SqlglotError::Value("invalid literal for int() with base 16".to_owned())
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_hex_string
 fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
     let raw = p.sql_between(token.start, token.start + 2);
     if raw.eq_ignore_ascii_case("0x") {
@@ -487,7 +458,6 @@ fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
     p.finish_at(node, token, Vec::new())
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_ddl_on_conflict
 fn parse_ddl_on_conflict(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["ON", "CONFLICT"]) {
         return Ok(None);
@@ -502,7 +472,6 @@ fn parse_ddl_on_conflict(p: &mut Parser) -> Res {
         .map(Some)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_limit
 fn parse_limit(p: &mut Parser, this: Option<NodeId>, top: bool, skip_limit_token: bool) -> Res {
     let limit = p.parse_limit_base(this, top, skip_limit_token)?;
     // A negative LIMIT means there is no upper bound on the number of rows returned
@@ -518,7 +487,6 @@ fn parse_limit(p: &mut Parser, this: Option<NodeId>, top: bool, skip_limit_token
     Ok(limit)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_without_rowid
 fn parse_without_rowid(p: &mut Parser) -> Res {
     let index = p.index;
     if p.match_text_seq(&["ROWID"]) {
@@ -528,7 +496,6 @@ fn parse_without_rowid(p: &mut Parser) -> Res {
     Ok(None)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_module_property
 fn parse_module_property(p: &mut Parser) -> Res {
     let name = p.parse_id_var_default()?;
     let expressions = match p.peek(TokenType::L_PAREN) {
@@ -539,7 +506,6 @@ fn parse_module_property(p: &mut Parser) -> Res {
     p.expression(Kind::ModuleProperty, pairs).map(Some)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_pragma
 fn parse_pragma(p: &mut Parser) -> Res {
     let mut name = p.parse_id_var_default()?;
     if p.match_(TokenType::DOT) {
@@ -563,14 +529,12 @@ fn parse_pragma(p: &mut Parser) -> Res {
         .map(Some)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_attach_detach
 fn parse_attach_detach(p: &mut Parser, kind: Kind) -> Res {
     p.match_(TokenType::DATABASE);
     let this = p.parse_expression()?;
     p.expression(kind, [("this", this.into())]).map(Some)
 }
 
-// py: parsers/sqlite.py::SQLiteParser._parse_generated_as_identity
 fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
     let this = p.parse_generated_as_identity_base()?;
     // Only expression-bearing GENERATED ALWAYS AS (expr) forms are computed columns.

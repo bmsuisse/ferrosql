@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/oracle.py`.
-
 use super::arg;
 use super::{FunctionFn, Key, ModifierFn, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -49,9 +47,6 @@ const STORAGE_OPTIONS: [&str; 11] = [
     "CELL_FLASH_CACHE",
 ];
 
-// py: parsers/oracle.py::OracleParser.NO_PAREN_FUNCTION_PARSERS
-// py: parsers/oracle.py::OracleParser.FUNCTION_PARSERS
-// py: parsers/oracle.py::OracleParser.PROPERTY_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::NoParenFunction, Key::Str("NEXT")) => crate::parsers::tsql::parse_next_value_for,
@@ -99,7 +94,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parsers/oracle.py::OracleParser.QUERY_MODIFIER_PARSERS
 fn modifier(token: TokenType) -> Option<ModifierFn> {
     Some(match token {
         TokenType::ORDER_SIBLINGS_BY => {
@@ -113,14 +107,12 @@ fn modifier(token: TokenType) -> Option<ModifierFn> {
     })
 }
 
-// py: parsers/oracle.py::_build_str_to_time
 fn build_str_to_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let node = helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None);
     p.ast.set(node, "nlsparam", arg(args, 2));
     node
 }
 
-// py: parsers/oracle.py::OracleParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ADD_MONTHS" => |p, args| {
@@ -150,7 +142,6 @@ fn function(name: &str) -> Option<FunctionFn> {
                 &mut p.ast, &args, &p.dialect,
             )
         },
-        // py: parsers/oracle.py::_build_to_timestamp
         "TO_TIMESTAMP" => |p, args| {
             if args.len() == 1 {
                 return Ok(helpers::anonymous(&mut p.ast, "TO_TIMESTAMP", args.into()));
@@ -182,7 +173,6 @@ fn parse_temporary(p: &mut Parser, this: &str) -> Res {
         .map(Some)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_physical_property
 fn parse_physical_property(p: &mut Parser) -> Res {
     let name = p.prev_upper();
     let value = p.parse_number()?;
@@ -238,14 +228,12 @@ fn parse_storage_options(p: &mut Parser) -> Res<Vec<NodeId>> {
     Ok(options)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_storage
 fn parse_storage(p: &mut Parser) -> Res {
     let options = p.parse_wrapped(false, parse_storage_options)?;
     p.expression(Kind::StorageProperty, [("expressions", options.into())])
         .map(Some)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_to_number
 fn parse_to_number(p: &mut Parser) -> Res {
     let this = p.parse_bitwise()?;
     let mut default = None;
@@ -269,7 +257,6 @@ fn parse_to_number(p: &mut Parser) -> Res {
     p.expression(Kind::ToNumber, pairs).map(Some)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_dbms_random
 fn parse_dbms_random(p: &mut Parser) -> Res {
     if p.match_text_seq(&[".", "VALUE"]) {
         let (mut lower, mut upper) = (None, None);
@@ -286,7 +273,6 @@ fn parse_dbms_random(p: &mut Parser) -> Res {
     Ok(None)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_oracle_json_array
 fn parse_oracle_json_array(p: &mut Parser) -> Res {
     let expressions = p.parse_csv(|p| {
         let this = p.parse_bitwise()?;
@@ -295,7 +281,6 @@ fn parse_oracle_json_array(p: &mut Parser) -> Res {
     parse_json_array(p, Kind::JSONArray, [("expressions", expressions.into())])
 }
 
-// py: parsers/oracle.py::OracleParser._parse_oracle_json_arrayagg
 fn parse_oracle_json_arrayagg(p: &mut Parser) -> Res {
     let this = p.parse_bitwise()?;
     let this = p.parse_format_json(this)?;
@@ -304,7 +289,6 @@ fn parse_oracle_json_arrayagg(p: &mut Parser) -> Res {
     parse_json_array(p, Kind::JSONArrayAgg, args)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_json_array
 fn parse_json_array<const N: usize>(
     p: &mut Parser,
     kind: Kind,
@@ -328,14 +312,12 @@ fn parse_json_array<const N: usize>(
     p.finish(node, Vec::new()).map(Some)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_hint_function_call
 fn parse_hint_function_call(p: &mut Parser) -> Res {
     if !p.has_curr() || !p.has_next() || p.next_type() != TokenType::L_PAREN {
         return Ok(None);
     }
     let name = p.curr().text.clone();
     p.advance_by(2);
-    // py: parsers/oracle.py::OracleParser._parse_hint_args
     let mut args = Vec::new();
     while let Some(arg) = p.parse_var(false, None, false)? {
         args.push(arg);
@@ -346,7 +328,6 @@ fn parse_hint_function_call(p: &mut Parser) -> Res {
     Ok(Some(this))
 }
 
-// py: parsers/oracle.py::OracleParser._parse_query_restrictions
 fn parse_query_restrictions(p: &mut Parser) -> Res {
     let read_only: &[&str] = &["READ", "ONLY"];
     let check_option: &[&str] = &["CHECK", "OPTION"];
@@ -363,7 +344,6 @@ fn parse_query_restrictions(p: &mut Parser) -> Res {
     p.expression(Kind::QueryOption, pairs).map(Some)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_json_exists
 fn parse_json_exists(p: &mut Parser) -> Res {
     let this = p.parse_bitwise()?;
     let this = p.parse_format_json(this)?;
@@ -387,7 +367,6 @@ fn parse_json_exists(p: &mut Parser) -> Res {
     p.expression(Kind::JSONExists, pairs).map(Some)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_into
 fn parse_into(p: &mut Parser) -> Res {
     let bulk_collect = p.match_(TokenType::BULK_COLLECT_INTO);
     if !bulk_collect && !p.match_(TokenType::INTO) {
@@ -415,7 +394,6 @@ fn parse_into(p: &mut Parser) -> Res {
     p.expression(Kind::Into, pairs).map(Some)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_column_ops
 fn parse_column_ops(p: &mut Parser, this: Option<NodeId>) -> Res {
     let this = p.parse_column_ops_base(this)?;
     let Some(node) = this else {
@@ -434,7 +412,6 @@ fn parse_column_ops(p: &mut Parser, this: Option<NodeId>) -> Res {
     Ok(this)
 }
 
-// py: parsers/oracle.py::OracleParser._parse_insert_table
 fn parse_insert_table(p: &mut Parser) -> Res {
     // Oracle does not use AS for INSERT INTO alias
     let this = p.parse_table_parts(true, false, false)?;
@@ -447,11 +424,9 @@ fn parse_insert_table(p: &mut Parser) -> Res {
         let alias = p.ast.create(Kind::TableAlias, [("this", name.into())]);
         p.ast.set(table, "alias", alias);
     }
-    // Now parse the schema (column list) if present
     p.parse_schema(this)
 }
 
-// py: parsers/oracle.py::OracleParser.TYPE_LITERAL_PARSERS
 fn parse_type_literal(p: &mut Parser, dtype: DType, this: Option<NodeId>, data_type: NodeId) -> Res {
     let Some(literal) = this else {
         return p.parse_type_literal_base(dtype, this, data_type);
@@ -469,7 +444,6 @@ fn parse_type_literal(p: &mut Parser, dtype: DType, this: Option<NodeId>, data_t
     }
 }
 
-// py: parsers/oracle.py::OracleParser._match_recognize_binds_to_join
 fn match_recognize_binds_to_join(p: &mut Parser, join: NodeId) -> bool {
     !p.ast.get(join, "on").truthy()
         && !p.ast.get(join, "using").truthy()

@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/materialize.py`.
-
 use super::{Key, LambdaFn, ParseFn, ParserPort, Table};
 use crate::ast::Kind;
 use crate::parser::statement::SelectArgs;
@@ -18,7 +16,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.functions.parse_lambda_arg = parse_lambda_arg;
 }
 
-// py: parsers/materialize.py::MaterializeParser.NO_PAREN_FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     match (table, key) {
         (Table::NoParenFunction, Key::Str("MAP")) => Some(parse_map),
@@ -26,7 +23,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     }
 }
 
-// py: parsers/materialize.py::MaterializeParser.LAMBDAS
 fn lambda(token: TokenType) -> Option<LambdaFn> {
     match token {
         TokenType::FARROW => Some(|p, expressions| {
@@ -41,12 +37,10 @@ fn lambda(token: TokenType) -> Option<LambdaFn> {
     }
 }
 
-// py: parsers/materialize.py::MaterializeParser._parse_lambda_arg
 fn parse_lambda_arg(parser: &mut Parser) -> Res {
     parser.parse_field(false, None, false)
 }
 
-// py: parsers/materialize.py::MaterializeParser._parse_map
 fn parse_map(p: &mut Parser) -> Res {
     if p.match_(TokenType::L_PAREN) {
         let query = p.parse_select(SelectArgs::default())?;

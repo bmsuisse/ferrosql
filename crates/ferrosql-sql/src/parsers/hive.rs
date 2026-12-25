@@ -1,5 +1,3 @@
-//! Port of `sqlglot/parsers/hive.py`.
-
 use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::errors::SqlglotError;
@@ -33,9 +31,6 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.functions.build_cast = build_cast;
 }
 
-// py: parsers/hive.py::HiveParser.NO_PAREN_FUNCTION_PARSERS
-// py: parsers/hive.py::HiveParser.PROPERTY_PARSERS
-// py: parsers/hive.py::HiveParser.ALTER_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     let Key::Str(name) = key else {
         return None;
@@ -62,25 +57,21 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
-// py: parser.py::Parser._parse_distinct_arg_function
 pub(super) fn parse_distinct_arg_function(p: &mut Parser, kind: Kind, distinct_index: usize) -> Res {
     let args = p.parse_distinct_args(distinct_index)?;
     let args = args.into_iter().map(Value::Node).collect();
     Ok(Some(p.ast.from_arg_list(kind, args)))
 }
 
-/// `exp_class(this=seq_get(args, 0))`.
 pub(super) fn of_first(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     p.ast.create(kind, [("this", arg(args, 0))])
 }
 
-/// `exp_class(this=exp.TsOrDsToDate(this=seq_get(args, 0)))`.
 pub(super) fn of_date(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let date = of_first(p, Kind::TsOrDsToDate, args);
     p.ast.create(kind, [("this", date.into())])
 }
 
-/// `build_formatted_time(kind, default)`; `default=True` is `TIME_FORMAT` without its quotes.
 pub(super) fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind, default: bool) -> NodeId {
     let dialect: &Dialect = &p.dialect;
     let format = default.then(|| dialect.time_format.trim_matches('\''));
@@ -92,7 +83,6 @@ fn from_values(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
     p.ast.from_arg_list(kind, args)
 }
 
-// py: parsers/hive.py::HiveParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "COLLECT_LIST" => |p, args| {
@@ -204,7 +194,6 @@ pub(super) fn day_add(p: &mut Parser, this: Value, expression: Value) -> NodeId 
     )
 }
 
-// py: parsers/hive.py::build_with_ignore_nulls
 pub(super) fn with_ignore_nulls(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let this = of_first(p, kind, args);
     let ignore = args.get(1).is_some_and(|&flag| {
@@ -216,8 +205,6 @@ pub(super) fn with_ignore_nulls(p: &mut Parser, kind: Kind, args: &[NodeId]) -> 
     }
 }
 
-/// `Dialect.to_json_path`.
-// py: dialects/dialect.py::Dialect.to_json_path
 fn to_json_path(p: &mut Parser, path: Option<NodeId>) -> Option<NodeId> {
     let node = path?;
     if !p.ast.is(node, Kind::Literal) {
@@ -233,7 +220,6 @@ fn to_json_path(p: &mut Parser, path: Option<NodeId>) -> Option<NodeId> {
     }
 }
 
-// py: parsers/hive.py::_build_named_struct
 fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut expressions = Vec::new();
     for pair in args.as_chunks::<2>().0 {
@@ -248,7 +234,6 @@ fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         .create(Kind::Struct, [("expressions", expressions.into())]))
 }
 
-// py: parsers/hive.py::_build_date_add
 fn build_date_add(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let expression = args
         .get(1)
@@ -256,7 +241,6 @@ fn build_date_add(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(day_add(p, arg(&args, 0), expression.into()))
 }
 
-// py: parsers/hive.py::HiveParser.build_cast
 fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>) -> Res<NodeId> {
     if p.prev_upper() == "BD"
         && let Some(this) = args
@@ -266,7 +250,6 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
     {
         let text = p.ast.name(this).to_owned();
         let Some((mut digits, exponent)) = decimal_tuple(&text) else {
-            // Python's `decimal.InvalidOperation`.
             return Err(SqlglotError::Value(format!("invalid decimal literal: {text}")));
         };
         let (mut precision, mut scale) = (digits.len() as i64, -exponent);
@@ -313,9 +296,9 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
     p.build_cast_base(strict, args)
 }
 
-/// The digits and the exponent of `Decimal(text).as_tuple()` for a number literal.
+/// The digits and exponent of a number literal.
 fn decimal_tuple(text: &str) -> Option<(String, i64)> {
-    // `decimal.MAX_EMAX`; within it the precision and scale arithmetic cannot overflow.
+    // Within this exponent limit, precision and scale arithmetic cannot overflow.
     const MAX_EXPONENT: u64 = 999_999_999_999_999_999;
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (int, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
@@ -336,7 +319,6 @@ fn decimal_tuple(text: &str) -> Option<(String, i64)> {
     })
 }
 
-// py: parsers/hive.py::HiveParser._parse_transform
 fn parse_transform(p: &mut Parser) -> Res {
     if !p.peek(TokenType::L_PAREN) {
         p.retreat(p.index - 1);
@@ -374,7 +356,6 @@ fn parse_transform(p: &mut Parser) -> Res {
     .map(Some)
 }
 
-// py: parsers/hive.py::HiveParser._parse_types
 fn parse_types(
     p: &mut Parser,
     check_func: bool,
@@ -393,7 +374,6 @@ fn parse_types(
                 p.ast.set(node, "expressions", Value::None);
             }
         }
-        // sqlglot's `_type` of a `[...]` cast is its target itself, ours a copy to redo
         let casts: Vec<NodeId> = p.ast.find_all(this, &[Kind::Cast], true).collect();
         for cast in casts {
             if let Some(to) = p.ast.child(cast, "to")
@@ -407,7 +387,6 @@ fn parse_types(
     Ok(this)
 }
 
-// py: parsers/hive.py::HiveParser._parse_alter_table_change
 fn parse_alter_table_change(p: &mut Parser) -> Res {
     p.match_(TokenType::COLUMN);
     let this = p.parse_field(true, None, false)?;
@@ -443,7 +422,6 @@ fn parse_alter_table_change(p: &mut Parser) -> Res {
     .map(Some)
 }
 
-// py: parsers/hive.py::HiveParser._parse_alter_table_replace_columns
 fn parse_alter_table_replace_columns(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["COLUMNS"]) {
         return Ok(None);
@@ -460,7 +438,6 @@ fn parse_alter_table_replace_columns(p: &mut Parser) -> Res {
         .map(Some)
 }
 
-// py: parsers/hive.py::HiveParser._parse_using_property
 fn parse_using_property(p: &mut Parser) -> Res {
     if p.match_texts(&["JAR", "FILE", "ARCHIVE"]) {
         let kind = p.prev_upper();
@@ -473,7 +450,6 @@ fn parse_using_property(p: &mut Parser) -> Res {
         .map(Some)
 }
 
-// py: parsers/hive.py::HiveParser._parse_partition_and_order
 fn parse_partition_and_order(p: &mut Parser) -> Res<(Vec<NodeId>, Option<NodeId>)> {
     let partition = match p.match_(TokenType::DISTRIBUTE_BY) {
         true => p.parse_csv(|p| p.parse_assignment())?,
@@ -484,7 +460,6 @@ fn parse_partition_and_order(p: &mut Parser) -> Res<(Vec<NodeId>, Option<NodeId>
     Ok((partition, order))
 }
 
-// py: parsers/hive.py::HiveParser._parse_parameter
 fn parse_parameter(p: &mut Parser) -> Res {
     p.match_(TokenType::L_BRACE);
     let this = match p.parse_identifier()? {
@@ -506,7 +481,6 @@ fn parse_parameter(p: &mut Parser) -> Res {
     .map(Some)
 }
 
-// py: parsers/hive.py::HiveParser._to_prop_eq
 fn to_prop_eq(p: &mut Parser, expression: NodeId, index: usize) -> Res<NodeId> {
     if p.ast.is_star(expression) {
         return Ok(expression);
