@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img alt="ferrosql" src="assets/logo.svg" width="420">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/logo-dark.svg">
+    <img alt="ferrosql" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/logo.svg" width="420">
   </picture>
 </p>
 
@@ -9,42 +9,63 @@ ferrosql is a SQL parser and transpiler in Rust with Python bindings, ported fro
 [sqlglot](https://github.com/tobymao/sqlglot).
 
 > [!NOTE]
-> Early work: nothing is on PyPI or crates.io yet, and the API is not stable.
+> Early work: the API is not stable.
+
+## Goal
+
+1. **Parity with sqlglot.** Its test suite passes unchanged and the output matches. Deliberate
+   differences are bugs fixed here, and are documented.
+2. **Then more than sqlglot**, above all what Rust makes possible: speed, real parallelism and async,
+   streaming large scripts with bounded memory, and analysis that other programs can embed.
+
+New features are additive: they never change what the sqlglot-compatible API does.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), `git` and a recent Rust toolchain (tested with 1.100.1).
-Python 3.10 or later.
+Python 3.10 or later:
 
 ```sh
-uv venv
-uv pip install "git+https://github.com/bmsuisse/ferrosql"
+pip install ferrosql    # or: uv add ferrosql
 ```
+
+Rust:
+
+```sh
+cargo add ferrosql
+```
+
+There are wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64). Elsewhere
+pip builds from source, which needs a recent Rust toolchain (tested with 1.100.1).
 
 ## Python
 
 ```python
 import ferrosql
+from ferrosql import exp
+from ferrosql.optimizer import optimize
 
 print(ferrosql.transpile("SELECT TOP 5 name FROM users", read="tsql", write="postgres"))
 # ['SELECT name FROM users LIMIT 5']
 
 print(ferrosql.parse_one("SELECT IFNULL(a, 0) FROM t", read="mysql").sql("postgres"))
 # SELECT COALESCE(a, 0) FROM t
-```
 
-Save it as `example.py` and run `uv run --no-project example.py`.
+print(exp.select("a").from_("t").where("b > 1").sql())
+# SELECT a FROM t WHERE b > 1
+
+print(optimize("SELECT a FROM t", schema={"t": {"a": "int"}}).sql())
+# SELECT "t"."a" AS "a" FROM "t" AS "t"
+
+# many statements on all cores
+print(ferrosql.transpile_many(["SELECT 1", "SELECT 2"], write="duckdb"))
+# [['SELECT 1'], ['SELECT 2']]
+```
 
 ## Rust
 
-```toml
-[dependencies]
-ferrosql-core = { git = "https://github.com/bmsuisse/ferrosql" }
-```
-
 ```rust
-use ferrosql_core::errors::SqlglotError;
-use ferrosql_core::transpile;
+use ferrosql::errors::SqlglotError;
+use ferrosql::transpile;
 
 fn main() -> Result<(), SqlglotError> {
     let sql = transpile(
@@ -58,6 +79,8 @@ fn main() -> Result<(), SqlglotError> {
     Ok(())
 }
 ```
+
+The `tokio` feature adds a pool that runs the work on tokio's blocking threads.
 
 ## SQL templating
 
@@ -85,46 +108,87 @@ let (mut ast, root) = sql!(
 )?;
 ```
 
+## Coming from sqlglot
+
+ferrosql ports sqlglot v30.41.0, with the same names: for most code, change `sqlglot` in the imports
+to `ferrosql`. The package does not install a module called `sqlglot`.
+
+Known differences:
+
+- **Missing names.** Many names that sqlglot's modules hold for their own use are absent: the
+  `build_*` and `*_sql` functions of `dialects.dialect` and `parser`, helpers such as
+  `helper.ensure_list` or `helper.first`, constants and type variables.
+- `diff` is a callable module, `TokenType` a namespace rather than an enum, and every submodule of
+  `sqlglot.expressions` is the one flat `expressions` module. `sqlglot.typing` is not ported.
+- **Not ported code** raises `NotImplementedError`, also from overridden dialect methods. So do hex
+  and bit literals or data type parameters beyond 128 bits.
+- **Custom dialects** are passed as a class (`write=My`); the name (`write="my"`) is not found.
+- **A replaced `Tokenizer.tokenize`** is only called for Athena's inner tokenizers.
+- sqlglot's crashes are not copied: nesting is limited (parsing 1000 levels, generating 2000) and
+  ends in an error, and so does `set`, `append` or `replace` of a node into itself.
+- Where sqlglot's result depends on set order or on what was imported before (BigQuery changes a
+  shared coercion table), ferrosql gives one fixed result.
+
+The full list is in [docs/PORTING.md](https://github.com/bmsuisse/ferrosql/blob/main/docs/PORTING.md#known-differences-from-sqlglot).
+
+## Beyond sqlglot
+
+Additions that leave the sqlglot-compatible API unchanged. Each has a page in the
+[user guide](https://bmsuisse.github.io/ferrosql/).
+
+- **Lineage that does not give up:** every output column gets its sources or the reason why not.
+- **Check a query against a schema** before running it: all problems, with positions and suggestions.
+- **Query facts:** tables read and written, filters and joins.
+- **Redaction and fingerprints:** literals become `?`.
+- **Large scripts** statement by statement, in bounded memory.
+- **Output schema** of a query, and lineage joined across statements.
+
 ## Performance
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-dark.svg">
+  <img alt="On one core ferrosql is 2 to 10 times faster than sqlglot: optimize 9.7x, DuckDB to Databricks 6.3x, parse 5.4x, Databricks to DuckDB 4.9x, parse and visit every node 2x." src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed.svg" width="720">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-batch-dark.svg">
+  <img alt="With batches on 24 threads: transpile_many 52 to 65x, optimize_many 48x, parse_many 17x sqlglot on one core." src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-batch.svg" width="720">
+</picture>
+
+Asking the same question again costs about 0.3 microseconds with a cache, over 1,000 times faster.
+
+<details>
+<summary>Times and how they were measured</summary>
+
+One core, nothing cached, typical (median) milliseconds per statement:
+
+| Task | ferrosql | sqlglot (compiled) | sqlglot (pure Python) |
+|---|--:|--:|--:|
+| Parse | 0.028 | 0.133 | 0.499 |
+| Parse, then visit every node | 0.069 | 0.161 | 0.542 |
+| DuckDB to Databricks | 0.051 | 0.318 | 0.851 |
+| Databricks to DuckDB | 0.048 | 0.219 | 0.683 |
+| Optimize | 0.552 | 5.22 | 8.09 |
+
+- The queries are sqlglot's 22 TPC-H queries. The charts compare with the compiled
+  `sqlglot[c]` 30.41.0, its fastest build.
+- Machine: AMD Ryzen 9 7900X3D (24 threads), Python 3.13.
+- The wheels on PyPI are tuned with profile data (PGO). A build from source is slower.
+- Batches and caches are extras sqlglot does not have. Their figures are throughput, not the time
+  of a single query.
+- The awaitables (`atranspile`, ...) keep the event loop free but add about 80 microseconds per
+  call. For many small queries use a batch.
+
 ```sh
-uv run tools/bench.py ../sqlglot --pgo                # latency per statement
-uv run tools/bench.py ../sqlglot --pgo --throughput   # threads, batches, awaitables, cache
+uv run tools/bench.py ../sqlglot --pgo                # one statement at a time
+uv run tools/bench.py ../sqlglot --pgo --throughput   # threads, batches, cache
 ```
 
-Method: sqlglot's 22 TPC-H queries, against `sqlglot[c]==30.41.0` (compiled) and pure `sqlglot`, each
-in its own process. Percentiles are over 100 calls of each statement, garbage collector on. `--pgo`
-builds a profile-guided wheel trained on other SQL (`tools/pgo_train.py`); a plain build is slower.
-
-Measured 2026-12-25 at `fec14ed`, AMD Ryzen 9 7900X3D (24 threads), Python 3.13.17, load 3.5.
-One core, nothing cached, median ms per statement:
-
-| Task | ferrosql | sqlglot[c] | pure sqlglot | vs sqlglot[c], per pass |
-|---|--:|--:|--:|--:|
-| parse (duckdb) | 0.027 | 0.130 | 0.496 | 5.5x |
-| parse, then walk every node | 0.068 | 0.157 | 0.538 | 2.0x |
-| duckdb to databricks | 0.056 | 0.318 | 0.824 | 5.7x |
-| databricks to duckdb | 0.053 | 0.224 | 0.670 | 4.5x |
-| optimize (duckdb) | 0.539 | 5.06 | 7.91 | 9.7x |
-
-Multi-core and repeated queries, through APIs sqlglot does not have. These are throughput and
-cache-hit figures, not single-query latency; the ratio is against one core of `sqlglot[c]`.
-
-| Case | ferrosql | vs sqlglot[c] | Measured at, load |
-|---|--:|--:|---|
-| `parse_many`, 24 threads | 246,000 statements/s | 39x | `fec14ed`, 1 |
-| `transpile_many`, 24 threads | 156,000 statements/s | 40-55x | `ad52b28`, 7 |
-| `optimize_many`, 24 threads | 21,000 statements/s | 120x | `fec14ed`, 1 |
-| transpile, cache hit | 0.29 us | about 1,000x | `ad52b28`, 7 |
-| optimize, cache hit | 0.30 us | over 10,000x | `ad52b28`, 7 |
-
-The awaitables (`atranspile`, ...) keep the event loop free but cost about 80 us per call, more than
-`asyncio.to_thread` (30 us). For many small queries use a batch, or `atranspile_many`.
-A cache is fixed to one set of dialects, options and schema, and refuses custom dialects.
+</details>
 
 ## Status
 
-ferrosql ports sqlglot v30.41.0 (commit `e43ff35`, see [upstream.json](upstream.json)).
+ferrosql ports sqlglot v30.41.0 (commit `e43ff35`, see [upstream.json](https://github.com/bmsuisse/ferrosql/blob/main/upstream.json)).
 
 | Measure | Passing |
 |---|---|
@@ -139,10 +203,23 @@ The exceptions:
   order, which in sqlglot follows Python's set order. The other two set the global
   `sqlglot.pretty = True`, which `ferrosql-core` does not have.
 
-Some sqlglot code is not ported and raises `NotImplementedError`. A custom dialect has to be passed
-as a class (`write=My`), its name (`write="my"`) is not found.
+## Crates
 
-## Run the checks
+| Crate | Contents |
+|---|---|
+| `ferrosql` | the one to depend on: `ferrosql-core` under the product's name |
+| `ferrosql-core` | all of the below, with `transpile`, batches and the tokio pool |
+| `ferrosql-base` | errors, helpers, trie, time |
+| `ferrosql-tokenizer` | tokenizer |
+| `ferrosql-sql` | tree, dialects, parser, generator |
+| `ferrosql-optimizer` | the other optimizer rules |
+| `ferrosql-executor` | planner and executor |
+| `ferrosql-analysis` | lineage, diff, anonymize, serde |
+
+Not published: `ferrosql-python` (the bindings, on PyPI as `ferrosql`) and `ferrosql-conformance`
+(the scorer). See [docs/ARCHITECTURE.md](https://github.com/bmsuisse/ferrosql/blob/main/docs/ARCHITECTURE.md).
+
+## Development
 
 From a clone, with `rustfmt` and `clippy` installed:
 
@@ -172,9 +249,11 @@ uv run --no-project --python 3.13 python tools/run_sqlglot_tests.py \
 One case, `test_simplify:d105da43643c`, is only recorded on some machines. Elsewhere it is skipped
 and the total is one lower.
 
+Releases: [docs/RELEASING.md](https://github.com/bmsuisse/ferrosql/blob/main/docs/RELEASING.md).
+
 ## Credits and licence
 
 ferrosql ports [sqlglot](https://github.com/tobymao/sqlglot) by Toby Mao and its contributors (MIT):
-the design, the behaviour and the tests are theirs. Their licence text is in [NOTICE](NOTICE).
+the design, the behaviour and the tests are theirs. Their licence text is in [NOTICE](https://github.com/bmsuisse/ferrosql/blob/main/NOTICE).
 
-ferrosql is [MIT licensed](LICENSE).
+ferrosql is [MIT licensed](https://github.com/bmsuisse/ferrosql/blob/main/LICENSE).

@@ -1,0 +1,250 @@
+# Every push to main runs the tests, then publishes to PyPI and crates.io if the version has no
+# `vX.Y.Z` tag yet, and tags it. So a release is: bump the version and CHANGELOG.md, merge.
+# The file name and the `pypi` environment are what PyPI's trusted publisher is registered with.
+# See docs/RELEASING.md.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check everything, publish and tag nothing
+        type: boolean
+        default: false
+
+# Two quick merges must not both publish one version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RUST: 1.100.1
+  MATURIN: v1.17.0
+
+jobs:
+  test:
+    uses: ./.github/workflows/port.yml
+
+  plan:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # for the tags
+          fetch-depth: 0
+      - id: plan
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          read -r version crates < <(python3 -c '
+          import tomllib
+          load = lambda name: tomllib.load(open(name, "rb"))
+          cargo = load("Cargo.toml")["workspace"]
+          internal = {d["version"] for d in cargo["dependencies"].values()}
+          print(load("pyproject.toml")["project"]["version"], ",".join(internal | {cargo["package"]["version"]}))')
+          if [ -z "$version" ] || [ "$version" != "$crates" ]; then
+            echo "::error::pyproject.toml has $version, Cargo.toml has $crates"
+            exit 1
+          fi
+          release=false
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$DRY_RUN" != true ] &&
+            ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            release=true
+          fi
+          echo "version=$version release=$release" | tr ' ' '\n' | tee -a "$GITHUB_OUTPUT"
+
+  # Every runner is of the wheel's own platform, so each wheel is trained (PGO) and tested there.
+  # The sdist is not profile-guided: whoever installs it gets a plain release build.
+  wheels:
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    # maturin installs the PGO dependency group with `uv export`, which would add `dev` to it
+    env:
+      UV_NO_DEFAULT_GROUPS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The last one, the oldest supported, is `python`.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.14
+            3.10
+      # Linux builds in the manylinux container. The action adds llvm-tools, which PGO needs.
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ env.MATURIN }}
+          rust-toolchain: ${{ env.RUST }}
+          target: ${{ matrix.target }}
+          manylinux: auto
+          docker-options: -e UV_NO_DEFAULT_GROUPS=1
+          args: --release --locked --pgo --out dist -i ${{ runner.os == 'Linux' && 'python3.10' || 'python' }}
+      - name: Test the installed wheel
+        shell: bash
+        run: |
+          for version in 3.10 3.14; do
+            venv="$RUNNER_TEMP/venv-$version"
+            if [ "$RUNNER_OS" = Windows ]; then
+              py -$version -m venv "$venv"
+              python="$venv/Scripts/python"
+            else
+              "python$version" -m venv "$venv"
+              python="$venv/bin/python"
+            fi
+            "$python" -m pip install --no-index dist/*.whl
+            "$python" -I tests/packaging/installed.py
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ env.MATURIN }}
+          command: sdist
+          args: --out dist
+      - name: Build, install and test it
+        run: |
+          rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.tar.gz
+          "$RUNNER_TEMP/venv/bin/python" -I tests/packaging/installed.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  check:
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Five wheels, one sdist, metadata PyPI accepts
+        run: |
+          ls -l dist
+          test "$(ls dist/*.whl | wc -l)" = 5
+          test "$(ls dist/*.tar.gz | wc -l)" = 1
+          pipx run twine==7.0.0 check --strict dist/*
+
+  publish:
+    needs: [plan, check]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/ferrosql/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # a re-run after a partial upload
+          skip-existing: true
+
+  # Waits for `check` too: nothing goes out anywhere unless everything built.
+  publish-crate:
+    needs: [plan, check]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - name: Crates not yet on crates.io, in dependency order
+        id: missing
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          missing=()
+          for name in base tokenizer sql optimizer executor analysis core ""; do
+            crate="ferrosql${name:+-$name}"
+            status=$(curl -s -o /dev/null -w '%{http_code}' -A ferrosql-release "https://crates.io/api/v1/crates/$crate/$VERSION")
+            case "$status" in
+              200) echo "$crate $VERSION is already published" ;;
+              404) missing+=("$crate") ;;
+              *) echo "::error::crates.io answered $status for $crate"; exit 1 ;;
+            esac
+          done
+          echo "crates=${missing[*]}" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.missing.outputs.crates != ''
+        id: auth
+      - name: Publish
+        if: steps.missing.outputs.crates != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CRATES: ${{ steps.missing.outputs.crates }}
+        run: for crate in $CRATES; do cargo publish --locked -p "$crate"; done
+
+  github-release:
+    needs: [plan, publish, publish-crate]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag and release, with the CHANGELOG.md section as notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '/^## / { if (found) exit; if ($2 == v) { found = 1; next } } found' \
+            CHANGELOG.md > notes.md
+          grep -q . notes.md || echo "ferrosql $VERSION" > notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "ferrosql v$VERSION" --notes-file notes.md

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="156" viewBox="0 0 720 156" role="img" aria-label="Batches on 24 threads, compared with sqlglot on one" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="14">
+<text x="0" y="20" font-size="16" font-weight="600" fill="#0b0b0b">Batches on 24 threads, compared with sqlglot on one</text>
+<text x="240" y="63" text-anchor="end" fill="#0b0b0b">Translate many</text>
+<path d="M250 48h396.0q4 0 4 4v14q0 4 -4 4h-396.0z" fill="#2a78d6"/>
+<text x="658.0" y="64" font-weight="600" fill="#0b0b0b">52–65×</text>
+<text x="240" y="97" text-anchor="end" fill="#0b0b0b">Optimize many</text>
+<path d="M250 82h327.0q4 0 4 4v14q0 4 -4 4h-327.0z" fill="#2a78d6"/>
+<text x="589.0" y="98" font-weight="600" fill="#0b0b0b">48×</text>
+<text x="240" y="131" text-anchor="end" fill="#0b0b0b">Parse many</text>
+<path d="M250 116h113.2q4 0 4 4v14q0 4 -4 4h-113.2z" fill="#2a78d6"/>
+<text x="375.2" y="132" font-weight="600" fill="#0b0b0b">17×</text>
+<path d="M250 40V148" stroke="#c3c2b7"/></svg>

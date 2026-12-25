@@ -1,9 +1,9 @@
 name: port
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  # pushes to main: workflow.yml runs this as the gate of a release
+  workflow_call:
 
 permissions:
   contents: read
@@ -36,6 +36,13 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --workspace
         if: ${{ !cancelled() }}
+      # so that a packaging problem fails the pull request, not the release
+      - run: cargo publish --workspace --dry-run --locked
+        if: ${{ !cancelled() }}
+      - name: Tests of the checkers
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pytest tests/test_gates.py tests/test_corpus.py
       # Both clone sqlglot at the commit in upstream.json.
       - name: Record the cases
         if: ${{ !cancelled() }}
@@ -45,7 +52,7 @@ jobs:
       - name: No ratchet id or case lost since the base
         if: ${{ !cancelled() }}
         env:
-          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: python tools/upstream.py check --base "$BASE"
       - name: Recorded-case ratchet
         if: ${{ !cancelled() }}
@@ -62,6 +69,10 @@ jobs:
           commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
           SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0 \
             target/venv-3.13/bin/python -m pytest --ignore=tests/test_conformance.py --ignore=tests/packaging
+      # t-strings need 3.14, so the steps above skip those tests.
+      - name: t-string templating on Python 3.14
+        if: ${{ !cancelled() }}
+        run: uv run --isolated --python 3.14 pytest tests/python/test_tstring.py tests/test_examples.py
       - name: Installed wheel and sdist
         if: ${{ !cancelled() }}
         run: python -m pytest tests/packaging

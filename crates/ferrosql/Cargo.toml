@@ -1,12 +1,17 @@
 [package]
 name = "ferrosql"
-version = "0.0.1"
-edition = "2024"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "SQL parser and transpiler, a port of sqlglot"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+include = ["src/**/*", "LICENSE", "NOTICE"]
 
 [dependencies]
-ferrosql-core = { path = "../ferrosql-core" }
+ferrosql-core = { workspace = true }
 
 [features]
 tokio = ["ferrosql-core/tokio"]

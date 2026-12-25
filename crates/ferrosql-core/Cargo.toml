@@ -1,17 +1,22 @@
 [package]
 name = "ferrosql-core"
-version = "0.0.1"
-edition = "2024"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "sqlglot ported to Rust: the ferrosql-* crates under one name"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+include = ["src/**/*", "LICENSE", "NOTICE", "examples/**/*"]
 
 [dependencies]
-ferrosql-base = { version = "0.0.1", path = "../ferrosql-base" }
-ferrosql-tokenizer = { version = "0.0.1", path = "../ferrosql-tokenizer" }
-ferrosql-sql = { version = "0.0.1", path = "../ferrosql-sql" }
-ferrosql-optimizer = { version = "0.0.1", path = "../ferrosql-optimizer" }
-ferrosql-executor = { version = "0.0.1", path = "../ferrosql-executor" }
-ferrosql-analysis = { version = "0.0.1", path = "../ferrosql-analysis" }
+ferrosql-base = { workspace = true }
+ferrosql-tokenizer = { workspace = true }
+ferrosql-sql = { workspace = true }
+ferrosql-optimizer = { workspace = true }
+ferrosql-executor = { workspace = true }
+ferrosql-analysis = { workspace = true }
 tokio = { version = "1", features = ["rt", "sync"], optional = true }
 
 [features]

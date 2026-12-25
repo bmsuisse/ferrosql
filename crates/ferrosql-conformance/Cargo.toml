@@ -1,11 +1,12 @@
 [package]
 name = "ferrosql-conformance"
-version = "0.0.1"
-edition = "2024"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "Scores ferrosql against cases recorded from sqlglot's test suite"
+publish = false
 
 [dependencies]
-ferrosql-core = { version = "0.0.1", path = "../ferrosql-core" }
+ferrosql-core = { workspace = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
