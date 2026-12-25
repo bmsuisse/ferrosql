@@ -181,10 +181,20 @@ impl Generator {
 
     // py: generator.py::Generator.generate
     pub fn generate(&mut self, root: NodeId) -> Sql {
+        self.generate_as(root, true)
+    }
+
+    /// `generate(copy=False)`: preprocessing rewrites the tree at `root` itself.
+    pub fn generate_in_place(&mut self, root: NodeId) -> Sql {
+        self.generate_as(root, false)
+    }
+
+    fn generate_as(&mut self, root: NodeId, copy: bool) -> Sql {
         self.reach("generate");
         if self.class == GeneratorClass::Athena {
             return crate::generators::athena::generate(self, root);
         }
+        let root = self.ast.maybe_copy(root, copy);
         let sql = self.generate_unchecked(root);
         self.unported.finish("Generator", sql)
     }
@@ -195,8 +205,7 @@ impl Generator {
     }
 
     fn generate_unchecked(&mut self, root: NodeId) -> Sql {
-        let copy = self.ast.copy(root);
-        let expression = self.preprocess(copy)?;
+        let expression = self.preprocess(root)?;
         self.unsupported_messages.clear();
         let sql = self.sql(expression)?;
         let mut sql = if self.ast.is(expression, Kind::Command) {
