@@ -199,38 +199,46 @@ def compare(old, new):
     return changes
 
 
-def port_index():
-    """Where each Python definition is ported, read from the `// py:` comments."""
-    symbols, files = defaultdict(list), defaultdict(set)
-    comment = re.compile(r"//[/!]?\s*py:\s*(?:sqlglot/)?([\w/]+\.py)(?:(?:::|\s+)([\w.:]+))?")
-    dotted = re.compile(r"//[/!]?\s*py:\s*sqlglot\.(\w+)::(\w+)")
-    header = re.compile(r"`sqlglot/([\w/]+\.py)`|Port of sqlglot/([\w/]+\.py)")
-    for path in sorted(ROOT.glob("crates/*/**/*.rs")):
-        rust = str(path.relative_to(ROOT))
+# A `py:` comment: `//`, `///` or `//!` in Rust, `#` in Python.
+PY_COMMENT = r"(?://[/!]?|#)\s*py:\s*"
+
+
+def port_lines():
+    """(file, number, line) of every source that may carry `py:` comments."""
+    for path in sorted(p for d in ("crates", "python") for p in ROOT.glob(f"{d}/**/*.[rp][sy]")):
         for number, line in enumerate(path.read_text().splitlines(), 1):
-            match = comment.search(line)
-            if match:
-                source, symbol = match.group(1), (match.group(2) or "").replace("::", ".")
-            elif match := dotted.search(line):
-                source, symbol = match.group(1) + ".py", match.group(2)
-            elif line.startswith("//!") and (match := header.search(line)):
-                source, symbol = match.group(1) or match.group(2), ""
-            else:
-                continue
-            files[source].add(rust)
-            if symbol:
-                symbols[source, symbol.strip(".")].append(f"{rust}:{number}")
+            yield str(path.relative_to(ROOT)), number, line
+
+
+def port_index():
+    """Where each Python definition is ported, read from the `py:` comments."""
+    symbols, files = defaultdict(list), defaultdict(set)
+    comment = re.compile(PY_COMMENT + r"(?:sqlglot/)?([\w/]+\.py)(?:(?:::|\s+)([\w.:]+))?")
+    dotted = re.compile(PY_COMMENT + r"sqlglot\.(\w+)::(\w+)")
+    header = re.compile(r"`sqlglot/([\w/]+\.py)`|Port of sqlglot/([\w/]+\.py)")
+    for file, number, line in port_lines():
+        match = comment.search(line)
+        if match:
+            source, symbol = match.group(1), (match.group(2) or "").replace("::", ".")
+        elif match := dotted.search(line):
+            source, symbol = match.group(1) + ".py", match.group(2)
+        elif line.startswith("//!") and (match := header.search(line)):
+            source, symbol = match.group(1) or match.group(2), ""
+        else:
+            continue
+        files[source].add(file)
+        if symbol:
+            symbols[source, symbol.strip(".")].append(f"{file}:{number}")
     return symbols, files
 
 
 def lost_refs():
     """`py:` comments that name sqlglot code in a form `port_index` cannot read."""
-    loose = re.compile(r"//[/!]?\s*py:\s*`?(?:sqlglot\b|\S+\.py\b)")
-    read = re.compile(r"//[/!]?\s*py:\s*(?:(?:sqlglot/)?[\w/]+\.py|sqlglot\.\w+::\w)")
+    loose = re.compile(PY_COMMENT + r"`?(?:sqlglot\b|\S+\.py\b)")
+    read = re.compile(PY_COMMENT + r"(?:(?:sqlglot/)?[\w/]+\.py|sqlglot\.\w+::\w)")
     return [
-        f"{path.relative_to(ROOT)}:{number}"
-        for path in sorted(ROOT.glob("crates/*/**/*.rs"))
-        for number, line in enumerate(path.read_text().splitlines(), 1)
+        f"{file}:{number}"
+        for file, number, line in port_lines()
         if loose.search(line) and not read.search(line)
     ]
 

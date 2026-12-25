@@ -424,31 +424,61 @@ class Tracer:
             return self.norm_dialect(value)
         raise Unrecordable(type(value).__name__)
 
-    def run(self, call, *, op, input_val, read=None, write=None, opts, expect):
-        """Calls `call`, records `expect(result)` or the error, and returns the result."""
+    def deeper(self, call, /, *args, **kwargs):
+        """Runs `call` one level down, where the recorded entry points record nothing."""
+        self.state.depth += 1
+        try:
+            return call(*args, **kwargs)
+        finally:
+            self.state.depth -= 1
+
+    def run(
+        self,
+        call,
+        *,
+        op,
+        input_val,
+        read=None,
+        write=None,
+        opts,
+        expect,
+        failed=error_dict,
+        extra=None,
+    ):
+        """Calls `call`, records `expect(result)` or `failed(error)`, and returns the result.
+
+        Nothing is recorded for a result if `expect` returns None.
+        """
         self.sub += 1
         try:
             try:
                 with capture_logs() as logs:
                     result = call()
             except RECORDED_ERRORS as exc:
-                self._save(op, input_val, read, write, opts, error_dict(exc), logs)
+                self._save(op, input_val, read, write, opts, failed(exc), logs, extra)
                 raise
-            self._save(op, input_val, read, write, opts, expect(result), logs)
+            if (expected := expect(result)) is not None:
+                self._save(op, input_val, read, write, opts, expected, logs, extra)
             return result
         finally:
             self.sub -= 1
 
-    def _save(self, op, input_val, read, write, opts, expect, logs) -> None:
+    def _save(self, op, input_val, read, write, opts, expect, logs, extra) -> None:
         if not (common.is_plain(input_val) and common.is_plain(opts)):
             return self._uncover()
+        # `expect` may carry the logs of what it ran itself, which come after the call's.
+        if logs:
+            expect = {**expect, "logs": logs + expect.get("logs", [])}
+        if "warning" in expect:  # cases.jsonl has it after the logs
+            expect["warning"] = expect.pop("warning")
         self.record(
             op=op,
             input_val=input_val,
             read=read,
             write=write,
             opts=opts,
-            expect={**expect, "logs": logs} if logs else expect,
+            expect=expect,
+            extra=extra,
         )
 
     def _patch_generate(self) -> None:

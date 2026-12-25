@@ -64,7 +64,7 @@ It also writes the TPC-H and TPC-DS cases (`executor_tpc.jsonl`), too large to c
 
 ## Moving the pin
 
-`bump` requires cases recorded from the new commit, up-to-date generated files, `// py:` comments
+`bump` requires cases recorded from the new commit, up-to-date generated files, `py:` comments
 that name files and definitions the new commit has, and passing
 `fmt`, `clippy`, `test` and ratchet. An id leaves `passing.txt` only if the new cases no longer
 contain it. If upstream kept a passing check and only changed its expected result, the new case
@@ -106,7 +106,7 @@ once it is on the default branch of a repository with Actions and issues enabled
 
 - The summary compares Python syntax trees. Comments and docstrings are ignored, a rename shows as
   removed plus new, and a change in one definition that alters another is not traced.
-- The Rust mapping is only as good as the `// py:` comments. The stale check does not resolve
+- The mapping is only as good as the `py:` comments. The stale check does not resolve
   scopes, and a deleted comment goes unnoticed.
 - `record.py` patches sqlglot internals, so a release can require changes to the recorder.
 - Cases cover what sqlglot's tests assert. Parity beyond that still needs the comparisons in AGENTS.md.
