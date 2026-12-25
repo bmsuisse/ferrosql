@@ -207,6 +207,8 @@ def compare(item):
             break
         got = worker(case)
         kind = differential.category(expected, got)
+        if kind and differential.tolerated(library, case, expected, got):
+            kind = None
         if kind:
             a, b = json.dumps(expected[1:]), json.dumps(got[1:])
             first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))

@@ -181,6 +181,51 @@ def private_cases(directory, dialects, tokenizers):
                     yield source, ["transpile", sql, dialect, other, False]
 
 
+# Deliberate differences, docs/fixes.md. Each entry says which cases its issue changes and maps
+# both outputs to one form, so anything else that differs still shows.
+
+PRESTO = ("presto", "trino", "athena", "dune")
+
+
+def unparenthesized(sql):
+    return sql.replace("(", "").replace(")", "")
+
+
+def percentiles(sql):
+    plain = r"(?:[^()]|\([^()]*\))*"
+    theirs = rf"PERCENTILE_(?:CONT|DISC)\({plain}\)(?: WITHIN GROUP \(ORDER BY {plain}\))?"
+    ours = rf"quantileExact(?:Inclusive|Weighted)\({plain}\)\({plain}\)"
+    return re.sub(f"{theirs}|{ours}", "PERCENTILE", sql)
+
+
+# issue: (SQL it concerns, does it concern this dialect pair and operation, normal form)
+FIXES = {
+    9691: (r"\bDROP\s+(FUNCTION|PROCEDURE)\b", lambda op, r, w: op != "tree", lambda s, _: s.replace(" ()", "")),
+    9698: (r"PERCENTILE_|QUANTILE", lambda op, r, w: op != "tree" and w == "clickhouse", lambda s, _: percentiles(s)),
+    9708: (r"BIT_?(AND|OR|XOR|NOT|SHIFT|WISE)|SHIFT(LEFT|RIGHT)", lambda op, r, w: op != "tree", lambda s, _: unparenthesized(s)),
+    9709: (r"REGEXP_REPLACE", lambda op, r, w: op != "tree", lambda s, _: re.sub(r"[\\$]", "", s)),
+}
+# 9700 changes the tree, so sqlglot is asked what it makes of the same SQL with DAY_OF_WEEK.
+DOW = re.compile(r"(?i)\bEXTRACT\s*\(\s*(?:DOW|DAY_OF_WEEK)\s+FROM\s+([\w.]+)\s*\)")
+
+
+def tolerated(library, case, expected, got):
+    """Whether the whole difference is a fix this case calls for."""
+    operation, sql, read, write, pretty = case
+    if expected[0] != "ok" or got[0] != "ok":
+        return False
+    if read in PRESTO and DOW.search(sql):
+        rewritten = outcome(library, [operation, DOW.sub(r"DAY_OF_WEEK(\1)", sql), read, write, pretty])
+        if rewritten == got:
+            return True
+        expected = rewritten
+    texts = [value if isinstance(value, list) else [value] for value in (expected[1], got[1])]
+    for concerns, applies, normal in FIXES.values():
+        if re.search(concerns, sql, re.I) and applies(operation, read, write):
+            texts = [[normal(text, sql) for text in side] for side in texts]
+    return texts[0] == texts[1]
+
+
 # Outcomes. Both libraries are asked through the same function.
 
 
@@ -303,7 +348,10 @@ def compare(args):
 
     def difference(case):
         expected, got = outcome(sqlglot, case), worker(case)
-        return category(expected, got), expected, got
+        kind = category(expected, got)
+        if kind and tolerated(sqlglot, case, expected, got):
+            kind = None
+        return kind, expected, got
 
     groups, counts, findings = collections.Counter(), collections.defaultdict(collections.Counter), []
     for source, case in work:
