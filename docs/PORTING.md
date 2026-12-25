@@ -157,3 +157,6 @@ in trees.
   Python's rule leaves them.
 - A replaced `Tokenizer.tokenize` is called only for Athena's inner tokenizers. Parsing any other
   dialect tokenizes in the core without it, and `Athena().tokenize` skips Athena's routing.
+- The Python objects of one tree are freed together, by the garbage collector, and never split
+  again: a popped or replaced node, and a tree one of whose nodes was moved into another, lives as
+  long as the other tree. sqlglot frees it once nothing refers to it.

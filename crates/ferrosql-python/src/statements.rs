@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use super::{
-    Built, Ident, Object, Options, build, convert_value, expr_error, handle, parse, resolve,
+    Built, Ident, Object, Options, build, convert_value, expr_error, handle, link, parse, resolve,
     to_column, to_table,
 };
 use super::{Node, wrap};
@@ -603,13 +603,15 @@ fn rewritten<'py>(
     others: &[Bound<'py, Node>],
     fun: impl FnOnce(&mut Ast, NodeId, &[NodeId]) -> Result<Value, ExprError>,
 ) -> Built<'py> {
-    let others: PyResult<Vec<Handle>> = others.iter().map(handle).collect();
-    let found = handle(node)?.with(&others?, |tree, id, ids| {
+    let handles: PyResult<Vec<Handle>> = others.iter().map(handle).collect();
+    let found = handle(node)?.with(&handles?, |tree, id, ids| {
         let found = fun(tree.ast, id, ids)?;
         let found = found.as_node().ok_or(ExprError::NoAttribute("this"))?;
         Ok(tree.handle(found))
     });
-    wrap(node.py(), &found.map_err(expr_error)?)
+    let found = wrap(node.py(), &found.map_err(expr_error)?)?;
+    std::iter::once(node).chain(others).try_for_each(link)?;
+    Ok(found)
 }
 
 /// Replace placeholders in an expression.
