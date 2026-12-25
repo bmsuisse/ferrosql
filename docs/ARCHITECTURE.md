@@ -22,3 +22,15 @@ Every round: fmt, clippy -D warnings, cargo test --workspace, recorded-case ratc
 pytest, benchmark (investigate reproducible regressions above 3%).
 
 
+
+## Speed stretch goals (over compiled sqlglot, `sqlglot[c]`)
+
+| Measure | At start | Goal |
+|---|---|---|
+| Parse | 2.3x | 20x |
+| Transpile | 2.5-3x | 30x |
+| Optimize | 5x | 50x |
+| Repeated query (opt-in cache) | - | 1000x |
+| Batch throughput, all cores vs one sqlglot core | - | 200x |
+
+Targets, not results. Report first-time, repeat and multi-core numbers separately.
