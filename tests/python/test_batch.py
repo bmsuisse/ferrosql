@@ -51,6 +51,11 @@ class Logs(logging.Handler):
 def observed(run):
     """What `run()` returns or raises, and what it logs."""
     logger, handler = logging.getLogger("sqlglot"), Logs()
+    # other test modules leave the logger quietened or disabled
+    saved = logger.level, logger.disabled, logging.root.manager.disable
+    logger.setLevel(logging.DEBUG)
+    logger.disabled = False
+    logging.disable(logging.NOTSET)
     logger.addHandler(handler)
     try:
         return plain(run()), handler.found
@@ -58,6 +63,9 @@ def observed(run):
         return plain(error), handler.found
     finally:
         logger.removeHandler(handler)
+        logger.setLevel(saved[0])
+        logger.disabled = saved[1]
+        logging.disable(saved[2])
 
 
 def plain(value):
