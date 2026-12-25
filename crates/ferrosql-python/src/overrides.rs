@@ -16,6 +16,7 @@ use ferrosql_core::tokens::Token;
 use pyo3::exceptions::{
     PyAttributeError, PyRecursionError, PyRuntimeError, PyTypeError, PyValueError,
 };
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
 
@@ -58,7 +59,7 @@ pub fn attach(dialect: &mut Dialect, object: Option<&Bound<'_, PyAny>>) -> PyRes
         if let Ok(target) = &target {
             set_flags(dialect, target)?;
         }
-        let found = target.and_then(|target| target.getattr("_overrides"));
+        let found = target.and_then(|target| target.getattr(intern!(py, "_overrides")));
         match found {
             Ok(found) => install(dialect, &found.call0()?),
             Err(_) => Ok(()),
@@ -68,8 +69,9 @@ pub fn attach(dialect: &mut Dialect, object: Option<&Bound<'_, PyAny>>) -> PyRes
 
 /// Class and instance overrides of the flags the core reads from the dialect.
 fn set_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
-    let dialects = target.py().import("ferrosql.dialects")?;
-    let found = dialects.getattr("_flags")?.call1((target,))?;
+    let py = target.py();
+    let dialects = py.import(intern!(py, "ferrosql.dialects"))?;
+    let found = dialects.getattr(intern!(py, "_flags"))?.call1((target,))?;
     for (name, value) in found.cast::<PyDict>()? {
         match name.extract::<&str>()? {
             "DATE_PART_MAPPING" => {
@@ -94,8 +96,8 @@ fn set_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
 
 /// The class that `ferrosql.dialects` holds for a dialect name.
 fn registered<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    let dialects = py.import("ferrosql.dialects")?;
-    dialects.getattr("Dialect")?.get_item(name)
+    let dialects = py.import(intern!(py, "ferrosql.dialects"))?;
+    dialects.getattr(intern!(py, "Dialect"))?.get_item(name)
 }
 
 /// `functions`, `generator`, `transforms`, `methods` and `tokenizer`, as `_overrides` returns them.

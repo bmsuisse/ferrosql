@@ -2,6 +2,11 @@
 resolver = "3"
 members = ["crates/*"]
 
+# What ships. `panic` stays "unwind": PyO3 turns a panic into a Python exception by unwinding.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # The scorer reads and hashes 48k recorded cases: unoptimised, that alone takes ten seconds.
 [profile.dev.package.sha2]
 opt-level = 3

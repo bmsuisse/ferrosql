@@ -21,6 +21,8 @@ classifiers = [
 
 [tool.maturin]
 manifest-path = "crates/ferrosql-python/Cargo.toml"
+# Used by `maturin build --release --pgo`, which needs rustup's llvm-tools
+pgo-command = "python tools/pgo_train.py"
 
 [dependency-groups]
 # What sqlglot's tests import; tools/build.py installs the same list into its own venvs.

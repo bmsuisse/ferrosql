@@ -813,6 +813,10 @@ RULES = (
 )
 
 
+# Reading a signature costs as much as a small rule
+_PARAMETERS = {rule: inspect.getfullargspec(rule).args for rule in RULES}
+
+
 def optimize(
     expression,
     schema=None,
@@ -839,7 +843,7 @@ def optimize(
     else:
         optimized = expression.copy() if copy else expression
     for rule in rules:
-        parameters = inspect.getfullargspec(rule).args
+        parameters = _PARAMETERS[rule] if rule in RULES else inspect.getfullargspec(rule).args
         optimized = rule(
             optimized, **{p: possible_kwargs[p] for p in parameters if p in possible_kwargs}
         )
