@@ -2,15 +2,15 @@
 //! and the base `bytestring_sql` for text byte strings are not ported.
 
 use super::GeneratorPort;
+use super::hive;
 use crate::optimizer::annotate_types::inferred_type;
 use crate::optimizer::normalize_identifiers::normalize_identifier;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::dialects::{Dialect, Entry};
 use crate::errors::SqlglotError;
-use crate::expressions::{Convert, Name, PyScalar};
+use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
-use crate::not_ported;
 use crate::parser::ParserOptions;
 use crate::transforms::{self, preprocess};
 
@@ -277,10 +277,7 @@ fn date_add(g: &mut Generator, id: NodeId, operator: Kind) -> Sql {
     let interval = if g.ast.is(e, Kind::Interval) {
         e
     } else if g.ast.is_number(e) || g.ast.is_string(e) {
-        let text = match g.ast.to_py(e)? {
-            PyScalar::Int(text) | PyScalar::Decimal(text) | PyScalar::Str(text) => text,
-            _ => return Err(not_ported("generators/postgres.py::_date_add_sql (to_py)")),
-        };
+        let text = hive::py_text(&g.ast, e)?;
         interval_of(&mut g.ast, &text, unit)
     } else {
         let one = g.ast.number("1");
@@ -1227,4 +1224,16 @@ fn arraycontains(g: &mut Generator, id: NodeId) -> Sql {
     let case = g.ast.when(case, is_null, null, false);
     let case = g.ast.else_(case, coalesce, false);
     g.sql(case)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_column_definitions_are_rewritten() {
+        let mut ast = crate::ast::Ast::new();
+        let node = ast.number("1");
+        assert_eq!(serial_to_generated(&mut ast, node), Ok(node));
+    }
 }

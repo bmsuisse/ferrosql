@@ -1,6 +1,7 @@
 //! Port of `sqlglot/generators/teradata.py`.
 
 use super::GeneratorPort;
+use super::hive;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::dialects::helpers::{self, StrPosition};
@@ -192,7 +193,7 @@ fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(percent) = g.ast.child(id, "percent")
         && g.ast.is_number(percent)
     {
-        let Some(fraction) = hundredth(g.ast.name(percent)) else {
+        let Some(fraction) = hundredth(&hive::py_text(&g.ast, percent)?) else {
             return Err(crate::not_ported(
                 "generators/teradata.py::TeradataGenerator.tablesample_sql (to_py)",
             ));
@@ -212,7 +213,12 @@ fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
 
 /// `format(Decimal(text).scaleb(-2).normalize(), "f")`.
 fn hundredth(text: &str) -> Option<String> {
-    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let unsigned = text.trim_start_matches('-');
+    let sign = &text[..text.len() - unsigned.len()];
+    if unsigned == "Infinity" {
+        return Some(text.to_owned());
+    }
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
         return None;
@@ -230,13 +236,13 @@ fn hundredth(text: &str) -> Option<String> {
         head => head,
     };
     // Only a fraction below 1 is normalized
-    let tail = match head {
-        "0" => tail.trim_end_matches('0'),
-        _ => tail,
+    let tail = match head == "0" || !sign.is_empty() {
+        true => tail.trim_end_matches('0'),
+        false => tail,
     };
     Some(match tail {
-        "" => head.to_owned(),
-        tail => format!("{head}.{tail}"),
+        "" => format!("{sign}{head}"),
+        tail => format!("{sign}{head}.{tail}"),
     })
 }
 
@@ -344,4 +350,16 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
         .ast
         .create(Kind::Interval, [("this", this), ("unit", day.into())]);
     Ok(format!("({multiplier} * {})", g.interval_sql(days)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // sqlglot crashes on a NaN; an exponent beyond the port's limit is refused
+    #[test]
+    fn a_percent_without_a_fraction_is_refused() {
+        assert_eq!(hundredth("NaN"), None);
+        assert_eq!(hundredth("1e1001"), None);
+    }
 }

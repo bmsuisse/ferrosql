@@ -1012,7 +1012,8 @@ pub fn timestrtotime_sql(g: &mut Generator, id: NodeId, include_precision: bool)
         false => DType::TIMESTAMP,
     };
     let data_type = g.ast.data_type(dtype);
-    let this = required(&g.ast, id, "this")?;
+    // `exp.cast(None, ...)`
+    let this = crate::generators::operand(g.ast.child(id, "this"))?;
     if include_precision && g.ast.is(this, Kind::Literal) {
         let precision = subsecond_precision(g.ast.name(this));
         if precision > 0 {
