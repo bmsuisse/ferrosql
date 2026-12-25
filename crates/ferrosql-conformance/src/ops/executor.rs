@@ -66,6 +66,7 @@ fn error_names(error: &ExecuteError) -> (&'static str, &'static str) {
             },
             "",
         ),
+        _ => ("ExecuteError", ""),
     }
 }
 

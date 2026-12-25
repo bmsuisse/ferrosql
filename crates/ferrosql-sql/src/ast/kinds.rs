@@ -33,6 +33,7 @@ pub struct KindInfo {
 /// One variant per sqlglot expression class, abstract traits included, sorted by name.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum Kind {
     AIAgg,
     AIClassify,
@@ -2895,6 +2896,7 @@ pub static NON_PRINTABLE: &[(u32, u32)] = &[(0x0, 0x1f), (0x7f, 0xa0), (0xad, 0x
 /// Python names (`TIMESTAMP_S` is `TIMESTAMPS`), which rustc's naming lint rejects.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum DType {
     ARRAY,
     AGGREGATEFUNCTION,

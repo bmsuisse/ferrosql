@@ -95,6 +95,7 @@ fn is_system(catalog: Option<&str>, db: Option<&str>, name: &str) -> bool {
 
 /// What a [`Diagnostic`] is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DiagnosticKind {
     SyntaxError,
     /// A table the schema does not know, or a qualifier which names nothing in scope.

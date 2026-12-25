@@ -68,6 +68,7 @@ impl fmt::Display for SourceColumn {
 
 /// Why a source of an output column is not known.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Unresolved {
     /// Several sources could own the column.
     Ambiguous {

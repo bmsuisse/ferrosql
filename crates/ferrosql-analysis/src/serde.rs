@@ -43,6 +43,7 @@ pub enum Content {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SerdeError {
     UnknownClass(String),
     UnknownDType(String),

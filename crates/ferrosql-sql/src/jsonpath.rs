@@ -13,6 +13,7 @@ use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum JsonPathError {
     Parse(ParseError),
     Token(TokenError),

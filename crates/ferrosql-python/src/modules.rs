@@ -234,6 +234,7 @@ fn _jsonpath<'py>(
             JsonPathError::Token(_) => TokenError::new_err(message),
             JsonPathError::UnknownDialect(_) => PyValueError::new_err(message),
             JsonPathError::Index => PyIndexError::new_err(message),
+            _ => PyValueError::new_err(message),
         }
     })?;
     wrap(py, &Handle::new(ast, root))
@@ -285,6 +286,7 @@ fn _diff<'py>(
     let edits = edits.map_err(|error| match error {
         DiffError::Sql(error) => to_py(py, &error),
         DiffError::UnknownNode => PyKeyError::new_err(error.to_string()),
+        other => PyValueError::new_err(other.to_string()),
     })?;
     edits
         .into_iter()

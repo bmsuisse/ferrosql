@@ -108,6 +108,7 @@ impl fmt::Display for TableRef {
 
 /// Why the tables of a statement may not be all it touches.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Incomplete {
     /// A part the parser only keeps as raw text.
     Command,
@@ -147,6 +148,7 @@ impl fmt::Display for Incomplete {
 
 /// What a statement does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StatementKind {
     Query,
     Insert,
@@ -190,6 +192,7 @@ pub struct ColumnFacts {
 
 /// Where a [`Predicate`] stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Clause {
     Where,
     Having,

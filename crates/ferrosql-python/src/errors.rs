@@ -118,5 +118,6 @@ pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
         Error::Optimize(_) => OptimizeError::new_err(message),
         Error::Schema(_) => SchemaError::new_err(message),
         Error::Execute(_) => ExecuteError::new_err(message),
+        _ => SqlglotError::new_err(message),
     }
 }

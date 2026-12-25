@@ -26,6 +26,7 @@ pub use query::JoinOptions;
 
 /// Where Python raises.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ExprError {
     /// `AttributeError`: the node's class has no such member.
     NoAttribute(&'static str),

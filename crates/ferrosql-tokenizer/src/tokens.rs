@@ -17,6 +17,7 @@ token_types! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[repr(u16)]
 #[expect(non_camel_case_types, reason = "names match sqlglot")]
+#[non_exhaustive]
 pub enum TokenType {
     L_PAREN,
     R_PAREN,

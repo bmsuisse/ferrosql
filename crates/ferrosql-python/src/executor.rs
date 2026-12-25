@@ -523,6 +523,7 @@ fn _execute<'py>(
         Ok(table) => PyTable::from_core(py, &table),
         Err(Failure::Sqlglot(error)) => Err(to_py(py, &error)),
         Err(Failure::Step(error)) => Err(step_error(py, error)),
+        Err(error) => Err(ExecuteError::new_err(error.to_string())),
     }
 }
 

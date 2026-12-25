@@ -13,6 +13,7 @@ use std::error::Error;
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum HelperError {
     /// Python `ValueError` raised by `suggest_closest_match_and_fail`. `suggestion` is empty when
     /// there is none.

@@ -21,6 +21,7 @@ pub enum Edit {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum DiffError {
     /// Python's `KeyError`: a pre-matched node which is not part of its tree.
     UnknownNode,

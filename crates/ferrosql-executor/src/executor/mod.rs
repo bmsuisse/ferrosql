@@ -40,6 +40,7 @@ pub use table::{Data, Row, Table, Tables};
 
 /// What `execute` raises.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ExecuteError {
     /// Parsing, optimizing or planning failed.
     Sqlglot(SqlglotError),

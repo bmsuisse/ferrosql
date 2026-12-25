@@ -16,6 +16,7 @@ use crate::tokens::{Token, TokenType};
 
 /// Why nothing was written. Deliberately without the SQL or the parser's message, which quotes it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum RedactError {
     /// The SQL does not tokenize or parse.
     Parse,

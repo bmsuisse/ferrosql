@@ -100,6 +100,7 @@ impl<'a, T: Into<Arg<'a>>> From<Vec<T>> for Arg<'a> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TemplateError {
     /// A template or a value that cannot be used.
     Invalid(String),

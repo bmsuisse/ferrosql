@@ -105,6 +105,7 @@ fn template_error(py: Python<'_>, error: TemplateError) -> PyErr {
     match error {
         TemplateError::Invalid(message) => PyValueError::new_err(message),
         TemplateError::Sql(error) => to_py(py, &error),
+        other => PyValueError::new_err(other.to_string()),
     }
 }
 

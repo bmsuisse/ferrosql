@@ -125,6 +125,7 @@ impl Error for TokenError {}
 /// the others carry only their message.
 // py: sqlglot/errors.py::SqlglotError
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SqlglotError {
     /// The base class itself.
     // py: sqlglot/errors.py::SqlglotError
@@ -189,6 +190,7 @@ impl From<TokenError> for SqlglotError {
 
 /// Python `ValueError` raised by `highlight_sql` for an empty `positions`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum HighlightError {
     EmptyPositions,
 }
