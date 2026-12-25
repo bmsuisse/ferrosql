@@ -9,3 +9,4 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 - [#9706](https://github.com/tobymao/sqlglot/issues/9706): `merge_subqueries` keeps the inner `ORDER BY`: no merge under an outer window without `ORDER BY`, and an ordered window is not an aggregate.
 - [#9704](https://github.com/tobymao/sqlglot/issues/9704): the optimizer keeps the joins of a `FROM` first query (`qualify_tables` moves them to the `SELECT`).
 - [#9695](https://github.com/tobymao/sqlglot/issues/9695): `qualify` accepts ClickHouse `SETTINGS`: it turns the setting names from `Column` into `Var`.
+- [#9700](https://github.com/tobymao/sqlglot/issues/9700): Presto/Trino `EXTRACT(DOW ...)` is the ISO weekday; Trino writes it back as `DAY_OF_WEEK(d)`.

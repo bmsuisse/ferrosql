@@ -60,3 +60,10 @@ def test_9695_clickhouse_settings_are_not_columns():
         query = ferrosql.parse_one(f"{sql} settings max_threads = 1", read="clickhouse")
         out = qualify(query, dialect="clickhouse", schema={"t": {"x": "Int64"}}).sql("clickhouse")
         assert out == f"{expected} SETTINGS max_threads = 1"
+
+
+def test_9700_presto_dow_is_iso():
+    sql = "SELECT EXTRACT(DOW FROM d) FROM t"
+    assert transpiled(sql, "trino", "clickhouse") == "SELECT toDayOfWeek(d) FROM t"
+    assert transpiled(sql, "presto", "duckdb") == "SELECT ISODOW(d) FROM t"
+    assert transpiled(sql, "postgres", "clickhouse") == sql
