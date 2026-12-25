@@ -221,6 +221,33 @@ settings = ("mysql, normalization_strategy=a=b", "mysql, normalization_strategy=
 """
 
 
+SHAPES = """
+def run(name, node, dialect=""):
+    found = err(lambda: getattr(transforms, name)(node))
+    return found if str(found).startswith("raised") else err(lambda: (repr(found), found.sql(dialect)))
+def lit(n): return exp.Literal.number(n)
+def tree(sql, read="", kind=None, key=None, value=None):
+    x = p(sql, read=read)
+    if kind: x.find(kind).set(key, value)
+    return x
+run("unnest_generate_series", exp.Alias(this=exp.GenerateSeries(start=lit(1), end=lit(2)), alias=exp.to_identifier("a")))
+run("eliminate_distinct_on", tree("SELECT DISTINCT ON (a) b FROM t", "postgres", exp.Distinct, "on", exp.column("a")))
+run("remove_within_group_for_percentiles", exp.WithinGroup(this=exp.PercentileCont(this=lit(0.5))))
+run("remove_within_group_for_percentiles", exp.WithinGroup(this=exp.PercentileCont(), expression=exp.Order(expressions=[exp.Ordered(this=exp.column("a"))])))
+run("eliminate_semi_and_anti_joins", exp.select("a").from_("t").join(exp.Join(kind="semi", on=exp.true())))
+run("move_ctes_to_top_level", exp.Select(expressions=[exp.Exists(this=exp.CTE(this=p("WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) SELECT * FROM a"), alias=exp.TableAlias(this=exp.to_identifier("z"))))]))
+run("unnest_to_explode", exp.select(exp.Explode(this=exp.cast("x", "map<int, int>"))))
+run("explode_projection_to_unnest", exp.select("1"))
+[run("eliminate_join_marks", tree(s, "oracle"), "oracle") for s in ("SELECT * FROM a, b, c CROSS JOIN d WHERE a.x = b.x (+) AND c.y = 1", "SELECT * FROM a, b WHERE (a.x = b.x (+)) AND (a.y = b.y (+))", "SELECT * FROM a, b WHERE a.x = b.x (+) OR a.y = 1", "SELECT * FROM a, b WHERE NOT a.x = b.x (+)", "SELECT * FROM a, b WHERE a.x = b.x (+) AND ((a.y = b.y (+)))")]
+[run("eliminate_window_clause", tree(s)) for s in ("SELECT SUM(a) OVER (w ORDER BY b) FROM t WINDOW v AS (PARTITION BY c)", "SELECT SUM(a) OVER (w ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t WINDOW w AS (PARTITION BY c ORDER BY d)")]
+[run("struct_kv_to_alias", tree(s, "bigquery"), "bigquery") for s in ("SELECT CAST(STRUCT(1, 2) AS STRUCT<a INT64>)", "SELECT STRUCT(1 AS a, 2)")]
+[helper.merge_ranges(r) for r in ([(0, 5), (1, 2)], [(1, 2), (0, 5)], [(0, 1), (1, 1)])]
+[helper.is_iso_datetime(s) for s in ("2023", "2023-W01-", "2023-W01", "2023-W0")], [helper.is_iso_date(s) for s in ("2023", "2023-W01-")]
+[err(lambda: sorted(sg.Dialect.get_or_raise(s).settings.items())) for s in ("presto, variant_extract_is_json_extract=a, variant_extract_is_json_extract=b", "mysql, version=1, version=2")]
+[p("SELECT x:y", read="snowflake").sql("presto, variant_extract_is_json_extract" + v) for v in ("", "=true", "=false", "=1", "=x")]
+"""
+
+
 class TestHelpers(Differences, unittest.TestCase):
     def test_iso_dates_and_settings(self):
         Cases.check_all(self, ISO_AND_SETTINGS)
@@ -232,6 +259,9 @@ class TestHelpers(Differences, unittest.TestCase):
 
     def test_transform_edges(self):
         Cases.check_all(self, TRANSFORM_EDGES)
+
+    def test_shapes(self):
+        Cases.check_all(self, SHAPES)
 
 
     def test_helper(self):

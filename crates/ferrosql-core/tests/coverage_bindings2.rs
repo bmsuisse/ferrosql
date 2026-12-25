@@ -1,17 +1,21 @@
 //! Public API that no Python path reaches.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
+use ferrosql_core::dialects::Identify;
 use ferrosql_core::dialects::helpers::build_timestamp_from_parts;
 use ferrosql_core::dialects::{
     Attribute, DIALECTS, Dialect, ParserClass, Setting, class_attribute,
 };
-use ferrosql_core::errors::SqlglotError;
+use ferrosql_core::errors::{SqlglotError, TokenError};
 use ferrosql_core::generator::{Generator, GeneratorOptions, Sql};
 use ferrosql_core::helper::{HelperError, decode_unicode_escapes, suggest_closest_match_and_fail};
 use ferrosql_core::overrides::Overrides;
 use ferrosql_core::parser::{Parser, ParserOptions, Res};
+use ferrosql_core::tokenizer_core::TokenizerCore;
+use ferrosql_core::tokens::Token;
 use ferrosql_core::transforms::{Transform, preprocess};
 
 type Test = Result<(), SqlglotError>;
@@ -111,6 +115,75 @@ fn the_closest_match_of_a_long_word_is_itself() {
     }
     let Err(empty) = suggest_closest_match_and_fail("x", "", &[""]);
     assert!(!empty.to_string().contains("Did you mean"));
+}
+
+/// A character too common to be indexed still extends the block found beside it.
+#[test]
+fn the_closest_match_extends_over_popular_characters() {
+    let word = format!("{}qrs", "x".repeat(250));
+    let Err(error) = suggest_closest_match_and_fail("x", "xqrs", &[word.as_str()]);
+    assert!(error.to_string().starts_with("Unknown x 'xqrs'."));
+}
+
+/// An empty escape matches everywhere without advancing, as `re.sub` does.
+#[test]
+fn an_empty_escape_leaves_the_text_alone() -> Result<(), HelperError> {
+    assert_eq!(decode_unicode_escapes("ab", "", false)?, "ab");
+    Ok(())
+}
+
+#[test]
+fn identify_never_quotes_nothing() -> Test {
+    let dialect = Dialect::get_or_raise("")?;
+    let (ast, root) = dialect.parse_one("a b", ParserOptions::default())?;
+    let found = ast.find(root, &[Kind::Identifier], true);
+    assert!(found.is_some_and(|id| !dialect.can_quote(&ast, id, Identify::Never)));
+    Ok(())
+}
+
+/// Fails the runs of Athena's tokenizers as told, one outcome per run.
+#[derive(Debug)]
+struct Fails(AtomicUsize, [bool; 2]);
+
+impl Overrides for Fails {
+    fn has_function(&self, _name: &str) -> bool {
+        false
+    }
+
+    fn function(&self, parser: &mut Parser, _name: &str, _args: &[NodeId]) -> Res<NodeId> {
+        Err(parser.recursion_error())
+    }
+
+    fn transform(&self, _generator: &mut Generator, _id: NodeId) -> Option<Sql> {
+        None
+    }
+
+    fn method(&self, _generator: &mut Generator, _id: NodeId) -> Option<Sql> {
+        None
+    }
+
+    fn tokenize(
+        &self,
+        _core: &TokenizerCore,
+        _sql: &str,
+    ) -> Option<Result<Vec<Token>, SqlglotError>> {
+        let run = self.0.fetch_add(1, Ordering::Relaxed).min(1);
+        Some(Err(match self.1[run] {
+            true => SqlglotError::Token(TokenError::new("token", None, None)),
+            false => SqlglotError::Value("other".to_owned()),
+        }))
+    }
+}
+
+#[test]
+fn athena_passes_on_what_is_no_token_error() -> Test {
+    for outcomes in [[false, false], [true, false]] {
+        let mut dialect = Dialect::get_or_raise("athena")?;
+        dialect.user = Some(Arc::new(Fails(AtomicUsize::new(0), outcomes)));
+        let found = dialect.tokenize("SELECT 1");
+        assert!(found.is_err_and(|error| error.to_string() == "other"));
+    }
+    Ok(())
 }
 
 #[test]

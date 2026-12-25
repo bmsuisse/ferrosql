@@ -1136,10 +1136,12 @@ pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
         }
         let one = maybe_parse(ast, "1")?;
         let subquery = select(ast, &[one])?;
-        if let Some(this) = ast.child(join, "this") {
-            let source = ast.copy(this);
-            ast.from_(subquery, source, false);
-        }
+        // `from_(None)` is sqlglot's parse error
+        let Some(this) = ast.child(join, "this") else {
+            return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
+        };
+        let source = ast.copy(this);
+        ast.from_(subquery, source, false);
         ast.where_(subquery, &[on], true, false)?;
         let mut exists = ast.create(Kind::Exists, [("this", subquery.into())]);
         if kind == "ANTI" {
