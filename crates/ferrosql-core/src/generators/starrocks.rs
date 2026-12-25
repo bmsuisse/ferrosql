@@ -165,14 +165,14 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
             }
         };
         g.ast.pop(primary_key);
-        // Insert after the engine property if there is one, otherwise at the beginning. As
-        // `Expression.set` does, nothing is inserted where there is no entry to insert before
-        let at = g.ast.expressions(props).iter().position(|item| {
+        let mut expressions = g.ast.expressions(props).to_vec();
+        // Insert after the engine property if there is one, otherwise at the beginning
+        let at = expressions.iter().position(|item| {
             item.as_node()
                 .is_some_and(|node| g.ast.is(node, Kind::EngineProperty))
         });
-        let at = at.map_or(0, |at| at as isize + 1);
-        g.ast.set_at(props, "expressions", primary_key, at, false);
+        expressions.insert(at.map_or(0, |at| at + 1), primary_key.into());
+        g.ast.set(props, "expressions", expressions);
     }
     g.create_sql(id)
 }

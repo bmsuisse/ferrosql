@@ -461,7 +461,10 @@ fn write(
         // `replace` puts the value next to `id`, `set` and `append` under it.
         let parent = match place {
             Place::Under => Some(id),
-            Place::Instead => tree.ast[id].parent,
+            // replacing a node by its own parent does nothing
+            Place::Instead => tree.ast[id]
+                .parent
+                .filter(|&parent| value != Value::Node(parent)),
         };
         if matches!(space, Space::Args)
             && parent.is_some_and(|parent| tree.ast.closes_cycle(parent, &value))

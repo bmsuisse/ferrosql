@@ -3,7 +3,7 @@
 import importlib
 import unittest
 
-from parity import Differences, outcome, sqlglot
+from parity import Differences, ferrosql, outcome, sqlglot
 from sqlglot.errors import ErrorLevel
 
 PACKAGES = ("sqlglot", "ferrosql")
@@ -45,6 +45,15 @@ class Transpiled(unittest.TestCase, Differences):
             for index, build in enumerate(builds):
                 for level in (None, "RAISE"):
                     self.compare((write, index, level), run_built, build, write, unsupported_level=level)
+
+    def test_starrocks_keeps_a_lone_primary_key(self):
+        # sqlglot silently drops the key when the table has no properties
+        def build(e):
+            schema = e.Schema(this=e.to_table("t"), expressions=[e.PrimaryKey(expressions=[col(e)])])
+            return e.Create(this=schema, kind="TABLE").sql("starrocks")
+
+        self.assertNotIn("PRIMARY KEY", build(sqlglot.exp))
+        self.assertEqual(build(ferrosql.exp), build(sqlglot.exp) + " PRIMARY KEY (x)")
 
     def test_typed(self):
         for read, write, schema, queries in TYPED:
@@ -530,7 +539,6 @@ built("starrocks",
     lambda e: e.ToMap(this=col(e)),
     lambda e: e.ToMap(this=e.Struct(expressions=[])),
     lambda e: e.Create(this=e.to_table("t"), kind="TABLE", properties=e.Properties(expressions=[]), expression=e.select("1")),
-    lambda e: e.Create(this=e.Schema(this=e.to_table("t"), expressions=[e.PrimaryKey(expressions=[col(e)])]), kind="TABLE"),
 )
 
 # mysql

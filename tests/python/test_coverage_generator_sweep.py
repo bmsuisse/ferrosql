@@ -9,7 +9,7 @@ from parity import Differences, ferrosql, outcome, sqlglot
 KNOWN = {
     # dialects/helpers.rs raises for a missing argument
     "ArrayAppend", "ArrayConcat", "ArrayPrepend", "DateAdd", "DateFromUnixDate", "DateStrToDate", "DateSub",
-    "Datetime", "DatetimeAdd", "DatetimeSub", "Getbit", "MonthsBetween", "Time", "TimeAdd", "TimeStrToTime",
+    "Datetime", "DatetimeAdd", "DatetimeSub", "Getbit", "MonthsBetween", "Time", "TimeAdd",
     "TimeSub", "TimestampAdd", "TimestampSub", "TsOrDsAdd",
     # generator/jsonpath.rs drops a `this` which is not a string
     "JSONPathFilter", "JSONPathRecursive", "JSONPathScript",
