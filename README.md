@@ -171,6 +171,11 @@ Not published: `ferrosql-python` (the bindings, on PyPI as `ferrosql`) and `ferr
 
 From a clone, with `rustfmt` and `clippy` installed:
 
+With [just](https://just.systems/): `just check` (`style` + `test`), or `just unit` for the Rust tests
+alone. `unitc` and `testc` use optimised builds, `clean` removes build artifacts. `just` lists them.
+
+The same by hand:
+
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
