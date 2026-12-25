@@ -5,3 +5,4 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 
 - [#9685](https://github.com/tobymao/sqlglot/issues/9685): a table named like a parameter (`"$t"`) keeps its name as alias; `parse_identifier` always returns an `Identifier`.
 - [#9691](https://github.com/tobymao/sqlglot/issues/9691): `DROP FUNCTION f()` and `DROP PROCEDURE p()` keep `()` where the dialect has routine signatures.
+- [#9707](https://github.com/tobymao/sqlglot/issues/9707): `pushdown_predicates` leaves a subquery alone whose `ORDER BY` has a window or set returning function.

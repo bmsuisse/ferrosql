@@ -400,7 +400,12 @@ fn projections_allow_pushdown(ast: &mut Ast, select: NodeId, columns: &[NodeId])
             seen.push(name);
         }
     }
-    Ok(true)
+    // A window in ORDER BY ranks the rows before the filter, which decides what LIMIT keeps.
+    let ranked = [Kind::Window, Kind::UDTF, Kind::ExplodingGenerateSeries];
+    Ok(!ast.child(select, "order").is_some_and(|order| {
+        let nodes = walk_in_scope(ast, order);
+        nodes.iter().any(|&node| ast.is_any(node, &ranked))
+    }))
 }
 
 // py: optimizer/pushdown_predicates.py::_is_scalar_aggregate

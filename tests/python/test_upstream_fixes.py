@@ -24,3 +24,12 @@ def test_9691_drop_keeps_an_empty_argument_list():
     assert transpiled("DROP PROCEDURE p()", "snowflake", "snowflake") == "DROP PROCEDURE p ()"
     assert transpiled("DROP FUNCTION f", "postgres", "postgres") == "DROP FUNCTION f"
     assert transpiled("DROP FUNCTION f()", "postgres", "mysql") == "DROP FUNCTION f"
+
+
+def test_9707_no_pushdown_below_a_window_in_order_by():
+    sql = (
+        "SELECT s.v FROM (SELECT t.v FROM t ORDER BY SUM(t.v) OVER (PARTITION BY t.p)) AS s "
+        "WHERE s.v > 0 LIMIT 1"
+    )
+    out = optimized(sql, {"t": {"p": "INT", "v": "INT"}})
+    assert out.index('OVER (PARTITION BY "t"."p")') < out.index('> 0')
