@@ -791,12 +791,13 @@ impl Scopes {
             for &child in &out[before..] {
                 sources.set(&alias, Source::Scope(child));
             }
-            let last = out[before..].last().copied();
-            match is_udtf {
-                true => self[id].udtf_scopes.extend(last),
-                false => self[id].derived_table_scopes.extend(last),
+            if let Some(&last) = out[before..].last() {
+                match is_udtf {
+                    true => self[id].udtf_scopes.push(last),
+                    false => self[id].derived_table_scopes.push(last),
+                }
+                self[id].table_scopes.push(last);
             }
-            self[id].table_scopes.extend(last);
         }
         self[id].sources.update(&sources);
         Ok(())
@@ -811,8 +812,9 @@ impl Scopes {
     ) -> Res<()> {
         for subquery in self.collected(ast, id).subqueries.clone() {
             let child = self.branch(ast, id, Branch::new(subquery, ScopeType::Subquery));
-            let top = self.traverse_child(ast, child, out)?;
-            self[id].subquery_scopes.extend(top);
+            if let Some(top) = self.traverse_child(ast, child, out)? {
+                self[id].subquery_scopes.push(top);
+            }
         }
         Ok(())
     }
@@ -841,7 +843,9 @@ impl Scopes {
             for &child in &out[before..] {
                 sources.set(alias, Source::Scope(child));
             }
-            self[id].subquery_scopes.extend(out[before..].last());
+            if let Some(&top) = out[before..].last() {
+                self[id].subquery_scopes.push(top);
+            }
         }
         self.traverse_subqueries(ast, id, out)?;
         self[id].sources.update(&sources);
@@ -1075,8 +1079,9 @@ fn get_join_nullability(ast: &Ast, expression: NodeId) -> HashMap<String, bool> 
             if ast.join_method(join) == "POSITIONAL" {
                 side = "FULL".to_owned();
             }
-            let right_side = nullable || side == "LEFT" || side == "FULL";
-            stack.extend(ast.child(join, "this").map(|this| (this, right_side)));
+            if let Some(this) = ast.child(join, "this") {
+                stack.push((this, nullable || side == "LEFT" || side == "FULL"));
+            }
             nullable = nullable || side == "RIGHT" || side == "FULL";
         }
         if ast.is(node, Kind::Select) {

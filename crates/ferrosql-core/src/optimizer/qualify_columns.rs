@@ -2259,12 +2259,12 @@ impl Star {
             replace.set(c.ast.alias(entry), entry);
         }
         let mut rename = Dict::default();
-        let pairs = c.nodes(star, "rename").into_iter().filter_map(|entry| {
+        for entry in c.nodes(star, "rename") {
             let this = c.ast.child(entry, "this");
-            this.zip(c.ast.child(entry, "alias"))
-        });
-        for (this, alias) in pairs {
-            rename.set(c.ast.name(this), alias);
+            let alias = c.ast.child(entry, "alias");
+            if let (Some(this), Some(alias)) = (this, alias) {
+                rename.set(c.ast.name(this), alias);
+            }
         }
         for table in &self.tables {
             if !replace.0.is_empty() {
