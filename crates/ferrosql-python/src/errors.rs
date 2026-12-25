@@ -114,6 +114,7 @@ pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
         Error::Value(_) => PyValueError::new_err(message),
         Error::Attribute(_) => PyAttributeError::new_err(message),
         Error::NotPorted(_) => PyNotImplementedError::new_err(message),
+        Error::Other(_) => SqlglotError::new_err(message),
         Error::Optimize(_) => OptimizeError::new_err(message),
         Error::Schema(_) => SchemaError::new_err(message),
         Error::Execute(_) => ExecuteError::new_err(message),

@@ -366,7 +366,7 @@ fn transpile(
 ) -> PyResult<Vec<String>> {
     let write = match identity {
         // `write is None`, not truthiness: `""` names the base dialect
-        true => write.or(read),
+        true => write.filter(|found| !found.is_none()).or(read),
         false => write,
     };
     let parser = ParserOptions {

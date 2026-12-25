@@ -4,7 +4,7 @@ use ferrosql_core::ast::{Ast, NodeId};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generators::{snowflake, spark2, starrocks};
 use ferrosql_core::transforms::{self as t, Transform};
-use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 
 use super::{Node, handle, wrap};
@@ -121,9 +121,9 @@ const ASSERTING: [&str; 4] = [
 fn assertion(py: Python<'_>, error: PyErr) -> PyErr {
     let message = error.value(py).to_string();
     // `to_identifier` raises a real `ValueError`
-    match error.is_instance_of::<PyValueError>(py) && !message.starts_with("Name needs") {
-        true => PyAssertionError::new_err(message),
-        false => error,
+    match message.starts_with("Name needs") {
+        true => error,
+        false => PyAssertionError::new_err(message),
     }
 }
 

@@ -5,6 +5,7 @@ use super::{Parser, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, IsPredicatePrecedence};
 use crate::expressions::Name;
+use crate::expressions::PyScalar;
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -110,34 +111,6 @@ fn is_day_time_interval(text: &str) -> bool {
     let unsigned = time.strip_prefix('-').unwrap_or(time);
     let first = digits(unsigned);
     (first > 0 && unsigned[first..].starts_with(':')) || time.starts_with(':')
-}
-
-/// `str(literal.to_py())` of a numeric literal, for the forms Python writes back unchanged
-/// apart from leading zeros.
-fn number_text(text: &str, negative: bool) -> Option<String> {
-    let (whole, fraction) = match text.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (text, None),
-    };
-    let is_digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if !is_digits(whole) || !fraction.is_none_or(is_digits) || text == "." || text.is_empty() {
-        return None;
-    }
-    let whole = whole.trim_start_matches('0');
-    let whole = if whole.is_empty() { "0" } else { whole };
-    let mut result = whole.to_owned();
-    if let Some(fraction) = fraction.filter(|fraction| !fraction.is_empty()) {
-        // Below 1e-6 `Decimal` switches to exponent notation
-        if whole == "0" && fraction.bytes().take_while(|&b| b == b'0').count() >= 6 {
-            return None;
-        }
-        result = format!("{result}.{fraction}");
-    }
-    let is_zero = result.bytes().all(|b| matches!(b, b'0' | b'.'));
-    if negative && !(is_zero && fraction.is_none()) {
-        result.insert(0, '-');
-    }
-    Some(result)
 }
 
 impl Parser {
@@ -761,14 +734,12 @@ impl Parser {
 
         // Canonicalize to `INTERVAL '<number>' <unit>`
         if self.ast.is_number(this) {
-            let negative = self.ast.is(this, Kind::Neg);
-            let literal = match negative {
-                true => self.ast.child(this, "this").unwrap_or(this),
-                false => this,
-            };
-            match number_text(self.ast.name(literal), negative) {
-                Some(text) => this = self.ast.string(&text),
-                None => return Err(not_ported("parser.py::Parser._parse_interval_span (to_py)")),
+            match self.ast.to_py(this) {
+                Ok(PyScalar::Int(text) | PyScalar::Decimal(text)) => this = self.ast.string(&text),
+                _ => {
+                    let name = crate::ast::str_repr(self.ast.name(this));
+                    self.raise_error(&format!("Invalid numeric interval literal: {name}"))?;
+                }
             }
         } else if self.ast.is_string(this) {
             let name = self.ast.name(this).to_owned();

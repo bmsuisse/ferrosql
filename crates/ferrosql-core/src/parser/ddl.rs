@@ -699,7 +699,8 @@ impl Parser {
             events.push(self.expression(
                 Kind::TriggerEvent,
                 [
-                    ("this", event.map_or(Value::None, Value::from)),
+                    // py: a failed `_match_set` leaves False, which is not a missing argument
+                    ("this", event.map_or(Value::Bool(false), Value::from)),
                     ("columns", columns),
                 ],
             )?);
@@ -1056,7 +1057,7 @@ impl Parser {
     }
 
     /// `_parse_ordered(self._parse_opclass)`: the ordering suffix of an already parsed column.
-    pub(crate) fn parse_ordered_of(&mut self, this: NodeId, start: isize) -> Res {
+    pub(crate) fn parse_ordered_of(&mut self, this: NodeId, _: isize) -> Res {
         let asc = self.match_(TokenType::ASC);
         let desc: Value = if self.match_(TokenType::DESC) {
             true.into()
@@ -1078,18 +1079,14 @@ impl Parser {
         {
             nulls_first = true;
         }
-        if self.match_text_seq(&["WITH", "FILL"]) {
-            self.retreat(start);
-            return Err(crate::not_ported(
-                "parser.py::Parser._parse_ordered of an opclass with fill",
-            ));
-        }
+        let with_fill = self.parse_with_fill()?;
         self.expression(
             Kind::Ordered,
             [
                 ("this", this.into()),
                 ("desc", desc),
                 ("nulls_first", nulls_first.into()),
+                ("with_fill", with_fill.into()),
             ],
         )
         .map(Some)
@@ -2919,12 +2916,18 @@ impl Parser {
             true => Value::None,
         };
         let reference = self.parse_references(true)?;
-        let (mut delete, mut update) = (Value::None, Value::None);
+        // py: `on_options`, in insertion order
+        let mut on_options: Vec<(&str, Value)> = Vec::new();
         while self.match_(TokenType::ON) {
             if !self.match_any(&[TokenType::DELETE, TokenType::UPDATE]) {
                 self.raise_error("Expected DELETE or UPDATE")?;
             }
-            let kind = self.prev_text().to_lowercase();
+            // without DELETE or UPDATE the previous token is the ON itself
+            let kind = match self.prev_type() {
+                TokenType::DELETE => "delete",
+                TokenType::UPDATE => "update",
+                _ => "on",
+            };
             let action = if self.match_text_seq(&["NO", "ACTION"]) {
                 "NO ACTION".to_owned()
             } else if self.match_(TokenType::SET) {
@@ -2934,23 +2937,20 @@ impl Parser {
                 self.advance();
                 self.prev_upper()
             };
-            match kind.as_str() {
-                "delete" => delete = action.into(),
-                "update" => update = action.into(),
-                _ => {}
+            match on_options.iter_mut().find(|(key, _)| *key == kind) {
+                Some(slot) => slot.1 = action.into(),
+                None => on_options.push((kind, action.into())),
             }
         }
         let options = self.parse_key_constraint_options()?;
-        self.expression(
-            Kind::ForeignKey,
-            [
-                ("expressions", expressions),
-                ("reference", reference.into()),
-                ("options", options),
-                ("delete", delete),
-                ("update", update),
-            ],
-        )
+        let mut args = vec![
+            ("expressions", expressions),
+            ("reference", reference.into()),
+            ("options", options),
+        ];
+        args.extend(on_options);
+        let node = self.ast.create(Kind::ForeignKey, args);
+        self.finish(node, Vec::new())
     }
 
     // py: parser.py::Parser._parse_period_for_system_time

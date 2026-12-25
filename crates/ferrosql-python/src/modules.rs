@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
+use std::sync::Arc;
 
 use ferrosql_core::ast::{Ast, Handle, Meta, NodeId, Value};
 use ferrosql_core::diff::{DiffError, DiffOptions, Edit, diff};
@@ -13,7 +14,7 @@ use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyIterator, PyList, PySet, PyString};
 
-use super::{Input, Node, Output, Space, class_of, handle, input, object, wrap};
+use super::{Input, Node, Output, Space, class_of, handle, host, input, object, wrap};
 use crate::api::{resolve, to_py_attached};
 use crate::errors::{TokenError, to_py};
 
@@ -23,18 +24,26 @@ fn serde_error(error: SerdeError) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
-/// A value of `meta` or `v`. Nodes stored as values have no meaning outside their tree.
-fn plain<'py>(py: Python<'py>, value: &Value) -> PyResult<Object<'py>> {
+/// The handles of the nodes stored in `meta`, such as `query_type`.
+type Stored = BTreeMap<NodeId, Handle>;
+
+/// A value of `meta` or `v`. A node stored as a value is the expression itself.
+fn plain<'py>(py: Python<'py>, value: &Value, stored: &Stored) -> PyResult<Object<'py>> {
     Ok(match value {
+        Value::Node(id) if stored.contains_key(id) => wrap(py, &stored[id])?.into_any(),
         Value::List(values) => {
-            let values: PyResult<Vec<_>> = values.iter().map(|value| plain(py, value)).collect();
+            let values: PyResult<Vec<_>> = values.iter().map(|v| plain(py, v, stored)).collect();
             PyList::new(py, values?)?.into_any()
         }
         value => object(py, Output::Value(value.clone()))?,
     })
 }
 
-fn payload_dicts<'py>(py: Python<'py>, payloads: &[Payload]) -> PyResult<Bound<'py, PyList>> {
+fn payload_dicts<'py>(
+    py: Python<'py>,
+    payloads: &[Payload],
+    stored: &Stored,
+) -> PyResult<Bound<'py, PyList>> {
     let list = PyList::empty(py);
     for payload in payloads {
         let dict = PyDict::new(py);
@@ -57,7 +66,7 @@ fn payload_dicts<'py>(py: Python<'py>, payloads: &[Payload]) -> PyResult<Bound<'
             } => {
                 dict.set_item("c", serde::class_name(*kind, *subclass))?;
                 if !dtype.is_empty() {
-                    dict.set_item("t", payload_dicts(py, dtype)?)?;
+                    dict.set_item("t", payload_dicts(py, dtype, stored)?)?;
                 }
                 if !comments.is_empty() {
                     dict.set_item("o", comments)?;
@@ -65,7 +74,7 @@ fn payload_dicts<'py>(py: Python<'py>, payloads: &[Payload]) -> PyResult<Bound<'
                 if let Some(meta) = meta {
                     let entries = PyDict::new(py);
                     for (key, value) in meta.iter() {
-                        entries.set_item(key, plain(py, value)?)?;
+                        entries.set_item(key, plain(py, value, stored)?)?;
                     }
                     dict.set_item("m", entries)?;
                 }
@@ -74,7 +83,7 @@ fn payload_dicts<'py>(py: Python<'py>, payloads: &[Payload]) -> PyResult<Bound<'
                 dict.set_item("c", DATA_TYPE)?;
                 dict.set_item("v", dtype.value())?;
             }
-            Content::Value(value) => dict.set_item("v", plain(py, value)?)?,
+            Content::Value(value) => dict.set_item("v", plain(py, value, stored)?)?,
         }
         list.append(dict)?;
     }
@@ -83,11 +92,32 @@ fn payload_dicts<'py>(py: Python<'py>, payloads: &[Payload]) -> PyResult<Bound<'
 
 #[pyfunction]
 fn _dump<'py>(expression: &Bound<'py, Node>) -> PyResult<Bound<'py, PyList>> {
-    let payloads = handle(expression)?.with(&[], |tree, id, _| serde::dump(tree.ast, id));
-    payload_dicts(expression.py(), &payloads)
+    let (payloads, stored) = handle(expression)?.with(&[], |tree, id, _| {
+        let payloads = serde::dump(tree.ast, id);
+        let mut stored = Stored::new();
+        for payload in &payloads {
+            let Content::Expr {
+                meta: Some(meta), ..
+            } = &payload.content
+            else {
+                continue;
+            };
+            for (_, value) in meta.iter() {
+                if let Value::Node(node) = value {
+                    stored.insert(*node, tree.handle(*node));
+                }
+            }
+        }
+        (payloads, stored)
+    });
+    payload_dicts(expression.py(), &payloads, &stored)
 }
 
 fn scalar(value: &Object<'_>) -> PyResult<Value> {
+    // An expression in `meta` belongs to its own tree: the caller's object is kept
+    if value.cast::<Node>().is_ok() {
+        return Ok(Value::Host(Arc::new(host(value)?)));
+    }
     // Lists in `meta` stay the caller's objects, so `Space::Meta` keeps them as they are
     match input(value, Space::Meta, &mut Vec::new())? {
         Input::Value(value) => Ok(value),
@@ -180,7 +210,7 @@ fn _load<'py>(py: Python<'py>, payloads: Option<&Object<'py>>) -> PyResult<Objec
     let root = serde::load(&mut ast, read_payloads(payloads)?).map_err(serde_error)?;
     match root {
         Value::Node(id) => Ok(wrap(py, &Handle::new(ast, id))?.into_any()),
-        value => plain(py, &value),
+        value => plain(py, &value, &Stored::new()),
     }
 }
 

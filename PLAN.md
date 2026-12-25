@@ -23,7 +23,7 @@ Agreed from two reviews. Restructure in one step, after the open port branches a
 crates/ferrosql/           the library, pure Rust, one module per sqlglot file (from ferrosql-core)
 crates/ferrosql-python/    PyO3 and the thin Python package (from ferrosql-python)
 crates/ferrosql-parity/    scores parity with sqlglot, not published (from ferrosql-conformance)
-parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/)  assets/
+parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md)  assets/
 ```
 
 - Do not split the library: parser, generator, dialects, expressions and optimizer depend on each
@@ -31,13 +31,13 @@ parity/  tools/ (codegen/ for gen_*.py)  docs/ (porting.md, roadmap.md, handoff/
 - Order:
   1. Merge the open port branches.
   2. Rename `ferrosql-core` to `ferrosql` (replacing the re-export), and `conformance/` to `parity/`.
-  3. Move `PORTING.md` and `handoff/` under `docs/`; group `tools/gen_*.py` under `tools/codegen/`.
+  3. Move `PORTING.md` under `docs/`; group `tools/gen_*.py` under `tools/codegen/`.
 
 ## External corpora (measured 2026-12-24)
 
 Goal: 100% on every source and dialect. Expected output is whatever the pinned Python sqlglot does, errors
 included, never the source project's expectation. SQL is data only: nothing runs it, and it never enters
-this repository (third-party licences). Mismatches by root cause: `handoff/corpus.md`.
+this repository (third-party licences). Open differences: TODO.md.
 
 ```sh
 C=../sqlox-corpora   # any directory outside every repository; about 350 MB
