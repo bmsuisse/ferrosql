@@ -13,6 +13,7 @@ pub use ferrosql_sql::{
 pub use ferrosql_tokenizer::{dialect_tokenizers, tokenizer_core, tokens};
 
 pub mod batch;
+pub mod split;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 

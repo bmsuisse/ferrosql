@@ -5,6 +5,7 @@ mod api;
 mod batch;
 mod errors;
 mod expressions;
+mod split;
 mod time;
 mod tokens;
 
@@ -38,6 +39,7 @@ mod ferrosql {
         super::expressions::install(m)?;
         super::api::register(m)?;
         super::batch::register(m)?;
+        super::split::register(m)?;
         let optimizer = m.py().import("ferrosql._wrappers_optimizer")?;
         optimizer.call_method1("_install_alias_flags", (m.getattr("Dialect")?,))?;
         m.add("TokenType", super::tokens::token_types(m.py())?)?;

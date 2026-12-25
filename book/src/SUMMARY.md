@@ -11,6 +11,7 @@
 - [Walk and edit the AST](ast.md)
 - [Custom dialects](custom-dialects.md)
 - [Batch, async and cache](batch.md)
+- [Large scripts, statement by statement](statements.md)
 - [Performance](performance.md)
 - [Differences from sqlglot](differences.md)
 - [Rust usage](rust.md)
