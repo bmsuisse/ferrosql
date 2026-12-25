@@ -452,6 +452,7 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "_dialects",
         "_settings",
         "_split_spec",
+        "_tokenizer_attribute",
         "expressions",
     ] {
         module.add(name, parent.getattr(name)?)?;
@@ -477,6 +478,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_dialects, module)?)?;
     module.add_function(wrap_pyfunction!(_settings, module)?)?;
     module.add_function(wrap_pyfunction!(_split_spec, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        crate::tokens::_tokenizer_attribute,
+        module
+    )?)?;
     module.add("pretty", false)?;
     install_loggers(module)?;
     install_dialects(module)

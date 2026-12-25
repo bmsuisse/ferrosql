@@ -157,6 +157,13 @@ in trees.
 - Hex and bit literals beyond 128 bits, data type parameter bounds raise `NotPorted`.
 - `annotator.expression_metadata[cls]["annotator"]` also annotates children whose type is unknown;
   Python's rule leaves them.
+- A dialect subclass's nested `Tokenizer` may replace the lexing tables, but not so that the
+  generator would quote or escape differently (the first of `QUOTES`, `IDENTIFIERS` and the
+  prefixed strings, the escapes, `(+)`): that raises `NotImplementedError`, as does any other
+  attribute, and any override of `JSONPathTokenizer`. It must derive from the dialect's own.
+- `POSEXPLODE` with other than two column aliases raises for DuckDB, where sqlglot fails to unpack
+  them. Garbage input under `error_level` IGNORE still prints a few things differently, and some
+  generator methods raise on a missing argument where sqlglot writes SQL.
 - A replaced `Tokenizer.tokenize` is called only for Athena's inner tokenizers. Parsing any other
   dialect tokenizes in the core without it, and `Athena().tokenize` skips Athena's routing.
 - The Python objects of one tree are freed together, by the garbage collector, and never split

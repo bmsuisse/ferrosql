@@ -572,7 +572,8 @@ pub fn strposition_sql(g: &mut Generator, id: NodeId, options: StrPosition) -> S
         supports_occurrence,
         use_ansi_position,
     } = options;
-    let mut string = required(&g.ast, id, "this")?;
+    // Missing under `error_level` IGNORE, and then left out
+    let mut string = g.ast.child(id, "this");
     let substr = g.ast.child(id, "substr");
     let mut position = g.ast.child(id, "position");
     let occurrence = g.ast.child(id, "occurrence");
@@ -585,7 +586,7 @@ pub fn strposition_sql(g: &mut Generator, id: NodeId, options: StrPosition) -> S
     let transpiled = position.filter(|_| !supports_position);
     if let Some(position) = transpiled {
         let args = [("this", string.into()), ("start", position.into())];
-        string = g.ast.create(Kind::Substring, args);
+        string = Some(g.ast.create(Kind::Substring, args));
     }
 
     let func = if func_name == "POSITION" && use_ansi_position {
@@ -1529,6 +1530,11 @@ pub fn json_extract_segments(
 
 // py: dialects/dialect.py::filter_array_using_unnest
 pub fn filter_array_using_unnest(g: &mut Generator, id: NodeId) -> Sql {
+    // Missing under `error_level` IGNORE, which Python reports like any other odd condition
+    if g.ast.child(id, "expression").is_none() && !g.ast.is(id, Kind::ArrayRemove) {
+        g.unsupported("Unsupported filter condition")?;
+        return Ok(String::new());
+    }
     let mut condition = required(&g.ast, id, "expression")?;
     let lambda = nodes(&g.ast, condition, "expressions");
     let is_lambda = g.ast.is(condition, Kind::Lambda);
@@ -1726,7 +1732,10 @@ pub fn sequence_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: dialects/dialect.py::explode_to_unnest_sql
 pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bool) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    // Missing under `error_level` IGNORE
+    let Some(this) = g.ast.child(id, "this") else {
+        return g.lateral_sql(id);
+    };
     let alias = g.ast.child(id, "alias");
     let inner = g.ast.child(this, "this");
     let mut joined = None;

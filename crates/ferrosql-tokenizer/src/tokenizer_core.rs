@@ -26,7 +26,8 @@ pub fn tokenize(sql: &str, config: &TokenizerConfig) -> Result<Vec<Token>, Token
 /// use ferrosql_core::dialects::Dialect;
 /// use ferrosql_core::tokenizer_core::cached;
 ///
-/// let config = Dialect::get_or_raise("").unwrap().tokenizer_config().unwrap();
+/// let dialect = Dialect::get_or_raise("").unwrap();
+/// let config = dialect.tokenizer_config().unwrap();
 /// let count = cached("", || config, |core| core.tokenize("SELECT 1").unwrap().len());
 /// assert_eq!(count, 2);
 /// ```

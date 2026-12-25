@@ -22,7 +22,7 @@ use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
 
 use super::{Node, class_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
-use crate::tokens::{Token as PyToken, Tokenizer};
+use crate::tokens::{Token as PyToken, Tokenizer, customised};
 
 // ponytail: a fixed bound that a 2 MiB thread survives; measure the stack if real overrides nest deeper.
 const MAX_NESTED_OVERRIDES: usize = 128;
@@ -100,8 +100,9 @@ fn registered<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     dialects.getattr(intern!(py, "Dialect"))?.get_item(name)
 }
 
-/// `functions`, `generator`, `transforms`, `methods` and `tokenizer`, as `_overrides` returns them.
+/// `tokenizer tables`, `functions`, `generator`, `transforms`, `methods` and `tokenizer`, as `_overrides` returns them.
 type Found<'py> = (
+    Bound<'py, PyDict>,
     Bound<'py, PyDict>,
     Bound<'py, PyAny>,
     Bound<'py, PyDict>,
@@ -114,7 +115,10 @@ fn install(dialect: &mut Dialect, found: &Bound<'_, PyAny>) -> PyResult<()> {
     if found.is_none() {
         return Ok(());
     }
-    let (functions, generator, transforms, methods, tokenizer): Found = found.extract()?;
+    let (tables, functions, generator, transforms, methods, tokenizer): Found = found.extract()?;
+    if !tables.is_empty() {
+        *dialect = customised(dialect.clone(), &tables)?;
+    }
     let mut user = PyOverrides {
         functions: Vec::new(),
         transforms: Vec::new(),

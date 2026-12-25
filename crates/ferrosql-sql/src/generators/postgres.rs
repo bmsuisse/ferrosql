@@ -528,14 +528,15 @@ fn versioned_anyvalue(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/postgres.py::_round_sql
 fn round(g: &mut Generator, id: NodeId) -> Sql {
-    let Some(mut this) = g.ast.child(id, "this") else {
-        return Err(SqlglotError::Value("'this'".to_owned()));
-    };
+    let this = g.ast.child(id, "this");
     // Generated once: a second time would apply mutating transforms (safe division) again.
     let decimals = g.sql_key(id, "decimals")?;
     if decimals.is_empty() {
         return g.func("ROUND", &[this.into()]);
     }
+    let Some(mut this) = this else {
+        return Err(SqlglotError::Value("'this'".to_owned()));
+    };
     // ROUND(double precision, integer) is not permitted, so it is cast to decimal first
     if inferred_type(&mut g.ast, this, &g.dialect)? == DType::DOUBLE {
         let decimal = g.ast.data_type(DType::DECIMAL);
