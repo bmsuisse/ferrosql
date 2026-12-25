@@ -22,6 +22,7 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
 - [ ] Differences found by the coverage work: `where()` on a `Where` without a condition raises; `Table.to_column()` is
   not wired in Python; `SEARCH(a, 'x', foo => 1)` and other undeclared argument names raise; `prune_projections` twice on
   one analysis; `qualify_tables(db="a;b")`
+- [ ] `ferrosql.exp` is missing (sqlglot has `sqlglot.exp`); only `ferrosql.expressions` works
 - [ ] Python subclass gaps: built-in `FUNCTIONS`/`TRANSFORMS`, data attributes, custom `Schema`, `TypeAnnotator` state *(unverified)*
 
 ## P2: CI and coverage

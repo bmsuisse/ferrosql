@@ -52,8 +52,8 @@ class Transpiled(unittest.TestCase, Differences):
             schema = e.Schema(this=e.to_table("t"), expressions=[e.PrimaryKey(expressions=[col(e)])])
             return e.Create(this=schema, kind="TABLE").sql("starrocks")
 
-        self.assertNotIn("PRIMARY KEY", build(sqlglot.exp))
-        self.assertEqual(build(ferrosql.exp), build(sqlglot.exp) + " PRIMARY KEY (x)")
+        self.assertNotIn("PRIMARY KEY", build(sqlglot.expressions))
+        self.assertEqual(build(ferrosql.expressions), build(sqlglot.expressions) + " PRIMARY KEY (x)")
 
     def test_typed(self):
         for read, write, schema, queries in TYPED:
