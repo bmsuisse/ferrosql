@@ -34,6 +34,7 @@ mod ferrosql {
 
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add("__version__", env!("CARGO_PKG_VERSION"))?;
         super::expressions::install(m)?;
         super::api::register(m)?;
         super::batch::register(m)?;
