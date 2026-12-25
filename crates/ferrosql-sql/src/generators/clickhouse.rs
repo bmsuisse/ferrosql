@@ -279,11 +279,11 @@ fn strtodate_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/clickhouse.py::ClickHouseGenerator.cast_sql
 fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let this = required(g, id, "this")?;
-    let to = required(g, id, "to")?;
 
+    // `to` is read only where the class of `this` asks for it, as in Python
     if g.ast.is(this, Kind::StrToDate) {
         let datetime = g.ast.data_type(DType::DATETIME);
-        if g.ast.eq(to, datetime) {
+        if g.ast.eq(required(g, id, "to")?, datetime) {
             return g.sql(this);
         }
     }
@@ -291,7 +291,7 @@ fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let this = g.ast.unnest(this);
     if g.ast.is(this, Kind::JSONExtract) && g.flag(this, "requires_json") {
         let text: Vec<Value> = TEXT_TYPES.iter().map(|&t| Value::DType(t)).collect();
-        if g.ast.data_type_is_type(to, &text, false)? {
+        if g.ast.data_type_is_type(required(g, id, "to")?, &text, false)? {
             let kind = g.ast.literal_string("Nullable(String)");
             return g.func("JSONExtract", &[this.into(), kind.into()]);
         }
@@ -327,11 +327,13 @@ fn likeproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/clickhouse.py::ClickHouseGenerator._any_to_has
 fn any_to_has(g: &mut Generator, id: NodeId, default: SqlFn, prefix: &str) -> Sql {
-    let (left, right) = (required(g, id, "this")?, required(g, id, "expression")?);
-    let (any, this) = if g.ast.is(left, Kind::Any) {
-        (left, right)
-    } else if g.ast.is(right, Kind::Any) {
-        (right, left)
+    // `expression.this` and `.expression` may be missing: `error_level` IGNORE builds such nodes
+    let (left, right) = (g.ast.child(id, "this"), g.ast.child(id, "expression"));
+    let is_any = |g: &Generator, side: Option<NodeId>| side.filter(|&n| g.ast.is(n, Kind::Any));
+    let (any, this) = if let Some(any) = is_any(g, left) {
+        (any, right)
+    } else if let Some(any) = is_any(g, right) {
+        (any, left)
     } else {
         return default(g, id);
     };

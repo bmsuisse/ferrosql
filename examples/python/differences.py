@@ -1,21 +1,20 @@
 import ferrosql
 from ferrosql.dialects.duckdb import DuckDB
-from ferrosql.tokens import Tokenizer
 
 # The import name is ferrosql; `import ferrosql` replaces `import sqlglot`
 assert ferrosql.parse_one("SELECT 1").sql() == "SELECT 1"
 
 
-# Overriding the tokenizer of a dialect is not ported
+# A Tokenizer override that would change how the generator quotes or escapes is not ported
 class MyTokenizer(DuckDB):
-    class Tokenizer(Tokenizer):
-        pass
+    class Tokenizer(DuckDB.Tokenizer):
+        QUOTES = ["|"]
 
 
 try:
     ferrosql.transpile("SELECT 1", read=MyTokenizer)
-except Exception as error:
-    print(type(error).__name__, error)
+except NotImplementedError as error:
+    assert "Tokenizer.QUOTES" in str(error)
 else:
     raise AssertionError("no error")
 

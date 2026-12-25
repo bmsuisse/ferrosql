@@ -569,7 +569,8 @@ fn normalize_table_name(
     dialect: Option<&Object<'_>>,
     copy: bool,
 ) -> PyResult<String> {
-    let table = parse(table, Some(Kind::Table), "", dialect, copy)?;
+    // `to_table`, not a bare parse: it splits on the dots what does not parse
+    let table = to_table(table, dialect, copy, None)?;
     let dialect = resolve(dialect)?;
     let found = handle(&table)?.with(&[], |tree, id, _| {
         tree.ast.normalize_table_name(id, &dialect, false)
