@@ -1,8 +1,8 @@
 //! The parts of `sqlglot/expressions/*.py` beyond the tree itself: per-class properties and the
 //! builders, as methods of [`Ast`](crate::ast::Ast), one file per Python file.
 //!
-//! Where Python takes `str | Expr`, these take nodes, since parsing is not ported yet. Strings
-//! that Python does not parse (identifiers, variables, data) are still accepted.
+//! Where Python takes `str | Expr`, these take nodes: parse strings first (`Dialect::parse_one`).
+//! Strings that Python does not parse (identifiers, variables, data) are still accepted.
 //! Properties that already live in [`crate::ast`] (`name`, `output_name`, `alias_or_name`,
 //! `is_star`, ...) are not repeated here.
 
@@ -31,7 +31,7 @@ pub enum ExprError {
     NoAttribute(&'static str),
     /// `ValueError` or `AssertionError`, with sqlglot's message where it has one.
     Invalid(String),
-    /// Python would call the SQL parser, which is not ported.
+    /// Python would call the SQL parser, which these builders do not.
     NeedsParser,
 }
 

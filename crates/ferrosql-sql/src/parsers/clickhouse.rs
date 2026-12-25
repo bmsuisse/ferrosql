@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/clickhouse.py`.
 
+use crate::ast::nodes;
 use std::sync::Arc;
 
 use super::{
@@ -52,6 +53,10 @@ pub const PORT: ParserPort = ParserPort {
     column_operator,
     ..ParserPort::NONE
 };
+
+fn node(p: &mut Parser, kind: Kind, this: Option<NodeId>) -> Res {
+    p.expression(kind, [("this", this.into())]).map(Some)
+}
 
 fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_alter_table_alter = parse_alter_table_alter;
@@ -358,10 +363,6 @@ fn resolve_clickhouse_agg(mut name: &str) -> Option<bool> {
             .find_map(|suffix| name.strip_suffix(suffix).filter(|rest| !rest.is_empty()))?;
         suffixed = true;
     }
-}
-
-fn node(p: &mut Parser, kind: Kind, this: Option<NodeId>) -> Res {
-    p.expression(kind, [("this", this.into())]).map(Some)
 }
 
 fn positional(p: &mut Parser, kind: Kind, keys: [&'static str; 3], args: &[NodeId]) -> NodeId {
@@ -713,7 +714,7 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
         Kind::VarMap,
         [("keys", keys.into()), ("values", values.into())],
     );
-    for expression in helpers::nodes(&p.ast, found, "expressions") {
+    for expression in nodes(&p.ast, found, "expressions") {
         if !p.ast.is(expression, Kind::PropertyEQ) {
             break;
         }
@@ -928,7 +929,7 @@ fn parse_group_concat(p: &mut Parser) -> Res {
         None => {
             let mut separator = second;
             if let Some(distinct) = first.filter(|&node| p.ast.is(node, Kind::Distinct)) {
-                let mut expressions = helpers::nodes(&p.ast, distinct, "expressions");
+                let mut expressions = nodes(&p.ast, distinct, "expressions");
                 if expressions.len() == 2 {
                     separator = expressions.pop();
                     p.ast.set(distinct, "expressions", expressions);
@@ -1204,7 +1205,7 @@ fn parse_value(p: &mut Parser, values: bool) -> Res {
     };
     // "SELECT * FROM VALUES (1, 2, 3)" generates a table with a single column, so canonicalize
     // the values into a tuple of tuples
-    let expressions = helpers::nodes(&p.ast, value, "expressions");
+    let expressions = nodes(&p.ast, value, "expressions");
     if values {
         let Some(&last) = expressions.last() else {
             return Err(SqlglotError::Value("list index out of range".to_owned()));

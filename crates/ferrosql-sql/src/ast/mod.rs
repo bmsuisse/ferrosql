@@ -451,3 +451,9 @@ impl DType {
 fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
+
+/// The nodes of a list argument.
+pub fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
+    let items = ast.get(id, key).items();
+    items.iter().filter_map(Value::as_node).collect()
+}

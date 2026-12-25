@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/exasol.py`.
 
+use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -55,10 +56,6 @@ fn range(token: TokenType) -> Option<RangeFn> {
         }),
         _ => None,
     }
-}
-
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 /// `build_date_delta(exp_class, default_unit=unit)`.

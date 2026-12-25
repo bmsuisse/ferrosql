@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/oracle.py`.
 
+use super::arg;
 use super::{FunctionFn, Key, ModifierFn, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -110,10 +111,6 @@ fn modifier(token: TokenType) -> Option<ModifierFn> {
         },
         _ => return None,
     })
-}
-
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 // py: parsers/oracle.py::_build_str_to_time

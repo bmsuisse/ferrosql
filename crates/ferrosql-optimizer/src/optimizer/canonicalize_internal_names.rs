@@ -1,9 +1,10 @@
 //! Port of `sqlglot/optimizer/canonicalize_internal_names.py`.
 
+use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, HashSet};
 
 use super::scope::{ScopeId, ScopeType, Scopes, Source, find_all_in_scope, traverse_scope};
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::helper::name_sequence;
@@ -96,11 +97,6 @@ pub fn canonicalize_internal_names(ast: &mut Ast, expression: NodeId) -> Res<Nod
         }
     }
     Ok(expression)
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 // py: optimizer/canonicalize_internal_names.py::_canon

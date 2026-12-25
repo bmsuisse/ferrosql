@@ -1,5 +1,7 @@
 //! Port of `sqlglot/generators/doris.py`.
 
+use super::func_of;
+use super::value;
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -18,22 +20,13 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.query.refresh_options = refresh_options;
 }
 
-fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
-fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
-    let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
-    g.func(name, &args)
-}
-
 // py: generators/doris.py::DorisGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
-        Kind::ArrayFilter => |g, id| call(g, id, "ARRAY_FILTER", &["expression", "this"]),
-        Kind::ArrayFirst => |g, id| call(g, id, "ARRAY_FIRST", &["expression", "this"]),
-        Kind::ArrayLast => |g, id| call(g, id, "ARRAY_LAST", &["expression", "this"]),
+        Kind::ArrayFilter => |g, id| func_of(g, id, "ARRAY_FILTER", &["expression", "this"]),
+        Kind::ArrayFirst => |g, id| func_of(g, id, "ARRAY_FIRST", &["expression", "this"]),
+        Kind::ArrayLast => |g, id| func_of(g, id, "ARRAY_LAST", &["expression", "this"]),
         Kind::CommentColumnConstraint => |g, id| {
             let this = g.ast.child(id, "this");
             let kept = this.filter(|&this| g.ast[this].meta.get("doris_modify_comment").truthy());
@@ -90,8 +83,8 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let args = [value(g, id, "this"), format.into()];
             g.func("UNIX_TIMESTAMP", &args)
         },
-        Kind::TsOrDsAdd => |g, id| call(g, id, "DATE_ADD", &["this", "expression"]),
-        Kind::TsOrDsToDate => |g, id| call(g, id, "TO_DATE", &["this"]),
+        Kind::TsOrDsAdd => |g, id| func_of(g, id, "DATE_ADD", &["this", "expression"]),
+        Kind::TsOrDsToDate => |g, id| func_of(g, id, "TO_DATE", &["this"]),
         Kind::UnixToStr => |g, id| {
             let format = helpers::time_format(g, id, "doris")?;
             let args = [value(g, id, "this"), format.into()];
@@ -267,12 +260,12 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
         true => "PERCENTILE_APPROX_WEIGHTED",
         false => "PERCENTILE_APPROX",
     };
-    call(g, id, name, &["this", "weight", "quantile"])
+    func_of(g, id, name, &["this", "weight", "quantile"])
 }
 
 // py: generators/doris.py::DorisGenerator.jsonextractscalar_sql
 fn jsonextractscalar_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let sql = call(g, id, "GET_JSON_STRING", &["this", "expression"])?;
+    let sql = func_of(g, id, "GET_JSON_STRING", &["this", "expression"])?;
     if !g.flag(id, "scalar_only") {
         return Ok(sql);
     }
@@ -307,7 +300,7 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(mut unit) =
         unit.filter(|&unit| !(boundary && g.ast.name(unit) == "DAY"))
     else {
-        return call(g, id, "DATEDIFF", &["this", "expression"]);
+        return func_of(g, id, "DATEDIFF", &["this", "expression"]);
     };
 
     let mut start = value(g, id, "expression");
@@ -471,7 +464,7 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
         true => "COLLECT_LIST",
         false => "ARRAY_AGG",
     };
-    let sql = call(g, id, name, &["this"])?;
+    let sql = func_of(g, id, name, &["this"])?;
     let ordered = g.ast.child(id, "this").is_some_and(|this| g.ast.is(this, Kind::Order));
     let parent = g.ast[id].parent;
     if ordered

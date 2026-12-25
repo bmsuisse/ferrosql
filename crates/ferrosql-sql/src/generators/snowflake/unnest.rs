@@ -1,5 +1,6 @@
 //! The `SELECT` steps of `SnowflakeGenerator` that rewrite `UNNEST`.
 
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
 use crate::errors::SqlglotError;
@@ -10,7 +11,7 @@ use crate::optimizer::scope::{Dict, build_scope, find_all_in_scope, find_new_nam
 type Res<T = NodeId> = Result<T, SqlglotError>;
 
 fn identifiers(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    helpers::nodes(ast, id, key)
+    nodes(ast, id, key)
 }
 
 fn map_unit(ast: &mut Ast, unit: NodeId) -> Res {
@@ -151,7 +152,7 @@ pub(super) fn generate_date_array(ast: &mut Ast, expression: NodeId) -> Res {
         } else if ast[parent]
             .parent
             .is_some_and(|outer| ast.is_any(outer, &[Kind::From, Kind::Join]))
-            && let [first] = helpers::nodes(ast, parent, "expressions")[..]
+            && let [first] = nodes(ast, parent, "expressions")[..]
         {
             unnest_generate_date_array(ast, parent, first)?;
         }
@@ -161,12 +162,12 @@ pub(super) fn generate_date_array(ast: &mut Ast, expression: NodeId) -> Res {
 
 /// The column names an unnest of a literal array of structs produces.
 fn struct_columns(ast: &Ast, unnest: NodeId) -> Vec<String> {
-    for array in helpers::nodes(ast, unnest, "expressions") {
+    for array in nodes(ast, unnest, "expressions") {
         if !ast.is(array, Kind::Array) {
             continue;
         }
-        for item in helpers::nodes(ast, array, "expressions") {
-            let fields = helpers::nodes(ast, item, "expressions");
+        for item in nodes(ast, array, "expressions") {
+            let fields = nodes(ast, item, "expressions");
             if ast.is(item, Kind::Struct)
                 && !fields.is_empty()
                 && fields.iter().all(|&field| ast.is(field, Kind::PropertyEQ))
@@ -370,7 +371,7 @@ pub(super) fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         }
     };
 
-    let input = match helpers::nodes(&g.ast, id, "expressions").first() {
+    let input = match nodes(&g.ast, id, "expressions").first() {
         Some(&input) => g.sql(input)?,
         None => return Err(SqlglotError::Value("UNNEST without an input".to_owned())),
     };

@@ -1,12 +1,13 @@
 //! Port of `sqlglot/optimizer/pushdown_predicates.py`.
 
+use ferrosql_sql::ast::nodes;
 use std::collections::HashMap;
 
 use super::helpers::projection_has_aggregate;
 use super::normalize::normalized;
 use super::scope::{Dict, Scopes, Source, build_scope, expr_error, walk_in_scope};
 use super::simplify::simplify;
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId};
 use crate::dialects::Dialect;
 use crate::dialects::GeneratorClass;
 use crate::errors::SqlglotError;
@@ -126,11 +127,6 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
         }
     }
     Ok(expression)
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 // py: optimizer/pushdown_predicates.py::_has_nested_right_or_full_join

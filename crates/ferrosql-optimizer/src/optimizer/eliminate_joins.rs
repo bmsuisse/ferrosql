@@ -2,8 +2,9 @@
 
 use super::normalize::normalized;
 use super::scope::{ScopeId, Scopes, Source, traverse_scope, walk_in_scope};
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId};
 use crate::errors::SqlglotError;
+use ferrosql_sql::ast::nodes;
 
 type Res<T> = Result<T, SqlglotError>;
 
@@ -46,11 +47,6 @@ pub fn eliminate_joins(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
         }
     }
     Ok(expression)
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 // py: optimizer/eliminate_joins.py::_should_eliminate_join

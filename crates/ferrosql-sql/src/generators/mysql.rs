@@ -1,5 +1,6 @@
 //! Port of `sqlglot/generators/mysql.py`.
 
+use super::value;
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{GeneratorClass, PropertiesLocation, helpers};
@@ -21,10 +22,6 @@ fn hooks(hooks: &mut GeneratorHooks) {
 
 fn is_a(g: &Generator, classes: &[GeneratorClass]) -> bool {
     g.class.lineage().iter().any(|c| classes.contains(c))
-}
-
-fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
 }
 
 // py: generators/mysql.py::MySQLGenerator.TRANSFORMS

@@ -1,5 +1,6 @@
 //! Port of `sqlglot/optimizer/optimize_joins.py`.
 
+use ferrosql_sql::ast::nodes;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -161,10 +162,4 @@ pub fn is_reorderable(ast: &Ast, joins: &[NodeId]) -> bool {
             || ast.get(join, "nearest").truthy()
             || ast.alias_or_name(join).is_empty()
     })
-}
-
-/// The expression children of the list arg `key`.
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }

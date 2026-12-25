@@ -1,6 +1,7 @@
 //! Port of `sqlglot/parsers/presto.py`.
 
-use super::hive::{arg, of_first};
+use super::arg;
+use super::hive::{of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};

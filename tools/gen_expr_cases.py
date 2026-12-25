@@ -2,9 +2,9 @@
 
 Usage: python3 -I tools/gen_expr_cases.py SQLGLOT_CHECKOUT OUTPUT CASES_PER_OP SEED
 
-Each line is `expected \\t op \\t arg ...`; `tests/expr_replay/mod.rs` decodes it. `expected` is a
+Each line is `expected \\t op \\t arg ...`; `crates/ferrosql-core/tests/expr_replay/mod.rs` decodes it. `expected` is a
 dump of the result and of every node argument afterwards, or ERR where Python raises. Regenerate
-the committed `tests/data/expr_cases.tsv` with `tools/upstream.py generate`; to test more, point FERROSQL_EXPR_CASES at
+the committed `crates/ferrosql-core/tests/data/expr_cases.tsv` with `tools/upstream.py generate`; to test more, point FERROSQL_EXPR_CASES at
 a larger file. The checkout is only read.
 """
 
