@@ -197,6 +197,9 @@ TREES = [
 ]
 
 
+BRACKET = "out = annotate(exp.Bracket(this=parse('CAST(x AS STRUCT<a INT>)'), expressions=[exp.Literal.number(0)], offset={}), dialect='spark')"
+
+
 def _ann(sql, schema, dialect=""):
     return f"out = annotate(parse({sql!r}, read={dialect!r}), dialect={dialect!r}, schema={schema!r})"
 
@@ -205,6 +208,11 @@ S = {"t": {"a": "int", "c": "int", "d": "text", "k": "int"}}
 
 # sqlglot crashes on some of these, which `check` skips
 REST = [
+    BRACKET.format(True),
+    BRACKET.format(False),
+    "d = diff(exp.Boolean(this=True), exp.Boolean(this=1), delta_only=True); out = [type(e).__name__ for e in d]",
+    "out = annotate(exp.Paren(this=exp.Subquery(this=parse('SELECT CAST(1 AS UInt8)', read='clickhouse'))), dialect='clickhouse')",
+    "out = annotate(parse('SELECT ((SELECT CAST(1 AS UInt8))), -((x))', read='clickhouse'), dialect='clickhouse')",
  _ann("SELECT t.x, t.k FROM UNNEST([1]) AS t PIVOT(SUM(x) FOR k IN (1))", {}),
  _ann("SELECT q.x, q._col_0 FROM LATERAL (SELECT 1) AS q PIVOT(SUM(x) FOR k IN (1))", {}),
  _ann("WITH w AS (SELECT 1 AS a) SELECT z.v FROM zz AS z PIVOT(SUM(a) FOR k IN (1))", {}),

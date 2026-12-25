@@ -365,9 +365,13 @@ impl ChangeDistiller {
 
                 let target_leaves_num = target_leaf_ids.len();
                 let max_leaves_num = source_leaves_num.max(target_leaves_num);
-                let common = candidate_target_leaf_ids.iter();
-                let common = common.filter(|t| target_leaf_ids.contains(t)).count();
-                let leaf_similarity_score = common as f64 / max_leaves_num.max(1) as f64;
+                let leaf_similarity_score = if max_leaves_num > 0 {
+                    let common = candidate_target_leaf_ids.iter();
+                    let common = common.filter(|t| target_leaf_ids.contains(t)).count();
+                    common as f64 / max_leaves_num as f64
+                } else {
+                    0.0
+                };
 
                 let adjusted_t = if source_leaves_num.min(target_leaves_num) > 4 {
                     self.t

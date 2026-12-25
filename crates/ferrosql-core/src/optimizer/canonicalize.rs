@@ -173,13 +173,13 @@ fn coerce_type(
     let this = ast.child(node, "this");
     let other = ast.child(node, "expression");
     if ast.is_any(node, &COERCIBLE_DATE_OPS) {
-        this.zip(other)
-            .map(|(l, r)| coerce_date(ast, l, r, promote_to_inferred_datetime_type))
-            .transpose()?;
+        if let Some((left, right)) = this.zip(other) {
+            coerce_date(ast, left, right, promote_to_inferred_datetime_type)?;
+        }
     } else if ast.is(node, Kind::Between) {
-        this.zip(ast.child(node, "low"))
-            .map(|(this, low)| coerce_date(ast, this, low, promote_to_inferred_datetime_type))
-            .transpose()?;
+        if let Some((this, low)) = this.zip(ast.child(node, "low")) {
+            coerce_date(ast, this, low, promote_to_inferred_datetime_type)?;
+        }
     } else if ast.is(node, Kind::Extract)
         && let Some(other) = other
         && !ast.is_type(other, &TEMPORAL_TYPES)
@@ -187,8 +187,9 @@ fn coerce_type(
         replace_cast(ast, other, &Value::DType(DType::DATETIME))?;
     } else if ast.is_any(node, &[Kind::DateAdd, Kind::DateSub, Kind::DateTrunc]) {
         let (unit, promote) = (ast.child(node, "unit"), ast.is(node, Kind::DateTrunc));
-        this.map(|this| coerce_timeunit_arg(ast, this, unit, promote))
-            .transpose()?;
+        if let Some(this) = this {
+            coerce_timeunit_arg(ast, this, unit, promote)?;
+        }
     } else if ast.is(node, Kind::DateDiff) {
         coerce_datediff_args(ast, node)?;
     }
