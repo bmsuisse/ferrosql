@@ -8,6 +8,7 @@
 - [Transpile between dialects](transpile.md)
 - [Optimizer and schemas](optimizer.md)
 - [Column lineage](lineage.md)
+- [Check a query](check.md)
 - [Redaction and fingerprints](redact.md)
 - [SQL templating](templating.md)
 - [Walk and edit the AST](ast.md)

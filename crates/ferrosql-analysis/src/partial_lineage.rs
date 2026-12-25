@@ -21,13 +21,13 @@ use crate::optimizer::scope::{ScopeId, ScopeType, Scopes, Source, build_scope, f
 use crate::parser::ParserOptions;
 
 /// The longest SQL text, the deepest and the largest tree which are analyzed.
-const MAX_BYTES: usize = 1 << 20;
+pub(crate) const MAX_BYTES: usize = 1 << 20;
 const MAX_DEPTH: usize = 3_000;
 const MAX_NODES: usize = 200_000;
 /// CTEs, joins and lateral views: building the scopes is cubic in a chain of them.
 const MAX_RELATIONS: usize = 1_000;
 /// Outputs and graph nodes made and visited: a `*` over self joins of CTEs doubles at each level.
-const MAX_WORK: usize = 2_000_000;
+pub(crate) const MAX_WORK: usize = 2_000_000;
 
 /// What the caller knows about a table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,7 +39,8 @@ pub struct TableSchema {
 }
 
 /// `(catalog, db, table)` to its schema. Called once per table of the query.
-type Lookup<'a> = dyn FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema> + 'a;
+pub(crate) type Lookup<'a> =
+    dyn FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema> + 'a;
 
 /// A column of a physical table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +130,7 @@ const _: fn() = || {
     fn shareable<T: Send + Sync>() {}
     shareable::<Ast>();
     shareable::<PartialLineage>();
+    shareable::<crate::check::Diagnostic>();
 };
 
 /// The graph of a query and what each output column comes from, in select order.
@@ -170,7 +172,7 @@ fn too_large(what: &str) -> SqlglotError {
     SqlglotError::Other(format!("Cannot build lineage, the {what} is too large"))
 }
 
-fn check_size(ast: &Ast, statement: NodeId) -> Result<(), SqlglotError> {
+pub(crate) fn check_size(ast: &Ast, statement: NodeId) -> Result<(), SqlglotError> {
     let mut stack = vec![(statement, 0)];
     let (mut count, mut relations) = (0, 0);
     while let Some((node, depth)) = stack.pop() {
@@ -206,6 +208,8 @@ pub fn partial_lineage_of(
                 tables: HashMap::new(),
                 outputs: HashMap::new(),
                 columns: HashMap::new(),
+                unknown: HashSet::new(),
+                opaque: false,
                 work: 0,
             };
             let mut graph = Graph::new(analysis);
@@ -255,7 +259,10 @@ pub fn partial_lineage_of(
 }
 
 /// The query of a statement, and the column names a view gives it.
-fn inner_query(ast: &mut Ast, statement: NodeId) -> Result<(NodeId, Vec<String>), SqlglotError> {
+pub(crate) fn inner_query(
+    ast: &mut Ast,
+    statement: NodeId,
+) -> Result<(NodeId, Vec<String>), SqlglotError> {
     let mut query = statement;
     let mut names = Vec::new();
     if ast.is_any(statement, &[Kind::Create, Kind::Insert]) {
@@ -296,7 +303,7 @@ fn inner_query(ast: &mut Ast, statement: NodeId) -> Result<(NodeId, Vec<String>)
 
 /// An output of a query.
 #[derive(Clone)]
-struct Output {
+pub(crate) struct Output {
     name: String,
     origin: Origin,
 }
@@ -335,20 +342,20 @@ impl Output {
 
 /// A source a scope selects from.
 #[derive(Clone)]
-struct Relation {
-    name: String,
-    node: NodeId,
-    source: Source,
+pub(crate) struct Relation {
+    pub(crate) name: String,
+    pub(crate) node: NodeId,
+    pub(crate) source: Source,
 }
 
 /// The columns a relation is known to have, and whether it may have more.
-struct Columns {
-    names: Vec<String>,
-    open: bool,
+pub(crate) struct Columns {
+    pub(crate) names: Vec<String>,
+    pub(crate) open: bool,
 }
 
 /// What a column reference means.
-enum Resolution {
+pub(crate) enum Resolution {
     /// Columns of relations of a scope, each with the struct path below it. Several for the merged
     /// column of a `USING` join.
     Relations {
@@ -367,34 +374,42 @@ enum Resolution {
 }
 
 /// Catalog, db and name.
-type TableName = (Option<String>, Option<String>, String);
+pub(crate) type TableName = (Option<String>, Option<String>, String);
 
 /// The scopes of a query, and what names mean in them.
-struct Analysis<'a, 'l> {
-    ast: &'a mut Ast,
-    scopes: Scopes,
-    lookup: &'a mut Lookup<'l>,
-    dialect: &'a Dialect,
-    tables: HashMap<TableName, Rc<TableSchema>>,
-    outputs: HashMap<ScopeId, Rc<Vec<Output>>>,
+pub(crate) struct Analysis<'a, 'l> {
+    pub(crate) ast: &'a mut Ast,
+    pub(crate) scopes: Scopes,
+    pub(crate) lookup: &'a mut Lookup<'l>,
+    pub(crate) dialect: &'a Dialect,
+    pub(crate) tables: HashMap<TableName, Rc<TableSchema>>,
+    pub(crate) outputs: HashMap<ScopeId, Rc<Vec<Output>>>,
     /// By the node of the relation.
-    columns: HashMap<NodeId, Rc<Columns>>,
-    work: usize,
+    pub(crate) columns: HashMap<NodeId, Rc<Columns>>,
+    pub(crate) work: usize,
+    /// The tables `lookup` answered `None` for.
+    pub(crate) unknown: HashSet<TableName>,
+    /// Take a query with an expression in its select list as having columns of unknown names, which
+    /// each engine gives its own.
+    pub(crate) opaque: bool,
 }
 
 impl Analysis<'_, '_> {
-    fn table_name(&self, table: NodeId) -> TableName {
+    pub(crate) fn table_name(&self, table: NodeId) -> TableName {
         let part = |key| Some(self.ast.text(table, key).to_owned()).filter(|part| !part.is_empty());
         (part("catalog"), part("db"), self.ast.name(table).to_owned())
     }
 
     /// What the caller knows about a table, its column names normalized like those of the query.
-    fn table_schema(&mut self, table: NodeId) -> Rc<TableSchema> {
+    pub(crate) fn table_schema(&mut self, table: NodeId) -> Rc<TableSchema> {
         let name = self.table_name(table);
         if let Some(found) = self.tables.get(&name) {
             return Rc::clone(found);
         }
         let mut schema = (self.lookup)(name.0.as_deref(), name.1.as_deref(), &name.2);
+        if schema.is_none() {
+            self.unknown.insert(name.clone());
+        }
         for (column, _) in schema.iter_mut().flat_map(|schema| &mut schema.columns) {
             let name = Name::Str(column);
             let Ok(identifier) = self.ast.to_identifier(name, Some(true), true) else {
@@ -408,7 +423,7 @@ impl Analysis<'_, '_> {
         schema
     }
 
-    fn relations(&mut self, scope: ScopeId) -> Result<Vec<Relation>, Unresolved> {
+    pub(crate) fn relations(&mut self, scope: ScopeId) -> Result<Vec<Relation>, Unresolved> {
         match self.scopes.selected_sources(self.ast, scope) {
             Ok(selected) => Ok(selected
                 .0
@@ -422,7 +437,7 @@ impl Analysis<'_, '_> {
     }
 
     /// The physical name of a table relation, its alias otherwise.
-    fn describe(&self, relation: &Relation) -> String {
+    pub(crate) fn describe(&self, relation: &Relation) -> String {
         match relation.source {
             Source::Table(table) => {
                 let parts = ["catalog", "db"].map(|key| self.ast.text(table, key));
@@ -435,7 +450,7 @@ impl Analysis<'_, '_> {
     }
 
     #[recursive::recursive]
-    fn columns(&mut self, relation: &Relation) -> Rc<Columns> {
+    pub(crate) fn columns(&mut self, relation: &Relation) -> Rc<Columns> {
         if let Some(found) = self.columns.get(&relation.node) {
             return Rc::clone(found);
         }
@@ -449,6 +464,7 @@ impl Analysis<'_, '_> {
         .into_iter()
         .map(str::to_owned)
         .collect();
+        let mut unnamed_values = false;
         // `qualify_tables` names the columns of bare `VALUES` `_col_0`; Spark says `col1`
         if let Source::Scope(child) = relation.source
             && self.ast.is(self.scopes[child].expression, Kind::Values)
@@ -457,6 +473,8 @@ impl Analysis<'_, '_> {
                 .enumerate()
                 .all(|(i, a)| *a == format!("_col_{i}"))
         {
+            // Other engines have other names, so `check` must not rely on these
+            unnamed_values = self.opaque;
             for (i, alias) in aliases.iter_mut().enumerate() {
                 *alias = format!("col{}", i + 1);
             }
@@ -474,7 +492,8 @@ impl Analysis<'_, '_> {
             }
             Source::Scope(child) => {
                 let outputs = self.outputs(child);
-                let open = outputs.iter().any(Output::is_open);
+                let open = outputs.iter().any(Output::is_open)
+                    || self.opaque && self.names_expressions(child);
                 let names = outputs.iter().filter(|output| !output.is_open());
                 (
                     names.map(|output| output.name.clone()).collect::<Vec<_>>(),
@@ -490,12 +509,69 @@ impl Analysis<'_, '_> {
                 None => names.push(alias),
             }
         }
-        if !nodes(self.ast, relation.node, "pivots").is_empty() {
+        // A column list on a reference to a CTE renames what `names` does not know of
+        if unnamed_values
+            || !nodes(self.ast, relation.node, "pivots").is_empty()
+            || self.opaque && self.refers_to_itself(relation.node)
+            || self.opaque
+                && matches!(relation.source, Source::Scope(_))
+                && self.ast.is(relation.node, Kind::Table)
+                && !self.ast.alias_column_names(relation.node).is_empty()
+        {
             open = true;
         }
         let columns = Rc::new(Columns { names, open });
         self.columns.insert(relation.node, Rc::clone(&columns));
         columns
+    }
+
+    /// Whether the reference stands inside the recursive CTE it names, which the scopes do not
+    /// follow.
+    fn refers_to_itself(&self, table: NodeId) -> bool {
+        let ast = &*self.ast;
+        let mut at = ast[table].parent;
+        while let Some(node) = at {
+            let with = ast[node].parent;
+            if ast.is(node, Kind::CTE)
+                && ast.alias(node).eq_ignore_ascii_case(ast.name(table))
+                && with.is_some_and(|with| ast.get(with, "recursive").truthy())
+            {
+                return true;
+            }
+            at = with;
+        }
+        false
+    }
+
+    /// Whether a column of the query of `scope` is named after an expression.
+    fn names_expressions(&self, scope: ScopeId) -> bool {
+        let mut scope = scope;
+        while let Some(&left) = self.scopes[scope].set_operation_scopes.first() {
+            scope = left;
+        }
+        let query = self.scopes[scope].expression;
+        let plain = [Kind::Column, Kind::Alias, Kind::Aliases, Kind::Star];
+        self.ast.is(query, Kind::Select)
+            && nodes(self.ast, query, "expressions")
+                .iter()
+                .any(|&projection| !self.ast.is_any(projection, &plain))
+    }
+
+    /// The identifiers of a column reference and of the struct fields read from it.
+    pub(crate) fn column_parts(&self, column: NodeId) -> Vec<NodeId> {
+        let ast = &*self.ast;
+        let mut parts = ast.parts(column).unwrap_or_default();
+        // Fields past the fourth part are `Dot`s around the column
+        let mut at = column;
+        while let Some(parent) = ast[at].parent.filter(|&p| ast.is(p, Kind::Dot))
+            && ast.child(parent, "this") == Some(at)
+            && let Some(field) = ast.child(parent, "expression")
+            && ast.is(field, Kind::Identifier)
+        {
+            parts.push(field);
+            at = parent;
+        }
+        parts
     }
 
     /// Whether the projection reads a column of that name.
@@ -539,7 +615,7 @@ impl Analysis<'_, '_> {
 
     /// What the column `parts` means in `scope`. `site` is the projection which holds it, `hidden`
     /// the relations it cannot see.
-    fn resolve(
+    pub(crate) fn resolve(
         &mut self,
         scope: ScopeId,
         site: Option<NodeId>,
@@ -597,7 +673,7 @@ impl Analysis<'_, '_> {
     }
 
     /// The scope a correlated reference of `scope` can reach.
-    fn outer(&self, scope: ScopeId) -> Option<ScopeId> {
+    pub(crate) fn outer(&self, scope: ScopeId) -> Option<ScopeId> {
         let scope = &self.scopes[scope];
         scope.parent.filter(|_| scope.can_be_correlated)
     }
@@ -710,7 +786,7 @@ impl Analysis<'_, '_> {
     }
 
     #[recursive::recursive]
-    fn outputs(&mut self, scope: ScopeId) -> Rc<Vec<Output>> {
+    pub(crate) fn outputs(&mut self, scope: ScopeId) -> Rc<Vec<Output>> {
         if let Some(found) = self.outputs.get(&scope) {
             return Rc::clone(found);
         }
@@ -1159,11 +1235,6 @@ impl<'a, 'l> Graph<'a, 'l> {
         let star = ast
             .child(column, "this")
             .is_some_and(|this| ast.is(this, Kind::Star));
-        let identifiers = ast.parts(column).unwrap_or_default();
-        let mut parts: Vec<String> = identifiers
-            .into_iter()
-            .map(|part| ast.name(part).to_owned())
-            .collect();
         if star {
             let qualifier = ast.text(column, "table").to_owned();
             let relations = self.analysis.relations(scope).unwrap_or_default();
@@ -1173,16 +1244,12 @@ impl<'a, 'l> Graph<'a, 'l> {
             }
             return;
         }
-        // Fields past the fourth part are `Dot`s around the column
-        let mut at = column;
-        while let Some(parent) = ast[at].parent.filter(|&p| ast.is(p, Kind::Dot))
-            && ast.child(parent, "this") == Some(at)
-            && let Some(field) = ast.child(parent, "expression")
-            && ast.is(field, Kind::Identifier)
-        {
-            parts.push(ast.name(field).to_owned());
-            at = parent;
-        }
+        let ast = &*self.analysis.ast;
+        let identifiers = self.analysis.column_parts(column);
+        let mut parts: Vec<String> = identifiers
+            .into_iter()
+            .map(|part| ast.name(part).to_owned())
+            .collect();
         parts.extend_from_slice(fields);
         self.named_parts(node, scope, site, hidden, &parts);
     }
