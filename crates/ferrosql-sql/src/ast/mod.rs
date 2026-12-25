@@ -407,6 +407,8 @@ pub struct Node {
 pub struct Ast {
     nodes: Vec<Node>,
     revision: u64,
+    /// See [`Ast::set_limit`]; 0 is none.
+    limit: usize,
 }
 
 impl Ast {
@@ -414,6 +416,19 @@ impl Ast {
     /// the arena has changed: what a copy of one is checked against.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Makes [`Ast::copy`] return a node without content once the arena holds more than `nodes`.
+    /// Copies are what makes a tree grow out of proportion. The trees are of no use after that:
+    /// ask [`Ast::over_limit`] before you read them.
+    #[doc(hidden)]
+    pub fn set_limit(&mut self, nodes: usize) {
+        self.limit = nodes;
+    }
+
+    #[doc(hidden)]
+    pub fn over_limit(&self) -> bool {
+        self.limit > 0 && self.nodes.len() > self.limit
     }
 }
 

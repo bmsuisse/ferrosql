@@ -47,8 +47,14 @@ impl<V: Clone> Dict<V> {
     }
 
     pub fn update(&mut self, other: &Dict<V>) {
+        // A scan per key adds up over the scopes of a long chain of CTEs
+        let known = self.0.iter().map(|(key, _)| key.clone()).zip(0..);
+        let known: HashMap<String, usize> = known.collect();
         for (key, value) in &other.0 {
-            self.set(key, value.clone());
+            match known.get(key) {
+                Some(&at) => self.0[at].1 = value.clone(),
+                None => self.0.push((key.clone(), value.clone())),
+            }
         }
     }
 }
