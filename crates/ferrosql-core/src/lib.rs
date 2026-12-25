@@ -2,7 +2,7 @@
 //! one (see docs/ARCHITECTURE.md); this crate keeps it under one name, with what needs all of them:
 //! `transpile`, the batches and the tokio pool.
 
-pub use ferrosql_analysis::{anonymize, diff, lineage, serde};
+pub use ferrosql_analysis::{anonymize, diff, lineage, redact, serde};
 pub use ferrosql_base::{errors, helper, time, trie};
 pub use ferrosql_executor::{executor, planner};
 pub use ferrosql_optimizer::optimizer;

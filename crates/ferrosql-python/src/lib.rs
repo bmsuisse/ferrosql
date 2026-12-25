@@ -37,6 +37,7 @@ mod ferrosql {
         m.add("__version__", env!("CARGO_PKG_VERSION"))?;
         super::expressions::install(m)?;
         super::api::register(m)?;
+        super::expressions::redact::register(m)?;
         super::batch::register(m)?;
         let optimizer = m.py().import("ferrosql._wrappers_optimizer")?;
         optimizer.call_method1("_install_alias_flags", (m.getattr("Dialect")?,))?;

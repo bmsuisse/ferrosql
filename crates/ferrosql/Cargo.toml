@@ -39,3 +39,7 @@ test = true
 [[example]]
 name = "batch_async_cache"
 test = true
+
+[[example]]
+name = "redact"
+test = true
