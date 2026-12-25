@@ -101,6 +101,9 @@ pub enum DiagnosticKind {
     UnknownTable,
     UnknownColumn,
     AmbiguousColumn,
+    /// A hint, not an error: `x.nope` where the table `x` is fully known and has no `nope`, but
+    /// which may read the field `nope` of a column `x` of a source with unknown columns.
+    UnknownColumnHint,
     /// Not an error: something was not checked.
     Unchecked,
 }
@@ -112,6 +115,7 @@ impl DiagnosticKind {
             Self::UnknownTable => "unknown_table",
             Self::UnknownColumn => "unknown_column",
             Self::AmbiguousColumn => "ambiguous_column",
+            Self::UnknownColumnHint => "unknown_column_hint",
             Self::Unchecked => "unchecked",
         }
     }
@@ -130,7 +134,10 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     pub fn is_error(&self) -> bool {
-        self.kind != DiagnosticKind::Unchecked
+        !matches!(
+            self.kind,
+            DiagnosticKind::Unchecked | DiagnosticKind::UnknownColumnHint
+        )
     }
 }
 
@@ -251,6 +258,8 @@ struct Report<'s> {
     /// The byte offset of each character, which the positions of the parser count.
     offsets: Vec<usize>,
     found: Vec<Diagnostic>,
+    /// Apart, so that hints never take the place of an error.
+    hints: Vec<Diagnostic>,
     seen: HashSet<(DiagnosticKind, usize, usize)>,
     omitted: bool,
 }
@@ -261,6 +270,7 @@ impl<'s> Report<'s> {
             sql,
             offsets: Vec::new(),
             found: Vec::new(),
+            hints: Vec::new(),
             seen: HashSet::new(),
             omitted: false,
         }
@@ -303,10 +313,15 @@ impl<'s> Report<'s> {
         if !self.seen.insert((kind, span.start, span.end)) {
             return;
         }
-        if self.found.len() >= MAX_DIAGNOSTICS {
-            self.omitted = true;
+        let hint = kind == DiagnosticKind::UnknownColumnHint;
+        let list = match hint {
+            true => &mut self.hints,
+            false => &mut self.found,
+        };
+        if list.len() >= MAX_DIAGNOSTICS {
+            self.omitted |= !hint;
         } else {
-            self.found.push(Diagnostic {
+            list.push(Diagnostic {
                 kind,
                 span,
                 message,
@@ -321,6 +336,8 @@ impl<'s> Report<'s> {
     }
 
     fn finish(mut self) -> Vec<Diagnostic> {
+        self.hints.truncate(MAX_DIAGNOSTICS - self.found.len());
+        self.found.append(&mut self.hints);
         self.found.sort_by_key(|d| (d.span.start, d.span.end));
         if self.omitted {
             self.found.push(Diagnostic {
@@ -445,6 +462,7 @@ fn check_statement(
         if checker.analysis.work > MAX_WORK {
             let found = &mut checker.report.found;
             found.retain(|d| d.kind == DiagnosticKind::UnknownTable);
+            checker.report.hints.clear();
         } else if checker.work <= MAX_CHECK_WORK {
             continue;
         }
@@ -755,6 +773,10 @@ impl Checker<'_, '_, '_, '_> {
                 for relation in &relations {
                     let columns = self.analysis.columns(relation);
                     if columns.open || columns.names.contains(&column) {
+                        // Taken as a column and its field, though it was written `x.nope`
+                        if fields.len() + 1 == parts.len() {
+                            self.hint(scope, &identifiers, &parts);
+                        }
                         return;
                     }
                     names.extend(columns.names.iter().cloned());
@@ -806,6 +828,7 @@ impl Checker<'_, '_, '_, '_> {
             Resolution::Unresolved(Unresolved::Ambiguous { .. }) => {
                 let found = self.owners(scope, &site, first);
                 if found.len() < 2 || (site.clause && self.is_output(scope, first, true)) {
+                    self.hint(scope, &identifiers, &parts);
                     return;
                 }
                 let span = self.report.span(self.analysis.ast, &identifiers);
@@ -816,6 +839,56 @@ impl Checker<'_, '_, '_, '_> {
             }
             _ => {}
         }
+    }
+
+    /// Where only a source of unknown columns keeps `x.nope` from being an unknown column: what
+    /// the name means without those sources.
+    fn hint(&mut self, scope: ScopeId, identifiers: &[NodeId], parts: &[String]) {
+        if parts.len() < 2 || self.is_output(scope, &parts[0], false) {
+            return;
+        }
+        let mut relations = self.analysis.relations(scope).unwrap_or_default();
+        relations.retain(|r| self.analysis.columns(r).open);
+        let open: Vec<String> = relations.into_iter().map(|r| r.name).collect();
+        let Resolution::Relations {
+            relations,
+            column,
+            fields,
+            ..
+        } = self.analysis.resolve(scope, None, &open, parts)
+        else {
+            return;
+        };
+        let mut names = Vec::new();
+        for relation in &relations {
+            let columns = self.analysis.columns(relation);
+            if columns.open || columns.names.contains(&column) {
+                return;
+            }
+            names.extend(columns.names.iter().cloned());
+        }
+        if is_pseudo(&column) || has_in_another_case(&names, &column) {
+            return;
+        }
+        let at = parts.len() - fields.len() - 1;
+        let span = self.report.span(self.analysis.ast, &identifiers[at..=at]);
+        let table: Vec<String> = relations
+            .iter()
+            .map(|r| self.analysis.describe(r))
+            .collect();
+        let message = format!(
+            "'{column}' is not a column of {}; this is only right if '{}' is a column of a source \
+             with unknown columns",
+            table.join(", "),
+            parts[0]
+        );
+        let suggestions = self.closest(&column, names);
+        self.report.suggest(
+            DiagnosticKind::UnknownColumnHint,
+            span,
+            message,
+            suggestions,
+        );
     }
 
     /// The relations which are proven to have the column, where nothing merges them.
