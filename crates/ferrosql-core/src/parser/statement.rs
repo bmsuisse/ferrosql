@@ -699,7 +699,7 @@ impl Parser {
         let start = self.index;
         let (_, side, kind) = self.parse_join_parts();
         let side = side.map(|token| token.text);
-        let mut kind = kind.map(|token| token.text);
+        let mut kind = kind.map(|token| String::from(token.text));
         let flags = self.flags;
         if !self.match_set(&flags.set_operations)
             || (intersect_only && self.prev_type() != TokenType::INTERSECT)

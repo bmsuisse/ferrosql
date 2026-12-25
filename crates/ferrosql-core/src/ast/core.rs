@@ -38,6 +38,11 @@ impl Ast {
         Self::default()
     }
 
+    /// Makes room for this many more nodes.
+    pub(crate) fn reserve(&mut self, nodes: usize) {
+        self.nodes.reserve(nodes);
+    }
+
     /// `kind()`: a detached node without args.
     pub fn push(&mut self, kind: Kind) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
@@ -799,14 +804,19 @@ impl Ast {
             value => value.is_none(),
         };
         let required = signature.arg_types.iter().filter(|(_, required)| *required);
-        let mut errors: Vec<_> = set_order(required.map(|(key, _)| *key))
-            .into_iter()
-            .filter(|key| is_missing(key))
-            .map(|key| {
-                let class = self.class_repr(id);
-                format!("Required keyword: '{key}' missing for {class}")
-            })
-            .collect();
+        let required = required.map(|(key, _)| *key);
+        // Ordering the keys as CPython does costs more than finding that none is missing
+        let mut errors: Vec<_> = match required.clone().any(is_missing) {
+            false => Vec::new(),
+            true => set_order(required)
+                .into_iter()
+                .filter(|key| is_missing(key))
+                .map(|key| {
+                    let class = self.class_repr(id);
+                    format!("Required keyword: '{key}' missing for {class}")
+                })
+                .collect(),
+        };
         let max = signature.arg_types.len();
         if let Some(len) = args_len.filter(|len| *len > max)
             && self.is(id, Kind::Func)
@@ -832,9 +842,9 @@ impl Ast {
     /// ```
     // py: expressions/core.py::Expression.update_positions
     pub fn update_positions<T: Into<Value>>(&mut self, id: NodeId, positions: [T; 4]) {
-        for (key, position) in POSITION_META_KEYS.into_iter().zip(positions) {
-            self[id].meta.insert(Cow::Borrowed(key), position.into());
-        }
+        let entries = POSITION_META_KEYS.into_iter().zip(positions);
+        let entries = entries.map(|(key, position)| (Cow::Borrowed(key), position.into()));
+        self[id].meta.extend(entries);
     }
 
     /// `self.update_positions(other)` for another expression.

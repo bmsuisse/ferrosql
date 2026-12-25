@@ -37,7 +37,7 @@ pub mod schema;
 pub mod statement;
 pub mod types;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, ParserFlags, TokenSet};
@@ -170,16 +170,40 @@ pub struct Parser {
     unported: Unported<ParserClass>,
 }
 
+/// The methods `class` lacks, worked out once per class.
+fn unported(class: ParserClass) -> Unported<ParserClass> {
+    type Missing = Arc<[(&'static str, ParserClass)]>;
+    static CACHE: [OnceLock<Missing>; 64] = [const { OnceLock::new() }; 64];
+    let find = || {
+        Unported::new(class.lineage(), ParserClass::overrides, |class, name| {
+            crate::parsers::port(class).ported.contains(&name)
+        })
+    };
+    match CACHE.get(class as usize) {
+        Some(cached) => Unported::of(cached.get_or_init(|| find().missing).clone()),
+        None => find(),
+    }
+}
+
 fn sentinel() -> Token {
     Token {
         token_type: TokenType::SENTINEL,
-        text: "SENTINEL".to_owned(),
+        text: "SENTINEL".into(),
         line: 1,
         col: 1,
         start: 0,
         end: 0,
         comments: Vec::new(),
     }
+}
+
+/// `text.upper() == upper`, allocating only for text outside ASCII.
+fn upper_is(text: &str, upper: &str) -> bool {
+    if !text.is_ascii() {
+        return text.to_uppercase() == upper;
+    }
+    let mut pairs = text.bytes().zip(upper.bytes());
+    text.len() == upper.len() && pairs.all(|(c, u)| c.to_ascii_uppercase() == u)
 }
 
 /// `dict.get(token_type)` of a token keyed table.
@@ -225,9 +249,7 @@ impl Parser {
             depth: 0,
             prior_is_function: false,
             pipe_cte_counter: 0,
-            unported: Unported::new(class.lineage(), ParserClass::overrides, |class, name| {
-                crate::parsers::port(class).ported.contains(&name)
-            }),
+            unported: unported(class),
         })
     }
 
@@ -285,17 +307,20 @@ impl Parser {
     }
 
     pub fn prev_text(&self) -> String {
-        self.prev().text.clone()
+        self.prev().text.to_string()
     }
 
     // py: parser.py::Parser._advance
     pub fn advance_by(&mut self, times: isize) {
         self.index += times;
-        self.prev_comments = if self.index > 0 {
-            self.prev().comments.clone()
-        } else {
-            Vec::new()
-        };
+        let index = usize::try_from(self.index - 1).ok();
+        let prev = index.and_then(|index| self.tokens.get(index));
+        match prev {
+            Some(prev) if !prev.comments.is_empty() => {
+                self.prev_comments = prev.comments.clone();
+            }
+            _ => self.prev_comments.clear(),
+        }
     }
 
     pub fn advance(&mut self) {
@@ -394,7 +419,7 @@ impl Parser {
 
     /// `_match_texts(texts, advance=False)`.
     pub fn peek_texts(&self, texts: &[&str]) -> bool {
-        self.curr_matches_text() && texts.contains(&self.curr_upper().as_str())
+        self.curr_matches_text() && texts.iter().any(|text| upper_is(&self.curr().text, text))
     }
 
     // py: parser.py::Parser._match_texts
@@ -417,7 +442,7 @@ impl Parser {
     fn step_over(&mut self, texts: &[&str]) -> bool {
         let index = self.index;
         for text in texts {
-            if self.curr_matches_text() && self.curr_upper() == *text {
+            if self.curr_matches_text() && upper_is(&self.curr().text, text) {
                 self.advance();
             } else {
                 self.retreat(index);
@@ -724,7 +749,15 @@ impl Parser {
     ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
         self.sql = sql.to_owned();
         let total = raw_tokens.len();
-        let mut chunks: Vec<Vec<Token>> = vec![Vec::new()];
+        // Nearly every token becomes at most one node
+        self.ast.reserve(total);
+        let splits =
+            |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
+        // Most inputs are one statement, whose tokens are the only chunk as they are.
+        let (mut chunks, raw_tokens) = match raw_tokens.iter().any(splits) {
+            true => (vec![Vec::new()], raw_tokens),
+            false => (vec![raw_tokens], Vec::new()),
+        };
         let mut tokens = raw_tokens.into_iter().enumerate().peekable();
         while let Some((i, mut token)) = tokens.next() {
             let last = chunks.len() - 1;

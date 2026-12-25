@@ -5,16 +5,25 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use crate::errors::SqlglotError;
 
 pub(crate) struct Unported<C> {
     /// Each method name and the class whose version is missing, sorted by name.
-    missing: Vec<(&'static str, C)>,
+    pub(crate) missing: Arc<[(&'static str, C)]>,
     reached: Cell<Option<(C, &'static str)>>,
 }
 
 impl<C: Copy + Debug> Unported<C> {
+    /// With `missing` as an earlier [`Self::new`] worked it out.
+    pub fn of(missing: Arc<[(&'static str, C)]>) -> Self {
+        Self {
+            missing,
+            reached: Cell::new(None),
+        }
+    }
+
     /// `lineage` is root first; the most derived class that overrides a name decides.
     pub fn new(
         lineage: &[C],
@@ -39,7 +48,15 @@ impl<C: Copy + Debug> Unported<C> {
     }
 
     /// The base method `name` is running.
+    #[inline]
     pub fn reach(&self, name: &str) {
+        // Every port is complete for most classes
+        if !self.missing.is_empty() {
+            self.record(name);
+        }
+    }
+
+    fn record(&self, name: &str) {
         let found = self.missing.binary_search_by_key(&name, |(name, _)| name);
         if let Ok(at) = found
             && self.reached.get().is_none()

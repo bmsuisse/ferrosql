@@ -12,7 +12,7 @@ fn tokens_of(sql: &str) -> Vec<Token> {
 fn pairs(tokens: &[Token]) -> Vec<(TokenType, String)> {
     tokens
         .iter()
-        .map(|t| (t.token_type, t.text.clone()))
+        .map(|t| (t.token_type, t.text.to_string()))
         .collect()
 }
 
@@ -318,4 +318,12 @@ fn partial_tokens_of_unterminated_comments_and_fractions_without_seconds() {
         assert!(tokenizer.tokens().iter().all(|t| t.comments.is_empty()));
     }
     assert_eq!(subsecond_precision("2023-01-01 12:13.5"), 0);
+}
+
+// `Tokenizer.tokens` reads the core after a run.
+#[test]
+fn core_keeps_its_tokens_after_a_successful_run() {
+    let mut core = TokenizerCore::_init_core(&TokenizerConfig::default());
+    let tokens = core.tokenize("SELECT 1").expect("tokenizes");
+    assert_eq!(core.tokens(), tokens);
 }
