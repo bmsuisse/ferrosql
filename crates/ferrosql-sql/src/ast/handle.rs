@@ -202,6 +202,13 @@ impl Ast {
         self.nodes.len()
     }
 
+    /// Frees the nodes that `root` no longer reaches, and returns its new id. Every other id of
+    /// this arena is invalid afterwards.
+    pub fn compact(&mut self, root: NodeId) -> NodeId {
+        let moved = self.retain_reachable([root].into_iter());
+        moved[root.0 as usize].unwrap_or(root)
+    }
+
     /// Moves every node of `other` into this arena. Returns the map from its old ids to the new.
     pub fn absorb(&mut self, mut other: Ast) -> impl Fn(NodeId) -> NodeId + use<> {
         let offset = self.nodes.len() as u32;
@@ -210,6 +217,8 @@ impl Ast {
             node.each_node_mut(&mut |id| *id = moved(*id));
         }
         self.nodes.append(&mut other.nodes);
+        // Past what either arena had, so that no earlier `revision` comes back
+        self.revision += other.revision + 1;
         moved
     }
 

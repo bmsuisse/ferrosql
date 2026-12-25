@@ -563,12 +563,16 @@ pub(crate) fn with_schema<R>(
 ) -> PyResult<R> {
     let py = schema.py();
     let own = schema.cast::<PySchema>().ok();
-    let replaced = match own {
-        None => true,
+    let overridden = |method: &str| -> PyResult<bool> {
+        let base = py.get_type::<PySchema>().getattr(method)?;
+        Ok(!schema.get_type().getattr(method)?.is(&base)
+            || schema.getattr("__dict__")?.contains(method)?)
+    };
+    let (replaced, custom) = match own {
+        None => (true, true),
         Some(_) => {
-            let base = py.get_type::<PySchema>().getattr("column_names")?;
-            !schema.get_type().getattr("column_names")?.is(&base)
-                || schema.getattr("__dict__")?.contains("column_names")?
+            let custom = overridden("get_column_type")?;
+            (custom || overridden("column_names")?, custom)
         }
     };
     if let Some(own) = own
@@ -585,7 +589,7 @@ pub(crate) fn with_schema<R>(
     if replaced {
         stand_in.host = Some(Arc::new(PyHost {
             schema: schema.clone().unbind(),
-            custom: own.is_none(),
+            custom,
             error: Arc::clone(&error),
         }));
     }

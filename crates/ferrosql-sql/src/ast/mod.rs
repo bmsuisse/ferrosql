@@ -406,6 +406,15 @@ pub struct Node {
 #[derive(Clone, Debug, Default)]
 pub struct Ast {
     nodes: Vec<Node>,
+    revision: u64,
+}
+
+impl Ast {
+    /// Changes whenever a node is borrowed to be edited, so an equal value means that no tree of
+    /// the arena has changed: what a copy of one is checked against.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
 }
 
 impl Index<NodeId> for Ast {
@@ -418,6 +427,7 @@ impl Index<NodeId> for Ast {
 
 impl IndexMut<NodeId> for Ast {
     fn index_mut(&mut self, id: NodeId) -> &mut Node {
+        self.revision += 1;
         &mut self.nodes[id.0 as usize]
     }
 }

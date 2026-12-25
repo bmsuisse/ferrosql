@@ -125,6 +125,51 @@ def optimized(package):
     ]
 
 
+def ancestors(package):
+    """What `TRANSFORMS` and method overrides see above their node, also in nested callbacks."""
+    sg, exp, dialects, _, _, _ = modules(package)
+    optimizer = importlib.import_module(package + ".optimizer")
+    parent = dialects.Databricks
+    seen = []
+
+    def chain(node):
+        links = []
+        while node.parent is not None:
+            links.append(f"{node.arg_key}.{node.index}<{type(node.parent).__name__}")
+            node = node.parent
+        return "/".join(links) + f" of {len(list(node.walk()))}"
+
+    def eq(self, e):
+        seen.append(chain(e))
+        rebuilt = exp.Paren(this=e.this.copy())
+        return f"{self.sql(e, 'this')} == {self.sql(e, 'expression')} {self.sql(rebuilt)}"
+
+    class Generator(parent.generator_class):
+        TRANSFORMS = {**parent.generator_class.TRANSFORMS, exp.EQ: eq}
+
+        def column_sql(self, e):
+            seen.append(chain(e))
+            return super().column_sql(e)
+
+    custom = type("Custom", (parent,), {"Generator": Generator, "__module__": __name__})
+    queries = [
+        "select a = 1 as x from t where b = 2 qualify c = 3",
+        "with c as (select a from t where a = 1) select * from (select x = 1 from c) as s "
+        "where exists (select 1 from v where v.a = s.x)",
+        "select case when a = 1 then b = 2 end, f(c = 3, g(d = 4)) from t group by 1 having count(a = 1) > 1",
+        "merge into t using s on t.a = s.a when matched and s.b = 1 then update set t.c = 2",
+    ]
+    schema = {"t": {"a": "int", "b": "int", "c": "int"}, "v": {"a": "int"}}
+    runs = [lambda q: sg.parse_one(q, dialect=custom).sql(custom), lambda q: sg.transpile(q, write=custom)]
+    runs.append(lambda q: optimizer.optimize(q, schema=schema, dialect=custom).sql(custom))
+    found = []
+    for query in queries:
+        for run in runs:
+            seen.clear()
+            found.append((outcome(run, query), sorted(seen)))
+    return found
+
+
 class TestApiGaps(unittest.TestCase):
     def same(self, run, *args):
         expected, got = run("sqlglot", *args), run("ferrosql", *args)
@@ -138,6 +183,30 @@ class TestApiGaps(unittest.TestCase):
     def test_transforms_overrides(self):
         for base in ("databricks", "duckdb"):
             self.same(transforms, base)
+
+    def test_ancestors_in_callbacks(self):
+        expected, got = ancestors("sqlglot"), ancestors("ferrosql")
+        for index, (theirs, ours) in enumerate(zip(expected, got, strict=True)):
+            with self.subTest(index=index):
+                self.assertEqual(ours, theirs)
+
+    def test_get_column_type_override(self):
+        def run(package):
+            sg, exp, _, _, _, _ = modules(package)
+            schema = importlib.import_module(package + ".schema")
+            annotate = importlib.import_module(package + ".optimizer.annotate_types")
+
+            class Custom(schema.MappingSchema):
+                def get_column_type(self, table, column, *args, **kwargs):
+                    if column.name == "a":
+                        return exp.DataType.build("text")
+                    return super().get_column_type(table, column, *args, **kwargs)
+
+            query = sg.parse_one("select t.a, t.b from t")
+            typed = annotate.annotate_types(query, schema=Custom({"t": {"a": "int", "b": "date"}}))
+            return [projection.type.sql() for projection in typed.selects]
+
+        self.assertEqual(run("ferrosql"), run("sqlglot"))
 
     def test_optimize_with_a_subclass(self):
         self.same(optimized)
