@@ -14,6 +14,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.environ["SQLGLOT_CHECKOUT"])
 
@@ -195,6 +196,26 @@ class Compare(unittest.TestCase):
             return False
         self.assertEqual(got, outcome(sqlglot, call), context)
         return True
+
+    def test_qualify_builds_the_schema_once(self):
+        from ferrosql.optimizer.qualify import qualify
+        from ferrosql.schema import MappingSchema
+
+        built = mock.Mock(wraps=MappingSchema)
+        with mock.patch.dict(qualify.__globals__, {"MappingSchema": built}):
+            qualify(port.parse_one("SELECT a FROM t"), schema={"t": {"a": "int"}})
+        self.assertEqual(built.call_count, 1)
+
+    def test_parse_into_a_list_types_dax_from_the_schema(self):
+        schema = {"Sales": {"Region": "text"}}
+        into = [port_exp.Select]
+        one = port.parse_one("EVALUATE Sales", read="dax", schema=schema)
+        listed = port.parse_one("EVALUATE Sales", read="dax", schema=schema, into=into)
+        self.assertEqual(listed, one)
+
+    def test_unknown_write_dialect_is_reported_before_parsing(self):
+        with self.assertRaisesRegex(ValueError, "Unknown dialect"):
+            port.transpile("SELECT (", write="nope")
 
     def test_transpile(self):
         compared = 0

@@ -70,7 +70,6 @@ fn transpiler(
     cache: usize,
 ) -> PyResult<Option<batch::Transpiler>> {
     let (read, write, parser) = transpile_settings(read, write, identity, error_level)?;
-    let write = write()?;
     if read.user.is_some() || write.user.is_some() {
         return Ok(None);
     }

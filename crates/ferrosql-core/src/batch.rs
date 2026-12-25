@@ -215,14 +215,8 @@ impl Transpiler {
         self.cache.get(sql, || {
             Outcome::of(|| {
                 let (mut ast, statements) = self.read.parse(sql, self.parser)?;
-                let written = statements.into_iter().map(|statement| match statement {
-                    Some(root) => {
-                        self.write
-                            .generate_in_place(&mut ast, root, self.generator.clone())
-                    }
-                    None => Ok(String::new()),
-                });
-                written.collect()
+                self.write
+                    .generate_all(&mut ast, &statements, &self.generator)
             })
         })
     }

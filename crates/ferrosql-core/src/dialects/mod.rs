@@ -21,6 +21,7 @@ use crate::athena::athena_tokenize;
 use crate::dialect_tokenizers::tokenizer_config;
 use crate::errors::{ParseError, SqlglotError as Error, merge_errors};
 use crate::helper::{BoolOrStr, to_bool};
+use crate::optimizer::schema::MappingSchema;
 use crate::parser::{Parser, ParserOptions, class_repr};
 use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType, TokenizerConfig};
@@ -431,10 +432,7 @@ impl Dialect {
         sql: &str,
         options: ParserOptions,
     ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
-        if self.data.parser == ParserClass::Athena {
-            return crate::parsers::athena::parse(None, self.tokenize(sql)?, sql, options);
-        }
-        Parser::new(self.clone(), options)?.parse(self.tokenize(sql)?, sql)
+        self.parse_with(None, sql, options, None)
     }
 
     // py: dialects/dialect.py::Dialect.parse_into
@@ -444,10 +442,29 @@ impl Dialect {
         sql: &str,
         options: ParserOptions,
     ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        self.parse_with(Some(kind), sql, options, None)
+    }
+
+    /// `parse`, or `parse_into` a `kind`, with the `schema` that the DAX parser reads.
+    pub(crate) fn parse_with(
+        &self,
+        kind: Option<Kind>,
+        sql: &str,
+        options: ParserOptions,
+        schema: Option<&MappingSchema>,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
         if self.data.parser == ParserClass::Athena {
-            return crate::parsers::athena::parse(Some(kind), self.tokenize(sql)?, sql, options);
+            return crate::parsers::athena::parse(kind, self.tokenize(sql)?, sql, options);
         }
-        Parser::new(self.clone(), options)?.parse_into(kind, self.tokenize(sql)?, sql)
+        let mut parser = Parser::new(self.clone(), options)?;
+        if self.data.parser == ParserClass::DAX {
+            parser.schema = schema.cloned();
+        }
+        let tokens = self.tokenize(sql)?;
+        match kind {
+            Some(kind) => parser.parse_into(kind, tokens, sql),
+            None => parser.parse(tokens, sql),
+        }
     }
 
     /// `parse_into` with a collection of types: the first which parses wins. `tuple` says how
@@ -460,44 +477,30 @@ impl Dialect {
         sql: &str,
         options: ParserOptions,
     ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
-        let mut errors = Vec::new();
-        for &kind in kinds {
-            match self.parse_into(kind, sql, options) {
-                Err(Error::Parse(error)) if !error.is_recursion() => errors.push(error),
-                result => return result,
-            }
-        }
-        let classes: Vec<String> = kinds.iter().copied().map(class_repr).collect();
-        let classes = classes.join(", ");
-        let classes = match tuple {
-            true => format!("({classes})"),
-            false => format!("[{classes}]"),
-        };
-        let message = format!("Failed to parse '{sql}' into {classes}");
-        let details = merge_errors(&errors).into_iter().cloned().collect();
-        Err(Error::Parse(ParseError::with_errors(&message, details)))
+        first_parsed(kinds, tuple, sql, |kind| {
+            self.parse_into(kind, sql, options)
+        })
     }
 
     /// `sqlglot.parse_one`: several statements become a `Block`.
     // py: __init__.py::parse_one
     pub fn parse_one(&self, sql: &str, options: ParserOptions) -> Result<(Ast, NodeId), Error> {
-        let (mut ast, statements) = self.parse(sql, options)?;
-        let root = match statements[..] {
-            [] | [None, ..] => {
-                return Err(Error::parse(format!(
-                    "No expression was parsed from '{sql}'"
-                )));
-            }
-            [Some(only)] => only,
-            _ => {
-                let items = statements.into_iter().map(Into::into).collect::<Vec<_>>();
-                ast.create(
-                    Kind::Block,
-                    [("expressions", crate::ast::Value::List(items))],
-                )
-            }
-        };
-        Ok((ast, root))
+        single_statement(sql, self.parse(sql, options)?)
+    }
+
+    /// One SQL string per statement, rewriting the trees in place.
+    // py: __init__.py::transpile
+    pub fn generate_all(
+        &self,
+        ast: &mut Ast,
+        statements: &[Option<NodeId>],
+        options: &GeneratorOptions,
+    ) -> Result<Vec<String>, Error> {
+        let written = statements.iter().map(|&statement| match statement {
+            Some(root) => self.generate_in_place(ast, root, options.clone()),
+            None => Ok(String::new()),
+        });
+        written.collect()
     }
 
     // py: dialects/dialect.py::Dialect.generate
@@ -573,6 +576,56 @@ impl Dialect {
             Identify::Never => false,
         }
     }
+}
+
+/// What `parse_one` makes of the parsed statements: several become a `Block`, none is an error.
+// py: __init__.py::parse_one
+pub fn single_statement(
+    sql: &str,
+    (mut ast, statements): (Ast, Vec<Option<NodeId>>),
+) -> Result<(Ast, NodeId), Error> {
+    let root = match statements[..] {
+        [] | [None, ..] => {
+            return Err(Error::parse(format!(
+                "No expression was parsed from '{sql}'"
+            )));
+        }
+        [Some(only)] => only,
+        _ => {
+            let items = statements.into_iter().map(Into::into).collect::<Vec<_>>();
+            ast.create(
+                Kind::Block,
+                [("expressions", crate::ast::Value::List(items))],
+            )
+        }
+    };
+    Ok((ast, root))
+}
+
+/// The first of `kinds` which parses, else one error for all of them.
+// py: parser.py::Parser.parse_into
+pub(crate) fn first_parsed(
+    kinds: &[Kind],
+    tuple: bool,
+    sql: &str,
+    mut parse: impl FnMut(Kind) -> Result<(Ast, Vec<Option<NodeId>>), Error>,
+) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+    let mut errors = Vec::new();
+    for &kind in kinds {
+        match parse(kind) {
+            Err(Error::Parse(error)) if !error.is_recursion() => errors.push(error),
+            result => return result,
+        }
+    }
+    let classes: Vec<String> = kinds.iter().copied().map(class_repr).collect();
+    let classes = classes.join(", ");
+    let classes = match tuple {
+        true => format!("({classes})"),
+        false => format!("[{classes}]"),
+    };
+    let message = format!("Failed to parse '{sql}' into {classes}");
+    let details = merge_errors(&errors).into_iter().cloned().collect();
+    Err(Error::Parse(ParseError::with_errors(&message, details)))
 }
 
 /// The `identify` argument of the generator.

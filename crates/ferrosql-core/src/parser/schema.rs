@@ -3,12 +3,13 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::Dialect;
+use crate::dialects::{Dialect, first_parsed};
 use crate::errors::SqlglotError;
 use crate::optimizer::annotate_types::annotate_types;
 use crate::optimizer::qualify::{self, qualify};
 use crate::optimizer::qualify_columns;
 use crate::optimizer::schema::MappingSchema;
+use crate::parser::{ParserOptions, into_error};
 
 /// A node of the parsed tree, its twin in the copy, and where the twin was before `qualify`.
 struct Twin {
@@ -24,6 +25,46 @@ type ListKey = (NodeId, &'static str);
 
 /// The list arg of a column before `qualify`: its nodes, and which of them are stars.
 type Snapshot = (Vec<NodeId>, Vec<bool>);
+
+/// What [`parse_typed`] reads.
+#[derive(Clone, Copy, Debug)]
+pub enum Target<'a> {
+    /// `parse`.
+    Statements,
+    /// `parse_into` one type.
+    One(Kind),
+    /// `parse_into` a collection of types; `true` for a tuple, as the error message writes it.
+    Any(&'a [Kind], bool),
+}
+
+/// `Parser(schema=schema).parse(...)` or `.parse_into(...)`: the one way to parse with a schema.
+// py: parser.py::Parser._parse
+pub fn parse_typed(
+    dialect: &Dialect,
+    sql: &str,
+    options: ParserOptions,
+    target: Target<'_>,
+    mut schema: Option<&mut MappingSchema>,
+) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+    let mut attempt = |kind: Option<Kind>| {
+        let (mut ast, statements) = dialect.parse_with(kind, sql, options, schema.as_deref())?;
+        if let Some(schema) = schema.as_deref_mut() {
+            let max_nodes = options.max_nodes;
+            let inferred = infer_types(&mut ast, &statements, dialect, schema, sql, max_nodes);
+            // `parse_into` wraps the errors of inference too
+            inferred.map_err(|error| match kind {
+                Some(kind) => into_error(kind, sql, error),
+                None => error,
+            })?;
+        }
+        Ok((ast, statements))
+    };
+    match target {
+        Target::Statements => attempt(None),
+        Target::One(kind) => attempt(Some(kind)),
+        Target::Any(kinds, tuple) => first_parsed(kinds, tuple, sql, |kind| attempt(Some(kind))),
+    }
+}
 
 /// The last step of `Parser._parse` when the parser has a schema.
 ///

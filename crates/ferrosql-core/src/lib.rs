@@ -48,12 +48,5 @@ pub fn transpile(
 ) -> Result<Vec<String>, errors::SqlglotError> {
     let write = dialects::Dialect::get_or_raise(write)?;
     let (mut ast, statements) = dialects::Dialect::get_or_raise(read)?.parse(sql, parser)?;
-    statements
-        .into_iter()
-        .map(|statement| match statement {
-            // The tree is dropped with `ast`, so there is nothing to keep by copying it
-            Some(root) => write.generate_in_place(&mut ast, root, generator.clone()),
-            None => Ok(String::new()),
-        })
-        .collect()
+    write.generate_all(&mut ast, &statements, &generator)
 }

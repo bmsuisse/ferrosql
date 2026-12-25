@@ -370,9 +370,10 @@ def qualify(
     Returns:
         The qualified expression.
     """
+    schema = ensure_schema(schema, dialect=dialect)
     return exp._qualify(
         expression,
-        ensure_schema(schema, dialect=dialect),
+        schema,
         dialect,
         (_name(db, dialect), _name(catalog, dialect)),
         (expand_alias_refs, expand_stars, allow_partial_qualification, max_nodes),
@@ -388,9 +389,7 @@ def qualify(
             on_qualify,
             sql,
             # Looked up in the module, where a test replaces it
-            sys.modules["ferrosql.optimizer.qualify_columns"].TypeAnnotator(
-                ensure_schema(schema, dialect=dialect)
-            ),
+            sys.modules["ferrosql.optimizer.qualify_columns"].TypeAnnotator(schema),
         ),
     )
 

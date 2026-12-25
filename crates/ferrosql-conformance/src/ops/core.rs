@@ -3,12 +3,12 @@
 //! reproduced exactly.
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
-use ferrosql_core::dialects::{Dialect, Identify};
+use ferrosql_core::dialects::{Dialect, Identify, single_statement};
 use ferrosql_core::errors::{ErrorDetail, ErrorLevel, ParseError, SqlglotError};
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
-use ferrosql_core::parser::schema::infer_types;
-use ferrosql_core::parser::{ParserOptions, into_error};
+use ferrosql_core::parser::ParserOptions;
+use ferrosql_core::parser::schema::{Target, parse_typed};
 use serde_json::{Value, json};
 
 use super::annotate::schema;
@@ -176,24 +176,7 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
     }
 
     let dialect = self::dialect(read, env)?;
-    let (mut ast, root) = match &options.into[..] {
-        [] => dialect.parse_one(input, options.parser)?,
-        kinds => parse_into(&dialect, kinds, options.into_list, input, options.parser)?,
-    };
-    if let Some(recorded) = &options.schema {
-        let inferred = infer(
-            &mut ast,
-            &[Some(root)],
-            &dialect,
-            recorded,
-            input,
-            options.parser,
-        );
-        inferred.map_err(|error| match options.into[..] {
-            [kind] if !options.into_list => into_error(kind, input, error),
-            _ => error,
-        })?;
-    }
+    let (mut ast, root) = parse_root(&dialect, input, &options)?;
     let tree = tree(&ast, root);
     let mut got = serde_json::Map::new();
     if case.expect.get("parses").is_some() {
@@ -214,26 +197,17 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
 }
 
 /// `Parser(schema=...)`, with `ensure_schema(recorded, dialect=dialect)`.
-pub(super) fn infer(
-    ast: &mut Ast,
-    statements: &[Option<NodeId>],
+pub(super) fn typed(
     dialect: &Dialect,
-    recorded: &Value,
     sql: &str,
-    options: ParserOptions,
-) -> Result<(), SqlglotError> {
-    if recorded.is_null() {
-        return Ok(());
-    }
-    let mut schema = schema(&json!({"schema": recorded, "dialect": dialect.data.name}))?;
-    infer_types(
-        ast,
-        statements,
-        dialect,
-        &mut schema,
-        sql,
-        options.max_nodes,
-    )
+    options: &Options,
+    target: Target<'_>,
+) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+    let recorded = options.schema.as_ref();
+    let found =
+        recorded.map(|recorded| schema(&json!({"schema": recorded, "dialect": dialect.data.name})));
+    let mut found = found.transpose()?;
+    parse_typed(dialect, sql, options.parser, target, found.as_mut())
 }
 
 /// `ferrosql_core::transpile` between dialects which may be custom, typed by the recorded schema.
@@ -243,38 +217,24 @@ fn transpile(
     write: Dialect,
     options: &Options,
 ) -> Result<Vec<String>, SqlglotError> {
-    let (mut ast, statements) = read.parse(input, options.parser)?;
-    if let Some(recorded) = &options.schema {
-        infer(
-            &mut ast,
-            &statements,
-            &read,
-            recorded,
-            input,
-            options.parser,
-        )?;
-    }
-    statements
-        .into_iter()
-        .map(|statement| match statement {
-            Some(root) => write.generate(&mut ast, root, options.generator.clone()),
-            None => Ok(String::new()),
-        })
-        .collect()
+    let (mut ast, statements) = typed(&read, input, options, Target::Statements)?;
+    write.generate_all(&mut ast, &statements, &options.generator)
 }
 
-pub(super) fn parse_into(
+/// `parse_one` with the recorded `into`.
+pub(super) fn parse_root(
     dialect: &Dialect,
-    kinds: &[Kind],
-    list: bool,
     sql: &str,
-    options: ParserOptions,
+    options: &Options,
 ) -> Result<(Ast, NodeId), SqlglotError> {
-    let (ast, statements) = match kinds {
-        &[kind] if !list => dialect.parse_into(kind, sql, options)?,
-        kinds => dialect.parse_into_any(kinds, false, sql, options)?,
+    let target = match &options.into[..] {
+        [] => Target::Statements,
+        &[kind] if !options.into_list => Target::One(kind),
+        kinds => Target::Any(kinds, false),
     };
+    let (ast, statements) = typed(dialect, sql, options, target)?;
     match statements.first() {
+        _ if options.into.is_empty() => single_statement(sql, (ast, statements)),
         Some(&Some(first)) => Ok((ast, first)),
         _ => {
             let message = format!("No expression was parsed from '{sql}'");

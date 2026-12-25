@@ -5,11 +5,12 @@ use ferrosql_core::anonymize;
 use ferrosql_core::ast::{Ast, NodeId, Value as Arg};
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
+use ferrosql_core::parser::schema::Target;
 use ferrosql_core::tokens::{Token, TokenType};
 use ferrosql_core::transforms;
 use serde_json::{Map, Value, json};
 
-use super::core::{Options, error_dict, infer, parse_into, with_logs};
+use super::core::{Options, error_dict, parse_root, typed, with_logs};
 use super::custom::{self, supports};
 use super::diff::{follow, load};
 use crate::{Case, Outcome};
@@ -92,33 +93,15 @@ fn source(case: &Case) -> Result<(Ast, NodeId), Stop> {
         let dialect = custom::dialect(read(case), case.env.as_deref())?;
         (ast, node) = match (index, &options.into[..]) {
             (Some(index), []) => {
-                let (ast, statements) = dialect.parse(input(case)?, options.parser)?;
+                let (ast, statements) =
+                    typed(&dialect, input(case)?, &options, Target::Statements)?;
                 let index = usize::try_from(index).map_err(|_| Stop::Unknown)?;
                 let node = statements.get(index).copied().flatten();
                 (ast, node.ok_or(Stop::Unknown)?)
             }
-            (None, []) => dialect.parse_one(input(case)?, options.parser)?,
-            (None, kinds) => parse_into(
-                &dialect,
-                kinds,
-                options.into_list,
-                input(case)?,
-                options.parser,
-            )?,
+            (None, _) => parse_root(&dialect, input(case)?, &options)?,
             (Some(_), _) => return Err(Stop::Unknown),
         };
-    }
-    if let Some(recorded) = case.opts.get("schema") {
-        let dialect = custom::dialect(read(case), case.env.as_deref())?;
-        let parser = Default::default();
-        infer(
-            &mut ast,
-            &[Some(node)],
-            &dialect,
-            recorded,
-            input(case)?,
-            parser,
-        )?;
     }
     if let Some(path) = case.opts.get("path") {
         node = follow(&ast, node, path).ok_or(Stop::Unknown)?;
@@ -152,17 +135,7 @@ fn assert_duckdb_sql(case: &Case) -> Produced {
 fn parse(case: &Case) -> Produced {
     let options = options(&case.opts)?;
     let dialect = Dialect::get_or_raise(read(case))?;
-    let (mut ast, statements) = dialect.parse(input(case)?, options.parser)?;
-    if let Some(recorded) = &options.schema {
-        infer(
-            &mut ast,
-            &statements,
-            &dialect,
-            recorded,
-            input(case)?,
-            options.parser,
-        )?;
-    }
+    let (mut ast, statements) = typed(&dialect, input(case)?, &options, Target::Statements)?;
     let trees: Vec<Option<String>> = statements
         .iter()
         .map(|statement| statement.map(|root| ast.repr(root)))
