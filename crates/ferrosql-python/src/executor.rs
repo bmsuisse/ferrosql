@@ -1,6 +1,7 @@
 //! `sqlglot.executor` over `ferrosql_core::executor`: converts values, tables and errors.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use ferrosql_core::ast::{Ast, DTYPES, NodeId};
@@ -41,9 +42,10 @@ fn clock(value: &Bound<'_, PyAny>) -> PyResult<Clock> {
     let part = |name: &str| -> PyResult<i64> { value.getattr(name)?.extract() };
     let seconds = (part("hour")? * 60 + part("minute")?) * 60 + part("second")?;
     let offset = value.call_method0("utcoffset")?;
-    let offset = (!offset.is_none())
-        .then(|| micros(&offset).map(|micros| micros as i64))
-        .transpose()?;
+    let offset = match offset.is_none() {
+        true => None,
+        false => Some(micros(&offset)? as i64),
+    };
     Ok(Clock {
         micros: seconds * 1_000_000 + part("microsecond")?,
         offset,
@@ -680,15 +682,10 @@ impl PyExecutor {
 
     /// By subquery: its plan, and a cache with one entry per run.
     #[getter]
-    fn _subquery_plans<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let plans = PyDict::new(py);
-        for (i, &runs) in self.subquery_runs.iter().enumerate() {
-            plans.set_item(
-                i,
-                (py.None(), (0..runs).map(|_| py.None()).collect::<Vec<_>>()),
-            )?;
-        }
-        Ok(plans)
+    fn _subquery_plans(&self) -> BTreeMap<usize, (Option<()>, Vec<Option<()>>)> {
+        let runs = self.subquery_runs.iter().enumerate();
+        runs.map(|(i, &runs)| (i, (None, vec![None; runs])))
+            .collect()
     }
 }
 
