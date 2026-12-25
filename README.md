@@ -11,6 +11,15 @@ ferrosql is a SQL parser and transpiler in Rust with Python bindings, ported fro
 > [!NOTE]
 > Early work: the API is not stable.
 
+## Goal
+
+1. **Parity with sqlglot.** Its test suite passes unchanged and the output matches. Deliberate
+   differences are bugs fixed here, and are documented.
+2. **Then more than sqlglot**, above all what Rust makes possible: speed, real parallelism and async,
+   streaming large scripts with bounded memory, and analysis that other programs can embed.
+
+New features are additive: they never change what the sqlglot-compatible API does.
+
 ## Install
 
 Python 3.10 or later:
