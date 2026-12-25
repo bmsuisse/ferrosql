@@ -1,6 +1,8 @@
 target/
 __pycache__/
-conformance/cases.jsonl
-conformance/executor_tpc.jsonl
-conformance/executor_tpcds.json
-conformance/executor_tpch.json
+tests/conformance/cases.jsonl
+tests/conformance/executor_tpc.jsonl
+tests/conformance/executor_tpcds.json
+tests/conformance/executor_tpch.json
+.venv/
+.pytest_cache/

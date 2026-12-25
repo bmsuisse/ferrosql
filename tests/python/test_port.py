@@ -22,7 +22,7 @@ import sqlglot
 from ferrosql import expressions as port_exp
 from sqlglot import exp
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 
 SQL = [
     "SELECT 1",
@@ -284,9 +284,9 @@ class Compare(unittest.TestCase):
 
     def test_recorded_base_cases(self):
         """Every recorded case of the base dialect that is ported."""
-        cases = ROOT / "conformance" / "cases.jsonl"
+        cases = ROOT / "tests" / "conformance" / "cases.jsonl"
         if not cases.exists():
-            self.skipTest("conformance/cases.jsonl is not there")
+            self.skipTest("tests/conformance/cases.jsonl is not there")
         compared = 0
         for line in cases.read_text(encoding="utf-8").splitlines():
             case = json.loads(line)

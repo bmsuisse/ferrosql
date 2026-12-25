@@ -1,23 +1,22 @@
 """Compare `ferrosql.expressions` with the real `sqlglot.expressions`.
 
-    python3 -I diff_expressions.py <sqlglot checkout> <dir holding the built ferrosql> [seeds]
+Needs `ferrosql` importable and SQLGLOT_CHECKOUT naming a sqlglot checkout at the pinned commit.
 
 Real sqlglot parses the fixtures; each tree is mirrored into ferrosql node by node, and then
 both are read and edited the same way.
 """
 
 import copy
-import faulthandler
 import inspect
+import os
 import pathlib
 import random
 from decimal import Decimal
 import re
 import sys
 
-sys.dont_write_bytecode = True
-CHECKOUT, PACKAGE = sys.argv[1:3]
-sys.path[:0] = [PACKAGE, CHECKOUT]
+CHECKOUT = os.environ["SQLGLOT_CHECKOUT"]
+sys.path.insert(0, CHECKOUT)
 
 import ferrosql.expressions as fx  # noqa: E402
 import sqlglot  # noqa: E402
@@ -127,7 +126,7 @@ def check(real, ours, context):
             if name == "rows":
                 x, y = next(((p, q) for p, q in zip(x, y) if p != q), (len(x), len(y)))
             print(f" {name}:\n  sqlglot  {x}\n  ferrosql {y}")
-    raise SystemExit(1)
+    raise AssertionError(f"DIFFERENCE {context}")
 
 
 def value_for(rng, module):
@@ -211,7 +210,7 @@ def edit(rng, root, module):
     return root
 
 
-def check_classes():
+def test_classes():
     real = {cls.__name__: cls for cls in exp.EXPR_CLASSES.values()}
     real["Expr"] = exp.Expr
     for name, cls in real.items():
@@ -235,7 +234,7 @@ def check_classes():
             assert hasattr(fx, name), name
 
 
-def check_objects():
+def test_objects():
     """Identity, subclasses, errors."""
     a = fx.Var(this="a")
     select = fx.Select(expressions=[a])
@@ -271,7 +270,7 @@ def check_objects():
     assert copy.copy(node) == node and copy.deepcopy(node) is not node
 
 
-def check_deep():
+def test_deep():
     """A tree too deep to print raises, as in sqlglot, and does not end the process."""
     deep = fx.Var(this="a")
     for _ in range(20_000):
@@ -284,7 +283,7 @@ def check_deep():
     raise AssertionError("repr of a deep tree")
 
 
-def check_func_args():
+def test_func_args():
     """`from_arg_list` and `error_messages` of every class, built from the same arguments."""
     rng = random.Random(0)
     for cls in sorted(exp.EXPR_CLASSES.values(), key=lambda c: c.__name__):
@@ -331,7 +330,7 @@ def data_type_input(rng, module, depth=0):
     return node
 
 
-def check_data_types(cases=3000):
+def test_data_types(cases=3000):
     for seed in range(cases):
         found = []
         for module in (exp, fx):
@@ -355,7 +354,7 @@ def check_data_types(cases=3000):
         assert found[0] == found[1], (seed, found)
 
 
-def check_numbers(cases=4000):
+def test_numbers(cases=4000):
     """`Literal.number` and `to_py` on number-like strings and on values that are not strings.
 
     Known difference: Python's `int` and `Decimal` also read non-ASCII digits, so none are tried."""
@@ -381,7 +380,7 @@ def number_result(node):
     return (type(result[1]), str(result[1])) if result[0] == "ok" else result[1]
 
 
-def check_iteration(cases=3000):
+def test_iteration(cases=3000):
     """`iter_expressions` while the loop edits the node, and `update_positions`."""
     for seed in range(cases):
         found = []
@@ -427,7 +426,7 @@ def check_iteration(cases=3000):
         assert found[0] == found[1], (seed, found)
 
 
-def check_custom_classes():
+def test_custom_classes():
     """A user's class brings its own `arg_types`; both modules see the same."""
     found = []
     for module in (exp, fx):
@@ -457,24 +456,17 @@ def corpus():
                 continue
 
 
-def main():
-    check_classes()
-    check_objects()
-    check_deep()
-    check_func_args()
-    check_custom_classes()
-    check_numbers()
-    check_iteration()
-    check_data_types()
+def test_fixture_trees():
     trees = list(corpus())
+    assert trees
     for sql, real in trees:
         ours = mirror(real, fx)
         check(real, ours, sql)
         check(real.copy(), ours.copy(), f"copy of {sql}")
-    print(f"{len(trees)} fixture trees match")
 
-    seeds = int(sys.argv[3]) if len(sys.argv) > 3 else 3000
-    small = [t for t in trees if len(list(t[1].walk())) < 60]
+
+def test_random_edits(seeds=3000):
+    small = [t for t in corpus() if len(list(t[1].walk())) < 60]
     skipped = 0
     for seed in range(seeds):
         sql, tree = random.Random(seed).choice(small)
@@ -490,7 +482,7 @@ def main():
                 skipped += 1
                 break
             if a[0] != b[0] or (a[0] == "raised" and a[1] != b[1]):
-                raise SystemExit(f"DIFFERENCE {context}\n sqlglot {a}\n ferrosql {b}")
+                raise AssertionError(f"DIFFERENCE {context}\n sqlglot {a}\n ferrosql {b}")
             if a[0] == "raised":
                 break
             real, ours = a[1], b[1]
@@ -499,8 +491,3 @@ def main():
                 break
             check(real, ours, context)
     print(f"{seeds} random edit sequences match ({skipped} stopped at a known TypeError difference)")
-
-
-if __name__ == "__main__":
-    faulthandler.dump_traceback_later(900, exit=True)
-    main()

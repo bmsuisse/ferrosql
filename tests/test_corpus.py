@@ -1,8 +1,12 @@
-"""The corpus extractors on made-up input: python tools/test_corpus.py"""
+"""The corpus extractors on made-up input."""
 
+import pathlib
+import sys
 import unittest
 
-import corpus
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
+
+import corpus  # noqa: E402
 
 
 class Extractors(unittest.TestCase):

@@ -5,7 +5,7 @@ new                        releases newer than the pin (ls-remote, no clone)
 plan [--from R] [--to R]   one agent brief per release step, in --out
 checkout REF               print the path of a sqlglot checkout at REF
 generate REF               rewrite the generated files from sqlglot at REF
-record [REF] [OUT]         record the conformance cases (default: the pin, in conformance/)
+record [REF] [OUT]         record the conformance cases (default: the pin, in tests/conformance/)
 check [--base REF]         fast parity checks, run by the hooks
 ratchet                    the full ratchet, run before a push
 bump REF OLD_CASES         move the pin to REF, only if everything is green
@@ -30,7 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "upstream.json"
-CONFORMANCE = ROOT / "conformance"
+CONFORMANCE = ROOT / "tests/conformance"
 CASES = CONFORMANCE / "cases.jsonl"
 PASSING = CONFORMANCE / "passing.txt"
 CACHE = ROOT / "target/upstream"
@@ -335,7 +335,7 @@ Old commit: {old}. New commit: {new}.
 
 ## Steps
 1. Before any change: `python3 tools/upstream.py record {old} target/upstream/old/cases.jsonl`
-2. `python3 tools/upstream.py record {new}` (rewrites conformance/cases.jsonl, manifest.json, uncaptured.json)
+2. `python3 tools/upstream.py record {new}` (rewrites tests/conformance/cases.jsonl, manifest.json, uncaptured.json)
 3. `python3 tools/upstream.py generate {new}` rewrites the generated files. Review the diffs; a
    generator that fails on the new commit needs fixing first.
 4. Port the changed and new tests first, assertions unchanged. Then port each changed definition
@@ -344,7 +344,7 @@ Old commit: {old}. New commit: {new}.
    unless the file is one you own; list them in your report.
 5. `python3 tools/upstream.py bump {new} target/upstream/old/cases.jsonl`
    It runs every check, retires only ids whose case upstream removed, and moves the pin only when green.
-   If it fails, fix the port. Never edit conformance/passing.txt or upstream.json by hand, and never
+   If it fails, fix the port. Never edit tests/conformance/passing.txt or upstream.json by hand, and never
    weaken or delete a test.
 6. Do not commit or push. Report: what was ported, retired ids, differences left, and anything in
    AGENTS.md that still names the old commit (the integrator edits it).
@@ -440,11 +440,17 @@ def at(ref, path):
         return None
 
 
+def committed(ref, name):
+    """A conformance file as it is at `ref`, from before or after the move under tests/."""
+    text = at(ref, f"tests/conformance/{name}")
+    return at(ref, f"conformance/{name}") if text is None else text
+
+
 def problems(base):
     """Why the tree is not consistent with the pin, or has lost ratchet entries or cases since `base`."""
     found = []
     commit, recorded = pin()["commit"], manifest()
-    for name in ("AGENTS.md", "PLAN.md"):
+    for name in ("AGENTS.md", "docs/PLAN.md"):
         for named in re.findall(
             r"(?:sqlglot|commit)[ `]+([0-9a-f]{7,40})\b", (ROOT / name).read_text()
         ):
@@ -456,7 +462,7 @@ def problems(base):
         )
     if CASES.exists() and sha256(CASES) != recorded["cases_sha256"]:
         found.append(
-            "conformance/cases.jsonl does not match manifest.json: run `python3 tools/upstream.py record`"
+            "tests/conformance/cases.jsonl does not match manifest.json: run `python3 tools/upstream.py record`"
         )
 
     # A base that is not there (shallow clone, force push) would compare nothing and pass.
@@ -467,14 +473,14 @@ def problems(base):
 
     # `record` rewrites manifest.json, so the committed count is read from git.
     for ref in dict.fromkeys(("HEAD", base, "MERGE_HEAD")):
-        text = at(ref, "conformance/manifest.json")
+        text = committed(ref, "manifest.json")
         before = json.loads(text) if text else {}
         if before.get("sqlglot_commit") == commit and recorded["cases"] < before["cases"]:
             found.append(f"{recorded['cases']} cases recorded, {ref} has {before['cases']}")
 
     passing = set(PASSING.read_text().split())
     for ref in (base, "MERGE_HEAD"):
-        before = at(ref, "conformance/passing.txt")
+        before = committed(ref, "passing.txt")
         if before is None:
             continue
         lost = set(before.split()) - passing
@@ -513,7 +519,7 @@ def conformance(*args):
 def ratchet(_args):
     if not CASES.exists():
         raise Failed(
-            "conformance/cases.jsonl is missing: run `python3 tools/upstream.py record` first"
+            "tests/conformance/cases.jsonl is missing: run `python3 tools/upstream.py record` first"
         )
     try:
         print(conformance().splitlines()[-1])

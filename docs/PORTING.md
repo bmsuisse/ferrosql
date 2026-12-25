@@ -122,12 +122,12 @@ Rust unit tests only where Python cannot reach.
 ```sh
 python3 tools/run_sqlglot_tests.py SQLGLOT_CHECKOUT --strict     # sqlglot's tests; builds the package
 SQLGLOT_CHECKOUT=SQLGLOT_CHECKOUT PYTHONHASHSEED=0 \
-    target/venv-3.13/bin/python crates/ferrosql-python/tests/test_port.py
+    target/venv-3.13/bin/python tests/python/test_port.py
 python3 tools/run_sqlglot_tests.py SQLGLOT_CHECKOUT --coverage   # Rust line coverage (cargo-llvm-cov)
 cargo run -p ferrosql-conformance -- --update                    # add newly passing ids
 ```
 
-`--dialect` takes a dialect name, `base` or `all`. `conformance/passing.txt` is the ratchet: every id
+`--dialect` takes a dialect name, `base` or `all`. `tests/conformance/passing.txt` is the ratchet: every id
 listed there must still pass. Cases that expect logs or warnings, patch process state, or record a very
 deep tree as a hash do not pass yet.
 

@@ -21,7 +21,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-COMPAT = ROOT / "crates/ferrosql-python/compat"
+COMPAT = ROOT / "tests/compat"
 # Tests that cannot pass: some test sqlglot's mypyc build, one reads the sources of sqlglot.typing.
 ACCEPTED = {
     "setUpClass (tests.test_sqlglotc.TestSQLGlotC)",

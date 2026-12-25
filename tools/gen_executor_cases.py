@@ -1,6 +1,6 @@
 """Record what Python sqlglot's `execute` returns, for the port scorer.
 
-Usage: PYTHONHASHSEED=0 python3 tools/gen_executor_cases.py SQLGLOT_CHECKOUT conformance
+Usage: PYTHONHASHSEED=0 python3 tools/gen_executor_cases.py SQLGLOT_CHECKOUT tests/conformance
 
 Needs duckdb, numpy
 and pandas, which tests/test_executor.py imports. Writes
