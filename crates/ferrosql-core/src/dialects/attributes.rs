@@ -8,8 +8,8 @@ use crate::tokens::TokenType;
 #[derive(Debug, PartialEq)]
 pub enum Attribute {
     Str(&'static str),
-    /// The keys of a `dict` keyed by data types, in insertion order.
-    DTypes(Vec<DType>),
+    /// A `dict` from data types to strings, in insertion order.
+    DTypes(&'static [(DType, &'static str)]),
     /// A `set` of strings.
     Names(Vec<&'static str>),
     /// A `set` of token types.
@@ -36,9 +36,6 @@ pub enum Attribute {
 pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
     let dialect = data.flags;
     let generator = data.generator.flags();
-    let keys = |map: Option<&'static [(DType, &'static str)]>| {
-        map.map(|map| Attribute::DTypes(map.iter().map(|&(key, _)| key).collect()))
-    };
     Some(match name {
         "IDENTIFIER_START" => Attribute::Str(dialect.identifier_start),
         "IDENTIFIER_END" => Attribute::Str(dialect.identifier_end),
@@ -82,9 +79,9 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "INITCAP_DEFAULT_DELIMITER_CHARS" => {
             Attribute::Str(dialect.initcap_default_delimiter_chars)
         }
-        "CHAR_CAST_MAPPING" => keys(generator.char_cast_mapping)?,
-        "SIGNED_CAST_MAPPING" => keys(generator.signed_cast_mapping)?,
-        "STRING_TYPE_MAPPING" => keys(generator.string_type_mapping)?,
+        "CHAR_CAST_MAPPING" => Attribute::DTypes(generator.char_cast_mapping?),
+        "SIGNED_CAST_MAPPING" => Attribute::DTypes(generator.signed_cast_mapping?),
+        "STRING_TYPE_MAPPING" => Attribute::DTypes(generator.string_type_mapping?),
         "IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS" => {
             Attribute::Kinds(generator.ignore_respect_nulls_window_functions?)
         }

@@ -80,10 +80,6 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::PartitionedByBucket => |g, id| g.binary_call("BUCKET", id),
         Kind::PartitionByTruncate => |g, id| g.binary_call("TRUNCATE", id),
-        Kind::WithOperator => |g, id| {
-            let this = g.sql_key(id, "this")?;
-            Ok(format!("{this} WITH {}", g.sql_key(id, "op")?))
-        },
         _ => return None,
     })
 }

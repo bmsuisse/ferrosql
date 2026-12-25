@@ -174,7 +174,7 @@ pub fn lineage_in(
     if !options.qualified {
         expression = qualify(ast, expression, dialect, schema, options.qualify)?;
     }
-    let build = |message: &str| SqlglotError::Sqlglot(message.to_owned());
+    let build = |message: &str| SqlglotError::Other(message.to_owned());
     let (scopes, root) = build_scope(ast, expression)?
         .ok_or_else(|| build("Cannot build lineage, sql must be SELECT"))?;
     let selectable = scopes[root].expression;
@@ -188,7 +188,7 @@ pub fn lineage_in(
                 .iter()
                 .any(|&select| ast.alias_or_name(select) == name)
             {
-                return Err(SqlglotError::Sqlglot(format!(
+                return Err(SqlglotError::Other(format!(
                     "Cannot find column '{name}' in query."
                 )));
             }
@@ -200,7 +200,7 @@ pub fn lineage_in(
                 let name = ast.alias_or_name(select).to_owned();
                 if name.is_empty() {
                     let sql = dialect.generate(ast, select, GeneratorOptions::default())?;
-                    return Err(SqlglotError::Sqlglot(format!(
+                    return Err(SqlglotError::Other(format!(
                         "Cannot fetch lineage for unnamed projection: {sql}."
                     )));
                 }
@@ -933,7 +933,7 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
             None => {
                 let options = GeneratorOptions::default();
                 let sql = builder.dialect.generate(builder.ast, query, options)?;
-                return Err(SqlglotError::Sqlglot(format!(
+                return Err(SqlglotError::Other(format!(
                     "Cannot find column's source with index {index} in query: {sql}"
                 )));
             }

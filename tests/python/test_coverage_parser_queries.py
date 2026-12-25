@@ -1,0 +1,173 @@
+"""Rare query, expression, function and type syntax read by every dialect, under every error level."""
+
+import unittest
+
+from parity import Differences, ferrosql
+from test_coverage_parser_statements import LEVELS, compare
+from test_coverage_parser_tokens import DIALECTS
+
+# every dialect reads each of these; where it does not accept the syntax, the error or fallback is compared
+STATEMENTS = [
+    # query modifiers, joins, pivots
+    "SELECT * FROM d.t, d.t.a AS x", "SELECT * FROM t AS t, t.a.b AS x", "SELECT * FROM T, t.A AS y, UNNEST(z) WITH OFFSET",
+    "SELECT * FROM t, \"T\".a, `t`.b AS b", "SELECT * FROM a CROSS JOIN b PIVOT(SUM(x) FOR y IN (1))",
+    "SELECT * FROM t ARRAY JOIN", "SELECT * FROM t LEFT ARRAY JOIN a AS b, c d", "SELECT * FROM t JOIN (u JOIN v USING (a)) ON 1",
+    "SELECT * FROM t MATCH_RECOGNIZE (MEASURES a PATTERN (x y+) DEFINE x AS 1)", "SELECT * FROM t MATCH_RECOGNIZE (PATTERN ((a) b)",
+    "SELECT * FROM t MATCH_RECOGNIZE (PATTERN (", "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ONE ROW PER MATCH AFTER MATCH SKIP PAST LAST ROW)",
+    "SELECT * FROM t MATCH_RECOGNIZE (PATTERN x DEFINE)", "SELECT * FROM a, b MATCH_RECOGNIZE (PATTERN (x))",
+    "SELECT * FROM a JOIN b ON 1 MATCH_RECOGNIZE (PATTERN (x))", "SHOW DATABASES", "SELECT * FROM t PIVOT x",
+    "SELECT * FROM t PIVOT (FOR a IN (1))", "SELECT * FROM t PIVOT (SUM(a) x IN (1))", "SELECT * FROM t UNPIVOT (a FOR b IN (c)) AS u",
+    "SELECT * FROM t PIVOT (SUM(a) FOR b IN (ANY ORDER BY 1) DEFAULT ON NULL (0))", "SELECT * FROM t PIVOT XML (SUM(a) FOR (b, c) IN ((1, 2) AS x))",
+    "SELECT * FROM t UNPIVOT INCLUDE NULLS ((a, b) FOR (c) IN ((d, e) AS 'f'))", "SELECT 1 PREWHERE", "SELECT 1 HAVING", "SELECT 1 QUALIFY",
+    "SELECT a FROM t GROUP BY ALL WITH TOTALS", "SELECT a FROM t GROUP BY a, CUBE (b), a WITH TOTALS", "SELECT a FROM t GROUP BY ROLLUP (a), ROLLUP (b), TOTALS",
+    "SELECT a FROM t GROUP BY GROUPING SETS (a) WITH ROLLUP WITH CUBE", "SELECT a FROM t GROUP BY a WITH TOTALS",
+    "SELECT * FROM t CONNECT BY a = PRIOR b START WITH a = 1", "SELECT * FROM t START WITH a = 1 CONNECT BY NOCYCLE PRIOR a = b",
+    "SELECT * FROM t WINDOW w AS (PARTITION BY a), v AS w", "SELECT 1 FROM t LIMIT 1, 2 BY a", "SELECT 1 FROM t FETCH FIRST 1 ROWS WITH TIES",
+    "SELECT * FROM t WHERE 1 ORDER BY a WITH FILL FROM 1 TO 2 STEP 1 INTERPOLATE (b AS b + 1)", "SELECT * FROM t LIMIT 1 LIMIT 2",
+    "SELECT * FROM t TABLESAMPLE (1 PERCENT) REPEATABLE (1) WITH OFFSET", "SELECT * FROM a.b. ", "SELECT * FROM db..t", "SELECT * FROM a.b.c.d[1]",
+    "SELECT * FROM [1]", "SELECT * FROM t FOR SYSTEM_TIME AS OF x", "SELECT * FROM t WITH (NOLOCK) VERSION AS OF 1",
+    "SELECT * FROM t LATERAL VIEW EXPLODE(x) y AS z", "SELECT ALL DISTINCT a", "SELECT DISTINCTROW a", "SELECT TOP 1 ALL a FROM t",
+    "WITH RECURSIVE t AS (SELECT 1) SEARCH BREADTH FIRST BY a SET b SELECT 1", "WITH RECURSIVE t AS (SELECT 1) CYCLE a SET b USING c SELECT 1",
+    "WITH a AS (SELECT 1) SHOW TABLES", "WITH a AS (SELECT 1) SET x = 1", "WITH a AS (SELECT 1) INSERT INTO t WITH b AS (SELECT 2) SELECT * FROM b",
+    "SELECT * FROM (SELECT 1) UNION SELECT 2", "SELECT 1 UNION BY NAME SELECT 2", "SELECT 1 INTERSECT x", "FROM t SELECT a", "FROM t",
+    # pipe syntax
+    "FROM t |> LIMIT 1 |> LIMIT 2", "FROM t |> LIMIT ALL |> LIMIT ALL", "FROM t |> LIMIT 2 |> LIMIT ALL OFFSET 1", "FROM t |> LIMIT x",
+    "FROM t |> LIMIT 1 + 1", "FROM t |> OFFSET 1 |> OFFSET 2", "FROM t |> AGGREGATE COUNT(*) GROUP AND ORDER BY a",
+    "FROM t |> AGGREGATE SUM(a) AS s DESC, COUNT(*) GROUP BY b ASC", "FROM t |> AGGREGATE GROUP BY a, b AS c DESC NULLS LAST",
+    "FROM t |> UNION ALL (SELECT 1), (SELECT 2)", "FROM t |> UNION ALL (WITH a AS (SELECT 1) SELECT * FROM a) |> WHERE 1",
+    "WITH a AS (SELECT 1) FROM a |> EXCEPT DISTINCT (FROM b |> SELECT 1) |> SELECT x", "FROM t |> INTERSECT DISTINCT SELECT 1",
+    "FROM t |> JOIN u USING (a) |> LEFT OUTER JOIN v ON 1", "FROM t |> PIVOT (SUM(a) FOR b IN (1)) AS p", "FROM t |> UNPIVOT (a FOR b IN (c))",
+    "FROM t |> TABLESAMPLE SYSTEM (1 PERCENT)", "FROM t |> WHERE", "FROM t |> JOIN", "FROM t |> NOPE a", "FROM t |> AS x |> EXTEND 1 AS y |> DROP y |> RENAME a AS b",
+    "FROM t |> SET a = 1", "SELECT 1 |> ORDER BY 1 |> DISTINCT", "FROM t |> WINDOW SUM(a) OVER () AS w |> CALL f()",
+    # table parts, identifiers, primaries
+    "SELECT _utf8'a', _binary 0x1, _latin1", "SELECT .5, 1.5e3, 0x1F, x'1f', b'1', n'a', r'a', $$a$$, {d '2020-01-01'}, {t '1:00'}, {ts 'x'}",
+    "SELECT {x '1'}", "SELECT {d '1'", "SELECT {", "SELECT {a: 1", "SELECT [1", "SELECT (1", "SELECT f(1", "SELECT ((SELECT 1) AS x, 2)",
+    "SELECT a:b, a:b.c[0]::INT, a:[0]", "SELECT a:b[x]", "SELECT a:['b'", "SELECT a:b::", "SELECT a::", "SELECT a.b /* c */ . d /* e */",
+    "SELECT /* a */ a /* b */ . /* c */ b", "SELECT a.1, a.'b', a.*, a.b.c.d.e.f", "SELECT a #> 'x', b #>> 'x', c ? 'x', d -> 'a' ->> 'b'",
+    "SELECT TRUE, FALSE, NULL", "SELECT * EXCEPT (a) REPLACE (b AS c) RENAME (d AS e) ILIKE 'x'", "SELECT COLUMNS('x'), *COLUMNS(*)",
+    "SELECT a FOR ORDINALITY", "SELECT * FROM JSON_TABLE(x, '$' COLUMNS (a FOR ORDINALITY, b INT PATH '$.b'))",
+    "SELECT * FROM XMLTABLE('x' PASSING y COLUMNS a FOR ORDINALITY)",
+    # operators and predicates
+    "SELECT a := 1", "SELECT 1 := 2", "SELECT 'a' := 2", "SELECT a b := 1", "SELECT 1 = 2 = 3", "SELECT a IN UNNEST(x), b NOT IN (SELECT 1)",
+    "SELECT a IS NOT DISTINCT FROM b, c IS JSON, d IS NOT TRUE", "SELECT a FROM t WHERE a OPERATOR(pg_catalog.~) b",
+    "SELECT [x * 2 FOR x IN y]", "SELECT a @> b, a <@ b, a && b, a ^@ b, a ~~* b, a !~ b", "SELECT a NOT LIKE b ESCAPE '!'",
+    "SELECT a ILIKE ANY ('x')", "SELECT 2 NOT BETWEEN SYMMETRIC 1 AND 3", "SELECT x IN [1, 2]", "SELECT x IN (1, 2", "SELECT x IN ()",
+    "SELECT a[1:2], a[:], a[::1], a[-1]", "SELECT INTERVAL '1' DAY TO SECOND, INTERVAL '1-2' YEAR TO MONTH, INTERVAL 1 + 1 DAY",
+    "SELECT INTERVAL '1 day 2 hours', INTERVAL '1' HOUR TO MINUTE(2), INTERVAL a b", "SELECT INTERVAL '-1.5e3 days'", "SELECT INTERVAL '.5 days'",
+    "SELECT INTERVAL '1.0000001 x'", "SELECT INTERVAL '0.0000001' DAY", "SELECT INTERVAL 1e-9 DAY", "SELECT INTERVAL x'1' DAY",
+    "SELECT a COLLATE utf8, b COLLATE \"C\", c COLLATE pg_catalog.\"default\"", "SELECT 1 DIV 2, 1 // 2, |/ 4, ||/ 8, 2 ^ 3 ** 4",
+    "SELECT SAFE.f(1), SAFE.SUBSTR(a, 1)", "SELECT 1 || 2 ?? 3", "SELECT JSON 'x', DATE 'y', TIMESTAMP(3) 'z'", "SELECT x::JSON, JSON '{}'",
+    # functions
+    "SELECT ST_GEOGFROMGEOJSON(x), ST_GEOGFROMGEOJSON(x, make_valid => TRUE), ST_GEOGFROMGEOJSON(x, FALSE)",
+    "SELECT STRPOS(a, b), INSTR(a, b, 1, 2), HEX(x), TO_HEX(x), DAYOFWEEK(a)", "SELECT STAR_MAP(*), VAR_MAP(*), VAR_MAP(t.*), MAP(*), STR_TO_MAP(*)",
+    "SELECT VAR_MAP(a, b, c)", "SELECT TRIM(a COLLATE x), TRIM(BOTH ' ' FROM a COLLATE utf8)", "SELECT EXTRACT(x.y FROM a), EXTRACT(`x y` FROM a)",
+    "SELECT EXTRACT(X'a' FROM a)", "SELECT EXTRACT(1 FROM a)", "SELECT EXTRACT(YEAR a)", "SELECT EXTRACT(\"a\nb\" FROM c)", "SELECT EXTRACT('dow', a)",
+    "SELECT CAST(a INT)", "SELECT CAST(a AS x FORMAT 'y')", "SELECT CAST(a AS \"int\"), CAST(b AS `DECIMAL(1)`)", "SELECT TRY_CAST(a AS \"x y\")",
+    "SELECT CHAR(1 USING utf8), CHR(1, 2)", "SELECT GROUP_CONCAT(DISTINCT a, b ORDER BY c SEPARATOR ',')", "SELECT STRING_AGG(a, b, c)",
+    "SELECT GROUP_CONCAT(a ORDER BY b, c, d)", "SELECT OVERLAY(a PLACING b FROM 1 FOR 2)", "SELECT MAX_BY(a, b) OVER w, f() OVER (w ORDER BY 1)",
+    "SELECT f(x -> x + 1, (a, b) -> a, a => 1, b := 2)", "SELECT TRANSFORM(x, y -> y.z), REDUCE(a, 0, (acc, x) -> acc + x, acc -> acc)",
+    "SELECT FILTER(a, x INT -> x > 0)", "SELECT f(a ORDER BY b LIMIT 1)", "SELECT f(DISTINCT a, b IGNORE NULLS) FILTER (WHERE c)",
+    "SELECT PERCENTILE_CONT(a, 0.5 RESPECT NULLS)", "SELECT IF(a, b, c), IF a THEN b END", "SELECT XMLELEMENT(NAME a), XMLTABLE('x')",
+    "SELECT JSON_OBJECT(KEY 'a' VALUE 1 NULL ON NULL)", "SELECT `f`(1), \"SUM\"(1), ABS(1, 2), ABS()",
+    # types
+    "SELECT CAST(a AS ARRAY<INT)", "SELECT CAST(a AS MAP<INT, TEXT)", "SELECT CAST(a AS STRUCT<a INT)", "SELECT ARRAY<INT>[1], ARRAY<>",
+    "SELECT ARRAY<INT>(1), STRUCT<a INT>(1), STRUCT<INT>[1]", "SELECT INT[1], INT[], DATE[x]", "SELECT CAST(a AS INT UNSIGNED), CAST(b AS TEXT UNSIGNED)",
+    "SELECT CAST(a AS VARCHAR UNSIGNED)", "SELECT CAST(a AS DECIMAL(1) ARRAY[1]), CAST(b AS INT ARRAY)", "SELECT CAST(a AS Nullable(INT))",
+    "SELECT CAST(a AS TIMESTAMP(3) WITH LOCAL TIME ZONE), CAST(b AS TIME WITHOUT TIME ZONE)", "SELECT CAST(a AS VECTOR(FLOAT, 3))",
+    "SELECT CAST(a AS INTERVAL DAY TO SECOND)", "SELECT CAST(a AS mytype(1)), CAST(b AS s.t[])", "SELECT CAST(a AS OBJECT(x INT))",
+    "SELECT x::LIST(INT), y::UNION(a INT, b TEXT), z::ENUM('a'), w::BIT(1)", "SELECT CAST(a AS DATETIME64(3, 'UTC')), CAST(b AS FIXEDSTRING(1))",
+    "SELECT CAST(a AS AGGREGATEFUNCTION(sum, INT))", "SELECT CAST(a AS GEOMETRY(Point, 4326))", "CREATE TABLE t (a INT, b x.y, c SETOF INT)",
+    # ddl corners
+    "ALTER TABLE t DROP IF EXISTS COLUMN a", "ALTER TABLE t DROP COLUMN IF EXISTS a, IF EXISTS b", "CREATE TABLE t SHOW x", "CREATE VIEW v SHOW x",
+    "CREATE SCHEMA s CALL x", "CREATE TABLE t (a INT) SHOW TABLES", "CREATE SEQUENCE s START 1 COMMENT='x' INCREMENT 2", "CREATE SEQUENCE s NOCACHE ENGINE=x NOCYCLE",
+    "CREATE TRIGGER", "CREATE TRIGGER ON t", "CREATE MACRO m(a) AS a, (b) AS", "CREATE MACRO m(a) AS a, b AS b",
+    "CREATE FUNCTION f() RETURNS INT AS 'x' DEFAULT COLLATE utf8", "CREATE FUNCTION f() RETURNS INT AS 'x' DEFAULT CHARACTER SET utf8",
+    "CREATE FUNCTION f() RETURNS INT AS 'x' AUTO x", "CREATE FUNCTION f() RETURNS INT AS 'x' FOR x", "CREATE FUNCTION f() AS 'x' SQL x",
+    "CREATE TABLE t, DEFAULT CHARSET=utf8 (a INT)", "CREATE TABLE t, NO COMMENT='x' (a INT)", "CREATE TABLE t, NO CHARSET=x (a INT)",
+    "CREATE TABLE t (a INT) CHAR SET utf8", "CREATE TABLE t (a INT) CHAR SET=utf8", "CREATE TABLE t (a INT) LOG", "CREATE TABLE t (a INT) JOURNAL",
+    "CREATE TABLE t (a INT) ROW x", "CREATE TABLE t (a INT) SORTED x", "CREATE TABLE t (a INT) CLUSTERED x", "CREATE TABLE t (a INT) SORTED BY (a)",
+    "CREATE TABLE t (a INT) STORED AS 1", "CREATE TABLE t (a INT) SYSTEM_VERSIONING=ON (HISTORY_RETENTION_PERIOD=1 DAYS, DATA_CONSISTENCY_CHECK=ON)",
+    "CREATE TABLE t (a INT) DATA_DELETION=ON (FILTER_COLUMN=a, RETENTION_PERIOD=1 MONTHS)", "CREATE TABLE t (a INT) DISTRIBUTED BY RANDOM",
+    "CREATE TABLE t (a INT) WITH", "CREATE DEFINER=a VIEW v AS SELECT 1", "CREATE DEFINER=a@ VIEW v AS SELECT 1",
+    "CREATE TABLE t (a INT REFERENCES u ON", "CREATE TABLE t (a INT, FOREIGN KEY (a) ON x)",
+    "CREATE TABLE t (a INT, FOREIGN KEY (a) REFERENCES u ON UPDATE CASCADE ON DELETE SET NULL ON UPDATE RESTRICT)",
+    "CREATE TABLE t (a INT, FOREIGN KEY (a) ON UPDATE CASCADE ON DELETE SET NULL)",
+    "CREATE TABLE t (a INT, FOREIGN KEY (a) ON DELETE NO ACTION ON UPDATE SET NULL)", "CREATE TABLE t (a INT, FOREIGN KEY (a) REFERENCES u ON DELETE CASCADE)",
+    "ALTER TABLE t ADD FOO x", "ALTER TABLE t AS", "ALTER TABLE t DELETE x", "ALTER TABLE t ADD CONSTRAINT c FOO",
+    # query corners
+    "SELECT * FROM d.t AS t, t.a.b AS u WHERE 1", "SELECT /*+ */ 1", "SELECT /*+ ( */ 1", "SELECT /*+ BROADCAST( */ 1", "SELECT /*+ a b, c(d) e */ 1",
+    "SELECT * FROM a JOIN b USING (a.b, c)", "SELECT * FROM a, b JOIN c ON 1 MATCH_RECOGNIZE (PATTERN (x))", "TRUNCATE DATABASE 1", "CREATE SCHEMA (a)",
+    "CREATE SCHEMA /* c */ 'x'", "DROP SCHEMA ( /* c */", "SELECT * FROM t GROUP BY CUBE (a), CUBE (b)", "SELECT * FROM t GROUP BY ROLLUP (a), x, ROLLUP (b)",
+    "SELECT a FROM t GROUP BY TOTALS (a) WITH TOTALS", "SELECT a FROM t GROUP BY GROUPING SETS (a), GROUPING SETS (b)", "FROM t |> SELECT", "FROM t |> PIVOT",
+    "WITH x AS (SELECT 1) FROM x |> UNION ALL (SELECT 2) |> UNION ALL (SELECT 3)", "FROM t |> WHERE a |> UNION DISTINCT BY NAME (SELECT 1 ORDER BY 1 LIMIT 1)",
+    # functions, expressions, statements
+    "SELECT SELECT(1)", "SELECT WHERE(1)", "SELECT /* c */ f(1) /* d */", "SELECT STRUCT(a.b AS c)", "SELECT STRUCT(x.y := 1)", "SELECT MAP(t.a := 1, b => 2)",
+    "SELECT STRUCT(a.b => 1)", "SELECT CONVERT(a)", "SELECT GROUP_CONCAT()", "SELECT GROUP_CONCAT(ORDER BY a)", "SELECT STRING_AGG()",
+    "SELECT * FROM JSON_TABLE(x, '$' COLUMNS (a INT PATH b))", "SELECT EXTRACT(a FROM b)", "SELECT a FROM t WHERE (a, b) OVERLAPS (c, d)",
+    "SELECT a NOT OVERLAPS b", "SELECT x IN [1, 2", "SELECT x IN (SELECT 1) AS y", "SELECT x NOT IN UNNEST(y", "SELECT INTERVAL '1' DAY TO",
+    "SELECT INTERVAL '1 2:3' DAY TO SECOND", "SELECT INTERVAL '1' x TO y", "SELECT INTERVAL 1_0 DAY", "SELECT INTERVAL -1.50 DAY, INTERVAL -0 DAY, INTERVAL 1e5 DAY",
+    "SELECT INTERVAL 007 DAY, INTERVAL .0000001 DAY, INTERVAL -123456789012345678901234567890123456789 DAY", "SELECT 1 DIV", "SELECT a COLLATE b.c.d", "SELECT a b := 1 FROM t",
+    "SELECT DISTINCT ALL a", "SELECT DISTINCT a ALL", "WITH RECURSIVE t AS (SELECT 1) SEARCH DEPTH FIRST BY a x SELECT 1",
+    "SELECT /* a */ 1 -- b\n; -- c", "SHOW /* x", "SELECT 'a'\n\n-- c\n-- d\n'b'", "SELECT 'a' -- c\n -- d\n\n 'b'", "SELECT a /*c*/ :: INT", "SELECT a:b::", "CREATE TABLE t (a FOR ORDINALITY)",
+    "SELECT CAST(a AS \"int; int\")", "SELECT CAST(a AS \"UNKNOWN\"), CAST(b AS `unknown`)", "CREATE TABLE t (a s.", "SELECT INT[1", "SELECT CAST(a AS ARRAY<",
+    "SELECT STRUCT()", "SELECT CAST(a AS STRUCT<>)", "SELECT CAST(a AS VECTOR(int, 3)), CAST(b AS VECTOR(mytype, 3))", "SELECT x::INT./* c */y", "SELECT a.b./* c */c",
+    "SELECT f(x)./* c */y, a./* d */f()", "SELECT /* c */ () AS x", "SELECT ((SELECT 1) /* c */) /* d */", "SELECT f(FROM := 1)", "SELECT SELECT := 1", "SELECT f(, := 1)",
+    "SELECT 1 DIV;", "SELECT a DIV )", "SELECT a.b FROM t WHERE x NOT", "SELECT 1 = 1 NOT NULL", "SELECT a NOTNULL", "SELECT CONNECT_BY_ROOT x", "SELECT a IS",
+    "SELECT f(x) OVER", "SELECT @@global.x, @@x, @@session.`y`, @@GLOBAL.1", "SELECT _utf8, _utf8 'x', _binary", "SELECT * FROM t WHERE a OPERATOR(+) b",
+    "SELECT [x FOR x IN y IF x]", "SELECT TRIM(a COLLATE)", "SELECT VAR_MAP(*)", "SELECT XMLTABLE(x)",
+    "FROM t |> LIMIT 1 OFFSET 99999999999999999999 |> LIMIT 2 OFFSET 99999999999999999999",
+    "SELECT a FROM t GROUP BY CUBE (a) CUBE (b)", "SELECT a FROM t GROUP BY CUBE (a) ROLLUP (b) ROLLUP (c) GROUPING SETS (d) GROUPING SETS (e)",
+    "SELECT a FROM t GROUP BY WITH TOTALS WITH TOTALS", "INSERT INTO t SET a + 1", "UPDATE t AS a, u JOIN v ON 1 SET x = 1", "DECLARE ,", "COPY t FROM 'x' WITH (",
+    "WITH x AS (SELECT 1) INSERT INTO t WITH RECURSIVE y AS (SELECT 2) SELECT * FROM y", "SELECT DISTINCT a DISTINCT b", "FROM t SELECT a FROM u",
+    "WITH a AS /* c */ (SELECT 1) /* d */, /* e */ b AS (SELECT 2) SELECT 1", "/* a */ WITH x AS (SELECT 1) /* b */ SELECT 1", "SELECT * FROM t UNPIVOT (a FOR b.c IN (d))",
+    "SELECT * FROM t UNPIVOT (a FOR 'x' IN (d))", "FROM t |> UNION ALL (SELECT 1), (WITH a AS (SELECT 1) SELECT * FROM a)", "WITH z AS (SELECT 2) FROM t |> UNION ALL (WITH a AS (SELECT 1) SELECT * FROM a)",
+    "SELECT * FROM JSON_TABLE(x, '$' ERROR ON ERROR NULL ON EMPTY COLUMNS (a INT))", "SELECT * FROM JSON_TABLE(x COLUMNS (NESTED PATH '$' COLUMNS (a INT)))",
+    "SELECT SUM(x) OVER (ORDER BY y) FILTER (WHERE z) WITHIN GROUP (ORDER BY a)", "SELECT x IN (SELECT 1) ORDER BY 1", "SELECT x IN ((SELECT 1) UNION SELECT 2)",
+    # commands and DML
+    "DECLARE", "DECLARE x INT, y TEXT DEFAULT 'a'", "DECLARE x CURSOR FOR SELECT 1", "GRANT SELECT ON t TO", "GRANT ON t TO a",
+    "GRANT SELECT ON t TO ROLE", "REVOKE GRANT OPTION FOR SELECT ON t FROM GROUP a CASCADE", "TRUNCATE TABLE t x y", "TRUNCATE TABLE t RESTART IDENTITY",
+    "UNCACHE t", "UNCACHE TABLE IF EXISTS t", "DESCRIBE FORMATTED t", "DESCRIBE t AS JSON", "DESCRIBE EXTENDED t PARTITION (a=1)",
+    "DESCRIBE HISTORY t", "EXPLAIN FORMAT=JSON SELECT 1", "COPY INTO t FROM 'x' WITH (a 1, b)", "COPY t FROM 'x' WITH ()", "COPY t FROM 'x' (FORMAT csv, a = (b = 1))",
+    "ANALYZE TABLE t PARTITION x", "ANALYZE TABLE t PARTITION (a=1) COMPUTE STATISTICS NOSCAN", "ANALYZE TABLE t COMPUTE x", "ANALYZE t ESTIMATE STATISTICS SAMPLE 1 ROWS",
+    "ANALYZE TABLE t VALIDATE STRUCTURE CASCADE FAST INTO x", "ANALYZE TABLE t VALIDATE REF UPDATE SET DANGLING TO NULL", "ANALYZE TABLE t COMPUTE STATISTICS FOR x",
+    "ANALYZE TABLE t COMPUTE STATISTICS FOR ALL x", "ANALYZE TABLE t DELETE x", "ANALYZE TABLE t DELETE SYSTEM STATISTICS", "ANALYZE TABLE t LIST x",
+    "ANALYZE TABLE t LIST CHAINED ROWS INTO u", "ANALYZE t WITH SYNC MODE WITH SAMPLE 10 ROWS", "ANALYZE t WITH 4 BUCKETS", "ANALYZE t WITH x BUCKETS",
+    "ANALYZE t UPDATE HISTOGRAM ON a USING DATA '{}'", "ANALYZE t DROP HISTOGRAM ON a", "ANALYZE t AS x",
+    "INSERT INTO t SET a = 1, b", "INSERT INTO t SET a", "INSERT OVERWRITE t SET 1", "MERGE INTO t USING u ON 1 WHEN MATCHED THEN UPDATE SET a = 1",
+    "DELETE FROM t USING (a, b) WHERE 1", "DELETE t FROM t JOIN u ON 1", "UPDATE t JOIN u ON 1 SET a = 1", "UPDATE t AS x JOIN u USING (a) INNER JOIN v ON 1 SET a = 1",
+    "UPDATE t, u SET a = 1", "INSERT INTO t VALUES (1) ON CONFLICT ON CONSTRAINT c DO NOTHING RETURNING *",
+    "SET x", "SET NAMES utf8 COLLATE y", "SET CHARACTER SET utf8", "SET QUERY_BAND = 'a' FOR SESSION", "SET TRANSACTION READ ONLY", "SET GLOBAL a = 1, SESSION b TO 2",
+    "PIVOT t ON a, b IN (1) USING SUM(c)", "PIVOT t", "UNPIVOT t ON a INTO NAME x VALUE y", "UNPIVOT t ON a INTO x", "UNPIVOT t ON a INTO NAME x y",
+    "SELECT 1 /* a */; /* b */", "/* a */ BEGIN /* b */; COMMIT AND NO CHAIN", "SELECT MATCH /* c */ SEQ",
+]
+
+
+# dialect settings reach the case folding of the implicit UNNEST rewrite
+UNNESTS = [
+    "SELECT * FROM d.t AS T, t.a AS x", "SELECT * FROM D.T AS \"T\", \"T\".a, t.b", "SELECT * FROM t, T.a.b WHERE 1", "SELECT * FROM a.b AS c, c.d AS e, e.f",
+]
+STRATEGIES = ["lowercase", "uppercase", "case_sensitive", "case_insensitive", "case_insensitive_uppercase"]
+
+
+class TestQueries(unittest.TestCase, Differences):
+    def test_every_dialect(self):
+        for read in DIALECTS:
+            for sql in STATEMENTS:
+                for level in LEVELS:
+                    compare((read, level, sql), self, sql, read, level)
+
+    def test_offset_sum_beyond_128_bits(self):
+        # known limit: sqlglot adds unbounded ints; ferrosql must raise an error rather than overflow
+        big = 2**127 - 1
+        with self.assertRaisesRegex(Exception, "not ported"):
+            ferrosql.parse_one(f"FROM t |> LIMIT 1 OFFSET {big} |> LIMIT 1 OFFSET 1")
+
+    def test_normalization_strategies(self):
+        for base in ["redshift", "bigquery", "snowflake", "duckdb"]:
+            for strategy in STRATEGIES:
+                for sql in UNNESTS:
+                    compare((base, strategy, sql), self, sql, f"{base}, normalization_strategy={strategy}", "IMMEDIATE")
+
+
+if __name__ == "__main__":
+    unittest.main()

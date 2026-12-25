@@ -9,7 +9,11 @@ Items were checked by reading code, nothing was built. *(unverified)* = taken fr
 - [ ] optimizer, schema and executor tests of sqlglot
 - [ ] Athena tokenizer hook and lazy dialect load
 - [ ] remaining 88 recorded cases
-- [ ] 1,152 corpus mismatches (`handoff/corpus.md`, written at `70d705f`, so partly stale)
+- [ ] External corpora (PLAN.md): no real difference on the four priority targets. With `--targets all` on the
+  postgres, spark, sqlfluff and SQLAlchemy inputs: 108 not ported (`show_sql`, Exasol `dayofweek` and others),
+  103 starrocks table-level PRIMARY KEY, 44 athena/dune/trino empty `ELSE ;`, 19 mysql `NATURAL FULL JOIN`
+  error type, 8 doris `TO_DATE`, then dune `DELETE`, snowflake parentheses, sqlite `JULIANDAY`
+- [ ] Full `--targets all` run over the ClickHouse and DuckDB inputs
 
 ## P1: parity
 - [ ] List every remaining sqlglot test failure with its reason (PLAN stage 6)
@@ -23,33 +27,25 @@ Items were checked by reading code, nothing was built. *(unverified)* = taken fr
 - [ ] Python subclass gaps: built-in `FUNCTIONS`/`TRANSFORMS`, data attributes, custom `Schema`, `TypeAnnotator` state *(unverified)*
 
 ## P2: CI and coverage
-- [ ] Add build and test CI: `.github/workflows` only has `upstream.yml`
-- [ ] `port/testing` (remote `sqlox`): bring over `port.yml`; compare its `tools/` and test changes with main's
-- [ ] Run the sqlglot tests, recorded-case ratchet and corpus tools in that CI
-- [ ] Measure coverage of the shipped package: `tools/test_core_python.sh --coverage` only covers `ferrosql-core-python`
+- [ ] Measure coverage in CI: `tools/run_sqlglot_tests.py --coverage` reports it, nothing enforces it
 - [ ] Reach 100% coverage (PLAN goal), with tests for lines sqlglot's tests miss
 - [ ] Differential runs against Python for optimizer rules and dialect helpers *(unverified)*
 
 ## P2: README
 - [ ] Status table is stale (29,181/47,817 and 374/1,917)
 - [ ] "Missing from Python" (expressions, builders, optimizer, custom dialects) is stale
-- [ ] "Engine is derived from polyglot-sql, with sqlparser fallback" is false for the Python package
-- [ ] Rust example and `git` dependency use the `ferrosql` facade, which is still the old engine
+- [ ] README still describes `crates/ferrosql-engine` and a facade over it; both are gone
 - [ ] Re-check "Reproduce the numbers", including the runner's `def test_` count *(unverified)*
 
 ## P3: switch Rust to the port and restructure (PLAN "Target layout", in this order)
 - [ ] Merge open port work and remove finished worktrees (`opt2` and `athena` have uncommitted changes)
-- [ ] Move `ferrosql-core-python` tests, overrides and coverage script to `ferrosql-python`, then delete the crate
 - [ ] Make the whole sqlglot feature set public Rust API, usable without Python *(unverified how far)*
-- [ ] sqlparser fallback behind a cargo feature of the port (`ferrosql-core` has no dependencies today)
-- [ ] Delete `ferrosql-engine` and the old `ferrosql` facade; scorer drops its default `engine` feature
+- [ ] sqlparser fallback behind a cargo feature of the port (the old facade, `crates/ferrosql/src/transpile` at `0396367`, has the earlier fallback)
 - [ ] Rename `ferrosql-core` to `ferrosql`, `ferrosql-conformance` to `ferrosql-parity`, `conformance/` to `parity/`
-- [ ] Keep one ratchet file (`passing.txt` or `passing_port.txt`)
-- [ ] Move `PORTING.md` and `handoff/` under `docs/`, `tools/gen_*.py` under `tools/codegen/`; update `NOTICE`, README credits
+- [ ] Move `PORTING.md` under `docs/`, `tools/gen_*.py` under `tools/codegen/`; update README credits
 
 ## P4: docs and release
-- [ ] Rewrite `PORTING.md` "The remaining work", "Known differences" and "Tests and coverage" (stale)
-- [ ] Prune closed "Open" notes in `handoff/*.md`
+- [ ] `crates/ferrosql-python/tests/diff_expressions.py` is run by nothing and fails at its first check
 - [ ] Decide on `sqlox/docs/logo` (3 banded logo commits and one more, not on main); delete merged and old `sqlox` branches
 - [ ] `sqlox/test/corpus` and `test/sqlfluff`: delete if `tools/corpus*.py` replaces them *(unverified)*
 - [ ] Publish wheels and crate; static musl image (PLAN P7)

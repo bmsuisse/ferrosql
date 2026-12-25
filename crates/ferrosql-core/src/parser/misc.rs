@@ -55,15 +55,16 @@ impl Parser {
         if !self.match_(TokenType::INTO) {
             return Ok(None);
         }
-        let this = match self.match_text_seq(&["NAME"]) {
-            true => self.parse_column()?,
-            false => None,
+        // py: a failed `_match_text_seq` leaves a non-None value, which is not a missing argument
+        let this: Value = match self.match_text_seq(&["NAME"]) {
+            true => self.parse_column()?.into(),
+            false => false.into(),
         };
-        let expressions = match self.match_text_seq(&["VALUE"]) {
-            true => Some(self.parse_csv(Self::parse_column)?),
-            false => None,
+        let expressions: Value = match self.match_text_seq(&["VALUE"]) {
+            true => self.parse_csv(Self::parse_column)?.into(),
+            false => false.into(),
         };
-        let args = [("this", this.into()), ("expressions", expressions.into())];
+        let args = [("this", this), ("expressions", expressions)];
         self.expression(Kind::UnpivotColumns, args).map(Some)
     }
 }

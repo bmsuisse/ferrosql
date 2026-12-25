@@ -669,20 +669,20 @@ impl Generator {
 
 /// The keyword arguments of `Generator.expressions`.
 #[derive(Clone, Copy, Debug)]
-pub struct Expressions {
+pub struct Expressions<'a> {
     pub key: &'static str,
     pub flat: bool,
     pub indent: bool,
     pub skip_first: bool,
     pub skip_last: bool,
-    pub sep: &'static str,
+    pub sep: &'a str,
     /// Written before every expression, except when `flat`.
-    pub prefix: &'static str,
+    pub prefix: &'a str,
     pub dynamic: bool,
     pub new_line: bool,
 }
 
-impl Default for Expressions {
+impl Default for Expressions<'_> {
     fn default() -> Self {
         Self {
             key: "expressions",
@@ -698,7 +698,7 @@ impl Default for Expressions {
     }
 }
 
-impl Expressions {
+impl Expressions<'_> {
     pub fn key(key: &'static str) -> Self {
         Self {
             key,

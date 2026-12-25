@@ -6,15 +6,16 @@
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, TEMPORAL_TYPES, maybe_parse, nodes};
-use crate::dialects::{Entry, GeneratorClass};
+use crate::dialects::{Dialect, Entry, GeneratorClass};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, JoinOptions, Name};
 use crate::generator::{Generator, Sql, SqlFn};
 use crate::helper::{find_new_name, name_sequence};
-use crate::not_ported;
 use crate::optimizer::normalize::{MAX_DISTANCE, normalize, normalized};
 use crate::optimizer::scope::traverse_scope;
 pub use crate::optimizer::scope::{find_all_in_scope, find_in_scope, source_names, walk_in_scope};
+use crate::parser::ParserOptions;
+use std::collections::VecDeque;
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
 
@@ -184,7 +185,12 @@ fn table_alias(ast: &mut Ast, expression: NodeId, name: &str, columns: &[Name]) 
 }
 
 fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
-    Ok(ast.cast(expression, &Value::DType(to), &[], true)?)
+    let cast = ast.cast(expression, &Value::DType(to), &[], true)?;
+    // Python passes the type's name, and a parsed type has `nested=False`
+    if let Some(to) = ast.child(cast, "to") {
+        ast.set(to, "nested", false);
+    }
+    Ok(cast)
 }
 
 /// `query.join(expression, copy=False, join_type="CROSS")`.
@@ -256,10 +262,8 @@ pub fn unnest_generate_date_array_using_recursive_cte(ast: &mut Ast, expression:
         let unit = ast.get(step, "unit").clone();
         let date = match column_name {
             Name::Str(name) => column(ast, name),
-            Name::Node(id) => {
-                let this = ast.copy(id);
-                ast.create(Kind::Column, [("this", this.into())])
-            }
+            // an alias column stays the identifier it is
+            Name::Node(id) => ast.copy(id),
         };
         let date_add = ast.create(
             Kind::DateAdd,
@@ -287,10 +291,8 @@ pub fn unnest_generate_date_array_using_recursive_cte(ast: &mut Ast, expression:
             ast.set_operation(Kind::Union, &[base_query, recursive_query], false, true)?;
         let date = match column_name {
             Name::Str(name) => column(ast, name),
-            Name::Node(id) => {
-                let this = ast.copy(id);
-                ast.create(Kind::Column, [("this", this.into())])
-            }
+            // an alias column stays the identifier it is
+            Name::Node(id) => ast.copy(id),
         };
         let generated = select(ast, &[date])?;
         let source = named_table(ast, &cte_name);
@@ -447,7 +449,16 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
                 let this = ast.identifier(&name, Some(quoted));
                 ast.create(Kind::Column, [("this", this.into())])
             }
-            None => maybe_parse(ast, &name)?,
+            // `exp.select` parses a string `into=Expr`, which words a parse error differently
+            None => {
+                let base = Dialect::get_or_raise("")?;
+                let (other, roots) =
+                    base.parse_into(Kind::Expr, &name, ParserOptions::default())?;
+                match roots.first().copied().flatten() {
+                    Some(root) => ast.copy_from(&other, root),
+                    None => maybe_parse(ast, &name)?,
+                }
+            }
         });
     }
     let outer = select(ast, &outer_selects)?;
@@ -1257,8 +1268,9 @@ pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
 /// Converts numeric values and boolean casts in conditions into explicit comparisons.
 // py: transforms.py::ensure_bools
 pub fn ensure_bools(ast: &mut Ast, expression: NodeId) -> Res {
-    let walked: Vec<_> = ast.walk(expression, true).collect();
-    for node in walked {
+    // breadth first over the live tree: the children are read after the node was rewritten
+    let mut queue = VecDeque::from([expression]);
+    while let Some(node) = queue.pop_front() {
         // py: optimizer/canonicalize.py::ensure_bools
         let parent_case = ast[node].parent.filter(|p| ast.is(*p, Kind::Case));
         let keys: &[&str] = match () {
@@ -1277,6 +1289,7 @@ pub fn ensure_bools(ast: &mut Ast, expression: NodeId) -> Res {
                 ensure_bool(ast, child)?;
             }
         }
+        queue.extend(ast.iter_expressions(node));
     }
     Ok(expression)
 }
@@ -1463,7 +1476,10 @@ pub fn struct_kv_to_alias(ast: &mut Ast, expression: NodeId) -> Res {
         {
             let name = match ast.is(this, Kind::Identifier) {
                 true => Name::Node(this),
-                false => return Err(not_ported("transforms.py::struct_kv_to_alias")),
+                false => {
+                    let message = "Name needs to be a string or an Identifier";
+                    return Err(SqlglotError::Value(message.to_owned()));
+                }
             };
             *item = ast.alias_(value, Some(name), None, None, true)?;
         }

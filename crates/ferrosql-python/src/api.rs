@@ -12,7 +12,7 @@ use ferrosql_core::log::Source;
 use ferrosql_core::parser::schema::infer_types;
 use ferrosql_core::parser::{Parser, ParserOptions, into_error};
 use ferrosql_core::serde::class_name;
-use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
@@ -21,7 +21,9 @@ use crate::expressions::overrides;
 use crate::expressions::{PySchema, wrap_roots};
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
-    let spec = match dialect.filter(|dialect| !dialect.is_none()) {
+    // `if not dialect`
+    let dialect = dialect.filter(|dialect| dialect.is_truthy().unwrap_or(true));
+    let spec = match dialect {
         None => String::new(),
         Some(found) => match found.cast::<PyString>() {
             Ok(name) => name.to_cow()?.into_owned(),
@@ -92,6 +94,10 @@ pub fn generator_options(
                 options.identify = match value.extract::<String>() {
                     Ok(mode) if mode == "safe" => Identify::Safe,
                     Ok(mode) if mode == "unsafe" => Identify::Unsafe,
+                    Ok(mode) if !mode.is_empty() => {
+                        let message = format!("Unexpected argument for identify: '{mode}'");
+                        return Err(PyValueError::new_err(message));
+                    }
                     _ if value.is_truthy()? => Identify::Always,
                     _ => Identify::Never,
                 }
@@ -272,7 +278,7 @@ fn kind_of(into: &Bound<'_, PyAny>) -> PyResult<Kind> {
         Err(_) => into.extract()?,
     };
     Kind::from_name(&name)
-        .ok_or_else(|| PyNotImplementedError::new_err(format!("parsing into {name}")))
+        .ok_or_else(|| PyTypeError::new_err(format!("No parser registered for {name}")))
 }
 
 /// Several statements become a `Block`.
@@ -359,7 +365,8 @@ fn transpile(
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
     let write = match identity {
-        true => either(write, read)?,
+        // `write is None`, not truthiness: `""` names the base dialect
+        true => write.filter(|found| !found.is_none()).or(read),
         false => write,
     };
     let parser = ParserOptions {

@@ -281,7 +281,7 @@ fn parse_datepart(p: &mut Parser) -> Res {
 // py: parsers/tsql.py::TSQLParser.FUNCTION_PARSERS
 fn parse_json_arrayagg(p: &mut Parser) -> Res {
     let this = p.parse_bitwise()?;
-    let order = p.parse_order(None, false, false)?;
+    let order = p.parse_order(None, false, true)?;
     let null_handling = p.parse_on_handling("NULL", &["NULL", "ABSENT"])?;
     let args = [
         ("this", this.into()),
@@ -299,7 +299,7 @@ pub(crate) fn parse_next_value_for(p: &mut Parser) -> Res {
     }
     let this = p.parse_column()?;
     let order = match p.match_(TokenType::OVER) {
-        true => Value::from(p.parse_wrapped(false, |p| p.parse_order(None, false, false))?),
+        true => Value::from(p.parse_wrapped(false, |p| p.parse_order(None, false, true))?),
         false => Value::Bool(false),
     };
     let args = [("this", this.into()), ("order", order)];

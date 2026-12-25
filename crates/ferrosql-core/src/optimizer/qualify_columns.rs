@@ -1236,6 +1236,7 @@ fn expand_order_by_and_distinct_on(
                         c.ast.replace(col, replacement);
                     } else if let Some(table) = resolver.get_table(c, col, None)? {
                         c.ast.set(col, "table", table);
+                        c.ast[col].empty_meta = true;
                         c.ast[col].meta.remove("dot_parts");
                     } else if prefer_column && resolver.all_columns(c)?.contains(&name) {
                         return Err(ambiguous(&name));
@@ -1502,6 +1503,7 @@ fn convert_columns_to_dots(
             .ast
             .child(column, "this")
             .is_some_and(|this| c.ast.is(this, Kind::Star));
+        c.ast[column].empty_meta = true;
         let dot_parts = c.ast[column].meta.remove("dot_parts");
         let root_part = ["catalog", "db"]
             .iter()

@@ -151,7 +151,6 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             let extract = g.ast.create(Kind::Extract, parts);
             g.sql(extract)
         },
-        Kind::Explode => |g, id| call(g, id, "UNNEST", &["this"]),
         _ => return more(kind),
     })
 }
@@ -329,7 +328,8 @@ pub(super) const REAL_TYPES: &[DType] = &[
 pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
     let paths = helpers::nodes(&g.ast, id, "expressions");
     if g.ast.is(id, Kind::JSONExtract) && !paths.is_empty() {
-        let mut all = vec![required(&g.ast, id, "expression")?];
+        // Exasol builds the node with `expressions` alone
+        let mut all: Vec<NodeId> = g.ast.child(id, "expression").into_iter().collect();
         all.extend(paths);
         let list = g.ast.create(Kind::Array, [("expressions", all.into())]);
         let args = [arg(&g.ast, id, "this"), list.into()];
@@ -345,7 +345,7 @@ pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
             )
         });
     Ok(match wrap {
-        true => format!("({sql})"),
+        true => g.wrap_sql(&sql),
         false => sql,
     })
 }
@@ -734,11 +734,6 @@ fn more(kind: Kind) -> Option<SqlFn> {
             g.sql(node)
         },
         Kind::ArrayPosition => array_position,
-        Kind::ArraySum => |g, id| helpers::rename_func(g, id, "LIST_SUM"),
-        Kind::ArrayMax => |g, id| helpers::rename_func(g, id, "LIST_MAX"),
-        Kind::ArrayMin => |g, id| helpers::rename_func(g, id, "LIST_MIN"),
-        Kind::ArrayFilter => |g, id| helpers::rename_func(g, id, "LIST_FILTER"),
-        Kind::Transform => |g, id| helpers::rename_func(g, id, "LIST_TRANSFORM"),
         Kind::ArgMax | Kind::ArgMin => arrays::arg_max_or_min,
         Kind::BoolxorAgg => arrays::bool_xor_agg,
         Kind::RegrValx | Kind::RegrValy => arrays::regr_val,
@@ -747,7 +742,6 @@ fn more(kind: Kind) -> Option<SqlFn> {
         Kind::Xor => scalar::xor,
         Kind::BitwiseAndAgg | Kind::BitwiseOrAgg | Kind::BitwiseXorAgg => scalar::bitwise_agg,
         Kind::BitwiseLeftShift | Kind::BitwiseRightShift => scalar::bitshift,
-        Kind::BitwiseCount => |g, id| helpers::rename_func(g, id, "BIT_COUNT"),
         Kind::Base64DecodeBinary => |g, id| scalar::base64_decode(g, id, false),
         Kind::Base64DecodeString => |g, id| scalar::base64_decode(g, id, true),
         Kind::SHA => |g, id| scalar::sha(g, id, "SHA1", false),
@@ -765,8 +759,6 @@ fn more(kind: Kind) -> Option<SqlFn> {
 
 fn others(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::CosineDistance => |g, id| helpers::rename_func(g, id, "LIST_COSINE_DISTANCE"),
-        Kind::EuclideanDistance => |g, id| helpers::rename_func(g, id, "LIST_DISTANCE"),
         Kind::CurrentSchemas => |g, id| {
             let this = match g.ast.child(id, "this") {
                 Some(this) => this,
@@ -774,11 +766,6 @@ fn others(kind: Kind) -> Option<SqlFn> {
             };
             g.func("current_schemas", &[this.into()])
         },
-        Kind::CurrentVersion => |g, id| helpers::rename_func(g, id, "version"),
-        Kind::DayOfMonth => |g, id| helpers::rename_func(g, id, "DAYOFMONTH"),
-        Kind::DayOfWeekIso => |g, id| helpers::rename_func(g, id, "ISODOW"),
-        Kind::DayOfYear => |g, id| helpers::rename_func(g, id, "DAYOFYEAR"),
-        Kind::WeekOfYear => |g, id| helpers::rename_func(g, id, "WEEKOFYEAR"),
         Kind::HexDecodeString => |g, id| {
             let this = required(&g.ast, id, "this")?;
             let bytes = build::node1(&mut g.ast, Kind::Unhex, this);
@@ -791,23 +778,11 @@ fn others(kind: Kind) -> Option<SqlFn> {
             let node = build::node2(&mut g.ast, Kind::NullSafeEQ, this, other);
             g.sql(node)
         },
-        Kind::IsInf => |g, id| helpers::rename_func(g, id, "ISINF"),
-        Kind::IsNan => |g, id| helpers::rename_func(g, id, "ISNAN"),
         Kind::IsNullValue => |g, id| json_type_is(g, id, "NULL"),
         Kind::IsArray => |g, id| json_type_is(g, id, "ARRAY"),
-        Kind::JSONBExists => |g, id| helpers::rename_func(g, id, "JSON_EXISTS"),
-        Kind::JSONObjectAgg | Kind::JSONBObjectAgg => {
-            |g, id| helpers::rename_func(g, id, "JSON_GROUP_OBJECT")
-        }
         Kind::JSONArray => |g, id| json_constructor(g, id, "JSON_ARRAY"),
         Kind::JSONObject => |g, id| json_constructor(g, id, "JSON_OBJECT"),
-        Kind::Max => |g, id| helpers::rename_func(g, id, "MAX"),
-        Kind::Min => |g, id| helpers::rename_func(g, id, "MIN"),
-        Kind::PercentileCont => |g, id| helpers::rename_func(g, id, "QUANTILE_CONT"),
-        Kind::PercentileDisc => |g, id| helpers::rename_func(g, id, "QUANTILE_DISC"),
-        Kind::RegexpSplit => |g, id| helpers::rename_func(g, id, "STR_SPLIT_REGEX"),
         Kind::ToVariant => |g, id| cast_this(g, id, DType::VARIANT),
-        Kind::TimeToUnix => |g, id| helpers::rename_func(g, id, "EPOCH"),
         Kind::TsOrDsDiff => |g, id| {
             let unit = g.ast.text(id, "unit");
             let unit = if unit.is_empty() { "DAY" } else { unit }.to_owned();
@@ -826,8 +801,6 @@ fn others(kind: Kind) -> Option<SqlFn> {
             let node = cast(&mut g.ast, seconds, DType::BIGINT)?;
             g.sql(node)
         },
-        Kind::VariancePop => |g, id| helpers::rename_func(g, id, "VAR_POP"),
-        Kind::DateBin => |g, id| helpers::rename_func(g, id, "TIME_BUCKET"),
         _ => return super::methods::method(kind),
     })
 }

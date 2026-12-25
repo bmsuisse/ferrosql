@@ -35,19 +35,14 @@ impl From<Option<NodeId>> for Ty {
     }
 }
 
-pub const TEXT_TYPES: &[DType] = &[
-    DType::CHAR,
-    DType::NCHAR,
-    DType::NVARCHAR,
-    DType::TEXT,
-    DType::VARCHAR,
-    DType::NAME,
-];
+pub use crate::dialects::helpers::TEXT_TYPES;
 pub const BINARY_TYPES: &[DType] = &[
     DType::BINARY,
-    DType::BLOB,
-    DType::LONGBLOB,
     DType::VARBINARY,
+    DType::TINYBLOB,
+    DType::BLOB,
+    DType::MEDIUMBLOB,
+    DType::LONGBLOB,
 ];
 pub const SIGNED_INTEGER_TYPES: &[DType] = &[
     DType::BIGINT,
@@ -478,6 +473,7 @@ impl<'a> TypeAnnotator<'a> {
     }
 
     fn pop_meta(&mut self, id: NodeId, key: &str) {
+        self.ast[id].empty_meta = true;
         self.ast[id].meta.remove(key);
     }
 

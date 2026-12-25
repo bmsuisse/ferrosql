@@ -61,17 +61,6 @@ TRANSFORMS = [
 ]
 
 
-# Known differences (handoff/coverage.md): asserted to still differ, so a fix removes them from here.
-KNOWN_HELPERS = {
-    ("is_int", "١"), ("is_float", "١"), ("to_int", "١"), ("to_int", "9" * 50),
-    ("merge_ranges", "[(1.5, 2.0), (1.0, 1.6)]"), ("merge_ranges", "[('a', 'c'), ('b', 'd')]"),
-}
-KNOWN_TRANSFORMS = {
-    ("explode_projection_to_unnest", "SELECT EXPLODE(x) AS y, POSEXPLODE(z) AS (p, v) FROM t", ""),
-    ("explode_projection_to_unnest", "SELECT POSEXPLODE(x), EXPLODE(y) FROM t", ""),
-}
-
-
 def helper(package, name, args):
     # a copy: tsort empties its argument
     result = getattr(importlib.import_module(f"{package}.helper"), name)(*copy.deepcopy(args))
@@ -126,10 +115,7 @@ class TestHelpers(Differences, unittest.TestCase):
         for name, calls in HELPERS.items():
             for args in calls:
                 expected, got = outcome(helper, "sqlglot", name, args), outcome(helper, "ferrosql", name, args)
-                if (name, str(args[0])) in KNOWN_HELPERS:
-                    self.assertNotEqual(got, expected, (name, args))
-                else:
-                    self.check((name, args), expected, got)
+                self.check((name, args), expected, got)
 
     def test_transforms(self):
         for name in TRANSFORMS:
@@ -137,20 +123,12 @@ class TestHelpers(Differences, unittest.TestCase):
                 for read in ("", "hive", "presto"):
                     expected = outcome(transformed, "sqlglot", name, sql, read)
                     got = outcome(transformed, "ferrosql", name, sql, read)
-                    if (name, sql, read) in KNOWN_TRANSFORMS:
-                        self.assertNotEqual(got, expected, (name, sql))
-                    else:
-                        self.check((name, sql, read), expected, got)
+                    self.check((name, sql, read), expected, got)
 
     def test_custom_generator(self):
         for sql in ("SELECT a, 1, 'x'", "SELECT a + b", "SELECT a / b", "SELECT a * b", "SELECT -a", "SELECT a - b"):
             expected, got = outcome(custom, "sqlglot", sql), outcome(custom, "ferrosql", sql)
-            # Known: the generator handed to overrides lacks super().literal_sql, format_args and
-            # unsupported, and its expressions() does not take sqlglot's arguments.
-            if sql in ("SELECT a, 1, 'x'", "SELECT a - b", "SELECT a * b", "SELECT -a"):
-                self.assertNotEqual(got, expected, sql)
-            else:
-                self.check(sql, expected, got)
+            self.check(sql, expected, got)
 
 
 if __name__ == "__main__":

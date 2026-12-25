@@ -41,7 +41,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::Unary, Key::Token(TokenType::PLUS)) => super::doris::parse_pos,
         (Table::FunctionParser, Key::Str("JSON_AGG")) => |p| {
             let this = p.parse_term(true)?;
-            let order = p.parse_order(None, false, false)?;
+            let order = p.parse_order(None, false, true)?;
             let pair = [("this", this.into()), ("order", order.into())];
             Ok(Some(p.ast.create(Kind::JSONArrayAgg, pair)))
         },

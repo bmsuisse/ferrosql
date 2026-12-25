@@ -2809,7 +2809,9 @@ impl Parser {
                 Some(current) => self.count_of(current)?,
                 None => 0,
             };
-            let total = current + self.count_of(offset)?;
+            let total = current
+                .checked_add(self.count_of(offset)?)
+                .ok_or_else(|| not_ported("parser.py::Parser._parse_pipe_syntax_limit (to_py)"))?;
             let total = self.ast.number(&total.to_string());
             self.ast.offset(query, total, false);
         }
@@ -3028,7 +3030,10 @@ impl Parser {
             "SELECT" => self.parse_pipe_syntax_select(query)?,
             "TABLESAMPLE" => self.parse_pipe_syntax_tablesample(query)?,
             "WHERE" => {
-                let condition: Vec<NodeId> = self.parse_where(false)?.into_iter().collect();
+                let condition = self.parse_where(false)?;
+                // py: `Query.where` unwraps the `Where` and drops one that has no condition
+                let condition = condition.filter(|id| self.ast.child(*id, "this").is_some());
+                let condition: Vec<NodeId> = condition.into_iter().collect();
                 self.ast.where_(query, &condition, true, false)?
             }
             _ => return Ok(None),

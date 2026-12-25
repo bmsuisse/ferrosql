@@ -180,9 +180,7 @@ def defaults(package):
             b = exp.Interval(this=exp.Literal.string("1"), unit=exp.var(unit))
             b.type = right
             result = call(lambda: coercion(a, b))
-            # known difference: ferrosql's table lacks the pairs with these (annotate_types.rs)
-            if not {left.value, right.value} & {"LONGTEXT", "MEDIUMTEXT", "TINYTEXT"}:
-                found.append((left.value, right.value, this, unit, repr(result)))
+            found.append((left.value, right.value, this, unit, repr(result)))
     return found
 
 

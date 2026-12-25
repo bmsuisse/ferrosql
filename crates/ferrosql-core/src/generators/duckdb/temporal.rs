@@ -1,5 +1,6 @@
 //! Date and time functions of `DuckDBGenerator`.
 
+use crate::errors::SqlglotError;
 use super::build::*;
 use super::transform::{call, date_diff};
 use super::*;
@@ -29,14 +30,15 @@ fn strptime_default_year(g: &mut Generator, id: NodeId) -> Res<[Value; 2]> {
         let prefix = g.ast.string(&prefix);
         value = node2(&mut g.ast, Kind::DPipe, prefix, this).into();
         let year = g.ast.string("%Y ");
-        let format_node = match format.as_str() {
+        let format_node: Value = match format.as_str() {
             Some(sql) => {
                 let sql = sql.to_owned();
-                g.ast.create(Kind::Var, [("this", sql.into())])
+                g.ast.create(Kind::Var, [("this", sql.into())]).into()
             }
-            None => null(&mut g.ast),
+            None => Value::None,
         };
-        format = node2(&mut g.ast, Kind::DPipe, year, format_node).into();
+        let args = [("this", year.into()), ("expression", format_node)];
+        format = g.ast.create(Kind::DPipe, args).into();
     }
     Ok([value, format])
 }
@@ -632,7 +634,7 @@ pub(super) fn date_from_parts(g: &mut Generator, id: NodeId) -> Sql {
         return call(g, id, "MAKE_DATE", &["year", "month", "day"]);
     }
     let Some(year) = year else {
-        return Err(not_ported("generators/duckdb.py::_date_from_parts_sql"));
+        return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
     };
     let mut base = template(&mut g.ast, "MAKE_DATE(:y, 1, 1)", &[("y", year)])?;
     for (part, unit) in [(month, "MONTH"), (day, "DAY")] {

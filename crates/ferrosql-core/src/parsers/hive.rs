@@ -1,6 +1,7 @@
 //! Port of `sqlglot/parsers/hive.py`.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use crate::parser::port::var_map;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers;
@@ -143,7 +144,7 @@ fn function(name: &str) -> Option<FunctionFn> {
         "ISNOTNULL" => |p, args| Ok(helpers::isnull_to_is_null(&mut p.ast, &args, true)),
         "LAST" => |p, args| Ok(with_ignore_nulls(p, Kind::Last, &args)),
         "LAST_VALUE" => |p, args| Ok(with_ignore_nulls(p, Kind::LastValue, &args)),
-        "MAP" => crate::parser::port::var_map,
+        "MAP" => var_map,
         "MONTH" => |p, args| {
             let date = from_values(p, Kind::TsOrDsToDate, args);
             Ok(p.ast.create(Kind::Month, [("this", date.into())]))
@@ -466,7 +467,7 @@ fn parse_partition_and_order(p: &mut Parser) -> Res<(Vec<NodeId>, Option<NodeId>
         false => p.parse_partition_by()?,
     };
     let skip_order_token = p.match_(TokenType::SORT_BY);
-    let order = p.parse_order_base(None, skip_order_token, false)?;
+    let order = p.parse_order_base(None, skip_order_token, true)?;
     Ok((partition, order))
 }
 

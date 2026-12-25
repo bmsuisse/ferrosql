@@ -241,8 +241,11 @@ impl Ast {
                     Value::Int(value) => return Ok(PyScalar::Int(value.to_string())),
                     Value::BigInt(value) => return Ok(PyScalar::Int(value.clone())),
                     // `int(True)` is 1
-                    &Value::Bool(value) if self.is_number(id) => {
-                        return Ok(PyScalar::Int(u8::from(value).to_string()));
+                    &Value::Bool(value) => {
+                        return Ok(match self.is_number(id) {
+                            true => PyScalar::Int(u8::from(value).to_string()),
+                            false => PyScalar::Bool(value),
+                        });
                     }
                     _ => return Err(cannot()),
                 };

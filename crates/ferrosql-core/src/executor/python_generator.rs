@@ -284,6 +284,8 @@ fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotErr
                 .map_err(error)?
         }
         Kind::Between => rename(g, id)?,
+        // Not one of `ALL_FUNCTIONS`: written under its own name
+        Kind::Anonymous => return Ok(None),
         _ if g.ast.is(id, Kind::Binary) || g.ast.is(id, Kind::Func) => rename(g, id)?,
         _ => return Ok(None),
     };
