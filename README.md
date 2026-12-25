@@ -18,7 +18,7 @@ Python 3.10 or later.
 
 ```sh
 uv venv
-uv pip install "git+https://github.com/bmsuisse/ferrosql#subdirectory=crates/ferrosql-python"
+uv pip install "git+https://github.com/bmsuisse/ferrosql"
 ```
 
 ## Python
@@ -90,7 +90,7 @@ cargo test -p ferrosql-core
 
 # Recorded cases: record them from sqlglot (not committed), then score.
 uv run --no-project --python 3.13 python tools/upstream.py record
-cargo run --release -p ferrosql-conformance --no-default-features
+cargo run --release -p ferrosql-conformance
 
 # sqlglot's tests against the Python package.
 uv run --no-project --python 3.13 python tools/run_sqlglot_tests.py \

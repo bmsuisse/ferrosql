@@ -11,7 +11,7 @@ use crate::parser::{Parser, Res};
 use crate::tokenizer_core::TokenizerCore;
 use crate::tokens::Token;
 
-pub trait Overrides: fmt::Debug {
+pub trait Overrides: fmt::Debug + Send + Sync {
     /// Whether `FUNCTIONS[name]` is replaced.
     fn has_function(&self, name: &str) -> bool;
 

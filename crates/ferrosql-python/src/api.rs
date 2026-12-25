@@ -18,7 +18,7 @@ use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
-use crate::expressions::{PySchema, wrap_roots};
+use crate::expressions::{with_schema, wrap_roots};
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
     // `if not dialect`
@@ -222,7 +222,9 @@ fn parse_statements(
             None => dialect.parse(sql, options),
         });
     };
-    let schema = ensured(schema, dialect)?.0.borrow().clone();
+    let schema = with_schema(&ensured(schema, dialect)?, false, |schema| {
+        Ok(schema.clone())
+    })?;
     Ok(
         Parser::new(dialect.clone(), options).and_then(|mut parser| {
             parser.schema = Some(schema);
@@ -236,13 +238,12 @@ fn parse_statements(
 }
 
 /// `ensure_schema(schema, dialect=self.dialect)`.
-fn ensured<'py>(schema: &Bound<'py, PyAny>, dialect: &Dialect) -> PyResult<PyRef<'py, PySchema>> {
+fn ensured<'py>(schema: &Bound<'py, PyAny>, dialect: &Dialect) -> PyResult<Bound<'py, PyAny>> {
     let py = schema.py();
     let kwargs = PyDict::new(py);
     kwargs.set_item("dialect", dialect.data.name)?;
     let found = py.import("ferrosql.schema")?;
-    let found = found.call_method("ensure_schema", (schema,), Some(&kwargs))?;
-    Ok(found.cast::<PySchema>()?.try_borrow()?)
+    found.call_method("ensure_schema", (schema,), Some(&kwargs))
 }
 
 /// Types the tree from the `schema` argument, a dict or a `Schema`.
@@ -258,9 +259,11 @@ fn infer(
         return Ok(());
     }
     let py = schema.py();
-    let found = ensured(schema, dialect)?;
-    let mut schema = found.0.borrow_mut();
-    let inferred = infer_types(ast, statements, dialect, &mut schema, sql, max_nodes);
+    let inferred = with_schema(&ensured(schema, dialect)?, false, |schema| {
+        Ok(infer_types(
+            ast, statements, dialect, schema, sql, max_nodes,
+        ))
+    })?;
     emit_logs(py)?;
     inferred.map_err(|error| {
         let error = match into {
