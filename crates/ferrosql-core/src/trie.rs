@@ -1,5 +1,39 @@
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+
+/// A map with a multiplicative hash, for the small trusted keys of the tokenizer's tables:
+/// SipHash dominates their lookups.
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+
+/// The `FxHash` of rustc.
+#[derive(Default)]
+pub(crate) struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(word.into());
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.write_u64(byte.into());
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrieResult {
@@ -11,14 +45,14 @@ pub enum TrieResult {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Trie<K: Eq + Hash = char> {
     pub(crate) terminal: bool,
-    pub(crate) children: HashMap<K, Trie<K>>,
+    pub(crate) children: FastMap<K, Trie<K>>,
 }
 
 impl<K: Eq + Hash> Default for Trie<K> {
     fn default() -> Self {
         Self {
             terminal: false,
-            children: HashMap::new(),
+            children: FastMap::default(),
         }
     }
 }

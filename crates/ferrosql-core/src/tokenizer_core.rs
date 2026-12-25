@@ -6,11 +6,12 @@ use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::errors::TokenError;
 use crate::helper::{decode_unicode_escapes, seq_get};
 use crate::tokens::{HeredocTagPattern, HexStringWhitespace, Token, TokenType, TokenizerConfig};
-use crate::trie::{Trie, new_trie};
+use crate::trie::{FastMap, Trie, new_trie};
 
 // py: sqlglot.tokenizer_core::tokenize (TokenizerCore built by tokens.py::Tokenizer._init_core)
 pub fn tokenize(sql: &str, config: &TokenizerConfig) -> Result<Vec<Token>, TokenError> {
@@ -37,25 +38,63 @@ pub fn cached<C: Borrow<TokenizerConfig>, R>(
         static CORES: RefCell<HashMap<String, TokenizerCore>> = RefCell::default();
     }
     // Taken out while it runs, so that `fun` may ask for another one
-    let found = CORES.with_borrow_mut(|cores| cores.remove(key));
-    let mut core = found.unwrap_or_else(|| TokenizerCore::_init_core(config().borrow()));
+    let found = CORES.with_borrow_mut(|cores| cores.remove_entry(key));
+    let (key, mut core) =
+        found.unwrap_or_else(|| (key.to_owned(), TokenizerCore::_init_core(config().borrow())));
     let result = fun(&mut core);
-    CORES.with_borrow_mut(|cores| cores.insert(key.to_owned(), core));
+    CORES.with_borrow_mut(|cores| cores.insert(key, core));
     result
 }
+
+/// `SINGLE_TOKENS`, indexed directly for ASCII: every character of the input is looked up.
+#[derive(Clone)]
+struct SingleTokens {
+    ascii: [Option<TokenType>; 128],
+    other: BTreeMap<char, TokenType>,
+}
+
+impl SingleTokens {
+    fn new(tokens: &BTreeMap<char, TokenType>) -> Self {
+        let mut ascii = [None; 128];
+        for (&c, &token_type) in tokens {
+            if let Some(slot) = ascii.get_mut(c as usize) {
+                *slot = Some(token_type);
+            }
+        }
+        let other = tokens.iter().filter(|(c, _)| !c.is_ascii());
+        Self {
+            ascii,
+            other: other.map(|(&c, &t)| (c, t)).collect(),
+        }
+    }
+
+    fn get(&self, c: char) -> Option<TokenType> {
+        match self.ascii.get(c as usize) {
+            Some(found) => *found,
+            None => self.other.get(&c).copied(),
+        }
+    }
+
+    fn contains(&self, c: char) -> bool {
+        self.get(c).is_some()
+    }
+}
+
+/// A set of escape strings, shared so that each literal can hold it while scanning.
+type Escapes = Arc<BTreeSet<String>>;
 
 // py: sqlglot.tokenizer_core::TokenizerCore
 #[derive(Clone)]
 pub struct TokenizerCore {
-    single_tokens: BTreeMap<char, TokenType>,
-    keywords: BTreeMap<String, TokenType>,
+    single_tokens: SingleTokens,
+    keywords: FastMap<String, TokenType>,
     pub(crate) quotes: BTreeMap<String, String>,
     pub(crate) format_strings: BTreeMap<String, (String, TokenType)>,
-    pub(crate) identifiers: BTreeMap<String, String>,
+    /// The closing delimiter of each identifier quote, and the escapes within it.
+    pub(crate) identifiers: BTreeMap<String, (Arc<String>, Escapes)>,
     pub(crate) comments: BTreeMap<String, Option<String>>,
-    string_escapes: BTreeSet<String>,
-    byte_string_escapes: BTreeSet<String>,
-    identifier_escapes: BTreeSet<String>,
+    string_escapes: Escapes,
+    byte_string_escapes: Escapes,
     commands: Vec<TokenType>,
     command_prefix_tokens: Vec<TokenType>,
     nested_comments: bool,
@@ -82,6 +121,10 @@ pub struct TokenizerCore {
     byte_strings_are_bytes: bool,
     lone_surrogate_replacement: String,
     unquoted_path_terminators: Vec<char>,
+
+    /// Scratch buffers, kept so that scanning a word allocates nothing.
+    word: String,
+    upper: String,
 
     sql: Vec<char>,
     size: usize,
@@ -257,15 +300,25 @@ impl TokenizerCore {
         );
 
         Self {
-            single_tokens: config.single_tokens.clone(),
-            keywords: config.keywords.clone(),
+            single_tokens: SingleTokens::new(&config.single_tokens),
+            keywords: config
+                .keywords
+                .iter()
+                .map(|(keyword, &token_type)| (keyword.clone(), token_type))
+                .collect(),
             quotes,
             format_strings,
-            identifiers,
+            identifiers: identifiers
+                .into_iter()
+                .map(|(start, end)| {
+                    let escapes = config.identifier_escapes.iter().chain([&end]);
+                    let escapes = Arc::new(escapes.cloned().collect());
+                    (start, (Arc::new(end), escapes))
+                })
+                .collect(),
             comments,
-            string_escapes: config.string_escapes.iter().cloned().collect(),
-            byte_string_escapes: config.byte_string_escapes.iter().cloned().collect(),
-            identifier_escapes: config.identifier_escapes.iter().cloned().collect(),
+            string_escapes: Arc::new(config.string_escapes.iter().cloned().collect()),
+            byte_string_escapes: Arc::new(config.byte_string_escapes.iter().cloned().collect()),
             commands: config.commands.clone(),
             command_prefix_tokens: config.command_prefix_tokens.clone(),
             nested_comments: config.nested_comments,
@@ -294,6 +347,8 @@ impl TokenizerCore {
             byte_strings_are_bytes: config.byte_strings_are_bytes,
             lone_surrogate_replacement: config.lone_surrogate_replacement.clone(),
             unquoted_path_terminators: config.unquoted_path_terminators.clone(),
+            word: String::new(),
+            upper: String::new(),
             sql: Vec::new(),
             size: 0,
             tokens: Vec::new(),
@@ -312,7 +367,7 @@ impl TokenizerCore {
     }
 
     fn reset(&mut self) {
-        self.sql = Vec::new();
+        self.sql.clear();
         self.size = 0;
         self.tokens = Vec::new();
         self._start = 0;
@@ -331,8 +386,11 @@ impl TokenizerCore {
     // py: sqlglot/tokenizer_core.py::TokenizerCore.tokenize
     pub fn tokenize(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
         self.reset();
-        self.sql = sql.chars().collect();
+        self.sql.reserve(sql.len());
+        self.sql.extend(sql.chars());
         self.size = self.sql.len();
+        // About one token per four characters of typical SQL
+        self.tokens.reserve(self.size / 4 + 1);
 
         let failed_at = match (self._scan(false), self._index_error) {
             (_, Some(position)) => Some(position),
@@ -357,7 +415,7 @@ impl TokenizerCore {
             self._decode_unicode_identifiers()?;
         }
         scanned?;
-        Ok(self.tokens.clone())
+        Ok(std::mem::take(&mut self.tokens))
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore.tokens (partial tokens survive an error)
@@ -466,11 +524,14 @@ impl TokenizerCore {
             if !self._char.is_some_and(py_isspace) {
                 match self._char {
                     Some(c) if c.is_ascii_digit() => self._scan_number()?,
-                    Some(c) if self.identifiers.contains_key(&c.to_string()) => {
-                        let end = self.identifiers[&c.to_string()].clone();
-                        self._scan_identifier(&end)?;
-                    }
-                    _ => self._scan_keywords()?,
+                    Some(c) => match self.identifiers.get(&*c.encode_utf8(&mut [0; 4])) {
+                        Some((end, escapes)) => {
+                            let (end, escapes) = (end.clone(), escapes.clone());
+                            self._scan_identifier(&end, &escapes)?;
+                        }
+                        None => self._scan_keywords()?,
+                    },
+                    None => self._scan_keywords()?,
                 }
             }
 
@@ -488,19 +549,20 @@ impl TokenizerCore {
         Ok(())
     }
 
+    /// `self._chars(size) == text`.
     // py: sqlglot/tokenizer_core.py::TokenizerCore._chars
-    fn _chars(&self, size: usize) -> String {
+    fn _chars_are(&self, size: usize, text: &str) -> bool {
         if size == 1 {
-            return self._char.map(String::from).unwrap_or_default();
+            return opt_eq(self._char, text);
         }
 
         let start = self._current.saturating_sub(1);
         let end = start + size;
 
         if end <= self.size {
-            self.sql[start..end].iter().collect()
+            self.sql[start..end].iter().copied().eq(text.chars())
         } else {
-            String::new()
+            text.is_empty()
         }
     }
 
@@ -558,11 +620,16 @@ impl TokenizerCore {
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._text
     fn _text(&self) -> String {
-        py_slice(&self.sql, self._start as isize, self._current as isize)
+        self._text_chars().iter().collect()
+    }
+
+    /// The characters of `_text`, without making a string of them.
+    fn _text_chars(&self) -> &[char] {
+        let start = self._start.min(self.size);
+        &self.sql[start..self._current.clamp(start, self.size)]
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._add
-    #[recursive::recursive]
     fn _add(&mut self, token_type: TokenType, text: Option<String>) -> Result<(), TokenError> {
         self._prev_token_line = Some(self._line);
 
@@ -626,33 +693,50 @@ impl TokenizerCore {
                     .command_prefix_tokens
                     .contains(&self.tokens[self.tokens.len() - 2].token_type))
         {
-            let start = self._current;
-            let count = self.tokens.len();
-            self._scan(true)?;
-            // Python's IndexError unwinds from the nested scan, leaving its tokens in place.
-            if self._index_error.is_some() {
-                return Ok(());
-            }
-            self.tokens.truncate(count);
-            let text = py_strip(&py_slice(&self.sql, start as isize, self._current as isize));
-            if !text.is_empty() {
-                self._add(TokenType::STRING, Some(text))?;
-            }
+            self._add_command_string()?;
+        }
+        Ok(())
+    }
+
+    /// The end of `_add`: scans the rest of a command and keeps it as one string.
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._add
+    #[recursive::recursive]
+    fn _add_command_string(&mut self) -> Result<(), TokenError> {
+        let start = self._current;
+        let count = self.tokens.len();
+        self._scan(true)?;
+        // Python's IndexError unwinds from the nested scan, leaving its tokens in place.
+        if self._index_error.is_some() {
+            return Ok(());
+        }
+        self.tokens.truncate(count);
+        let text = py_strip(&py_slice(&self.sql, start as isize, self._current as isize));
+        if !text.is_empty() {
+            self._add(TokenType::STRING, Some(text))?;
         }
         Ok(())
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_keywords
     fn _scan_keywords(&mut self) -> Result<(), TokenError> {
+        let mut chars = std::mem::take(&mut self.word);
+        chars.clear();
+        let result = self._scan_keywords_in(&mut chars);
+        self.word = chars;
+        result
+    }
+
+    fn _scan_keywords_in(&mut self, chars: &mut String) -> Result<(), TokenError> {
         let sql_size = self.size;
         let mut size: usize = 0;
-        let mut word: Option<String> = None;
-        let mut chars: String = self._char.map(String::from).unwrap_or_default();
+        // Python's `word`: the length of the prefix of `chars` which is a whole keyword
+        let mut word: Option<usize> = None;
+        chars.extend(self._char);
         let mut char: Option<char> = self._char;
         let mut prev_space = false;
         let mut skip = false;
         let mut trie: &Trie<char> = &self.keyword_trie;
-        let mut single_token = char.is_some_and(|c| self.single_tokens.contains_key(&c));
+        let mut single_token = char.is_some_and(|c| self.single_tokens.contains(c));
 
         while !chars.is_empty() {
             if !skip {
@@ -662,7 +746,7 @@ impl TokenizerCore {
                 };
                 trie = sub;
                 if trie.terminal {
-                    word = Some(chars.clone());
+                    word = Some(chars.len());
                 }
             }
 
@@ -672,7 +756,7 @@ impl TokenizerCore {
             if end < sql_size {
                 let c = self.sql[end];
                 char = Some(c);
-                single_token = single_token || self.single_tokens.contains_key(&c);
+                single_token = single_token || self.single_tokens.contains(c);
                 let is_space = py_isspace(c);
 
                 if !is_space || !prev_space {
@@ -691,11 +775,12 @@ impl TokenizerCore {
             }
         }
 
-        if let Some(word) = word {
-            if self._scan_string(&word)? {
+        if let Some(len) = word {
+            let word = &chars[..len];
+            if self._scan_string(word)? {
                 return Ok(());
             }
-            if self._scan_comment(&word)? {
+            if self._scan_comment(word)? {
                 return Ok(());
             }
             if prev_space || single_token || char.is_none() {
@@ -713,7 +798,7 @@ impl TokenizerCore {
         }
 
         if let Some(c) = self._char
-            && let Some(token_type) = self.single_tokens.get(&c).copied()
+            && let Some(token_type) = self.single_tokens.get(c)
         {
             self._add(token_type, Some(c.to_string()))?;
             return Ok(());
@@ -754,7 +839,7 @@ impl TokenizerCore {
                 let nested_comments = self.nested_comments;
 
                 while !self._end {
-                    if self._chars(comment_end_size) == comment_end {
+                    if self._chars_are(comment_end_size, &comment_end) {
                         comment_count -= 1;
                         if comment_count == 0 {
                             break;
@@ -766,19 +851,19 @@ impl TokenizerCore {
                     // Nested comments are allowed by some dialects, e.g. databricks, duckdb, postgres
                     if nested_comments
                         && !self._end
-                        && self._chars(comment_end_size) == comment_start
+                        && self._chars_are(comment_end_size, comment_start)
                     {
                         self._advance(comment_start_size as isize, false);
                         comment_count += 1;
                     }
                 }
 
-                let text: Vec<char> = self._text().chars().collect();
-                self._comments.push(py_slice(
-                    &text,
+                let text = py_slice(
+                    self._text_chars(),
                     comment_start_size as isize,
                     -(comment_end_size as isize) + 1,
-                ));
+                );
+                self._comments.push(text);
                 self._advance(comment_end_size as isize - 1, false);
                 // Python's `_advance` raises here, before the comment reaches a token.
                 if self._index_error.is_some() {
@@ -795,9 +880,9 @@ impl TokenizerCore {
                     self._advance(1, true);
                     _peek = self._peek;
                 }
-                let text: Vec<char> = self._text().chars().collect();
-                self._comments
-                    .push(text[comment_start_size.min(text.len())..].iter().collect());
+                let text = self._text_chars();
+                let text = text[comment_start_size.min(text.len())..].iter().collect();
+                self._comments.push(text);
             }
         }
 
@@ -898,7 +983,7 @@ impl TokenizerCore {
 
                 while let Some(c) = self
                     ._peek
-                    .filter(|c| !py_isspace(*c) && !self.single_tokens.contains_key(c))
+                    .filter(|c| !py_isspace(*c) && !self.single_tokens.contains(*c))
                 {
                     numeric_literal.push(c);
                     self._advance(1, false);
@@ -971,7 +1056,7 @@ impl TokenizerCore {
         loop {
             let char = self._peek.filter(|c| !py_isspace(*c));
             match char {
-                Some(c) if !self.single_tokens.contains_key(&c) => self._advance(1, true),
+                Some(c) if !self.single_tokens.contains(c) => self._advance(1, true),
                 _ => break,
             }
         }
@@ -983,20 +1068,22 @@ impl TokenizerCore {
     fn _scan_string(&mut self, start: &str) -> Result<bool, TokenError> {
         let mut base: Option<u32> = None;
         let mut token_type = TokenType::STRING;
-        let mut escapes = self.string_escapes.clone();
+        let mut escapes;
         let mut end: String;
         let mut heredoc_tag: Option<String> = None;
 
         if let Some(e) = self.quotes.get(start) {
+            escapes = self.string_escapes.clone();
             end = e.clone();
         } else if let Some((e, ty)) = self.format_strings.get(start).cloned() {
+            escapes = self.string_escapes.clone();
             end = e;
             token_type = ty;
 
             match ty {
                 TokenType::UNICODE_IDENTIFIER => {
                     self._has_unicode_identifiers = true;
-                    escapes = BTreeSet::from([end.clone()]);
+                    escapes = Arc::new(BTreeSet::from([end.clone()]));
                 }
                 TokenType::BYTE_STRING => escapes = self.byte_string_escapes.clone(),
                 TokenType::HEX_STRING => base = Some(16),
@@ -1157,11 +1244,13 @@ impl TokenizerCore {
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_identifier
-    fn _scan_identifier(&mut self, identifier_end: &str) -> Result<(), TokenError> {
+    fn _scan_identifier(
+        &mut self,
+        identifier_end: &str,
+        escapes: &BTreeSet<String>,
+    ) -> Result<(), TokenError> {
         self._advance(1, false);
-        let mut escapes = self.identifier_escapes.clone();
-        escapes.insert(identifier_end.to_owned());
-        let text = self._extract_string(identifier_end, &escapes, false, false)?;
+        let text = self._extract_string(identifier_end, escapes, false, false)?;
         self._add(TokenType::IDENTIFIER, Some(text))
     }
 
@@ -1189,13 +1278,12 @@ impl TokenizerCore {
             if py_isspace(peek) {
                 break;
             }
-            if !self.var_single_tokens.contains(&peek) && self.single_tokens.contains_key(&peek) {
+            if !self.var_single_tokens.contains(&peek) && self.single_tokens.contains(peek) {
                 break;
             }
             self._advance(1, true);
         }
 
-        let text = py_slice(&self.sql, self._start as isize, self._current as isize);
         let token_type = if self
             .tokens
             .last()
@@ -1203,12 +1291,25 @@ impl TokenizerCore {
         {
             TokenType::VAR
         } else {
-            self.keywords
-                .get(&text.to_uppercase())
-                .copied()
-                .unwrap_or(TokenType::VAR)
+            self._keyword_of_text().unwrap_or(TokenType::VAR)
         };
         self._add(token_type, None)
+    }
+
+    /// `self.keywords.get(self._text.upper())`.
+    fn _keyword_of_text(&mut self) -> Option<TokenType> {
+        let mut upper = std::mem::take(&mut self.upper);
+        upper.clear();
+        upper.extend(self._text_chars());
+        let found = if upper.is_ascii() {
+            upper.make_ascii_uppercase();
+            self.keywords.get(&upper)
+        } else {
+            self.keywords.get(&upper.to_uppercase())
+        };
+        let found = found.copied();
+        self.upper = upper;
+        found
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._read_numeric_escape
@@ -1520,7 +1621,7 @@ impl TokenizerCore {
                     ));
                 }
             } else {
-                if self._chars(delim_size) == delimiter {
+                if self._chars_are(delim_size, delimiter) {
                     if delim_size > 1 {
                         for _ in 0..delim_size - 1 {
                             self._advance(1, false);

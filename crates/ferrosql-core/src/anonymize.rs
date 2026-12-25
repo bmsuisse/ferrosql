@@ -186,7 +186,12 @@ pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
     let formats = tokenizer.format_strings.iter();
     let quotes: BTreeMap<&String, &String> = (tokenizer.quotes.iter())
         .chain(formats.map(|(start, (end, _))| (start, end)))
-        .chain(&tokenizer.identifiers)
+        .chain(
+            tokenizer
+                .identifiers
+                .iter()
+                .map(|(start, (end, _))| (start, &**end)),
+        )
         .collect();
     let mut quotes: Vec<(&str, &str)> = quotes
         .into_iter()
