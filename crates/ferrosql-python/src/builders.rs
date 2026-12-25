@@ -8,7 +8,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
-use super::{Node, expr_error, handle, intern, related, wrap};
+use super::{Nesting, Node, expr_error, handle, intern, related, wrap};
 use crate::api::{emit_logs, parse_one, resolve};
 use crate::errors::{ParseError, TokenError, to_py};
 use ferrosql_core::optimizer::schema::data_type_from_str;
@@ -288,6 +288,7 @@ pub fn parse_type<'py>(
 // py: expressions/core.py::convert
 #[recursive::recursive]
 fn convert_value<'py>(value: &Object<'py>, copy: bool) -> Built<'py> {
+    let _nesting = Nesting::enter()?;
     let py = value.py();
     let leaf = |found: Convert| build(py, &[], |ast, _| Ok(ast.convert(&found, false)));
     if let Ok(node) = value.cast::<Node>() {

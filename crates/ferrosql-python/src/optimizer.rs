@@ -46,7 +46,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
-use super::{Node, handle, wrap};
+use super::{Nesting, Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
@@ -80,6 +80,7 @@ fn rule<'py>(
 /// One value of a schema dict; data type nodes are copied into `types`.
 #[recursive::recursive]
 fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
+    let _nesting = Nesting::enter()?;
     if let Ok(entries) = value.cast::<PyDict>() {
         let entries = entries
             .iter()

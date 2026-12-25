@@ -56,14 +56,15 @@ impl Parser {
             return Ok(None);
         }
         let this = match self.match_text_seq(&["NAME"]) {
-            true => self.parse_column()?,
-            false => None,
+            true => Value::from(self.parse_column()?),
+            false => false.into(),
         };
+        // an unmatched keyword leaves `False`, which passes the required argument check
         let expressions = match self.match_text_seq(&["VALUE"]) {
-            true => Some(self.parse_csv(Self::parse_column)?),
-            false => None,
+            true => Value::from(self.parse_csv(Self::parse_column)?),
+            false => false.into(),
         };
-        let args = [("this", this.into()), ("expressions", expressions.into())];
+        let args = [("this", this), ("expressions", expressions)];
         self.expression(Kind::UnpivotColumns, args).map(Some)
     }
 }

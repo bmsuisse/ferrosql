@@ -234,7 +234,6 @@ pub(crate) fn unwrap_parens(
 
 /// Rewrites an expression to simplify it.
 // py: optimizer/simplify.py::simplify
-#[recursive::recursive]
 pub fn simplify(
     ast: &mut Ast,
     expression: NodeId,
@@ -960,6 +959,7 @@ impl<'a> Simplifier<'a> {
     }
 
     // py: optimizer/simplify.py::Simplifier.simplify
+    #[recursive::recursive]
     pub fn simplify(
         &self,
         ast: &mut Ast,

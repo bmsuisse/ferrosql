@@ -18,7 +18,7 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
 
-use super::{DTYPE_MEMBERS, Node, handle, wrap};
+use super::{DTYPE_MEMBERS, Nesting, Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::{ExecuteError, to_py};
 
@@ -51,6 +51,7 @@ fn clock(value: &Bound<'_, PyAny>) -> PyResult<Clock> {
 /// A Python object as the value a query works with.
 #[recursive::recursive]
 fn to_value(object: &Bound<'_, PyAny>) -> PyResult<Value> {
+    let _nesting = Nesting::enter()?;
     let py = object.py();
     if object.is_none() {
         return Ok(Value::None);
@@ -415,6 +416,7 @@ impl PyTable {
 /// The `tables=` argument: `Table`s, lists of dicts, or dicts of those.
 #[recursive::recursive]
 fn data(tables: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Data)>> {
+    let _nesting = Nesting::enter()?;
     tables
         .iter()
         .map(|(name, table)| {
@@ -442,6 +444,7 @@ fn schema(
     entries: &Bound<'_, PyDict>,
     dialect: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Vec<(String, Mapping)>> {
+    let _nesting = Nesting::enter()?;
     entries
         .iter()
         .map(|(key, value)| {

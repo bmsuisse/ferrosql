@@ -1033,11 +1033,16 @@ impl Parser {
 
     // py: parser.py::Parser._parse_unary
     pub fn parse_unary_base(&mut self) -> Res {
+        // Every nested expression comes through here, so this bounds their depth.
+        self.nested(Self::parse_unary_body)
+    }
+
+    fn parse_unary_body(&mut self) -> Res {
         let token_type = self.curr_type();
         let entry = self.class.entry(|flags| flags.unary_parsers, &token_type);
         if let Some(parse) = self.parser_entry(entry, Table::Unary, Key::Token(token_type))? {
             self.advance();
-            return self.nested(parse);
+            return parse(self);
         }
         self.parse_type(true, false)
     }

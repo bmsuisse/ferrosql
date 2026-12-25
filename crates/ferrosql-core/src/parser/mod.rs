@@ -52,8 +52,9 @@ use crate::unported::Unported;
 /// A parsing step: `None` is a Python method returning `None`.
 pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
 
-/// Beyond this nesting sqlglot hits Python's recursion limit and Rust would overflow its stack.
-const MAX_DEPTH: usize = 200;
+/// Above anything sqlglot parses within Python's recursion limit (about 330 levels). The stack grows
+/// on demand; this bounds the memory it takes.
+const MAX_DEPTH: usize = 1000;
 
 const RECURSION: &str = "Maximum recursion depth exceeded while parsing";
 

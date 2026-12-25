@@ -45,8 +45,8 @@ method of the most derived class that has one, the `Func` or `Property` fallback
 | `generators/x.py` | `generators/x.rs` |
 | `dialects/dialect.py` | `dialects/mod.rs` |
 
-`crates/ferrosql-core-python` is the PyO3 package `ferrosql_core`. All behaviour stays in Rust;
-`python/ferrosql_core/__init__.py` only declares classes and gathers override dicts.
+`crates/ferrosql-python` is the PyO3 package `ferrosql`. All behaviour stays in Rust; its Python files
+only declare classes and convert. `crates/ferrosql` re-exports `ferrosql-core` under the product's name.
 
 ## Recipes
 
@@ -91,8 +91,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
 **A method the class overrides and its port lacks fails the call.** `dialects/data.rs` lists each
 class's overrides; reaching the base method of one gives `not ported: PostgresParser._parse_x`, not
 the base class's answer. A port says what it has: `<key>_sql` methods through `method`, every other
-override by name in `ported` (with its function in `hooks`). Port a class completely before adding it
-to `DIALECTS` in `crates/ferrosql-core-python/tests/test_core.py`.
+override by name in `ported` (with its function in `hooks`).
 
 The guard is `self.reach("name")`, the first line of the base function. A new base function, or base
 behaviour written inline in its caller, needs one if any dialect overrides it.
@@ -101,35 +100,18 @@ The scorer ranks what is missing by the cases that stopped there first (`--block
 
 ## Python overrides
 
-A `ferrosql_core.Dialect` subclass may override `Parser.FUNCTIONS` entries, `Generator.<key>_sql`
-methods and `Generator.TRANSFORMS` (keyed by node class name). The dicts become an
-`Rc<dyn Overrides>` on the Rust `Dialect`; `Parser` and `Generator` ask it before their tables.
-To run a method, the Rust generator is moved into an instance of the user's `Generator` class, so
-`self.sql`, `self.func`, `self.expressions` and the user's own helpers work, then moved back. A
-Python exception reaches the caller unchanged.
-
-Cost without overrides: an `Option` test per generated node and per function call. With them, each
-overridden node or builder argument is **copied** into its own arena, so an override cannot see
-parents, and nested overridden nodes cost quadratic time.
-
-Still missing for drop in parity (piece 7): node classes per kind with `isinstance`, mutation and
-builders on the parser's own arena (no copies), overriding parser methods, class flags and the
-tokenizer, `super()`, and `TRANSFORMS` removals. Named parser and generator methods become
-overridable at one place, the `hooks!` macro, which can consult `Overrides` in the dispatching
-method it already generates.
+A subclass of `ferrosql.Dialect` may override entries of `Parser.FUNCTIONS`, `Generator.<key>_sql`
+methods and `Generator.TRANSFORMS`. The Rust `Dialect` holds them as `Rc<dyn overrides::Overrides>`;
+`Parser` and `Generator` ask it before their own tables. A Python exception reaches the caller
+unchanged.
 
 ## Edit and check
 
-Debug builds, and `--no-default-features` so that the engine is never built:
-
 ```sh
-cargo check -p ferrosql-core                                   # does it compile: under 1s
-cargo run -q -p ferrosql-conformance --no-default-features -- --dialect tsql --failures 10   # 2-6s
-cargo run -q -p ferrosql-conformance --no-default-features     # before handing back: ratchet, ~35s
+cargo check -p ferrosql-core                                              # does it compile
+cargo run -q -p ferrosql-conformance -- --dialect tsql --failures 10      # one dialect
+cargo run -q -p ferrosql-conformance                                      # before handing back: ratchet
 ```
-
-Times are after a one line parser edit on a loaded 12 core machine, waiting for a build slot not
-counted.
 
 ## Tests and coverage
 
@@ -139,61 +121,21 @@ Rust unit tests only where Python cannot reach. This replaces the "one Rust test
 line of `AGENTS.md`.
 
 ```sh
-tools/test_core_python.sh SQLGLOT_CHECKOUT              # build and test
-tools/test_core_python.sh SQLGLOT_CHECKOUT --coverage   # plus Rust line coverage (cargo-llvm-cov)
-cargo run -p ferrosql-conformance --no-default-features                # port only, ratchet checked
-cargo run -p ferrosql-conformance --no-default-features -- --update     # add newly passing ids
-cargo run -p ferrosql-conformance --no-default-features -- --dialect base --failures 20
+python3 tools/run_sqlglot_tests.py SQLGLOT_CHECKOUT --strict     # sqlglot's tests; builds the package
+SQLGLOT_CHECKOUT=SQLGLOT_CHECKOUT PYTHONHASHSEED=0 \
+    target/venv-3.13/bin/python crates/ferrosql-python/tests/test_port.py
+python3 tools/run_sqlglot_tests.py SQLGLOT_CHECKOUT --coverage   # Rust line coverage (cargo-llvm-cov)
+cargo run -p ferrosql-conformance -- --update                    # add newly passing ids
 ```
 
-`--dialect` takes a dialect name, `base` or `all`. The port has its own ratchet,
-`conformance/passing_port.txt`: every id listed there must still pass. It scores `tokenize`, `serde`,
-`jsonpath`, `parse_one`, `validate_identity`, `validate_all` and `transpile`; the other ops count as
-failures. With default features the same scorer scores the engine, and `--core` switches to the port.
-Cases that expect logs or warnings, patch process state, or record a very deep tree as a hash do not
-pass yet.
+`--dialect` takes a dialect name, `base` or `all`. `conformance/passing.txt` is the ratchet: every id
+listed there must still pass. Cases that expect logs or warnings, patch process state, or record a very
+deep tree as a hash do not pass yet.
 
 Every ported line is to be tested: take sqlglot's tests for the feature first, then add inputs for
 each line they miss, with expected values from the real sqlglot at run time (never typed by hand).
-Read the report's uncovered lines before handing back. The whole slice is not yet fully covered:
-the number below says how far it is.
-
-Measured for this slice:
-
-- 74% of lines (6851 of 9231) in the parser, generator, dialect, override and binding files of
-  this slice, with only the Python tests running.
-- 67% (8826 of 13113) over both crates, which includes modules ported earlier that the slice does
-  not call yet (`athena`, `jsonpath`, `time`, most of `helper`).
-- The generated files (`dialects/data`, `dialect_tokenizers`, `ast/kinds`) are left out of both.
-
 The tests run sqlglot with `PYTHONHASHSEED=0`, because sqlglot iterates sets in places that show
 in trees.
-
-sqlglot's own test files do not run against the package yet: they need the node classes of piece 7.
-
-## The remaining work
-
-Piece 1 goes first; the others can then run in parallel. Nothing has been copied from
-`crates/ferrosql-engine` (polyglot) or `sqlglot-rust` so far, so `NOTICE` is unchanged. Their trees
-are typed Rust enums, so their parsing and printing routines cannot be moved over; what is worth
-reading is listed per piece. Tables are generated from the live Python and need neither library.
-
-| # | Piece | Owns | From Python | From polyglot / sqlglot-rust |
-|---|---|---|---|---|
-| 1 | Shared helpers: `dialects/dialect.py` functions, `transforms.py`, optimizer pieces the generator calls (`simplify`, `annotate_types` entry points, scope) | new `dialects/helpers.rs`, `transforms.rs` | all | compare `ferrosql-engine/src/transforms.rs` and `time.rs` for edge cases; `ferrosql-core` already has `time.rs` |
-| 2 | Statements: DDL, DML, commands, properties, constraints | new `parser/{ddl,dml}.rs`, `generator/{ddl,dml,properties}.rs` | all | nothing to move; their statement tests are extra inputs |
-| 3 | Rest of the base query and expression surface: stubs in `query.rs` and `types.rs` (pivot, match recognize, connect by, hints, pipe syntax, user types), `FUNCTIONS`, `FUNCTION_PARSERS`, JSON, remaining `Generator` methods | `parser/{port,query,functions,types,expr,primary}.rs`, `generator/{port,query,expr,types}.rs` | all | `ferrosql-engine/src/function_catalog.rs` as a list of inputs only |
-| 4 | Hive, Spark2, Spark, Databricks, Presto, Trino, Athena, Dune | their `parsers/` and `generators/` files, `dialects` tokenizing of Athena | all | their dialect tests as inputs |
-| 5 | Postgres, Redshift, Materialize, RisingWave, MySQL, Doris, StarRocks, SingleStore, DuckDB, SQLite | their files | all | same |
-| 6 | Snowflake, BigQuery, ClickHouse, TSQL, Fabric, Oracle, Teradata, Exasol, Dremio, Drill, Druid, Solr, DAX, PRQL, Tableau | their files (split between two workers if wanted) | all | same |
-| 7 | Python package parity: node classes, builders, `serde`, `Dialect`/`Parser`/`Generator`/`Tokenizer` subclassing, running sqlglot's tests | `crates/ferrosql-core-python/`, `src/overrides.rs`, `src/ast/` | thin Python declarations only | none |
-
-The optimizer passes and the executor come after these. Both libraries have them; check each pass
-against Python before taking anything.
-
-Shared files: piece 2 adds one delegating arm to each `port.rs`; a dialect piece that needs a new
-hook slot edits only that `hooks!` line and renames the base function. Keep such edits to single
-lines so that they merge.
 
 ## Known differences from sqlglot
 
@@ -202,8 +144,10 @@ lines so that they merge.
 - Warnings are kept in `ferrosql_core::log` until taken. The `info` record of an applied array
   index offset is not written.
 - A property a dialect does not list raises `SqlglotError::Value` where Python raises `KeyError`.
-- Recursion limits: parsing stops at 200 nested levels, generating at 2000, both with an error;
-  Python's limit is its recursion limit.
+- Recursion limits: parsing stops at 1000 nested levels, generating at 2000, Python data passed in
+  (lists, dicts) at 500, all with an error; Python's limit is its recursion limit. The native stack
+  grows on demand (`#[recursive]`), so a new recursive function needs that attribute.
+- `set`, `append` and `replace` raise `RecursionError` for a node that would contain itself.
 - With several missing required arguments, the messages follow declaration order. sqlglot follows
   set order, which changes between processes.
 - `SET_OP_MODIFIERS` is applied in the order Python uses with `PYTHONHASHSEED=0`.
@@ -214,5 +158,3 @@ lines so that they merge.
   Python's rule leaves them.
 - A replaced `Tokenizer.tokenize` is called only for Athena's inner tokenizers. Parsing any other
   dialect tokenizes in the core without it, and `Athena().tokenize` skips Athena's routing.
-- The Python package is a slice: `transpile`, `parse_one`, a small `Expression`, and the overrides
-  above. `transpile` takes only `pretty`, `identify` and `error_level`.

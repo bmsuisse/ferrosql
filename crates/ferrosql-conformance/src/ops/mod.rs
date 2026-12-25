@@ -13,8 +13,6 @@ pub mod diff;
 pub mod executor;
 pub mod leaf;
 pub mod lineage;
-#[cfg(feature = "engine")]
-pub mod optimizer;
 pub mod port_optimizer;
 pub mod schema;
 pub mod serde;

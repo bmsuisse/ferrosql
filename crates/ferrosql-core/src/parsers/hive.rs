@@ -1,6 +1,8 @@
 //! Port of `sqlglot/parsers/hive.py`.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use crate::errors::SqlglotError;
+use crate::parser::port::var_map;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers;
@@ -143,7 +145,7 @@ fn function(name: &str) -> Option<FunctionFn> {
         "ISNOTNULL" => |p, args| Ok(helpers::isnull_to_is_null(&mut p.ast, &args, true)),
         "LAST" => |p, args| Ok(with_ignore_nulls(p, Kind::Last, &args)),
         "LAST_VALUE" => |p, args| Ok(with_ignore_nulls(p, Kind::LastValue, &args)),
-        "MAP" => build_var_map,
+        "MAP" => var_map,
         "MONTH" => |p, args| {
             let date = from_values(p, Kind::TsOrDsToDate, args);
             Ok(p.ast.create(Kind::Month, [("this", date.into())]))
@@ -218,29 +220,6 @@ pub(super) fn with_ignore_nulls(p: &mut Parser, kind: Kind, args: &[NodeId]) -> 
     }
 }
 
-// py: parser.py::build_var_map
-fn build_var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    if !args.len().is_multiple_of(2) {
-        if let [star] = args[..]
-            && p.ast.is_star(star)
-        {
-            return Ok(p.ast.create(Kind::StarMap, [("this", star.into())]));
-        }
-        p.raise_error("Map constructors require an even number of arguments")?;
-    }
-    let (mut keys, mut values) = (Vec::new(), Vec::new());
-    for pair in args.as_chunks::<2>().0 {
-        keys.push(pair[0]);
-        values.push(pair[1]);
-    }
-    let keys = p.ast.create(Kind::Array, [("expressions", keys.into())]);
-    let values = p.ast.create(Kind::Array, [("expressions", values.into())]);
-    Ok(p.ast.create(
-        Kind::VarMap,
-        [("keys", keys.into()), ("values", values.into())],
-    ))
-}
-
 /// `Dialect.to_json_path`.
 // py: dialects/dialect.py::Dialect.to_json_path
 fn to_json_path(p: &mut Parser, path: Option<NodeId>) -> Option<NodeId> {
@@ -290,7 +269,10 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
             .and_then(|(_, value)| value.as_node())
     {
         let text = p.ast.name(this).to_owned();
-        let (mut digits, exponent) = decimal_tuple(&text);
+        let Some((mut digits, exponent)) = decimal_tuple(&text) else {
+            // Python's `decimal.InvalidOperation`.
+            return Err(SqlglotError::Value(format!("invalid decimal literal: {text}")));
+        };
         let (mut precision, mut scale) = (digits.len() as i64, -exponent);
         if p.flags.normalize_decimal_literals == Some(true) {
             if digits.bytes().all(|digit| digit == b'0') {
@@ -336,7 +318,9 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
 }
 
 /// The digits and the exponent of `Decimal(text).as_tuple()` for a number literal.
-fn decimal_tuple(text: &str) -> (String, i64) {
+fn decimal_tuple(text: &str) -> Option<(String, i64)> {
+    // `decimal.MAX_EMAX`; within it the precision and scale arithmetic cannot overflow.
+    const MAX_EXPONENT: u64 = 999_999_999_999_999_999;
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (int, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits: String = int
@@ -345,11 +329,15 @@ fn decimal_tuple(text: &str) -> (String, i64) {
         .filter(char::is_ascii_digit)
         .skip_while(|&digit| digit == '0')
         .collect();
-    let exponent = exponent.parse::<i64>().unwrap_or(0) - fraction.len() as i64;
-    match digits.is_empty() {
+    let exponent = exponent.parse::<i64>().ok()?;
+    if exponent.unsigned_abs() > MAX_EXPONENT {
+        return None;
+    }
+    let exponent = exponent - fraction.len() as i64;
+    Some(match digits.is_empty() {
         true => ("0".to_owned(), exponent),
         false => (digits, exponent),
-    }
+    })
 }
 
 // py: parsers/hive.py::HiveParser._parse_transform
@@ -489,7 +477,7 @@ fn parse_partition_and_order(p: &mut Parser) -> Res<(Vec<NodeId>, Option<NodeId>
         false => p.parse_partition_by()?,
     };
     let skip_order_token = p.match_(TokenType::SORT_BY);
-    let order = p.parse_order_base(None, skip_order_token, false)?;
+    let order = p.parse_order_base(None, skip_order_token, true)?;
     Ok((partition, order))
 }
 
