@@ -89,7 +89,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p ferrosql-core
 
 # The Python tests and, once the cases are recorded, the replay. Builds the package into .venv.
-PYTHONHASHSEED=0 uv run pytest
+uv run pytest
 
 # Recorded cases: record them from sqlglot (not committed), then score.
 uv run --no-project --python 3.13 python tools/upstream.py record
