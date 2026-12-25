@@ -278,3 +278,22 @@ pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> 
     let root = p.ast.create(Kind::JSONPath, args);
     Ok((p.ast, root))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::dialect_tokenizers::jsonpath_tokenizer_config;
+    use crate::dialects::DIALECTS;
+
+    // `parse` rejects a dialect by name, so that it need not build its settings to find out
+    #[test]
+    fn every_dialect_has_jsonpath_settings() {
+        for data in &DIALECTS {
+            assert!(
+                jsonpath_tokenizer_config(data.name).is_some(),
+                "{}",
+                data.name
+            );
+        }
+        assert!(jsonpath_tokenizer_config("athena_trino").is_none());
+    }
+}

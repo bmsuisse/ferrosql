@@ -505,7 +505,7 @@ impl Text {
         }
     }
 
-    /// `text` as characters, of which `len` are ASCII or not.
+    /// The same text as collecting `chars` into a `String`.
     pub(crate) fn from_chars(chars: &[char]) -> Self {
         let mut bytes = [0; INLINE];
         let mut len = 0;

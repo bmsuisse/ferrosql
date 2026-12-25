@@ -4,7 +4,6 @@
 
 use std::borrow::Borrow;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -37,7 +36,7 @@ pub fn cached<C: Borrow<TokenizerConfig>, R>(
     fun: impl FnOnce(&mut TokenizerCore) -> R,
 ) -> R {
     thread_local! {
-        static CORES: RefCell<HashMap<String, TokenizerCore>> = RefCell::default();
+        static CORES: RefCell<FastMap<String, TokenizerCore>> = RefCell::default();
     }
     // Taken out while it runs, so that `fun` may ask for another one
     let found = CORES.with_borrow_mut(|cores| cores.remove_entry(key));
