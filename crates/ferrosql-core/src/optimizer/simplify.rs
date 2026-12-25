@@ -2680,9 +2680,9 @@ mod tests {
     fn errors_of_the_helpers_stay_errors() {
         let optimize = SqlglotError::Optimize(String::new());
         assert!(matches!(Raise::from(optimize), Raise::Error(_)));
-        let missing = ExprError::Value(String::new());
+        let invalid = ExprError::Invalid(String::new());
         assert!(matches!(
-            Raise::from(missing),
+            Raise::from(invalid),
             Raise::Value(_) | Raise::Error(_)
         ));
     }
