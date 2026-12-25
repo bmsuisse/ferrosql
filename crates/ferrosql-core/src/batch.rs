@@ -268,8 +268,12 @@ impl Optimizer {
     /// The optimized tree, which is not cached.
     pub fn tree(&self, sql: &str) -> Result<(Ast, NodeId), SqlglotError> {
         let (mut ast, root) = self.dialect.parse_one(sql, ParserOptions::default())?;
-        let schema = self.schema.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut schema = schema.clone();
+        // The guard is a temporary: it must not live while the query is optimized
+        let mut schema = self
+            .schema
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let root = optimize(
             &mut ast,
             root,
