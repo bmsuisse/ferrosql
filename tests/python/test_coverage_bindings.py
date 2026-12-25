@@ -709,6 +709,22 @@ class TestBindingGuards(unittest.TestCase):
         # a node that was never initialised can be dropped
         self.exp.Column.__new__(self.exp.Column)
 
+    def test_private_functions_refuse_unknown_names(self):
+        native = self.glot.ferrosql if hasattr(self.glot, "ferrosql") else importlib.import_module("ferrosql.ferrosql")
+        row = ("NOPE", "x", 1, 1, 0, 0, [])
+        for call in (
+            lambda: native._anonymize("x", "nope", set()),
+            lambda: native._anonymize_tokens([], "nope", set()),
+            lambda: native._anonymize_tokens([row], "", set()),
+            lambda: native._render("x", [], "nope"),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+        with self.assertRaises(KeyError):
+            self.exp._transform("nope", self.exp.column("a"))
+        with self.assertRaises(ValueError):
+            self.exp._binop(self.exp.column("a"), "Nope", 1)
+
     def test_transform_for_no_expression_class(self):
         with self.assertRaises(Exception):
             self.exp.column("a").sql(custom("ferrosql", {int: lambda g, e: "x"}))
