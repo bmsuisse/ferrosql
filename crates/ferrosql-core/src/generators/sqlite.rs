@@ -899,7 +899,7 @@ fn greatest_least(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.rewrite_extremum_sql(id, name, true)
 }
 
-// py: generators/sqlite.py::SQLiteGenerator.jsonobjectagg
+// py: generators/sqlite.py::SQLiteGenerator.TRANSFORMS
 fn jsonobjectagg(g: &mut Generator, id: NodeId) -> Sql {
     g.jsonobject_sql_named(id, "JSON_GROUP_OBJECT")
 }
