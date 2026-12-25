@@ -48,6 +48,8 @@ pub(crate) use optimizer::with_schema;
 pub mod overrides;
 #[path = "redact.rs"]
 pub(crate) mod redact;
+#[path = "template.rs"]
+mod template;
 #[path = "transforms.rs"]
 mod transforms;
 use crate::errors::to_py;
@@ -1795,6 +1797,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         .collect::<PyResult<_>>()?;
     let _ = DTYPE_MEMBERS.set(py, members);
     modules.set_item("ferrosql.expressions", &module)?;
+    parent.add_function(wrap_pyfunction!(template::sql, parent)?)?;
     parent.add("expressions", module)?;
 
     modules::install(parent)

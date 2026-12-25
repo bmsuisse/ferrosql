@@ -9,6 +9,7 @@
 - [Optimizer and schemas](optimizer.md)
 - [Column lineage](lineage.md)
 - [Redaction and fingerprints](redact.md)
+- [SQL templating](templating.md)
 - [Walk and edit the AST](ast.md)
 - [Custom dialects](custom-dialects.md)
 - [Batch, async and cache](batch.md)
