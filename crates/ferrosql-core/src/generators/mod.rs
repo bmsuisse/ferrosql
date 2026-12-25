@@ -83,3 +83,49 @@ classes! {
     trino: Trino => PORT;
     tsql: TSQL => PORT;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::port;
+    use crate::ast::KIND_INFO;
+    use crate::dialects::{DIALECTS, Entry, GeneratorClass};
+
+    /// A dialect's tables answer only for what the class data declares: no arm is unreachable.
+    #[test]
+    fn tables_answer_only_what_is_declared() {
+        let classes: Vec<_> = DIALECTS
+            .iter()
+            .flat_map(|data| data.generator.lineage())
+            .copied()
+            // the root's tables are `generator::port`'s; `duckdb.rs` answers more than the class declares
+            .filter(|class| !matches!(class, GeneratorClass::Root | GeneratorClass::DuckDB))
+            .collect();
+        let mut hidden = Vec::new();
+        for kind in KIND_INFO.iter().map(|info| info.kind) {
+            let methods: Vec<_> = classes
+                .iter()
+                .flat_map(|class| class.methods())
+                .filter(|(declared, _)| *declared == kind)
+                .map(|&(_, owner)| owner)
+                .collect();
+            let transforms: Vec<_> = classes
+                .iter()
+                .filter_map(|class| class.entry(|flags| flags.transforms, &kind))
+                .filter_map(|entry| match entry {
+                    Entry::Ported(owner) => Some(owner),
+                    _ => None,
+                })
+                .collect();
+            for &class in &classes {
+                let table = port(class);
+                if (table.method)(kind).is_some() && !methods.contains(&class) {
+                    hidden.push(format!("method {class:?} {kind:?}"));
+                }
+                if (table.transform)(kind).is_some() && !transforms.contains(&class) {
+                    hidden.push(format!("transform {class:?} {kind:?}"));
+                }
+            }
+        }
+        assert_eq!(hidden, Vec::<String>::new());
+    }
+}

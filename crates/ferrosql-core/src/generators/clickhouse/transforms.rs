@@ -258,15 +258,12 @@ fn without_zone(text: &str) -> Result<String, SqlglotError> {
     let mut text = text.to_owned();
     if let [head, tail] = text.split('.').collect::<Vec<_>>()[..] {
         let separator = if tail.contains('+') { "+" } else { "-" };
-        let mut parts: Vec<String> = tail.split(separator).map(str::to_owned).collect();
-        if let Some(fraction) = parts.first_mut() {
-            *fraction = format!("{fraction:0<6}");
-        }
+        let parts: Vec<&str> = tail.split(separator).collect();
         let offset = match parts.get(1) {
             Some(offset) => format!("{separator}{offset}"),
             None => String::new(),
         };
-        let fraction = parts.first().map_or("", String::as_str);
+        let fraction = format!("{:0<6}", parts[0]);
         text = format!("{head}.{fraction}{offset}");
     }
     Temporal::parse(&text)

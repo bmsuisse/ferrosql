@@ -7,6 +7,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, StrPosition};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
+use crate::optimizer::qualify_columns::qualify_outputs;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::generator::{Expressions, Generator, GeneratorHooks, GeneratorOptions, Sql, SqlFn};
 use crate::not_ported;
@@ -288,7 +289,7 @@ fn qualify_derived_table_outputs(
         .filter(|&(_, &select)| ast.is(select, Kind::Column))
         .map(|(index, _)| index)
         .collect();
-    qualify_outputs(ast, query)?;
+    qualify_outputs(ast, query, &tsql()?)?;
 
     // Preserve the quoting information of columns for newly added Alias nodes
     let selects = ast.selects(query)?;
@@ -306,72 +307,6 @@ fn qualify_derived_table_outputs(
         }
     }
     Ok(expression)
-}
-
-/// `qualify_outputs` of a query without outer columns, under the `TSQL` dialect.
-// py: optimizer/qualify_columns.py::qualify_outputs
-fn qualify_outputs(ast: &mut crate::ast::Ast, query: NodeId) -> Result<(), SqlglotError> {
-    // Python only writes the new projections back into a Select
-    if !ast.is(query, Kind::Select) {
-        return Ok(());
-    }
-    let dialect = tsql()?;
-    let selects = ast.selects(query)?;
-    let mut new_selections = Vec::with_capacity(selects.len());
-    for (index, mut selection) in selects.into_iter().enumerate() {
-        if ast.is(selection, Kind::QueryTransform) {
-            break;
-        }
-        if ast.is(selection, Kind::Subquery) {
-            if ast.output_name(selection).is_empty() {
-                let identifier = ast.identifier(&format!("_col_{index}"), None);
-                let args = [("this", selection.into()), ("alias", identifier.into())];
-                selection = ast.create(Kind::Alias, args);
-            }
-        } else if !ast.is_any(selection, &[Kind::Alias, Kind::Aliases]) && !ast.is_star(selection) {
-            let unwrapped = ast.unnest(selection);
-            let source = if ast.is(unwrapped, Kind::Column) {
-                ast.child(unwrapped, "this")
-            } else if ast.is(unwrapped, Kind::Dot) {
-                ast.child(unwrapped, "expression")
-            } else {
-                None
-            };
-            let source = source.filter(|&node| ast.is(node, Kind::Identifier));
-            let mut name = ast.output_name(selection).to_owned();
-            if name.is_empty() {
-                let kind = ast[selection].kind;
-                let default = dialect
-                    .default_projection_names
-                    .iter()
-                    .find(|(found, _)| *found == kind);
-                name = default.map_or_else(
-                    || format!("_col_{index}"),
-                    |(_, name)| (*name).to_owned(),
-                );
-            }
-            selection = ast.alias_(selection, Some(Name::Str(&name)), None, None, false)?;
-            if let Some(identifier) = ast.child(selection, "alias") {
-                match source {
-                    Some(source) => {
-                        if ast.get(source, "quoted").truthy() {
-                            ast.set(identifier, "quoted", true);
-                        }
-                    }
-                    // TSQL is case insensitive, so `normalize_identifier` lowercases
-                    None => {
-                        let lower = ast.name(identifier).to_lowercase();
-                        ast.set(identifier, "this", lower);
-                    }
-                }
-            }
-        }
-        new_selections.push(Value::Node(selection));
-    }
-    if !new_selections.is_empty() {
-        ast.set(query, "expressions", Value::List(new_selections));
-    }
-    Ok(())
 }
 
 // py: generators/tsql.py::_json_extract_sql

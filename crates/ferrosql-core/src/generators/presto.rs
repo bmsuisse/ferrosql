@@ -802,10 +802,8 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
             None => {
                 let dtype = inferred_type(&mut g.ast, item, &g.dialect)?;
                 // the annotated node keeps nested fields, which the bare `DType` loses
-                match g.ast.type_of(item) {
-                    Some(data_type) => data_type,
-                    None => g.ast.data_type(dtype),
-                }
+                let annotated = g.ast.type_of(item);
+                annotated.unwrap_or_else(|| g.ast.data_type(dtype))
             }
         };
         if g.ast.is_type(data_type, &[DType::UNKNOWN]) {
