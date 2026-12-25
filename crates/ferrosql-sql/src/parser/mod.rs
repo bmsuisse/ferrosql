@@ -71,6 +71,7 @@ pub fn class_repr(kind: Kind) -> String {
 
 /// The keyword arguments of `Parser.__init__`.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct ParserOptions {
     pub error_level: ErrorLevel,
     pub error_message_context: i64,

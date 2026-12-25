@@ -79,10 +79,9 @@ fn a_rule_can_be_run_alone() -> Res {
     let dialect = Dialect::get_or_raise("")?;
     for rule in [Rule::IsolateTableSelects, Rule::NormalizeIdentifiers] {
         let (mut ast, root) = parse("SELECT A FROM X")?;
-        let options = optimizer::Options {
-            rules: &[rule],
-            ..Default::default()
-        };
+        let rules = [rule];
+        let mut options = optimizer::Options::default();
+        options.rules = &rules;
         let root = optimize(&mut ast, root, &dialect, &mut schema()?, options)?;
         let sql = dialect.generate(&mut ast, root, Default::default())?;
         assert!(sql.eq_ignore_ascii_case("SELECT a FROM x"), "{sql}");

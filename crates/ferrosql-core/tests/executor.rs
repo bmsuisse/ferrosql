@@ -60,10 +60,8 @@ fn execute_errors_carry_their_cause() -> TestResult {
     );
 
     let tables = vec![("t".to_owned(), Data::Table(table_of_one("a")?))];
-    let options = ExecuteOptions {
-        tables,
-        ..ExecuteOptions::default()
-    };
+    let mut options = ExecuteOptions::default();
+    options.tables = tables;
     let Err(error) = execute("SELECT a / 0 AS x FROM t", options) else {
         return Err("a division by zero ran".into());
     };
@@ -79,10 +77,8 @@ fn execute_errors_carry_their_cause() -> TestResult {
 
     // a table with columns and no row has no types to infer
     let tables = vec![("t".to_owned(), Data::Table(Table::new(["a"])))];
-    let options = ExecuteOptions {
-        tables,
-        ..ExecuteOptions::default()
-    };
+    let mut options = ExecuteOptions::default();
+    options.tables = tables;
     assert!(execute("SELECT a FROM t", options).is_err());
     Ok(())
 }

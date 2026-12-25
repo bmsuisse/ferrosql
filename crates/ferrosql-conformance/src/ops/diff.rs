@@ -53,11 +53,10 @@ fn replay(case: &Case) -> Result<Value, Box<dyn std::error::Error>> {
         matchings.push((source, target));
     }
     let defaults = DiffOptions::default();
-    let options = DiffOptions {
-        f: case.opts["f"].as_f64().unwrap_or(defaults.f),
-        t: case.opts["t"].as_f64().unwrap_or(defaults.t),
-        dialect: case.opts["dialect"].as_str().unwrap_or(defaults.dialect),
-    };
+    let mut options = DiffOptions::default();
+    options.f = case.opts["f"].as_f64().unwrap_or(defaults.f);
+    options.t = case.opts["t"].as_f64().unwrap_or(defaults.t);
+    options.dialect = case.opts["dialect"].as_str().unwrap_or(defaults.dialect);
     let delta_only = case.opts["delta_only"].as_bool().unwrap_or(false);
     let edits = diff(&mut ast, source, target, &matchings, delta_only, options)?;
     let edits: Vec<Value> = edits

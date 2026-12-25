@@ -6,10 +6,9 @@
 //! let rows = [("a", 1), ("b", 2)]
 //!     .map(|(name, n)| vec![("name".into(), name.into()), ("n".into(), Value::Int(n))]);
 //! let tables = vec![("t".into(), Data::Records(rows.into()))];
-//! let result = execute(
-//!     "SELECT name, n * 10 AS tens FROM t WHERE n > 1",
-//!     ExecuteOptions { tables, ..ExecuteOptions::default() },
-//! )?;
+//! let mut options = ExecuteOptions::default();
+//! options.tables = tables;
+//! let result = execute("SELECT name, n * 10 AS tens FROM t WHERE n > 1", options)?;
 //! assert_eq!(result.columns(), ["name", "tens"]);
 //! assert_eq!(result.rows()[0].to_vec(), [Value::from("b"), Value::Int(20)]);
 //! # Ok::<(), ferrosql_core::executor::ExecuteError>(())
@@ -74,6 +73,7 @@ impl From<SqlglotError> for ExecuteError {
 
 /// The optional arguments of [`execute`].
 #[derive(Default)]
+#[non_exhaustive]
 pub struct ExecuteOptions {
     /// Column types by table. Inferred from the first row of each table when empty.
     pub schema: Vec<(String, Mapping)>,
@@ -117,10 +117,8 @@ pub fn execute_expression(
     }
 
     let copy = ast.copy(expression);
-    let rules = Options {
-        leave_tables_isolated: true,
-        ..Options::default()
-    };
+    let mut rules = Options::default();
+    rules.leave_tables_isolated = true;
     let optimized = optimize(ast, copy, &dialect, &mut schema, rules)?;
     let plan = Plan::new(ast, optimized)?;
     let mut executor = PythonExecutor::new(ast, tables);

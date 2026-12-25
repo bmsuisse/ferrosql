@@ -18,7 +18,7 @@ tokio = ["ferrosql-core/tokio"]
 
 # For the examples: the batch one awaits on the tokio pool.
 [dev-dependencies]
-ferrosql-core = { path = "../ferrosql-core", features = ["tokio"] }
+ferrosql = { path = ".", features = ["tokio"] }
 tokio = { version = "1", features = ["rt"] }
 
 [[example]]

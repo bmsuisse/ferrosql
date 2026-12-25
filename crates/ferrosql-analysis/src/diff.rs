@@ -54,6 +54,7 @@ impl From<SqlglotError> for DiffError {
 
 /// The keyword arguments of `ChangeDistiller.__init__`.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct DiffOptions<'a> {
     pub f: f64,
     pub t: f64,
@@ -104,10 +105,8 @@ pub fn diff(
         }
     }
 
-    let generator_options = GeneratorOptions {
-        comments: false,
-        ..GeneratorOptions::default()
-    };
+    let mut generator_options = GeneratorOptions::default();
+    generator_options.comments = false;
     let dialect = Dialect::get_or_raise(options.dialect)?;
     let generator = Generator::new(dialect, generator_options, std::mem::take(ast))?;
     let mut distiller = ChangeDistiller::new(generator, options.f, options.t);

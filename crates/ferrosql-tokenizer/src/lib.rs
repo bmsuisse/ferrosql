@@ -1,4 +1,7 @@
 //! The sqlglot tokenizer and the dialects' tokenizer settings.
+//!
+//! Internal: depend on `ferrosql`, which exports the public part. Anything here may change in any
+//! release.
 
 pub use ferrosql_base::{errors, helper, trie};
 

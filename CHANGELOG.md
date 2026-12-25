@@ -13,6 +13,37 @@ Breaking changes of the Rust API:
 - `UnexpectedKeyword::key` is `Key`.
 - `ast::ChildCursor` is no longer `Copy`.
 
+### Breaking changes (Rust only; the Python package is unchanged)
+
+The `ferrosql` crate no longer re-exports all of `ferrosql-core`. It exports a chosen list, and the
+`ferrosql-*` crates below it are internal: they may change in any release. Gone from `ferrosql`:
+
+- Modules `helper`, `trie`, `time`, `athena`, `parsers`, `generators` and `dialect_tokenizers`.
+- `tokenizer_core`: everything but `TokenizerCore`.
+- `ast`: `Handle`, `Session`, `GROUPED`, `GROUP_SYNTAX`, `GroupSyntax`.
+- `batch`: `parallel`.
+- `dialects`: everything but `Dialect`, `DIALECTS`, `Identify`, `NormalizationStrategy` and
+  `Setting` (so the `helpers` module, the class and flag tables, `Attribute`, `class_attribute`,
+  `split_spec`, `single_statement`, ...).
+- `parser`: everything but `Parser`, `ParserOptions` and `Res` (so the submodules, `ParserHooks`,
+  `into_error`, `class_repr`).
+- `generator`: everything but `Generator`, `GeneratorOptions`, `Expressions` and `Sql` (so the
+  submodules, `GeneratorHooks`, `SqlFn`).
+- `optimizer`: the `helpers`, `py_values`, `typing` and `journal` modules.
+- `executor`: the `env`, `python` and `table` modules (their types are in `executor`) and
+  `python_code`.
+- `log`: `log`.
+- `serde`: `DATA_TYPE`, `class_name`, `class_kind`, `dtype_value`.
+
+These option structs are now `#[non_exhaustive]`: `ParserOptions`, `GeneratorOptions`,
+`optimizer::Options`, `lineage::Options`, `DiffOptions` and `ExecuteOptions`. A struct literal,
+with or without `..Default::default()`, no longer compiles. Start from the default and set fields:
+
+```rust
+let mut options = GeneratorOptions::default();
+options.pretty = true;
+```
+
 ## 0.1.0
 
 First release: a port of sqlglot v30.41.0 to Rust.

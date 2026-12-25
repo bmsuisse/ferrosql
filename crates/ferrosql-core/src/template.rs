@@ -296,10 +296,8 @@ impl Template {
         let probes: Vec<_> = args.iter().map(probe).collect();
         let mut ast = ast.clone();
         let root = self.fill_found(&mut ast, root, found, &probes)?;
-        let options = GeneratorOptions {
-            unsupported_level: ErrorLevel::Ignore,
-            ..GeneratorOptions::default()
-        };
+        let mut options = GeneratorOptions::default();
+        options.unsupported_level = ErrorLevel::Ignore;
         // What the parser logged stays, what these trial runs log does not
         let logged = log::take();
         let unsafe_in = DIALECTS.iter().find(|data| {
