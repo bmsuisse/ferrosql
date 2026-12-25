@@ -25,6 +25,7 @@ pub mod tokio;
 
 /// One SQL string per statement of `sql`, read as `read` and written as `write`.
 /// `""` names the base dialect.
+// py: sqlglot/__init__.py::transpile
 pub fn transpile(
     sql: &str,
     read: &str,

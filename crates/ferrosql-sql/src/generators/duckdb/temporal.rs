@@ -18,6 +18,7 @@ fn format_value(g: &mut Generator, id: NodeId) -> Res<Value> {
     Ok(helpers::generator_format_time(g, id)?.map_or(Value::None, Value::from))
 }
 
+// py: generators/duckdb.py::DuckDBGenerator._strptime_default_year
 fn strptime_default_year(g: &mut Generator, id: NodeId) -> Res<[Value; 2]> {
     let mut value = arg(&g.ast, id, "this");
     let mut format = format_value(g, id)?;
@@ -42,6 +43,7 @@ fn strptime_default_year(g: &mut Generator, id: NodeId) -> Res<[Value; 2]> {
     Ok([value, format])
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.strtotime_sql
 pub(super) fn str_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let needs_tz = g
         .ast
@@ -63,6 +65,7 @@ pub(super) fn str_to_time(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.strtodate_sql
 pub(super) fn str_to_date(g: &mut Generator, id: NodeId) -> Sql {
     // the cast parses the call, which a missing value leaves unparsable
     if g.flag(id, "default_year") && g.ast.get(id, "this").is_none() {
@@ -76,17 +79,20 @@ pub(super) fn str_to_date(g: &mut Generator, id: NodeId) -> Sql {
     cast_call(g, name, &args, DType::DATE)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.parsedatetime_sql
 pub(super) fn parse_datetime(g: &mut Generator, id: NodeId) -> Sql {
     let args = strptime_default_year(g, id)?;
     g.func("STRPTIME", &args)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.parsetime_sql
 pub(super) fn parse_time(g: &mut Generator, id: NodeId) -> Sql {
     let format = format_value(g, id)?;
     let args = [arg(&g.ast, id, "this"), format];
     cast_call(g, "STRPTIME", &args, DType::TIME)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.tsordstotime_sql
 pub(super) fn ts_or_ds_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let format = format_value(g, id)?;
@@ -116,6 +122,7 @@ fn current_timestamp_at(ast: &mut Ast, zone: NodeId) -> NodeId {
     ast.create(Kind::AtTimeZone, [("this", now.into()), ("zone", zone.into())])
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.currentdate_sql
 pub(super) fn current_date(g: &mut Generator, id: NodeId) -> Sql {
     let Some(zone) = g.ast.child(id, "this") else {
         return Ok("CURRENT_DATE".to_owned());
@@ -128,6 +135,7 @@ pub(super) fn current_date(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/duckdb.py::_normalize_timezone_offset
 pub(super) fn normalize_timezone_offset(ast: &mut Ast, zone: NodeId) -> NodeId {
     if ast.is_string(zone) {
         let name = ast.name(zone);
@@ -150,6 +158,7 @@ pub(super) fn normalize_timezone_offset(ast: &mut Ast, zone: NodeId) -> NodeId {
     ast.create(Kind::RegexpReplace, args)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.currentdatetime_sql
 pub(super) fn current_datetime(g: &mut Generator, id: NodeId) -> Sql {
     let zone = match g.ast.child(id, "this") {
         Some(zone) => zone,
@@ -167,6 +176,7 @@ fn add_fraction(g: &mut Generator, sec: NodeId, part: NodeId, divisor: &str) -> 
     op(&mut g.ast, sec, Kind::Add, fraction)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.timestampfromparts_sql
 pub(super) fn timestamp_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     if let (Some(date), Some(time)) = (g.ast.child(id, "this"), g.ast.child(id, "expression")) {
         let node = node2(&mut g.ast, Kind::Add, date, time);
@@ -195,6 +205,7 @@ pub(super) fn timestamp_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     helpers::rename_func(g, id, "MAKE_TIMESTAMP")
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.timestampltzfromparts_sql
 pub(super) fn timestamp_ltz_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["nano"])?;
     if let Some(nano) = g.ast.child(id, "nano") {
@@ -204,6 +215,7 @@ pub(super) fn timestamp_ltz_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("CAST({timestamp} AS TIMESTAMPTZ)"))
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.timestamptzfromparts_sql
 pub(super) fn timestamp_tz_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["nano"])?;
     let zone = g.ast.child(id, "zone");
@@ -217,6 +229,7 @@ pub(super) fn timestamp_tz_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.timefromparts_sql
 pub(super) fn time_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     let nano = g.ast.child(id, "nano");
     if g.flag(id, "overflow") {
@@ -257,6 +270,7 @@ pub(super) fn time_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     helpers::rename_func(g, id, "MAKE_TIME")
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.timeslice_sql
 pub(super) fn time_slice(g: &mut Generator, id: NodeId) -> Sql {
     let date = required(&mut g.ast, id, "this")?;
     let length = required(&mut g.ast, id, "expression")?;
@@ -289,6 +303,7 @@ pub(super) fn time_slice(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(sum)
 }
 
+// py: generators/duckdb.py::_build_week_trunc_expression
 pub(super) fn week_trunc(
     g: &mut Generator,
     date: NodeId,
@@ -320,6 +335,7 @@ pub(super) fn week_trunc(
     }
 }
 
+// py: generators/duckdb.py::_week_trunc_start_dow
 pub(super) fn week_start(g: &Generator, id: NodeId) -> Option<i64> {
     let unit = g.ast.child(id, "unit")?;
     // DuckDB's weeks are ISO 8601, so ISOWEEK maps to its plain WEEK unit
@@ -352,6 +368,7 @@ fn cast_to_type_of(g: &mut Generator, sql: String, to: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.datetrunc_sql
 pub(super) fn date_trunc(g: &mut Generator, id: NodeId) -> Sql {
     let date = required(&mut g.ast, id, "this")?;
     let week = week_start(g, id);
@@ -371,6 +388,7 @@ pub(super) fn date_trunc(g: &mut Generator, id: NodeId) -> Sql {
     Ok(result)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.datetimetrunc_sql
 pub(super) fn datetime_trunc(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let this = cast(&mut g.ast, this, DType::DATETIME)?;
@@ -382,6 +400,7 @@ pub(super) fn datetime_trunc(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_TRUNC", &[unit.into(), this.into()])
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.timestamptrunc_sql
 pub(super) fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
     let zone = g.ast.child(id, "zone");
     let mut timestamp = required(&mut g.ast, id, "this")?;
@@ -437,6 +456,7 @@ pub(super) fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
     Ok(result)
 }
 
+// py: generators/duckdb.py::_is_nanosecond_unit
 pub(super) fn is_nanosecond(ast: &Ast, unit: Option<NodeId>) -> bool {
     unit.is_some_and(|unit| {
         ast.is_any(unit, &[Kind::Var, Kind::Literal])
@@ -444,6 +464,7 @@ pub(super) fn is_nanosecond(ast: &Ast, unit: Option<NodeId>) -> bool {
     })
 }
 
+// py: generators/duckdb.py::_handle_nanosecond_diff
 pub(super) fn nanosecond_diff(g: &mut Generator, end: NodeId, start: NodeId) -> Sql {
     let end = cast(&mut g.ast, end, DType::TIMESTAMPNS)?;
     let start = cast(&mut g.ast, start, DType::TIMESTAMPNS)?;
@@ -453,6 +474,7 @@ pub(super) fn nanosecond_diff(g: &mut Generator, end: NodeId, start: NodeId) -> 
     g.sql(node)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.timestampdiff_sql
 pub(super) fn timestamp_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
     let mut this = required(&mut g.ast, id, "this")?;
@@ -494,6 +516,7 @@ pub(super) fn timestamp_diff(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_SUB", &[unit.into(), other.into(), this.into()])
 }
 
+// py: generators/duckdb.py::_timediff_sql
 pub(super) fn time_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
     let this = required(&mut g.ast, id, "this")?;
@@ -507,6 +530,7 @@ pub(super) fn time_diff(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_DIFF", &[unit.into(), other.into(), this.into()])
 }
 
+// py: generators/duckdb.py::_date_sql
 pub(super) fn date(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = required(&mut g.ast, id, "this")?;
     if let Some(zone) = g.ast.child(id, "zone")
@@ -523,6 +547,7 @@ pub(super) fn date(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/duckdb.py::_last_day_sql
 pub(super) fn last_day(g: &mut Generator, id: NodeId) -> Sql {
     let date = required(&mut g.ast, id, "this")?;
     let start = g
@@ -560,6 +585,7 @@ pub(super) fn last_day(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
+// py: generators/duckdb.py::_day_navigation_sql
 pub(super) fn day_navigation(g: &mut Generator, id: NodeId) -> Sql {
     let date = required(&mut g.ast, id, "this")?;
     let day = required(&mut g.ast, id, "expression")?;
@@ -607,6 +633,7 @@ pub(super) fn day_navigation(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/duckdb.py::_date_from_parts_sql
 pub(super) fn date_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     let year = g.ast.child(id, "year");
     let month = g.ast.child(id, "month");
@@ -631,6 +658,7 @@ pub(super) fn date_from_parts(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.addmonths_sql
 pub(super) fn add_months(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = required(&mut g.ast, id, "this")?;
     let months = required(&mut g.ast, id, "expression")?;

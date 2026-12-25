@@ -53,6 +53,10 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.types.parse_struct_types = |p, _| p.parse_field_def();
 }
 
+// py: parsers/duckdb.py::DuckDBParser.STATEMENT_PARSERS
+// py: parsers/duckdb.py::DuckDBParser.PLACEHOLDER_PARSERS
+// py: parsers/duckdb.py::DuckDBParser.NO_PAREN_FUNCTION_PARSERS
+// py: parsers/duckdb.py::DuckDBParser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(token)) => statement(token)?,
@@ -101,12 +105,14 @@ fn function_parser(name: &str) -> Option<ParseFn> {
     })
 }
 
+// py: parser.py::Parser._parse_distinct_arg_function
 fn distinct_arg_function(p: &mut Parser, kind: Kind) -> Res<NodeId> {
     let args = p.parse_distinct_args(0)?;
     Ok(p.ast
         .from_arg_list(kind, args.into_iter().map(Value::Node).collect()))
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_min_max
 fn parse_min_max(p: &mut Parser, kind: Kind, name: &str) -> Res {
     let node = distinct_arg_function(p, kind)?;
     if p.ast.expressions(node).len() > 1 {
@@ -130,6 +136,8 @@ fn parse_parameter(p: &mut Parser) -> Res {
     p.expression(Kind::Placeholder, [("this", this)]).map(Some)
 }
 
+// py: parsers/duckdb.py::DuckDBParser.RANGE_PARSERS
+// py: parsers/duckdb.py::DuckDBParser._parse_tilde
 fn range(token: TokenType) -> Option<RangeFn> {
     Some(match token {
         // DuckDB 2.0 changed how `~` matches; gate on the version.
@@ -144,6 +152,8 @@ fn range(token: TokenType) -> Option<RangeFn> {
     })
 }
 
+// py: parsers/duckdb.py::DuckDBParser.FUNCTIONS
+// py: parsers/duckdb.py::DuckDBParser.EXTRACT_FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ARRAY_DISTINCT" | "LIST_DISTINCT" => |p, args| {
@@ -271,6 +281,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parser.py::build_arg_max_or_min_with_nulls
 fn arg_with_nulls(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
     let args = args.into_iter().map(Value::Node).collect();
     let node = p.ast.from_arg_list(kind, args);
@@ -298,6 +309,7 @@ fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None)
 }
 
+// py: parsers/duckdb.py::_build_list_sort
 fn list_sort(p: &mut Parser, name: &str, desc: bool, args: Vec<NodeId>) -> Res<NodeId> {
     let mut orders: Vec<NodeId> = args.iter().skip(1).copied().collect();
     if desc {
@@ -325,6 +337,7 @@ fn list_sort(p: &mut Parser, name: &str, desc: bool, args: Vec<NodeId>) -> Res<N
     ))
 }
 
+// py: parsers/duckdb.py::_list_sort_order_name
 fn list_sort_order_name(ast: &Ast, order: Option<NodeId>, default: &str) -> Option<String> {
     match order {
         None => Some(default.to_owned()),
@@ -337,6 +350,7 @@ fn unit_name(ast: &Ast, unit: Option<NodeId>) -> Option<String> {
     Some(ast.name(unit).to_uppercase())
 }
 
+// py: parsers/duckdb.py::_build_date_trunc
 fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let trunc = helpers::date_trunc_to_time(&mut p.ast, &args);
     if let Some(unit) = p.ast.child(trunc, "unit")
@@ -352,6 +366,7 @@ fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(trunc)
 }
 
+// py: parsers/duckdb.py::_build_date_diff
 fn date_diff(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     // DATE_DIFF counts the unit boundaries crossed, except for WEEK
     let boundary = unit_name(&p.ast, args.first().copied())
@@ -367,6 +382,7 @@ fn date_diff(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     ))
 }
 
+// py: parsers/duckdb.py::_build_generate_series
 fn generate_series(p: &mut Parser, mut args: Vec<NodeId>, end_exclusive: bool) -> NodeId {
     if args.len() == 1 {
         // DuckDB uses 0 as a default for the series' start when it's omitted
@@ -378,6 +394,7 @@ fn generate_series(p: &mut Parser, mut args: Vec<NodeId>, end_exclusive: bool) -
     series
 }
 
+// py: parsers/duckdb.py::_build_make_timestamp
 fn make_timestamp(p: &mut Parser, args: &[NodeId]) -> NodeId {
     if args.len() == 1 {
         return unix_to_time(p, args, "6");
@@ -395,6 +412,7 @@ fn make_timestamp(p: &mut Parser, args: &[NodeId]) -> NodeId {
     )
 }
 
+// py: parsers/duckdb.py::DuckDBParser.TYPE_CONVERTERS
 pub(crate) fn convert_type(ast: &mut Ast, dtype: DType, node: NodeId) -> NodeId {
     match dtype {
         DType::DECIMAL => helpers::build_default_decimal_type(ast, node, Some(18), Some(3)),
@@ -406,6 +424,7 @@ pub(crate) fn convert_type(ast: &mut Ast, dtype: DType, node: NodeId) -> NodeId 
     }
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_trigger_execute
 fn parse_trigger_execute(p: &mut Parser) -> Res {
     let body = p.try_parse(false, |body: &Option<NodeId>| body.is_some(), |p| {
         p.parse_statement()
@@ -413,6 +432,7 @@ fn parse_trigger_execute(p: &mut Parser) -> Res {
     Ok(body.filter(|_| !p.has_curr()))
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_property
 fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     if p.curr().text.eq_ignore_ascii_case("DEFER_BINDING")
         && p.match_any(&[TokenType::VAR, TokenType::IDENTIFIER])
@@ -423,6 +443,7 @@ fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     p.parse_property_base()
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_function_properties
 fn parse_function_properties(p: &mut Parser) -> Res {
     if !p.match_(TokenType::TABLE) {
         return p.parse_function_properties_base();
@@ -437,6 +458,7 @@ fn parse_function_properties(p: &mut Parser) -> Res {
     Ok(Some(p.ast.create(Kind::Properties, parts)))
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_lambda
 fn parse_lambda(p: &mut Parser, alias: bool) -> Res {
     let index = p.index;
     if !p.match_text_seq(&["LAMBDA"]) {
@@ -456,6 +478,7 @@ fn parse_lambda(p: &mut Parser, alias: bool) -> Res {
     .map(Some)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_expression
 fn parse_expression(p: &mut Parser) -> Res {
     // DuckDB supports prefix aliases, e.g. foo: 1
     if p.next_type() != TokenType::COLON {
@@ -475,6 +498,7 @@ fn parse_expression(p: &mut Parser) -> Res {
     p.finish(node, comments).map(Some)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_table
 fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     // DuckDB supports prefix aliases, e.g. FROM foo: bar
     let mut prefix = None;
@@ -499,6 +523,7 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     Ok(table)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_table_alias
 fn parse_table_alias(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
     if (p.peek_text_seq(&["NEAREST"]) && p.next_type() == TokenType::NUMBER)
         || p.peek_text_seq(&["APPROX", "NEAREST"])
@@ -508,6 +533,7 @@ fn parse_table_alias(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
     p.parse_table_alias_base(alias_tokens)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_join
 fn parse_join(
     p: &mut Parser,
     mut skip_join_token: bool,
@@ -564,6 +590,7 @@ fn parse_join(
     Ok(Some(join))
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_table_sample
 fn parse_table_sample(p: &mut Parser, as_modifier: bool) -> Res {
     // https://duckdb.org/docs/sql/samples.html
     let sample = p.parse_table_sample_base(as_modifier)?;
@@ -580,6 +607,7 @@ fn parse_table_sample(p: &mut Parser, as_modifier: bool) -> Res {
     Ok(sample)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_bracket_key_value
 fn parse_bracket_key_value(p: &mut Parser, is_map: bool, is_subscript: bool) -> Res {
     if is_subscript && p.peek(TokenType::COLON) {
         return p.parse_slice(None);
@@ -587,6 +615,7 @@ fn parse_bracket_key_value(p: &mut Parser, is_map: bool, is_subscript: bool) -> 
     p.parse_bracket_key_value_base(is_map, is_subscript)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_bracket
 fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     if p.dialect.version < (1, 2, 0)
         && let Some(bracket) = this
@@ -598,6 +627,7 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     p.parse_bracket_base(this)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_map
 fn parse_map(p: &mut Parser) -> Res {
     if p.peek(TokenType::L_BRACE) {
         let this = p.parse_bracket(None)?;
@@ -608,10 +638,12 @@ fn parse_map(p: &mut Parser) -> Res {
     p.expression(Kind::Map, parts).map(Some)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._pivot_column_names
 fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String>> {
     if aggregations.len() == 1 {
         return p.pivot_column_names_base(aggregations);
     }
+    // py: dialects/dialect.py::pivot_column_names
     let dialect = Dialect::get_or_raise("duckdb")?;
     let options = GeneratorOptions {
         normalize_functions: Some("lower".to_owned()),
@@ -637,6 +669,7 @@ fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String
     Ok(names)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_attach_detach
 fn parse_attach_detach(p: &mut Parser, is_attach: bool) -> Res {
     p.match_(TokenType::DATABASE);
     let exists = p.parse_exists(is_attach);
@@ -670,6 +703,8 @@ fn parse_attach_detach(p: &mut Parser, is_attach: bool) -> Res {
     Ok(Some(node))
 }
 
+// py: parser.py::Parser._parse_show
+// py: parsers/duckdb.py::DuckDBParser._parse_show_duckdb
 fn parse_show(p: &mut Parser) -> Res {
     let start = p.prev().clone();
     let this = if p.match_text_seq(&["ALL", "TABLES"]) {
@@ -690,6 +725,7 @@ fn parse_show(p: &mut Parser) -> Res {
     p.expression(Kind::Show, parts).map(Some)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_force
 fn parse_force(p: &mut Parser) -> Res {
     // FORCE only precedes INSTALL or CHECKPOINT.
     if !p.match_(TokenType::INSTALL) {
@@ -699,6 +735,7 @@ fn parse_force(p: &mut Parser) -> Res {
     parse_install(p, true)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_install
 fn parse_install(p: &mut Parser, force: bool) -> Res {
     let this = p.parse_id_var_default()?;
     let from = match p.match_(TokenType::FROM) {
@@ -713,6 +750,7 @@ fn parse_install(p: &mut Parser, force: bool) -> Res {
     p.expression(Kind::Install, parts).map(Some)
 }
 
+// py: parsers/duckdb.py::DuckDBParser._parse_primary
 fn parse_primary(p: &mut Parser) -> Res {
     if p.match_pair(TokenType::HASH, TokenType::NUMBER) {
         let text = p.prev_text();
@@ -723,6 +761,7 @@ fn parse_primary(p: &mut Parser) -> Res {
     p.parse_primary_base()
 }
 
+// py: dialects/duckdb.py::DuckDB.to_json_path
 /// Paths DuckDB reads itself; `None` leaves the literal to the base dialect.
 pub(crate) fn to_json_path(
     ast: &mut Ast,
@@ -748,6 +787,7 @@ pub(crate) fn to_json_path(
     Ok((text.starts_with('/') || text.contains("[#")).then_some(path))
 }
 
+// py: parser.py::Parser._parse_bitwise, DuckDB's JSON_OPERATORS are column operators
 fn parse_operator_entry(p: &mut Parser, this: Option<NodeId>) -> Res {
     let token = p.prev_type();
     let Some(op) = p.class.entry(|flags| flags.json_operators, &token) else {

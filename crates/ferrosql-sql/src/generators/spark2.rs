@@ -19,6 +19,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.cast_sql = cast_sql;
 }
 
+// py: generators/spark2.py::_array_sort_sql
 fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         return func_of(g, id, "ARRAY_SORT", &["this", "expression"]);
@@ -52,6 +53,7 @@ fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("SORT_ARRAY", &[this, descending.into()])
 }
 
+// py: generators/spark2.py::_json_format_sql
 fn json_format_sql(g: &mut Generator, id: NodeId) -> Sql {
     let parsed = g
         .ast
@@ -80,6 +82,7 @@ fn json_format_sql(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
+// py: generators/spark2.py::_map_sql
 fn map_sql(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "keys") || !g.flag(id, "values") {
         return g.func("MAP", &[]);
@@ -87,6 +90,7 @@ fn map_sql(g: &mut Generator, id: NodeId) -> Sql {
     func_of(g, id, "MAP_FROM_ARRAYS", &["keys", "values"])
 }
 
+// py: generators/spark2.py::_str_to_date
 fn str_to_date(g: &mut Generator, id: NodeId) -> Sql {
     let format = hive::hive_format_time(g, id)?;
     let this = value(g, id, "this");
@@ -96,6 +100,7 @@ fn str_to_date(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
+// py: generators/spark2.py::_unix_to_time_sql
 fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = value(g, id, "this");
     let Some(scale) = g.ast.child(id, "scale") else {
@@ -124,6 +129,7 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TIMESTAMP_SECONDS", &[seconds.into()])
 }
 
+// py: generators/spark2.py::_unalias_pivot
 pub fn unalias_pivot(ast: &mut crate::ast::Ast, id: NodeId) -> Result<NodeId, crate::errors::SqlglotError> {
     if !ast.is(id, Kind::From) {
         return Ok(id);
@@ -157,6 +163,7 @@ pub fn unalias_pivot(ast: &mut crate::ast::Ast, id: NodeId) -> Result<NodeId, cr
     Ok(ast.create(Kind::From, [("this", subquery.into())]))
 }
 
+// py: generators/spark2.py::temporary_storage_provider
 pub(super) fn temporary_storage_provider(
     ast: &mut crate::ast::Ast,
     id: NodeId,
@@ -186,6 +193,7 @@ fn unhex(g: &mut Generator, sql: String) -> Sql {
     g.func("UNHEX", &[sql.into()])
 }
 
+// py: generators/spark2.py::Spark2Generator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ArraySort => array_sort_sql,
@@ -283,6 +291,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
+// py: generators/spark2.py::Spark2Generator.withingroup_sql
 fn withingroup_sql(g: &mut Generator, id: NodeId) -> Sql {
     let kind = g.ast.child(id, "this").map(|this| g.ast[this].kind);
     let supported = g
@@ -304,6 +313,7 @@ pub(super) fn version_at_least(g: &Generator, min: &[i64]) -> bool {
     [major, minor, patch].as_slice() >= min
 }
 
+// py: generators/spark2.py::Spark2Generator.dateadd_sql
 pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.text(id, "unit").to_uppercase();
     let sub_day = matches!(
@@ -320,6 +330,7 @@ pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     hive::dateadd_sql(g, id)
 }
 
+// py: generators/spark2.py::Spark2Generator.cast_sql
 fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let arg = g.ast.child(id, "this");
     let to = g.ast.child(id, "to");
@@ -356,6 +367,7 @@ fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     g.cast_sql_base(id, safe_prefix)
 }
 
+// py: generators/spark2.py::Spark2Generator.fileformatproperty_sql
 fn fileformatproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "hive_format") {
         return hive::fileformatproperty_sql(g, id);
@@ -363,6 +375,7 @@ fn fileformatproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("USING {}", g.ast.name(id).to_uppercase()))
 }
 
+// py: generators/spark2.py::Spark2Generator.altercolumn_sql
 fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "exists") {
         g.unsupported("ALTER COLUMN IF EXISTS is not supported by this dialect")?;
@@ -382,6 +395,7 @@ fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.altercolumn_sql(id)
 }
 
+// py: generators/spark2.py::Spark2Generator.bracket_sql
 pub(super) fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     if *g.ast.get(id, "safe") == Value::Bool(false) {
         return helpers::bracket_to_element_at_sql(g, id);
@@ -389,6 +403,7 @@ pub(super) fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.bracket_sql(id)
 }
 
+// py: generators/spark2.py::Spark2Generator.format_sql
 fn format_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "is_fmt") {
         return g.format_sql(id);

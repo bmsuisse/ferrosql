@@ -20,6 +20,7 @@ use crate::errors::SqlglotError;
 /// assert_eq!(dialect.generate(&mut ast, root, Default::default())?, "SELECT a FROM z");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/eliminate_ctes.py::eliminate_ctes
 pub fn eliminate_ctes(
     ast: &mut Ast,
     expression: NodeId,

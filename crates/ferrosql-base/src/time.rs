@@ -11,6 +11,7 @@ pub fn format_time(
         return None;
     }
     let owned;
+    // py: `trie or new_trie(mapping)`: an explicitly passed empty trie is falsy in Python too.
     let trie = match trie {
         Some(t) if t.terminal || !t.children.is_empty() => t,
         _ => {
@@ -62,6 +63,7 @@ pub fn format_time(
 }
 
 /// Returns 0, 3, or 6 according to the nonzero fractional precision in an ISO timestamp.
+// py: sqlglot/time.py::subsecond_precision
 pub fn subsecond_precision(timestamp_literal: &str) -> u8 {
     let Some(microsecond) = crate::helper::iso_datetime_microsecond(timestamp_literal) else {
         return 0;

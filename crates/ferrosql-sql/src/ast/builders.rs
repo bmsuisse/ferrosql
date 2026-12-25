@@ -7,6 +7,7 @@ impl Ast {
         self.create(kind, [("this", this.into())])
     }
 
+    // py: expressions/core.py::Literal.string
     pub fn string(&mut self, text: &str) -> NodeId {
         self.create(
             Kind::Literal,
@@ -14,6 +15,7 @@ impl Ast {
         )
     }
 
+    // py: expressions/core.py::Literal.number
     /// Negative numbers become `Neg` over a positive literal.
     pub fn number(&mut self, text: &str) -> NodeId {
         let digits = text.strip_prefix('-');

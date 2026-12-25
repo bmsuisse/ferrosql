@@ -19,6 +19,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.types.parse_vector_expressions = parse_vector_expressions;
 }
 
+// py: parsers/singlestore.py::SingleStoreParser._parse_vector_expressions
 fn parse_vector_expressions(p: &mut Parser, expressions: Vec<NodeId>) -> Res<Vec<NodeId>> {
     let &[size, element] = expressions.as_slice() else {
         return Ok(expressions);
@@ -31,6 +32,9 @@ fn parse_vector_expressions(p: &mut Parser, expressions: Vec<NodeId>) -> Res<Vec
     Ok(vec![p.data_type_from_str(&name, false)?, size])
 }
 
+// py: parsers/singlestore.py::SingleStoreParser.UNARY_PARSERS
+// py: parsers/singlestore.py::SingleStoreParser.FUNCTION_PARSERS
+// py: parsers/singlestore.py::SingleStoreParser.ALTER_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Unary, Key::Token(TokenType::PLUS)) => super::doris::parse_pos,
@@ -50,6 +54,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/singlestore.py::SingleStoreParser.SHOW_PARSERS
 pub(super) fn show_args(name: &str) -> Option<ShowArgs> {
     Some(match name {
         "AGGREGATES" => show("AGGREGATES"),
@@ -100,6 +105,7 @@ fn from_positions(
     p.ast.create(kind, pairs)
 }
 
+// py: parsers/singlestore.py::cast_to_time6
 fn cast_to_time6(p: &mut Parser, expression: Value) -> NodeId {
     let six = p.ast.number("6");
     let param = p.ast.create(Kind::DataTypeParam, [("this", six.into())]);
@@ -158,6 +164,7 @@ fn array_contains(p: &mut Parser, args: &[NodeId], json_type: &str) -> Res<NodeI
     ))
 }
 
+// py: parsers/singlestore.py::SingleStoreParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "TO_DATE" => |p, args| formatted(p, &args, Kind::TsOrDsToDate, false),
@@ -258,6 +265,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/singlestore.py::SingleStoreParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     Some(match token {
         TokenType::COLON_GT => |p, this, to| cast_operator(p, Kind::Cast, this, to),

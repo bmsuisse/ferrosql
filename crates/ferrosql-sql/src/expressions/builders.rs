@@ -25,6 +25,7 @@ impl Dialect {
     /// assert_eq!(ast.repr(abs), "Abs(\n  this=Var(this=x))");
     /// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
     /// ```
+    // py: expressions/builders.py::func
     pub fn func(
         &self,
         ast: &mut Ast,
@@ -85,16 +86,19 @@ fn unknown_function(name: &str) -> SqlglotError {
 }
 
 impl Ast {
+    // py: expressions/builders.py::select
     pub fn select(&mut self, expressions: &[NodeId], copy: bool) -> Result<NodeId, ExprError> {
         let select = self.create(Kind::Select, []);
         self.query_select(select, expressions, true, copy)
     }
 
+    // py: expressions/builders.py::from_
     pub fn select_from(&mut self, expression: NodeId, copy: bool) -> NodeId {
         let select = self.create(Kind::Select, []);
         self.from_(select, expression, copy)
     }
 
+    // py: expressions/builders.py::update
     pub fn update(
         &mut self,
         table: NodeId,
@@ -142,6 +146,8 @@ impl Ast {
         Ok(update)
     }
 
+    // py: expressions/builders.py::delete
+    // py: expressions/dml.py::Delete.delete
     pub fn delete(
         &mut self,
         table: NodeId,
@@ -160,6 +166,7 @@ impl Ast {
         Ok(delete)
     }
 
+    // py: expressions/builders.py::insert
     pub fn insert(
         &mut self,
         expression: NodeId,
@@ -191,6 +198,7 @@ impl Ast {
         Ok(insert)
     }
 
+    // py: expressions/builders.py::merge
     pub fn merge(
         &mut self,
         when_exprs: &[NodeId],
@@ -238,6 +246,7 @@ impl Ast {
     }
 
     /// Only the branch of `parse_identifier` that needs no parser.
+    // py: expressions/builders.py::parse_identifier
     pub fn parse_identifier(&mut self, name: &str) -> Result<NodeId, ExprError> {
         if !is_safe_identifier(name) {
             return Err(ExprError::NeedsParser);
@@ -245,16 +254,19 @@ impl Ast {
         Ok(self.identifier(name, Some(false)))
     }
 
+    // py: expressions/builders.py::to_table
     pub fn to_table(&mut self, table: NodeId, copy: bool) -> NodeId {
         let is_table = self.is(table, Kind::Table);
         self.maybe_copy(table, copy && is_table)
     }
 
+    // py: expressions/builders.py::to_column
     pub fn to_column(&mut self, column: NodeId, copy: bool) -> NodeId {
         let is_column = self.is(column, Kind::Column);
         self.maybe_copy(column, copy && is_column)
     }
 
+    // py: expressions/builders.py::subquery
     pub fn select_from_subquery(
         &mut self,
         expression: NodeId,
@@ -267,6 +279,7 @@ impl Ast {
     }
 
     /// `to` is a `DataType` node or a `DType`.
+    // py: expressions/builders.py::cast
     pub fn cast(
         &mut self,
         expression: NodeId,
@@ -297,6 +310,7 @@ impl Ast {
         Ok(cast)
     }
 
+    // py: expressions/builders.py::table_
     pub fn table_(
         &mut self,
         table: Option<Name>,
@@ -322,6 +336,7 @@ impl Ast {
         Ok(self.create(Kind::Table, args))
     }
 
+    // py: expressions/builders.py::values
     pub fn values(
         &mut self,
         values: &[Convert],
@@ -351,6 +366,7 @@ impl Ast {
         Ok(self.create(Kind::Values, args))
     }
 
+    // py: expressions/builders.py::var
     pub fn var(&mut self, name: Name) -> Result<NodeId, ExprError> {
         if !name.truthy() {
             return Err(invalid("Cannot convert empty name into var."));
@@ -362,6 +378,7 @@ impl Ast {
         Ok(self.create(Kind::Var, [("this", name.into())]))
     }
 
+    // py: expressions/builders.py::rename_table
     pub fn rename_table(&mut self, old_name: NodeId, new_name: NodeId) -> NodeId {
         let old = self.to_table(old_name, true);
         let new = self.to_table(new_name, true);
@@ -369,6 +386,7 @@ impl Ast {
         self.alter_table(old, rename)
     }
 
+    // py: expressions/builders.py::rename_column
     pub fn rename_column(
         &mut self,
         table_name: NodeId,
@@ -398,6 +416,7 @@ impl Ast {
     }
 
     /// `fun` returns a node, a list, or [`Value::None`] to drop the child.
+    // py: expressions/builders.py::replace_children
     pub fn replace_children(
         &mut self,
         expression: NodeId,
@@ -430,6 +449,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/builders.py::replace_tree
     pub fn replace_tree(
         &mut self,
         expression: NodeId,
@@ -448,6 +468,7 @@ impl Ast {
         new_node
     }
 
+    // py: expressions/builders.py::column_table_names
     /// In the order first seen.
     pub fn column_table_names(&self, expression: NodeId, exclude: &str) -> Vec<&str> {
         let mut names = Vec::new();
@@ -460,6 +481,7 @@ impl Ast {
         names
     }
 
+    // py: expressions/builders.py::table_name
     /// Renders one part of a table name as SQL.
     pub fn table_name(
         &self,
@@ -482,6 +504,7 @@ impl Ast {
         Ok(names.join("."))
     }
 
+    // py: expressions/builders.py::_is_operand
     fn is_operand(&self, placeholder: NodeId) -> bool {
         let Some(parent) = self[placeholder].parent else {
             return false;
@@ -505,6 +528,7 @@ impl Ast {
         self.is_any(node, &OPERATORS)
     }
 
+    // py: expressions/builders.py::_takes_query
     fn takes_query(&self, placeholder: NodeId) -> bool {
         let Some(parent) = self[placeholder].parent else {
             return true;
@@ -523,6 +547,7 @@ impl Ast {
         self.is_any(parent, &[Kind::CTE, Kind::Paren, Kind::SetOperation])
     }
 
+    // py: expressions/builders.py::_replace_placeholder
     fn replace_placeholder(&mut self, placeholder: NodeId, expression: NodeId) -> NodeId {
         if self.is(expression, Kind::Query)
             && !self.is(expression, Kind::Subquery)
@@ -542,6 +567,7 @@ impl Ast {
         expression
     }
 
+    // py: expressions/builders.py::replace_placeholders
     pub fn replace_placeholders(
         &mut self,
         expression: NodeId,
@@ -573,12 +599,15 @@ impl Ast {
         })
     }
 
+    // py: expressions/builders.py::case
     pub fn case(&mut self, expression: Option<NodeId>, copy: bool) -> NodeId {
         let this = expression.map(|e| self.maybe_copy(e, copy));
         let args = [("this", this.into()), ("ifs", Value::List(Vec::new()))];
         self.create(Kind::Case, args)
     }
 
+    // py: expressions/builders.py::array
+    // py: expressions/builders.py::tuple_
     /// `kind` is `Array` or `Tuple`.
     pub fn array(&mut self, kind: Kind, expressions: &[NodeId], copy: bool) -> NodeId {
         let items: Vec<_> = expressions
@@ -588,6 +617,7 @@ impl Ast {
         self.create(kind, [("expressions", Ast::list(&items))])
     }
 
+    // py: expressions/builders.py::unwrap_text_casts
     pub fn unwrap_text_casts(&self, expression: NodeId) -> NodeId {
         let mut expression = self.unnest(expression);
         while self.is(expression, Kind::Cast)
@@ -614,6 +644,7 @@ impl Ast {
     /// let table = roots[0].unwrap();
     /// assert_eq!(ast.normalize_table_name(table, &dialect, true).unwrap(), "A-B.c");
     /// ```
+    // py: expressions/builders.py::normalize_table_name
     pub fn normalize_table_name(
         &mut self,
         table: NodeId,
@@ -639,6 +670,7 @@ impl Ast {
     }
 
     /// Swaps the tables named in `mapping` (normalized names) for copies of the tables given.
+    // py: expressions/builders.py::replace_tables
     pub fn replace_tables(
         &mut self,
         expression: NodeId,
@@ -680,6 +712,7 @@ impl Ast {
         }))
     }
 
+    // py: expressions/builders.py::expand
     /// Puts each query of `sources` in place of the tables that name it.
     #[recursive::recursive]
     pub fn expand(
@@ -739,6 +772,7 @@ impl Ast {
 /// assert_eq!(find_tables(&mut ast, root)?.len(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: expressions/builders.py::find_tables
 pub fn find_tables(ast: &mut Ast, expression: NodeId) -> Result<Vec<NodeId>, SqlglotError> {
     let (mut scopes, order) = traverse_scope(ast, expression)?;
     let mut found: Vec<NodeId> = Vec::new();

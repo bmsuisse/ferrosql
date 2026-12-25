@@ -34,6 +34,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.parse_pivot = parse_pivot;
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_pivot
 fn parse_pivot(p: &mut Parser) -> Res {
     let Some(pivot) = p.parse_pivot_base()? else {
         return Ok(None);
@@ -93,6 +94,8 @@ fn sql_without_comments(p: &Parser, node: NodeId) -> Res<String> {
     Generator::new(p.dialect.clone(), options, ast)?.generate(root)
 }
 
+// py: parsers/starrocks.py::StarRocksParser.PROPERTY_PARSERS
+// py: parsers/starrocks.py::StarRocksParser.CONSTRAINT_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Property, Key::Str("AGGREGATE")) => {
@@ -118,6 +121,7 @@ fn date_add(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     helpers::build_date_delta_with_interval(&mut p.ast, args, kind, Some("DAY"))
 }
 
+// py: parsers/starrocks.py::_build_time_slice
 fn build_time_slice(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let interval = args.get(1).is_some_and(|&a| p.ast.is(a, Kind::Interval));
     let (slice, boundary) = if interval {
@@ -147,6 +151,7 @@ fn build_time_slice(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(slice)
 }
 
+// py: parsers/starrocks.py::StarRocksParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ADDDATE" | "DATE_ADD" => |p, args| date_add(p, &args, Kind::DateAdd),
@@ -174,6 +179,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_rollup_property
 fn parse_rollup_property(p: &mut Parser) -> Res {
     fn rollup_index(p: &mut Parser) -> Res {
         let this = p.parse_id_var_default()?;
@@ -205,6 +211,7 @@ fn parse_rollup_property(p: &mut Parser) -> Res {
         .map(Some)
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_create
 fn parse_create(p: &mut Parser) -> Res {
     let create = p.parse_create_base()?;
     // Starrocks' primary key is defined outside of the schema, so we need to move it there
@@ -221,6 +228,7 @@ fn parse_create(p: &mut Parser) -> Res {
     Ok(create)
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_bracket
 fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     let is_map_literal = this.is_some_and(|this| {
         p.ast.is(this, Kind::Column)
@@ -249,6 +257,7 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     Ok(Some(bracket))
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_unnest
 fn parse_unnest(p: &mut Parser, with_alias: bool) -> Res {
     let unnest = p.parse_unnest_base(with_alias)?;
     if let Some(unnest) = unnest {
@@ -272,6 +281,7 @@ fn parse_unnest(p: &mut Parser, with_alias: bool) -> Res {
     Ok(unnest)
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_partitioned_by
 fn parse_partitioned_by(p: &mut Parser) -> Res<NodeId> {
     let expressions = p.parse_wrapped_csv(true, |p| p.parse_assignment())?;
     let schema = p
@@ -280,6 +290,7 @@ fn parse_partitioned_by(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::PartitionedByProperty, [("this", schema.into())])
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_partition_property
 pub(super) fn parse_partition_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     match mysql::partition_property(p, mysql::parse_partition_range_value)? {
         Partitioned::Nothing => Ok(vec![p.parse_partitioned_by()?]),
@@ -292,6 +303,7 @@ pub(super) fn parse_partition_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     }
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_partitioning_granularity_dynamic
 fn parse_partitioning_granularity_dynamic(p: &mut Parser) -> Res {
     p.match_text_seq(&["START"]);
     let start = wrapped_string(p)?;
@@ -313,6 +325,7 @@ fn parse_partitioning_granularity_dynamic(p: &mut Parser) -> Res {
     .map(Some)
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_refresh_property
 fn parse_refresh_property(p: &mut Parser) -> Res {
     let method = matched_word(p, &["DEFERRED", "IMMEDIATE"]);
     let kind = matched_word(p, &["ASYNC", "MANUAL"]);
@@ -341,6 +354,7 @@ fn parse_refresh_property(p: &mut Parser) -> Res {
     .map(Some)
 }
 
+// py: parsers/starrocks.py::StarRocksParser._parse_refresh
 fn parse_refresh(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["MATERIALIZED", "VIEW"]) {
         return p.parse_refresh_base();

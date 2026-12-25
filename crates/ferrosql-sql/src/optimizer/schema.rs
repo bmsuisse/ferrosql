@@ -60,6 +60,7 @@ impl Mapping {
         matches!(self, Mapping::Dict(_))
     }
 
+    // py: helper.py::dict_depth
     #[recursive::recursive]
     fn depth(&self) -> usize {
         match self {
@@ -68,6 +69,7 @@ impl Mapping {
         }
     }
 
+    // py: schema.py::nested_set
     #[recursive::recursive]
     fn set(&mut self, keys: &[String], value: Mapping) {
         let Some((first, rest)) = keys.split_first() else {
@@ -90,6 +92,7 @@ impl Mapping {
 }
 
 /// The columns of `"a: INT, b: TEXT"`, the string form of a column mapping.
+// py: schema.py::ensure_column_mapping
 pub fn column_mapping(columns: &str) -> Res<Vec<(String, Mapping)>> {
     columns
         .split(',')
@@ -103,6 +106,7 @@ pub fn column_mapping(columns: &str) -> Res<Vec<(String, Mapping)>> {
         .collect()
 }
 
+// py: schema.py::flatten_schema
 #[recursive::recursive]
 fn flatten_schema(schema: &Mapping, depth: usize, keys: &[String], out: &mut Vec<Vec<String>>) {
     for (key, value) in schema.entries() {
@@ -139,6 +143,7 @@ impl Paths {
         )
     }
 
+    // py: schema.py::AbstractMappingSchema._find_in_trie
     fn find(&self, mut parts: Vec<String>, raise_on_missing: bool) -> Res<Option<Vec<String>>> {
         // `in_trie` fails for an empty key
         if parts.is_empty() {
@@ -168,6 +173,7 @@ impl Paths {
     }
 }
 
+// py: schema.py::nested_get
 fn nested_get<'a>(
     mapping: &'a Mapping,
     names: &[&str],
@@ -188,6 +194,7 @@ fn nested_get<'a>(
     Ok(Some(result))
 }
 
+// py: schema.py::MappingSchema
 #[derive(Clone, Debug)]
 pub struct MappingSchema {
     pub mapping: Mapping,
@@ -203,7 +210,9 @@ pub struct MappingSchema {
     type_cache: HashMap<String, NodeId>,
     name_cache: HashMap<(String, bool), String>,
     depth: usize,
+    // py: schema.py::MappingSchema._find_cache
     find_cache: HashMap<(Vec<String>, bool), Option<Arc<Mapping>>>,
+    // py: schema.py::MappingSchema._normalized_table_cache
     table_cache: HashMap<TableKey, Vec<String>>,
     /// Answers in place of the mapping.
     pub host: Option<Arc<dyn SchemaHost>>,
@@ -212,6 +221,7 @@ pub struct MappingSchema {
 /// The names of a table with their quoting, the dialect and `normalize`.
 type TableKey = (Vec<(String, Option<bool>)>, &'static str, u8, bool);
 
+// py: schema.py::Schema
 /// Lets a caller answer column lookups instead of the mapping.
 pub trait SchemaHost: std::fmt::Debug + Send + Sync {
     fn column_names(&self, ast: &Ast, table: NodeId, only_visible: bool) -> Res<Vec<String>>;
@@ -236,6 +246,7 @@ pub enum SchemaCache {
 
 impl MappingSchema {
     /// `types` holds the nodes that `mapping` and `udf_mapping` name.
+    // py: schema.py::MappingSchema.__init__
     pub fn new(
         mapping: Mapping,
         udf_mapping: Mapping,
@@ -291,12 +302,14 @@ impl MappingSchema {
     /// assert_eq!(schema.column_names(&mut ast, table, false)?, ["a", "b"]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    // py: schema.py::ensure_schema
     pub fn from_mapping(mapping: Mapping, dialect: Dialect, normalize: bool) -> Res<Self> {
         let none = Mapping::Dict(Vec::new());
         Self::new(mapping, none, Ast::new(), dialect, normalize)
     }
 
     /// A table given as SQL, in an arena of its own.
+    // py: schema.py::MappingSchema._normalize_table_parts
     pub fn parse_table(&self, table: &str) -> Res<(Ast, NodeId)> {
         let options = ParserOptions::default();
         let (ast, statements) = self.dialect.parse_into(Kind::Table, table, options)?;
@@ -307,6 +320,7 @@ impl MappingSchema {
     }
 
     /// A column name given as SQL, as an identifier in `ast`.
+    // py: expressions/builders.py::parse_identifier
     pub fn parse_column(&self, ast: &mut Ast, column: &str) -> Res<NodeId> {
         let options = ParserOptions {
             error_level: ErrorLevel::Immediate,
@@ -324,6 +338,7 @@ impl MappingSchema {
     }
 
     /// A UDF given as SQL, e.g. `db.my_func()`, as its `Anonymous` node.
+    // py: schema.py::MappingSchema._normalize_udf
     pub fn parse_udf(&self, udf: &str) -> Res<(Ast, NodeId)> {
         let (ast, root) = self.dialect.parse_one(udf, ParserOptions::default())?;
         if ast.is(root, Kind::Anonymous) {
@@ -389,6 +404,7 @@ impl MappingSchema {
         self.mapping.entries().is_empty()
     }
 
+    // py: schema.py::MappingSchema.depth
     #[recursive::recursive]
     pub fn depth(&mut self) -> usize {
         if !self.is_empty() && self.depth == 0 {
@@ -397,6 +413,7 @@ impl MappingSchema {
         self.depth
     }
 
+    // py: schema.py::AbstractMappingSchema.supported_table_args
     pub fn supported_table_args(&mut self) -> Res<&'static [&'static str]> {
         if self.is_empty() {
             return Ok(&[]);
@@ -409,6 +426,7 @@ impl MappingSchema {
         }
     }
 
+    // py: schema.py::MappingSchema._normalize
     fn normalize_mapping(&mut self, schema: &Mapping) -> Res<Mapping> {
         let mut normalized = Mapping::Dict(Vec::new());
         let flat = flattened(schema, schema.depth().saturating_sub(1));
@@ -447,6 +465,7 @@ impl MappingSchema {
         Ok(normalized)
     }
 
+    // py: schema.py::MappingSchema._normalize_udfs
     fn normalize_udfs(&mut self, udfs: &Mapping) -> Res<Mapping> {
         let mut normalized = Mapping::Dict(Vec::new());
         for keys in flattened(udfs, udfs.depth()) {
@@ -458,6 +477,7 @@ impl MappingSchema {
         Ok(normalized)
     }
 
+    // py: schema.py::MappingSchema._normalize_name
     /// Normalizes a name as an identifier of the dialect.
     pub fn normalize_name(&mut self, name: &str, is_table: bool) -> String {
         if let Some(found) = self.name_cache.get(&(name.to_owned(), is_table)) {
@@ -467,6 +487,7 @@ impl MappingSchema {
             error_level: ErrorLevel::Immediate,
             ..Default::default()
         };
+        // py: expressions/builders.py::parse_identifier
         let parsed = self.dialect.parse_into(Kind::Identifier, name, options);
         let (mut ast, root) = match parsed {
             Ok((ast, statements)) if matches!(statements[..], [Some(_)]) => {
@@ -485,6 +506,7 @@ impl MappingSchema {
         result
     }
 
+    // py: schema.py::normalize_name
     fn normalize_node(&self, ast: &mut Ast, identifier: NodeId, is_table: bool) -> String {
         let copy = ast.copy(identifier);
         ast[copy].meta.insert("is_table".into(), is_table);
@@ -493,6 +515,7 @@ impl MappingSchema {
     }
 
     /// The parts of a table of `ast`, table name first.
+    // py: schema.py::MappingSchema._normalize_table_parts
     fn table_parts(&mut self, ast: &mut Ast, table: NodeId) -> Res<Vec<String>> {
         let parts = ast.parts(table).map_err(super::scope::expr_error)?;
         let key: TableKey = (
@@ -526,6 +549,7 @@ impl MappingSchema {
     }
 
     /// The columns of a table as the mapping holds them.
+    // py: schema.py::AbstractMappingSchema.find
     pub fn find_mapping(
         &mut self,
         ast: &Ast,
@@ -537,6 +561,7 @@ impl MappingSchema {
         Ok(found.map(|found| (*found).clone()))
     }
 
+    // py: schema.py::AbstractMappingSchema._find
     fn find_parts(
         &mut self,
         mut parts: Vec<String>,
@@ -568,6 +593,7 @@ impl MappingSchema {
     }
 
     /// The columns of a table node with their types built.
+    // py: schema.py::AbstractMappingSchema.find
     pub fn find(
         &mut self,
         ast: &Ast,
@@ -590,6 +616,7 @@ impl MappingSchema {
         Ok(Some(found))
     }
 
+    // py: schema.py::MappingSchema.add_table
     pub fn add_table(
         &mut self,
         ast: &mut Ast,
@@ -631,6 +658,7 @@ impl MappingSchema {
         Ok(())
     }
 
+    // py: schema.py::MappingSchema.column_names
     pub fn column_names(
         &mut self,
         ast: &mut Ast,
@@ -675,6 +703,7 @@ impl MappingSchema {
     }
 
     /// The type of `column`, a node of `self.types`; `None` is UNKNOWN.
+    // py: schema.py::MappingSchema.get_column_type
     pub fn get_column_type(
         &mut self,
         ast: &mut Ast,
@@ -694,12 +723,15 @@ impl MappingSchema {
         })
     }
 
+    // py: schema.py::MappingSchema.has_column
     pub fn has_column(&mut self, ast: &mut Ast, table: NodeId, column: NodeId) -> Res<bool> {
         Ok(self.column_entry(ast, table, column)?.is_some())
     }
 
     /// The type of the UDF an `Anonymous` node calls; `None` is UNKNOWN.
+    // py: schema.py::MappingSchema.get_udf_type
     pub fn get_udf_type(&mut self, ast: &mut Ast, udf: NodeId) -> Res<Option<NodeId>> {
+        // py: schema.py::AbstractMappingSchema.udf_parts
         let mut parts = match ast[udf].parent.filter(|p| ast.is(*p, Kind::Dot)) {
             Some(dot) => ast
                 .flatten(dot, true)
@@ -729,6 +761,7 @@ impl MappingSchema {
         )
     }
 
+    // py: schema.py::MappingSchema._to_data_type
     pub fn to_data_type(&mut self, schema_type: &str) -> Res<NodeId> {
         if let Some(&node) = self.type_cache.get(schema_type) {
             return Ok(node);
@@ -774,6 +807,7 @@ impl Ast {
 /// assert_eq!(ast.text(dtype, "kind"), "foo");
 /// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
 /// ```
+// py: expressions/datatypes.py::DataType.from_str
 pub fn data_type_from_str(dialect: &Dialect, sql: &str, udt: bool) -> Res<(Ast, NodeId)> {
     built_data_type(dialect, sql, udt)?.ok_or_else(|| {
         let message = format!("No expression was parsed from '{sql}'");

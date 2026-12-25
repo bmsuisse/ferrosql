@@ -9,6 +9,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
     ..GeneratorPort::NONE
 };
 
+// py: generators/druid.py::DruidGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::CurrentTimestamp => |_, _| Ok("CURRENT_TIMESTAMP".to_owned()),

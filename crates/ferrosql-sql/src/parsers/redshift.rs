@@ -23,6 +23,8 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.statement.parse_projections = parse_projections;
 }
 
+// py: parsers/redshift.py::RedshiftParser.NO_PAREN_FUNCTION_PARSERS
+// py: parsers/redshift.py::RedshiftParser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     let Key::Str(name) = key else {
         return None;
@@ -51,6 +53,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/redshift.py::_build_date_delta
 fn build_date_delta(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let unit = args
         .first()
@@ -68,6 +71,7 @@ fn build_date_delta(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     node
 }
 
+// py: parsers/redshift.py::RedshiftParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ADD_MONTHS" => |p, args| {
@@ -81,6 +85,7 @@ fn function(name: &str) -> Option<FunctionFn> {
             ];
             Ok(p.ast.create(Kind::TsOrDsAdd, pairs))
         },
+        // py: parser.py::build_convert_timezone
         "CONVERT_TIMEZONE" => |p, args| {
             Ok(match args.len() {
                 2 => {
@@ -130,6 +135,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/redshift.py::RedshiftParser._parse_table
 fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     // Redshift supports UNPIVOTing SUPER objects, e.g. `UNPIVOT foo.obj[0] AS val AT attr`
     let unpivot = p.match_(TokenType::UNPIVOT);
@@ -145,6 +151,7 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     p.expression(Kind::Pivot, pairs).map(Some)
 }
 
+// py: parsers/redshift.py::RedshiftParser._parse_convert
 fn parse_convert(p: &mut Parser, _strict: bool, safe: Option<bool>) -> Res {
     let to = p.parse_types(false, false, true, false)?;
     p.match_(TokenType::COMMA);
@@ -153,6 +160,7 @@ fn parse_convert(p: &mut Parser, _strict: bool, safe: Option<bool>) -> Res {
     p.expression(Kind::Cast, pairs).map(Some)
 }
 
+// py: parsers/redshift.py::RedshiftParser._parse_object_transform
 fn parse_object_transform(p: &mut Parser) -> Res {
     let this = p.parse_column()?;
     let keep = match p.match_(TokenType::KEEP) {
@@ -171,6 +179,7 @@ fn parse_object_transform(p: &mut Parser) -> Res {
     p.expression(Kind::ObjectTransform, pairs).map(Some)
 }
 
+// py: parsers/redshift.py::RedshiftParser._parse_approximate_count
 fn parse_approximate_count(p: &mut Parser) -> Res {
     let index = p.index - 1;
     if let Some(func) = p.parse_function_default()?
@@ -197,6 +206,7 @@ fn parse_approximate_count(p: &mut Parser) -> Res {
     Ok(None)
 }
 
+// py: parsers/redshift.py::RedshiftParser._parse_projections
 fn parse_projections(p: &mut Parser) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> {
     let (mut projections, _) = p.parse_projections_base()?;
     if p.prev_upper() == "EXCLUDE" && p.has_curr() {

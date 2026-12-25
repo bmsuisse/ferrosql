@@ -50,6 +50,7 @@ impl fmt::Display for HelperError {
 
 impl Error for HelperError {}
 
+// py: sqlglot/helper.py::suggest_closest_match_and_fail
 pub fn suggest_closest_match_and_fail<S: AsRef<str>>(
     kind: &str,
     word: &str,
@@ -65,6 +66,7 @@ pub fn suggest_closest_match_and_fail<S: AsRef<str>>(
     })
 }
 
+// py: sqlglot/helper.py::seq_get
 /// Negative indices count from the end. Out of range gives `None`.
 pub fn seq_get<T>(seq: &[T], index: isize) -> Option<&T> {
     let idx = if index < 0 {
@@ -75,6 +77,7 @@ pub fn seq_get<T>(seq: &[T], index: isize) -> Option<&T> {
     seq.get(idx)
 }
 
+// py: sqlglot/helper.py::csv
 pub fn csv<S: AsRef<str>>(args: &[S], sep: &str) -> String {
     args.iter()
         .map(AsRef::as_ref)
@@ -83,6 +86,7 @@ pub fn csv<S: AsRef<str>>(args: &[S], sep: &str) -> String {
         .join(sep)
 }
 
+// py: sqlglot/helper.py::camel_to_snake_case
 pub fn camel_to_snake_case(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     for (i, c) in name.chars().enumerate() {
@@ -94,6 +98,7 @@ pub fn camel_to_snake_case(name: &str) -> String {
     out.to_uppercase()
 }
 
+// py: sqlglot/helper.py::decode_unicode_escapes
 /// Decodes `escape+XXXX`, `escape+XXXXXX` and doubled escapes. Lone surrogates are an error.
 /// With `strict`, a bare escape is an error.
 pub fn decode_unicode_escapes(
@@ -186,6 +191,8 @@ fn push_char(units: &mut Vec<u16>, c: char) {
     units.extend_from_slice(c.encode_utf16(&mut buf));
 }
 
+// py: sqlglot/helper.py::while_changing
+// py: sqlglot/helper.py::tsort
 /// Topological sort. Mutates `dag`, adding missing dependencies as empty nodes and emptying it
 /// on success. Each level is emitted in sorted order.
 pub fn tsort<T: Ord + Clone>(dag: &mut BTreeMap<T, BTreeSet<T>>) -> Result<Vec<T>, HelperError> {
@@ -215,6 +222,7 @@ pub fn tsort<T: Ord + Clone>(dag: &mut BTreeMap<T, BTreeSet<T>>) -> Result<Vec<T
     Ok(result)
 }
 
+// py: sqlglot/helper.py::find_new_name
 pub fn find_new_name<S: AsRef<str>>(taken: &[S], base: &str) -> String {
     let is_taken = |name: &str| taken.iter().any(|t| t.as_ref() == name);
     if !is_taken(base) {
@@ -315,6 +323,7 @@ fn ascii_digits(text: &str) -> Cow<'_, str> {
     Cow::Owned(text.chars().map(ascii).collect())
 }
 
+// py: sqlglot/helper.py::is_int
 /// Optional sign, then digits with single underscores between them, at most 4300 digits.
 pub fn is_int(text: &str) -> bool {
     let text = ascii_digits(text);
@@ -323,6 +332,7 @@ pub fn is_int(text: &str) -> bool {
     is_digit_group(body) && body.chars().filter(char::is_ascii_digit).count() <= 4300
 }
 
+// py: sqlglot/helper.py::is_float
 /// Same underscore and whitespace rules as `is_int`, then a decimal literal.
 pub fn is_float(text: &str) -> bool {
     let text = ascii_digits(text);
@@ -368,6 +378,7 @@ fn is_decimal_space(c: char) -> bool {
     is_int_space(c) || matches!(c, '\x1c'..='\x1f')
 }
 
+// py: sqlglot/helper.py::to_int
 /// Returns the integer value of `value` if it is a finite integral decimal number with fewer
 /// than `max_digits` digits before the point, otherwise `None`. Huge exponents are rejected
 /// without building the number. `Err` only when the integer exceeds `i128`.
@@ -459,6 +470,7 @@ fn split_leading_digits(s: &str) -> (&str, &str) {
     s.split_at(end)
 }
 
+// py: sqlglot/helper.py::name_sequence
 /// Returns a closure yielding `prefix0`, `prefix1`, and so on.
 pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + Send + Sync + use<> {
     let prefix = prefix.to_owned();
@@ -470,6 +482,7 @@ pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + Send + Sync + use
     }
 }
 
+// py: sqlglot/helper.py::split_num_words
 /// Splits `value` on `sep` and pads with `None` to at least `min_num_words` items. Padding
 /// goes at the start when `fill_from_start` is set, otherwise at the end. An empty `sep` is
 /// an error.
@@ -518,6 +531,7 @@ pub enum BoolOrStr<'a> {
     Str(&'a str),
 }
 
+// py: sqlglot/helper.py::to_bool
 pub fn to_bool(value: &str) -> BoolOrStr<'_> {
     match value.to_lowercase().as_str() {
         "true" | "1" => BoolOrStr::Bool(true),
@@ -526,6 +540,7 @@ pub fn to_bool(value: &str) -> BoolOrStr<'_> {
     }
 }
 
+// py: sqlglot/helper.py::merge_ranges
 /// Merges overlapping or touching `(low, high)` ranges, sorted by low end.
 ///
 /// ```
@@ -568,6 +583,7 @@ pub fn merge_sorted_ranges<T, E>(
 
 const CUTOFF: f64 = 0.6;
 
+// py: sqlglot/helper.py::is_iso_date
 /// Whether `text` is an ISO 8601 date.
 pub fn is_iso_date(text: &str) -> bool {
     // Length is checked in bytes; bytes past the date are ignored.
@@ -575,6 +591,7 @@ pub fn is_iso_date(text: &str) -> bool {
     matches!(bytes.len(), 7 | 8 | 10) && parse_date(bytes).is_some()
 }
 
+// py: sqlglot/helper.py::is_iso_datetime
 /// Whether `text` is an ISO 8601 datetime.
 pub fn is_iso_datetime(text: &str) -> bool {
     iso_datetime_microsecond(text).is_some()
@@ -1072,6 +1089,7 @@ mod tests {
             .collect()
     }
 
+    // py: tests/test_helper.py::TestHelper::test_tsort
     #[test]
     fn test_tsort() {
         assert_eq!(tsort(&mut dag(&[("a", &[])])).unwrap(), vec!["a"]);
@@ -1096,6 +1114,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_helper.py::TestHelper::test_name_sequence
     #[test]
     fn test_name_sequence() {
         let mut s1 = name_sequence("a");
@@ -1109,6 +1128,7 @@ mod tests {
         assert_eq!(s2(), "b2");
     }
 
+    // py: tests/test_helper.py::TestHelper::test_to_int
     #[test]
     fn test_to_int() {
         for (value, expected) in [
@@ -1130,6 +1150,7 @@ mod tests {
         assert_eq!(to_int("1000", 3).unwrap(), None);
     }
 
+    // py: tests/test_helper.py::TestHelper::test_merge_ranges
     #[test]
     fn test_is_iso_date() {
         for text in [

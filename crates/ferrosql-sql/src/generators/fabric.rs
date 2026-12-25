@@ -30,6 +30,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
+// py: generators/fabric.py::FabricGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     match kind {
         Kind::Create => Some(|g, id| preprocess(g, id, &[add_default_precision_to_varchar], None)),
@@ -47,6 +48,7 @@ fn precision(ast: &Ast, data_type: NodeId) -> Result<Option<i64>, SqlglotError> 
     Ok(hive::py_text(ast, this)?.parse().ok())
 }
 
+// py: generators/fabric.py::_cap_data_type_precision
 fn cap_data_type_precision(
     ast: &mut Ast,
     data_type: NodeId,
@@ -59,6 +61,7 @@ fn cap_data_type_precision(
     Ok((ast.create(Kind::DataType, args), target))
 }
 
+// py: generators/fabric.py::_add_default_precision_to_varchar
 fn add_default_precision_to_varchar(
     ast: &mut Ast,
     expression: NodeId,
@@ -97,6 +100,7 @@ pub(crate) fn bare_text_columns(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
         .collect()
 }
 
+// py: generators/fabric.py::FabricGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     // Temporal types are limited to 6 digits, which is also the default
     let temporal = crate::dialects::helpers::TEMPORAL_TYPES;
@@ -108,6 +112,7 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     g.datatype_sql(id)
 }
 
+// py: generators/fabric.py::FabricGenerator.cast_sql
 fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     // Cast to DATETIMEOFFSET if inside an AT TIME ZONE expression
     let zoned = |&to: &NodeId| g.ast.is_type(to, &[DType::TIMESTAMPTZ]);
@@ -128,6 +133,7 @@ fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     Ok(format!("CAST({this} AS DATETIMEOFFSET({precision}))"))
 }
 
+// py: generators/fabric.py::FabricGenerator.attimezone_sql
 fn attimezone(g: &mut Generator, id: NodeId) -> Sql {
     // Wrap the AT TIME ZONE expression in a cast to DATETIME2 if it contains a TIMESTAMPTZ
     let to = transforms::find_in_scope(&g.ast, id, Kind::Cast)
@@ -151,6 +157,7 @@ fn attimezone(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/fabric.py::FabricGenerator.unixtotime_sql
 fn unixtotime(g: &mut Generator, id: NodeId) -> Sql {
     let seconds = g.ast.number("0");
     if let Some(scale) = g.ast.child(id, "scale")

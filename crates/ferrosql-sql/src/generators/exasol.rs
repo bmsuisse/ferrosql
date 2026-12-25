@@ -54,6 +54,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
+// py: generators/exasol.py::ExasolGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::CurrentSchema => |_, _| Ok("CURRENT_SCHEMA".to_owned()),
@@ -152,6 +153,7 @@ fn unit_of(g: &Generator, id: NodeId) -> String {
     }
 }
 
+// py: generators/exasol.py::_date_diff_sql
 fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = unit_of(g, id);
     if !DATE_UNITS.contains(&unit.as_str()) {
@@ -162,6 +164,7 @@ fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
     g.func(&format!("{unit}S_BETWEEN"), &args)
 }
 
+// py: generators/exasol.py::_add_date_sql
 fn add_date(g: &mut Generator, id: NodeId) -> Sql {
     let interval = g
         .ast
@@ -183,6 +186,8 @@ fn add_date(g: &mut Generator, id: NodeId) -> Sql {
     g.func(&format!("ADD_{unit}S"), &[this, offset])
 }
 
+// py: generators/exasol.py::_trunc_sql
+// py: generators/exasol.py::_timestamp_trunc_sql
 fn trunc(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     let unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
     let node = g.ast.child(id, "this").map(|this| match g.ast.is(this, Kind::Cast) {
@@ -211,6 +216,7 @@ fn trunc(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     Ok(format!("DATE_TRUNC({unit}, {expression})"))
 }
 
+// py: generators/exasol.py::ExasolGenerator.datetrunc_sql
 fn datetrunc(g: &mut Generator, id: NodeId) -> Sql {
     let week_start = g
         .ast
@@ -236,6 +242,7 @@ fn is_case_insensitive(g: &Generator, node: NodeId) -> bool {
             .eq_ignore_ascii_case("UTF8_LCASE")
 }
 
+// py: generators/exasol.py::_substring_index_sql
 fn substring_index(g: &mut Generator, id: NodeId) -> Sql {
     let (Some(this), Some(delimiter), Some(count)) = (
         g.ast.child(id, "this"),
@@ -349,6 +356,7 @@ fn identifier(ast: &mut Ast, name: &str, quoted: bool) -> NodeId {
     ast.create(Kind::Identifier, pairs)
 }
 
+// py: generators/exasol.py::_add_local_prefix_for_aliases
 fn add_local_prefix(g: &mut Generator, select: NodeId) {
     let selects = nodes(&g.ast, select, "expressions");
     let aliases: Aliases = selects
@@ -395,6 +403,7 @@ fn add_local_prefix(g: &mut Generator, select: NodeId) {
     g.ast.set(select, "expressions", new_selects);
 }
 
+// py: generators/exasol.py::_qualify_unscoped_star
 fn qualify_unscoped_star(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
     let selects = nodes(&g.ast, select, "expressions");
     let bare = |g: &Generator, e: NodeId| g.ast.is(e, Kind::Star) && g.ast.get(e, "this").is_none();
@@ -458,6 +467,7 @@ fn has_aggregate(g: &Generator, expression: NodeId) -> bool {
         .any(|node| g.ast[node].kind.is_subclass(Kind::AggFunc))
 }
 
+// py: generators/exasol.py::_group_by_all
 fn group_by_all(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
     let Some(group) = g
         .ast
@@ -499,6 +509,7 @@ fn group_by_all(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
     Ok(())
 }
 
+// py: generators/exasol.py::ExasolGenerator.select_sql
 fn select(g: &mut Generator, id: NodeId) -> Sql {
     qualify_unscoped_star(g, id)?;
     add_local_prefix(g, id);
@@ -506,6 +517,7 @@ fn select(g: &mut Generator, id: NodeId) -> Sql {
     g.select_sql(id)
 }
 
+// py: generators/exasol.py::ExasolGenerator.jsonextract_sql
 fn jsonextract(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = vec![value(g, id, "this"), value(g, id, "expression")];
     args.extend(g.ast.expressions(id).iter().cloned());
@@ -516,6 +528,7 @@ fn jsonextract(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/exasol.py::ExasolGenerator.regexplike_sql
 fn regexplike(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["flag"])?;
     if !g.flag(id, "full_match")
@@ -536,6 +549,7 @@ fn regexplike(g: &mut Generator, id: NodeId) -> Sql {
     g.binary(id, "REGEXP_LIKE")
 }
 
+// py: generators/exasol.py::ExasolGenerator.show_sql
 fn show(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.ast.name(id).to_owned();
     let (column, table) = match name.as_str() {

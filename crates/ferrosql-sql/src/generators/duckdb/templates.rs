@@ -1,4 +1,5 @@
 
+// py: generators/duckdb.py::DuckDBGenerator.BITMAP_CONSTRUCT_AGG_TEMPLATE
 pub(super) const BITMAP_CONSTRUCT_AGG_TEMPLATE: &str = r#"SELECT CASE
     WHEN l IS NULL OR LENGTH(l) = 0 THEN NULL
     WHEN LENGTH(l) != LENGTH(LIST_FILTER(l, __v -> __v BETWEEN 0 AND 32767)) THEN NULL
@@ -13,12 +14,14 @@ FROM (
     FROM (SELECT LIST_SORT(LIST_DISTINCT(LIST(:arg) FILTER(NOT :arg IS NULL))) AS l)
 )"#;
 
+// py: generators/duckdb.py::DuckDBGenerator.MINHASH_TEMPLATE
 pub(super) const MINHASH_TEMPLATE: &str = r#"SELECT JSON_OBJECT('state', LIST(min_h ORDER BY seed), 'type', 'minhash', 'version', 1)
 FROM (
     SELECT seed, LIST_MIN(LIST_TRANSFORM(vals, __v -> HASH(CAST(__v AS VARCHAR) || CAST(seed AS VARCHAR)))) AS min_h
     FROM (SELECT LIST(:expr) AS vals), RANGE(0, :k) AS t(seed)
 )"#;
 
+// py: generators/duckdb.py::DuckDBGenerator.MINHASH_COMBINE_TEMPLATE
 pub(super) const MINHASH_COMBINE_TEMPLATE: &str = r#"SELECT JSON_OBJECT('state', LIST(min_h ORDER BY idx), 'type', 'minhash', 'version', 1)
 FROM (
     SELECT
@@ -30,6 +33,7 @@ FROM (
     GROUP BY pos
 )"#;
 
+// py: generators/duckdb.py::DuckDBGenerator.APPROXIMATE_SIMILARITY_TEMPLATE
 pub(super) const APPROXIMATE_SIMILARITY_TEMPLATE: &str = r#"SELECT CAST(SUM(CASE WHEN num_distinct = 1 THEN 1 ELSE 0 END) AS DOUBLE) / COUNT(*)
 FROM (
     SELECT pos, COUNT(DISTINCT h) AS num_distinct
@@ -41,11 +45,13 @@ FROM (
     GROUP BY pos
 )"#;
 
+// py: generators/duckdb.py::DuckDBGenerator.ARRAYS_ZIP_TEMPLATE
 pub(super) const ARRAYS_ZIP_TEMPLATE: &str = r#"CASE WHEN :null_check THEN NULL
 WHEN :all_empty_check THEN [:empty_struct]
 ELSE LIST_TRANSFORM(RANGE(0, :max_len), __i -> :transform_struct)
 END"#;
 
+// py: generators/duckdb.py::DuckDBGenerator.UUID_V5_TEMPLATE
 pub(super) const UUID_V5_TEMPLATE: &str = r#"(SELECT
     LOWER(
         SUBSTR(h, 1, 8) || '-' ||
@@ -58,6 +64,7 @@ FROM (
     SELECT SUBSTR(SHA1(UNHEX(REPLACE(:namespace, '-', '')) || ENCODE(:name, 'utf8')), 1, 32) AS h
 ))"#;
 
+// py: generators/duckdb.py::DuckDBGenerator.STRTOK_TEMPLATE
 pub(super) const STRTOK_TEMPLATE: &str = r#"CASE
     WHEN :delimiter = '' AND :string = '' THEN NULL
     WHEN :delimiter = '' AND :part_index = 1 THEN :string
@@ -67,6 +74,7 @@ pub(super) const STRTOK_TEMPLATE: &str = r#"CASE
     ELSE :base_func
 END"#;
 
+// py: generators/duckdb.py::DuckDBGenerator.STRTOK_TO_ARRAY_TEMPLATE
 pub(super) const STRTOK_TO_ARRAY_TEMPLATE: &str = r#"CASE WHEN :delimiter IS NULL THEN NULL
 ELSE LIST_FILTER(
     REGEXP_SPLIT_TO_ARRAY(:string, CASE WHEN :delimiter = '' THEN '.^' ELSE CONCAT('[', :escaped, ']') END),

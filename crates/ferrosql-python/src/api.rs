@@ -267,6 +267,7 @@ fn _parse<'py>(
     wrap_roots(py, ast, &roots)
 }
 
+// py: __init__.py::parse
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, dialect=None, **opts))]
 fn parse<'py>(
@@ -289,6 +290,7 @@ fn either<'a, 'py>(
     }
 }
 
+// py: __init__.py::parse_one
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, dialect=None, into=None, **opts))]
 pub fn parse_one<'py>(
@@ -325,6 +327,7 @@ pub fn transpile_settings(
     Ok((resolve(read)?, write, parser))
 }
 
+// py: __init__.py::transpile
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, write=None, identity=true, error_level=None, **opts))]
 fn transpile(

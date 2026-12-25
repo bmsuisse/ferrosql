@@ -19,6 +19,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
+// py: generators/risingwave.py::RisingWaveGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::FileFormatProperty => |g, id| Ok(format!("FORMAT {}", g.sql_key(id, "this")?)),
@@ -27,6 +28,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
+// py: generators/risingwave.py::RisingWaveGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.this(id).as_dtype() == Some(DType::MAP)
         && let [Value::Node(key), Value::Node(value)] = *g.ast.expressions(id)

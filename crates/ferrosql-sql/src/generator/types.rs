@@ -4,6 +4,7 @@ use crate::errors::SqlglotError;
 use crate::generators::tsql::base_sql;
 
 impl Generator {
+    // py: generator.py::Generator.datatype_sql
     pub fn datatype_sql(&mut self, id: NodeId) -> Sql {
         self.reach("datatype_sql");
         let is_nested = self.flag(id, "nested");
@@ -98,6 +99,7 @@ impl Generator {
         Ok(sql)
     }
 
+    // py: generator.py::Generator.datatype_param_bound_limiter
     fn limit_type_params(&mut self, id: NodeId, dtype: DType) -> Result<(), SqlglotError> {
         let settings = self.flags.type_param_settings.iter();
         let Some(&(_, settings)) = settings.clone().find(|(from, _)| *from == dtype) else {
@@ -153,6 +155,7 @@ impl Generator {
         Ok(())
     }
 
+    // py: generator.py::Generator.datatypeparam_sql
     pub fn datatypeparam_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
         let specifier = self.sql_key(id, "expression")?;
@@ -164,6 +167,7 @@ impl Generator {
         )
     }
 
+    // py: generator.py::Generator.pseudotype_sql
     pub fn name_sql(&mut self, id: NodeId) -> Sql {
         Ok(self.ast.name(id).to_owned())
     }
@@ -172,6 +176,7 @@ impl Generator {
         self.columndef_sql_sep(id, " ")
     }
 
+    // py: generator.py::Generator.columndef_sql
     pub(crate) fn columndef_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("columndef_sql");
         let column = self.sql_key(id, "this")?;

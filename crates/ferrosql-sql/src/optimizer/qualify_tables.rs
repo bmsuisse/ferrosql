@@ -42,6 +42,7 @@ struct Aliases<'d, F> {
 
 impl<F: FnMut() -> String> Aliases<'_, F> {
     /// Gives `expression` an alias unless it has one. Returns the new name.
+    // py: optimizer/qualify_tables.py::qualify_tables._set_alias
     fn set(
         &mut self,
         ast: &mut Ast,
@@ -135,6 +136,7 @@ fn name_settings(ast: &mut Ast, expression: NodeId) {
     }
 }
 
+// py: expressions/builders.py::parse_identifier
 /// Parses `name` as an identifier, in `ast`.
 fn parse_identifier(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<NodeId> {
     let options = ParserOptions {
@@ -172,6 +174,7 @@ fn normalized_name(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<String> 
 /// assert_eq!(sql, "SELECT 1 FROM db.tbl AS tbl");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/qualify_tables.py::qualify_tables
 pub fn qualify_tables(
     ast: &mut Ast,
     expression: NodeId,
@@ -266,6 +269,7 @@ pub fn qualify_tables(
 
         for derived in scopes.collected(ast, scope).derived_tables.clone() {
             if let Some(name) = aliases.set(ast, derived, None, false, &[])? {
+                // py: optimizer/scope.py::Scope.rename_source
                 scopes[scope].rename_source("", &name);
             }
             if let Some(pivot) = last_pivot(ast, derived) {
@@ -487,6 +491,8 @@ fn set_udtf_columns(ast: &mut Ast, udtf: NodeId, dialect: &Dialect) -> Res<()> {
     Ok(())
 }
 
+// py: dialects/dialect.py::Dialect.generate_values_aliases
+// py: dialects/clickhouse.py::ClickHouse.generate_values_aliases
 fn generate_values_aliases(ast: &mut Ast, values: NodeId, dialect: &Dialect) -> Vec<NodeId> {
     let first = ast.expressions(values).first().and_then(Value::as_node);
     let row: Vec<NodeId> = first.map_or(Vec::new(), |row| {
@@ -517,6 +523,7 @@ fn generate_values_aliases(ast: &mut Ast, values: NodeId, dialect: &Dialect) -> 
         .collect()
 }
 
+// py: optimizer/qualify_tables.py::_udtf_source
 fn udtf_source(ast: &Ast, expression: NodeId) -> NodeId {
     ast[expression]
         .parent
@@ -526,6 +533,7 @@ fn udtf_source(ast: &Ast, expression: NodeId) -> NodeId {
 
 /// Turns e.g. `((a JOIN b) JOIN c) AS j` into a `SELECT *` with the joins of every unaliased
 /// wrapper.
+// py: optimizer/qualify_tables.py::_expand_join_construct
 fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
     let Some(mut source) = ast.child(derived, "this") else {
         return Ok(false);

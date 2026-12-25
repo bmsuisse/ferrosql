@@ -36,6 +36,7 @@ impl Default for Options {
 
 /// Merging copies an inner projection into every outer reference to it, so the number of copied
 /// nodes is capped per statement, relative to its size.
+// py: optimizer/merge_subqueries.py::CopyBudget
 struct CopyBudget {
     expression: NodeId,
     options: Options,
@@ -43,6 +44,7 @@ struct CopyBudget {
 }
 
 impl CopyBudget {
+    // py: optimizer/merge_subqueries.py::CopyBudget.consume
     fn consume(
         &mut self,
         ast: &mut Ast,
@@ -124,6 +126,7 @@ impl Tree {
 /// assert_eq!(sql, "SELECT x.a FROM x CROSS JOIN y");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/merge_subqueries.py::merge_subqueries
 pub fn merge_subqueries(ast: &mut Ast, expression: NodeId, options: Options) -> Res<NodeId> {
     let mut tree = Tree::new(ast, expression)?;
     let mut budget = CopyBudget {
@@ -139,6 +142,7 @@ pub fn merge_subqueries(ast: &mut Ast, expression: NodeId, options: Options) -> 
     Ok(expression)
 }
 
+// py: optimizer/merge_subqueries.py::merge_ctes
 fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bool> {
     // All places where a CTE is selected from, keyed by its scope in the order first seen
     let mut selections: Vec<(ScopeId, Vec<(ScopeId, NodeId)>)> = Vec::new();
@@ -185,6 +189,7 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
     Ok(merged)
 }
 
+// py: optimizer/merge_subqueries.py::merge_derived_tables
 fn merge_derived_tables(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<()> {
     for outer in tree.order.clone() {
         for subquery in tree.scopes.collected(ast, outer).derived_tables.clone() {
@@ -238,6 +243,7 @@ fn key_error(key: &str) -> SqlglotError {
     SqlglotError::Value(format!("'{key}'"))
 }
 
+// py: optimizer/merge_subqueries.py::_is_numeric_literal
 fn is_numeric_literal(ast: &Ast, mut expression: NodeId) -> bool {
     while ast.is_any(expression, &[Kind::Paren, Kind::Neg])
         && let Some(this) = ast.child(expression, "this")
@@ -272,6 +278,7 @@ struct Outer<'a> {
 }
 
 /// Whether the inner select can be merged into the outer query.
+// py: optimizer/merge_subqueries.py::_mergeable
 fn mergeable(
     ast: &mut Ast,
     tree: &mut Tree,
@@ -498,6 +505,7 @@ fn mergeable(
 }
 
 /// GROUP BY ALL infers its keys from the SELECT list, but engines drop column free items.
+// py: optimizer/merge_subqueries.py::_constant_projection_empties_group_by_all
 fn constant_projection_empties_group_by_all(
     ast: &mut Ast,
     outer: &Outer<'_>,
@@ -522,6 +530,7 @@ fn constant_projection_empties_group_by_all(
 }
 
 /// A window function's result depends on the full row set it sees.
+// py: optimizer/merge_subqueries.py::_window_projection_blocks_merge
 fn window_projection_blocks_merge(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -552,6 +561,7 @@ fn window_projection_blocks_merge(
 
 /// A numeric literal projection referenced in GROUP BY can't be inlined, unless each reference
 /// is a top level item which can become the ordinal of the outer projection.
+// py: optimizer/merge_subqueries.py::_literal_group_unmergeable
 fn literal_group_unmergeable(
     ast: &mut Ast,
     outer: &Outer<'_>,
@@ -591,6 +601,7 @@ fn literal_group_unmergeable(
 }
 
 /// All columns from the inner select in the ON clause must be from its first FROM table.
+// py: optimizer/merge_subqueries.py::_outer_select_joins_on_inner_select_join
 fn joins_on_inner_join(
     ast: &mut Ast,
     scopes: &Scopes,
@@ -628,12 +639,14 @@ fn joins_on_inner_join(
     Ok(false)
 }
 
+// py: optimizer/merge_subqueries.py::_is_recursive
 fn is_recursive(ast: &Ast, outer: &Outer<'_>, inner: NodeId) -> bool {
     let cte = ast[inner].parent;
     ast.ancestors(outer.select).any(|node| Some(node) == cte)
 }
 
 /// A numeric literal under a bare ORDER BY key would become positional.
+// py: optimizer/merge_subqueries.py::_literal_in_order_by
 fn literal_in_order_by(ast: &Ast, outer: &Outer<'_>, number_literal: &HashSet<String>) -> bool {
     let Some(order) = ast.child(outer.select, "order") else {
         return false;
@@ -647,6 +660,7 @@ fn literal_in_order_by(ast: &Ast, outer: &Outer<'_>, number_literal: &HashSet<St
 }
 
 /// Whether the projection is NULL when all inner sources are NULL, conservatively.
+// py: optimizer/merge_subqueries.py::_is_null_propagating
 fn is_null_propagating(ast: &Ast, expression: NodeId, inner_sources: &[String]) -> bool {
     // Binary classes which are opaque to the check
     let exceptions = [
@@ -687,6 +701,7 @@ fn is_null_propagating(ast: &Ast, expression: NodeId, inner_sources: &[String]) 
     false
 }
 
+// py: optimizer/merge_subqueries.py::_outer_join_blocks_merge
 fn outer_join_blocks_merge(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -742,6 +757,7 @@ fn outer_join_blocks_merge(
     }))
 }
 
+// py: optimizer/merge_subqueries.py::_nested_source_names
 fn nested_source_names(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -770,6 +786,7 @@ fn nested_source_names(
 }
 
 /// Renames any sources in the inner query that conflict with names in the outer query.
+// py: optimizer/merge_subqueries.py::_rename_inner_sources
 fn rename_inner_sources(
     ast: &mut Ast,
     tree: &mut Tree,
@@ -893,6 +910,7 @@ fn rename_tables(ast: &mut Ast, hint: NodeId, old: &str, new: &str) -> Res<()> {
     Ok(())
 }
 
+// py: optimizer/merge_subqueries.py::_merge_from
 fn merge_from(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -921,6 +939,7 @@ fn merge_from(
     Ok(())
 }
 
+// py: optimizer/merge_subqueries.py::_merge_joins
 fn merge_joins(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -958,6 +977,7 @@ fn merge_joins(
 }
 
 /// Replaces the outer columns of `alias` with the inner projections.
+// py: optimizer/merge_subqueries.py::_merge_expressions
 fn merge_expressions(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -1037,6 +1057,7 @@ fn merge_expressions(
     Ok(())
 }
 
+// py: optimizer/merge_subqueries.py::_must_wrap
 fn must_wrap(ast: &Ast, expression: NodeId, column: NodeId) -> bool {
     let Some(parent) = ast[column].parent else {
         return false;
@@ -1058,6 +1079,7 @@ fn must_wrap(ast: &Ast, expression: NodeId, column: NodeId) -> bool {
     !ast.is_any(expression, &[Kind::Column, Kind::Func, Kind::Paren])
 }
 
+// py: optimizer/merge_subqueries.py::_merge_where
 fn merge_where(ast: &mut Ast, select: NodeId, inner: NodeId, from_or_join: NodeId) -> Res<()> {
     let Some(condition) = ast
         .child(inner, "where")
@@ -1094,6 +1116,7 @@ fn merge_where(ast: &mut Ast, select: NodeId, inner: NodeId, from_or_join: NodeI
     Ok(())
 }
 
+// py: optimizer/merge_subqueries.py::_merge_order
 fn merge_order(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2]) -> Res<()> {
     let Some(order) = ast.child(scopes[inner].expression, "order") else {
         return Ok(());
@@ -1114,6 +1137,7 @@ fn merge_order(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2])
     Ok(())
 }
 
+// py: optimizer/merge_subqueries.py::_merge_hints
 fn merge_hints(ast: &mut Ast, select: NodeId, inner: NodeId) {
     let Some(inner_hint) = ast.child(inner, "hint") else {
         return;
@@ -1129,6 +1153,7 @@ fn merge_hints(ast: &mut Ast, select: NodeId, inner: NodeId) {
 }
 
 /// Removes the CTE of `query` from the tree.
+// py: optimizer/merge_subqueries.py::_pop_cte
 fn pop_cte(ast: &mut Ast, query: NodeId) {
     if let Some(cte) = ast[query].parent
         && let Some(with) = ast[cte].parent

@@ -20,6 +20,8 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.primary.parse_column = parse_column;
 }
 
+// py: parsers/exasol.py::ExasolParser.FUNCTION_PARSERS
+// py: parsers/exasol.py::ExasolParser.CONSTRAINT_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::FunctionParser, Key::Str("GROUP_CONCAT")) => |p| p.parse_group_concat(),
@@ -38,6 +40,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/exasol.py::ExasolParser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::RLIKE => Some(|p, this| {
@@ -69,6 +72,8 @@ fn sha2(p: &mut Parser, args: &[NodeId], length: &str) -> NodeId {
     p.ast.create(Kind::SHA2, pairs)
 }
 
+// py: parsers/exasol.py::_build_zeroifnull
+// py: parsers/exasol.py::_build_nullifzero
 fn zero_or_null(p: &mut Parser, args: &[NodeId], zero_if_null: bool) -> NodeId {
     let other = args.first().map(|&this| p.ast.copy(this));
     let zero = p.ast.number("0");
@@ -87,6 +92,7 @@ fn zero_or_null(p: &mut Parser, args: &[NodeId], zero_if_null: bool) -> NodeId {
     p.ast.create(Kind::If, pairs)
 }
 
+// py: parsers/exasol.py::ExasolParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ADD_DAYS" => |p, a| Ok(delta(p, &a, Kind::DateAdd, "DAY")),
@@ -167,6 +173,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/exasol.py::ExasolParser._parse_statement
 fn parse_statement(p: &mut Parser) -> Res {
     // https://docs.exasol.com/db/latest/sql/open_schema.htm
     if p.match_text_seq(&["OPEN", "SCHEMA"]) {
@@ -176,6 +183,7 @@ fn parse_statement(p: &mut Parser) -> Res {
     p.parse_statement_base()
 }
 
+// py: parsers/exasol.py::ExasolParser._parse_column
 fn parse_column(p: &mut Parser) -> Res {
     let column = p.parse_column_base()?;
     if let Some(node) = column
@@ -190,6 +198,7 @@ fn parse_column(p: &mut Parser) -> Res {
     Ok(column)
 }
 
+// py: parsers/exasol.py::ExasolParser._parse_json_extract
 fn parse_json_extract(p: &mut Parser) -> Res {
     let args = p.parse_expressions()?;
     p.match_r_paren(None)?;

@@ -73,6 +73,7 @@ impl Parser<'_> {
         Value::Node(self.ast.create(kind, args))
     }
 
+    // py: jsonpath.py::parse._parse_literal
     fn literal(&mut self) -> Result<Value, JsonPathError> {
         if self.matches(TokenType::STRING) || self.matches(TokenType::IDENTIFIER) {
             return Ok(self.prev().text.as_str().into());
@@ -119,6 +120,7 @@ impl Parser<'_> {
         py_int(&number).ok_or_else(|| self.error(&format!("Invalid integer index: {number}")))
     }
 
+    // py: jsonpath.py::parse._parse_slice
     #[recursive::recursive]
     fn slice_(&mut self) -> Result<Value, JsonPathError> {
         let start = self.literal()?;
@@ -136,6 +138,7 @@ impl Parser<'_> {
         Ok(self.node(Kind::JSONPathSlice, args))
     }
 
+    // py: jsonpath.py::parse._parse_bracket
     #[recursive::recursive]
     fn bracket(&mut self) -> Result<NodeId, JsonPathError> {
         let literal = self.slice_()?;
@@ -174,6 +177,7 @@ impl Parser<'_> {
     }
 
     /// Consumes a run of var tokens and returns its source text, spaces included.
+    // py: jsonpath.py::parse._parse_var_text
     fn var_text(&mut self) -> String {
         let prev_index = self.i.checked_sub(2);
         while self.match_var() {}
@@ -204,6 +208,7 @@ fn slice(text: &str, start: usize, end: usize) -> String {
     text.chars().take(end).skip(start).collect()
 }
 
+// py: jsonpath.py::parse
 /// Parses a JSON path string into a `JSONPath` tree.
 pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> {
     // Building the settings costs far more than tokenizing a path, so only the cache does it

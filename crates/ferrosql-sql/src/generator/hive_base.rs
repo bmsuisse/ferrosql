@@ -16,6 +16,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
 }
 
 impl Generator {
+    // py: generator.py::Generator.optimize_sql
     pub fn optimize_sql(&mut self, id: NodeId) -> Sql {
         self.reach("optimize_sql");
         if !self.flags.supports_optimize {
@@ -32,6 +33,7 @@ impl Generator {
         Ok(format!("OPTIMIZE {this}{full}{filter}{zorder}"))
     }
 
+    // py: generator.py::Generator.multitableinserts_sql
     pub fn multitableinserts_sql(&mut self, id: NodeId) -> Sql {
         self.reach("multitableinserts_sql");
         let kind = self.sql_key(id, "kind")?;
@@ -56,6 +58,7 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 
+    // py: generator.py::Generator.querytransform_sql
     pub fn querytransform_sql(&mut self, id: NodeId) -> Sql {
         self.reach("querytransform_sql");
         let expressions = self.ast.expressions(id).to_vec();
@@ -88,6 +91,7 @@ impl Generator {
         }
     }
 
+    // py: generator.py::Generator.arrayinsert_sql
     pub fn arrayinsert_sql(&mut self, id: NodeId, index_offset: i64) -> Sql {
         self.reach("arrayinsert_sql");
         let this = self.ast.child(id, "this");
@@ -126,6 +130,7 @@ impl Generator {
         self.func("ARRAY_INSERT", &[this.into(), position.into(), expression])
     }
 
+    // py: generator.py::Generator.unixseconds_sql
     pub fn unixseconds_sql(&mut self, id: NodeId) -> Sql {
         self.reach("unixseconds_sql");
         if self.flags.supports_unix_seconds {

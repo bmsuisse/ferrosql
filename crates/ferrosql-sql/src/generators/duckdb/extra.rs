@@ -82,6 +82,7 @@ fn wrapped(g: &mut Generator, id: NodeId, sql: &str) -> Sql {
     Ok(format!("({})", g.sql(node)?))
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.pad_sql
 fn pad(g: &mut Generator, id: NodeId) -> Sql {
     let mut value = required(&mut g.ast, id, "this")?;
     let pattern = g.ast.child(id, "fill_pattern");
@@ -174,6 +175,7 @@ fn pad(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ARRAY_EXTRACT", &[mapped.into(), one.into()])
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.posexplode_sql
 fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let parent = g.ast[id].parent;
@@ -225,6 +227,7 @@ fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
     Ok(sql)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.aliases_sql
 fn aliases(g: &mut Generator, id: NodeId) -> Sql {
     match g.ast.child(id, "this") {
         Some(this) if g.ast.is(this, Kind::Posexplode) => posexplode(g, this),
@@ -232,6 +235,7 @@ fn aliases(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.unicodestring_sql
 fn unicode_string(g: &mut Generator, id: NodeId) -> Sql {
     let escape = g
         .ast
@@ -243,6 +247,7 @@ fn unicode_string(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(text)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.mapinsert_sql
 fn map_insert(g: &mut Generator, id: NodeId) -> Sql {
     let map = required(&mut g.ast, id, "this")?;
     let key = arg(&g.ast, id, "key");
@@ -260,6 +265,7 @@ fn map_insert(g: &mut Generator, id: NodeId) -> Sql {
     sql_of(g, "MAP_CONCAT(:map, :entry)", &[("map", map), ("entry", entry)])
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.similarto_sql
 fn similar_to(g: &mut Generator, id: NodeId) -> Sql {
     let pattern = required(&mut g.ast, id, "expression")?;
     let pattern = g.ast.unnest(pattern);
@@ -281,6 +287,7 @@ fn similar_to(g: &mut Generator, id: NodeId) -> Sql {
     g.binary(id, "SIMILAR TO")
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.regexpinstr_sql
 fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
     let original = required(&mut g.ast, id, "this")?;
     let expression = required(&mut g.ast, id, "expression")?;
@@ -376,6 +383,7 @@ fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.arrayszip_sql
 fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
     let args = nodes(&g.ast, id, "expressions");
     if args.is_empty() {
@@ -442,6 +450,7 @@ fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
     sql_of(g, ARRAYS_ZIP_TEMPLATE, &holes)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.strtoktoarray_sql
 fn strtok_to_array(g: &mut Generator, id: NodeId) -> Sql {
     let text = required(&mut g.ast, id, "this")?;
     let delimiter = match g.ast.child(id, "expression") {
@@ -467,6 +476,7 @@ fn strtok_to_array(g: &mut Generator, id: NodeId) -> Sql {
     sql_of(g, STRTOK_TO_ARRAY_TEMPLATE, &holes)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.strtok_sql
 fn strtok(g: &mut Generator, id: NodeId) -> Sql {
     let text = required(&mut g.ast, id, "this")?;
     let (Some(delimiter), Some(part)) = (
@@ -519,6 +529,7 @@ fn strtok(g: &mut Generator, id: NodeId) -> Sql {
     sql_of(g, STRTOK_TEMPLATE, &holes)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.onconflict_sql
 fn on_conflict(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast[id].arg_key.as_deref() == Some("on_conflict") {
         g.unsupported("DuckDB does not support ON CONFLICT on table or column constraints")?;
@@ -527,6 +538,7 @@ fn on_conflict(g: &mut Generator, id: NodeId) -> Sql {
     g.onconflict_sql(id)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.tablefromrows_sql
 fn table_from_rows(g: &mut Generator, id: NodeId) -> Sql {
     let Some(this) = g
         .ast
@@ -544,6 +556,7 @@ fn table_from_rows(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(table)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.minhash_sql
 fn minhash(g: &mut Generator, id: NodeId) -> Sql {
     let k = required(&mut g.ast, id, "this")?;
     let exprs = nodes(&g.ast, id, "expressions");

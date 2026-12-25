@@ -88,6 +88,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
+// py: generators/tsql.py::TSQLGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::AnyValue => helpers::any_value_to_max_sql,
@@ -180,6 +181,7 @@ fn rename(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     helpers::rename_func(g, id, name)
 }
 
+// py: generators/tsql.py::_format_sql
 fn format_call(g: &mut Generator, id: NodeId) -> Sql {
     let Some(fmt) = g.ast.child(id, "format") else {
         return Err(SqlglotError::Value("'format'".to_owned()));
@@ -210,6 +212,7 @@ fn hashbytes(g: &mut Generator, id: NodeId, algorithm: &str) -> Sql {
     g.func("HASHBYTES", &[name.into(), this])
 }
 
+// py: generators/tsql.py::_sha2_sql
 fn sha2(g: &mut Generator, id: NodeId) -> Sql {
     let length = match g.ast.child(id, "length") {
         Some(length) => base_sql(g, length)?,
@@ -218,6 +221,7 @@ fn sha2(g: &mut Generator, id: NodeId) -> Sql {
     hashbytes(g, id, &format!("SHA2_{length}"))
 }
 
+// py: generators/tsql.py::_string_agg_sql
 fn string_agg(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.ast.child(id, "this");
     if let Some(distinct) = transforms::find_in_scope(&g.ast, id, Kind::Distinct) {
@@ -251,6 +255,7 @@ fn string_agg(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("STRING_AGG({args}){order}"))
 }
 
+// py: generators/tsql.py::qualify_derived_table_outputs
 fn qualify_derived_table_outputs(
     ast: &mut crate::ast::Ast,
     expression: NodeId,
@@ -296,6 +301,7 @@ fn qualify_derived_table_outputs(
     Ok(expression)
 }
 
+// py: generators/tsql.py::_json_extract_sql
 fn json_extract(g: &mut Generator, id: NodeId) -> Sql {
     let [this, path] = ["this", "expression"].map(|key| g.ast.get(id, key).clone());
     if g.ast.is(id, Kind::JSONExtractScalar) && g.flag(id, "scalar_only") {
@@ -309,6 +315,7 @@ fn json_extract(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ISNULL", &[json_query.into(), json_value.into()])
 }
 
+// py: generators/tsql.py::_timestrtotime_sql
 fn timestrtotime(g: &mut Generator, id: NodeId) -> Sql {
     let sql = helpers::timestrtotime_sql(g, id, false)?;
     if !g.flag(id, "zone") {
@@ -321,6 +328,7 @@ fn timestrtotime(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/tsql.py::TSQLGenerator.datetrunc_sql
 fn datetrunc(g: &mut Generator, id: NodeId) -> Sql {
     g.warn_unsupported_arg(id, "zone")?;
     g.warn_unsupported_arg(id, "century_from_zero")?;
@@ -367,6 +375,7 @@ fn select_star_from(g: &mut Generator, query: NodeId) -> Result<NodeId, SqlglotE
     Ok(select)
 }
 
+// py: generators/tsql.py::TSQLGenerator.select_sql
 fn select(g: &mut Generator, id: NodeId) -> Sql {
     prepare_limit_offset(g, id)?;
     // `SELECT ... FETCH FIRST 1 ROWS ONLY UNION ALL SELECT ...`
@@ -384,6 +393,7 @@ fn select(g: &mut Generator, id: NodeId) -> Sql {
     g.select_sql(id)
 }
 
+// py: generators/tsql.py::TSQLGenerator.set_operations
 fn set_operations(g: &mut Generator, id: NodeId) -> Sql {
     const SET_OP_MODIFIERS: [&str; 5] = ["limit", "offset", "order", "for_", "options"];
     let limit = g.ast.child(id, "limit");
@@ -427,6 +437,7 @@ fn set_operations(g: &mut Generator, id: NodeId) -> Sql {
         || (order.is_none() && (offset.is_some() || is(g, limit, Kind::Fetch)))
     {
         let select = select_star_from(g, id)?;
+        // py: generator.py::Generator._move_ctes_to_top_level
         let select = if g.ast[select].parent.is_none()
             && g.flags
                 .expressions_without_nested_ctes
@@ -453,6 +464,7 @@ fn set_operations(g: &mut Generator, id: NodeId) -> Sql {
     g.set_operations_base(id)
 }
 
+// py: generators/tsql.py::TSQLGenerator._prepare_limit_offset
 fn prepare_limit_offset(g: &mut Generator, id: NodeId) -> Result<(), SqlglotError> {
     let limit = g.ast.child(id, "limit");
     let mut offset = g.ast.child(id, "offset");
@@ -487,11 +499,13 @@ fn prepare_limit_offset(g: &mut Generator, id: NodeId) -> Result<(), SqlglotErro
     Ok(())
 }
 
+// py: generators/tsql.py::TSQLGenerator._native_dayofweek_sql
 fn native_dayofweek(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.get(id, "this").clone();
     g.func("DATEPART", &["WEEKDAY".into(), this])
 }
 
+// py: generators/tsql.py::TSQLGenerator.convert_sql
 fn convert(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.flag(id, "safe") {
         true => "TRY_CONVERT",
@@ -501,6 +515,7 @@ fn convert(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &args)
 }
 
+// py: generators/tsql.py::TSQLGenerator.queryoption_sql
 fn queryoption(g: &mut Generator, id: NodeId) -> Sql {
     const OPTIONS_THAT_REQUIRE_EQUAL: [&str; 3] =
         ["MAX_GRANT_PERCENT", "MIN_GRANT_PERCENT", "LABEL"];
@@ -516,6 +531,7 @@ fn queryoption(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{option} {equal}{value}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.lateral_op
 fn lateral_op(g: &mut Generator, id: NodeId) -> Sql {
     Ok(match g.ast.get(id, "cross_apply") {
         Value::Bool(true) => "CROSS APPLY".to_owned(),
@@ -556,6 +572,7 @@ fn subtract_from(g: &Generator, total: usize, id: NodeId) -> Result<String, Sqlg
         .ok_or_else(|| not_ported("generators/tsql.py::TSQLGenerator.splitpart_sql"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.splitpart_sql
 fn splitpart(g: &mut Generator, id: NodeId) -> Sql {
     let [this, delimiter, part_index] =
         ["this", "delimiter", "part_index"].map(|key| g.ast.child(id, key));
@@ -582,6 +599,7 @@ fn splitpart(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
+// py: generators/tsql.py::TSQLGenerator.extract_sql
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
     let source = g.ast.child(id, "expression");
     if g.flag(id, "uses_session_timezone")
@@ -663,6 +681,7 @@ fn drop_arg(g: &mut Generator, id: NodeId, key: &str, message: &str) -> Result<(
     Ok(())
 }
 
+// py: generators/tsql.py::TSQLGenerator.timefromparts_sql
 fn timefromparts(g: &mut Generator, id: NodeId) -> Sql {
     drop_arg(
         g,
@@ -675,6 +694,7 @@ fn timefromparts(g: &mut Generator, id: NodeId) -> Sql {
     rename(g, id, "TIMEFROMPARTS")
 }
 
+// py: generators/tsql.py::TSQLGenerator.timestampfromparts_sql
 fn timestampfromparts(g: &mut Generator, id: NodeId) -> Sql {
     drop_arg(
         g,
@@ -692,6 +712,7 @@ fn timestampfromparts(g: &mut Generator, id: NodeId) -> Sql {
     rename(g, id, "DATETIMEFROMPARTS")
 }
 
+// py: generators/tsql.py::TSQLGenerator.setitem_sql
 fn setitem(g: &mut Generator, id: NodeId) -> Sql {
     // T-SQL does not use '=' in SET, except when the left side is a variable
     if let Some(this) = g.ast.child(id, "this")
@@ -705,6 +726,7 @@ fn setitem(g: &mut Generator, id: NodeId) -> Sql {
     g.setitem_sql(id)
 }
 
+// py: generators/tsql.py::TSQLGenerator.boolean_sql
 fn boolean(g: &mut Generator, id: NodeId) -> Sql {
     let bit_parent = g.ast[id].parent.is_some_and(|parent| {
         matches!(
@@ -726,6 +748,7 @@ fn boolean(g: &mut Generator, id: NodeId) -> Sql {
     Ok(sql.to_owned())
 }
 
+// py: generators/tsql.py::TSQLGenerator.is_sql
 fn is(g: &mut Generator, id: NodeId) -> Sql {
     let negate = g.flag(id, "negate");
     let boolean = g
@@ -741,6 +764,7 @@ fn is(g: &mut Generator, id: NodeId) -> Sql {
     g.binary(id, op)
 }
 
+// py: generators/tsql.py::TSQLGenerator.createable_sql
 fn createable(g: &mut Generator, id: NodeId, _: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql {
     let sql = g.sql_key(id, "this")?;
     let start = g.dialect.identifier_start;
@@ -767,6 +791,7 @@ fn column_equals(g: &mut Generator, name: &str, value: &str) -> Result<NodeId, S
     Ok(g.ast.create(Kind::EQ, args))
 }
 
+// py: generators/tsql.py::TSQLGenerator.create_sql
 fn create(g: &mut Generator, id: NodeId) -> Sql {
     let kind = g.ast.text(id, "kind").to_uppercase();
     let exists = g.flag(id, "exists");
@@ -896,6 +921,7 @@ fn create(g: &mut Generator, id: NodeId) -> Sql {
     g.prepend_ctes(id, sql)
 }
 
+// py: generators/tsql.py::TSQLGenerator.into_sql
 fn into(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["unlogged", "expressions"])?;
     if g.flag(id, "temporary")
@@ -910,6 +936,7 @@ fn into(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{keyword} {}", g.sql_key(id, "this")?))
 }
 
+// py: generators/tsql.py::TSQLGenerator.count_sql
 fn count(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.flag(id, "big_int") {
         true => "COUNT_BIG",
@@ -918,6 +945,7 @@ fn count(g: &mut Generator, id: NodeId) -> Sql {
     rename(g, id, name)
 }
 
+// py: generators/tsql.py::TSQLGenerator.countif_sql
 fn countif(g: &mut Generator, id: NodeId) -> Sql {
     // T-SQL has no COUNT_IF, so count the rows where the predicate holds
     let this = g.ast.get(id, "this").clone();
@@ -928,6 +956,7 @@ fn countif(g: &mut Generator, id: NodeId) -> Sql {
     g.func("COUNT", &[node.into()])
 }
 
+// py: generators/tsql.py::TSQLGenerator.datediff_sql
 fn datediff(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.flag(id, "big_int") {
         true => "DATEDIFF_BIG",
@@ -936,6 +965,7 @@ fn datediff(g: &mut Generator, id: NodeId) -> Sql {
     helpers::date_delta_sql(g, id, name, false)
 }
 
+// py: generators/tsql.py::TSQLGenerator.version_sql
 fn version(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.ast.name(id) {
         "TIMESTAMP" => "SYSTEM_TIME".to_owned(),
@@ -959,6 +989,7 @@ fn version(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("FOR {name} {kind}{sql}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.returnsproperty_sql
 fn returnsproperty(g: &mut Generator, id: NodeId) -> Sql {
     let table = match g.ast.child(id, "table") {
         Some(table) => format!("{} ", base_sql(g, table)?),
@@ -967,6 +998,7 @@ fn returnsproperty(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("RETURNS {table}{}", g.sql_key(id, "this")?))
 }
 
+// py: generators/tsql.py::TSQLGenerator.returning_sql
 fn returning(g: &mut Generator, id: NodeId) -> Sql {
     let mut into = g.sql_key(id, "into")?;
     if !into.is_empty() {
@@ -978,12 +1010,14 @@ fn returning(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{keyword} {expressions}{into}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.transaction_sql
 fn transaction(g: &mut Generator, id: NodeId) -> Sql {
     let this = prefixed(g, id, "this", " ")?;
     let mark = prefixed(g, id, "mark", " WITH MARK ")?;
     Ok(format!("BEGIN TRANSACTION{this}{mark}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.commit_sql
 fn commit(g: &mut Generator, id: NodeId) -> Sql {
     let this = prefixed(g, id, "this", " ")?;
     let durability = match g.ast.get(id, "durability") {
@@ -996,11 +1030,13 @@ fn commit(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("COMMIT TRANSACTION{this}{durability}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.rollback_sql
 fn rollback(g: &mut Generator, id: NodeId) -> Sql {
     let this = prefixed(g, id, "this", " ")?;
     Ok(format!("ROLLBACK TRANSACTION{this}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.identifier_sql
 fn identifier(g: &mut Generator, id: NodeId) -> Sql {
     let sql = g.identifier_sql(id)?;
     let prefix = if g.flag(id, "global_") {
@@ -1019,6 +1055,7 @@ fn identifier(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{prefix}{sql}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.constraint_sql
 fn constraint(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let options = Expressions {
@@ -1030,6 +1067,7 @@ fn constraint(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("CONSTRAINT {this} {expressions}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator._uncast_text
 fn uncast_text(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let this = g.ast.child(id, "this");
     let this_sql = match this {
@@ -1046,11 +1084,13 @@ fn uncast_text(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.func(name, &[this_sql.into(), expression])
 }
 
+// py: generators/tsql.py::TSQLGenerator.partition_sql
 fn partition(g: &mut Generator, id: NodeId) -> Sql {
     let items = g.expressions(id, Expressions::flat("expressions"))?;
     Ok(format!("WITH (PARTITIONS({items}))"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.alter_sql
 fn alter(g: &mut Generator, id: NodeId) -> Sql {
     if let [action] = g.nodes(id, "actions")[..]
         && g.ast.is(action, Kind::AlterRename)
@@ -1067,6 +1107,7 @@ fn alter(g: &mut Generator, id: NodeId) -> Sql {
     g.alter_sql(id)
 }
 
+// py: generators/tsql.py::TSQLGenerator.drop_sql
 fn drop_statement(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.text(id, "kind") == "VIEW" {
         for table in g.nodes(id, "tables") {
@@ -1076,6 +1117,7 @@ fn drop_statement(g: &mut Generator, id: NodeId) -> Sql {
     g.drop_sql(id)
 }
 
+// py: generators/tsql.py::TSQLGenerator.options_modifier
 fn options_modifier(g: &mut Generator, id: NodeId) -> Sql {
     let options = g.expressions(id, Expressions::key("options"))?;
     Ok(match options.is_empty() {
@@ -1084,6 +1126,7 @@ fn options_modifier(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/tsql.py::TSQLGenerator.dpipe_sql
 fn dpipe(g: &mut Generator, id: NodeId) -> Sql {
     let parts: Vec<NodeId> = g.ast.flatten(id, true).collect();
     let Some((&first, rest)) = parts.split_first() else {
@@ -1098,6 +1141,7 @@ fn dpipe(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(sum)
 }
 
+// py: generators/tsql.py::TSQLGenerator.isascii_sql
 fn isascii(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     Ok(format!(
@@ -1105,6 +1149,7 @@ fn isascii(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
+// py: generators/tsql.py::TSQLGenerator.columndef_sql
 fn columndef(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.columndef_sql(id)?;
     let default = prefixed(g, id, "default", " = ")?;
@@ -1112,6 +1157,7 @@ fn columndef(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{this}{default}{output}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.coalesce_sql
 fn coalesce(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.flag(id, "is_null") {
         true => "ISNULL",
@@ -1120,6 +1166,7 @@ fn coalesce(g: &mut Generator, id: NodeId) -> Sql {
     rename(g, id, name)
 }
 
+// py: generators/tsql.py::TSQLGenerator.storedprocedure_sql
 fn storedprocedure(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut expressions = g.expressions(id, Expressions::default())?;
@@ -1135,6 +1182,7 @@ fn storedprocedure(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
+// py: generators/tsql.py::TSQLGenerator.ifblock_sql
 fn ifblock(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut on_true = g.sql_key(id, "true")?;
@@ -1143,12 +1191,15 @@ fn ifblock(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("IF {this} BEGIN{on_true}{on_false}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.whileblock_sql
 fn whileblock(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let body = g.sql_key(id, "body")?;
     Ok(format!("WHILE {this} BEGIN {body}"))
 }
 
+// py: generators/tsql.py::TSQLGenerator.execute_sql
+// py: generators/tsql.py::TSQLGenerator.executesql_sql
 fn execute(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut expressions = g.expressions(id, Expressions::default())?;

@@ -40,6 +40,7 @@ impl ExistingCtes {
 /// assert_eq!(sql, "WITH y AS (SELECT * FROM x) SELECT a FROM y AS y");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/eliminate_subqueries.py::eliminate_subqueries
 #[recursive::recursive]
 pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     // It's possible to have subqueries at the root, e.g. (SELECT * FROM x) LIMIT 1
@@ -136,6 +137,7 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     Ok(expression)
 }
 
+// py: optimizer/eliminate_subqueries.py::_eliminate
 fn eliminate(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -150,6 +152,7 @@ fn eliminate(
     }
 }
 
+// py: optimizer/eliminate_subqueries.py::_eliminate_derived_table
 fn eliminate_derived_table(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -185,6 +188,7 @@ fn eliminate_derived_table(
     Ok(cte)
 }
 
+// py: optimizer/eliminate_subqueries.py::_eliminate_cte
 fn eliminate_cte(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -225,6 +229,7 @@ fn eliminate_cte(
 }
 
 /// The name of the CTE of `scope`, and the CTE itself unless it duplicates an existing one.
+// py: optimizer/eliminate_subqueries.py::_new_cte
 fn new_cte(
     ast: &mut Ast,
     scopes: &Scopes,

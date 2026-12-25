@@ -31,6 +31,7 @@ pub enum Target<'a> {
     Any(&'a [Kind], bool),
 }
 
+// py: parser.py::Parser._parse
 pub fn parse_typed(
     dialect: &Dialect,
     sql: &str,
@@ -73,6 +74,7 @@ pub fn parse_typed(
 /// assert!(ast.type_of(ast.expressions(root)[0].as_node().unwrap()).is_some());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: parser.py::Parser._parse
 pub fn infer_types(
     ast: &mut Ast,
     statements: &[Option<NodeId>],
@@ -126,6 +128,7 @@ pub fn infer_types(
     Ok(())
 }
 
+// py: parser.py::Parser._parse
 fn carry_types(
     ast: &mut Ast,
     qualified: NodeId,
@@ -175,6 +178,7 @@ fn list(ast: &Ast, id: NodeId, key: &str) -> Option<Vec<NodeId>> {
     }
 }
 
+// py: parser.py::_list_replacements
 fn list_replacements(
     siblings: &[NodeId],
     stars: &[bool],

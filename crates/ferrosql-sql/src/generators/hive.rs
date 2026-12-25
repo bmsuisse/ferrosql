@@ -41,8 +41,10 @@ pub(crate) const LAX_TO_NON_PADDED_FORMATS: [(&str, &str); 6] = [
 ];
 
 /// The pattern [`specifier`] matches, for callers that read it.
+// py: generators/hive.py::CANONICAL_TIME_FORMAT
 pub(crate) const CANONICAL_TIME_FORMAT: &str = r"%(?:[mdHIMS]strict|[-:].|.)";
 
+// py: generators/hive.py::CANONICAL_TIME_FORMAT
 fn specifier(text: &str) -> Option<usize> {
     let mut chars = text.strip_prefix('%')?.chars();
     let first = chars.next().filter(|&c| c != '\n')?;
@@ -57,6 +59,7 @@ fn specifier(text: &str) -> Option<usize> {
     Some(1 + first.len_utf8())
 }
 
+// py: generators/hive.py::_lenient_parse_format
 fn lenient_parse_format(fmt: &str) -> String {
     let (mut parts, mut formats, mut part) = (Vec::new(), Vec::new(), String::new());
     let mut rest = fmt;
@@ -96,6 +99,7 @@ fn lenient_parse_format(fmt: &str) -> String {
         .collect()
 }
 
+// py: generators/hive.py::HiveGenerator.format_time
 pub(super) fn hive_format_time(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotError> {
     // Inferred property because this method is reused by other dialects under Hive
     let is_dialect_strict = g
@@ -211,6 +215,7 @@ fn delta(unit: &str) -> (&'static str, i64) {
     }
 }
 
+// py: generators/hive.py::_add_date_sql
 pub(super) fn add_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is(id, Kind::TsOrDsAdd) && !g.flag(id, "unit") {
         return func_of(g, id, "DATE_ADD", &["this", "expression"]);
@@ -248,6 +253,7 @@ pub(super) fn add_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(func, &[this, increment])
 }
 
+// py: generators/hive.py::_date_diff_sql
 fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.text(id, "unit").to_uppercase();
     let factor = match unit.as_str() {
@@ -289,6 +295,7 @@ fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(diff_sql)
 }
 
+// py: generators/hive.py::_array_sort_sql
 fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         g.unsupported("Hive's SORT_ARRAY does not support a comparator.")?;
@@ -300,12 +307,14 @@ fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     func_of(g, id, "SORT_ARRAY", &["this"])
 }
 
+// py: generators/hive.py::_str_to_unix_sql
 fn str_to_unix_sql(g: &mut Generator, id: NodeId) -> Sql {
     let format = time_format(g, id)?;
     let this = value(g, id, "this");
     g.func("UNIX_TIMESTAMP", &[this, format.into()])
 }
 
+// py: generators/hive.py::_unix_to_time_sql
 fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = g.sql_key(id, "this")?;
     let seconds = g.ast.child(id, "scale").is_none_or(|scale| {
@@ -318,6 +327,7 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("FROM_UNIXTIME({timestamp} / POW(10, {scale}))"))
 }
 
+// py: generators/hive.py::_is_cast_time_format
 fn is_cast_time_format(g: &mut Generator, id: NodeId, format: &str) -> Result<bool, SqlglotError> {
     if [HIVE_TIME_FORMAT, HIVE_DATE_FORMAT].contains(&format) {
         return Ok(true);
@@ -341,14 +351,17 @@ fn str_to(g: &mut Generator, id: NodeId, to: &str) -> Sql {
     Ok(format!("CAST({this} AS {to})"))
 }
 
+// py: generators/hive.py::_str_to_date_sql
 fn str_to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     str_to(g, id, "DATE")
 }
 
+// py: generators/hive.py::_str_to_time_sql
 fn str_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     str_to(g, id, "TIMESTAMP")
 }
 
+// py: generators/hive.py::_to_date_sql
 fn to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(format) = hive_format_time(g, id)?.filter(|format| !format.is_empty())
         && !is_cast_time_format(g, id, &format)?
@@ -368,6 +381,7 @@ fn to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     func_of(g, id, "TO_DATE", &["this"])
 }
 
+// py: generators/hive.py::HiveGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Property => helpers::property_sql,
@@ -510,9 +524,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     })
 }
 
+// py: generators/hive.py::HiveGenerator (the `<key>_sql` methods)
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::DateAdd => dateadd_sql,
+        // py: generators/hive.py::HiveGenerator.datesub_sql
         Kind::DateSub => |g, id| {
             let sql = g.class_method_sql(Kind::DateAdd, id);
             sql.unwrap_or_else(|| dateadd_sql(g, id))
@@ -542,6 +558,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
+// py: generators/hive.py::HiveGenerator.dateadd_sql
 pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.text(id, "unit").to_uppercase();
     if !matches!(unit.as_str(), "HOUR" | "MINUTE" | "SECOND") {
@@ -588,6 +605,7 @@ pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::date_delta_to_binary_sql(g, id, binary)
 }
 
+// py: generators/hive.py::HiveGenerator.is_sql
 fn is_sql(g: &mut Generator, id: NodeId) -> Sql {
     // A star can expand in ISNULL(t.*), but t.* IS NULL is invalid.
     if let Some(this) = g.ast.child(id, "this")
@@ -603,6 +621,7 @@ fn is_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.is_sql(id)
 }
 
+// py: generators/hive.py::HiveGenerator.parameter_sql
 fn parameter_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.sql_key(id, "this")?;
     let expression = g.sql_key(id, "expression")?;
@@ -622,6 +641,7 @@ fn parameter_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/hive.py::HiveGenerator.schema_sql
 fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
     let ordered: Vec<NodeId> = g.ast.find_all(id, &[Kind::Ordered], true).collect();
     for node in ordered {
@@ -632,6 +652,7 @@ fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.schema_sql(id)
 }
 
+// py: generators/hive.py::HiveGenerator.constraint_sql
 fn constraint_sql(g: &mut Generator, id: NodeId) -> Sql {
     let properties: Vec<NodeId> = g.ast.find_all(id, &[Kind::Properties], true).collect();
     for node in properties {
@@ -653,12 +674,14 @@ fn spaced(prefix: &str, sql: String) -> String {
     }
 }
 
+// py: generators/hive.py::HiveGenerator.rowformatserdeproperty_sql
 fn rowformatserdeproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let serde_props = spaced(" ", g.sql_key(id, "serde_properties")?);
     let this = g.sql_key(id, "this")?;
     Ok(format!("ROW FORMAT SERDE {this}{serde_props}"))
 }
 
+// py: generators/hive.py::HiveGenerator.arrayagg_sql
 fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = value(g, id, "this");
     if let Some(order) = this.as_node().filter(|&node| g.ast.is(node, Kind::Order)) {
@@ -667,6 +690,7 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("COLLECT_LIST", &[this])
 }
 
+// py: generators/hive.py::HiveGenerator.trunc_sql
 fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["decimals"])?;
     let this = super::operand(g.ast.child(id, "this"))?;
@@ -674,6 +698,7 @@ fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(cast)
 }
 
+// py: generators/hive.py::HiveGenerator.datatype_sql
 pub(super) fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     let dtype = g.ast.this(id).as_dtype();
     let parameters: Vec<NodeId> = g
@@ -713,6 +738,7 @@ pub(super) fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.datatype_sql(id)
 }
 
+// py: generators/hive.py::HiveGenerator.struct_sql
 fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut values = Vec::new();
     for item in g.ast.expressions(id).to_vec() {
@@ -727,6 +753,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("STRUCT", &values)
 }
 
+// py: generators/hive.py::HiveGenerator.columndef_sql
 pub(super) fn columndef_sql(g: &mut Generator, id: NodeId) -> Sql {
     let in_struct = g.ast[id].parent.is_some_and(|parent| {
         g.ast.is(parent, Kind::DataType) && g.ast.is_type(parent, &[DType::STRUCT])
@@ -734,6 +761,7 @@ pub(super) fn columndef_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.columndef_sql_sep(id, if in_struct { ": " } else { " " })
 }
 
+// py: generators/hive.py::HiveGenerator.altercolumn_sql
 fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "exists") {
         g.unsupported("ALTER COLUMN IF EXISTS is not supported by this dialect")?;
@@ -759,11 +787,13 @@ fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("CHANGE COLUMN {this} {new_name} {dtype}{comment}"))
 }
 
+// py: generators/hive.py::HiveGenerator.renamecolumn_sql
 fn renamecolumn_sql(g: &mut Generator, _: NodeId) -> Sql {
     g.unsupported("Cannot rename columns without data type defined in Hive")?;
     Ok(String::new())
 }
 
+// py: generators/hive.py::HiveGenerator.alterset_sql
 fn alterset_sql(g: &mut Generator, id: NodeId) -> Sql {
     let exprs = spaced(" ", g.expressions(id, Expressions::flat("expressions"))?);
     let location = spaced(" LOCATION ", g.sql_key(id, "location")?);
@@ -781,12 +811,14 @@ fn alterset_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("SET{serde}{exprs}{location}{file_format}{tags}"))
 }
 
+// py: generators/hive.py::HiveGenerator.serdeproperties_sql
 fn serdeproperties_sql(g: &mut Generator, id: NodeId) -> Sql {
     let prefix = if g.flag(id, "with_") { "WITH " } else { "" };
     let exprs = g.expressions(id, Expressions::flat("expressions"))?;
     Ok(format!("{prefix}SERDEPROPERTIES ({exprs})"))
 }
 
+// py: generators/hive.py::HiveGenerator.exists_sql
 fn exists_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         return g.function_fallback_sql(id);
@@ -794,6 +826,7 @@ fn exists_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.exists_sql(id)
 }
 
+// py: generators/hive.py::HiveGenerator.timetostr_sql
 fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = value(g, id, "this");
     if let Some(inner) = this
@@ -806,11 +839,13 @@ fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_FORMAT", &[this, format.into()])
 }
 
+// py: generators/hive.py::HiveGenerator.usingproperty_sql
 fn usingproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let kind = g.ast.text(id, "kind").to_owned();
     Ok(format!("USING {kind} {}", g.sql_key(id, "this")?))
 }
 
+// py: generators/hive.py::HiveGenerator.fileformatproperty_sql
 pub(super) fn fileformatproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let formats = g
         .ast
@@ -823,6 +858,7 @@ pub(super) fn fileformatproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("STORED AS {this}"))
 }
 
+// py: generators/hive.py::HiveGenerator.ignorenulls_sql
 fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
     const IGNORE_NULLS_FUNCS: [Kind; 4] =
         [Kind::First, Kind::Last, Kind::FirstValue, Kind::LastValue];
@@ -845,6 +881,7 @@ fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &[argument, ignore.into()])
 }
 
+// py: generators/hive.py::HiveGenerator.version_sql
 fn version_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(g.version_sql(id)?.replacen("FOR ", "", 1))
 }

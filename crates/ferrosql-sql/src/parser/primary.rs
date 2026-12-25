@@ -51,6 +51,7 @@ impl Keywords for &[&str] {
 }
 
 impl Parser {
+    // py: parser.py::Parser._parse_csv
     pub fn parse_csv(&mut self, parse: impl FnMut(&mut Self) -> Res) -> Res<Vec<NodeId>> {
         self.parse_csv_by(TokenType::COMMA, parse)
     }
@@ -70,6 +71,7 @@ impl Parser {
         Ok(items)
     }
 
+    // py: parser.py::Parser._parse_wrapped
     pub fn parse_wrapped<T>(
         &mut self,
         optional: bool,
@@ -86,6 +88,7 @@ impl Parser {
         Ok(result)
     }
 
+    // py: parser.py::Parser._parse_wrapped_csv
     pub fn parse_wrapped_csv(
         &mut self,
         optional: bool,
@@ -94,11 +97,13 @@ impl Parser {
         self.parse_wrapped(optional, |parser| parser.parse_csv(parse))
     }
 
+    // py: parser.py::Parser._parse_wrapped_id_vars
     pub fn parse_wrapped_id_vars_base(&mut self, optional: bool) -> Res<Vec<NodeId>> {
         self.reach("_parse_wrapped_id_vars");
         self.parse_wrapped_csv(optional, |parser| parser.parse_id_var_default())
     }
 
+    // py: parser.py::Parser._match_l_paren
     pub fn match_l_paren(&mut self, expression: Option<NodeId>) -> Res<()> {
         if !self.match_expr(TokenType::L_PAREN, expression) {
             self.raise_error("Expecting (")?;
@@ -106,6 +111,7 @@ impl Parser {
         Ok(())
     }
 
+    // py: parser.py::Parser._match_r_paren
     pub fn match_r_paren(&mut self, expression: Option<NodeId>) -> Res<()> {
         if !self.match_expr(TokenType::R_PAREN, expression) {
             self.raise_error("Expecting )")?;
@@ -113,6 +119,7 @@ impl Parser {
         Ok(())
     }
 
+    // py: parser.py::Parser._is_table_query
     pub fn is_table_query(&self) -> bool {
         self.flags.supports_table_query
             && self.curr_type() == TokenType::TABLE
@@ -120,6 +127,7 @@ impl Parser {
                 || self.next_type() == TokenType::ONLY)
     }
 
+    // py: parser.py::Parser._is_values_identifier
     pub fn is_values_identifier(&self) -> bool {
         self.flags.values_followed_by_paren
             && self.curr_type() == TokenType::VALUES
@@ -129,6 +137,7 @@ impl Parser {
                 .contains(self.next_type())
     }
 
+    // py: parser.py::Parser._advance_any
     pub fn advance_any(&mut self, ignore_reserved: bool) -> bool {
         let matched = self.has_curr()
             && (ignore_reserved || !self.flags.reserved_tokens.contains(self.curr_type()));
@@ -138,6 +147,7 @@ impl Parser {
         matched
     }
 
+    // py: parser.py::Parser._parse_var_from_options
     pub fn parse_var_from_options<K: Keywords>(
         &mut self,
         options: &[(&str, &[K])],
@@ -209,6 +219,7 @@ impl Parser {
             .is_some()
     }
 
+    // py: parser.py::Parser._parse_primary
     pub fn parse_primary_base(&mut self) -> Res {
         self.reach("_parse_primary");
         let token_type = self.curr_type();
@@ -253,6 +264,7 @@ impl Parser {
         self.parse_paren()
     }
 
+    // py: parser.py::Parser._parse_paren
     pub fn parse_paren_base(&mut self) -> Res {
         if !self.match_(TokenType::L_PAREN) {
             return Ok(None);
@@ -299,6 +311,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_field
     pub fn parse_field_base(
         &mut self,
         any_token: bool,
@@ -343,6 +356,7 @@ impl Parser {
         Ok(field)
     }
 
+    // py: parser.py::Parser._build_json_extract
     fn build_json_extract(&mut self, this: Res, path: &mut Vec<NodeId>) -> Res {
         self.reach("_build_json_extract");
         let this = this?;
@@ -381,6 +395,7 @@ impl Parser {
         )))
     }
 
+    // py: parser.py::Parser._parse_colon_as_variant_extract
     pub fn parse_colon_as_variant_extract(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_colon_as_variant_extract");
         let mut this = this;
@@ -458,6 +473,7 @@ impl Parser {
         self.build_json_extract(Ok(this), &mut path)
     }
 
+    // py: parser.py::Parser._parse_column
     pub fn parse_column_base(&mut self) -> Res {
         self.reach("_parse_column");
         let mut column = self.parse_column_parts_fast()?;
@@ -483,6 +499,7 @@ impl Parser {
         Ok(column)
     }
 
+    // py: parser.py::Parser._parse_column_parts_fast
     fn parse_column_parts_fast(&mut self) -> Res {
         let index = self.index;
         let flags = self.flags;
@@ -567,6 +584,7 @@ impl Parser {
         Ok(Some(column))
     }
 
+    // py: parser.py::Parser._parse_column_reference
     pub fn parse_column_reference(&mut self) -> Res {
         let mut this = self.parse_field(false, None, false)?;
         if this.is_none() && self.is_values_identifier() {
@@ -588,6 +606,7 @@ impl Parser {
             .is_some()
     }
 
+    // py: parser.py::Parser._parse_column_ops
     pub fn parse_column_ops_base(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_column_ops");
         let mut this = this;
@@ -723,6 +742,7 @@ impl Parser {
         self.parse_id_var(true, None)
     }
 
+    // py: parser.py::Parser._parse_id_var
     pub fn parse_id_var_base(&mut self, any_token: bool, tokens: Option<TokenSet>) -> Res {
         self.reach("_parse_id_var");
         let mut expression = self.parse_identifier()?;
@@ -736,6 +756,7 @@ impl Parser {
         Ok(expression)
     }
 
+    // py: parser.py::Parser._identifier_expression
     pub fn identifier_expression(&mut self, quoted: Option<bool>) -> Res<NodeId> {
         let token = self.prev().clone();
         let id = self.ast.create(
@@ -748,6 +769,7 @@ impl Parser {
         self.finish_at(id, &token, Vec::new())
     }
 
+    // py: parser.py::Parser._parse_identifier
     pub fn parse_identifier(&mut self) -> Res {
         if self.match_(TokenType::IDENTIFIER) {
             return self.identifier_expression(Some(true)).map(Some);
@@ -755,6 +777,7 @@ impl Parser {
         self.parse_placeholder()
     }
 
+    // py: parser.py::Parser._parse_var
     pub fn parse_var_base(
         &mut self,
         any_token: bool,
@@ -777,6 +800,7 @@ impl Parser {
         self.parse_placeholder()
     }
 
+    // py: parser.py::Parser._parse_string
     pub fn parse_string_base(&mut self) -> Res {
         self.reach("_parse_string");
         let token_type = self.curr_type();
@@ -791,6 +815,7 @@ impl Parser {
         self.parse_placeholder()
     }
 
+    // py: parser.py::Parser._parse_number
     pub fn parse_number(&mut self) -> Res {
         let token_type = self.curr_type();
         if self
@@ -804,6 +829,7 @@ impl Parser {
         self.parse_placeholder()
     }
 
+    // py: parser.py::Parser._parse_string_as_identifier
     pub fn parse_string_as_identifier(&mut self) -> Option<NodeId> {
         if !self.match_(TokenType::STRING) {
             return None;
@@ -814,6 +840,7 @@ impl Parser {
         Some(output)
     }
 
+    // py: parser.py::Parser._parse_var_or_string
     pub fn parse_var_or_string(&mut self, upper: bool) -> Res {
         match self.parse_string()? {
             Some(string) => Ok(Some(string)),
@@ -821,6 +848,7 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._parse_primary_or_var
     pub fn parse_primary_or_var(&mut self) -> Res {
         match self.parse_primary()? {
             Some(primary) => Ok(Some(primary)),
@@ -832,6 +860,7 @@ impl Parser {
         self.parse_token_entry(Table::Primary, token_type)
     }
 
+    // py: parser.py::Parser._parse_null
     pub fn parse_null(&mut self) -> Res {
         if self.match_any(&[TokenType::NULL, TokenType::UNKNOWN]) {
             return self.matched_primary(TokenType::NULL);
@@ -839,6 +868,7 @@ impl Parser {
         self.parse_placeholder()
     }
 
+    // py: parser.py::Parser._parse_star
     pub fn parse_star(&mut self) -> Res {
         if self.match_(TokenType::STAR) {
             return self.matched_primary(TokenType::STAR);
@@ -846,6 +876,7 @@ impl Parser {
         self.parse_placeholder()
     }
 
+    // py: parser.py::Parser._parse_star_ops
     pub fn parse_star_ops_base(&mut self) -> Res {
         let star_token = self.prev().clone();
 
@@ -885,6 +916,7 @@ impl Parser {
         Ok(Some(star))
     }
 
+    // py: parser.py::Parser._parse_star_op
     fn parse_star_op(&mut self, keywords: &[&str]) -> Res<Option<Vec<NodeId>>> {
         if !self.match_texts(keywords) {
             return Ok(None);
@@ -899,6 +931,7 @@ impl Parser {
         Ok(expression.map(|expression| vec![expression]))
     }
 
+    // py: parser.py::Parser._parse_placeholder
     pub fn parse_placeholder_base(&mut self) -> Res {
         let token_type = self.curr_type();
         let entry = self
@@ -914,6 +947,7 @@ impl Parser {
         Ok(None)
     }
 
+    // py: parser.py::Parser._parse_parameter
     pub fn parse_parameter_base(&mut self) -> Res {
         self.reach("_parse_parameter");
         let mut this = self.parse_identifier()?;
@@ -924,6 +958,7 @@ impl Parser {
             .map(Some)
     }
 
+    // py: parser.py::Parser._parse_bracket
     pub fn parse_bracket_base(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_bracket");
         let flags = self.flags;
@@ -996,6 +1031,7 @@ impl Parser {
         self.nested(|parser| parser.parse_bracket(Some(result)))
     }
 
+    // py: parser.py::build_array_constructor
     pub fn build_array_constructor(
         &mut self,
         kind: Kind,
@@ -1014,6 +1050,7 @@ impl Parser {
         array
     }
 
+    // py: parser.py::Parser._parse_bracket_key_value
     pub fn parse_bracket_key_value_base(&mut self, _is_map: bool, _is_subscript: bool) -> Res {
         self.reach("_parse_bracket_key_value");
         let this = self.parse_disjunction()?;
@@ -1021,6 +1058,7 @@ impl Parser {
         self.parse_slice(this)
     }
 
+    // py: parser.py::Parser._parse_slice
     pub fn parse_slice(&mut self, this: Option<NodeId>) -> Res {
         if !self.match_(TokenType::COLON) {
             return Ok(this);
@@ -1047,6 +1085,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_odbc_datetime_literal
     fn parse_odbc_datetime_literal(&mut self) -> Res {
         self.match_(TokenType::VAR);
         let name = self.prev().text.to_lowercase();
@@ -1068,17 +1107,20 @@ impl Parser {
         Ok(Some(expression))
     }
 
+    // py: parser.py::Parser._parse_dcolon
     pub fn parse_dcolon_base(&mut self) -> Res {
         self.reach("_parse_dcolon");
         self.parse_types(false, false, true, false)
     }
 
+    // py: parser.py::Parser._parse_field_def
     pub fn parse_field_def_base(&mut self) -> Res {
         self.reach("_parse_field_def");
         let field = self.parse_field(true, None, false)?;
         self.parse_column_def(field, true)
     }
 
+    // py: parser.py::Parser._parse_hex_string
     pub fn parse_hex_string_base(&mut self, token: &Token) -> Res<NodeId> {
         self.reach("_parse_hex_string");
         let is_integer = self.dialect.hex_string_is_integer_type.then_some(true);
@@ -1092,12 +1134,14 @@ impl Parser {
         self.finish_at(node, token, Vec::new())
     }
 
+    // py: parser.py::Parser._parse_function_parameter
     pub fn parse_function_parameter_base(&mut self) -> Res {
         self.reach("_parse_function_parameter");
         let id = self.parse_id_var_default()?;
         self.parse_column_def(id, false)
     }
 
+    // py: parser.py::Parser._parse_schema
     pub fn parse_schema(&mut self, this: Option<NodeId>) -> Res {
         let index = self.index;
         if !self.match_(TokenType::L_PAREN) {
@@ -1120,6 +1164,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_column_def
     pub fn parse_column_def_base(&mut self, this: Option<NodeId>, computed_column: bool) -> Res {
         self.reach("_parse_column_def");
         // Column defs are identifiers, not columns.
@@ -1229,6 +1274,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_column_constraint
     pub fn parse_column_constraint_base(&mut self) -> Res {
         self.reach("_parse_column_constraint");
         let flags = self.flags;
@@ -1290,6 +1336,7 @@ impl Parser {
             .contains(self.curr_type())
     }
 
+    // py: parser.py::Parser._parse_select_or_expression
     pub fn parse_select_or_expression(&mut self, alias: bool) -> Res {
         if self.is_table_query() {
             return self.parse_select(SelectArgs::default());

@@ -14,6 +14,7 @@ hooks! { types;
 }
 
 impl Parser {
+    // py: parser.py::Parser._parse_vector_expressions
     pub fn parse_vector_expressions_base(
         &mut self,
         mut expressions: Vec<NodeId>,
@@ -26,6 +27,7 @@ impl Parser {
         Ok(expressions)
     }
 
+    // py: parser.py::Parser._parse_type_size
     pub fn parse_type_size(&mut self) -> Res {
         let Some(mut this) = self.parse_type(true, false)? else {
             return Ok(None);
@@ -46,6 +48,7 @@ impl Parser {
         self.ast.create(Kind::DataType, args)
     }
 
+    // py: parser.py::Parser._parse_types
     pub fn parse_types_base(
         &mut self,
         check_func: bool,
@@ -421,6 +424,7 @@ impl Parser {
         Ok(Some(this))
     }
 
+    // py: parser.py::Parser._parse_json_type_arg
     fn parse_json_type_arg(&mut self) -> Res {
         if self.match_text_seq(&["SKIP"]) {
             let regexp = self.match_(TokenType::RLIKE);
@@ -466,6 +470,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_struct_types
     pub fn parse_struct_types_base(&mut self, type_required: bool) -> Res {
         self.reach("_parse_struct_types");
         let index = self.index;
@@ -500,6 +505,7 @@ impl Parser {
 
 /// User-defined and string-typed data types.
 impl Parser {
+    // py: parser.py::Parser._parse_user_defined_type
     pub fn parse_user_defined_type_base(&mut self, identifier: NodeId) -> Res<NodeId> {
         self.reach("_parse_user_defined_type");
         let mut name = self.ast.name(identifier).to_owned();
@@ -513,6 +519,7 @@ impl Parser {
         self.data_type_from_str(&name, true)
     }
 
+    // py: expressions/datatypes.py::DataType.from_str
     pub(crate) fn data_type_from_str(&mut self, dtype: &str, udt: bool) -> Res<NodeId> {
         if dtype.to_uppercase() == "UNKNOWN" {
             return Ok(self.ast.data_type(DType::UNKNOWN));
@@ -522,6 +529,7 @@ impl Parser {
             ..Default::default()
         };
         let (ast, statements) = self.dialect.parse_into(Kind::DataType, dtype, options)?;
+        // py: `parse_one` rejects any empty statement and wraps several in a `Block`
         // An empty statement is an error; several are wrapped in a Block.
         let found: Vec<NodeId> = statements.iter().copied().flatten().collect();
         if found.is_empty() || found.len() < statements.len() {

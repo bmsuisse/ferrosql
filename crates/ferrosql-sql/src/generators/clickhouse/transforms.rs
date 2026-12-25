@@ -6,6 +6,7 @@ use crate::errors::SqlglotError;
 use crate::generator::{Expressions, Generator, Sql, SqlFn};
 use crate::optimizer::py_values::Temporal;
 
+// py: generators/clickhouse.py::ClickHouseGenerator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ApproxQuantile => |g, id| {
@@ -130,6 +131,7 @@ fn hex_digest(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     lower_hex(g, digest.into())
 }
 
+// py: generators/clickhouse.py::_array_sort_sql
 fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         g.unsupported("ClickHouse's arraySort does not support a comparator.")?;
@@ -150,6 +152,7 @@ fn bigint(g: &mut Generator, id: NodeId) -> Result<Value, SqlglotError> {
     Ok(helpers::cast(&mut g.ast, id, DType::BIGINT)?.into())
 }
 
+// py: generators/clickhouse.py::_unix_to_time_sql
 fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = helpers::required(&g.ast, id, "this")?;
     let Some(scale) = g.ast.child(id, "scale") else {
@@ -181,6 +184,7 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("fromUnixTimestamp", &[value])
 }
 
+// py: generators/clickhouse.py::_quantile_sql
 fn quantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     let quantile = helpers::required(&g.ast, id, "quantile")?;
     let approx = g.ast.is(id, Kind::ApproxQuantile);
@@ -196,6 +200,7 @@ fn quantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(function + &args)
 }
 
+// py: generators/clickhouse.py::_datetime_delta_sql
 fn datetime_delta_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     if !g.flag(id, "unit") {
         return g.rename_func_sql(name, id);
@@ -217,6 +222,7 @@ fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("formatDateTime", &[this, format.into(), zone])
 }
 
+// py: generators/clickhouse.py::_timestrtotime_sql
 fn timestrtotime_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut ts = helpers::required(&g.ast, id, "this")?;
     let zone = g.ast.child(id, "zone");
@@ -271,6 +277,7 @@ fn isoformat(value: Temporal) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}{fraction}")
 }
 
+// py: generators/clickhouse.py::_lower_func
 fn lower_func(sql: &str) -> String {
     match sql.split_once('(') {
         Some((name, rest)) => format!("{}({rest}", name.to_lowercase()),
@@ -278,6 +285,7 @@ fn lower_func(sql: &str) -> String {
     }
 }
 
+// py: generators/clickhouse.py::_map_sql
 fn map_sql(g: &mut Generator, id: NodeId) -> Sql {
     let in_settings = g.ast[id]
         .parent
@@ -303,6 +311,7 @@ fn map_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{{{}}}", args.join(", ")))
 }
 
+// py: generators/clickhouse.py::_json_cast_sql
 fn json_cast_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let to = helpers::required(&g.ast, id, "to")?;

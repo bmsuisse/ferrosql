@@ -1595,6 +1595,7 @@ fn _reorder_joins<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
     rule(expression, reorder_joins)
 }
 
+// py: optimizer/optimize_joins.py::_is_reorderable
 #[pyfunction]
 fn _is_reorderable(joins: Vec<Object<'_>>) -> PyResult<bool> {
     for join in &joins {
@@ -1606,6 +1607,7 @@ fn _is_reorderable(joins: Vec<Object<'_>>) -> PyResult<bool> {
     Ok(true)
 }
 
+// py: optimizer/simplify.py::Simplifier.simplify_startswith
 #[pyfunction]
 #[pyo3(signature = (expression, dialect=None, annotate_new_expressions=true))]
 fn _simplify_startswith<'py>(

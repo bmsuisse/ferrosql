@@ -522,6 +522,7 @@ fn table_name(
     }
 }
 
+// py: expressions/builders.py::column_table_names
 /// Return all table names referenced through columns in an expression.
 ///
 /// Example:
@@ -548,6 +549,7 @@ fn column_table_names<'py>(
     PySet::new(expression.py(), names)
 }
 
+// py: expressions/builders.py::normalize_table_name
 /// Returns a case normalized table name without quotes.
 ///
 /// Args:
@@ -574,6 +576,7 @@ fn normalize_table_name(
     found.map_err(expr_error)
 }
 
+// py: expressions/query.py::Pivot.output_columns
 #[pyfunction]
 fn _output_columns<'py>(
     pivot: &Bound<'py, Node>,

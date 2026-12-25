@@ -23,6 +23,8 @@ enum Rows {
 pub(crate) type Scope = Rc<[(Option<String>, Reader)]>;
 
 impl Reader {
+    // py: executor/table.py::RowReader.__getitem__
+    // py: executor/table.py::RangeReader.__getitem__
     fn get(&self, column: &Value) -> Result<Value, PyError> {
         // A range reader is lazy: over no rows the column is never looked up
         if let Rows::Range(start, end) = self.rows
@@ -53,6 +55,7 @@ impl Reader {
 ///
 /// With a row set, column references are single values; with a range set they are lists,
 /// which the aggregate functions take.
+// py: executor/context.py::Context
 pub(crate) struct Context {
     /// By name, in order; `None` is the unnamed table of computed operands.
     pub(crate) tables: Vec<(Option<String>, Table)>,
@@ -62,6 +65,7 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    // py: executor/context.py::Context.__init__
     pub(crate) fn new(tables: Vec<(Option<String>, Table)>, outer: Option<Scope>) -> Self {
         let cursors = vec![Row::from([]); tables.len()];
         Self {
@@ -86,6 +90,7 @@ impl Context {
     }
 
     /// The first table, after checking that all have its columns and length.
+    // py: executor/context.py::Context.table
     pub(crate) fn first(&self) -> Result<Table, PyError> {
         let Some((_, first)) = self.tables.first() else {
             return Err(error(PyErrorKind::Index, "list index out of range"));
@@ -103,6 +108,7 @@ impl Context {
         Ok(first.clone())
     }
 
+    // py: executor/context.py::Context.columns
     pub(crate) fn columns(&self) -> Result<Vec<String>, PyError> {
         match self.tables.is_empty() {
             true => Ok(Vec::new()),
@@ -110,6 +116,7 @@ impl Context {
         }
     }
 
+    // py: executor/context.py::Context.add_columns
     pub(crate) fn add_columns(&mut self, columns: &[String]) {
         for (_, table) in &mut self.tables {
             table.add_columns(columns);
@@ -123,6 +130,7 @@ impl Context {
             .ok_or_else(|| error(PyErrorKind::Index, "list index out of range"))
     }
 
+    // py: executor/context.py::Context.set_row
     pub(crate) fn set_row(&mut self, row: &Row) {
         self.cursors
             .iter_mut()
@@ -130,6 +138,7 @@ impl Context {
         self.range = None;
     }
 
+    // py: executor/context.py::Context.set_index
     pub(crate) fn set_index(&mut self, index: usize) -> Result<(), PyError> {
         for i in 0..self.tables.len() {
             self.cursors[i] = self.row_of(i, index)?;
@@ -138,6 +147,7 @@ impl Context {
         Ok(())
     }
 
+    // py: executor/context.py::Context.table_iter
     /// Moves one table to `index`, updating every name that refers to it.
     pub(crate) fn set_table_index(&mut self, table: usize, index: usize) -> Result<(), PyError> {
         let row = self.row_of(table, index)?;
@@ -159,10 +169,12 @@ impl Context {
             .unwrap_or_else(|| Row::from([]))
     }
 
+    // py: executor/context.py::Context.set_range
     pub(crate) fn set_range(&mut self, start: usize, end: usize) {
         self.range = Some((start, end));
     }
 
+    // py: executor/context.py::Context.__contains__
     pub(crate) fn contains(&self, table: &str) -> bool {
         self.tables
             .iter()
@@ -212,6 +224,7 @@ impl Context {
             .get(column)
     }
 
+    // py: executor/context.py::Context.eval_tuple
     pub(crate) fn eval_tuple(
         &self,
         executor: &mut PythonExecutor<'_>,
@@ -220,6 +233,7 @@ impl Context {
         codes.iter().map(|code| self.eval(executor, code)).collect()
     }
 
+    // py: executor/context.py::Context.eval
     #[recursive::recursive]
     pub(crate) fn eval(
         &self,
@@ -271,6 +285,8 @@ impl Context {
                     None => env::call(name, &values)?,
                 }
             }
+            // py: executor/env.py::sql_and
+            // py: executor/env.py::sql_or
             Code::Logic { or, left, right } => {
                 let left = eval!(left);
                 if !left.is_none() && left.truthy() == *or {
@@ -355,6 +371,7 @@ impl Context {
                 let [start, end, step] = values;
                 env::slice(&this, start, end, step)?
             }
+            // py: executor/env.py::ENV (ARRAYANY)
             Code::ArrayAny(array, params, body) => {
                 let array = eval!(array);
                 if array.is_none() {

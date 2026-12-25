@@ -68,6 +68,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.STRING_TYPE_MAPPING
 const STRING_TYPES: [DType; 11] = [
     DType::BLOB,
     DType::CHAR,
@@ -82,6 +83,7 @@ const STRING_TYPES: [DType; 11] = [
     DType::VARCHAR,
 ];
 
+// py: generators/clickhouse.py::ClickHouseGenerator.NON_NULLABLE_TYPES
 const NON_NULLABLE_TYPES: [DType; 9] = [
     DType::ARRAY,
     DType::MAP,
@@ -94,6 +96,7 @@ const NON_NULLABLE_TYPES: [DType; 9] = [
     DType::MULTIPOLYGON,
 ];
 
+// py: generators/clickhouse.py::ClickHouseGenerator.ON_CLUSTER_TARGETS
 const ON_CLUSTER_TARGETS: [&str; 8] = [
     "SCHEMA",
     "DATABASE",
@@ -118,12 +121,14 @@ fn is_type(g: &mut Generator, id: NodeId, types: &[DType]) -> Result<bool, Sqlgl
     Ok(g.ast.data_type_is_type(id, &types, true)?)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.dayofweek_sql
 fn dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mode = if g.flag(id, "zero_based") { "2" } else { "3" };
     let args = [value(g, id, "this"), mode.into()];
     g.func("toDayOfWeek", &args)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.arrayremove_sql
 fn arrayremove_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::remove_from_array_using_filter(
         g,
@@ -138,6 +143,7 @@ fn arrayremove_sql(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.dot_sql
 fn dot_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(depth) = g.ast.get(id, "subcolumn_depth").as_int()
         && depth != 0
@@ -158,6 +164,7 @@ fn dot_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.dot_sql(id)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.contains_sql
 fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["json_scope"])?;
     // ClickHouse has no CONTAINS; keep the parentheses only where the parent needs them
@@ -170,6 +177,7 @@ fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(simplified)
 }
 
+// py: optimizer/simplify.py::simplify_parens
 fn simplify_parens(g: &Generator, paren: NodeId, this: NodeId) -> NodeId {
     let Some(parent) = g.ast[paren].parent else {
         return this;
@@ -188,6 +196,7 @@ fn simplify_parens(g: &Generator, paren: NodeId, this: NodeId) -> NodeId {
     if keep { paren } else { this }
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.groupconcat_sql
 fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = value(g, id, "this");
     let separator = value(g, id, "separator");
@@ -215,6 +224,7 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.select_sql
 fn select_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(limit) = g.ast.child(id, "limit")
         && g.ast.is(limit, Kind::Fetch)
@@ -230,6 +240,7 @@ fn select_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.select_sql(id)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.offset_sql
 fn offset_sql(g: &mut Generator, id: NodeId) -> Sql {
     let offset = g.offset_sql(id)?;
 
@@ -246,6 +257,7 @@ fn offset_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.strtodate_sql
 fn strtodate_sql(g: &mut Generator, id: NodeId) -> Sql {
     let strtodate_sql = g.function_fallback_sql(id)?;
     let in_cast = g.ast[id]
@@ -260,6 +272,7 @@ fn strtodate_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(strtodate_sql)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.cast_sql
 fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let this = required(g, id, "this")?;
 
@@ -282,6 +295,7 @@ fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     g.cast_sql_base(id, safe_prefix)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.trycast_sql
 fn trycast_sql(g: &mut Generator, id: NodeId) -> Sql {
     let dtype = required(g, id, "to")?;
     if !is_type(g, dtype, &NON_NULLABLE_TYPES)? {
@@ -291,6 +305,7 @@ fn trycast_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.cast_sql_base(id, None)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator._jsonpathsubscript_sql
 fn jsonpathsubscript_sql(g: &mut Generator, this: Value) -> Sql {
     let part = g.json_path_value(&this)?;
     Ok(match part.trim().replace('_', "").parse::<i128>() {
@@ -299,10 +314,12 @@ fn jsonpathsubscript_sql(g: &mut Generator, this: Value) -> Sql {
     })
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.likeproperty_sql
 fn likeproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("AS {}", g.sql_key(id, "this")?))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator._any_to_has
 fn any_to_has(g: &mut Generator, id: NodeId, default: SqlFn, prefix: &str) -> Sql {
     // `expression.this` and `.expression` may be missing: `error_level` IGNORE builds such nodes
     let (left, right) = (g.ast.child(id, "this"), g.ast.child(id, "expression"));
@@ -322,14 +339,17 @@ fn any_to_has(g: &mut Generator, id: NodeId, default: SqlFn, prefix: &str) -> Sq
     Ok(prefix.to_owned() + &g.func("has", &[array.into(), this.into()])?)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.eq_sql
 fn eq_sql(g: &mut Generator, id: NodeId) -> Sql {
     any_to_has(g, id, |g, id| g.binary(id, "="), "")
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.neq_sql
 fn neq_sql(g: &mut Generator, id: NodeId) -> Sql {
     any_to_has(g, id, |g, id| g.binary(id, "<>"), "NOT ")
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.regexpcount_sql
 fn regexpcount_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = value(g, id, "this");
     let mut pattern = value(g, id, "expression");
@@ -364,6 +384,7 @@ fn regexpcount_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("countMatches", &[this, pattern])
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.regexpilike_sql
 fn regexpilike_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Manually add a flag to make the search case-insensitive
     let args = ["'(?i)'".into(), value(g, id, "expression")];
@@ -372,6 +393,7 @@ fn regexpilike_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("match", &args)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.datatype_sql
 fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     // String is the standard ClickHouse type, every other variant is just an alias.
     // Additionally, any supplied length parameter will be ignored.
@@ -407,6 +429,7 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.cte_sql
 fn cte_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "scalar") {
         let this = g.sql_key(id, "this")?;
@@ -416,6 +439,7 @@ fn cte_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.cte_sql(id)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.after_limit_modifiers
 fn after_limit_modifiers(g: &mut Generator, id: NodeId) -> Result<Vec<String>, SqlglotError> {
     let mut modifiers = (crate::generator::GeneratorHooks::BASE.query.after_limit_modifiers)(g, id)?;
     let mut settings = String::new();
@@ -432,15 +456,18 @@ fn after_limit_modifiers(g: &mut Generator, id: NodeId) -> Result<Vec<String>, S
     Ok(modifiers)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.placeholder_sql
 fn placeholder_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.ast.name(id).to_owned();
     Ok(format!("{{{name}: {}}}", g.sql_key(id, "kind")?))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.oncluster_sql
 fn oncluster_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("ON CLUSTER {}", g.sql_key(id, "this")?))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator._refresh_interval_sql
 #[recursive::recursive]
 fn refresh_interval_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is(id, Kind::Add) {
@@ -459,6 +486,7 @@ fn refresh_part(g: &mut Generator, id: NodeId, prefix: &str, key: &str) -> Sql {
     }
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.autorefreshproperty_sql
 fn autorefreshproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let cadence = g.sql_key(id, "cadence")?;
     let schedule = match g.ast.child(id, "this") {
@@ -480,6 +508,7 @@ fn autorefreshproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.createable_sql
 fn createable_sql(g: &mut Generator, id: NodeId, located: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql {
     let kind = g.ast.text(id, "kind").to_uppercase();
     // The base method is handed `create_sql`'s locations; they are located again here
@@ -512,6 +541,7 @@ fn createable_sql(g: &mut Generator, id: NodeId, located: &mut Vec<(crate::diale
     Ok(format!("{this_name}{sep}{properties}{schema}"))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.create_sql
 fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     // The comment property comes last in CTAS statements, i.e. after the query
     let mut comment = None;
@@ -539,12 +569,14 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.prewhere_sql
 fn prewhere_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let this = g.indent(&this, 0, None, false, false);
     Ok(format!("{}{}{this}", g.seg("PREWHERE", " "), g.sep(" ")))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.indexcolumnconstraint_sql
 fn indexcolumnconstraint_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = prefixed(g, id, " ", "this")?;
     let expression = prefixed(g, id, " ", "expression")?;
@@ -553,27 +585,32 @@ fn indexcolumnconstraint_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("INDEX{this}{expression}{index_type}{granularity}"))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.partition_sql
 fn partition_sql(g: &mut Generator, id: NodeId) -> Sql {
     let expressions = g.expressions(id, Expressions::flat("expressions"))?;
     Ok(format!("PARTITION {expressions}"))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.partitionid_sql
 fn partitionid_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("ID {}", g.sql_key(id, "this")?))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.replacepartition_sql
 fn replacepartition_sql(g: &mut Generator, id: NodeId) -> Sql {
     let expression = g.sql_key(id, "expression")?;
     let source = g.sql_key(id, "source")?;
     Ok(format!("REPLACE {expression} FROM {source}"))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.projectiondef_sql
 fn projectiondef_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let expression = required(g, id, "expression")?;
     Ok(format!("PROJECTION {this} {}", g.wrap(expression)?))
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.is_sql
 fn is_sql(g: &mut Generator, id: NodeId) -> Sql {
     let is_sql = g.is_sql(id)?;
     // value IS NOT NULL -> NOT (value IS NULL)
@@ -586,6 +623,7 @@ fn is_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.in_sql
 fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
     let in_sql = g.in_sql(id)?;
     let negated = g.ast[id]
@@ -597,6 +635,7 @@ fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.not_sql
 fn not_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(this) = g.ast.child(id, "this")
         && g.ast.is(this, Kind::In)
@@ -611,6 +650,7 @@ fn not_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.not_sql(id)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.values_sql
 fn values_sql(g: &mut Generator, id: NodeId) -> Sql {
     // If the VALUES clause contains tuples of expressions, we need to treat it
     // as a table since Clickhouse will automatically alias it as such.
@@ -651,6 +691,8 @@ fn values_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.values_sql_as(id, values_as_table)
 }
 
+// py: generators/clickhouse.py::ClickHouseGenerator.timestamptrunc_sql
+// py: generators/clickhouse.py::ClickHouseGenerator.datetrunc_sql
 fn timestamptrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
     // https://clickhouse.com/docs/whats-new/changelog/2023#improvement

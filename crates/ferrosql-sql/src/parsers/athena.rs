@@ -20,6 +20,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_ddl_select = parse_ddl_select;
 }
 
+// py: parsers/athena.py::AthenaTrinoParser.STATEMENT_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::EXECUTE)) => |p| p.parse_command().map(Some),
@@ -33,6 +34,7 @@ fn parse_using(p: &mut Parser) -> Res {
     p.parse_as_command(&start).map(Some)
 }
 
+// py: parsers/athena.py::AthenaTrinoParser._parse_ddl_select
 fn parse_ddl_select(p: &mut Parser) -> Res {
     if p.match_(TokenType::USING) {
         return parse_using(p);
@@ -41,6 +43,8 @@ fn parse_ddl_select(p: &mut Parser) -> Res {
 }
 
 /// Hands the statement to Hive's parser or Trino's, by the tokenizer's marker.
+// py: parsers/athena.py::AthenaParser.parse
+// py: parsers/athena.py::AthenaParser.parse_into
 pub(crate) fn parse(
     kind: Option<Kind>,
     mut tokens: Vec<Token>,

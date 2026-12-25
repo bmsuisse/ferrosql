@@ -32,6 +32,7 @@ impl Parser {
         })
     }
 
+    // py: parser.py::Parser._parse_insert
     pub fn parse_insert_base(&mut self) -> Res {
         self.reach("_parse_insert");
         let flags = self.flags;
@@ -186,6 +187,7 @@ impl Parser {
         self.finish(insert, comments).map(Some)
     }
 
+    // py: parser.py::Parser._parse_insert_table
     pub(crate) fn parse_insert_table_base(&mut self) -> Res {
         self.reach("_parse_insert_table");
         let this = self.parse_table(TableArgs {
@@ -210,6 +212,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_multitable_inserts
     fn parse_multitable_inserts(
         &mut self,
         comments: Vec<String>,
@@ -262,6 +265,7 @@ impl Parser {
         self.finish(node, comments)
     }
 
+    // py: parser.py::Parser._parse_on_conflict
     pub fn parse_on_conflict(&mut self) -> Res {
         self.reach("_parse_on_conflict");
         let conflict = self.match_text_seq(&["ON", "CONFLICT"]);
@@ -305,6 +309,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_returning
     pub fn parse_returning(&mut self) -> Res {
         self.reach("_parse_returning");
         if !self.match_(TokenType::RETURNING) {
@@ -322,6 +327,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_delete
     pub fn parse_delete_base(&mut self, alias_tokens: Option<crate::dialects::TokenSet>) -> Res {
         self.reach("_parse_delete");
         let hint = self.parse_hint()?;
@@ -378,6 +384,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_update_assignment
     pub fn parse_update_assignment(&mut self) -> Res {
         self.reach("_parse_update_assignment");
         let this = self.parse_comparison(None)?;
@@ -393,6 +400,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_update
     pub fn parse_update_base(&mut self) -> Res {
         self.reach("_parse_update");
         let flags = self.flags;
@@ -452,6 +460,7 @@ impl Parser {
         self.finish(update, Vec::new()).map(Some)
     }
 
+    // py: parser.py::Parser._parse_merge
     pub fn parse_merge_base(&mut self) -> Res {
         self.reach("_parse_merge");
         let evolution = match self.match_text_seq(&["WITH", "SCHEMA", "EVOLUTION"]) {
@@ -495,6 +504,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_when_matched
     pub fn parse_when_matched(&mut self) -> Res<NodeId> {
         self.reach("_parse_when_matched");
         let flags = self.flags;

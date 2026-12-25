@@ -78,6 +78,7 @@ struct Using {
 /// assert_eq!(sql, "SELECT tbl.col AS col FROM tbl");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/qualify_columns.py::qualify_columns
 pub fn qualify_columns(
     ast: &mut Ast,
     expression: NodeId,
@@ -192,6 +193,7 @@ fn annotate(
 }
 
 /// Fails if any column is not qualified. `sql` is the source, to highlight the column in.
+// py: optimizer/qualify_columns.py::validate_qualify_columns
 pub fn validate_qualify_columns(
     ast: &mut Ast,
     expression: NodeId,
@@ -261,6 +263,8 @@ fn highlight(ast: &Ast, column: NodeId, sql: Option<&str>, message: &mut String)
     Ok(())
 }
 
+// py: dialects/snowflake.py::Snowflake.pseudocolumn_in_scope
+// py: dialects/oracle.py::Oracle.pseudocolumn_in_scope
 fn pseudocolumn_in_scope(c: &Context<'_>, name: &str, column: NodeId, query: NodeId) -> bool {
     let connect = c.ast.get(query, "connect").truthy();
     match c.dialect.data.name {
@@ -291,6 +295,7 @@ fn pseudocolumn(ast: &mut Ast, column: NodeId) -> NodeId {
     pseudocolumn
 }
 
+// py: optimizer/qualify_columns.py::_separate_pseudocolumns
 fn separate_pseudocolumns(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
     let pseudocolumns = c.dialect.pseudocolumns;
     if pseudocolumns.is_empty() {
@@ -314,6 +319,7 @@ fn separate_pseudocolumns(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
 }
 
 /// Drops the column aliases of `AS foo(col1, col2)`.
+// py: optimizer/qualify_columns.py::_pop_table_column_aliases
 fn pop_table_column_aliases(ast: &mut Ast, derived_tables: &[NodeId]) {
     for &derived in derived_tables {
         if ast[derived]
@@ -328,6 +334,7 @@ fn pop_table_column_aliases(ast: &mut Ast, derived_tables: &[NodeId]) {
     }
 }
 
+// py: optimizer/qualify_columns.py::_expand_using
 fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
     let mut using = Using {
         tables: Dict::default(),
@@ -566,6 +573,7 @@ fn alias(ast: &mut Ast, expression: NodeId, alias: Name, copy: bool) -> Res<Node
 }
 
 fn too_large(size: usize, max_nodes: usize) -> Res<()> {
+    // py: optimizer/qualify_columns.py::_check_max_nodes
     if size <= max_nodes {
         return Ok(());
     }
@@ -578,6 +586,7 @@ fn too_large(size: usize, max_nodes: usize) -> Res<()> {
     Err(SqlglotError::Parse(ParseError::new(&message, detail)))
 }
 
+// py: optimizer/qualify_columns.py::_expand_forward_alias_refs
 fn expand_forward_alias_refs(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -687,6 +696,8 @@ fn expand_forward_alias_refs(
     Ok(())
 }
 
+// py: dialects/dialect.py::Dialect.column_alias_precedence
+// py: dialects/duckdb.py::DuckDB.column_alias_precedence
 fn column_alias_precedence(
     c: &Context<'_>,
     clause: NodeId,
@@ -727,6 +738,7 @@ struct AliasRefs {
 
 /// `SELECT y.foo AS bar, bar * 2 AS baz FROM y` to
 /// `SELECT y.foo AS bar, y.foo * 2 AS baz FROM y`.
+// py: optimizer/qualify_columns.py::_expand_alias_refs
 fn expand_alias_refs(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -897,6 +909,7 @@ fn add_grouped(ast: &Ast, grouped: &mut HashSet<(String, String)>, grouping: Nod
     }
 }
 
+// py: optimizer/helpers.py::is_table_pseudocolumn
 pub(crate) fn is_table_pseudocolumn(ast: &Ast, column: NodeId, names: &[&str]) -> bool {
     let Some(identifier) = ast
         .child(column, "this")
@@ -1048,6 +1061,7 @@ fn replace_columns(
     Ok(())
 }
 
+// py: optimizer/qualify_columns.py::_expand_group_by
 fn expand_group_by(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
     let expression = c.scopes[scope].expression;
     let Some(group) = c.ast.child(expression, "group") else {
@@ -1065,6 +1079,7 @@ fn expand_group_by(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
 
 /// Numbers inside ROLLUP, CUBE and GROUPING SETS name projections. They are expanded only when
 /// the GROUP BY has no columns and every number names a different column projection.
+// py: optimizer/qualify_columns.py::_expand_nested_positions
 fn expand_nested_positions(c: &mut Context<'_>, scope: ScopeId, group: NodeId) -> Res<()> {
     let expression = c.scopes[scope].expression;
     let ast = &*c.ast;
@@ -1142,6 +1157,7 @@ fn expand_nested_positions(c: &mut Context<'_>, scope: ScopeId, group: NodeId) -
     Ok(())
 }
 
+// py: optimizer/qualify_columns.py::_expand_order_by_and_distinct_on
 fn expand_order_by_and_distinct_on(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -1265,6 +1281,7 @@ fn ambiguous(name: &str) -> SqlglotError {
     SqlglotError::Optimize(format!("Ambiguous column: {name}"))
 }
 
+// py: optimizer/qualify_columns.py::_same_dot_parts
 fn same_dot_parts(ast: &Ast, left: NodeId, right: NodeId) -> bool {
     let parts = |node: NodeId| Some(ast[node].meta.get("dot_parts")).filter(|p| p.truthy());
     let mut stack = vec![(left, right)];
@@ -1286,6 +1303,7 @@ fn same_dot_parts(ast: &Ast, left: NodeId, right: NodeId) -> bool {
     true
 }
 
+// py: optimizer/qualify_columns.py::_expand_positional_references
 fn expand_positional_references(
     c: &mut Context<'_>,
     scope: ScopeId,
@@ -1364,6 +1382,7 @@ fn expand_positional_references(
     Ok(found)
 }
 
+// py: optimizer/qualify_columns.py::_select_by_pos
 fn select_by_pos(c: &mut Context<'_>, expression: NodeId, node: NodeId) -> Res<NodeId> {
     let selects = c.selects(expression)?;
     let length = selects.len() as i64;
@@ -1388,6 +1407,7 @@ fn select_by_pos(c: &mut Context<'_>, expression: NodeId, node: NodeId) -> Res<N
     Ok(select)
 }
 
+// py: optimizer/qualify_columns.py::_qualify_comprehensions
 fn qualify_comprehensions(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<()> {
     let scope = resolver.scope;
     let mut converted = false;
@@ -1437,6 +1457,7 @@ fn qualify_comprehensions(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<(
 
 /// Turns struct and JSON field lookups which were parsed as columns, e.g. "col"."a"."b", into
 /// `Dot`s over the qualified column.
+// py: optimizer/qualify_columns.py::_convert_columns_to_dots
 fn convert_columns_to_dots(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -1711,6 +1732,7 @@ fn convert_columns_to_dots(
 }
 
 /// Resolves a positional column such as `$1`; true means no further qualification.
+// py: optimizer/qualify_columns.py::_qualify_positional_column
 fn qualify_positional_column(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -1809,6 +1831,7 @@ fn qualify_positional_column(
     Ok(false)
 }
 
+// py: optimizer/qualify_columns.py::_get_outer_column_table
 fn outer_column_table(
     c: &mut Context<'_>,
     column: NodeId,
@@ -1875,6 +1898,7 @@ fn outer_column_table(
     Ok(result)
 }
 
+// py: optimizer/qualify_columns.py::_replace_table_pseudocolumn
 fn replace_table_pseudocolumn(c: &mut Context<'_>, scope: ScopeId, column: NodeId) {
     let replacement = pseudocolumn(c.ast, column);
     c.ast[replacement]
@@ -1883,6 +1907,7 @@ fn replace_table_pseudocolumn(c: &mut Context<'_>, scope: ScopeId, column: NodeI
     c.scopes.replace(c.ast, scope, column, replacement);
 }
 
+// py: optimizer/qualify_columns.py::_qualify_columns
 fn qualify_scope_columns(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -2076,6 +2101,7 @@ fn table_column(c: &mut Context<'_>, scope: ScopeId, column: NodeId) {
     c.scopes.replace(c.ast, scope, column, replacement);
 }
 
+// py: optimizer/qualify_columns.py::_expand_struct_stars
 fn expand_struct_stars(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<NodeId>> {
     let Some(operand) = c.ast.child(expression, "this") else {
         return Ok(Vec::new());
@@ -2180,6 +2206,9 @@ struct Star {
 }
 
 impl Star {
+    // py: optimizer/qualify_columns.py::_add_except_columns
+    // py: optimizer/qualify_columns.py::_add_replace_columns
+    // py: optimizer/qualify_columns.py::_add_rename_columns
     fn add_modifiers(&mut self, c: &Context<'_>, star: NodeId) {
         let mut columns = HashSet::new();
         let mut qualified: HashMap<&str, HashSet<String>> = HashMap::new();
@@ -2225,6 +2254,7 @@ impl Star {
         }
     }
 
+    // py: optimizer/qualify_columns.py::_add_ilike_columns
     fn add_ilike(&mut self, c: &Context<'_>, star: NodeId) {
         let Some(ilike) = c.ast.child(star, "ilike") else {
             return;
@@ -2245,6 +2275,7 @@ impl Star {
     }
 }
 
+// py: optimizer/qualify_columns.py::_expand_stars
 fn expand_stars(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
@@ -2450,6 +2481,7 @@ fn expand_stars(
                 let query = c.scopes[child].expression;
                 if c.ast.is(query, Kind::Query) {
                     for select in c.selects(query)? {
+                        // py: optimizer/qualify_columns.py::_is_output_identifier_quoted
                         if output_identifier(c.ast, select)
                             .is_some_and(|found| c.ast.get(found, "quoted").truthy())
                         {
@@ -2554,6 +2586,7 @@ fn expand_stars(
     Ok(())
 }
 
+// py: optimizer/qualify_columns.py::_output_identifier
 fn output_identifier(ast: &Ast, selection: NodeId) -> Option<NodeId> {
     let key = if ast.is(selection, Kind::Alias) {
         "alias"
@@ -2566,6 +2599,7 @@ fn output_identifier(ast: &Ast, selection: NodeId) -> Option<NodeId> {
         .filter(|found| ast.is(*found, Kind::Identifier))
 }
 
+// py: dialects/dialect.py::Dialect.quote_identifier
 fn quote_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect, identify: bool) {
     if ast.is(id, Kind::Identifier) {
         let identify = match identify {
@@ -2578,6 +2612,7 @@ fn quote_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect, identify: bool
 }
 
 /// Quotes all identifiers which need it, or with `identify` every one.
+// py: optimizer/qualify_columns.py::quote_identifiers
 pub fn quote_identifiers(
     ast: &mut Ast,
     expression: NodeId,
@@ -2592,6 +2627,7 @@ pub fn quote_identifiers(
 }
 
 /// Aliases every output column of the outermost query of `expression`.
+// py: optimizer/qualify_columns.py::qualify_outputs
 pub fn qualify_outputs(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Res<()> {
     let Some((scopes, root)) = build_scope(ast, expression)? else {
         return Ok(());
@@ -2697,6 +2733,7 @@ fn outputs(
 /// assert_eq!(sql, "WITH t(a) AS (SELECT 1 AS a) SELECT t.a AS a FROM t");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/qualify_columns.py::pushdown_cte_alias_columns
 pub fn pushdown_cte_alias_columns(ast: &mut Ast, ctes: &[NodeId]) -> Res<()> {
     for &cte in ctes {
         let Some(query) = ast

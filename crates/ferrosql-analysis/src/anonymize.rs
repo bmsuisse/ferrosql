@@ -33,6 +33,7 @@ fn is_quoted(token_type: TokenType) -> bool {
     )
 }
 
+// py: sqlglot/anonymize.py::anonymize (parser_class)
 /// The `is_function` for a dialect: whether a name is a function of its parser.
 /// `false` for an unknown dialect.
 pub fn is_function(dialect: &str, name: &str) -> bool {
@@ -51,6 +52,7 @@ fn dialect_tokenizer(dialect: &str) -> Option<(TokenizerConfig, TokenizerCore)> 
 
 /// `anonymize` of a SQL string; what the tokenizer could not read is appended as an UNKNOWN token.
 /// `None` for an unknown dialect.
+// py: sqlglot/anonymize.py::anonymize
 pub fn anonymize(
     sql: &str,
     dialect: &str,
@@ -96,6 +98,7 @@ pub fn anonymize(
 }
 
 /// `anonymize` of a token list, in place. `None` for an unknown dialect.
+// py: sqlglot/anonymize.py::anonymize
 pub fn anonymize_tokens(
     tokens: &mut [Token],
     dialect: &str,
@@ -166,6 +169,7 @@ fn alias_tokens(
 }
 
 /// Recreates the (anonymized) SQL string from the original `sql` and token positions.
+// py: sqlglot/anonymize.py::render
 pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
     let (config, tokenizer) = dialect_tokenizer(dialect)?;
     let nested = config.nested_comments;
@@ -237,6 +241,7 @@ pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
     Some(result)
 }
 
+// py: sqlglot/anonymize.py::_alias
 fn _alias(mut counter: usize, text: &str) -> String {
     let mut digits = Vec::new();
     while counter > 0 {
@@ -259,6 +264,7 @@ fn _alias(mut counter: usize, text: &str) -> String {
         .collect()
 }
 
+// py: sqlglot/anonymize.py::_number_alias
 fn _number_alias(counter: usize, text: &str) -> String {
     if text.chars().count() > 4000 {
         let mut digits_seen = false;
@@ -323,6 +329,7 @@ fn numeral(width: usize, counter: usize) -> (String, usize) {
 }
 
 /// Fits `alias` into the quoted region of `span`, so the two are always the same length.
+// py: sqlglot/anonymize.py::_fit
 fn _fit(span: &[char], alias: &str, quotes: &[(&str, &str)], token_type: TokenType) -> String {
     let (mut start, mut end) = (0, 0);
 
@@ -376,6 +383,7 @@ fn _fit(span: &[char], alias: &str, quotes: &[(&str, &str)], token_type: TokenTy
     format!("{head}{padding}{alias}{tail}")
 }
 
+// py: sqlglot/anonymize.py::_blank
 fn _blank(sql: impl IntoIterator<Item = char>) -> String {
     sql.into_iter()
         .map(|c| if py_isspace(c) { c } else { '.' })
@@ -383,6 +391,7 @@ fn _blank(sql: impl IntoIterator<Item = char>) -> String {
 }
 
 /// Blanks the body of the comment at `i`, returning its text and the index past it.
+// py: sqlglot/anonymize.py::_blank_comment
 fn _blank_comment(
     sql: &[char],
     i: usize,
@@ -422,6 +431,7 @@ fn _blank_comment(
     (format!("{start}{}", blank(sql.len())), sql.len())
 }
 
+// py: sqlglot/anonymize.py::_redact
 fn _redact(sql: &[char], comments: &[(&str, Option<&str>)], nested: bool) -> String {
     if sql.iter().all(|c| py_isspace(*c)) {
         return sql.iter().collect();

@@ -1,6 +1,7 @@
 use super::Convert;
 use crate::ast::{Ast, Kind, NodeId};
 
+// py: expressions/properties.py::Properties.NAME_TO_PROPERTY
 const NAME_TO_PROPERTY: [(&str, Kind); 23] = [
     ("ALGORITHM", Kind::AlgorithmProperty),
     ("AUTO_INCREMENT", Kind::AutoIncrementProperty),
@@ -28,6 +29,7 @@ const NAME_TO_PROPERTY: [(&str, Kind); 23] = [
 ];
 
 impl Ast {
+    // py: expressions/properties.py::Properties.from_dict
     pub fn properties_from_dict(&mut self, properties: &[(&str, Convert)]) -> NodeId {
         let expressions: Vec<_> = properties
             .iter()

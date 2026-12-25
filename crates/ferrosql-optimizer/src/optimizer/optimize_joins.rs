@@ -10,6 +10,7 @@ use crate::helper::tsort;
 const QUALIFIERS: [&str; 6] = ["on", "using", "side", "kind", "method", "nearest"];
 
 /// Removes cross joins if possible and reorders joins based on predicate dependencies.
+// py: optimizer/optimize_joins.py::optimize_joins
 pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
     let selects: Vec<_> = ast.find_all(expression, &[Kind::Select], true).collect();
     for select in selects {
@@ -66,6 +67,7 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
 }
 
 /// Reorders joins by topological sort order based on predicate references.
+// py: optimizer/optimize_joins.py::reorder_joins
 pub fn reorder_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
     let froms: Vec<_> = ast.find_all(expression, &[Kind::From], true).collect();
     for from in froms {
@@ -100,6 +102,7 @@ pub fn reorder_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlglo
 }
 
 /// Removes INNER and OUTER from joins as they are optional.
+// py: optimizer/optimize_joins.py::normalize
 pub fn normalize(ast: &mut Ast, expression: NodeId) -> NodeId {
     let joins: Vec<_> = ast.find_all(expression, &[Kind::Join], true).collect();
     for join in joins {
@@ -138,6 +141,7 @@ pub fn normalize(ast: &mut Ast, expression: NodeId) -> NodeId {
     expression
 }
 
+// py: optimizer/optimize_joins.py::other_table_names
 fn other_table_names(ast: &Ast, join: NodeId) -> BTreeSet<String> {
     let Some(on) = ast.child(join, "on") else {
         return BTreeSet::new();
@@ -147,6 +151,7 @@ fn other_table_names(ast: &Ast, join: NodeId) -> BTreeSet<String> {
 }
 
 /// Whether joins can be reordered without changing query semantics.
+// py: optimizer/optimize_joins.py::_is_reorderable
 pub fn is_reorderable(ast: &Ast, joins: &[NodeId]) -> bool {
     !joins.iter().any(|&join| {
         let kind = ast.text(join, "kind").to_uppercase();

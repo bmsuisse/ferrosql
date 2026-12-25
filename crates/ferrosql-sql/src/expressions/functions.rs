@@ -2,6 +2,7 @@ use super::ExprError;
 use crate::ast::{Ast, Kind, NodeId, Value};
 
 impl Ast {
+    // py: expressions/functions.py::Case.when
     pub fn when(&mut self, id: NodeId, condition: NodeId, then: NodeId, copy: bool) -> NodeId {
         let instance = self.maybe_copy(id, copy);
         let condition = self.maybe_copy(condition, copy);
@@ -12,6 +13,7 @@ impl Ast {
         instance
     }
 
+    // py: expressions/functions.py::Case.else_
     pub fn else_(&mut self, id: NodeId, condition: NodeId, copy: bool) -> NodeId {
         let instance = self.maybe_copy(id, copy);
         let condition = self.maybe_copy(condition, copy);
@@ -19,15 +21,18 @@ impl Ast {
         instance
     }
 
+    // py: expressions/functions.py::Cast.to
     pub fn to(&self, id: NodeId) -> Option<NodeId> {
         self.child(id, "to")
     }
 
+    // py: expressions/functions.py::Cast.is_type
     pub fn cast_is_type(&mut self, id: NodeId, dtypes: &[Value]) -> Result<bool, ExprError> {
         let to = self.require(id, "to")?;
         self.data_type_is_type(to, dtypes, false)
     }
 
+    // py: expressions/functions.py::VectorSearch.selects
     pub(super) fn vector_search_selects(&mut self, id: NodeId) -> Result<Vec<NodeId>, ExprError> {
         let aliases = self.udtf_selects(id)?;
         if !aliases.is_empty() {

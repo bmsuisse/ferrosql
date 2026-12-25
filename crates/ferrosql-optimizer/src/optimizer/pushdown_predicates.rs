@@ -36,6 +36,7 @@ struct Context<'a> {
 /// assert_eq!(sql, "SELECT y.a AS a FROM (SELECT x.a AS a FROM x AS x WHERE x.a = 1) AS y WHERE TRUE");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/pushdown_predicates.py::pushdown_predicates
 pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Res<NodeId> {
     let Some((mut scopes, root)) = build_scope(ast, expression)? else {
         return Ok(expression);
@@ -128,6 +129,7 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
     Ok(expression)
 }
 
+// py: optimizer/pushdown_predicates.py::_has_nested_right_or_full_join
 fn has_nested_right_or_full_join(ast: &Ast, mut source: Option<NodeId>) -> bool {
     // Parenthesized joins attach to the leftmost table or a wrapper, not the outer SELECT.
     while let Some(node) =
@@ -144,6 +146,7 @@ fn has_nested_right_or_full_join(ast: &Ast, mut source: Option<NodeId>) -> bool 
     false
 }
 
+// py: optimizer/pushdown_predicates.py::pushdown
 fn pushdown(
     ast: &mut Ast,
     context: &Context<'_>,
@@ -200,6 +203,7 @@ fn filter(ast: &mut Ast, select: NodeId, predicate: NodeId) -> Res<()> {
 }
 
 /// Predicates in CNF like form can each be replaced in the parent.
+// py: optimizer/pushdown_predicates.py::pushdown_cnf
 fn pushdown_cnf(
     ast: &mut Ast,
     context: &Context<'_>,
@@ -231,6 +235,7 @@ fn pushdown_cnf(
 
 /// Predicates in DNF form: only the conditions of every block move down, and they stay where
 /// they are too.
+// py: optimizer/pushdown_predicates.py::pushdown_dnf
 fn pushdown_dnf(
     ast: &mut Ast,
     context: &Context<'_>,
@@ -285,6 +290,7 @@ fn pushdown_dnf(
     Ok(())
 }
 
+// py: optimizer/pushdown_predicates.py::nodes_for_predicate
 fn nodes_for_predicate(
     ast: &mut Ast,
     context: &Context<'_>,
@@ -366,6 +372,7 @@ fn nodes_for_predicate(
     Ok(found)
 }
 
+// py: optimizer/pushdown_predicates.py::_projections_allow_pushdown
 fn projections_allow_pushdown(ast: &mut Ast, select: NodeId, columns: &[NodeId]) -> Res<bool> {
     let mut seen: Vec<String> = Vec::new();
     let windowed = [
@@ -397,6 +404,7 @@ fn projections_allow_pushdown(ast: &mut Ast, select: NodeId, columns: &[NodeId])
     }))
 }
 
+// py: optimizer/pushdown_predicates.py::_is_scalar_aggregate
 fn is_scalar_aggregate(ast: &mut Ast, select: NodeId) -> Res<bool> {
     if ast.get(select, "having").truthy() {
         return Ok(true);
@@ -413,6 +421,7 @@ fn is_scalar_aggregate(ast: &mut Ast, select: NodeId) -> Res<bool> {
     })
 }
 
+// py: optimizer/pushdown_predicates.py::replace_aliases
 fn replace_aliases(ast: &mut Ast, source: NodeId, predicate: NodeId) -> Res<NodeId> {
     let mut aliases: HashMap<String, NodeId> = HashMap::new();
     for select in ast.selects(source).map_err(expr_error)? {

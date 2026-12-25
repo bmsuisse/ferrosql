@@ -58,6 +58,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.statement.parse_projections = parse_projections;
 }
 
+// py: parsers/teradata.py::TeradataParser.CONVERSION_TYPES
 const CONVERSION_TYPES: [(&str, usize); 20] = [
     ("BYTEINT", 0),
     ("SMALLINT", 0),
@@ -118,6 +119,8 @@ const CHARSET_TRANSLATORS: [&str; 32] = [
     "UNICODE_TO_UNICODE_NFKD",
 ];
 
+// py: parsers/teradata.py::NON_FRAMED_WINDOW_FUNCTIONS
+// py: parsers/teradata.py::is_window_aggregate
 pub(crate) fn is_window_aggregate(ast: &crate::ast::Ast, window: NodeId) -> bool {
     ast.child(window, "this").is_some_and(|this| {
         ast[this].kind.is_subclass(Kind::AggFunc)
@@ -139,6 +142,8 @@ pub(crate) fn is_window_aggregate(ast: &crate::ast::Ast, window: NodeId) -> bool
     })
 }
 
+// py: parsers/teradata.py::TeradataParser.STATEMENT_PARSERS
+// py: parsers/teradata.py::TeradataParser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::DATABASE)) => |p| {
@@ -158,6 +163,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/teradata.py::TeradataParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "RANDOM" => |p, args| {
@@ -175,6 +181,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/teradata.py::TeradataParser._is_hex_character_string
 fn is_hex_character_string(p: &Parser) -> bool {
     p.curr_type() == TokenType::STRING
         && p.next_type() == TokenType::VAR
@@ -182,6 +189,7 @@ fn is_hex_character_string(p: &Parser) -> bool {
         && p.curr().end + 1 == p.next_token().start
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_atom
 fn parse_atom(p: &mut Parser) -> Res {
     match is_hex_character_string(p) {
         true => Ok(None),
@@ -189,6 +197,7 @@ fn parse_atom(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_string
 fn parse_string(p: &mut Parser) -> Res {
     if is_hex_character_string(p) {
         p.raise_error("Hexadecimal character literals are not supported in this context")?;
@@ -197,6 +206,7 @@ fn parse_string(p: &mut Parser) -> Res {
     p.parse_string_base()
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_primary
 fn parse_primary(p: &mut Parser) -> Res {
     if is_hex_character_string(p) {
         let token = p.curr().clone();
@@ -235,6 +245,7 @@ fn has_character_hex(p: &Parser, node: NodeId) -> bool {
         .any(|e| p.ast.get(e, "is_character").truthy())
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_function_call
 fn parse_function_call(p: &mut Parser, anonymous: bool, optional: bool, any_token: bool) -> Res {
     let expression = p.parse_function_call_base(anonymous, optional, any_token)?;
     let Some(node) = expression else {
@@ -257,6 +268,7 @@ fn parse_function_call(p: &mut Parser, anonymous: bool, optional: bool, any_toke
     Ok(expression)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_interval
 fn parse_interval(p: &mut Parser, require_interval: bool, parse_function_unit: bool) -> Res {
     let interval = p.parse_interval_base(require_interval, parse_function_unit)?;
     if let Some(node) = interval
@@ -267,6 +279,7 @@ fn parse_interval(p: &mut Parser, require_interval: bool, parse_function_unit: b
     Ok(interval)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_execute
 fn parse_execute(p: &mut Parser) -> Res {
     let start = p.prev().clone();
     let this = p.parse_table_parts(true, false, false)?;
@@ -294,6 +307,7 @@ fn parse_execute(p: &mut Parser) -> Res {
     p.expression(Kind::Execute, pairs).map(Some)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_locking_statement
 fn parse_locking_statement(p: &mut Parser) -> Res {
     // Shares the LOCKING clause parser.
     let locking = p.parse_locking()?;
@@ -305,6 +319,7 @@ fn parse_locking_statement(p: &mut Parser) -> Res {
     p.expression(Kind::LockingStatement, pairs).map(Some)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_translate
 fn parse_translate(p: &mut Parser) -> Res {
     let this = p.parse_assignment()?;
     p.match_(TokenType::USING);
@@ -319,6 +334,7 @@ fn parse_translate(p: &mut Parser) -> Res {
     p.expression(Kind::TranslateCharacters, pairs).map(Some)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_delete
 fn parse_delete(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
     let tokens = alias_tokens
         .unwrap_or_else(|| p.flags.table_alias_tokens.without(TokenType::ALL));
@@ -331,6 +347,7 @@ fn parse_delete(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
     Ok(expression)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_insert
 fn parse_insert(p: &mut Parser) -> Res {
     let expression = p.parse_insert_base()?;
     let Some(node) = expression.filter(|&n| {
@@ -369,6 +386,7 @@ fn parse_insert(p: &mut Parser) -> Res {
     Ok(expression)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_update
 fn parse_update(p: &mut Parser) -> Res {
     // FROM before SET in Teradata UPDATE syntax
     let alias_tokens = Some(p.flags.update_alias_tokens);
@@ -428,6 +446,7 @@ fn times_hundred(text: &str) -> Option<String> {
     })
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_table_sample
 fn parse_table_sample(p: &mut Parser, as_modifier: bool) -> Res {
     let sample = p.parse_table_sample_base(as_modifier)?;
     // A single integer sample is a row count, while a fraction is a proportion of rows
@@ -451,6 +470,7 @@ fn parse_table_sample(p: &mut Parser, as_modifier: bool) -> Res {
     Ok(sample)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_rangen
 fn parse_rangen(p: &mut Parser) -> Res {
     let this = p.parse_id_var_default()?;
     p.match_(TokenType::BETWEEN);
@@ -467,6 +487,7 @@ fn parse_rangen(p: &mut Parser) -> Res {
     p.expression(Kind::RangeN, pairs).map(Some)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_index_params
 fn parse_index_params(p: &mut Parser) -> Res<NodeId> {
     let this = p.parse_index_params_base()?;
     if p.ast.get(this, "on").truthy() {
@@ -476,6 +497,7 @@ fn parse_index_params(p: &mut Parser) -> Res<NodeId> {
     Ok(this)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_table_part
 fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
     if !schema && p.peek_pair(TokenType::TABLE, TokenType::L_PAREN) {
         let function = p.try_parse(false, Option::is_some, parse_table_function)?;
@@ -486,6 +508,7 @@ fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
     p.parse_table_part_base(schema)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_table_function
 fn parse_table_function(p: &mut Parser) -> Res {
     // TABLE(db.f(DATE)) requires a function call even when DATE could be a target type.
     p.advance_by(2);
@@ -511,6 +534,7 @@ fn parse_table_function(p: &mut Parser) -> Res {
         .map(Some)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_function
 fn parse_function(p: &mut Parser, anonymous: bool, optional: bool, any_token: bool) -> Res {
     if optional && conversion_follows(p)? {
         let name = p.curr_upper();
@@ -554,6 +578,7 @@ fn parse_function(p: &mut Parser, anonymous: bool, optional: bool, any_token: bo
     p.parse_function_base(anonymous, optional, any_token)
 }
 
+// py: parsers/teradata.py::TeradataParser._conversion_follows
 fn conversion_follows(p: &mut Parser) -> Res<bool> {
     if p.next_type() != TokenType::L_PAREN {
         return Ok(false);
@@ -585,6 +610,7 @@ fn peek_conversion_type(p: &Parser) -> bool {
         && conversion_params(&p.curr_upper()).is_some()
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_conversion_type
 fn parse_conversion_type(p: &mut Parser) -> Res {
     let index = p.index;
     if p.next_type() == TokenType::L_PAREN {
@@ -616,6 +642,7 @@ fn parse_conversion_type(p: &mut Parser) -> Res {
 
 type Items = Vec<(String, NodeId)>;
 
+// py: parsers/teradata.py::TeradataParser._parse_conversion_items
 fn parse_conversion_items(p: &mut Parser) -> Res<Option<Items>> {
     let mut items: Items = Vec::new();
     loop {
@@ -650,6 +677,7 @@ fn parse_conversion_items(p: &mut Parser) -> Res<Option<Items>> {
     Ok(p.match_(TokenType::R_PAREN).then_some(items))
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_type
 fn parse_type(p: &mut Parser, parse_interval: bool, fallback_to_identifier: bool) -> Res {
     let mut this = p.parse_type_base(parse_interval, fallback_to_identifier)?;
     while this.is_some() && p.match_(TokenType::L_PAREN) {
@@ -693,6 +721,7 @@ fn parse_type(p: &mut Parser, parse_interval: bool, fallback_to_identifier: bool
     Ok(this)
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_projections
 fn parse_projections(p: &mut Parser) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> {
     let (mut projections, exclude) = p.parse_projections_base()?;
     for projection in &mut projections {
@@ -748,6 +777,7 @@ fn parse_projections(p: &mut Parser) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> 
     Ok((projections, exclude))
 }
 
+// py: parsers/teradata.py::TeradataParser._parse_window
 fn parse_window(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
     let window = p.parse_window_base(this, alias)?;
     // Unlike ANSI, a Teradata window with ORDER BY and no ROWS spans the partition.
@@ -770,6 +800,8 @@ fn parse_window(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
     Ok(window)
 }
 
+// py: parsers/teradata.py::TeradataParser.SET_PARSERS
+// py: parsers/teradata.py::TeradataParser._parse_query_band
 pub(crate) fn parse_query_band(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let band = match p.match_text_seq(&["NONE"]) {

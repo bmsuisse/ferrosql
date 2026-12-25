@@ -4,6 +4,7 @@ use super::kinds::NON_PRINTABLE;
 use super::{Ast, Kind, NodeId, Value};
 
 impl Ast {
+    // py: expressions/core.py::Expression.__repr__
     pub fn repr(&self, id: NodeId) -> String {
         self.to_s(&Value::Node(id), 0, false, false)
     }
@@ -16,10 +17,12 @@ impl Ast {
     /// let null = ast.create(Kind::Null, []);
     /// assert!(ast.repr_verbose(null).starts_with("Null(_type=None, _comments="));
     /// ```
+    // py: expressions/core.py::Expression.to_s
     pub fn repr_verbose(&self, id: NodeId) -> String {
         self.to_s(&Value::Node(id), 0, false, true)
     }
 
+    // py: expressions/core.py::_to_s
     #[recursive::recursive]
     fn to_s(&self, value: &Value, level: usize, repr_str: bool, verbose: bool) -> String {
         let mut indent = format!("\n{}", "  ".repeat(level + 1));

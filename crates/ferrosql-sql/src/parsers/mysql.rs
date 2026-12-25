@@ -46,6 +46,13 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.primary.parse_column_constraint = parse_column_constraint;
 }
 
+// py: parsers/mysql.py::MySQLParser.UNARY_PARSERS
+// py: parsers/mysql.py::MySQLParser.STATEMENT_PARSERS
+// py: parsers/mysql.py::MySQLParser.FUNCTION_PARSERS
+// py: parsers/mysql.py::MySQLParser.PROPERTY_PARSERS
+// py: parsers/mysql.py::MySQLParser.CONSTRAINT_PARSERS
+// py: parsers/mysql.py::MySQLParser.ALTER_PARSERS
+// py: parsers/mysql.py::MySQLParser.ALTER_ALTER_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Unary, Key::Token(TokenType::NOT)) => parse_not,
@@ -108,6 +115,7 @@ fn constraint_parser(name: &str) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/mysql.py::MySQLParser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     if token != TokenType::MEMBER_OF {
         return None;
@@ -140,6 +148,7 @@ pub(super) fn mysql_format_time(p: &mut Parser, format: Option<NodeId>) -> Res<V
         .into())
 }
 
+// py: parsers/mysql.py::_has_time_specifier
 fn has_time_specifier(date_format: &str) -> bool {
     let mut chars = date_format.chars();
     while let Some(c) = chars.next() {
@@ -150,6 +159,7 @@ fn has_time_specifier(date_format: &str) -> bool {
     false
 }
 
+// py: parsers/mysql.py::_str_to_date
 fn str_to_date(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let format = args.get(1).copied();
     let date_format = mysql_format_time(p, format)?;
@@ -161,6 +171,7 @@ fn str_to_date(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         .create(kind, [("this", arg(&args, 0)), ("format", date_format)]))
 }
 
+// py: parsers/mysql.py::_build_timestampadd
 fn build_timestampadd(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let kind = Kind::TimestampAdd;
     let node = helpers::build_date_delta(&mut p.ast, &args, kind, &[], Some("DAY"), false);
@@ -174,6 +185,7 @@ fn build_timestampadd(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(node)
 }
 
+// py: parsers/mysql.py::MySQLParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "CONVERT_TZ" => |p, args| {
@@ -301,6 +313,7 @@ fn binary(
     p.finish(id, comments).map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_conjunction
 fn parse_conjunction(p: &mut Parser) -> Res {
     let mut this = p.parse_conjunction_base()?;
     while p.match_(TokenType::XOR) {
@@ -311,6 +324,7 @@ fn parse_conjunction(p: &mut Parser) -> Res {
     Ok(this)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_not
 fn parse_not(p: &mut Parser) -> Res {
     if p.prev().text == "!" {
         // ! binds more tightly than NOT, so preserve its grouping when generating NOT.
@@ -322,6 +336,7 @@ fn parse_not(p: &mut Parser) -> Res {
     p.expression(Kind::Not, [("this", this.into())]).map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_bitwise
 fn parse_bitwise(p: &mut Parser) -> Res {
     let mut this = parse_bitwise_and(p)?;
     while p.match_(TokenType::PIPE) {
@@ -332,6 +347,7 @@ fn parse_bitwise(p: &mut Parser) -> Res {
     Ok(this)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_bitwise_and
 fn parse_bitwise_and(p: &mut Parser) -> Res {
     let mut this = parse_bitwise_shift(p)?;
     while p.match_(TokenType::AMP) {
@@ -342,6 +358,7 @@ fn parse_bitwise_and(p: &mut Parser) -> Res {
     Ok(this)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_bitwise_shift
 fn parse_bitwise_shift(p: &mut Parser) -> Res {
     let mut this = p.parse_term(true)?;
     loop {
@@ -358,6 +375,7 @@ fn parse_bitwise_shift(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_column_constraint
 fn parse_column_constraint(p: &mut Parser) -> Res {
     // SIGNED is the default for numeric types, so MySQL ignores it
     p.match_text_seq(&["SIGNED"]);
@@ -370,6 +388,7 @@ fn parse_column_constraint(p: &mut Parser) -> Res {
     p.parse_column_constraint_base()
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_range
 fn parse_range(p: &mut Parser, this: Option<NodeId>, parse_is: bool) -> Res {
     let mut this = match this {
         Some(this) => Some(this),
@@ -392,6 +411,7 @@ fn parse_range(p: &mut Parser, this: Option<NodeId>, parse_is: bool) -> Res {
     p.parse_range_base(this, parse_is)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_alter_table_rename
 fn parse_alter_table_rename(p: &mut Parser) -> Res {
     if p.match_texts(&["INDEX", "KEY"]) {
         let old = p.parse_id_var_default()?;
@@ -404,6 +424,7 @@ fn parse_alter_table_rename(p: &mut Parser) -> Res {
     p.parse_alter_table_rename_base()
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_alter_drop_action
 fn parse_alter_drop_action(p: &mut Parser) -> Res {
     if p.match_pair(TokenType::DROP, TokenType::PRIMARY_KEY) {
         return p.expression(Kind::DropPrimaryKey, []).map(Some);
@@ -417,6 +438,7 @@ fn parse_alter_drop_action(p: &mut Parser) -> Res {
     p.parse_alter_drop_action_base()
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_alter_table_modify
 pub(super) fn parse_alter_table_modify(p: &mut Parser, rename: bool) -> Res {
     p.match_(TokenType::COLUMN);
     let Some(mut column) = p.parse_field(true, None, false)? else {
@@ -443,6 +465,7 @@ pub(super) fn parse_alter_table_modify(p: &mut Parser, rename: bool) -> Res {
     .map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_generated_as_identity
 fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
     let mut this = p.parse_generated_as_identity_base()?;
     if p.match_texts(&["STORED", "VIRTUAL"]) {
@@ -460,6 +483,7 @@ fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
     Ok(this)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_primary_key_part
 fn parse_primary_key_part(p: &mut Parser) -> Res {
     let this = p.parse_id_var_default()?;
     if !p.match_(TokenType::L_PAREN) {
@@ -474,6 +498,7 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
     .map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_index_constraint_part
 fn parse_index_constraint_part(p: &mut Parser) -> Res {
     if !p.peek(TokenType::L_PAREN) && p.has_next() && p.next_type() == TokenType::L_PAREN {
         return p.parse_primary_key_part();
@@ -481,6 +506,7 @@ fn parse_index_constraint_part(p: &mut Parser) -> Res {
     p.parse_disjunction()
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_index_key_part
 fn parse_index_key_part(p: &mut Parser) -> Res {
     // Keep Ordered only for explicit ASC/DESC; implicit nulls_first leaks otherwise.
     let this = parse_index_constraint_part(p)?;
@@ -491,6 +517,7 @@ fn parse_index_key_part(p: &mut Parser) -> Res {
     })
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_index_constraint
 fn parse_index_constraint(p: &mut Parser, kind: Option<&str>) -> Res {
     if kind.is_some() {
         p.match_texts(&["INDEX", "KEY"]);
@@ -515,6 +542,7 @@ fn parse_index_constraint(p: &mut Parser, kind: Option<&str>) -> Res {
     .map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_index_constraint_options
 fn parse_index_constraint_options(p: &mut Parser) -> Res<Vec<NodeId>> {
     let mut options = Vec::new();
     loop {
@@ -544,6 +572,7 @@ fn parse_index_constraint_options(p: &mut Parser) -> Res<Vec<NodeId>> {
     }
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_unique
 fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     p.match_texts(&["KEY", "INDEX"]);
     let this = p.parse_unique_key()?;
@@ -572,6 +601,7 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     )
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_index_type
 fn parse_index_type(p: &mut Parser) -> Option<String> {
     (p.match_(TokenType::USING) && p.advance_any(false)).then(|| p.prev_text())
 }
@@ -587,6 +617,7 @@ pub(super) const fn show_of(this: &'static str, target: &'static str) -> ShowArg
     (this, Some(target), false, false)
 }
 
+// py: parsers/mysql.py::MySQLParser.SHOW_PARSERS
 fn show_args(name: &str) -> Option<ShowArgs> {
     Some(match name {
         "BINARY LOGS" | "MASTER LOGS" => show("BINARY LOGS"),
@@ -637,6 +668,7 @@ fn show_args(name: &str) -> Option<ShowArgs> {
     })
 }
 
+// py: parser.py::Parser._parse_show
 fn parse_show(p: &mut Parser) -> Res {
     if let Some((name, _)) = p.find_parser(|flags| flags.show_parsers) {
         let args = match p.class.lineage().contains(&ParserClass::SingleStore) {
@@ -664,6 +696,7 @@ const PROFILE_TYPES: &[(&str, &[&[&str]])] = &[
     ("PAGE", &[&["FAULTS"]]),
 ];
 
+// py: parsers/mysql.py::MySQLParser._parse_show_mysql
 fn parse_show_mysql(p: &mut Parser, (this, target, full, global): ShowArgs) -> Res<NodeId> {
     let json = p.match_text_seq(&["JSON"]);
     let mut target_id = None;
@@ -769,6 +802,7 @@ fn parse_show_mysql(p: &mut Parser, (this, target, full, global): ShowArgs) -> R
     )
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_oldstyle_limit
 fn parse_oldstyle_limit(p: &mut Parser) -> Res<(Option<NodeId>, Option<NodeId>)> {
     if !p.match_text_seq(&["LIMIT"]) {
         return Ok((None, None));
@@ -789,6 +823,7 @@ fn string_or_field(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_set_item_charset
 pub(crate) fn parse_set_item_charset(p: &mut Parser) -> Res {
     let this = string_or_field(p)?;
     p.expression(
@@ -798,6 +833,7 @@ pub(crate) fn parse_set_item_charset(p: &mut Parser) -> Res {
     .map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_set_item_names
 pub(crate) fn parse_set_item_names(p: &mut Parser) -> Res {
     let charset = string_or_field(p)?;
     let collate = match p.match_text_seq(&["COLLATE"]) {
@@ -815,6 +851,7 @@ pub(crate) fn parse_set_item_names(p: &mut Parser) -> Res {
     .map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_type
 fn parse_type(p: &mut Parser, parse_interval: bool, fallback_to_identifier: bool) -> Res {
     // BINARY works anywhere, like a no-paren function.
     if p.peek(TokenType::BINARY)
@@ -832,6 +869,7 @@ fn parse_type(p: &mut Parser, parse_interval: bool, fallback_to_identifier: bool
     p.parse_type_base(parse_interval, fallback_to_identifier)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_alter_table_alter_index
 fn parse_alter_table_alter_index(p: &mut Parser) -> Res {
     let index = p.parse_field(true, None, false)?;
     let visible = if p.match_text_seq(&["VISIBLE"]) {
@@ -865,6 +903,7 @@ pub(crate) fn list_property(
     }
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_partition_property
 fn parse_partition_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     let lineage = p.class.lineage();
     if lineage.contains(&ParserClass::Doris) {
@@ -914,6 +953,7 @@ pub(super) fn partition_property(p: &mut Parser, range_value: ParseFn) -> Res<Pa
     .map(Partitioned::Property)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_partition_range_value
 pub(super) fn parse_partition_range_value(p: &mut Parser) -> Res {
     p.match_text_seq(&["PARTITION"]);
     let name = p.parse_id_var_default()?;
@@ -941,6 +981,7 @@ pub(super) fn partition(
         .map(Some)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_partition_list_value
 fn parse_partition_list_value(p: &mut Parser) -> Res {
     p.match_text_seq(&["PARTITION"]);
     let name = p.parse_id_var_default()?;
@@ -949,6 +990,7 @@ fn parse_partition_list_value(p: &mut Parser) -> Res {
     partition(p, Kind::PartitionList, name, values)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_foreign_key
 fn parse_foreign_key(p: &mut Parser) -> Res<NodeId> {
     // MySQL only uses this name when CONSTRAINT has none and no existing index fits
     let this = match p.has_next() && p.next_type() == TokenType::L_PAREN {
@@ -960,6 +1002,7 @@ fn parse_foreign_key(p: &mut Parser) -> Res<NodeId> {
     Ok(foreign_key)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_primary_key
 fn parse_primary_key(
     p: &mut Parser,
     wrapped_optional: bool,
@@ -976,6 +1019,7 @@ fn parse_primary_key(
     Ok(this)
 }
 
+// py: parsers/mysql.py::MySQLParser._parse_charset_name
 fn parse_charset_name(p: &mut Parser) -> Res {
     if let Some(identifier) = p.parse_identifier()? {
         let name = p.ast.name(identifier).to_owned();

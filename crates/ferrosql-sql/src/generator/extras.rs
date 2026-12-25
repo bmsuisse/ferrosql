@@ -15,6 +15,7 @@ impl Generator {
         })
     }
 
+    // py: generator.py::Generator.changes_sql
     pub fn changes_sql(&mut self, id: NodeId) -> Sql {
         let information = self.sql_key(id, "information")?;
         let mut sql = format!("CHANGES (INFORMATION => {information})");
@@ -27,6 +28,7 @@ impl Generator {
         Ok(sql)
     }
 
+    // py: generator.py::Generator.includeproperty_sql
     pub fn includeproperty_sql(&mut self, id: NodeId) -> Sql {
         let include = format!("INCLUDE {}", self.sql_key(id, "this")?);
         let column_def = self.optional(id, "column_def", " ")?;
@@ -34,6 +36,7 @@ impl Generator {
         Ok(format!("{include}{column_def}{alias}"))
     }
 
+    // py: generator.py::Generator.dynamicidentifier_sql
     pub fn dynamicidentifier_sql(&mut self, id: NodeId) -> Sql {
         if let Some(this) = self.ast.child(id, "this")
             && self.ast.is_string(this)
@@ -53,6 +56,7 @@ impl Generator {
         self.func("IDENTIFIER", &[this])
     }
 
+    // py: generator.py::Generator.getextract_sql
     pub fn getextract_sql(&mut self, id: NodeId) -> Sql {
         let this = helpers::required(&self.ast, id, "this")?;
         let expression = self.ast.child(id, "expression");
@@ -69,6 +73,7 @@ impl Generator {
         self.sql(node)
     }
 
+    // py: generator.py::Generator.bytestring_sql
     pub fn bytestring_sql(&mut self, id: NodeId) -> Sql {
         self.reach("bytestring_sql");
         let mut this = self.sql_key(id, "this")?;
@@ -126,6 +131,7 @@ impl Generator {
         Ok(String::new())
     }
 
+    // py: generator.py::Generator.into_sql
     pub fn into_sql(&mut self, id: NodeId) -> Sql {
         self.reach("into_sql");
         helpers::unsupported_args(self, id, &["expressions"])?;
@@ -140,6 +146,7 @@ impl Generator {
         Ok(format!("{into}{kind} {}", self.sql_key(id, "this")?))
     }
 
+    // py: generator.py::Generator.weekstart_sql
     pub fn weekstart_sql(&mut self, id: NodeId) -> Sql {
         self.reach("weekstart_sql");
         let unit = self
@@ -155,6 +162,7 @@ impl Generator {
         Ok(name.to_owned())
     }
 
+    // py: generator.py::Generator.dayofweek_sql
     pub fn dayofweek_sql(&mut self, id: NodeId) -> Sql {
         self.reach("dayofweek_sql");
         let zero_based = self.flags.dayofweek_zero_based;
@@ -174,6 +182,7 @@ impl Generator {
         self.sql(paren)
     }
 
+    // py: generator.py::Generator._native_dayofweek_sql
     pub fn native_dayofweek_sql_base(&mut self, id: NodeId) -> Sql {
         self.reach("_native_dayofweek_sql");
         let name = match self.flags.dayofweek_name {
@@ -185,6 +194,7 @@ impl Generator {
     }
 
     /// The `exists_sql` of a predicate lambda, Spark's `EXISTS(array, lambda)`.
+    // py: generator.py::Generator.exists_sql
     pub(crate) fn exists_lambda_sql(&mut self, id: NodeId) -> Sql {
         if !self.flags.can_implement_array_any {
             self.unsupported("EXISTS with a lambda predicate is unsupported")?;
@@ -207,6 +217,7 @@ impl Generator {
         self.sql(paren)
     }
 
+    // py: generator.py::Generator.variance_sql
     pub(crate) fn variance_over(&mut self, id: NodeId, window: Option<NodeId>) -> Sql {
         let name = match self.flags.variance_name {
             "" => self.function_name(id),
@@ -267,6 +278,7 @@ impl Generator {
         self.sql(case)
     }
 
+    // py: generator.py::Generator.oncondition_sql
     pub fn oncondition_sql(&mut self, id: NodeId) -> Sql {
         self.reach("oncondition_sql");
         // Static options like "NULL ON ERROR" are strings, "DEFAULT <expr> ON ERROR" is a node
@@ -292,6 +304,7 @@ impl Generator {
         Ok(format!("{empty}{error}{null}"))
     }
 
+    // py: generator.py::Generator.xmlelement_sql
     pub fn xmlelement_sql(&mut self, id: NodeId) -> Sql {
         self.reach("xmlelement_sql");
         let prefix = if self.flag(id, "evalname") {
@@ -305,6 +318,7 @@ impl Generator {
         self.func("XMLELEMENT", &args)
     }
 
+    // py: generator.py::Generator.xmltable_sql
     pub fn xmltable_sql(&mut self, id: NodeId) -> Sql {
         self.reach("xmltable_sql");
         let this = self.sql_key(id, "this")?;
@@ -336,6 +350,7 @@ impl Generator {
         ))
     }
 
+    // py: generator.py::Generator.xmlnamespace_sql
     pub fn xmlnamespace_sql(&mut self, id: NodeId) -> Sql {
         self.reach("xmlnamespace_sql");
         let this = self.sql_key(id, "this")?;
@@ -349,6 +364,7 @@ impl Generator {
         })
     }
 
+    // py: generator.py::Generator.recursivewithsearch_sql
     pub fn recursivewithsearch_sql(&mut self, id: NodeId) -> Sql {
         self.reach("recursivewithsearch_sql");
         let kind = self.sql_key(id, "kind")?;

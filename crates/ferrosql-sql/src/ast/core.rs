@@ -77,6 +77,7 @@ impl Ast {
         id
     }
 
+    // py: expressions/core.py::Expression.__init__
     #[recursive::recursive]
     pub fn init<K: Into<Key>>(&mut self, id: NodeId, args: impl IntoIterator<Item = (K, Value)>) {
         let kind = self[id].kind;
@@ -98,6 +99,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/core.py::TimeUnit.__init__
     fn init_time_unit(&mut self, id: NodeId) {
         let Some(unit) = self.child(id, "unit") else {
             return;
@@ -117,6 +119,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/temporal.py::DateTrunc.__init__
     fn init_date_trunc(&mut self, id: NodeId) {
         let args = &self[id].args;
         let keep = args.contains_key("unabbreviate") && !args.get("unabbreviate").truthy();
@@ -156,6 +159,7 @@ impl Ast {
     /// let count = ast.from_arg_list(Kind::Abs, vec![1.into()]);
     /// assert_eq!(ast.repr(count), "Abs(this=1)");
     /// ```
+    // py: expressions/core.py::Func.from_arg_list
     pub fn from_arg_list(&mut self, kind: Kind, args: Vec<Value>) -> NodeId {
         let args = kind.signature().split_arg_list(args);
         let args = args.into_iter().map(|(key, slot)| match slot {
@@ -182,18 +186,22 @@ impl Ast {
         self.get(id, key).as_node()
     }
 
+    // py: expressions/core.py::Expression.this
     pub fn this(&self, id: NodeId) -> &Value {
         self.get(id, "this")
     }
 
+    // py: expressions/core.py::Expression.expression
     pub fn expression(&self, id: NodeId) -> &Value {
         self.get(id, "expression")
     }
 
+    // py: expressions/core.py::Expression.expressions
     pub fn expressions(&self, id: NodeId) -> &[Value] {
         self.get(id, "expressions").items()
     }
 
+    // py: expressions/core.py::Expression.text
     // Not `#[recursive]`: this runs often, and `name` only recurses for Star and Null, which answer at once.
     pub fn text(&self, id: NodeId, key: &str) -> &str {
         match self.get(id, key) {
@@ -211,6 +219,7 @@ impl Ast {
     }
 
     /// Dispatches over every override of `name`.
+    // py: expressions/core.py::Expression.name
     pub fn name(&self, mut id: NodeId) -> &str {
         loop {
             let this = self.this(id);
@@ -240,6 +249,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/core.py::Expression.alias
     pub fn alias(&self, id: NodeId) -> &str {
         match self.child(id, "alias") {
             Some(alias) => self.name(alias),
@@ -247,6 +257,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/core.py::Expression.alias_column_names
     pub fn alias_column_names(&self, id: NodeId) -> Vec<&str> {
         let alias = self.child(id, "alias");
         let columns = alias.map_or(&[][..], |alias| self.get(alias, "columns").items());
@@ -254,6 +265,7 @@ impl Ast {
         columns.map(|column| self.name(column)).collect()
     }
 
+    // py: expressions/core.py::Expression.alias_or_name
     pub fn alias_or_name(&self, mut id: NodeId) -> &str {
         while matches!(
             self[id].kind.info().alias_or_name_owner,
@@ -271,6 +283,7 @@ impl Ast {
     }
 
     /// Dispatches over every override of `output_name`.
+    // py: expressions/core.py::Expression.output_name
     pub fn output_name(&self, mut id: NodeId) -> &str {
         loop {
             let expressions = self.expressions(id);
@@ -300,6 +313,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/core.py::Expression.is_string
     pub fn is_string(&self, id: NodeId) -> bool {
         self.is(id, Kind::Literal) && self.get(id, "is_string").truthy()
     }
@@ -312,10 +326,12 @@ impl Ast {
         (self.is(id, Kind::Literal) && !self.is_string(id)).then_some(id)
     }
 
+    // py: expressions/core.py::Expression.is_number
     pub fn is_number(&self, id: NodeId) -> bool {
         self.number_literal(id).is_some()
     }
 
+    // py: expressions/core.py::Expression.is_int
     pub fn is_int(&self, id: NodeId) -> bool {
         let literal = self.number_literal(id);
         literal.is_some_and(|literal| match self.this(literal) {
@@ -325,6 +341,7 @@ impl Ast {
     }
 
     /// Dispatches over every override of `is_star`.
+    // py: expressions/core.py::Expression.is_star
     pub fn is_star(&self, id: NodeId) -> bool {
         let mut stack = vec![id];
         while let Some(id) = stack.pop() {
@@ -352,6 +369,7 @@ impl Ast {
         false
     }
 
+    // py: expressions/core.py::Expression.type
     /// The type the node computes, which can differ from its raw `dtype` slot.
     pub fn type_of(&self, id: NodeId) -> Option<NodeId> {
         let info = self[id].kind.info();
@@ -362,6 +380,7 @@ impl Ast {
         self[id].dtype.or_else(to)
     }
 
+    // py: expressions/datatypes.py::DataType.is_type
     /// Whether the node has one of the given data types.
     pub fn is_type(&self, id: NodeId, dtypes: &[DType]) -> bool {
         let mut data_type = id;
@@ -391,6 +410,7 @@ impl Ast {
             .any(|dtype| this == Some(*dtype) && (*dtype != DType::USERDEFINED || is_bare()))
     }
 
+    // py: expressions/core.py::Expression.is_leaf
     pub fn is_leaf(&self, id: NodeId) -> bool {
         !self[id]
             .args
@@ -398,6 +418,8 @@ impl Ast {
             .any(|(_, value)| matches!(value, Value::Node(_) | Value::List(_)) && value.truthy())
     }
 
+    // py: expressions/core.py::Expression.unnest
+    // py: expressions/query.py::Subquery.unnest
     pub fn unnest(&self, mut id: NodeId) -> NodeId {
         let is_subquery = self.is(id, Kind::Subquery);
         while if is_subquery {
@@ -413,11 +435,13 @@ impl Ast {
         id
     }
 
+    // py: expressions/core.py::Expression.unalias
     pub fn unalias(&self, id: NodeId) -> NodeId {
         let this = self.child(id, "this");
         this.filter(|_| self.is(id, Kind::Alias)).unwrap_or(id)
     }
 
+    // py: expressions/core.py::Expression.unnest_operands
     pub fn unnest_operands(&self, id: NodeId) -> Vec<NodeId> {
         self.iter_expressions(id)
             .map(|arg| self.unnest(arg))
@@ -425,6 +449,7 @@ impl Ast {
     }
 
     /// Deep copy into the same arena; the result is detached.
+    // py: expressions/core.py::Expression.__deepcopy__
     pub fn copy(&mut self, id: NodeId) -> NodeId {
         let mut stack = Vec::new();
         let root = self.copy_later(id, &mut stack);
@@ -482,6 +507,7 @@ impl Ast {
         copy
     }
 
+    // py: expressions/core.py::Expression.add_comments
     pub fn add_comments(&mut self, id: NodeId, comments: &[String], prepend: bool) {
         for comment in comments {
             let mut parts = comment.split(SQLGLOT_META).skip(1).peekable();
@@ -508,6 +534,7 @@ impl Ast {
             .splice(position..position, comments.iter().cloned());
     }
 
+    // py: expressions/core.py::Expression.pop_comments
     pub fn pop_comments(&mut self, id: NodeId) -> Vec<String> {
         std::mem::take(&mut self[id].comments)
     }
@@ -526,6 +553,7 @@ impl Ast {
     }
 
     /// Appends to a list arg, replacing any arg that is not a list.
+    // py: expressions/core.py::Expression.append
     pub fn append(&mut self, id: NodeId, key: impl Into<Key>, value: impl Into<Value>) {
         let key = key.into();
         let value = value.into();
@@ -543,6 +571,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/core.py::Expression.set
     /// [`Value::None`] removes the arg.
     pub fn set(&mut self, id: NodeId, key: impl Into<Key>, value: impl Into<Value>) {
         let key = key.into();
@@ -556,6 +585,7 @@ impl Ast {
         self[id].args.insert(key, value);
     }
 
+    // py: expressions/core.py::Expression.set
     /// Edits one list entry; a negative `index` counts from the end, and [`Value::None`] removes it.
     pub fn set_at(
         &mut self,
@@ -602,6 +632,7 @@ impl Ast {
         self[id].args.insert(key, values);
     }
 
+    // py: expressions/core.py::Expression._set_parent
     pub(crate) fn set_parent(
         &mut self,
         id: NodeId,
@@ -627,6 +658,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/core.py::Expression.replace
     /// Puts `value` where the node is: [`Value::None`] removes it, a list is spliced in.
     #[recursive::recursive]
     pub fn replace(&mut self, id: NodeId, value: impl Into<Value>) -> Value {
@@ -660,11 +692,13 @@ impl Ast {
         returned
     }
 
+    // py: expressions/core.py::Expression.pop
     /// Detaches the node from its parent; the id stays usable.
     pub fn pop(&mut self, id: NodeId) {
         self.replace(id, Value::None);
     }
 
+    // py: expressions/core.py::Expression.transform
     /// Applies `fun` to each node, depth first; [`Value::None`] removes the node.
     pub fn transform(
         &mut self,
@@ -729,6 +763,7 @@ impl Ast {
     /// let var = ast.create(Kind::Var, [("nope", 1.into())]);
     /// assert!(ast.check_args(var).is_err());
     /// ```
+    // py: expressions/core.py::Expression.error_messages
     pub fn check_args(&self, id: NodeId) -> Result<(), UnexpectedKeyword> {
         let arg_types = self.signature(id).arg_types;
         let mut keys = self[id].args.0.iter().map(|(key, _)| key);
@@ -751,6 +786,7 @@ impl Ast {
     /// let expected = "Required keyword: 'this' missing for <class 'sqlglot.expressions.core.Paren'>";
     /// assert_eq!(ast.error_messages(paren, None), [expected]);
     /// ```
+    // py: expressions/core.py::Expression.error_messages
     pub fn error_messages(&self, id: NodeId, args_len: Option<usize>) -> Vec<String> {
         let signature = self.signature(id);
         let is_missing = |key: &str| match self.get(id, key) {
@@ -794,6 +830,7 @@ impl Ast {
     /// ast.update_positions(var, [1, 2, 0, 5]);
     /// assert_eq!(ast[var].meta.get("col"), &Value::from(2));
     /// ```
+    // py: expressions/core.py::Expression.update_positions
     pub fn update_positions<T: Into<Value>>(&mut self, id: NodeId, positions: [T; 4]) {
         let entries = POSITION_META_KEYS.into_iter().zip(positions);
         let entries = entries.map(|(key, position)| (Cow::Borrowed(key), position.into()));
@@ -811,6 +848,7 @@ impl Ast {
     /// ast.copy_positions(to, from);
     /// assert_eq!(ast[to].meta.get("end"), &Value::from(5));
     /// ```
+    // py: expressions/core.py::Expression.update_positions
     pub fn copy_positions(&mut self, id: NodeId, other: NodeId) {
         let has_meta = self[other].meta.iter().len() > 0;
         self[id].empty_meta |= has_meta;
@@ -823,11 +861,13 @@ impl Ast {
     }
 
     /// `self == other`: same class and same structural hash.
+    // py: expressions/core.py::Expression.__eq__
     pub fn eq(&self, id: NodeId, other: NodeId) -> bool {
         let class = |id: NodeId| (self[id].kind, self[id].subclass);
         id == other || (class(id) == class(other) && self.hash(id) == self.hash(other))
     }
 
+    // py: expressions/core.py::Expression.__hash__
     /// Structural hash, stable across arenas of one build; the values differ from sqlglot's.
     pub fn hash(&self, id: NodeId) -> u64 {
         if let Some(&hash) = self[id].hash.get() {

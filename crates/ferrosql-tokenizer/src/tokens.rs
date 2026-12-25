@@ -666,6 +666,7 @@ pub struct TokenizerConfig {
 }
 
 impl Default for TokenizerConfig {
+    /// py: sqlglot/tokens.py::Tokenizer (base class attributes, default dialect)
     fn default() -> Self {
         let single_tokens = BTreeMap::from([
             ('(', TokenType::L_PAREN),
@@ -1079,10 +1080,13 @@ impl Default for TokenizerConfig {
 /// The tag patterns the dialects use; other regexes cannot be represented.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeredocTagPattern {
+    /// py: sqlglot/tokens.py::_IDENTIFIER_HEREDOC_TAG
     /// `[A-Za-z_\x80-\U0010ffff][A-Za-z_0-9\x80-\U0010ffff]*`
     Identifier,
+    /// py: sqlglot/dialects/materialize.py::Tokenizer.HEREDOC_TAG_PATTERN `[^0-9$][^$]*`
     /// `[^0-9$][^$]*`
     Materialize,
+    /// py: sqlglot/dialects/risingwave.py::Tokenizer.HEREDOC_TAG_PATTERN `\w+`
     /// `\w+`
     Risingwave,
 }
@@ -1112,6 +1116,7 @@ impl HeredocTagPattern {
     }
 }
 
+/// py: sqlglot/dialects/trino.py::Tokenizer.HEX_STRING_WHITESPACE `[^\S\x1c-\x1f]`
 /// `[^\S\x1c-\x1f]`
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HexStringWhitespace {
@@ -1129,6 +1134,7 @@ impl HexStringWhitespace {
     }
 }
 
+/// py: sqlglot/tokens.py::_convert_quotes for plain strings
 /// Each plain string as a pair of itself.
 fn pairs(items: &[&str]) -> Vec<(String, String)> {
     items

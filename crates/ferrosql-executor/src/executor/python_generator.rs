@@ -21,6 +21,7 @@ use crate::parser::Parser;
 /// assert_eq!(python_code(&mut ast, root)?, "scope[None][x] is None");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: executor/python.py::Python
 pub fn python_code(ast: &mut Ast, expression: NodeId) -> Sql {
     let mut dialect = Dialect::get_or_raise("")?;
     dialect.user = Some(Arc::new(PythonGenerator));
@@ -72,6 +73,7 @@ fn any_type(ast: &Ast, id: NodeId, dtypes: &[DType]) -> bool {
         .any(|key| ast.child(id, key).is_some_and(|c| ast.is_type(c, dtypes)))
 }
 
+// py: generators/python.py::_rename
 fn rename(g: &mut Generator, id: NodeId) -> Sql {
     let kind = g.ast[id].kind;
     let keys: Vec<&str> = g.ast[id].args.iter().map(|(key, _)| key).collect();
@@ -84,6 +86,7 @@ fn call(g: &mut Generator, name: &str, id: NodeId, keys: &[&str]) -> Sql {
     g.func(name, &values)
 }
 
+// py: generators/python.py::PythonGenerator.slice_sql
 fn slice_sql(g: &mut Generator, id: NodeId) -> Sql {
     let step = child_sql(g, id, "step")?;
     let sql = format!(
@@ -97,6 +100,7 @@ fn slice_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/python.py::PythonGenerator.TRANSFORMS
 fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotError> {
     let kind = g.ast[id].kind;
     let flag = |g: &Generator, key| g.ast.get(id, key).truthy();

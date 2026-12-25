@@ -153,6 +153,7 @@ impl Signature<'_> {
     /// let split = Kind::Coalesce.signature().split_arg_list(vec![1, 2, 3]);
     /// assert_eq!(split, [("this", Slot::One(1)), ("expressions", Slot::Rest(vec![2, 3]))]);
     /// ```
+    // py: expressions/core.py::Func.from_arg_list
     pub fn split_arg_list<T>(self, mut args: Vec<T>) -> Vec<(&'static str, Slot<T>)> {
         let keys = self.arg_types.iter().map(|(key, _)| *key);
         let Some(var_len) = self.var_len_arg_key else {

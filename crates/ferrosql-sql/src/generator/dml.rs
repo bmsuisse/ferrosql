@@ -19,6 +19,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
 }
 
 impl Generator {
+    // py: generator.py::Generator.directory_sql
     pub fn directory_sql(&mut self, id: NodeId) -> Sql {
         self.reach("directory_sql");
         let local = if self.flag(id, "local") { "LOCAL " } else { "" };
@@ -27,6 +28,7 @@ impl Generator {
         Ok(format!("{local}DIRECTORY {this}{format}"))
     }
 
+    // py: generator.py::Generator.delete_sql
     pub fn delete_sql(&mut self, id: NodeId) -> Sql {
         self.reach("delete_sql");
         let hint = self.sql_key(id, "hint")?;
@@ -51,6 +53,7 @@ impl Generator {
         self.prepend_ctes(id, format!("DELETE{hint}{tables}{body}"))
     }
 
+    // py: generator.py::Generator.insert_sql
     pub fn insert_sql(&mut self, id: NodeId) -> Sql {
         self.reach("insert_sql");
         let hint = self.sql_key(id, "hint")?;
@@ -121,6 +124,7 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 
+    // py: generator.py::Generator.onconflict_sql
     pub fn onconflict_sql(&mut self, id: NodeId) -> Sql {
         self.reach("onconflict_sql");
         let conflict = match self.flag(id, "duplicate") {
@@ -148,12 +152,14 @@ impl Generator {
         ))
     }
 
+    // py: generator.py::Generator.returning_sql
     pub fn returning_sql(&mut self, id: NodeId) -> Sql {
         self.reach("returning_sql");
         let items = self.expressions(id, Expressions::flat("expressions"))?;
         Ok(format!("{} {items}", self.seg("RETURNING", " ")))
     }
 
+    // py: generator.py::Generator._update_from_joins_sql
     fn update_from_joins_sql(
         &mut self,
         id: NodeId,
@@ -203,6 +209,7 @@ impl Generator {
         Ok((sql, String::new()))
     }
 
+    // py: generator.py::Generator.update_sql
     pub fn update_sql(&mut self, id: NodeId) -> Sql {
         self.reach("update_sql");
         let hint = self.sql_key(id, "hint")?;
@@ -236,6 +243,7 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 
+    // py: generator.py::Generator.when_sql
     pub fn when_sql(&mut self, id: NodeId) -> Sql {
         self.reach("when_sql");
         let matched = match self.flag(id, "matched") {
@@ -315,6 +323,7 @@ impl Generator {
         Ok(format!("WHEN {matched}{source}{condition} THEN {then}"))
     }
 
+    // py: generator.py::Generator.whens_sql
     pub fn whens_sql(&mut self, id: NodeId) -> Sql {
         self.reach("whens_sql");
         self.expressions(
@@ -327,6 +336,7 @@ impl Generator {
         )
     }
 
+    // py: generator.py::Generator.merge_sql
     pub fn merge_sql(&mut self, id: NodeId) -> Sql {
         self.reach("merge_sql");
         let mut evolution = "";
@@ -377,6 +387,7 @@ impl Generator {
 }
 
 impl Generator {
+    // py: generator.py::Generator.setitem_sql
     pub fn setitem_sql(&mut self, id: NodeId) -> Sql {
         self.reach("setitem_sql");
         let mut kind = self.sql_key(id, "kind")?;
@@ -398,6 +409,7 @@ impl Generator {
         Ok(format!("{global}{kind}{this}{expressions}{collate}"))
     }
 
+    // py: generator.py::Generator.set_sql
     pub fn set_sql(&mut self, id: NodeId) -> Sql {
         self.reach("set_sql");
         let expressions = self.expressions(id, Expressions::flat("expressions"))?;
@@ -410,6 +422,7 @@ impl Generator {
         Ok(format!("{keyword}{tag} {expressions}"))
     }
 
+    // py: generator.py::Generator.refresh_sql
     pub fn refresh_sql(&mut self, id: NodeId) -> Sql {
         self.reach("refresh_sql");
         let this = self.sql_key(id, "this")?;
@@ -425,6 +438,7 @@ impl Generator {
         Ok(format!("REFRESH {kind}{this}{options}"))
     }
 
+    // py: generator.py::Generator.refresh_options
     pub(crate) fn refresh_options_base(&mut self, id: NodeId) -> Sql {
         self.reach("refresh_options");
         let args = [

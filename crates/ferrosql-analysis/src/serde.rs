@@ -105,6 +105,7 @@ pub fn class_kind(name: &str) -> Result<(Kind, Option<&'static Subclass>), Serde
         .ok_or_else(|| SerdeError::UnknownClass(name.to_owned()))
 }
 
+// py: sqlglot/serde.py::dump
 #[recursive::recursive]
 pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
     let root = Value::Node(expression);
@@ -152,6 +153,7 @@ pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
 /// Loads into `ast`. Returns the root, a node or a `DType`; [`Value::None`] for no payloads.
 ///
 /// # Errors
+// py: sqlglot/serde.py::load
 /// For payloads that `dump` cannot have written, or that have no `Value` here.
 #[recursive::recursive]
 pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> {
@@ -188,6 +190,7 @@ pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> 
     Ok(root)
 }
 
+// py: sqlglot/serde.py::_load
 fn _load(ast: &mut Ast, content: Content) -> Result<Value, SerdeError> {
     let (kind, subclass, dtype, comments, meta) = match content {
         Content::Value(value) => return Ok(value),

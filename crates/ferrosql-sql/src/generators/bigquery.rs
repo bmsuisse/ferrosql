@@ -83,6 +83,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
 }
 
 impl Generator {
+    // py: generators/bigquery.py::BigQueryGenerator.__init__
     pub(crate) fn identifier_escapes(&self) -> Vec<(&'static str, &'static str)> {
         let mut escapes = self.dialect.identifier_escaped_sequences.to_vec();
         if self.class.lineage().contains(&GeneratorClass::BigQuery) {
@@ -105,6 +106,7 @@ fn dtype(g: &Generator, id: NodeId) -> Option<DType> {
     data_type.and_then(|data_type| g.ast.this(data_type).as_dtype())
 }
 
+// py: generators/bigquery.py::_cast_zoneless_operand
 fn cast_zoneless_operand(g: &mut Generator, id: NodeId) -> Result<(), SqlglotError> {
     let (left, right) = (required(g, id, "this")?, required(g, id, "expression")?);
     let (Some(left_type), Some(right_type)) = (dtype(g, left), dtype(g, right)) else {
@@ -122,6 +124,7 @@ fn cast_zoneless_operand(g: &mut Generator, id: NodeId) -> Result<(), SqlglotErr
     Ok(())
 }
 
+// py: generators/bigquery.py::_is_timestamp
 fn is_timestamp(g: &Generator, mut node: NodeId) -> bool {
     const FIRST_ARG_TYPED: [Kind; 6] = [
         Kind::Paren,
@@ -152,6 +155,7 @@ fn is_timestamp(g: &Generator, mut node: NodeId) -> bool {
     g.ast.is_any(node, &TIMESTAMP_TYPED) || g.ast.is_type(node, &[DType::TIMESTAMPTZ])
 }
 
+// py: generators/bigquery.py::_datetime_operand
 fn datetime_operand(g: &mut Generator, node: NodeId) -> Result<NodeId, SqlglotError> {
     if g.ast
         .is_any(node, &[Kind::CurrentDatetime, Kind::TsOrDsToDatetime])
@@ -163,6 +167,7 @@ fn datetime_operand(g: &mut Generator, node: NodeId) -> Result<NodeId, SqlglotEr
     g.cast_node(node, DType::DATETIME, true)
 }
 
+// py: generators/bigquery.py::_week_start_unit
 fn week_start_unit(g: &mut Generator, unit: NodeId) -> Result<NodeId, SqlglotError> {
     if g.ast.is_any(unit, &[Kind::Var, Kind::Literal])
         && g.ast.name(unit).eq_ignore_ascii_case("WEEK")
@@ -173,6 +178,7 @@ fn week_start_unit(g: &mut Generator, unit: NodeId) -> Result<NodeId, SqlglotErr
     Ok(unit)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.frombase_sql
 fn frombase_sql(g: &mut Generator, id: NodeId) -> Sql {
     let base = required(g, id, "expression")?;
     if g.ast.name(base) != "16" {
@@ -194,6 +200,7 @@ fn frombase_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(cast)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.approxquantile_sql
 fn fraction(text: &str) -> Option<(u64, u64)> {
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (int, decimals) = mantissa.split_once('.').unwrap_or((mantissa, ""));
@@ -225,6 +232,7 @@ fn fraction(text: &str) -> Option<(u64, u64)> {
     ))
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.approxquantile_sql
 fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut node = id;
     while let Some(parent) = g.ast[node].parent {
@@ -278,6 +286,7 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(bracket)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator._native_dayofweek_sql
 fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = value(g, id, "this");
     let part = g.ast.var(Name::Str("DAYOFWEEK"))?;
@@ -287,6 +296,7 @@ fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(extract)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.weekstart_sql
 fn weekstart_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
     if g.ast.name(this).eq_ignore_ascii_case("SUNDAY") {
@@ -296,6 +306,8 @@ fn weekstart_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("WEEK", &[this.into()])
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.dateadd_sql
+// py: generators/bigquery.py::BigQueryGenerator.datesub_sql
 fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     let kind = match g.ast.is(id, Kind::DateSub) {
         true => "SUB",
@@ -337,6 +349,7 @@ fn date_diff_call(g: &mut Generator, id: NodeId, this: NodeId, expression: NodeI
     )
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.datediff_sql
 fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
     let expression = required(g, id, "expression")?;
@@ -368,6 +381,7 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     date_diff_call(g, id, this, expression)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.datetrunc_sql
 fn datetrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.warn_unsupported_arg(id, "century_from_zero")?;
     let unit = g
@@ -388,6 +402,7 @@ fn datetrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_TRUNC", &args)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.mod_sql
 fn mod_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.nullif_zero_divisor(id);
     let mut args = [required(g, id, "this")?, required(g, id, "expression")?];
@@ -406,6 +421,7 @@ fn quoted_path(g: &mut Generator, parts: &[NodeId]) -> Sql {
     g.sql(identifier)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.column_parts
 fn column_parts(g: &mut Generator, id: NodeId) -> Sql {
     // `dataset.table`.name has to keep its quoted table path, or the reference breaks
     if g.ast[id].meta.get("quoted_column").truthy() {
@@ -417,6 +433,7 @@ fn column_parts(g: &mut Generator, id: NodeId) -> Sql {
     g.column_parts_base(id)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.table_parts
 fn table_parts(g: &mut Generator, id: NodeId) -> Sql {
     // `x.y` may not resolve to the same source as `x`.`y`, so keep the quoting
     if g.ast[id].meta.get("quoted_table").truthy() {
@@ -426,6 +443,7 @@ fn table_parts(g: &mut Generator, id: NodeId) -> Sql {
     g.table_parts_base(id)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.timetostr_sql
 fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
     let (name, wrapped) = match g.ast[this].kind {
@@ -444,6 +462,7 @@ fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &[format.into(), time, zone])
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.eq_sql
 fn eq_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Operands of = cannot be NULL in BigQuery
     let null = ["this", "expression"].iter().any(|key| {
@@ -491,6 +510,7 @@ fn backslash_escapes(pattern: &str, escape: char) -> String {
     result
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.escape_sql
 fn escape_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
     let expression = required(g, id, "expression")?;
@@ -520,6 +540,7 @@ fn escape_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(like)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.attimezone_sql
 fn attimezone_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(sql) = helpers::session_at_time_zone_sql(g, id)? {
         return Ok(sql);
@@ -538,6 +559,7 @@ fn attimezone_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TIMESTAMP", &[datetime.into()])
 }
 
+// py: generators/bigquery.py::BigQueryGenerator._datetime_at_zone_sql
 fn datetime_at_zone_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.ast.child(id, "this");
     if g.ast.get(id, "session_zone").truthy()
@@ -552,6 +574,7 @@ fn datetime_at_zone_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATETIME", &[this, zone])
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.concat_sql
 fn concat_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is_type(id, &[DType::ARRAY]) && !g.ast.get(id, "coalesce").truthy() {
         let args: Vec<Value> = g.nodes(id, "expressions").into_iter().map(Value::from).collect();
@@ -560,6 +583,7 @@ fn concat_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.concat_sql(id)
 }
 
+// py: expressions/builders.py::unwrap_text_casts
 fn unwrap_text_casts(g: &Generator, id: NodeId) -> NodeId {
     let mut node = g.ast.unnest(id);
     while g.ast.is(node, Kind::Cast)
@@ -571,6 +595,7 @@ fn unwrap_text_casts(g: &Generator, id: NodeId) -> NodeId {
     node
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.bracket_sql
 fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     let items = g.nodes(id, "expressions");
@@ -626,6 +651,7 @@ fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{}[{inner}]", g.sql_key(id, "this")?))
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.version_sql
 fn version_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.name(id) == "TIMESTAMP" {
         g.ast.set(id, "this", "SYSTEM_TIME");
@@ -633,6 +659,7 @@ fn version_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.version_sql(id)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.contains_sql
 fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut sides = [required(g, id, "this")?, required(g, id, "expression")?];
     if sides.iter().all(|&side| g.ast.is(side, Kind::Lower)) {
@@ -645,6 +672,7 @@ fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.parsejson_sql
 fn parsejson_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.get(id, "is_literal").truthy() {
         return Ok(format!("JSON {}", g.sql_key(id, "this")?));
@@ -652,6 +680,7 @@ fn parsejson_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.parsejson_sql(id)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.stgeogfromgeojson_sql
 fn stgeogfromgeojson_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut make_valid = value(g, id, "make_valid");
     if !make_valid.is_none()
@@ -668,6 +697,7 @@ fn stgeogfromgeojson_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name.unwrap_or_default(), &[this, make_valid])
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.cast_sql
 fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let this = g.ast.child(id, "this");
 
@@ -695,10 +725,12 @@ fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     g.cast_sql_base(id, safe_prefix)
 }
 
+// py: generators/bigquery.py::_nondefault_null_order
 fn nondefault_null_order(g: &Generator, id: NodeId) -> bool {
     transforms::nondefault_null_order(&g.ast, id)
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.ordered_sql
 fn ordered_sql(g: &mut Generator, id: NodeId) -> Sql {
     let order = g.ast[id].parent;
     let window = order
@@ -761,6 +793,7 @@ fn ordered_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{}{direction}, {sql}", g.sql(is_null)?))
 }
 
+// py: generators/bigquery.py::BigQueryGenerator.clusterproperty_sql
 fn clusterproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.get(id, "this").truthy() {
         let this = g.sql_key(id, "this")?;

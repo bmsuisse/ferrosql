@@ -1366,6 +1366,7 @@ fn datetime_from_iso(text: &str) -> Result {
         .ok_or_else(|| bad_iso(text))
 }
 
+// py: executor/env.py::cast
 fn cast(this: &Value, to: &Value) -> Result {
     use DType as T;
     let Value::DType(to) = to else {
@@ -1449,6 +1450,7 @@ fn cast(this: &Value, to: &Value) -> Result {
     })
 }
 
+// py: executor/env.py::_like
 /// Matches text against a `LIKE` pattern: `%` is any run of characters, `_` any one.
 fn like(text: &str, pattern: &str, ignore_case: bool) -> bool {
     let chars = |s: &str| -> Vec<char> {
@@ -1480,6 +1482,7 @@ fn like(text: &str, pattern: &str, ignore_case: bool) -> bool {
     pattern[p..].iter().all(|&c| c == '%')
 }
 
+// py: executor/env.py::interval
 fn interval(this: &Value, unit: &str) -> Result {
     let plural = format!("{unit}S");
     let singulars = [
@@ -1868,6 +1871,7 @@ fn round(value: &Value, digits: &Value) -> Result {
 }
 
 /// Calls a function of [`FUNCTIONS`].
+// py: executor/env.py::ENV
 pub(crate) fn call(name: &str, args: &[Value]) -> Result {
     // A missing named argument is an index error, not a null.
     let named = matches!(
@@ -2078,6 +2082,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 args[2].clone()
             }
         }
+        // py: executor/env.py::sql_in
         "IN" => {
             let value = at(0)?;
             if value.is_none() {
@@ -2110,6 +2115,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                     .ok_or_else(|| value_error("invalid literal for int()"))?
             }
         },
+        // py: executor/env.py::intdiv
         "INTDIV" => {
             let (this, e) = (at(0)?, at(1)?);
             match (this.int(), e.int()) {
@@ -2119,6 +2125,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             }
         }
         "INTERVAL" => interval(at(0)?, text(1)?)?,
+        // py: executor/env.py::jsonextract
         "JSONEXTRACT" => {
             let mut this = at(0)?.clone();
             for segment in at(1)?.items()? {
@@ -2208,10 +2215,12 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 _ => return Err(type_error("ord() expected a character")),
             }
         }
+        // py: executor/env.py::sql_not
         "NOT" => match at(0)? {
             Value::None => Value::None,
             value => Value::Bool(!value.truthy()),
         },
+        // py: executor/env.py::ordered
         "ORDERED" => {
             let (this, desc, nulls_first) = (at(0)?, at(1)?.truthy(), at(2)?.truthy());
             let (flag, key) = match this {
@@ -2240,6 +2249,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             }
         },
         "ROUND" => round(at(0)?, optional(1))?,
+        // py: executor/env.py::str_position
         "STRPOSITION" => {
             let mut start = match optional(2) {
                 Value::None => 0,
@@ -2255,6 +2265,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 .find(|&i| haystack[i as usize..].starts_with(&needle));
             Value::Int(found.map_or(0, |i| i + 1))
         }
+        // py: executor/env.py::substring
         "SUBSTRING" => {
             let this = at(0)?;
             if optional(1).is_none() {
@@ -2328,6 +2339,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         }
         "CURRENTDATETIME" | "CURRENTTIMESTAMP" | "CURRENTTIME" => Value::Temporal(now()),
         "CURRENTDATE" => Value::Temporal(now().date()),
+        // py: executor/env.py::zip_not_null
         "ZIPNOTNULL" => {
             let columns = args.iter().map(Value::items).collect::<Result<Vec<_>>>()?;
             let length = columns.iter().map(Vec::len).min().unwrap_or(0);

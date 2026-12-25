@@ -3,6 +3,7 @@
 use super::scope::{find_all_in_scope, walk_in_scope};
 use crate::ast::{Ast, Kind, NodeId, Value};
 
+// py: optimizer/helpers.py::is_implicit_group_by_all
 pub fn is_implicit_group_by_all(ast: &Ast, select: NodeId) -> bool {
     ast.child(select, "group").is_some_and(|group| {
         ast.get(group, "all").truthy()
@@ -12,10 +13,12 @@ pub fn is_implicit_group_by_all(ast: &Ast, select: NodeId) -> bool {
     })
 }
 
+// py: optimizer/helpers.py::is_auto_grouping_element
 pub fn is_auto_grouping_element(ast: &Ast, key: NodeId) -> bool {
     ast.is(key, Kind::Var) && ast.name(key).to_uppercase() == "AUTO"
 }
 
+// py: optimizer/helpers.py::has_implicit_grouping
 pub fn has_implicit_grouping(ast: &Ast, select: NodeId) -> bool {
     let Some(group) = ast.child(select, "group") else {
         return false;
@@ -30,6 +33,7 @@ pub fn has_implicit_grouping(ast: &Ast, select: NodeId) -> bool {
 }
 
 /// Whether `projection` aggregates, itself or through a named window of `windows`.
+// py: optimizer/helpers.py::projection_has_aggregate
 pub fn projection_has_aggregate(
     ast: &mut Ast,
     projection: NodeId,

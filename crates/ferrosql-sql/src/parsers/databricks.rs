@@ -21,6 +21,9 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_cluster_property = parse_cluster_property;
 }
 
+// py: parsers/databricks.py::DatabricksParser.STATEMENT_PARSERS
+// py: parsers/databricks.py::DatabricksParser.NO_PAREN_FUNCTION_PARSERS
+// py: parsers/databricks.py::DatabricksParser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::OPTIMIZE)) => parse_optimize,
@@ -54,6 +57,7 @@ fn parse_bare_function(p: &mut Parser, kind: Kind) -> Res {
     p.finish(node, Vec::new()).map(Some)
 }
 
+// py: parsers/databricks.py::DatabricksParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "DATEDIFF" | "DATE_DIFF" => |p, args| {
@@ -82,6 +86,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/databricks.py::DatabricksParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     match token {
         TokenType::QDCOLON => Some(|p, this, to| {
@@ -92,6 +97,7 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     }
 }
 
+// py: parsers/databricks.py::DatabricksParser._parse_optimize
 fn parse_optimize(p: &mut Parser) -> Res {
     let start = p.prev().clone();
     if let Some(table) = p.parse_table_parts_fast(true)?
@@ -128,6 +134,7 @@ fn parse_zorder_column(p: &mut Parser) -> Res {
     p.finish(column, comments).map(Some)
 }
 
+// py: expressions/query.py::Table.to_column
 fn table_to_column(p: &mut Parser, table: NodeId) -> Res<NodeId> {
     let parts = p.ast.parts(table)?;
     let column = match parts.last() {
@@ -149,6 +156,7 @@ fn table_to_column(p: &mut Parser, table: NodeId) -> Res<NodeId> {
     }
 }
 
+// py: parsers/databricks.py::DatabricksParser._parse_primary_key_part
 fn parse_primary_key_part(p: &mut Parser) -> Res {
     let this = p.parse_primary_key_part_base()?;
     if let Some(column) = this
@@ -160,6 +168,7 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
     Ok(this)
 }
 
+// py: parsers/databricks.py::DatabricksParser._parse_cluster_property
 fn parse_cluster_property(p: &mut Parser) -> Res<NodeId> {
     if p.match_texts(&["AUTO", "NONE"]) {
         let name = p.prev_upper();

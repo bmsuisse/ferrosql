@@ -74,6 +74,7 @@ fn transform(
     }
 }
 
+// py: parsers/dax.py::_reference
 fn reference(ast: &Ast, column: NodeId) -> Option<String> {
     // A bare, unquoted name, e.g. __DS0Core, can name a variable: this is its upper-cased name.
     let quoted = ast
@@ -85,6 +86,7 @@ fn reference(ast: &Ast, column: NodeId) -> Option<String> {
     Some(ast.name(column).to_uppercase())
 }
 
+// py: parsers/dax.py::_key
 fn key(ast: &Ast, column: NodeId) -> (String, String) {
     (
         ast.text(column, "table").to_lowercase(),
@@ -92,6 +94,7 @@ fn key(ast: &Ast, column: NodeId) -> (String, String) {
     )
 }
 
+// py: parsers/dax.py::_shared
 fn shared(ast: &Ast, a: &str, a_column: NodeId, b: &str, b_column: NodeId) -> bool {
     // Shared if they are the same model column, or the same computed column under one name.
     if !ast.text(a_column, "table").is_empty() {
@@ -100,6 +103,7 @@ fn shared(ast: &Ast, a: &str, a_column: NodeId, b: &str, b_column: NodeId) -> bo
     a_column == b_column && a.to_lowercase() == b.to_lowercase()
 }
 
+// py: parsers/dax.py::_is_measure
 fn is_measure(ast: &mut Ast, schema: &mut MappingSchema, column: NodeId) -> Res<bool> {
     // A table's reference to none of its columns is to a measure, if the schema has the table.
     let name = require(ast.child(column, "table"), "table")?;
@@ -111,15 +115,18 @@ fn is_measure(ast: &mut Ast, schema: &mut MappingSchema, column: NodeId) -> Res<
     Ok(!schema.has_column(ast, table, this)?)
 }
 
+// py: parsers/dax.py::_is_call
 fn is_call(ast: &Ast, node: NodeId, name: &str) -> bool {
     ast.is(node, Kind::Anonymous) && ast.name(node).to_uppercase() == name
 }
 
+// py: parsers/dax.py::_outer
 fn outer(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     ast.walk_pruned(expression, true, |node| ast.is(node, Kind::Subquery))
         .collect()
 }
 
+// py: parsers/dax.py::_is_calculate
 fn is_calculate(ast: &Ast, node: NodeId) -> bool {
     // CALCULATE without filters computes its expression in the context it's in.
     is_call(ast, node, "CALCULATE") && ast.expressions(node).len() == 1
@@ -131,11 +138,13 @@ fn pop_first(ast: &mut Ast, node: NodeId) -> Res {
     Ok(first)
 }
 
+// py: parsers/dax.py::_enclosed
 fn enclosed(ast: &Ast, node: NodeId) -> bool {
     ast.find_ancestor(node, &[Kind::Subquery, Kind::AggFunc])
         .is_some()
 }
 
+// py: parsers/dax.py::_aggregations
 fn aggregations(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     let prune = |n| ast.is(n, Kind::Subquery) || ast.is(n, Kind::AggFunc);
     ast.walk_pruned(expression, true, prune)
@@ -143,6 +152,7 @@ fn aggregations(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
         .collect()
 }
 
+// py: parsers/dax.py::_aggregation_key
 fn aggregation_key(ast: &mut Ast, node: NodeId) -> Res<(String, String)> {
     if ast.is(node, Kind::Agg) {
         let this = require(ast.child(node, "this"), "this")?;
@@ -153,6 +163,7 @@ fn aggregation_key(ast: &mut Ast, node: NodeId) -> Res<(String, String)> {
     Ok((String::new(), sql))
 }
 
+// py: parsers/dax.py::_Table
 /// A table's SELECT, with its DAX columns and the model table it reads from, if any.
 #[derive(Clone)]
 struct Table {
@@ -181,6 +192,7 @@ impl Table {
         self.columns.as_deref().unwrap_or_default()
     }
 
+    // py: parsers/dax.py::_plain
     fn plain(&self, ast: &mut Ast) -> Res<bool> {
         // Rows are as read or joined with measures, so WHERE and projection may still change.
         let query = self.query;
@@ -194,17 +206,20 @@ impl Table {
             && (self.qualifier.is_some() || !ast.get(query, "joins").truthy()))
     }
 
+    // py: parsers/dax.py::_grouped
     fn grouped(&self, ast: &Ast) -> bool {
         // Its rows are the model's groups, e.g. SUMMARIZECOLUMNS', which HAVING filters.
         let has = |arg| ast.get(self.query, arg).truthy();
         self.model && (has("group") || has("having")) && !has("limit")
     }
 
+    // py: parsers/dax.py::_Table.is_filter
     fn is_filter(&self, ast: &mut Ast) -> Res<bool> {
         // A filter table, e.g. TREATAS's, is the SELECT of the model's rows it keeps: its WHERE.
         Ok(self.model && ast.get(self.query, "from_").truthy() && self.plain(ast)?)
     }
 
+    // py: parsers/dax.py::_Table.source
     fn source(&self) -> Option<Rc<Table>> {
         match self.model {
             true => Some(Rc::new(self.clone())),
@@ -212,6 +227,7 @@ impl Table {
         }
     }
 
+    // py: parsers/dax.py::_Table.subquery
     fn subquery(&self, ast: &mut Ast) -> Res<Table> {
         let subquery = ast.subquery(self.query, Some(Name::Str("_q_0")), false)?;
         let query = select_all(ast, subquery)?;
@@ -222,6 +238,7 @@ impl Table {
     }
 
     /// The projected table, and whether it is `self`.
+    // py: parsers/dax.py::_Table.projectable
     fn projectable(&self, ast: &mut Ast) -> Res<(Table, bool)> {
         Ok(
             match self.plain(ast)? && !ast.get(self.query, "distinct").truthy() {
@@ -231,6 +248,7 @@ impl Table {
         )
     }
 
+    // py: parsers/dax.py::_Table.select
     fn select(&self, ast: &mut Ast, columns: &[(NodeId, NodeId)]) -> Res<Table> {
         let (selects, names) = named_columns(ast, columns)?;
         let query = ast.query_select(self.query, &selects, false, false)?;
@@ -240,6 +258,7 @@ impl Table {
         })
     }
 
+    // py: parsers/dax.py::_Table._resolve
     fn resolve_name(ast: &Ast, columns: &[(String, NodeId)], column: NodeId) -> Option<String> {
         let wanted = key(ast, column);
         let by_name = match ast.text(column, "table").is_empty() {
@@ -252,6 +271,7 @@ impl Table {
             .map(|(n, _)| n.clone())
     }
 
+    // py: parsers/dax.py::_Table.lineage
     fn lineage(&self, ast: &Ast, column: NodeId) -> Option<NodeId> {
         let Some(columns) = &self.columns else {
             return (self.model && !ast.text(column, "table").is_empty()).then_some(column);
@@ -260,6 +280,7 @@ impl Table {
         get(columns, &name).copied()
     }
 
+    // py: parsers/dax.py::_Table.scope
     /// Resolves column references; with `measures`, a reference to no column is a measure.
     #[recursive::recursive]
     fn scope(&self, ast: &mut Ast, expression: NodeId, measures: bool, copy: bool) -> Res {
@@ -334,6 +355,7 @@ impl Table {
         self.computed(ast, agg)
     }
 
+    // py: parsers/dax.py::_Table.row_context
     /// Resolves expressions computed per row; a measure is filtered by the row's model columns.
     fn row_context(
         &self,
@@ -419,6 +441,7 @@ impl Table {
             .collect()
     }
 
+    // py: parsers/dax.py::_Table._join_measures
     fn join_measures(
         &self,
         ast: &mut Ast,
@@ -499,6 +522,7 @@ fn table_node(ast: &mut Ast, name: NodeId) -> NodeId {
     ast.create(Kind::Table, [("this", this.into())])
 }
 
+// py: parsers/dax.py::_named_columns
 fn named_columns(ast: &mut Ast, columns: &[(NodeId, NodeId)]) -> Res<(Vec<NodeId>, Columns)> {
     // Model columns whose names clash are named like Power BI names them, e.g. "Customer[Name]".
     let counts: Vec<String> = columns
@@ -528,12 +552,14 @@ fn quoted(ast: &mut Ast, name: &str) -> NodeId {
     )
 }
 
+// py: parsers/dax.py::_alias
 fn alias(ast: &mut Ast, expression: NodeId, name: &str) -> NodeId {
     let name = quoted(ast, name);
     let pairs = [("this", expression.into()), ("alias", name.into())];
     ast.create(Kind::Alias, pairs)
 }
 
+// py: parsers/dax.py::_qualified
 fn qualified(ast: &mut Ast, name: &str, table: Option<NodeId>) -> NodeId {
     let this = quoted(ast, name);
     let table = table.map(|table| ast.copy(table));
@@ -541,6 +567,7 @@ fn qualified(ast: &mut Ast, name: &str, table: Option<NodeId>) -> NodeId {
     ast.create(Kind::Column, pairs)
 }
 
+// py: parsers/dax.py::_ordered
 fn ordered(ast: &mut Ast, this: NodeId, desc: bool) -> NodeId {
     // BLANK sorts first ascending, last descending.
     let pairs = [
@@ -551,6 +578,7 @@ fn ordered(ast: &mut Ast, this: NodeId, desc: bool) -> NodeId {
     ast.create(Kind::Ordered, pairs)
 }
 
+// py: parsers/dax.py::_order_direction
 fn order_direction(ast: &Ast, arg: NodeId) -> Option<bool> {
     if ast.is(arg, Kind::Column)
         && let Some(name @ ("ASC" | "DESC")) = reference(ast, arg).as_deref()
@@ -575,6 +603,7 @@ fn order_direction(ast: &Ast, arg: NodeId) -> Option<bool> {
     }
 }
 
+// py: parsers/dax.py::_sorted
 fn sorted(ast: &mut Ast, mut table: Table, order: &[NodeId], count: Option<NodeId>) -> Res<Table> {
     if ast.get(table.query, "limit").truthy() {
         let current = ast.child(table.query, "order");
@@ -620,6 +649,7 @@ fn sorted(ast: &mut Ast, mut table: Table, order: &[NodeId], count: Option<NodeI
     Ok(table)
 }
 
+// py: parsers/dax.py::_aggregated
 fn aggregated(ast: &mut Ast, measure: NodeId) -> Res {
     // Bare references are measures, except inside untranslated calls.
     transform(ast, measure, |ast, node| {
@@ -641,6 +671,7 @@ fn empty_select(ast: &mut Ast) -> NodeId {
     ast.create(Kind::Select, [("expressions", Value::List(Vec::new()))])
 }
 
+// py: parsers/dax.py::_measures_query
 fn measures_query(ast: &mut Ast, measures: &[NodeId], columns: &[NodeId]) -> Res {
     // Table from the first aggregated column, else the first column, else the first of `columns`.
     let has_table = |ast: &Ast, c: NodeId| !ast.text(c, "table").is_empty();
@@ -660,6 +691,7 @@ fn measures_query(ast: &mut Ast, measures: &[NodeId], columns: &[NodeId]) -> Res
     Ok(query)
 }
 
+// py: parsers/dax.py::_total
 fn total(ast: &mut Ast, measure: NodeId, source: Option<&Table>) -> Res {
     // Read from the rows' model table if it doesn't name its own, so it isn't computed per group.
     let query = measures_query(ast, &[measure], &[])?;
@@ -674,6 +706,7 @@ fn total(ast: &mut Ast, measure: NodeId, source: Option<&Table>) -> Res {
     Ok(ast.subquery(query, None, false)?)
 }
 
+// py: parsers/dax.py::_expand_aliases
 fn expand_aliases(ast: &mut Ast, query: NodeId, expression: NodeId) -> Res {
     let mut aliases = Vec::new();
     for s in ast.selects(query)? {
@@ -704,6 +737,7 @@ fn expand_aliases(ast: &mut Ast, query: NodeId, expression: NodeId) -> Res {
     })
 }
 
+// py: parsers/dax.py::_target
 fn target(ast: &mut Ast, columns: Vec<NodeId>) -> NodeId {
     match columns[..] {
         [column] => column,
@@ -711,6 +745,7 @@ fn target(ast: &mut Ast, columns: Vec<NodeId>) -> NodeId {
     }
 }
 
+// py: parsers/dax.py::_arguments
 fn arguments(args: &[NodeId], count: usize) -> Res<&[NodeId]> {
     args.get(..count)
         .ok_or_else(|| SqlglotError::parse(format!("Expecting {count} arguments")))
@@ -721,6 +756,7 @@ fn two(args: &[NodeId]) -> Res<(NodeId, NodeId)> {
     Ok((found[0], found[1]))
 }
 
+// py: parsers/dax.py::_pairs
 fn pairs(ast: &Ast, args: &[NodeId], names_first: bool) -> Vec<(String, NodeId)> {
     // "name", expression, ... or, if names aren't first, expression, "name", ...
     args.as_chunks::<2>()
@@ -736,6 +772,7 @@ fn pairs(ast: &Ast, args: &[NodeId], names_first: bool) -> Vec<(String, NodeId)>
         .collect()
 }
 
+// py: parsers/dax.py::_summarized
 fn summarized(ast: &mut Ast, table: Table, columns: &[NodeId]) -> Res<Table> {
     let (table, _) = table.projectable(ast)?;
     let mut selects = Vec::new();
@@ -750,6 +787,7 @@ fn summarized(ast: &mut Ast, table: Table, columns: &[NodeId]) -> Res<Table> {
     Ok(table)
 }
 
+// py: parsers/dax.py::_column_name
 fn column_name(name: &str) -> String {
     // Power BI names a column's copy after it, e.g. "'Customer'[Plan]", which names it "Plan".
     match (name.rfind('['), name.strip_suffix(']')) {
@@ -758,6 +796,7 @@ fn column_name(name: &str) -> String {
     }
 }
 
+// py: parsers/dax.py::_source
 fn source(ast: &mut Ast, table: &Table, name: &str, taken: &str) -> Res {
     // Whole reads: a table is joined directly (aliased if its name is taken), a subquery is aliased.
     let query = table.query;
@@ -777,6 +816,7 @@ fn source(ast: &mut Ast, table: &Table, name: &str, taken: &str) -> Res {
     Ok(source)
 }
 
+// py: parsers/dax.py::_matching
 fn matching(ast: &mut Ast, columns: &[NodeId], table: &Table, names: &[String]) -> Res {
     let source = ast.subquery(table.query, Some(Name::Str("_q_0")), false)?;
     let table_alias = require(ast.child(source, "alias"), "alias")?;
@@ -804,6 +844,7 @@ struct Joined {
     right: Option<NodeId>,
 }
 
+// py: parsers/dax.py::_joined
 fn joined(ast: &mut Ast, left: &Table, right: &Table, join_type: Option<&str>) -> Res<Joined> {
     // Rows match on the columns the tables share, or, if they're unknown, those of the same names.
     let natural = left.columns.is_none() || right.columns.is_none();
@@ -869,6 +910,7 @@ fn joined(ast: &mut Ast, left: &Table, right: &Table, join_type: Option<&str>) -
 }
 
 /// SUMX and co. over a model table aggregate their row expression.
+// py: parsers/dax.py::_ITERATIONS
 fn iteration(name: &str) -> Option<Kind> {
     Some(match name {
         "AVERAGEX" => Kind::Avg,
@@ -880,6 +922,7 @@ fn iteration(name: &str) -> Option<Kind> {
     })
 }
 
+// py: parsers/dax.py::_Translator
 /// Translates an EVALUATE's table into a SELECT; repeated variable tables become CTEs.
 pub(super) struct Translator<'a> {
     ast: &'a mut Ast,
@@ -930,6 +973,7 @@ impl State<'_> {
         get(&self.uses, name).copied().unwrap_or_default()
     }
 
+    // py: parsers/dax.py::_Translator._count_uses
     #[recursive::recursive]
     fn count_uses(&mut self, ast: &mut Ast, expression: NodeId) -> Res<()> {
         // A variable's expression is translated once, inline or as a CTE, so its uses count once.
@@ -946,6 +990,7 @@ impl State<'_> {
         Ok(())
     }
 
+    // py: parsers/dax.py::_Translator._variable
     fn variable(&self, ast: &Ast, node: NodeId) -> Option<String> {
         if !ast.is(node, Kind::Column) {
             return None;
@@ -955,6 +1000,7 @@ impl State<'_> {
         })
     }
 
+    // py: parsers/dax.py::_Translator._translate
     fn translate<T>(
         &mut self,
         ast: &mut Ast,
@@ -968,6 +1014,7 @@ impl State<'_> {
         result
     }
 
+    // py: parsers/dax.py::_Translator.evaluate
     fn evaluate(&mut self, ast: &mut Ast, query: NodeId, order: &[NodeId]) -> Res {
         if self.schema.is_some() {
             let mut expressions = vec![query];
@@ -1015,6 +1062,7 @@ impl State<'_> {
         Ok(table.query)
     }
 
+    // py: parsers/dax.py::_Translator._model_table
     fn model_table(&self, ast: &mut Ast, name: NodeId) -> Res<Table> {
         // A model table read whole: its columns are the schema's, named as the query writes them.
         let table = table_node(ast, name);
@@ -1043,6 +1091,7 @@ impl State<'_> {
         })
     }
 
+    // py: parsers/dax.py::_Translator.table
     #[recursive::recursive]
     fn table(&mut self, ast: &mut Ast, node: NodeId) -> Res<Table> {
         if let Some(name) = self.variable(ast, node) {
@@ -1068,6 +1117,7 @@ impl State<'_> {
         }
     }
 
+    // py: parsers/dax.py::_Translator.TABLE_FUNCTIONS
     fn table_function(
         &mut self,
         ast: &mut Ast,
@@ -1102,6 +1152,7 @@ impl State<'_> {
         Ok(Some(table))
     }
 
+    // py: parsers/dax.py::_Translator._table_variable
     fn table_variable(&mut self, ast: &mut Ast, name: &String) -> Res<Table> {
         if self.uses(name) < 2 {
             return self.translate(ast, name, Self::table);
@@ -1124,6 +1175,7 @@ impl State<'_> {
         })
     }
 
+    // py: parsers/dax.py::_Translator.scalar
     /// Only query-context expressions, e.g. a variable's, can count a table's rows.
     #[recursive::recursive]
     fn scalar(&mut self, ast: &mut Ast, node: NodeId, query_level: bool) -> Res {
@@ -1175,6 +1227,7 @@ impl State<'_> {
         Ok(ast.subquery(query, None, false)?)
     }
 
+    // py: parsers/dax.py::_Translator._order
     fn order(&mut self, ast: &mut Ast, args: &[NodeId]) -> Res<Vec<NodeId>> {
         // expression[, order], ...: sorts are descending unless told otherwise.
         let mut order = Vec::new();
@@ -1188,6 +1241,7 @@ impl State<'_> {
         Ok(order)
     }
 
+    // py: parsers/dax.py::_Translator._filter
     fn filter(&mut self, ast: &mut Ast, args: &[NodeId]) -> Res<Table> {
         let (table_arg, condition) = two(args)?;
         let table = self.table(ast, table_arg)?;
@@ -1208,6 +1262,7 @@ impl State<'_> {
         Ok(table)
     }
 
+    // py: parsers/dax.py::_Translator._values
     fn values(&mut self, ast: &mut Ast, args: &[NodeId], distinct: bool) -> Res<Table> {
         // A column's values are distinct; a table's rows are, if they're DISTINCT's.
         let arg = arguments(args, 1)?[0];
@@ -1225,6 +1280,7 @@ impl State<'_> {
         Ok(table)
     }
 
+    // py: parsers/dax.py::_Translator._select_columns
     fn select_columns(
         &mut self,
         ast: &mut Ast,
@@ -1281,6 +1337,7 @@ impl State<'_> {
         table.select(ast, &columns)
     }
 
+    // py: parsers/dax.py::_Translator._summarize
     fn summarize(&mut self, ast: &mut Ast, args: &[NodeId]) -> Res<Table> {
         let i = args
             .iter()
@@ -1294,6 +1351,7 @@ impl State<'_> {
         }
     }
 
+    // py: parsers/dax.py::_Translator._substitute_with_index
     fn substitute_with_index(&mut self, ast: &mut Ast, args: &[NodeId]) -> Res<Table> {
         let found = arguments(args, 3)?;
         let (table_arg, name_arg, index_arg) = (found[0], found[1], found[2]);
@@ -1324,6 +1382,7 @@ impl State<'_> {
     }
 
     /// The shared columns are kept once, or, if there's an index, replaced by it.
+    // py: parsers/dax.py::_Translator._join
     fn join(
         &mut self,
         ast: &mut Ast,
@@ -1370,6 +1429,7 @@ impl State<'_> {
         table.select(ast, &columns)
     }
 
+    // py: parsers/dax.py::_Translator._treatas
     fn treatas(&mut self, ast: &mut Ast, args: &[NodeId]) -> Res<Option<Table>> {
         // The rows of a table constructor, or of a table of known columns, filter the columns.
         let source = arguments(args, 2)?[0];
@@ -1437,6 +1497,7 @@ impl State<'_> {
 
     /// Group-by columns and filter tables, then the "name", measure pairs. ROW is the measures
     /// alone, computed in the query's context and kept even when they're blank.
+    // py: parsers/dax.py::_Translator._summarize_columns
     fn summarize_columns(&mut self, ast: &mut Ast, args: &[NodeId], row: bool) -> Res<Table> {
         let i = match row {
             true => 0,
@@ -1520,6 +1581,7 @@ impl State<'_> {
         Table::new(query, None, true).select(ast, &columns)
     }
 
+    // py: parsers/dax.py::_Translator._conditions
     fn conditions(ast: &mut Ast, table: &Table) -> Res<Vec<NodeId>> {
         // A filter table's condition is its WHERE; another table filters by its model columns.
         let query = table.query;
@@ -1546,6 +1608,7 @@ impl State<'_> {
         }
     }
 
+    // py: parsers/dax.py::_Translator._topn
     fn topn(&mut self, ast: &mut Ast, args: &[NodeId]) -> Res<Table> {
         let (count, table) = two(args)?;
         let table = self.table(ast, table)?;

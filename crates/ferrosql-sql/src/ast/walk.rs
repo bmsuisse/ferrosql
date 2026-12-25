@@ -98,6 +98,7 @@ impl Ast {
     /// assert_eq!(seen, ["a", "b"]);
     /// # Ok::<(), ferrosql_core::ast::ArgsChanged>(())
     /// ```
+    // py: expressions/core.py::Expression.iter_expressions
     pub fn next_expression(
         &self,
         id: NodeId,
@@ -149,6 +150,7 @@ impl Ast {
         }
     }
 
+    // py: expressions/core.py::Expression.iter_expressions (use `.rev()` for `reverse=True`)
     pub fn iter_expressions(&self, id: NodeId) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
         self[id].args.iter().flat_map(|(_, value)| {
             let items = match value {
@@ -159,6 +161,7 @@ impl Ast {
         })
     }
 
+    // py: expressions/core.py::Expression.walk
     pub fn walk(&self, id: NodeId, bfs: bool) -> impl Iterator<Item = NodeId> + '_ {
         self.walk_pruned(id, bfs, |_| false)
     }
@@ -179,18 +182,22 @@ impl Ast {
         })
     }
 
+    // py: expressions/core.py::Expression.bfs
     pub fn bfs(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.walk(id, true)
     }
 
+    // py: expressions/core.py::Expression.dfs
     pub fn dfs(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.walk(id, false)
     }
 
+    // py: expressions/core.py::Expression.find
     pub fn find(&self, id: NodeId, kinds: &[Kind], bfs: bool) -> Option<NodeId> {
         self.walk(id, bfs).find(|node| self.is_any(*node, kinds))
     }
 
+    // py: expressions/core.py::Expression.find_all
     pub fn find_all<'a>(
         &'a self,
         id: NodeId,
@@ -214,28 +221,34 @@ impl Ast {
         std::iter::successors(self[id].parent, |node| self[*node].parent)
     }
 
+    // py: expressions/core.py::Expression.find_ancestor
     pub fn find_ancestor(&self, id: NodeId, kinds: &[Kind]) -> Option<NodeId> {
         self.ancestors(id).find(|node| self.is_any(*node, kinds))
     }
 
+    // py: expressions/core.py::Expression.parent_select
     pub fn parent_select(&self, id: NodeId) -> Option<NodeId> {
         self.find_ancestor(id, &[Kind::Select])
     }
 
+    // py: expressions/core.py::Expression.same_parent
     pub fn same_parent(&self, id: NodeId) -> bool {
         self[id]
             .parent
             .is_some_and(|parent| self[parent].kind == self[id].kind)
     }
 
+    // py: expressions/core.py::Expression.root
     pub fn root(&self, id: NodeId) -> NodeId {
         self.ancestors(id).last().unwrap_or(id)
     }
 
+    // py: expressions/core.py::Expression.depth
     pub fn depth(&self, id: NodeId) -> usize {
         self.ancestors(id).count()
     }
 
+    // py: expressions/core.py::Expression.flatten
     pub fn flatten(&self, id: NodeId, unnest: bool) -> impl Iterator<Item = NodeId> + '_ {
         let kind = self[id].kind;
         self.walk_pruned(id, false, move |node| {

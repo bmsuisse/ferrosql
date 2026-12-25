@@ -21,11 +21,13 @@ pub type Journal = Vec<JournalEntry>;
 /// assert_eq!(dialect.generate(&mut ast, root, Default::default())?, sql);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/journal.py::record
 pub fn record(journal: &mut Journal, ast: &Ast, node: NodeId, arg_key: &'static str) {
     journal.push((node, arg_key, ast.get(node, arg_key).clone()));
 }
 
 /// Restores every argument recorded from `start` onwards, newest first, and drops those entries.
+// py: optimizer/journal.py::revert
 pub fn revert(ast: &mut Ast, journal: &mut Journal, start: usize) {
     for (node, arg_key, value) in journal.drain(start.min(journal.len())..).rev() {
         ast.set(node, arg_key, value);

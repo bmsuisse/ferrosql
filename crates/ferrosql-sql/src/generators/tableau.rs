@@ -20,6 +20,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
+// py: generators/tableau.py::TableauGenerator.if_sql
 fn if_then(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.sql_key(id, "this")?;
     let then = generator.sql_key(id, "true")?;
@@ -27,6 +28,7 @@ fn if_then(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("IF {this} THEN {then} ELSE {other} END"))
 }
 
+// py: generators/tableau.py::TableauGenerator.count_sql
 fn count(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.ast.this(id).clone();
     match this.as_node() {
@@ -38,6 +40,7 @@ fn count(generator: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
+// py: generators/tableau.py::TableauGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::Select => {
@@ -48,6 +51,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
+// py: generators/tableau.py::TableauGenerator.strposition_sql
 fn strposition(generator: &mut Generator, id: NodeId) -> Sql {
     let has_occurrence = generator.ast[id].args.contains_key("occurrence");
     let options = helpers::StrPosition {

@@ -14,6 +14,7 @@ pub(super) fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> 
     g.func(name, &args)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Pivot => {
@@ -172,6 +173,7 @@ fn name_of(g: &mut Generator, id: NodeId, name: &str, format: &str) -> Sql {
     call(g, id, name, &["this"])
 }
 
+// py: generators/duckdb.py::_anyvalue_sql
 fn any_value(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(having) = g.ast.child(id, "this")
         && g.ast.is(having, Kind::HavingMax)
@@ -185,6 +187,7 @@ fn any_value(g: &mut Generator, id: NodeId) -> Sql {
     g.function_fallback_sql(id)
 }
 
+// py: generators/duckdb.py::_array_sort_sql
 fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.get(id, "expression").truthy() {
         g.unsupported("DuckDB's LIST_SORT does not support a comparator.")?;
@@ -203,16 +206,19 @@ fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
     g.func("LIST_SORT", &args)
 }
 
+// py: generators/duckdb.py::DuckDBGenerator._bitwise_op
 fn bitwise_op(g: &mut Generator, id: NodeId, op: &str) -> Sql {
     prepare_binary_bitwise_args(g, id)?;
     let sql = g.binary(id, op)?;
     gen_with_cast_to_blob(g, id, sql)
 }
 
+// py: generators/duckdb.py::_is_binary
 pub(super) fn is_binary(ast: &Ast, id: NodeId) -> bool {
     ast.is_type(id, &[DType::BINARY, DType::VARBINARY, DType::BLOB])
 }
 
+// py: generators/duckdb.py::_cast_to_bit
 pub(super) fn cast_to_bit(ast: &mut Ast, mut id: NodeId) -> Res {
     if !is_binary(ast, id) {
         return Ok(id);
@@ -225,6 +231,7 @@ pub(super) fn cast_to_bit(ast: &mut Ast, mut id: NodeId) -> Res {
     cast(ast, id, DType::BIT)
 }
 
+// py: generators/duckdb.py::_prepare_binary_bitwise_args
 pub(super) fn prepare_binary_bitwise_args(g: &mut Generator, id: NodeId) -> Res<()> {
     for key in ["this", "expression"] {
         if let Some(side) = g.ast.child(id, key)
@@ -237,6 +244,7 @@ pub(super) fn prepare_binary_bitwise_args(g: &mut Generator, id: NodeId) -> Res<
     Ok(())
 }
 
+// py: generators/duckdb.py::_gen_with_cast_to_blob
 pub(super) fn gen_with_cast_to_blob(g: &mut Generator, id: NodeId, sql: String) -> Sql {
     if !is_binary(&g.ast, id) {
         return Ok(sql);
@@ -244,6 +252,7 @@ pub(super) fn gen_with_cast_to_blob(g: &mut Generator, id: NodeId, sql: String) 
     Ok(format!("CAST({sql} AS BLOB)"))
 }
 
+// py: generators/duckdb.py::_cast_to_varchar
 pub(super) fn cast_to_varchar(ast: &mut Ast, id: NodeId) -> Res {
     let typed = !ast.is_type(id, TEXT_TYPES) && !ast.is_type(id, &[DType::UNKNOWN]);
     match typed && ast.type_of(id).is_some() {
@@ -271,6 +280,7 @@ fn current_timestamp(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(shifted)
 }
 
+// py: generators/duckdb.py::_date_delta_to_binary_interval_op
 fn date_delta(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
     let value = g.ast.child(id, "expression");
@@ -295,6 +305,7 @@ fn date_delta(g: &mut Generator, id: NodeId) -> Sql {
     helpers::date_delta_to_binary_interval_op(g, id, true)
 }
 
+// py: expressions/datatypes.py::DataType.REAL_TYPES
 pub(super) const REAL_TYPES: &[DType] = &[
     DType::DOUBLE,
     DType::FLOAT,
@@ -311,6 +322,7 @@ pub(super) const REAL_TYPES: &[DType] = &[
     DType::UDOUBLE,
 ];
 
+// py: generators/duckdb.py::_arrow_json_extract_sql
 pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
     let paths = nodes(&g.ast, id, "expressions");
     if g.ast.is(id, Kind::JSONExtract) && !paths.is_empty() {
@@ -336,6 +348,7 @@ pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/duckdb.py::_struct_sql
 fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     let ancestor = g
         .ast
@@ -389,6 +402,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/duckdb.py::_unix_to_time_sql
 fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let scale = g.ast.child(id, "scale");
     let mut timestamp = required(&mut g.ast, id, "this")?;
@@ -418,8 +432,10 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
+// py: generators/duckdb.py::_CONNECT_BY_ARGS_TO_SKIP
 const CONNECT_BY_ARGS_TO_SKIP: [&str; 5] = ["connect", "where", "from_", "with_", "expressions"];
 
+// py: generators/duckdb.py::connect_by_to_recursive_cte
 fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
     let Some(connect) = ast.child(id, "connect") else {
         return Ok(id);
@@ -584,6 +600,7 @@ fn table(ast: &mut Ast, name: &str) -> Res {
     Ok(ast.create(Kind::Table, [("this", this.into())]))
 }
 
+// py: generators/duckdb.py::_seq_to_range_in_generator
 fn seq_to_range(ast: &mut Ast, id: NodeId) -> Res {
     let generator = ast
         .child(id, "from_")
@@ -616,6 +633,7 @@ fn seq_to_range(ast: &mut Ast, id: NodeId) -> Res {
     Ok(id)
 }
 
+// py: generators/duckdb.py::_unqualify_pivot_columns
 fn unqualify_pivot_columns(ast: &mut Ast, id: NodeId) -> Res {
     // DuckDB requires unqualified pivot expressions; the source and CTEs have their own scope
     let mut clauses = Vec::new();
@@ -631,6 +649,7 @@ fn unqualify_pivot_columns(ast: &mut Ast, id: NodeId) -> Res {
     Ok(id)
 }
 
+// py: generators/duckdb.py::_implicit_datetime_cast
 fn implicit_datetime_cast(ast: &mut Ast, id: NodeId) -> Res {
     implicit_cast_to(ast, id, DType::DATE)
 }
@@ -661,6 +680,7 @@ fn has_offset(text: &str) -> bool {
     (start + 3..bytes.len()).any(|i| matches!(bytes[i], b'+' | b'-') && digits(i + 1))
 }
 
+// py: generators/duckdb.py::_date_diff_sql
 pub(super) fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
     let mut end = required(&mut g.ast, id, "this")?;
@@ -795,6 +815,7 @@ fn json_type_is(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     g.sql(node)
 }
 
+// py: generators/duckdb.py::_json_constructor_sql
 fn json_constructor(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     helpers::unsupported_args(g, id, &["unique_keys", "return_type", "encoding", "strict"])?;
     if g.ast.text(id, "null_handling") == "ABSENT ON NULL" {
@@ -817,6 +838,7 @@ fn array_position(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
+// py: generators/duckdb.py::_explode_to_unnest_sql
 fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     let explode = required(&mut g.ast, id, "this")?;
     if !g.ast.is(explode, Kind::Inline) {

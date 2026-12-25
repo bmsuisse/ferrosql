@@ -56,6 +56,7 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
             Attribute::Names(tables.flatten().map(|&(key, _)| key).collect())
         }
         "DATE_PART_MAPPING" => Attribute::Pairs(dialect.date_part_mapping),
+        // py: parsers/exasol.py::DATE_UNITS
         "DATE_UNITS" if data.name == "exasol" => {
             Attribute::Names(crate::generators::exasol::DATE_UNITS.to_vec())
         }
@@ -68,6 +69,7 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS" => {
             Attribute::Kinds(generator.ignore_respect_nulls_window_functions?)
         }
+        // py: generators/duckdb.py::WS_CONTROL_CHARS_TO_DUCK
         "WS_CONTROL_CHARS_TO_DUCK" if data.name == "duckdb" => {
             Attribute::Chars(crate::generators::duckdb::WS_CONTROL_CHARS)
         }

@@ -3,10 +3,14 @@
 use std::error::Error;
 use std::fmt;
 
+// py: sqlglot/errors.py::ANSI_UNDERLINE
 pub const ANSI_UNDERLINE: &str = "\x1b[4m";
+// py: sqlglot/errors.py::ANSI_RESET
 pub const ANSI_RESET: &str = "\x1b[0m";
+// py: sqlglot/errors.py::ERROR_MESSAGE_CONTEXT_DEFAULT
 pub const ERROR_MESSAGE_CONTEXT_DEFAULT: i64 = 100;
 
+// py: sqlglot/errors.py::ErrorLevel
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ErrorLevel {
     /// Ignore all errors.
@@ -43,6 +47,7 @@ pub struct ErrorDetail {
     pub into_expression: Option<String>,
 }
 
+// py: sqlglot/errors.py::ParseError
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseError {
     pub message: String,
@@ -50,6 +55,7 @@ pub struct ParseError {
 }
 
 impl ParseError {
+    // py: sqlglot/errors.py::ParseError.__init__
     /// Creates an error with the given details.
     pub fn with_errors(message: &str, errors: Vec<ErrorDetail>) -> Self {
         Self {
@@ -58,6 +64,7 @@ impl ParseError {
         }
     }
 
+    // py: sqlglot/errors.py::ParseError.new
     /// Creates an error with a single detail.
     pub fn new(message: &str, detail: ErrorDetail) -> Self {
         Self::with_errors(message, vec![detail])
@@ -84,6 +91,7 @@ impl fmt::Display for ParseError {
 
 impl Error for ParseError {}
 
+// py: sqlglot/errors.py::TokenError
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenError {
     pub message: String,
@@ -93,6 +101,7 @@ pub struct TokenError {
 }
 
 impl TokenError {
+    // py: sqlglot/errors.py::TokenError.__init__
     pub fn new(message: &str, start: Option<i64>, end: Option<i64>) -> Self {
         Self {
             message: message.to_string(),
@@ -110,17 +119,25 @@ impl fmt::Display for TokenError {
 
 impl Error for TokenError {}
 
+// py: sqlglot/errors.py::SqlglotError
 /// The error kinds. `Parse` and `Token` carry structured data; the others carry only a message.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SqlglotError {
+    // py: sqlglot/errors.py::SqlglotError
     /// A generic error.
     Other(String),
+    // py: sqlglot/errors.py::UnsupportedError
     Unsupported(String),
+    // py: sqlglot/errors.py::ParseError
     Parse(ParseError),
+    // py: sqlglot/errors.py::TokenError
     Token(TokenError),
+    // py: sqlglot/errors.py::OptimizeError
     Optimize(String),
+    // py: sqlglot/errors.py::SchemaError
     Schema(String),
+    // py: sqlglot/errors.py::ExecuteError
     Execute(String),
     /// Raised by the parser and generator for invalid input.
     Value(String),
@@ -211,6 +228,7 @@ fn slice(chars: &[char], start: i64, stop: i64) -> String {
     }
 }
 
+// py: sqlglot/errors.py::highlight_sql
 pub fn highlight_sql(
     sql: &str,
     positions: &[(i64, i64)],
@@ -272,6 +290,7 @@ pub fn highlight_sql(
     })
 }
 
+// py: sqlglot/errors.py::concat_messages
 pub fn concat_messages<E: fmt::Display>(errors: &[E], maximum: i64) -> String {
     let len = errors.len() as i64;
     let mut msg: Vec<String> = errors[..bound(maximum, len) as usize]
@@ -285,6 +304,7 @@ pub fn concat_messages<E: fmt::Display>(errors: &[E], maximum: i64) -> String {
     msg.join("\n\n")
 }
 
+// py: sqlglot/errors.py::merge_errors
 pub fn merge_errors(errors: &[ParseError]) -> Vec<&ErrorDetail> {
     errors
         .iter()
@@ -300,6 +320,7 @@ mod tests {
         highlight_sql(sql, positions, context_length).unwrap()
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_single_character
     #[test]
     fn test_highlight_sql_single_character() {
         let sql = "SELECT a FROM t";
@@ -319,6 +340,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_multi_character
     #[test]
     fn test_highlight_sql_multi_character() {
         let sql = "SELECT foo FROM table";
@@ -338,6 +360,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_multiple_highlights
     #[test]
     fn test_highlight_sql_multiple_highlights() {
         let sql = "SELECT a, b, c FROM table";
@@ -359,6 +382,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_at_end
     #[test]
     fn test_highlight_sql_at_end() {
         let sql = "SELECT a FROM t";
@@ -378,6 +402,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_entire_string
     #[test]
     fn test_highlight_sql_entire_string() {
         let sql = "SELECT a";
@@ -397,6 +422,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_adjacent_highlights
     #[test]
     fn test_highlight_sql_adjacent_highlights() {
         let sql = "SELECT ab FROM t";
@@ -416,6 +442,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_small_context_length
     #[test]
     fn test_highlight_sql_small_context_length() {
         let sql = "SELECT a, b, c FROM table WHERE x = 1";
@@ -435,6 +462,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_empty_positions
     #[test]
     fn test_highlight_sql_empty_positions() {
         let sql = "SELECT a FROM t";
@@ -444,6 +472,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_partial_overlap
     #[test]
     fn test_highlight_sql_partial_overlap() {
         let sql = "SELECT foo FROM table";
@@ -466,6 +495,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_full_overlap
     #[test]
     fn test_highlight_sql_full_overlap() {
         let sql = "SELECT foobar FROM table";
@@ -486,6 +516,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_identical_positions
     #[test]
     fn test_highlight_sql_identical_positions() {
         let sql = "SELECT a FROM t";
@@ -505,6 +536,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_reversed_positions
     #[test]
     fn test_highlight_sql_reversed_positions() {
         let sql = "SELECT a, b FROM table";
@@ -526,6 +558,7 @@ mod tests {
         );
     }
 
+    // py: tests/test_errors.py::TestErrors::test_highlight_sql_zero_context_length
     #[test]
     fn test_highlight_sql_zero_context_length() {
         let sql = "SELECT a, b FROM table";

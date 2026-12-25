@@ -84,6 +84,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::AnyValue => helpers::any_value_to_max_sql,
@@ -169,6 +170,7 @@ fn child(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
         .ok_or_else(|| SqlglotError::Value(format!("'{key}'")))
 }
 
+// py: generators/sqlite.py::_has_auto_increment
 fn has_auto_increment(g: &crate::ast::Ast, column: NodeId) -> bool {
     nodes(g, column, "constraints")
         .into_iter()
@@ -180,6 +182,7 @@ fn has_auto_increment(g: &crate::ast::Ast, column: NodeId) -> bool {
         })
 }
 
+// py: generators/sqlite.py::_transform_create
 fn transform_create(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
     let Some(schema) = ast
         .child(expression, "this")
@@ -248,6 +251,7 @@ fn transform_create(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<Nod
     Ok(expression)
 }
 
+// py: generators/sqlite.py::_generated_to_auto_increment
 fn generated_to_auto_increment(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
     if !ast.is(expression, Kind::ColumnDef) {
         return Ok(expression);
@@ -272,6 +276,7 @@ fn generated_to_auto_increment(ast: &mut crate::ast::Ast, expression: NodeId) ->
     Ok(expression)
 }
 
+// py: generators/sqlite.py::_date_delta_operands
 fn date_delta_operands(g: &Generator, id: NodeId) -> Option<(NodeId, NodeId)> {
     let (this, expression) = (g.ast.child(id, "this")?, g.ast.child(id, "expression")?);
     if g.ast.is_any(id, &[Kind::DateAdd, Kind::DateSub]) {
@@ -290,6 +295,7 @@ fn date_delta_operands(g: &Generator, id: NodeId) -> Option<(NodeId, NodeId)> {
     (g.ast.is(interval, Kind::Interval) && g.flag(interval, "unit")).then_some((base, interval))
 }
 
+// py: generators/sqlite.py::_uncast_timestamp
 fn uncast_timestamp(g: &Generator, expression: NodeId) -> NodeId {
     let mut expression = g.ast.unnest(expression);
     while g.ast.is(expression, Kind::Cast) && g.ast.is_type(expression, &DATETIME_TYPES) {
@@ -314,12 +320,14 @@ fn uncast_timestamp(g: &Generator, expression: NodeId) -> NodeId {
     expression
 }
 
+// py: generators/sqlite.py::_comparison_sql
 fn comparison(g: &mut Generator, id: NodeId, op: &str) -> Sql {
     let operands = [child(g, id, "this")?, child(g, id, "expression")?];
     coerce_date_comparison(g, &operands)?;
     g.binary(id, op)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator._coerce_date_comparison
 fn coerce_date_comparison(g: &mut Generator, operands: &[NodeId]) -> Result<(), SqlglotError> {
     let interval_arithmetic = operands.iter().any(|&operand| {
         let value = g.ast.unnest(operand);
@@ -365,6 +373,7 @@ fn coerce_date_comparison(g: &mut Generator, operands: &[NodeId]) -> Result<(), 
     Ok(())
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.between_sql
 fn between(g: &mut Generator, id: NodeId) -> Sql {
     let operands = [
         child(g, id, "this")?,
@@ -375,11 +384,13 @@ fn between(g: &mut Generator, id: NodeId) -> Sql {
     g.between_sql(id)
 }
 
+// py: generators/sqlite.py::_is_sqlite_aggregate
 fn is_sqlite_aggregate(ast: &Ast, func: NodeId) -> bool {
     !ast.is_any(func, &[Kind::Min, Kind::Max])
         || (ast.expressions(func).is_empty() && ast.get(func, "count").is_none())
 }
 
+// py: generators/sqlite.py::_has_aggregate_projection
 fn has_aggregate_projection(g: &mut Generator, select: NodeId) -> bool {
     let projections = nodes(&g.ast, select, "expressions");
     if !g.flag(select, "having") {
@@ -404,6 +415,7 @@ fn has_aggregate_projection(g: &mut Generator, select: NodeId) -> bool {
     })
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.group_sql
 fn group(g: &mut Generator, id: NodeId) -> Sql {
     let expressions = nodes(&g.ast, id, "expressions");
     let empty = |&e: &NodeId| g.ast.is(e, Kind::Tuple) && g.ast.expressions(e).is_empty();
@@ -423,6 +435,7 @@ fn group(g: &mut Generator, id: NodeId) -> Sql {
     g.group_sql(id)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.root_properties
 fn root_properties(g: &mut Generator, id: NodeId) -> Sql {
     g.expressions(
         id,
@@ -433,6 +446,7 @@ fn root_properties(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.offset_limit_modifiers
 fn offset_limit_modifiers(
     g: &mut Generator,
     id: NodeId,
@@ -455,6 +469,7 @@ fn offset_limit_modifiers(
     g.offset_limit_modifiers_base(id, fetch, limit)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.subquery_sql
 fn subquery(g: &mut Generator, id: NodeId) -> Sql {
     if !["order", "limit", "offset"].iter().any(|k| g.flag(id, k)) {
         return g.subquery_sql(id);
@@ -477,6 +492,7 @@ fn subquery(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(query)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.autoincrementcolumnconstraint_sql
 fn autoincrementcolumnconstraint(g: &mut Generator, id: NodeId) -> Sql {
     let keyed = g
         .ast
@@ -493,6 +509,7 @@ fn autoincrementcolumnconstraint(g: &mut Generator, id: NodeId) -> Sql {
     Ok(String::new())
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.insert_sql
 fn insert(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "ignore") {
         g.ast.set(id, "ignore", false);
@@ -501,6 +518,7 @@ fn insert(g: &mut Generator, id: NodeId) -> Sql {
     g.insert_sql(id)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.rand_sql
 fn rand(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.get(id, "this").clone();
     let random = g.func("RANDOM", &[this])?;
@@ -513,6 +531,9 @@ fn rand(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.bitwiseandagg_sql
+// py: generators/sqlite.py::SQLiteGenerator.bitwiseoragg_sql
+// py: generators/sqlite.py::SQLiteGenerator.bitwisexoragg_sql
 fn bitwise_agg(g: &mut Generator, id: NodeId, op: &str) -> Sql {
     g.unsupported(&format!(
         "BITWISE_{op} aggregation is not supported in SQLite"
@@ -520,6 +541,7 @@ fn bitwise_agg(g: &mut Generator, id: NodeId, op: &str) -> Sql {
     g.function_fallback_sql(id)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.jsonextractscalar_sql
 fn jsonextractscalar(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "json_subtype") {
         // json_extract() keeps the JSON subtype on object/array results
@@ -529,6 +551,7 @@ fn jsonextractscalar(g: &mut Generator, id: NodeId) -> Sql {
     helpers::arrow_json_extract_sql(g, id, None)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.attimezone_sql
 fn attimezone(g: &mut Generator, id: NodeId) -> Sql {
     let now = crate::parsers::sqlite::sqlite_now(&mut g.ast);
     if !g.ast.eq(id, now) {
@@ -545,6 +568,7 @@ fn attimezone(g: &mut Generator, id: NodeId) -> Sql {
     g.func("STRFTIME", &["'%Y-%m-%d %H:%M:%f'".into(), "'now'".into()])
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.extract_sql
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
     let part = g.ast.name(id).to_uppercase();
     let format = match part.as_str() {
@@ -581,6 +605,8 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(cast)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.add_sql
+// py: generators/sqlite.py::SQLiteGenerator.sub_sql
 fn add_or_sub(g: &mut Generator, id: NodeId) -> Sql {
     if let Some((base, modifier)) = date_delta_operands(g, id) {
         return date_delta(g, id, base, modifier);
@@ -592,6 +618,7 @@ fn add_or_sub(g: &mut Generator, id: NodeId) -> Sql {
     g.binary(id, op)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator._date_delta_sql
 fn date_delta(g: &mut Generator, id: NodeId, base: NodeId, modifier: NodeId) -> Sql {
     let (unit_name, mut args) = date_modifiers(g, id, modifier)?;
     // DATE + INTERVAL can return DATE or TIMESTAMP depending on the source dialect.
@@ -626,6 +653,7 @@ fn date_delta(g: &mut Generator, id: NodeId, base: NodeId, modifier: NodeId) -> 
     g.func(func, &args)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator._date_modifiers
 fn date_modifiers(
     g: &mut Generator,
     id: NodeId,
@@ -694,6 +722,7 @@ fn date_modifiers(
     Ok((unit_name, modifiers))
 }
 
+// py: generators/sqlite.py::SQLiteGenerator._negate_date_modifier
 fn negate_date_modifier(g: &mut Generator, amount: NodeId) -> Result<NodeId, SqlglotError> {
     let amount = g.ast.unnest(amount);
     if g.ast.is(amount, Kind::Neg) {
@@ -716,6 +745,7 @@ fn negate_date_modifier(g: &mut Generator, amount: NodeId) -> Result<NodeId, Sql
     Ok(g.ast.create(Kind::Neg, [("this", this.into())]))
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.cast_sql
 fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let func = if g.ast.is_type(id, &[DType::DATE]) {
         "DATE"
@@ -732,6 +762,7 @@ fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     g.func(func, &[this])
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.computedcolumnconstraint_sql
 fn computedcolumnconstraint(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "data_type") {
         g.unsupported("SQLite generated columns do not support a data type")?;
@@ -754,6 +785,7 @@ fn computedcolumnconstraint(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("AS {this_sql}{storage}{not_null}"))
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.generateseries_sql
 fn generateseries(g: &mut Generator, id: NodeId) -> Sql {
     let alias = g.ast[id]
         .parent
@@ -780,6 +812,7 @@ fn generateseries(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(subquery)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.datediff_sql
 fn datediff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = match g.ast.text(id, "unit").to_uppercase() {
         unit if unit.is_empty() => "DAY".to_owned(),
@@ -813,6 +846,7 @@ fn datediff(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("CAST({difference}{factor} AS INTEGER)"))
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.groupconcat_sql
 fn groupconcat(g: &mut Generator, id: NodeId) -> Sql {
     let node = g.ast[id]
         .parent
@@ -852,6 +886,7 @@ fn groupconcat(g: &mut Generator, id: NodeId) -> Sql {
     helpers::groupconcat_sql(g, id, options)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator._greatest_least_sql
 fn greatest_least(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     if g.ast.expressions(id).is_empty() {
         return g.sql_key(id, "this");
@@ -863,10 +898,12 @@ fn greatest_least(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.rewrite_extremum_sql(id, name, true)
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.TRANSFORMS
 fn jsonobjectagg(g: &mut Generator, id: NodeId) -> Sql {
     g.jsonobject_sql_named(id, "JSON_GROUP_OBJECT")
 }
 
+// py: generators/sqlite.py::SQLiteGenerator.windowspec_sql
 fn windowspec(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.text(id, "kind").eq_ignore_ascii_case("RANGE")
         && g.ast.text(id, "start").eq_ignore_ascii_case("CURRENT ROW")

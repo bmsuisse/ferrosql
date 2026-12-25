@@ -81,6 +81,7 @@ impl Token {
         self.0.token_type != tokens::TokenType::SENTINEL
     }
 
+    // py: sqlglot/tokenizer_core.py::Token.__repr__
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         let t = &self.0;
         let comments = PyList::new(py, &t.comments)?.repr()?;

@@ -86,6 +86,7 @@ impl Step {
         }
     }
 
+    // py: planner.py::Step.type_name
     pub fn type_name(&self) -> &'static str {
         match &self.kind {
             StepKind::Scan { .. } => "Scan",
@@ -96,6 +97,7 @@ impl Step {
         }
     }
 
+    // py: planner.py::Step.id
     /// `Type:name (id)`, where the id is the step's index.
     pub fn id(&self, index: StepId) -> String {
         let name = match &self.name {
@@ -115,6 +117,7 @@ struct Planner<'a> {
 
 impl Plan {
     /// Plans a copy of `expression`, whose tables and subqueries must be aliased.
+    // py: planner.py::Plan.__init__
     pub fn new(ast: &mut Ast, expression: NodeId) -> Result<Self, SqlglotError> {
         let expression = ast.copy(expression);
         let ctes = ast.child(expression, "with_").map(|with| ast.copy(with));
@@ -132,6 +135,7 @@ impl Plan {
     }
 
     /// Every step reachable from the root.
+    // py: planner.py::Plan.dag
     pub fn dag(&self) -> Vec<StepId> {
         let mut seen = vec![self.root];
         let mut next = 0;
@@ -146,12 +150,14 @@ impl Plan {
         seen
     }
 
+    // py: planner.py::Plan.leaves
     pub fn leaves(&self) -> impl Iterator<Item = StepId> + '_ {
         self.dag()
             .into_iter()
             .filter(|&step| self.steps[step].dependencies.is_empty())
     }
 
+    // py: planner.py::Plan.__repr__
     pub fn to_s(&self, ast: &mut Ast) -> Result<String, SqlglotError> {
         Ok(format!(
             "Plan\n----\n{}",
@@ -159,6 +165,12 @@ impl Plan {
         ))
     }
 
+    // py: planner.py::Step.to_s
+    // py: planner.py::Scan._to_s
+    // py: planner.py::Join._to_s
+    // py: planner.py::Aggregate._to_s
+    // py: planner.py::Sort._to_s
+    // py: planner.py::SetOperation._to_s
     #[recursive::recursive]
     fn step_to_s(&self, ast: &mut Ast, id: StepId, level: usize) -> Result<String, SqlglotError> {
         let step = &self.steps[id];
@@ -270,6 +282,7 @@ impl Planner<'_> {
         self.steps.len() - 1
     }
 
+    // py: planner.py::Step.add_dependency
     fn add_dependency(&mut self, step: StepId, dependency: StepId) {
         // a step is made for one dependent at a time, so no pair is added twice
         self.steps[step].dependencies.push(dependency);
@@ -291,6 +304,7 @@ impl Planner<'_> {
             .map_err(SqlglotError::from)
     }
 
+    // py: planner.py::Step.from_expression
     #[recursive::recursive]
     fn step(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let mut ctes = ctes.clone();
@@ -553,6 +567,7 @@ impl Planner<'_> {
         Ok((operands, aggregations))
     }
 
+    // py: planner.py::Step.from_expression (extract_agg_operands)
     fn extract_agg_operands(
         &mut self,
         aggs: &mut Aggs,
@@ -596,6 +611,7 @@ impl Planner<'_> {
         Ok(true)
     }
 
+    // py: planner.py::Step.from_expression (set_ops_and_aggs)
     fn set_ops_and_aggs(
         &mut self,
         aggs: &Aggs,
@@ -640,6 +656,7 @@ impl Planner<'_> {
         Ok(())
     }
 
+    // py: planner.py::Scan.from_expression
     fn scan(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let alias = self.ast.alias_or_name(expression).to_owned();
 
@@ -663,6 +680,7 @@ impl Planner<'_> {
         Ok(step)
     }
 
+    // py: planner.py::Join.from_joins
     fn join_step(
         &mut self,
         expression: NodeId,
@@ -700,6 +718,7 @@ impl Planner<'_> {
         Ok(step)
     }
 
+    // py: planner.py::SetOperation.from_expression
     fn set_operation(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let (Some(this), Some(other)) = (
             self.ast.child(expression, "this"),

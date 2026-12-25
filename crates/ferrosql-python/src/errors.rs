@@ -29,6 +29,7 @@ pub fn level(value: &Bound<'_, PyAny>) -> PyResult<errors::ErrorLevel> {
     })
 }
 
+// py: sqlglot/errors.py::highlight_sql
 #[pyfunction]
 #[pyo3(signature = (sql, positions, context_length=100))]
 pub fn highlight_sql(

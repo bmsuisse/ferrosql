@@ -16,6 +16,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     }
 }
 
+// py: generators/dax.py::DAXGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::Is => |g, id| {
@@ -28,6 +29,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
+// py: generators/dax.py::DAXGenerator.concat_sql
 fn concat(g: &mut Generator, id: NodeId) -> Sql {
     let args = Expressions {
         sep: " & ",

@@ -85,6 +85,7 @@ pub struct ExecuteOptions {
 }
 
 /// Runs a query against `options.tables`.
+// py: executor/__init__.py::execute
 pub fn execute(sql: &str, options: ExecuteOptions) -> Result<Table, ExecuteError> {
     let dialect = Dialect::get_or_raise(&options.dialect)?;
     let (mut ast, root) = dialect.parse_one(sql, ParserOptions::default())?;

@@ -36,6 +36,7 @@ hooks! { expr;
     parse_type_literal => parse_type_literal_base(dtype: DType, this: Option<NodeId>, data_type: NodeId) -> Res;
 }
 
+// py: expressions/builders.py::INTERVAL_STRING_RE
 /// Splits an interval string into its sign, value and unit.
 struct IntervalString<'a> {
     whole: &'a str,
@@ -84,6 +85,7 @@ fn interval_string(text: &str) -> Option<IntervalString<'_>> {
     })
 }
 
+// py: expressions/builders.py::INTERVAL_DAY_TIME_RE
 /// Whether the text starts with a day-time interval, such as `1 02:03`.
 fn is_day_time_interval(text: &str) -> bool {
     let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -109,16 +111,19 @@ fn is_day_time_interval(text: &str) -> bool {
 }
 
 impl Parser {
+    // py: parser.py::Parser._parse_expression
     pub fn parse_expression_base(&mut self) -> Res {
         self.reach("_parse_expression");
         let this = self.parse_assignment()?;
         self.parse_alias(this, false)
     }
 
+    // py: parser.py::Parser._parse_expressions
     pub fn parse_expressions(&mut self) -> Res<Vec<NodeId>> {
         self.parse_csv(|parser| parser.parse_expression())
     }
 
+    // py: parser.py::Parser._parse_alias
     pub fn parse_alias_base(&mut self, this: Option<NodeId>, explicit: bool) -> Res {
         self.reach("_parse_alias");
         // LIMIT and OFFSET can be identifiers in some dialects and clauses in others.
@@ -189,6 +194,7 @@ impl Parser {
         self.finish(id, comments).map(Some)
     }
 
+    // py: parser.py::Parser._parse_assignment
     pub fn parse_assignment_base(&mut self) -> Res {
         self.reach("_parse_assignment");
         let mut this = self.parse_disjunction()?;
@@ -220,6 +226,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_disjunction
     pub fn parse_disjunction_base(&mut self) -> Res {
         let mut this = self.parse_conjunction()?;
         let flags = self.flags;
@@ -232,6 +239,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_conjunction
     pub fn parse_conjunction_base(&mut self) -> Res {
         self.reach("_parse_conjunction");
         let mut this = self.parse_equality(true)?;
@@ -245,6 +253,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_equality
     pub fn parse_equality_base(&mut self, parse_is: bool) -> Res {
         self.reach("_parse_equality");
         let mut this = self.parse_comparison(None)?;
@@ -269,6 +278,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._build_predicate
     pub fn build_predicate(
         &mut self,
         kind: Kind,
@@ -336,6 +346,7 @@ impl Parser {
         self.finish(predicate, comments)
     }
 
+    // py: parser.py::Parser._is_predicate_ahead
     fn is_predicate_ahead(&self) -> bool {
         if self.flags.is_predicate_precedence == IsPredicatePrecedence::High
             || !self.flags.is_predicate_tokens.contains(self.curr_type())
@@ -346,6 +357,7 @@ impl Parser {
         self.curr_type() != TokenType::NOT || self.next_type() == TokenType::NULL
     }
 
+    // py: parser.py::Parser._parse_comparison
     pub fn parse_comparison_base(&mut self, this: Option<NodeId>) -> Res {
         let mut this = match this {
             Some(this) => Some(this),
@@ -367,6 +379,7 @@ impl Parser {
             .is_some()
     }
 
+    // py: parser.py::Parser._parse_range
     pub fn parse_range_base(&mut self, this: Option<NodeId>, parse_is: bool) -> Res {
         self.reach("_parse_range");
         let mut this = match this {
@@ -447,11 +460,13 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._parse_range_rhs
     pub fn parse_range_rhs_base(&mut self) -> Res {
         self.reach("_parse_range_rhs");
         self.parse_bitwise()
     }
 
+    // py: parser.py::binary_range_parser
     pub fn binary_range(&mut self, kind: Kind, reverse_args: bool, this: Option<NodeId>) -> Res {
         let mut expression = self.parse_range_rhs()?;
         let mut this = this;
@@ -462,6 +477,7 @@ impl Parser {
         self.parse_escape(range)
     }
 
+    // py: parser.py::Parser._negate_range
     pub fn negate_range_base(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_negate_range");
         let Some(node) = this else {
@@ -481,6 +497,7 @@ impl Parser {
             .map(Some)
     }
 
+    // py: parser.py::Parser._parse_is
     pub fn parse_is_base(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_is");
         let index = self.index - 1;
@@ -540,6 +557,7 @@ impl Parser {
         self.parse_column_ops(Some(result))
     }
 
+    // py: parser.py::Parser._parse_is_rhs
     pub(crate) fn parse_is_rhs_base(&mut self, distinct: bool) -> Res {
         self.reach("_parse_is_rhs");
         if distinct {
@@ -556,6 +574,7 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._parse_in
     pub fn parse_in_base(&mut self, this: Option<NodeId>, alias: bool) -> Res {
         self.reach("_parse_in");
         let result;
@@ -618,6 +637,7 @@ impl Parser {
         Ok(Some(result))
     }
 
+    // py: parser.py::Parser._parse_between
     pub fn parse_between(&mut self, this: Option<NodeId>) -> Res {
         let mut this = this;
         if let Some(node) = this
@@ -650,6 +670,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_escape
     pub fn parse_escape(&mut self, this: Option<NodeId>) -> Res {
         if !self.match_(TokenType::ESCAPE) {
             return Ok(this);
@@ -661,6 +682,7 @@ impl Parser {
         self.binary(Kind::Escape, this, expression, Vec::new())
     }
 
+    // py: parser.py::Parser._parse_interval_span
     pub fn parse_interval_span_base(&mut self, this: NodeId, parse_function_unit: bool) -> Res {
         self.reach("_parse_interval_span");
         let mut this = this;
@@ -750,6 +772,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_interval
     pub fn parse_interval_base(
         &mut self,
         require_interval: bool,
@@ -809,6 +832,7 @@ impl Parser {
         Ok(interval)
     }
 
+    // py: parser.py::Parser._parse_bitwise
     pub fn parse_bitwise_base(&mut self) -> Res {
         self.reach("_parse_bitwise");
         let mut this = self.parse_term(true)?;
@@ -861,11 +885,13 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_bitwise
     /// Runs a `BITWISE` or `JSON_OPERATORS` entry; the token is consumed.
     pub fn parse_operator_entry_base(&mut self, _this: Option<NodeId>) -> Res {
         Err(not_ported("parser.py::Parser.JSON_OPERATORS"))
     }
 
+    // py: parser.py::Parser._parse_term
     pub fn parse_term_base(&mut self, parse_mod: bool) -> Res {
         let mut this = self.parse_factor(parse_mod)?;
         let flags = self.flags;
@@ -883,6 +909,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._normalize_collate
     pub(crate) fn normalize_collate(&mut self, collate: NodeId) -> Res<()> {
         let Some(column) = self.ast.child(collate, "expression") else {
             return Ok(());
@@ -903,6 +930,7 @@ impl Parser {
         Ok(())
     }
 
+    // py: parser.py::Parser._parse_factor_operand
     pub(crate) fn parse_factor_operand_base(&mut self) -> Res {
         self.reach("_parse_factor_operand");
         match self.flags.exponent.is_empty() {
@@ -911,6 +939,7 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._parse_factor
     pub fn parse_factor_base(&mut self, parse_mod: bool) -> Res {
         let operand = self.parse_factor_operand()?;
         let mut this = self.parse_at_time_zone(operand)?;
@@ -945,6 +974,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_exponent
     pub fn parse_exponent_base(&mut self) -> Res {
         let mut this = self.parse_unary()?;
         let flags = self.flags;
@@ -957,6 +987,7 @@ impl Parser {
         Ok(this)
     }
 
+    // py: parser.py::Parser._parse_unary
     pub fn parse_unary_base(&mut self) -> Res {
         // Every nested expression passes here, so this bounds their depth.
         self.nested(Self::parse_unary_body)
@@ -972,6 +1003,7 @@ impl Parser {
         self.parse_type(true, false)
     }
 
+    // py: parser.py::Parser._parse_at_time_zone
     #[recursive::recursive]
     pub fn parse_at_time_zone(&mut self, this: Option<NodeId>) -> Res {
         if !self.match_text_seq(&["AT", "TIME", "ZONE"]) {
@@ -988,6 +1020,7 @@ impl Parser {
         self.nested(|parser| parser.parse_at_time_zone(Some(node)))
     }
 
+    // py: parser.py::Parser.TYPE_LITERAL_PARSERS
     pub(crate) fn parse_type_literal_base(
         &mut self,
         dtype: DType,
@@ -1011,6 +1044,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_type
     pub fn parse_type_base(&mut self, parse_interval: bool, fallback_to_identifier: bool) -> Res {
         self.reach("_parse_type");
         if !fallback_to_identifier && let Some(atom) = self.parse_atom()? {
@@ -1082,6 +1116,7 @@ impl Parser {
     }
 }
 
+// py: parser.py::TIME_ZONE_RE
 fn has_time_zone(literal: &str) -> bool {
     literal.split('\n').any(|line| {
         line.split_once(':').is_some_and(|(_, rest)| {
@@ -1092,6 +1127,7 @@ fn has_time_zone(literal: &str) -> bool {
 }
 
 impl Parser {
+    // py: parser.py::Parser._parse_operator
     pub fn parse_operator(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_operator");
         if !self.match_(TokenType::L_PAREN) {

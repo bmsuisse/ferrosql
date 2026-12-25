@@ -19,6 +19,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.expr.parse_interval_span = parse_interval_span;
 }
 
+// py: parsers/presto.py::PrestoParser.STATEMENT_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     match (table, key) {
         (Table::Statement, Key::Token(TokenType::SHOW)) => Some(parse_show),
@@ -26,6 +27,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     }
 }
 
+// py: dialects/dialect.py::binary_from_function
 fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let pair = [("this", arg(args, 0)), ("expression", arg(args, 1))];
     p.ast.create(kind, pair)
@@ -65,6 +67,7 @@ fn regexp(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     helpers::build_regexp_extract(&mut p.ast, args, kind, &p.dialect)
 }
 
+// py: parsers/presto.py::PrestoParser.FUNCTIONS
 pub(super) fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "APPROX_PERCENTILE" => |p, args| Ok(build_approx_percentile(p, args)),
@@ -157,6 +160,7 @@ fn from_args(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
     p.ast.from_arg_list(kind, args)
 }
 
+// py: parser.py::build_array_sort_nulls_last
 fn array_sort_nulls_last(p: &mut Parser, args: &[NodeId]) -> NodeId {
     let nulls_first = match args.get(1) {
         Some(_) => None,
@@ -170,6 +174,7 @@ fn array_sort_nulls_last(p: &mut Parser, args: &[NodeId]) -> NodeId {
     node
 }
 
+// py: parsers/presto.py::_build_approx_percentile
 pub(super) fn build_approx_percentile(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     let names: &[&'static str] = match args.len() {
         4 => &["this", "weight", "quantile", "accuracy"],
@@ -179,6 +184,7 @@ pub(super) fn build_approx_percentile(p: &mut Parser, args: Vec<NodeId>) -> Node
     positional(p, Kind::ApproxQuantile, names, &args)
 }
 
+// py: parsers/presto.py::_build_date_trunc
 fn build_date_trunc(p: &mut Parser, args: &[NodeId]) -> NodeId {
     // Presto/Trino DATE_TRUNC returns the type of its input
     let trunc = helpers::date_trunc_to_time(&mut p.ast, args);
@@ -186,6 +192,7 @@ fn build_date_trunc(p: &mut Parser, args: &[NodeId]) -> NodeId {
     trunc
 }
 
+// py: parsers/presto.py::_build_from_unixtime
 fn build_from_unixtime(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     let names: &[&'static str] = match args.len() {
         3 => &["this", "hours", "minutes"],
@@ -195,6 +202,7 @@ fn build_from_unixtime(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     positional(p, Kind::UnixToTime, names, &args)
 }
 
+// py: parsers/presto.py::JODA_FIELD_RE
 /// Whether every Joda field in `format` has a mapping.
 fn all_mapped(format: &str, mapping: &[(&str, &str)]) -> bool {
     let mut rest = format;
@@ -215,6 +223,7 @@ fn all_mapped(format: &str, mapping: &[(&str, &str)]) -> bool {
     true
 }
 
+// py: parsers/presto.py::_build_format_datetime
 fn build_format_datetime(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mapping = Dialect::get_or_raise("presto")?.joda_time_mapping;
     let mapping = mapping.unwrap_or_default();
@@ -248,6 +257,7 @@ fn build_format_datetime(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::TimeToStr, parts))
 }
 
+// py: parsers/presto.py::_build_to_char
 fn build_to_char(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if let Some(&format) = args.get(1)
         && p.ast.is(format, Kind::Literal)
@@ -267,6 +277,7 @@ fn build_to_char(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     ))
 }
 
+// py: parsers/presto.py::PrestoParser.SHOW_NAME_PARTS
 const SHOW_NAME_PARTS: [(&str, usize); 5] = [
     ("CATALOGS", 0),
     ("SCHEMAS", 1),
@@ -275,6 +286,7 @@ const SHOW_NAME_PARTS: [(&str, usize); 5] = [
     ("STATS", 3),
 ];
 
+// py: parsers/presto.py::PrestoParser._parse_show
 fn parse_show(p: &mut Parser) -> Res {
     let start = p.prev().clone();
     let names = SHOW_NAME_PARTS.map(|(name, _)| name);
@@ -316,6 +328,7 @@ fn delimiter(text: &str) -> usize {
     at
 }
 
+// py: parsers/presto.py::PrestoParser._parse_show_presto
 fn parse_show_presto(p: &mut Parser, this: &str) -> Res {
     let show = p.expression(Kind::Show, [("this", this.into())])?;
     let max_parts = SHOW_NAME_PARTS
@@ -376,6 +389,7 @@ fn parse_show_presto(p: &mut Parser, this: &str) -> Res {
 }
 
 /// A plain signed decimal, e.g. 6, -1.5 or +.5.
+// py: parsers/presto.py::INTERVAL_DECIMAL_RE
 fn is_interval_decimal(text: &str) -> bool {
     let text = text.strip_prefix(['+', '-']).unwrap_or(text);
     let (int, fraction) = text.split_once('.').unwrap_or((text, ""));
@@ -383,6 +397,7 @@ fn is_interval_decimal(text: &str) -> bool {
     digits(int) && digits(fraction) && !(int.is_empty() && fraction.is_empty())
 }
 
+// py: parsers/presto.py::PrestoParser._parse_interval_span
 fn parse_interval_span(p: &mut Parser, this: NodeId, parse_function_unit: bool) -> Res {
     let result = p.parse_interval_span_base(this, parse_function_unit)?;
     let Some(interval) = result else {

@@ -14,6 +14,9 @@ impl Ast {
     /// assert_eq!(ast.repr(int), "DataType(this=DType.INT)");
     /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
     /// ```
+    // py: expressions/datatypes.py::DataType.build
+    // py: expressions/datatypes.py::DataType.from_str
+    // py: expressions/datatypes.py::DType.into_expr
     pub fn build_data_type(
         &mut self,
         dtype: &Value,
@@ -46,6 +49,7 @@ impl Ast {
     /// assert!(ast.expr_is_type(cast, &[DType::TEXT.into(), DType::INT.into()], false)?);
     /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
     /// ```
+    // py: expressions/core.py::Expression.is_type
     #[recursive::recursive]
     pub fn expr_is_type(
         &mut self,
@@ -79,6 +83,7 @@ impl Ast {
     /// assert!(!ast.data_type_is_type(int, &[DType::INT.into()], true)?);
     /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
     /// ```
+    // py: expressions/datatypes.py::DataType.is_type
     pub fn data_type_is_type(
         &mut self,
         id: NodeId,

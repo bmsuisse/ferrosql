@@ -67,6 +67,8 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.parse_table_parts = parse_table_parts;
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.FUNCTION_PARSERS
+// py: parsers/snowflake.py::SnowflakeParser.STATEMENT_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::FunctionParser, Key::Str("DATE_PART")) => parse_date_part,
@@ -105,6 +107,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.PRIMARY_PARSERS
 fn token(_table: Table, token_type: TokenType) -> Option<super::TokenFn> {
     match token_type {
         TokenType::STAGE_PATH => Some(|p, token| stage_var(p, token).map(Some)),
@@ -112,6 +115,7 @@ fn token(_table: Table, token_type: TokenType) -> Option<super::TokenFn> {
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::RLIKE => Some(|p, this| {
@@ -127,6 +131,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.LAMBDAS
 fn lambda(token: TokenType) -> Option<super::LambdaFn> {
     match token {
         TokenType::ARROW => Some(|p, expressions| {
@@ -146,6 +151,7 @@ fn lambda(token: TokenType) -> Option<super::LambdaFn> {
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<super::ColumnOperatorFn> {
     match token {
         TokenType::EXCLAMATION => Some(|p, this, attr| {
@@ -161,6 +167,7 @@ fn stage_var(p: &mut Parser, token: &Token) -> Res<NodeId> {
     p.finish_at(var, token, Vec::new())
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_function_call
 fn parse_function_call(
     p: &mut Parser,
     anonymous: bool,
@@ -178,6 +185,7 @@ fn parse_function_call(
     Ok(this)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_limit
 fn parse_limit(p: &mut Parser, this: Option<NodeId>, top: bool, skip_limit_token: bool) -> Res {
     // Only a bare number starts a TOP limit. TOP(x) is a function call.
     if top && p.curr_type() == TokenType::TOP && p.next_type() != TokenType::NUMBER {
@@ -186,6 +194,7 @@ fn parse_limit(p: &mut Parser, this: Option<NodeId>, top: bool, skip_limit_token
     p.parse_limit_base(this, top, skip_limit_token)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_id_var
 fn parse_id_var(p: &mut Parser, any_token: bool, tokens: Option<TokenSet>) -> Res {
     if p.match_text_seq(&["IDENTIFIER", "("]) {
         let identifier = match p.parse_id_var_base(any_token, tokens)? {
@@ -199,6 +208,7 @@ fn parse_id_var(p: &mut Parser, any_token: bool, tokens: Option<TokenSet>) -> Re
     p.parse_id_var_base(any_token, tokens)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_lambda_arg
 fn parse_lambda_arg(p: &mut Parser) -> Res {
     let Some(this) = p.parse_lambda_arg_base()? else {
         return Ok(None);
@@ -212,6 +222,7 @@ fn parse_lambda_arg(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._negate_range
 fn negate_range(p: &mut Parser, this: Option<NodeId>) -> Res {
     let Some(node) = this else {
         return Ok(None);
@@ -230,6 +241,7 @@ fn negate_range(p: &mut Parser, this: Option<NodeId>) -> Res {
     p.expression(Kind::Not, [("this", node.into())]).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_date_part
 fn parse_date_part(p: &mut Parser) -> Res {
     let this = match p.parse_var(false, None, false)? {
         Some(this) => Some(this),
@@ -247,6 +259,7 @@ fn parse_date_part(p: &mut Parser) -> Res {
     p.expression(Kind::Extract, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_directory
 fn parse_directory(p: &mut Parser) -> Res {
     let table = p.parse_table_parts_default()?;
     let this = match table {
@@ -257,6 +270,7 @@ fn parse_directory(p: &mut Parser) -> Res {
         .map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_object_construct_keep_null
 fn parse_object_construct_keep_null(p: &mut Parser) -> Res {
     let args = p.parse_function_args(false)?;
     let pairs = var_map(p, &args)?;
@@ -280,6 +294,7 @@ enum VarMap {
     Pairs(Vec<(NodeId, NodeId)>),
 }
 
+// py: parser.py::build_var_map
 fn var_map(p: &mut Parser, args: &[NodeId]) -> Res<VarMap> {
     if let [star] = *args
         && p.ast.is_star(star)
@@ -296,6 +311,7 @@ fn var_map(p: &mut Parser, args: &[NodeId]) -> Res<VarMap> {
     ))
 }
 
+// py: parsers/snowflake.py::build_object_construct
 fn object_construct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(match var_map(p, &args)? {
         VarMap::Star(star) => {
@@ -316,6 +332,7 @@ fn object_construct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     })
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_bracket_key_value
 fn parse_bracket_key_value(p: &mut Parser, is_map: bool, _is_subscript: bool) -> Res {
     if is_map {
         // Keys are strings in Snowflake's objects
@@ -330,6 +347,7 @@ fn parse_bracket_key_value(p: &mut Parser, is_map: bool, _is_subscript: bool) ->
     p.parse_slice(this)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_lateral
 fn parse_lateral(p: &mut Parser) -> Res {
     let Some(lateral) = p.parse_lateral_base()? else {
         return Ok(None);
@@ -358,6 +376,7 @@ fn parse_lateral(p: &mut Parser) -> Res {
     Ok(Some(lateral))
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_table_parts
 fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, _: bool) -> Res {
     // https://docs.snowflake.com/en/user-guide/querying-stage
     let table = if p.peek(TokenType::STRING) {
@@ -395,6 +414,7 @@ fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, _: boo
     p.expression(Kind::Table, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_location_path
 fn parse_location_path(p: &mut Parser) -> Res<NodeId> {
     if p.match_any(&[TokenType::STAGE_PATH, TokenType::URI_START]) {
         let token = p.prev().clone();
@@ -412,6 +432,7 @@ fn parse_location_path(p: &mut Parser) -> Res<NodeId> {
     Ok(p.ast.var(Name::Str(&path))?)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_list_stage
 fn parse_list_stage(p: &mut Parser) -> Res {
     let this = match p.has_curr() {
         true => Some(parse_location_path(p)?),
@@ -428,6 +449,7 @@ fn parse_list_stage(p: &mut Parser) -> Res {
     p.expression(Kind::ListStage, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_undrop
 fn parse_undrop(p: &mut Parser) -> Res {
     let start = p.prev().clone();
     const PLAIN: &[&str] = &[];
@@ -464,6 +486,7 @@ fn parse_undrop(p: &mut Parser) -> Res {
     p.expression(Kind::Undrop, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_semantic_view
 fn parse_semantic_view(p: &mut Parser) -> Res {
     let this = p.parse_table_parts_default()?;
     let dimensions_first = p.peek_text_seq(&["DIMENSIONS"]);
@@ -502,6 +525,7 @@ fn parse_semantic_view(p: &mut Parser) -> Res {
     p.finish(node, Vec::new()).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.build_cast
 fn build_cast(p: &mut Parser, strict: bool, args: Vec<(&'static str, Value)>) -> Res<NodeId> {
     let find = |key| {
         args.iter()
@@ -529,6 +553,7 @@ fn build_cast(p: &mut Parser, strict: bool, args: Vec<(&'static str, Value)>) ->
     Ok(cast)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_window
 fn parse_window(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
     let result = p.parse_window_base(this, alias)?;
     let ranking = [Kind::FirstValue, Kind::LastValue, Kind::NthValue];
@@ -574,6 +599,7 @@ macro_rules! positional {
 
 const THIS_EXPR: [(&str, usize); 2] = [("this", 0), ("expression", 1)];
 
+// py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "DATE_FROM_PARTS" | "DATEFROMPARTS" => positional!(DateFromParts, ["year": 0, "month": 1, "day": 2], ["allow_overflow"]),
@@ -746,6 +772,7 @@ fn anonymous(p: &mut Parser, name: &str, args: Vec<NodeId>) -> NodeId {
     p.ast.create(Kind::Anonymous, parts)
 }
 
+// py: parsers/snowflake.py::_build_approx_top_k
 fn approx_top_k(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() == 1 {
         args.push(p.ast.number("1"));
@@ -754,6 +781,7 @@ fn approx_top_k(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.from_arg_list(Kind::ApproxTopK, args))
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
 fn array_generate_range(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let keys = [("start", 0), ("end", 1), ("step", 2)];
     Ok(positional(
@@ -765,6 +793,7 @@ fn array_generate_range(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     ))
 }
 
+// py: parsers/snowflake.py::_build_to_number
 fn to_number(p: &mut Parser, args: &[NodeId], safe: bool) -> NodeId {
     let second = args.get(1).copied();
     let is_number = second.is_some_and(|s| p.ast.is_number(s));
@@ -788,6 +817,7 @@ fn to_number(p: &mut Parser, args: &[NodeId], safe: bool) -> NodeId {
     p.ast.create(Kind::ToNumber, parts)
 }
 
+// py: parsers/snowflake.py::_build_datetime
 fn datetime(
     p: &mut Parser,
     args: Vec<NodeId>,
@@ -861,6 +891,7 @@ fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     helpers::build_formatted_time(&mut p.ast, args, kind, dialect, None)
 }
 
+// py: parsers/snowflake.py::_build_bitwise
 fn bitwise(p: &mut Parser, args: Vec<NodeId>, kind: Kind, name: &str) -> Res<NodeId> {
     if args.len() == 3 {
         if matches!(kind, Kind::BitwiseAnd | Kind::BitwiseOr | Kind::BitwiseXor) {
@@ -913,6 +944,7 @@ fn divide(p: &mut Parser, lhs: Option<NodeId>, rhs: Option<NodeId>) -> NodeId {
         .create(Kind::Div, [("this", lhs.into()), ("expression", rhs.into())])
 }
 
+// py: parsers/snowflake.py::_build_if_from_div0
 fn div0(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let lhs = wrap_binary(p, args.first().copied());
     let rhs = wrap_binary(p, args.get(1).copied());
@@ -925,6 +957,7 @@ fn div0(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(if_node(p, cond, zero, Some(div)))
 }
 
+// py: parsers/snowflake.py::_build_if_from_div0null
 fn div0null(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let lhs = wrap_binary(p, args.first().copied());
     let rhs = wrap_binary(p, args.get(1).copied());
@@ -941,6 +974,7 @@ fn div0null(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(if_node(p, cond, truthy, Some(div)))
 }
 
+// py: parsers/snowflake.py::_build_if_from_zeroifnull
 fn zero_if_null(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let first = args.first().copied();
     let cond = is_null(p, first);
@@ -949,6 +983,7 @@ fn zero_if_null(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(if_node(p, cond, zero, other))
 }
 
+// py: parsers/snowflake.py::_build_if_from_nullifzero
 fn null_if_zero(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let first = args.first().copied();
     let cond = equals_zero(p, first);
@@ -973,6 +1008,7 @@ fn set_part(parts: &mut Vec<(&'static str, Value)>, key: &'static str, value: Va
     }
 }
 
+// py: parsers/snowflake.py::_build_search
 fn search(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut parts = vec![
         ("this", args.first().copied().into()),
@@ -997,6 +1033,7 @@ fn search(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::Search, parts))
 }
 
+// py: parsers/snowflake.py::_build_round
 fn round(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     const KEYS: [(&str, &str); 3] = [
         ("EXPR", "this"),
@@ -1021,6 +1058,7 @@ fn round(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(node)
 }
 
+// py: parsers/snowflake.py::_build_generator
 fn generator(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     const KEYS: [(&str, &str); 2] = [("ROWCOUNT", "rowcount"), ("TIMELIMIT", "timelimit")];
     let mut parts = Vec::new();
@@ -1038,6 +1076,7 @@ fn generator(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::Generator, parts))
 }
 
+// py: parsers/snowflake.py::_build_array_sort
 fn array_sort(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let asc = args.get(1).copied();
     let mut nulls_first = args.get(2).copied();
@@ -1053,6 +1092,7 @@ fn array_sort(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::ArraySort, parts))
 }
 
+// py: parsers/snowflake.py::_date_trunc_to_time
 fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let trunc = helpers::date_trunc_to_time(&mut p.ast, &args);
     if let Some(unit) = p.ast.child(trunc, "unit") {
@@ -1063,6 +1103,7 @@ fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(trunc)
 }
 
+// py: parsers/snowflake.py::_build_trunc
 fn trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let options = Trunc {
         date_trunc_requires_part: false,
@@ -1099,6 +1140,7 @@ fn ignore_nulls(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     p.ast.create(kind, parts)
 }
 
+// py: parser.py::build_arg_max_or_min_with_nulls
 fn arg_max_or_min(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     let keys = [("this", 0), ("expression", 1), ("count", 2)];
     let node = positional(p, args, kind, &keys, &[]);
@@ -1106,6 +1148,7 @@ fn arg_max_or_min(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     Ok(node)
 }
 
+// py: parsers/snowflake.py::_build_regexp_replace
 fn regexp_replace(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let args = args.into_iter().map(Value::Node).collect();
     let node = p.ast.from_arg_list(Kind::RegexpReplace, args);
@@ -1116,6 +1159,7 @@ fn regexp_replace(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(node)
 }
 
+// py: parsers/snowflake.py::_build_regexp_extract
 fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let parameters = args.get(4).copied();
     let mut group = args.get(5).copied();
@@ -1161,6 +1205,7 @@ fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
 }
 
 /// The capture groups of `pattern`; `None` for unbalanced parentheses or an open class.
+// py: dialects/dialect.py::regexp_capture_group_count
 pub(super) fn capture_groups(pattern: &str) -> Option<i32> {
     let mut chars = pattern.chars().peekable();
     let (mut in_class, mut depth, mut groups) = (false, 0_i32, 0);
@@ -1189,6 +1234,7 @@ pub(super) fn capture_groups(pattern: &str) -> Option<i32> {
     (depth == 0 && !in_class).then_some(groups)
 }
 
+// py: parsers/snowflake.py::_build_timestamp_from_parts
 fn timestamp_from_parts(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() == 2 {
         return Ok(positional(
@@ -1203,6 +1249,7 @@ fn timestamp_from_parts(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.from_arg_list(Kind::TimestampFromParts, args))
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
 fn geo(p: &mut Parser, args: Vec<NodeId>, name: &str, kind: DType) -> Res<NodeId> {
     Ok(match args[..] {
         [value] => p.ast.cast(value, &Value::DType(kind), &[], true)?,
@@ -1210,6 +1257,7 @@ fn geo(p: &mut Parser, args: Vec<NodeId>, name: &str, kind: DType) -> Res<NodeId
     })
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
 fn strtok(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let delimiter = args.get(1).copied().unwrap_or_else(|| p.ast.string(" "));
     let part = args.get(2).copied().unwrap_or_else(|| p.ast.number("1"));
@@ -1221,6 +1269,8 @@ fn strtok(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::Strtok, parts))
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
+// py: dialects/dialect.py::Dialect.to_json_path
 fn get_path(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut path = args.get(1).copied();
     if let Some(literal) = path
@@ -1243,6 +1293,7 @@ fn get_path(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::JSONExtract, parts))
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.TYPE_CONVERTERS
 pub(crate) fn convert_type(ast: &mut Ast, dtype: DType, node: NodeId) -> NodeId {
     match dtype {
         // https://docs.snowflake.com/en/sql-reference/data-types-numeric#number
@@ -1251,6 +1302,7 @@ pub(crate) fn convert_type(ast: &mut Ast, dtype: DType, node: NodeId) -> NodeId 
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_create
 fn parse_create(p: &mut Parser) -> Res {
     const NON_TABLE_CREATABLES: [&str; 4] =
         ["STORAGE INTEGRATION", "TAG", "WAREHOUSE", "STREAMLIT"];
@@ -1269,6 +1321,7 @@ fn parse_create(p: &mut Parser) -> Res {
     Ok(expression)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_listagg
 fn parse_listagg(p: &mut Parser) -> Res {
     let expression = p.parse_string_agg()?;
     if let Some(node) = expression {
@@ -1277,9 +1330,11 @@ fn parse_listagg(p: &mut Parser) -> Res {
     Ok(expression)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_show
 fn parse_show(p: &mut Parser) -> Res {
     let start = p.prev().clone();
     let show = p.try_parse(false, |show: &Option<NodeId>| show.is_some(), |p| {
+        // py: parser.py::Parser._parse_show
         match p.find_parser(|flags| flags.show_parsers) {
             Some((name, _)) => parse_show_snowflake(p, name).map(Some),
             None => {
@@ -1294,6 +1349,8 @@ fn parse_show(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_show_snowflake
+// py: parsers/snowflake.py::SnowflakeParser.SHOW_PARSERS
 fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
     const SCHEMA_KINDS: [&str; 8] = [
         "OBJECTS",
@@ -1390,6 +1447,7 @@ fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
     )
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.DESCRIBE_QUALIFIER_PARSERS
 fn describe_qualifier(p: &mut Parser) -> Res {
     let name = p.curr_upper();
     let known = p
@@ -1420,6 +1478,7 @@ fn describe_qualifier(p: &mut Parser) -> Res {
     p.expression(kind, []).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_describe
 fn parse_describe(p: &mut Parser) -> Res<NodeId> {
     let index = p.index;
     if let Some(qualifier) = describe_qualifier(p)?
@@ -1448,6 +1507,7 @@ fn parse_describe(p: &mut Parser) -> Res<NodeId> {
     p.parse_describe_base()
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_use
 fn parse_use(p: &mut Parser) -> Res<NodeId> {
     if !p.match_text_seq(&["SECONDARY", "ROLES"]) {
         return p.parse_use_base();
@@ -1473,6 +1533,7 @@ fn parse_use(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::Use, args)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_set
 fn parse_set(p: &mut Parser, unset: bool, tag: bool) -> Res {
     let set = p.parse_set_base(unset, tag)?;
     if let Some(node) = set
@@ -1493,6 +1554,7 @@ fn parse_set(p: &mut Parser, unset: bool, tag: bool) -> Res {
     Ok(set)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_position
 fn parse_position(p: &mut Parser, haystack_first: bool) -> Res {
     let result = p.parse_position_base(haystack_first)?;
     if let Some(node) = result {
@@ -1501,6 +1563,7 @@ fn parse_position(p: &mut Parser, haystack_first: bool) -> Res {
     Ok(result)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_foreign_key
 fn parse_foreign_key(p: &mut Parser) -> Res<NodeId> {
     // An inline FK implies the REFERENCES columns
     if p.peek(TokenType::REFERENCES) {
@@ -1509,6 +1572,7 @@ fn parse_foreign_key(p: &mut Parser) -> Res<NodeId> {
     p.parse_foreign_key_base()
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_copy_property
 fn parse_copy_property(p: &mut Parser) -> Res {
     if p.match_text_seq(&["TAGS"]) {
         return p.expression(Kind::CopyTagsProperty, []).map(Some);
@@ -1516,6 +1580,7 @@ fn parse_copy_property(p: &mut Parser) -> Res {
     p.parse_copy_property_base()
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_ignore_property
 fn parse_ignore_property(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["GRANTS"]) {
         p.retreat(p.index - 1);
@@ -1524,6 +1589,7 @@ fn parse_ignore_property(p: &mut Parser) -> Res {
     p.expression(Kind::IgnoreGrantsProperty, []).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_tag
 fn parse_tag(p: &mut Parser) -> Res<NodeId> {
     let expressions = p.parse_wrapped_csv(false, |p| {
         let properties = p.parse_property()?;
@@ -1532,6 +1598,7 @@ fn parse_tag(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::Tags, [("expressions", expressions.into())])
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
 fn parse_scoped_property(p: &mut Parser) -> Res {
     if !p.match_texts(&["TEMP", "TEMPORARY"]) {
         return Ok(None);
@@ -1540,6 +1607,7 @@ fn parse_scoped_property(p: &mut Parser) -> Res {
     p.expression(Kind::TemporaryProperty, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
 fn parse_using_template(p: &mut Parser) -> Res {
     if !p.match_text_seq(&["TEMPLATE"]) {
         return Ok(None);
@@ -1549,16 +1617,19 @@ fn parse_using_template(p: &mut Parser) -> Res {
         .map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
 fn parse_row_property(p: &mut Parser) -> Res {
     match p.match_text_seq(&["ACCESS", "POLICY"]) {
         true => parse_row_access_policy(p).map(Some),
         false => match p.match_(TokenType::FORMAT) {
+            // py: parser.py::Parser._parse_row
             true => p.parse_row_format(false),
             false => Ok(None),
         },
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_property_before
 fn parse_property_before(p: &mut Parser) -> Res<Vec<NodeId>> {
     let prop = p.parse_property_before_base()?;
     if !prop.is_empty() || p.next_type() != TokenType::EQ {
@@ -1580,6 +1651,7 @@ fn parse_policy(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_with_constraint
 fn parse_with_constraint(p: &mut Parser) -> Res {
     if p.prev().token_type != TokenType::WITH {
         p.retreat(p.index - 1);
@@ -1610,6 +1682,7 @@ fn parse_with_constraint(p: &mut Parser) -> Res {
     Ok(None)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_with_property
 fn parse_with_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     if p.match_(TokenType::TAG) {
         return Ok(vec![parse_tag(p)?]);
@@ -1620,6 +1693,7 @@ fn parse_with_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     p.parse_with_property_base()
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_row_access_policy
 fn parse_row_access_policy(p: &mut Parser) -> Res<NodeId> {
     let mut expressions = Value::None;
     // GET_DDL outputs #unknown_policy when the user lacks privileges to see the policy name
@@ -1645,6 +1719,7 @@ fn parse_row_access_policy(p: &mut Parser) -> Res<NodeId> {
     p.expression(Kind::RowAccessProperty, args)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_location_property
 fn parse_location_property(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let this = parse_location_path(p)?;
@@ -1652,6 +1727,7 @@ fn parse_location_property(p: &mut Parser) -> Res {
         .map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_file_location
 fn parse_file_location(p: &mut Parser) -> Res {
     match p.peek(TokenType::L_PAREN) {
         true => p.parse_select(SelectArgs {
@@ -1663,6 +1739,7 @@ fn parse_file_location(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_file_format_property
 fn parse_file_format_property(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let expressions = match p.peek(TokenType::L_PAREN) {
@@ -1673,12 +1750,14 @@ fn parse_file_format_property(p: &mut Parser) -> Res {
     p.expression(Kind::FileFormatProperty, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_credentials_property
 fn parse_credentials_property(p: &mut Parser) -> Res {
     let expressions = p.parse_wrapped_options()?;
     let args = [("expressions", expressions.into())];
     p.expression(Kind::CredentialsProperty, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_put
 fn parse_put(p: &mut Parser) -> Res {
     if !matches!(p.curr_type(), TokenType::STRING | TokenType::URI_START) {
         let start = p.prev().clone();
@@ -1702,6 +1781,7 @@ fn parse_put(p: &mut Parser) -> Res {
     p.expression(Kind::Put, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser._parse_get
 fn parse_get(p: &mut Parser) -> Res {
     let start = p.prev().clone();
     // GET( is a function call, not a statement
@@ -1724,6 +1804,7 @@ fn parse_get(p: &mut Parser) -> Res {
     p.expression(Kind::Get, args).map(Some)
 }
 
+// py: parser.py::Parser._parse_alter_session
 fn parse_alter_session(p: &mut Parser) -> Res {
     fn parameter(p: &mut Parser) -> Res {
         match p.parse_identifier()? {
@@ -1747,6 +1828,7 @@ fn parse_alter_session(p: &mut Parser) -> Res {
     p.expression(Kind::AlterSession, args).map(Some)
 }
 
+// py: parsers/snowflake.py::SnowflakeParser.ALTER_PARSERS
 fn parse_alter_unset(p: &mut Parser) -> Res {
     let tag = p.match_text_seq(&["TAG"]).into();
     let expressions = p.parse_csv(Parser::parse_id_var_default)?;

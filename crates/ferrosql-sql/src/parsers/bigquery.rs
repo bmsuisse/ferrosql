@@ -49,6 +49,8 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.functions.parse_json_object = parse_json_object;
 }
 
+// py: parsers/bigquery.py::BigQueryParser.STATEMENT_PARSERS
+// py: parsers/bigquery.py::BigQueryParser.FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::ELSE | TokenType::END)) => |p| {
@@ -103,6 +105,8 @@ fn function_parser(name: &str) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/bigquery.py::BigQueryParser.FUNCTIONS
+// py: parsers/bigquery.py::BigQueryParser.EXTRACT_FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "DAYOFWEEK" => |p, args| {
@@ -293,6 +297,7 @@ fn arg_key(kind: Kind, name: &str) -> Res<&'static str> {
         .ok_or_else(|| crate::not_ported("parsers/bigquery.py with an unknown named argument"))
 }
 
+// py: parsers/bigquery.py::_build_contains_substring
 fn build_contains_substring(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let this = of_first(p, Kind::Lower, &args);
     let expression = p.ast.create(Kind::Lower, [("this", arg(&args, 1))]);
@@ -306,6 +311,7 @@ fn build_contains_substring(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     ))
 }
 
+// py: parsers/bigquery.py::_normalize_bare_week
 fn normalize_bare_week(p: &mut Parser, node: NodeId) -> Res<NodeId> {
     let bare_week = p.ast.child(node, "unit").is_some_and(|unit| {
         p.ast.is_any(unit, &[Kind::Literal, Kind::Var])
@@ -319,6 +325,7 @@ fn normalize_bare_week(p: &mut Parser, node: NodeId) -> Res<NodeId> {
     Ok(node)
 }
 
+// py: parsers/bigquery.py::build_date_diff
 fn date_diff(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let node = p.ast.create(
         kind,
@@ -337,6 +344,7 @@ fn date_delta(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     helpers::build_date_delta_with_interval(&mut p.ast, args, kind, None)
 }
 
+// py: parsers/bigquery.py::_build_extract_json_with_default_path
 fn json_default_path(p: &mut Parser, kind: Kind, mut args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() == 1 {
         args.push(p.ast.string("$"));
@@ -352,12 +360,16 @@ fn parsed(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     p.ast.create(kind, pair)
 }
 
+// py: parsers/bigquery.py::_build_parse_date
+// py: parsers/bigquery.py::_build_parse_timestamp
+// py: parsers/bigquery.py::_build_parse_datetime
 fn with_default_year(p: &mut Parser, node: NodeId) -> NodeId {
     let year = p.ast.number("1970");
     p.ast.set(node, "default_year", year);
     node
 }
 
+// py: parsers/bigquery.py::_build_format_time
 fn format_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     let value = p.ast.create(kind, [("this", arg(args, 1))]);
     let format = args
@@ -369,6 +381,7 @@ fn format_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     Ok(node)
 }
 
+// py: parsers/bigquery.py::_build_json_strip_nulls
 fn build_json_strip_nulls(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let node = of_first(p, Kind::JSONStripNulls, &args);
     for &value in args.iter().skip(1) {
@@ -385,6 +398,7 @@ fn build_json_strip_nulls(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(node)
 }
 
+// py: parsers/bigquery.py::_build_levenshtein
 fn build_levenshtein(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let max_dist = args
         .get(2)
@@ -399,6 +413,7 @@ fn build_levenshtein(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     ))
 }
 
+// py: parsers/bigquery.py::_build_regexp_extract
 fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let single_group = args.get(1).is_some_and(|&pattern| {
         (p.ast.is_string(pattern) || p.ast.is(pattern, Kind::RawString))
@@ -448,6 +463,7 @@ fn unix_to_time(p: &mut Parser, args: &[NodeId], scale: Option<&str>) -> NodeId 
     p.ast.create(Kind::UnixToTime, pair)
 }
 
+// py: parsers/bigquery.py::_split_qualified_name
 /// Splits a qualified name; the dots of a domain-scoped project are kept.
 fn split_qualified_name(name: &str, min_num_words: isize) -> Res<Vec<Option<String>>> {
     const DOMAIN_DOT: &str = "\0";
@@ -491,6 +507,7 @@ fn dotted(p: &mut Parser, parts: &[Option<NodeId>]) -> Res<Option<NodeId>> {
     })
 }
 
+// py: parsers/bigquery.py::BigQueryParser._pivot_column_value_name
 fn pivot_column_value_name(p: &mut Parser, field: NodeId, has_prefix: bool) -> Res<String> {
     let value = p.ast.unnest(field);
     if p.ast.is_int(value)
@@ -533,6 +550,7 @@ fn date_name(text: &str) -> Option<String> {
     Some(format!("{year}_{month:02}_{day:02}"))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_for_in
 fn parse_for_in(p: &mut Parser) -> Res {
     let index = p.index;
     let this = p.parse_range(None, true)?;
@@ -550,6 +568,7 @@ fn parse_for_in(p: &mut Parser) -> Res {
     .map(Some)
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_table_part
 fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
     let this = match p.parse_table_part_base(schema)? {
         Some(this) => Some(this),
@@ -595,6 +614,7 @@ fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
     Ok(Some(identifier))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_table_parts
 fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, _: bool) -> Res {
     let table = p.parse_table_parts_base(schema, is_db_reference, true)?;
     requalify_table(p, table)
@@ -700,6 +720,7 @@ fn requalify_table(p: &mut Parser, table: Option<NodeId>) -> Res {
     Ok(Some(table))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_column
 fn parse_column(p: &mut Parser) -> Res {
     let column = p.parse_column_base()?;
     let Some(node) = column.filter(|&node| p.ast.is(node, Kind::Column)) else {
@@ -725,12 +746,14 @@ fn parse_column(p: &mut Parser) -> Res {
     Ok(Some(column))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_cluster_property
 fn parse_cluster_property(p: &mut Parser) -> Res<NodeId> {
     let expressions = p.parse_csv(|p| p.parse_column())?;
     p.expression(Kind::ClusterProperty, [("expressions", expressions.into())])
 }
 
 /// Converts `JSON_OBJECT`'s "signature 2", two arrays, into key value pairs.
+// py: parsers/bigquery.py::BigQueryParser._parse_json_object
 fn parse_json_object(p: &mut Parser, _agg: bool) -> Res {
     let Some(object) = p.parse_json_object_base(false)? else {
         return Ok(None);
@@ -757,6 +780,7 @@ fn parse_json_object(p: &mut Parser, _agg: bool) -> Res {
     Ok(Some(object))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_bracket
 fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     let bracket = p.parse_bracket_base(this)?;
     let Some(node) = bracket else {
@@ -799,6 +823,7 @@ fn is_struct_array(p: &mut Parser, node: NodeId) -> Res<bool> {
     Ok(elements.any(|element| p.ast.is_type(element, &[DType::STRUCT])))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_unnest
 fn parse_unnest(p: &mut Parser, with_alias: bool) -> Res {
     let Some(unnest) = p.parse_unnest_base(with_alias)? else {
         return Ok(None);
@@ -813,6 +838,7 @@ fn parse_unnest(p: &mut Parser, with_alias: bool) -> Res {
     Ok(Some(unnest))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_make_interval
 fn parse_make_interval(p: &mut Parser) -> Res {
     let interval = p.ast.create(Kind::MakeInterval, []);
     for positional in ["year", "month", "day", "hour", "minute", "second"] {
@@ -835,6 +861,7 @@ fn kwarg_key(p: &Parser, kind: Kind, value: NodeId) -> Res<&'static str> {
     arg_key(kind, this.map_or("", |this| p.ast.name(this)))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_lambda
 fn parse_lambda(p: &mut Parser, alias: bool) -> Res {
     let start = p.index;
     let table = p.curr_type() == TokenType::TABLE;
@@ -847,6 +874,7 @@ fn parse_lambda(p: &mut Parser, alias: bool) -> Res {
     Ok(parsed)
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_ml
 fn parse_ml(p: &mut Parser, kind: Kind, is_text: Option<bool>) -> Res {
     p.match_text_seq(&["MODEL"]);
     let this = p.parse_table(TableArgs::default())?;
@@ -870,6 +898,7 @@ fn parse_ml(p: &mut Parser, kind: Kind, is_text: Option<bool>) -> Res {
     .map(Some)
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_generate
 fn parse_generate(p: &mut Parser, kind: Kind) -> Res {
     p.match_text_seq(&["MODEL"]);
     let this = p.parse_table(TableArgs::default())?;
@@ -903,6 +932,7 @@ fn follows_ml(p: &Parser) -> bool {
     p.token(at).text.to_uppercase() == "ML"
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_translate
 fn parse_translate(p: &mut Parser) -> Res {
     if follows_ml(p) {
         return parse_ml(p, Kind::MLTranslate, None);
@@ -911,6 +941,7 @@ fn parse_translate(p: &mut Parser) -> Res {
     Ok(Some(from_args(p, Kind::Translate, args)))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_forecast
 fn parse_forecast(p: &mut Parser) -> Res {
     if follows_ml(p) {
         return parse_ml(p, Kind::MLForecast, None);
@@ -951,6 +982,7 @@ pub(crate) fn base_sql(p: &Parser, id: NodeId) -> Res<String> {
     Generator::new(dialect, GeneratorOptions::default(), ast)?.generate(root)
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_features_at_time
 fn parse_features_at_time(p: &mut Parser) -> Res {
     let this = p.parse_table_argument()?;
     let features = p.expression(Kind::FeaturesAtTime, [("this", this.into())])?;
@@ -964,6 +996,7 @@ fn parse_features_at_time(p: &mut Parser) -> Res {
     Ok(Some(features))
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_vector_search
 fn parse_vector_search(p: &mut Parser) -> Res {
     let base = p.parse_table_argument()?;
     p.match_(TokenType::COMMA);
@@ -998,6 +1031,7 @@ fn parse_vector_search(p: &mut Parser) -> Res {
     p.validate_expression(search, None).map(Some)
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_export_data
 fn parse_export_data(p: &mut Parser) -> Res {
     p.match_text_seq(&["DATA"]);
     let connection: Value = match p.match_text_seq(&["WITH", "CONNECTION"]) {
@@ -1025,6 +1059,7 @@ fn parse_export_data(p: &mut Parser) -> Res {
     .map(Some)
 }
 
+// py: parsers/bigquery.py::BigQueryParser._parse_column_ops
 fn parse_column_ops(p: &mut Parser, this: Option<NodeId>) -> Res {
     let func_index = p.index + 1;
     let this = p.parse_column_ops_base(this)?;

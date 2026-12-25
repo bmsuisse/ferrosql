@@ -12,6 +12,7 @@ use crate::time::{format_time, is_timezone, subsecond_precision};
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
 
+// py: expressions/datatypes.py::DataType.TEXT_TYPES
 pub const TEXT_TYPES: &[DType] = &[
     DType::CHAR,
     DType::NCHAR,
@@ -24,6 +25,8 @@ pub const TEXT_TYPES: &[DType] = &[
     DType::NAME,
 ];
 
+// py: expressions/datatypes.py::DataType.SIGNED_INTEGER_TYPES
+// py: expressions/datatypes.py::DataType.UNSIGNED_INTEGER_TYPES
 const SIGNED_AND_UNSIGNED_TYPES: &[DType] = &[
     DType::BIGINT,
     DType::INT,
@@ -41,6 +44,7 @@ const SIGNED_AND_UNSIGNED_TYPES: &[DType] = &[
     DType::UTINYINT,
 ];
 
+// py: expressions/datatypes.py::DataType.NUMERIC_TYPES
 pub const NUMERIC_TYPES: &[DType] = &[
     DType::BIGINT,
     DType::BIGNUM,
@@ -75,6 +79,7 @@ pub const NUMERIC_TYPES: &[DType] = &[
 
 pub(crate) use crate::parser::TEMPORAL_TYPES;
 
+// py: dialects/dialect.py::WEEK_START_DAY_TO_DOW
 pub const WEEK_START_DAY_TO_DOW: &[(&str, i64)] = &[
     ("MONDAY", 1),
     ("TUESDAY", 2),
@@ -85,6 +90,7 @@ pub const WEEK_START_DAY_TO_DOW: &[(&str, i64)] = &[
     ("SUNDAY", 7),
 ];
 
+// py: dialects/dialect.py::TRUNC_FORMAT_TO_UNIT
 const TRUNC_FORMAT_TO_UNIT: &[(&str, &str)] = &[
     ("CC", "CENTURY"),
     ("SCC", "CENTURY"),
@@ -121,6 +127,7 @@ const TRUNC_FORMAT_TO_UNIT: &[(&str, &str)] = &[
     ("SS", "SECOND"),
 ];
 
+// py: dialects/dialect.py::UNIT_TO_TRUNC_FORMAT
 const UNIT_TO_TRUNC_FORMAT: &[(&str, &str)] = &[
     ("CENTURY", "CC"),
     ("YEAR", "YEAR"),
@@ -224,6 +231,7 @@ fn int_value(ast: &Ast, id: NodeId) -> Option<i64> {
     ast.this(id).as_str()?.parse().ok()
 }
 
+// py: generator.py::unsupported_args
 pub fn unsupported_args(g: &mut Generator, id: NodeId, names: &[&str]) -> Res<()> {
     for name in names {
         if g.flag(id, name) {
@@ -238,6 +246,7 @@ pub fn unsupported_args(g: &mut Generator, id: NodeId, names: &[&str]) -> Res<()
     Ok(())
 }
 
+// py: generator.py::Generator.weekstart_name
 pub fn weekstart_name(g: &mut Generator, unit: NodeId) -> Res<&'static str> {
     let this = g.ast.name(unit).to_uppercase();
     let from_day = week_unit_day(&this);
@@ -249,6 +258,7 @@ pub fn weekstart_name(g: &mut Generator, unit: NodeId) -> Res<&'static str> {
     Ok("WEEK")
 }
 
+// py: generator.py::Generator.property_name
 fn property_name(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     if this.is_some_and(|this| g.ast.is(this, Kind::Dot)) {
@@ -259,22 +269,26 @@ fn property_name(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(literal)
 }
 
+// py: dialects/dialect.py::rename_func
 pub fn rename_func(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.rename_func_sql(name, id)
 }
 
+// py: dialects/dialect.py::mod_func_sql
 pub fn mod_func_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.nullif_zero_divisor(id);
     let args = [arg(&g.ast, id, "this"), arg(&g.ast, id, "expression")];
     g.func("MOD", &args)
 }
 
+// py: dialects/dialect.py::bracket_to_element_at_sql
 pub fn bracket_to_element_at_sql(g: &mut Generator, id: NodeId) -> Sql {
     let index = g.bracket_offset_expressions(id, Some(1))?.first().copied();
     let args = [arg(&g.ast, id, "this"), index.into()];
     g.func("ELEMENT_AT", &args)
 }
 
+// py: dialects/dialect.py::array_slice_to_slice_sql
 pub fn array_slice_to_slice_sql(g: &mut Generator, id: NodeId) -> Sql {
     let start = required(&g.ast, id, "start")?;
     let in_range = |ast: &Ast, id| {
@@ -298,12 +312,14 @@ pub fn array_slice_to_slice_sql(g: &mut Generator, id: NodeId) -> Sql {
     rename_func(g, id, "SLICE")
 }
 
+// py: dialects/dialect.py::approx_count_distinct_sql
 pub fn approx_count_distinct_sql(g: &mut Generator, id: NodeId) -> Sql {
     unsupported_args(g, id, &["accuracy"])?;
     let args = [arg(&g.ast, id, "this")];
     g.func("APPROX_COUNT_DISTINCT", &args)
 }
 
+// py: dialects/dialect.py::if_sql
 pub fn if_sql(g: &mut Generator, id: NodeId, name: &str, false_value: Value) -> Sql {
     let other = arg(&g.ast, id, "false");
     let other = if other.truthy() { other } else { false_value };
@@ -311,6 +327,7 @@ pub fn if_sql(g: &mut Generator, id: NodeId, name: &str, false_value: Value) -> 
     g.func(name, &args)
 }
 
+// py: dialects/dialect.py::arrow_json_extract_sql
 pub fn arrow_json_extract_sql(g: &mut Generator, id: NodeId, op: Option<&str>) -> Sql {
     let this = g.ast.child(id, "this");
     if g.flags.json_type_required_for_extraction
@@ -321,6 +338,7 @@ pub fn arrow_json_extract_sql(g: &mut Generator, id: NodeId, op: Option<&str>) -
         let cast = cast(&mut g.ast, this, DType::JSON)?;
         g.ast.replace(this, cast);
     }
+    // py: dialects/dialect.py::WRAPPED_JSON_PATH_EXPRESSIONS
     let wrapped = [Kind::Binary, Kind::Predicate, Kind::Not, Kind::Concat];
     if let Some(path) = g.ast.child(id, "expression")
         && g.ast.is_any(path, &wrapped)
@@ -335,6 +353,7 @@ pub fn arrow_json_extract_sql(g: &mut Generator, id: NodeId, op: Option<&str>) -
     g.binary(id, op.unwrap_or(default))
 }
 
+// py: dialects/dialect.py::inline_array_sql
 pub fn inline_array_sql(g: &mut Generator, id: NodeId) -> Sql {
     let list = Expressions {
         dynamic: true,
@@ -346,6 +365,7 @@ pub fn inline_array_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("[{}]", g.expressions(id, list)?))
 }
 
+// py: dialects/dialect.py::inline_array_unless_query
 pub fn inline_array_unless_query(g: &mut Generator, id: NodeId) -> Sql {
     if let [Value::Node(item)] = *g.ast.expressions(id)
         && g.ast.is(item, Kind::Query)
@@ -356,6 +376,7 @@ pub fn inline_array_unless_query(g: &mut Generator, id: NodeId) -> Sql {
     inline_array_sql(g, id)
 }
 
+// py: dialects/dialect.py::no_ilike_sql
 pub fn no_ilike_sql(g: &mut Generator, id: NodeId) -> Sql {
     let [this, pattern] = ["this", "expression"].map(|key| {
         let value = arg(&g.ast, id, key);
@@ -367,6 +388,7 @@ pub fn no_ilike_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.like_sql(like)
 }
 
+// py: dialects/dialect.py::no_paren_current_date_sql
 pub fn no_paren_current_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     let zone = g.sql_key(id, "this")?;
     Ok(match zone.is_empty() {
@@ -375,6 +397,7 @@ pub fn no_paren_current_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: dialects/dialect.py::no_recursive_cte_sql
 pub fn no_recursive_cte_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "recursive") {
         g.unsupported("Recursive CTEs are unsupported")?;
@@ -383,26 +406,31 @@ pub fn no_recursive_cte_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.with_sql(id)
 }
 
+// py: dialects/dialect.py::no_tablesample_sql
 pub fn no_tablesample_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.unsupported("TABLESAMPLE unsupported")?;
     g.sql_key(id, "this")
 }
 
+// py: dialects/dialect.py::no_pivot_sql
 pub fn no_pivot_sql(g: &mut Generator, _: NodeId) -> Sql {
     g.unsupported("PIVOT unsupported")?;
     Ok(String::new())
 }
 
+// py: dialects/dialect.py::no_trycast_sql
 pub fn no_trycast_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.unsupported("TRY_CAST is unsupported. CAST may not return NULL on conversion failure.")?;
     g.cast_sql(id, None)
 }
 
+// py: dialects/dialect.py::no_comment_column_constraint_sql
 pub fn no_comment_column_constraint_sql(g: &mut Generator, _: NodeId) -> Sql {
     g.unsupported("CommentColumnConstraint unsupported")?;
     Ok(String::new())
 }
 
+// py: dialects/dialect.py::no_map_from_entries_sql
 pub fn no_map_from_entries_sql(g: &mut Generator, _: NodeId) -> Sql {
     g.unsupported("MAP_FROM_ENTRIES unsupported")?;
     Ok(String::new())
@@ -417,6 +445,7 @@ fn filtered(ast: &mut Ast, target: NodeId, condition: NodeId) {
 }
 
 /// Rewrites `AGG(x) FILTER (WHERE cond)` into a conditional aggregation.
+// py: dialects/dialect.py::no_filter_sql
 pub fn no_filter_sql(g: &mut Generator, id: NodeId) -> Sql {
     let outer = required(&g.ast, id, "this")?;
     let mut agg = outer;
@@ -484,6 +513,7 @@ pub fn no_filter_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(outer)
 }
 
+// py: dialects/dialect.py::property_sql
 pub fn property_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = property_name(g, id)?;
     Ok(format!("{name}={}", g.sql_key(id, "value")?))
@@ -508,6 +538,7 @@ impl Default for StrPosition {
     }
 }
 
+// py: dialects/dialect.py::strposition_sql
 pub fn strposition_sql(g: &mut Generator, id: NodeId, options: StrPosition) -> Sql {
     let StrPosition {
         func_name,
@@ -570,6 +601,7 @@ pub fn strposition_sql(g: &mut Generator, id: NodeId, options: StrPosition) -> S
     g.sql(wrapped)
 }
 
+// py: dialects/dialect.py::struct_extract_sql
 pub fn struct_extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let key = required(&g.ast, id, "expression")?;
@@ -578,6 +610,7 @@ pub fn struct_extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{this}.{}", g.sql(name)?))
 }
 
+// py: dialects/dialect.py::array_append_sql
 pub fn array_append_sql(g: &mut Generator, id: NodeId, name: &str, swap: bool) -> Sql {
     let this = required(&g.ast, id, "this")?;
     let element = required(&g.ast, id, "expression")?;
@@ -604,6 +637,7 @@ pub fn array_append_sql(g: &mut Generator, id: NodeId, name: &str, swap: bool) -
     g.func(name, &ordered(safe))
 }
 
+// py: dialects/dialect.py::generate_series_sql
 pub fn generate_series_sql(
     g: &mut Generator,
     id: NodeId,
@@ -648,6 +682,7 @@ fn concat_call(g: &mut Generator, name: &str, args: &[NodeId]) -> Sql {
     Ok(result)
 }
 
+// py: dialects/dialect.py::array_concat_sql
 pub fn array_concat_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let this = required(&g.ast, id, "this")?;
     let exprs = nodes(&g.ast, id, "expressions");
@@ -686,6 +721,7 @@ pub fn array_concat_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     concat_call(g, name, &wrapped)
 }
 
+// py: dialects/dialect.py::var_map_sql
 pub fn var_map_sql(g: &mut Generator, id: NodeId, map_func_name: &str) -> Sql {
     let [keys, values] = ["keys", "values"].map(|key| g.ast.child(id, key));
     let is_array = |id: Option<NodeId>| id.filter(|id| g.ast.is(*id, Kind::Array));
@@ -708,6 +744,7 @@ pub fn var_map_sql(g: &mut Generator, id: NodeId, map_func_name: &str) -> Sql {
 }
 
 /// Transpiles MONTHS_BETWEEN to dialects without it.
+// py: dialects/dialect.py::months_between_sql
 pub fn months_between_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut dates = [
         required(&g.ast, id, "this")?,
@@ -781,12 +818,14 @@ pub fn months_between_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
+// py: dialects/dialect.py::time_format
 pub fn time_format(g: &mut Generator, id: NodeId, dialect: &str) -> Res<Option<String>> {
     let format = generator_format_time(g, id)?;
     let default = Dialect::get_or_raise(dialect)?.time_format;
     Ok(format.filter(|format| format != default))
 }
 
+// py: generator.py::Generator.format_time
 pub fn generator_format_time(g: &mut Generator, id: NodeId) -> Res<Option<String>> {
     let format = g.sql_key(id, "format")?;
     let mapping = g.dialect.inverse_time_mapping;
@@ -797,6 +836,7 @@ pub fn generator_format_time(g: &mut Generator, id: NodeId) -> Res<Option<String
     Ok(format_time(&format, &mapping, None))
 }
 
+// py: dialects/dialect.py::date_add_interval_sql
 pub fn date_add_interval_sql(g: &mut Generator, id: NodeId, data_type: &str, kind: &str) -> Sql {
     let this = g.sql_key(id, "this")?;
     let unit = unit_to_var(&mut g.ast, id, "DAY");
@@ -808,6 +848,7 @@ pub fn date_add_interval_sql(g: &mut Generator, id: NodeId, data_type: &str, kin
     Ok(format!("{data_type}_{kind}({this}, {})", g.sql(interval)?))
 }
 
+// py: dialects/dialect.py::timestamptrunc_sql
 pub fn timestamptrunc_sql(g: &mut Generator, id: NodeId, func: &str, zone: bool) -> Sql {
     let unit = weekstart_unit_to_str(g, id, "DAY", false)?;
     let mut args = vec![unit.into(), arg(&g.ast, id, "this")];
@@ -817,6 +858,7 @@ pub fn timestamptrunc_sql(g: &mut Generator, id: NodeId, func: &str, zone: bool)
     g.func(func, &args)
 }
 
+// py: dialects/dialect.py::no_timestamp_sql
 pub fn no_timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     let required = || this.ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()));
@@ -839,6 +881,7 @@ pub fn no_timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 /// Whether Presto's AT TIME ZONE result is only used as a wall clock.
+// py: dialects/dialect.py::is_wall_clock_at_time_zone
 pub fn is_wall_clock_at_time_zone(ast: &Ast, id: NodeId) -> bool {
     if !ast.get(id, "session_zone").truthy() {
         return true;
@@ -854,6 +897,7 @@ pub fn is_wall_clock_at_time_zone(ast: &Ast, id: NodeId) -> bool {
             .is_some_and(|this| ast.is_type(this, &zoneless)))
 }
 
+// py: dialects/dialect.py::session_at_time_zone_sql
 pub fn session_at_time_zone_sql(g: &mut Generator, id: NodeId) -> Res<Option<String>> {
     if is_wall_clock_at_time_zone(&g.ast, id) {
         return Ok(None);
@@ -867,6 +911,7 @@ fn at_time_zone(ast: &mut Ast, this: NodeId, zone: Value) -> NodeId {
     ast.create(Kind::AtTimeZone, [("this", this.into()), ("zone", zone)])
 }
 
+// py: dialects/dialect.py::no_time_sql
 pub fn no_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&g.ast, id, "this")?;
     let zoned = cast(&mut g.ast, this, DType::TIMESTAMPTZ)?;
@@ -876,6 +921,7 @@ pub fn no_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(time)
 }
 
+// py: dialects/dialect.py::no_datetime_sql
 pub fn no_datetime_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&g.ast, id, "this")?;
     let expr = required(&g.ast, id, "expression")?;
@@ -892,6 +938,7 @@ pub fn no_datetime_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
+// py: dialects/dialect.py::left_to_substring_sql
 pub fn left_to_substring_sql(g: &mut Generator, id: NodeId) -> Sql {
     let start = g.ast.number("1");
     let args = [
@@ -903,6 +950,7 @@ pub fn left_to_substring_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(substring)
 }
 
+// py: dialects/dialect.py::right_to_substring_sql
 pub fn right_to_substring_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = arg(&g.ast, id, "this");
     let count = required(&g.ast, id, "expression")?;
@@ -917,6 +965,7 @@ pub fn right_to_substring_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(substring)
 }
 
+// py: dialects/dialect.py::timestrtotime_sql
 pub fn timestrtotime_sql(g: &mut Generator, id: NodeId, include_precision: bool) -> Sql {
     let dtype = match g.flag(id, "zone") {
         true => DType::TIMESTAMPTZ,
@@ -938,12 +987,14 @@ pub fn timestrtotime_sql(g: &mut Generator, id: NodeId, include_precision: bool)
     g.sql(cast)
 }
 
+// py: dialects/dialect.py::datestrtodate_sql
 pub fn datestrtodate_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&g.ast, id, "this")?;
     let date = cast(&mut g.ast, this, DType::DATE)?;
     g.sql(date)
 }
 
+// py: dialects/dialect.py::encode_decode_sql
 pub fn encode_decode_sql(g: &mut Generator, id: NodeId, name: &str, replace: bool) -> Sql {
     if let Some(charset) = g.ast.child(id, "charset")
         && !matches!(
@@ -971,14 +1022,17 @@ fn extreme(g: &mut Generator, id: NodeId, many: &str, one: &str) -> Sql {
     rename_func(g, id, name)
 }
 
+// py: dialects/dialect.py::min_or_least
 pub fn min_or_least(g: &mut Generator, id: NodeId) -> Sql {
     extreme(g, id, "LEAST", "MIN")
 }
 
+// py: dialects/dialect.py::max_or_greatest
 pub fn max_or_greatest(g: &mut Generator, id: NodeId) -> Sql {
     extreme(g, id, "GREATEST", "MAX")
 }
 
+// py: dialects/dialect.py::count_if_to_sum
 pub fn count_if_to_sum(g: &mut Generator, id: NodeId) -> Sql {
     let mut condition = required(&g.ast, id, "this")?;
     if g.ast.is(condition, Kind::Distinct) {
@@ -993,6 +1047,7 @@ pub fn count_if_to_sum(g: &mut Generator, id: NodeId) -> Sql {
     g.func("sum", &[choice.into()])
 }
 
+// py: dialects/dialect.py::trim_sql
 pub fn trim_sql(g: &mut Generator, id: NodeId, default_trim_type: &str) -> Sql {
     let remove = g.sql_key(id, "expression")?;
     // The TRIM/LTRIM/RTRIM syntax unless the expression is database specific
@@ -1029,6 +1084,7 @@ fn reduce(
         .fold(first, |left, &right| join(ast, left, right)))
 }
 
+// py: dialects/dialect.py::concat_to_dpipe_sql
 pub fn concat_to_dpipe_sql(g: &mut Generator, id: NodeId) -> Sql {
     let items = nodes(&g.ast, id, "expressions");
     let items = g.convert_concat_args(id, items)?;
@@ -1044,6 +1100,7 @@ pub fn concat_to_dpipe_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
+// py: dialects/dialect.py::concat_ws_to_dpipe_sql
 pub fn concat_ws_to_dpipe_sql(g: &mut Generator, id: NodeId) -> Sql {
     let items = nodes(&g.ast, id, "expressions");
     let (&delimiter, rest) = items
@@ -1056,6 +1113,7 @@ pub fn concat_ws_to_dpipe_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
+// py: dialects/dialect.py::regexp_extract_sql
 pub fn regexp_extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     unsupported_args(g, id, &["position", "occurrence", "parameters"])?;
     let default = g.dialect.regexp_extract_default_group.to_string();
@@ -1075,6 +1133,7 @@ pub fn regexp_extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &args)
 }
 
+// py: dialects/dialect.py::regexp_replace_sql
 pub fn regexp_replace_sql(g: &mut Generator, id: NodeId) -> Sql {
     unsupported_args(g, id, &["position", "occurrence", "modifiers"])?;
     let mut replacement = arg(&g.ast, id, "replacement");
@@ -1089,6 +1148,7 @@ pub fn regexp_replace_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("REGEXP_REPLACE", &args)
 }
 
+// py: dialects/dialect.py::date_trunc_to_trunc_sql
 pub fn date_trunc_to_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     unsupported_args(g, id, &["zone", "century_from_zero"])?;
     let mut unit = arg(&g.ast, id, "unit");
@@ -1111,17 +1171,20 @@ pub fn date_trunc_to_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TRUNC", &args)
 }
 
+// py: dialects/dialect.py::any_value_to_max_sql
 pub fn any_value_to_max_sql(g: &mut Generator, id: NodeId) -> Sql {
     let args = [arg(&g.ast, id, "this")];
     g.func("MAX", &args)
 }
 
+// py: dialects/dialect.py::bool_xor_sql
 pub fn bool_xor_sql(g: &mut Generator, id: NodeId) -> Sql {
     let a = g.sql_key(id, "this")?;
     let b = g.sql_key(id, "expression")?;
     Ok(format!("({a} AND (NOT {b})) OR ((NOT {a}) AND {b})"))
 }
 
+// py: dialects/dialect.py::generatedasidentitycolumnconstraint_sql
 pub fn generatedasidentitycolumnconstraint_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut start = g.sql_key(id, "start")?;
     let mut increment = g.sql_key(id, "increment")?;
@@ -1133,12 +1196,14 @@ pub fn generatedasidentitycolumnconstraint_sql(g: &mut Generator, id: NodeId) ->
     Ok(format!("IDENTITY({start}, {increment})"))
 }
 
+// py: dialects/dialect.py::arg_max_or_min_no_count
 pub fn arg_max_or_min_no_count(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     unsupported_args(g, id, &["count"])?;
     let args = [arg(&g.ast, id, "this"), arg(&g.ast, id, "expression")];
     g.func(name, &args)
 }
 
+// py: dialects/dialect.py::ts_or_ds_add_cast
 pub fn ts_or_ds_add_cast(ast: &mut Ast, id: NodeId) -> Res {
     let original = required(ast, id, "this")?;
     let mut this = ast.copy(original);
@@ -1152,6 +1217,7 @@ pub fn ts_or_ds_add_cast(ast: &mut Ast, id: NodeId) -> Res {
     Ok(id)
 }
 
+// py: dialects/dialect.py::remove_ts_or_ds_to_date
 pub fn remove_ts_or_ds_to_date(
     g: &mut Generator,
     id: NodeId,
@@ -1174,6 +1240,7 @@ pub fn remove_ts_or_ds_to_date(
     }
 }
 
+// py: dialects/dialect.py::date_delta_sql
 pub fn date_delta_sql(g: &mut Generator, id: NodeId, name: &str, cast: bool) -> Sql {
     if cast && g.ast.is(id, Kind::TsOrDsAdd) {
         ts_or_ds_add_cast(&mut g.ast, id)?;
@@ -1187,6 +1254,7 @@ pub fn date_delta_sql(g: &mut Generator, id: NodeId, name: &str, cast: bool) -> 
     g.func(name, &args)
 }
 
+// py: dialects/dialect.py::date_delta_to_binary_sql
 pub fn date_delta_to_binary_sql(g: &mut Generator, id: NodeId, mut binary: NodeId) -> Sql {
     if let Some(parent) = g.ast[id].parent
         && g.ast
@@ -1200,6 +1268,7 @@ pub fn date_delta_to_binary_sql(g: &mut Generator, id: NodeId, mut binary: NodeI
     g.sql(binary)
 }
 
+// py: dialects/dialect.py::date_delta_to_binary_interval_op
 pub fn date_delta_to_binary_interval_op(g: &mut Generator, id: NodeId, to_cast: bool) -> Sql {
     let mut this = required(&g.ast, id, "this")?;
     let unit = unit_to_var(&mut g.ast, id, "DAY");
@@ -1231,6 +1300,7 @@ pub fn date_delta_to_binary_interval_op(g: &mut Generator, id: NodeId, to_cast: 
             g.ast.create(Kind::Interval, args)
         }
     };
+    // py: dialects/dialect.py::DATETIME_ADD
     let additions = [
         Kind::DateAdd,
         Kind::TimeAdd,
@@ -1247,6 +1317,7 @@ pub fn date_delta_to_binary_interval_op(g: &mut Generator, id: NodeId, to_cast: 
 }
 
 /// The unit as a string literal.
+// py: dialects/dialect.py::unit_to_str
 pub fn unit_to_str(ast: &mut Ast, id: NodeId, default: &str) -> Option<NodeId> {
     let Some(unit) = ast.child(id, "unit") else {
         return (!default.is_empty()).then(|| ast.string(default));
@@ -1261,6 +1332,7 @@ pub fn unit_to_str(ast: &mut Ast, id: NodeId, default: &str) -> Option<NodeId> {
     }
 }
 
+// py: dialects/dialect.py::weekstart_unit_to_str
 pub fn weekstart_unit_to_str(
     g: &mut Generator,
     id: NodeId,
@@ -1294,6 +1366,7 @@ pub fn weekstart_unit_to_str(
     Ok(unit_to_str(&mut g.ast, id, default))
 }
 
+// py: dialects/dialect.py::unit_to_var
 pub fn unit_to_var(ast: &mut Ast, id: NodeId, default: &str) -> Option<NodeId> {
     let unit = ast.child(id, "unit");
     if let Some(unit) = unit.filter(|unit| !ast.is(*unit, Kind::Literal)) {
@@ -1304,6 +1377,7 @@ pub fn unit_to_var(ast: &mut Ast, id: NodeId, default: &str) -> Option<NodeId> {
 }
 
 /// The ISO day number of a dialect's week start, `offset` days after Monday.
+// py: dialects/dialect.py::week_offset_to_dow
 pub fn week_offset_to_dow(offset: i64) -> i64 {
     offset.rem_euclid(7) + 1
 }
@@ -1313,6 +1387,7 @@ fn week_unit_day(name: &str) -> Option<i64> {
     day.map(|(_, dow)| *dow)
 }
 
+// py: dialects/dialect.py::week_unit_to_dow
 pub fn week_unit_to_dow(ast: &Ast, unit: NodeId) -> Option<i64> {
     let name = ast.name(unit).to_uppercase();
     match () {
@@ -1322,6 +1397,7 @@ pub fn week_unit_to_dow(ast: &Ast, unit: NodeId) -> Option<i64> {
     }
 }
 
+// py: dialects/dialect.py::map_date_part
 pub fn map_date_part(ast: &mut Ast, part: NodeId, dialect: &Dialect) -> NodeId {
     let parts = ["catalog", "db", "table", "this"];
     if ast.is(part, Kind::Column)
@@ -1343,6 +1419,7 @@ pub fn map_date_part(ast: &mut Ast, part: NodeId, dialect: &Dialect) -> NodeId {
     }
 }
 
+// py: dialects/dialect.py::no_last_day_sql
 pub fn no_last_day_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = arg(&g.ast, id, "this");
     let month = g.ast.string("month");
@@ -1364,6 +1441,7 @@ pub fn no_last_day_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(date)
 }
 
+// py: dialects/dialect.py::json_path_key_only_name
 pub fn json_path_key_only_name(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     if this.is_some_and(|this| g.ast.is(this, Kind::JSONPathWildcard)) {
@@ -1372,6 +1450,7 @@ pub fn json_path_key_only_name(g: &mut Generator, id: NodeId) -> Sql {
     Ok(g.ast.name(id).to_owned())
 }
 
+// py: dialects/dialect.py::json_extract_segments
 pub fn json_extract_segments(
     g: &mut Generator,
     id: NodeId,
@@ -1407,6 +1486,7 @@ pub fn json_extract_segments(
     g.func(name, &args)
 }
 
+// py: dialects/dialect.py::filter_array_using_unnest
 pub fn filter_array_using_unnest(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.child(id, "expression").is_none() && !g.ast.is(id, Kind::ArrayRemove) {
         g.unsupported("Unsupported filter condition")?;
@@ -1460,6 +1540,7 @@ fn array_filter(ast: &mut Ast, this: Value, condition: NodeId, variable: NodeId)
     )
 }
 
+// py: dialects/dialect.py::array_compact_sql
 pub fn array_compact_sql(g: &mut Generator, id: NodeId) -> Sql {
     let variable = g.ast.identifier("_u", None);
     let missing = null(&mut g.ast);
@@ -1471,6 +1552,7 @@ pub fn array_compact_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 /// `keep` builds the condition from the lambda variable and the removed value.
+// py: dialects/dialect.py::remove_from_array_using_filter
 pub fn remove_from_array_using_filter(
     g: &mut Generator,
     id: NodeId,
@@ -1525,6 +1607,7 @@ pub fn remove_from_array_using_filter(
     Ok(filtered)
 }
 
+// py: dialects/dialect.py::to_number_with_nls_param
 pub fn to_number_with_nls_param(g: &mut Generator, id: NodeId) -> Sql {
     let args = ["this", "format", "nlsparam"].map(|key| arg(&g.ast, id, key));
     g.func("TO_NUMBER", &args)
@@ -1539,14 +1622,17 @@ fn sha(g: &mut Generator, id: NodeId) -> Sql {
     g.func(&format!("SHA{length}"), &args)
 }
 
+// py: dialects/dialect.py::sha256_sql
 pub fn sha256_sql(g: &mut Generator, id: NodeId) -> Sql {
     sha(g, id)
 }
 
+// py: dialects/dialect.py::sha2_digest_sql
 pub fn sha2_digest_sql(g: &mut Generator, id: NodeId) -> Sql {
     sha(g, id)
 }
 
+// py: dialects/dialect.py::sequence_sql
 pub fn sequence_sql(g: &mut Generator, id: NodeId) -> Sql {
     let [mut start, mut end, step] = ["start", "end", "step"].map(|key| g.ast.child(id, key));
     let target_of = |ast: &Ast, side: Option<NodeId>| {
@@ -1600,6 +1686,7 @@ pub fn sequence_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("SEQUENCE", &[start.into(), end.into(), step.into()])
 }
 
+// py: dialects/dialect.py::explode_to_unnest_sql
 pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bool) -> Sql {
     // Missing under `error_level` IGNORE
     let Some(this) = g.ast.child(id, "this") else {
@@ -1670,11 +1757,13 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     g.sql(join)
 }
 
+// py: dialects/dialect.py::timestampdiff_sql
 pub fn timestampdiff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let args = ["unit", "expression", "this"].map(|key| arg(&g.ast, id, key));
     g.func("TIMESTAMPDIFF", &args)
 }
 
+// py: dialects/dialect.py::no_make_interval_sql
 pub fn no_make_interval_sql(g: &mut Generator, id: NodeId, sep: &str) -> Sql {
     let entries = g.ast[id].args.entries().to_vec();
     let mut parts = Vec::new();
@@ -1699,6 +1788,7 @@ pub fn no_make_interval_sql(g: &mut Generator, id: NodeId, sep: &str) -> Sql {
     Ok(format!("INTERVAL {}", g.sql(literal)?))
 }
 
+// py: dialects/dialect.py::length_or_char_length_sql
 pub fn length_or_char_length_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.flag(id, "binary") {
         true => "LENGTH",
@@ -1727,6 +1817,7 @@ impl Default for GroupConcat {
     }
 }
 
+// py: dialects/dialect.py::groupconcat_sql
 pub fn groupconcat_sql(g: &mut Generator, id: NodeId, options: GroupConcat) -> Sql {
     let mut this = g.ast.child(id, "this");
     let separator = match (g.ast.child(id, "separator"), options.sep) {
@@ -1782,6 +1873,7 @@ pub fn groupconcat_sql(g: &mut Generator, id: NodeId, options: GroupConcat) -> S
 }
 
 /// Whether an ArraySort is ascending and puts NULLs first; `None` if either is not a literal.
+// py: dialects/dialect.py::array_sort_order
 pub fn array_sort_order(ast: &Ast, id: NodeId) -> Option<(bool, Option<bool>)> {
     let value = |node| ast.is(node, Kind::Boolean).then(|| ast.this(node).truthy());
     let asc = match ast.child(id, "asc") {
@@ -1794,6 +1886,7 @@ pub fn array_sort_order(ast: &Ast, id: NodeId) -> Option<(bool, Option<bool>)> {
     }
 }
 
+// py: dialects/dialect.py::regexp_replace_global_modifier
 pub fn regexp_replace_global_modifier(ast: &mut Ast, id: NodeId) -> Option<NodeId> {
     let modifiers = ast.child(id, "modifiers");
     let occurrence = ast.child(id, "occurrence");
@@ -1807,6 +1900,7 @@ pub fn regexp_replace_global_modifier(ast: &mut Ast, id: NodeId) -> Option<NodeI
     modifiers
 }
 
+// py: dialects/dialect.py::nth_value_from_sql
 pub fn nth_value_from_sql(g: &mut Generator, id: NodeId) -> Sql {
     let args = [arg(&g.ast, id, "this"), arg(&g.ast, id, "offset")];
     let this = g.func("NTH_VALUE", &args)?;
@@ -1817,6 +1911,7 @@ pub fn nth_value_from_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: dialects/dialect.py::getbit_sql
 pub fn getbit_sql(g: &mut Generator, id: NodeId) -> Sql {
     let value = required(&g.ast, id, "this")?;
     let position = required(&g.ast, id, "expression")?;
@@ -1829,6 +1924,7 @@ pub fn getbit_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("GET_BIT", &[value.into(), position.into()])
 }
 
+// py: dialects/dialect.py::jarowinkler_similarity
 pub fn jarowinkler_similarity(g: &mut Generator, id: NodeId, func: &str) -> Sql {
     let mut args = ["this", "expression"].map(|key| arg(&g.ast, id, key));
     if g.flag(id, "case_insensitive") {
@@ -1838,6 +1934,7 @@ pub fn jarowinkler_similarity(g: &mut Generator, id: NodeId, func: &str) -> Sql 
 }
 
 /// Lambda over one array, or an anonymous function for the other forms.
+// py: dialects/dialect.py::build_array_lambda_func
 pub fn build_array_lambda_func(
     ast: &mut Ast,
     args: &[NodeId],
@@ -1854,6 +1951,7 @@ pub fn build_array_lambda_func(
     ast.create(kind, pair)
 }
 
+// py: dialects/dialect.py::build_formatted_time
 pub fn build_formatted_time(
     ast: &mut Ast,
     args: &[NodeId],
@@ -1870,6 +1968,7 @@ pub fn build_formatted_time(
     ast.create(kind, pair)
 }
 
+// py: dialects/dialect.py::Dialect.format_time
 pub(crate) fn target_format_time(ast: &mut Ast, format: NodeId, target: &Dialect) -> NodeId {
     if !ast.is_string(format) {
         return format;
@@ -1886,6 +1985,7 @@ pub(crate) fn target_format_time(ast: &mut Ast, format: NodeId, target: &Dialect
     }
 }
 
+// py: dialects/dialect.py::build_date_delta
 pub fn build_date_delta(
     ast: &mut Ast,
     args: &[NodeId],
@@ -1926,6 +2026,7 @@ pub fn build_date_delta(
     node
 }
 
+// py: dialects/dialect.py::build_date_delta_with_interval
 pub fn build_date_delta_with_interval(
     ast: &mut Ast,
     args: &[NodeId],
@@ -1956,6 +2057,7 @@ pub fn build_date_delta_with_interval(
     Ok(ast.create(kind, pair))
 }
 
+// py: dialects/dialect.py::date_trunc_to_time
 pub fn date_trunc_to_time(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     let unit = nth(args, 0);
     let this = args.get(1).copied();
@@ -1967,11 +2069,13 @@ pub fn date_trunc_to_time(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     }
 }
 
+// py: dialects/dialect.py::build_dayofweek_zero_based
 pub fn build_dayofweek_zero_based(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     let pair = [("this", nth(args, 0)), ("zero_based", true.into())];
     ast.create(Kind::DayOfWeek, pair)
 }
 
+// py: dialects/dialect.py::build_timestamp_trunc
 pub fn build_timestamp_trunc(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     let parts = [
         ("this", nth(args, 1)),
@@ -2001,6 +2105,7 @@ impl Default for Trunc<'_> {
 }
 
 /// TRUNC of a date or of a number, told apart by the argument types.
+// py: dialects/dialect.py::build_trunc
 pub fn build_trunc(ast: &mut Ast, args: &[NodeId], options: Trunc, dialect: &Dialect) -> Res {
     let this = args.first().copied();
     let second = args.get(1).copied();
@@ -2037,6 +2142,7 @@ pub fn build_trunc(ast: &mut Ast, args: &[NodeId], options: Trunc, dialect: &Dia
     Ok(anonymous(ast, "TRUNC", args.to_vec().into()))
 }
 
+// py: dialects/dialect.py::build_formatted_trunc
 pub fn build_formatted_trunc(ast: &mut Ast, args: &[NodeId], dialect: &Dialect) -> Res {
     let options = Trunc {
         date_trunc_unabbreviate: false,
@@ -2067,10 +2173,12 @@ pub fn build_formatted_trunc(ast: &mut Ast, args: &[NodeId], dialect: &Dialect) 
     Ok(trunc)
 }
 
+// py: dialects/dialect.py::is_parse_json
 pub fn is_parse_json(ast: &Ast, id: NodeId) -> bool {
     ast.is(id, Kind::ParseJSON) || (ast.is(id, Kind::Cast) && ast.is_type(id, &[DType::JSON]))
 }
 
+// py: dialects/dialect.py::isnull_to_is_null
 pub fn isnull_to_is_null(ast: &mut Ast, args: &[NodeId], negate: bool) -> NodeId {
     let mut this = args.first().copied();
     let wrapped = [Kind::Predicate, Kind::Connector, Kind::Not, Kind::Escape];
@@ -2086,6 +2194,7 @@ pub fn isnull_to_is_null(ast: &mut Ast, args: &[NodeId], negate: bool) -> NodeId
     node(ast, Kind::Paren, test)
 }
 
+// py: dialects/dialect.py::build_json_extract_path
 pub fn build_json_extract_path(
     ast: &mut Ast,
     args: &[NodeId],
@@ -2134,6 +2243,7 @@ pub fn build_json_extract_path(
     Ok(ast.create(kind, parts))
 }
 
+// py: dialects/dialect.py::build_default_decimal_type
 pub fn build_default_decimal_type(
     ast: &mut Ast,
     dtype: NodeId,
@@ -2159,6 +2269,7 @@ pub fn build_default_decimal_type(
     ast.create(Kind::DataType, parts)
 }
 
+// py: dialects/dialect.py::build_timestamp_from_parts
 pub fn build_timestamp_from_parts(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     if args.len() == 2 {
         return anonymous(ast, "TIMESTAMP_FROM_PARTS", args.to_vec().into());
@@ -2167,6 +2278,7 @@ pub fn build_timestamp_from_parts(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     ast.from_arg_list(Kind::TimestampFromParts, args)
 }
 
+// py: dialects/dialect.py::build_like
 pub fn build_like(ast: &mut Ast, args: &[NodeId], kind: Kind, not_like: bool) -> NodeId {
     let pair = [("this", nth(args, 0)), ("expression", nth(args, 1))];
     let mut like = ast.create(kind, pair);
@@ -2180,6 +2292,7 @@ pub fn build_like(ast: &mut Ast, args: &[NodeId], kind: Kind, not_like: bool) ->
     like
 }
 
+// py: dialects/dialect.py::build_regexp_extract
 pub fn build_regexp_extract(
     ast: &mut Ast,
     args: &[NodeId],
@@ -2203,6 +2316,7 @@ pub fn build_regexp_extract(
     ast.create(kind, parts)
 }
 
+// py: dialects/dialect.py::build_replace_with_optional_replacement
 pub fn build_replace_with_optional_replacement(ast: &mut Ast, args: &[NodeId]) -> NodeId {
     let replacement = match args.get(2) {
         Some(&replacement) => replacement,
@@ -2216,6 +2330,7 @@ pub fn build_replace_with_optional_replacement(ast: &mut Ast, args: &[NodeId]) -
     ast.create(Kind::Replace, parts)
 }
 
+// py: dialects/dialect.py::build_timetostr_or_tochar
 pub fn build_timetostr_or_tochar(ast: &mut Ast, args: &[NodeId], dialect: &Dialect) -> Res {
     if let [this, _] = *args
         && TEMPORAL_TYPES.contains(&inferred_type(ast, this, dialect)?)
@@ -2232,6 +2347,7 @@ pub fn build_timetostr_or_tochar(ast: &mut Ast, args: &[NodeId], dialect: &Diale
     Ok(ast.from_arg_list(Kind::ToChar, args))
 }
 
+// py: dialects/dialect.py::pivot_column_names
 pub fn pivot_column_names(
     ast: &mut Ast,
     aggregations: &[NodeId],

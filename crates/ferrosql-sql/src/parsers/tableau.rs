@@ -7,6 +7,7 @@ pub const PORT: ParserPort = ParserPort {
     ..ParserPort::NONE
 };
 
+// py: parsers/tableau.py::TableauParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "COUNTD" => countd,

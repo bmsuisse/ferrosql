@@ -305,6 +305,7 @@ impl PyTable {
         Ok(table)
     }
 
+    // py: executor/table.py::Table.append
     fn check(&self, row: &Bound<'_, PyAny>) -> PyResult<()> {
         match row.len()? == self.columns.len() {
             true => Ok(()),

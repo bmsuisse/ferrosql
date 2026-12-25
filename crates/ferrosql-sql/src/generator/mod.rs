@@ -126,6 +126,7 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
     })
 }
 
+// py: generator.py::Generator
 pub struct Generator {
     pub dialect: Dialect,
     pub class: GeneratorClass,
@@ -146,6 +147,7 @@ pub struct Generator {
 }
 
 impl Generator {
+    // py: generator.py::Generator.__init__
     pub fn new(
         dialect: Dialect,
         options: GeneratorOptions,
@@ -169,6 +171,7 @@ impl Generator {
         let escape = dialect.tokenizer_config()?.string_escapes.first();
         let escaped_quote_end =
             format!("{}{}", escape.map_or("", String::as_str), dialect.quote_end);
+        // py: generators/bigquery.py::BigQueryGenerator.__init__
         let escaped_identifier_end = match class.lineage().contains(&GeneratorClass::BigQuery) {
             true => r"\`".to_owned(),
             false => dialect.identifier_end.repeat(2),
@@ -196,6 +199,7 @@ impl Generator {
         })
     }
 
+    // py: generator.py::Generator.generate
     pub fn generate(&mut self, root: NodeId) -> Sql {
         self.generate_as(root, true)
     }
@@ -264,7 +268,9 @@ impl Generator {
         Ok(sql)
     }
 
+    // py: generator.py::Generator.preprocess
     fn preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
+        // py: generator.py::Generator._move_ctes_to_top_level
         if self.ast[expression].parent.is_none()
             && self
                 .flags
@@ -363,6 +369,7 @@ impl Generator {
         })
     }
 
+    // py: generator.py::Generator.sql
     pub fn sql(&mut self, id: NodeId) -> Sql {
         self.sql_comment(id, true)
     }
@@ -418,6 +425,7 @@ impl Generator {
         }
     }
 
+    // py: generator.py::Generator.unsupported
     pub fn unsupported(&mut self, message: &str) -> Result<(), SqlglotError> {
         if self.options.unsupported_level == ErrorLevel::Immediate {
             return Err(SqlglotError::Unsupported(message.to_owned()));
@@ -426,6 +434,7 @@ impl Generator {
         Ok(())
     }
 
+    // py: generator.py::Generator.sep
     pub fn sep(&self, sep: &str) -> String {
         match self.options.pretty {
             true => format!("{}\n", sep.trim_matches(is_space)),
@@ -433,12 +442,14 @@ impl Generator {
         }
     }
 
+    // py: generator.py::Generator.seg
     pub fn seg(&self, sql: &str, sep: &str) -> String {
         let mut found = self.sep(sep);
         found.push_str(sql);
         found
     }
 
+    // py: generator.py::Generator.sanitize_comment
     pub fn sanitize_comment(&self, comment: &str) -> String {
         let mut result = comment.to_owned();
         if comment.chars().next().is_some_and(|c| !is_space(c)) {
@@ -450,6 +461,7 @@ impl Generator {
         result.replace("*/", "* /").replace("/*", "/ *")
     }
 
+    // py: generator.py::Generator.maybe_comment
     pub fn maybe_comment(&self, sql: String, id: NodeId) -> String {
         self.comment_with(sql, Some(id), &self.ast[id].comments, false)
     }
@@ -489,6 +501,7 @@ impl Generator {
         format!("{sql} {}", comments.join(" "))
     }
 
+    // py: generator.py::Generator.wrap
     pub fn wrap(&mut self, id: NodeId) -> Sql {
         let this_sql = if self.ast.is_any(id, &[Kind::Select, Kind::SetOperation]) {
             self.sql(id)?
@@ -507,6 +520,7 @@ impl Generator {
         format!("({}{inner}{}", self.sep(""), self.seg(")", ""))
     }
 
+    // py: generator.py::Generator.indent
     pub fn indent(
         &self,
         sql: &str,
@@ -533,6 +547,7 @@ impl Generator {
         indented
     }
 
+    // py: generator.py::Generator._replace_line_breaks
     pub fn replace_line_breaks(&self, string: &str) -> String {
         match self.options.pretty {
             true => string.replace('\n', self.flags.sentinel_line_break),
@@ -540,6 +555,7 @@ impl Generator {
         }
     }
 
+    // py: generator.py::Generator.normalize_func
     pub fn normalize_func(&self, name: &str) -> String {
         match self.options.normalize_functions.as_deref() {
             Some("upper") => name.to_uppercase(),
@@ -548,11 +564,13 @@ impl Generator {
         }
     }
 
+    // py: generator.py::Generator.too_wide
     pub fn too_wide(&self, args: &[String]) -> bool {
         let width: usize = args.iter().map(|arg| arg.chars().count()).sum();
         width > self.options.max_text_width
     }
 
+    // py: generator.py::Generator.func
     pub fn func(&mut self, name: &str, args: &[Value]) -> Sql {
         let name = self.normalize_func(name);
         self.call(&name, args)
@@ -563,6 +581,7 @@ impl Generator {
         Ok(format!("{name}({args})"))
     }
 
+    // py: generator.py::Generator.format_args
     pub fn format_args(&mut self, args: &[Value], sep: &str) -> Sql {
         let mut sqls = Vec::with_capacity(args.len());
         for arg in args {
@@ -587,6 +606,7 @@ impl Generator {
         self.join_expressions(&items, args)
     }
 
+    // py: generator.py::Generator.expressions
     pub fn join_expressions(&mut self, items: &[Value], args: Expressions) -> Sql {
         if items.is_empty() {
             return Ok(String::new());
@@ -661,6 +681,7 @@ impl Generator {
         name
     }
 
+    // py: dialects/dialect.py::rename_func
     pub(crate) fn rename_func_sql(&mut self, name: &str, id: NodeId) -> Sql {
         fn flatten(value: &Value, out: &mut Vec<Value>) {
             match value {
@@ -731,6 +752,7 @@ pub(crate) fn is_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 
+// py: helper.py::csv
 pub(crate) fn csv(parts: &[String], sep: &str) -> String {
     let parts: Vec<&str> = parts
         .iter()

@@ -97,6 +97,7 @@ fn constant_entry(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(text(CONSTANT, generator.ast[id].kind).to_owned())
 }
 
+// py: generator.py::Generator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Ceil | Kind::Floor => Generator::ceil_floor,
@@ -440,21 +441,25 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
+// py: generator.py::Generator.joinhint_sql
 fn join_hint(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.sql_key(id, "this")?;
     let list = generator.expressions(id, Expressions::flat("expressions"))?;
     Ok(format!("{this}({list})"))
 }
 
+// py: generator.py::Generator.semicolon_sql
 fn semicolon(_: &mut Generator, _: NodeId) -> Sql {
     Ok(String::new())
 }
 
+// py: generator.py::Generator.withtablehint_sql
 fn with_table_hint(generator: &mut Generator, id: NodeId) -> Sql {
     let list = generator.expressions(id, Expressions::flat("expressions"))?;
     Ok(format!("WITH ({list})"))
 }
 
+// py: generator.py::Generator.xmlkeyvalueoption_sql
 fn xml_key_value_option(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.sql_key(id, "this")?;
     let expression = generator.sql_key(id, "expression")?;
@@ -464,6 +469,7 @@ fn xml_key_value_option(generator: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generator.py::Generator.block_sql
 fn block(generator: &mut Generator, id: NodeId) -> Sql {
     let options = Expressions {
         sep: "; ",
@@ -477,6 +483,7 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generator.py::Generator.tag_sql
 fn tag(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.sql_key(id, "this")?;
     let mut affix = |key: &str| match generator.ast.get(id, key).is_none() {
@@ -487,6 +494,7 @@ fn tag(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{prefix}{this}{postfix}"))
 }
 
+// py: generator.py::Generator.attachoption_sql
 fn attach_option(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.sql_key(id, "this")?;
     let mut value = generator.sql_key(id, "expression")?;
@@ -496,6 +504,7 @@ fn attach_option(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{this}{value}"))
 }
 
+// py: generator.py::Generator.detach_sql
 fn detach(generator: &mut Generator, id: NodeId) -> Sql {
     let mut kind = generator.sql_key(id, "kind")?;
     if !kind.is_empty() {
@@ -525,17 +534,22 @@ fn detach(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("DETACH{kind}{exists}{parts}"))
 }
 
+// py: generator.py::Generator.parameterizedagg_sql
+// py: generator.py::Generator.combinedparameterizedagg_sql
 fn parameterized_agg(generator: &mut Generator, id: NodeId) -> Sql {
     let params = generator.expressions(id, Expressions::flat("params"))?;
     Ok(format!("{}({params})", anonymous_agg(generator, id)?))
 }
 
+// py: generator.py::Generator.anonymousaggfunc_sql
+// py: generator.py::Generator.combinedaggfunc_sql
 fn anonymous_agg(generator: &mut Generator, id: NodeId) -> Sql {
     let name = generator.ast.name(id).to_owned();
     let args = generator.ast.expressions(id).to_vec();
     generator.func(&name, &args)
 }
 
+// py: generator.py::Generator.altermodifysqlsecurity_sql
 fn alter_modify_sql_security(generator: &mut Generator, id: NodeId) -> Sql {
     let options = Expressions {
         sep: " ",
@@ -544,12 +558,14 @@ fn alter_modify_sql_security(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("MODIFY {}", generator.expressions(id, options)?))
 }
 
+// py: generator.py::Generator.apply_sql
 fn apply(generator: &mut Generator, id: NodeId) -> Sql {
     let this = generator.sql_key(id, "this")?;
     let expression = generator.sql_key(id, "expression")?;
     Ok(format!("{this} APPLY({expression})"))
 }
 
+// py: generator.py::Generator.skipjsoncolumn_sql
 fn skip_json_column(generator: &mut Generator, id: NodeId) -> Sql {
     let regexp = match generator.flag(id, "regexp") {
         true => " REGEXP",

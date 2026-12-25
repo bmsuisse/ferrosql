@@ -393,6 +393,7 @@ fn is_iso_datetime(text: &str) -> bool {
 }
 
 /// The Python wrappers over the functions of `ferrosql.expressions`, one file per owner.
+// py: helper.py::dict_depth
 /// Get the nesting depth of a dictionary.
 ///
 /// Example:
@@ -419,6 +420,7 @@ fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
     }
 }
 
+// py: helper.py::is_iterable
 /// Checks if the value is an iterable, excluding the types `str` and `bytes`.
 ///
 /// Examples:
@@ -439,6 +441,7 @@ fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
 }
 
 /// Python's is a generator; this one reads `values` whole and returns an iterator over them.
+// py: helper.py::flatten
 /// Flattens an iterable that can contain both iterable and non-iterable elements. Objects of
 /// type `str` and `bytes` are not regarded as iterables.
 ///
@@ -472,6 +475,7 @@ fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
     out.try_iter()
 }
 
+// py: helper.py::split_num_words
 /// Perform a split on a value and return N words as a result with `None` used for words that don't exist.
 ///
 /// Args:
@@ -504,23 +508,27 @@ fn split_num_words<'py>(
     PyList::new(py, words)
 }
 
+// py: helper.py::seq_get
 #[pyfunction]
 fn seq_get<'py>(seq: &Object<'py>, index: isize) -> PyResult<Option<Object<'py>>> {
     let items: Vec<_> = seq.try_iter()?.collect::<PyResult<_>>()?;
     Ok(helper::seq_get(&items, index).cloned())
 }
 
+// py: helper.py::csv
 #[pyfunction]
 #[pyo3(signature = (*args, sep=", "))]
 fn csv(args: Vec<String>, sep: &str) -> String {
     helper::csv(&args, sep)
 }
 
+// py: helper.py::camel_to_snake_case
 #[pyfunction]
 fn camel_to_snake_case(name: &str) -> String {
     helper::camel_to_snake_case(name)
 }
 
+// py: schema.py::nested_set
 /// In-place set a value for a nested dictionary
 ///
 /// Example:
@@ -558,6 +566,7 @@ fn nested_set<'py>(
     Ok(d)
 }
 
+// py: trie.py::new_trie
 // A dict the caller keeps and mutates, so not `ferrosql_core::trie`.
 /// Creates a new trie out of a collection of keywords.
 ///
@@ -604,6 +613,7 @@ fn new_trie<'py>(
 }
 
 /// `(TrieResult value, sub trie)`.
+// py: trie.py::in_trie
 #[pyfunction]
 fn _in_trie<'py>(trie: Object<'py>, key: &Object<'py>) -> PyResult<(u8, Object<'py>)> {
     const FAILED: u8 = 1;

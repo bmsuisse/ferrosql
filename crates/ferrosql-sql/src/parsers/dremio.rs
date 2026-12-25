@@ -11,6 +11,7 @@ pub const PORT: ParserPort = ParserPort {
     ..ParserPort::NONE
 };
 
+// py: parsers/dremio.py::DremioParser.NO_PAREN_FUNCTION_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     match (table, key) {
         (Table::NoParenFunction, Key::Str("CURRENT_DATE_UTC")) => Some(parse_current_date_utc),
@@ -18,6 +19,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     }
 }
 
+// py: parsers/dremio.py::DremioParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "DATETYPE" => datetype_handler,
@@ -44,6 +46,7 @@ fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     build_formatted_time(&mut p.ast, args, kind, &p.dialect, None)
 }
 
+// py: parsers/dremio.py::to_char_is_numeric_handler
 fn to_char_is_numeric_handler(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let expression = build_timetostr_or_tochar(&mut p.ast, &args, &p.dialect)?;
     if let Some(&format) = args.get(1)
@@ -56,6 +59,7 @@ fn to_char_is_numeric_handler(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> 
     Ok(expression)
 }
 
+// py: parsers/dremio.py::build_date_delta_with_cast_interval
 fn date_delta_with_cast_interval(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let [date, interval] = *args else {
         return build_date_delta(&mut p.ast, args, kind, &[], Some("DAY"), false);
@@ -77,6 +81,7 @@ fn date_delta_with_cast_interval(p: &mut Parser, args: &[NodeId], kind: Kind) ->
     p.ast.create(kind, pairs)
 }
 
+// py: parsers/dremio.py::datetype_handler
 fn datetype_handler(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let [year, month, day] = *args else {
         let message = match args.len() {
@@ -107,6 +112,7 @@ fn datetype_handler(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(p.ast.create(Kind::Cast, pairs))
 }
 
+// py: parsers/dremio.py::DremioParser._parse_current_date_utc
 fn parse_current_date_utc(p: &mut Parser) -> Res {
     if p.match_(TokenType::L_PAREN) {
         p.match_r_paren(None)?;

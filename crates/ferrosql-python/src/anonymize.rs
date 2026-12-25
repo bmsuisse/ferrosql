@@ -93,6 +93,7 @@ fn unwrap_tokens(tokens: &Bound<'_, PyList>) -> PyResult<Vec<Token>> {
 }
 
 /// A list of tokens is anonymized in place.
+// py: anonymize.py::anonymize
 #[pyfunction]
 #[pyo3(name = "anonymize", signature = (sql_or_tokens, dialect=None))]
 pub fn public_anonymize<'py>(
@@ -115,6 +116,7 @@ pub fn public_anonymize<'py>(
     Ok(list.clone())
 }
 
+// py: anonymize.py::render
 #[pyfunction]
 #[pyo3(name = "render", signature = (sql, tokens, dialect=None))]
 pub fn public_render(

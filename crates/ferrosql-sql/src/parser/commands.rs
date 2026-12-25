@@ -8,6 +8,7 @@ use crate::ast::{Kind, NodeId, Value};
 use crate::expressions::Name;
 use crate::tokens::TokenType;
 
+// py: parser.py::Parser.ANALYZE_EXPRESSION_PARSERS
 const ANALYZE_EXPRESSIONS: [&str; 9] = [
     "ALL",
     "COMPUTE",
@@ -21,6 +22,7 @@ const ANALYZE_EXPRESSIONS: [&str; 9] = [
 ];
 
 impl Parser {
+    // py: parser.py::Parser._parse_declareitem
     pub fn parse_declareitem(&mut self) -> Res {
         self.reach("_parse_declareitem");
         self.match_texts(&["VAR", "VARIABLE"]);
@@ -50,6 +52,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_declare
     pub fn parse_declare(&mut self) -> Res<NodeId> {
         self.reach("_parse_declare");
         let start = self.prev().clone();
@@ -72,6 +75,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_grant_privilege
     pub fn parse_grant_privilege(&mut self) -> Res {
         self.reach("_parse_grant_privilege");
         let flags = self.flags;
@@ -97,6 +101,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_grant_principal
     pub fn parse_grant_principal(&mut self) -> Res {
         self.reach("_parse_grant_principal");
         let kind = after(self.match_texts(&["ROLE", "GROUP"]), self.prev_upper());
@@ -110,6 +115,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_grant_revoke_common
     fn parse_grant_revoke_common(&mut self) -> Res<(Vec<NodeId>, Option<String>, Option<NodeId>)> {
         self.reach("_parse_grant_revoke_common");
         let privileges = self.parse_csv(Self::parse_grant_privilege)?;
@@ -123,6 +129,7 @@ impl Parser {
         Ok((privileges, kind, securable))
     }
 
+    // py: parser.py::Parser._parse_grant
     pub fn parse_grant(&mut self) -> Res<NodeId> {
         self.reach("_parse_grant");
         let start = self.prev().clone();
@@ -149,6 +156,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_revoke
     pub fn parse_revoke(&mut self) -> Res<NodeId> {
         self.reach("_parse_revoke");
         let start = self.prev().clone();
@@ -179,6 +187,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_comment
     pub fn parse_comment(&mut self) -> Res<NodeId> {
         self.reach("_parse_comment");
         let start = self.prev().clone();
@@ -220,6 +229,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_truncate_table
     pub fn parse_truncate_table(&mut self) -> Res {
         self.reach("_parse_truncate_table");
         let start = self.prev().clone();
@@ -277,6 +287,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_use
     pub fn parse_use_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_use");
         let flags = self.flags;
@@ -285,6 +296,7 @@ impl Parser {
         self.expression(Kind::Use, [("kind", kind.into()), ("this", this.into())])
     }
 
+    // py: parser.py::Parser._parse_kill
     pub fn parse_kill(&mut self) -> Res<NodeId> {
         self.reach("_parse_kill");
         let kind = match self.match_texts(&["CONNECTION", "QUERY"]) {
@@ -298,11 +310,13 @@ impl Parser {
         self.expression(Kind::Kill, [("this", this.into()), ("kind", kind.into())])
     }
 
+    // py: parser.py::Parser.STATEMENT_PARSERS
     pub(crate) fn parse_pragma(&mut self) -> Res<NodeId> {
         let this = self.parse_expression()?;
         self.expression(Kind::Pragma, [("this", this.into())])
     }
 
+    // py: parser.py::Parser._parse_cache
     pub fn parse_cache(&mut self) -> Res<NodeId> {
         self.reach("_parse_cache");
         let lazy = self.match_text_seq(&["LAZY"]);
@@ -338,6 +352,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_uncache
     pub fn parse_uncache(&mut self) -> Res<NodeId> {
         self.reach("_parse_uncache");
         if !self.match_(TokenType::TABLE) {
@@ -354,6 +369,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_load
     pub fn parse_load(&mut self) -> Res<NodeId> {
         self.reach("_parse_load");
         if !self.match_text_seq(&["DATA"]) {
@@ -410,6 +426,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_describe
     pub fn parse_describe_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_describe");
         let flags = self.flags;
@@ -464,11 +481,13 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_file_location
     pub fn parse_file_location_base(&mut self) -> Res {
         self.reach("_parse_file_location");
         self.parse_field(false, None, false)
     }
 
+    // py: parser.py::Parser._parse_copy
     pub fn parse_copy(&mut self) -> Res<NodeId> {
         self.reach("_parse_copy");
         let start = self.prev().clone();
@@ -514,6 +533,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_copy_parameters
     pub fn parse_copy_parameters(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_copy_parameters");
         let flags = self.flags;
@@ -570,6 +590,7 @@ impl Parser {
         Ok(options)
     }
 
+    // py: parser.py::Parser._parse_wrapped_options
     pub fn parse_wrapped_options(&mut self) -> Res<Vec<NodeId>> {
         self.reach("_parse_wrapped_options");
         self.match_(TokenType::EQ);
@@ -590,6 +611,7 @@ impl Parser {
         Ok(options)
     }
 
+    // py: parser.py::Parser._parse_format_name
     pub(crate) fn parse_format_name(&mut self) -> Res<NodeId> {
         let this = self.ast.var(Name::Str("FORMAT_NAME"))?;
         let value = match self.parse_string()? {
@@ -602,6 +624,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser._parse_credentials
     pub fn parse_credentials(&mut self) -> Res {
         self.reach("_parse_credentials");
         let expr = self.expression(Kind::Credentials, [])?;
@@ -639,6 +662,7 @@ impl Parser {
         Ok(Some(expr))
     }
 
+    // py: parser.py::Parser._parse_analyze
     pub fn parse_analyze(&mut self) -> Res<NodeId> {
         self.reach("_parse_analyze");
         let start = self.prev().clone();
@@ -724,6 +748,7 @@ impl Parser {
         )
     }
 
+    // py: parser.py::Parser.ANALYZE_EXPRESSION_PARSERS
     fn parse_analyze_expression(&mut self) -> Res {
         match self.prev_upper().as_str() {
             "ALL" | "PREDICATE" => self.parse_analyze_columns(),
@@ -735,6 +760,7 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._parse_analyze_statistics
     fn parse_analyze_statistics(&mut self) -> Res {
         self.reach("_parse_analyze_statistics");
         let mut this = None;
@@ -777,6 +803,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_analyze_validate
     fn parse_analyze_validate(&mut self) -> Res {
         self.reach("_parse_analyze_validate");
         let mut kind = None;
@@ -810,6 +837,7 @@ impl Parser {
         .map(Some)
     }
 
+    // py: parser.py::Parser._parse_analyze_columns
     fn parse_analyze_columns(&mut self) -> Res {
         self.reach("_parse_analyze_columns");
         let this = self.prev_upper();
@@ -821,6 +849,7 @@ impl Parser {
             .map(Some)
     }
 
+    // py: parser.py::Parser._parse_analyze_delete
     fn parse_analyze_delete(&mut self) -> Res {
         self.reach("_parse_analyze_delete");
         let kind = self.match_text_seq(&["SYSTEM"]).then(|| self.prev_upper());
@@ -831,6 +860,7 @@ impl Parser {
             .map(Some)
     }
 
+    // py: parser.py::Parser._parse_analyze_list
     fn parse_analyze_list(&mut self) -> Res {
         self.reach("_parse_analyze_list");
         if !self.match_text_seq(&["CHAINED", "ROWS"]) {
@@ -841,6 +871,7 @@ impl Parser {
             .map(Some)
     }
 
+    // py: parser.py::Parser._parse_analyze_histogram
     fn parse_analyze_histogram(&mut self) -> Res {
         self.reach("_parse_analyze_histogram");
         let this = self.prev_upper();

@@ -73,6 +73,7 @@ impl Rule {
     }
 }
 
+// py: optimizer/optimizer.py::RULES
 /// The default rules, in order.
 pub const RULES: [Rule; 14] = [
     Rule::Qualify,
@@ -140,6 +141,7 @@ impl Default for Options<'_> {
 /// assert_eq!(sql, r#"SELECT "x"."a" AS "a" FROM "x" AS "x""#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: optimizer/optimizer.py::optimize
 pub fn optimize(
     ast: &mut Ast,
     expression: NodeId,

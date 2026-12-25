@@ -7,6 +7,7 @@ use crate::transforms::find_all_in_scope;
 pub const MAX_DISTANCE: u64 = 128;
 
 /// Rewrites the tree into conjunctive normal form, or disjunctive normal form with `dnf`.
+// py: optimizer/normalize.py::normalize
 pub fn normalize(
     ast: &mut Ast,
     mut expression: NodeId,
@@ -73,6 +74,7 @@ fn rewrite_between(
 }
 
 /// Whether the expression is in the normal form of interest.
+// py: optimizer/normalize.py::normalized
 pub fn normalized(ast: &Ast, expression: NodeId, dnf: bool) -> bool {
     let (ancestor, root) = match dnf {
         true => (Kind::And, Kind::Or),
@@ -83,6 +85,7 @@ pub fn normalized(ast: &Ast, expression: NodeId, dnf: bool) -> bool {
         .any(|connector| ast.find_ancestor(connector, &[ancestor]).is_some())
 }
 
+// py: optimizer/normalize.py::normalization_distance
 /// The difference in predicate count from the normal form, counted no further than `max`.
 pub fn normalization_distance(ast: &Ast, expression: NodeId, dnf: bool, max: u64) -> i128 {
     let connectors = ast.find_all(expression, &[Kind::Connector], true).count();
@@ -96,6 +99,7 @@ pub fn normalization_distance(ast: &Ast, expression: NodeId, dnf: bool, max: u64
 
 /// Yields the predicate lengths when expanded to normal form; `yield_` returns whether the
 /// caller wants more.
+// py: optimizer/normalize.py::_predicate_lengths
 #[recursive::recursive]
 fn predicate_lengths(
     ast: &Ast,
@@ -130,6 +134,7 @@ fn predicate_lengths(
 }
 
 /// x OR (y AND z) -> (x OR y) AND (x OR z)
+// py: optimizer/normalize.py::distributive_law
 #[recursive::recursive]
 fn distributive_law(
     ast: &mut Ast,
@@ -185,6 +190,7 @@ fn distributive_law(
     Ok(expression)
 }
 
+// py: optimizer/normalize.py::_distribute
 fn distribute(
     ast: &mut Ast,
     a: NodeId,

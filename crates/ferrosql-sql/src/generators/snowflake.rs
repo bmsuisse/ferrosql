@@ -82,6 +82,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::Array => |g, id| {
@@ -276,6 +277,7 @@ fn negated(g: &mut Generator, expression: NodeId) -> NodeId {
     g.ast.create(Kind::Mul, args)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn array_contains(g: &mut Generator, id: NodeId) -> Sql {
     let mut element = g.ast.get(id, "expression").clone();
     if g.ast.get(id, "ensure_variant") != &Value::Bool(false)
@@ -288,6 +290,7 @@ fn array_contains(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ARRAY_CONTAINS", &[element, this])
 }
 
+// py: generators/snowflake.py::_array_sort_sql
 fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         g.unsupported(
@@ -313,12 +316,14 @@ fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ARRAY_SORT", &args)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
     let part = g.extract_date_part(id)?;
     let expression = g.ast.get(id, "expression").clone();
     g.func("DATE_PART", &[part.into(), expression])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn generate_series(g: &mut Generator, id: NodeId) -> Sql {
     let (Some(start), Some(mut end)) = (g.ast.child(id, "start"), g.ast.child(id, "end")) else {
         return Err(SqlglotError::Value("'start'".to_owned()));
@@ -330,12 +335,14 @@ fn generate_series(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ARRAY_GENERATE_RANGE", &[start.into(), end.into(), step])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn json_array(g: &mut Generator, id: NodeId) -> Sql {
     let args = g.ast.expressions(id).to_vec();
     let array = g.func("ARRAY_CONSTRUCT", &args)?;
     g.func("TO_VARIANT", &[Value::Str(array)])
 }
 
+// py: generators/snowflake.py::_json_extract_value_array_sql
 fn json_extract_value_array(g: &mut Generator, id: NodeId) -> Sql {
     let [this, path] = ["this", "expression"].map(|key| g.ast.get(id, key).clone());
     let args = [("this", this), ("expression", path)];
@@ -354,6 +361,7 @@ fn json_extract_value_array(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TRANSFORM", &[extract.into(), lambda.into()])
 }
 
+// py: generators/snowflake.py::_regexpextract_sql
 fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     let mut group = g.ast.child(id, "group");
     let mut parameters = g.ast.child(id, "parameters");
@@ -390,6 +398,7 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &args)
 }
 
+// py: generators/snowflake.py::_regexpilike_sql
 fn regexp_ilike(g: &mut Generator, id: NodeId) -> Sql {
     let mut flag = g.ast.text(id, "flag").to_owned();
     if !flag.contains('i') {
@@ -400,6 +409,7 @@ fn regexp_ilike(g: &mut Generator, id: NodeId) -> Sql {
     g.func("REGEXP_LIKE", &[this, expression, flag.into()])
 }
 
+// py: generators/snowflake.py::_unqualify_pivot_columns
 pub fn unqualify_pivot_columns(
     ast: &mut crate::ast::Ast,
     expression: NodeId,
@@ -422,6 +432,7 @@ pub fn unqualify_pivot_columns(
     Ok(expression)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn select(g: &mut Generator, id: NodeId) -> Sql {
     preprocess(
         g,
@@ -439,6 +450,7 @@ fn select(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.select_sql
 fn select_statement(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.child(id, "offset").is_some() {
         let limit = g.ast.child(id, "limit");
@@ -456,6 +468,7 @@ fn select_statement(g: &mut Generator, id: NodeId) -> Sql {
     g.select_sql(id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.cast_sql
 fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     for (dtype, name) in [
         (DType::GEOGRAPHY, "TO_GEOGRAPHY"),
@@ -468,6 +481,7 @@ fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     g.cast_sql_base(id, safe_prefix)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.trycast_sql
 fn trycast(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "requires_string") {
         return g.trycast_sql(id);
@@ -481,6 +495,7 @@ fn trycast(g: &mut Generator, id: NodeId) -> Sql {
     g.cast_sql(id, None)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     // VECTOR only accepts FLOAT, not its synonym DOUBLE
     if g.ast.is_type(id, &[DType::DOUBLE])
@@ -511,6 +526,7 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     g.datatype_sql(id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.tonumber_sql
 fn tonumber(g: &mut Generator, id: NodeId) -> Sql {
     let is_default = |g: &Generator, key, default| {
         g.ast
@@ -531,6 +547,7 @@ fn tonumber(g: &mut Generator, id: NodeId) -> Sql {
     g.func(&name, &[this, format, precision, scale])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.timestampfromparts_sql
 fn timestampfromparts(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(milli) = g.ast.child(id, "milli") {
         g.ast.pop(milli);
@@ -546,6 +563,8 @@ fn timestampfromparts(g: &mut Generator, id: NodeId) -> Sql {
     g.rename_func_sql("TIMESTAMP_FROM_PARTS", id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.greatest_sql
+// py: generators/snowflake.py::SnowflakeGenerator.least_sql
 fn extreme(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let name = match g.ast.get(id, "ignore_nulls") {
         Value::Bool(false) => name.to_owned(),
@@ -556,6 +575,7 @@ fn extreme(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.func(&name, &args)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.generator_sql
 fn generator(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = Vec::new();
     for (name, key) in [("ROWCOUNT", "rowcount"), ("TIMELIMIT", "timelimit")] {
@@ -568,6 +588,7 @@ fn generator(g: &mut Generator, id: NodeId) -> Sql {
     g.func("GENERATOR", &args)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.dynamicidentifier_sql
 fn dynamicidentifier(g: &mut Generator, id: NodeId) -> Sql {
     let this = call(g, "IDENTIFIER", id, &["this"])?;
     if g.ast[id].args.contains_key("expressions") {
@@ -577,6 +598,7 @@ fn dynamicidentifier(g: &mut Generator, id: NodeId) -> Sql {
     Ok(this)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.undrop_sql
 fn undrop(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let kind = g.ast.text(id, "kind").to_owned();
@@ -595,6 +617,7 @@ fn clause(g: &mut Generator, id: NodeId, key: &str, prefix: &str) -> Sql {
     })
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.show_sql
 fn show(g: &mut Generator, id: NodeId) -> Sql {
     let word = |g: &Generator, key, word| if g.flag(id, key) { word } else { "" };
     let terse = word(g, "terse", "TERSE ");
@@ -621,6 +644,7 @@ fn show(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.rowaccessproperty_sql
 fn rowaccessproperty(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "this") {
         return Ok("ROW ACCESS".to_owned());
@@ -634,6 +658,7 @@ fn rowaccessproperty(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("WITH ROW ACCESS POLICY {this}{on}"))
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.generatedasidentitycolumnconstraint_sql
 fn identity(g: &mut Generator, id: NodeId) -> Sql {
     let mut sql = "AUTOINCREMENT".to_owned();
     for (key, keyword) in [("start", " START "), ("increment", " INCREMENT ")] {
@@ -649,6 +674,7 @@ fn identity(g: &mut Generator, id: NodeId) -> Sql {
     Ok(sql)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.struct_sql
 fn struct_literal(g: &mut Generator, id: NodeId) -> Sql {
     let fields = nodes(&g.ast, id, "expressions");
     if let [field] = fields[..] {
@@ -680,11 +706,13 @@ fn struct_literal(g: &mut Generator, id: NodeId) -> Sql {
     g.func("OBJECT_CONSTRUCT", &args)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.approxquantile_sql
 fn approxquantile(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["weight", "accuracy"])?;
     call(g, "APPROX_PERCENTILE", id, &["this", "quantile"])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.alterset_sql
 fn alterset(g: &mut Generator, id: NodeId) -> Sql {
     let mut list = |key, sep| {
         g.expressions(
@@ -715,6 +743,7 @@ fn alterset(g: &mut Generator, id: NodeId) -> Sql {
     Ok(sql)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.strtotime_sql
 fn strtotime(g: &mut Generator, id: NodeId) -> Sql {
     let target = g
         .ast
@@ -732,6 +761,7 @@ fn strtotime(g: &mut Generator, id: NodeId) -> Sql {
     with_format(g, id, &name)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.timestampsub_sql
 fn timestampsub(g: &mut Generator, id: NodeId) -> Sql {
     let Some(expression) = g.ast.child(id, "expression") else {
         return Err(SqlglotError::Value("'expression'".to_owned()));
@@ -743,6 +773,7 @@ fn timestampsub(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(add)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.jsonextract_sql
 fn jsonextract(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.ast.get(id, "this").clone();
     let is_json = this
@@ -755,6 +786,7 @@ fn jsonextract(g: &mut Generator, id: NodeId) -> Sql {
     g.func("GET_PATH", &[this, path])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.timetostr_sql
 fn timetostr(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.ast.get(id, "this").clone();
     if let Some(node) = this.as_node()
@@ -767,6 +799,7 @@ fn timetostr(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TO_CHAR", &[this, format.map_or(Value::None, Value::Str)])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.datesub_sql
 fn datesub(g: &mut Generator, id: NodeId) -> Sql {
     match g.ast.child(id, "expression") {
         Some(value) => {
@@ -781,6 +814,7 @@ fn datesub(g: &mut Generator, id: NodeId) -> Sql {
     helpers::date_delta_sql(g, id, "DATEADD", false)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.array_sql
 fn array(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(&first) = nodes(&g.ast, id, "expressions").first()
         && g.ast.is(first, Kind::Select)
@@ -811,6 +845,7 @@ fn struct_array(g: &mut Generator, select: NodeId) -> Sql {
     g.sql(subquery)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.arraydistinct_sql
 fn array_distinct(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.ast.get(id, "this").clone();
     if !g.flag(id, "check_null") {
@@ -819,6 +854,7 @@ fn array_distinct(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ARRAY_DISTINCT", &[this])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.currentdate_sql
 fn currentdate(g: &mut Generator, id: NodeId) -> Sql {
     let zone = g.sql_key(id, "this")?;
     if zone.is_empty() {
@@ -833,11 +869,13 @@ fn currentdate(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(cast)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.modelattribute_sql
 fn modelattribute(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     Ok(format!("{this}!{}", g.sql_key(id, "expression")?))
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.splitpart_sql
 fn splitpart(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "delimiter") {
         let space = g.ast.string(" ");
@@ -850,6 +888,7 @@ fn splitpart(g: &mut Generator, id: NodeId) -> Sql {
     g.rename_func_sql("SPLIT_PART", id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.uniform_sql
 fn uniform(g: &mut Generator, id: NodeId) -> Sql {
     let mut gen_arg = g.ast.child(id, "gen");
     if let Some(seed) = g.ast.child(id, "seed") {
@@ -863,6 +902,7 @@ fn uniform(g: &mut Generator, id: NodeId) -> Sql {
     g.func("UNIFORM", &[this, expression, gen_arg.into()])
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.values_sql
 fn values(g: &mut Generator, id: NodeId) -> Sql {
     // `UNSUPPORTED_VALUES_EXPRESSIONS` turn VALUES into a union
     let unsupported = [Kind::Map, Kind::StarMap, Kind::Struct, Kind::VarMap];
@@ -870,6 +910,7 @@ fn values(g: &mut Generator, id: NodeId) -> Sql {
     g.values_sql_as(id, values_as_table)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.window_sql
 fn window(g: &mut Generator, id: NodeId) -> Sql {
     let ranking = [Kind::FirstValue, Kind::LastValue, Kind::NthValue];
     let mut this = g.ast.child(id, "this");
@@ -898,6 +939,7 @@ fn window(g: &mut Generator, id: NodeId) -> Sql {
     g.window_sql(id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.withingroup_sql
 fn withingroup(g: &mut Generator, id: NodeId) -> Sql {
     // Snowflake's MODE has no ordered-set syntax
     if let Some(mode) = g.ast.child(id, "this")
@@ -914,6 +956,7 @@ fn withingroup(g: &mut Generator, id: NodeId) -> Sql {
     g.withingroup_sql(id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.log_sql
 fn log(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "expression") {
         return call(g, "LN", id, &["this"]);
@@ -921,6 +964,7 @@ fn log(g: &mut Generator, id: NodeId) -> Sql {
     g.log_sql(id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.dot_sql
 fn dot(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(this) = g.ast.child(id, "this")
         && !g.ast.is(this, Kind::Dot)
@@ -933,6 +977,7 @@ fn dot(g: &mut Generator, id: NodeId) -> Sql {
     g.dot_sql(id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.format_sql
 fn format_call(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "is_fmt") {
         return g.format_sql(id);
@@ -946,11 +991,13 @@ fn format_call(g: &mut Generator, id: NodeId) -> Sql {
     g.function_fallback_sql(id)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.with_properties
 fn with_properties(g: &mut Generator, id: NodeId) -> Sql {
     let prefix = g.sep("");
     g.properties(id, &prefix, " ", false)
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.altercolumn_sql
 fn altercolumn(g: &mut Generator, id: NodeId) -> Sql {
     let sql = g.altercolumn_sql(id)?;
     // ALTER is written once for a list of columns
@@ -960,6 +1007,7 @@ fn altercolumn(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.describe_sql
 fn describe(g: &mut Generator, id: NodeId) -> Sql {
     let mut kind = g.ast.text(id, "kind").to_owned();
     if kind.is_empty() {
@@ -978,6 +1026,7 @@ fn describe(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("DESCRIBE {kind} {this}{expressions}"))
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.createable_sql
 fn createable(
     g: &mut Generator,
     id: NodeId,
@@ -1003,6 +1052,7 @@ fn createable(
     Ok(format!("{this_name}{}{grants}{columns}", g.sep(" ")))
 }
 
+// py: generators/snowflake.py::SnowflakeGenerator.arrayagg_sql
 fn arrayagg(g: &mut Generator, id: NodeId) -> Sql {
     // ORDER BY moves from ARRAY_AGG to a WITHIN GROUP clause
     let order = g
@@ -1024,6 +1074,7 @@ fn arrayagg(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(within)
 }
 
+// py: generator.py::Generator.liststage_sql
 pub(crate) fn liststage_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut pattern = g.sql_key(id, "pattern")?;
     if !pattern.is_empty() {
@@ -1033,6 +1084,7 @@ pub(crate) fn liststage_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("LIST {this}{pattern}"))
 }
 
+// py: generator.py::Generator.get_put_sql
 pub(crate) fn get_put_sql(g: &mut Generator, id: NodeId) -> Sql {
     let properties = match g.ast.child(id, "properties") {
         Some(properties) => g.properties(properties, " ", " ", false)?,

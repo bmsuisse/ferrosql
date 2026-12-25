@@ -168,6 +168,7 @@ pub struct DialectData {
     pub flags: &'static DialectFlags,
 }
 
+// py: dialects/dialect.py::Dialect
 #[derive(Clone, Debug)]
 pub struct Dialect {
     pub data: &'static DialectData,
@@ -202,6 +203,7 @@ impl std::fmt::Display for Setting {
 }
 
 /// The name and the settings of `"name, key = value, flag"`.
+// py: dialects/dialect.py::Dialect.get_or_raise
 pub fn split_spec(spec: &str) -> (&str, Vec<(String, Setting)>) {
     let mut parts = spec.split(',');
     let name = parts.next().unwrap_or("").trim();
@@ -237,6 +239,7 @@ fn version_part(text: &str) -> Result<i64, Error> {
 }
 
 impl Dialect {
+    // py: dialects/dialect.py::Dialect.to_json_path
     pub fn to_json_path(
         &self,
         ast: &mut Ast,
@@ -271,6 +274,7 @@ impl Dialect {
         })
     }
 
+    // py: dialects/dialect.py::Dialect.get_or_raise
     pub fn get_or_raise(dialect: &str) -> Result<Self, Error> {
         let (name, settings) = split_spec(dialect);
         let Some(data) = DIALECTS.iter().find(|data| data.name == name) else {
@@ -295,6 +299,7 @@ impl Dialect {
         .with_settings(settings, data.flags.supported_settings)
     }
 
+    // py: dialects/dialect.py::Dialect.__init__
     /// The dialect with these settings; a later entry of a name wins.
     pub fn with_settings<S: AsRef<str>>(
         mut self,
@@ -359,6 +364,7 @@ impl Dialect {
         }
     }
 
+    // py: dialects/dialect.py::_Dialect.__new__
     pub fn with_tokenizer(mut self, config: TokenizerConfig) -> Result<Self, Error> {
         let base = self.tokenizer_config()?;
         let backslash = |escapes: &[String]| escapes.iter().any(|e| e == "\\");
@@ -428,6 +434,7 @@ impl Dialect {
             .ok_or_else(|| crate::not_ported("tokenizer settings"))
     }
 
+    // py: tokens.py::Tokenizer._init_core
     pub fn tokenizer_of(&self, dialect: &Dialect) -> Result<TokenizerCore, Error> {
         let flags = dialect.tokenizer_config()?;
         let mut config = self.tokenizer_config()?.clone();
@@ -438,6 +445,7 @@ impl Dialect {
         Ok(TokenizerCore::_init_core(&config))
     }
 
+    // py: dialects/dialect.py::Dialect.tokenize
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
         let athena = self.data.name == "athena";
         if let Some(config) = &self.custom_tokenizer {
@@ -458,6 +466,7 @@ impl Dialect {
         )
     }
 
+    // py: dialects/dialect.py::Dialect.parse
     pub fn parse(
         &self,
         sql: &str,
@@ -466,6 +475,7 @@ impl Dialect {
         self.parse_with(None, sql, options, None)
     }
 
+    // py: dialects/dialect.py::Dialect.parse_into
     pub fn parse_into(
         &self,
         kind: Kind,
@@ -497,6 +507,7 @@ impl Dialect {
         }
     }
 
+    // py: parser.py::Parser.parse_into
     pub fn parse_into_any(
         &self,
         kinds: &[Kind],
@@ -509,11 +520,13 @@ impl Dialect {
         })
     }
 
+    // py: __init__.py::parse_one
     pub fn parse_one(&self, sql: &str, options: ParserOptions) -> Result<(Ast, NodeId), Error> {
         single_statement(sql, self.parse(sql, options)?)
     }
 
     /// One SQL string per statement, rewriting the trees in place.
+    // py: __init__.py::transpile
     pub fn generate_all(
         &self,
         ast: &mut Ast,
@@ -527,6 +540,7 @@ impl Dialect {
         written.collect()
     }
 
+    // py: dialects/dialect.py::Dialect.generate
     pub fn generate(
         &self,
         ast: &mut Ast,
@@ -552,6 +566,7 @@ impl Dialect {
         sql
     }
 
+    // py: dialects/dialect.py::Dialect.case_sensitive
     pub fn case_sensitive(&self, text: &str) -> bool {
         match self.normalization_strategy {
             NormalizationStrategy::CaseInsensitive
@@ -561,15 +576,18 @@ impl Dialect {
         }
     }
 
+    // py: dialects/dialect.py::Dialect.can_quote
     pub fn can_quote(&self, ast: &Ast, identifier: NodeId, identify: Identify) -> bool {
         if ast.get(identifier, "quoted").truthy() {
             return true;
         }
         let parent = ast[identifier].parent;
         let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
+        // py: dialects/oracle.py::Oracle.can_quote
         if self.data.name == "oracle" && parent_is(Kind::Pseudocolumn) {
             return false;
         }
+        // py: dialects/snowflake.py::Snowflake.can_quote
         if self.data.name == "snowflake"
             && parent_is(Kind::Table)
             && ast.name(identifier).to_lowercase() == "dual"
@@ -597,6 +615,7 @@ impl Dialect {
 }
 
 /// What `parse_one` makes of the parsed statements: several become a `Block`, none is an error.
+// py: __init__.py::parse_one
 pub fn single_statement(
     sql: &str,
     (mut ast, statements): (Ast, Vec<Option<NodeId>>),
@@ -620,6 +639,7 @@ pub fn single_statement(
 }
 
 /// The first of `kinds` which parses, else one error for all of them.
+// py: parser.py::Parser.parse_into
 pub(crate) fn first_parsed(
     kinds: &[Kind],
     tuple: bool,

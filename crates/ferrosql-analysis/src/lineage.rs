@@ -20,6 +20,7 @@ use crate::parser::ParserOptions;
 type Res<T> = Result<T, SqlglotError>;
 
 /// One step of the lineage of a column.
+// py: lineage.py::Node
 #[derive(Clone, Debug)]
 pub struct Node {
     pub name: String,
@@ -52,6 +53,7 @@ pub struct Graph {
 }
 
 impl Lineage {
+    // py: lineage.py::Node.walk
     /// The nodes reachable from `root`, `root` first.
     pub fn walk(&self, root: usize) -> Vec<usize> {
         let mut visited = HashSet::new();
@@ -115,6 +117,7 @@ impl Default for Options<'_> {
 /// assert_eq!(names, ["a", "x.a"]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+// py: lineage.py::lineage
 pub fn lineage(
     column: Option<&str>,
     sql: &str,
@@ -237,6 +240,7 @@ pub fn lineage_in(
 }
 
 /// The case normalized name of a table, without quotes.
+// py: expressions/builders.py::normalize_table_name
 fn normalize_table_name(ast: &mut Ast, table: NodeId, dialect: &Dialect) -> Res<String> {
     let copy = ast.copy(table);
     let table = normalize_identifiers(ast, copy, dialect, false);
@@ -246,6 +250,7 @@ fn normalize_table_name(ast: &mut Ast, table: NodeId, dialect: &Dialect) -> Res<
 }
 
 /// The table a source is named after; a dotted name which does not parse is split at the dots.
+// py: expressions/builders.py::to_table
 fn source_table(ast: &mut Ast, schema: &MappingSchema, name: &str) -> Res<NodeId> {
     let error = match schema.parse_table(name) {
         Ok((other, root)) => return Ok(ast.copy_from(&other, root)),
@@ -266,6 +271,7 @@ fn source_table(ast: &mut Ast, schema: &MappingSchema, name: &str) -> Res<NodeId
 }
 
 /// Replaces every table named in `sources` by a subquery of its query.
+// py: expressions/builders.py::expand
 fn expand(
     ast: &mut Ast,
     expression: NodeId,
@@ -732,6 +738,7 @@ impl Builder<'_> {
     }
 
     /// The columns the first operator of a chain sees. Empty when they can't be determined.
+    // py: lineage.py::_pre_pivot_columns
     fn pre_pivot_columns(&mut self, pivot: NodeId, scope: ScopeId) -> Res<Vec<String>> {
         let Some(parent) = self.ast[pivot].parent else {
             return Ok(Vec::new());
@@ -764,6 +771,7 @@ impl Builder<'_> {
 
     /// Folds a chain of (UN)PIVOT operators into one view of its output: the renames from
     /// alias column lists, and the source columns of each output.
+    // py: lineage.py::_pivot_chain_mapping
     fn pivot_chain_mapping(
         &mut self,
         pivots: &[NodeId],
@@ -843,6 +851,7 @@ impl Builder<'_> {
     }
 
     /// The source columns of each (UN)PIVOT output column.
+    // py: lineage.py::_pivot_column_mapping
     fn pivot_column_mapping(&mut self, pivot: NodeId) -> Res<Mapping> {
         let ast = &*self.ast;
         let mut mapping: Mapping = Vec::new();
@@ -900,6 +909,7 @@ impl Builder<'_> {
     }
 }
 
+// py: lineage.py::to_node
 #[recursive::recursive]
 fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     let expression = builder.scopes[step.scope].expression;
@@ -1008,6 +1018,7 @@ fn take_expressions(ast: &mut Ast, query: NodeId) -> Vec<Value> {
     }
 }
 
+// py: lineage.py::Node.to_html
 /// The `label`, `title` and `group` of a node in [`graph_html`]. Marks `expression` inside
 /// the tree of `source` with `<b>` tags.
 pub fn html_node(
@@ -1048,6 +1059,7 @@ pub fn html_node(
 
 /// The HTML page of the lineage graph, from its nodes, edges and vis.js options as JSON.
 /// `imports` loads vis.js.
+// py: lineage.py::GraphHTML.__str__
 pub fn graph_html(nodes: &str, edges: &str, options: &str, imports: bool) -> String {
     let imports = match imports {
         true => VIS_IMPORTS,

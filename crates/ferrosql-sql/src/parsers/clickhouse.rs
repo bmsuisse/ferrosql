@@ -64,21 +64,26 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_on_property = parse_on_property;
     // ClickHouse allows custom expressions as partition key
     hooks.ddl.parse_partitioned_by = |p| {
+        // py: parsers/clickhouse.py::ClickHouseParser._parse_partitioned_by
         let this = p.parse_assignment()?;
         p.expression(Kind::PartitionedByProperty, [("this", this.into())])
     };
+    // py: parsers/clickhouse.py::ClickHouseParser._parse_primary_key
     hooks.ddl.parse_primary_key = |p, wrapped_optional, in_props, named| {
         p.parse_primary_key_base(wrapped_optional || in_props, in_props, named)
     };
+    // py: parsers/clickhouse.py::ClickHouseParser._parse_user_defined_function_expression
     hooks.ddl.parse_user_defined_function_expression = |p| p.parse_lambda(false);
     hooks.expr.parse_alias = parse_alias;
     hooks.expr.parse_assignment = parse_assignment;
     hooks.expr.parse_expression = parse_expression;
     hooks.functions.parse_extract = parse_extract;
     hooks.functions.parse_function = parse_function;
+    // py: parsers/clickhouse.py::ClickHouseParser._parse_position
     hooks.functions.parse_position = |p, _| p.parse_position_base(true);
     hooks.primary.parse_bracket = parse_bracket;
     hooks.primary.parse_column_def = parse_column_def;
+    // py: parsers/clickhouse.py::ClickHouseParser._parse_wrapped_id_vars
     hooks.primary.parse_wrapped_id_vars = |p, _| p.parse_wrapped_id_vars_base(true);
     hooks.query.parse_join = parse_join;
     hooks.query.parse_join_parts = parse_join_parts;
@@ -90,6 +95,13 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.types.parse_types = parse_types;
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser.STATEMENT_PARSERS
+// py: parsers/clickhouse.py::ClickHouseParser.UNARY_PARSERS
+// py: parsers/clickhouse.py::ClickHouseParser.PLACEHOLDER_PARSERS
+// py: parsers/clickhouse.py::ClickHouseParser.FUNCTION_PARSERS
+// py: parsers/clickhouse.py::ClickHouseParser.PROPERTY_PARSERS
+// py: parsers/clickhouse.py::ClickHouseParser.CONSTRAINT_PARSERS
+// py: parsers/clickhouse.py::ClickHouseParser.ALTER_PARSERS
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::DETACH)) => parse_detach,
@@ -137,10 +149,12 @@ fn function_parser(name: &str) -> Option<ParseFn> {
     })
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser.RANGE_PARSERS
 fn range(token: TokenType) -> Option<RangeFn> {
     (token == TokenType::GLOBAL).then_some(parse_global_in as RangeFn)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     let nested_json: ColumnOperatorFn = |p, this, field| {
         let args = [("this", this.into()), ("expression", field.into())];
@@ -149,6 +163,7 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
     (token == TokenType::DOTCARET).then_some(nested_json)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser.QUERY_MODIFIER_PARSERS
 fn modifier(token: TokenType) -> Option<ModifierFn> {
     Some(match token {
         TokenType::SETTINGS => |p| {
@@ -164,6 +179,7 @@ fn modifier(token: TokenType) -> Option<ModifierFn> {
     })
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     if let Some(unit) = name.strip_prefix("TOSTARTOF") {
         return timestamp_trunc(unit);
@@ -239,6 +255,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/clickhouse.py::TIMESTAMP_TRUNC_UNITS
 // No WEEK: toStartOfWeek takes a mode argument instead.
 fn timestamp_trunc(unit: &str) -> Option<FunctionFn> {
     Some(match unit {
@@ -255,6 +272,7 @@ fn timestamp_trunc(unit: &str) -> Option<FunctionFn> {
     })
 }
 
+// py: parsers/clickhouse.py::DATE_DIFF_UNIT_MAPPING
 const DATE_DIFF_UNITS: &[(&str, &[&str])] = &[
     ("NANOSECOND", &["NS"]),
     ("MICROSECOND", &["US", "U"]),
@@ -276,6 +294,7 @@ fn date_diff_unit(name: &str) -> Option<&'static str> {
     found.map(|(unit, _)| *unit)
 }
 
+// py: parsers/clickhouse.py::_AGG_FUNCTIONS
 const AGG_FUNCTIONS: &str = "count min max sum avg any stddevPop stddevSamp varPop varSamp corr \
     covarPop covarSamp entropy exponentialMovingAverage intervalLengthSum kolmogorovSmirnovTest \
     mannWhitneyUTest median rankCorr sumKahan studentTTest welchTTest anyHeavy anyLast \
@@ -298,6 +317,7 @@ const AGG_FUNCTIONS: &str = "count min max sum avg any stddevPop stddevSamp varP
     largestTriangleThreeBuckets histogram sequenceMatch sequenceCount windowFunnel retention \
     uniqUpTo sequenceNextNode exponentialTimeDecayedAvg";
 
+// py: parsers/clickhouse.py::_AGG_FUNCTIONS_SUFFIXES
 /// Longest first.
 const AGG_FUNCTIONS_SUFFIXES: [&str; 15] = [
     "SimpleState",
@@ -322,6 +342,7 @@ fn is_agg_function(name: &str) -> bool {
 }
 
 /// Whether `name` is an aggregate function, and if so whether it has combinator suffixes.
+// py: parsers/clickhouse.py::ClickHouseParser._resolve_clickhouse_agg
 fn resolve_clickhouse_agg(mut name: &str) -> Option<bool> {
     let mut suffixed = false;
     loop {
@@ -355,6 +376,7 @@ fn anonymous(p: &mut Parser, name: &str, args: Vec<NodeId>) -> NodeId {
     helpers::anonymous(&mut p.ast, name, args.into())
 }
 
+// py: parsers/clickhouse.py::_build_datetime_format
 fn build_datetime_format(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let expr = helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None);
     if let Some(&timezone) = args.get(2) {
@@ -363,6 +385,7 @@ fn build_datetime_format(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId 
     expr
 }
 
+// py: parsers/clickhouse.py::_build_count_if
 fn build_count_if(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     if let [this] = args[..] {
         return p.ast.create(Kind::CountIf, [("this", this.into())]);
@@ -371,6 +394,7 @@ fn build_count_if(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     p.ast.create(Kind::CombinedAggFunc, args)
 }
 
+// py: parsers/clickhouse.py::_build_date_diff
 fn build_date_diff(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() < 3 {
         return Ok(from_args(p, Kind::DateDiff, &args));
@@ -404,6 +428,7 @@ fn build_date_diff(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(diff)
 }
 
+// py: parsers/clickhouse.py::_build_str_to_date
 fn build_str_to_date(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() == 3 {
         return Ok(anonymous(p, "STR_TO_DATE", args));
@@ -412,6 +437,7 @@ fn build_str_to_date(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     helpers::cast(&mut p.ast, strtodate, DType::DATETIME)
 }
 
+// py: parsers/clickhouse.py::_build_timestamp_trunc
 fn build_timestamp_trunc(p: &mut Parser, args: &[NodeId], unit: &str) -> Res<NodeId> {
     let unit = p.ast.var(Name::Str(unit))?;
     Ok(p.ast.create(
@@ -424,6 +450,7 @@ fn build_timestamp_trunc(p: &mut Parser, args: &[NodeId], unit: &str) -> Res<Nod
     ))
 }
 
+// py: parsers/clickhouse.py::_build_array_sort
 fn build_array_sort(p: &mut Parser, args: &[NodeId], name: &str, asc: bool) -> NodeId {
     // Both sorts put NULLs last; the lambda form sorts by a key, which ArraySort can't represent
     let &[this] = args else {
@@ -442,6 +469,7 @@ fn build_array_sort(p: &mut Parser, args: &[NodeId], name: &str, asc: bool) -> N
     )
 }
 
+// py: parsers/clickhouse.py::_build_without_extra_args
 fn build_without_extra_args(
     p: &mut Parser,
     args: &[NodeId],
@@ -456,6 +484,7 @@ fn build_without_extra_args(
     from_args(p, kind, args)
 }
 
+// py: parsers/clickhouse.py::_build_split_by_char
 fn build_split_by_char(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     let one_byte = args
         .first()
@@ -466,6 +495,7 @@ fn build_split_by_char(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     }
 }
 
+// py: parsers/clickhouse.py::_build_split
 fn build_split(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
     let args = [("this", arg(1)), ("expression", arg(0)), ("limit", arg(2))];
@@ -487,6 +517,7 @@ fn sha2(p: &mut Parser, args: &[NodeId], length: &str) -> NodeId {
     p.ast.create(Kind::SHA2Digest, args)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_unary_plus
 fn parse_unary_plus(p: &mut Parser) -> Res {
     let operand = p.parse_unary()?;
     if let Some(operand) = operand {
@@ -498,6 +529,7 @@ fn parse_unary_plus(p: &mut Parser) -> Res {
     Ok(operand)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_ordered
 fn parse_ordered(p: &mut Parser) -> Res {
     let Some(ordered) = p.parse_ordered_base()? else {
         return Ok(None);
@@ -521,6 +553,7 @@ fn parse_ordered(p: &mut Parser) -> Res {
     Ok(Some(ordered))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_wrapped_select_or_assignment
 fn parse_wrapped_select_or_assignment(p: &mut Parser) -> Res {
     p.parse_wrapped(true, |p| match p.parse_select(SelectArgs::default())? {
         Some(select) => Ok(Some(select)),
@@ -528,22 +561,26 @@ fn parse_wrapped_select_or_assignment(p: &mut Parser) -> Res {
     })
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_check_constraint
 fn parse_check_constraint(p: &mut Parser) -> Res {
     let this = parse_wrapped_select_or_assignment(p)?;
     node(p, Kind::CheckColumnConstraint, this)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_assume_constraint
 fn parse_assume_constraint(p: &mut Parser) -> Res {
     let this = parse_wrapped_select_or_assignment(p)?;
     node(p, Kind::AssumeColumnConstraint, this)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_engine_property
 fn parse_engine_property(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let this = p.parse_field(true, None, true)?;
     node(p, Kind::EngineProperty, this)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_types
 fn parse_types(
     p: &mut Parser,
     check_func: bool,
@@ -562,6 +599,7 @@ fn parse_types(
     Ok(dtype)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_extract
 fn parse_extract(p: &mut Parser) -> Res {
     let index = p.index;
     let this = p.parse_bitwise()?;
@@ -577,6 +615,7 @@ fn parse_extract(p: &mut Parser) -> Res {
     p.expression(Kind::Anonymous, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_assignment
 fn parse_assignment(p: &mut Parser) -> Res {
     let this = p.parse_assignment_base()?;
     if !p.match_(TokenType::PLACEHOLDER) {
@@ -592,6 +631,7 @@ fn parse_assignment(p: &mut Parser) -> Res {
 }
 
 /// Parse a placeholder expression like SELECT {abc: UInt32} or FROM {table: Identifier}.
+// py: parsers/clickhouse.py::ClickHouseParser._parse_query_parameter
 fn parse_query_parameter(p: &mut Parser) -> Res {
     let index = p.index;
     let mut this = p.parse_id_var(true, None)?;
@@ -629,6 +669,7 @@ fn dialect_object() -> Value {
     }))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_bracket
 fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     if let Some(this) = this {
         let mut json_type = None;
@@ -681,6 +722,7 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     Ok(Some(varmap))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_global_in
 fn parse_global_in(p: &mut Parser, this: Option<NodeId>) -> Res {
     let index = p.index - 1;
     let is_negated = p.match_(TokenType::NOT);
@@ -698,6 +740,7 @@ fn parse_global_in(p: &mut Parser, this: Option<NodeId>) -> Res {
     }
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_table
 fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     let mut this = p.parse_table_base(TableArgs {
         parse_partition: false,
@@ -723,6 +766,7 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
 }
 
 // https://clickhouse.com/docs/en/sql-reference/statements/select/with/
+// py: parsers/clickhouse.py::ClickHouseParser._parse_cte
 fn parse_cte(p: &mut Parser) -> Res {
     if let Some(cte) = p.try_parse(false, Option::is_some, Parser::parse_cte_base)? {
         return Ok(Some(cte));
@@ -737,6 +781,7 @@ fn parse_cte(p: &mut Parser) -> Res {
     p.expression(Kind::CTE, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_join_parts
 fn parse_join_parts(p: &mut Parser) -> (Option<Token>, Option<Token>, Option<Token>) {
     let flags = p.flags;
     let matched = |p: &mut Parser, types: &TokenSet| p.match_set(types).then(|| p.prev().clone());
@@ -753,6 +798,7 @@ fn parse_join_parts(p: &mut Parser) -> (Option<Token>, Option<Token>, Option<Tok
     (method, side.or_else(|| kind.clone()), kind_pre.or(kind))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_join
 fn parse_join(
     p: &mut Parser,
     skip_join_token: bool,
@@ -769,6 +815,7 @@ fn parse_join(
     Ok(join)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_xor
 fn parse_xor(p: &mut Parser) -> Res {
     let args = p.parse_function_args(false)?;
     if args.is_empty() {
@@ -777,6 +824,7 @@ fn parse_xor(p: &mut Parser) -> Res {
     Ok(Some(p.ast.xor(&args, true, true)?))
 }
 
+// py: parser.py::Parser._parse_connector_function
 fn parse_connector_function(p: &mut Parser, connector: Kind) -> Res {
     let args = p.parse_function_args(false)?;
     if args.is_empty() {
@@ -790,6 +838,7 @@ fn parse_connector_function(p: &mut Parser, connector: Kind) -> Res {
     Ok(Some(p.ast.create(Kind::Paren, [("this", this.into())])))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_function
 fn parse_function(p: &mut Parser, anonymous: bool, optional_parens: bool, any_token: bool) -> Res {
     let Some(expr) = p.parse_function_base(anonymous, optional_parens, any_token)? else {
         return Ok(None);
@@ -838,6 +887,7 @@ fn parse_function(p: &mut Parser, anonymous: bool, optional_parens: bool, any_to
     }
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_func_params
 fn parse_func_params(p: &mut Parser, this: Option<NodeId>) -> Res<Option<Vec<NodeId>>> {
     if p.match_pair(TokenType::R_PAREN, TokenType::L_PAREN) {
         return p.parse_csv(|p| p.parse_lambda(false)).map(Some);
@@ -850,6 +900,7 @@ fn parse_func_params(p: &mut Parser, this: Option<NodeId>) -> Res<Option<Vec<Nod
     Ok(None)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_group_concat
 fn parse_group_concat(p: &mut Parser) -> Res {
     let args = p.parse_csv(|p| p.parse_lambda(false))?;
     let params = parse_func_params(p, None)?.filter(|params| !params.is_empty());
@@ -883,6 +934,7 @@ fn parse_group_concat(p: &mut Parser) -> Res {
     p.expression(Kind::GroupConcat, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_quantile
 fn parse_quantile(p: &mut Parser, kind: Kind) -> Res {
     let mut this = p.parse_lambda(false)?;
     let mut level = None;
@@ -898,6 +950,7 @@ fn parse_quantile(p: &mut Parser, kind: Kind) -> Res {
     p.expression(kind, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_column_def
 fn parse_column_def(p: &mut Parser, this: Option<NodeId>, computed_column: bool) -> Res {
     if p.match_(TokenType::DOT) {
         let field = p.parse_id_var(true, None)?;
@@ -907,6 +960,7 @@ fn parse_column_def(p: &mut Parser, this: Option<NodeId>, computed_column: bool)
     p.parse_column_def_base(this, computed_column)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_on_property
 fn parse_on_property(p: &mut Parser) -> Res {
     let index = p.index;
     if p.match_text_seq(&["CLUSTER"]) {
@@ -926,6 +980,7 @@ fn optional_interval(p: &mut Parser) -> Res {
     p.parse_interval(false, false)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_auto_refresh_property
 fn parse_auto_refresh_property(p: &mut Parser) -> Res {
     let index = p.index - 1;
     let cadence = p
@@ -991,6 +1046,7 @@ fn parse_auto_refresh_property(p: &mut Parser) -> Res {
 }
 
 // INDEX name1 expr TYPE type1(args) GRANULARITY value
+// py: parsers/clickhouse.py::ClickHouseParser._parse_index_constraint
 fn parse_index_constraint(p: &mut Parser) -> Res {
     let this = p.parse_id_var(true, None)?;
     let expression = p.parse_assignment()?;
@@ -1015,6 +1071,7 @@ fn parse_index_constraint(p: &mut Parser) -> Res {
     p.expression(Kind::IndexColumnConstraint, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_partition
 fn parse_partition(p: &mut Parser) -> Res {
     if !p.match_(TokenType::PARTITION) {
         return Ok(None);
@@ -1030,6 +1087,7 @@ fn parse_partition(p: &mut Parser) -> Res {
     p.expression(Kind::Partition, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_alter_table_replace
 fn parse_alter_table_replace(p: &mut Parser) -> Res {
     let Some(partition) = p.parse_partition()? else {
         return Ok(None);
@@ -1042,6 +1100,7 @@ fn parse_alter_table_replace(p: &mut Parser) -> Res {
     p.expression(Kind::ReplacePartition, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_alter_table_alter
 fn parse_alter_table_alter(p: &mut Parser) -> Res {
     // Other MODIFY forms are properties; ALTER can reach this path too.
     if p.prev_upper() == "MODIFY" && !p.peek(TokenType::COLUMN) {
@@ -1057,6 +1116,7 @@ fn parse_alter_table_alter(p: &mut Parser) -> Res {
     Ok(alter.filter(|_| !p.has_curr()))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_definer
 fn parse_definer(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let this = if p.match_(TokenType::CURRENT_USER) {
@@ -1072,6 +1132,7 @@ fn parse_definer(p: &mut Parser) -> Res {
     Ok(Some(p.ast.create(Kind::DefinerProperty, args)))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_projection_def
 fn parse_projection_def(p: &mut Parser) -> Res {
     if !p.match_(TokenType::PROJECTION) {
         return Ok(None);
@@ -1082,6 +1143,7 @@ fn parse_projection_def(p: &mut Parser) -> Res {
     p.expression(Kind::ProjectionDef, args).map(Some)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_constraint
 fn parse_constraint(p: &mut Parser) -> Res {
     match p.parse_constraint_base()? {
         Some(constraint) => Ok(Some(constraint)),
@@ -1089,6 +1151,7 @@ fn parse_constraint(p: &mut Parser) -> Res {
     }
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_alias
 fn parse_alias(p: &mut Parser, this: Option<NodeId>, explicit: bool) -> Res {
     // "SELECT <expr> APPLY(...)" is a query modifier, while "SELECT <expr> apply" is an alias
     if p.peek_pair(TokenType::APPLY, TokenType::L_PAREN) {
@@ -1103,6 +1166,7 @@ fn apply(p: &mut Parser, this: Option<NodeId>) -> Res {
     Ok(Some(p.ast.create(Kind::Apply, args)))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_expression
 fn parse_expression(p: &mut Parser) -> Res {
     let mut this = p.parse_expression_base()?;
     while p.match_pair(TokenType::APPLY, TokenType::L_PAREN) {
@@ -1112,6 +1176,7 @@ fn parse_expression(p: &mut Parser) -> Res {
     Ok(this)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_columns
 fn parse_columns(p: &mut Parser) -> Res {
     let lambda = p.parse_lambda(false)?;
     let mut this = node(p, Kind::Columns, lambda)?;
@@ -1122,6 +1187,7 @@ fn parse_columns(p: &mut Parser) -> Res {
     Ok(this)
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_value
 fn parse_value(p: &mut Parser, values: bool) -> Res {
     let Some(value) = p.parse_value_base(values)? else {
         return Ok(None);
@@ -1145,6 +1211,7 @@ fn parse_value(p: &mut Parser, values: bool) -> Res {
     Ok(Some(value))
 }
 
+// py: parsers/clickhouse.py::ClickHouseParser._parse_detach
 fn parse_detach(p: &mut Parser) -> Res {
     let flags = p.flags;
     let kind: Value = match p.match_set(&flags.db_creatables) {

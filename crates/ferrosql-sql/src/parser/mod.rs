@@ -112,6 +112,7 @@ impl ParserHooks {
     };
 }
 
+// py: parser.py::Parser.parse_into
 /// Error for `parse_into`, including schema type inference.
 pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
     let SqlglotError::Parse(mut error) = error else {
@@ -124,6 +125,7 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
         return SqlglotError::Parse(error);
     }
     let errors = merge_errors(std::slice::from_ref(&error));
+    // py: `sql or raw_tokens`, and no SQL means no tokens
     // An empty SQL string is shown as `[]`.
     let sql = if sql.is_empty() { "[]" } else { sql };
     SqlglotError::Parse(ParseError::with_errors(
@@ -134,6 +136,7 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
 
 const STRIDE: usize = 64;
 
+// py: parser.py::Parser
 pub struct Parser {
     pub dialect: Dialect,
     pub class: ParserClass,
@@ -204,6 +207,7 @@ pub(crate) fn token_get<V: Copy>(table: &[(TokenType, V)], token_type: TokenType
 }
 
 impl Parser {
+    // py: parser.py::Parser.__init__
     pub fn new(dialect: Dialect, options: ParserOptions) -> Res<Self> {
         let class = dialect.data.parser;
         Self::with_class(dialect, class, options)
@@ -301,6 +305,7 @@ impl Parser {
         self.prev().text.to_string()
     }
 
+    // py: parser.py::Parser._advance
     pub fn advance_by(&mut self, times: isize) {
         self.index += times;
         let index = usize::try_from(self.index - 1).ok();
@@ -321,6 +326,7 @@ impl Parser {
         self.chunk_index < self.chunks.len()
     }
 
+    // py: parser.py::Parser._advance_chunk
     pub(crate) fn advance_chunk(&mut self) {
         self.index = -1;
         // Keep the previous chunk: the batch end may look back at it.
@@ -332,12 +338,14 @@ impl Parser {
         self.advance();
     }
 
+    // py: parser.py::Parser._retreat
     pub fn retreat(&mut self, index: isize) {
         if index != self.index {
             self.advance_by(index - self.index);
         }
     }
 
+    // py: parser.py::Parser._add_comments
     pub fn add_comments(&mut self, expression: Option<NodeId>) {
         if let Some(expression) = expression
             && !self.prev_comments.is_empty()
@@ -347,6 +355,7 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser._match
     pub fn match_(&mut self, token_type: TokenType) -> bool {
         self.match_expr(token_type, None)
     }
@@ -364,6 +373,7 @@ impl Parser {
         self.curr_type() == token_type
     }
 
+    // py: parser.py::Parser._match_set
     pub fn match_set(&mut self, types: &TokenSet) -> bool {
         let matched = types.contains(self.curr_type());
         if matched {
@@ -380,6 +390,7 @@ impl Parser {
         matched
     }
 
+    // py: parser.py::Parser._match_pair
     pub fn match_pair(&mut self, a: TokenType, b: TokenType) -> bool {
         let matched = self.peek_pair(a, b);
         if matched {
@@ -403,6 +414,7 @@ impl Parser {
         self.curr_matches_text() && texts.iter().any(|text| upper_is(&self.curr().text, text))
     }
 
+    // py: parser.py::Parser._match_texts
     pub fn match_texts(&mut self, texts: &[&str]) -> bool {
         let matched = self.peek_texts(texts);
         if matched {
@@ -431,6 +443,7 @@ impl Parser {
         true
     }
 
+    // py: parser.py::Parser._match_text_seq
     pub fn match_text_seq(&mut self, texts: &[&str]) -> bool {
         let index = self.index;
         if !self.step_over(texts) {
@@ -455,6 +468,7 @@ impl Parser {
         true
     }
 
+    // py: parser.py::Parser._is_connected
     pub fn is_connected(&self) -> bool {
         let (prev, curr) = (self.prev(), self.curr());
         prev.token_type != TokenType::SENTINEL
@@ -478,6 +492,7 @@ impl Parser {
         &self.sql[byte(start)..byte(end.max(start))]
     }
 
+    // py: parser.py::Parser._find_sql
     pub fn find_sql(&self, start: &Token, end: &Token) -> String {
         self.sql_between(start.start, end.end + 1).to_owned()
     }
@@ -497,6 +512,7 @@ impl Parser {
         highlight_sql(self.sql_between(from, to), &positions, context)
     }
 
+    // py: parser.py::Parser._make_error
     fn make_error(&self, message: &str, token: Option<&Token>) -> SqlglotError {
         let token = [token, Some(self.curr()), Some(self.prev())]
             .into_iter()
@@ -525,6 +541,7 @@ impl Parser {
         SqlglotError::Parse(ParseError::new(&formatted, detail))
     }
 
+    // py: parser.py::Parser.raise_error
     pub fn raise_error(&mut self, message: &str) -> Res<()> {
         self.raise_at(message, None)
     }
@@ -544,6 +561,7 @@ impl Parser {
         &self.errors
     }
 
+    // py: parser.py::Parser.validate_expression
     pub fn validate_expression(&mut self, id: NodeId, args_len: Option<usize>) -> Res<NodeId> {
         if self.options.max_nodes > -1 {
             self.node_count += 1;
@@ -563,6 +581,7 @@ impl Parser {
         Ok(id)
     }
 
+    // py: parser.py::Parser._try_parse
     /// Runs `parse`, and retreats if `retreat` is set or `ok` rejects the result.
     pub fn try_parse<T: Default>(
         &mut self,
@@ -584,6 +603,7 @@ impl Parser {
         result
     }
 
+    // py: parser.py::Parser.expression
     pub fn expression<const N: usize>(
         &mut self,
         kind: Kind,
@@ -629,6 +649,7 @@ impl Parser {
         result
     }
 
+    // py: parser.py::Parser._parse
     /// The error for exceeding the recursion limit.
     pub fn recursion_error(&mut self) -> SqlglotError {
         self.make_error(crate::errors::RECURSION, None)
@@ -646,6 +667,7 @@ impl Parser {
         }
     }
 
+    // py: parser.py::Parser.parse
     pub fn parse(
         self,
         raw_tokens: Vec<Token>,
@@ -655,6 +677,7 @@ impl Parser {
         self.run(Self::parse_statement, raw_tokens, sql)
     }
 
+    // py: parser.py::Parser.parse_into
     pub fn parse_into(
         self,
         kind: Kind,
@@ -674,6 +697,7 @@ impl Parser {
         result.map_err(|error| into_error(kind, sql, error))
     }
 
+    // py: parser.py::Parser.check_errors
     pub(crate) fn check_errors(&mut self) -> Res<()> {
         if self.options.error_level == ErrorLevel::Warn {
             for error in &self.errors {
@@ -689,11 +713,13 @@ impl Parser {
         Ok(())
     }
 
+    // py: parser.py::Parser._parse_batch_end
     pub(crate) fn parse_batch_end_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_batch_end");
         Ok(self.ast.create(Kind::EndStatement, []))
     }
 
+    // py: parser.py::Parser._parse_batch_statements
     pub(crate) fn parse_batch_statements_base(
         &mut self,
         parse_method: ParseFn,
@@ -723,6 +749,7 @@ impl Parser {
         Ok(expressions)
     }
 
+    // py: parser.py::Parser._parse
     fn run(
         mut self,
         parse_method: ParseFn,
