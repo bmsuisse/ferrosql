@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/eliminate_subqueries.py`.
+//! Rewrites derived tables and table subqueries as deduplicated CTEs.
 
 use super::scope::{Dict, ScopeId, ScopeType, Scopes, Source, build_scope, find_new_name};
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -7,7 +7,7 @@ use crate::expressions::Name;
 
 type Res<T> = Result<T, SqlglotError>;
 
-/// Python's `dict[exp.Expr, str]`: the hash a key had when it was inserted stays with it.
+/// Maps nodes to names by structural equality; each key keeps the hash it was inserted with.
 struct ExistingCtes(Vec<(u64, NodeId, String)>);
 
 impl ExistingCtes {
@@ -40,7 +40,6 @@ impl ExistingCtes {
 /// assert_eq!(sql, "WITH y AS (SELECT * FROM x) SELECT a FROM y AS y");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/eliminate_subqueries.py::eliminate_subqueries
 #[recursive::recursive]
 pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     // It's possible to have subqueries at the root, e.g. (SELECT * FROM x) LIMIT 1
@@ -137,7 +136,6 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     Ok(expression)
 }
 
-// py: optimizer/eliminate_subqueries.py::_eliminate
 fn eliminate(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -152,7 +150,6 @@ fn eliminate(
     }
 }
 
-// py: optimizer/eliminate_subqueries.py::_eliminate_derived_table
 fn eliminate_derived_table(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -188,7 +185,6 @@ fn eliminate_derived_table(
     Ok(cte)
 }
 
-// py: optimizer/eliminate_subqueries.py::_eliminate_cte
 fn eliminate_cte(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -207,7 +203,6 @@ fn eliminate_cte(
     {
         ast.pop(with);
     }
-    // Rename references to this CTE
     let outer = scopes[scope].parent;
     for child in outer.map_or_else(Vec::new, |outer| scopes.traverse(outer)) {
         for (argument, source) in scopes.table_argument_sources(ast, child) {
@@ -230,7 +225,6 @@ fn eliminate_cte(
 }
 
 /// The name of the CTE of `scope`, and the CTE itself unless it duplicates an existing one.
-// py: optimizer/eliminate_subqueries.py::_new_cte
 fn new_cte(
     ast: &mut Ast,
     scopes: &Scopes,

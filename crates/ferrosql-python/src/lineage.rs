@@ -1,4 +1,4 @@
-//! `sqlglot.lineage` over `ferrosql_core::lineage`.
+//! Column lineage graphs over `ferrosql_core::lineage`.
 
 use ferrosql_core::ast::{Ast, Handle, NodeId};
 use ferrosql_core::errors::SqlglotError;

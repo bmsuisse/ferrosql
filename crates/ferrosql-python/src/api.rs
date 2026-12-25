@@ -1,5 +1,4 @@
-//! `parse`, `parse_one`, `transpile` and `generate` over `ferrosql-core`. A dialect is a name (with
-//! settings), or a class or instance of `ferrosql.dialects`, which holds that string in `_spec`.
+//! Dialect resolution and the parse, transpile and generate entry points over `ferrosql-core`.
 
 use std::collections::BTreeSet;
 use std::ffi::CString;
@@ -23,7 +22,6 @@ use crate::expressions::overrides;
 use crate::expressions::{with_schema, wrap_roots};
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
-    // `if not dialect`
     let dialect = dialect.filter(|dialect| dialect.is_truthy().unwrap_or(true));
     let spec = match dialect {
         None => String::new(),
@@ -54,7 +52,6 @@ fn unexpected(key: &str) -> PyErr {
     PyTypeError::new_err(format!("got an unexpected keyword argument '{key}'"))
 }
 
-/// The keyword arguments of `Parser.__init__`.
 pub fn parser_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ParserOptions> {
     let mut options = ParserOptions::default();
     for (key, value) in kwargs.into_iter().flatten() {
@@ -75,12 +72,11 @@ pub fn parser_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ParserOpti
     Ok(options)
 }
 
-/// The keyword arguments of `Generator.__init__`.
 pub fn generator_options(
     py: Python<'_>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<GeneratorOptions> {
-    // `sqlglot.pretty`, unless the call says otherwise
+    // The package-level `pretty` default, which the call may override.
     let mut options = GeneratorOptions::default();
     options.pretty = py
         .import(intern!(py, "ferrosql"))?
@@ -126,8 +122,7 @@ pub fn generator_options(
     Ok(options)
 }
 
-/// Hands what the core logged to `ferrosql.parser.logger` and `ferrosql.generator.logger`, once no
-/// tree is locked.
+/// Forwards the core's log records to Python logging, once no tree is locked.
 pub fn emit_logs(py: Python<'_>) -> PyResult<()> {
     let records = ferrosql_core::log::take();
     if records.is_empty() {
@@ -240,7 +235,6 @@ fn typed(
     result?.map_err(|error| to_py(py, &error))
 }
 
-/// `ensure_schema(schema, dialect=self.dialect)`.
 fn ensured<'py>(schema: &Bound<'py, PyAny>, dialect: &Dialect) -> PyResult<Bound<'py, PyAny>> {
     let py = schema.py();
     let kwargs = PyDict::new(py);
@@ -273,7 +267,6 @@ fn _parse<'py>(
     wrap_roots(py, ast, &roots)
 }
 
-// py: __init__.py::parse
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, dialect=None, **opts))]
 fn parse<'py>(
@@ -286,7 +279,6 @@ fn parse<'py>(
     _parse(py, sql, either(read, dialect)?, None, opts)
 }
 
-/// `read or dialect`.
 fn either<'a, 'py>(
     first: Option<&'a Bound<'py, PyAny>>,
     second: Option<&'a Bound<'py, PyAny>>,
@@ -297,7 +289,6 @@ fn either<'a, 'py>(
     }
 }
 
-// py: __init__.py::parse_one
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, dialect=None, into=None, **opts))]
 pub fn parse_one<'py>(
@@ -314,8 +305,7 @@ pub fn parse_one<'py>(
     Ok(wrap_roots(py, ast, &[Some(root)])?.pop().flatten())
 }
 
-/// The dialects and parser options of a `transpile` call. As in sqlglot, `write` is looked up
-/// first, so an unknown one is reported before anything is parsed.
+/// The dialects and parser options of a `transpile` call; `write` is resolved first.
 pub fn transpile_settings(
     read: Option<&Bound<'_, PyAny>>,
     write: Option<&Bound<'_, PyAny>>,
@@ -323,7 +313,7 @@ pub fn transpile_settings(
     error_level: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<(Dialect, Dialect, ParserOptions)> {
     let write = match identity {
-        // `write is None`, not truthiness: `""` names the base dialect
+        // Only None falls back to `read`: `""` names the base dialect
         true => write.filter(|found| !found.is_none()).or(read),
         false => write,
     };
@@ -335,7 +325,6 @@ pub fn transpile_settings(
     Ok((resolve(read)?, write, parser))
 }
 
-// py: __init__.py::transpile
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, write=None, identity=true, error_level=None, **opts))]
 fn transpile(

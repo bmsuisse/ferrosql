@@ -1,5 +1,4 @@
 //! Column lineage which never fails on a column it cannot resolve and never guesses a source.
-//! Not part of sqlglot: [`crate::lineage`] is the port, and behaves as before.
 //!
 //! [`Analysis`] resolves names over the scopes of the parsed query without rewriting it; the graph
 //! is built on top of it, so other questions about the query can ask it too.
@@ -649,7 +648,6 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
         let mut found = self.all_relations(scope);
         if let Ok(relations) = &mut found {
-            // Every relation is compared to every join, for every join
             self.work += relations.len() * joins.len() / 64;
             if self.work > MAX_WORK {
                 return Err(Unresolved::Unsupported {

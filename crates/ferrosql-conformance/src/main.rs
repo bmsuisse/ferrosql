@@ -159,7 +159,7 @@ fn print_failures(cases: &[Case], limit: usize, blocked: usize, run: impl Fn(&Ca
     print_blocked(&places, blocked);
 }
 
-/// The places the port lacks, by the number of cases which stopped there first.
+/// The places ferrosql lacks, by the number of cases which stopped there first.
 fn print_blocked(places: &BTreeMap<String, usize>, limit: usize) {
     if places.is_empty() {
         return;

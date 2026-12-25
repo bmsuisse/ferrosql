@@ -1,9 +1,4 @@
-//! Port of `sqlglot/helper.py`: the helpers that do not touch expression nodes.
-//!
-//! Skipped on purpose: `AutoName`, `subclasses`, `ensure_list`, `ensure_collection`,
-//! `is_type`, `is_iterable`, `flatten`, `dict_depth`, `first`, `object_to_dict`,
-//! `SingleValuedMapping`, `while_changing`, `is_date_unit`, `DATE_UNITS`,
-//! the mypyc shims and the logger and version constants.
+//! Helpers that do not touch expression nodes.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -15,8 +10,7 @@ use std::fmt;
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HelperError {
-    /// Python `ValueError` raised by `suggest_closest_match_and_fail`. `suggestion` is empty when
-    /// there is none.
+    /// `suggestion` is empty when there is no close match.
     UnknownKind {
         kind: String,
         word: String,
@@ -56,7 +50,6 @@ impl fmt::Display for HelperError {
 
 impl Error for HelperError {}
 
-// py: sqlglot/helper.py::suggest_closest_match_and_fail
 pub fn suggest_closest_match_and_fail<S: AsRef<str>>(
     kind: &str,
     word: &str,
@@ -72,8 +65,7 @@ pub fn suggest_closest_match_and_fail<S: AsRef<str>>(
     })
 }
 
-// py: sqlglot/helper.py::seq_get
-/// Negative indices count from the end, as in Python. Out of range gives `None`.
+/// Negative indices count from the end. Out of range gives `None`.
 pub fn seq_get<T>(seq: &[T], index: isize) -> Option<&T> {
     let idx = if index < 0 {
         seq.len().checked_sub(index.unsigned_abs())?
@@ -83,7 +75,6 @@ pub fn seq_get<T>(seq: &[T], index: isize) -> Option<&T> {
     seq.get(idx)
 }
 
-// py: sqlglot/helper.py::csv
 pub fn csv<S: AsRef<str>>(args: &[S], sep: &str) -> String {
     args.iter()
         .map(AsRef::as_ref)
@@ -92,7 +83,6 @@ pub fn csv<S: AsRef<str>>(args: &[S], sep: &str) -> String {
         .join(sep)
 }
 
-// py: sqlglot/helper.py::camel_to_snake_case
 pub fn camel_to_snake_case(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     for (i, c) in name.chars().enumerate() {
@@ -104,9 +94,8 @@ pub fn camel_to_snake_case(name: &str) -> String {
     out.to_uppercase()
 }
 
-// py: sqlglot/helper.py::decode_unicode_escapes
-/// Decodes `escape+XXXX`, `escape+XXXXXX` and doubled escapes. Lone surrogates are an error,
-/// as with Python's UTF-16 round trip. With `strict`, a bare escape is an error.
+/// Decodes `escape+XXXX`, `escape+XXXXXX` and doubled escapes. Lone surrogates are an error.
+/// With `strict`, a bare escape is an error.
 pub fn decode_unicode_escapes(
     text: &str,
     escape: &str,
@@ -116,7 +105,7 @@ pub fn decode_unicode_escapes(
     let prefix: Vec<char> = escape.chars().collect();
     let mut units: Vec<u16> = Vec::with_capacity(text.len());
     let mut i = 0;
-    // Mirrors re.sub: an empty match copies one character and moves on.
+    // An empty match copies one character and advances.
     while i <= chars.len() {
         if let Some((end, decoded)) = escape_at(&chars, i, &prefix, strict)? {
             match decoded {
@@ -141,8 +130,7 @@ enum Decoded {
     Literal,
 }
 
-/// One match of `P(?:\+([0-9a-fA-F]{6})|([0-9a-fA-F]{4})|(P))` at `at`, where `P` is the
-/// escape. In strict mode the trailing group is optional, so a bare `P` is an error.
+/// One escape match at `at`. In strict mode a bare escape is an error.
 fn escape_at(
     chars: &[char],
     at: usize,
@@ -198,12 +186,8 @@ fn push_char(units: &mut Vec<u16>, c: char) {
     units.extend_from_slice(c.encode_utf16(&mut buf));
 }
 
-// py: sqlglot/helper.py::while_changing
-// Skipped: Python compares `hash()` values of expression nodes, which has no Rust equivalent.
-
-// py: sqlglot/helper.py::tsort
-/// Topological sort. Like the Python, it mutates `dag`, adding missing dependencies as empty
-/// nodes and emptying it on success. Each level is emitted in sorted order.
+/// Topological sort. Mutates `dag`, adding missing dependencies as empty nodes and emptying it
+/// on success. Each level is emitted in sorted order.
 pub fn tsort<T: Ord + Clone>(dag: &mut BTreeMap<T, BTreeSet<T>>) -> Result<Vec<T>, HelperError> {
     let deps: Vec<T> = dag.values().flat_map(|d| d.iter().cloned()).collect();
     for dep in deps {
@@ -231,7 +215,6 @@ pub fn tsort<T: Ord + Clone>(dag: &mut BTreeMap<T, BTreeSet<T>>) -> Result<Vec<T
     Ok(result)
 }
 
-// py: sqlglot/helper.py::find_new_name
 pub fn find_new_name<S: AsRef<str>>(taken: &[S], base: &str) -> String {
     let is_taken = |name: &str| taken.iter().any(|t| t.as_ref() == name);
     if !is_taken(base) {
@@ -318,7 +301,7 @@ const DIGIT_ZEROS: &[char] = &[
     '\u{1fbf0}',
 ];
 
-/// Python's `int`, `float` and `Decimal` read every Unicode decimal digit.
+/// Maps Unicode decimal digits to ASCII.
 fn ascii_digits(text: &str) -> Cow<'_, str> {
     if text.is_ascii() {
         return Cow::Borrowed(text);
@@ -332,9 +315,7 @@ fn ascii_digits(text: &str) -> Cow<'_, str> {
     Cow::Owned(text.chars().map(ascii).collect())
 }
 
-// py: sqlglot/helper.py::is_int
-/// Python `int(text)` succeeds: optional sign, digits with single underscores between them,
-/// at most 4300 digits.
+/// Optional sign, then digits with single underscores between them, at most 4300 digits.
 pub fn is_int(text: &str) -> bool {
     let text = ascii_digits(text);
     let s = text.trim_matches(is_int_space);
@@ -342,9 +323,7 @@ pub fn is_int(text: &str) -> bool {
     is_digit_group(body) && body.chars().filter(char::is_ascii_digit).count() <= 4300
 }
 
-// py: sqlglot/helper.py::is_float
-/// Python `float(text)` succeeds: the same underscore and whitespace rules as `int`, then a
-/// decimal or `inf`/`nan` literal.
+/// Same underscore and whitespace rules as `is_int`, then a decimal literal.
 pub fn is_float(text: &str) -> bool {
     let text = ascii_digits(text);
     let s = text.trim_matches(is_int_space);
@@ -371,8 +350,7 @@ fn is_digit_group(body: &str) -> bool {
         })
 }
 
-/// Whitespace that Python's `int()` and `float()` strip: ASCII whitespace except the file
-/// separators (`\x1c`-`\x1f`), plus the non-ASCII spaces.
+/// ASCII whitespace except the file separators (`\x1c`-`\x1f`), plus the non-ASCII spaces.
 fn is_int_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0b' | '\x0c' | '\r' | ' ')
         || matches!(
@@ -385,16 +363,14 @@ fn is_int_space(c: char) -> bool {
         )
 }
 
-/// Python's full `str.isspace` set, as used by `Decimal`.
+/// The full whitespace set accepted around decimal numbers.
 fn is_decimal_space(c: char) -> bool {
     is_int_space(c) || matches!(c, '\x1c'..='\x1f')
 }
 
-// py: sqlglot/helper.py::to_int
 /// Returns the integer value of `value` if it is a finite integral decimal number with fewer
-/// than `max_digits` digits before the point. Otherwise `None`. Parsing follows
-/// `Decimal(str)`, so `"1e10"` is accepted and `"1e1000000000"` is rejected without building
-/// the number. `Err` only when the value is a valid integer but exceeds `i128`.
+/// than `max_digits` digits before the point, otherwise `None`. Huge exponents are rejected
+/// without building the number. `Err` only when the integer exceeds `i128`.
 pub fn to_int(value: &str, max_digits: usize) -> Result<Option<i128>, HelperError> {
     to_int_digits(value, max_digits)
         .map(|digits| digits.parse().map_err(|_| HelperError::IntegerTooLarge))
@@ -407,14 +383,12 @@ pub fn to_int_digits(value: &str, max_digits: usize) -> Option<String> {
     decimal_digits(&ascii_digits(value), max_digits)
 }
 
-/// Exponent range of the combined literal (after the fraction digits are folded in) that
-/// libmpdec accepts, measured against CPython 3.15. Only zero can reach a result here.
+/// Exponent limits of the combined decimal literal, after the fraction digits are folded in.
 const DECIMAL_EXP_MIN: i128 = -1_999_999_999_999_999_997;
 const DECIMAL_EXP_MAX: i128 = 999_999_999_999_999_999;
 
 fn decimal_digits(text: &str, max_digits: i64) -> Option<String> {
-    // Surrounding whitespace goes first, then libmpdec ignores underscores anywhere in the
-    // number (unlike int() and float()). Whitespace left in the middle is then an error.
+    // Underscores are dropped anywhere, unlike `is_int`; whitespace left in the middle is an error.
     let s = text.trim_matches(is_decimal_space);
     let unescaped: String = s.chars().filter(|&c| c != '_').collect();
     let s = unescaped.as_str();
@@ -454,7 +428,7 @@ fn decimal_digits(text: &str, max_digits: i64) -> Option<String> {
 
     let coefficient = format!("{int_part}{frac}");
     let coefficient = coefficient.trim_start_matches('0');
-    // Python's Decimal.adjusted(): for zero it is the exponent alone.
+    // For zero the adjusted exponent is the exponent alone.
     let adjusted = if coefficient.is_empty() {
         exp
     } else {
@@ -485,7 +459,6 @@ fn split_leading_digits(s: &str) -> (&str, &str) {
     s.split_at(end)
 }
 
-// py: sqlglot/helper.py::name_sequence
 /// Returns a closure yielding `prefix0`, `prefix1`, and so on.
 pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + Send + Sync + use<> {
     let prefix = prefix.to_owned();
@@ -497,10 +470,9 @@ pub fn name_sequence(prefix: &str) -> impl FnMut() -> String + Send + Sync + use
     }
 }
 
-// py: sqlglot/helper.py::split_num_words
 /// Splits `value` on `sep` and pads with `None` to at least `min_num_words` items. Padding
 /// goes at the start when `fill_from_start` is set, otherwise at the end. An empty `sep` is
-/// an error, as in Python.
+/// an error.
 ///
 /// ```
 /// use ferrosql_core::helper::split_num_words;
@@ -546,7 +518,6 @@ pub enum BoolOrStr<'a> {
     Str(&'a str),
 }
 
-// py: sqlglot/helper.py::to_bool
 pub fn to_bool(value: &str) -> BoolOrStr<'_> {
     match value.to_lowercase().as_str() {
         "true" | "1" => BoolOrStr::Bool(true),
@@ -555,7 +526,6 @@ pub fn to_bool(value: &str) -> BoolOrStr<'_> {
     }
 }
 
-// py: sqlglot/helper.py::merge_ranges
 /// Merges overlapping or touching `(low, high)` ranges, sorted by low end.
 ///
 /// ```
@@ -585,8 +555,7 @@ pub fn merge_sorted_ranges<T, E>(
         if let Some(last) = merged.last_mut()
             && at_most(&start, &last.1)?
         {
-            // Python's max() keeps the first argument on ties, so only a strictly larger end
-            // replaces the current one.
+            // On ties the current end is kept; only a strictly larger end replaces it.
             if more(&end, &last.1)? {
                 last.1 = end;
             }
@@ -597,31 +566,22 @@ pub fn merge_sorted_ranges<T, E>(
     Ok(merged)
 }
 
-// ---------------------------------------------------------------------------------------------
-// difflib.get_close_matches(word, possibilities, n=1, cutoff=0.6), specialised to n=1.
-// Only the parts that affect the ratio are kept: find_longest_match with autojunk, the
-// matching-block queue, quick_ratio and real_quick_ratio. No isjunk is ever given here, so
-// the junk extension loops of difflib cannot run.
-
 const CUTOFF: f64 = 0.6;
 
-// py: sqlglot/helper.py::is_iso_date
-/// Whether Python's `datetime.date.fromisoformat` accepts `text`.
+/// Whether `text` is an ISO 8601 date.
 pub fn is_iso_date(text: &str) -> bool {
-    // CPython checks the length in UTF-8 bytes and ignores bytes past the date it reads.
+    // Length is checked in bytes; bytes past the date are ignored.
     let bytes = text.as_bytes();
     matches!(bytes.len(), 7 | 8 | 10) && parse_date(bytes).is_some()
 }
 
-// py: sqlglot/helper.py::is_iso_datetime
-/// Whether Python's `datetime.datetime.fromisoformat` accepts `text`.
+/// Whether `text` is an ISO 8601 datetime.
 pub fn is_iso_datetime(text: &str) -> bool {
     iso_datetime_microsecond(text).is_some()
 }
 
-/// The microsecond field of `datetime.datetime.fromisoformat(text)`, or `None` when Python
-/// rejects `text`. This is the crate's only ISO datetime parser: `is_iso_datetime` and
-/// `time::subsecond_precision` both use it. It follows CPython 3.13 `Modules/_datetimemodule.c`.
+/// The microsecond field of an ISO datetime, or `None` when `text` is not one. This is the
+/// only ISO datetime parser in the crate; `is_iso_datetime` and `time::subsecond_precision` use it.
 pub(crate) fn iso_datetime_microsecond(text: &str) -> Option<u32> {
     iso_datetime(text).map(|(_, time)| time.map_or(0, |time| time.micro))
 }
@@ -636,14 +596,13 @@ pub struct IsoTime {
     pub offset: Option<i64>,
 }
 
-/// `datetime.datetime.fromisoformat(text)` as days since 1970-01-01 and the time, if any.
+/// An ISO datetime as days since 1970-01-01 and the time of day, if any.
 pub fn iso_datetime(text: &str) -> Option<(i64, Option<IsoTime>)> {
     let mut chars: Vec<char> = text.chars().collect();
     if chars.len() < 7 {
         return None;
     }
-    // CPython replaces a non-ASCII separator at position 7, 8 or 10 with `T`. The rest is read
-    // as UTF-8 bytes.
+    // A non-ASCII separator at position 7, 8 or 10 becomes `T`, since the rest is read as bytes.
     if let Some(&pos) = [7, 8, 10]
         .iter()
         .find(|&&pos| chars.get(pos).is_some_and(|c| !c.is_ascii()))
@@ -702,9 +661,8 @@ fn datetime_separator(d: &[u8]) -> Option<usize> {
     })
 }
 
-/// Date forms CPython accepts: `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-Www-D`, `YYYYWwwD`, `YYYY-Www`
-/// and `YYYYWww`. Like CPython's `parse_isoformat_date`, this reads the components it needs and
-/// ignores anything after them, so `2023W01113` is the date `2023W011`.
+/// Date forms: `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-Www-D`, `YYYYWwwD`, `YYYY-Www` and `YYYYWww`.
+/// Anything after the components it reads is ignored, so `2023W01113` is the date `2023W011`.
 fn parse_date(d: &[u8]) -> Option<i64> {
     if !matches!(d.len(), 7 | 8 | 10) {
         return None;
@@ -757,8 +715,8 @@ fn ymd(year: u32, month: u32, day: u32) -> Option<i64> {
         .then(|| days_from_civil(year.into(), month.into(), day.into()))
 }
 
-/// ISO week date, checked the way CPython does: week 53 only in years that start on a Thursday,
-/// or on a Wednesday in a leap year. The result must fall within years 1 to 9999.
+/// ISO week date: week 53 only in years that start on a Thursday, or on a Wednesday in a leap
+/// year. The result must fall within years 1 to 9999.
 fn iso_week_date(year: u32, week: u32, day: u32) -> Option<i64> {
     if !(1..=9999).contains(&year) {
         return None;
@@ -800,8 +758,8 @@ pub fn weekday(days: i64) -> i64 {
     (days + 3).rem_euclid(7)
 }
 
-/// The time after the separator, as CPython's `parse_isoformat_time` reads it. Returns the
-/// microsecond field. A `Z` followed by nothing or a NUL is the zone and comes before any sign.
+/// The time after the separator. A `Z` followed by nothing or a NUL is the zone and comes
+/// before any sign.
 fn parse_time(t: &[u8]) -> Option<IsoTime> {
     let utc = t
         .iter()
@@ -827,13 +785,13 @@ fn parse_time(t: &[u8]) -> Option<IsoTime> {
         p += 2;
         let c = t.get(p).copied();
         p += 1;
-        // 3.11 to 3.13 take a fraction after the hour or the minute as well.
+        // A fraction may follow the hour or the minute too.
         if matches!(c, Some(b'.' | b',')) {
             frac = Some(p);
             break;
         }
         if p >= body_end {
-            // CPython takes one more character as the separator, even at the zone's start.
+            // One more character is consumed as the separator, even at the zone's start.
             if zone.is_none() && c.is_some_and(|c| c != 0) {
                 return None;
             }
@@ -893,7 +851,7 @@ enum Zone<'a> {
 }
 
 /// Offset magnitude in microseconds: `HH[:MM[:SS[.f]]]`, or the basic form without colons.
-/// Components are not range-checked, so `+05:99` is 6h39m, as in CPython.
+/// Components are not range-checked, so `+05:99` is 6h39m.
 fn parse_offset(tz: &[u8]) -> Option<i64> {
     let mut vals = [0u32; 3];
     let mut frac = None;
@@ -938,7 +896,7 @@ fn parse_offset(tz: &[u8]) -> Option<i64> {
 }
 
 /// The first six digits are the value, padded to microseconds. Past those, a zone lets anything
-/// through, as CPython does. Without a zone the rest must be digits, up to a NUL.
+/// through. Without a zone the rest must be digits, up to a NUL.
 fn fraction(digits: &[u8], zone_follows: bool) -> Option<u32> {
     let head = digits.len().min(6);
     if head == 0 || !digits[..head].iter().all(u8::is_ascii_digit) {
@@ -1000,8 +958,8 @@ fn ratio_of(matches: usize, length: usize) -> f64 {
     }
 }
 
-/// `SequenceMatcher.__chain_b` with autojunk: characters occurring more than 1% of the time in
-/// sequences of 200 or more are dropped from the index.
+/// Indexes `b` by character. With 200 or more items, characters occurring more than 1% of the
+/// time are dropped (autojunk).
 fn chain_b(b: &[char]) -> HashMap<char, Vec<usize>> {
     let mut b2j: HashMap<char, Vec<usize>> = HashMap::new();
     for (i, &c) in b.iter().enumerate() {
@@ -1014,7 +972,7 @@ fn chain_b(b: &[char]) -> HashMap<char, Vec<usize>> {
     b2j
 }
 
-/// `SequenceMatcher.quick_ratio` match count: the multiset intersection size of `a` and `b`.
+/// The multiset intersection size of `a` and `b`, for the quick ratio.
 fn quick_matches(a: &[char], b: &[char]) -> usize {
     let mut fullbcount: HashMap<char, isize> = HashMap::new();
     for &c in b {
@@ -1035,8 +993,8 @@ fn quick_matches(a: &[char], b: &[char]) -> usize {
     matches
 }
 
-/// Sum of the sizes of `SequenceMatcher.get_matching_blocks()`. Order of the blocks does not
-/// change the sum, so the final sort and merge are not needed.
+/// Sum of the sizes of the matching blocks. Block order does not change the sum, so the blocks
+/// need no final sort or merge.
 fn matching_chars(a: &[char], b: &[char], b2j: &HashMap<char, Vec<usize>>) -> usize {
     let mut total = 0;
     let mut queue = vec![(0, a.len(), 0, b.len())];
@@ -1055,7 +1013,7 @@ fn matching_chars(a: &[char], b: &[char], b2j: &HashMap<char, Vec<usize>>) -> us
     total
 }
 
-/// `SequenceMatcher.find_longest_match` with no junk. Ties keep the earliest match in `a`,
+/// Longest match within the given ranges, with no junk. Ties keep the earliest match in `a`,
 /// then the earliest in `b`.
 fn find_longest_match(
     a: &[char],
@@ -1114,7 +1072,6 @@ mod tests {
             .collect()
     }
 
-    // py: tests/test_helper.py::TestHelper::test_tsort
     #[test]
     fn test_tsort() {
         assert_eq!(tsort(&mut dag(&[("a", &[])])).unwrap(), vec!["a"]);
@@ -1139,7 +1096,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_helper.py::TestHelper::test_name_sequence
     #[test]
     fn test_name_sequence() {
         let mut s1 = name_sequence("a");
@@ -1153,8 +1109,6 @@ mod tests {
         assert_eq!(s2(), "b2");
     }
 
-    // py: tests/test_helper.py::TestHelper::test_to_int
-    // The Decimal and int inputs of the Python test are passed as their str() form.
     #[test]
     fn test_to_int() {
         for (value, expected) in [
@@ -1176,7 +1130,6 @@ mod tests {
         assert_eq!(to_int("1000", 3).unwrap(), None);
     }
 
-    // py: tests/test_helper.py::TestHelper::test_merge_ranges
     #[test]
     fn test_is_iso_date() {
         for text in [

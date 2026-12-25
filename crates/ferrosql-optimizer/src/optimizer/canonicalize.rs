@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/canonicalize.py`.
+//! Rewrites an annotated expression tree into a standard form.
 
 use super::annotate_types::annotate_types;
 use super::schema::MappingSchema;
@@ -42,7 +42,6 @@ const CANONICALIZE_TYPES: [Kind; 16] = [
     Kind::Ordered,
 ];
 
-// py: expressions/datatypes.py::DataType.INTEGER_TYPES
 const INTEGER_TYPES: [DType; 16] = [
     DType::BIGINT,
     DType::BIGNUM,
@@ -63,7 +62,6 @@ const INTEGER_TYPES: [DType; 16] = [
 ];
 
 /// Converts a sql expression into a standard form. It expects an annotated tree.
-// py: optimizer/canonicalize.py::canonicalize
 pub fn canonicalize(
     ast: &mut Ast,
     expression: NodeId,
@@ -87,7 +85,6 @@ pub fn canonicalize(
     }
 }
 
-// py: optimizer/canonicalize.py::canonicalize._canonicalize
 fn canonicalize_node(
     ast: &mut Ast,
     mut expression: NodeId,
@@ -115,7 +112,6 @@ fn has_type(ast: &Ast, node: NodeId, types: &[DType]) -> bool {
     dtype(ast, node).is_some_and(|dtype| types.contains(&dtype))
 }
 
-// py: optimizer/canonicalize.py::add_text_to_concat
 fn add_text_to_concat(ast: &mut Ast, node: NodeId) -> NodeId {
     let operands = ast.child(node, "this").zip(ast.child(node, "expression"));
     let Some((left, right)) = operands else {
@@ -136,7 +132,6 @@ fn cast(ast: &mut Ast, node: NodeId, to: DType) -> Result<NodeId, SqlglotError> 
     Ok(ast.cast(node, &Value::DType(to), &[], true)?)
 }
 
-// py: optimizer/canonicalize.py::replace_date_funcs
 fn replace_date_funcs(
     ast: &mut Ast,
     node: NodeId,
@@ -165,7 +160,6 @@ fn replace_date_funcs(
     Ok(node)
 }
 
-// py: optimizer/canonicalize.py::coerce_type
 fn coerce_type(
     ast: &mut Ast,
     node: NodeId,
@@ -197,7 +191,6 @@ fn coerce_type(
     Ok(node)
 }
 
-// py: optimizer/canonicalize.py::remove_redundant_casts
 fn remove_redundant_casts(ast: &mut Ast, expression: NodeId) -> NodeId {
     let Some(this) = ast.child(expression, "this") else {
         return expression;
@@ -218,7 +211,6 @@ fn remove_redundant_casts(ast: &mut Ast, expression: NodeId) -> NodeId {
     }
 }
 
-// py: optimizer/canonicalize.py::ensure_bools
 pub fn ensure_bools(
     ast: &mut Ast,
     expression: NodeId,
@@ -246,17 +238,14 @@ pub fn ensure_bools(
     expression
 }
 
-// py: optimizer/canonicalize.py::remove_ascending_order
 fn remove_ascending_order(ast: &mut Ast, expression: NodeId) -> NodeId {
     if ast.is(expression, Kind::Ordered) && ast.get(expression, "desc") == &Value::Bool(false) {
-        // Convert ORDER BY a ASC to ORDER BY a
         ast.set(expression, "desc", Value::None);
     }
     expression
 }
 
-/// Whether `TypeAnnotator.COERCES_TO[from]` holds `to`, both of them temporal.
-// py: optimizer/annotate_types.py::_build_coerces_to
+/// Whether temporal type `from` coerces to `to`, i.e. `to` ranks earlier in `TIMELIKE`.
 fn coerces_to(from: DType, to: DType) -> bool {
     const TIMELIKE: [DType; 5] = [
         DType::TIMESTAMPLTZ,
@@ -269,7 +258,6 @@ fn coerces_to(from: DType, to: DType) -> bool {
     rank(from).zip(rank(to)).is_some_and(|(from, to)| to < from)
 }
 
-// py: optimizer/canonicalize.py::_coerce_date
 fn coerce_date(
     ast: &mut Ast,
     a: NodeId,
@@ -291,7 +279,7 @@ fn coerce_date(
         // `a.type` itself, unless the other side decides
         let mut target_type = Value::Node(data_type);
         if promote_to_inferred_datetime_type {
-            // A b that is not a datetime string is promoted to DATETIME, to avoid truncation
+            // A non-datetime string operand is promoted to DATETIME to avoid truncation
             let mut b_type = DType::DATETIME;
             if ast.is_string(b) {
                 let date_text = ast.name(b);
@@ -315,7 +303,6 @@ fn coerce_date(
     Ok(())
 }
 
-// py: optimizer/canonicalize.py::_coerce_timeunit_arg
 fn coerce_timeunit_arg(
     ast: &mut Ast,
     arg: NodeId,
@@ -344,7 +331,6 @@ fn coerce_timeunit_arg(
     }
 }
 
-// py: optimizer/canonicalize.py::_coerce_datediff_args
 fn coerce_datediff_args(ast: &mut Ast, node: NodeId) -> Result<(), SqlglotError> {
     let args = [ast.child(node, "this"), ast.child(node, "expression")];
     for e in args.into_iter().flatten() {
@@ -355,7 +341,6 @@ fn coerce_datediff_args(ast: &mut Ast, node: NodeId) -> Result<(), SqlglotError>
     Ok(())
 }
 
-// py: optimizer/canonicalize.py::_replace_cast
 fn replace_cast(ast: &mut Ast, node: NodeId, to: &Value) -> Result<NodeId, SqlglotError> {
     let copy = ast.copy(node);
     let new = ast.cast(copy, to, &[], true)?;
@@ -364,7 +349,6 @@ fn replace_cast(ast: &mut Ast, node: NodeId, to: &Value) -> Result<NodeId, Sqlgl
 }
 
 /// Turns an integer predicate into `x <> 0`, as Presto needs.
-// py: optimizer/canonicalize.py::_replace_int_predicate
 #[recursive::recursive]
 fn replace_int_predicate(ast: &mut Ast, expression: NodeId) {
     if ast.is(expression, Kind::Coalesce) {

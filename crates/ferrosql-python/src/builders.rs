@@ -1,5 +1,4 @@
-//! The builders of `sqlglot/expressions`: strings are parsed here, the tree is built by the core.
-//! A child module of `expressions`, for its node handles.
+//! The builders of the `expressions` module: strings are parsed here, the tree is built by the core.
 
 use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
 use ferrosql_core::errors::SqlglotError;
@@ -90,7 +89,6 @@ impl<'py> Options<'py> {
         self.take(key)?.map(|found| found.is_truthy()).transpose()
     }
 
-    /// `maybe_parse(value, into=into, prefix=prefix, dialect=dialect, copy=copy)`.
     fn parse(&self, value: &Object<'py>, into: Option<Kind>, prefix: &str) -> Built<'py> {
         parse(value, into, prefix, self.dialect.as_ref(), self.copy)
     }
@@ -109,7 +107,6 @@ impl<'py> Options<'py> {
     }
 }
 
-// py: expressions/core.py::maybe_parse
 fn parse<'py>(
     value: &Object<'py>,
     into: Option<Kind>,
@@ -145,7 +142,6 @@ fn parse<'py>(
     Ok(found.cast_into()?)
 }
 
-// py: expressions/builders.py::func
 /// Returns a Func expression.
 ///
 /// Examples:
@@ -205,21 +201,17 @@ fn func<'py>(
         return Err(to_py(py, &error));
     }
     let function = function?;
-    // Under unittest this also rejects unknown keywords
+    // error_messages also rejects unknown keywords
     function.call_method1("error_messages", (PyList::new(py, &converted)?,))?;
     Ok(function)
 }
 
-// py: expressions/core.py::Column.parts
-// py: expressions/query.py::Table.parts
-// py: expressions/core.py::Dot.parts
 #[pyfunction]
 fn _parts<'py>(expression: &Bound<'py, Node>) -> PyResult<Vec<Bound<'py, Node>>> {
     // Only the three classes that have parts are given this
     related(expression, |ast, id| ast.parts(id).unwrap_or_default())
 }
 
-// py: expressions/core.py::Dot.build
 #[pyfunction]
 fn _dot_build<'py>(py: Python<'py>, expressions: Vec<Bound<'py, Node>>) -> Built<'py> {
     build(py, &expressions.iter().collect::<Vec<_>>(), |ast, ids| {
@@ -267,7 +259,6 @@ fn maybe_parse<'py>(
 }
 
 /// The node of a data type given as SQL; `None` for anything else, `UNKNOWN` included.
-// py: expressions/datatypes.py::DataType.build
 pub fn parse_type<'py>(
     dtype: &Object<'py>,
     dialect: Option<&Object<'py>>,
@@ -288,7 +279,6 @@ pub fn parse_type<'py>(
     Ok(Some(wrap(py, &Handle::new(ast, root))?))
 }
 
-// py: expressions/core.py::convert
 #[recursive::recursive]
 fn convert_value<'py>(value: &Object<'py>, copy: bool) -> Built<'py> {
     let _nesting = Nesting::enter()?;
@@ -461,7 +451,6 @@ fn required<'a>(name: Option<Name<'a>>) -> Result<Name<'a>, ExprError> {
     name.ok_or_else(|| ExprError::Invalid("Name cannot be None".to_owned()))
 }
 
-// py: expressions/core.py::to_identifier
 #[pyfunction]
 #[pyo3(signature = (name, quoted=None, copy=true))]
 fn to_identifier<'py>(
@@ -478,7 +467,6 @@ fn to_identifier<'py>(
     found.map(Some)
 }
 
-// py: expressions/core.py::column
 #[pyfunction]
 #[pyo3(signature = (col, table=None, db=None, catalog=None, *, fields=None, quoted=None, copy=true))]
 fn column<'py>(
@@ -511,7 +499,6 @@ fn column<'py>(
     build(py, &parts, |ast, ids| ast.dot_build(ids))
 }
 
-// py: expressions/builders.py::table_
 #[pyfunction]
 #[pyo3(signature = (table, db=None, catalog=None, quoted=None, alias=None))]
 fn table_<'py>(
@@ -536,8 +523,7 @@ fn is_kind(value: &Object<'_>, kind: Kind) -> PyResult<bool> {
     super::read(node, |ast, id| ast.is(id, kind))
 }
 
-/// `value.split(".")`, padded in front to `num_words`.
-// py: helper.py::split_num_words
+/// Splits a dotted name, padding the front with `None` up to `num_words` parts.
 fn split_words(value: &str, num_words: usize) -> Vec<Option<&str>> {
     let words: Vec<_> = value.split('.').collect();
     let padding = num_words.saturating_sub(words.len());
@@ -552,7 +538,6 @@ fn set_kwargs<'py>(node: Bound<'py, Node>, kwargs: &Bound<'py, PyDict>) -> Built
     Ok(node)
 }
 
-// py: expressions/builders.py::to_table
 #[pyfunction]
 #[pyo3(signature = (sql_path, dialect=None, copy=true, **kwargs))]
 fn to_table<'py>(
@@ -588,7 +573,6 @@ fn to_table<'py>(
     }
 }
 
-// py: expressions/builders.py::to_column
 #[pyfunction]
 #[pyo3(signature = (sql_path, quoted=None, dialect=None, copy=true, **kwargs))]
 fn to_column<'py>(
@@ -604,7 +588,6 @@ fn to_column<'py>(
     }
     let found = match parse(sql_path, Some(Kind::Column), "", dialect, false) {
         Err(error) if error.is_instance_of::<ParseError>(py) => {
-            // `column(*reversed(sql_path.split(".")), quoted=quoted, **kwargs)`
             let text: String = sql_path.extract()?;
             let words = PyTuple::new(py, text.split('.').rev().collect::<Vec<_>>())?;
             let options = match kwargs {
@@ -633,7 +616,6 @@ fn to_column<'py>(
     Ok(found)
 }
 
-// py: expressions/builders.py::parse_identifier
 #[pyfunction]
 #[pyo3(signature = (name, dialect=None))]
 fn parse_identifier<'py>(name: &Object<'py>, dialect: Option<&Object<'py>>) -> Built<'py> {
@@ -666,8 +648,7 @@ fn is_identifier(node: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(node.get_type().name()? == "Identifier")
 }
 
-/// `_combine`: the conditions parsed, `None` left out.
-// py: expressions/core.py::_combine
+/// Parses the conditions, leaving out `None`, and combines them with `kind`.
 fn combine<'py>(
     expressions: &[Object<'py>],
     kind: Kind,
@@ -859,7 +840,6 @@ fn paren<'py>(expression: &Object<'py>, copy: bool) -> Built<'py> {
     })
 }
 
-// py: expressions/core.py::alias_
 /// Create an Alias expression.
 ///
 /// Example:
@@ -923,7 +903,6 @@ fn alias_<'py>(
     })
 }
 
-// py: expressions/builders.py::cast
 /// Cast an expression to a data type.
 ///
 /// Example:
@@ -970,7 +949,6 @@ fn cast<'py>(
     })
 }
 
-// py: expressions/builders.py::var
 /// Build a SQL variable.
 ///
 /// Example:
@@ -995,7 +973,6 @@ fn var<'py>(name: &Object<'py>) -> Built<'py> {
     named(py, [Some(name)], |ast, [name]| ast.var(required(name)?))
 }
 
-// py: expressions/builders.py::null
 #[pyfunction]
 fn null(py: Python<'_>) -> Built<'_> {
     build(py, &[], |ast, _| Ok(ast.create(Kind::Null, [])))
@@ -1136,7 +1113,7 @@ fn _query_method<'py>(
         Ok(found) => Ok(Some(found)),
         Err(_) => options.take(key),
     };
-    // How a string argument is parsed
+    // The node kind and SQL prefix each string argument is parsed as
     let (into, prefix) = match name {
         "select" => (Some(Kind::Expr), ""),
         "from_" => (Some(Kind::From), "FROM"),
@@ -1210,7 +1187,7 @@ fn _query_method<'py>(
     })
 }
 
-/// `ensure_list`.
+/// Accepts one value or a list/tuple of values, as a Vec.
 fn listed<'py>(value: Option<Object<'py>>) -> PyResult<Vec<Object<'py>>> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -1221,7 +1198,6 @@ fn listed<'py>(value: Option<Object<'py>>) -> PyResult<Vec<Object<'py>>> {
     }
 }
 
-// py: expressions/query.py::Select.join
 fn join<'py>(
     node: &Bound<'py, Node>,
     args: &Bound<'py, PyTuple>,
@@ -1241,7 +1217,7 @@ fn join<'py>(
     let join_alias = options.take("join_alias")?;
     let expression = match options.parse(&expression, Some(Kind::Join), "JOIN") {
         Err(error) if error.is_instance_of::<ParseError>(py) => {
-            // `into=(Join, Expr)`, without the prefix
+            // Retry without the JOIN prefix, then as a plain expression
             match options.parse(&expression, Some(Kind::Join), "") {
                 Err(error) if error.is_instance_of::<ParseError>(py) => {
                     options.parse(&expression, Some(Kind::Expr), "")?
@@ -1277,7 +1253,6 @@ fn join<'py>(
     build(py, &nodes, |ast, ids| {
         let mut rest = ids[2..].iter().copied();
         let join_type = join_type.as_ref().and_then(|_| rest.next());
-        // `new_join.args["joins"][0]`
         let join_type =
             join_type.and_then(|select| ast.walk(select, true).find(|&n| ast.is(n, Kind::Join)));
         let on: Vec<_> = on.iter().filter_map(|_| rest.next()).collect();
@@ -1292,7 +1267,6 @@ fn join<'py>(
     })
 }
 
-// py: expressions/query.py::Query.with_
 fn with_<'py>(
     node: &Bound<'py, Node>,
     args: &Bound<'py, PyTuple>,
@@ -1410,7 +1384,6 @@ fn _between<'py>(
     })
 }
 
-// py: expressions/core.py::Expression.isin
 #[pyfunction]
 #[pyo3(signature = (node, args, kwargs))]
 fn _isin<'py>(
@@ -1480,7 +1453,6 @@ fn _named_selects(node: &Bound<'_, Node>) -> PyResult<Vec<String>> {
     found.map_err(expr_error)
 }
 
-// py: expressions/core.py::IntervalOp.interval
 #[pyfunction]
 fn _interval<'py>(node: &Bound<'py, Node>) -> Built<'py> {
     let found = handle(node)?.with(&[], |tree, id, _| {
@@ -1490,7 +1462,6 @@ fn _interval<'py>(node: &Bound<'py, Node>) -> Built<'py> {
     wrap(node.py(), &found)
 }
 
-// py: expressions/builders.py::replace_children
 /// `fun` sees the children in order, before any of them is replaced.
 #[pyfunction]
 #[pyo3(signature = (expression, fun, *args, **kwargs))]
@@ -1511,7 +1482,7 @@ fn replace_children<'py>(
         let mut arguments = vec![wrap(py, &child)?.into_any()];
         arguments.extend(args.iter());
         let new = fun.call(PyTuple::new(py, arguments)?, kwargs)?;
-        // `ensure_collection`: any other iterable counts as a list
+        // Other iterables, not strings or nodes, are collected into a list
         let new = match new.cast::<PyString>().is_err() && new.cast::<Node>().is_err() {
             true if !new.is_none() => {
                 PyList::new(py, new.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any()

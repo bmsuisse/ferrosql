@@ -1,18 +1,12 @@
-//! Port of sqlglot/errors.py.
-//!
-//! Offsets are character (code point) indexes, as in Python `str`.
+//! Error types and SQL highlighting. Offsets are character (code point) indexes.
 
 use std::error::Error;
 use std::fmt;
 
-// py: sqlglot/errors.py::ANSI_UNDERLINE
 pub const ANSI_UNDERLINE: &str = "\x1b[4m";
-// py: sqlglot/errors.py::ANSI_RESET
 pub const ANSI_RESET: &str = "\x1b[0m";
-// py: sqlglot/errors.py::ERROR_MESSAGE_CONTEXT_DEFAULT
 pub const ERROR_MESSAGE_CONTEXT_DEFAULT: i64 = 100;
 
-// py: sqlglot/errors.py::ErrorLevel
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ErrorLevel {
     /// Ignore all errors.
@@ -26,7 +20,7 @@ pub enum ErrorLevel {
 }
 
 impl ErrorLevel {
-    /// The value Python's `AutoName` gives the member, e.g. `ErrorLevel.IGNORE.value == "IGNORE"`.
+    /// The uppercase name of the level, e.g. `"IGNORE"`.
     pub fn as_str(self) -> &'static str {
         match self {
             ErrorLevel::Ignore => "IGNORE",
@@ -37,7 +31,7 @@ impl ErrorLevel {
     }
 }
 
-/// One dict of `ParseError.errors`.
+/// One entry of `ParseError::errors`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ErrorDetail {
     pub description: Option<String>,
@@ -49,7 +43,6 @@ pub struct ErrorDetail {
     pub into_expression: Option<String>,
 }
 
-// py: sqlglot/errors.py::ParseError
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseError {
     pub message: String,
@@ -57,8 +50,7 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    /// Python `ParseError(message, errors)`; `None` becomes an empty list.
-    // py: sqlglot/errors.py::ParseError.__init__
+    /// Creates an error with the given details.
     pub fn with_errors(message: &str, errors: Vec<ErrorDetail>) -> Self {
         Self {
             message: message.to_string(),
@@ -66,13 +58,12 @@ impl ParseError {
         }
     }
 
-    /// Python `ParseError.new`: a error with a single detail dict.
-    // py: sqlglot/errors.py::ParseError.new
+    /// Creates an error with a single detail.
     pub fn new(message: &str, detail: ErrorDetail) -> Self {
         Self::with_errors(message, vec![detail])
     }
 
-    /// Whether Python's `__cause__` is a `RecursionError`.
+    /// Whether this error came from hitting the parser's recursion limit.
     pub fn is_recursion(&self) -> bool {
         let first = self
             .errors
@@ -93,7 +84,6 @@ impl fmt::Display for ParseError {
 
 impl Error for ParseError {}
 
-// py: sqlglot/errors.py::TokenError
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenError {
     pub message: String,
@@ -103,7 +93,6 @@ pub struct TokenError {
 }
 
 impl TokenError {
-    // py: sqlglot/errors.py::TokenError.__init__
     pub fn new(message: &str, start: Option<i64>, end: Option<i64>) -> Self {
         Self {
             message: message.to_string(),
@@ -121,32 +110,22 @@ impl fmt::Display for TokenError {
 
 impl Error for TokenError {}
 
-/// The sqlglot exception classes. `Parse` and `Token` carry structured data;
-/// the others carry only their message.
-// py: sqlglot/errors.py::SqlglotError
+/// The error kinds. `Parse` and `Token` carry structured data; the others carry only a message.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SqlglotError {
-    /// The base class itself.
-    // py: sqlglot/errors.py::SqlglotError
+    /// A generic error.
     Other(String),
-    // py: sqlglot/errors.py::UnsupportedError
     Unsupported(String),
-    // py: sqlglot/errors.py::ParseError
     Parse(ParseError),
-    // py: sqlglot/errors.py::TokenError
     Token(TokenError),
-    // py: sqlglot/errors.py::OptimizeError
     Optimize(String),
-    // py: sqlglot/errors.py::SchemaError
     Schema(String),
-    // py: sqlglot/errors.py::ExecuteError
     Execute(String),
-    /// Python's `ValueError`, which the parser and generator raise.
+    /// Raised by the parser and generator for invalid input.
     Value(String),
-    /// Python's `AttributeError`.
     Attribute(String),
-    /// The Python code at this place has no port yet.
+    /// The place has not been implemented yet.
     NotPorted(String),
 }
 
@@ -188,7 +167,7 @@ impl From<TokenError> for SqlglotError {
     }
 }
 
-/// Python `ValueError` raised by `highlight_sql` for an empty `positions`.
+/// Returned by `highlight_sql` when `positions` is empty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HighlightError {
@@ -203,7 +182,7 @@ impl fmt::Display for HighlightError {
 
 impl Error for HighlightError {}
 
-/// The four-tuple returned by `highlight_sql`.
+/// The parts returned by `highlight_sql`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Highlight {
     pub formatted_sql: String,
@@ -212,7 +191,7 @@ pub struct Highlight {
     pub end_context: String,
 }
 
-/// Python slice bound normalisation for `seq[i:]` / `seq[:i]` with step 1.
+/// Clamps a slice bound to `0..=len`, counting negative bounds from the end.
 fn bound(index: i64, len: i64) -> i64 {
     if index < 0 {
         index.saturating_add(len).max(0)
@@ -221,7 +200,7 @@ fn bound(index: i64, len: i64) -> i64 {
     }
 }
 
-/// Python `chars[start:stop]` as a string.
+/// The characters in `start..stop`, with both bounds clamped.
 fn slice(chars: &[char], start: i64, stop: i64) -> String {
     let len = chars.len() as i64;
     let (start, stop) = (bound(start, len), bound(stop, len));
@@ -232,7 +211,6 @@ fn slice(chars: &[char], start: i64, stop: i64) -> String {
     }
 }
 
-// py: sqlglot/errors.py::highlight_sql
 pub fn highlight_sql(
     sql: &str,
     positions: &[(i64, i64)],
@@ -294,7 +272,6 @@ pub fn highlight_sql(
     })
 }
 
-// py: sqlglot/errors.py::concat_messages
 pub fn concat_messages<E: fmt::Display>(errors: &[E], maximum: i64) -> String {
     let len = errors.len() as i64;
     let mut msg: Vec<String> = errors[..bound(maximum, len) as usize]
@@ -308,7 +285,6 @@ pub fn concat_messages<E: fmt::Display>(errors: &[E], maximum: i64) -> String {
     msg.join("\n\n")
 }
 
-// py: sqlglot/errors.py::merge_errors
 pub fn merge_errors(errors: &[ParseError]) -> Vec<&ErrorDetail> {
     errors
         .iter()
@@ -324,7 +300,6 @@ mod tests {
         highlight_sql(sql, positions, context_length).unwrap()
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_single_character
     #[test]
     fn test_highlight_sql_single_character() {
         let sql = "SELECT a FROM t";
@@ -344,7 +319,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_multi_character
     #[test]
     fn test_highlight_sql_multi_character() {
         let sql = "SELECT foo FROM table";
@@ -364,7 +338,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_multiple_highlights
     #[test]
     fn test_highlight_sql_multiple_highlights() {
         let sql = "SELECT a, b, c FROM table";
@@ -386,7 +359,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_at_end
     #[test]
     fn test_highlight_sql_at_end() {
         let sql = "SELECT a FROM t";
@@ -406,7 +378,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_entire_string
     #[test]
     fn test_highlight_sql_entire_string() {
         let sql = "SELECT a";
@@ -426,7 +397,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_adjacent_highlights
     #[test]
     fn test_highlight_sql_adjacent_highlights() {
         let sql = "SELECT ab FROM t";
@@ -446,7 +416,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_small_context_length
     #[test]
     fn test_highlight_sql_small_context_length() {
         let sql = "SELECT a, b, c FROM table WHERE x = 1";
@@ -466,7 +435,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_empty_positions
     #[test]
     fn test_highlight_sql_empty_positions() {
         let sql = "SELECT a FROM t";
@@ -476,7 +444,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_partial_overlap
     #[test]
     fn test_highlight_sql_partial_overlap() {
         let sql = "SELECT foo FROM table";
@@ -499,7 +466,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_full_overlap
     #[test]
     fn test_highlight_sql_full_overlap() {
         let sql = "SELECT foobar FROM table";
@@ -520,7 +486,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_identical_positions
     #[test]
     fn test_highlight_sql_identical_positions() {
         let sql = "SELECT a FROM t";
@@ -540,7 +505,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_reversed_positions
     #[test]
     fn test_highlight_sql_reversed_positions() {
         let sql = "SELECT a, b FROM table";
@@ -562,7 +526,6 @@ mod tests {
         );
     }
 
-    // py: tests/test_errors.py::TestErrors::test_highlight_sql_zero_context_length
     #[test]
     fn test_highlight_sql_zero_context_length() {
         let sql = "SELECT a, b FROM table";
@@ -581,7 +544,7 @@ mod tests {
 
     #[test]
     fn test_highlight_sql_offsets_are_characters() {
-        // "é" and "日本" are one character each in Python, so offsets count them once.
+        // "é" and "日本" are one character each, so offsets count them once.
         let sql = "SELECT 'é日本' FROM t";
         let Highlight {
             formatted_sql,
@@ -627,7 +590,7 @@ mod tests {
 
     #[test]
     fn test_highlight_sql_negative_context_length() {
-        // Python slices with a negative stop count from the end of the string.
+        // A negative stop counts from the end of the string.
         let Highlight {
             formatted_sql,
             start_context,

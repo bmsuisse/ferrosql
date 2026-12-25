@@ -1,5 +1,4 @@
-//! What Python subclasses of `Dialect`, `Parser` and `Generator` override, as the core's
-//! [`Overrides`]. Nodes cross to Python as copies.
+//! Python subclass overrides of `Dialect`, `Parser` and `Generator`, as the core's [`Overrides`].
 
 use std::cell::{Cell, RefCell};
 use std::mem;
@@ -46,8 +45,7 @@ fn stash(error: PyErr) -> SqlglotError {
     SqlglotError::Value(message)
 }
 
-/// Hooks what the dialect's class overrides into the core's dialect. A name, or nothing, stands for
-/// the registered class, as in `Dialect.get_or_raise`.
+/// Hooks the Python class's overrides into the core's dialect; no class means the registered one.
 pub fn attach(dialect: &mut Dialect, object: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
     take_pending();
     let object = object.filter(|object| !object.is_none() && object.cast::<PyString>().is_err());
@@ -268,7 +266,7 @@ fn show(generator: &mut Generator, id: NodeId) -> (Handle, (Handle, NodeId)) {
     let (top, found) = mirror(&generator.ast, id, &mut ast);
     let node = Handle::new(ast, found);
     let (top, revision) = node.with(&[], |tree, _, _| (tree.handle(top), tree.ast.revision()));
-    // A node its parent no longer holds has a copy of its own
+    // Cache only while the generator's tree still holds the node here
     if follow(&generator.ast, above, &steps) == Some(id) {
         let top = top.clone();
         generator.shown = Some(Box::new(Shown {
@@ -315,9 +313,8 @@ fn same_value(a: &Ast, v: &Value, b: &Ast, w: &Value) -> bool {
     }
 }
 
-/// Brings a Python node into the generator's tree. `shown` is the tree the callback was given and
-/// the node it stands for: an unchanged node of it is the generator's own, so that nested
-/// callbacks see its ancestors. Anything else is copied, below the ancestors it has in Python.
+/// Brings a Python node into the generator's tree. An unchanged node of `shown` stays the
+/// generator's own, so nested callbacks see its ancestors; anything else is copied.
 fn adopt(
     node: &Bound<'_, Node>,
     into: &mut Ast,
@@ -503,7 +500,6 @@ impl PyGenerator {
     ) -> PyResult<String> {
         let shown = self.1.clone();
         let generator = self.running()?;
-        // `if not expression`
         let expression = expression.filter(|found| found.is_truthy().unwrap_or(true));
         let Some(expression) = expression else {
             return Ok(String::new());

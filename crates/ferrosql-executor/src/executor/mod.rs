@@ -1,4 +1,4 @@
-//! Port of `sqlglot/executor/`: run a query against tables in memory.
+//! Runs a query against tables held in memory.
 //!
 //! ```
 //! use ferrosql_core::executor::{Data, ExecuteOptions, Value, execute};
@@ -85,7 +85,6 @@ pub struct ExecuteOptions {
 }
 
 /// Runs a query against `options.tables`.
-// py: executor/__init__.py::execute
 pub fn execute(sql: &str, options: ExecuteOptions) -> Result<Table, ExecuteError> {
     let dialect = Dialect::get_or_raise(&options.dialect)?;
     let (mut ast, root) = dialect.parse_one(sql, ParserOptions::default())?;
@@ -156,7 +155,7 @@ fn infer_schema(
     Ok(schema)
 }
 
-/// `annotate_types(exp.convert(value)).type or type(value).__name__`.
+/// The SQL type of a value, falling back to its type name.
 fn value_type(value: &Value, dialect: &Dialect) -> Result<String, SqlglotError> {
     let dtype = match value {
         Value::Str(_) => DType::VARCHAR,

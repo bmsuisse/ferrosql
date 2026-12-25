@@ -1,7 +1,5 @@
 //! A query taken apart block by block, one per `SELECT`: what it reads, how it joins, filters,
-//! groups and projects. Not part of sqlglot.
-//!
-//! Over the reader of [`crate::facts`], so tables, columns and completeness are those there.
+//! groups and projects, on the reader of [`crate::facts`].
 
 use std::collections::HashMap;
 
@@ -248,7 +246,7 @@ pub fn render_physical(
             text.push('.');
             text.push_str(&field);
         }
-        // The fields past the fourth part are `Dot`s around the column, and in `source.fields`
+        // Fields past the fourth part sit in `Dot`s around the column; replace the outermost one
         let mut target = new;
         while let Some(dot) = out[target].parent.filter(|&p| out.is(p, Kind::Dot))
             && out.child(dot, "this") == Some(target)
@@ -392,7 +390,6 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
         let ast = self.ast();
         let parent = std::iter::successors(ast[select].parent, |&at| ast[at].parent)
             .find_map(|at| numbers.get(&at).copied());
-        // The set operation this is an operand of, if any
         let mut top = select;
         while top != self.query
             && let Some(above) = ast[top].parent
@@ -655,7 +652,6 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
         let mut keys = Vec::new();
         let mut work = 0;
         while let Some(key) = stack.pop() {
-            // Each key is looked up in the select list
             work += block.projections.len();
             if work > MAX_WORK {
                 block.unresolved.push(unsupported("the query is too large"));

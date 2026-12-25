@@ -1,4 +1,4 @@
-//! Op: diff. Loads the two recorded dumps, runs the port and compares the `repr` of every edit.
+//! Op: diff. Loads the two recorded dumps, runs the diff and compares the `repr` of every edit.
 
 use ferrosql_core::ast::{Ast, NodeId, Value as Arg};
 use ferrosql_core::diff::{DiffError, DiffOptions, Edit, diff};
@@ -29,7 +29,7 @@ pub(super) fn load(ast: &mut Ast, dump: &Value) -> Result<NodeId, SerdeError> {
     loaded.as_node().ok_or(SerdeError::NotAnExpression)
 }
 
-/// `tools/common.py::follow`.
+/// Follows a recorded path of argument keys and indices from a node.
 pub(super) fn follow(ast: &Ast, mut node: NodeId, path: &Value) -> Option<NodeId> {
     for step in path.as_array()? {
         let arg = ast.get(node, step[0].as_str()?);

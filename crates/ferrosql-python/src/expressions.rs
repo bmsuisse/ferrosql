@@ -1,5 +1,4 @@
-//! `ferrosql.expressions`: the nodes of `ferrosql-core` as Python objects, one per node.
-//!
+//! The nodes of `ferrosql-core` as Python objects, one per node.
 //! No Python code runs while a tree is locked: values are converted before and after
 //! [`Handle::with`].
 
@@ -109,7 +108,7 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
     let var_len_key = cls.getattr("var_len_arg_key")?;
     let var_len_arg_key = is_var_len.then(|| var_len_key.extract().map(intern));
     let var_len_arg_key = var_len_arg_key.transpose()?;
-    // The most telling base: `class Udf(Expression, Func)` is a `Func`
+    // Prefer the most specific known base over the generic `Expression`
     let bases: Vec<Kind> = {
         let registry = registry();
         let mro = cls.mro();
@@ -352,7 +351,7 @@ fn wrap_all<'py>(py: Python<'py>, handles: &[Handle]) -> PyResult<Vec<Bound<'py,
 }
 
 /// How deep Python data may nest. Values drop and clone recursively, and containers may hold
-/// themselves; sqlglot raises `RecursionError` in the same range.
+/// themselves.
 const MAX_NESTING: usize = 500;
 
 thread_local!(static NESTING: Cell<usize> = const { Cell::new(0) });
@@ -404,7 +403,7 @@ impl Input {
     }
 }
 
-/// Converts exactly the types that sqlglot tells apart; anything else is kept as it is.
+/// Converts exactly the types the core distinguishes; anything else is kept as it is.
 /// Lists in `meta` are not converted: they must stay the caller's objects.
 #[recursive::recursive]
 fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> PyResult<Input> {
@@ -565,7 +564,6 @@ fn parent<'py>(node: &Bound<'py, Node>) -> PyResult<Option<Bound<'py, Node>>> {
     one(node, |ast, id| ast[id].parent)
 }
 
-/// Runs `fun` on the node with `value` moved into its arena.
 /// Where [`write`] puts its value, relative to the node.
 #[derive(Clone, Copy)]
 enum Place {
@@ -671,7 +669,6 @@ impl Node {
         Ok(())
     }
 
-    // py: expressions/core.py::Expression.__init__
     fn _init(slf: &Bound<'_, Self>, args: &Bound<'_, PyDict>) -> PyResult<()> {
         let mut handles = Vec::new();
         let mut found = Vec::new();
@@ -894,12 +891,10 @@ impl Node {
         read(slf, |ast, id| ast.cached_hash(id).map(|hash| hash as isize))
     }
 
-    // py: expressions/core.py::Expression.__hash__
     fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
         read(slf, |ast, id| ast.hash(id) as isize)
     }
 
-    // py: expressions/core.py::Expression.__eq__
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
         if slf.is(other) {
             return Ok(true);
@@ -917,7 +912,6 @@ impl Node {
         Ok(!Self::__eq__(slf, other)?)
     }
 
-    // py: expressions/core.py::Expression.sql
     #[pyo3(signature = (dialect=None, copy=true, **opts))]
     fn sql(
         slf: &Bound<'_, Self>,
@@ -950,12 +944,10 @@ impl Node {
         sql.map_err(|error| to_py(slf.py(), &error))
     }
 
-    // py: expressions/core.py::Expression.__str__
     fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {
         Self::sql(slf, None, true, None)
     }
 
-    // py: expressions/core.py::Expression.__repr__
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         Self::_text(slf, false)
     }
@@ -1053,7 +1045,6 @@ impl Node {
         one(slf, |ast, id| Some(ast.root(id)))
     }
 
-    // py: expressions/core.py::Expression.find_ancestor
     #[pyo3(signature = (*expression_types))]
     fn find_ancestor<'py>(
         slf: &Bound<'py, Self>,
@@ -1079,15 +1070,13 @@ impl Node {
         Ok(parent(slf)?.is_some_and(|parent| parent.get_type().is(slf.get_type())))
     }
 
-    // py: expressions/core.py::Expression.unnest
-    // py: expressions/query.py::Subquery.unnest
     fn unnest<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let kind = |node: &Bound<'_, Node>| read(node, |ast, id| (ast[id].kind, ast[id].subclass));
         let is_subquery = kind(slf)?.0.is_subclass(Kind::Subquery);
         let mut found = slf.clone().into_any();
         while let Ok(node) = found.cast::<Node>() {
             let (kind, subclass) = kind(node)?;
-            // `isinstance(x, Subquery)`, but `type(x) is Paren`
+            // A subquery unwraps any subquery kind; a Paren only if it has no subclass
             let is_wrapper = match is_subquery {
                 true => kind.is_subclass(Kind::Subquery),
                 false => kind == Kind::Paren && subclass.is_none(),
@@ -1100,7 +1089,6 @@ impl Node {
         Ok(found)
     }
 
-    // py: expressions/core.py::Expression.unalias
     fn unalias<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         match read(slf, |ast, id| ast.is(id, Kind::Alias))? {
             true => slf.getattr("this"),
@@ -1108,14 +1096,12 @@ impl Node {
         }
     }
 
-    // py: expressions/core.py::Expression.unnest_operands
     fn unnest_operands<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
         let children = related(slf, |ast, id| ast.iter_expressions(id).collect())?;
         let found: PyResult<Vec<_>> = children.iter().map(Node::unnest).collect();
         PyTuple::new(slf.py(), found?)
     }
 
-    // py: expressions/core.py::Expression.walk
     #[pyo3(signature = (bfs=true, prune=None))]
     fn walk(slf: &Bound<'_, Self>, bfs: bool, prune: Option<Py<PyAny>>) -> Walker {
         Walker::new(slf, bfs, Filter::Prune(prune))
@@ -1131,14 +1117,12 @@ impl Node {
         Walker::new(slf, false, Filter::Prune(prune))
     }
 
-    // py: expressions/core.py::Expression.find_all
     #[pyo3(signature = (*expression_types, bfs=true))]
     fn find_all(slf: &Bound<'_, Self>, expression_types: &Bound<'_, PyTuple>, bfs: bool) -> Walker {
         let types = expression_types.clone().unbind();
         Walker::new(slf, bfs, Filter::Types(types))
     }
 
-    // py: expressions/core.py::Expression.find
     #[pyo3(signature = (*expression_types, bfs=true))]
     fn find<'py>(
         slf: &Bound<'py, Self>,
@@ -1148,14 +1132,12 @@ impl Node {
         Self::find_all(slf, expression_types, bfs).__next__(slf.py())
     }
 
-    // py: expressions/core.py::Expression.flatten
     #[pyo3(signature = (unnest=true))]
     fn flatten(slf: &Bound<'_, Self>, unnest: bool) -> Walker {
         let class = slf.get_type().unbind();
         Walker::new(slf, false, Filter::Flatten { class, unnest })
     }
 
-    // py: expressions/core.py::Expression.__deepcopy__
     fn copy<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, Node>> {
         let py = slf.py();
         let (copy, meta) = handle(slf)?.with(&[], |tree, id, _| {
@@ -1190,7 +1172,6 @@ impl Node {
         wrap(py, &copy)
     }
 
-    // py: expressions/core.py::Expression.set
     fn _set(
         slf: &Bound<'_, Self>,
         arg_key: &str,
@@ -1211,7 +1192,6 @@ impl Node {
         )
     }
 
-    // py: expressions/core.py::Expression.append
     fn append(slf: &Bound<'_, Self>, arg_key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let key = ast::arg_key(arg_key);
         write(slf, value, Space::Args, Place::Under, |ast, id, value| {
@@ -1219,7 +1199,6 @@ impl Node {
         })
     }
 
-    // py: expressions/core.py::Expression.replace
     /// Swap out this expression with a new expression.
     ///
     /// For example::
@@ -1253,13 +1232,11 @@ impl Node {
         Ok(expression)
     }
 
-    // py: expressions/core.py::Expression.pop
     fn pop<'a, 'py>(slf: &'a Bound<'py, Self>) -> PyResult<&'a Bound<'py, Self>> {
         handle(slf)?.with(&[], |tree, id, _| tree.ast.pop(id));
         Ok(slf)
     }
 
-    // py: expressions/core.py::Expression.add_comments
     #[pyo3(signature = (comments=None, prepend=false))]
     fn add_comments(
         slf: &Bound<'_, Self>,
@@ -1274,7 +1251,6 @@ impl Node {
         Ok(())
     }
 
-    // py: expressions/core.py::Expression.pop_comments
     fn pop_comments(slf: &Bound<'_, Self>) -> PyResult<Vec<String>> {
         handle(slf)?.with(&[], |tree, id, _| {
             tree.ast[id].empty_comments = false;
@@ -1282,7 +1258,6 @@ impl Node {
         })
     }
 
-    // py: expressions/core.py::Expression.iter_expressions
     fn _iter_expressions(slf: &Bound<'_, Self>, reverse: bool) -> Children {
         Children {
             node: slf.clone().unbind(),
@@ -1290,7 +1265,6 @@ impl Node {
         }
     }
 
-    // py: expressions/core.py::Expression.update_positions
     fn _update_positions(
         slf: &Bound<'_, Self>,
         other: &Bound<'_, PyAny>,
@@ -1325,7 +1299,6 @@ impl Node {
         Ok(())
     }
 
-    // py: expressions/core.py::Expression.to_py
     fn _to_py<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
         // An arg that only Python can read: `None`, or an object such as a float
@@ -1364,7 +1337,6 @@ impl Node {
         }
     }
 
-    // py: expressions/datatypes.py::DataType.is_type
     fn _is_type(
         slf: &Bound<'_, Self>,
         dtypes: &Bound<'_, PyTuple>,
@@ -1387,13 +1359,12 @@ impl Node {
         outcome.map_err(expr_error)
     }
 
-    // py: expressions/core.py::Expression.error_messages
     #[pyo3(signature = (args=None))]
     fn error_messages(
         slf: &Bound<'_, Self>,
         args: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Vec<String>> {
-        // sqlglot checks for unknown args only when unittest or pytest is loaded
+        // Unknown args are checked only when the package's UNITTEST flag is set
         let module = slf.py().import("ferrosql.expressions")?;
         let is_testing = module.getattr("UNITTEST")?.is_truthy()?;
         let args_len = args.map(|args| args.len()).transpose()?;
@@ -1406,7 +1377,6 @@ impl Node {
         .map_err(|error: UnexpectedKeyword| PyTypeError::new_err(error.to_string()))
     }
 
-    // py: expressions/core.py::Expression.transform
     #[pyo3(signature = (fun, *args, copy=true, **kwargs))]
     fn transform<'py>(
         slf: &Bound<'py, Self>,
@@ -1485,7 +1455,6 @@ fn _validate(
         .collect())
 }
 
-// py: expressions/builders.py::apply_index_offset
 #[pyfunction]
 #[pyo3(signature = (this, expressions, offset, dialect=None, positional=false))]
 fn apply_index_offset<'py>(
@@ -1512,7 +1481,7 @@ fn apply_index_offset<'py>(
             GeneratorOptions::default(),
             std::mem::take(tree.ast),
         )?;
-        // As in Python, the caller's index is annotated and only a shifted one is new
+        // The caller's index is annotated; only a shifted one is a new node
         let index = ids[0];
         let found =
             generator.apply_index_offset(Some(id), vec![index], offset, positional, dialect);
@@ -1582,8 +1551,6 @@ impl Walker {
         slf
     }
 
-    // py: expressions/core.py::Expression.bfs
-    // py: expressions/core.py::Expression.dfs
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         loop {
             if let Some(last) = self.last.take() {
@@ -1642,7 +1609,6 @@ fn not_convertible(node: &Bound<'_, Node>) -> PyResult<PyErr> {
     Ok(PyValueError::new_err(message))
 }
 
-// py: expressions/core.py::Literal.number
 #[pyfunction]
 fn _literal_number<'py>(
     cls: &Bound<'py, PyType>,
@@ -1667,7 +1633,6 @@ fn expr_error(error: ExprError) -> PyErr {
     }
 }
 
-// py: expressions/datatypes.py::DataType.build
 #[pyfunction]
 #[pyo3(signature = (cls, dtype, dialect=None, udt=false, copy=true, **kwargs))]
 fn _build_data_type<'py>(
@@ -1743,7 +1708,6 @@ fn signature_of(cls: &Bound<'_, PyType>) -> PyResult<Signature<'static>> {
     })
 }
 
-// py: expressions/core.py::Func.from_arg_list
 #[pyfunction]
 fn _from_arg_list<'py>(
     cls: &Bound<'py, PyType>,

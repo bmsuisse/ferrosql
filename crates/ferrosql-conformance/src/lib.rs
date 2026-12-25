@@ -1,4 +1,4 @@
-//! Scores ferrosql against the cases recorded from sqlglot's own test suite.
+//! Scores ferrosql against the recorded conformance cases.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -33,7 +33,7 @@ pub struct Case {
 pub enum Outcome {
     Pass,
     Fail(String),
-    /// The port stopped at this place of sqlglot, which it does not have yet. Counted as a fail.
+    /// Stopped at a place ferrosql does not implement yet. Counted as a fail.
     NotPorted(String),
     /// The op is not wired to ferrosql yet. Counted as a fail.
     NotImplemented,
@@ -192,7 +192,7 @@ pub fn load_pinned(dir: &Path) -> Result<Vec<Case>, Error> {
     Ok(cases)
 }
 
-/// The ops the port in `ferrosql-core` is scored on.
+/// The ops that `ferrosql-core` is scored on.
 pub const PORT_OPS: [&str; 19] = [
     "lineage",
     "annotate_types",
@@ -215,7 +215,7 @@ pub const PORT_OPS: [&str; 19] = [
     "anonymize_render",
 ];
 
-/// Runs one case through the port in `ferrosql-core` alone.
+/// Runs one case through `ferrosql-core` alone.
 pub fn run_port(case: &Case) -> Outcome {
     match case.op.as_str() {
         "tokenize" => ops::tokens::run(case),
@@ -234,7 +234,7 @@ pub fn run_port(case: &Case) -> Outcome {
     }
 }
 
-/// `tests.dialects.test_athena.TestAthena.test_athena` -> `tests.dialects.test_athena`.
+/// Strips the class and method from a dotted test id, leaving its module.
 pub fn module_of(test: &str) -> &str {
     test.rsplitn(3, '.').nth(2).unwrap_or(test)
 }
@@ -266,7 +266,7 @@ pub struct Report {
     pub by_op: BTreeMap<String, Tally>,
     pub by_module: BTreeMap<String, Tally>,
     pub by_dialect: BTreeMap<String, Tally>,
-    /// For each place the port lacks, the cases that stopped there first.
+    /// For each place ferrosql lacks, the cases that stopped there first.
     pub blocked: BTreeMap<String, usize>,
 }
 

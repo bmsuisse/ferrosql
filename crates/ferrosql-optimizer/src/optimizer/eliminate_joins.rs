@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/eliminate_joins.py`.
+//! Removes joins whose output is unused and cannot change the row count.
 
 use super::normalize::normalized;
 use super::scope::{ScopeId, Scopes, Source, traverse_scope, walk_in_scope};
@@ -21,7 +21,6 @@ type Res<T> = Result<T, SqlglotError>;
 /// assert_eq!(dialect.generate(&mut ast, root, Default::default())?, "SELECT x.a FROM x");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/eliminate_joins.py::eliminate_joins
 pub fn eliminate_joins(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     let (mut scopes, order) = traverse_scope(ast, expression)?;
     for scope in order {
@@ -49,7 +48,6 @@ pub fn eliminate_joins(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     Ok(expression)
 }
 
-// py: optimizer/eliminate_joins.py::_should_eliminate_join
 fn should_eliminate_join(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -75,7 +73,6 @@ fn should_eliminate_join(
     Ok(unconditional && has_single_output_row(ast, scopes[inner].expression))
 }
 
-// py: optimizer/eliminate_joins.py::_join_is_used
 fn join_is_used(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -92,7 +89,6 @@ fn join_is_used(
     Ok(columns.iter().any(|column| !on_columns.contains(column)))
 }
 
-// py: optimizer/eliminate_joins.py::_is_joined_on_all_unique_outputs
 fn is_joined_on_all_unique_outputs(
     ast: &mut Ast,
     scopes: &Scopes,
@@ -113,7 +109,6 @@ fn is_joined_on_all_unique_outputs(
 }
 
 /// The output columns which have a unique combination per row.
-// py: optimizer/eliminate_joins.py::_unique_outputs
 fn unique_outputs(ast: &mut Ast, query: NodeId) -> Res<Vec<String>> {
     // Set operations store a bool here, which is False for UNION ALL and the like
     let distinct = ast.get(query, "distinct");
@@ -134,7 +129,6 @@ fn unique_outputs(ast: &mut Ast, query: NodeId) -> Res<Vec<String>> {
                 unique.push(ast.alias_or_name(select).to_owned());
             }
         }
-        // All the grouped expressions must be in the output
         let all = grouped
             .iter()
             .all(|&key| grouped_outputs.iter().any(|&output| ast.eq(key, output)));
@@ -146,7 +140,6 @@ fn unique_outputs(ast: &mut Ast, query: NodeId) -> Res<Vec<String>> {
     Ok(Vec::new())
 }
 
-// py: optimizer/eliminate_joins.py::_has_single_output_row
 fn has_single_output_row(ast: &Ast, query: NodeId) -> bool {
     if !ast.is(query, Kind::Select)
         || ["group", "having", "qualify", "limit", "offset"]
@@ -169,7 +162,6 @@ fn has_single_output_row(ast: &Ast, query: NodeId) -> bool {
     })
 }
 
-// py: optimizer/eliminate_joins.py::_is_limit_1
 fn is_limit_1(ast: &Ast, query: NodeId) -> bool {
     ast.child(query, "limit")
         .filter(|limit| ast.is(*limit, Kind::Limit))
@@ -178,7 +170,6 @@ fn is_limit_1(ast: &Ast, query: NodeId) -> bool {
 }
 
 /// The source keys, the join keys and the remaining predicate of a join condition.
-// py: optimizer/eliminate_joins.py::join_condition
 pub fn join_condition(ast: &mut Ast, join: NodeId) -> Res<(Vec<NodeId>, Vec<NodeId>, NodeId)> {
     let name = ast.alias_or_name(join).to_owned();
     let mut on = match ast.child(join, "on") {

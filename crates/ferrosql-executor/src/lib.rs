@@ -1,4 +1,4 @@
-//! The planner and the Python executor.
+//! The planner and the expression executor.
 //!
 //! Internal: depend on `ferrosql`, which exports the public part. Anything here may change in any
 //! release.

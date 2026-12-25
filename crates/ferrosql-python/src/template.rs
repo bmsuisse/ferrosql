@@ -1,6 +1,4 @@
-//! `ferrosql.sql(t"...")`: reads a PEP 750 `Template` by its attributes (the wheel is abi3-py310)
-//! and hands its parts to `ferrosql_core::template`. A child module of `expressions`, for its
-//! node handles.
+//! Reads a t-string `Template` for `ferrosql.sql` and hands its parts to `ferrosql_core::template`.
 
 use ferrosql_core::ast::{Ast, NodeId};
 use ferrosql_core::template::{Arg, Template, TemplateError};

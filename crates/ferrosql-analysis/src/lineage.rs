@@ -1,5 +1,4 @@
-//! Port of `sqlglot/lineage.py`. Instead of the `on_node` hook and `Node.payload`, the finished
-//! graph lists its nodes in the order the hook would see them.
+//! The lineage of the output columns of a query, as a graph of the expressions they come from.
 
 use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, HashSet};
@@ -21,7 +20,6 @@ use crate::parser::ParserOptions;
 type Res<T> = Result<T, SqlglotError>;
 
 /// One step of the lineage of a column.
-// py: lineage.py::Node
 #[derive(Clone, Debug)]
 pub struct Node {
     pub name: String,
@@ -41,7 +39,7 @@ pub struct Lineage {
     pub nodes: Vec<Node>,
     /// Each output column asked for, and its node.
     pub roots: Vec<(String, usize)>,
-    /// The nodes in the order `on_node` is called: each after its downstream.
+    /// The nodes, each listed after all of its downstream nodes.
     pub finished: Vec<usize>,
 }
 
@@ -54,8 +52,7 @@ pub struct Graph {
 }
 
 impl Lineage {
-    /// The nodes reachable from `root`, in the order of `Node.walk`.
-    // py: lineage.py::Node.walk
+    /// The nodes reachable from `root`, `root` first.
     pub fn walk(&self, root: usize) -> Vec<usize> {
         let mut visited = HashSet::new();
         let mut queue = vec![root];
@@ -77,14 +74,14 @@ pub enum Query<'a> {
     Tree(&'a Ast, NodeId),
 }
 
-/// The arguments of `lineage`, with sqlglot's defaults.
+/// The arguments of `lineage`.
 #[non_exhaustive]
 pub struct Options<'a> {
     /// Queries to continue the lineage into, by table name.
     pub sources: &'a [(&'a str, Query<'a>)],
     /// Trim each select to the column it is followed for.
     pub trim_selects: bool,
-    /// The query is already qualified, as with sqlglot's `scope=`.
+    /// The query is already qualified, so qualification is skipped.
     pub qualified: bool,
     pub qualify: qualify::Options<'a>,
 }
@@ -118,7 +115,6 @@ impl Default for Options<'_> {
 /// assert_eq!(names, ["a", "x.a"]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: lineage.py::lineage
 pub fn lineage(
     column: Option<&str>,
     sql: &str,
@@ -148,7 +144,7 @@ pub fn lineage_of(
     })
 }
 
-/// [`lineage`] in the caller's tree, which it rewrites, as sqlglot does with `copy=False`.
+/// [`lineage`] in the caller's tree, which it rewrites.
 pub fn lineage_in(
     column: Option<&str>,
     ast: &mut Ast,
@@ -241,7 +237,6 @@ pub fn lineage_in(
 }
 
 /// The case normalized name of a table, without quotes.
-// py: expressions/builders.py::normalize_table_name
 fn normalize_table_name(ast: &mut Ast, table: NodeId, dialect: &Dialect) -> Res<String> {
     let copy = ast.copy(table);
     let table = normalize_identifiers(ast, copy, dialect, false);
@@ -251,7 +246,6 @@ fn normalize_table_name(ast: &mut Ast, table: NodeId, dialect: &Dialect) -> Res<
 }
 
 /// The table a source is named after; a dotted name which does not parse is split at the dots.
-// py: expressions/builders.py::to_table
 fn source_table(ast: &mut Ast, schema: &MappingSchema, name: &str) -> Res<NodeId> {
     let error = match schema.parse_table(name) {
         Ok((other, root)) => return Ok(ast.copy_from(&other, root)),
@@ -272,7 +266,6 @@ fn source_table(ast: &mut Ast, schema: &MappingSchema, name: &str) -> Res<NodeId
 }
 
 /// Replaces every table named in `sources` by a subquery of its query.
-// py: expressions/builders.py::expand
 fn expand(
     ast: &mut Ast,
     expression: NodeId,
@@ -280,7 +273,7 @@ fn expand(
     dialect: &Dialect,
     depth: usize,
 ) -> Res<NodeId> {
-    // Python stops a source which contains itself with a RecursionError
+    // A source which contains itself would otherwise recurse forever.
     if depth > 100 {
         return Err(SqlglotError::Value(
             "maximum recursion depth exceeded".to_owned(),
@@ -479,7 +472,7 @@ impl Builder<'_> {
                 match found {
                     Some(index) => index,
                     None => {
-                        // `str(expression)` in Python: the base dialect's SQL
+                        // The base dialect's SQL, for the error message.
                         let sql = Dialect::get_or_raise("")?.generate(
                             self.ast,
                             query,
@@ -525,7 +518,7 @@ impl Builder<'_> {
             {
                 continue;
             }
-            // Python logs a warning for a subquery without a scope
+            // A subquery without a scope is skipped.
             let Some(&child) = subquery_scopes.get(&subquery) else {
                 continue;
             };
@@ -648,7 +641,7 @@ impl Builder<'_> {
             match pivot {
                 Some(pivot) => self.follow_pivot(&mut context, column, pivot)?,
                 None => {
-                    // The end of the line. Without a source the lineage is unknown.
+                    // Without a source the lineage is unknown.
                     let expression = match source {
                         Some(Source::Table(table)) => table,
                         _ => self.ast.create(Kind::Placeholder, []),
@@ -739,7 +732,6 @@ impl Builder<'_> {
     }
 
     /// The columns the first operator of a chain sees. Empty when they can't be determined.
-    // py: lineage.py::_pre_pivot_columns
     fn pre_pivot_columns(&mut self, pivot: NodeId, scope: ScopeId) -> Res<Vec<String>> {
         let Some(parent) = self.ast[pivot].parent else {
             return Ok(Vec::new());
@@ -772,7 +764,6 @@ impl Builder<'_> {
 
     /// Folds a chain of (UN)PIVOT operators into one view of its output: the renames from
     /// alias column lists, and the source columns of each output.
-    // py: lineage.py::_pivot_chain_mapping
     fn pivot_chain_mapping(
         &mut self,
         pivots: &[NodeId],
@@ -852,7 +843,6 @@ impl Builder<'_> {
     }
 
     /// The source columns of each (UN)PIVOT output column.
-    // py: lineage.py::_pivot_column_mapping
     fn pivot_column_mapping(&mut self, pivot: NodeId) -> Res<Mapping> {
         let ast = &*self.ast;
         let mut mapping: Mapping = Vec::new();
@@ -910,7 +900,6 @@ impl Builder<'_> {
     }
 }
 
-// py: lineage.py::to_node
 #[recursive::recursive]
 fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     let expression = builder.scopes[step.scope].expression;
@@ -969,10 +958,8 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     }
 
     let source = if builder.trim_selects && builder.ast.is(query, Kind::Select) {
-        // The label shows the select with only the column which is followed
-        // Not a copy: sqlglot marks and qualifies `select` through this tree too
-        // The projections are replaced below, so they stay out of the copy: copying them at
-        // every step is quadratic in the width of the select
+        // Only the followed column is projected in the copy. Its projections are moved out first,
+        // since copying them at every step is quadratic in the width of the select.
         let projections = take_expressions(builder.ast, query);
         let source = builder.ast.copy(query);
         if let Some(Value::List(list)) = builder.ast[query].args.get_mut("expressions") {
@@ -1021,9 +1008,8 @@ fn take_expressions(ast: &mut Ast, query: NodeId) -> Vec<Value> {
     }
 }
 
-/// The `label`, `title` and `group` of a node in [`graph_html`]. As sqlglot does, it marks
-/// `expression` inside the tree of `source` with `<b>` tags.
-// py: lineage.py::Node.to_html
+/// The `label`, `title` and `group` of a node in [`graph_html`]. Marks `expression` inside
+/// the tree of `source` with `<b>` tags.
 pub fn html_node(
     ast: &mut Ast,
     name: &str,
@@ -1050,7 +1036,7 @@ pub fn html_node(
         if node != expression {
             return node.into();
         }
-        // What `tag_sql` writes for `Tag(this=node)`, as a single token
+        // A single var token holding the bold label.
         let tag = ast.push(Kind::Var);
         ast.set(tag, "this", Value::Str(format!("<b>{label}</b>")));
         tag.into()
@@ -1060,9 +1046,8 @@ pub fn html_node(
     Ok((label, format!("<pre>{title}</pre>"), 0))
 }
 
-/// The page of sqlglot's `GraphHTML`, from its nodes, edges and vis.js options as JSON.
+/// The HTML page of the lineage graph, from its nodes, edges and vis.js options as JSON.
 /// `imports` loads vis.js.
-// py: lineage.py::GraphHTML.__str__
 pub fn graph_html(nodes: &str, edges: &str, options: &str, imports: bool) -> String {
     let imports = match imports {
         true => VIS_IMPORTS,

@@ -1,4 +1,4 @@
-//! `sqlglot.executor` over `ferrosql_core::executor`: converts values, tables and errors.
+//! Converts values, tables and errors between Python and `ferrosql_core::executor`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,7 +26,7 @@ use super::{DTYPE_MEMBERS, Nesting, Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::{ExecuteError, to_py};
 
-/// `date(1970, 1, 1).toordinal()`.
+/// Proleptic ordinal of 1970-01-01, as Python's `toordinal` counts days.
 const EPOCH_ORDINAL: i64 = 719_163;
 
 thread_local! {
@@ -116,7 +116,6 @@ fn to_value(object: &Bound<'_, PyAny>) -> PyResult<Value> {
     if is("timedelta")? {
         return Ok(Value::Delta(micros(object)?));
     }
-    // numpy scalars
     let kind = object.get_type();
     if kind.module()? == "numpy" {
         let name = kind.name()?.to_string();
@@ -306,7 +305,6 @@ impl PyTable {
         Ok(table)
     }
 
-    // py: executor/table.py::Table.append
     fn check(&self, row: &Bound<'_, PyAny>) -> PyResult<()> {
         match row.len()? == self.columns.len() {
             true => Ok(()),

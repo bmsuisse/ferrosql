@@ -1,5 +1,4 @@
-//! Parts of sqlglot ported function by function. The code is in the `ferrosql-*` crates below this
-//! one (see docs/ARCHITECTURE.md); this crate keeps it under one name, with what needs all of them:
+//! The `ferrosql-*` crates under one name (see docs/ARCHITECTURE.md), with what needs all of them:
 //! `transpile`, the batches and the tokio pool.
 //!
 //! Internal: depend on `ferrosql`, which exports the public part. Anything here may change in any
@@ -26,7 +25,6 @@ pub mod tokio;
 
 /// One SQL string per statement of `sql`, read as `read` and written as `write`.
 /// `""` names the base dialect.
-// py: sqlglot/__init__.py::transpile
 pub fn transpile(
     sql: &str,
     read: &str,

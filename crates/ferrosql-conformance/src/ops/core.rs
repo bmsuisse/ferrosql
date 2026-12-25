@@ -1,6 +1,5 @@
-//! `parse_one`, `validate_identity`, `validate_all` and `transpile` through the line by line
-//! port in ferrosql-core. A case passes only when the recorded tree, SQL or error is
-//! reproduced exactly.
+//! Ops `parse_one`, `validate_identity`, `validate_all` and `transpile`, run against `ferrosql-core`.
+//! A case passes only when the recorded tree, SQL or error is reproduced exactly.
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
 use ferrosql_core::dialects::{Dialect, Identify, single_statement};
@@ -64,7 +63,7 @@ pub(super) fn with_logs(mut got: Value, case: &Case) -> Value {
                 .collect();
             got.insert("logs".to_owned(), records.into());
         }
-        // `check_command_warning` records the text its `assertLogs` looked for
+        // The recording names the warning text that must appear in the logs.
         if let Some(warning) = case.expect.get("warning").and_then(Value::as_str)
             && logs.iter().any(|(_, message)| message.contains(warning))
         {
@@ -137,7 +136,7 @@ impl Options {
                 "schema" => schema = Some(value.clone()),
                 // the recorded `read` and `write` say the rest
                 "direction" | "parse_only" | "check_command_warning" => {}
-                // `transpile(identity=False)` leaves a missing `write` as the base dialect
+                // Without identity, a missing `write` means the base dialect.
                 "identity" if value == &Value::Bool(false) => {}
                 _ => return None,
             }
@@ -162,7 +161,7 @@ fn level(value: &Value) -> Option<ErrorLevel> {
     }
 }
 
-/// What the recording of `case` would hold if sqlglot behaved as the port does.
+/// The result this runner produces for `case`.
 fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, SqlglotError> {
     let read = case.read.as_deref().unwrap_or("");
     let env = case.env.as_deref();
@@ -196,7 +195,7 @@ fn produce(case: &Case, input: &str, mut options: Options) -> Result<Value, Sqlg
     Ok(Value::Object(got))
 }
 
-/// `Parser(schema=...)`, with `ensure_schema(recorded, dialect=dialect)`.
+/// Parses with the recorded schema as the typing source.
 pub(super) fn typed(
     dialect: &Dialect,
     sql: &str,
@@ -243,7 +242,7 @@ pub(super) fn parse_root(
     }
 }
 
-/// `common.py::error_dict`. `None` for an error sqlglot would not raise.
+/// The recorded form of an error; `None` for one that is not recorded.
 pub(super) fn error_dict(error: &SqlglotError) -> Option<Value> {
     let message = error.to_string();
     Some(match error {

@@ -303,7 +303,7 @@ fn tsort<'py>(dag: &Bound<'py, PyDict>) -> PyResult<Vec<String>> {
         );
     }
     let sorted = helper::tsort(&mut graph).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    // Python empties the graph it is given
+    // The caller's dict is drained, as the Python API expects
     dag.clear();
     Ok(sorted)
 }
@@ -354,7 +354,7 @@ fn to_int<'py>(value: &Object<'py>, max_digits: usize) -> PyResult<Option<Object
         Ok(text) => text.to_cow()?.into_owned(),
         Err(_) => decimal.call1((value,))?.str()?.to_cow()?.into_owned(),
     };
-    // through `Decimal`, which has no limit on digits, unlike `int(str)`
+    // Via `Decimal`, which has no digit limit, unlike `int(str)`
     let int = |digits: String| py.get_type::<PyInt>().call1((decimal.call1((digits,))?,));
     helper::to_int_digits(&text, max_digits)
         .map(int)
@@ -363,7 +363,7 @@ fn to_int<'py>(value: &Object<'py>, max_digits: usize) -> PyResult<Option<Object
 
 #[pyfunction]
 fn find_new_name(taken: &Object<'_>, base: &str) -> PyResult<String> {
-    // `base not in taken`: what is not a string never matches
+    // Non-string names are skipped: they never clash with `base`
     let names = taken
         .try_iter()?
         .map(|name| name.map(|name| name.extract().ok()));
@@ -393,7 +393,6 @@ fn is_iso_datetime(text: &str) -> bool {
 }
 
 /// The Python wrappers over the functions of `ferrosql.expressions`, one file per owner.
-// py: helper.py::dict_depth
 /// Get the nesting depth of a dictionary.
 ///
 /// Example:
@@ -420,7 +419,6 @@ fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
     }
 }
 
-// py: helper.py::is_iterable
 /// Checks if the value is an iterable, excluding the types `str` and `bytes`.
 ///
 /// Examples:
@@ -441,7 +439,6 @@ fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
 }
 
 /// Python's is a generator; this one reads `values` whole and returns an iterator over them.
-// py: helper.py::flatten
 /// Flattens an iterable that can contain both iterable and non-iterable elements. Objects of
 /// type `str` and `bytes` are not regarded as iterables.
 ///
@@ -475,7 +472,6 @@ fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
     out.try_iter()
 }
 
-// py: helper.py::split_num_words
 /// Perform a split on a value and return N words as a result with `None` used for words that don't exist.
 ///
 /// Args:
@@ -508,27 +504,23 @@ fn split_num_words<'py>(
     PyList::new(py, words)
 }
 
-// py: helper.py::seq_get
 #[pyfunction]
 fn seq_get<'py>(seq: &Object<'py>, index: isize) -> PyResult<Option<Object<'py>>> {
     let items: Vec<_> = seq.try_iter()?.collect::<PyResult<_>>()?;
     Ok(helper::seq_get(&items, index).cloned())
 }
 
-// py: helper.py::csv
 #[pyfunction]
 #[pyo3(signature = (*args, sep=", "))]
 fn csv(args: Vec<String>, sep: &str) -> String {
     helper::csv(&args, sep)
 }
 
-// py: helper.py::camel_to_snake_case
 #[pyfunction]
 fn camel_to_snake_case(name: &str) -> String {
     helper::camel_to_snake_case(name)
 }
 
-// py: schema.py::nested_set
 /// In-place set a value for a nested dictionary
 ///
 /// Example:
@@ -566,8 +558,7 @@ fn nested_set<'py>(
     Ok(d)
 }
 
-// A Python trie is a dict that the caller keeps and changes, so it is not `ferrosql_core::trie`.
-// py: trie.py::new_trie
+// A dict the caller keeps and mutates, so not `ferrosql_core::trie`.
 /// Creates a new trie out of a collection of keywords.
 ///
 /// The trie is represented as a sequence of nested dictionaries keyed by either single
@@ -593,7 +584,7 @@ fn new_trie<'py>(
     let trie = trie.unwrap_or_else(|| PyDict::new(py));
     for key in keywords.try_iter()? {
         let key = key?;
-        // A trie is one level deep per character.
+        // Each character nests one level, so the key length is bounded here.
         Nesting::check(key.len()?)?;
         let mut current = trie.clone();
         for token in key.try_iter()? {
@@ -613,7 +604,6 @@ fn new_trie<'py>(
 }
 
 /// `(TrieResult value, sub trie)`.
-// py: trie.py::in_trie
 #[pyfunction]
 fn _in_trie<'py>(trie: Object<'py>, key: &Object<'py>) -> PyResult<(u8, Object<'py>)> {
     const FAILED: u8 = 1;
@@ -637,7 +627,7 @@ fn _in_trie<'py>(trie: Object<'py>, key: &Object<'py>) -> PyResult<(u8, Object<'
     Ok((found, current))
 }
 
-/// `modules.py` goes first: it defines the `_module` the others add their modules with.
+/// The first wrapper defines `_module`, which the later ones add their modules with.
 const WRAPPERS: [(&str, &str); 5] = [
     ("modules", include_str!("modules.py")),
     ("optimizer", include_str!("optimizer.py")),

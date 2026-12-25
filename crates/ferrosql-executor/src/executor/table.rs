@@ -1,4 +1,4 @@
-//! `sqlglot/executor/table.py`: columns and rows, and the tables a query can read.
+//! Columns and rows, and the tables a query can read.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -12,7 +12,7 @@ use super::env::Value;
 
 pub type Row = Rc<[Value]>;
 
-/// A list of rows with column names. Clones share the rows, as Python's references do.
+/// A list of rows with column names. Clones share the rows.
 #[derive(Debug, Clone)]
 pub struct Table {
     columns: Vec<String>,
@@ -22,7 +22,6 @@ pub struct Table {
 }
 
 impl Table {
-    // py: executor/table.py::Table.__init__
     pub fn new(columns: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             columns: columns.into_iter().map(Into::into).collect(),
@@ -51,7 +50,6 @@ impl Table {
         self.rows.borrow().clone()
     }
 
-    // py: executor/table.py::Table.add_columns
     pub(crate) fn add_columns(&mut self, columns: &[String]) {
         self.columns.extend_from_slice(columns);
         if let Some((_, stop)) = &mut self.column_range {
@@ -59,7 +57,6 @@ impl Table {
         }
     }
 
-    // py: executor/table.py::Table.append
     pub fn append(&mut self, row: Vec<Value>) -> Result<(), SqlglotError> {
         if row.len() != self.columns.len() {
             return Err(SqlglotError::Execute(format!(
@@ -72,12 +69,10 @@ impl Table {
         Ok(())
     }
 
-    // py: executor/table.py::Table.pop
     pub fn pop(&mut self) {
         self.rows.borrow_mut().pop();
     }
 
-    // py: executor/table.py::Table.to_pylist
     pub fn to_pylist(&self) -> Vec<Vec<(String, Value)>> {
         let rows = self.rows.borrow();
         rows.iter()
@@ -91,12 +86,10 @@ impl Table {
             .collect()
     }
 
-    // py: executor/table.py::Table.width
     pub fn width(&self) -> usize {
         self.columns.len()
     }
 
-    // py: executor/table.py::Table.__len__
     pub fn len(&self) -> usize {
         self.rows.borrow().len()
     }
@@ -106,7 +99,6 @@ impl Table {
     }
 
     /// The index a row reader gives `column`: the last of that name in the column range.
-    // py: executor/table.py::RowReader.__init__
     pub(crate) fn position(&self, column: &Value) -> Option<usize> {
         let Value::Str(column) = column else {
             return None;
@@ -118,7 +110,6 @@ impl Table {
     }
 }
 
-// py: executor/table.py::Table.__repr__
 impl fmt::Display for Table {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (start, stop) = self.column_range.unwrap_or((0, self.columns.len()));
@@ -147,14 +138,13 @@ impl fmt::Display for Table {
 #[derive(Debug, Clone)]
 pub enum Data {
     Table(Table),
-    /// A table as a list of rows of `(column, value)`, as Python's list of dicts.
+    /// A table as rows of `(column, value)` pairs.
     Records(Vec<Vec<(String, Value)>>),
     /// A database or a catalog, in the order given.
     Nested(Vec<(String, Data)>),
 }
 
 /// The tables of a query, with their names normalized.
-// py: executor/table.py::Tables
 #[derive(Debug, Clone, Default)]
 pub struct Tables {
     pub(crate) mapping: Vec<(String, Node)>,
@@ -166,7 +156,7 @@ pub(crate) enum Node {
     Nested(Vec<(String, Node)>),
 }
 
-/// `dict_depth`.
+/// The nesting depth of a mapping.
 #[recursive::recursive]
 fn depth(mapping: &[(String, Node)]) -> usize {
     match mapping.first() {
@@ -176,7 +166,6 @@ fn depth(mapping: &[(String, Node)]) -> usize {
 }
 
 impl Tables {
-    // py: executor/table.py::ensure_tables
     pub fn new(data: Vec<(String, Data)>, dialect: &Dialect) -> Result<Self, SqlglotError> {
         let mut names = MappingSchema::empty(dialect.clone())?;
         Ok(Self {
@@ -184,7 +173,7 @@ impl Tables {
         })
     }
 
-    /// The number of parts of a table name: `AbstractMappingSchema.supported_table_args`.
+    /// The number of parts a table name can have, from the mapping's depth.
     pub(crate) fn supported_table_args(&self) -> Result<usize, SqlglotError> {
         if self.mapping.is_empty() {
             return Ok(0);
@@ -220,7 +209,6 @@ impl Tables {
 
     /// The table named `parts`, the table name first. A name with fewer parts than the
     /// tables are nested matches the only table it can.
-    // py: schema.py::AbstractMappingSchema.find
     pub fn find(&self, parts: &[&str]) -> Result<Option<Table>, SqlglotError> {
         let parts = &parts[..parts.len().min(self.supported_table_args()?)];
         let tables = self.flatten();
@@ -255,7 +243,6 @@ impl Tables {
     }
 }
 
-// py: executor/table.py::_ensure_tables
 #[recursive::recursive]
 fn ensure(
     data: Vec<(String, Data)>,

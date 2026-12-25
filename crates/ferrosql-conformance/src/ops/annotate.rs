@@ -54,7 +54,7 @@ fn annotate(case: &Case) -> Result<String, Failure> {
     Ok(super::serde::tree(&ast, root))
 }
 
-/// `ensure_schema(opts["schema"], dialect=opts["dialect"])`.
+/// Builds the schema from the recorded `schema` option.
 pub(super) fn schema(opts: &Value) -> Result<MappingSchema, SqlglotError> {
     let value = &opts["schema"];
     let body = value.get("$schema");

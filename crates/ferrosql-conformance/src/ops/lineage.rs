@@ -79,7 +79,6 @@ fn graph(case: &Case) -> Result<Value, SqlglotError> {
     })
 }
 
-/// `tools/common.py::lineage_graph`.
 fn plain(found: &mut Lineage, root: usize, dialect: &Dialect) -> Result<Value, SqlglotError> {
     let mut order = vec![root];
     let mut at = 0;

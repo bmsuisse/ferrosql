@@ -1,4 +1,4 @@
-//! `iter_statements`: `ferrosql_core::split` over Python types. sqlglot has none.
+//! Statement-by-statement splitting of `ferrosql_core::split` over Python types.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor};

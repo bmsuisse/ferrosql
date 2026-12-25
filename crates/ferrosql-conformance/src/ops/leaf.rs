@@ -214,7 +214,7 @@ fn validate_transpile(case: &Case) -> Produced {
     Ok(json!({"sql": sql, "tree": tree}))
 }
 
-/// `common.token_dict` backwards.
+/// Reads a token from its recorded form.
 fn token(data: &Value) -> Result<Token, Stop> {
     let name = data["token_type"].as_str().ok_or(Stop::Unknown)?;
     let mut kinds = TokenType::VARIANTS.iter();

@@ -1,8 +1,5 @@
-//! Validating a query against a schema before it runs. Not part of sqlglot.
-//!
-//! Over the scopes and name resolution of [`crate::partial_lineage`]. A name is only reported as
-//! wrong when the schema proves it: whatever depends on an unknown or incomplete table or on a
-//! construct which is not followed passes.
+//! Validates a query against a schema before it runs, over the scopes of [`crate::partial_lineage`].
+//! A name is only reported as wrong when the schema proves it.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -142,9 +139,8 @@ impl Diagnostic {
 
 /// Every problem of `sql`, one query or a `CREATE ... AS` / `INSERT` of one, in text order.
 ///
-/// `schema` is asked for the tables of the query by their normalized names. `None` means the table
-/// does not exist; for one which does but whose columns you do not know, return
-/// `TableSchema::default()`. `tables` are names to suggest for an unknown table, and may be empty.
+/// `schema` gets normalized table names; `None` means the table does not exist, and
+/// `TableSchema::default()` means it exists with unknown columns.
 ///
 /// ```
 /// use ferrosql_core::check::{DiagnosticKind, check};
@@ -232,7 +228,6 @@ impl<'s> Report<'s> {
         }
     }
 
-    /// The bytes of the characters `start..end`.
     fn bytes(&mut self, start: usize, end: usize) -> Range<usize> {
         if self.offsets.is_empty() {
             self.offsets = self.sql.char_indices().map(|(at, _)| at).collect();
