@@ -464,30 +464,35 @@ impl Ast {
                 value.each_node_mut(&mut |id| *id = self.copy_later(*id, &mut stack));
             }
             self[copy].meta = meta;
-            let hash = self[node].hash.get();
-            self[copy].hash.set(hash);
-
-            for (key, value) in self[node].args.clone().0 {
+            // The args are built in place: what `set` and `append` per child would leave
+            let mut args = self[node].args.clone();
+            // Those would also drop the hash, unless there is nothing to set or append
+            let mut changed = false;
+            for (key, value) in &mut args.0 {
                 match value {
                     Value::Node(child) => {
-                        let child = self.copy_later(child, &mut stack);
-                        self.set(copy, key, child);
+                        changed = true;
+                        *child = self.copy_later(*child, &mut stack);
+                        self.set_parent(copy, key, value, None);
                     }
                     Value::List(values) => {
-                        self[copy].args.insert(key, Value::List(Vec::new()));
-                        for value in values {
+                        changed |= !values.is_empty();
+                        for value in values.iter_mut() {
                             match value {
                                 Value::Node(child) => {
-                                    let child = self.copy_later(child, &mut stack);
-                                    self.append(copy, key, child);
+                                    *child = self.copy_later(*child, &mut stack);
                                 }
-                                value => self.append(copy, key, value),
+                                value => self.set_parent(copy, key, value, None),
                             }
                         }
+                        self.set_parent(copy, key, value, None);
                     }
-                    value => self[copy].args.insert(key, value),
+                    _ => {}
                 }
             }
+            self[copy].args = args;
+            let hash = self[node].hash.get().filter(|_| !changed);
+            self[copy].hash.set(hash);
         }
         root
     }
