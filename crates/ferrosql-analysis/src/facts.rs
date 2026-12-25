@@ -54,6 +54,22 @@ const ALIAS_TARGETS: &[&str] = &[
     "tsql",
 ];
 
+/// Built-ins of Databricks which sqlglot does not know. No user function takes their place when
+/// they are called without a schema.
+const DATABRICKS_BUILTINS: &[&str] = &["format_number", "get", "make_date", "xxhash64"];
+
+/// Whether `name` is one of `patterns`, ignoring case. A pattern ending in `*` is a prefix.
+pub fn function_matches(patterns: &[impl AsRef<str>], name: &str) -> bool {
+    let name = name.to_lowercase();
+    patterns.iter().any(|pattern| {
+        let pattern = pattern.as_ref().to_lowercase();
+        match pattern.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == pattern,
+        }
+    })
+}
+
 /// A table as the statement names it, normalized by the dialect.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TableRef {
@@ -252,8 +268,38 @@ pub struct QueryFacts {
 pub fn query_facts(
     sql: &str,
     dialect: &Dialect,
-    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<QueryFacts, SqlglotError> {
+    query_facts_with(sql, dialect, schema, |_| false)
+}
+
+/// [`query_facts`] where the caller vouches for functions: `reads_no_tables` is asked about those
+/// sqlglot does not know, by the name as written, with its schema if it has one. Where it says
+/// `true`, the function does not make the statement incomplete. See [`function_matches`].
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::facts::{function_matches, query_facts_with};
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let sql = "SELECT udf_clean(a) FROM t";
+/// let found = query_facts_with(sql, &dialect, |_, _, _| None, |name| {
+///     function_matches(&["udf_*"], name)
+/// })?;
+/// assert!(found.statements[0].is_complete() && found.statements[0].columns[0].complete);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn query_facts_with(
+    sql: &str,
+    dialect: &Dialect,
+    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    mut reads_no_tables: impl FnMut(&str) -> bool,
+) -> Result<QueryFacts, SqlglotError> {
+    let builtins: &[&str] = match dialect.data.name.eq_ignore_ascii_case("databricks") {
+        true => DATABRICKS_BUILTINS,
+        false => &[],
+    };
+    let mut known = |name: &str| function_matches(builtins, name) || reads_no_tables(name);
     if sql.len() > MAX_BYTES {
         return Err(SqlglotError::Other("the SQL text is too large".to_owned()));
     }
@@ -265,7 +311,7 @@ pub fn query_facts(
         for statement in parsed.into_iter().flatten() {
             if !ast.is(statement, Kind::Semicolon) {
                 check_size(&ast, statement)?;
-                let mut found = facts(&mut ast, statement, dialect, &mut schema);
+                let mut found = facts(&mut ast, statement, dialect, &mut schema, &mut known);
                 if executable {
                     found.incomplete.push(Incomplete::ExecutableComment);
                     found.columns.iter_mut().for_each(|c| c.complete = false);
@@ -313,6 +359,7 @@ fn facts(
     statement: NodeId,
     dialect: &Dialect,
     schema: &mut Lookup<'_>,
+    known: &mut dyn FnMut(&str) -> bool,
 ) -> StatementFacts {
     // A `/* sqlglot.meta case_sensitive */` in the SQL must not change the names reported
     let all: Vec<NodeId> = ast.walk(statement, true).collect();
@@ -325,7 +372,7 @@ fn facts(
     let aliased = ALIAS_TARGETS
         .iter()
         .any(|name| dialect.data.name.eq_ignore_ascii_case(name));
-    let mut tables = tables(ast, statement, aliased);
+    let mut tables = tables(ast, statement, aliased, known);
     if kind == StatementKind::Other {
         let name = format!("{:?}", ast[statement].kind);
         tables.flag(Incomplete::Statement(name));
@@ -370,7 +417,11 @@ fn statement_kind(ast: &Ast, statement: NodeId) -> StatementKind {
 }
 
 /// The table a `Table` node names, or why it names none. `None` for a generator of rows.
-fn table_ref(ast: &Ast, table: NodeId) -> Result<Option<TableRef>, Incomplete> {
+fn table_ref(
+    ast: &Ast,
+    table: NodeId,
+    known: &mut dyn FnMut(&str) -> bool,
+) -> Result<Option<TableRef>, Incomplete> {
     let part = |key: &str| match ast.child(table, key) {
         None => Ok(None),
         Some(part) if ast.is(part, Kind::Identifier) => Ok(Some(ast.name(part).to_owned())),
@@ -398,6 +449,7 @@ fn table_ref(ast: &Ast, table: NodeId) -> Result<Option<TableRef>, Incomplete> {
             parts.join(".")
         }
         Kind::GenerateSeries | Kind::Unnest | Kind::Explode | Kind::Posexplode => return Ok(None),
+        _ if vouched(ast, this, known) => return Ok(None),
         _ if ast.is(this, Kind::Func) => {
             return Err(Incomplete::TableFunction(function_name(ast, this)));
         }
@@ -415,6 +467,33 @@ fn function_name(ast: &Ast, function: NodeId) -> String {
         Kind::Anonymous | Kind::AnonymousAggFunc => ast.name(function).to_owned(),
         kind => format!("{kind:?}"),
     }
+}
+
+/// The name of a call, with what qualifies it: `main.tools.f`.
+fn called_as(ast: &Ast, function: NodeId) -> String {
+    let mut parts = Vec::new();
+    let mut at = function;
+    while let Some(dot) = ast[at].parent.filter(|&p| ast.is(p, Kind::Dot))
+        && ast.child(dot, "expression") == Some(at)
+        && let Some(qualifier) = ast.child(dot, "this")
+    {
+        let identifiers = ast.walk(qualifier, true);
+        let identifiers = identifiers.filter(|&n| ast.is(n, Kind::Identifier));
+        parts.extend(identifiers.map(|n| ast.name(n).to_owned()));
+        at = dot;
+    }
+    parts.push(function_name(ast, function));
+    parts.join(".")
+}
+
+/// Whether the caller vouches for a function sqlglot does not know, or one with a schema, which
+/// is a user's too.
+fn vouched(ast: &Ast, function: NodeId, known: &mut dyn FnMut(&str) -> bool) -> bool {
+    let qualified = ast[function].parent.is_some_and(|parent| {
+        ast.is(parent, Kind::Dot) && ast.child(parent, "expression") == Some(function)
+    });
+    let unknown = ast.is_any(function, &[Kind::Anonymous, Kind::AnonymousAggFunc]);
+    (unknown || qualified && ast.is(function, Kind::Func)) && known(&called_as(ast, function))
 }
 
 /// Whether `node`, which is in `body`, is in a step of a recursion rather than in its anchor.
@@ -510,7 +589,12 @@ fn dml_sources(ast: &Ast, dml: NodeId) -> Vec<NodeId> {
     found
 }
 
-fn tables(ast: &Ast, statement: NodeId, alias_targets: bool) -> Tables {
+fn tables(
+    ast: &Ast,
+    statement: NodeId,
+    alias_targets: bool,
+    known: &mut dyn FnMut(&str) -> bool,
+) -> Tables {
     let mut found = Tables::default();
     let all: Vec<NodeId> = ast.walk(statement, true).collect();
 
@@ -627,13 +711,14 @@ fn tables(ast: &Ast, statement: NodeId, alias_targets: bool) -> Tables {
             // An external table: whose files these are is not known
             Kind::LocationProperty => found.flag(Incomplete::Files),
             Kind::Command => found.flag(Incomplete::Command),
-            Kind::Anonymous | Kind::AnonymousAggFunc => {
+            Kind::Anonymous | Kind::AnonymousAggFunc if !vouched(ast, node, known) => {
                 found.flag(Incomplete::Function(function_name(ast, node)));
             }
             // `schema.upper(x)` is a user's function, whatever its name
             Kind::Dot => {
                 if let Some(function) = ast.child(node, "expression")
                     && ast.is(function, Kind::Func)
+                    && !vouched(ast, function, known)
                 {
                     found.flag(Incomplete::Function(function_name(ast, function)));
                 }
@@ -668,6 +753,7 @@ fn tables(ast: &Ast, statement: NodeId, alias_targets: bool) -> Tables {
                 ];
                 if let Some(source) = ast.child(node, "this")
                     && !ast.is_any(source, &sources)
+                    && !vouched(ast, source, known)
                 {
                     found.flag(Incomplete::TableFunction(function_name(ast, source)));
                 }
@@ -688,7 +774,7 @@ fn tables(ast: &Ast, statement: NodeId, alias_targets: bool) -> Tables {
         if above.is_some() {
             continue;
         }
-        let table = match table_ref(ast, node) {
+        let table = match table_ref(ast, node, known) {
             Ok(Some(table)) => table,
             Ok(None) => continue,
             Err(why) => {
@@ -768,6 +854,8 @@ fn columns(
         outputs: HashMap::new(),
         columns: HashMap::new(),
         unknown: HashSet::new(),
+        filtering: HashMap::new(),
+        seen: HashMap::new(),
         opaque: false,
         work: 0,
     };
@@ -957,7 +1045,7 @@ impl Reader<'_, '_, '_> {
             site = analysis.ast[at].parent;
             self.resolved += 1;
         }
-        match analysis.resolve(scope, site, &[], &parts) {
+        match analysis.resolve(scope, column, site, &[], &parts) {
             Resolution::Relations { relations, .. } => {
                 for relation in &relations {
                     self.relation(relation, read);
@@ -1230,7 +1318,7 @@ impl Reader<'_, '_, '_> {
                 let (sources, unresolved) = match scope {
                     Some(scope) if !self.exhausted() => {
                         self.charge(scope);
-                        self.graph.named_sources(scope, &key)
+                        self.graph.named_sources(scope, join, &key)
                     }
                     _ => {
                         let column = key.clone();

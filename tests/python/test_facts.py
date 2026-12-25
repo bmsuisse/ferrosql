@@ -41,3 +41,16 @@ def test_nested_predicates_are_not_all_written():
     [facts] = ferrosql.query_facts(sql, "duckdb")
     written = [p["sql"] for p in facts["predicates"]]
     assert None in written and any(written)
+
+
+@pytest.mark.parametrize("known", [["udf_*"], ["UDF_Clean"], lambda name: name.startswith("udf_")])
+def test_known_functions_read_no_tables(known):
+    [facts] = ferrosql.query_facts("SELECT udf_clean(a) FROM t", "databricks", known_functions=known)
+    assert facts["complete"] and facts["columns"][0]["complete"]
+    [strict] = ferrosql.query_facts("SELECT udf_clean(a) FROM t", "databricks")
+    assert strict["incomplete"] == ["unknown function: udf_clean"]
+
+
+def test_an_error_of_the_predicate_is_raised():
+    with pytest.raises(ZeroDivisionError):
+        ferrosql.query_facts("SELECT f(a) FROM t", known_functions=lambda name: 1 / 0)
