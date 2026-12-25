@@ -1,7 +1,7 @@
 //! `MappingSchema` and the optimizer rules of `ferrosql-core`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -27,7 +27,9 @@ use ferrosql_core::optimizer::normalize::{
 use ferrosql_core::optimizer::normalize_identifiers::normalize_identifiers;
 use ferrosql_core::optimizer::optimize_joins::{is_reorderable, optimize_joins, reorder_joins};
 use ferrosql_core::optimizer::pushdown_predicates::pushdown_predicates;
-use ferrosql_core::optimizer::pushdown_projections::pushdown_projections;
+use ferrosql_core::optimizer::pushdown_projections::{
+    Bits, projection_reachability, prune_projections, pushdown_projections,
+};
 use ferrosql_core::optimizer::qualify;
 use ferrosql_core::optimizer::qualify_columns::{
     self, pushdown_cte_alias_columns, qualify_columns, qualify_outputs, quote_identifiers,
@@ -38,7 +40,7 @@ use ferrosql_core::optimizer::schema::{
     Mapping, MappingSchema, SchemaCache, SchemaHost, column_mapping,
 };
 use ferrosql_core::optimizer::scope::{
-    Dict, ScopeId, ScopeType, Source, traverse_scope, walk_in_scope,
+    Dict, ScopeId, ScopeType, Scopes, Source, traverse_scope, walk_in_scope,
 };
 use ferrosql_core::optimizer::simplify::{Simplifier, flatten, generate, simplify};
 use ferrosql_core::optimizer::unnest_subqueries::unnest_subqueries;
@@ -48,7 +50,7 @@ use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
-use super::{Nesting, Node, handle, wrap};
+use super::{Nesting, Node, handle, link, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
@@ -71,7 +73,7 @@ fn rule<'py>(
     fun: impl FnOnce(&mut Ast, NodeId) -> Result<NodeId, SqlglotError>,
 ) -> PyResult<Bound<'py, Node>> {
     let found = run(expression, fun)?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 fn run(
@@ -85,9 +87,20 @@ fn run(
 }
 
 /// Logs what a rule reported. A schema must be unlocked: log handlers may use it.
-fn finish(py: Python<'_>, found: Result<Handle, SqlglotError>) -> PyResult<Bound<'_, Node>> {
+fn finish<'py>(
+    expression: &Object<'py>,
+    found: Result<Handle, SqlglotError>,
+) -> PyResult<Bound<'py, Node>> {
+    let py = expression.py();
     emit_logs(py)?;
-    wrap(py, &found.map_err(|error| to_py(py, &error))?)
+    handed_back(expression, &found.map_err(|error| to_py(py, &error))?)
+}
+
+/// The object of a rule's result, which may now hold the tree it was given.
+fn handed_back<'py>(expression: &Object<'py>, found: &Handle) -> PyResult<Bound<'py, Node>> {
+    let found = wrap(expression.py(), found)?;
+    link(node(expression)?)?;
+    Ok(found)
 }
 
 /// One value of a schema dict; data type nodes are copied into `types`.
@@ -152,7 +165,11 @@ type Call<'a, 'py> = (Option<&'a Object<'py>>, Option<bool>);
 
 /// No Python code may run while the schema is locked: it could use the schema again.
 #[pyclass(name = "_MappingSchema", subclass)]
-pub struct PySchema(Mutex<MappingSchema>);
+pub struct PySchema(
+    Mutex<MappingSchema>,
+    /// `visible` as it was given, which the property gives back.
+    Option<Py<PyAny>>,
+);
 
 impl PySchema {
     pub(crate) fn lock(&self, py: Python<'_>) -> MutexGuard<'_, MappingSchema> {
@@ -237,6 +254,7 @@ impl PySchema {
         normalize: bool,
         udf_mapping: Option<&Object<'_>>,
     ) -> PyResult<Self> {
+        let visible_given = visible.filter(|value| !value.is_none());
         let dialect = resolve(dialect)?;
         let mut types = Ast::new();
         let mut read = |value: Option<&Object<'_>>| match value.filter(|value| !value.is_none()) {
@@ -251,7 +269,8 @@ impl PySchema {
             )
         })?;
         found.visible = visible;
-        Ok(Self(Mutex::new(found)))
+        let given = visible_given.map(|value| value.clone().unbind());
+        Ok(Self(Mutex::new(found), given))
     }
 
     fn _cache_len(&self, py: Python<'_>, name: &str) -> usize {
@@ -431,6 +450,9 @@ impl PySchema {
 
     #[getter]
     fn visible<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
+        if let Some(given) = &self.1 {
+            return Ok(given.bind(py).clone());
+        }
         let schema = self.lock(py);
         mapping_object(py, &schema.visible, &schema.types)
     }
@@ -466,17 +488,12 @@ fn cache(name: &str) -> SchemaCache {
 }
 
 /// Calls the methods of a Python schema. Its first exception is kept for the caller.
+#[derive(Debug)]
 struct PyHost {
     schema: Py<PyAny>,
     /// Whether it is no `MappingSchema`, so that column types are its own too.
     custom: bool,
     error: Arc<Mutex<Option<PyErr>>>,
-}
-
-impl std::fmt::Debug for PyHost {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PyHost")
-    }
 }
 
 impl PyHost {
@@ -783,6 +800,18 @@ fn _journaled<'py>(
     expression: &Object<'py>,
     journal: &Bound<'py, PyList>,
 ) -> PyResult<Bound<'py, Node>> {
+    journaled(expression, Some(journal), |ast, id, entries| match name {
+        "eliminate_ctes" => eliminate_ctes(ast, id, entries),
+        _ => pushdown_projections(ast, id, entries),
+    })
+}
+
+/// Runs a rule which can record what it changes, and appends that to a Python journal.
+fn journaled<'py>(
+    expression: &Object<'py>,
+    journal: Option<&Bound<'py, PyList>>,
+    fun: impl FnOnce(&mut Ast, NodeId, Option<&mut Journal>) -> Result<NodeId, SqlglotError>,
+) -> PyResult<Bound<'py, Node>> {
     enum Before {
         Node(Handle),
         List(Vec<Handle>),
@@ -791,10 +820,7 @@ fn _journaled<'py>(
     let py = expression.py();
     let (found, entries) = handle(node(expression)?)?.with(&[], |tree, id, _| {
         let mut entries = Journal::new();
-        let found = match name {
-            "eliminate_ctes" => eliminate_ctes(tree.ast, id, Some(&mut entries)),
-            _ => pushdown_projections(tree.ast, id, Some(&mut entries)),
-        };
+        let found = fun(tree.ast, id, journal.is_some().then_some(&mut entries));
         let entries: Vec<_> = entries
             .into_iter()
             .map(|(node, key, value)| {
@@ -818,12 +844,13 @@ fn _journaled<'py>(
                 let items: PyResult<Vec<_>> = items.iter().map(|item| wrap(py, item)).collect();
                 PyList::new(py, items?)?.into_any()
             }
-            Before::Other(Some(text)) => PyString::new(py, &text).into_any(),
-            Before::Other(None) => py.None().into_bound(py),
+            Before::Other(text) => text.into_pyobject(py)?.into_any(),
         };
-        journal.append((wrap(py, &node)?, key, before))?;
+        if let Some(journal) = journal {
+            journal.append((wrap(py, &node)?, key, before))?;
+        }
     }
-    wrap(py, &found.map_err(|error| to_py(py, &error))?)
+    handed_back(expression, &found.map_err(|error| to_py(py, &error))?)
 }
 
 /// `SUPPORTS_FORWARD_ALIAS_REFS` and `PREFER_PROJECTION_ALIASES_IN_DOT_PATHS` of a dialect.
@@ -858,7 +885,7 @@ fn _annotate_types<'py>(
             annotate_types(ast, id, schema, overwrite_types)
         })
     })?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 #[pyfunction]
@@ -955,11 +982,12 @@ struct Found {
     expression: Handle,
     scope_type: &'static str,
     parent: Option<usize>,
-    can_be_correlated: bool,
+    can_be_correlated: Option<bool>,
+    scans_all_subscope_columns: bool,
     outer_columns: Vec<String>,
     sources: [(&'static str, Vec<(String, From)>); 3],
     children: [(&'static str, Vec<usize>); 6],
-    nodes: [(&'static str, Vec<Handle>); 7],
+    nodes: [(&'static str, Vec<Handle>); 9],
     semi_or_anti_join_tables: Vec<String>,
 }
 
@@ -986,6 +1014,32 @@ fn positions(order: &[ScopeId]) -> HashMap<ScopeId, usize> {
     order.iter().enumerate().map(|(at, id)| (*id, at)).collect()
 }
 
+/// `order` and then the scopes it names without listing them: the parents of a DML or DDL
+/// statement's queries and the first branch of a recursive CTE. `positions` of it names every scope.
+fn with_unlisted(scopes: &Scopes, order: &[ScopeId]) -> Vec<ScopeId> {
+    let mut all = order.to_vec();
+    let mut known: HashSet<ScopeId> = all.iter().copied().collect();
+    let mut at = 0;
+    while at < all.len() {
+        let scope = &scopes[all[at]];
+        let sources = [&scope.sources, &scope.lateral_sources, &scope.cte_sources];
+        let named = sources
+            .into_iter()
+            .flat_map(|sources| &sources.0)
+            .filter_map(|(_, source)| match source {
+                Source::Scope(scope) => Some(*scope),
+                Source::Table(_) => None,
+            });
+        for found in scope.parent.into_iter().chain(named) {
+            if known.insert(found) {
+                all.push(found);
+            }
+        }
+        at += 1;
+    }
+    all
+}
+
 fn handles(tree: &mut Session<'_>, nodes: Vec<NodeId>) -> Vec<Handle> {
     nodes.into_iter().map(|node| tree.handle(node)).collect()
 }
@@ -997,16 +1051,21 @@ fn source_of(tree: &mut Session<'_>, positions: &HashMap<ScopeId, usize>, source
     }
 }
 
-fn snapshot(tree: &mut Session<'_>, expression: NodeId) -> Result<Vec<Found>, SqlglotError> {
+/// The scopes of `_traverse_scope`, and how many of them sqlglot lists.
+fn snapshot(
+    tree: &mut Session<'_>,
+    expression: NodeId,
+) -> Result<(Vec<Found>, usize), SqlglotError> {
     let (mut scopes, order) = traverse_scope(tree.ast, expression)?;
-    let positions = positions(&order);
+    let all = with_unlisted(&scopes, &order);
+    let positions = positions(&all);
     let at = |ids: &[ScopeId]| -> Vec<usize> {
         ids.iter()
             .filter_map(|id| positions.get(id).copied())
             .collect()
     };
-    let mut found = Vec::with_capacity(order.len());
-    for &id in &order {
+    let mut found = Vec::with_capacity(all.len());
+    for &id in &all {
         let collected = scopes.collected(tree.ast, id);
         let nodes = [
             ("tables", collected.tables.clone()),
@@ -1016,7 +1075,10 @@ fn snapshot(tree: &mut Session<'_>, expression: NodeId) -> Result<Vec<Found>, Sq
             ("subqueries", collected.subqueries.clone()),
             ("stars", collected.stars.clone()),
             ("join_hints", collected.join_hints.clone()),
+            ("table_columns", collected.table_columns.clone()),
+            ("comprehensions", collected.comprehensions.clone()),
         ];
+        let scans_all_subscope_columns = collected.scans_all_subscope_columns;
         let semi = collected.semi_anti_join_tables.iter().cloned().collect();
         let scope = &scopes[id];
         let mut named = |sources: &Dict<Source>| -> Vec<(String, From)> {
@@ -1034,7 +1096,9 @@ fn snapshot(tree: &mut Session<'_>, expression: NodeId) -> Result<Vec<Found>, Sq
             expression: tree.handle(scope.expression),
             scope_type: scope_type_name(scope.scope_type),
             parent: scope.parent.and_then(|id| positions.get(&id).copied()),
-            can_be_correlated: scope.can_be_correlated,
+            // Python leaves it None on the scopes it does not branch from another
+            can_be_correlated: scope.parent.map(|_| scope.can_be_correlated),
+            scans_all_subscope_columns,
             outer_columns: scope.outer_columns.clone(),
             children: [
                 ("subquery_scopes", at(&scope.subquery_scopes)),
@@ -1048,7 +1112,7 @@ fn snapshot(tree: &mut Session<'_>, expression: NodeId) -> Result<Vec<Found>, Sq
             semi_or_anti_join_tables: semi,
         });
     }
-    Ok(found)
+    Ok((found, order.len()))
 }
 
 fn members(
@@ -1057,8 +1121,9 @@ fn members(
     at: usize,
 ) -> Result<Option<Members>, SqlglotError> {
     let (mut scopes, order) = traverse_scope(tree.ast, expression)?;
-    let positions = positions(&order);
-    let Some(&id) = order.get(at) else {
+    let all = with_unlisted(&scopes, &order);
+    let positions = positions(&all);
+    let Some(&id) = all.get(at) else {
         return Ok(None);
     };
     let nodes = [
@@ -1098,15 +1163,15 @@ fn set_nodes(dict: &Bound<'_, PyDict>, name: &str, nodes: &[Handle]) -> PyResult
     dict.set_item(name, nodes?)
 }
 
-/// The attributes of each scope of `expression`, root last. A scope is named by its position;
-/// a source which is a number is a scope.
+/// The attributes of each scope of `expression`, root last, then of the unlisted ones, and
+/// the number of listed ones. A scope is named by its position; a source which is a number is a scope.
 #[pyfunction]
-fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<(Vec<Bound<'py, PyDict>>, usize)> {
     let py = expression.py();
     let found = handle(node(expression)?)?.with(&[], |tree, id, _| snapshot(tree, id));
     emit_logs(py)?;
-    let found = found.map_err(|error| to_py(py, &error))?;
-    found
+    let (found, listed) = found.map_err(|error| to_py(py, &error))?;
+    let scopes = found
         .into_iter()
         .map(|scope| {
             let dict = PyDict::new(py);
@@ -1115,6 +1180,10 @@ fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, PyD
             dict.set_item("parent", scope.parent)?;
             dict.set_item("can_be_correlated", scope.can_be_correlated)?;
             dict.set_item("outer_columns", scope.outer_columns)?;
+            dict.set_item(
+                "scans_all_subscope_columns",
+                scope.scans_all_subscope_columns,
+            )?;
             for (name, sources) in scope.sources {
                 let entries = PyDict::new(py);
                 for (key, source) in sources {
@@ -1132,31 +1201,52 @@ fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, PyD
             dict.set_item("semi_or_anti_join_tables", semi)?;
             Ok(dict)
         })
-        .collect()
+        .collect::<PyResult<_>>()?;
+    Ok((scopes, listed))
 }
 
 /// The lazy attributes of the scope at position `at` of `_traverse_scope(expression)`.
-/// `Scope.ref_count` of the scope at `at`, as (position of a source scope, count). Table sources
-/// are left out: Python keys them by `id`, and each wrapper of a node is a new object.
+/// `Scope.ref_count` of the scope at `at`, as (source, count). Python keys it by `id`: a node has
+/// one Python object while any is alive, and the scopes of the caller keep theirs.
 #[pyfunction]
-fn _ref_count(expression: &Object<'_>, at: usize) -> PyResult<Vec<(usize, usize)>> {
+fn _ref_count<'py>(
+    expression: &Object<'py>,
+    at: usize,
+) -> PyResult<Vec<(Bound<'py, PyAny>, usize)>> {
     let py = expression.py();
     let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
         let (mut scopes, order) = traverse_scope(tree.ast, id)?;
-        let positions = positions(&order);
-        let Some(&scope) = order.get(at) else {
+        let all = with_unlisted(&scopes, &order);
+        let positions = positions(&all);
+        let Some(&scope) = all.get(at) else {
             return Ok(Vec::new());
         };
         let counts = scopes.ref_count(tree.ast, scope)?.into_iter();
         Ok::<_, SqlglotError>(
             counts
-                .filter_map(|(source, count)| match source {
-                    Source::Scope(child) => positions.get(&child).map(|&at| (at, count)),
-                    Source::Table(_) => None,
-                })
+                .map(|(source, count)| (source_of(tree, &positions, source), count))
                 .collect(),
         )
     });
+    found
+        .map_err(|error| to_py(py, &error))?
+        .into_iter()
+        .map(|(source, count)| Ok((source.object(py)?, count)))
+        .collect()
+}
+
+#[pyfunction]
+fn _is_null_extended(expression: &Object<'_>, at: usize, source_name: &str) -> PyResult<bool> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let (mut scopes, order) = traverse_scope(tree.ast, id)?;
+        let all = with_unlisted(&scopes, &order);
+        let scope = all.get(at);
+        Ok::<_, SqlglotError>(
+            scope.is_some_and(|&scope| scopes.is_null_extended(tree.ast, scope, source_name)),
+        )
+    });
+    emit_logs(py)?;
     found.map_err(|error| to_py(py, &error))
 }
 
@@ -1209,7 +1299,7 @@ fn with_on_qualify<'py>(
             callback.call1((wrap(py, &table)?,))?;
         }
     }
-    wrap(py, &new.map_err(|error| to_py(py, &error))?)
+    handed_back(expression, &new.map_err(|error| to_py(py, &error))?)
 }
 
 fn columns_options(
@@ -1333,7 +1423,7 @@ fn _qualify_columns<'py>(
             qualify_columns(ast, id, schema, options)
         })
     })?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 #[pyfunction]
@@ -1383,7 +1473,7 @@ fn _isolate_table_selects<'py>(
     let found = with_schema(schema, false, |schema| {
         run(expression, |ast, id| isolate_table_selects(ast, id, schema))
     })?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 #[pyfunction]
@@ -1432,6 +1522,75 @@ fn _tree_rule<'py>(name: &str, expression: &Object<'py>) -> PyResult<Bound<'py, 
         _ => return Err(PyValueError::new_err(format!("unknown rule: {name}"))),
     };
     rule(expression, fun)
+}
+
+/// Per scope of `_traverse_scope`: the words of `live` and of `selections`, `is_agg`, the GROUP BY
+/// ordinals and the names of a set operation.
+type Reached<'py> = (
+    Vec<u64>,
+    Vec<Vec<u64>>,
+    Option<bool>,
+    Option<Vec<(Bound<'py, Node>, Bound<'py, Node>)>>,
+    Option<Vec<String>>,
+);
+
+#[pyfunction]
+fn _projection_reachability<'py>(
+    expression: &Object<'py>,
+    whole_query: bool,
+) -> PyResult<Vec<Reached<'py>>> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let found = projection_reachability(tree.ast, id, whole_query)?;
+        let words = |bits: &Bits| bits.words().to_vec();
+        let scopes = found.order.iter().map(|scope| {
+            let ordinals = found.group_by_ordinals.get(scope).map(|refs| {
+                let refs = refs.iter();
+                refs.map(|&(literal, select)| (tree.handle(literal), tree.handle(select)))
+                    .collect::<Vec<_>>()
+            });
+            (
+                words(&found.live[scope]),
+                found.selections[scope].iter().map(words).collect(),
+                found.is_agg.get(scope).copied(),
+                ordinals,
+                found.set_names.get(scope).cloned(),
+            )
+        });
+        Ok::<_, SqlglotError>(scopes.collect::<Vec<_>>())
+    });
+    emit_logs(py)?;
+    found
+        .map_err(|error| to_py(py, &error))?
+        .into_iter()
+        .map(|(live, selections, is_agg, ordinals, names)| {
+            let ordinals = ordinals.map(|refs| {
+                let refs = refs.iter();
+                refs.map(|(literal, select)| Ok((wrap(py, literal)?, wrap(py, select)?)))
+                    .collect::<PyResult<_>>()
+            });
+            Ok((live, selections, is_agg, ordinals.transpose()?, names))
+        })
+        .collect()
+}
+
+/// `prune_projections`, on a fresh analysis of the tree.
+// ponytail: sqlglot prunes from the analysis it is given; they differ only if the tree was edited
+// since and not reverted. Holding the Rust analysis would need its node ids pinned.
+#[pyfunction]
+fn _prune_projections(
+    expression: &Object<'_>,
+    whole_query: bool,
+    root: usize,
+    remove_ctes: bool,
+    journal: Option<&Bound<'_, PyList>>,
+) -> PyResult<()> {
+    journaled(expression, journal, |ast, id, entries| {
+        let reachability = projection_reachability(ast, id, whole_query)?;
+        prune_projections(ast, &reachability, root, remove_ctes, entries)?;
+        Ok(id)
+    })?;
+    Ok(())
 }
 
 #[pyfunction]
@@ -1526,7 +1685,10 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         _canonicalize,
         _traverse_scope,
         _scope_members,
-        _ref_count
+        _ref_count,
+        _is_null_extended,
+        _projection_reachability,
+        _prune_projections
     );
     add!(_merge_subqueries, _pushdown_predicates, _tree_rule);
     module.add_class::<PyAnnotator>()?;

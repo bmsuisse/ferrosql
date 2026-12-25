@@ -58,7 +58,7 @@ fn dicts(tokens: &[Token]) -> Value {
         .map(|token| {
             json!({
                 "token_type": format!("{:?}", token.token_type),
-                "text": token.text,
+                "text": token.text.as_str(),
                 "line": token.line,
                 "col": token.col,
                 "start": token.start,

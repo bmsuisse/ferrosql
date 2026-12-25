@@ -150,9 +150,9 @@ fn install(g: &mut Generator, id: NodeId) -> Sql {
     let force = if g.flag(id, "force") { "FORCE " } else { "" };
     let this = g.sql_key(id, "this")?;
     // Python formats the `from_` node itself
-    let from = match g.ast.child(id, "from_") {
-        Some(from) => format!(" FROM {}", g.sql(from)?),
-        None => String::new(),
+    let from = match g.str_of(id, "from_")? {
+        text if text.is_empty() => text,
+        text => format!(" FROM {text}"),
     };
     Ok(format!("{force}INSTALL {this}{from}"))
 }
@@ -233,7 +233,7 @@ fn regexp_like(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator._regexp_extract_sql
 fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
+    let mut this = required(&mut g.ast, id, "this")?;
     let mut group = g.ast.child(id, "group");
     let mut params = g.ast.child(id, "parameters");
     let position = g.ast.child(id, "position");
@@ -389,7 +389,7 @@ fn bytelength(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.bitwisenot_sql
 fn bitwise_not(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     if is_binary(&g.ast, this) {
         let binary = g.ast.data_type(crate::ast::DType::BINARY);
         g.ast[id].dtype = Some(binary);
@@ -406,7 +406,7 @@ fn bitwise_not(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.lower_sql
 // py: generators/duckdb.py::DuckDBGenerator.upper_sql
 fn case_change(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let text = cast_to_varchar(&mut g.ast, this)?;
     let sql = g.func(name, &[text.into()])?;
     gen_with_cast_to_blob(g, id, sql)
@@ -464,7 +464,7 @@ fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(unnest) = g.ast.child(id, "unnest") else {
         return g.in_sql(id);
     };
-    let value = required(&g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "this")?;
     let items = helpers::nodes(&g.ast, unnest, "expressions");
     let Some(&array) = items.first() else {
         return Err(crate::errors::SqlglotError::Value(
@@ -565,7 +565,7 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
         // A DOUBLE result: cast around FILTER and OVER, with the copied aggregate's type
         // cleared so that the cast is not applied again
         let cast = helpers::cast(&mut g.ast, id, DType::DOUBLE)?;
-        let inner = required(&g.ast, cast, "this")?;
+        let inner = required(&mut g.ast, cast, "this")?;
         g.ast.pop_comments(inner);
         if let Some(agg) = unwrap_aggregate(g, inner) {
             g.ast[agg].dtype = None;
@@ -584,7 +584,7 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
     let Some(agg) = unwrap_aggregate(g, copy) else {
         return Ok(None);
     };
-    let value = required(&g.ast, agg, "this")?;
+    let value = required(&mut g.ast, agg, "this")?;
     let (holder, key, item) = match g.ast.is(value, Kind::Distinct) {
         true => {
             let items = helpers::nodes(&g.ast, value, "expressions");
@@ -654,7 +654,7 @@ fn corr(g: &mut Generator, id: NodeId) -> Sql {
     // `when` copies its arguments before `id` can be attached elsewhere
     let default = g.ast.copy(id);
     let nothing = super::build::null(&mut g.ast);
-    let node = super::build::case(&mut g.ast, None, &[(check, nothing)], Some(default));
+    let node = super::build::case(&mut g.ast, None, &[(check, nothing)], Some(default))?;
     g.sql(node)
 }
 
@@ -691,8 +691,8 @@ fn at_time_zone(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.extract_sql
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
-    let value = required(&g.ast, id, "expression")?;
+    let this = required(&mut g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "expression")?;
     if g.ast
         .is_type(value, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ])
     {
@@ -712,9 +712,16 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
         let mut input = value;
         if part == "NANOSECOND" {
             if g.ast.is_type(value, &[DType::TIME, DType::TIMETZ]) {
-                return Err(not_ported(
-                    "generators/duckdb.py::extract_sql NANOSECOND of a TIME",
-                ));
+                g.unsupported("Parameter NANOSECOND is not supported with TIME type in DuckDB")?;
+                let unit = g.ast.var(crate::expressions::Name::Str("MICROSECOND"))?;
+                let value = g.ast.copy(value);
+                let args = [("this", unit.into()), ("expression", value.into())];
+                let extract = g.ast.create(Kind::Extract, args);
+                let thousand = g.ast.number("1000");
+                let args = [("this", extract.into()), ("expression", thousand.into())];
+                let product = g.ast.create(Kind::Mul, args);
+                let node = cast(&mut g.ast, product, to)?;
+                return g.sql(node);
             }
             input = cast(&mut g.ast, value, DType::TIMESTAMPNS)?;
         }
@@ -753,7 +760,7 @@ fn substring(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "zero_start") {
         return g.function_fallback_sql(id);
     }
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let mut start = g.ast.child(id, "start");
     let mut length = g.ast.child(id, "length");
     if let Some(value) = start {
@@ -779,7 +786,7 @@ const COLLATION_UNSUPPORTED: [&str; 12] = [
 
 // py: generators/duckdb.py::DuckDBGenerator.collate_sql
 fn collate(g: &mut Generator, id: NodeId) -> Sql {
-    let expression = required(&g.ast, id, "expression")?;
+    let expression = required(&mut g.ast, id, "expression")?;
     if !g.ast.is_string(expression) {
         return g.collate_sql(id);
     }
@@ -806,7 +813,7 @@ fn collate(g: &mut Generator, id: NodeId) -> Sql {
     }
     let name = parts.join(".");
     let var = g.ast.var(crate::expressions::Name::Str(&name))?;
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let node = g
         .ast
         .create(Kind::Collate, [("this", this.into()), ("expression", var.into())]);
@@ -832,7 +839,7 @@ fn chr(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.length_sql
 fn length(g: &mut Generator, id: NodeId) -> Sql {
-    let value = required(&g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "this")?;
     let terminated = g.flag(id, "null_terminated");
     let text_arg = |g: &mut Generator, value: NodeId| {
         if !terminated {
@@ -868,7 +875,7 @@ fn length(g: &mut Generator, id: NodeId) -> Sql {
     let bytes = super::build::node1(&mut g.ast, Kind::ByteLength, blob);
     let text = text_arg(g, varchar);
     let characters = super::build::node1(&mut g.ast, Kind::Length, text);
-    let node = super::build::case(&mut g.ast, Some(kind), &[(name, bytes)], Some(characters));
+    let node = super::build::case(&mut g.ast, Some(kind), &[(name, bytes)], Some(characters))?;
     g.sql(node)
 }
 

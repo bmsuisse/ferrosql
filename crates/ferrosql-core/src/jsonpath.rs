@@ -7,6 +7,7 @@ use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialect_tokenizers::{
     json_path_single_dot_is_wildcard, jsonpath_tokenizer_config, jsonpath_var_tokens,
 };
+use crate::dialects::DIALECTS;
 use crate::errors::{ParseError, TokenError};
 use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType};
@@ -211,15 +212,17 @@ fn slice(text: &str, start: usize, end: usize) -> String {
 /// Takes in a JSON path string and parses it into a `JSONPath` expression.
 // py: jsonpath.py::parse
 pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> {
-    let config = jsonpath_tokenizer_config(dialect)
-        .ok_or_else(|| JsonPathError::UnknownDialect(dialect.to_owned()))?;
+    // Building the settings costs far more than tokenizing a path, so only the cache does it
+    if !DIALECTS.iter().any(|data| data.name == dialect) {
+        return Err(JsonPathError::UnknownDialect(dialect.to_owned()));
+    }
     let mut p = Parser {
         ast: Ast::new(),
         path,
         tokens: cached(
             &format!("jsonpath:{dialect}"),
-            || config,
-            |core| core.tokenize(path),
+            || jsonpath_tokenizer_config(dialect).unwrap_or_default(),
+            |core| core.tokenize_once(path),
         )
         .map_err(JsonPathError::Token)?,
         var_tokens: jsonpath_var_tokens(dialect),
@@ -274,4 +277,23 @@ pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> 
     let args = [("expressions", Value::List(expressions))];
     let root = p.ast.create(Kind::JSONPath, args);
     Ok((p.ast, root))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dialect_tokenizers::jsonpath_tokenizer_config;
+    use crate::dialects::DIALECTS;
+
+    // `parse` rejects a dialect by name, so that it need not build its settings to find out
+    #[test]
+    fn every_dialect_has_jsonpath_settings() {
+        for data in &DIALECTS {
+            assert!(
+                jsonpath_tokenizer_config(data.name).is_some(),
+                "{}",
+                data.name
+            );
+        }
+        assert!(jsonpath_tokenizer_config("athena_trino").is_none());
+    }
 }

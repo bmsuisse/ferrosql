@@ -231,6 +231,12 @@ impl From<String> for Value {
     }
 }
 
+impl From<crate::tokens::Text> for Value {
+    fn from(value: crate::tokens::Text) -> Self {
+        Value::Str(value.into())
+    }
+}
+
 impl From<DType> for Value {
     fn from(value: DType) -> Self {
         Value::DType(value)
@@ -293,6 +299,18 @@ impl<K: Borrow<str>> Dict<K> {
         match self.get_mut(key.borrow()) {
             Some(slot) => *slot = value,
             None => self.0.push((key, value)),
+        }
+    }
+
+    /// `dict.update(entries)` with distinct keys, without a search while the dict is empty.
+    fn extend(&mut self, entries: impl ExactSizeIterator<Item = (K, Value)>) {
+        if self.0.is_empty() {
+            self.0.reserve_exact(entries.len());
+            self.0.extend(entries);
+        } else {
+            for (key, value) in entries {
+                self.insert(key, value);
+            }
         }
     }
 

@@ -35,19 +35,14 @@ impl From<Option<NodeId>> for Ty {
     }
 }
 
-pub const TEXT_TYPES: &[DType] = &[
-    DType::CHAR,
-    DType::NCHAR,
-    DType::NVARCHAR,
-    DType::TEXT,
-    DType::VARCHAR,
-    DType::NAME,
-];
+pub use crate::dialects::helpers::TEXT_TYPES;
 pub const BINARY_TYPES: &[DType] = &[
     DType::BINARY,
-    DType::BLOB,
-    DType::LONGBLOB,
     DType::VARBINARY,
+    DType::TINYBLOB,
+    DType::BLOB,
+    DType::MEDIUMBLOB,
+    DType::LONGBLOB,
 ];
 pub const SIGNED_INTEGER_TYPES: &[DType] = &[
     DType::BIGINT,
@@ -358,9 +353,8 @@ impl<'a> TypeAnnotator<'a> {
                 return self.annotate_scope(scope);
             }
         }
-        Err(SqlglotError::Optimize(
-            "annotate_scope: not the expression of a scope".to_owned(),
-        ))
+        // A `Scope` built by hand over an expression `traverse_scope` yields nothing for
+        self.annotate_expression(expression, None)
     }
 
     /// Exchanges the annotator's memory and `scopes`, whose ids the memory and the calls name.
@@ -1705,6 +1699,8 @@ impl<'a> TypeAnnotator<'a> {
             }
             let offset = match self.ast.index_offset(expression) {
                 Value::Int(offset) => i128::from(offset),
+                // `True` is 1 in Python
+                Value::Bool(offset) => i128::from(offset),
                 _ => 0,
             };
             let index = Self::int_of(self.ast.name(at), negated).saturating_sub(offset);
@@ -1905,14 +1901,13 @@ impl<'a> TypeAnnotator<'a> {
         let map_type = self.ast.data_type(DType::MAP);
         let arg = self.this(expression)?;
         if let Some(t) = self.ty(arg).filter(|_| self.is_type(arg, &[DType::STRUCT])) {
-            for column in self.expressions(t) {
-                if let Some(kind) = self.ast.child(column, "kind") {
-                    let key = self.ast.data_type(DType::VARCHAR);
-                    self.ast
-                        .set(map_type, "expressions", Value::from(vec![key, kind]));
-                    self.ast.set(map_type, "nested", true);
-                    break;
-                }
+            // The first field, typed or not: Python's `kind != DType.UNKNOWN` always holds
+            if let Some(column) = self.expressions(t).first().copied() {
+                let key = self.ast.data_type(DType::VARCHAR);
+                let kind = self.ast.child(column, "kind");
+                let types = vec![key.into(), kind.map_or(Value::None, Value::Node)];
+                self.ast.set(map_type, "expressions", Value::List(types));
+                self.ast.set(map_type, "nested", true);
             }
         }
         self.set_type(expression, Ty::N(map_type))

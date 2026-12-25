@@ -193,7 +193,6 @@ class Expr(Node):
         args: a mapping used for retrieving the arguments of an expression, given their arg keys.
     """
 
-    __slots__ = ()
     key = "expression"
     arg_types = {"this": True}
     required_args = {"this"}
@@ -535,6 +534,7 @@ def _finish():
     for name in _UNPORTED_FUNCTIONS:
         if name not in globals():
             globals()[name] = _unported(name)
+    classes["IntervalOp"].interval = lambda self: _interval(self)
     classes["DML"].returning.__doc__ = """Set the RETURNING expression. Not supported by all dialects.
 
 Example:

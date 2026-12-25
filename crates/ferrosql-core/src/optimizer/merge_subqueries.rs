@@ -249,11 +249,10 @@ fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 
 // py: optimizer/merge_subqueries.py::_is_numeric_literal
 fn is_numeric_literal(ast: &Ast, mut expression: NodeId) -> bool {
-    while ast.is_any(expression, &[Kind::Paren, Kind::Neg]) {
-        match ast.child(expression, "this") {
-            Some(this) => expression = this,
-            None => return false,
-        }
+    while ast.is_any(expression, &[Kind::Paren, Kind::Neg])
+        && let Some(this) = ast.child(expression, "this")
+    {
+        expression = this;
     }
     ast.is_number(expression)
 }
@@ -947,14 +946,16 @@ fn merge_joins(
     let select = scopes[outer].expression;
     let mut outer_joins = nodes(ast, select, "joins");
     // Maintain the join order
-    let position = match ast.is(from_or_join, Kind::From) {
-        true => 0,
-        false => outer_joins
-            .iter()
-            .position(|&join| ast.eq(join, from_or_join))
-            .map(|at| at + 1)
-            .ok_or_else(|| SqlglotError::Value("join is not in list".to_owned()))?,
+    let is_from = ast.is(from_or_join, Kind::From);
+    let after = outer_joins
+        .iter()
+        .position(|&join| ast.eq(join, from_or_join));
+    let position = if is_from {
+        Some(0)
+    } else {
+        after.map(|at| at + 1)
     };
+    let position = position.ok_or_else(|| SqlglotError::Value("join is not in list".to_owned()))?;
     outer_joins.splice(position..position, joins);
     ast.set(select, "joins", outer_joins);
     Ok(())
@@ -1138,15 +1139,10 @@ fn merge_hints(ast: &mut Ast, select: NodeId, inner: NodeId) {
 /// Removes the CTE of `query` from the tree.
 // py: optimizer/merge_subqueries.py::_pop_cte
 fn pop_cte(ast: &mut Ast, query: NodeId) {
-    let Some(cte) = ast[query].parent else {
-        return;
-    };
-    let Some(with) = ast[cte].parent else {
-        return;
-    };
-    if ast.expressions(with).len() == 1 {
-        ast.pop(with);
-    } else {
-        ast.pop(cte);
+    if let Some(cte) = ast[query].parent
+        && let Some(with) = ast[cte].parent
+    {
+        let alone = ast.expressions(with).len() == 1;
+        ast.pop(if alone { with } else { cte });
     }
 }

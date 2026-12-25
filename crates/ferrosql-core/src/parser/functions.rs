@@ -8,9 +8,8 @@ use super::query::TableArgs;
 use super::{Parser, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
-use crate::not_ported;
 use crate::overrides::Overrides;
-use crate::parsers::{FunctionFn, Key, Table};
+use crate::parsers::{FunctionFn, Key, Table, ported};
 use crate::tokens::TokenType;
 
 hooks! { functions;
@@ -260,22 +259,14 @@ impl Parser {
         Ok(match entry {
             None | Some(Entry::Null) => None,
             Some(Entry::FromArgList(kind)) => Some(Builder::FromArgList(kind)),
-            Some(Entry::Ported(class)) => {
-                let Some(build) = (crate::parsers::port(class).function)(name) else {
-                    return Err(crate::parsers::not_ported(
-                        Table::Function,
-                        Key::Str(name),
-                        entry,
-                    ));
-                };
-                Some(Builder::Ported(build))
-            }
             Some(_) => {
-                return Err(crate::parsers::not_ported(
-                    Table::Function,
-                    Key::Str(name),
+                let key = Key::Str(name);
+                Some(Builder::Ported(ported(
                     entry,
-                ));
+                    Table::Function,
+                    key,
+                    |port| (port.function)(name),
+                )?))
             }
         })
     }
@@ -348,18 +339,9 @@ impl Parser {
     /// `self.LAMBDAS[token_type](self, expressions)` once the arrow has matched.
     fn parse_lambda_body(&mut self, token_type: TokenType, expressions: Vec<NodeId>) -> Res {
         let entry = self.class.entry(|flags| flags.lambdas, &token_type);
-        let found = match entry {
-            Some(Entry::Ported(class)) => (crate::parsers::port(class).lambda)(token_type),
-            _ => None,
-        };
-        match found {
-            Some(parse) => parse(self, expressions),
-            None => Err(crate::parsers::not_ported(
-                Table::Lambda,
-                Key::Token(token_type),
-                entry,
-            )),
-        }
+        let key = Key::Token(token_type);
+        let parse = ported(entry, Table::Lambda, key, |port| (port.lambda)(token_type))?;
+        parse(self, expressions)
     }
 
     // py: parser.py::Parser._parse_atom
@@ -818,12 +800,10 @@ impl Parser {
                 .class
                 .entry(|flags| flags.extract_functions, name.as_str())
             {
-                let Entry::Ported(class) = entry else {
-                    return Err(not_ported("parser.py::Parser.EXTRACT_FUNCTIONS"));
-                };
-                let Some(build) = (crate::parsers::port(class).function)(&name) else {
-                    return Err(not_ported("parser.py::Parser.EXTRACT_FUNCTIONS"));
-                };
+                let key = Key::Str(&name);
+                let build = ported(Some(entry), Table::Function, key, |port| {
+                    (port.function)(&name)
+                })?;
                 let value = build(self, expression.into_iter().collect())?;
                 let comments = self.ast.pop_comments(part);
                 return self.finish(value, comments).map(Some);

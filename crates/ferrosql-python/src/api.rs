@@ -5,14 +5,14 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
-use ferrosql_core::dialects::{Dialect, Identify, Setting, split_spec};
+use ferrosql_core::dialects::{Dialect, Identify, ParserClass, Setting, split_spec};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log::Source;
 use ferrosql_core::parser::schema::infer_types;
-use ferrosql_core::parser::{ParserOptions, into_error};
+use ferrosql_core::parser::{Parser, ParserOptions, into_error};
 use ferrosql_core::serde::class_name;
-use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
@@ -21,7 +21,9 @@ use crate::expressions::overrides;
 use crate::expressions::{with_schema, wrap_roots};
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
-    let spec = match dialect.filter(|dialect| !dialect.is_none()) {
+    // `if not dialect`
+    let dialect = dialect.filter(|dialect| dialect.is_truthy().unwrap_or(true));
+    let spec = match dialect {
         None => String::new(),
         Some(found) => match found.cast::<PyString>() {
             Ok(name) => name.to_cow()?.into_owned(),
@@ -92,6 +94,10 @@ pub fn generator_options(
                 options.identify = match value.extract::<String>() {
                     Ok(mode) if mode == "safe" => Identify::Safe,
                     Ok(mode) if mode == "unsafe" => Identify::Unsafe,
+                    Ok(mode) if !mode.is_empty() => {
+                        let message = format!("Unexpected argument for identify: '{mode}'");
+                        return Err(PyValueError::new_err(message));
+                    }
                     _ if value.is_truthy()? => Identify::Always,
                     _ => Identify::Never,
                 }
@@ -169,8 +175,12 @@ fn parsed(
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Parsed> {
     let options = parser_options(kwargs)?;
+    let schema = match kwargs.and_then(|kwargs| kwargs.get_item("schema").transpose()) {
+        Some(schema) => Some(schema?).filter(|schema| !schema.is_none()),
+        None => None,
+    };
     let result = match into.filter(|into| !into.is_none()) {
-        None => dialect.parse(sql, options),
+        None => parse_statements(sql, dialect, options, schema.as_ref(), None)?,
         Some(into) => match into.cast::<PyList>().is_ok() || into.cast::<PyTuple>().is_ok() {
             true => {
                 let classes = into.try_iter()?;
@@ -178,20 +188,62 @@ fn parsed(
                 let tuple = into.cast::<PyTuple>().is_ok();
                 dialect.parse_into_any(&kinds?, tuple, sql, options)
             }
-            false => dialect.parse_into(kind_of(into)?, sql, options),
+            false => {
+                let kind = Some(kind_of(into)?);
+                parse_statements(sql, dialect, options, schema.as_ref(), kind)?
+            }
         },
     };
     Python::attach(emit_logs)?;
     let mut parsed = result.map_err(|error| to_py_attached(&error))?;
-    if let Some(schema) = kwargs.and_then(|kwargs| kwargs.get_item("schema").transpose()) {
+    if let Some(schema) = &schema {
         // one class: `parse_into` wraps the schema's errors too
         let into = match into.filter(|into| into.cast::<PyType>().is_ok()) {
             Some(into) => Some(kind_of(into)?),
             None => None,
         };
-        infer(sql, dialect, &schema?, &mut parsed, options.max_nodes, into)?;
+        infer(sql, dialect, schema, &mut parsed, options.max_nodes, into)?;
     }
     Ok(parsed)
+}
+
+/// `parse`, or `parse_into` a `kind`, handing `schema` to the parser that reads it.
+// ponytail: a list of `into` types parses DAX without the schema
+fn parse_statements(
+    sql: &str,
+    dialect: &Dialect,
+    options: ParserOptions,
+    schema: Option<&Bound<'_, PyAny>>,
+    kind: Option<Kind>,
+) -> PyResult<Result<Parsed, SqlglotError>> {
+    let Some(schema) = schema.filter(|_| dialect.data.parser == ParserClass::DAX) else {
+        return Ok(match kind {
+            Some(kind) => dialect.parse_into(kind, sql, options),
+            None => dialect.parse(sql, options),
+        });
+    };
+    let schema = with_schema(&ensured(schema, dialect)?, false, |schema| {
+        Ok(schema.clone())
+    })?;
+    Ok(
+        Parser::new(dialect.clone(), options).and_then(|mut parser| {
+            parser.schema = Some(schema);
+            let tokens = dialect.tokenize(sql)?;
+            match kind {
+                Some(kind) => parser.parse_into(kind, tokens, sql),
+                None => parser.parse(tokens, sql),
+            }
+        }),
+    )
+}
+
+/// `ensure_schema(schema, dialect=self.dialect)`.
+fn ensured<'py>(schema: &Bound<'py, PyAny>, dialect: &Dialect) -> PyResult<Bound<'py, PyAny>> {
+    let py = schema.py();
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("dialect", dialect.data.name)?;
+    let found = py.import("ferrosql.schema")?;
+    found.call_method("ensure_schema", (schema,), Some(&kwargs))
 }
 
 /// Types the tree from the `schema` argument, a dict or a `Schema`.
@@ -207,12 +259,7 @@ fn infer(
         return Ok(());
     }
     let py = schema.py();
-    let kwargs = PyDict::new(py);
-    // `ensure_schema(schema, dialect=self.dialect)`
-    kwargs.set_item("dialect", dialect.data.name)?;
-    let found = py.import("ferrosql.schema")?;
-    let found = found.call_method("ensure_schema", (schema,), Some(&kwargs))?;
-    let inferred = with_schema(&found, false, |schema| {
+    let inferred = with_schema(&ensured(schema, dialect)?, false, |schema| {
         Ok(infer_types(
             ast, statements, dialect, schema, sql, max_nodes,
         ))
@@ -234,7 +281,7 @@ fn kind_of(into: &Bound<'_, PyAny>) -> PyResult<Kind> {
         Err(_) => into.extract()?,
     };
     Kind::from_name(&name)
-        .ok_or_else(|| PyNotImplementedError::new_err(format!("parsing into {name}")))
+        .ok_or_else(|| PyTypeError::new_err(format!("No parser registered for {name}")))
 }
 
 /// Several statements become a `Block`.
@@ -333,16 +380,20 @@ fn transpile(
         ..ParserOptions::default()
     };
     let read = resolve(read)?;
-    let found = read.parse(sql, parser);
-    emit_logs(py)?;
-    let mut parsed = found.map_err(|error| to_py(py, &error))?;
     // `schema` is for the parser, the other options for the generator
     let opts = opts.map(|opts| opts.copy()).transpose()?;
+    let mut schema = None;
     if let Some(opts) = &opts
-        && let Some(schema) = opts.get_item("schema")?
+        && let Some(found) = opts.get_item("schema")?
     {
         opts.del_item("schema")?;
-        infer(sql, &read, &schema, &mut parsed, parser.max_nodes, None)?;
+        schema = Some(found).filter(|schema| !schema.is_none());
+    }
+    let found = parse_statements(sql, &read, parser, schema.as_ref(), None)?;
+    emit_logs(py)?;
+    let mut parsed = found.map_err(|error| to_py(py, &error))?;
+    if let Some(schema) = &schema {
+        infer(sql, &read, schema, &mut parsed, parser.max_nodes, None)?;
     }
     let (mut ast, statements) = parsed;
     let write = resolve(write)?;

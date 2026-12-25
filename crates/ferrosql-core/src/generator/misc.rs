@@ -68,7 +68,7 @@ impl Generator {
 
     // py: generator.py::Generator.string_sql
     pub fn string_sql(&mut self, id: NodeId) -> Sql {
-        let mut this = self.required(self.ast.child(id, "this"))?;
+        let mut this = self.ast.child(id, "this");
         if self.flag(id, "zone") {
             let utc = self.ast.literal_string("UTC");
             let args = [
@@ -76,8 +76,9 @@ impl Generator {
                 ("target_tz", self.ast.get(id, "zone").clone()),
                 ("timestamp", this.into()),
             ];
-            this = self.ast.create(Kind::ConvertTimezone, args);
+            this = Some(self.ast.create(Kind::ConvertTimezone, args));
         }
+        let this = self.required(this)?;
         let cast = self.cast_of(this, DType::VARCHAR)?;
         self.sql(cast)
     }
@@ -89,7 +90,7 @@ impl Generator {
         let day = self.ast.identifier("day", None);
         let day = self.ast.create(Kind::Column, [("this", day.into())]);
         let args = [
-            ("this", self.ast.get(id, "this").clone()),
+            ("this", self.required(self.ast.child(id, "this"))?.into()),
             ("expression", epoch.into()),
             ("unit", day.into()),
         ];
@@ -170,23 +171,6 @@ impl Generator {
         let name = self.sql_key(id, "this")?;
         let values = self.flat(id)?;
         Ok(format!("NAME {name} VALUE {values}"))
-    }
-
-    // py: generator.py::Generator.tag_sql
-    pub fn tag_sql(&mut self, id: NodeId) -> Sql {
-        let prefix = self.ast.text(id, "prefix").to_owned();
-        let this = self.sql_key(id, "this")?;
-        let postfix = self.ast.text(id, "postfix");
-        Ok(format!("{prefix}{this}{postfix}"))
-    }
-
-    // py: generator.py::Generator.partitionbyrangeproperty_sql
-    pub fn partitionbyrangeproperty_sql(&mut self, id: NodeId) -> Sql {
-        let partitions = self.expressions(id, Expressions::key("partition_expressions"))?;
-        let create = self.expressions(id, Expressions::key("create_expressions"))?;
-        let partitions = self.wrap_sql(&partitions);
-        let create = self.wrap_sql(&create);
-        Ok(format!("PARTITION BY RANGE {partitions} {create}"))
     }
 
     // py: generator.py::Generator.whileblock_sql

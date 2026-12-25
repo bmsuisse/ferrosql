@@ -66,11 +66,6 @@ fn delta(p: &mut Parser, args: &[NodeId], kind: Kind, unit: &str) -> NodeId {
     helpers::build_date_delta(&mut p.ast, args, kind, &[], Some(unit), false)
 }
 
-fn from_values(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
-    let args = args.into_iter().map(Value::Node).collect();
-    p.ast.from_arg_list(kind, args)
-}
-
 /// `binary_from_function(exp_class)`.
 fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let pairs = [("this", arg(args, 0)), ("expression", arg(args, 1))];
@@ -120,7 +115,6 @@ fn function(name: &str) -> Option<FunctionFn> {
         "HOURS_BETWEEN" => |p, a| Ok(delta(p, &a, Kind::DateDiff, "HOUR")),
         "MINUTES_BETWEEN" => |p, a| Ok(delta(p, &a, Kind::DateDiff, "MINUTE")),
         "SECONDS_BETWEEN" => |p, a| Ok(delta(p, &a, Kind::DateDiff, "SECOND")),
-        "APPROXIMATE_COUNT_DISTINCT" => |p, a| Ok(from_values(p, Kind::ApproxDistinct, a)),
         "BIT_AND" => |p, a| Ok(binary(p, Kind::BitwiseAnd, &a)),
         "BIT_OR" => |p, a| Ok(binary(p, Kind::BitwiseOr, &a)),
         "BIT_XOR" => |p, a| Ok(binary(p, Kind::BitwiseXor, &a)),
@@ -136,21 +130,14 @@ fn function(name: &str) -> Option<FunctionFn> {
             ];
             Ok(p.ast.create(Kind::ConvertTimezone, pairs))
         },
-        "CURDATE" => |p, a| Ok(from_values(p, Kind::CurrentDate, a)),
         "DATE_TRUNC" => |p, a| {
             let pairs = [("this", arg(&a, 1)), ("unit", arg(&a, 0))];
             Ok(p.ast.create(Kind::TimestampTrunc, pairs))
         },
         "DIV" => |p, a| Ok(binary(p, Kind::IntDiv, &a)),
         "EVERY" => |p, a| Ok(p.ast.create(Kind::All, [("this", arg(&a, 0))])),
-        "EDIT_DISTANCE" => |p, a| Ok(from_values(p, Kind::Levenshtein, a)),
-        "FROM_POSIX_TIME" => |p, a| Ok(from_values(p, Kind::UnixToTime, a)),
-        "HASH_SHA" | "HASH_SHA1" => |p, a| Ok(from_values(p, Kind::SHA, a)),
-        "HASH_MD5" => |p, a| Ok(from_values(p, Kind::MD5, a)),
-        "HASHTYPE_MD5" => |p, a| Ok(from_values(p, Kind::MD5Digest, a)),
         "HASH_SHA256" => |p, a| Ok(sha2(p, &a, "256")),
         "HASH_SHA512" => |p, a| Ok(sha2(p, &a, "512")),
-        "NOW" => |p, a| Ok(from_values(p, Kind::CurrentTimestamp, a)),
         "NULLIFZERO" => |p, a| Ok(zero_or_null(p, &a, false)),
         "ZEROIFNULL" => |p, a| Ok(zero_or_null(p, &a, true)),
         "REGEXP_LIKE" => |p, a| {
@@ -162,7 +149,6 @@ fn function(name: &str) -> Option<FunctionFn> {
             ];
             Ok(p.ast.create(Kind::RegexpLike, pairs))
         },
-        "REGEXP_SUBSTR" => |p, a| Ok(from_values(p, Kind::RegexpExtract, a)),
         "REGEXP_REPLACE" => |p, a| {
             let pairs = [
                 ("this", arg(&a, 0)),
@@ -189,8 +175,6 @@ fn function(name: &str) -> Option<FunctionFn> {
                 &mut p.ast, &a, kind, &p.dialect, None,
             ))
         },
-        "USER" => |p, a| Ok(from_values(p, Kind::CurrentUser, a)),
-        "VAR_POP" => |p, a| Ok(from_values(p, Kind::VariancePop, a)),
         _ => return None,
     })
 }

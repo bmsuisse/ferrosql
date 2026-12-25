@@ -31,14 +31,15 @@ impl Bits {
         bits
     }
 
+    /// The set as 64 bit words, lowest first.
+    pub fn words(&self) -> &[u64] {
+        &self.0
+    }
+
     pub fn contains(&self, bit: usize) -> bool {
         self.0
             .get(bit / 64)
             .is_some_and(|word| word & (1 << (bit % 64)) != 0)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.iter().all(|word| *word == 0)
     }
 
     /// Whether `other` added a bit.
@@ -294,7 +295,7 @@ pub fn projection_reachability(
 
         if ast.is(query, Kind::Select) {
             let ordinals = group_by_ordinal_refs(ast, query)?;
-            let aggregated = connect_select(ast, &mut graph, scope, &ordinals)?;
+            let aggregated = connect_select(ast, &mut graph, scope, query, &ordinals)?;
             is_agg.insert(scope, aggregated);
             group_by_ordinals.insert(scope, ordinals);
         }
@@ -395,13 +396,11 @@ fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -
             names.retain(|name| seen.insert(name.clone()));
         }
         names
-    } else if ast.is(query, Kind::Selectable) {
+    } else {
         selects(ast, query)?
             .into_iter()
             .map(|s| ast.alias_or_name(s).to_owned())
             .collect()
-    } else {
-        Vec::new()
     };
     let outputs: Vec<usize> = names.iter().map(|_| graph.node()).collect();
     for &output in &outputs {
@@ -465,14 +464,9 @@ fn connect_select(
     ast: &mut Ast,
     graph: &mut Graph,
     scope: ScopeId,
+    query: NodeId,
     ordinals: &[(NodeId, NodeId)],
 ) -> Res<bool> {
-    let query = *graph
-        .by_expression
-        .iter()
-        .find(|(_, at)| **at == scope)
-        .map(|(query, _)| query)
-        .ok_or_else(|| optimize_error("scope without a query"))?;
     let windows = nodes(ast, query, "windows");
     let implicit = has_implicit_grouping(ast, query);
     let scope_node = graph.scope_nodes[&scope];
@@ -521,10 +515,7 @@ fn connect_sources(
         graph.depend(scope_node, &[graph.scope_nodes[&source]]);
         let outputs = graph.output_nodes[&source].clone();
         let query = scopes[source].expression;
-        let first = match ast.is(query, Kind::Selectable) {
-            true => selects(ast, query)?.first().copied(),
-            false => None,
-        };
+        let first = selects(ast, query)?.first().copied();
         let all = scopes
             .collected(ast, scope)
             .semi_anti_join_tables

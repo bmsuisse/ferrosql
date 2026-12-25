@@ -8,6 +8,7 @@ pub mod helpers;
 
 use crate::generator::{Generator, GeneratorOptions};
 use crate::overrides::Overrides;
+use crate::tokenizer_core::TokenizerCore;
 use std::borrow::Borrow;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -397,6 +398,19 @@ impl Dialect {
             .ok_or_else(|| crate::not_ported("tokenizer settings"))
     }
 
+    /// This class's `Tokenizer(dialect=dialect)`: its tables, with the settings that the
+    /// tokenizer reads from `dialect`.
+    // py: tokens.py::Tokenizer._init_core
+    pub fn tokenizer_of(&self, dialect: &Dialect) -> Result<TokenizerCore, Error> {
+        let flags = dialect.tokenizer_config()?;
+        let mut config = self.tokenizer_config()?.clone();
+        config.numbers_can_be_underscore_separated = flags.numbers_can_be_underscore_separated;
+        config.identifiers_can_start_with_digit = flags.identifiers_can_start_with_digit;
+        config.unescaped_sequences = flags.unescaped_sequences.clone();
+        config.byte_strings_are_bytes = flags.byte_strings_are_bytes;
+        Ok(TokenizerCore::_init_core(&config))
+    }
+
     // py: dialects/dialect.py::Dialect.tokenize
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
         let config = self.tokenizer_config()?;
@@ -406,7 +420,7 @@ impl Dialect {
             || config,
             |core| match athena {
                 true => athena_tokenize(core, sql, self.user.as_deref()),
-                false => core.tokenize(sql).map_err(Error::from),
+                false => core.tokenize_once(sql).map_err(Error::from),
             },
         )
     }

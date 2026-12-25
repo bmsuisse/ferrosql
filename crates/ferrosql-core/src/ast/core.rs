@@ -38,6 +38,11 @@ impl Ast {
         Self::default()
     }
 
+    /// Makes room for this many more nodes.
+    pub(crate) fn reserve(&mut self, nodes: usize) {
+        self.nodes.reserve(nodes);
+    }
+
     /// `kind()`: a detached node without args.
     pub fn push(&mut self, kind: Kind) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
@@ -670,10 +675,9 @@ impl Ast {
         let is_self = value == Value::Node(id);
         if let Some(key) = self[id].arg_key {
             match (&value, self.child(parent, key)) {
-                (Value::List(_), Some(current)) => {
-                    if let Some(parent) = self[current].parent {
-                        self.replace(parent, value);
-                    }
+                // `old.parent.replace(value)`: the parent of the old child is `parent`
+                (Value::List(_), Some(_)) => {
+                    self.replace(parent, value);
                 }
                 _ => match self[id].index {
                     Some(index) => self.set_at(parent, key, value, index as isize, true),
@@ -799,14 +803,19 @@ impl Ast {
             value => value.is_none(),
         };
         let required = signature.arg_types.iter().filter(|(_, required)| *required);
-        let mut errors: Vec<_> = set_order(required.map(|(key, _)| *key))
-            .into_iter()
-            .filter(|key| is_missing(key))
-            .map(|key| {
-                let class = self.class_repr(id);
-                format!("Required keyword: '{key}' missing for {class}")
-            })
-            .collect();
+        let required = required.map(|(key, _)| *key);
+        // Ordering the keys as CPython does costs more than finding that none is missing
+        let mut errors: Vec<_> = match required.clone().any(is_missing) {
+            false => Vec::new(),
+            true => set_order(required)
+                .into_iter()
+                .filter(|key| is_missing(key))
+                .map(|key| {
+                    let class = self.class_repr(id);
+                    format!("Required keyword: '{key}' missing for {class}")
+                })
+                .collect(),
+        };
         let max = signature.arg_types.len();
         if let Some(len) = args_len.filter(|len| *len > max)
             && self.is(id, Kind::Func)
@@ -832,9 +841,9 @@ impl Ast {
     /// ```
     // py: expressions/core.py::Expression.update_positions
     pub fn update_positions<T: Into<Value>>(&mut self, id: NodeId, positions: [T; 4]) {
-        for (key, position) in POSITION_META_KEYS.into_iter().zip(positions) {
-            self[id].meta.insert(Cow::Borrowed(key), position.into());
-        }
+        let entries = POSITION_META_KEYS.into_iter().zip(positions);
+        let entries = entries.map(|(key, position)| (Cow::Borrowed(key), position.into()));
+        self[id].meta.extend(entries);
     }
 
     /// `self.update_positions(other)` for another expression.
@@ -1033,28 +1042,15 @@ mod tests {
     }
 
     fn names(ast: &Ast, parent: NodeId) -> Vec<String> {
-        match ast.get(parent, "expressions") {
-            Value::List(values) => values
-                .iter()
-                .filter_map(Value::as_node)
-                .map(|id| match ast.get(id, "this") {
-                    Value::Str(name) => name.clone(),
-                    _ => String::new(),
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
+        let values = ast.get(parent, "expressions").items().iter();
+        let nodes = values.filter_map(Value::as_node);
+        nodes.map(|id| ast.name(id).to_owned()).collect()
     }
 
     fn indexes(ast: &Ast, parent: NodeId) -> Vec<Option<usize>> {
-        match ast.get(parent, "expressions") {
-            Value::List(values) => values
-                .iter()
-                .filter_map(Value::as_node)
-                .map(|id| ast[id].index)
-                .collect(),
-            _ => Vec::new(),
-        }
+        let values = ast.get(parent, "expressions").items().iter();
+        let nodes = values.filter_map(Value::as_node);
+        nodes.map(|id| ast[id].index).collect()
     }
 
     #[test]

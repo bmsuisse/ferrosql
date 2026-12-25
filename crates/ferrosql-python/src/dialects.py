@@ -32,7 +32,7 @@ def _value(kind, value):
     if kind == "names":
         return set(value)
     if kind == "dtypes":
-        return {expressions.DType[name]: None for name in value}
+        return {expressions.DType[name]: text for name, text in value.items()}
     if kind == "kinds":
         return tuple(getattr(expressions, name) for name in value)
     return value
@@ -48,7 +48,9 @@ _OVERRIDABLE = (
 def _flags(dialect):
     """The `_OVERRIDABLE` attributes set on a dialect instance or on one of its classes."""
     classes = dialect.__mro__ if isinstance(dialect, type) else (dialect, *type(dialect).__mro__)
-    return {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
+    found = {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
+    # `_AliasFlag` on the base class only reads the core's value back: it overrides nothing
+    return {name: value for name, value in found.items() if not hasattr(value, "__get__")}
 
 
 def _attribute(cls, spec, name):
@@ -91,6 +93,19 @@ class Generator(expressions._Generator, metaclass=_GeneratorClass):
     TRANSFORMS: dict = {}
 
 
+def _method(name):
+    def method(self, expression):
+        return self._method_sql(name, expression)
+
+    return method
+
+
+# `<key>_sql` of every expression class, so that `super()` and `self` reach the core's methods
+for _name, _found in vars(expressions).items():
+    if isinstance(_found, type) and issubclass(_found, expressions.Expr):
+        setattr(Generator, f"{_found.key}_sql", _method(_name))
+
+
 def _subclass(base, name, spec):
     """The `Parser`, `Generator` or `Tokenizer` of a built in dialect."""
     members = {"_spec": spec, "_builtin": True, "__module__": __name__}
@@ -102,7 +117,7 @@ def _subclass(base, name, spec):
 
 
 def _tokenizer_new(cls, dialect=None):
-    return _BaseTokenizer.__new__(cls, cls._spec if dialect is None else dialect)
+    return _BaseTokenizer.__new__(cls, cls._spec, dialect)
 
 
 class Tokenizer(_BaseTokenizer):
@@ -278,7 +293,7 @@ class Dialect(metaclass=_Dialect):
         return [s.sql(self, False, **opts) if s else "" for s in self.parse(sql)]
 
     def tokenize(self, sql):
-        return Tokenizer(self).tokenize(sql)
+        return self.tokenizer_class(dialect=self).tokenize(sql)
 
 
 def _module(name, **members):

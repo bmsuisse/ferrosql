@@ -64,9 +64,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::StrToDate => str_to_date,
         Kind::StrToTime => |g, id| formatted(g, id, "TO_TIMESTAMP"),
         Kind::TimeStrToDate => |g, id| {
-            let Some(this) = g.ast.child(id, "this") else {
-                return Err(SqlglotError::Value("SQL cannot be None".to_owned()));
-            };
+            let this = super::operand(g.ast.child(id, "this"))?;
             let cast = helpers::cast(&mut g.ast, this, DType::DATE)?;
             g.sql(cast)
         },

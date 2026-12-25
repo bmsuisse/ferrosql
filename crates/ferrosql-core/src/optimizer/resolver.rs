@@ -171,19 +171,15 @@ impl Resolver {
             return Ok(Some(c.ast.identifier(&table_name, None)));
         };
         if c.ast.is(node, Kind::Query) {
-            while c.ast.alias(node) != table_name {
-                let Some(parent) = c.ast[node].parent else {
-                    break;
-                };
+            while c.ast.alias(node) != table_name
+                && let Some(parent) = c.ast[node].parent
+            {
                 node = parent;
             }
         }
         let alias = c.ast.child(node, "alias");
         Ok(match alias {
-            Some(alias) => match c.ast.child(alias, "this") {
-                Some(this) => Some(c.ast.copy(this)),
-                None => None,
-            },
+            Some(alias) => c.ast.child(alias, "this").map(|this| c.ast.copy(this)),
             None => Some(c.ast.identifier(&table_name, None)),
         })
     }
@@ -589,11 +585,9 @@ impl Resolver {
                 && let Some(this) = c.ast.child(source, "this")
             {
                 sources.push(this);
-                for join in c.nodes(this, "joins") {
-                    if !c.ast.is_semi_or_anti_join(join) {
-                        sources.extend(c.ast.child(join, "this"));
-                    }
-                }
+                let joins = c.nodes(this, "joins").into_iter();
+                let joined = joins.filter(|&join| !c.ast.is_semi_or_anti_join(join));
+                sources.extend(joined.filter_map(|join| c.ast.child(join, "this")));
             }
         }
         Ok(available)

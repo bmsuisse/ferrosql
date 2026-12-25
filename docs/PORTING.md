@@ -157,8 +157,9 @@ in trees.
   Python's rule leaves them.
 - A replaced `Tokenizer.tokenize` is called only for Athena's inner tokenizers. Parsing any other
   dialect tokenizes in the core without it, and `Athena().tokenize` skips Athena's routing.
-- A VARIANT path index that is not an integer (`a:b[1.5]`), where sqlglot crashes, is written as a
-  quoted key.
+- The Python objects of one tree are freed together, by the garbage collector, and never split
+  again: a popped or replaced node, and a tree one of whose nodes was moved into another, lives as
+  long as the other tree. sqlglot frees it once nothing refers to it.
 - sqlglot's BigQuery dialect mutates the shared `COERCES_TO` sets, so whether `VARCHAR` coerces to
   `DATE` under DuckDB (and others without their own table) depends on what was imported before.
   ferrosql always behaves as with every dialect loaded.

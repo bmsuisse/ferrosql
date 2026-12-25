@@ -29,6 +29,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
 };
+use pyo3::{PyTraverseError, PyVisit};
 
 use crate::api::{emit_logs, generator_options, parser_options, resolve, to_py_attached};
 
@@ -57,7 +58,8 @@ struct Registry {
     kinds: HashMap<Kind, Py<PyType>>,
     /// By `Subclass::id`.
     subclasses: HashMap<usize, Py<PyType>>,
-    objects: HashMap<Handle, Py<PyWeakrefReference>>,
+    /// The object of each node that has one, weakly, and its address.
+    objects: HashMap<Handle, (Py<PyWeakrefReference>, usize)>,
     /// Arg keys that `Args` borrows for ever.
     keys: HashSet<&'static str>,
 }
@@ -137,35 +139,141 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
 }
 
 /// The one Python object of a node.
+///
+/// sqlglot keeps a node while its tree lives, so the objects of one tree hold each other in a
+/// ring: any reference to one of them keeps all, and the garbage collector frees the whole ring.
+// ponytail: rings are only ever joined, so a popped or replaced node (and a tree that was
+// given a node of another) lives as long as the tree; splitting needs reachability tracking.
 #[pyclass(frozen, subclass, weakref, module = "ferrosql.expressions")]
-struct Node(OnceLock<Handle>);
+struct Node {
+    handle: OnceLock<Handle>,
+    /// The next object of the ring; `None` if this one is alone.
+    next: Mutex<Option<Py<Node>>>,
+    set: Mutex<Option<Arc<Set>>>,
+}
+
+/// Names a ring (union-find): joining the same ring twice would split it.
+#[derive(Default)]
+struct Set(OnceLock<Arc<Set>>);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Makes the rings of two objects one.
+fn join(a: &Bound<'_, Node>, b: &Bound<'_, Node>) {
+    static JOINING: Mutex<()> = Mutex::new(());
+    let _joining = lock(&JOINING);
+    let find = |node: &Bound<'_, Node>| {
+        let mut set = lock(&node.get().set).clone()?;
+        while let Some(above) = set.0.get() {
+            set = Arc::clone(above);
+        }
+        Some(set)
+    };
+    let (first, second) = (find(a), find(b));
+    let is_joined = match (&first, &second) {
+        (Some(first), Some(second)) => Arc::ptr_eq(first, second),
+        _ => false,
+    };
+    if a.is(b) || is_joined {
+        *lock(&a.get().set) = first;
+        *lock(&b.get().set) = second;
+        return;
+    }
+    if let (Some(first), Some(second)) = (&first, &second) {
+        // Roots of different rings, so unset
+        let _ = second.0.set(Arc::clone(first));
+    }
+    let set = first.or(second).unwrap_or_default();
+    *lock(&a.get().set) = Some(Arc::clone(&set));
+    *lock(&b.get().set) = Some(set);
+    let after = |node: &Bound<'_, Node>| {
+        let next = lock(&node.get().next).take();
+        next.unwrap_or_else(|| node.clone().unbind())
+    };
+    let (after_a, after_b) = (after(a), after(b));
+    *lock(&a.get().next) = Some(after_b);
+    *lock(&b.get().next) = Some(after_a);
+}
+
+/// Whose ring a node belongs to, for the tree it is in: the nearest ancestor with an object,
+/// else the root.
+fn holder(tree: &mut Session, mut id: NodeId) -> Option<Handle> {
+    // `node.parent = x` can tie a loop, hence the bound
+    for _ in 0..tree.ast.node_count() {
+        let parent = tree.ast[id].parent?;
+        if tree.ast[parent].parent.is_none() {
+            return Some(tree.handle(parent));
+        }
+        if let Some(found) = tree.live_handle(parent)
+            && registry().objects.contains_key(&found)
+        {
+            return Some(found);
+        }
+        id = parent;
+    }
+    None
+}
+
+/// Joins the node to the ring of the tree it is in. Call it on every node that an operation may
+/// have put under another.
+fn link(node: &Bound<'_, Node>) -> PyResult<()> {
+    let above = handle(node)?.with(&[], |tree, id, _| holder(tree, id));
+    if let Some(above) = above {
+        join(node, &wrap(node.py(), &above)?);
+    }
+    Ok(())
+}
 
 impl Drop for Node {
     fn drop(&mut self) {
-        if let Some(handle) = self.0.get() {
-            let entry = registry().objects.remove(handle);
+        let this: *const Node = self;
+        if let Some(handle) = self.handle.get() {
+            let mut registry = registry();
+            // The node may have a new object already, while this one waited to be freed
+            let is_own = |entry: &(_, usize)| entry.1 == this as usize;
+            let entry = match registry.objects.get(handle).is_some_and(is_own) {
+                true => registry.objects.remove(handle),
+                false => None,
+            };
+            drop(registry);
             drop(entry);
         }
     }
 }
 
-fn remember(node: &Bound<'_, Node>, handle: Handle) -> PyResult<()> {
+/// Makes `node` the object of the handle's node, unless it has one already, which is returned.
+fn remember<'py>(node: &Bound<'py, Node>, handle: Handle) -> PyResult<Bound<'py, Node>> {
+    let py = node.py();
     let weak = PyWeakrefReference::new(node)?.unbind();
-    let old = registry().objects.insert(handle, weak);
+    let entry = (weak, std::ptr::from_ref(node.get()) as usize);
+    let mut registry = registry();
+    let found = registry.objects.get(&handle);
+    if let Some(found) = found.and_then(|(weak, _)| weak.bind(py).upgrade()) {
+        drop(registry);
+        return Ok(found.cast_into()?);
+    }
+    let old = registry.objects.insert(handle, entry);
+    drop(registry);
     drop(old);
-    Ok(())
+    Ok(node.clone())
 }
 
 /// The node of an object; `__init__` or the first use makes an empty one.
 fn handle(node: &Bound<'_, Node>) -> PyResult<Handle> {
-    if let Some(handle) = node.get().0.get() {
+    if let Some(handle) = node.get().handle.get() {
         return Ok(handle.clone());
     }
     let (kind, subclass) = class_of(&node.get_type())?;
     let mut ast = Ast::new();
     let id = ast.push(kind);
     ast[id].subclass = subclass;
-    let handle = node.get().0.get_or_init(|| Handle::new(ast, id)).clone();
+    let handle = node
+        .get()
+        .handle
+        .get_or_init(|| Handle::new(ast, id))
+        .clone();
     remember(node, handle.clone())?;
     Ok(handle)
 }
@@ -175,12 +283,12 @@ fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     let weak = registry()
         .objects
         .get(handle)
-        .map(|weak| weak.clone_ref(py));
+        .map(|(weak, _)| weak.clone_ref(py));
     if let Some(found) = weak.and_then(|weak| weak.bind(py).upgrade()) {
         return Ok(found.cast_into()?);
     }
-    let (kind, subclass) = handle.with(&[], |tree, id, _| {
-        (tree.ast[id].kind, tree.ast[id].subclass)
+    let (kind, subclass, above) = handle.with(&[], |tree, id, _| {
+        (tree.ast[id].kind, tree.ast[id].subclass, holder(tree, id))
     });
     let cls = {
         let registry = registry();
@@ -193,8 +301,11 @@ fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     let cls = cls.ok_or_else(|| PyRuntimeError::new_err("unregistered expression class"))?;
     let node = py.get_type::<Node>().call_method1("__new__", (cls,))?;
     let node: Bound<'py, Node> = node.cast_into()?;
-    node.get().0.get_or_init(|| handle.clone());
-    remember(&node, handle.clone())?;
+    node.get().handle.get_or_init(|| handle.clone());
+    let node = remember(&node, handle.clone())?;
+    if let Some(above) = above {
+        join(&node, &wrap(py, &above)?);
+    }
     Ok(node)
 }
 
@@ -456,12 +567,16 @@ fn write(
 ) -> PyResult<()> {
     let mut handles = Vec::new();
     let value = input(value, space, &mut handles)?;
+    let written = handles.clone();
     handle(node)?.with(&handles, |tree, id, ids| {
         let value = value.resolve(ids);
         // `replace` puts the value next to `id`, `set` and `append` under it.
         let parent = match place {
             Place::Under => Some(id),
-            Place::Instead => tree.ast[id].parent,
+            // replacing a node by its own parent does nothing
+            Place::Instead => tree.ast[id]
+                .parent
+                .filter(|&parent| value != Value::Node(parent)),
         };
         if matches!(space, Space::Args)
             && parent.is_some_and(|parent| tree.ast.closes_cycle(parent, &value))
@@ -470,7 +585,16 @@ fn write(
         }
         fun(tree.ast, id, value);
         Ok(())
-    })
+    })?;
+    hold(node, &written)
+}
+
+/// The nodes of `inputs` are now part of the tree of `node`.
+fn hold(node: &Bound<'_, Node>, inputs: &[Handle]) -> PyResult<()> {
+    for input in inputs {
+        join(node, &wrap(node.py(), input)?);
+    }
+    Ok(())
 }
 
 /// `Ast::repr` recurses, so a deeper tree would overflow the stack and end the process.
@@ -495,7 +619,28 @@ impl Node {
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
-        Self(OnceLock::new())
+        Self {
+            handle: OnceLock::new(),
+            next: Mutex::default(),
+            set: Mutex::default(),
+        }
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        // Only `join` holds the lock, which runs no Python code and so no collection
+        match self.next.try_lock() {
+            Ok(next) => visit.call(&*next),
+            Err(_) => Ok(()),
+        }
+    }
+
+    fn __clear__(&self) {
+        // The whole ring is garbage: undone here one by one, as dropping one link would
+        // free the objects recursively and overflow the stack
+        let mut next = lock(&self.next).take();
+        while let Some(node) = next {
+            next = lock(&node.get().next).take();
+        }
     }
 
     #[staticmethod]
@@ -525,7 +670,7 @@ impl Node {
                 .map(|(key, value)| (key, value.resolve(ids)));
             tree.ast.init(id, args);
         });
-        Ok(())
+        hold(slf, &handles)
     }
 
     fn _keys(slf: &Bound<'_, Self>, space: Space) -> PyResult<Vec<String>> {
@@ -553,7 +698,13 @@ impl Node {
         });
         Ok(match found {
             None => (false, py.None().into_bound(py)),
-            Some(Some(value)) => (true, object(py, value)?),
+            Some(Some(value)) => {
+                let value = object(py, value)?;
+                if let Ok(found) = value.cast::<Node>() {
+                    join(slf, found);
+                }
+                (true, value)
+            }
             Some(None) => {
                 let marker = LIST.get(py).map(|marker| marker.clone_ref(py));
                 (true, marker.unwrap_or_else(|| py.None()).into_bound(py))
@@ -709,7 +860,11 @@ impl Node {
 
     #[getter(_type)]
     fn dtype<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, Node>>> {
-        one(slf, |ast, id| ast[id].dtype)
+        let found = one(slf, |ast, id| ast[id].dtype)?;
+        if let Some(found) = &found {
+            join(slf, found);
+        }
+        Ok(found)
     }
 
     #[setter(_type)]
@@ -1154,7 +1309,7 @@ impl Node {
         let (kind, is_plain, is_number) = read(slf, |ast, id| {
             let is_plain = matches!(
                 ast.this(id),
-                Value::Str(_) | Value::Int(_) | Value::BigInt(_) | Value::Bool(_)
+                Value::Str(_) | Value::Int(_) | Value::BigInt(_)
             );
             (ast[id].kind, is_plain, ast.is_number(id))
         })?;
@@ -1334,8 +1489,8 @@ fn apply_index_offset<'py>(
             GeneratorOptions::default(),
             std::mem::take(tree.ast),
         )?;
-        // The caller's index is left as it is
-        let index = generator.ast.copy(ids[0]);
+        // As in Python, the caller's index is annotated and only a shifted one is new
+        let index = ids[0];
         let found =
             generator.apply_index_offset(Some(id), vec![index], offset, positional, dialect);
         *tree.ast = std::mem::take(&mut generator.ast);
@@ -1543,6 +1698,9 @@ fn _build_data_type<'py>(
         built => built.map_err(expr_error)?,
     };
     let node = wrap(py, &built)?;
+    for input in &handles {
+        link(&wrap(py, input)?)?;
+    }
     if given && !node.is_instance(cls)? {
         return Err(invalid()?);
     }

@@ -74,3 +74,10 @@ pub(super) const STRTOK_TEMPLATE: &str = r#"CASE
     WHEN :string IS NULL OR :delimiter IS NULL OR :part_index IS NULL THEN NULL
     ELSE :base_func
 END"#;
+
+// py: generators/duckdb.py::DuckDBGenerator.STRTOK_TO_ARRAY_TEMPLATE
+pub(super) const STRTOK_TO_ARRAY_TEMPLATE: &str = r#"CASE WHEN :delimiter IS NULL THEN NULL
+ELSE LIST_FILTER(
+    REGEXP_SPLIT_TO_ARRAY(:string, CASE WHEN :delimiter = '' THEN '.^' ELSE CONCAT('[', :escaped, ']') END),
+    x -> NOT x = ''
+) END"#;

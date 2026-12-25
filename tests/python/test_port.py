@@ -375,7 +375,7 @@ class Overrides(unittest.TestCase):
                     return "SELECT " + self.listed(expression.expressions)
 
                 def listed(self, expressions):
-                    return self.expressions(expressions)
+                    return self.expressions(sqls=expressions, flat=True)
 
         self.assertEqual(port.transpile("SELECT a, t.b FROM t", write=Shout), ["SELECT A, B"])
 
@@ -528,10 +528,6 @@ class DatabricksDuckdb(unittest.TestCase):
     def test_pretty_partition_by_range(self):
         sql = "ALTER TABLE t PARTITION BY RANGE (b) (PARTITION p0 VALUES LESS THAN (5))"
         self.both(lambda m, _: m.transpile(sql, "mysql", "databricks", pretty=True))
-
-    def test_variant_index_that_crashes_sqlglot(self):
-        written = port.transpile("SELECT a:b[1.5] FROM t", "databricks", "databricks")
-        self.assertEqual(written, ['SELECT a:b["1.5"] FROM t'])
 
     def test_lineage_shows_inferred_tables(self):
         sql = "SELECT '' AS c0, COALESCE(b, t) AS c1 FROM y AS q00"

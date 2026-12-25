@@ -86,7 +86,7 @@ pub fn anonymize(
             let line_start = before.iter().rposition(|c| *c == '\n');
             tokens.push(Token {
                 token_type: TokenType::UNKNOWN,
-                text,
+                text: text.into(),
                 line: before.iter().filter(|c| **c == '\n').count() + 1,
                 col: line_start.map_or(start + 1, |newline| start - newline),
                 start,
@@ -140,7 +140,7 @@ fn alias_tokens(
             let chars: Vec<char> = token.text.chars().collect();
             let (mut text, stop) = _blank_comment(&chars, 0, hint_start, hint_end, nested);
             text.push_str(&_blank(chars.iter().skip(stop).copied()));
-            token.text = text;
+            token.text = text.into();
             continue;
         }
 
@@ -155,7 +155,7 @@ fn alias_tokens(
 
         let is_number = token.token_type == TokenType::NUMBER;
         let alias = seen
-            .entry((is_number, token.text.clone()))
+            .entry((is_number, token.text.to_string()))
             .or_insert_with(|| {
                 let alias = if is_number {
                     _number_alias(counter, &token.text)
@@ -165,7 +165,7 @@ fn alias_tokens(
                 counter += 1;
                 alias
             });
-        token.text.clone_from(alias);
+        token.text = alias.as_str().into();
     }
 }
 
@@ -186,7 +186,12 @@ pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
     let formats = tokenizer.format_strings.iter();
     let quotes: BTreeMap<&String, &String> = (tokenizer.quotes.iter())
         .chain(formats.map(|(start, (end, _))| (start, end)))
-        .chain(&tokenizer.identifiers)
+        .chain(
+            tokenizer
+                .identifiers
+                .iter()
+                .map(|(start, (end, _))| (start, &**end)),
+        )
         .collect();
     let mut quotes: Vec<(&str, &str)> = quotes
         .into_iter()
@@ -214,7 +219,7 @@ pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
         let verbatim = || span.iter().collect::<String>();
         let text = match token.token_type {
             // Blanked in place by `anonymize`, or synthesized by it, so already span-shaped
-            TokenType::HINT | TokenType::UNKNOWN => token.text.clone(),
+            TokenType::HINT | TokenType::UNKNOWN => token.text.to_string(),
             kind if is_anonymized(kind) => _fit(span, &token.text, &quotes, kind),
             TokenType::UESCAPE if token.text.to_uppercase() == "UESCAPE" => {
                 // `tokens[i - 1]`, which is the last token when `i` is 0
@@ -223,7 +228,9 @@ pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
                 verbatim()
             }
             // Keep the alias literal when it contains the clause's escape character.
-            TokenType::UESCAPE if !token.text.is_empty() && uescape_alias.contains(&token.text) => {
+            TokenType::UESCAPE
+                if !token.text.is_empty() && uescape_alias.contains(token.text.as_str()) =>
+            {
                 format!("{:<width$}", "'!'", width = span.len())
             }
             _ => verbatim(),

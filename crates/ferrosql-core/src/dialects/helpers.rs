@@ -283,15 +283,12 @@ pub fn weekstart_name(g: &mut Generator, unit: NodeId) -> Res<&'static str> {
 }
 
 // py: generator.py::Generator.property_name
-pub fn property_name(g: &mut Generator, id: NodeId, string_key: bool) -> Sql {
+fn property_name(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     if this.is_some_and(|this| g.ast.is(this, Kind::Dot)) {
         return g.sql_key(id, "this");
     }
     let name = g.ast.name(id).to_owned();
-    if !string_key {
-        return Ok(name);
-    }
     let literal = g.ast.string(&name);
     g.sql(literal)
 }
@@ -548,7 +545,7 @@ pub fn no_filter_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: dialects/dialect.py::property_sql
 pub fn property_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let name = property_name(g, id, true)?;
+    let name = property_name(g, id)?;
     Ok(format!("{name}={}", g.sql_key(id, "value")?))
 }
 
@@ -1013,7 +1010,8 @@ pub fn timestrtotime_sql(g: &mut Generator, id: NodeId, include_precision: bool)
         false => DType::TIMESTAMP,
     };
     let data_type = g.ast.data_type(dtype);
-    let this = required(&g.ast, id, "this")?;
+    // `exp.cast(None, ...)`
+    let this = crate::generators::operand(g.ast.child(id, "this"))?;
     if include_precision && g.ast.is(this, Kind::Literal) {
         let precision = subsecond_precision(g.ast.name(this));
         if precision > 0 {
@@ -1128,16 +1126,8 @@ fn reduce(
 
 // py: dialects/dialect.py::concat_to_dpipe_sql
 pub fn concat_to_dpipe_sql(g: &mut Generator, id: NodeId) -> Sql {
-    // py: generator.py::Generator.convert_concat_args
-    let safe = g.dialect.strict_string_concat && g.flag(id, "safe");
-    let coalesce = match g.ast.is(id, Kind::ConcatWs) {
-        true => g.dialect.concat_ws_coalesce,
-        false => g.dialect.concat_coalesce,
-    };
-    if safe || (!coalesce && g.flag(id, "coalesce")) {
-        return Err(not_ported("generator.py::Generator.convert_concat_args"));
-    }
     let items = nodes(&g.ast, id, "expressions");
+    let items = g.convert_concat_args(id, items)?;
     let mut result = reduce(&mut g.ast, &items, |ast, x, y| pair(ast, Kind::DPipe, x, y))?;
     // A subscript binds tighter than ||
     let subscripted = g.ast[id]

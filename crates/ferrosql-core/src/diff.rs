@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
+use std::rc::Rc;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -164,6 +165,8 @@ impl NodeIndex {
     }
 }
 
+type Histogram = HashMap<(char, char), usize>;
+
 // py: diff.py::ChangeDistiller
 struct ChangeDistiller {
     f: f64,
@@ -172,7 +175,7 @@ struct ChangeDistiller {
     generator: Generator,
     unmatched_source_nodes: HashSet<NodeId>,
     unmatched_target_nodes: HashSet<NodeId>,
-    bigram_histo_cache: HashMap<NodeId, HashMap<(char, char), usize>>,
+    bigram_histo_cache: HashMap<NodeId, Rc<Histogram>>,
 }
 
 impl ChangeDistiller {
@@ -439,14 +442,8 @@ impl ChangeDistiller {
 
     // py: diff.py::ChangeDistiller._dice_coefficient
     fn dice_coefficient(&mut self, source: NodeId, target: NodeId) -> Result<f64, DiffError> {
-        self.bigram_histo(source)?;
-        self.bigram_histo(target)?;
-        let (Some(source_histo), Some(target_histo)) = (
-            self.bigram_histo_cache.get(&source),
-            self.bigram_histo_cache.get(&target),
-        ) else {
-            return Err(DiffError::UnknownNode);
-        };
+        let source_histo = self.bigram_histo(source)?;
+        let target_histo = self.bigram_histo(target)?;
 
         let total_grams =
             source_histo.values().sum::<usize>() + target_histo.values().sum::<usize>();
@@ -463,9 +460,9 @@ impl ChangeDistiller {
     }
 
     // py: diff.py::ChangeDistiller._bigram_histo
-    fn bigram_histo(&mut self, expression: NodeId) -> Result<(), DiffError> {
-        if self.bigram_histo_cache.contains_key(&expression) {
-            return Ok(());
+    fn bigram_histo(&mut self, expression: NodeId) -> Result<Rc<Histogram>, DiffError> {
+        if let Some(histogram) = self.bigram_histo_cache.get(&expression) {
+            return Ok(Rc::clone(histogram));
         }
 
         let expression_str: Vec<char> = self.generator.generate(expression)?.chars().collect();
@@ -474,8 +471,10 @@ impl ChangeDistiller {
             *bigram_histo.entry((gram[0], gram[1])).or_insert(0) += 1;
         }
 
-        self.bigram_histo_cache.insert(expression, bigram_histo);
-        Ok(())
+        let bigram_histo = Rc::new(bigram_histo);
+        self.bigram_histo_cache
+            .insert(expression, Rc::clone(&bigram_histo));
+        Ok(bigram_histo)
     }
 }
 

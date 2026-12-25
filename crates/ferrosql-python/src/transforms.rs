@@ -4,10 +4,10 @@ use ferrosql_core::ast::{Ast, NodeId};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generators::{snowflake, spark2, starrocks};
 use ferrosql_core::transforms::{self as t, Transform};
-use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 
-use super::{Node, handle, wrap};
+use super::{Node, handle, link, wrap};
 use crate::errors::to_py;
 
 /// The transforms that take the expression alone.
@@ -91,7 +91,9 @@ fn rewrite<'py>(
         Ok::<_, SqlglotError>(new.map(|new| tree.handle(new)))
     });
     let found = found.map_err(|error| to_py(py, &error))?;
-    found.map(|handle| wrap(py, &handle)).transpose()
+    let found = found.map(|handle| wrap(py, &handle)).transpose()?;
+    link(node)?;
+    Ok(found)
 }
 
 #[pyfunction]
@@ -119,9 +121,11 @@ const ASSERTING: [&str; 4] = [
 ];
 
 fn assertion(py: Python<'_>, error: PyErr) -> PyErr {
-    match error.is_instance_of::<PyValueError>(py) {
-        true => PyAssertionError::new_err(error.value(py).to_string()),
-        false => error,
+    let message = error.value(py).to_string();
+    // `to_identifier` raises a real `ValueError`
+    match message.starts_with("Name needs") {
+        true => error,
+        false => PyAssertionError::new_err(message),
     }
 }
 
