@@ -172,3 +172,7 @@ in trees.
 - sqlglot's BigQuery dialect mutates the shared `COERCES_TO` sets, so whether `VARCHAR` coerces to
   `DATE` under DuckDB (and others without their own table) depends on what was imported before.
   ferrosql always behaves as with every dialect loaded.
+- After `import ferrosql`, `expressions.<name>` is the one flat `expressions` module for every
+  submodule of sqlglot's, `diff` is a callable module rather than the function, `TokenType` is a
+  namespace rather than an enum, and names sqlglot's modules hold only for their own use (helpers,
+  constants, type variables, `build_*`/`*_sql` functions) are absent.

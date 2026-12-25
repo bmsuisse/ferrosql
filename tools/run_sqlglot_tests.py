@@ -1,6 +1,6 @@
 """Build ferrosql and run sqlglot's own tests, unchanged, against it.
 
-    python3 tools/run_sqlglot_tests.py <sqlglot checkout> [--strict] [--coverage [--own-tests]]
+    python3 tools/run_sqlglot_tests.py <sqlglot checkout> [--strict] [--release] [--coverage [--own-tests]]
 
 Each test module runs in its own process, so a crash loses one module, not the run.
 A module's total is what unittest finds in it with the real sqlglot, so a module that cannot
@@ -169,13 +169,14 @@ def main():
     parser.add_argument("checkout", type=pathlib.Path)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--coverage", action="store_true")
+    parser.add_argument("--release", action="store_true", help="test an optimised build")
     parser.add_argument("--own-tests", action="store_true")
     args = parser.parse_args()
     # Imported here: the children run with -I, which leaves tools/ off the path.
     from build import build
 
     checkout = args.checkout.resolve()
-    python, env = build(args.coverage)
+    python, env = build(args.coverage, args.release)
     # The port, like the recordings, iterates sqlglot's sets in the order of hash seed 0
     env["PYTHONHASHSEED"] = "0"
     over = sqlglot_tests(checkout, python, env)

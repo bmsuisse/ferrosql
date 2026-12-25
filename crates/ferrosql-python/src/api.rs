@@ -162,11 +162,13 @@ fn install_loggers(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let logger = py.import("logging")?;
     let logger = logger.call_method1("getLogger", ("sqlglot",))?;
-    let namespace = py.import("types")?.getattr("SimpleNamespace")?;
+    let modules = py.import("sys")?.getattr("modules")?;
     for name in ["parser", "generator"] {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("logger", &logger)?;
-        parent.add(name, namespace.call((), Some(&kwargs))?)?;
+        let full = format!("ferrosql.{name}");
+        let module = PyModule::new(py, &full)?;
+        module.add("logger", &logger)?;
+        modules.set_item(&full, &module)?;
+        parent.add(name, module)?;
     }
     Ok(())
 }
