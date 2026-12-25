@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/singlestore.py`.
 
+use super::arg;
 use super::mysql::{self, ShowArgs, show, show_of};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -94,11 +95,6 @@ pub(super) fn show_args(name: &str) -> Option<ShowArgs> {
         "USERS FOR GROUP" => show_of("USERS FOR GROUP", ""),
         _ => return None,
     })
-}
-
-/// `seq_get(args, index)`.
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 /// A node with `keys[i]=seq_get(args, positions[i])`.

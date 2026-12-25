@@ -3,6 +3,8 @@
 mod array_agg;
 mod transforms;
 
+use super::required;
+use super::value;
 use super::GeneratorPort;
 use super::hive;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -98,14 +100,6 @@ impl Generator {
         }
         escapes
     }
-}
-
-fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
-fn required(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
-    helpers::required(&g.ast, id, key)
 }
 
 /// The dtype of `expression.type`; `None` without one.

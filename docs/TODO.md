@@ -22,7 +22,6 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
 - [ ] Differences found by the coverage work: `where()` on a `Where` without a condition raises; `Table.to_column()` is
   not wired in Python; `SEARCH(a, 'x', foo => 1)` and other undeclared argument names raise; `prune_projections` twice on
   one analysis; `qualify_tables(db="a;b")`
-- [ ] `ferrosql.exp` is missing (sqlglot has `sqlglot.exp`); only `ferrosql.expressions` works
 - [ ] Python subclass gaps: built-in `FUNCTIONS`/`TRANSFORMS`, data attributes, custom `Schema`, `TypeAnnotator` state *(unverified)*
 
 ## P2: CI and coverage
@@ -32,16 +31,14 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
   Mostly guards on trees no parser builds, untaken `else` paths and binding macros. Do not rewrite plain branches to hide them
 - [ ] `tools/differential_api.py`: CI only checks its optimizer, override, ast, numeric and deep areas for crashes (known differences)
 
-## P3: switch Rust to the port and restructure (PLAN "Target layout", in this order)
-- [ ] Merge open port work and remove finished worktrees
+## P3: restructure (PLAN "Target layout", in this order)
 - [ ] Make the whole sqlglot feature set public Rust API, usable without Python *(unverified how far)*
 - [ ] sqlparser fallback behind a cargo feature of the port (the old facade, `crates/ferrosql/src/transpile` at `0396367`, has the earlier fallback)
 - [ ] Rename `ferrosql-core` to `ferrosql`, `ferrosql-conformance` to `ferrosql-parity`, `tests/conformance/` to `tests/parity/`
 - [ ] Move `tools/gen_*.py` under `tools/codegen/`; update README credits
 
 ## P4: docs and release
-- [ ] Decide on `sqlox/docs/logo` (3 banded logo commits and one more, not on main); delete merged and old `sqlox` branches
-- [ ] `sqlox/test/corpus` and `test/sqlfluff`: delete if `tools/corpus*.py` replaces them *(unverified)*
+- [ ] Delete merged and obsolete remote branches
 - [ ] Publish wheels and crate; static musl image (PLAN P7), which first needs a CLI: there is no binary. Smoke-test wheels on every advertised Python
 - [ ] Performance (PLAN): measure a baseline before optimizing; first suspects are generate copying the tree and row clones in the executor *(unverified)*
 

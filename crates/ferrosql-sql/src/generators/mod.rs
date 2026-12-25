@@ -2,9 +2,11 @@
 //! [`GeneratorPort`]: its `<key>_sql` methods, its `TRANSFORMS` functions and the slots it
 //! overrides.
 
-use crate::ast::{Kind, NodeId};
+use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::GeneratorClass;
+use crate::dialects::helpers;
 use crate::errors::SqlglotError;
+use crate::generator::{Generator, Sql};
 use crate::generator::{GeneratorHooks, SqlFn};
 
 /// What the Rust file of one generator class provides.
@@ -82,6 +84,27 @@ classes! {
     teradata: Teradata => PORT;
     trino: Trino => PORT;
     tsql: TSQL => PORT;
+}
+
+pub(super) fn value(g: &Generator, id: NodeId, key: &str) -> Value {
+    g.ast.get(id, key).clone()
+}
+
+/// `self.func(name, expression.this)` and friends.
+pub(super) fn func_of(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
+    let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
+    g.func(name, &args)
+}
+
+pub(super) fn required(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
+    helpers::required(&g.ast, id, key)
+}
+
+/// `self.func(name, e.this, self.format_time(e))`.
+pub(super) fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
+    let this = g.ast.get(id, "this").clone();
+    let format = helpers::generator_format_time(g, id)?;
+    g.func(name, &[this, format.map_or(Value::None, Value::Str)])
 }
 
 #[cfg(test)]

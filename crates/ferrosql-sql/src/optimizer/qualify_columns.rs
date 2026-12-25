@@ -1,5 +1,6 @@
 //! Port of `sqlglot/optimizer/qualify_columns.py`.
 
+use crate::optimizer::helpers::is_implicit_group_by_all;
 use std::cell::RefCell;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -913,16 +914,6 @@ fn add_grouped(ast: &Ast, grouped: &mut HashSet<(String, String)>, grouping: Nod
         let table = ast.text(grouping, "table").to_owned();
         grouped.insert((table, ast.name(grouping).to_owned()));
     }
-}
-
-// py: optimizer/helpers.py::is_implicit_group_by_all
-fn is_implicit_group_by_all(ast: &Ast, select: NodeId) -> bool {
-    ast.child(select, "group").is_some_and(|group| {
-        ast.get(group, "all").truthy()
-            && !["expressions", "cube", "rollup", "grouping_sets"]
-                .iter()
-                .any(|key| ast.get(group, key).truthy())
-    })
 }
 
 // py: optimizer/helpers.py::is_table_pseudocolumn

@@ -1,5 +1,6 @@
 //! `CREATE`, `DROP`, `ALTER`, schemas and their constraints.
 
+use super::spaced;
 use super::{Expressions, Generator, Identify, Sql, SqlFn, is_space};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
@@ -150,14 +151,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
 
 fn word(on: bool, text: &'static str) -> &'static str {
     if on { text } else { "" }
-}
-
-/// A leading space unless `sql` is empty.
-fn spaced(sql: String) -> String {
-    match sql.is_empty() {
-        true => sql,
-        false => format!(" {sql}"),
-    }
 }
 
 impl Generator {

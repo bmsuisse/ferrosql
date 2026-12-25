@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/duckdb.py`, with `DuckDB.to_json_path` of the dialect.
 
+use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
@@ -279,10 +280,6 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         _ => return None,
     })
-}
-
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 // py: parser.py::build_arg_max_or_min_with_nulls

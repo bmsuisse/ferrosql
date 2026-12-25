@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/starrocks.py`.
 
+use super::arg;
 use super::doris::{matched_word, parse_composite_key_property, partition_by_range, wrapped_string};
 use super::mysql::{self, Partitioned};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
@@ -121,11 +122,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 
 fn date_add(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
     helpers::build_date_delta_with_interval(&mut p.ast, args, kind, Some("DAY"))
-}
-
-/// `seq_get(args, index)`.
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 // py: parsers/starrocks.py::_build_time_slice

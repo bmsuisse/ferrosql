@@ -1,5 +1,6 @@
 //! Array, map, struct and aggregate functions of `DuckDBGenerator`.
 
+use crate::ast::nodes;
 use super::build::*;
 use super::transform::call;
 use super::*;
@@ -274,7 +275,7 @@ fn array_bag(g: &mut Generator, condition: &str, first: NodeId, second: NodeId) 
 
 // py: generators/duckdb.py::DuckDBGenerator.arrayintersect_sql
 pub(super) fn array_intersect(g: &mut Generator, id: NodeId) -> Sql {
-    let items = helpers::nodes(&g.ast, id, "expressions");
+    let items = nodes(&g.ast, id, "expressions");
     if g.flag(id, "is_multiset")
         && let [first, second] = items[..]
     {
@@ -410,7 +411,7 @@ pub(super) fn within_group(g: &mut Generator, id: NodeId) -> Sql {
         };
         let original = required(&mut g.ast, func, "this")?;
         let copy = g.ast.copy(original);
-        let orders = helpers::nodes(&g.ast, order, "expressions");
+        let orders = nodes(&g.ast, order, "expressions");
         let args = [("this", copy.into()), ("expressions", orders.into())];
         let ordered = g.ast.create(Kind::Order, args);
         g.ast.set(func, "this", ordered);
@@ -639,7 +640,7 @@ pub(super) fn unnest(g: &mut Generator, id: NodeId) -> Sql {
             && g.ast.is(table, Kind::TableAlias)
         {
             g.ast.set(id, "alias", Value::None);
-            if let Some(&column) = helpers::nodes(&g.ast, table, "columns").first() {
+            if let Some(&column) = nodes(&g.ast, table, "columns").first() {
                 alias = Some(node1(&mut g.ast, Kind::TableAlias, column));
             }
         }

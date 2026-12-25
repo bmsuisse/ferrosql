@@ -1,5 +1,6 @@
 //! Port of `sqlglot/generators/trino.py`.
 
+use crate::ast::nodes;
 use super::GeneratorPort;
 use super::presto::{amend_exploded_column_table, jsonextract_sql};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -137,7 +138,7 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/trino.py::TrinoGenerator.concatws_sql
 fn concatws_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let items = helpers::nodes(&g.ast, id, "expressions");
+    let items = nodes(&g.ast, id, "expressions");
     if !g.flag(id, "flatten") || items.is_empty() {
         return g.concatws_sql(id);
     }
@@ -223,7 +224,7 @@ fn casestatement_sql(g: &mut Generator, id: NodeId) -> Sql {
         true => "CASE".to_owned(),
         false => format!("CASE {this}"),
     }];
-    for node in helpers::nodes(&g.ast, id, "ifs") {
+    for node in nodes(&g.ast, id, "ifs") {
         let condition = g.sql_key(node, "this")?;
         let then = g.sql_key(node, "true")?;
         branches.push(format!("WHEN {condition} THEN {then};"));

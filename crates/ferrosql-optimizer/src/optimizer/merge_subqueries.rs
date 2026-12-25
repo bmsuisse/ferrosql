@@ -1,5 +1,6 @@
 //! Port of `sqlglot/optimizer/merge_subqueries.py`.
 
+use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, HashSet};
 
 use super::helpers::{has_implicit_grouping, is_implicit_group_by_all, projection_has_aggregate};
@@ -7,7 +8,7 @@ use super::scope::{
     Dict, ScopeId, ScopeType, Scopes, Source, expr_error, find_new_name, traverse_scope,
     walk_in_scope,
 };
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 
@@ -240,11 +241,6 @@ fn merge(
 
 fn key_error(key: &str) -> SqlglotError {
     SqlglotError::Value(format!("'{key}'"))
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 // py: optimizer/merge_subqueries.py::_is_numeric_literal

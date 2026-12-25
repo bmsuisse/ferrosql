@@ -1,5 +1,6 @@
 //! Port of `sqlglot/optimizer/simplify.py`.
 
+use crate::ast::nodes;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -409,11 +410,6 @@ fn node_arg(ast: &Ast, id: NodeId, key: &'static str) -> Result<NodeId, Raise> {
 /// `(expression.left, expression.right)`.
 fn operands(ast: &Ast, id: NodeId) -> Result<(NodeId, NodeId), Raise> {
     Ok((node_arg(ast, id, "this")?, node_arg(ast, id, "expression")?))
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 /// `to_py()` of a numeric node.

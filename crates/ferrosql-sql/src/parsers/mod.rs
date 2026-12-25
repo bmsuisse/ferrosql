@@ -2,6 +2,7 @@
 //! [`ParserPort`]: the functions behind the `Entry::Ported(class)` entries of the generated
 //! tables, and the methods the class overrides.
 
+use crate::ast::Value;
 use crate::ast::{Kind, NodeId};
 use crate::dialects::{Entry, ParserClass};
 use crate::errors::SqlglotError;
@@ -186,4 +187,18 @@ classes! {
     teradata: Teradata => PORT;
     trino: Trino => PORT;
     tsql: TSQL => PORT;
+}
+
+/// `seq_get(args, index)`.
+pub(super) fn arg(args: &[NodeId], index: usize) -> Value {
+    args.get(index).copied().into()
+}
+
+// py: parsers/spark.py::SparkParser._parse_substring
+pub(super) fn parse_substring(p: &mut Parser) -> Res {
+    let result = p.parse_substring_base()?;
+    if let Some(node) = result {
+        p.ast.set(node, "zero_start", true);
+    }
+    Ok(result)
 }

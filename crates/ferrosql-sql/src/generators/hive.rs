@@ -1,6 +1,8 @@
 //! Port of `sqlglot/generators/hive.py`. The base generator lacks the hooks of
 //! `_jsonpathkey_sql`, so that override is not here.
 
+use super::func_of;
+use super::value;
 use super::GeneratorPort;
 use crate::helper::is_int;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
@@ -129,16 +131,6 @@ fn time_format(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotE
     let format = hive_format_time(g, id)?;
     let default = crate::dialects::Dialect::get_or_raise("hive")?.time_format;
     Ok(format.filter(|format| format != default))
-}
-
-pub(super) fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
-/// `self.func(name, expression.this)` and friends.
-pub(super) fn func_of(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
-    let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
-    g.func(name, &args)
 }
 
 /// The product of two unsigned integers, the first of any size.

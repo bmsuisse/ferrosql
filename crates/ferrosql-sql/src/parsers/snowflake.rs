@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/snowflake.py`.
 
+use super::parse_substring;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, Trunc};
@@ -525,15 +526,6 @@ fn parse_semantic_view(p: &mut Parser) -> Res {
     }
     let node = p.ast.create(Kind::SemanticView, args);
     p.finish(node, Vec::new()).map(Some)
-}
-
-// py: parsers/snowflake.py::SnowflakeParser._parse_substring
-fn parse_substring(p: &mut Parser) -> Res {
-    let result = p.parse_substring_base()?;
-    if let Some(node) = result {
-        p.ast.set(node, "zero_start", true);
-    }
-    Ok(result)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser.build_cast

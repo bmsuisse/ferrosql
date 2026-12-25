@@ -1,5 +1,6 @@
 //! JSON, casts, unsupported functions and the remaining `DuckDBGenerator` methods.
 
+use crate::ast::nodes;
 use super::build::*;
 use super::transform::{arrow_json_extract, call, is_binary};
 use super::*;
@@ -174,7 +175,7 @@ fn quotient(i: u128, n: u128) -> String {
 fn approx_quantiles(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let count = if g.ast.is(this, Kind::Distinct) {
-        let items = helpers::nodes(&g.ast, this, "expressions");
+        let items = nodes(&g.ast, this, "expressions");
         let Some(&count) = items.get(1) else {
             g.unsupported("APPROX_QUANTILES requires a bucket count argument")?;
             return g.function_fallback_sql(id);
@@ -329,7 +330,7 @@ fn lambda_of_x(g: &mut Generator, body: NodeId, x: NodeId) -> NodeId {
 // py: generators/duckdb.py::DuckDBGenerator.mapdelete_sql
 fn map_delete(g: &mut Generator, id: NodeId) -> Sql {
     let map = required(&mut g.ast, id, "this")?;
-    let keys = helpers::nodes(&g.ast, id, "expressions");
+    let keys = nodes(&g.ast, id, "expressions");
     let (dot, x) = entry_key(g);
     let args = [("this", dot.into()), ("expressions", keys.into())];
     let within = g.ast.create(Kind::In, args);
@@ -343,7 +344,7 @@ fn map_delete(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.mappick_sql
 fn map_pick(g: &mut Generator, id: NodeId) -> Sql {
     let map = required(&mut g.ast, id, "this")?;
-    let keys = helpers::nodes(&g.ast, id, "expressions");
+    let keys = nodes(&g.ast, id, "expressions");
     let (dot, x) = entry_key(g);
     let body = match keys[..] {
         [list] if g.ast.is_type(list, &[DType::ARRAY]) => {

@@ -76,6 +76,7 @@ name = "ferrosql"
 version = "0.0.1"
 dependencies = [
  "ferrosql-core",
+ "tokio",
 ]
 
 [[package]]

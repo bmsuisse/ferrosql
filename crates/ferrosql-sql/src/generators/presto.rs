@@ -1,6 +1,13 @@
 //! Port of `sqlglot/generators/presto.py`. There is no annotator, so `_with_inferred_type` only
 //! answers for literals, casts and columns.
 
+use crate::ast::nodes;
+use crate::dialects::helpers::cast;
+use crate::dialects::helpers::pair;
+use crate::dialects::helpers::node;
+use super::required;
+use super::func_of;
+use super::value;
 use super::GeneratorPort;
 use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
@@ -38,33 +45,6 @@ fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
-
-fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
-fn func_of(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
-    let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
-    g.func(name, &args)
-}
-
-fn node(ast: &mut Ast, kind: Kind, this: NodeId) -> NodeId {
-    ast.create(kind, [("this", this.into())])
-}
-
-fn pair(ast: &mut Ast, kind: Kind, this: NodeId, expression: NodeId) -> NodeId {
-    let args = [("this", this.into()), ("expression", expression.into())];
-    ast.create(kind, args)
-}
-
-/// `exp.cast(expression, to)`.
-fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
-    Ok(ast.cast(expression, &Value::DType(to), &[], true)?)
-}
-
-fn required(g: &Generator, id: NodeId, key: &str) -> Res {
-    helpers::required(&g.ast, id, key)
-}
 
 
 // py: generators/presto.py::_initcap_sql
@@ -301,7 +281,7 @@ fn explode_to_unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         {
             // Unnesting a ROW produces N columns, so the alias has to be fixed
             let mut columns = Vec::new();
-            for field in helpers::nodes(&g.ast, element, "expressions") {
+            for field in nodes(&g.ast, element, "expressions") {
                 let name = required(g, field, "this")?;
                 columns.push(g.ast.copy(name));
             }
@@ -322,14 +302,14 @@ pub(super) fn amend_exploded_column_table(ast: &mut Ast, id: NodeId) -> Res {
     if !ast.is(id, Kind::Select) || ast.type_of(id).is_none() {
         return Ok(id);
     }
-    let laterals: Vec<NodeId> = helpers::nodes(ast, id, "laterals");
+    let laterals: Vec<NodeId> = nodes(ast, id, "laterals");
     for lateral in laterals {
         let explode = ast.child(lateral, "this");
         let alias = ast.child(lateral, "alias");
         let (Some(alias), true) = (alias, explode.is_some_and(|e| ast.is(e, Kind::Explode))) else {
             continue;
         };
-        let columns = helpers::nodes(ast, alias, "columns");
+        let columns = nodes(ast, alias, "columns");
         let [column] = columns[..] else {
             continue;
         };
@@ -793,7 +773,7 @@ fn strtounix_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/presto.py::PrestoGenerator.struct_sql
 fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     let (mut values, mut schema, mut unknown_type) = (Vec::new(), Vec::new(), false);
-    let items = helpers::nodes(&g.ast, id, "expressions");
+    let items = nodes(&g.ast, id, "expressions");
     for &e in &items {
         if !g.ast.is(e, Kind::PropertyEQ) {
             values.push(g.sql(e)?);
@@ -914,7 +894,7 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/presto.py::PrestoGenerator.delete_sql
 fn delete_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Presto only supports DELETE FROM for a single table without an alias
-    let tables = helpers::nodes(&g.ast, id, "tables");
+    let tables = nodes(&g.ast, id, "tables");
     if tables.len() > 1 {
         return g.delete_sql(id);
     }

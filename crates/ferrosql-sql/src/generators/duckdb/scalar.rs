@@ -1,5 +1,6 @@
 //! String, number, bit and hash functions of `DuckDBGenerator`.
 
+use crate::ast::nodes;
 use super::build::*;
 use super::transform::{call, cast_to_varchar, gen_with_cast_to_blob, is_binary};
 use super::*;
@@ -360,7 +361,7 @@ fn text_array(g: &mut Generator, item: NodeId) -> Res {
 
 // py: generators/duckdb.py::DuckDBGenerator.concatws_sql
 pub(super) fn concat_ws(g: &mut Generator, id: NodeId) -> Sql {
-    let all = helpers::nodes(&g.ast, id, "expressions");
+    let all = nodes(&g.ast, id, "expressions");
     let Some((&separator, args)) = all.split_first() else {
         return g.concatws_sql(id);
     };

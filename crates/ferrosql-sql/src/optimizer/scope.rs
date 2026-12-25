@@ -3,6 +3,7 @@
 //! Scopes live in a [`Scopes`] arena and refer to each other by [`ScopeId`]; the tree is passed to
 //! the methods that read it, so that a caller can rewrite it while it holds scopes.
 
+use crate::ast::nodes;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -226,14 +227,6 @@ impl std::ops::IndexMut<ScopeId> for Scopes {
     fn index_mut(&mut self, id: ScopeId) -> &mut Scope {
         &mut self.list[id.0]
     }
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    ast.get(id, key)
-        .items()
-        .iter()
-        .filter_map(Value::as_node)
-        .collect()
 }
 
 /// `isinstance(expression, exp.UNWRAPPED_QUERIES)`.
