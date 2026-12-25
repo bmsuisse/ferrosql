@@ -82,9 +82,7 @@ class _AliasFlag:
         self.index = index
 
     def __get__(self, dialect, owner=None):
-        if dialect is None:
-            return self
-        return exp._alias_flags(dialect)[self.index]
+        return exp._alias_flags(owner if dialect is None else dialect)[self.index]
 
 
 # Called once `ferrosql.dialects` exists, which is after this module

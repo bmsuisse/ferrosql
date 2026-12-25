@@ -190,6 +190,8 @@ pub struct Dialect {
     pub data: &'static DialectData,
     /// What a Python subclass of the dialect, its parser or its generator overrides.
     pub user: Option<Arc<dyn Overrides>>,
+    /// Replaces the class's tokenizer tables; set through [`Dialect::with_tokenizer`].
+    custom_tokenizer: Option<Arc<TokenizerConfig>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
     /// Settings other than the two above, in the order given.
@@ -306,6 +308,7 @@ impl Dialect {
         Self {
             data,
             user: None,
+            custom_tokenizer: None,
             version: (i64::MAX, 0, 0),
             normalization_strategy: data.flags.normalization_strategy,
             settings: Vec::new(),
@@ -386,7 +389,79 @@ impl Dialect {
         }
     }
 
-    pub fn tokenizer_config(&self) -> Result<&'static TokenizerConfig, Error> {
+    /// The dialect with its `Tokenizer` tables replaced, as a subclass's nested `Tokenizer` does.
+    /// sqlglot derives quoting and escaping of the generator from these tables; that derivation
+    /// is not ported, so a change that would alter it is an error.
+    ///
+    /// ```
+    /// use ferrosql_sql::dialects::Dialect;
+    /// use ferrosql_sql::tokens::TokenType;
+    ///
+    /// let base = Dialect::get_or_raise("")?;
+    /// let mut tables = base.tokenizer_config()?.clone();
+    /// tables.keywords.insert("FETCHME".into(), TokenType::SELECT);
+    /// let custom = base.with_tokenizer(tables)?;
+    /// assert_eq!(custom.tokenize("fetchme 1")?[0].token_type, TokenType::SELECT);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    // py: dialects/dialect.py::_Dialect.__new__
+    pub fn with_tokenizer(mut self, config: TokenizerConfig) -> Result<Self, Error> {
+        let base = self.tokenizer_config()?;
+        let backslash = |escapes: &[String]| escapes.iter().any(|e| e == "\\");
+        let joins = |config: &TokenizerConfig| config.keywords.contains_key("(+)");
+        let derived = [
+            ("QUOTES", base.quotes.first() == config.quotes.first()),
+            (
+                "IDENTIFIERS",
+                base.identifiers.first() == config.identifiers.first(),
+            ),
+            (
+                "BIT_STRINGS",
+                base.bit_strings.first() == config.bit_strings.first(),
+            ),
+            (
+                "BYTE_STRINGS",
+                base.byte_strings.first() == config.byte_strings.first(),
+            ),
+            (
+                "HEX_STRINGS",
+                base.hex_strings.first() == config.hex_strings.first(),
+            ),
+            (
+                "UNICODE_STRINGS",
+                base.unicode_strings.first() == config.unicode_strings.first(),
+            ),
+            (
+                "STRING_ESCAPES",
+                backslash(&base.string_escapes) == backslash(&config.string_escapes),
+            ),
+            (
+                "BYTE_STRING_ESCAPES",
+                backslash(&base.byte_string_escapes) == backslash(&config.byte_string_escapes),
+            ),
+            (
+                "IDENTIFIER_ESCAPES",
+                base.identifier_escapes == config.identifier_escapes,
+            ),
+            ("KEYWORDS['(+)']", joins(base) == joins(&config)),
+        ];
+        if let Some((name, _)) = derived.iter().find(|(_, same)| !same) {
+            return Err(crate::not_ported(&format!(
+                "a Tokenizer.{name} override that changes what the generator writes"
+            )));
+        }
+        self.custom_tokenizer = Some(Arc::new(config));
+        Ok(self)
+    }
+
+    pub fn tokenizer_config(&self) -> Result<&TokenizerConfig, Error> {
+        if let Some(config) = &self.custom_tokenizer {
+            return Ok(config);
+        }
+        self.class_tokenizer_config()
+    }
+
+    fn class_tokenizer_config(&self) -> Result<&'static TokenizerConfig, Error> {
         static CONFIGS: [OnceLock<Option<TokenizerConfig>>; DIALECTS.len()] =
             [const { OnceLock::new() }; DIALECTS.len()];
         let at = DIALECTS
@@ -414,8 +489,15 @@ impl Dialect {
 
     // py: dialects/dialect.py::Dialect.tokenize
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
-        let config = self.tokenizer_config()?;
         let athena = self.data.name == "athena";
+        if let Some(config) = &self.custom_tokenizer {
+            let mut core = TokenizerCore::_init_core(config);
+            return match athena {
+                true => athena_tokenize(&mut core, sql, self.user.as_deref()),
+                false => core.tokenize_once(sql).map_err(Error::from),
+            };
+        }
+        let config = self.class_tokenizer_config()?;
         cached(
             self.data.name,
             || config,

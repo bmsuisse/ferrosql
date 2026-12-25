@@ -184,16 +184,23 @@ fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
     let parent = g.ast[id].parent;
     let mut pos = g.ast.to_identifier(Name::Str("pos"), None, false)?;
     let mut col = g.ast.to_identifier(Name::Str("col"), None, false)?;
+    // Where Python's unpacking of the names fails; keeping the first two would drop the others
+    let pair = |names: Vec<NodeId>| match names[..] {
+        [pos, col] => Ok((pos, col)),
+        _ => Err(SqlglotError::Value(format!(
+            "POSEXPLODE takes two column aliases, got {}",
+            names.len()
+        ))),
+    };
     if let Some(parent) = parent {
         if g.ast.is(parent, Kind::Aliases) {
-            if let [first, second] = nodes(&g.ast, parent, "expressions")[..] {
-                (pos, col) = (first, second);
-            }
+            (pos, col) = pair(nodes(&g.ast, parent, "expressions"))?;
         } else if g.ast.is(parent, Kind::Table)
             && let Some(alias) = g.ast.child(parent, "alias")
         {
-            if let [first, second] = nodes(&g.ast, alias, "columns")[..] {
-                (pos, col) = (first, second);
+            let columns = nodes(&g.ast, alias, "columns");
+            if !columns.is_empty() {
+                (pos, col) = pair(columns)?;
             }
             g.ast.pop(alias);
         }

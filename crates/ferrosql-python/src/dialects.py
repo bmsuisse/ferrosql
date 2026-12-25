@@ -1,8 +1,8 @@
 """`ferrosql.dialects`: one class per dialect of the Rust core, which does all the work.
 
 A class or instance is, to the core, the string in `_spec`, plus what `_overrides` collects
-from a subclass's `Parser` and `Generator`. A subclass that overrides the tokenizer has no
-`_spec`: that is not ported, so using it fails.
+from a subclass's `Tokenizer`, `Parser` and `Generator`. Overriding the JSON path tokenizer is
+not ported.
 """
 
 import sys
@@ -23,7 +23,6 @@ class NormalizationStrategy(str, Enum):
 # The core prints a strategy as its Rust variant name
 _STRATEGIES = {s.value.replace("_", ""): s for s in NormalizationStrategy}
 _CLASSES = {}
-_UNPORTED_OVERRIDES = {"Tokenizer", "JSONPathTokenizer"}
 
 
 def _value(kind, value):
@@ -117,10 +116,29 @@ def _subclass(base, name, spec):
 
 
 def _tokenizer_new(cls, dialect=None):
-    return _BaseTokenizer.__new__(cls, cls._spec, dialect)
+    return _BaseTokenizer.__new__(cls, cls._spec, dialect, _tables(cls) or None)
 
 
-class Tokenizer(_BaseTokenizer):
+def _tables(cls):
+    """The class attributes that user subclasses of a tokenizer set, the nearest class winning."""
+    return {
+        name: value
+        for c in reversed(cls.__mro__)
+        if issubclass(c, Tokenizer) and not vars(c).get("_builtin")
+        for name, value in vars(c).items()
+        if name.isupper()
+    }
+
+
+class _TokenizerClass(type):
+    def __getattr__(cls, name):
+        found = _tokenizer_attribute(cls._spec, name) if name.isupper() else None
+        if found is None:
+            raise AttributeError(f"type object '{cls.__name__}' has no attribute '{name}'")
+        return found
+
+
+class Tokenizer(_BaseTokenizer, metaclass=_TokenizerClass):
     _spec = ""
     _builtin = True
     __new__ = _tokenizer_new
@@ -211,21 +229,29 @@ class Dialect(metaclass=_Dialect):
             if name.endswith("_sql")
         }
         functions, transforms = parser.FUNCTIONS, generator.TRANSFORMS
+        tables = _tables(cls.tokenizer_class)
+        base = next(c for c in cls.tokenizer_class.__mro__ if vars(c).get("_builtin"))
+        if tables and base._spec != cls._spec:
+            raise NotImplementedError("a Tokenizer that does not derive from the dialect's is not ported")
         # Athena tokenizes through other tokenizers, which the core runs itself unless replaced
         tokenizer = cls.tokenizer_class
         if cls._spec != "athena" or tokenizer.tokenize is _TOKENIZE:
             tokenizer = None
-        if not (functions or transforms or methods or tokenizer):
+        if not (tables or functions or transforms or methods or tokenizer):
             return None
-        return functions, generator, transforms, methods, tokenizer
+        return tables, functions, generator, transforms, methods, tokenizer
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         own = vars(cls)
-        if any(not vars(own[key]).get("_builtin") for key in _UNPORTED_OVERRIDES & own.keys()):
-            cls._spec = None
+        if "JSONPathTokenizer" in own and not vars(own["JSONPathTokenizer"]).get("_builtin"):
+            raise NotImplementedError("overriding JSONPathTokenizer is not ported")
         # `Dialect.Parser` in the body wins over the base's, as in `_Dialect.__new__`
-        for attribute, holder in (("Parser", "parser_class"), ("Generator", "generator_class")):
+        for attribute, holder in (
+            ("Tokenizer", "tokenizer_class"),
+            ("Parser", "parser_class"),
+            ("Generator", "generator_class"),
+        ):
             if attribute in own:
                 setattr(cls, holder, own[attribute])
         _CLASSES[cls.__name__.lower()] = cls
