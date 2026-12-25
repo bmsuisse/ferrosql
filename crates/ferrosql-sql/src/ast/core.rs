@@ -1,8 +1,8 @@
 //! Expression operations, port of `Expression` in `sqlglot/expressions/core.py`.
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::OnceLock;
 
 use super::{
     Args, Ast, DType, Kind, Meta, Node, NodeId, Signature, Slot, UNABBREVIATED_UNIT_NAME,
@@ -58,7 +58,7 @@ impl Ast {
             subclass: None,
             dtype: None,
             meta: Meta::default(),
-            hash: Cell::new(None),
+            hash: OnceLock::new(),
         });
         id
     }
@@ -495,8 +495,9 @@ impl Ast {
                 }
             }
             self[copy].args = args;
-            let hash = self[node].hash.get().filter(|_| !changed);
-            self[copy].hash.set(hash);
+            if !changed {
+                self[copy].hash = self[node].hash.clone();
+            }
         }
         root
     }
@@ -542,14 +543,14 @@ impl Ast {
 
     /// `self._hash`.
     pub fn cached_hash(&self, id: NodeId) -> Option<u64> {
-        self[id].hash.get()
+        self[id].hash.get().copied()
     }
 
     /// Clears the cached hash of the node and of its hashed ancestors.
-    fn invalidate_hash(&self, id: NodeId) {
+    fn invalidate_hash(&mut self, id: NodeId) {
         let mut node = Some(id);
         while let Some(id) = node.filter(|id| self[*id].hash.get().is_some()) {
-            self[id].hash.set(None);
+            self[id].hash.take();
             node = self[id].parent;
         }
     }
@@ -881,7 +882,7 @@ impl Ast {
     /// salts string hashes per process. Stable across arenas of one build.
     // py: expressions/core.py::Expression.__hash__
     pub fn hash(&self, id: NodeId) -> u64 {
-        if let Some(hash) = self[id].hash.get() {
+        if let Some(&hash) = self[id].hash.get() {
             return hash;
         }
         let mut nodes = Vec::new();
@@ -893,9 +894,10 @@ impl Ast {
         }
         // Reversed, this is a post-order
         for id in nodes.iter().rev() {
-            self[*id].hash.set(Some(self.hash_node(*id)));
+            // Another thread may have set it, to the same value
+            let _ = self[*id].hash.set(self.hash_node(*id));
         }
-        self[id].hash.get().unwrap_or_default()
+        self[id].hash.get().copied().unwrap_or_default()
     }
 
     /// Hash of one node whose children are already hashed.
@@ -947,7 +949,7 @@ impl Ast {
             Value::Int(value) => hash_int(*value),
             Value::Str(value) | Value::BigInt(value) => hash_str(value),
             Value::DType(value) => hash_str(value.name()),
-            Value::Node(id) => self[*id].hash.get().unwrap_or_default(),
+            Value::Node(id) => self[*id].hash.get().copied().unwrap_or_default(),
             Value::Host(host) => host.hash,
             // Python raises TypeError for a list inside a list
             Value::List(values) => {

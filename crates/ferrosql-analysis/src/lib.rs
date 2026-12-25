@@ -1,4 +1,4 @@
-//! Lineage, diff, anonymize and serde.
+//! Lineage (also partial), diff, anonymize and serde.
 
 use ferrosql_sql::{
     ast, athena, dialect_tokenizers, dialects, errors, expressions, generator, helper, log,
@@ -8,5 +8,6 @@ use ferrosql_sql::{
 pub mod anonymize;
 pub mod diff;
 pub mod lineage;
+pub mod partial_lineage;
 pub mod redact;
 pub mod serde;
