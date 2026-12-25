@@ -1,12 +1,5 @@
-//! A large script, statement by statement. sqlglot has no such thing.
-//!
-//! The input is read in windows. The tokenizer finds the semicolons which end statements, so those
-//! in strings and comments do not count, and the parser gets the window's tokens: what comes out,
-//! one piece after the other, is what `parse` of the whole script gives. A statement which opens a
-//! block that sqlglot reads to the end of the script (`CREATE PROCEDURE ... BEGIN`, `WHILE`) comes
-//! out as one piece with all that follows.
-//!
-//! Memory is bounded by the window and the largest statement, not by the script.
+//! A large script, read statement by statement in bounded windows. Semicolons inside strings and
+//! comments do not end statements; a block that runs to the end of the script stays one statement.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead};
@@ -343,7 +336,7 @@ impl<R: BufRead> Statements<R> {
     }
 }
 
-/// Whether `_parse_batch_end` of SQLite may take this for a trigger.
+/// Whether this statement opens a trigger, whose body may end with a bare `END`.
 fn is_trigger(statement: &[Token]) -> bool {
     let kind = |at: usize| statement.get(at).map(|token| token.token_type);
     let explained = || statement.get(1).map(|token| token.text.to_uppercase());

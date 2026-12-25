@@ -1,5 +1,4 @@
-//! The column lineage of several statements, joined by the table each one writes. Not part of
-//! sqlglot.
+//! The column lineage of several statements, joined by the table each one writes.
 //!
 //! Tables are matched by the names the statements give them, normalized by the dialect: `t` and
 //! `main.t` are two tables. `USE` is not applied, and neither is the order of the statements.

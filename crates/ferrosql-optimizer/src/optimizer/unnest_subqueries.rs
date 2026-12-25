@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/unnest_subqueries.py`.
+//! Rewrites subqueries in predicates and projections into joins.
 
 use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, HashSet};
@@ -35,7 +35,6 @@ const SCALAR_AGGREGATES: [Kind; 5] = [Kind::Avg, Kind::Count, Kind::Max, Kind::M
 /// assert_eq!(sql, "SELECT * FROM x AS x LEFT JOIN (SELECT SUM(y.a) AS a, y.a AS _u_1 FROM y AS y WHERE TRUE GROUP BY y.a) AS _u_0 ON x.a = _u_0._u_1 WHERE _u_0.a = 1");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/unnest_subqueries.py::unnest_subqueries
 pub fn unnest_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     let mut next_alias = name_sequence("_u_");
     let (mut scopes, order) = traverse_scope(ast, expression)?;
@@ -170,7 +169,6 @@ fn join(
     Ok(())
 }
 
-// py: optimizer/unnest_subqueries.py::unnest
 fn unnest(
     ast: &mut Ast,
     mut select: NodeId,
@@ -369,7 +367,7 @@ fn unnest(
     join(ast, parent_select, select, &[on], "LEFT", &alias)
 }
 
-/// Where the ON clause which owns `predicate` sits, if the join can be decorrelated.
+/// The index of the join owning `on_clause`, if every external column it reads is already available.
 fn on_clause_join(
     ast: &Ast,
     parent_select: NodeId,
@@ -404,7 +402,7 @@ fn on_clause_join(
     all.then_some(index)
 }
 
-/// A dict keyed by expressions, in insertion order.
+/// Finds the position of a key by structural equality.
 fn alias_of(ast: &Ast, aliases: &[(NodeId, String)], key: NodeId) -> Option<usize> {
     aliases.iter().position(|(known, _)| ast.eq(*known, key))
 }
@@ -446,7 +444,6 @@ fn scalar_value(ast: &mut Ast, select: NodeId, parent: Option<NodeId>) -> Res<Op
     Ok(parent.is_none().then_some(false))
 }
 
-// py: optimizer/unnest_subqueries.py::decorrelate
 fn decorrelate(
     ast: &mut Ast,
     select: NodeId,
@@ -569,7 +566,6 @@ fn decorrelate(
     let mut eq_count = 0;
     let external_ids: HashSet<NodeId> = external.iter().copied().collect();
 
-    // For every external column find the predicate key to turn into a join
     for &column in external {
         if ast.find_ancestor(column, &[Kind::Where]) != Some(where_) {
             return Ok(());
@@ -690,7 +686,6 @@ fn decorrelate(
     }
 
     for &key in &group_by {
-        // Add the keys to the projections so that they can be joined on
         if exists || !value_this.is_some_and(|this| ast.eq(key, this)) {
             let at = alias_of(ast, &key_aliases, key).ok_or_else(|| missing("key"))?;
             let name = key_aliases[at].1.clone();
@@ -868,7 +863,6 @@ fn decorrelate(
     join(ast, parent_select, joined, &on, "LEFT", &table_alias)?;
 
     if let Some(index) = on_clause_index {
-        // Move the generated LEFT JOIN before the join that owns the ON clause
         let mut joins = nodes(ast, parent_select, "joins");
         if let Some(moved) = joins.pop() {
             ast.set(parent_select, "joins", joins);
@@ -878,7 +872,6 @@ fn decorrelate(
     Ok(())
 }
 
-// py: optimizer/unnest_subqueries.py::_replace
 fn replace(ast: &mut Ast, expression: Option<NodeId>, condition: &str) -> Res<Option<NodeId>> {
     let condition = maybe_parse(ast, condition)?;
     if let Some(expression) = expression {
@@ -888,7 +881,6 @@ fn replace(ast: &mut Ast, expression: Option<NodeId>, condition: &str) -> Res<Op
 }
 
 // Grouping sets can produce a grand total on empty input. AUTO can infer no keys at all.
-// py: optimizer/unnest_subqueries.py::_is_plain_group
 fn is_plain_group(ast: &Ast, group: NodeId) -> bool {
     !["grouping_sets", "cube", "rollup", "totals"]
         .iter()
@@ -900,7 +892,6 @@ fn is_plain_group(ast: &Ast, group: NodeId) -> bool {
         })
 }
 
-// py: optimizer/unnest_subqueries.py::_has_plain_explicit_group
 fn has_plain_explicit_group(ast: &Ast, select: NodeId) -> bool {
     ast.child(select, "group").is_some_and(|group| {
         ast.is(group, Kind::Group) && !ast.get(group, "all").truthy() && is_plain_group(ast, group)
@@ -909,7 +900,6 @@ fn has_plain_explicit_group(ast: &Ast, select: NodeId) -> bool {
 
 /// GROUP BY and DISTINCT can require the same expression in two clauses, which hoisting would
 /// turn into different columns.
-// py: optimizer/unnest_subqueries.py::_has_subquery_key
 fn has_subquery_key(ast: &Ast, select: NodeId) -> bool {
     if let Some(group) = ast.child(select, "group")
         && (ast.find(group, &[Kind::Subquery], true).is_some()
@@ -926,7 +916,6 @@ fn has_subquery_key(ast: &Ast, select: NodeId) -> bool {
 }
 
 /// A scalar subquery yields NULL on empty input, where a CROSS JOIN would drop the outer row.
-// py: optimizer/unnest_subqueries.py::_returns_single_row
 fn returns_single_row(ast: &mut Ast, select: NodeId) -> Res<bool> {
     let allowed = ["expressions", "with_", "from_", "joins", "where"];
     if ast[select]
@@ -959,7 +948,6 @@ fn returns_single_row(ast: &mut Ast, select: NodeId) -> Res<bool> {
 }
 
 /// The scopes an aggregate of a subquery groups, through references to their rows.
-// py: optimizer/unnest_subqueries.py::_outer_aggregate_scopes
 fn outer_aggregate_scopes(
     ast: &mut Ast,
     scopes: &mut Scopes,
@@ -1024,7 +1012,6 @@ fn outer_aggregate_scopes(
 
 /// The nearest ordinary aggregate consumes input rows, even inside a window; a window aggregate
 /// consumes post group rows.
-// py: optimizer/unnest_subqueries.py::_is_post_aggregation
 fn is_post_aggregation(ast: &Ast, expression: NodeId, select: NodeId) -> bool {
     let kinds = [Kind::AggFunc, Kind::Filter, Kind::Select];
     let mut ancestor = ast.find_ancestor(expression, &kinds);
@@ -1060,7 +1047,6 @@ fn is_post_aggregation(ast: &Ast, expression: NodeId, select: NodeId) -> bool {
     })
 }
 
-// py: optimizer/unnest_subqueries.py::_is_supported_scalar_aggregate
 #[recursive::recursive]
 fn is_supported_scalar_aggregate(ast: &Ast, expression: NodeId) -> bool {
     let expression = ast.unnest(expression);
@@ -1094,7 +1080,6 @@ fn is_supported_scalar_aggregate(ast: &Ast, expression: NodeId) -> bool {
     })
 }
 
-// py: optimizer/unnest_subqueries.py::_has_aggregate_projection
 fn has_aggregate_projection(ast: &mut Ast, select: NodeId) -> Res<bool> {
     let windows = nodes(ast, select, "windows");
     let selects = ast.selects(select).map_err(expr_error)?;
@@ -1103,14 +1088,12 @@ fn has_aggregate_projection(ast: &mut Ast, select: NodeId) -> Res<bool> {
         .any(|projection| projection_has_aggregate(ast, projection, &windows, None)))
 }
 
-// py: optimizer/unnest_subqueries.py::_has_order_aggregate
 fn has_order_aggregate(ast: &mut Ast, select: NodeId) -> bool {
     let windows = nodes(ast, select, "windows");
     ast.child(select, "order")
         .is_some_and(|order| projection_has_aggregate(ast, order, &windows, None))
 }
 
-// py: optimizer/unnest_subqueries.py::_other_operand
 fn other_operand(ast: &Ast, expression: Option<NodeId>) -> Option<NodeId> {
     let mut expression = expression?;
     if ast.is_any(expression, &[Kind::Any, Kind::All]) {

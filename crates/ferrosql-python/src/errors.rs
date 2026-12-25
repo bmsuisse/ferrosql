@@ -1,4 +1,4 @@
-//! `sqlglot.errors`: the exceptions, `ErrorLevel` and `highlight_sql`.
+//! The Python exception classes, `ErrorLevel` and `highlight_sql`.
 
 use crate::expressions::overrides;
 use ferrosql_core::errors::{self, ErrorDetail, SqlglotError as Error};
@@ -17,7 +17,7 @@ create_exception!(ferrosql, OptimizeError, SqlglotError);
 create_exception!(ferrosql, SchemaError, SqlglotError);
 create_exception!(ferrosql, ExecuteError, SqlglotError);
 
-/// The core's level of a `sqlglot.errors.ErrorLevel` member.
+/// Converts an `ErrorLevel` member to the core's level.
 pub fn level(value: &Bound<'_, PyAny>) -> PyResult<errors::ErrorLevel> {
     let name: String = value.getattr("name")?.extract()?;
     Ok(match name.as_str() {
@@ -29,7 +29,6 @@ pub fn level(value: &Bound<'_, PyAny>) -> PyResult<errors::ErrorLevel> {
     })
 }
 
-// py: sqlglot/errors.py::highlight_sql
 #[pyfunction]
 #[pyo3(signature = (sql, positions, context_length=100))]
 pub fn highlight_sql(
@@ -49,7 +48,6 @@ pub fn highlight_sql(
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    // A Python `Enum`, so that the members can be iterated as sqlglot's can
     let members = ["IGNORE", "WARN", "RAISE", "IMMEDIATE"].map(|name| (name, name));
     let kwargs = PyDict::new(py);
     kwargs.set_item("module", "ferrosql")?;
@@ -88,7 +86,7 @@ fn details<'py>(py: Python<'py>, errors: &[ErrorDetail]) -> PyResult<Vec<Bound<'
         .collect()
 }
 
-/// The Python exception sqlglot would raise.
+/// The Python exception for a core error.
 pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
     // What an override raised comes out as it is
     if let Some(raised) = overrides::take_pending() {
@@ -107,7 +105,7 @@ pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
         }
         Error::Token(_) => TokenError::new_err(message),
         Error::Unsupported(_) => UnsupportedError::new_err(message),
-        // `raise TypeError` in `Parser.parse_into`
+        // An unknown `into` class is a TypeError.
         Error::Value(_) if message.starts_with("No parser registered for ") => {
             PyTypeError::new_err(message)
         }

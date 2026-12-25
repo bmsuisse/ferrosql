@@ -1,5 +1,5 @@
-//! The dialects which sqlglot's tests declare or patch, rebuilt with the public API for custom
-//! dialects. A patch of `sqlglot.pretty` has no counterpart: the port has no such global.
+//! The test dialects, rebuilt with the public API for custom dialects.
+//! Process-global patches have no counterpart here.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use ferrosql_core::generator::{Generator, Sql};
 use ferrosql_core::overrides::Overrides;
 use ferrosql_core::parser::Parser;
 
-/// One entry of `Parser.FUNCTIONS`.
+/// A function that a custom dialect overrides.
 #[derive(Debug)]
 struct Function {
     name: &'static str,
@@ -21,9 +21,9 @@ struct Function {
 enum Build {
     DoubleIt,
     Length,
-    /// A test's own function class.
+    /// A function class defined by a test.
     Class(&'static Subclass),
-    /// `Mock(side_effect=RecursionError)`.
+    /// A function whose build raises a recursion error.
     Recursion,
 }
 
@@ -69,7 +69,7 @@ fn number(ast: &mut Ast, digits: &str) -> NodeId {
     ast.create(Kind::Literal, args)
 }
 
-/// `cls.from_arg_list(args)` of a user's function class.
+/// Builds an instance of a test-defined function class from its arguments.
 fn instance(ast: &mut Ast, class: &'static Subclass, mut values: Vec<Arg>) -> NodeId {
     let var_len = class.var_len_arg_key;
     let named = class.arg_types.iter().map(|&(key, _)| key);
@@ -85,7 +85,7 @@ fn instance(ast: &mut Ast, class: &'static Subclass, mut values: Vec<Arg>) -> No
     node
 }
 
-/// `class SpecialUdf(Expression, Func)` of `tests/test_generator.py`.
+/// A test-defined function class taking `a` and then `b` or `expressions`.
 fn special_udf(var_len: bool) -> &'static Subclass {
     let path = "tests.test_generator.SpecialUdf";
     let mut class = Subclass::new(Kind::Func, path);
@@ -112,7 +112,7 @@ fn with_function(
     Ok(dialect)
 }
 
-/// `ISO_WK` added to the class's `DATE_PART_MAPPING`.
+/// Adds `ISO_WK` to the dialect's date part mapping.
 fn with_date_part(name: &str, part: &str) -> Result<Dialect, SqlglotError> {
     let mut dialect = Dialect::get_or_raise(name)?;
     let mapping = dialect.date_part_mapping.iter();

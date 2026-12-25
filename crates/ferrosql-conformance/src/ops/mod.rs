@@ -27,7 +27,7 @@ fn compare(got: &Value, expect: &Value) -> Outcome {
     }
 }
 
-/// `common.py::error_dict` of a `TokenError`.
+/// The recorded form of a `TokenError`.
 fn token_error(error: &TokenError) -> Value {
     json!({
         "error": "TokenError",

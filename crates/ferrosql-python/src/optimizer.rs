@@ -120,7 +120,7 @@ fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
         let copy = handle(node)?.with(&[], |tree, id, _| types.copy_from(tree.ast, id));
         return Ok(Mapping::DataType(copy));
     }
-    // A collection of column names, as in `visible`: Python only takes `list()` of it
+    // A collection of column names; only the names are kept
     if value.is_instance_of::<PySet>()
         || value.is_instance_of::<PyFrozenSet>()
         || value.is_instance_of::<PyList>()
@@ -553,9 +553,7 @@ fn copied<'py>(py: Python<'py>, source: &Ast, id: NodeId) -> PyResult<Bound<'py,
     owned(py, ast, root)
 }
 
-/// Runs a rule with the `MappingSchema` of a schema object. A replaced `column_names` and another
-/// `Schema` subclass are called back, on a copy so that they can use the object meanwhile. So is
-/// the object if `fun` `calls_back` into Python by itself.
+/// Runs `fun` on the `MappingSchema` of a schema object, on a copy if Python may call back into it.
 pub(crate) fn with_schema<R>(
     schema: &Object<'_>,
     calls_back: bool,
@@ -1018,8 +1016,8 @@ fn positions(order: &[ScopeId]) -> HashMap<ScopeId, usize> {
     order.iter().enumerate().map(|(at, id)| (*id, at)).collect()
 }
 
-/// `order` and then the scopes it names without listing them: the parents of a DML or DDL
-/// statement's queries and the first branch of a recursive CTE. `positions` of it names every scope.
+/// `order`, then the scopes it names without listing them: a DML or DDL statement's query parents
+/// and a recursive CTE's first branch.
 fn with_unlisted(scopes: &Scopes, order: &[ScopeId]) -> Vec<ScopeId> {
     let mut all = order.to_vec();
     let mut known: HashSet<ScopeId> = all.iter().copied().collect();
@@ -1055,7 +1053,7 @@ fn source_of(tree: &mut Session<'_>, positions: &HashMap<ScopeId, usize>, source
     }
 }
 
-/// The scopes of `_traverse_scope`, and how many of them sqlglot lists.
+/// Snapshots every scope of `expression`, and how many of them are listed in traversal order.
 fn snapshot(
     tree: &mut Session<'_>,
     expression: NodeId,
@@ -1100,7 +1098,7 @@ fn snapshot(
             expression: tree.handle(scope.expression),
             scope_type: scope_type_name(scope.scope_type),
             parent: scope.parent.and_then(|id| positions.get(&id).copied()),
-            // Python leaves it None on the scopes it does not branch from another
+            // Only a scope with a parent has a correlation flag; the others stay None
             can_be_correlated: scope.parent.map(|_| scope.can_be_correlated),
             scans_all_subscope_columns,
             outer_columns: scope.outer_columns.clone(),
@@ -1326,14 +1324,9 @@ fn _qualify<'py>(
     expression: &Object<'py>,
     schema: &Object<'py>,
     dialect: Option<&Object<'py>>,
-    // db, catalog
     names: (Option<String>, Option<String>),
-    // expand_alias_refs, expand_stars, allow_partial_qualification, max_nodes
     columns: (bool, bool, bool, i64),
-    // isolate_tables, qualify_columns, validate_qualify_columns, quote_identifiers, identify,
-    // canonicalize_table_aliases
     steps: (bool, bool, bool, bool, bool, bool),
-    // on_qualify, sql, annotator
     extra: (
         Option<Object<'py>>,
         Option<String>,
@@ -1528,8 +1521,8 @@ fn _tree_rule<'py>(name: &str, expression: &Object<'py>) -> PyResult<Bound<'py, 
     rule(expression, fun)
 }
 
-/// Per scope of `_traverse_scope`: the words of `live` and of `selections`, `is_agg`, the GROUP BY
-/// ordinals and the names of a set operation.
+/// Per scope: the live and selected word sets, `is_agg`, the GROUP BY ordinals and the
+/// set-operation names.
 type Reached<'py> = (
     Vec<u64>,
     Vec<Vec<u64>>,
@@ -1602,7 +1595,6 @@ fn _reorder_joins<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
     rule(expression, reorder_joins)
 }
 
-// py: optimizer/optimize_joins.py::_is_reorderable
 #[pyfunction]
 fn _is_reorderable(joins: Vec<Object<'_>>) -> PyResult<bool> {
     for join in &joins {
@@ -1614,7 +1606,6 @@ fn _is_reorderable(joins: Vec<Object<'_>>) -> PyResult<bool> {
     Ok(true)
 }
 
-// py: optimizer/simplify.py::Simplifier.simplify_startswith
 #[pyfunction]
 #[pyo3(signature = (expression, dialect=None, annotate_new_expressions=true))]
 fn _simplify_startswith<'py>(

@@ -1,4 +1,4 @@
-//! `execute` cases, recorded by `tools/gen_executor_cases.py`.
+//! The `execute` op: runs recorded query cases and compares their rows.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -81,7 +81,7 @@ fn check(case: &Case, sql: &str, table: &Table) -> Outcome {
         return Outcome::Fail(format!("{columns} {}", Json::Array(rows)));
     };
     let mut matches = same_rows(&rows, want);
-    // Python orders a set of strings differently in every process
+    // Set iteration order varies per process, so UNION rows may come back reordered.
     if !matches && sql.contains("UNION") && !sql.contains("ORDER") {
         let sorted = |rows: &[Json]| {
             let mut rows = rows.to_vec();

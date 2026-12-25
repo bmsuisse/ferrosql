@@ -1,4 +1,4 @@
-//! `check_file` through the port: the optimizer rules that ferrosql-core has.
+//! `check_file` through `ferrosql-core`: the optimizer rules it has.
 
 use ferrosql_core::ast::{Ast, NodeId, Value};
 use ferrosql_core::dialects::Dialect;
@@ -43,7 +43,7 @@ pub fn run(case: &Case) -> Outcome {
     }
 }
 
-/// `Ok(None)` when the port has no counterpart for the function under test.
+/// `Ok(None)` when ferrosql has no rule for the function under test.
 fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> {
     let dialect = Dialect::get_or_raise(case.read.as_deref().unwrap_or(""))?;
     let (mut ast, root) = dialect.parse_one(input, ParserOptions::default())?;
@@ -152,7 +152,7 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
     Ok(Some(dialect.generate(&mut ast, new, options)?))
 }
 
-/// A rule by the dotted name of the Python function.
+/// A rule, looked up by the last segment of a dotted name.
 fn rule(name: &serde_json::Value) -> Option<Rule> {
     Rule::from_name(name.as_str()?.rsplit('.').next()?)
 }
@@ -168,7 +168,7 @@ fn qualify_tables_options(case: &Case) -> qualify_tables::Options<'_> {
     }
 }
 
-/// `annotate_types(expression, schema=opts["schema"], dialect=dialect)`.
+/// Annotates the types of `expression` with the recorded schema.
 fn annotate(
     ast: &mut Ast,
     expression: NodeId,
@@ -181,7 +181,7 @@ fn annotate(
     Ok(())
 }
 
-/// Whether every child points back at its parent and arg, as `parse_and_optimize` asserts.
+/// Whether every child points back at its parent and arg.
 fn links_hold(ast: &Ast, root: NodeId) -> bool {
     ast.walk(root, true).all(|node| {
         ast[node].args.iter().all(|(key, value)| {

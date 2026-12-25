@@ -1,4 +1,4 @@
-//! Port of the rules of `sqlglot/optimizer/`, and re-exports of what `ferrosql-sql` has of it.
+//! Optimizer rules, plus re-exports of the parts `ferrosql-sql` provides.
 
 pub use ferrosql_sql::optimizer::*;
 
@@ -10,7 +10,7 @@ pub mod eliminate_subqueries;
 pub mod journal;
 pub mod merge_subqueries;
 pub mod optimize_joins;
-// `optimizer.py`, whose names Python re-exports from the package
+// The pipeline lives in optimizer.rs; the module is renamed to avoid clashing with this one.
 #[path = "optimizer.rs"]
 mod pipeline;
 pub mod pushdown_predicates;

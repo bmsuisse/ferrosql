@@ -1,6 +1,5 @@
-//! Safe SQL templating, a ferrosql extra: the template is parsed with a placeholder per slot, then
-//! each placeholder node is replaced by a node built from its value. A value is never written into
-//! the SQL text, so a string is always a literal (or, with a spec, a quoted name).
+//! Safe SQL templating: each slot is parsed as a placeholder, then replaced by a node built from its
+//! value. A value never lands in the SQL text, so a string is a literal, or a quoted name with a spec.
 //!
 //! ```
 //! use ferrosql_core::{sql, template::TemplateError};
@@ -157,8 +156,7 @@ pub struct Template {
 }
 
 impl Template {
-    /// `texts` surround the `slots`, each a name (for messages) and a format spec, so there is one
-    /// text more than slots, as in a Python `Template`.
+    /// `texts` surround the `slots`, so there is one text more than slots.
     pub fn new(texts: &[&str], slots: &[(&str, &str)], dialect: &Dialect) -> Res<Self> {
         if texts.len() != slots.len() + 1 {
             return invalid("A template needs one text more than it has slots");
@@ -243,14 +241,14 @@ impl Template {
             .filter(|&id| ast.is(id, Kind::Identifier))
             .filter_map(|id| Some((id, self.slot_of(ast.this(id).as_str()?)?)))
             .collect();
-        // The placeholder the parser turned into something else, before any value goes in
+        // A placeholder the parser turned into something else cannot take a value
         let left = ast.dfs(root).any(|id| {
             let node = &ast[id];
             !found.iter().any(|&(slot, _)| slot == id)
                 && (node.args.iter().any(|(_, value)| self.holds(value))
                     || node.comments.iter().any(|text| text.contains(&self.prefix)))
         });
-        // or dropped
+        // A placeholder the parser dropped
         let unused = (0..self.slots.len()).find(|&at| found.iter().all(|&(_, slot)| slot != at));
         if left || unused.is_some() {
             let name = unused.map_or(String::new(), |at| format!(" {{{}}}", self.slots[at].name));
@@ -282,10 +280,8 @@ impl Template {
         Ok(root)
     }
 
-    /// Not every generator escapes every node's text: some write a function name, a collation or
-    /// a JSON key as it is. So the tree is first filled with hostile text and written in every
-    /// dialect, and the text must stay inside quotes in all of them. Positions are what matter,
-    /// so the caller's own text is never needed here.
+    /// Some generators write a name or key unescaped, so the tree is filled with hostile text and
+    /// written in every dialect, which must keep it inside quotes.
     fn check_written(
         &self,
         ast: &Ast,
@@ -336,7 +332,7 @@ const MARK: &str = "zqj";
 /// Ends every kind of quote and comment, if written unescaped.
 const PROBE: &str = "'zqj\"zqj`zqj]zqj\\zqj\\'zqj;--zqj*/zqj\nzqj";
 
-/// A tree whose root is a string literal: its text lands in a new position, like a str.
+/// A tree whose root is a string literal: its text lands in a new position, as a `Str` arg would.
 fn is_text(ast: &Ast, id: NodeId) -> bool {
     ast.is(id, Kind::Literal) && ast.is_string(id)
 }
@@ -547,7 +543,6 @@ fn fill_value(
         return Ok(None);
     }
     if let Arg::List(items) = arg {
-        // `x IN ({v})`
         let Some(parent) = in_list else {
             return invalid(format!("{{{name}}} is a list, which only goes after IN"));
         };

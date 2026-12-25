@@ -1,7 +1,7 @@
-//! The names and types of the columns a query returns, without running it. Not part of sqlglot.
+//! The names and types of the columns a query returns, without running it.
 //!
-//! The column list and its gaps are those of [`crate::partial_lineage`], the types those of
-//! sqlglot's `annotate_types`. Nothing is filled in: a type which is not known is `None`.
+//! The column list and its gaps are those of [`crate::partial_lineage`]; the types come from the
+//! annotator. Nothing is filled in: a type which is not known is `None`.
 
 use std::collections::HashMap;
 
@@ -237,8 +237,8 @@ fn types(
         .collect())
 }
 
-/// Makes `FROM cte AS r(b, a)` a `FROM (SELECT * FROM cte) AS r(b, a)`: the annotator, like
-/// sqlglot, takes the column list of a derived table only.
+/// Makes `FROM cte AS r(b, a)` a `FROM (SELECT * FROM cte) AS r(b, a)`, since the annotator
+/// takes the column list of a derived table only.
 fn expand_renamed_ctes(ast: &mut Ast, query: NodeId) -> Result<(), SqlglotError> {
     let renamed: Vec<NodeId> = ast
         .walk(query, true)

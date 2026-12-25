@@ -1,4 +1,4 @@
-//! `sqlglot/planner.py`: a query as a DAG of steps.
+//! Splits a query into a DAG of steps that the executor runs in dependency order.
 
 use ferrosql_sql::ast::nodes;
 use std::fmt::Write as _;
@@ -61,11 +61,11 @@ pub enum StepKind {
 #[derive(Debug, Clone)]
 pub struct Step {
     pub name: Option<String>,
-    /// In the order they were added; Python keeps a set.
+    /// In the order they were added.
     pub dependencies: Vec<StepId>,
     pub dependents: Vec<StepId>,
     pub projections: Vec<NodeId>,
-    /// `None` is `math.inf`.
+    /// `None` means no limit.
     pub limit: Option<i64>,
     pub offset: i64,
     pub condition: Option<NodeId>,
@@ -86,7 +86,6 @@ impl Step {
         }
     }
 
-    // py: planner.py::Step.type_name
     pub fn type_name(&self) -> &'static str {
         match &self.kind {
             StepKind::Scan { .. } => "Scan",
@@ -97,8 +96,7 @@ impl Step {
         }
     }
 
-    /// `Type:name (id)`, with the step's index where Python has `id()`.
-    // py: planner.py::Step.id
+    /// `Type:name (id)`, where the id is the step's index.
     pub fn id(&self, index: StepId) -> String {
         let name = match &self.name {
             Some(name) if !name.is_empty() => format!(" {name}"),
@@ -117,7 +115,6 @@ struct Planner<'a> {
 
 impl Plan {
     /// Plans a copy of `expression`, whose tables and subqueries must be aliased.
-    // py: planner.py::Plan.__init__
     pub fn new(ast: &mut Ast, expression: NodeId) -> Result<Self, SqlglotError> {
         let expression = ast.copy(expression);
         let ctes = ast.child(expression, "with_").map(|with| ast.copy(with));
@@ -135,7 +132,6 @@ impl Plan {
     }
 
     /// Every step reachable from the root.
-    // py: planner.py::Plan.dag
     pub fn dag(&self) -> Vec<StepId> {
         let mut seen = vec![self.root];
         let mut next = 0;
@@ -150,14 +146,12 @@ impl Plan {
         seen
     }
 
-    // py: planner.py::Plan.leaves
     pub fn leaves(&self) -> impl Iterator<Item = StepId> + '_ {
         self.dag()
             .into_iter()
             .filter(|&step| self.steps[step].dependencies.is_empty())
     }
 
-    // py: planner.py::Plan.__repr__
     pub fn to_s(&self, ast: &mut Ast) -> Result<String, SqlglotError> {
         Ok(format!(
             "Plan\n----\n{}",
@@ -165,12 +159,6 @@ impl Plan {
         ))
     }
 
-    // py: planner.py::Step.to_s
-    // py: planner.py::Scan._to_s
-    // py: planner.py::Join._to_s
-    // py: planner.py::Aggregate._to_s
-    // py: planner.py::Sort._to_s
-    // py: planner.py::SetOperation._to_s
     #[recursive::recursive]
     fn step_to_s(&self, ast: &mut Ast, id: StepId, level: usize) -> Result<String, SqlglotError> {
         let step = &self.steps[id];
@@ -282,14 +270,13 @@ impl Planner<'_> {
         self.steps.len() - 1
     }
 
-    // py: planner.py::Step.add_dependency
     fn add_dependency(&mut self, step: StepId, dependency: StepId) {
         // a step is made for one dependent at a time, so no pair is added twice
         self.steps[step].dependencies.push(dependency);
         self.steps[dependency].dependents.push(step);
     }
 
-    /// `exp.column(name, table, quoted=quoted)`; a `None` or empty table is left out.
+    /// A column of `name`; a `None` or empty table is left out.
     fn column(&mut self, name: &str, table: Option<&str>, quoted: Option<bool>) -> Res {
         let table = table.filter(|table| !table.is_empty()).map(Name::Str);
         self.ast
@@ -297,20 +284,19 @@ impl Planner<'_> {
             .map_err(SqlglotError::from)
     }
 
-    /// `exp.alias_(expression, alias, quoted=quoted)`, which copies.
+    /// Aliases `expression`, copying it.
     fn alias(&mut self, expression: NodeId, alias: &str, quoted: Option<bool>) -> Res {
         self.ast
             .alias_(expression, Some(Name::Str(alias)), None, quoted, true)
             .map_err(SqlglotError::from)
     }
 
-    // py: planner.py::Step.from_expression
     #[recursive::recursive]
     fn step(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let mut ctes = ctes.clone();
         let expression = self.ast.unnest(expression);
 
-        // CTEs break the mold of scope and introduce themselves to all in the context.
+        // CTEs are not scoped: each one is registered for all later steps.
         if let Some(with) = self.ast.child(expression, "with_") {
             for cte in nodes(self.ast, with, "expressions") {
                 let Some(query) = self.ast.child(cte, "this") else {
@@ -359,7 +345,7 @@ impl Planner<'_> {
             self.steps[step].condition = self.ast.child(filter, "this");
         }
 
-        // `ORDER BY` keys with their position
+        // ORDER BY keys, paired with their position.
         let order = self.ast.child(expression, "order");
         let ordered = order.map(|order| nodes(self.ast, order, "expressions"));
         let order_keys: Vec<(usize, NodeId)> = ordered
@@ -385,7 +371,7 @@ impl Planner<'_> {
                 });
             }
 
-            // give aggregates names and replace projections with references to them
+            // Name the group keys `_g{i}` and point projections at them.
             let keys = group.map_or_else(Vec::new, |g| nodes(self.ast, g, "expressions"));
             let grouped: Vec<_> = keys
                 .iter()
@@ -434,7 +420,7 @@ impl Planner<'_> {
             aggregated = true;
         }
 
-        // the keys were replaced by now where they hold an aggregate
+        // Keys that hold an aggregate were already replaced above.
         let order_keys: Vec<(usize, NodeId)> = match aggregated {
             true => ordered
                 .iter()
@@ -502,7 +488,6 @@ impl Planner<'_> {
         Ok(step)
     }
 
-    /// `int(node.text("expression"))`.
     fn int_arg(&self, node: NodeId) -> Result<i64, SqlglotError> {
         let text = self.ast.text(node, "expression");
         text.trim().replace('_', "").parse().map_err(|_| {
@@ -510,7 +495,7 @@ impl Planner<'_> {
         })
     }
 
-    /// The loop of `from_expression` over the keys of an `ORDER BY` after a `DISTINCT`.
+    /// Plans the `ORDER BY` keys after a `DISTINCT`.
     /// Returns the operands and aggregations the keys add to the `DISTINCT` step.
     fn order_distinct(
         &mut self,
@@ -568,7 +553,6 @@ impl Planner<'_> {
         Ok((operands, aggregations))
     }
 
-    // py: planner.py::Step.from_expression (extract_agg_operands)
     fn extract_agg_operands(
         &mut self,
         aggs: &mut Aggs,
@@ -612,7 +596,6 @@ impl Planner<'_> {
         Ok(true)
     }
 
-    // py: planner.py::Step.from_expression (set_ops_and_aggs)
     fn set_ops_and_aggs(
         &mut self,
         aggs: &Aggs,
@@ -657,7 +640,6 @@ impl Planner<'_> {
         Ok(())
     }
 
-    // py: planner.py::Scan.from_expression
     fn scan(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let alias = self.ast.alias_or_name(expression).to_owned();
 
@@ -681,7 +663,6 @@ impl Planner<'_> {
         Ok(step)
     }
 
-    // py: planner.py::Join.from_joins
     fn join_step(
         &mut self,
         expression: NodeId,
@@ -719,7 +700,6 @@ impl Planner<'_> {
         Ok(step)
     }
 
-    // py: planner.py::SetOperation.from_expression
     fn set_operation(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let (Some(this), Some(other)) = (
             self.ast.child(expression, "this"),

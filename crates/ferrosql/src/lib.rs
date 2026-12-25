@@ -1,4 +1,4 @@
-//! ferrosql: a SQL parser and transpiler, a port of sqlglot.
+//! ferrosql: a SQL parser and transpiler.
 //!
 //! This crate is the public API. It is built from the `ferrosql-*` crates, which are internal and
 //! may change in any release: depend on this one only.
@@ -55,7 +55,7 @@ pub mod generator {
     pub use ferrosql_core::generator::{Expressions, Generator, GeneratorOptions, Sql};
 }
 
-/// The warnings sqlglot would log, per thread.
+/// Warnings logged per thread.
 pub mod log {
     pub use ferrosql_core::log::{Source, take};
 }
@@ -81,7 +81,7 @@ pub mod parser {
     pub use ferrosql_core::parser::{Parser, ParserOptions, Res};
 }
 
-/// sqlglot's `serde`: a tree as a list of payloads, and back.
+/// A tree as a list of payloads, and back.
 pub mod serde {
     pub use ferrosql_core::serde::{Content, Payload, SerdeError, dump, load};
 }

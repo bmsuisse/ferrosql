@@ -1,4 +1,4 @@
-//! Parallel batches and opt-in result caches. sqlglot has neither.
+//! Parallel batches and opt-in result caches.
 //!
 //! A [`Transpiler`] or [`Optimizer`] fixes dialects, options and schema when it is built, so the
 //! SQL text alone keys its cache: for other settings or another schema, build another one. Both
@@ -230,7 +230,7 @@ impl Transpiler {
     }
 }
 
-/// `optimize(parse_one(sql))` against one schema, with sqlglot's default rules.
+/// Optimizes queries against one schema, with the default rules.
 pub struct Optimizer {
     dialect: Dialect,
     /// Cloned for every query, so that none sees what another left behind.
@@ -267,7 +267,6 @@ impl Optimizer {
         Ok((ast, root))
     }
 
-    /// As [`Optimizer::tree`], with what the rules left behind.
     fn run(&self, sql: &str) -> Result<(Ast, NodeId), SqlglotError> {
         let (mut ast, root) = self.dialect.parse_one(sql, ParserOptions::default())?;
         // The guard is a temporary: it must not live while the query is optimized

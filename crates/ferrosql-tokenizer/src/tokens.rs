@@ -616,9 +616,7 @@ pub struct Token {
     pub end: usize,
     pub comments: Vec<String>,
 }
-/// Mirrors the class attributes of sqlglot/tokens.py::Tokenizer (and the dialect flags that
-/// `_init_core` reads from the dialect), i.e. every setting TokenizerCore receives.
-/// Pairs follow `_convert_quotes`: a plain string `"x"` is `("x", "x")`.
+/// Every setting `TokenizerCore` receives. A plain quote `"x"` is the pair `("x", "x")`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TokenizerConfig {
     pub single_tokens: BTreeMap<char, TokenType>,
@@ -628,7 +626,7 @@ pub struct TokenizerConfig {
     pub bit_strings: Vec<(String, String)>,
     pub byte_strings: Vec<(String, String)>,
     pub hex_strings: Vec<(String, String)>,
-    /// Python `HEX_STRING_WHITESPACE`: the chars removed before hex decoding.
+    /// The chars removed before hex decoding.
     pub hex_string_whitespace: Option<HexStringWhitespace>,
     pub national_raw_strings: Vec<(String, String)>,
     pub raw_strings: Vec<(String, String)>,
@@ -639,20 +637,19 @@ pub struct TokenizerConfig {
     pub byte_string_escapes: Vec<String>,
     pub identifier_escapes: Vec<String>,
     pub hint_start: String,
-    /// Python `COMMENTS`: `(start, None)` for line comments, `(start, Some(end))` for block ones.
+    /// `(start, None)` for line comments, `(start, Some(end))` for block ones.
     pub comments: Vec<(String, Option<String>)>,
     pub numeric_literals: BTreeMap<String, String>,
     pub var_single_tokens: Vec<char>,
     pub commands: Vec<TokenType>,
     pub command_prefix_tokens: Vec<TokenType>,
     pub tokens_preceding_hint: Vec<TokenType>,
-    /// Python `HEREDOC_TAG_PATTERN`: matches the tag at a position and returns its length.
+    /// Matches the heredoc tag at a position and returns its length.
     pub heredoc_tag_pattern: Option<HeredocTagPattern>,
     pub heredoc_tag_is_identifier: bool,
     pub heredoc_string_alternative: TokenType,
     pub string_escapes_allowed_in_raw_strings: bool,
-    /// Python `NUMERIC_ESCAPES`: char after a backslash (or "0" for octal) to
-    /// `(base, min digits, max digits, max value)`.
+    /// The char after a backslash (or "0" for octal) to `(base, min digits, max digits, max value)`.
     pub numeric_escapes: BTreeMap<String, (i64, usize, usize, i64)>,
     pub drop_unknown_escapes: bool,
     pub numeric_escapes_are_bytes: bool,
@@ -662,18 +659,13 @@ pub struct TokenizerConfig {
     pub comments_terminate_at_newline_only: bool,
     pub unquoted_path_terminators: Vec<char>,
     pub numbers_can_have_decimals: bool,
-    /// Dialect setting `NUMBERS_CAN_BE_UNDERSCORE_SEPARATED`.
     pub numbers_can_be_underscore_separated: bool,
-    /// Dialect setting `IDENTIFIERS_CAN_START_WITH_DIGIT`.
     pub identifiers_can_start_with_digit: bool,
-    /// Dialect setting `UNESCAPED_SEQUENCES`.
     pub unescaped_sequences: BTreeMap<String, String>,
-    /// Dialect setting `BYTE_STRING_IS_BYTES_TYPE`.
     pub byte_strings_are_bytes: bool,
 }
 
 impl Default for TokenizerConfig {
-    /// py: sqlglot/tokens.py::Tokenizer (base class attributes, default dialect)
     fn default() -> Self {
         let single_tokens = BTreeMap::from([
             ('(', TokenType::L_PAREN),
@@ -1084,16 +1076,14 @@ impl Default for TokenizerConfig {
     }
 }
 
-/// The regexes that dialects set as `HEREDOC_TAG_PATTERN` and `HEX_STRING_WHITESPACE`. Only the
-/// patterns sqlglot's dialects use are representable.
+/// The tag patterns the dialects use; other regexes cannot be represented.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeredocTagPattern {
-    /// py: sqlglot/tokens.py::_IDENTIFIER_HEREDOC_TAG
     /// `[A-Za-z_\x80-\U0010ffff][A-Za-z_0-9\x80-\U0010ffff]*`
     Identifier,
-    /// py: sqlglot/dialects/materialize.py::Tokenizer.HEREDOC_TAG_PATTERN `[^0-9$][^$]*`
+    /// `[^0-9$][^$]*`
     Materialize,
-    /// py: sqlglot/dialects/risingwave.py::Tokenizer.HEREDOC_TAG_PATTERN `\w+`
+    /// `\w+`
     Risingwave,
 }
 
@@ -1122,7 +1112,7 @@ impl HeredocTagPattern {
     }
 }
 
-/// py: sqlglot/dialects/trino.py::Tokenizer.HEX_STRING_WHITESPACE `[^\S\x1c-\x1f]`
+/// `[^\S\x1c-\x1f]`
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HexStringWhitespace {
     Trino,
@@ -1139,7 +1129,7 @@ impl HexStringWhitespace {
     }
 }
 
-/// py: sqlglot/tokens.py::_convert_quotes for plain strings
+/// Each plain string as a pair of itself.
 fn pairs(items: &[&str]) -> Vec<(String, String)> {
     items
         .iter()

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Case, Outcome};
 
-/// Deeper trees are recorded as a hash of their dump (`tools/common.py::MAX_REPR_DEPTH`).
+/// Deeper trees are recorded as a hash of their dump.
 const MAX_REPR_DEPTH: usize = 150;
 
 pub fn run(case: &Case) -> Outcome {
@@ -31,7 +31,6 @@ pub fn run(case: &Case) -> Outcome {
     }
 }
 
-/// `class CustomExpression(exp.Expression)`, which `tests/test_serde.py` declares.
 fn declare_test_classes() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
@@ -181,7 +180,7 @@ fn dump(ast: &Ast, payloads: Vec<Payload>) -> Value {
     Value::Array(dumped.collect())
 }
 
-/// `tools/common.py::plain`; a `DType` is a `str` there.
+/// Converts an argument to JSON; a `DType` becomes its string value.
 fn plain(ast: &Ast, value: &Arg) -> Value {
     match value {
         Arg::None => Value::Null,

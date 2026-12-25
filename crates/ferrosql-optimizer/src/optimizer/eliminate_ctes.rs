@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/eliminate_ctes.py`.
+//! Removes CTEs that nothing references.
 
 use std::collections::HashMap;
 
@@ -20,7 +20,6 @@ use crate::errors::SqlglotError;
 /// assert_eq!(dialect.generate(&mut ast, root, Default::default())?, "SELECT a FROM z");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/eliminate_ctes.py::eliminate_ctes
 pub fn eliminate_ctes(
     ast: &mut Ast,
     expression: NodeId,
@@ -49,7 +48,6 @@ pub fn eliminate_ctes(
             record(journal, ast, with, "expressions");
         }
         ast.pop(cte);
-        // Pop the entire WITH clause if this is the last CTE
         if let Some(with) = with
             && ast.expressions(with).is_empty()
         {

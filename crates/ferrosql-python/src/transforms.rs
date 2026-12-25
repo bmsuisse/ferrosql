@@ -1,4 +1,4 @@
-//! `ferrosql.transforms`: converts Python values and calls `ferrosql-core`. A child module of `expressions`, for its node handles.
+//! Python entry points of `ferrosql_core::transforms`.
 
 use ferrosql_core::ast::{Ast, NodeId};
 use ferrosql_core::errors::SqlglotError;
@@ -112,7 +112,7 @@ fn _transform<'py>(
     }
 }
 
-/// The transforms whose value errors are `assert` statements in sqlglot.
+/// Transforms whose value errors are raised as `AssertionError`.
 const ASSERTING: [&str; 4] = [
     "eliminate_join_marks",
     "remove_unique_constraints",

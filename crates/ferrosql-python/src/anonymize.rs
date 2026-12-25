@@ -1,5 +1,4 @@
-//! `sqlglot.anonymize`. The functions with a leading underscore take tokens as tuples and the
-//! function names from the caller.
+//! Python bindings for `ferrosql_core::anonymize`.
 
 use std::collections::HashSet;
 
@@ -78,7 +77,6 @@ pub fn _render(sql: &str, found: Vec<Row>, dialect: &str) -> PyResult<String> {
     anonymize::render(sql, &tokens, dialect).ok_or_else(|| unknown(dialect))
 }
 
-/// Whether the dialect's parser has `name` in `FUNCTIONS` or `FUNCTION_PARSERS`.
 fn functions(dialect: &Dialect) -> impl Fn(&str) -> bool {
     let parser = dialect.data.parser;
     move |name| {
@@ -95,7 +93,6 @@ fn unwrap_tokens(tokens: &Bound<'_, PyList>) -> PyResult<Vec<Token>> {
 }
 
 /// A list of tokens is anonymized in place.
-// py: anonymize.py::anonymize
 #[pyfunction]
 #[pyo3(name = "anonymize", signature = (sql_or_tokens, dialect=None))]
 pub fn public_anonymize<'py>(
@@ -118,7 +115,6 @@ pub fn public_anonymize<'py>(
     Ok(list.clone())
 }
 
-// py: anonymize.py::render
 #[pyfunction]
 #[pyo3(name = "render", signature = (sql, tokens, dialect=None))]
 pub fn public_render(

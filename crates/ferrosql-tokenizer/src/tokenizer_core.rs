@@ -1,6 +1,5 @@
-//! Port of sqlglot/tokenizer_core.py. Every Python method keeps its name and control flow.
-//! Positions are character indexes. Python's `_char` and `_peek` are `Option<char>`, where
-//! `None` is Python's empty string.
+//! The tokenizer core, which scans SQL into tokens. Positions are character indexes; `None` marks
+//! the end of input.
 
 use std::borrow::Borrow;
 use std::cell::RefCell;
@@ -14,13 +13,11 @@ use crate::tokens::{
 };
 use crate::trie::{FastMap, Trie, new_trie};
 
-// py: sqlglot.tokenizer_core::tokenize (TokenizerCore built by tokens.py::Tokenizer._init_core)
 pub fn tokenize(sql: &str, config: &TokenizerConfig) -> Result<Vec<Token>, TokenError> {
     TokenizerCore::_init_core(config).tokenize(sql)
 }
 
-/// Runs `fun` with this thread's tokenizer for `key`, built from `config` the first time: Python
-/// derives a tokenizer's tables once, per class.
+/// Runs `fun` with this thread's tokenizer for `key`, built from `config` the first time.
 ///
 /// ```
 /// use ferrosql_core::dialects::Dialect;
@@ -85,7 +82,6 @@ impl SingleTokens {
 /// A set of escape strings, shared so that each literal can hold it while scanning.
 type Escapes = Arc<BTreeSet<String>>;
 
-// py: sqlglot.tokenizer_core::TokenizerCore
 #[derive(Clone)]
 pub struct TokenizerCore {
     single_tokens: SingleTokens,
@@ -143,37 +139,30 @@ pub struct TokenizerCore {
     _peek: Option<char>,
     _prev_token_line: Option<usize>,
     _has_unicode_identifiers: bool,
-    /// Set when Python's `sql[self._current - 1]` in `_advance` would raise IndexError (the
-    /// position is recorded). Python aborts there; Rust keeps going and reports the error at the end.
+    /// Position where `_advance` would index past the input; reported as an error at the end.
     _index_error: Option<usize>,
 }
 
-// py: sqlglot/tokenizer_core.py::_CHAR_UPPER
 fn char_upper(c: char) -> char {
     c.to_ascii_uppercase()
 }
 
-// py: str.isspace (Unicode White_Space plus the ASCII separators U+001C..U+001F)
 pub fn py_isspace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 
-// py: str.isalnum (approximated with Rust's Unicode alphanumeric test)
 fn py_isalnum(c: char) -> bool {
     c.is_alphanumeric()
 }
 
-// py: str.isidentifier for one character (approximated with Rust's alphabetic test)
 fn py_isidentifier(c: char) -> bool {
     c == '_' || c.is_alphabetic()
 }
 
-// py: str.strip
 fn py_strip(s: &str) -> String {
     s.trim_matches(py_isspace).to_owned()
 }
 
-// py: sql[start:end] with Python's clamping of out-of-range and negative indexes
 fn py_slice(s: &[char], start: isize, end: isize) -> String {
     let n = s.len() as isize;
     let norm = |i: isize| if i < 0 { (n + i).max(0) } else { i.min(n) };
@@ -185,18 +174,15 @@ fn py_slice(s: &[char], start: isize, end: isize) -> String {
     }
 }
 
-// py: str.encode("utf-8").decode("latin-1")
 fn latin1_of_utf8(s: &str) -> String {
     s.bytes().map(char::from).collect()
 }
 
-// py: `c in set` for a set of one-character strings
 fn has_char(set: &BTreeSet<String>, c: char) -> bool {
     let mut buf = [0u8; 4];
     set.contains(&*c.encode_utf8(&mut buf))
 }
 
-// py: `s == c` where `c` is a one-character string or None
 fn opt_eq(c: Option<char>, s: &str) -> bool {
     let mut it = s.chars();
     match (c, it.next()) {
@@ -205,18 +191,15 @@ fn opt_eq(c: Option<char>, s: &str) -> bool {
     }
 }
 
-// py: TokenizerCore._add raising from a nested _scan, or any Python IndexError
 fn index_error() -> TokenError {
     TokenError::new("list index out of range", None, None)
 }
 
-// py: sqlglot.tokens::_convert_quotes
 fn pairs_to_map(pairs: &[(String, String)]) -> BTreeMap<String, String> {
     pairs.iter().cloned().collect()
 }
 
-// py: int(text, base) accepts only these spellings (a sign, a base prefix, single underscores
-// between digits) and raises ValueError otherwise. Unicode decimal digits are not accepted here.
+// Single underscores are allowed between digits; Unicode decimal digits are rejected.
 pub fn py_int_valid(text: &str, base: u32) -> bool {
     let t = text.trim_matches(py_isspace);
     let t = t.strip_prefix(['+', '-']).unwrap_or(t);
@@ -249,7 +232,6 @@ pub fn py_int_valid(text: &str, base: u32) -> bool {
 }
 
 impl TokenizerCore {
-    // py: sqlglot/tokens.py::Tokenizer._init_core (with the __init_subclass__ derivations)
     pub fn _init_core(config: &TokenizerConfig) -> Self {
         let quotes = pairs_to_map(&config.quotes);
         let identifiers = pairs_to_map(&config.identifiers);
@@ -384,7 +366,6 @@ impl TokenizerCore {
         self._index_error = None;
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore.tokenize
     pub fn tokenize(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
         self._run(sql)?;
         Ok(self.tokens.clone())
@@ -427,19 +408,17 @@ impl TokenizerCore {
                 ))
             }
         };
-        // Python runs this in a `finally`, so its own error replaces the scan error.
+        // Runs even after a scan error, and its own error replaces the scan error.
         if self._has_unicode_identifiers {
             self._decode_unicode_identifiers()?;
         }
         scanned
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore.tokens (partial tokens survive an error)
     pub fn tokens(&self) -> &[Token] {
         &self.tokens
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._decode_unicode_identifiers
     fn _decode_unicode_identifiers(&mut self) -> Result<(), TokenError> {
         let mut tokens = std::mem::take(&mut self.tokens);
         let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
@@ -513,7 +492,6 @@ impl TokenizerCore {
         Ok(())
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan
     fn _scan(&mut self, check_semicolon: bool) -> Result<(), TokenError> {
         while self.size != 0 && !self._end {
             let mut current = self._current;
@@ -564,8 +542,7 @@ impl TokenizerCore {
         Ok(())
     }
 
-    /// `self._chars(size) == text`.
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._chars
+    /// Whether the `size` characters starting at the current one spell `text`.
     fn _chars_are(&self, size: usize, text: &str) -> bool {
         if size == 1 {
             return opt_eq(self._char, text);
@@ -581,7 +558,6 @@ impl TokenizerCore {
         }
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._advance
     fn _advance(&mut self, i: isize, alnum: bool) {
         let char = self._char;
 
@@ -633,7 +609,6 @@ impl TokenizerCore {
         }
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._text
     fn _text(&self) -> String {
         match self.ascii.get(self._text_range()) {
             Some(text) if !self.ascii.is_empty() => text.to_owned(),
@@ -641,7 +616,7 @@ impl TokenizerCore {
         }
     }
 
-    /// `_text` as a token keeps it.
+    /// The current text as a token holds it, without allocating when short.
     fn _token_text(&self) -> Text {
         match self.ascii.get(self._text_range()) {
             Some(text) if !self.ascii.is_empty() => text.into(),
@@ -659,7 +634,6 @@ impl TokenizerCore {
         &self.sql[self._text_range()]
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._add
     fn _add(&mut self, token_type: TokenType, text: Option<Text>) -> Result<(), TokenError> {
         self._prev_token_line = Some(self._line);
 
@@ -726,13 +700,12 @@ impl TokenizerCore {
     }
 
     /// The end of `_add`: scans the rest of a command and keeps it as one string.
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._add
     #[recursive::recursive]
     fn _add_command_string(&mut self) -> Result<(), TokenError> {
         let start = self._current;
         let count = self.tokens.len();
         self._scan(true)?;
-        // Python's IndexError unwinds from the nested scan, leaving its tokens in place.
+        // An index error unwinds from the nested scan, leaving its tokens in place.
         if self._index_error.is_some() {
             return Ok(());
         }
@@ -744,7 +717,6 @@ impl TokenizerCore {
         Ok(())
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_keywords
     fn _scan_keywords(&mut self) -> Result<(), TokenError> {
         let mut chars = std::mem::take(&mut self.word);
         chars.clear();
@@ -756,7 +728,7 @@ impl TokenizerCore {
     fn _scan_keywords_in(&mut self, chars: &mut String) -> Result<(), TokenError> {
         let sql_size = self.size;
         let mut size: usize = 0;
-        // Python's `word`: the length of the prefix of `chars` which is a whole keyword
+        // Length of the prefix of `chars` that is a whole keyword
         let mut word: Option<usize> = None;
         chars.extend(self._char);
         let mut char: Option<char> = self._char;
@@ -834,7 +806,6 @@ impl TokenizerCore {
         self._scan_var()
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_comment
     fn _scan_comment(&mut self, comment_start: &str) -> Result<bool, TokenError> {
         let Some(comment_end) = self.comments.get(comment_start).cloned() else {
             return Ok(false);
@@ -858,7 +829,6 @@ impl TokenizerCore {
 
         match comment_end.filter(|end| !end.is_empty()) {
             Some(comment_end) => {
-                // Skip the comment's start delimiter
                 self._advance(comment_start_size as isize, false);
 
                 let mut comment_count = 1;
@@ -892,7 +862,7 @@ impl TokenizerCore {
                 );
                 self._comments.push(text);
                 self._advance(comment_end_size as isize - 1, false);
-                // Python's `_advance` raises here, before the comment reaches a token.
+                // An index error here is reported before the comment reaches a token.
                 if self._index_error.is_some() {
                     return Err(index_error());
                 }
@@ -937,7 +907,6 @@ impl TokenizerCore {
         Ok(true)
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_number
     fn _scan_number(&mut self) -> Result<(), TokenError> {
         if self._char == Some('0') {
             let peek = self._peek.map(char_upper);
@@ -1039,7 +1008,6 @@ impl TokenizerCore {
             number_text = py_slice(&self.sql, self._start as isize, self._current as isize);
         }
 
-        // Normalize inputs such as 100_000 to 100000
         if is_underscore_separated {
             number_text = number_text.replace('_', "");
         }
@@ -1054,7 +1022,6 @@ impl TokenizerCore {
         Ok(())
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_bits
     fn _scan_bits(&mut self) -> Result<(), TokenError> {
         self._advance(1, false);
         let value = self._extract_value();
@@ -1069,7 +1036,6 @@ impl TokenizerCore {
         }
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_hex
     fn _scan_hex(&mut self) -> Result<(), TokenError> {
         self._advance(1, false);
         let value = self._extract_value();
@@ -1084,7 +1050,6 @@ impl TokenizerCore {
         }
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._extract_value
     fn _extract_value(&mut self) -> String {
         loop {
             let char = self._peek.filter(|c| !py_isspace(*c));
@@ -1097,7 +1062,6 @@ impl TokenizerCore {
         self._text()
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_string
     fn _scan_string(&mut self, start: &str) -> Result<bool, TokenError> {
         let mut base: Option<u32> = None;
         let mut token_type = TokenType::STRING;
@@ -1221,14 +1185,12 @@ impl TokenizerCore {
         Ok(true)
     }
 
-    // py: sql.startswith(s, pos)
     fn _starts_with_at(&self, s: &str, pos: usize) -> bool {
         let chars: Vec<char> = s.chars().collect();
         self.sql.get(pos..pos + chars.len()) == Some(chars.as_slice())
     }
 
-    /// The `_QUOTE_CONTINUATION` regex, matched at `pos`. Returns the end of the match.
-    // py: sqlglot/tokenizer_core.py::_QUOTE_CONTINUATION
+    /// Matches a bare quote continuation at `pos`; returns the end of the match.
     fn _match_quote_continuation(&self, pos: usize) -> Option<usize> {
         let at = |i: usize| self.sql.get(i).copied();
         let is_blank = |c: Option<char>| matches!(c, Some(' ' | '\t' | '\u{c}' | '\u{b}'));
@@ -1266,7 +1228,6 @@ impl TokenizerCore {
         (at(p) == Some('\'')).then_some(p + 1)
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_identifier
     fn _scan_identifier(
         &mut self,
         identifier_end: &str,
@@ -1277,7 +1238,6 @@ impl TokenizerCore {
         self._add(TokenType::IDENTIFIER, Some(text.into()))
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_unquoted_path
     fn _scan_unquoted_path(&mut self, token_type: TokenType) -> Result<(), TokenError> {
         while self
             ._peek
@@ -1295,7 +1255,6 @@ impl TokenizerCore {
         self._add(token_type, Some(text.into()))
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_var
     fn _scan_var(&mut self) -> Result<(), TokenError> {
         while let Some(peek) = self._peek {
             if py_isspace(peek) {
@@ -1319,7 +1278,7 @@ impl TokenizerCore {
         self._add(token_type, None)
     }
 
-    /// `self.keywords.get(self._text.upper())`.
+    /// The keyword kind of the current text, if it is one (case-insensitive).
     fn _keyword_of_text(&mut self) -> Option<TokenType> {
         let mut upper = std::mem::take(&mut self.upper);
         upper.clear();
@@ -1335,7 +1294,6 @@ impl TokenizerCore {
         found
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._read_numeric_escape
     fn _read_numeric_escape(
         &self,
         start: usize,
@@ -1364,7 +1322,6 @@ impl TokenizerCore {
         }
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._read_byte_escape
     fn _read_byte_escape(&self, pos: usize) -> (i64, usize) {
         let peek = self.sql.get(pos + 1).copied();
         let is_octal = peek.is_some_and(|c| "01234567".contains(c));
@@ -1385,7 +1342,6 @@ impl TokenizerCore {
         }
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_numeric_escape
     fn _scan_numeric_escape(&mut self) -> String {
         let start = self._current;
         let peek = self._peek;
@@ -1432,7 +1388,6 @@ impl TokenizerCore {
             }
 
             if (0xDC00..=0xDFFF).contains(&low) {
-                // Combine the two halves into a single code point (standard formula)
                 value = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00);
                 end = low_end;
             } else if !self.lone_surrogate_replacement.is_empty() && end < self.size {
@@ -1445,9 +1400,7 @@ impl TokenizerCore {
             }
         }
 
-        // Decode one UTF-8 character at a time to avoid rescanning long invalid byte runs.
-        // Invalid UTF-8 falls back to decoding each byte as a code point. This first check
-        // detects whether the byte can start a multi-byte UTF-8 character.
+        // Decodes a multi-byte UTF-8 run; invalid bytes fall back to one code point each.
         if is_byte && (0xC2..=0xF4).contains(&value) {
             let mut run: Vec<u8> = vec![value as u8];
             let mut run_end = end;
@@ -1477,7 +1430,6 @@ impl TokenizerCore {
         // -1 means the escape isn't decoded, e.g. because it has too few digits. An escape at the
         // end of the input is left to the caller, which reports the unterminated string
         if value >= 0 && end < self.size {
-            // Move past the whole escape, from the backslash through its last digit
             self._advance((end - start + 1) as isize, false);
             return char::from_u32(value as u32)
                 .map(String::from)
@@ -1487,7 +1439,6 @@ impl TokenizerCore {
         String::new()
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._extract_string
     fn _extract_string(
         &mut self,
         delimiter: &str,
@@ -1498,7 +1449,7 @@ impl TokenizerCore {
         let mut text = String::new();
         let delim_size = delimiter.chars().count();
 
-        // use str.find() when the string is simple... no \ or other escapes
+        // Fast path: a string with no backslash or other escapes is found by a plain scan.
         if delim_size == 1 {
             let pos = self._current - 1;
             let delim_char = delimiter.chars().next().unwrap_or_default();
@@ -1508,12 +1459,11 @@ impl TokenizerCore {
                 .map(|i| i + pos);
 
             if let Some(end) = found {
-                // the closing delimiter was found
-                // there's no doubled delimiter (e.g. '' escape), or the delimiter isn't an escape char
+                // A doubled delimiter (e.g. the '' escape) continues the string, so take the slow path.
                 let doubled_escape = end + 1 < self.size
                     && self.sql[end + 1] == delim_char
                     && escapes.contains(delimiter);
-                // no backslash in the string that would need escape processing
+                // A backslash needs escape processing, so it takes the slow path too.
                 let needs_backslash_check =
                     !self.unescaped_sequences.is_empty() || escapes.contains("\\");
                 let has_backslash = self.sql[pos..end].contains(&'\\');
@@ -1595,10 +1545,7 @@ impl TokenizerCore {
                 continue;
             }
 
-            // An escaped quote before the closing delimiter (e.g. \" in """a\"""") must be
-            // consumed here, otherwise it'd be picked up by the delimiter check below and
-            // terminate the string early. This is only relevant for multi-char delimiters
-            // made up of quote chars, e.g. it shouldn't apply to Snowflake's $$ strings
+            // An escaped quote before a multi-char quote delimiter must be consumed here, or the delimiter check ends the string early.
             let peek_matches_delimiter = opt_eq(self._peek, delimiter);
             let escaped_delimiter = peek_matches_delimiter
                 || (delim_size > 1
@@ -1612,7 +1559,6 @@ impl TokenizerCore {
             let char_is_quote = self
                 ._char
                 .is_some_and(|c| self.quotes.contains_key(&c.to_string()));
-            // both are Some when the condition holds
             let pair = self._char.zip(self._peek).filter(|_| {
                 (self.string_escapes_allowed_in_raw_strings || !raw_string)
                     && char_escapes

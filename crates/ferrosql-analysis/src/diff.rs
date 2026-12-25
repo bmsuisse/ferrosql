@@ -1,4 +1,4 @@
-//! `sqlglot/diff.py`: the Change Distiller edit script between two trees of one arena.
+//! The Change Distiller edit script between two trees of one arena.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -10,7 +10,6 @@ use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::generator::{Generator, GeneratorOptions};
 
-// py: diff.py::Insert, Remove, Move, Update, Keep
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edit {
     Insert(NodeId),
@@ -23,7 +22,7 @@ pub enum Edit {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum DiffError {
-    /// Python's `KeyError`: a pre-matched node which is not part of its tree.
+    /// A pre-matched node which is not part of its tree.
     UnknownNode,
     Sql(SqlglotError),
 }
@@ -52,7 +51,7 @@ impl From<SqlglotError> for DiffError {
     }
 }
 
-/// The keyword arguments of `ChangeDistiller.__init__`.
+/// Options for [`diff`]: `f` and `t` are the Change Distiller thresholds.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct DiffOptions<'a> {
@@ -73,7 +72,6 @@ impl Default for DiffOptions<'_> {
 
 /// The edits which turn `source` into `target`. Their nodes live in `ast`, which may have grown:
 /// trees which share nodes are copied first.
-// py: diff.py::diff
 pub fn diff(
     ast: &mut Ast,
     mut source: NodeId,
@@ -115,7 +113,6 @@ pub fn diff(
     edit_script
 }
 
-// py: diff.py::diff (compute_node_mappings)
 fn compute_node_mappings(
     ast: &Ast,
     old_nodes: &[NodeId],
@@ -127,7 +124,6 @@ fn compute_node_mappings(
 }
 
 fn is_updatable(ast: &Ast, id: NodeId) -> bool {
-    // py: diff.py::UPDATABLE_EXPRESSION_TYPES
     ast.is_any(
         id,
         &[
@@ -143,7 +139,6 @@ fn is_updatable(ast: &Ast, id: NodeId) -> bool {
     )
 }
 
-// py: diff.py::IGNORED_LEAF_EXPRESSION_TYPES
 fn is_ignored_leaf(ast: &Ast, id: NodeId) -> bool {
     ast.is(id, Kind::Identifier)
 }
@@ -167,7 +162,6 @@ impl NodeIndex {
 
 type Histogram = HashMap<(char, char), usize>;
 
-// py: diff.py::ChangeDistiller
 struct ChangeDistiller {
     f: f64,
     t: f64,
@@ -179,7 +173,6 @@ struct ChangeDistiller {
 }
 
 impl ChangeDistiller {
-    // py: diff.py::ChangeDistiller.__init__
     fn new(generator: Generator, f: f64, t: f64) -> Self {
         Self {
             f,
@@ -191,7 +184,6 @@ impl ChangeDistiller {
         }
     }
 
-    // py: diff.py::ChangeDistiller.diff
     fn diff(
         &mut self,
         source: NodeId,
@@ -222,7 +214,6 @@ impl ChangeDistiller {
         self.generate_edit_script(&source_index, &target_index, &matching_set, delta_only)
     }
 
-    // py: diff.py::ChangeDistiller._generate_edit_script
     fn generate_edit_script(
         &self,
         source_index: &NodeIndex,
@@ -285,7 +276,6 @@ impl ChangeDistiller {
         Ok(edit_script)
     }
 
-    // py: diff.py::ChangeDistiller._generate_move_edits
     fn generate_move_edits(
         &self,
         source: NodeId,
@@ -316,7 +306,6 @@ impl ChangeDistiller {
         Ok(())
     }
 
-    // py: diff.py::ChangeDistiller._compute_matching_set
     fn compute_matching_set(
         &mut self,
         source: NodeId,
@@ -396,7 +385,6 @@ impl ChangeDistiller {
         Ok(matching_set)
     }
 
-    // py: diff.py::ChangeDistiller._compute_leaf_matching_set
     fn compute_leaf_matching_set(
         &mut self,
         source: NodeId,
@@ -423,8 +411,7 @@ impl ChangeDistiller {
             }
         }
 
-        // Pick best matchings based on the highest score; the sort is stable, which is the
-        // order of Python's heap with the push count as the last key
+        // Highest score first; the second key breaks ties.
         candidate_matchings.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
         let mut matching_set = HashMap::new();
         for (_, _, source_leaf, target_leaf) in candidate_matchings {
@@ -440,7 +427,6 @@ impl ChangeDistiller {
         Ok(matching_set)
     }
 
-    // py: diff.py::ChangeDistiller._dice_coefficient
     fn dice_coefficient(&mut self, source: NodeId, target: NodeId) -> Result<f64, DiffError> {
         let source_histo = self.bigram_histo(source)?;
         let target_histo = self.bigram_histo(target)?;
@@ -459,7 +445,6 @@ impl ChangeDistiller {
         Ok((2 * overlap_len) as f64 / total_grams as f64)
     }
 
-    // py: diff.py::ChangeDistiller._bigram_histo
     fn bigram_histo(&mut self, expression: NodeId) -> Result<Rc<Histogram>, DiffError> {
         if let Some(histogram) = self.bigram_histo_cache.get(&expression) {
             return Ok(Rc::clone(histogram));
@@ -478,7 +463,6 @@ impl ChangeDistiller {
     }
 }
 
-// py: diff.py::_get_expression_leaves
 fn expression_leaves(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     let mut leaves = Vec::new();
     let mut stack = vec![expression];
@@ -493,7 +477,7 @@ fn expression_leaves(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     leaves
 }
 
-/// `dict(_get_non_expression_leaves(source)) == dict(_get_non_expression_leaves(target))`.
+/// Whether both nodes have the same non-expression leaves.
 fn same_non_expression_leaves(ast: &Ast, source: NodeId, target: NodeId) -> bool {
     let source = non_expression_leaves(ast, source);
     let target = non_expression_leaves(ast, target);
@@ -504,7 +488,6 @@ fn same_non_expression_leaves(ast: &Ast, source: NodeId, target: NodeId) -> bool
         })
 }
 
-// py: diff.py::_get_non_expression_leaves
 fn non_expression_leaves(ast: &Ast, expression: NodeId) -> Vec<(&str, &Value)> {
     ast[expression]
         .args
@@ -517,7 +500,7 @@ fn non_expression_leaves(ast: &Ast, expression: NodeId) -> Vec<(&str, &Value)> {
         .collect()
 }
 
-/// Python's `==` between two arg values: `True == 1`, and nodes compare structurally.
+/// Equality of two arg values: `true` equals `1`, and nodes compare structurally.
 #[recursive::recursive]
 fn py_eq(ast: &Ast, a: &Value, b: &Value) -> bool {
     match (a, b) {
@@ -530,7 +513,6 @@ fn py_eq(ast: &Ast, a: &Value, b: &Value) -> bool {
     }
 }
 
-// py: diff.py::_is_same_type
 fn is_same_type(ast: &Ast, source: NodeId, target: NodeId) -> bool {
     if ast[source].kind != ast[target].kind || ast[source].subclass != ast[target].subclass {
         return false;
@@ -544,7 +526,6 @@ fn is_same_type(ast: &Ast, source: NodeId, target: NodeId) -> bool {
     true
 }
 
-// py: diff.py::_parent_similarity_score
 fn parent_similarity_score(ast: &Ast, source: NodeId, target: NodeId) -> usize {
     let mut pair = Some((source, target));
     let mut score = 0;
@@ -558,16 +539,13 @@ fn parent_similarity_score(ast: &Ast, source: NodeId, target: NodeId) -> usize {
     score
 }
 
-// py: diff.py::_expression_only_args
 fn expression_only_args(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     ast.iter_expressions(expression)
         .filter(|arg| !is_ignored_leaf(ast, *arg))
         .collect()
 }
 
-/// Longest common subsequence. Python stores the whole subsequence in each cell; the lengths
-/// and a walk back over them give the same one.
-// py: diff.py::_lcs
+/// Longest common subsequence, found from a table of lengths and a walk back over it.
 fn lcs(seq_a: &[NodeId], seq_b: &[NodeId], equal: impl Fn(NodeId, NodeId) -> bool) -> Vec<NodeId> {
     let (len_a, len_b) = (seq_a.len(), seq_b.len());
     let mut lengths = vec![vec![0usize; len_b + 1]; len_a + 1];

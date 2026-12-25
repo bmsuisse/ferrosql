@@ -1,4 +1,4 @@
-//! Port of `sqlglot/generators/python.py`: expressions as the Python code sqlglot would compile.
+//! Renders expressions as Python source text.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use crate::optimizer::annotate_types::is_real_type;
 use crate::overrides::Overrides;
 use crate::parser::Parser;
 
-/// `Python().generate(expression)`.
+/// Renders an expression as Python source.
 ///
 /// ```
 /// use ferrosql_core::executor::python_code;
@@ -21,7 +21,6 @@ use crate::parser::Parser;
 /// assert_eq!(python_code(&mut ast, root)?, "scope[None][x] is None");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: executor/python.py::Python
 pub fn python_code(ast: &mut Ast, expression: NodeId) -> Sql {
     let mut dialect = Dialect::get_or_raise("")?;
     dialect.user = Some(Arc::new(PythonGenerator));
@@ -73,7 +72,6 @@ fn any_type(ast: &Ast, id: NodeId, dtypes: &[DType]) -> bool {
         .any(|key| ast.child(id, key).is_some_and(|c| ast.is_type(c, dtypes)))
 }
 
-// py: generators/python.py::_rename
 fn rename(g: &mut Generator, id: NodeId) -> Sql {
     let kind = g.ast[id].kind;
     let keys: Vec<&str> = g.ast[id].args.iter().map(|(key, _)| key).collect();
@@ -86,7 +84,6 @@ fn call(g: &mut Generator, name: &str, id: NodeId, keys: &[&str]) -> Sql {
     g.func(name, &values)
 }
 
-// py: generators/python.py::PythonGenerator.slice_sql
 fn slice_sql(g: &mut Generator, id: NodeId) -> Sql {
     let step = child_sql(g, id, "step")?;
     let sql = format!(
@@ -100,7 +97,6 @@ fn slice_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-// py: generators/python.py::PythonGenerator.TRANSFORMS
 fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotError> {
     let kind = g.ast[id].kind;
     let flag = |g: &Generator, key| g.ast.get(id, key).truthy();
@@ -142,7 +138,7 @@ fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotErr
         },
         Kind::Cast => {
             let this = child_sql(g, id, "this")?;
-            // `str(to)`, which writes the type in the base dialect
+            // The target type, written in the base dialect.
             let base = Dialect::get_or_raise("")?;
             let to = match g.ast.child(id, "to") {
                 Some(to) => base.generate(&mut g.ast, to, Default::default())?,
@@ -240,7 +236,7 @@ fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotErr
             Value::Int(index) => format!("'{index}'"),
             this => format!("'{}'", g.sql_value(&this)?),
         },
-        // parts the Python generator has no transform for
+        // JSON path parts that have no Python rendering.
         Kind::JSONPathFilter
         | Kind::JSONPathRecursive
         | Kind::JSONPathScript
@@ -278,13 +274,13 @@ fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotErr
             format!("ORDERED({}, {desc}, {nulls})", child_sql(g, id, "this")?)
         }
         Kind::Star => "1".to_owned(),
-        // `STRING_ESCAPES = ["\\"]`, which writes strings as Hive does
+        // Strings use backslash escapes, as in Hive.
         Kind::Literal if g.ast.is_string(id) => {
             let hive = Dialect::get_or_raise("hive")?;
             hive.generate(&mut g.ast, id, Default::default())?
         }
         Kind::Between => rename(g, id)?,
-        // Not one of `ALL_FUNCTIONS`: written under its own name
+        // Unknown functions are rendered under their own name.
         Kind::Anonymous => return Ok(None),
         _ if g.ast.is(id, Kind::Binary) || g.ast.is(id, Kind::Func) => rename(g, id)?,
         _ => return Ok(None),

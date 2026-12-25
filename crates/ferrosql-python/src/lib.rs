@@ -1,4 +1,4 @@
-//! Python module `ferrosql`: sqlglot's API over `ferrosql-core`.
+//! Python module `ferrosql` over `ferrosql-core`.
 
 mod anonymize;
 mod api;

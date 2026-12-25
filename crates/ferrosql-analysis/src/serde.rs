@@ -1,7 +1,6 @@
-//! `dump` and `load`: an expression as a flat list of payloads, from `sqlglot/serde.py`.
+//! `dump` and `load`: an expression as a flat list of payloads.
 //!
-//! A [`Payload`] is one of Python's dicts. Its JSON keys are `i`, `k`, `a`, `c`, `t`, `o`, `m`, `v`;
-//! turning it into JSON or Python objects is left to the caller.
+//! A [`Payload`] has the keys `i`, `k`, `a`, `c`, `t`, `o`, `m`, `v`; turning it into JSON is left to the caller.
 
 use std::fmt;
 
@@ -79,7 +78,7 @@ pub fn class_name(kind: Kind, subclass: Option<&Subclass>) -> String {
     }
 }
 
-/// The class a `c` names: one of sqlglot's, or one declared with [`Subclass::register`].
+/// The class a `c` names: a built-in one, or one declared with [`Subclass::register`].
 ///
 /// ```
 /// use ferrosql_core::ast::{Kind, Subclass};
@@ -106,7 +105,6 @@ pub fn class_kind(name: &str) -> Result<(Kind, Option<&'static Subclass>), Serde
         .ok_or_else(|| SerdeError::UnknownClass(name.to_owned()))
 }
 
-// py: sqlglot/serde.py::dump
 #[recursive::recursive]
 pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
     let root = Value::Node(expression);
@@ -154,8 +152,7 @@ pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
 /// Loads into `ast`. Returns the root, a node or a `DType`; [`Value::None`] for no payloads.
 ///
 /// # Errors
-/// For payloads that `dump` cannot have written: what Python raises on, or has no `Value` here.
-// py: sqlglot/serde.py::load
+/// For payloads that `dump` cannot have written, or that have no `Value` here.
 #[recursive::recursive]
 pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> {
     let mut payloads = payloads.into_iter();
@@ -169,7 +166,7 @@ pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> 
         nodes.push(node.clone());
 
         let index = payload.index.ok_or(SerdeError::Missing("i"))?;
-        // A negative index counts from the end, as `nodes[i]` does in Python.
+        // A negative index counts from the end.
         let back = usize::try_from(index.unsigned_abs()).ok();
         let at = back.and_then(|back| match index < 0 {
             true => nodes.len().checked_sub(back),
@@ -191,7 +188,6 @@ pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> 
     Ok(root)
 }
 
-// py: sqlglot/serde.py::_load
 fn _load(ast: &mut Ast, content: Content) -> Result<Value, SerdeError> {
     let (kind, subclass, dtype, comments, meta) = match content {
         Content::Value(value) => return Ok(value),

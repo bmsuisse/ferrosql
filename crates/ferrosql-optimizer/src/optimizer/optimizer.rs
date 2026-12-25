@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/optimizer.py`.
+//! The optimizer pipeline: the rule order and the `optimize` entry point.
 
 use super::annotate_types::annotate_types;
 use super::canonicalize::canonicalize;
@@ -46,7 +46,7 @@ pub enum Rule {
 }
 
 impl Rule {
-    /// The rule of the Python function called `name`.
+    /// Looks up a rule by the name of its function.
     pub fn from_name(name: &str) -> Option<Self> {
         let names = [
             ("qualify", Self::Qualify),
@@ -73,8 +73,7 @@ impl Rule {
     }
 }
 
-/// sqlglot's default rules, in order.
-// py: optimizer/optimizer.py::RULES
+/// The default rules, in order.
 pub const RULES: [Rule; 14] = [
     Rule::Qualify,
     Rule::PushdownProjections,
@@ -92,8 +91,7 @@ pub const RULES: [Rule; 14] = [
     Rule::Simplify,
 ];
 
-/// The arguments of `optimize`, with sqlglot's defaults. Python passes each rule the ones its
-/// signature names.
+/// The arguments of `optimize`, with their defaults.
 #[non_exhaustive]
 pub struct Options<'a> {
     pub db: Option<&'a str>,
@@ -142,7 +140,6 @@ impl Default for Options<'_> {
 /// assert_eq!(sql, r#"SELECT "x"."a" AS "a" FROM "x" AS "x""#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/optimizer.py::optimize
 pub fn optimize(
     ast: &mut Ast,
     expression: NodeId,

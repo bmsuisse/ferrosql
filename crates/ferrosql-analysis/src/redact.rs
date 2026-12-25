@@ -1,4 +1,4 @@
-//! Literal redaction and query fingerprints. A ferrosql extra: sqlglot has neither.
+//! Literal redaction and query fingerprints.
 //!
 //! The rule is "refuse rather than leak": a statement that cannot be redacted in full is an error,
 //! and no error message or log record holds any of the SQL.

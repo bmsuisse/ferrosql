@@ -1,7 +1,4 @@
-//! `sqlglot/executor/python.py` and, for the code it runs, `sqlglot/generators/python.py`.
-//!
-//! sqlglot writes each expression as Python code and compiles it. Here the expression becomes a
-//! [`Code`] tree with the meaning that Python code has.
+//! Runs a query plan by compiling each expression to a [`Code`] tree and evaluating it.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -24,9 +21,9 @@ pub type Function = Rc<dyn Fn(&[Value]) -> Result<Value, PyError>>;
 #[derive(Debug)]
 pub(crate) enum Code {
     Const(Value),
-    /// `scope[table][column]`.
+    /// A column read, qualified by an optional table name.
     Column(Option<String>, Box<Code>),
-    /// A Python name: a lambda parameter, or else a `NameError`.
+    /// A name read from the scope: a lambda parameter, or else a name error.
     Name(String),
     Raise(PyError),
     Call(String, Vec<Code>),
@@ -78,7 +75,7 @@ struct SubqueryPlan {
     cache: HashMap<u64, Vec<(Vec<Value>, Table)>>,
 }
 
-/// Why a query failed: `ExecuteError` with the exception that caused it.
+/// A query failure, carrying the error that caused it.
 #[derive(Debug)]
 pub struct StepError {
     /// `Step '{id}' failed: {cause}`.
@@ -87,7 +84,6 @@ pub struct StepError {
 }
 
 /// Runs a [`Plan`] against tables.
-// py: executor/python.py::PythonExecutor
 pub struct PythonExecutor<'a> {
     pub(crate) ast: &'a mut Ast,
     pub(crate) functions: HashMap<String, Function>,
@@ -123,7 +119,6 @@ fn syntax_error(what: &str) -> Code {
 const SUBQUERY_NODES: [Kind; 4] = [Kind::Subquery, Kind::Exists, Kind::All, Kind::Any];
 
 impl<'a> PythonExecutor<'a> {
-    // py: executor/python.py::PythonExecutor.__init__
     pub fn new(ast: &'a mut Ast, tables: Tables) -> Self {
         Self {
             ast,
@@ -136,7 +131,7 @@ impl<'a> PythonExecutor<'a> {
         }
     }
 
-    /// Adds a function, or replaces one of `ENV`, under its upper case name.
+    /// Adds a function, or replaces a built-in, under its upper case name.
     pub fn set_function(&mut self, name: impl Into<String>, function: Function) {
         self.functions.insert(name.into(), function);
     }
@@ -147,8 +142,7 @@ impl<'a> PythonExecutor<'a> {
         self.subquery_plans.iter().map(runs).collect()
     }
 
-    /// Compiles and evaluates an expression which reads no table, as `context({}).eval` of
-    /// `generate(expression)`.
+    /// Compiles and evaluates an expression which reads no table.
     ///
     /// ```
     /// use ferrosql_core::dialects::Dialect;
@@ -166,7 +160,6 @@ impl<'a> PythonExecutor<'a> {
         self.context(Vec::new()).eval(self, &code)
     }
 
-    // py: executor/python.py::PythonExecutor.execute
     pub fn execute(&mut self, plan: &Plan) -> Result<Table, StepError> {
         self.run(plan, None)
     }
@@ -180,7 +173,6 @@ impl<'a> PythonExecutor<'a> {
         result
     }
 
-    // py: executor/python.py::PythonExecutor._execute
     fn run_steps(&mut self, plan: &Plan) -> Result<Table, StepError> {
         let mut finished = vec![false; plan.steps.len()];
         let mut queue: Vec<StepId> = plan.leaves().collect();
@@ -258,12 +250,10 @@ impl<'a> PythonExecutor<'a> {
         Ok(result)
     }
 
-    // py: executor/python.py::PythonExecutor.context
     fn context(&self, tables: Vec<(Option<String>, Table)>) -> Context {
         Context::new(tables, self.outer_scope.clone())
     }
 
-    // py: executor/python.py::PythonExecutor.table
     fn table(&self, expressions: &[NodeId]) -> Table {
         Table::new(
             expressions
@@ -272,7 +262,6 @@ impl<'a> PythonExecutor<'a> {
         )
     }
 
-    // py: executor/python.py::PythonExecutor.scan
     fn scan(
         &mut self,
         plan: &Plan,
@@ -305,7 +294,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(self.context(vec![(step.name.clone(), sink)]))
     }
 
-    // py: executor/python.py::PythonExecutor._project_and_filter
     fn project_and_filter(
         &mut self,
         context: &mut Context,
@@ -356,7 +344,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(sink)
     }
 
-    // py: executor/python.py::PythonExecutor.scan_table
     fn scan_table(&mut self, source: NodeId) -> Res<Context> {
         let parts: Vec<&str> = ["this", "db", "catalog"]
             .iter()
@@ -377,7 +364,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(self.context(vec![(Some(name), table)]))
     }
 
-    // py: executor/python.py::PythonExecutor.join
     fn join(
         &mut self,
         plan: &Plan,
@@ -461,7 +447,6 @@ impl<'a> PythonExecutor<'a> {
         })
     }
 
-    // py: executor/python.py::PythonExecutor.nested_loop_join
     fn nested_loop_join(
         &mut self,
         matching: &mut Matching<'_>,
@@ -492,7 +477,6 @@ impl<'a> PythonExecutor<'a> {
     }
 
     /// Appends the combined row when it matches.
-    // py: executor/python.py::PythonExecutor._join_matches
     fn join_matches(
         &mut self,
         matching: &mut Matching<'_>,
@@ -511,7 +495,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(matches)
     }
 
-    // py: executor/python.py::PythonExecutor.hash_join
     fn hash_join(
         &mut self,
         matching: &mut Matching<'_>,
@@ -571,7 +554,6 @@ impl<'a> PythonExecutor<'a> {
         )
     }
 
-    // py: executor/python.py::PythonExecutor.aggregate
     fn aggregate(
         &mut self,
         plan: &Plan,
@@ -672,7 +654,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(context)
     }
 
-    // py: executor/python.py::PythonExecutor.sort
     fn sort(
         &mut self,
         plan: &Plan,
@@ -721,7 +702,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(self.context(vec![(step.name.clone(), output)]))
     }
 
-    // py: executor/python.py::PythonExecutor.set_operation
     fn set_operation(
         &mut self,
         plan: &Plan,
@@ -787,8 +767,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(self.context(vec![(step.name.clone(), sink)]))
     }
 
-    // py: executor/python.py::PythonExecutor._compile_subquery
-    // py: executor/python.py::PythonExecutor._compile_quantified
     fn compile_subquery(
         &mut self,
         subquery: NodeId,
@@ -861,7 +839,6 @@ impl<'a> PythonExecutor<'a> {
         })))
     }
 
-    // py: executor/python.py::PythonExecutor._register_subquery
     fn register_subquery(&mut self, query: NodeId) -> Res<usize> {
         let query = self.ast.copy(query);
         if let Some(ctes) = self.ctes
@@ -887,11 +864,7 @@ impl<'a> PythonExecutor<'a> {
         Ok(name)
     }
 
-    /// `SUBQUERY_EXISTS`, `SUBQUERY_SCALAR` and `SUBQUERY_COMPARISON`.
-    // py: executor/python.py::PythonExecutor._subquery_table
-    // py: executor/python.py::PythonExecutor._subquery_exists
-    // py: executor/python.py::PythonExecutor._subquery_scalar
-    // py: executor/python.py::PythonExecutor._subquery_comparison
+    /// Runs a subquery of the given kind: exists, scalar, or an any/all comparison.
     pub(crate) fn subquery(
         &mut self,
         subquery: &Subquery,
@@ -964,14 +937,10 @@ impl<'a> PythonExecutor<'a> {
         })
     }
 
-    // py: executor/python.py::PythonExecutor.generate_tuple
     fn generate_tuple(&mut self, expressions: &[NodeId]) -> Res<Vec<Code>> {
         expressions.iter().map(|&e| self.generate(e)).collect()
     }
 
-    /// Compiles an expression.
-    // py: executor/python.py::PythonExecutor.generate
-    // py: executor/python.py::PythonExecutor._replace_subqueries
     pub(crate) fn generate(&mut self, expression: NodeId) -> Res<Code> {
         self.compile(expression)
     }
@@ -992,7 +961,7 @@ impl<'a> PythonExecutor<'a> {
         Ok(Code::Call(name.to_owned(), self.compile_all(ids)?))
     }
 
-    /// `name(this, expression)`.
+    /// A call on the node's keys, skipping unset and boolean ones.
     fn call_keys(&mut self, name: &str, id: NodeId, keys: &[&str]) -> Res<Code> {
         let mut args = Vec::new();
         for key in keys {
@@ -1005,7 +974,6 @@ impl<'a> PythonExecutor<'a> {
     }
 
     /// Every argument of a function or operator, in the order they were set.
-    // py: generators/python.py::_rename
     fn rename(&mut self, id: NodeId) -> Res<Code> {
         let name = self.ast[id].kind.info().key.to_uppercase();
         let values: Vec<Arg> = self.ast[id].args.iter().map(|(_, v)| v.clone()).collect();
@@ -1031,7 +999,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(Code::Call(name, args))
     }
 
-    // py: generators/python.py::PythonGenerator
     #[recursive::recursive]
     fn compile(&mut self, id: NodeId) -> Res<Code> {
         let kind = self.ast[id].kind;
@@ -1093,7 +1060,6 @@ impl<'a> PythonExecutor<'a> {
                 };
                 self.call(name, &nodes(self.ast, id, "expressions"))?
             }
-            // py: generators/python.py::_distinct_sql
             Kind::Distinct => {
                 let items = nodes(self.ast, id, "expressions");
                 let items_code = match items[..] {
@@ -1103,7 +1069,6 @@ impl<'a> PythonExecutor<'a> {
                 Code::SetOf(Box::new(items_code))
             }
             Kind::Div => self.div(id)?,
-            // py: generators/python.py::_dpipe_sql
             Kind::DPipe => {
                 let is_array = |key| {
                     self.ast
@@ -1133,7 +1098,6 @@ impl<'a> PythonExecutor<'a> {
                     ],
                 )
             }
-            // py: generators/python.py::_like_sql
             Kind::Like | Kind::ILike => {
                 let name = if kind == Kind::Like { "LIKE" } else { "ILIKE" };
                 let call = self.call_keys(name, id, &["this", "expression"])?;
@@ -1190,7 +1154,7 @@ impl<'a> PythonExecutor<'a> {
                         (Kind::JSONPathSubscript, Arg::Int(key)) => {
                             Code::Const(Value::from(key.to_string()))
                         }
-                        // `str(this)`: a wildcard or a slice, as the base dialect writes it
+                        // A wildcard or slice key, written as the base dialect writes it.
                         (Kind::JSONPathSubscript, Arg::Node(node)) => {
                             let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
                             let text = base
@@ -1232,8 +1196,7 @@ impl<'a> PythonExecutor<'a> {
         })
     }
 
-    /// `Anonymous` is not in `ALL_FUNCTIONS`, so it keeps the base method and its own name.
-    // py: generator.py::Generator.anonymous_sql
+    /// Compiles a function call that has no dedicated handler.
     fn anonymous(&mut self, id: NodeId) -> Res<Code> {
         let name = self.ast.name(id).to_owned();
         // A qualified name `a.b.f()` keeps its case
@@ -1244,7 +1207,6 @@ impl<'a> PythonExecutor<'a> {
         self.call(&name, &nodes(self.ast, id, "expressions"))
     }
 
-    // py: generators/python.py::_lambda_sql
     fn lambda_call(&mut self, id: NodeId) -> Res<Option<Code>> {
         if self.ast[id].kind != Kind::ArrayAny {
             return Ok(None);
@@ -1305,9 +1267,8 @@ impl<'a> PythonExecutor<'a> {
         }
     }
 
-    // py: generators/python.py::_case_sql
     fn case(&mut self, id: NodeId) -> Res<Code> {
-        // `this = (condition)` is not Python
+        // A CASE with an operand is unsupported; only the searched form compiles.
         if self.ast.get(id, "this").truthy() {
             return Ok(syntax_error("CASE with an operand"));
         }
@@ -1327,7 +1288,6 @@ impl<'a> PythonExecutor<'a> {
 
     fn cast(&mut self, id: NodeId) -> Res<Code> {
         let this = self.compile_key(id, "this")?;
-        // `exp.DType.` is not Python
         let Some(to) = self.ast.child(id, "to") else {
             return Ok(syntax_error("CAST"));
         };
@@ -1336,7 +1296,7 @@ impl<'a> PythonExecutor<'a> {
         let to = base
             .generate(self.ast, to, GeneratorOptions::default())
             .map_err(from_sqlglot)?;
-        // `exp.DType.VARCHAR(3)` calls the member
+        // A parametrized type such as `VARCHAR(3)` is a call, not a member.
         let parametrized = to
             .split_once('(')
             .and_then(|(name, _)| DType::from_name(name));
@@ -1345,7 +1305,7 @@ impl<'a> PythonExecutor<'a> {
             None if parametrized.is_some() => {
                 Code::Raise(error(PyErrorKind::Type, "'DType' object is not callable"))
             }
-            // `exp.DType.ARRAY<INT>` and `exp.DType.INTERVAL DAY` are not Python
+            // Types with spaces or angle brackets are not valid member names.
             None if to.contains([' ', '<']) => syntax_error("CAST"),
             None => Code::Raise(error(
                 PyErrorKind::Attribute,
@@ -1355,7 +1315,6 @@ impl<'a> PythonExecutor<'a> {
         Ok(Code::Call("CAST".to_owned(), vec![this, dtype]))
     }
 
-    // py: generators/python.py::_div_sql
     fn div(&mut self, id: NodeId) -> Res<Code> {
         let this = self.compile_key(id, "this")?;
         let mut denominator = self.compile_key(id, "expression")?;
@@ -1391,11 +1350,9 @@ impl<'a> PythonExecutor<'a> {
         )
     }
 
-    // py: generator.py::Generator.bracket_sql
-    // py: generators/python.py::PythonGenerator.slice_sql
     fn bracket(&mut self, id: NodeId) -> Res<Code> {
         let this = self.compile_key(id, "this")?;
-        // The Python dialect indexes from 0, as the base dialect does
+        // Keys are 0-based, as the base dialect generates them.
         let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
         let ast = std::mem::take(self.ast);
         let mut generator =
@@ -1428,9 +1385,9 @@ impl<'a> PythonExecutor<'a> {
 enum Iterate {
     /// The single empty row of a query without a source.
     Static,
-    /// `context.table_iter(name)`.
+    /// Iterates the rows of one table, by index.
     Table(usize),
-    /// `for reader, ctx in context`.
+    /// Iterates every table in the context.
     All,
 }
 
@@ -1441,7 +1398,7 @@ struct Matching<'a> {
     table: Table,
 }
 
-/// `dict[name] = table`, keeping the position of a name already there.
+/// Inserts a table, replacing one of the same name in place.
 fn insert(tables: &mut Vec<(Option<String>, Table)>, name: Option<String>, table: Table) {
     match tables.iter_mut().find(|(other, _)| *other == name) {
         Some(entry) => entry.1 = table,
@@ -1449,7 +1406,6 @@ fn insert(tables: &mut Vec<(Option<String>, Table)>, name: Option<String>, table
     }
 }
 
-// py: executor/python.py::PythonExecutor._append_unmatched_join_rows
 fn append_unmatched_join_rows(
     matching: &mut Matching<'_>,
     source_rows: &[Row],
@@ -1485,7 +1441,7 @@ fn append_unmatched_join_rows(
     Ok(table)
 }
 
-/// A string equal for values which Python's dicts take as the same key.
+/// A string that is equal for values which compare equal as dict keys.
 fn hash_key(values: &[Value]) -> Res<String> {
     #[recursive::recursive]
     fn write(value: &Value, out: &mut String) -> Res<()> {
@@ -1518,7 +1474,6 @@ fn hash_key(values: &[Value]) -> Res<String> {
     Ok(out)
 }
 
-// py: executor/context.py::Context.sort
 fn sort_table(executor: &mut PythonExecutor<'_>, context: &mut Context, key: &[Code]) -> Res<()> {
     let table = context.first()?;
     let mut keyed = Vec::new();
@@ -1536,7 +1491,7 @@ fn sort_table(executor: &mut PythonExecutor<'_>, context: &mut Context, key: &[C
     Ok(())
 }
 
-/// A stable sort which only asks `<`, as `list.sort` does, and passes on its errors.
+/// A stable merge sort that only uses `<` and propagates its errors.
 #[recursive::recursive]
 fn merge_sort(mut items: Vec<(Value, Row)>) -> Res<Vec<(Value, Row)>> {
     if items.len() < 2 {

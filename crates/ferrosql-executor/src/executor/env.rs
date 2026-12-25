@@ -1,7 +1,4 @@
-//! `sqlglot/executor/env.py`: the values of a running query and the functions on them.
-//!
-//! Python compiles SQL to Python code, so a value behaves like the Python object it was there:
-//! comparisons, arithmetic, `str()` and the errors are Python's.
+//! The values of a running query and the functions that operate on them.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -15,7 +12,7 @@ pub use crate::optimizer::py_values::{Clock, Temporal};
 
 const DAY: i128 = 86_400_000_000;
 
-/// A Python value.
+/// A value in a running query.
 #[derive(Debug, Clone, Default)]
 pub enum Value {
     #[default]
@@ -23,18 +20,17 @@ pub enum Value {
     Bool(bool),
     Int(i128),
     Float(f64),
-    /// `complex`, as a negative number to a fractional power is.
+    /// A complex number, as a negative base to a fractional power gives.
     Complex(f64, f64),
     Str(Rc<str>),
     /// `date`, or `datetime` when it has a clock.
     Temporal(Temporal),
-    /// `datetime.time`.
     Time(Clock),
     /// `timedelta` in microseconds.
     Delta(i128),
     List(Rc<[Value]>),
     Tuple(Rc<[Value]>),
-    /// A `set`, in the order CPython iterates it.
+    /// A set, in the iteration order that `py_set` reproduces.
     Set(Rc<[Value]>),
     Dict(Rc<[(Value, Value)]>),
     /// `reverse_key(value)`, which inverts the order of a sort key.
@@ -42,7 +38,7 @@ pub enum Value {
     DType(DType),
 }
 
-/// The Python exception that a query raised.
+/// An error raised while evaluating a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PyError {
     pub kind: PyErrorKind,
@@ -142,7 +138,6 @@ impl<T: Into<Value>> From<Option<T>> for Value {
     }
 }
 
-/// `a == b`.
 impl PartialEq for Value {
     #[recursive::recursive]
     fn eq(&self, other: &Self) -> bool {
@@ -172,7 +167,6 @@ impl PartialEq for Value {
 }
 
 impl Value {
-    /// The value as an `int`, for `bool` and `int`.
     pub(crate) fn int(&self) -> Option<i128> {
         match self {
             Value::Bool(value) => Some(i128::from(*value)),
@@ -181,7 +175,6 @@ impl Value {
         }
     }
 
-    /// The value as a number.
     pub(crate) fn float(&self) -> Option<f64> {
         match self {
             Value::Float(value) => Some(*value),
@@ -193,7 +186,6 @@ impl Value {
         matches!(self, Value::None)
     }
 
-    /// `bool(value)`.
     pub fn truthy(&self) -> bool {
         match self {
             Value::None => false,
@@ -209,7 +201,6 @@ impl Value {
         }
     }
 
-    /// `type(value).__name__`.
     pub fn type_name(&self) -> &'static str {
         match self {
             Value::None => "NoneType",
@@ -231,7 +222,6 @@ impl Value {
         }
     }
 
-    /// The items of an iterable.
     pub(crate) fn items(&self) -> Result<Vec<Value>> {
         Ok(match self {
             Value::List(items) | Value::Tuple(items) | Value::Set(items) => items.to_vec(),
@@ -246,7 +236,6 @@ impl Value {
         })
     }
 
-    /// `a < b`.
     pub(crate) fn lt(&self, other: &Self) -> Result<bool> {
         Ok(self.compare("<", other)? == Some(Ordering::Less))
     }
@@ -295,7 +284,6 @@ impl Value {
         })
     }
 
-    /// `repr(value)`.
     pub fn repr(&self) -> String {
         match self {
             Value::Str(text) => {
@@ -338,7 +326,6 @@ impl Value {
     }
 }
 
-/// `repr(float)`.
 fn float_repr(value: f64) -> String {
     if value.is_nan() {
         return "nan".to_owned();
@@ -360,7 +347,7 @@ fn float_repr(value: f64) -> String {
     }
 }
 
-/// The arguments `repr` gives a `time`, or a `datetime` after its date.
+/// The clock of a `time`, or of a `datetime` after its date.
 fn clock_repr(clock: Clock) -> String {
     let (seconds, micro) = (clock.micros / 1_000_000, clock.micros % 1_000_000);
     let mut text = format!("{}, {}", seconds / 3600, seconds / 60 % 60);
@@ -398,7 +385,6 @@ fn delta_repr(micros: i128) -> String {
     }
 }
 
-/// `repr(complex)`.
 fn complex_repr(re: f64, im: f64) -> String {
     let part = |value: f64| {
         let text = float_repr(value);
@@ -434,7 +420,6 @@ fn joined(f: &mut fmt::Formatter<'_>, items: &[Value]) -> fmt::Result {
     Ok(())
 }
 
-/// `str(value)`.
 impl fmt::Display for Value {
     #[recursive::recursive]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -487,8 +472,6 @@ impl fmt::Display for Value {
     }
 }
 
-// Arithmetic
-
 fn unsupported(op: &str, a: &Value, b: &Value) -> PyError {
     type_error(format!(
         "unsupported operand type(s) for {op}: '{}' and '{}'",
@@ -511,7 +494,7 @@ fn complex(op: &str, a: &Value, b: &Value) -> Result {
         "+" => Value::Complex(a_re + b_re, a_im + b_im),
         "-" => Value::Complex(a_re - b_re, a_im - b_im),
         "*" => Value::Complex(a_re * b_re - a_im * b_im, a_re * b_im + a_im * b_re),
-        // CPython's `_Py_c_quot`
+        // Smith's method, which avoids squaring the divisor.
         _ if b_re == 0.0 && b_im == 0.0 => return Err(zero_division()),
         _ if b_re.abs() >= b_im.abs() => {
             let ratio = b_im / b_re;
@@ -534,7 +517,7 @@ fn shift(value: Temporal, micros: i128) -> Result {
     };
     let clock = i128::from(value.clock.map_or(0, |clock| clock.micros)) + micros;
     let days = i128::from(value.days) + clock.div_euclid(DAY);
-    // 0001-01-01 and 9999-12-31
+    // The representable dates: years 1 to 9999.
     if !(-719_162..=2_932_896).contains(&days) {
         return Err(error(PyErrorKind::Overflow, "date value out of range"));
     }
@@ -639,7 +622,6 @@ pub(crate) fn mul(a: &Value, b: &Value) -> Result {
     })
 }
 
-/// `a / b`.
 pub(crate) fn div(a: &Value, b: &Value) -> Result {
     if let Value::Delta(d) = a {
         return match b {
@@ -700,14 +682,13 @@ pub(crate) fn modulo(a: &Value, b: &Value) -> Result {
     }
 }
 
-/// `text % args`.
 // ponytail: only `%%`, `%s`, `%r` and `%d`, without flags or widths; port more of CPython's formatter if asked
 fn format_percent(text: &str, args: &Value) -> Result {
     let values = match args {
         Value::Tuple(items) => items.to_vec(),
         other => vec![other.clone()],
     };
-    // A list or dict is a mapping, of which nothing need be used
+    // A list or dict is a mapping; only a tuple supplies positional values.
     let mapping = matches!(args, Value::List(_) | Value::Dict(_));
     let mut values = values.iter();
     let mut out = String::new();
@@ -754,7 +735,7 @@ fn pow(a: &Value, b: &Value) -> Result {
     }
     match (a.float(), b.float()) {
         (Some(x), Some(y)) if x == 0.0 && y < 0.0 => Err(zero_division()),
-        // CPython's `_Py_c_pow`
+        // Complex power, with the special cases for zero and non-finite operands.
         (Some(x), Some(y)) if x < 0.0 && x.is_finite() && y.is_finite() && y.fract() != 0.0 => {
             let (length, phase) = ((-x).powf(y), std::f64::consts::PI * y);
             match length.is_infinite() {
@@ -852,7 +833,6 @@ fn bits(op: &str, a: &Value, b: &Value) -> Result {
     }))
 }
 
-/// `a[key]`.
 pub(crate) fn index(a: &Value, key: &Value) -> Result {
     let items: Vec<Value> = match a {
         Value::Dict(entries) => {
@@ -896,7 +876,6 @@ pub(crate) fn index(a: &Value, key: &Value) -> Result {
         })
 }
 
-/// `items[start:end:step]`.
 pub(crate) fn slice_items<T: Clone>(
     items: &[T],
     start: Option<i128>,
@@ -928,7 +907,6 @@ pub(crate) fn slice_items<T: Clone>(
     Ok(out)
 }
 
-/// `value[start:end:step]`.
 pub(crate) fn slice(
     value: &Value,
     start: Option<i128>,
@@ -953,9 +931,7 @@ pub(crate) fn slice(
     })
 }
 
-// Hashing
-
-/// `hash(value)` where CPython's is the same in every process.
+/// A hash that is the same in every process.
 #[recursive::recursive]
 fn py_hash(value: &Value) -> Option<u64> {
     const MODULUS: i128 = (1 << 61) - 1;
@@ -984,7 +960,7 @@ fn py_hash(value: &Value) -> Option<u64> {
     })
 }
 
-/// CPython's `_Py_HashDouble`; a NaN hashes by identity.
+/// Hashes a float modulo 2^61 - 1, so an equal integer hashes the same.
 fn float_hash(value: f64) -> u64 {
     const BITS: u32 = 61;
     const MODULUS: u64 = (1 << BITS) - 1;
@@ -1019,7 +995,7 @@ fn float_hash(value: f64) -> u64 {
     (if hash == -1 { -2 } else { hash }) as u64
 }
 
-/// Fails where Python cannot put `value` in a set or use it as a key.
+/// Fails for values that cannot be set members or dict keys.
 #[recursive::recursive]
 pub(crate) fn hashable(value: &Value) -> Result<()> {
     match value {
@@ -1044,11 +1020,11 @@ pub(crate) fn eq_hash<'a>(values: impl IntoIterator<Item = &'a Value>) -> u64 {
 #[recursive::recursive]
 fn hash_eq(value: &Value, state: &mut DefaultHasher) {
     match value {
-        // `1 == 1.0 == True`; `-0.0 + 0.0` is `0.0`
+        // Int, Float and Bool that compare equal hash alike; -0.0 hashes as 0.0.
         Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
             (1u8, value.float().map(|number| (number + 0.0).to_bits())).hash(state)
         }
-        // `1 + 0j == 1`
+        // A complex with no imaginary part hashes like its real part.
         Value::Complex(re, im) if *im == 0.0 => (1u8, Some((re + 0.0).to_bits())).hash(state),
         Value::Complex(re, im) => (9u8, (re + 0.0).to_bits(), im.to_bits()).hash(state),
         Value::Str(text) => (2u8, text).hash(state),
@@ -1059,7 +1035,7 @@ fn hash_eq(value: &Value, state: &mut DefaultHasher) {
             (6u8, items.len()).hash(state);
             items.iter().for_each(|item| hash_eq(item, state));
         }
-        // Equal in any order, and unhashable in Python: only the size narrows these
+        // Sets and dicts are unordered, so only their size can narrow a search.
         Value::Set(items) => (7u8, items.len()).hash(state),
         Value::Dict(entries) => (8u8, entries.len()).hash(state),
         Value::Reverse(value) => hash_eq(value, state),
@@ -1067,7 +1043,7 @@ fn hash_eq(value: &Value, state: &mut DefaultHasher) {
     }
 }
 
-/// The open addressing of CPython's `setobject.c`, which decides the order a set iterates in.
+/// Open-addressing table whose slot order is the set's iteration order.
 struct SetTable {
     slots: Vec<Option<(u64, Value)>>,
     used: usize,
@@ -1120,7 +1096,6 @@ impl SetTable {
         old.into_iter().flatten().for_each(|entry| self.add(entry));
     }
 
-    // `set_merge`
     fn merge(&mut self, other: &Self) {
         if (self.used + other.used) * 5 >= (self.slots.len() - 1) * 3 {
             self.resize((self.used + other.used) * 2);
@@ -1151,15 +1126,15 @@ fn hashes(items: &[Value]) -> Result<Option<Vec<(u64, Value)>>> {
         .collect())
 }
 
-/// `set(items)`, iterated in CPython's order. Strings hash differently in every process, so
-/// with one among them the order of insertion is kept.
+/// Builds a set in hash order; with a string among the items, insertion order is kept,
+/// since string hashes differ per process.
 pub(crate) fn py_set(items: impl IntoIterator<Item = Value>) -> Result<Vec<Value>> {
     let items: Vec<Value> = items.into_iter().collect();
     if let Some(entries) = hashes(&items)? {
         return Ok(SetTable::new(entries).items());
     }
     let mut distinct: Vec<Value> = Vec::new();
-    // Where in `distinct` the values of one `eq_hash` are, not to compare each with all
+    // Positions in `distinct` per `eq_hash`, so each value is compared only within its bucket.
     let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     for item in items {
         let bucket = buckets.entry(eq_hash([&item])).or_default();
@@ -1171,7 +1146,7 @@ pub(crate) fn py_set(items: impl IntoIterator<Item = Value>) -> Result<Vec<Value
     Ok(distinct)
 }
 
-/// `set(left).union(set(right))`, which copies the first set and merges the second into it.
+/// Union of two sets: the first is copied and the second merged into it.
 pub(crate) fn py_union(left: Vec<Value>, right: Vec<Value>) -> Result<Vec<Value>> {
     let (Some(first), Some(second)) = (hashes(&left)?, hashes(&right)?) else {
         return py_set(left.into_iter().chain(right));
@@ -1182,13 +1157,11 @@ pub(crate) fn py_union(left: Vec<Value>, right: Vec<Value>) -> Result<Vec<Value>
     Ok(union.items())
 }
 
-// Functions
-
 pub(crate) const FIRST: i128 = 0;
 pub(crate) const LAST: i128 = 1;
 
-/// The functions of `ENV`, apart from `AND` and `OR`, which take their operands unevaluated,
-/// and those which take a lambda or run a subquery.
+/// The functions, apart from `AND` and `OR` (which take unevaluated operands) and those
+/// which take a lambda or run a subquery.
 const FUNCTIONS: &[&str] = &[
     "ABS",
     "ADD",
@@ -1281,7 +1254,7 @@ fn required(name: &str, args: &[Value]) -> usize {
     }
 }
 
-/// The fewest and most arguments of each function, as its Python signature has them.
+/// The fewest and most arguments each function accepts.
 fn arity(name: &str) -> (usize, usize) {
     match name {
         "ARRAYCONCAT" | "COALESCE" | "CONCAT" | "SAFECONCAT" | "MAP" | "STRUCT" | "ZIPNOTNULL" => {
@@ -1336,7 +1309,6 @@ fn int_arg(args: &[Value], i: usize) -> Result<i128> {
     })
 }
 
-/// `int(value)`.
 fn to_int(value: &Value) -> Result {
     Ok(Value::Int(match value {
         Value::Bool(_) | Value::Int(_) => value.int().unwrap_or(0),
@@ -1360,7 +1332,6 @@ fn to_int(value: &Value) -> Result {
     }))
 }
 
-/// `float(value)`.
 fn to_float(value: &Value) -> Result<f64> {
     match value {
         Value::Str(text) => text.trim().replace('_', "").parse().map_err(|_| {
@@ -1395,7 +1366,6 @@ fn datetime_from_iso(text: &str) -> Result {
         .ok_or_else(|| bad_iso(text))
 }
 
-// py: executor/env.py::cast
 fn cast(this: &Value, to: &Value) -> Result {
     use DType as T;
     let Value::DType(to) = to else {
@@ -1479,8 +1449,7 @@ fn cast(this: &Value, to: &Value) -> Result {
     })
 }
 
-/// `re.fullmatch` of the pattern `LIKE` builds: `%` is any run, `_` any character.
-// py: executor/env.py::_like
+/// Matches text against a `LIKE` pattern: `%` is any run of characters, `_` any one.
 fn like(text: &str, pattern: &str, ignore_case: bool) -> bool {
     let chars = |s: &str| -> Vec<char> {
         s.chars()
@@ -1511,7 +1480,6 @@ fn like(text: &str, pattern: &str, ignore_case: bool) -> bool {
     pattern[p..].iter().all(|&c| c == '%')
 }
 
-// py: executor/env.py::interval
 fn interval(this: &Value, unit: &str) -> Result {
     let plural = format!("{unit}S");
     let singulars = [
@@ -1551,7 +1519,6 @@ fn interval(this: &Value, unit: &str) -> Result {
     })
 }
 
-/// `datetime.strftime`.
 fn strftime(value: Temporal, format: &str) -> String {
     let (year, month, day) = value.civil();
     let micros = value.clock.map_or(0, |clock| clock.micros);
@@ -1609,7 +1576,7 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
-/// From Monday, as `date.weekday()` counts.
+/// Day names, indexed from Monday.
 const WEEKDAYS: [&str; 7] = [
     "Monday",
     "Tuesday",
@@ -1620,7 +1587,7 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday",
 ];
 
-/// `datetime.strptime`, for the directives which are numbers or English names.
+/// Parses a datetime from the directives that are numbers or English names.
 fn strptime(text: &str, format: &str) -> Result {
     let mismatch = || {
         value_error(format!(
@@ -1718,9 +1685,9 @@ fn strptime(text: &str, format: &str) -> Result {
     }))
 }
 
-/// `datetime.fromtimestamp(value, timezone.utc)`.
+/// Converts seconds since the epoch to a UTC datetime.
 fn from_timestamp(seconds: f64) -> Result {
-    // past `time_t`
+    // Beyond what a 64-bit `time_t` holds.
     if seconds.abs() >= 9.3e18 {
         return Err(error(PyErrorKind::Overflow, "timestamp out of range"));
     }
@@ -1738,7 +1705,7 @@ fn from_timestamp(seconds: f64) -> Result {
     shift(epoch, micros as i128)
 }
 
-/// `datetime.now()`, in UTC: Rust's standard library does not know the local time zone.
+/// The current UTC time; Rust's standard library has no local time zone.
 fn now() -> Temporal {
     let micros = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1752,14 +1719,14 @@ fn now() -> Temporal {
     }
 }
 
-/// `filter_nulls`: the values which are not `None`, or `None` when there is none.
+/// The values that are not `None`.
 fn not_null(values: &Value) -> Result<Vec<Value>> {
     let mut values = values.items()?;
     values.retain(|value| !value.is_none());
     Ok(values)
 }
 
-/// `sum(values)`, compensated for floats as CPython 3.12 does.
+/// Sums the values, with compensated summation once a float appears.
 fn sum(values: &[Value]) -> Result {
     let mut total = Value::Int(0);
     let mut values = values.iter();
@@ -1796,10 +1763,10 @@ fn sum(values: &[Value]) -> Result {
     }))
 }
 
-/// `statistics.fmean`: the exactly rounded sum over the count.
+/// Mean of the values, from their exactly rounded sum.
 fn fmean(values: &[Value]) -> Result {
     let mut partials: Vec<f64> = Vec::new();
-    // `math.fsum` sums what is not finite apart
+    // Non-finite values are summed apart from the finite partials.
     let (mut special, mut infinite) = (0.0, 0.0);
     for value in values {
         let mut x = value
@@ -1829,7 +1796,7 @@ fn fmean(values: &[Value]) -> Result {
         partials.truncate(kept);
         partials.push(x);
     }
-    // `math.fsum`'s final rounding, ties to even
+    // Final rounding of the partials, with ties to even.
     let mut total = partials.pop().unwrap_or(0.0);
     let mut low = 0.0;
     while let Some(y) = partials.pop() {
@@ -1858,7 +1825,6 @@ fn fmean(values: &[Value]) -> Result {
     Ok(Value::Float(total / values.len() as f64))
 }
 
-/// `round(value, ndigits=digits)`.
 fn round(value: &Value, digits: &Value) -> Result {
     let digits = match digits {
         Value::None => None,
@@ -1902,9 +1868,8 @@ fn round(value: &Value, digits: &Value) -> Result {
 }
 
 /// Calls a function of [`FUNCTIONS`].
-// py: executor/env.py::ENV
 pub(crate) fn call(name: &str, args: &[Value]) -> Result {
-    // The guards which name their arguments index them, so a missing one is an `IndexError`
+    // A missing named argument is an index error, not a null.
     let named = matches!(
         name,
         "STRPOSITION" | "ARRAYTOSTRING" | "JSONEXTRACT" | "SUBSTRING"
@@ -1959,7 +1924,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
     };
     Ok(match name {
         "ARRAYAGG" => Value::List(at(0)?.items()?.into()),
-        // without a lambda, whatever is called is not a function
+        // Without a lambda, the only call that can succeed is on an empty list.
         "ARRAYANY" => match at(0)?.items()?.is_empty() {
             true => Value::Bool(false),
             false => return Err(type_error("object is not callable")),
@@ -2011,7 +1976,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 )));
             }
         },
-        // `lambda e, this: e + this`
         "ADD" => add(at(0)?, at(1)?)?,
         "ARRAYCONCAT" => {
             let mut out = Vec::new();
@@ -2095,7 +2059,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         },
         "DATESTRTODATE" => date_from_iso(text(0)?)?,
         "TIMESTRTOTIME" => datetime_from_iso(text(0)?)?,
-        // `lambda e, this: e / this`
         "DIV" => div(at(0)?, at(1)?)?,
         "DOT" => index(at(0)?, at(1)?)?,
         "EQ" => Value::Bool(at(0)? == at(1)?),
@@ -2115,7 +2078,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 args[2].clone()
             }
         }
-        // py: executor/env.py::sql_in
         "IN" => {
             let value = at(0)?;
             if value.is_none() {
@@ -2148,7 +2110,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                     .ok_or_else(|| value_error("invalid literal for int()"))?
             }
         },
-        // py: executor/env.py::intdiv
         "INTDIV" => {
             let (this, e) = (at(0)?, at(1)?);
             match (this.int(), e.int()) {
@@ -2158,7 +2119,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             }
         }
         "INTERVAL" => interval(at(0)?, text(1)?)?,
-        // py: executor/env.py::jsonextract
         "JSONEXTRACT" => {
             let mut this = at(0)?.clone();
             for segment in at(1)?.items()? {
@@ -2238,7 +2198,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             }
             Value::Dict(entries.into())
         }
-        // `lambda e, this: e % this`
         "MOD" => modulo(at(0)?, at(1)?)?,
         "MUL" => mul(at(0)?, at(1)?)?,
         "SUB" => sub(at(0)?, at(1)?)?,
@@ -2249,12 +2208,10 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 _ => return Err(type_error("ord() expected a character")),
             }
         }
-        // py: executor/env.py::sql_not
         "NOT" => match at(0)? {
             Value::None => Value::None,
             value => Value::Bool(!value.truthy()),
         },
-        // py: executor/env.py::ordered
         "ORDERED" => {
             let (this, desc, nulls_first) = (at(0)?, at(1)?.truthy(), at(2)?.truthy());
             let (flag, key) = match this {
@@ -2283,7 +2240,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             }
         },
         "ROUND" => round(at(0)?, optional(1))?,
-        // py: executor/env.py::str_position
         "STRPOSITION" => {
             let mut start = match optional(2) {
                 Value::None => 0,
@@ -2299,7 +2255,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 .find(|&i| haystack[i as usize..].starts_with(&needle));
             Value::Int(found.map_or(0, |i| i + 1))
         }
-        // py: executor/env.py::substring
         "SUBSTRING" => {
             let this = at(0)?;
             if optional(1).is_none() {
@@ -2373,7 +2328,6 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         }
         "CURRENTDATETIME" | "CURRENTTIMESTAMP" | "CURRENTTIME" => Value::Temporal(now()),
         "CURRENTDATE" => Value::Temporal(now().date()),
-        // py: executor/env.py::zip_not_null
         "ZIPNOTNULL" => {
             let columns = args.iter().map(Value::items).collect::<Result<Vec<_>>>()?;
             let length = columns.iter().map(Vec::len).min().unwrap_or(0);

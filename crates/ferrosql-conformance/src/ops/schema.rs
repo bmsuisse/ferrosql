@@ -47,7 +47,7 @@ fn call(case: &Case) -> Result<Value, SqlglotError> {
     )
 }
 
-/// `schema.name(*args, **kwargs)`.
+/// Calls the named method of the schema with the recorded arguments.
 fn method(
     schema: &mut MappingSchema,
     name: &str,
@@ -124,7 +124,7 @@ fn load(tree: &Value) -> Result<(Ast, NodeId), SqlglotError> {
     Ok((ast, root))
 }
 
-/// `ensure_column_mapping` of a recorded argument.
+/// The columns of a recorded argument, as a mapping.
 fn columns(value: &Value) -> Result<Vec<(String, Mapping)>, SqlglotError> {
     Ok(match value {
         Value::String(columns) => column_mapping(columns)?,

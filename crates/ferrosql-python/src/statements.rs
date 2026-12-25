@@ -33,7 +33,7 @@ fn values_of(ids: &mut impl Iterator<Item = NodeId>, found: &[bool]) -> Vec<Conv
         .collect()
 }
 
-/// `maybe_parse` of an argument that may be left out.
+/// Parses an argument that may be left out; a falsy value counts as absent.
 fn optional<'py>(
     value: Option<&Object<'py>>,
     into: Option<Kind>,
@@ -522,7 +522,6 @@ fn table_name(
     }
 }
 
-// py: expressions/builders.py::column_table_names
 /// Return all table names referenced through columns in an expression.
 ///
 /// Example:
@@ -549,7 +548,6 @@ fn column_table_names<'py>(
     PySet::new(expression.py(), names)
 }
 
-// py: expressions/builders.py::normalize_table_name
 /// Returns a case normalized table name without quotes.
 ///
 /// Args:
@@ -567,7 +565,7 @@ fn normalize_table_name(
     dialect: Option<&Object<'_>>,
     copy: bool,
 ) -> PyResult<String> {
-    // `to_table`, not a bare parse: it splits on the dots what does not parse
+    // to_table also splits dotted names that do not parse as one table
     let table = to_table(table, dialect, copy, None)?;
     let dialect = resolve(dialect)?;
     let found = handle(&table)?.with(&[], |tree, id, _| {
@@ -576,7 +574,6 @@ fn normalize_table_name(
     found.map_err(expr_error)
 }
 
-// py: expressions/query.py::Pivot.output_columns
 #[pyfunction]
 fn _output_columns<'py>(
     pivot: &Bound<'py, Node>,
@@ -774,7 +771,6 @@ fn to_interval<'py>(interval: &Object<'py>) -> Built<'py> {
     }
     let sql = PyString::new(py, &format!("INTERVAL {}", text.str()?)).into_any();
     let found = parse(&sql, None, "", None, false)?;
-    // `assert isinstance(interval, Interval)`
     match crate::expressions::read(&found, |ast, id| ast.is(id, Kind::Interval))? {
         true => Ok(found),
         false => Err(PyAssertionError::new_err("")),

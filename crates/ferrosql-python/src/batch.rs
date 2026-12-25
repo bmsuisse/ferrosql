@@ -1,6 +1,4 @@
-//! `transpile_many`, `parse_many`, `optimize_many`, the caching classes and what `batch.py` needs
-//! for their async forms: `ferrosql_core::batch` and `ferrosql_core::tokio` over Python types.
-//! sqlglot has none of these.
+//! Batch, cached and async entry points over `ferrosql_core::batch` and `ferrosql_core::tokio`.
 
 use std::ffi::CString;
 use std::sync::{Arc, LazyLock};

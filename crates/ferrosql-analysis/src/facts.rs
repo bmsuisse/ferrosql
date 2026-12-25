@@ -1,10 +1,7 @@
-//! What each statement of a script reads and writes, for access checks and logs. Not part of
-//! sqlglot.
+//! What each statement of a script reads and writes, for access checks and logs.
 //!
-//! The table lists come from a walk over every `Table` node of the parsed tree, not from the
-//! scopes, so a table cannot be lost to a construct the scopes do not follow. Whatever could hide
-//! a table is listed in [`StatementFacts::incomplete`]: see [`Incomplete`]. Columns are resolved by
-//! the pass of [`crate::partial_lineage`].
+//! Table lists come from every `Table` node, not from the scopes; what could hide a table is listed
+//! in [`StatementFacts::incomplete`]. Columns are resolved by [`crate::partial_lineage`].
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -25,7 +22,7 @@ use crate::partial_lineage::{
 };
 use crate::redact::{quietly, redact_node};
 
-/// Names compared while resolving columns, as in `check`.
+/// Work budget for resolving columns.
 const MAX_RESOLVE_WORK: usize = 20_000_000;
 /// Nodes of predicates written out, in all: nested subqueries repeat one another.
 const MAX_WRITTEN: usize = 1_000_000;
@@ -56,9 +53,8 @@ const ALIAS_TARGETS: &[&str] = &[
     "tsql",
 ];
 
-/// Built-ins of Databricks which sqlglot does not know, scalar and table functions. No persisted
-/// function takes their place when they are called without a schema; a temporary one may, as it
-/// may for the built-ins sqlglot knows.
+/// Databricks built-ins the parser does not know. A persisted function cannot take their place
+/// when called unqualified.
 const DATABRICKS_BUILTINS: &[&str] = &[
     "arrays_overlap",
     "date_part",
@@ -116,7 +112,7 @@ pub enum Incomplete {
     Command,
     /// A statement whose effects are not followed, by its node kind.
     Statement(String),
-    /// A function sqlglot does not know, which may be a user's that reads tables.
+    /// A function the parser does not know, which may be a user's and read tables.
     Function(String),
     /// A table function, or another source which is not a table.
     TableFunction(String),
@@ -254,7 +250,7 @@ pub struct StatementFacts {
     pub columns: Vec<ColumnFacts>,
     pub predicates: Vec<Predicate>,
     /// Empty when `reads` and `writes` are all the statement names. What a view, a function
-    /// sqlglot knows or a policy reads is not in them.
+    /// the parser knows or a policy reads is not in them.
     pub incomplete: Vec<Incomplete>,
 }
 
@@ -333,7 +329,7 @@ pub fn query_facts(
 }
 
 /// [`query_facts`] where the caller vouches for functions: `reads_no_tables` is asked about those
-/// sqlglot does not know, by the name as written, with its schema if it has one. Where it says
+/// the parser does not know, by the name as written, with its schema if it has one. Where it says
 /// `true`, the function does not make the statement incomplete. See [`function_matches`].
 ///
 /// ```
@@ -426,7 +422,7 @@ pub(crate) fn prepare(
     dialect: &Dialect,
     known: &mut dyn FnMut(&str) -> bool,
 ) -> Prepared {
-    // A `/* sqlglot.meta case_sensitive */` in the SQL must not change the names reported
+    // A `/* case_sensitive */` meta comment in the SQL must not change the names reported
     let all: Vec<NodeId> = ast.walk(statement, true).collect();
     for node in all {
         ast[node].meta.remove("case_sensitive");
@@ -583,7 +579,7 @@ fn called_as(ast: &Ast, function: NodeId) -> String {
     parts.join(".")
 }
 
-/// Whether the caller vouches for a function sqlglot does not know, or one with a schema, which
+/// Whether the caller vouches for a function the parser does not know, or one with a schema, which
 /// is a user's too.
 fn vouched(ast: &Ast, function: NodeId, known: &mut dyn FnMut(&str) -> bool) -> bool {
     let name = called_as(ast, function);
@@ -616,7 +612,6 @@ fn in_recursive_step(ast: &Ast, node: NodeId, body: NodeId) -> bool {
 /// The body of the CTE which the unqualified `name` at `node` refers to.
 pub(crate) fn cte_of(ast: &Ast, node: NodeId, name: &str) -> Option<NodeId> {
     let (mut below, mut at) = (node, ast[node].parent);
-    // The CTE which `node` is in
     let mut inside = None;
     while let Some(current) = at {
         if ast.is(current, Kind::CTE) {

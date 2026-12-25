@@ -1,4 +1,4 @@
-//! The sqlglot tokenizer and the dialects' tokenizer settings.
+//! The tokenizer, and the settings each dialect gives it.
 //!
 //! Internal: depend on `ferrosql`, which exports the public part. Anything here may change in any
 //! release.

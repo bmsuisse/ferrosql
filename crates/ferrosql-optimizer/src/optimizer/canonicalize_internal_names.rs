@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/canonicalize_internal_names.py`.
+//! Renames internal table and column names to a canonical `_tN` / `_cN` form.
 
 use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +12,7 @@ use crate::helper::name_sequence;
 type Res<T> = Result<T, SqlglotError>;
 type Names = HashMap<String, String>;
 
-/// Python keys these dicts by `id()` of a node or of a scope.
+/// Identifies a node or a scope in the state maps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
     Node(NodeId),
@@ -46,9 +46,7 @@ struct State {
 /// assert_eq!(sql, r#"SELECT "_t1"."_c0" AS c FROM (SELECT "_t0".c AS "_c0" FROM "_t0" AS "_t0") AS "_t1""#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/canonicalize_internal_names.py::canonicalize_internal_names
 pub fn canonicalize_internal_names(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
-    // Non-queries are skipped for now
     if !ast.is(expression, Kind::Query) {
         return Ok(expression);
     }
@@ -99,7 +97,6 @@ pub fn canonicalize_internal_names(ast: &mut Ast, expression: NodeId) -> Res<Nod
     Ok(expression)
 }
 
-// py: optimizer/canonicalize_internal_names.py::_canon
 fn canon(ast: &mut Ast, identifier: Option<NodeId>, name: &str) {
     if let Some(identifier) = identifier {
         ast.set(identifier, "this", name);
@@ -136,7 +133,6 @@ fn columns_by_source(
         let name = ast.name(column).to_owned();
         found.entry(name).or_default().push(column);
     }
-    // Qualified stars (e.g. `t.*`)
     for star in stars {
         if ast.is(star, Kind::Column) && !ast.text(star, "table").is_empty() {
             let table = ast.text(star, "table").to_owned();

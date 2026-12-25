@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/pushdown_projections.py`. The journal arguments are not ported.
+//! Prunes unused projections and CTEs while keeping every outermost output.
 
 use super::journal::{Journal, record};
 use ferrosql_sql::ast::nodes;
@@ -12,7 +12,7 @@ use crate::expressions::Name;
 
 type Res<T> = Result<T, SqlglotError>;
 
-/// A set of root outputs: Python's unbounded integer used as a bitset.
+/// A set of root outputs, stored as a growable bitset.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bits(Vec<u64>);
 
@@ -58,7 +58,6 @@ impl Bits {
 }
 
 /// Which root outputs reach each scope and output column through dependency edges.
-// py: optimizer/pushdown_projections.py::ProjectionReachability
 #[derive(Debug, Default)]
 pub struct ProjectionReachability {
     /// The arena of the scopes, and the scopes in the order of `traverse_scope`.
@@ -77,7 +76,6 @@ pub struct ProjectionReachability {
 }
 
 /// The dependencies of a scope or of one output column.
-// py: optimizer/pushdown_projections.py::DependencyNode
 #[derive(Default)]
 struct DependencyNode {
     required_by: Bits,
@@ -157,7 +155,6 @@ impl Graph {
 /// assert_eq!(sql, "SELECT y.a AS a FROM (SELECT x.a AS a FROM x) AS y");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/pushdown_projections.py::pushdown_projections
 pub fn pushdown_projections(
     ast: &mut Ast,
     expression: NodeId,
@@ -178,7 +175,6 @@ fn selects(ast: &mut Ast, query: NodeId) -> Res<Vec<NodeId>> {
 
 /// Finds which scopes and projections each outermost output reaches, without changing the tree.
 /// Bit `i` is output `i` of the outermost query; `whole_query` uses bit 0 for all outputs.
-// py: optimizer/pushdown_projections.py::projection_reachability
 pub fn projection_reachability(
     ast: &mut Ast,
     expression: NodeId,
@@ -566,7 +562,6 @@ fn connect_sources(
 }
 
 /// Prunes the analyzed tree to the scopes and projections which root output `root` reaches.
-// py: optimizer/pushdown_projections.py::prune_projections
 pub fn prune_projections(
     ast: &mut Ast,
     reachability: &ProjectionReachability,
@@ -663,7 +658,6 @@ pub fn prune_projections(
 }
 
 /// Whether a projection aggregates rows, reads columns, or holds a set returning function.
-// py: optimizer/pushdown_projections.py::_projection_properties
 fn projection_properties(
     ast: &mut Ast,
     selection: NodeId,
@@ -680,7 +674,6 @@ fn projection_properties(
     (aggregate, has_column, has_srf)
 }
 
-// py: optimizer/pushdown_projections.py::_output_column_refs
 fn output_column_refs(ast: &Ast, expression: NodeId, scoped: bool) -> Vec<String> {
     let mut refs: Vec<String> = Vec::new();
     for arg in ["order", "sort", "distribute", "cluster"] {
@@ -703,7 +696,6 @@ fn output_column_refs(ast: &Ast, expression: NodeId, scoped: bool) -> Vec<String
     refs
 }
 
-// py: optimizer/pushdown_projections.py::_is_self_referencing_cte
 fn is_self_referencing_cte(ast: &Ast, query: NodeId) -> bool {
     let Some(cte) = ast[query].parent.filter(|cte| ast.is(*cte, Kind::CTE)) else {
         return false;
@@ -717,7 +709,6 @@ fn is_self_referencing_cte(ast: &Ast, query: NodeId) -> bool {
 }
 
 /// The selection to use if the selection list is empty.
-// py: optimizer/pushdown_projections.py::default_selection
 pub fn default_selection(ast: &mut Ast, is_agg: bool) -> Res<NodeId> {
     let mut value = ast.number("1");
     if is_agg {
@@ -727,7 +718,6 @@ pub fn default_selection(ast: &mut Ast, is_agg: bool) -> Res<NodeId> {
 }
 
 /// Maps each GROUP BY integer ordinal to its projection, nested grouping constructs included.
-// py: optimizer/pushdown_projections.py::_group_by_ordinal_refs
 fn group_by_ordinal_refs(ast: &mut Ast, select: NodeId) -> Res<Vec<(NodeId, NodeId)>> {
     let Some(group) = ast.child(select, "group") else {
         return Ok(Vec::new());

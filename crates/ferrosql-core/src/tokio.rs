@@ -135,7 +135,6 @@ impl Pool {
     }
 }
 
-/// `Dialect.parse`, keeping its logs with it.
 fn parse(dialect: &Dialect, sql: &str) -> Outcome<(Ast, Vec<Option<NodeId>>)> {
     Outcome::of(|| dialect.parse(sql, ParserOptions::default()))
 }
