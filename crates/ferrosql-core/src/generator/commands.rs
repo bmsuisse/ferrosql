@@ -77,7 +77,7 @@ const UNSUPPORTED: &[(Kind, &str)] = &[
 impl Generator {
     fn unsupported_statement(&mut self, id: NodeId) -> Sql {
         let kind = self.ast[id].kind;
-        if let Some((_, message)) = UNSUPPORTED.iter().find(|(entry, _)| *entry == kind) {
+        for (_, message) in UNSUPPORTED.iter().filter(|(entry, _)| *entry == kind) {
             self.unsupported(message)?;
         }
         Ok(String::new())

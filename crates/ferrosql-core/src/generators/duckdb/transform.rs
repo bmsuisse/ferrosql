@@ -440,9 +440,6 @@ const CONNECT_BY_ARGS_TO_SKIP: [&str; 5] = ["connect", "where", "from_", "with_"
 
 // py: generators/duckdb.py::connect_by_to_recursive_cte
 fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
-    if !ast.is(id, Kind::Select) {
-        return Ok(id);
-    }
     let Some(connect) = ast.child(id, "connect") else {
         return Ok(id);
     };
@@ -479,9 +476,10 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
     let mut inner_roots = Vec::new();
     for (i, root) in roots.into_iter().enumerate() {
         let name = format!("_connect_by_root_{i}");
-        if let Some(this) = ast.child(root, "this") {
-            anchor_roots.push(ast.alias_(this, Some(Name::Str(&name)), None, None, true)?);
-        }
+        let this = ast
+            .child(root, "this")
+            .ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()))?;
+        anchor_roots.push(ast.alias_(this, Some(Name::Str(&name)), None, None, true)?);
         let parent = column(ast, &name, Some("_parent_row"))?;
         inner_roots.push(ast.alias_(parent, Some(Name::Str(&name)), None, None, true)?);
         let plain = column(ast, &name, None)?;
@@ -528,9 +526,9 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
         ast.set(col, "table", row);
     }
     for prior in find_all_in_scope(ast, predicate, Kind::Prior) {
-        if let Some(this) = ast.child(prior, "this") {
-            ast.replace(prior, this);
-        }
+        // a `PRIOR` of nothing is removed
+        let this = ast.get(prior, "this").clone();
+        ast.replace(prior, this);
     }
     let on = JoinOptions {
         on: &[predicate],

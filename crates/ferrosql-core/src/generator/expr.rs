@@ -3153,10 +3153,8 @@ fn replace_code_points(text: &str, marker: &str, template: &str) -> String {
             let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_numeric()).len();
             if digits > 0 {
                 out.push_str(&before);
-                if template.contains(r"\1") {
-                    out.push_str(&tail[..digits]);
-                    out.push_str(&after);
-                }
+                out.push_str(&tail[..digits]);
+                out.push_str(&after);
                 rest = &tail[digits..];
                 continue;
             }

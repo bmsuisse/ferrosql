@@ -72,9 +72,9 @@ pub(super) fn case(
     for &(condition, then) in branches {
         ast.when(case, condition, then, false);
     }
-    if let Some(default) = default {
+    default.into_iter().for_each(|default| {
         ast.else_(case, default, false);
-    }
+    });
     Ok(case)
 }
 

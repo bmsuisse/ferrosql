@@ -1228,9 +1228,8 @@ impl Generator {
                     depth = level;
                     let indented = self.indent(")", depth, Some(0), false, false);
                     let close = format!("{}{indented}", self.sep(""));
-                    if let Some(last) = sqls.last_mut() {
-                        last.push_str(&close);
-                    }
+                    let last = sqls.pop();
+                    sqls.extend(last.map(|last| last + &close));
                 }
                 Step::Sql(sql) => {
                     let sql = self.indent(&sql, depth, Some(0), false, false);
@@ -1508,11 +1507,7 @@ impl Generator {
 
         if self.options.pretty {
             let mut selects = selects.into_iter();
-            let Some(mut query) = selects.next() else {
-                return Err(SqlglotError::Value(
-                    "reduce() of empty iterable with no initial value".to_owned(),
-                ));
-            };
+            let mut query = self.required(selects.next())?;
             for select in selects {
                 let args = [
                     ("this", query.into()),
@@ -1709,9 +1704,7 @@ impl Generator {
                 rewritten.push(value);
                 continue;
             }
-            let Some(&column) = columns.get(index * step) else {
-                return Err(SqlglotError::Value("list index out of range".to_owned()));
-            };
+            let column = self.required(columns.get(index * step).copied())?;
             let stored_full = self.ast.name(column).to_owned();
             // `stored_full[: -len(suffix)]`
             let keep = stored_full
