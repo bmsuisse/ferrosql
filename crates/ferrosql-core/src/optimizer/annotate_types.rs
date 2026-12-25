@@ -1697,6 +1697,8 @@ impl<'a> TypeAnnotator<'a> {
             }
             let offset = match self.ast.index_offset(expression) {
                 Value::Int(offset) => i128::from(offset),
+                // `True` is 1 in Python
+                Value::Bool(offset) => i128::from(offset),
                 _ => 0,
             };
             let index = Self::int_of(self.ast.name(at), negated).saturating_sub(offset);

@@ -98,8 +98,10 @@ impl Parser<'_> {
                 Kind::JSONPathFilter
             };
             let from = self.tokens.get(start).ok_or(JsonPathError::Index)?.start;
-            let last = self.tokens.get(self.i).or(self.tokens.last());
-            let end = last.ok_or(JsonPathError::Index)?.end;
+            let end = match self.tokens.get(self.i).or(self.tokens.last()) {
+                Some(token) => token.end,
+                None => return Err(JsonPathError::Index),
+            };
             let this = slice(self.path, from, end);
             return Ok(self.node(kind, [("this", this.into())]));
         }

@@ -286,3 +286,15 @@ fn a_jsonpath_part_sql_skips_what_is_not_a_part() {
     let empty = ast.push(Kind::JSONPath);
     assert_eq!(ast.jsonpath_sql(path), ast.jsonpath_sql(empty));
 }
+
+#[test]
+fn a_duckdb_bracket_without_an_index_is_an_error() {
+    let dialect = Dialect::get_or_raise("duckdb").expect("known dialect");
+    let (mut ast, root) = dialect
+        .parse_one("x[1]", Default::default())
+        .expect("parses");
+    ast.set(root, "expressions", Value::List(Vec::new()));
+    let mut schema = MappingSchema::empty(dialect).expect("an empty schema");
+    let mut annotator = TypeAnnotator::new(&mut ast, &mut schema, true);
+    assert!(annotator.annotate(root, true).is_err());
+}

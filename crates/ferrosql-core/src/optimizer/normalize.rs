@@ -179,14 +179,16 @@ fn distributive_law(
     {
         let (a_is, b_is) = (ast.is(a, to), ast.is(b, to));
         let count = |id| ast.find_all(id, &[Kind::Connector], true).count();
-        // The `to` side is distributed; of two, the one with fewer connectors
-        if a_is || b_is {
-            let swap = if a_is && b_is {
-                count(a) <= count(b)
-            } else {
-                a_is
-            };
-            let (a, b) = if swap { (b, a) } else { (a, b) };
+        let pair = if a_is && b_is {
+            Some(if count(a) > count(b) { (a, b) } else { (b, a) })
+        } else if a_is {
+            Some((b, a))
+        } else if b_is {
+            Some((a, b))
+        } else {
+            None
+        };
+        if let Some((a, b)) = pair {
             return distribute(ast, a, b, from, to, simplifier);
         }
     }
