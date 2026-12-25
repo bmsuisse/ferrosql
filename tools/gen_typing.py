@@ -1,6 +1,6 @@
 """Writes `optimizer/typing/data.rs` from the live `EXPRESSION_METADATA` of every dialect.
 
-    PYTHONHASHSEED=0 python3 tools/gen_typing.py SQLGLOT_CHECKOUT
+    PYTHONHASHSEED=0 python3 tools/gen_typing.py SQLGLOT_CHECKOUT OUTPUT
 
 A lambda becomes a data rule or a call of the method it names; a named function `f` of
 `typing/m.py` is written by hand as `rules::m_f`.
@@ -9,13 +9,14 @@ A lambda becomes a data rule or a call of the method it names; a named function 
 import pathlib
 import sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 
 from sqlglot import exp  # noqa: E402
 from sqlglot.dialects.dialect import Dialect, Dialects  # noqa: E402
 from sqlglot.optimizer.annotate_types import TypeAnnotator  # noqa: E402
 
-OUT = pathlib.Path(__file__).parent.parent / "crates/ferrosql-core/src/optimizer/typing/data.rs"
+OUT = pathlib.Path(sys.argv[2])
 
 METHODS = {
     "_annotate_binary",

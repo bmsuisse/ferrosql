@@ -1,10 +1,10 @@
 """Record what Python sqlglot's expression builders and properties return, for the Rust replay.
 
-Usage: python3 -I tools/gen_expr_cases.py SQLGLOT_CHECKOUT CASES_PER_OP SEED > cases.tsv
+Usage: python3 -I tools/gen_expr_cases.py SQLGLOT_CHECKOUT OUTPUT CASES_PER_OP SEED
 
 Each line is `expected \\t op \\t arg ...`; `tests/expr_replay/mod.rs` decodes it. `expected` is a
 dump of the result and of every node argument afterwards, or ERR where Python raises. Regenerate
-the committed `tests/data/expr_cases.tsv` with `12 1`; to test more, point FERROSQL_EXPR_CASES at
+the committed `tests/data/expr_cases.tsv` with `tools/upstream.py generate`; to test more, point FERROSQL_EXPR_CASES at
 a larger file. The checkout is only read.
 """
 
@@ -24,7 +24,7 @@ logging.disable(logging.CRITICAL)
 import sqlglot  # noqa: E402
 from sqlglot import exp  # noqa: E402
 
-rng = random.Random(int(sys.argv[3]))
+rng = random.Random(int(sys.argv[4]))
 Point = namedtuple("Point", "x y_z")
 
 
@@ -665,7 +665,8 @@ def case(op):
 
 
 def main():
-    count = int(sys.argv[2])
+    sys.stdout = open(sys.argv[2], "w", encoding="utf-8")
+    count = int(sys.argv[3])
     for op in OPS:
         made = 0
         while made < count:

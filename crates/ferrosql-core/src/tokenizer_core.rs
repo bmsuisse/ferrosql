@@ -163,7 +163,7 @@ fn index_error() -> TokenError {
     TokenError::new("list index out of range", None, None)
 }
 
-// py: sqlglot.tokens._convert_quotes
+// py: sqlglot.tokens::_convert_quotes
 fn pairs_to_map(pairs: &[(String, String)]) -> BTreeMap<String, String> {
     pairs.iter().cloned().collect()
 }
