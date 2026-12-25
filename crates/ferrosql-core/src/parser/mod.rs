@@ -313,11 +313,14 @@ impl Parser {
     // py: parser.py::Parser._advance
     pub fn advance_by(&mut self, times: isize) {
         self.index += times;
-        self.prev_comments = if self.index > 0 {
-            self.prev().comments.clone()
-        } else {
-            Vec::new()
-        };
+        let index = usize::try_from(self.index - 1).ok();
+        let prev = index.and_then(|index| self.tokens.get(index));
+        match prev {
+            Some(prev) if !prev.comments.is_empty() => {
+                self.prev_comments = prev.comments.clone();
+            }
+            _ => self.prev_comments.clear(),
+        }
     }
 
     pub fn advance(&mut self) {

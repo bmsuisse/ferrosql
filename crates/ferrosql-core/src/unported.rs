@@ -48,7 +48,15 @@ impl<C: Copy + Debug> Unported<C> {
     }
 
     /// The base method `name` is running.
+    #[inline]
     pub fn reach(&self, name: &str) {
+        // Every port is complete for most classes
+        if !self.missing.is_empty() {
+            self.record(name);
+        }
+    }
+
+    fn record(&self, name: &str) {
         let found = self.missing.binary_search_by_key(&name, |(name, _)| name);
         if let Ok(at) = found
             && self.reached.get().is_none()

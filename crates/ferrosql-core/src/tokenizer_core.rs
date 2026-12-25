@@ -127,6 +127,8 @@ pub struct TokenizerCore {
     upper: String,
 
     sql: Vec<char>,
+    /// The input again if it is ASCII, so that a slice of it is a copy of bytes.
+    ascii: String,
     size: usize,
     tokens: Vec<Token>,
     _start: usize,
@@ -350,6 +352,7 @@ impl TokenizerCore {
             word: String::new(),
             upper: String::new(),
             sql: Vec::new(),
+            ascii: String::new(),
             size: 0,
             tokens: Vec::new(),
             _start: 0,
@@ -368,6 +371,7 @@ impl TokenizerCore {
 
     fn reset(&mut self) {
         self.sql.clear();
+        self.ascii.clear();
         self.size = 0;
         self.tokens = Vec::new();
         self._start = 0;
@@ -386,8 +390,12 @@ impl TokenizerCore {
     // py: sqlglot/tokenizer_core.py::TokenizerCore.tokenize
     pub fn tokenize(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
         self.reset();
-        self.sql.reserve(sql.len());
-        self.sql.extend(sql.chars());
+        if sql.is_ascii() {
+            self.ascii.push_str(sql);
+            self.sql.extend(sql.bytes().map(char::from));
+        } else {
+            self.sql.extend(sql.chars());
+        }
         self.size = self.sql.len();
         // About one token per four characters of typical SQL
         self.tokens.reserve(self.size / 4 + 1);
@@ -620,13 +628,20 @@ impl TokenizerCore {
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._text
     fn _text(&self) -> String {
-        self._text_chars().iter().collect()
+        match self.ascii.get(self._text_range()) {
+            Some(text) if !self.ascii.is_empty() => text.to_owned(),
+            _ => self._text_chars().iter().collect(),
+        }
+    }
+
+    fn _text_range(&self) -> std::ops::Range<usize> {
+        let start = self._start.min(self.size);
+        start..self._current.clamp(start, self.size)
     }
 
     /// The characters of `_text`, without making a string of them.
     fn _text_chars(&self) -> &[char] {
-        let start = self._start.min(self.size);
-        &self.sql[start..self._current.clamp(start, self.size)]
+        &self.sql[self._text_range()]
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._add

@@ -836,9 +836,9 @@ impl Ast {
     /// ```
     // py: expressions/core.py::Expression.update_positions
     pub fn update_positions<T: Into<Value>>(&mut self, id: NodeId, positions: [T; 4]) {
-        for (key, position) in POSITION_META_KEYS.into_iter().zip(positions) {
-            self[id].meta.insert(Cow::Borrowed(key), position.into());
-        }
+        let entries = POSITION_META_KEYS.into_iter().zip(positions);
+        let entries = entries.map(|(key, position)| (Cow::Borrowed(key), position.into()));
+        self[id].meta.extend(entries);
     }
 
     /// `self.update_positions(other)` for another expression.

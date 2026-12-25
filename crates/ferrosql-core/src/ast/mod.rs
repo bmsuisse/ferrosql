@@ -296,6 +296,18 @@ impl<K: Borrow<str>> Dict<K> {
         }
     }
 
+    /// `dict.update(entries)` with distinct keys, without a search while the dict is empty.
+    fn extend(&mut self, entries: impl ExactSizeIterator<Item = (K, Value)>) {
+        if self.0.is_empty() {
+            self.0.reserve_exact(entries.len());
+            self.0.extend(entries);
+        } else {
+            for (key, value) in entries {
+                self.insert(key, value);
+            }
+        }
+    }
+
     /// `dict.pop(key, None)`.
     pub fn remove(&mut self, key: &str) -> Value {
         let position = self.iter().position(|(k, _)| k == key);
