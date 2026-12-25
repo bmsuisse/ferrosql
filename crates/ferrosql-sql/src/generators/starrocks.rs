@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/starrocks.py`.
 
 use super::func_of;
 use super::value;
@@ -19,7 +18,6 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.query.refresh_options = refresh_options;
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Array => helpers::inline_array_sql,
@@ -68,7 +66,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/starrocks.py::StarRocksGenerator
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::IgnoreNulls => ignorenulls_sql,
@@ -85,7 +82,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/starrocks.py::_eliminate_between_in_delete
 pub fn eliminate_between_in_delete(
     ast: &mut crate::ast::Ast,
     expression: NodeId,
@@ -110,7 +106,6 @@ pub fn eliminate_between_in_delete(
     Ok(expression)
 }
 
-// py: generators/starrocks.py::st_distance_sphere
 fn st_distance_sphere(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = Vec::with_capacity(4);
     for key in ["this", "expression"] {
@@ -121,7 +116,6 @@ fn st_distance_sphere(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ST_Distance_Sphere", &args)
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.ignorenulls_sql
 fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
     let windowed = [Kind::FirstValue, Kind::LastValue, Kind::Lag, Kind::Lead];
     let Some(func) = g
@@ -140,7 +134,6 @@ fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name.unwrap_or(""), &args)
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.create_sql
 fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Starrocks' primary key is defined outside of the schema, so we need to move it there
     if let Some(schema) = g.ast.child(id, "this")
@@ -170,7 +163,6 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.create_sql(id)
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.partitionedbyproperty_sql
 fn partitionedbyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(this) = g
         .ast
@@ -196,7 +188,6 @@ fn partitionedbyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("PARTITION BY {sql}"))
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.clusterproperty_sql
 fn clusterproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "this") {
         let this = g.sql_key(id, "this")?;
@@ -207,7 +198,6 @@ fn clusterproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("ORDER BY ({expressions})"))
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.refreshtriggerproperty_sql
 fn refreshtriggerproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut parts = String::from("REFRESH");
     for key in ["method", "kind"] {
@@ -229,7 +219,6 @@ fn refreshtriggerproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(parts)
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.refresh_options
 fn refresh_options(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["method", "partitions"])?;
     let start = g.sql_key(id, "partition_start")?;
@@ -246,7 +235,6 @@ fn refresh_options(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{partition}{force}{mode}"))
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.datediff_sql
 fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     // DATEDIFF compares only the date parts, whereas DATE_DIFF counts elapsed units
     let day = match g.ast.child(id, "unit") {
@@ -265,7 +253,6 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_DIFF", &args)
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.pivot_sql
 fn pivot_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Only PIVOT (...) is supported, not UNPIVOT or DuckDB's PIVOT statement
     if g.flag(id, "unpivot") || g.flag(id, "this") {
@@ -274,7 +261,6 @@ fn pivot_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.pivot_sql(id)
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.tomap_sql
 fn tomap_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(this) = g
         .ast
@@ -297,7 +283,6 @@ fn tomap_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("MAP{{{}}}", entries.join(", ")))
 }
 
-// py: generators/starrocks.py::StarRocksGenerator.timeslice_sql
 fn timeslice_sql(g: &mut Generator, id: NodeId) -> Sql {
     let interval = g.ast.create(
         Kind::Interval,

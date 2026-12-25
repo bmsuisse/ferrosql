@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/duckdb.py`.
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -19,15 +18,12 @@ mod temporal;
 mod templates;
 mod transform;
 
-/// `expression.args.get(key)` where Python carries a missing one on as `None`: an argument-less
-/// `Var`, which renders as nothing and which `format_args` leaves out.
 fn required(ast: &mut Ast, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
     Ok(ast
         .child(id, key)
         .unwrap_or_else(|| ast.create(Kind::Var, [])))
 }
 
-/// `exp.cast(expression, to)`, which refuses the `None` that `required` stands in for.
 fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Result<NodeId, SqlglotError> {
     if is_missing(ast, expression) {
         return Err(SqlglotError::parse("SQL cannot be None".to_owned()));

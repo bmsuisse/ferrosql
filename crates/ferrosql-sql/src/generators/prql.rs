@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/prql.py`: nothing yet.
 
 use super::GeneratorPort;
 

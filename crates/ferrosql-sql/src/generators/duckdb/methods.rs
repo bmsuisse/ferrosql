@@ -69,7 +69,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.stuff_sql
 fn stuff(g: &mut Generator, id: NodeId) -> Sql {
     let keys = ["this", "start", "length", "expression"].map(|key| g.ast.child(id, key));
     let [Some(mut base), Some(start), Some(length), Some(mut insertion)] = keys else {
@@ -106,7 +105,6 @@ fn stuff(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is_type(id, &[DType::ARRAY]) {
         let inner = g.expressions(id, Expressions::flat("expressions"))?;
@@ -136,7 +134,6 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     g.datatype_sql(id)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.show_sql
 fn show(g: &mut Generator, id: NodeId) -> Sql {
     let from = g.sql_key(id, "from_")?;
     let from = match from.is_empty() {
@@ -146,11 +143,9 @@ fn show(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("SHOW {}{from}", g.ast.name(id)))
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.install_sql
 fn install(g: &mut Generator, id: NodeId) -> Sql {
     let force = if g.flag(id, "force") { "FORCE " } else { "" };
     let this = g.sql_key(id, "this")?;
-    // Python formats the `from_` node itself
     let from = match g.str_of(id, "from_")? {
         text if text.is_empty() => text,
         text => format!(" FROM {text}"),
@@ -158,7 +153,6 @@ fn install(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{force}INSTALL {this}{from}"))
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.placeholder_sql
 fn placeholder(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(this) = g.ast.child(id, "this")
         && g.ast.is(this, Kind::Identifier)
@@ -168,7 +162,6 @@ fn placeholder(g: &mut Generator, id: NodeId) -> Sql {
     g.placeholder_sql(id)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.deferbindingproperty_sql
 fn defer_binding(g: &mut Generator, id: NodeId) -> Sql {
     let value = g.sql_key(id, "this")?;
     Ok(match value.is_empty() {
@@ -177,7 +170,6 @@ fn defer_binding(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.lambda_sql
 fn lambda(g: &mut Generator, id: NodeId) -> Sql {
     if g.dialect.version < (1, 3, 0) {
         return g.lambda_sql(id);
@@ -186,13 +178,11 @@ fn lambda(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("LAMBDA {args} : {}", g.sql_key(id, "this")?))
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.soundex_sql
 fn soundex(g: &mut Generator, id: NodeId) -> Sql {
     g.unsupported("SOUNDEX is not supported in DuckDB")?;
     call(g, id, "SOUNDEX", &["this"])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator._validate_regexp_flags
 pub(super) fn regexp_flags(g: &mut Generator, flags: Option<NodeId>, supported: &str) -> Res<Option<String>> {
     let Some(flags) = flags else {
         return Ok(None);
@@ -218,7 +208,6 @@ pub(super) fn regexp_flags(g: &mut Generator, flags: Option<NodeId>, supported: 
 
 type Res<T> = Result<T, crate::errors::SqlglotError>;
 
-// py: generators/duckdb.py::DuckDBGenerator.regexplike_sql
 fn regexp_like(g: &mut Generator, id: NodeId) -> Sql {
     let mut flag = arg(&g.ast, id, "flag");
     let mut name = "REGEXP_MATCHES";
@@ -232,7 +221,6 @@ fn regexp_like(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &args)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator._regexp_extract_sql
 fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = required(&mut g.ast, id, "this")?;
     let mut group = g.ast.child(id, "group");
@@ -307,7 +295,6 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.format_sql
 fn format_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = vec![arg(&g.ast, id, "this")];
     args.extend(g.ast.expressions(id).iter().cloned());
@@ -324,7 +311,6 @@ fn format_sql(g: &mut Generator, id: NodeId) -> Sql {
         return g.func("UPPER", &[inner.into()]);
     }
     let rest = fmt.replace("%%", "\0").replace("%s", "\0");
-    // `re.sub(r"%%|%s", "", fmt)` scans left to right, as the replacements below do
     if fmt.contains("%s") && !strip_placeholders(&fmt).contains('%') && !rest.is_empty() {
         fmt = fmt.replace('{', "{{").replace('}', "}}");
         let mut out = String::with_capacity(fmt.len());
@@ -346,7 +332,6 @@ fn format_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("PRINTF", &args)
 }
 
-/// `re.sub(r"%%|%s", "", fmt)`.
 fn strip_placeholders(fmt: &str) -> String {
     let mut out = String::with_capacity(fmt.len());
     let mut chars = fmt.chars().peekable();
@@ -360,7 +345,6 @@ fn strip_placeholders(fmt: &str) -> String {
     out
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.hexstring_sql
 fn hexstring(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "is_character") || g.flag(id, "is_integer") {
         return g.hexstring_sql(id);
@@ -370,14 +354,12 @@ fn hexstring(g: &mut Generator, id: NodeId) -> Sql {
     g.func("UNHEX", &[this.into()])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.bitwisexor_sql
 fn bitwise_xor(g: &mut Generator, id: NodeId) -> Sql {
     prepare_binary_bitwise_args(g, id)?;
     let sql = call(g, id, "XOR", &["this", "expression"])?;
     gen_with_cast_to_blob(g, id, sql)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.bytelength_sql
 fn bytelength(g: &mut Generator, id: NodeId) -> Sql {
     let Some(mut arg) = g.ast.child(id, "this") else {
         return g.func("OCTET_LENGTH", &[Value::None]);
@@ -388,7 +370,6 @@ fn bytelength(g: &mut Generator, id: NodeId) -> Sql {
     g.func("OCTET_LENGTH", &[arg.into()])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.bitwisenot_sql
 fn bitwise_not(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     if is_binary(&g.ast, this) {
@@ -404,8 +385,6 @@ fn bitwise_not(g: &mut Generator, id: NodeId) -> Sql {
     gen_with_cast_to_blob(g, id, sql)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.lower_sql
-// py: generators/duckdb.py::DuckDBGenerator.upper_sql
 fn case_change(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let text = cast_to_varchar(&mut g.ast, this)?;
@@ -413,7 +392,6 @@ fn case_change(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     gen_with_cast_to_blob(g, id, sql)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.interval_sql
 fn interval(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "fraction_in_string")
         && let Some(this) = g.ast.child(id, "this")
@@ -426,7 +404,6 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
     g.interval_sql(id)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.join_sql
 pub(super) fn join(g: &mut Generator, id: NodeId, join_op: Option<&str>) -> Sql {
     let kind = g.ast.text(id, "kind").to_uppercase();
     let side = g.ast.text(id, "side").to_uppercase();
@@ -460,7 +437,6 @@ pub(super) fn join(g: &mut Generator, id: NodeId, join_op: Option<&str>) -> Sql 
     g.join_sql_base(id, join_op)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.in_sql
 fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(unnest) = g.ast.child(id, "unnest") else {
         return g.in_sql(id);
@@ -482,7 +458,6 @@ fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.tablesample_sql
 fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     let in_select = g.ast[id]
         .parent
@@ -506,7 +481,6 @@ fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.after_limit_modifiers
 pub(super) fn after_limit_modifiers(g: &mut Generator, id: NodeId) -> Res<Vec<String>> {
     let locks = g.expressions(
         id,
@@ -521,7 +495,6 @@ pub(super) fn after_limit_modifiers(g: &mut Generator, id: NodeId) -> Res<Vec<St
     }])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.bracket_sql
 fn bracket(g: &mut Generator, id: NodeId) -> Sql {
     if g.dialect.version >= (1, 2, 0) {
         return g.bracket_sql(id);
@@ -547,7 +520,6 @@ fn bracket(g: &mut Generator, id: NodeId) -> Sql {
     Ok(bracket)
 }
 
-// py: generators/duckdb.py::_unwrap_aggregate_modifiers
 fn unwrap_aggregate(g: &Generator, mut id: NodeId) -> Option<NodeId> {
     while g.ast.is_any(id, &[Kind::Window, Kind::Filter]) {
         id = g.ast.child(id, "this")?;
@@ -555,7 +527,6 @@ fn unwrap_aggregate(g: &Generator, mut id: NodeId) -> Option<NodeId> {
     Some(id)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator._wrapped_aggregate_sql
 pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<String>> {
     let Some(agg) = unwrap_aggregate(g, id) else {
         return Ok(None);
@@ -605,7 +576,6 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
     g.func("FLATTEN", &[copy.into()]).map(Some)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.window_sql
 fn window(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     let is_corr = this.is_some_and(|this| {
@@ -624,7 +594,6 @@ fn window(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.filter_sql
 fn filter(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast
         .child(id, "this")
@@ -638,8 +607,6 @@ fn filter(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/duckdb.py::DuckDBGenerator._corr_sql
-// py: generators/duckdb.py::_maybe_corr_null_to_false
 fn corr(g: &mut Generator, id: NodeId) -> Sql {
     let null_on_zero = unwrap_aggregate(g, id)
         .filter(|&agg| g.ast.is(agg, Kind::Corr) && g.flag(agg, "null_on_zero_variance"));
@@ -659,7 +626,6 @@ fn corr(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.approxquantile_sql
 fn approx_quantile(g: &mut Generator, id: NodeId) -> Sql {
     match wrapped_aggregate(g, id)? {
         Some(sql) => Ok(sql),
@@ -667,7 +633,6 @@ fn approx_quantile(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/duckdb.py::DuckDBGenerator._binary_concat_sql
 fn binary_concat(g: &mut Generator, id: NodeId, sql: String) -> Sql {
     // DuckDB binds BLOB || NULL as untyped NULL, which a flattened chain can hide
     let mixed = is_binary(&g.ast, id)
@@ -682,7 +647,6 @@ fn binary_concat(g: &mut Generator, id: NodeId, sql: String) -> Sql {
     }
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.attimezone_sql
 fn at_time_zone(g: &mut Generator, id: NodeId) -> Sql {
     match helpers::session_at_time_zone_sql(g, id)? {
         Some(sql) => Ok(sql),
@@ -690,7 +654,6 @@ fn at_time_zone(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.extract_sql
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let value = required(&mut g.ast, id, "expression")?;
@@ -745,7 +708,6 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.arrayagg_sql
 fn array_agg(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast
         .child(id, "this")
@@ -756,7 +718,6 @@ fn array_agg(g: &mut Generator, id: NodeId) -> Sql {
     g.arrayagg_sql(id)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.substring_sql
 fn substring(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "zero_start") {
         return g.function_fallback_sql(id);
@@ -780,12 +741,10 @@ fn substring(g: &mut Generator, id: NodeId) -> Sql {
     g.func("SUBSTRING", &[this.into(), start.into(), length.into()])
 }
 
-// py: generators/duckdb.py::_SNOWFLAKE_COLLATION_UNSUPPORTED
 const COLLATION_UNSUPPORTED: [&str; 12] = [
     "ci", "ai", "upper", "lower", "utf8", "bin", "pi", "fl", "fu", "trim", "ltrim", "rtrim",
 ];
 
-// py: generators/duckdb.py::DuckDBGenerator.collate_sql
 fn collate(g: &mut Generator, id: NodeId) -> Sql {
     let expression = required(&mut g.ast, id, "expression")?;
     if !g.ast.is_string(expression) {
@@ -821,7 +780,6 @@ fn collate(g: &mut Generator, id: NodeId) -> Sql {
     g.collate_sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.chr_sql
 fn chr(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.expressions(id).len() > 1 {
         return g.chr_sql(id);
@@ -838,7 +796,6 @@ fn chr(g: &mut Generator, id: NodeId) -> Sql {
     g.func("CHR", &[value.into()])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.length_sql
 fn length(g: &mut Generator, id: NodeId) -> Sql {
     let value = required(&mut g.ast, id, "this")?;
     let terminated = g.flag(id, "null_terminated");
@@ -880,7 +837,6 @@ fn length(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.replace_sql
 fn replace(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = Vec::with_capacity(3);
     for key in ["this", "expression", "replacement"] {

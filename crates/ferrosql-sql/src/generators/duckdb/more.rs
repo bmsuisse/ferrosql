@@ -75,7 +75,6 @@ fn no_decrypt(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     no_function(g, id, &format!("{prefix}{name} is not supported in DuckDB"))
 }
 
-/// `exp.func("TRY_STRPTIME", src, format)` cast to a date.
 fn strptime_date(g: &mut Generator, source: NodeId, format: &str) -> Res {
     let format = g.ast.string(format);
     let args = [("a", source), ("b", format)];
@@ -83,7 +82,6 @@ fn strptime_date(g: &mut Generator, source: NodeId, format: &str) -> Res {
     cast(&mut g.ast, parsed, DType::DATE)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.trycast_sql
 fn try_cast(g: &mut Generator, id: NodeId) -> Sql {
     let to = required(&mut g.ast, id, "to")?;
     let source = required(&mut g.ast, id, "this")?;
@@ -138,7 +136,6 @@ fn try_cast(g: &mut Generator, id: NodeId) -> Sql {
     g.trycast_sql(id)
 }
 
-/// `Literal.number(Decimal(i) / Decimal(n))` with Python's 28 digit context.
 fn quotient(i: u128, n: u128) -> String {
     let mut digits = (i / n).to_string();
     let mut rest = i % n;
@@ -171,7 +168,6 @@ fn quotient(i: u128, n: u128) -> String {
     digits
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.approxquantiles_sql
 fn approx_quantiles(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let count = if g.ast.is(this, Kind::Distinct) {
@@ -205,7 +201,6 @@ fn approx_quantiles(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.timestamp_sql
 fn timestamp(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "with_tz")
         && let Some(zone) = g.ast.child(id, "zone")
@@ -220,7 +215,6 @@ fn timestamp(g: &mut Generator, id: NodeId) -> Sql {
     helpers::no_timestamp_sql(g, id)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.strposition_sql
 fn str_position(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let mut position = g.ast.child(id, "position");
@@ -243,7 +237,6 @@ fn str_position(g: &mut Generator, id: NodeId) -> Sql {
     helpers::strposition_sql(g, node, Default::default())
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.checkjson_sql
 fn check_json(g: &mut Generator, id: NodeId) -> Sql {
     let value = required(&mut g.ast, id, "this")?;
     let missing = is_null(&mut g.ast, value);
@@ -257,7 +250,6 @@ fn check_json(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.parsejson_sql
 fn parse_json(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "safe") {
         return call(g, id, "JSON", &["this"]);
@@ -271,7 +263,6 @@ fn parse_json(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.bitlength_sql
 fn bit_length(g: &mut Generator, id: NodeId) -> Sql {
     let value = required(&mut g.ast, id, "this")?;
     if !is_binary(&g.ast, value) {
@@ -283,7 +274,6 @@ fn bit_length(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(bits)
 }
 
-// py: generators/duckdb.py::_generate_datetime_array_sql
 fn datetime_array(g: &mut Generator, id: NodeId) -> Sql {
     let dates = g.ast.is(id, Kind::GenerateDateArray);
     let to = if dates { DType::DATE } else { DType::TIMESTAMP };
@@ -304,7 +294,6 @@ fn datetime_array(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(series)
 }
 
-// py: generators/duckdb.py::_json_extract_value_array_sql
 fn json_value_array(g: &mut Generator, id: NodeId, to: &str) -> Sql {
     let args = [
         ("this", arg(&g.ast, id, "this")),
@@ -314,7 +303,6 @@ fn json_value_array(g: &mut Generator, id: NodeId, to: &str) -> Sql {
     sql_of(g, &format!("CAST(:x AS {to})"), &[("x", extract)])
 }
 
-/// `x.key` and the list of the lambda's single parameter, `x`.
 fn entry_key(g: &mut Generator) -> (NodeId, NodeId) {
     let x = g.ast.identifier("x", None);
     let key = g.ast.identifier("key", None);
@@ -327,7 +315,6 @@ fn lambda_of_x(g: &mut Generator, body: NodeId, x: NodeId) -> NodeId {
     g.ast.create(Kind::Lambda, args)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.mapdelete_sql
 fn map_delete(g: &mut Generator, id: NodeId) -> Sql {
     let map = required(&mut g.ast, id, "this")?;
     let keys = nodes(&g.ast, id, "expressions");
@@ -341,7 +328,6 @@ fn map_delete(g: &mut Generator, id: NodeId) -> Sql {
     sql_of(g, "MAP_FROM_ENTRIES(:x)", &[("x", filtered)])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.mappick_sql
 fn map_pick(g: &mut Generator, id: NodeId) -> Sql {
     let map = required(&mut g.ast, id, "this")?;
     let keys = nodes(&g.ast, id, "expressions");
@@ -366,7 +352,6 @@ fn map_pick(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::_seq_sql
 fn sequence(g: &mut Generator, id: NodeId, byte_width: u32) -> Sql {
     let restricted = [Kind::Where, Kind::Having, Kind::Order, Kind::Select];
     let ancestor = g.ast.ancestors(id).find(|&node| {
@@ -387,7 +372,6 @@ fn sequence(g: &mut Generator, id: NodeId, byte_width: u32) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::_build_seq_expression
 pub(super) fn seq_expression(ast: &mut Ast, base: NodeId, byte_width: u32, signed: bool) -> Res {
     let bits = byte_width * 8;
     let max = ast.number(&(1_u128 << bits).to_string());
@@ -402,7 +386,6 @@ pub(super) fn seq_expression(ast: &mut Ast, base: NodeId, byte_width: u32, signe
     template(ast, text, &[("base", base), ("max_val", max), ("half", half)])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.generator_sql
 fn generator(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.child(id, "time_limit").is_some() {
         g.unsupported("GENERATOR TIMELIMIT parameter is not supported in DuckDB")?;
@@ -417,7 +400,6 @@ fn generator(g: &mut Generator, id: NodeId) -> Sql {
     g.func("range", &[rows.into()])
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.jsonextractscalar_sql
 pub(super) fn json_extract_scalar(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "scalar_only") {
         return arrow_json_extract(g, id);
@@ -432,7 +414,6 @@ pub(super) fn json_extract_scalar(g: &mut Generator, id: NodeId) -> Sql {
     arrow_json_extract(g, node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.hex_sql
 fn hex(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let Some(case_arg) = g.ast.child(id, "case") else {
@@ -451,7 +432,6 @@ fn hex(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.stripnullvalue_sql
 fn strip_null_value(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let kind = template(&mut g.ast, "json_type(:x)", &[("x", this)])?;
@@ -462,7 +442,6 @@ fn strip_null_value(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-// py: generators/duckdb.py::_to_boolean_sql
 fn to_boolean(g: &mut Generator, id: NodeId) -> Sql {
     let value = required(&mut g.ast, id, "this")?;
     let mut branches = Vec::new();
@@ -492,7 +471,6 @@ fn to_boolean(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(node)
 }
 
-/// `(ABS(HASH(seed)) % 1000000) / 1000000.0`, built from nodes.
 fn hashed_random(g: &mut Generator, seed: NodeId) -> NodeId {
     let hash = g
         .ast
@@ -505,7 +483,6 @@ fn hashed_random(g: &mut Generator, seed: NodeId) -> NodeId {
     node2(&mut g.ast, Kind::Div, rest, divisor)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.uniform_sql
 fn uniform(g: &mut Generator, id: NodeId) -> Sql {
     let low = required(&mut g.ast, id, "this")?;
     let high = required(&mut g.ast, id, "expression")?;
@@ -533,7 +510,6 @@ fn uniform(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.normal_sql
 fn normal(g: &mut Generator, id: NodeId) -> Sql {
     let mean = required(&mut g.ast, id, "this")?;
     let deviation = required(&mut g.ast, id, "stddev")?;
@@ -561,7 +537,6 @@ fn normal(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.randstr_sql
 fn rand_str(g: &mut Generator, id: NodeId) -> Sql {
     let length = required(&mut g.ast, id, "this")?;
     let seed = match g.ast.child(id, "generator") {
@@ -581,7 +556,6 @@ fn rand_str(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("({sql})"))
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.zipf_sql
 fn zipf(g: &mut Generator, id: NodeId) -> Sql {
     let s = required(&mut g.ast, id, "this")?;
     let n = required(&mut g.ast, id, "elementcount")?;
@@ -604,7 +578,6 @@ fn zipf(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("({sql})"))
 }
 
-// py: generators/duckdb.py::DuckDBGenerator.mapcat_sql
 fn map_cat(g: &mut Generator, id: NodeId) -> Sql {
     let first = required(&mut g.ast, id, "this")?;
     let second = required(&mut g.ast, id, "expression")?;
@@ -618,7 +591,6 @@ fn map_cat(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
-/// The BLOB branch of `strposition_sql`: DuckDB's `STRPOS` takes no BLOB.
 fn binary_position(g: &mut Generator, id: NodeId, this: NodeId, position: Option<NodeId>) -> Sql {
     let substr = required(&mut g.ast, id, "substr")?;
     let mut haystack = node1(&mut g.ast, Kind::Hex, this);

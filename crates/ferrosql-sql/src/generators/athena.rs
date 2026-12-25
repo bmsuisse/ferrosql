@@ -1,5 +1,3 @@
-//! Port of `sqlglot/generators/athena.py`. `AthenaTrinoGenerator` is a class of its own;
-//! `AthenaGenerator` hands each statement to it or to Hive's.
 
 use super::GeneratorPort;
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -15,20 +13,16 @@ pub const ATHENA: GeneratorPort = GeneratorPort {
     ..GeneratorPort::NONE
 };
 
-// py: generators/athena.py::AthenaTrinoGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        // py: generators/athena.py::_partitioned_by_property_sql
         Kind::PartitionedByProperty => |g, id| {
             table_property(g, id, "partitioned_by", "partitioning")
         },
-        // py: generators/athena.py::_location_property_sql
         Kind::LocationProperty => |g, id| table_property(g, id, "external_location", "location"),
         _ => return None,
     })
 }
 
-// py: generators/athena.py::_is_iceberg_table
 fn is_iceberg_table(ast: &Ast, properties: NodeId) -> bool {
     for p in ast.expressions(properties).iter().filter_map(Value::as_node) {
         if ast.is(p, Kind::Property) && ast.name(p) == "table_type" {
@@ -38,7 +32,6 @@ fn is_iceberg_table(ast: &Ast, properties: NodeId) -> bool {
     false
 }
 
-/// A table property whose name depends on `table_type`.
 fn table_property(g: &mut Generator, id: NodeId, hive: &str, iceberg: &str) -> Sql {
     let is_iceberg = g.ast[id].parent.is_some_and(|parent| {
         g.ast.is(parent, Kind::Properties) && is_iceberg_table(&g.ast, parent)
@@ -47,7 +40,6 @@ fn table_property(g: &mut Generator, id: NodeId, hive: &str, iceberg: &str) -> S
     Ok(format!("{name}={}", g.sql_key(id, "this")?))
 }
 
-// py: generators/athena.py::_generate_as_hive
 fn generate_as_hive(ast: &Ast, id: NodeId) -> bool {
     let kind = ast.text(id, "kind");
     if ast.is(id, Kind::Create) {
@@ -78,7 +70,6 @@ fn generate_as_hive(ast: &Ast, id: NodeId) -> bool {
     false
 }
 
-// py: generators/athena.py::_HiveGenerator.alter_sql
 fn wrap_added_columns(ast: &mut Ast, root: NodeId) {
     let alters: Vec<NodeId> = ast.find_all(root, &[Kind::Alter], true).collect();
     for alter in alters {
@@ -97,7 +88,6 @@ fn wrap_added_columns(ast: &mut Ast, root: NodeId) {
     }
 }
 
-// py: generators/athena.py::AthenaGenerator.generate
 #[recursive::recursive]
 pub(crate) fn generate(g: &mut Generator, root: NodeId, copy: bool) -> Sql {
     let hive = generate_as_hive(&g.ast, root);

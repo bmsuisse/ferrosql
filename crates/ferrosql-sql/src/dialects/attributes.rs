@@ -4,38 +4,20 @@ use super::DialectData;
 use crate::ast::{DType, Kind};
 use crate::tokens::TokenType;
 
-/// The value of a class attribute.
 #[derive(Debug, PartialEq)]
 pub enum Attribute {
     Str(&'static str),
-    /// A `dict` from data types to strings, in insertion order.
     DTypes(&'static [(DType, &'static str)]),
-    /// A `set` of strings.
     Names(Vec<&'static str>),
-    /// A `set` of token types.
     Tokens(Vec<TokenType>),
-    /// A `dict` of strings, in insertion order.
     Pairs(&'static [(&'static str, &'static str)]),
     Bool(bool),
     Int(i64),
-    /// `None`.
     Null,
-    /// A tuple of expression classes.
     Kinds(&'static [Kind]),
-    /// A `dict` from a character to its code point.
     Chars(&'static [(char, u8)]),
 }
 
-/// `getattr(cls, name)` on a dialect class, its generator or its module.
-///
-/// ```
-/// use ferrosql_core::dialects::{Attribute, Dialect, class_attribute};
-///
-/// let mysql = Dialect::get_or_raise("mysql")?;
-/// let start = class_attribute(mysql.data, "IDENTIFIER_START");
-/// assert_eq!(start, Some(Attribute::Str("`")));
-/// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
-/// ```
 pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
     let dialect = data.flags;
     let generator = data.generator.flags();
@@ -68,14 +50,12 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "TIME_MAPPING" => Attribute::Pairs(dialect.time_mapping),
         "FORMAT_MAPPING" => Attribute::Pairs(dialect.format_mapping),
         "INVERSE_TIME_MAPPING" => Attribute::Pairs(dialect.inverse_time_mapping),
-        // The keys of the `dict`
         "DESCRIBE_QUALIFIER_PARSERS" => {
             let lineage = data.parser.lineage().iter();
             let tables = lineage.map(|class| class.flags().describe_qualifier_parsers);
             Attribute::Names(tables.flatten().map(|&(key, _)| key).collect())
         }
         "DATE_PART_MAPPING" => Attribute::Pairs(dialect.date_part_mapping),
-        // py: parsers/exasol.py::DATE_UNITS
         "DATE_UNITS" if data.name == "exasol" => {
             Attribute::Names(crate::generators::exasol::DATE_UNITS.to_vec())
         }
@@ -88,7 +68,6 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS" => {
             Attribute::Kinds(generator.ignore_respect_nulls_window_functions?)
         }
-        // py: generators/duckdb.py::WS_CONTROL_CHARS_TO_DUCK
         "WS_CONTROL_CHARS_TO_DUCK" if data.name == "duckdb" => {
             Attribute::Chars(crate::generators::duckdb::WS_CONTROL_CHARS)
         }

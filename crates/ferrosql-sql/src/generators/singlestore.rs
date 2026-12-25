@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/singlestore.py`.
 
 use super::func_of;
 use super::value;
@@ -17,10 +16,8 @@ pub const PORT: GeneratorPort = GeneratorPort {
     transform,
 };
 
-/// `Dialect.DATEINT_FORMAT`.
 const DATEINT_FORMAT: &str = "'%Y%m%d'";
 
-/// `INVERSE_VECTOR_TYPE_ALIASES` of the dialect.
 const VECTOR_TYPES: &[(&str, &str)] = &[
     ("TINYINT", "I8"),
     ("SMALLINT", "I16"),
@@ -39,7 +36,6 @@ fn renamed(g: &mut Generator, id: NodeId, name: &str, unsupported: &[&str]) -> S
     helpers::rename_func(g, id, name)
 }
 
-/// `self.format_time(expression, inverse_time_mapping=MYSQL_INVERSE_TIME_MAPPING)`.
 fn mysql_time(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotError> {
     let format = g.sql_key(id, "format")?;
     let mapping = Dialect::get_or_raise("mysql")?
@@ -97,7 +93,6 @@ fn binary_node(g: &mut Generator, kind: Kind, this: NodeId, expression: NodeId) 
     )
 }
 
-/// `left <op> right` on expressions, as `Condition._binop` builds it.
 fn binop(g: &mut Generator, kind: Kind, left: NodeId, right: NodeId) -> NodeId {
     let wrap = !g.ast.is(left, kind) && !g.ast.is(right, kind);
     let [left, right] = [left, right].map(|side| {
@@ -110,7 +105,6 @@ fn binop(g: &mut Generator, kind: Kind, left: NodeId, right: NodeId) -> NodeId {
     binary_node(g, kind, left, right)
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::TsOrDsToDate => |g, id| match g.flag(id, "format") {
@@ -275,7 +269,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Repeat => |g, id| {
             let empty = g.ast.string("");
             let length = func_of(g, id, "LENGTH", &["this"])?;
-            // sqlglot puts the generated `LENGTH` call into the tree as a string
             let length = g.ast.create(Kind::Var, [("this", length.into())]);
             let times = g.ast.create(
                 Kind::Mul,
@@ -371,7 +364,6 @@ fn stuff_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("CONCAT", &args)
 }
 
-// py: generators/singlestore.py::_unicode_substitute
 pub(crate) fn unicode_substitute(text: &str, marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -391,7 +383,6 @@ pub(crate) fn unicode_substitute(text: &str, marker: &str) -> String {
     out
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::IsAscii => isascii_sql,
@@ -455,7 +446,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.isascii_sql
 fn isascii_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(this) = g.ast.child(id, "this") else {
         return Ok(String::new());
@@ -466,8 +456,6 @@ fn isascii_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(paren)
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.jsonextractscalar_sql
-// py: generators/singlestore.py::SingleStoreGenerator.jsonbextractscalar_sql
 fn json_scalar(g: &mut Generator, id: NodeId, prefix: &str) -> Sql {
     let name = match g.ast.get(id, "json_type") {
         Value::None if prefix == "BSON_EXTRACT" => format!("{prefix}_BSON"),
@@ -477,7 +465,6 @@ fn json_scalar(g: &mut Generator, id: NodeId, prefix: &str) -> Sql {
     helpers::json_extract_segments(g, id, &name, true, None)
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.jsonvalue_sql
 fn jsonvalue_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "on_condition") {
         g.unsupported("JSON_VALUE does not support on_condition")?;
@@ -490,7 +477,6 @@ fn jsonvalue_sql(g: &mut Generator, id: NodeId) -> Sql {
             ("json_type", "STRING".into()),
         ],
     );
-    // Oracle leaves `False` here, which sqlglot still casts to
     let returning = value(g, id, "returning");
     if !returning.is_none() {
         result = g
@@ -500,7 +486,6 @@ fn jsonvalue_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(result)
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.withingroup_sql
 fn withingroup_sql(g: &mut Generator, id: NodeId) -> Sql {
     let percentile = g.ast.child(id, "this").is_some_and(|this| {
         g.ast
@@ -529,7 +514,6 @@ fn withingroup_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.withingroup_sql(copy)
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.jsonarraycontains_sql
 fn jsonarraycontains_sql(g: &mut Generator, id: NodeId) -> Sql {
     let json_type = g.ast.text(id, "json_type").to_uppercase();
     if !json_type.is_empty() {
@@ -541,7 +525,6 @@ fn jsonarraycontains_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("JSON_ARRAY_CONTAINS_JSON", &args)
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.datatype_sql
 fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     for name in ["kind", "values"] {
         if g.flag(id, name) {
@@ -569,7 +552,6 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     for (dtype, precision) in decimals {
         if g.ast.is_type(id, &[dtype]) {
             let scale = g.expressions(id, Expressions::flat("expressions"))?;
-            // sqlglot takes the first character of the joined sizes, and fails without any
             let Some(first) = scale.chars().next() else {
                 return Err(SqlglotError::Value("string index out of range".to_owned()));
             };
@@ -598,7 +580,6 @@ fn is_utc(g: &Generator, arg: NodeId) -> bool {
     g.ast.is(arg, Kind::Literal) && g.ast.name(arg).to_lowercase() == "utc"
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.currentdate_sql
 fn currentdate_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(zone) = g.ast.child(id, "this") {
         if is_utc(g, zone) {
@@ -609,8 +590,6 @@ fn currentdate_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("CURRENT_DATE", &[])
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.currenttime_sql
-// py: generators/singlestore.py::SingleStoreGenerator.currenttimestamp_sql
 fn current_sql(g: &mut Generator, id: NodeId, utc: &str, name: &str, class: &str) -> Sql {
     if let Some(arg) = g.ast.child(id, "this") {
         if is_utc(g, arg) {
@@ -626,7 +605,6 @@ fn current_sql(g: &mut Generator, id: NodeId, utc: &str, name: &str, class: &str
     g.func(name, &[])
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.standardhash_sql
 fn standardhash_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut name = "SHA";
     if let Some(hash) = g.ast.child(id, "expression") {
@@ -648,7 +626,6 @@ fn standardhash_sql(g: &mut Generator, id: NodeId) -> Sql {
     func_of(g, id, name, &["this"])
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.truncatetable_sql
 fn truncatetable_sql(g: &mut Generator, id: NodeId) -> Sql {
     for name in [
         "is_database",
@@ -675,7 +652,6 @@ fn truncatetable_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(statements.join("; "))
 }
 
-// py: generators/singlestore.py::SingleStoreGenerator.altercolumn_sql
 fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     for name in ["drop", "comment", "visible", "using"] {
         if g.flag(id, name) {

@@ -38,7 +38,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::LockingStatement => Generator::lockingstatement_sql,
         Kind::QueryBand => Generator::queryband_sql,
         Kind::Kill => Generator::kill_sql,
-        // py: generator.py::Generator.pseudocolumn_sql
         Kind::Pseudocolumn => Generator::column_sql,
         Kind::LoadData => Generator::loaddata_sql,
         Kind::UsingProperty => Generator::usingproperty_sql,
@@ -59,7 +58,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generator.py::Generator.show_sql, install_sql, functionspecification_sql, ... execute_sql: each only reports itself
 const UNSUPPORTED: &[(Kind, &str)] = &[
     (Kind::Show, "Unsupported SHOW statement"),
     (Kind::Install, "Unsupported INSTALL statement"),
@@ -88,7 +86,6 @@ impl Generator {
         Ok(String::new())
     }
 
-    // py: generator.py::Generator.usingproperty_sql
     pub fn usingproperty_sql(&mut self, id: NodeId) -> Sql {
         let kind = match self.ast.get(id, "kind").is_none() {
             true => "None".to_owned(),
@@ -98,7 +95,6 @@ impl Generator {
         Ok(format!("USING {kind} {this}"))
     }
 
-    /// `f"{before}{x}{after}" if x else ""` for the argument `key`.
     fn around(&mut self, id: NodeId, key: &str, before: &str, after: &str) -> Sql {
         let sql = self.sql_key(id, key)?;
         Ok(match sql.is_empty() {
@@ -107,7 +103,6 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.declare_sql
     pub fn declare_sql(&mut self, id: NodeId) -> Sql {
         self.reach("declare_sql");
         let replace = if self.flag(id, "replace") {
@@ -119,7 +114,6 @@ impl Generator {
         Ok(format!("DECLARE {replace}{expressions}"))
     }
 
-    // py: generator.py::Generator.declareitem_sql
     pub fn declareitem_sql(&mut self, id: NodeId) -> Sql {
         self.reach("declareitem_sql");
         let variables = self.expressions(id, Expressions::key("this"))?;
@@ -144,19 +138,16 @@ impl Generator {
         Ok(format!("{variables}{kind}{default}"))
     }
 
-    // py: generator.py::Generator.grant_sql
     pub fn grant_sql(&mut self, id: NodeId) -> Sql {
         self.reach("grant_sql");
         self.grant_or_revoke_sql(id, "GRANT", "TO", "", " WITH GRANT OPTION")
     }
 
-    // py: generator.py::Generator.revoke_sql
     pub fn revoke_sql(&mut self, id: NodeId) -> Sql {
         self.reach("revoke_sql");
         self.grant_or_revoke_sql(id, "REVOKE", "FROM", "GRANT OPTION FOR ", "")
     }
 
-    // py: generator.py::Generator._grant_or_revoke_sql
     fn grant_or_revoke_sql(
         &mut self,
         id: NodeId,
@@ -179,7 +170,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.grantprivilege_sql
     pub fn grantprivilege_sql(&mut self, id: NodeId) -> Sql {
         self.reach("grantprivilege_sql");
         let this = self.sql_key(id, "this")?;
@@ -190,7 +180,6 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.grantprincipal_sql
     pub fn grantprincipal_sql(&mut self, id: NodeId) -> Sql {
         self.reach("grantprincipal_sql");
         let this = self.sql_key(id, "this")?;
@@ -198,7 +187,6 @@ impl Generator {
         Ok(format!("{kind}{this}"))
     }
 
-    // py: generator.py::Generator.comment_sql
     pub fn comment_sql(&mut self, id: NodeId) -> Sql {
         self.reach("comment_sql");
         let this = self.sql_key(id, "this")?;
@@ -219,7 +207,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.transaction_sql
     pub fn transaction_sql(&mut self, id: NodeId) -> Sql {
         self.reach("transaction_sql");
         let mut modes = self.expressions(id, Expressions::key("modes"))?;
@@ -229,7 +216,6 @@ impl Generator {
         Ok(format!("BEGIN{modes}"))
     }
 
-    // py: generator.py::Generator.commit_sql
     pub fn commit_sql(&mut self, id: NodeId) -> Sql {
         self.reach("commit_sql");
         let chain = match self.ast.get(id, "chain") {
@@ -240,17 +226,14 @@ impl Generator {
         Ok(format!("COMMIT{chain}"))
     }
 
-    // py: generator.py::Generator.rollback_sql
     pub fn rollback_sql(&mut self, id: NodeId) -> Sql {
         self.reach("rollback_sql");
-        // `f"{savepoint}"` is the node in the default dialect.
         Ok(match self.ast.child(id, "savepoint") {
             Some(savepoint) => format!("ROLLBACK TO {}", self.default_sql(savepoint)?),
             None => "ROLLBACK".to_owned(),
         })
     }
 
-    // py: generator.py::Generator.truncatetable_sql
     pub fn truncatetable_sql(&mut self, id: NodeId) -> Sql {
         self.reach("truncatetable_sql");
         let target = if self.flag(id, "is_database") {
@@ -273,7 +256,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.analyze_sql
     pub fn analyze_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyze_sql");
         let mut options = self.expressions(
@@ -300,7 +282,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.analyzestatistics_sql
     pub fn analyzestatistics_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyzestatistics_sql");
         let kind = self.sql_key(id, "kind")?;
@@ -313,7 +294,6 @@ impl Generator {
         Ok(format!("{kind}{option} STATISTICS{this}{columns}"))
     }
 
-    // py: generator.py::Generator.analyzehistogram_sql
     pub fn analyzehistogram_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyzehistogram_sql");
         let this = self.sql_key(id, "this")?;
@@ -323,7 +303,6 @@ impl Generator {
         Ok(format!("{this} HISTOGRAM ON {columns}{inner}{update}"))
     }
 
-    // py: generator.py::Generator.analyzesample_sql
     pub fn analyzesample_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyzesample_sql");
         let kind = self.sql_key(id, "kind")?;
@@ -331,21 +310,18 @@ impl Generator {
         Ok(format!("SAMPLE {sample} {kind}"))
     }
 
-    // py: generator.py::Generator.analyzelistchainedrows_sql
     pub fn analyzelistchainedrows_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyzelistchainedrows_sql");
         let inner = self.sql_key(id, "expression")?;
         Ok(format!("LIST CHAINED ROWS{inner}"))
     }
 
-    // py: generator.py::Generator.analyzedelete_sql
     pub fn analyzedelete_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyzedelete_sql");
         let kind = self.around(id, "kind", " ", "")?;
         Ok(format!("DELETE{kind} STATISTICS"))
     }
 
-    // py: generator.py::Generator.TRANSFORMS[AnalyzeWith]
     pub(super) fn analyzewith_entry(&mut self, id: NodeId) -> Sql {
         self.expressions(
             id,
@@ -357,12 +333,10 @@ impl Generator {
         )
     }
 
-    // py: generator.py::Generator.TRANSFORMS[UsingData]
     pub(super) fn usingdata_entry(&mut self, id: NodeId) -> Sql {
         Ok(format!("USING DATA {}", self.sql_key(id, "this")?))
     }
 
-    // py: generator.py::Generator.analyzevalidate_sql
     pub fn analyzevalidate_sql(&mut self, id: NodeId) -> Sql {
         self.reach("analyzevalidate_sql");
         let kind = self.sql_key(id, "kind")?;
@@ -371,7 +345,6 @@ impl Generator {
         Ok(format!("VALIDATE {kind}{this}{inner}"))
     }
 
-    // py: generator.py::Generator.describe_sql
     pub fn describe_sql(&mut self, id: NodeId) -> Sql {
         self.reach("describe_sql");
         for name in [
@@ -401,7 +374,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.copy_sql
     pub fn copy_sql(&mut self, id: NodeId) -> Sql {
         self.reach("copy_sql");
         let this = self.sql_key(id, "this")?;
@@ -453,7 +425,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.copyparameter_sql
     pub fn copyparameter_sql(&mut self, id: NodeId) -> Sql {
         self.reach("copyparameter_sql");
         let option = self.sql_key(id, "this")?;
@@ -490,7 +461,6 @@ impl Generator {
         Ok(format!("{option}{op}{value}"))
     }
 
-    // py: generator.py::Generator.credentials_sql
     pub fn credentials_sql(&mut self, id: NodeId) -> Sql {
         self.reach("credentials_sql");
         let spaced = |key| Expressions {
@@ -502,10 +472,8 @@ impl Generator {
             .child(id, "credentials")
             .is_some_and(|value| self.ast.is(value, Kind::Literal));
         let credentials = if literal {
-            // Redshift case: CREDENTIALS <string>
             self.around(id, "credentials", "CREDENTIALS ", "")?
         } else {
-            // Snowflake case: CREDENTIALS = (...)
             let values = self.expressions(id, spaced("credentials"))?;
             match self.ast.get(id, "credentials") {
                 Value::None => String::new(),
@@ -524,18 +492,15 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.pragma_sql
     pub fn pragma_sql(&mut self, id: NodeId) -> Sql {
         self.reach("pragma_sql");
         Ok(format!("PRAGMA {}", self.sql_key(id, "this")?))
     }
 
-    // py: generator.py::Generator.cache_sql
     pub fn cache_sql(&mut self, id: NodeId) -> Sql {
         self.reach("cache_sql");
         let lazy = if self.flag(id, "lazy") { " LAZY" } else { "" };
         let table = self.sql_key(id, "this")?;
-        // Python indexes whatever `options` is, which on a node builds `options[0]`
         let pair = match self.ast.child(id, "options") {
             Some(node) => [0, 1]
                 .map(|index| {
@@ -563,7 +528,6 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 
-    // py: generator.py::Generator.uncache_sql
     pub fn uncache_sql(&mut self, id: NodeId) -> Sql {
         self.reach("uncache_sql");
         let table = self.sql_key(id, "this")?;
@@ -575,7 +539,6 @@ impl Generator {
         Ok(format!("UNCACHE TABLE{exists} {table}"))
     }
 
-    // py: generator.py::Generator.use_sql
     pub fn use_sql(&mut self, id: NodeId) -> Sql {
         self.reach("use_sql");
         let kind = self.around(id, "kind", " ", "")?;
@@ -589,7 +552,6 @@ impl Generator {
         Ok(format!("USE{kind}{this}"))
     }
 
-    // py: generator.py::Generator.match_sql
     pub fn match_sql(&mut self, id: NodeId) -> Sql {
         self.reach("match_sql");
         if self.flag(id, "kind") || self.flag(id, "analyzer") {
@@ -600,7 +562,6 @@ impl Generator {
         self.binary(id, "MATCH")
     }
 
-    // py: generator.py::Generator.attach_sql
     pub fn attach_sql(&mut self, id: NodeId) -> Sql {
         self.reach("attach_sql");
         let this = self.sql_key(id, "this")?;
@@ -615,7 +576,6 @@ impl Generator {
         Ok(format!("ATTACH{exists} {this}{expressions}"))
     }
 
-    // py: generator.py::Generator.moduleproperty_sql
     pub fn moduleproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("moduleproperty_sql");
         let mut expressions = self.expressions(id, Expressions::flat("expressions"))?;
@@ -625,7 +585,6 @@ impl Generator {
         Ok(format!("USING {}{expressions}", self.sql_key(id, "this")?))
     }
 
-    // py: generator.py::Generator.conditionalinsert_sql
     pub fn conditionalinsert_sql(&mut self, id: NodeId) -> Sql {
         self.reach("conditionalinsert_sql");
         let otherwise = if self.flag(id, "else_") { "ELSE " } else { "" };
@@ -642,14 +601,12 @@ impl Generator {
         Ok(format!("{condition}{}", insert.trim()))
     }
 
-    // py: generator.py::Generator.lockingstatement_sql
     pub fn lockingstatement_sql(&mut self, id: NodeId) -> Sql {
         self.reach("lockingstatement_sql");
         self.unsupported("LOCKING request modifier is not supported")?;
         self.sql_key(id, "expression")
     }
 
-    // py: generator.py::Generator.queryband_sql
     pub fn queryband_sql(&mut self, id: NodeId) -> Sql {
         self.reach("queryband_sql");
         let this = self.sql_key(id, "this")?;
@@ -662,7 +619,6 @@ impl Generator {
         Ok(format!("QUERY_BAND = {this}{update}{scope}"))
     }
 
-    // py: generator.py::Generator.kill_sql
     pub fn kill_sql(&mut self, id: NodeId) -> Sql {
         self.reach("kill_sql");
         let kind = self.around(id, "kind", " ", "")?;
@@ -670,7 +626,6 @@ impl Generator {
         Ok(format!("KILL{kind}{this}"))
     }
 
-    // py: generator.py::Generator.loaddata_sql
     pub fn loaddata_sql(&mut self, id: NodeId) -> Sql {
         self.reach("loaddata_sql");
         let overwriting = self.flag(id, "overwrite");
@@ -678,7 +633,6 @@ impl Generator {
         let this = self.sql_key(id, "this")?;
 
         if let Some(files) = self.ast.child(id, "files") {
-            // `self.expressions(files, flat=True)`: the `Properties` list.
             let files = self.expressions(files, Expressions::flat("expressions"))?;
             let files = self.wrap_sql(&files);
             let target = if overwriting {

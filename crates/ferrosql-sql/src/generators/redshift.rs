@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/redshift.py`.
 
 use super::GeneratorPort;
 use super::postgres;
@@ -46,7 +45,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
-// py: generators/redshift.py::RedshiftGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::ArrayConcat => |g, id| helpers::array_concat_sql(g, id, "ARRAY_CONCAT"),
@@ -112,7 +110,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
-// py: generators/redshift.py::RedshiftGenerator._date_delta_sql
 fn date_delta(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
     let mut name = name.to_owned();
@@ -124,7 +121,6 @@ fn date_delta(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.func(&name, &[unit.into(), expression, this])
 }
 
-// py: generators/redshift.py::RedshiftGenerator.bytestring_sql
 fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
     let text = g.ast.this(id).as_str().unwrap_or("").to_owned();
     if !g.flag(id, "is_bytes") {
@@ -136,7 +132,6 @@ fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
     g.func("FROM_HEX", &[value.into()])
 }
 
-// py: generators/redshift.py::RedshiftGenerator.stpoint_sql
 fn stpoint(g: &mut Generator, id: NodeId) -> Sql {
     let args = ["this", "expression", "z", "m"].map(|key| g.ast.get(id, key).clone());
     // ST_POINT only accepts 2 arguments, ST_MAKEPOINT takes 3 or 4
@@ -146,7 +141,6 @@ fn stpoint(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/redshift.py::RedshiftGenerator.objecttransform_sql
 fn objecttransform(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut keep = g.expressions(id, Expressions::flat("keep"))?;
@@ -160,7 +154,6 @@ fn objecttransform(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("OBJECT_TRANSFORM({this}{keep}{set})"))
 }
 
-// py: generators/redshift.py::RedshiftGenerator.approxquantile_sql
 fn approxquantile(g: &mut Generator, id: NodeId) -> Sql {
     let Some(quantile) = g.ast.child(id, "quantile") else {
         return Err(SqlglotError::Value("'quantile'".to_owned()));
@@ -178,7 +171,6 @@ fn approxquantile(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("APPROXIMATE {}", g.sql(group)?))
 }
 
-// py: generators/redshift.py::RedshiftGenerator.unnest_sql
 fn unnest(g: &mut Generator, id: NodeId) -> Sql {
     let args = g.ast.expressions(id);
     let count = args.len();
@@ -207,7 +199,6 @@ fn unnest(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-// py: generators/redshift.py::RedshiftGenerator.cast_sql
 fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     if g.ast.is_type(id, &[DType::JSON]) {
         // Redshift doesn't support a JSON type, so casting to it is a noop
@@ -216,7 +207,6 @@ fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     postgres::cast(g, id, safe_prefix)
 }
 
-// py: generators/redshift.py::RedshiftGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     // TEXT becomes VARCHAR(255) by default when VARCHAR of max length is meant
     if g.ast.this(id).as_dtype() == Some(DType::TEXT) {
@@ -229,7 +219,6 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     postgres::datatype(g, id)
 }
 
-// py: generators/redshift.py::RedshiftGenerator.alterset_sql
 fn alterset(g: &mut Generator, id: NodeId) -> Sql {
     let mut exprs = g.expressions(id, Expressions::flat("expressions"))?;
     if !exprs.is_empty() {
@@ -250,7 +239,6 @@ fn alterset(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("SET{exprs}{location}{file_format}"))
 }
 
-// py: generators/redshift.py::RedshiftGenerator.arraysize_sql
 fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         return g.arraysize_sql(id);
@@ -259,7 +247,6 @@ fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     g.func("GET_ARRAY_LENGTH", &[this])
 }
 
-// py: generators/redshift.py::RedshiftGenerator.array_sql
 fn array(g: &mut Generator, id: NodeId) -> Sql {
     match g.flag(id, "bracket_notation") {
         true => postgres::array(g, id),
@@ -267,13 +254,11 @@ fn array(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/redshift.py::RedshiftGenerator.explode_sql
 fn explode(g: &mut Generator, _: NodeId) -> Sql {
     g.unsupported("Unsupported EXPLODE() function")?;
     Ok(String::new())
 }
 
-// py: generators/redshift.py::RedshiftGenerator._unix_to_time_sql
 fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.sql_key(id, "this")?;
     if let Some(scale) = g.ast.child(id, "scale")

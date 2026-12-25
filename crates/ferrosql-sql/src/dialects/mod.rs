@@ -1,5 +1,3 @@
-//! Dialects: port of `sqlglot/dialects/dialect.py`. Every class attribute comes from the generated
-//! [`data`] module; behaviour lives in the parser and generator class files.
 
 #[rustfmt::skip]
 mod data;
@@ -26,20 +24,13 @@ use crate::parser::{Parser, ParserOptions, class_repr};
 use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType, TokenizerConfig};
 
-/// What a class's table holds for one key.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Entry<C> {
-    /// The key is present and its value is `None`.
     Null,
-    /// `exp.X.from_arg_list`.
     FromArgList(Kind),
-    /// `rename_func(name)`.
     Rename(&'static str),
-    /// `binary_range_parser(exp.X, reverse_args)`.
     BinaryRange(Kind, bool),
-    /// An expression class.
     Kind(Kind),
-    /// Hand ported, in the Rust file of this class.
     Ported(C),
 }
 
@@ -67,7 +58,6 @@ where
 macro_rules! class_tables {
     ($class:ty) => {
         impl $class {
-            /// `cls.TABLE.get(key)`.
             pub fn entry<K, Q>(
                 self,
                 table: impl Fn(&'static <Self as ClassFlags>::Flags) -> Diff<K, Self>,
@@ -98,7 +88,6 @@ impl ClassFlags for GeneratorClass {
 class_tables!(ParserClass);
 class_tables!(GeneratorClass);
 
-/// A set of token types, built at compile time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TokenSet([u64; 8]);
 
@@ -116,7 +105,6 @@ impl TokenSet {
         Self(bits)
     }
 
-    /// `self - {token}`.
     pub fn without(mut self, token: TokenType) -> Self {
         self.0[token as usize / 64] &= !(1 << (token as usize % 64));
         self
@@ -172,10 +160,8 @@ pub enum AliasPrecedence {
     MergedSource,
 }
 
-/// The fixed facts about one dialect class.
 #[derive(Debug)]
 pub struct DialectData {
-    /// Its sqlglot name; `""` is the base dialect.
     pub name: &'static str,
     pub class_name: &'static str,
     pub parser: ParserClass,
@@ -183,27 +169,21 @@ pub struct DialectData {
     pub flags: &'static DialectFlags,
 }
 
-/// A dialect instance.
-// py: dialects/dialect.py::Dialect
 #[derive(Clone, Debug)]
 pub struct Dialect {
     pub data: &'static DialectData,
-    /// What a Python subclass of the dialect, its parser or its generator overrides.
     pub user: Option<Arc<dyn Overrides>>,
-    /// Replaces the class's tokenizer tables; set through [`Dialect::with_tokenizer`].
     custom_tokenizer: Option<Arc<TokenizerConfig>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
     /// Settings other than the two above, in the order given.
     pub settings: Vec<(String, Setting)>,
-    /// A user subclass's `DATE_PART_MAPPING`, which replaces the class's own.
     pub date_parts: Option<Arc<[(String, String)]>>,
     /// The class's flags of these names, which a caller may override per instance.
     pub supports_forward_alias_refs: bool,
     pub prefer_projection_aliases_in_dot_paths: bool,
 }
 
-/// The value of one dialect setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setting {
     None,
@@ -211,7 +191,6 @@ pub enum Setting {
     Str(String),
 }
 
-/// `str(value)`.
 impl std::fmt::Display for Setting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -224,7 +203,6 @@ impl std::fmt::Display for Setting {
 }
 
 /// The name and the settings of `"name, key = value, flag"`.
-// py: dialects/dialect.py::Dialect.get_or_raise
 pub fn split_spec(spec: &str) -> (&str, Vec<(String, Setting)>) {
     let mut parts = spec.split(',');
     let name = parts.next().unwrap_or("").trim();
@@ -253,7 +231,6 @@ impl std::ops::Deref for Dialect {
     }
 }
 
-/// `int(text)` of one part of a version.
 fn version_part(text: &str) -> Result<i64, Error> {
     text.trim()
         .parse()
@@ -261,7 +238,6 @@ fn version_part(text: &str) -> Result<i64, Error> {
 }
 
 impl Dialect {
-    // py: dialects/dialect.py::Dialect.to_json_path
     pub fn to_json_path(
         &self,
         ast: &mut Ast,
@@ -296,7 +272,6 @@ impl Dialect {
         })
     }
 
-    // py: dialects/dialect.py::Dialect.get_or_raise
     pub fn get_or_raise(dialect: &str) -> Result<Self, Error> {
         let (name, settings) = split_spec(dialect);
         let Some(data) = DIALECTS.iter().find(|data| data.name == name) else {
@@ -321,9 +296,7 @@ impl Dialect {
         .with_settings(settings, data.flags.supported_settings)
     }
 
-    /// The dialect with these settings; a later entry of a name wins. `supported` is the
-    /// `SUPPORTED_SETTINGS` of the class, which a user's subclass extends.
-    // py: dialects/dialect.py::Dialect.__init__
+    /// The dialect with these settings; a later entry of a name wins.
     pub fn with_settings<S: AsRef<str>>(
         mut self,
         settings: Vec<(String, Setting)>,
@@ -364,7 +337,6 @@ impl Dialect {
         Ok(self)
     }
 
-    /// `DATE_PART_MAPPING.get(name)`.
     pub fn date_part(&self, name: &str) -> Option<&str> {
         match &self.date_parts {
             Some(mapping) => mapping
@@ -379,7 +351,6 @@ impl Dialect {
         }
     }
 
-    /// `bool(self.settings.get(name, default))`.
     pub fn setting_is_true(&self, name: &str, default: bool) -> bool {
         match self.settings.iter().find(|(key, _)| key == name) {
             None => default,
@@ -389,22 +360,6 @@ impl Dialect {
         }
     }
 
-    /// The dialect with its `Tokenizer` tables replaced, as a subclass's nested `Tokenizer` does.
-    /// sqlglot derives quoting and escaping of the generator from these tables; that derivation
-    /// is not ported, so a change that would alter it is an error.
-    ///
-    /// ```
-    /// use ferrosql_sql::dialects::Dialect;
-    /// use ferrosql_sql::tokens::TokenType;
-    ///
-    /// let base = Dialect::get_or_raise("")?;
-    /// let mut tables = base.tokenizer_config()?.clone();
-    /// tables.keywords.insert("FETCHME".into(), TokenType::SELECT);
-    /// let custom = base.with_tokenizer(tables)?;
-    /// assert_eq!(custom.tokenize("fetchme 1")?[0].token_type, TokenType::SELECT);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    // py: dialects/dialect.py::_Dialect.__new__
     pub fn with_tokenizer(mut self, config: TokenizerConfig) -> Result<Self, Error> {
         let base = self.tokenizer_config()?;
         let backslash = |escapes: &[String]| escapes.iter().any(|e| e == "\\");
@@ -474,9 +429,6 @@ impl Dialect {
             .ok_or_else(|| crate::not_ported("tokenizer settings"))
     }
 
-    /// This class's `Tokenizer(dialect=dialect)`: its tables, with the settings that the
-    /// tokenizer reads from `dialect`.
-    // py: tokens.py::Tokenizer._init_core
     pub fn tokenizer_of(&self, dialect: &Dialect) -> Result<TokenizerCore, Error> {
         let flags = dialect.tokenizer_config()?;
         let mut config = self.tokenizer_config()?.clone();
@@ -487,7 +439,6 @@ impl Dialect {
         Ok(TokenizerCore::_init_core(&config))
     }
 
-    // py: dialects/dialect.py::Dialect.tokenize
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
         let athena = self.data.name == "athena";
         if let Some(config) = &self.custom_tokenizer {
@@ -508,7 +459,6 @@ impl Dialect {
         )
     }
 
-    // py: dialects/dialect.py::Dialect.parse
     pub fn parse(
         &self,
         sql: &str,
@@ -517,7 +467,6 @@ impl Dialect {
         self.parse_with(None, sql, options, None)
     }
 
-    // py: dialects/dialect.py::Dialect.parse_into
     pub fn parse_into(
         &self,
         kind: Kind,
@@ -549,9 +498,6 @@ impl Dialect {
         }
     }
 
-    /// `parse_into` with a collection of types: the first which parses wins. `tuple` says how
-    /// the error message writes the collection.
-    // py: parser.py::Parser.parse_into
     pub fn parse_into_any(
         &self,
         kinds: &[Kind],
@@ -564,14 +510,11 @@ impl Dialect {
         })
     }
 
-    /// `sqlglot.parse_one`: several statements become a `Block`.
-    // py: __init__.py::parse_one
     pub fn parse_one(&self, sql: &str, options: ParserOptions) -> Result<(Ast, NodeId), Error> {
         single_statement(sql, self.parse(sql, options)?)
     }
 
     /// One SQL string per statement, rewriting the trees in place.
-    // py: __init__.py::transpile
     pub fn generate_all(
         &self,
         ast: &mut Ast,
@@ -585,7 +528,6 @@ impl Dialect {
         written.collect()
     }
 
-    // py: dialects/dialect.py::Dialect.generate
     pub fn generate(
         &self,
         ast: &mut Ast,
@@ -611,7 +553,6 @@ impl Dialect {
         sql
     }
 
-    // py: dialects/dialect.py::Dialect.case_sensitive
     pub fn case_sensitive(&self, text: &str) -> bool {
         match self.normalization_strategy {
             NormalizationStrategy::CaseInsensitive
@@ -621,19 +562,15 @@ impl Dialect {
         }
     }
 
-    /// `can_quote` with `identify` as the generator holds it: `""` is `False`, `"true"` is `True`.
-    // py: dialects/dialect.py::Dialect.can_quote
     pub fn can_quote(&self, ast: &Ast, identifier: NodeId, identify: Identify) -> bool {
         if ast.get(identifier, "quoted").truthy() {
             return true;
         }
         let parent = ast[identifier].parent;
         let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
-        // py: dialects/oracle.py::Oracle.can_quote
         if self.data.name == "oracle" && parent_is(Kind::Pseudocolumn) {
             return false;
         }
-        // py: dialects/snowflake.py::Snowflake.can_quote
         if self.data.name == "snowflake"
             && parent_is(Kind::Table)
             && ast.name(identifier).to_lowercase() == "dual"
@@ -661,7 +598,6 @@ impl Dialect {
 }
 
 /// What `parse_one` makes of the parsed statements: several become a `Block`, none is an error.
-// py: __init__.py::parse_one
 pub fn single_statement(
     sql: &str,
     (mut ast, statements): (Ast, Vec<Option<NodeId>>),
@@ -685,7 +621,6 @@ pub fn single_statement(
 }
 
 /// The first of `kinds` which parses, else one error for all of them.
-// py: parser.py::Parser.parse_into
 pub(crate) fn first_parsed(
     kinds: &[Kind],
     tuple: bool,
@@ -710,7 +645,6 @@ pub(crate) fn first_parsed(
     Err(Error::Parse(ParseError::with_errors(&message, details)))
 }
 
-/// The `identify` argument of the generator.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Identify {
     #[default]
@@ -738,7 +672,6 @@ fn strategy_from(value: &str) -> Result<NormalizationStrategy, Error> {
     })
 }
 
-/// `SAFE_IDENTIFIER_RE.match`: `^[_a-zA-Z][\w]*$`, where `$` also allows a final newline.
 pub(crate) fn is_safe_identifier(text: &str) -> bool {
     let text = text.strip_suffix('\n').unwrap_or(text);
     let mut chars = text.chars();
@@ -763,7 +696,6 @@ mod tests {
         assert_eq!(dialect.version, (8, 0, 0));
     }
 
-    /// Lookups binary search, so the generator's order must be Rust's.
     #[test]
     fn tables_are_sorted() {
         fn sorted<K: Ord + Copy, C: Copy>(diff: Diff<K, C>) -> bool {

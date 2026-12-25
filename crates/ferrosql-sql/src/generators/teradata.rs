@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/teradata.py`.
 
 use super::GeneratorPort;
 use super::hive;
@@ -72,7 +71,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
-// py: generators/teradata.py::TeradataGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::Max => helpers::max_or_greatest,
@@ -120,7 +118,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
-// py: generators/teradata.py::_date_add_sql
 fn date_add(g: &mut Generator, id: NodeId, op: &str, negated: &str) -> Sql {
     let this = g.sql_key(id, "this")?;
     let unit = g.ast.get(id, "unit").clone();
@@ -148,9 +145,6 @@ fn date_add(g: &mut Generator, id: NodeId, op: &str, negated: &str) -> Sql {
     Ok(format!("{this} {op} {}", g.sql(interval)?))
 }
 
-/// `self.func(name, e.this, prefix=..., suffix=...)` with parentheses only around arguments.
-// py: generators/teradata.py::TeradataGenerator.currenttime_sql
-// py: generators/teradata.py::TeradataGenerator.currenttimestamp_sql
 fn current(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let this = g.ast.get(id, "this").clone();
     match this.truthy() {
@@ -159,7 +153,6 @@ fn current(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     }
 }
 
-// py: generators/teradata.py::TeradataGenerator.execute_sql
 fn execute(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "return_status") {
         g.unsupported("Teradata EXECUTE does not support a return status")?;
@@ -175,7 +168,6 @@ fn execute(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("EXECUTE {this}{arguments}"))
 }
 
-// py: generators/teradata.py::TeradataGenerator.cast_sql
 fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     if let Some(to) = g.ast.child(id, "to")
         && g.ast.get(to, "this").as_dtype() == Some(DType::UNKNOWN)
@@ -187,7 +179,6 @@ fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     g.cast_sql_base(id, safe_prefix)
 }
 
-// py: generators/teradata.py::TeradataGenerator.tablesample_sql
 fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     let mut sample = g.ast.child(id, "size");
     if let Some(percent) = g.ast.child(id, "percent")
@@ -211,7 +202,6 @@ fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!(" SAMPLE {text}"))
 }
 
-/// `format(Decimal(text).scaleb(-2).normalize(), "f")`.
 fn hundredth(text: &str) -> Option<String> {
     let unsigned = text.trim_start_matches('-');
     let sign = &text[..text.len() - unsigned.len()];
@@ -246,7 +236,6 @@ fn hundredth(text: &str) -> Option<String> {
     })
 }
 
-// py: generators/teradata.py::TeradataGenerator.window_sql
 fn window(g: &mut Generator, id: NodeId) -> Sql {
     let default_frame = [
         ("kind", "ROWS"),
@@ -268,7 +257,6 @@ fn window(g: &mut Generator, id: NodeId) -> Sql {
     g.window_sql(id)
 }
 
-// py: generators/teradata.py::TeradataGenerator.update_sql
 fn update(g: &mut Generator, id: NodeId) -> Sql {
     g.warn_unsupported_arg(id, "alternative")?;
     let this = g.sql_key(id, "this")?;
@@ -279,7 +267,6 @@ fn update(g: &mut Generator, id: NodeId) -> Sql {
     g.prepend_ctes(id, sql)
 }
 
-// py: generators/teradata.py::TeradataGenerator.rangen_sql
 fn rangen(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let expressions = g.expressions(id, Expressions::default())?;
@@ -290,7 +277,6 @@ fn rangen(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("RANGE_N({this} BETWEEN {expressions}{each})"))
 }
 
-// py: generators/teradata.py::TeradataGenerator.createable_sql
 fn createable(
     g: &mut Generator,
     id: NodeId,
@@ -320,7 +306,6 @@ fn createable(
     g.createable_sql_base(id, located)
 }
 
-// py: generators/teradata.py::TeradataGenerator.extract_sql
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
     if !g.sql_key(id, "this")?.eq_ignore_ascii_case("QUARTER") {
         return g.extract_sql(id);
@@ -334,7 +319,6 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(cast)
 }
 
-// py: generators/teradata.py::TeradataGenerator.interval_sql
 fn interval(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.text(id, "unit").to_owned();
     let multiplier = if unit.starts_with("WEEK") {
@@ -356,7 +340,6 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
 mod tests {
     use super::*;
 
-    // sqlglot crashes on a NaN; an exponent beyond the port's limit is refused
     #[test]
     fn a_percent_without_a_fraction_is_refused() {
         assert_eq!(hundredth("NaN"), None);

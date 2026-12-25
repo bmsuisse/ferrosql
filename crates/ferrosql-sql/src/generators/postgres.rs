@@ -1,5 +1,3 @@
-//! Port of `sqlglot/generators/postgres.py`. `merge_without_target_sql` (`normalize_identifier`)
-//! and the base `bytestring_sql` for text byte strings are not ported.
 
 use crate::ast::nodes;
 use super::with_format;
@@ -96,7 +94,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
-// py: generators/postgres.py::PostgresGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::AnyValue => versioned_anyvalue,
@@ -219,8 +216,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
-// ---- small shared shapes ----
-
 fn args<const N: usize>(g: &Generator, id: NodeId, keys: [&str; N]) -> [Value; N] {
     keys.map(|key| g.ast.get(id, key).clone())
 }
@@ -230,14 +225,12 @@ fn unsupported(g: &mut Generator, message: &str) -> Sql {
     Ok(String::new())
 }
 
-/// `self.sql(exp.cast(e.this, to))`.
 fn cast_of(g: &mut Generator, id: NodeId, to: DType) -> Sql {
     let this = super::operand(g.ast.child(id, "this"))?;
     let cast = g.ast.cast(this, &Value::DType(to), &[], true)?;
     g.sql(cast)
 }
 
-/// `self.sql(exp.Extract(this=exp.var(part), expression=e.this))`.
 fn extract_of(g: &mut Generator, id: NodeId, part: &str) -> Sql {
     let value = g.ast.get(id, "this").clone();
     let part = g.ast.var(Name::Str(part))?;
@@ -246,15 +239,11 @@ fn extract_of(g: &mut Generator, id: NodeId, part: &str) -> Sql {
     g.sql(extract)
 }
 
-/// `exp.Interval(this=exp.Literal.string(text), unit=unit)`.
 fn interval_of(ast: &mut Ast, text: &str, unit: Value) -> NodeId {
     let literal = ast.string(text);
     ast.create(Kind::Interval, [("this", literal.into()), ("unit", unit)])
 }
 
-// ---- TRANSFORMS functions ----
-
-// py: generators/postgres.py::_date_add_sql
 fn date_add(g: &mut Generator, id: NodeId, operator: Kind) -> Sql {
     let expression = match g.ast.is(id, Kind::TsOrDsAdd) {
         true => helpers::ts_or_ds_add_cast(&mut g.ast, id)?,
@@ -285,7 +274,6 @@ fn date_add(g: &mut Generator, id: NodeId, operator: Kind) -> Sql {
     helpers::date_delta_to_binary_sql(g, expression, binary)
 }
 
-// py: generators/postgres.py::_day_month_year_sql
 fn day_month_year(g: &mut Generator, id: NodeId) -> Sql {
     let Some(mut this) = g.ast.child(id, "this") else {
         return Err(SqlglotError::Value("'this'".to_owned()));
@@ -309,7 +297,6 @@ fn day_month_year(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(extract)
 }
 
-/// `DATE_DIFF_FACTOR`.
 const DATE_DIFF_FACTOR: [(&str, &str); 6] = [
     ("MICROSECOND", " * 1000000"),
     ("MILLISECOND", " * 1000"),
@@ -319,7 +306,6 @@ const DATE_DIFF_FACTOR: [(&str, &str); 6] = [
     ("DAY", " / 86400"),
 ];
 
-/// `DATE_DIFF_BOUNDARY_UNITS`.
 const DATE_DIFF_BOUNDARY_UNITS: [&str; 9] = [
     "MICROSECOND",
     "MILLISECOND",
@@ -332,7 +318,6 @@ const DATE_DIFF_BOUNDARY_UNITS: [&str; 9] = [
     "YEAR",
 ];
 
-// py: generators/postgres.py::_date_diff_sql
 fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
     let week_start = g
         .ast
@@ -399,7 +384,6 @@ fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("CAST({result} AS BIGINT)"))
 }
 
-// py: generators/postgres.py::_substring_sql
 fn substring(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let start = g.sql_key(id, "start")?;
@@ -415,7 +399,6 @@ fn substring(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("SUBSTRING({this}{from}{count})"))
 }
 
-// py: generators/postgres.py::_auto_increment_to_serial
 fn auto_increment_to_serial(ast: &mut Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
     let auto = ast.find(expression, &[Kind::AutoIncrementColumnConstraint], true);
     let Some(constraint) = auto.and_then(|auto| ast[auto].parent) else {
@@ -436,7 +419,6 @@ fn auto_increment_to_serial(ast: &mut Ast, expression: NodeId) -> Result<NodeId,
     Ok(expression)
 }
 
-// py: generators/postgres.py::_serial_to_generated
 fn serial_to_generated(ast: &mut Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
     if !ast.is(expression, Kind::ColumnDef) {
         return Ok(expression);
@@ -469,7 +451,6 @@ fn serial_to_generated(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlg
     Ok(expression)
 }
 
-// py: generators/postgres.py::_json_extract_sql
 fn json_extract(g: &mut Generator, id: NodeId, name: &str, op: &str) -> Sql {
     let path = g.ast.child(id, "expression");
     // A single non literal segment is rendered infix, JSON_EXTRACT_PATH[_TEXT] is jsonb unsafe
@@ -494,7 +475,6 @@ fn json_extract(g: &mut Generator, id: NodeId, name: &str, op: &str) -> Sql {
     }
 }
 
-// py: generators/postgres.py::_unix_to_time_sql
 fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let scale = g.ast.child(id, "scale");
     let Some(timestamp) = g.ast.child(id, "this") else {
@@ -517,7 +497,6 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TO_TIMESTAMP", &[timestamp.into(), format])
 }
 
-// py: generators/postgres.py::_versioned_anyvalue_sql
 fn versioned_anyvalue(g: &mut Generator, id: NodeId) -> Sql {
     // https://www.postgresql.org/about/featurematrix/
     match g.dialect.version < (16, 0, 0) {
@@ -526,7 +505,6 @@ fn versioned_anyvalue(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/postgres.py::_round_sql
 fn round(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     // Generated once: a second time would apply mutating transforms (safe division) again.
@@ -547,7 +525,6 @@ fn round(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ROUND", &[this.into(), decimals.into()])
 }
 
-// py: generators/postgres.py::_left_right_sql
 fn left_right(g: &mut Generator, id: NodeId) -> Sql {
     let mut length = g.ast.get(id, "expression").clone();
     // A negative length drops characters from the other end, so it is clamped to 0
@@ -569,7 +546,6 @@ fn left_right(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &[this, length])
 }
 
-// py: generators/postgres.py::PostgresGenerator.TRANSFORMS
 fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
     let [this, expression, mut replacement, position, occurrence] = args(
         g,
@@ -597,14 +573,12 @@ fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
     g.func("REGEXP_REPLACE", &args)
 }
 
-/// `self.dialect.normalize_identifier(identifier).name`, which rewrites it in place.
 fn normalized(g: &mut Generator, identifier: Option<NodeId>) -> Option<String> {
     let identifier = normalize_identifier(&mut g.ast, identifier?, &g.dialect);
     Some(g.ast.name(identifier).to_owned())
 }
 
 /// Removes references to the target table from the columns written in `WHEN` clauses.
-// py: dialects/dialect.py::merge_without_target_sql
 pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
     let (Some(table), Some(whens)) = (g.ast.child(id, "this"), g.ast.child(id, "whens")) else {
         return Err(SqlglotError::Value("'whens'".to_owned()));
@@ -643,9 +617,6 @@ pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
     g.merge_sql(id)
 }
 
-// ---- methods ----
-
-// py: generators/postgres.py::PostgresGenerator.attimezone_sql
 fn attimezone(g: &mut Generator, id: NodeId) -> Sql {
     match helpers::session_at_time_zone_sql(g, id)? {
         Some(sql) if !sql.is_empty() => Ok(sql),
@@ -653,7 +624,6 @@ fn attimezone(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/postgres.py::PostgresGenerator.timestamp_sql
 fn timestamp(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(zone) = g.ast.child(id, "zone") {
         let name = g.ast.name(zone).to_lowercase();
@@ -665,7 +635,6 @@ fn timestamp(g: &mut Generator, id: NodeId) -> Sql {
     helpers::no_timestamp_sql(g, id)
 }
 
-// py: generators/postgres.py::PostgresGenerator.lateral_sql
 fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     let sql = g.lateral_sql(id)?;
     Ok(match g.ast.get(id, "cross_apply").is_none() {
@@ -674,7 +643,6 @@ fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-// py: generators/postgres.py::PostgresGenerator.arraysize_sql
 fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     // ARRAY_LENGTH(arr, 1) returns NULL for an empty array, CARDINALITY returns 0
     if g.flag(id, "expression") {
@@ -684,7 +652,6 @@ fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     g.func("CARDINALITY", &[this])
 }
 
-// py: generators/postgres.py::PostgresGenerator.star_sql
 fn star(g: &mut Generator, id: NodeId) -> Sql {
     if g.flags.star_except == "EXCEPT" && g.flag(id, "except_") {
         g.unsupported("PostgreSQL does not support EXCEPT in the SELECT projection")?;
@@ -692,7 +659,6 @@ fn star(g: &mut Generator, id: NodeId) -> Sql {
     g.star_sql(id)
 }
 
-// py: generators/postgres.py::PostgresGenerator.with_properties
 fn with_properties(g: &mut Generator, id: NodeId) -> Sql {
     let mut with = Vec::new();
     let mut post = Vec::new();
@@ -720,7 +686,6 @@ fn with_properties(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{sql}{}", g.seg(&post_sql, sep)))
 }
 
-// py: generators/postgres.py::PostgresGenerator.extract_sql
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "date_part") {
         return g.extract_sql(id);
@@ -736,7 +701,6 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &[part, expression])
 }
 
-// py: generators/postgres.py::PostgresGenerator._native_dayofweek_sql
 fn native_dayofweek(g: &mut Generator, id: NodeId) -> Sql {
     let part = g.ast.var(Name::Str("DOW"))?;
     let expression = g.ast.get(id, "this").clone();
@@ -747,7 +711,6 @@ fn native_dayofweek(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(extract)
 }
 
-// py: generators/postgres.py::PostgresGenerator.bytestring_sql
 pub(super) fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "is_bytes") {
         return g.bytestring_sql(id);
@@ -757,7 +720,6 @@ pub(super) fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DECODE", &[value.into(), "'hex'".into()])
 }
 
-/// `text.encode("latin-1").hex()`.
 pub(crate) fn latin1_hex(text: &str) -> Sql {
     text.chars()
         .map(|c| match u8::try_from(c) {
@@ -769,7 +731,6 @@ pub(crate) fn latin1_hex(text: &str) -> Sql {
         .collect()
 }
 
-// py: generators/postgres.py::PostgresGenerator.hexstring_sql
 fn hexstring(g: &mut Generator, id: NodeId) -> Sql {
     // PostgreSQL's X'...' syntax denotes bits, even when the digits form whole bytes
     let binary = !(g.flag(id, "is_character") || g.flag(id, "is_integer") || g.flag(id, "is_bit"));
@@ -784,7 +745,6 @@ fn hexstring(g: &mut Generator, id: NodeId) -> Sql {
     g.hexstring_sql(id)
 }
 
-// py: generators/postgres.py::PostgresGenerator.encode_sql
 fn encode(g: &mut Generator, id: NodeId) -> Sql {
     // PostgreSQL ENCODE takes a binary output format, CONVERT_TO encodes text as bytes
     if let Some(charset) = g.ast.child(id, "charset")
@@ -797,7 +757,6 @@ fn encode(g: &mut Generator, id: NodeId) -> Sql {
     g.function_fallback_sql(id)
 }
 
-// py: generators/postgres.py::PostgresGenerator._hex_md5_sql
 fn hex_md5(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotError> {
     let Some(this) = g.ast.child(id, "this") else {
         return Ok(None);
@@ -810,7 +769,6 @@ fn hex_md5(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotError
     g.func("MD5", &[value]).map(Some)
 }
 
-// py: generators/postgres.py::PostgresGenerator.hex_sql
 fn hex(g: &mut Generator, id: NodeId) -> Sql {
     g.warn_unsupported_arg(id, "case")?;
     match hex_md5(g, id)? {
@@ -819,7 +777,6 @@ fn hex(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/postgres.py::PostgresGenerator.jsonobjectagg_sql
 fn jsonobjectagg(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = g.ast.get(id, "expressions").items().to_vec();
     let pair = match args.as_slice() {
@@ -844,7 +801,6 @@ fn jsonobjectagg(g: &mut Generator, id: NodeId) -> Sql {
     g.func("JSON_OBJECT_AGG", &args)
 }
 
-// py: generators/postgres.py::PostgresGenerator.columndef_sql
 fn columndef(g: &mut Generator, id: NodeId) -> Sql {
     // PostgreSQL places parameter modes before the parameter name
     let Some(mode) = g.ast.find(id, &[Kind::InOutColumnConstraint], true) else {
@@ -855,7 +811,6 @@ fn columndef(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{mode_sql} {}", g.columndef_sql(id)?))
 }
 
-// py: generators/postgres.py::PostgresGenerator.unnest_sql
 fn unnest(g: &mut Generator, id: NodeId) -> Sql {
     if let [Value::Node(mut arg)] = *g.ast.expressions(id) {
         if g.ast.is(arg, Kind::GenerateDateArray) {
@@ -951,7 +906,6 @@ fn unnest_date_array(g: &mut Generator, id: NodeId, array: NodeId) -> Sql {
     g.sql(subquery)
 }
 
-/// `to.is_type("array<json>")`.
 fn is_json_array(ast: &mut Ast, to: NodeId) -> Result<bool, SqlglotError> {
     let json = ast.data_type(DType::JSON);
     let array = ast.data_type(DType::ARRAY);
@@ -960,7 +914,6 @@ fn is_json_array(ast: &mut Ast, to: NodeId) -> Result<bool, SqlglotError> {
     Ok(ast.data_type_is_type(to, &[array.into()], false)?)
 }
 
-// py: generators/postgres.py::PostgresGenerator.bracket_sql
 fn bracket(g: &mut Generator, id: NodeId) -> Sql {
     // Forms like ARRAY[1, 2, 3][3] aren't allowed, the ARRAY has to be wrapped
     if let Some(this) = g.ast.child(id, "this")
@@ -972,7 +925,6 @@ fn bracket(g: &mut Generator, id: NodeId) -> Sql {
     g.bracket_sql(id)
 }
 
-// py: generators/postgres.py::PostgresGenerator.matchagainst_sql
 fn matchagainst(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut parts = Vec::new();
@@ -986,7 +938,6 @@ fn matchagainst(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-// py: generators/postgres.py::PostgresGenerator.alterset_sql
 fn alterset(g: &mut Generator, id: NodeId) -> Sql {
     let mut exprs = g.expressions(id, Expressions::flat("expressions"))?;
     if !exprs.is_empty() {
@@ -1004,7 +955,6 @@ fn alterset(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("SET {exprs}{access_method}{tablespace}{option}"))
 }
 
-// py: generators/postgres.py::PostgresGenerator.datatype_sql
 pub(super) fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     let dtype = g.ast.this(id).as_dtype();
     let parameters = g.flag(id, "expressions");
@@ -1030,7 +980,6 @@ pub(super) fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/postgres.py::PostgresGenerator.cast_sql
 pub(super) fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     // Postgres casts DIV() to decimal for transpilation, superfluous when roundtripping
     if let Some(this) = g.ast.child(id, "this")
@@ -1049,7 +998,6 @@ pub(super) fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> 
     g.cast_sql_base(id, safe_prefix)
 }
 
-// py: generators/postgres.py::PostgresGenerator.array_sql
 pub(super) fn array(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.normalize_func("ARRAY");
     if let Some(&Value::Node(first)) = g.ast.expressions(id).first()
@@ -1060,7 +1008,6 @@ pub(super) fn array(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{name}{}", helpers::inline_array_sql(g, id)?))
 }
 
-// py: generators/postgres.py::PostgresGenerator.struct_sql
 pub(super) fn struct_literal(g: &mut Generator, id: NodeId) -> Sql {
     let fields = g.nodes(id, "expressions");
     let kinds = [Kind::PropertyEQ, Kind::Alias];
@@ -1082,24 +1029,19 @@ pub(super) fn struct_literal(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ROW", &values)
 }
 
-// py: generators/postgres.py::PostgresGenerator.computedcolumnconstraint_sql
 fn computedcolumnconstraint(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     Ok(format!("GENERATED ALWAYS AS ({this}) STORED"))
 }
 
-// py: generators/postgres.py::PostgresGenerator.ignorenulls_sql
-// py: generators/postgres.py::PostgresGenerator.respectnulls_sql
 fn ignored_nulls(g: &mut Generator, id: NodeId, which: &str) -> Sql {
     // https://www.postgresql.org/docs/current/functions-window.html
     g.unsupported(&format!("PostgreSQL does not support {which} NULLS."))?;
     g.sql_key(id, "this")
 }
 
-/// `_REGEXP_FULL_MATCH_METACHARS`.
 const REGEXP_FULL_MATCH_METACHARS: &str = r"\|*+?{}()[].^$%_";
 
-// py: generators/postgres.py::PostgresGenerator.regexpfullmatch_sql
 fn regexpfullmatch(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["options"])?;
     let (Some(this), Some(expression)) =
@@ -1122,14 +1064,12 @@ fn regexpfullmatch(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(paren)
 }
 
-// py: generators/postgres.py::PostgresGenerator.bitwisenot_sql
 fn bitwisenot(g: &mut Generator, id: NodeId) -> Sql {
     let operand = g.sql_key(id, "this")?;
     let space = if operand.starts_with('+') { " " } else { "" };
     Ok(format!("~{space}{operand}"))
 }
 
-// py: generators/postgres.py::PostgresGenerator.regexplike_sql
 fn regexplike(g: &mut Generator, id: NodeId) -> Sql {
     let Some(flag) = g.ast.child(id, "flag") else {
         return g.binary(id, "~");
@@ -1151,7 +1091,6 @@ fn regexplike(g: &mut Generator, id: NodeId) -> Sql {
     g.binary(id, op)
 }
 
-// py: generators/postgres.py::PostgresGenerator.currenttimestamp_sql
 fn currenttimestamp(g: &mut Generator, id: NodeId) -> Sql {
     // Other dialects can use this argument for a time zone instead of a precision
     match g.ast.child(id, "this") {
@@ -1162,7 +1101,6 @@ fn currenttimestamp(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/postgres.py::PostgresGenerator.interval_sql
 fn interval(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.text(id, "unit").to_lowercase();
     if unit.starts_with("quarter")
@@ -1187,7 +1125,6 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
     g.interval_sql(id)
 }
 
-// py: generators/postgres.py::PostgresGenerator.placeholder_sql
 fn placeholder(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "jdbc") {
         return Ok("?".to_owned());
@@ -1199,7 +1136,6 @@ fn placeholder(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{}{this}s", g.flags.named_placeholder_token))
 }
 
-// py: generators/postgres.py::PostgresGenerator.arraycontains_sql
 fn arraycontains(g: &mut Generator, id: NodeId) -> Sql {
     // LIST_CONTAINS(array, value): NULL for a NULL value, else COALESCE(value = ANY(array), FALSE)
     let (Some(array), Some(value)) = (g.ast.child(id, "this"), g.ast.child(id, "expression"))

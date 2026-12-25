@@ -19,7 +19,6 @@ fn map_unit(ast: &mut Ast, unit: NodeId) -> Res {
     Ok(helpers::map_date_part(ast, unit, &snowflake))
 }
 
-// py: generators/snowflake.py::_unnest_generate_date_array
 fn unnest_generate_date_array(ast: &mut Ast, unnest: NodeId, array: NodeId) -> Res<()> {
     let (Some(start), Some(end), Some(step)) = (
         ast.child(array, "start"),
@@ -122,7 +121,6 @@ fn unnest_generate_date_array(ast: &mut Ast, unnest: NodeId, array: NodeId) -> R
     Ok(())
 }
 
-// py: generators/snowflake.py::_transform_generate_date_array
 pub(super) fn generate_date_array(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -160,7 +158,6 @@ pub(super) fn generate_date_array(ast: &mut Ast, expression: NodeId) -> Res {
     Ok(expression)
 }
 
-/// The column names an unnest of a literal array of structs produces.
 fn struct_columns(ast: &Ast, unnest: NodeId) -> Vec<String> {
     for array in nodes(ast, unnest, "expressions") {
         if !ast.is(array, Kind::Array) {
@@ -183,7 +180,6 @@ fn struct_columns(ast: &Ast, unnest: NodeId) -> Vec<String> {
     Vec::new()
 }
 
-// py: generators/snowflake.py::_qualify_unnested_columns
 pub(super) fn qualify_unnested_columns(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -269,7 +265,6 @@ pub(super) fn qualify_unnested_columns(ast: &mut Ast, expression: NodeId) -> Res
     Ok(expression)
 }
 
-/// `find_all_in_scope(expression, exp.Column, include_udtfs=True)`.
 #[recursive::recursive]
 fn columns_with_udtfs(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     let mut found = Vec::new();
@@ -292,7 +287,6 @@ fn columns_with_udtfs(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     found
 }
 
-// py: generators/snowflake.py::_eliminate_dot_variant_lookup
 pub(super) fn dot_variant_lookup(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Select) {
         return Ok(expression);
@@ -337,7 +331,6 @@ pub(super) fn dot_variant_lookup(ast: &mut Ast, expression: NodeId) -> Res {
     Ok(expression)
 }
 
-// py: generators/snowflake.py::SnowflakeGenerator.unnest_sql
 pub(super) fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     let alias = g.ast.child(id, "alias");
     let offset = g.ast.child(id, "offset");
@@ -418,7 +411,6 @@ mod tests {
         }
     }
 
-    // sqlglot raises an `IndexError` here
     #[test]
     fn unnest_without_an_input_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
         let mut ast = Ast::new();

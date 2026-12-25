@@ -1,5 +1,3 @@
-//! `generator.py` methods for nodes that mostly BigQuery reads: the ML and table functions and a
-//! few statements.
 
 use super::{Generator, Sql, SqlFn};
 use crate::ast::{Kind, NodeId, Value};
@@ -27,7 +25,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
 }
 
 impl Generator {
-    /// `sql(expression, key)`, with `TABLE ` before a table.
     fn table_argument(&mut self, id: NodeId, key: &str) -> Sql {
         let sql = self.sql_key(id, key)?;
         let child = self.ast.child(id, key);
@@ -39,14 +36,12 @@ impl Generator {
         )
     }
 
-    /// `self.func(name, first, ...expression.args[key])`.
     fn func_of(&mut self, id: NodeId, name: &str, first: Vec<Value>, keys: &[&str]) -> Sql {
         let mut args = first;
         args.extend(keys.iter().map(|key| self.ast.get(id, key).clone()));
         self.func(name, &args)
     }
 
-    // py: generator.py::Generator._ml_sql
     fn ml_sql(&mut self, id: NodeId, name: &str) -> Sql {
         let model = format!("MODEL {}", self.sql_key(id, "this")?);
         let expression = match self.ast.child(id, "expression") {
@@ -61,7 +56,6 @@ impl Generator {
         self.func(name, &[model.into(), expression, parameters])
     }
 
-    // py: generator.py::Generator.generateembedding_sql
     pub fn generateembedding_sql(&mut self, id: NodeId) -> Sql {
         let name = match self.flag(id, "is_text") {
             true => "GENERATE_TEXT_EMBEDDING",
@@ -70,7 +64,6 @@ impl Generator {
         self.ml_sql(id, name)
     }
 
-    // py: generator.py::Generator.gapfill_sql
     pub fn gapfill_sql(&mut self, id: NodeId) -> Sql {
         let this = self.table_argument(id, "this")?;
         let rest = self.ast[id].args.iter();
@@ -82,7 +75,6 @@ impl Generator {
         self.func("GAP_FILL", &args)
     }
 
-    // py: generator.py::Generator.vectorsearch_sql
     pub fn vectorsearch_sql(&mut self, id: NodeId) -> Sql {
         let this = self.table_argument(id, "this")?;
         let query_table = self.table_argument(id, "query_table")?;
@@ -108,14 +100,12 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.featuresattime_sql
     pub fn featuresattime_sql(&mut self, id: NodeId) -> Sql {
         let this = self.table_argument(id, "this")?;
         let keys = ["time", "num_rows", "ignore_feature_nulls"];
         self.func_of(id, "FEATURES_AT_TIME", vec![this.into()], &keys)
     }
 
-    // py: generator.py::Generator.aiforecast_sql
     pub fn aiforecast_sql(&mut self, id: NodeId) -> Sql {
         let this = self.table_argument(id, "this")?;
         let keys = [
@@ -132,14 +122,12 @@ impl Generator {
         self.func_of(id, "FORECAST", vec![this.into()], &keys)
     }
 
-    // py: generator.py::Generator.forin_sql
     pub fn forin_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
         let expression = self.sql_key(id, "expression")?;
         Ok(format!("FOR {this} DO {expression}"))
     }
 
-    // py: generator.py::Generator.export_sql
     pub fn export_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
         let mut connection = self.sql_key(id, "connection")?;
@@ -150,10 +138,8 @@ impl Generator {
         Ok(format!("EXPORT DATA {connection}{options} AS {this}"))
     }
 
-    // py: generator.py::Generator.timeslice_sql
     pub fn timeslice_sql(&mut self, id: NodeId) -> Sql {
         self.reach("timeslice_sql");
-        // Only the SQLGlot dialect serializes the internal origin for round-tripping.
         let origin = match self.dialect.data.name.is_empty() {
             true => self.ast.get(id, "origin").clone(),
             false => Value::None,

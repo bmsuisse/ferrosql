@@ -5,7 +5,6 @@ use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::errors::SqlglotError;
 
-/// Transforms that are fixed text.
 const CONSTANT: &[(Kind, &str)] = &[
     (Kind::ApiProperty, "API"),
     (Kind::ApplicationProperty, "APPLICATION"),
@@ -41,7 +40,6 @@ const CONSTANT: &[(Kind, &str)] = &[
     (Kind::WithoutRowidProperty, "WITHOUT ROWID"),
 ];
 
-/// Transforms that are a keyword before `this`.
 const PREFIXED: &[(Kind, &str)] = &[
     (Kind::AutoRefreshProperty, "AUTO REFRESH "),
     (Kind::BackupProperty, "BACKUP "),
@@ -63,7 +61,6 @@ const PREFIXED: &[(Kind, &str)] = &[
     (Kind::WithSchemaBindingProperty, "WITH SCHEMA "),
 ];
 
-/// Transforms that are a flat list between two texts.
 const LISTED: &[(Kind, &str, &str)] = &[
     (Kind::AllowedValuesProperty, "ALLOWED_VALUES ", ""),
     (Kind::EnviromentProperty, "ENVIRONMENT (", ")"),
@@ -71,8 +68,6 @@ const LISTED: &[(Kind, &str, &str)] = &[
     (Kind::WithProcedureOptions, "WITH ", ""),
 ];
 
-/// `Properties.PROPERTY_TO_NAME`.
-// py: expressions/properties.py::Properties.NAME_TO_PROPERTY
 const PROPERTY_TO_NAME: &[(Kind, &str)] = &[
     (Kind::AlgorithmProperty, "ALGORITHM"),
     (Kind::AutoIncrementProperty, "AUTO_INCREMENT"),
@@ -124,8 +119,6 @@ fn listed_entry(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{before}{items}{after}"))
 }
 
-/// The property entries of `Generator.TRANSFORMS`.
-// py: generator.py::Generator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     if found(CONSTANT, kind).is_some() {
         return Some(constant_entry);
@@ -196,7 +189,6 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-/// The property methods of `generator.py`.
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Properties => Generator::properties_sql,
@@ -238,13 +230,11 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-/// `text` when the flag is set.
 fn word(on: bool, text: &'static str) -> &'static str {
     if on { text } else { "" }
 }
 
 impl Generator {
-    /// `self.sql(expression, key)` with `before` it, or nothing.
     pub(super) fn clause_of(&mut self, id: NodeId, key: &str, before: &str) -> Sql {
         let sql = self.sql_key(id, key)?;
         Ok(match sql.is_empty() {
@@ -253,7 +243,6 @@ impl Generator {
         })
     }
 
-    /// `self.expressions(expression, key, flat=True, sep=" ")`.
     pub(super) fn words_of(&mut self, id: NodeId, key: &'static str) -> Sql {
         self.expressions(
             id,
@@ -264,7 +253,6 @@ impl Generator {
         )
     }
 
-    /// `PROPERTIES_LOCATION[kind]`: a property the dialect does not list is Python's `KeyError`.
     pub(super) fn location(&self, kind: Kind) -> Result<PropertiesLocation, SqlglotError> {
         let mut table = self.flags.properties_location.iter();
         match table.find(|(entry, _)| *entry == kind) {
@@ -299,7 +287,6 @@ impl Generator {
         properties
     }
 
-    // py: generator.py::Generator.properties_sql
     pub fn properties_sql(&mut self, id: NodeId) -> Sql {
         self.reach("properties_sql");
         let mut root = Vec::new();
@@ -322,7 +309,6 @@ impl Generator {
         Ok(root + &with)
     }
 
-    // py: generator.py::Generator.root_properties
     pub(crate) fn root_properties_base(&mut self, id: NodeId) -> Sql {
         self.reach("root_properties");
         self.expressions(
@@ -335,7 +321,6 @@ impl Generator {
         )
     }
 
-    // py: generator.py::Generator.properties
     pub fn properties(
         &mut self,
         id: NodeId,
@@ -362,14 +347,12 @@ impl Generator {
         Ok(format!("{prefix}{space}{items}"))
     }
 
-    // py: generator.py::Generator.with_properties
     pub fn with_properties_base(&mut self, id: NodeId) -> Sql {
         self.reach("with_properties");
         let prefix = self.seg(self.flags.with_properties_prefix, "");
         self.properties(id, &prefix, ", ", true)
     }
 
-    // py: generator.py::Generator.locate_properties
     pub fn locate_properties_base(
         &mut self,
         id: NodeId,
@@ -388,7 +371,6 @@ impl Generator {
         Ok(located)
     }
 
-    // py: generator.py::Generator.property_name
     pub fn property_name(&mut self, id: NodeId) -> Sql {
         self.reach("property_name");
         match self.ast.child(id, "this") {
@@ -397,7 +379,6 @@ impl Generator {
         }
     }
 
-    // py: generator.py::Generator.property_sql
     pub fn property_sql(&mut self, id: NodeId) -> Sql {
         self.reach("property_sql");
         let kind = self.ast[id].kind;
@@ -412,7 +393,6 @@ impl Generator {
         Ok(format!("{name}={}", self.sql_key(id, "this")?))
     }
 
-    // py: generator.py::Generator.naked_property
     pub fn naked_property(&mut self, id: NodeId) -> Sql {
         self.reach("naked_property");
         let kind = self.ast[id].kind;
@@ -425,17 +405,14 @@ impl Generator {
         Ok(format!("{} {this}", name.unwrap_or("None")))
     }
 
-    // py: generator.py::Generator.uuidproperty_sql
     pub fn uuidproperty_sql(&mut self, id: NodeId) -> Sql {
         Ok(format!("UUID {}", self.sql_key(id, "this")?))
     }
 
-    // py: generator.py::Generator.oncluster_sql
     pub fn oncluster_sql(&mut self, _id: NodeId) -> Sql {
         Ok(String::new())
     }
 
-    // py: generator.py::Generator.likeproperty_sql
     pub fn likeproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("likeproperty_sql");
         if self.flags.supports_create_table_like {
@@ -479,7 +456,6 @@ impl Generator {
         Ok(format!("AS {}", self.sql(select)?))
     }
 
-    // py: generator.py::Generator.fallbackproperty_sql
     pub fn fallbackproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("fallbackproperty_sql");
         let no = word(self.flag(id, "no"), "NO ");
@@ -487,7 +463,6 @@ impl Generator {
         Ok(format!("{no}FALLBACK{protection}"))
     }
 
-    // py: generator.py::Generator.journalproperty_sql
     pub fn journalproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("journalproperty_sql");
         let no = word(self.flag(id, "no"), "NO ");
@@ -501,7 +476,6 @@ impl Generator {
         Ok(format!("{no}{local}{dual}{before}{after}JOURNAL"))
     }
 
-    // py: generator.py::Generator.freespaceproperty_sql
     pub fn freespaceproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("freespaceproperty_sql");
         let this = self.sql_key(id, "this")?;
@@ -509,7 +483,6 @@ impl Generator {
         Ok(format!("FREESPACE={this}{percent}"))
     }
 
-    // py: generator.py::Generator.checksumproperty_sql
     pub fn checksumproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("checksumproperty_sql");
         let value = if self.flag(id, "default") {
@@ -522,7 +495,6 @@ impl Generator {
         Ok(format!("CHECKSUM={value}"))
     }
 
-    // py: generator.py::Generator.mergeblockratioproperty_sql
     pub fn mergeblockratioproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("mergeblockratioproperty_sql");
         if self.flag(id, "no") {
@@ -536,7 +508,6 @@ impl Generator {
         Ok(format!("MERGEBLOCKRATIO={this}{percent}"))
     }
 
-    // py: generator.py::Generator.datablocksizeproperty_sql
     pub fn datablocksizeproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("datablocksizeproperty_sql");
         for (key, name) in [
@@ -554,7 +525,6 @@ impl Generator {
         Ok(format!("DATABLOCKSIZE={size}{space}{units}"))
     }
 
-    // py: generator.py::Generator.blockcompressionproperty_sql
     pub fn blockcompressionproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("blockcompressionproperty_sql");
         let value = if let Some(autotemp) = self.ast.child(id, "autotemp") {
@@ -577,7 +547,6 @@ impl Generator {
         Ok(format!("BLOCKCOMPRESSION={value}"))
     }
 
-    // py: generator.py::Generator.isolatedloadingproperty_sql
     pub fn isolatedloadingproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("isolatedloadingproperty_sql");
         let no = word(self.flag(id, "no"), " NO");
@@ -586,7 +555,6 @@ impl Generator {
         Ok(format!("WITH{no}{concurrent} ISOLATED LOADING{target}"))
     }
 
-    // py: generator.py::Generator.partitionboundspec_sql
     pub fn partitionboundspec_sql(&mut self, id: NodeId) -> Sql {
         self.reach("partitionboundspec_sql");
         if matches!(self.ast.get(id, "this"), Value::List(_)) {
@@ -603,7 +571,6 @@ impl Generator {
         Ok(format!("FROM ({from}) TO ({to})"))
     }
 
-    // py: generator.py::Generator.partitionedofproperty_sql
     pub fn partitionedofproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("partitionedofproperty_sql");
         let this = self.sql_key(id, "this")?;
@@ -616,7 +583,6 @@ impl Generator {
         Ok(format!("PARTITION OF {this}{values}"))
     }
 
-    // py: generator.py::Generator.lockingproperty_sql
     pub fn lockingproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("lockingproperty_sql");
         let mut required = |key: &str| match self.ast.get(id, key).is_none() {
@@ -635,7 +601,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.withdataproperty_sql
     pub fn withdataproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("withdataproperty_sql");
         let no = word(self.flag(id, "no"), "NO ");
@@ -647,7 +612,6 @@ impl Generator {
         Ok(format!("WITH {no}DATA{statistics}"))
     }
 
-    // py: generator.py::Generator.withsystemversioningproperty_sql
     pub fn withsystemversioningproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("withsystemversioningproperty_sql");
         let this = self.clause_of(id, "this", "HISTORY_TABLE=")?;
@@ -671,7 +635,6 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.datadeletionproperty_sql
     pub fn datadeletionproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("datadeletionproperty_sql");
         let mut on = if self.flag(id, "on") { "ON" } else { "OFF" }.to_owned();
@@ -688,7 +651,6 @@ impl Generator {
         Ok(format!("DATA_DELETION={on}"))
     }
 
-    // py: generator.py::Generator.rowformatdelimitedproperty_sql
     pub fn rowformatdelimitedproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("rowformatdelimitedproperty_sql");
         let mut sql = "ROW FORMAT DELIMITED".to_owned();
@@ -705,7 +667,6 @@ impl Generator {
         Ok(sql)
     }
 
-    // py: generator.py::Generator.clusterproperty_sql
     pub fn clusterproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("clusterproperty_sql");
         if self.ast.get(id, "this").truthy() {
@@ -717,7 +678,6 @@ impl Generator {
         Ok(format!("CLUSTER BY ({items})"))
     }
 
-    // py: generator.py::Generator.dictproperty_sql
     pub fn dictproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("dictproperty_sql");
         let this = self.sql_key(id, "this")?;
@@ -736,7 +696,6 @@ impl Generator {
         Ok(format!("{this}({kind}{args})"))
     }
 
-    // py: generator.py::Generator.dictrange_sql
     pub fn dictrange_sql(&mut self, id: NodeId) -> Sql {
         self.reach("dictrange_sql");
         let this = self.sql_key(id, "this")?;
@@ -745,14 +704,12 @@ impl Generator {
         Ok(format!("{this}(MIN {min} MAX {max})"))
     }
 
-    // py: generator.py::Generator.dictsubproperty_sql
     pub fn dictsubproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("dictsubproperty_sql");
         let this = self.sql_key(id, "this")?;
         Ok(format!("{this} {}", self.sql_key(id, "value")?))
     }
 
-    // py: generator.py::Generator.refreshtriggerproperty_sql
     pub fn refreshtriggerproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("refreshtriggerproperty_sql");
         let method = self.sql_key(id, "method")?;
@@ -771,7 +728,6 @@ impl Generator {
         Ok(format!("REFRESH {method} ON {kind}{every}{starts}"))
     }
 
-    // py: generator.py::Generator.partitionbyrangepropertydynamic_sql
     pub fn partitionbyrangepropertydynamic_sql(&mut self, id: NodeId) -> Sql {
         self.reach("partitionbyrangepropertydynamic_sql");
         let start = self.sql_key(id, "start")?;
@@ -791,7 +747,6 @@ impl Generator {
         Ok(format!("START {start} END {end} EVERY {every}"))
     }
 
-    // py: generator.py::Generator.rollupindex_sql
     pub fn rollupindex_sql(&mut self, id: NodeId) -> Sql {
         self.reach("rollupindex_sql");
         let this = self.sql_key(id, "this")?;
@@ -812,14 +767,12 @@ impl Generator {
         Ok(format!("{this}({columns}){from}{properties}"))
     }
 
-    // py: generator.py::Generator.duplicatekeyproperty_sql
     pub fn duplicatekeyproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("duplicatekeyproperty_sql");
         let items = self.expressions(id, Expressions::flat("expressions"))?;
         Ok(format!("DUPLICATE KEY ({items})"))
     }
 
-    // py: generator.py::Generator.distributedbyproperty_sql
     pub fn distributedbyproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("distributedbyproperty_sql");
         let mut items = self.expressions(id, Expressions::flat("expressions"))?;
@@ -832,7 +785,6 @@ impl Generator {
         Ok(format!("DISTRIBUTED BY {kind}{items}{buckets}{order}"))
     }
 
-    // py: generator.py::Generator.clusteredbyproperty_sql
     pub fn clusteredbyproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("clusteredbyproperty_sql");
         let items = self.expressions(id, Expressions::flat("expressions"))?;
@@ -846,7 +798,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.inputoutputformat_sql
     pub fn inputoutputformat_sql(&mut self, id: NodeId) -> Sql {
         self.reach("inputoutputformat_sql");
         let input = self.clause_of(id, "input_format", "INPUTFORMAT ")?;
@@ -854,7 +805,6 @@ impl Generator {
         Ok([input, output].join(&self.sep(" ")))
     }
 
-    // py: generator.py::Generator.mergetreettlaction_sql
     pub fn mergetreettlaction_sql(&mut self, id: NodeId) -> Sql {
         self.reach("mergetreettlaction_sql");
         let this = self.sql_key(id, "this")?;
@@ -868,7 +818,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.mergetreettl_sql
     pub fn mergetreettl_sql(&mut self, id: NodeId) -> Sql {
         self.reach("mergetreettl_sql");
         let where_ = self.sql_key(id, "where")?;
@@ -893,7 +842,6 @@ impl Generator {
     }
 }
 
-/// `aggregatekeyproperty_sql`, `uniquekeyproperty_sql` and `rollupproperty_sql`.
 fn wrapped_key(g: &mut Generator, id: NodeId, prefix: &str) -> Sql {
     let columns = g.expressions(id, Expressions::flat("expressions"))?;
     Ok(format!("{prefix} ({columns})"))

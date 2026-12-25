@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/mysql.py`.
 
 use super::value;
 use super::GeneratorPort;
@@ -24,7 +23,6 @@ fn is_a(g: &Generator, classes: &[GeneratorClass]) -> bool {
     g.class.lineage().iter().any(|c| classes.contains(c))
 }
 
-// py: generators/mysql.py::MySQLGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Chr => |g, id| g.chr_sql_named(id, "CHAR"),
@@ -139,7 +137,6 @@ fn renamed_date(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     })
 }
 
-// py: generators/mysql.py::MySQLGenerator
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Cast => |g, id| g.cast_sql(id, None),
@@ -198,7 +195,6 @@ fn unsupported_fallback(g: &mut Generator, id: NodeId, message: &str) -> Sql {
     g.function_fallback_sql(id)
 }
 
-// py: generators/mysql.py::_date_trunc_sql
 fn date_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     let expr = g.sql_key(id, "this")?;
     let unit = match g.ast.child(id, "unit") {
@@ -231,14 +227,12 @@ fn date_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("STR_TO_DATE", &[concat.into(), format!("'{format}'").into()])
 }
 
-// py: generators/mysql.py::_str_to_date_sql
 fn str_to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     let format = helpers::generator_format_time(g, id)?;
     let args = [value(g, id, "this"), format.into()];
     g.func("STR_TO_DATE", &args)
 }
 
-// py: generators/mysql.py::_unix_to_time_sql
 fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut timestamp = value(g, id, "this");
     if let Some(scale) = g.ast.child(id, "scale")
@@ -259,7 +253,6 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("FROM_UNIXTIME", &[timestamp, format.into()])
 }
 
-// py: generators/mysql.py::date_add_sql
 pub(super) fn date_add_sql(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
     let expression = value(g, id, "expression");
@@ -271,7 +264,6 @@ pub(super) fn date_add_sql(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     g.func(&format!("DATE_{kind}"), &args)
 }
 
-// py: generators/mysql.py::MySQLGenerator.makeinterval_sql
 fn make_interval_sql(g: &mut Generator, id: NodeId) -> Sql {
     let args: Vec<(String, Value)> = g.ast[id]
         .args
@@ -324,7 +316,6 @@ fn make_interval_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(parts.join(separator))
 }
 
-// py: generators/mysql.py::MySQLGenerator.locate_properties
 fn locate_properties(
     g: &mut Generator,
     id: NodeId,
@@ -347,7 +338,6 @@ fn locate_properties(
     Ok(located)
 }
 
-// py: generators/mysql.py::MySQLGenerator.computedcolumnconstraint_sql
 fn computedcolumnconstraint_sql(g: &mut Generator, id: NodeId) -> Sql {
     let persisted = match g.flag(id, "persisted") {
         true => "STORED",
@@ -363,7 +353,6 @@ fn computedcolumnconstraint_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("GENERATED ALWAYS AS ({this}) {persisted}"))
 }
 
-// py: generators/mysql.py::MySQLGenerator.extract_sql
 fn extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.name(id).to_lowercase() == "epoch" {
         let args = [value(g, id, "expression")];
@@ -382,9 +371,7 @@ const UNSIGNED_TYPES: [DType; 7] = [
     DType::UDOUBLE,
 ];
 
-// py: generators/mysql.py::MySQLGenerator.datatype_sql
 pub(super) fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
-    // `VARCHAR_REQUIRES_SIZE`
     let sized = !is_a(g, &[GeneratorClass::Doris, GeneratorClass::StarRocks]);
     if sized && g.ast.is_type(id, &[DType::VARCHAR]) && g.ast.expressions(id).is_empty() {
         return Ok("TEXT".to_owned());
@@ -398,7 +385,6 @@ pub(super) fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(result)
 }
 
-// py: generators/mysql.py::MySQLGenerator.CAST_MAPPING
 fn cast_mapping(dtype: DType) -> Option<&'static str> {
     use DType::*;
     Some(match dtype {
@@ -411,13 +397,11 @@ fn cast_mapping(dtype: DType) -> Option<&'static str> {
     })
 }
 
-// py: generators/mysql.py::MySQLGenerator.cast_sql
 fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let to = g.ast.child(id, "to");
     if let Some(to) = to
         && let Some(dtype) = g.ast.this(to).as_dtype()
     {
-        // `TIMESTAMP_FUNC_TYPES`
         if matches!(dtype, DType::TIMESTAMPTZ | DType::TIMESTAMPLTZ)
             && !is_a(g, &[GeneratorClass::Doris])
         {
@@ -433,7 +417,6 @@ fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     g.cast_sql_base(id, safe_prefix)
 }
 
-// py: generators/mysql.py::MySQLGenerator._prefixed_sql
 fn prefixed(g: &mut Generator, prefix: &str, id: NodeId, key: &str) -> Sql {
     let sql = g.sql_key(id, key)?;
     Ok(match sql.is_empty() {
@@ -442,7 +425,6 @@ fn prefixed(g: &mut Generator, prefix: &str, id: NodeId, key: &str) -> Sql {
     })
 }
 
-// py: generators/mysql.py::MySQLGenerator._oldstyle_limit_sql
 fn oldstyle_limit_sql(g: &mut Generator, id: NodeId) -> Sql {
     let limit = g.sql_key(id, "limit")?;
     let offset = g.sql_key(id, "offset")?;
@@ -457,7 +439,6 @@ fn word(set: bool, word: &'static str) -> &'static str {
     if set { word } else { "" }
 }
 
-// py: generators/mysql.py::MySQLGenerator.show_sql
 pub(super) fn show_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.ast.name(id).to_owned();
     let full = word(g.flag(id, "full"), " FULL");
@@ -529,7 +510,6 @@ pub(super) fn show_sql(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
-// py: generators/mysql.py::MySQLGenerator.altercolumn_sql
 pub(super) fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     let dtype = g.sql_key(id, "dtype")?;
     if dtype.is_empty() {
@@ -543,7 +523,6 @@ pub(super) fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("MODIFY COLUMN {this} {dtype}{null}"))
 }
 
-// py: generators/mysql.py::MySQLGenerator.timestamptrunc_sql
 fn timestamptrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut unit = value(g, id, "unit");
     if let Some(node) = unit.as_node()
@@ -581,7 +560,6 @@ fn timestamptrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(date_add)
 }
 
-// py: generators/mysql.py::MySQLGenerator.partition_sql
 fn partition_sql(g: &mut Generator, id: NodeId) -> Sql {
     let listed = g.ast[id].parent.is_some_and(|parent| {
         g.ast.is_any(
@@ -595,15 +573,12 @@ fn partition_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/mysql.py::MySQLGenerator._partition_by_sql
 fn partition_by_sql(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     let partitions = g.expressions(id, Expressions::flat("partition_expressions"))?;
     let create = g.expressions(id, Expressions::flat("create_expressions"))?;
     Ok(format!("PARTITION BY {kind} ({partitions}) ({create})"))
 }
 
-// py: generators/mysql.py::MySQLGenerator.partitionlist_sql
-// py: generators/mysql.py::MySQLGenerator.partitionrange_sql
 fn partition_values_sql(g: &mut Generator, id: NodeId, relation: &str) -> Sql {
     let name = g.sql_key(id, "this")?;
     let values = g.expressions(id, Expressions::flat("expressions"))?;

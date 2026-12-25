@@ -1,5 +1,3 @@
-//! `BigQueryGenerator.TRANSFORMS` and the module functions of `sqlglot/generators/bigquery.py`
-//! behind it.
 
 use crate::ast::nodes;
 use crate::generators::func_of;
@@ -40,7 +38,6 @@ fn cast_entry(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
-// py: generators/bigquery.py::BigQueryGenerator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ArgMax => |g, id| helpers::arg_max_or_min_no_count(g, id, "MAX_BY"),
@@ -189,7 +186,6 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/bigquery.py::_trunc_sql
 fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = match g.ast.unit(id) {
         Some(unit) => Some(week_start_unit(g, unit)?),
@@ -200,7 +196,6 @@ fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name.unwrap_or_default(), &args)
 }
 
-// py: generators/bigquery.py::_derived_table_values_to_unnest
 fn derived_table_values_to_unnest(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.find_ancestor(id, &[Kind::From, Kind::Join]).is_none() {
         return g.values_sql(id);
@@ -243,7 +238,6 @@ fn derived_table_values_to_unnest(g: &mut Generator, id: NodeId) -> Sql {
     g.unnest_sql(unnest)
 }
 
-// py: generators/bigquery.py::_returnsproperty_sql
 fn returnsproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let schema = g
         .ast
@@ -260,7 +254,6 @@ fn returnsproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("RETURNS {this}"))
 }
 
-// py: generators/bigquery.py::_create_sql
 fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     let table_function = g.ast.text(id, "kind").eq_ignore_ascii_case("FUNCTION")
         && g.ast
@@ -278,9 +271,6 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.create_sql(id)
 }
 
-/// Works around https://issuetracker.google.com/issues/162294746: ordering after grouping by
-/// an expression.
-// py: generators/bigquery.py::_alias_ordered_group
 fn alias_ordered_group(ast: &mut Ast, id: NodeId) -> Res {
     if !ast.is(id, Kind::Select) || ast.child(id, "order").is_none() {
         return Ok(id);
@@ -307,7 +297,6 @@ fn alias_ordered_group(ast: &mut Ast, id: NodeId) -> Res {
     Ok(id)
 }
 
-// py: generators/bigquery.py::_is_value_window
 pub(super) fn is_value_window(ast: &Ast, window: NodeId) -> bool {
     let mut function = ast.child(window, "this");
     if let Some(node) = function
@@ -325,7 +314,6 @@ pub(super) fn nondefault_null_order(ast: &Ast, ordered: NodeId) -> bool {
         && ast.get(ordered, "nulls_first").truthy() == ast.get(ordered, "desc").truthy()
 }
 
-// py: generators/bigquery.py::_inline_value_window_order
 fn inline_value_window_order(ast: &Ast, window: NodeId, inherited: NodeId) -> bool {
     let order = ast
         .child(inherited, "order")
@@ -342,8 +330,6 @@ fn inline_value_window_order(ast: &Ast, window: NodeId, inherited: NodeId) -> bo
     })
 }
 
-/// BigQuery can't explode in a projection, so `GENERATE_SERIES` moves to the `FROM` clause.
-// py: generators/bigquery.py::_unnest_explode_generate_series
 fn unnest_explode_generate_series(ast: &mut Ast, id: NodeId) -> Res {
     if !ast.is(id, Kind::Select) {
         return Ok(id);
@@ -377,15 +363,11 @@ fn unnest_explode_generate_series(ast: &mut Ast, id: NodeId) -> Res {
     Ok(id)
 }
 
-/// `exp.select("1")`.
 fn select_one(ast: &mut Ast) -> NodeId {
     let one = ast.number("1");
     ast.create(Kind::Select, [("expressions", vec![one].into())])
 }
 
-/// BigQuery rejects some clauses and aggregates without a `FROM`, so a single row source is
-/// added. It stays unaliased, so that it does not capture correlated references.
-// py: generators/bigquery.py::_add_single_row_source
 fn add_single_row_source(ast: &mut Ast, id: NodeId) -> Res {
     if !ast.is(id, Kind::Select) || ast.child(id, "from_").is_some() {
         return Ok(id);
@@ -427,7 +409,6 @@ fn select_sql(g: &mut Generator, id: NodeId) -> Sql {
     )
 }
 
-// py: generators/bigquery.py::_array_contains_sql
 fn array_contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     let left = required(g, id, "this")?;
     let right = required(g, id, "expression")?;
@@ -453,8 +434,6 @@ fn array_contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(exists)
 }
 
-/// NUMERIC holds at most 29 integer and 9 fractional digits.
-// py: generators/bigquery.py::_widen_decimal
 fn widen_decimal(ast: &mut Ast, id: NodeId) -> Res {
     let types: Vec<NodeId> = ast.find_all(id, &[Kind::DataType], true).collect();
     for node in types {
@@ -483,8 +462,6 @@ fn widen_decimal(ast: &mut Ast, id: NodeId) -> Res {
     Ok(id)
 }
 
-/// `DAYOFWEEK` is Sunday=1..Saturday=7, ISO is Monday=1..Sunday=7.
-// py: generators/bigquery.py::_day_of_week_iso_sql
 fn day_of_week_iso_sql(g: &mut Generator, id: NodeId) -> Sql {
     let template = "(MOD(EXTRACT(DAYOFWEEK FROM :this) + 5, 7) + 1)";
     let tree = helpers::maybe_parse(&mut g.ast, template)?;
@@ -497,7 +474,6 @@ fn day_of_week_iso_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(tree)
 }
 
-// py: generators/bigquery.py::_ts_or_ds_diff_sql
 fn ts_or_ds_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     for key in ["this", "expression"] {
         let side = required(g, id, key)?;
@@ -510,7 +486,6 @@ fn ts_or_ds_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_DIFF", &args)
 }
 
-// py: generators/bigquery.py::_unix_to_time_sql
 fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = value(g, id, "this");
     let Some(scale) = g.ast.child(id, "scale") else {
@@ -537,7 +512,6 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TIMESTAMP_SECONDS", &[seconds.into()])
 }
 
-// py: generators/bigquery.py::_str_to_datetime_sql
 fn str_to_datetime_sql(g: &mut Generator, id: NodeId, dtype: &str) -> Sql {
     let this = g.sql_key(id, "this")?;
     if g.ast.get(id, "safe").truthy() {
@@ -550,7 +524,6 @@ fn str_to_datetime_sql(g: &mut Generator, id: NodeId, dtype: &str) -> Sql {
             .iter()
             .map(|&(from, to)| (from.to_owned(), to.to_owned()))
             .collect();
-        // Python formats a missing format as "None"
         let format = crate::time::format_time(&format, &mapping, None)
             .unwrap_or_else(|| "None".to_owned());
         return Ok(format!("SAFE_CAST({this} AS {dtype} FORMAT {format})"));
@@ -560,14 +533,12 @@ fn str_to_datetime_sql(g: &mut Generator, id: NodeId, dtype: &str) -> Sql {
     g.func(&format!("PARSE_{dtype}"), &args)
 }
 
-/// `self.func(name, self.format_time(expression), expression.this)`.
 fn parse_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let format = helpers::generator_format_time(g, id)?;
     let this = value(g, id, "this");
     g.func(name, &[format.into(), this])
 }
 
-// py: generators/bigquery.py::_levenshtein_sql
 fn levenshtein_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["ins_cost", "del_cost", "sub_cost"])?;
     let distance = match g.ast.child(id, "max_dist") {
@@ -582,7 +553,6 @@ fn levenshtein_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("EDIT_DISTANCE", &args)
 }
 
-// py: generators/bigquery.py::_json_extract_sql
 fn json_extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     let upper = g.function_name(id).to_uppercase();
     // These functions escape a JSON path key with double quotes
@@ -595,7 +565,6 @@ fn json_extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.rename_func_sql(&upper, id)
 }
 
-/// `hexstring_sql(expression, binary_function_repr="FROM_HEX")`.
 fn hexstring_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.get(id, "is_character").truthy() || g.ast.get(id, "is_integer").truthy() {
         return g.hexstring_sql(id);

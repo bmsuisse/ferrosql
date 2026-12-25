@@ -1,4 +1,3 @@
-//! `_array_agg_fold_sql` of `sqlglot/generators/bigquery.py`.
 
 use super::{required, value};
 use crate::ast::{Kind, NodeId, Value};
@@ -27,14 +26,12 @@ fn if_node(g: &mut Generator, this: NodeId, then: NodeId, otherwise: NodeId) -> 
     create(g, Kind::If, args)
 }
 
-/// `value.is_(exp.null())`.
 fn is_null(g: &mut Generator, node: NodeId) -> NodeId {
     let null = null(g);
     g.ast.is_(node, &Convert::Node(null))
 }
 
 /// Folds `ARRAY_DISTINCT` and `ARRAY_SORT` over an `ARRAY_AGG` into the aggregate.
-// py: generators/bigquery.py::_array_agg_fold_sql
 pub(super) fn fold_sql(g: &mut Generator, id: NodeId) -> Sql {
     let (mut distinct, mut ignore_nulls) = (false, false);
     let mut sort = None;

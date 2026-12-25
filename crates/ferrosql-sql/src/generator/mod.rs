@@ -1,16 +1,8 @@
-//! Port of `sqlglot/generator.py`: options, the `sql` dispatch and the layout helpers. The
-//! `<key>_sql` methods are split by topic into the submodules; dialect differences live in
-//! [`crate::generators`].
 
-/// The argument-less `Var` a dialect passes where Python passes `None` on.
 pub(crate) fn is_missing(ast: &Ast, id: NodeId) -> bool {
     ast.is(id, Kind::Var) && ast.get(id, "this").is_none()
 }
 
-/// Declares the methods of one topic that other methods call with extra arguments, or that are
-/// not reached through a node kind: a slot per method, the base implementation as its default,
-/// and the method that dispatches through the slot. A dialect overrides a slot in its `hooks`
-/// function, which is how a Python subclass overrides the method.
 macro_rules! hooks {
     ($field:ident; $($name:ident => $base:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
         #[derive(Clone, Copy)]
@@ -58,10 +50,8 @@ use crate::unported::Unported;
 
 /// The result of every generating method.
 pub type Sql = Result<String, SqlglotError>;
-/// A `<key>_sql` method or a `TRANSFORMS` entry.
 pub type SqlFn = fn(&mut Generator, NodeId) -> Sql;
 
-/// The overridable slots, one group per topic module.
 #[derive(Clone, Copy)]
 pub struct GeneratorHooks {
     pub expr: expr::Hooks,
@@ -75,7 +65,6 @@ impl GeneratorHooks {
     };
 }
 
-/// The keyword arguments of `Generator.__init__`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct GeneratorOptions {
@@ -84,7 +73,6 @@ pub struct GeneratorOptions {
     pub normalize: bool,
     pub pad: usize,
     pub indent: usize,
-    /// `None` takes the dialect's setting; `Some("")` is `False`.
     pub normalize_functions: Option<String>,
     pub unsupported_level: ErrorLevel,
     pub max_unsupported: i64,
@@ -111,12 +99,9 @@ impl Default for GeneratorOptions {
     }
 }
 
-/// Beyond this nesting sqlglot hits Python's recursion limit and Rust would overflow its stack.
 const MAX_DEPTH: usize = 2000;
 
-/// What the lineage of one class says about each [`Kind`] and each method name, searched once.
 struct ClassTable {
-    /// The `TRANSFORMS` entry and the class whose `<key>_sql` method applies, by `Kind`.
     kinds: Vec<(Option<Entry<GeneratorClass>>, Option<GeneratorClass>)>,
     missing: Arc<[(&'static str, GeneratorClass)]>,
 }
@@ -142,7 +127,6 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
     })
 }
 
-// py: generator.py::Generator
 pub struct Generator {
     pub dialect: Dialect,
     pub class: GeneratorClass,
@@ -150,11 +134,9 @@ pub struct Generator {
     pub options: GeneratorOptions,
     pub ast: Ast,
     pub unsupported_messages: Vec<String>,
-    /// Python's subclass or table edits.
     pub user: Option<Arc<dyn Overrides>>,
     pub(crate) hooks: GeneratorHooks,
     escaped_quote_end: String,
-    /// `_quote_json_path_key_using_brackets`.
     pub(crate) quote_json_path_keys: bool,
     pub(crate) escaped_identifier_end: String,
     next_name: usize,
@@ -165,7 +147,6 @@ pub struct Generator {
 }
 
 impl Generator {
-    // py: generator.py::Generator.__init__
     pub fn new(
         dialect: Dialect,
         options: GeneratorOptions,
@@ -189,7 +170,6 @@ impl Generator {
         let escape = dialect.tokenizer_config()?.string_escapes.first();
         let escaped_quote_end =
             format!("{}{}", escape.map_or("", String::as_str), dialect.quote_end);
-        // py: generators/bigquery.py::BigQueryGenerator.__init__
         let escaped_identifier_end = match class.lineage().contains(&GeneratorClass::BigQuery) {
             true => r"\`".to_owned(),
             false => dialect.identifier_end.repeat(2),
@@ -217,12 +197,10 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.generate
     pub fn generate(&mut self, root: NodeId) -> Sql {
         self.generate_as(root, true)
     }
 
-    /// `generate(copy=False)`: preprocessing rewrites the tree at `root` itself.
     pub fn generate_in_place(&mut self, root: NodeId) -> Sql {
         self.generate_as(root, false)
     }
@@ -287,9 +265,7 @@ impl Generator {
         Ok(sql)
     }
 
-    // py: generator.py::Generator.preprocess
     fn preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
-        // py: generator.py::Generator._move_ctes_to_top_level
         if self.ast[expression].parent.is_none()
             && self
                 .flags
@@ -313,7 +289,6 @@ impl Generator {
         }
     }
 
-    /// `self.args.get(key)` as a condition.
     pub fn flag(&self, id: NodeId, key: &str) -> bool {
         self.ast.get(id, key).truthy()
     }
@@ -324,7 +299,6 @@ impl Generator {
         items.iter().filter_map(Value::as_node).collect()
     }
 
-    /// The `TRANSFORMS` entry, else the class which defines `<key>_sql`, else the fallbacks.
     pub(crate) fn dispatch(&mut self, id: NodeId) -> Sql {
         let kind = self.ast[id].kind;
         let user = self.user.clone();
@@ -379,8 +353,6 @@ impl Generator {
         self.class_method_sql(kind, id)
     }
 
-    /// `self.<key>_sql(node)` for the `<key>` of `kind`, which the node need not be: how one
-    /// method calls another that subclasses override.
     pub(crate) fn class_method_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
         let owner = class_table(self.class).kinds[kind as usize].1?;
         Some(match (crate::generators::port(owner).method)(kind) {
@@ -392,12 +364,10 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.sql
     pub fn sql(&mut self, id: NodeId) -> Sql {
         self.sql_comment(id, true)
     }
 
-    /// `self.sql(expression, comment=comment)`.
     #[recursive::recursive]
     pub fn sql_comment(&mut self, id: NodeId, comment: bool) -> Sql {
         if self.depth >= MAX_DEPTH {
@@ -415,7 +385,6 @@ impl Generator {
         Ok(sql)
     }
 
-    /// `self.sql(value)` for any argument value.
     pub fn sql_value(&mut self, value: &Value) -> Sql {
         if !value.truthy() {
             return Ok(String::new());
@@ -429,7 +398,6 @@ impl Generator {
         }
     }
 
-    /// `f"{expression.args.get(key)}"`, but `""` for a missing one.
     pub(crate) fn str_of(&mut self, id: NodeId, key: &str) -> Sql {
         match self.ast.child(id, key) {
             Some(child) => Dialect::get_or_raise("")?.generate(
@@ -441,7 +409,6 @@ impl Generator {
         }
     }
 
-    /// `self.sql(expression, key)`.
     pub fn sql_key(&mut self, id: NodeId, key: &str) -> Sql {
         match self.ast.child(id, key) {
             Some(child) => self.sql(child),
@@ -452,7 +419,6 @@ impl Generator {
         }
     }
 
-    // py: generator.py::Generator.unsupported
     pub fn unsupported(&mut self, message: &str) -> Result<(), SqlglotError> {
         if self.options.unsupported_level == ErrorLevel::Immediate {
             return Err(SqlglotError::Unsupported(message.to_owned()));
@@ -461,7 +427,6 @@ impl Generator {
         Ok(())
     }
 
-    // py: generator.py::Generator.sep
     pub fn sep(&self, sep: &str) -> String {
         match self.options.pretty {
             true => format!("{}\n", sep.trim_matches(is_space)),
@@ -469,14 +434,12 @@ impl Generator {
         }
     }
 
-    // py: generator.py::Generator.seg
     pub fn seg(&self, sql: &str, sep: &str) -> String {
         let mut found = self.sep(sep);
         found.push_str(sql);
         found
     }
 
-    // py: generator.py::Generator.sanitize_comment
     pub fn sanitize_comment(&self, comment: &str) -> String {
         let mut result = comment.to_owned();
         if comment.chars().next().is_some_and(|c| !is_space(c)) {
@@ -488,12 +451,10 @@ impl Generator {
         result.replace("*/", "* /").replace("/*", "/ *")
     }
 
-    // py: generator.py::Generator.maybe_comment
     pub fn maybe_comment(&self, sql: String, id: NodeId) -> String {
         self.comment_with(sql, Some(id), &self.ast[id].comments, false)
     }
 
-    /// `maybe_comment(sql, expression, comments, separated)`.
     pub fn comment_with(
         &self,
         sql: String,
@@ -529,7 +490,6 @@ impl Generator {
         format!("{sql} {}", comments.join(" "))
     }
 
-    // py: generator.py::Generator.wrap
     pub fn wrap(&mut self, id: NodeId) -> Sql {
         let this_sql = if self.ast.is_any(id, &[Kind::Select, Kind::SetOperation]) {
             self.sql(id)?
@@ -548,7 +508,6 @@ impl Generator {
         format!("({}{inner}{}", self.sep(""), self.seg(")", ""))
     }
 
-    // py: generator.py::Generator.indent
     pub fn indent(
         &self,
         sql: &str,
@@ -575,7 +534,6 @@ impl Generator {
         indented
     }
 
-    // py: generator.py::Generator._replace_line_breaks
     pub fn replace_line_breaks(&self, string: &str) -> String {
         match self.options.pretty {
             true => string.replace('\n', self.flags.sentinel_line_break),
@@ -583,7 +541,6 @@ impl Generator {
         }
     }
 
-    // py: generator.py::Generator.normalize_func
     pub fn normalize_func(&self, name: &str) -> String {
         match self.options.normalize_functions.as_deref() {
             Some("upper") => name.to_uppercase(),
@@ -592,26 +549,21 @@ impl Generator {
         }
     }
 
-    // py: generator.py::Generator.too_wide
     pub fn too_wide(&self, args: &[String]) -> bool {
         let width: usize = args.iter().map(|arg| arg.chars().count()).sum();
         width > self.options.max_text_width
     }
 
-    /// `self.func(name, *args)`; `None` and booleans are skipped.
-    // py: generator.py::Generator.func
     pub fn func(&mut self, name: &str, args: &[Value]) -> Sql {
         let name = self.normalize_func(name);
         self.call(&name, args)
     }
 
-    /// `self.func(name, *args, normalize=False)`.
     pub fn call(&mut self, name: &str, args: &[Value]) -> Sql {
         let args = self.format_args(args, ", ")?;
         Ok(format!("{name}({args})"))
     }
 
-    // py: generator.py::Generator.format_args
     pub fn format_args(&mut self, args: &[Value], sep: &str) -> Sql {
         let mut sqls = Vec::with_capacity(args.len());
         for arg in args {
@@ -623,7 +575,6 @@ impl Generator {
         Ok(self.join_args(sqls, sep))
     }
 
-    /// The layout step of `format_args`.
     pub fn join_args(&self, sqls: Vec<String>, sep: &str) -> String {
         if self.options.pretty && self.too_wide(&sqls) {
             let joined = sqls.join(&format!("{}\n", sep.trim_matches(is_space)));
@@ -632,13 +583,11 @@ impl Generator {
         sqls.join(sep)
     }
 
-    /// `self.expressions(expression, key)`.
     pub fn expressions(&mut self, id: NodeId, args: Expressions) -> Sql {
         let items = self.ast.get(id, args.key).items().to_vec();
         self.join_expressions(&items, args)
     }
 
-    // py: generator.py::Generator.expressions
     pub fn join_expressions(&mut self, items: &[Value], args: Expressions) -> Sql {
         if items.is_empty() {
             return Ok(String::new());
@@ -707,15 +656,12 @@ impl Generator {
         })
     }
 
-    /// `name_sequence("_t")`.
     pub fn next_name(&mut self) -> String {
         let name = format!("_t{}", self.next_name);
         self.next_name += 1;
         name
     }
 
-    /// `rename_func(name)`: every argument, lists flattened, in the order they were set.
-    // py: dialects/dialect.py::rename_func
     pub(crate) fn rename_func_sql(&mut self, name: &str, id: NodeId) -> Sql {
         fn flatten(value: &Value, out: &mut Vec<Value>) {
             match value {
@@ -735,7 +681,6 @@ impl Generator {
     }
 }
 
-/// The keyword arguments of `Generator.expressions`.
 #[derive(Clone, Copy, Debug)]
 pub struct Expressions<'a> {
     pub key: &'static str,
@@ -783,13 +728,10 @@ impl Expressions<'_> {
     }
 }
 
-/// `str.isspace` for one character.
 pub(crate) fn is_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 
-/// `helper.csv`: the non empty parts joined.
-// py: helper.py::csv
 pub(crate) fn csv(parts: &[String], sep: &str) -> String {
     let parts: Vec<&str> = parts
         .iter()
@@ -799,7 +741,6 @@ pub(crate) fn csv(parts: &[String], sep: &str) -> String {
     parts.join(sep)
 }
 
-/// Whether the port of `class` has its own version of the method `name`.
 fn is_ported(class: GeneratorClass, name: &str) -> bool {
     let port = crate::generators::port(class);
     let answers = |(kind, owner): &(Kind, GeneratorClass)| {
@@ -810,7 +751,6 @@ fn is_ported(class: GeneratorClass, name: &str) -> bool {
     port.ported.contains(&name) || class.methods().iter().any(answers)
 }
 
-/// `" x"`, or nothing for an empty `x`.
 pub(crate) fn spaced(sql: String) -> String {
     match sql.is_empty() {
         true => sql,

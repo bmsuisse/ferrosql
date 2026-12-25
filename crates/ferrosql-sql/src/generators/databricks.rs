@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/databricks.py`.
 
 use super::GeneratorPort;
 use super::func_of;
@@ -30,7 +29,6 @@ fn date_delta(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     helpers::date_delta_sql(g, id, name, false)
 }
 
-// py: generators/databricks.py::DatabricksGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::CurrentPath => |_, _| Ok("CURRENT_PATH".to_owned()),
@@ -98,7 +96,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/databricks.py::DatabricksGenerator.unnest_sql
 fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     let alias = g.ast.child(id, "alias");
     let offset = value(g, id, "offset");
@@ -199,7 +196,6 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(table)
 }
 
-// py: generators/databricks.py::DatabricksGenerator.lateral_sql
 fn lateral_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(unnest) = g
         .ast
@@ -215,7 +211,6 @@ fn lateral_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.lateral_sql(id)
 }
 
-// py: generators/databricks.py::DatabricksGenerator.datatype_sql
 fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = g
         .ast
@@ -242,7 +237,6 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     hive::datatype_sql(g, id)
 }
 
-// py: generators/databricks.py::DatabricksGenerator.create_sql
 fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(body) = g.ast.child(id, "expression")
         && !g.ast.is(body, Kind::Return)
@@ -261,7 +255,6 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.create_sql(id)
 }
 
-// py: generators/databricks.py::DatabricksGenerator.columndef_sql
 fn columndef_sql(g: &mut Generator, id: NodeId) -> Sql {
     let identity = &[Kind::GeneratedAsIdentityColumnConstraint];
     if g.ast.find(id, identity, true).is_some()
@@ -276,7 +269,6 @@ fn columndef_sql(g: &mut Generator, id: NodeId) -> Sql {
     hive::columndef_sql(g, id)
 }
 
-// py: generators/databricks.py::DatabricksGenerator.uniform_sql
 fn uniform_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut seed = value(g, id, "seed");
     // From Snowflake UNIFORM(min, max, gen) as RANDOM(), RANDOM(seed), or constant value
@@ -287,7 +279,6 @@ fn uniform_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("UNIFORM", &args)
 }
 
-// py: generators/databricks.py::DatabricksGenerator._regr_sql
 fn regr_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.ast[id]
         .kind
@@ -309,7 +300,6 @@ fn regr_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func(name, &[this, x])
 }
 
-// py: generators/databricks.py::DatabricksGenerator.clusterproperty_sql
 fn clusterproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.sql_key(id, "this")?;
     if this.is_empty() {
@@ -319,7 +309,6 @@ fn clusterproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("CLUSTER BY {this}"))
 }
 
-// py: generators/databricks.py::DatabricksGenerator.jsonpath_sql
 fn jsonpath_sql(g: &mut Generator, id: NodeId) -> Sql {
     let path = g.jsonpath_entry(id)?;
     let scalar = g.ast[id]

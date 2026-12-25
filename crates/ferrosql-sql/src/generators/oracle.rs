@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/oracle.py`.
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -18,8 +17,6 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.extremum_coalesce_sql = extremum_coalesce;
 }
 
-// py: generators/oracle.py::OracleGenerator._extremum_coalesce_sql
-/// COALESCE rejects mixed types; NVL converts like LEAST/GREATEST, keyed on its first argument.
 fn extremum_coalesce(g: &mut Generator, args: &[Value]) -> Sql {
     let mut args = args.iter().rev();
     let mut result = args.next().cloned().unwrap_or(Value::None);
@@ -106,7 +103,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
-// py: generators/oracle.py::OracleGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
@@ -183,7 +179,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
-/// `self.func(name, e.this, self.format_time(e)[, e.args.get("nlsparam")])`.
 fn with_format(g: &mut Generator, id: NodeId, name: &str, nls: bool) -> Sql {
     let this = g.ast.get(id, "this").clone();
     let format = helpers::generator_format_time(g, id)?;
@@ -195,7 +190,6 @@ fn with_format(g: &mut Generator, id: NodeId, name: &str, nls: bool) -> Sql {
     g.func(name, &[this, format, nlsparam])
 }
 
-// py: generators/oracle.py::_trim_sql
 fn trim(g: &mut Generator, id: NodeId) -> Sql {
     let position = g.ast.text(id, "position").to_uppercase();
     if matches!(position.as_str(), "LEADING" | "TRAILING") {
@@ -204,7 +198,6 @@ fn trim(g: &mut Generator, id: NodeId) -> Sql {
     helpers::trim_sql(g, id, "")
 }
 
-// py: generators/oracle.py::OracleGenerator.variance_sql
 fn variance(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.get(id, "this").clone();
     if g.flag(id, "single_value_returns_zero") {
@@ -216,7 +209,6 @@ fn variance(g: &mut Generator, id: NodeId) -> Sql {
     g.func("VAR_SAMP", &[this])
 }
 
-// py: generators/oracle.py::OracleGenerator.version_sql
 fn version(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.text(id, "kind") != "AS OF" {
         return g.version_sql(id);
@@ -233,7 +225,6 @@ fn version(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("AS OF {name} {value_sql}"))
 }
 
-// py: generators/oracle.py::OracleGenerator.into_sql
 fn into(g: &mut Generator, id: NodeId) -> Sql {
     let keyword = match g.flag(id, "bulk_collect") {
         true => "BULK COLLECT INTO",
@@ -246,7 +237,6 @@ fn into(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{} {target}", g.seg(keyword, " ")))
 }
 
-// py: generators/oracle.py::OracleGenerator.hint_sql
 fn hint(g: &mut Generator, id: NodeId) -> Sql {
     let mut hints: Vec<Value> = Vec::new();
     for item in g.ast.expressions(id).to_vec() {
@@ -271,7 +261,6 @@ fn hint(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!(" /*+ {} */", hints.trim()))
 }
 
-// py: generators/oracle.py::OracleGenerator.tonumber_sql
 fn tonumber(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.sql_key(id, "this")?;
     let default = g.sql_key(id, "default")?;
@@ -283,7 +272,6 @@ fn tonumber(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TO_NUMBER", &[this.into(), format, nlsparam])
 }
 
-// py: generators/oracle.py::OracleGenerator.columndef_sql
 fn columndef(g: &mut Generator, id: NodeId) -> Result<String, SqlglotError> {
     let Some(constraint) = g.ast.find(id, &[Kind::InOutColumnConstraint], true) else {
         return g.columndef_sql(id);
