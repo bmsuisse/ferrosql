@@ -7,3 +7,4 @@ tests/conformance/executor_tpch.json
 .venv/
 .pytest_cache/
 *.profraw
+book/book/
