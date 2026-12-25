@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
-use crate::facts::sql_of;
+use crate::facts::{cte_of, sql_of};
 use crate::optimizer::annotate_types::TypeAnnotator;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify_columns::{self, qualify_columns};
@@ -170,6 +170,7 @@ fn types(
 ) -> Result<Vec<(String, Option<String>)>, SqlglotError> {
     let (query, _) = inner_query(ast, statement)?;
     let query = normalize_identifiers(ast, query, dialect, false);
+    expand_renamed_ctes(ast, query)?;
     let query = qualify_tables(ast, query, dialect, qualify_tables::Options::default())?;
 
     // Each table gets a one part name of its own: `MappingSchema` wants one depth for all
@@ -234,6 +235,37 @@ fn types(
         .into_iter()
         .map(|(name, ty)| (name, ty.and_then(|ty| written(ast, dialect, ty))))
         .collect())
+}
+
+/// Makes `FROM cte AS r(b, a)` a `FROM (SELECT * FROM cte) AS r(b, a)`: the annotator, like
+/// sqlglot, takes the column list of a derived table only.
+fn expand_renamed_ctes(ast: &mut Ast, query: NodeId) -> Result<(), SqlglotError> {
+    let renamed: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&node| {
+            ast.is(node, Kind::Table)
+                && !ast.alias_column_names(node).is_empty()
+                && ast.text(node, "db").is_empty()
+                && cte_of(ast, node, ast.name(node)).is_some()
+        })
+        .collect();
+    for table in renamed {
+        let (Some(name), Some(alias)) = (ast.child(table, "this"), ast.child(table, "alias"))
+        else {
+            continue;
+        };
+        let mut copy = Ast::new();
+        let root = copy.copy_from(ast, name);
+        let name = ast.copy_from(&copy, root);
+        let inner = ast.create(Kind::Table, [("this", Value::Node(name))]);
+        let star = ast.create(Kind::Star, []);
+        let select = ast.select(&[star], false).map_err(expr_error)?;
+        ast.from_(select, inner, false);
+        let subquery = ast.create(Kind::Subquery, [("this", Value::Node(select))]);
+        ast.replace(table, Value::Node(subquery));
+        ast.set(subquery, "alias", Value::Node(alias));
+    }
+    Ok(())
 }
 
 /// The SQL of a data type, unless a part of it is not known.
