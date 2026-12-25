@@ -177,7 +177,7 @@ impl Parser {
                 if let [first, _, ..] = parts[..]
                     && refs.iter().any(|name| name == self.ast.name(first))
                 {
-                let column = self.ast.table_to_column(table, true)?;
+                    let column = self.ast.table_to_column(table, true)?;
                     let unnest = self
                         .ast
                         .create(Kind::Unnest, [("expressions", vec![column].into())]);
@@ -2068,9 +2068,9 @@ impl Parser {
                         elements.len() - 1
                     }
                 };
-                if let Value::List(list) = &mut elements[at].1 {
-                    list.extend(items.into_iter().map(Value::Node));
-                }
+                let mut list = elements[at].1.items().to_vec();
+                list.extend(items.into_iter().map(Value::Node));
+                elements[at].1 = Value::List(list);
             };
 
         if self.match_(TokenType::ALL) {
@@ -2666,14 +2666,12 @@ impl Parser {
             }
         };
         let ctes = self.ast.child(query, "with_");
-        if let Some(ctes) = ctes {
+        ctes.inspect(|&ctes| {
             self.ast.pop(ctes);
-        }
+        });
         let select = self.ast.select(expressions, false)?;
         let select = self.ast.from_(select, source, false);
-        if let Some(ctes) = ctes {
-            self.ast.set(select, "with_", ctes);
-        }
+        ctes.inspect(|&ctes| self.ast.set(select, "with_", ctes));
         Ok(self
             .ast
             .with_(select, alias, query, [None; 3], true, false)?)
@@ -2827,9 +2825,10 @@ impl Parser {
         let Some(first) = self.parse_set_operation(Some(query), false, false)? else {
             return Ok(None);
         };
-        if let Some(this) = self.ast.child(first, "this") {
+        let this = self.ast.child(first, "this");
+        this.inspect(|&this| {
             self.ast.pop(this);
-        }
+        });
         let expression = self.ast.child(first, "expression");
         if let Some(expression) = expression {
             self.ast.pop(expression);
@@ -2845,37 +2844,32 @@ impl Parser {
 
         let query = self.pipe_cte_of_all(query)?;
         let ctes = self.ast.child(query, "with_");
-        if let Some(ctes) = ctes {
+        ctes.inspect(|&ctes| {
             self.ast.pop(ctes);
-        }
+        });
 
         let kind = self.ast[first].kind;
-        let rest: Vec<(String, Value)> = self.ast[first]
+        let rest: Vec<(&'static str, Value)> = self.ast[first]
             .args
             .iter()
-            .map(|(key, value)| (key.to_owned(), value.clone()))
-            .filter(|(key, _)| key != "this" && key != "expression")
+            .filter(|&(key, _)| key != "this" && key != "expression")
+            .filter_map(|(key, value)| {
+                let mut known = kind.info().arg_types.iter();
+                let &(key, _) = known.find(|(name, _)| *name == key)?;
+                Some((key, value.clone()))
+            })
             .collect();
         let count = operands.len();
         operands.insert(0, query);
         let distinct = self.ast.get(first, "distinct").truthy();
         let result = self.ast.set_operation(kind, &operands, distinct, false)?;
-        let mut node = Some(result);
-        for _ in 0..count {
-            let Some(current) = node else {
-                break;
-            };
+        let nested = std::iter::successors(Some(result), |&node| self.ast.child(node, "this"));
+        for current in nested.take(count).collect::<Vec<_>>() {
             for (key, value) in &rest {
-                let key = kind.info().arg_types.iter().find(|(name, _)| name == key);
-                if let Some(&(key, _)) = key {
-                    self.ast.set(current, key, value.clone());
-                }
+                self.ast.set(current, key, value.clone());
             }
-            node = self.ast.child(current, "this");
         }
-        if let Some(ctes) = ctes {
-            self.ast.set(result, "with_", ctes);
-        }
+        ctes.inspect(|&ctes| self.ast.set(result, "with_", ctes));
         self.pipe_cte_of_all(result).map(Some)
     }
 
@@ -2903,11 +2897,9 @@ impl Parser {
         let Some(pivots) = self.parse_pivots()? else {
             return Ok(query);
         };
-        if let Some(from) = self.ast.child(query, "from_")
-            && let Some(table) = self.ast.child(from, "this")
-        {
-            self.ast.set(table, "pivots", pivots);
-        }
+        let from = self.ast.child(query, "from_");
+        let table = from.and_then(|from| self.ast.child(from, "this"));
+        table.inspect(|&table| self.ast.set(table, "pivots", pivots));
         self.pipe_cte_of_all(query)
     }
 

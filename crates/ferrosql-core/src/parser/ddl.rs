@@ -179,10 +179,7 @@ impl Parser {
                     && self.match_text_seq(&["CONCURRENTLY"]),
             )
         };
-        let if_exists = match exists {
-            true => Value::Bool(true),
-            false => Value::Bool(self.parse_exists(false)),
-        };
+        let if_exists = Value::Bool(exists || self.parse_exists(false));
 
         let tables = if kind == "COLUMN" {
             // A dropped column named after a keyword, like `any` or `charset`, is only a name
@@ -905,8 +902,8 @@ impl Parser {
                 ),
                 ("is_table", is_table.into()),
             ],
-        )?;
-        let mut overloads = vec![first];
+        );
+        let mut overloads = vec![first?];
         self.ast.set(udf, "expressions", Value::None);
         self.ast.set(udf, "wrapped", false);
 
@@ -1675,8 +1672,7 @@ impl Parser {
             )?)
         } else if let Some(name) = self.parse_var_or_string(false)? {
             Some(name)
-        } else if let Some(number) = self.parse_number()? {
-            Some(number)
+        // no `parse_number`: `parse_var_or_string` takes any token, numbers included
         } else {
             self.parse_id_var_default()?
         };
@@ -2754,7 +2750,7 @@ impl Parser {
             for (name, words) in options {
                 if self.match_text_seq(words) {
                     let value = Value::from(self.parse_bitwise()?);
-                    self.set_named(this, name, value);
+                    self.ast.set(this, name, value);
                 }
             }
             if self.match_text_seq(&["CYCLE"]) {
@@ -2767,19 +2763,14 @@ impl Parser {
                 self.ast.set(this, "expression", expression);
             } else if !self.ast.get(this, "start").truthy() && self.peek(TokenType::NUMBER) {
                 let args = self.parse_csv(|p| p.parse_bitwise())?;
-                self.set_named(this, "start", Value::from(args.first().copied()));
-                self.set_named(this, "increment", Value::from(args.get(1).copied()));
+                self.ast
+                    .set(this, "start", Value::from(args.first().copied()));
+                self.ast
+                    .set(this, "increment", Value::from(args.get(1).copied()));
             }
             self.match_r_paren(None)?;
         }
         Ok(this)
-    }
-
-    fn set_named(&mut self, id: NodeId, name: &str, value: Value) {
-        let info = self.ast[id].kind.info();
-        if let Some((key, _)) = info.arg_types.iter().find(|(key, _)| *key == name) {
-            self.ast.set(id, key, value);
-        }
     }
 
     // py: parser.py::Parser._parse_ddl_on_conflict
@@ -3095,7 +3086,8 @@ impl Parser {
                         false,
                         |found: &Vec<NodeId>| !found.is_empty(),
                         |p| p.run_alter(&name),
-                    )?;
+                    );
+                    let parsed = parsed?;
                     if parsed.is_empty()
                         || parsed
                             .iter()
@@ -3557,7 +3549,7 @@ impl Parser {
             let properties = self.parse_wrapped(true, |p| p.parse_properties(false))?;
             ("expressions", Value::List(vec![properties.into()]))
         };
-        self.set_named(alter, name, value);
+        self.ast.set(alter, name, value);
         Ok(alter)
     }
 }

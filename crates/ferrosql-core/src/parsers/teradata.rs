@@ -531,13 +531,7 @@ fn parse_table_function(p: &mut Parser) -> Res {
     };
     if !parts.is_empty() {
         parts.push(call);
-        let mut parts = parts.into_iter();
-        if let Some(first) = parts.next() {
-            call = parts.fold(first, |this, expression| {
-                let pairs = [("this", this.into()), ("expression", expression.into())];
-                p.ast.create(Kind::Dot, pairs)
-            });
-        }
+        call = p.ast.dot_build(&parts)?;
     }
     p.expression(Kind::TableFromRows, [("this", call.into())])
         .map(Some)

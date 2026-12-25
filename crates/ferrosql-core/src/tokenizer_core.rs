@@ -474,11 +474,10 @@ impl TokenizerCore {
             }
         }
 
-        if !self.tokens.is_empty() && !self._comments.is_empty() {
-            let comments = self._comments.clone();
-            if let Some(last) = self.tokens.last_mut() {
-                last.comments.extend(comments);
-            }
+        if !self._comments.is_empty()
+            && let Some(last) = self.tokens.last_mut()
+        {
+            last.comments.extend(self._comments.clone());
         }
         Ok(())
     }
@@ -562,12 +561,9 @@ impl TokenizerCore {
 
         if !self._comments.is_empty()
             && token_type == TokenType::SEMICOLON
-            && !self.tokens.is_empty()
+            && let Some(last) = self.tokens.last_mut()
         {
-            let comments = std::mem::take(&mut self._comments);
-            if let Some(last) = self.tokens.last_mut() {
-                last.comments.extend(comments);
-            }
+            last.comments.extend(std::mem::take(&mut self._comments));
         }
 
         let mut token_type = token_type;

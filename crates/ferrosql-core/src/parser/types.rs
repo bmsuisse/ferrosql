@@ -22,9 +22,9 @@ impl Parser {
         mut expressions: Vec<NodeId>,
     ) -> Res<Vec<NodeId>> {
         self.reach("_parse_vector_expressions");
-        if let Some(first) = expressions.first().copied() {
-            let name = self.ast.name(first).to_owned();
-            expressions[0] = self.data_type_from_str(&name, false)?;
+        for first in expressions.iter_mut().take(1) {
+            let name = self.ast.name(*first).to_owned();
+            *first = self.data_type_from_str(&name, false)?;
         }
         Ok(expressions)
     }

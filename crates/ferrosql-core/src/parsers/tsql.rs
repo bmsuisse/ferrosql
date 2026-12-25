@@ -317,9 +317,7 @@ fn parse_wrapped_select(p: &mut Parser, table: bool) -> Res {
     if p.match_(TokenType::MERGE) {
         let comments = p.prev_comments.clone();
         let merge = p.parse_merge()?;
-        if let Some(merge) = merge {
-            p.ast.add_comments(merge, &comments, true);
-        }
+        merge.inspect(|&merge| p.ast.add_comments(merge, &comments, true));
         return Ok(merge);
     }
     p.parse_wrapped_select_base(table)
@@ -654,15 +652,14 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
         .and_then(|table| p.ast.child(table, "this"))
         .is_some_and(|this| p.ast.get(this, "temporary").truthy());
     if temporary {
-        if p.ast.child(node, "properties").is_none() {
+        let properties = p.ast.child(node, "properties").unwrap_or_else(|| {
             let empty = [("expressions", Value::List(Vec::new()))];
             let properties = p.ast.create(Kind::Properties, empty);
             p.ast.set(node, "properties", properties);
-        }
-        if let Some(properties) = p.ast.child(node, "properties") {
-            let temporary = p.ast.create(Kind::TemporaryProperty, []);
-            p.ast.append(properties, "expressions", temporary);
-        }
+            properties
+        });
+        let temporary = p.ast.create(Kind::TemporaryProperty, []);
+        p.ast.append(properties, "expressions", temporary);
     }
     Ok(create)
 }
@@ -699,9 +696,7 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
 fn parse_update(p: &mut Parser) -> Res {
     let expression = p.parse_update_base()?;
     let options = parse_options(p)?;
-    if let Some(expression) = expression {
-        p.ast.set(expression, "options", options);
-    }
+    expression.inspect(|&expression| p.ast.set(expression, "options", options));
     Ok(expression)
 }
 

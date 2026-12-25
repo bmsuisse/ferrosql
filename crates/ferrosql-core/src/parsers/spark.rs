@@ -135,9 +135,7 @@ fn parse_query_parameter(p: &mut Parser) -> Res {
 // py: parsers/spark.py::SparkParser._parse_substring
 fn parse_substring(p: &mut Parser) -> Res {
     let result = p.parse_substring_base()?;
-    if let Some(node) = result {
-        p.ast.set(node, "zero_start", true);
-    }
+    result.inspect(|&node| p.ast.set(node, "zero_start", true));
     Ok(result)
 }
 
