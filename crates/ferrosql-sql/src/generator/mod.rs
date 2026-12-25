@@ -130,6 +130,8 @@ pub struct Generator {
     next_name: usize,
     depth: usize,
     unported: Unported<GeneratorClass>,
+    /// Where an [`Overrides`](crate::overrides::Overrides) keeps what it derived from the tree.
+    pub shown: Option<Box<dyn std::any::Any + Send>>,
 }
 
 impl Generator {
@@ -174,6 +176,7 @@ impl Generator {
             class,
             options,
             ast,
+            shown: None,
             unsupported_messages: Vec::new(),
             escaped_quote_end,
             quote_json_path_keys: true,
