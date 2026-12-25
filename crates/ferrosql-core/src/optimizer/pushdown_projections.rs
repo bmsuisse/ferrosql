@@ -31,14 +31,15 @@ impl Bits {
         bits
     }
 
+    /// The set as 64 bit words, lowest first.
+    pub fn words(&self) -> &[u64] {
+        &self.0
+    }
+
     pub fn contains(&self, bit: usize) -> bool {
         self.0
             .get(bit / 64)
             .is_some_and(|word| word & (1 << (bit % 64)) != 0)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.iter().all(|word| *word == 0)
     }
 
     /// Whether `other` added a bit.
@@ -125,14 +126,12 @@ impl Graph {
 
     /// The node whose dependencies include the references of `node`.
     fn owner(&self, ast: &Ast, mut node: NodeId) -> Res<usize> {
-        loop {
-            if let Some(&owner) = self.owners.get(&node) {
-                return Ok(owner);
-            }
-            node = ast[node]
-                .parent
-                .ok_or_else(|| SqlglotError::Value("AssertionError".to_owned()))?;
+        while !self.owners.contains_key(&node)
+            && let Some(parent) = ast[node].parent
+        {
+            node = parent;
         }
+        Ok(self.owners.get(&node).copied().unwrap_or_default())
     }
 
     fn source_scope(&self, scopes: &Scopes, source: ScopeId) -> ScopeId {
@@ -191,13 +190,9 @@ pub fn projection_reachability(
         return Err(optimize_error("projection_reachability requires a query"));
     }
     let (mut scopes, order) = traverse_scope(ast, expression)?;
+    // only a whole query can lack a query, so it has no scope
     if order.is_empty() {
-        if whole_query {
-            return Ok(ProjectionReachability::default());
-        }
-        return Err(optimize_error(
-            "projection_reachability requires a query scope",
-        ));
+        return Ok(ProjectionReachability::default());
     }
     let star = "projection_reachability requires star-free selections";
 
@@ -250,9 +245,8 @@ pub fn projection_reachability(
 
         // The containing expression requires the subquery's scope node and all its outputs.
         for child in scopes[scope].subquery_scopes.clone() {
-            let anchor = ast[scopes[child].expression]
-                .parent
-                .ok_or_else(|| SqlglotError::Value("AssertionError".to_owned()))?;
+            let query = scopes[child].expression;
+            let anchor = ast[query].parent.unwrap_or(query);
             let owner = graph.owner(ast, anchor)?;
             let needed = graph.whole(child);
             graph.depend(owner, &needed);
@@ -294,7 +288,7 @@ pub fn projection_reachability(
 
         if ast.is(query, Kind::Select) {
             let ordinals = group_by_ordinal_refs(ast, query)?;
-            let aggregated = connect_select(ast, &mut graph, scope, &ordinals)?;
+            let aggregated = connect_select(ast, &mut graph, scope, query, &ordinals)?;
             is_agg.insert(scope, aggregated);
             group_by_ordinals.insert(scope, ordinals);
         }
@@ -385,9 +379,9 @@ fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -
     graph.owners.insert(query, scope_node);
 
     let names = if ast.is(query, Kind::SetOperation) {
-        let [left, right] = scopes[scope].set_operation_scopes[..] else {
-            return Err(optimize_error("set operation without two operands"));
-        };
+        let operands = &scopes[scope].set_operation_scopes;
+        let left = operands.first().copied().unwrap_or(scope);
+        let right = operands.last().copied().unwrap_or(scope);
         let mut names = graph.output_names[&left].clone();
         if ast.get(query, "by_name").truthy() {
             names.extend(graph.output_names[&right].clone());
@@ -395,13 +389,11 @@ fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -
             names.retain(|name| seen.insert(name.clone()));
         }
         names
-    } else if ast.is(query, Kind::Selectable) {
+    } else {
         selects(ast, query)?
             .into_iter()
             .map(|s| ast.alias_or_name(s).to_owned())
             .collect()
-    } else {
-        Vec::new()
     };
     let outputs: Vec<usize> = names.iter().map(|_| graph.node()).collect();
     for &output in &outputs {
@@ -426,9 +418,9 @@ fn connect_set_operation(
     scope: ScopeId,
 ) -> Res<bool> {
     let query = scopes[scope].expression;
-    let [left, right] = scopes[scope].set_operation_scopes[..] else {
-        return Err(optimize_error("set operation without two operands"));
-    };
+    let operands = &scopes[scope].set_operation_scopes;
+    let left = operands.first().copied().unwrap_or(scope);
+    let right = operands.last().copied().unwrap_or(scope);
     let branches = [graph.scope_nodes[&left], graph.scope_nodes[&right]];
     graph.depend(graph.scope_nodes[&scope], &branches);
     let by_name = ast.get(query, "by_name").truthy();
@@ -465,14 +457,9 @@ fn connect_select(
     ast: &mut Ast,
     graph: &mut Graph,
     scope: ScopeId,
+    query: NodeId,
     ordinals: &[(NodeId, NodeId)],
 ) -> Res<bool> {
-    let query = *graph
-        .by_expression
-        .iter()
-        .find(|(_, at)| **at == scope)
-        .map(|(query, _)| query)
-        .ok_or_else(|| optimize_error("scope without a query"))?;
     let windows = nodes(ast, query, "windows");
     let implicit = has_implicit_grouping(ast, query);
     let scope_node = graph.scope_nodes[&scope];
@@ -521,10 +508,7 @@ fn connect_sources(
         graph.depend(scope_node, &[graph.scope_nodes[&source]]);
         let outputs = graph.output_nodes[&source].clone();
         let query = scopes[source].expression;
-        let first = match ast.is(query, Kind::Selectable) {
-            true => selects(ast, query)?.first().copied(),
-            false => None,
-        };
+        let first = selects(ast, query)?.first().copied();
         let all = scopes
             .collected(ast, scope)
             .semi_anti_join_tables
