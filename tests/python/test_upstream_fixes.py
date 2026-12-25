@@ -43,3 +43,10 @@ def test_9706_inner_order_survives_outer_windows():
         assert 'ORDER BY "t"."v" DESC) SELECT' in out, out
     out = optimized(f"SELECT s.p, SUM(s.v) OVER (ORDER BY s.p) AS w{inner}", schema)
     assert out.endswith('ORDER BY "t"."v" DESC'), out
+
+
+def test_9704_from_first_join_is_kept():
+    schema = {"o": {"id": "INT", "c": "INT"}, "c": {"id": "INT", "name": "TEXT"}}
+    for column in ("o.id", "c.name"):
+        out = optimized(f"FROM o JOIN c ON o.c = c.id SELECT {column}", schema)
+        assert out == optimized(f"SELECT {column} FROM o JOIN c ON o.c = c.id", schema)

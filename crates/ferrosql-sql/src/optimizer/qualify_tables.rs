@@ -96,6 +96,28 @@ impl<F: FnMut() -> String> Aliases<'_, F> {
     }
 }
 
+/// DuckDB's `FROM a JOIN b SELECT` parses with the joins on the table, where the later rules,
+/// which expect them on the SELECT, lose them.
+fn hoist_from_first_joins(ast: &mut Ast, expression: NodeId) {
+    let selects: Vec<NodeId> = ast
+        .walk(expression, true)
+        .filter(|&node| ast.is(node, Kind::Select))
+        .collect();
+    for select in selects {
+        let table = ast
+            .child(select, "from_")
+            .and_then(|from| ast.child(from, "this"))
+            .filter(|&table| ast.is(table, Kind::Table) && ast.get(table, "joins").truthy());
+        let Some(table) = table else {
+            continue;
+        };
+        let mut joins = ast.get(table, "joins").items().to_vec();
+        joins.extend_from_slice(ast.get(select, "joins").items());
+        ast.set(table, "joins", Value::None);
+        ast.set(select, "joins", joins);
+    }
+}
+
 /// `exp.parse_identifier(name, dialect)`, in `ast`.
 // py: expressions/builders.py::parse_identifier
 fn parse_identifier(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<NodeId> {
@@ -195,6 +217,8 @@ pub fn qualify_tables(
             }
         }
     }
+
+    hoist_from_first_joins(ast, expression);
 
     // Expanding join constructs exposes new sources, so the scopes are rebuilt until done
     let (mut scopes, mut order) = traverse_scope(ast, expression)?;
