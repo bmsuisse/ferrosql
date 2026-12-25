@@ -105,7 +105,9 @@ impl Generator {
             join_mark = "";
             self.unsupported("Outer join syntax using the (+) operator is not supported.")?;
         }
-        Ok(format!("{}{join_mark}", self.column_parts(id)?))
+        let mut sql = self.column_parts(id)?;
+        sql.push_str(join_mark);
+        Ok(sql)
     }
 
     // py: generator.py::Generator.identifier_sql
@@ -122,14 +124,16 @@ impl Generator {
         for (char, escaped) in self.identifier_escapes() {
             text = text.replace(char, escaped);
         }
-        text = text.replace(end, &self.escaped_identifier_end);
+        if text.contains(end) {
+            text = text.replace(end, &self.escaped_identifier_end);
+        }
         if quoted
             || self.dialect.can_quote(&self.ast, id, self.options.identify)
             || self.flags.reserved_keywords.contains(&lower.as_str())
             || (!self.dialect.identifiers_can_start_with_digit
                 && text.chars().next().is_some_and(char::is_numeric))
         {
-            text = format!("{start}{}{end}", self.replace_line_breaks(&text));
+            text = [start, &self.replace_line_breaks(&text), end].concat();
         }
         Ok(text)
     }
@@ -141,7 +145,7 @@ impl Generator {
             return Ok(text.to_owned());
         }
         let (start, end) = (self.dialect.quote_start, self.dialect.quote_end);
-        Ok(format!("{start}{}{end}", self.escape_str(text, true)))
+        Ok([start, &self.escape_str(text, true), end].concat())
     }
 
     // py: generator.py::Generator.escape_str
@@ -695,7 +699,7 @@ impl Generator {
             let comments = self.ast[node].comments.clone();
             let commented = self.comment_with(op.clone(), None, &comments, false);
             stack.push(Step::Node(self.ast.child(node, "expression")));
-            stack.push(Step::Sql(format!(" {commented} ")));
+            stack.push(Step::Sql([" ", &commented, " "].concat()));
             stack.push(Step::Node(self.ast.child(node, "this")));
         }
         Ok(sqls)
@@ -771,7 +775,9 @@ impl Generator {
     // py: generator.py::Generator.alias_sql
     pub fn alias_sql(&mut self, id: NodeId) -> Sql {
         let alias = prefixed(" AS ", self.sql_key(id, "alias")?);
-        Ok(format!("{}{alias}", self.sql_key(id, "this")?))
+        let mut sql = self.sql_key(id, "this")?;
+        sql.push_str(&alias);
+        Ok(sql)
     }
 
     // py: generator.py::Generator.aliases_sql
