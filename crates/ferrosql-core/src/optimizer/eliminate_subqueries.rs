@@ -45,9 +45,9 @@ impl ExistingCtes {
 pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     // It's possible to have subqueries at the root, e.g. (SELECT * FROM x) LIMIT 1
     if ast.is(expression, Kind::Subquery) {
-        let this = ast.child(expression, "this");
-        this.map(|this| eliminate_subqueries(ast, this))
-            .transpose()?;
+        if let Some(this) = ast.child(expression, "this") {
+            eliminate_subqueries(ast, this)?;
+        }
         return Ok(expression);
     }
     let Some((mut scopes, root)) = build_scope(ast, expression)? else {

@@ -1225,6 +1225,21 @@ fn _ref_count<'py>(
 }
 
 #[pyfunction]
+fn _is_null_extended(expression: &Object<'_>, at: usize, source_name: &str) -> PyResult<bool> {
+    let py = expression.py();
+    let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
+        let (mut scopes, order) = traverse_scope(tree.ast, id)?;
+        let all = with_unlisted(&scopes, &order);
+        let scope = all.get(at);
+        Ok::<_, SqlglotError>(
+            scope.is_some_and(|&scope| scopes.is_null_extended(tree.ast, scope, source_name)),
+        )
+    });
+    emit_logs(py)?;
+    found.map_err(|error| to_py(py, &error))
+}
+
+#[pyfunction]
 fn _scope_members<'py>(expression: &Object<'py>, at: usize) -> PyResult<Bound<'py, PyDict>> {
     let py = expression.py();
     let found = handle(node(expression)?)?.with(&[], |tree, id, _| members(tree, id, at));
@@ -1660,6 +1675,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         _traverse_scope,
         _scope_members,
         _ref_count,
+        _is_null_extended,
         _projection_reachability,
         _prune_projections
     );
