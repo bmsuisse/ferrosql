@@ -13,8 +13,10 @@ doc = false
 
 [dependencies]
 recursive = "0.1.1"
-ferrosql-core = { path = "../ferrosql-core" }
+ferrosql-core = { path = "../ferrosql-core", features = ["tokio"] }
 pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
+pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [build-dependencies]
 pyo3-build-config = "0.30.1"

@@ -3,6 +3,7 @@
 pub mod anonymize;
 pub mod ast;
 pub mod athena;
+pub mod batch;
 pub mod dialect_tokenizers;
 pub mod dialects;
 pub mod diff;
@@ -24,6 +25,8 @@ pub mod serde;
 pub mod time;
 pub mod tokenizer_core;
 pub mod tokens;
+#[cfg(feature = "tokio")]
+pub mod tokio;
 pub mod transforms;
 pub mod trie;
 mod unported;

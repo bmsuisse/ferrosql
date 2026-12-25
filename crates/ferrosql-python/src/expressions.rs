@@ -766,7 +766,13 @@ impl Node {
                 let root = handle(slf)?.with(&[], |tree, id, _| ast.copy_from(tree.ast, id));
                 dialect.generate(&mut ast, root, options)
             }
-            false => handle(slf)?.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options)),
+            false => {
+                let handle = handle(slf)?;
+                // The tree is locked and unlocked without the GIL: nothing waits for both
+                slf.py().detach(|| {
+                    handle.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options))
+                })
+            }
         };
         emit_logs(slf.py())?;
         sql.map_err(|error| to_py(slf.py(), &error))

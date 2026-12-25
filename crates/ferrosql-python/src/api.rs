@@ -160,9 +160,18 @@ fn install_loggers(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Runs `fun` with the GIL released, unless the dialect may call back into Python.
+pub fn unlocked<T: Send>(py: Python<'_>, dialect: &Dialect, fun: impl FnOnce() -> T + Send) -> T {
+    match dialect.user {
+        None => py.detach(fun),
+        Some(_) => fun(),
+    }
+}
+
 type Parsed = (Ast, Vec<Option<NodeId>>);
 
 fn parsed(
+    py: Python<'_>,
     sql: &str,
     dialect: &Dialect,
     into: Option<&Bound<'_, PyAny>>,
@@ -170,18 +179,24 @@ fn parsed(
 ) -> PyResult<Parsed> {
     let options = parser_options(kwargs)?;
     let result = match into.filter(|into| !into.is_none()) {
-        None => dialect.parse(sql, options),
+        None => unlocked(py, dialect, || dialect.parse(sql, options)),
         Some(into) => match into.cast::<PyList>().is_ok() || into.cast::<PyTuple>().is_ok() {
             true => {
                 let classes = into.try_iter()?;
                 let kinds: PyResult<Vec<_>> = classes.map(|class| kind_of(&class?)).collect();
                 let tuple = into.cast::<PyTuple>().is_ok();
-                dialect.parse_into_any(&kinds?, tuple, sql, options)
+                let kinds = kinds?;
+                unlocked(py, dialect, || {
+                    dialect.parse_into_any(&kinds, tuple, sql, options)
+                })
             }
-            false => dialect.parse_into(kind_of(into)?, sql, options),
+            false => {
+                let kind = kind_of(into)?;
+                unlocked(py, dialect, || dialect.parse_into(kind, sql, options))
+            }
         },
     };
-    Python::attach(emit_logs)?;
+    emit_logs(py)?;
     let mut parsed = result.map_err(|error| to_py_attached(&error))?;
     if let Some(schema) = kwargs.and_then(|kwargs| kwargs.get_item("schema").transpose()) {
         // one class: `parse_into` wraps the schema's errors too
@@ -264,7 +279,7 @@ fn _parse<'py>(
     into: Option<&Bound<'py, PyAny>>,
     opts: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
-    let (ast, roots) = parsed(sql, &resolve(dialect)?, into, opts)?;
+    let (ast, roots) = parsed(py, sql, &resolve(dialect)?, into, opts)?;
     wrap_roots(py, ast, &roots)
 }
 
@@ -304,8 +319,35 @@ pub fn parse_one<'py>(
     opts: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let dialect = resolve(either(read, dialect)?)?;
-    let (ast, roots) = single(sql, parsed(sql, &dialect, into, opts)?)?;
+    let (ast, roots) = single(sql, parsed(py, sql, &dialect, into, opts)?)?;
     Ok(wrap_roots(py, ast, &roots)?.pop().flatten())
+}
+
+/// The dialects and parser options of a `transpile` call. The write dialect comes unresolved:
+/// sqlglot looks at it after parsing.
+pub fn transpile_settings<'a, 'py>(
+    read: Option<&'a Bound<'py, PyAny>>,
+    write: Option<&'a Bound<'py, PyAny>>,
+    identity: bool,
+    error_level: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(
+    Dialect,
+    impl FnOnce() -> PyResult<Dialect> + use<'a, 'py>,
+    ParserOptions,
+)> {
+    let write = match identity {
+        // `write is None`, not truthiness: `""` names the base dialect
+        true => write.filter(|found| !found.is_none()).or(read),
+        false => write,
+    };
+    let parser = ParserOptions {
+        error_level: match error_level {
+            Some(found) => level(found)?,
+            None => ParserOptions::default().error_level,
+        },
+        ..ParserOptions::default()
+    };
+    Ok((resolve(read)?, move || resolve(write), parser))
 }
 
 // py: __init__.py::transpile
@@ -320,20 +362,8 @@ fn transpile(
     error_level: Option<&Bound<'_, PyAny>>,
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
-    let write = match identity {
-        // `write is None`, not truthiness: `""` names the base dialect
-        true => write.filter(|found| !found.is_none()).or(read),
-        false => write,
-    };
-    let parser = ParserOptions {
-        error_level: match error_level {
-            Some(found) => level(found)?,
-            None => ParserOptions::default().error_level,
-        },
-        ..ParserOptions::default()
-    };
-    let read = resolve(read)?;
-    let found = read.parse(sql, parser);
+    let (read, write, parser) = transpile_settings(read, write, identity, error_level)?;
+    let found = unlocked(py, &read, || read.parse(sql, parser));
     emit_logs(py)?;
     let mut parsed = found.map_err(|error| to_py(py, &error))?;
     // `schema` is for the parser, the other options for the generator
@@ -345,15 +375,15 @@ fn transpile(
         infer(sql, &read, &schema, &mut parsed, parser.max_nodes, None)?;
     }
     let (mut ast, statements) = parsed;
-    let write = resolve(write)?;
+    let write = write()?;
     let options = generator_options(py, opts.as_ref())?;
-    let sqls: Result<_, _> = statements
-        .into_iter()
-        .map(|statement| match statement {
+    let sqls: Result<_, _> = unlocked(py, &write, || {
+        let written = statements.into_iter().map(|statement| match statement {
             Some(root) => write.generate(&mut ast, root, options.clone()),
             None => Ok(String::new()),
-        })
-        .collect();
+        });
+        written.collect()
+    });
     emit_logs(py)?;
     sqls.map_err(|error| to_py(py, &error))
 }

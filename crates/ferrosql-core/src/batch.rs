@@ -1,0 +1,313 @@
+//! Parallel batches and opt-in result caches. sqlglot has neither.
+//!
+//! A [`Transpiler`] or [`Optimizer`] fixes dialects, options and schema when it is built, so the
+//! SQL text alone keys its cache: for other settings or another schema, build another one. Both
+//! refuse dialects and schemas with overrides, whose answers may change between calls.
+
+use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+
+use crate::ast::{Ast, NodeId};
+use crate::dialects::Dialect;
+use crate::errors::SqlglotError;
+use crate::generator::GeneratorOptions;
+use crate::log::{self, Source};
+use crate::optimizer::schema::MappingSchema;
+use crate::optimizer::{Options, optimize};
+use crate::parser::ParserOptions;
+
+/// What one call returned and logged.
+#[derive(Debug)]
+pub struct Outcome<T> {
+    result: Result<T, SqlglotError>,
+    logs: Vec<(Source, String)>,
+}
+
+impl<T> Outcome<T> {
+    /// Runs `fun`, keeping apart what it logs.
+    pub fn of(fun: impl FnOnce() -> Result<T, SqlglotError>) -> Self {
+        let earlier = log::take();
+        let result = fun();
+        let logs = log::take();
+        replay(&earlier);
+        Self { result, logs }
+    }
+
+    /// Logs on this thread what the call logged, and returns what it returned.
+    pub fn replay(&self) -> &Result<T, SqlglotError> {
+        replay(&self.logs);
+        &self.result
+    }
+
+    /// As [`Outcome::replay`], giving the result away.
+    pub fn into_result(self) -> Result<T, SqlglotError> {
+        replay(&self.logs);
+        self.result
+    }
+}
+
+fn replay(logs: &[(Source, String)]) {
+    for (source, message) in logs {
+        log::log(*source, message.as_str());
+    }
+}
+
+/// `fun` of every item on up to `threads` threads (0: one per CPU), in the order of the items.
+///
+/// ```
+/// let doubled = ferrosql_core::batch::parallel(&[1, 2, 3], 0, |n| n * 2);
+/// assert_eq!(doubled, [2, 4, 6]);
+/// ```
+pub fn parallel<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    fun: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let threads = match threads {
+        0 => thread::available_parallelism().map_or(1, NonZeroUsize::get),
+        given => given,
+    };
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, fun(item)));
+        }
+    };
+    let mut done = thread::scope(|scope| {
+        // As deep a stack as a main thread has; a thread the system refuses is done without
+        let spawned: Vec<_> = (1..threads.min(items.len()))
+            .map_while(|_| {
+                let builder = thread::Builder::new().stack_size(8 << 20);
+                builder.spawn_scoped(scope, work).ok()
+            })
+            .collect();
+        let mut done = work();
+        for worker in spawned {
+            match worker.join() {
+                Ok(found) => done.extend(found),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// The least recently used of at most `capacity` entries goes first.
+struct Cache<V> {
+    capacity: usize,
+    entries: Mutex<Entries<V>>,
+}
+
+struct Entries<V> {
+    by_key: HashMap<Arc<str>, (u64, Arc<V>)>,
+    by_use: BTreeMap<u64, Arc<str>>,
+    uses: u64,
+}
+
+impl<V> Cache<V> {
+    fn new(capacity: usize) -> Self {
+        let entries = Mutex::new(Entries {
+            by_key: HashMap::new(),
+            by_use: BTreeMap::new(),
+            uses: 0,
+        });
+        Self { capacity, entries }
+    }
+
+    fn entries(&self) -> MutexGuard<'_, Entries<V>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The entry of `key`, made by `fun` outside the lock if there is none.
+    fn get(&self, key: &str, fun: impl FnOnce() -> V) -> Arc<V> {
+        if self.capacity == 0 {
+            return Arc::new(fun());
+        }
+        {
+            let mut guard = self.entries();
+            let entries = &mut *guard;
+            if let Some((used, value)) = entries.by_key.get_mut(key) {
+                if let Some(key) = entries.by_use.remove(used) {
+                    entries.uses += 1;
+                    *used = entries.uses;
+                    entries.by_use.insert(entries.uses, key);
+                }
+                return Arc::clone(value);
+            }
+        }
+        let value = Arc::new(fun());
+        let mut entries = self.entries();
+        if !entries.by_key.contains_key(key) {
+            if entries.by_key.len() >= self.capacity
+                && let Some((_, oldest)) = entries.by_use.pop_first()
+            {
+                entries.by_key.remove(&oldest);
+            }
+            entries.uses += 1;
+            let (used, key): (u64, Arc<str>) = (entries.uses, key.into());
+            entries.by_use.insert(used, Arc::clone(&key));
+            entries.by_key.insert(key, (used, Arc::clone(&value)));
+        }
+        value
+    }
+}
+
+fn refuse_overrides(dialect: &Dialect) -> Result<(), SqlglotError> {
+    match dialect.user {
+        Some(_) => Err(SqlglotError::Value(
+            "a dialect with overrides cannot be batched or cached".to_owned(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// [`transpile`](crate::transpile) with settled dialects and options.
+///
+/// ```
+/// use ferrosql_core::batch::Transpiler;
+/// use ferrosql_core::dialects::Dialect;
+///
+/// let (read, write) = (Dialect::get_or_raise("tsql")?, Dialect::get_or_raise("postgres")?);
+/// let cached = Transpiler::new(read, write, Default::default(), Default::default(), 100)?;
+/// let found = cached.transpile("SELECT TOP 1 a FROM t");
+/// assert_eq!(found.replay().as_deref(), Ok(&["SELECT a FROM t LIMIT 1".to_owned()][..]));
+/// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
+/// ```
+pub struct Transpiler {
+    read: Dialect,
+    write: Dialect,
+    parser: ParserOptions,
+    generator: GeneratorOptions,
+    cache: Cache<Outcome<Vec<String>>>,
+}
+
+impl Transpiler {
+    /// A `capacity` of 0 caches nothing.
+    pub fn new(
+        read: Dialect,
+        write: Dialect,
+        parser: ParserOptions,
+        generator: GeneratorOptions,
+        capacity: usize,
+    ) -> Result<Self, SqlglotError> {
+        refuse_overrides(&read)?;
+        refuse_overrides(&write)?;
+        Ok(Self {
+            read,
+            write,
+            parser,
+            generator,
+            cache: Cache::new(capacity),
+        })
+    }
+
+    pub fn transpile(&self, sql: &str) -> Arc<Outcome<Vec<String>>> {
+        self.cache.get(sql, || {
+            Outcome::of(|| {
+                let (mut ast, statements) = self.read.parse(sql, self.parser)?;
+                let written = statements.into_iter().map(|statement| match statement {
+                    Some(root) => self.write.generate(&mut ast, root, self.generator.clone()),
+                    None => Ok(String::new()),
+                });
+                written.collect()
+            })
+        })
+    }
+
+    pub fn transpile_many<S: AsRef<str> + Sync>(
+        &self,
+        sqls: &[S],
+        threads: usize,
+    ) -> Vec<Arc<Outcome<Vec<String>>>> {
+        parallel(sqls, threads, |sql| self.transpile(sql.as_ref()))
+    }
+}
+
+/// `optimize(parse_one(sql))` against one schema, with sqlglot's default rules.
+pub struct Optimizer {
+    dialect: Dialect,
+    /// Cloned for every query, so that none sees what another left behind.
+    schema: Mutex<MappingSchema>,
+    cache: Cache<Outcome<String>>,
+}
+
+impl Optimizer {
+    /// A `capacity` of 0 caches nothing.
+    pub fn new(
+        dialect: Dialect,
+        schema: MappingSchema,
+        capacity: usize,
+    ) -> Result<Self, SqlglotError> {
+        refuse_overrides(&dialect)?;
+        refuse_overrides(&schema.dialect)?;
+        if schema.host.is_some() {
+            return Err(SqlglotError::Value(
+                "a schema with callbacks cannot be batched or cached".to_owned(),
+            ));
+        }
+        Ok(Self {
+            dialect,
+            schema: Mutex::new(schema),
+            cache: Cache::new(capacity),
+        })
+    }
+
+    /// The optimized tree, which is not cached.
+    pub fn tree(&self, sql: &str) -> Result<(Ast, NodeId), SqlglotError> {
+        let (mut ast, root) = self.dialect.parse_one(sql, ParserOptions::default())?;
+        let schema = self.schema.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut schema = schema.clone();
+        let root = optimize(
+            &mut ast,
+            root,
+            &self.dialect,
+            &mut schema,
+            Options::default(),
+        )?;
+        Ok((ast, root))
+    }
+
+    /// The optimized query, written in the dialect it was read in.
+    pub fn optimize(&self, sql: &str) -> Arc<Outcome<String>> {
+        self.cache.get(sql, || {
+            Outcome::of(|| {
+                let (mut ast, root) = self.tree(sql)?;
+                self.dialect
+                    .generate(&mut ast, root, GeneratorOptions::default())
+            })
+        })
+    }
+
+    pub fn optimize_many<S: AsRef<str> + Sync>(
+        &self,
+        sqls: &[S],
+        threads: usize,
+    ) -> Vec<Arc<Outcome<String>>> {
+        parallel(sqls, threads, |sql| self.optimize(sql.as_ref()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_least_recently_used_entry_goes_first() {
+        let cache = Cache::new(2);
+        let mut made = Vec::new();
+        for key in ["a", "b", "a", "c", "a", "b"] {
+            cache.get(key, || made.push(key));
+        }
+        assert_eq!(made, ["a", "b", "c", "b"]);
+    }
+}

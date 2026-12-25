@@ -7,3 +7,11 @@ description = "sqlglot internals ported to Rust: expression tree, tokenizer, err
 
 [dependencies]
 recursive = "0.1.1"
+tokio = { version = "1", features = ["rt", "sync"], optional = true }
+
+[features]
+# `tokio::Pool`: the CPU work on tokio's blocking threads. Without it there is no runtime.
+tokio = ["dep:tokio"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "sync"] }
