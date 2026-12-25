@@ -1,7 +1,9 @@
 //! Port of `sqlglot/generators/databricks.py`.
 
 use super::GeneratorPort;
-use super::hive::{self, func_of, value};
+use super::func_of;
+use super::value;
+use super::hive::{self};
 use crate::generator::INTEGER_TYPES;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;

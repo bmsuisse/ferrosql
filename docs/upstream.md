@@ -8,7 +8,7 @@ release at or below it. Everything else is checked against it.
 | Command | Does |
 |---|---|
 | `new` | Lists releases newer than the pin. |
-| `plan` | Writes one agent brief per release step to `target/upstream/briefs/`. `--from`/`--to` take any tag or commit. |
+| `plan` | Writes one agent brief (`TAG.md`) and one issue body (`TAG.issue.md`) per release step to `target/upstream/briefs/`. `--from`/`--to` take any tag or commit. |
 | `checkout REF` | Prints the path of a sqlglot checkout at `REF`. |
 | `generate REF` | Rewrites every committed generated file from `REF`. |
 | `record [REF] [OUT]` | Records the conformance cases, by default at the pin. |
@@ -99,8 +99,44 @@ The cargo hooks take minutes on a cold build. The pre-push ratchet needs `tests/
 
 ## Scheduled watch
 
-`.github/workflows/upstream.yml` checks weekly and opens one issue per newest release. It runs only
-once it is on the default branch of a repository with Actions and issues enabled.
+`.github/workflows/upstream.yml` runs daily. For every release past the pin it keeps one issue,
+"sqlglot vX.Y.Z is newer than the pin", listing the changed upstream files and our files for them
+(from the `py:` comments), definitions without a counterpart, affected generators, new and changed
+tests and commits. It runs `plan` without `--run-generators`, so no upstream code runs, and the
+full briefs are the `upstream-briefs` artifact of the run (kept as long as the repository keeps
+artifacts).
+
+A later run adds a comment only if the issue does not yet report that release commit (an issue
+without a report, or a moved tag). Closing an issue does not reopen it. Upstream text sits in a
+code block between randomly named `upstream-data-*` tags, so it cannot mention anyone or link
+issues. A long report is cut to GitHub's size limit.
+
+It runs only once it is on the default branch of a repository with Actions and issues enabled.
+
+### sqlglot main
+
+The same daily run also tests sqlglot's latest `main` against ferrosql
+(`tools/run_sqlglot_tests.py --strict` on a fresh clone). It blocks nothing and never runs on push
+or pull request. Failures go to the job summary and, once per set of failing tests, to the newest
+open watcher issue (or a new "sqlglot main fails against ferrosql" issue). Flaky tests change the
+set and are reported again.
+
+This job runs untrusted upstream code, so it is split: `main-tests` has `contents: read`, no
+secrets, no cache, and runs the code in a container that sees only read-only copies of the two
+trees (it has network access, to fetch dependencies). `report-main` has `issues: write`, runs no
+upstream code and treats the log as untrusted text: size-capped, inside a code block. The log
+itself, artifact `sqlglot-main`, is whatever upstream code printed.
+
+### Handing an issue to Copilot
+
+The workflow never assigns an agent. To do it by hand:
+
+1. Read the issue body and **every comment**: on a public repository anyone can comment, and the
+   agent reads what is there. Upstream text is untrusted (see above).
+2. Port the oldest release first.
+3. In the issue's sidebar, choose Assignees, then Copilot. This needs the Copilot coding agent to
+   be enabled for the repository.
+4. Review its pull request like any outside contribution, before approving its workflow runs.
 
 ## Limits
 

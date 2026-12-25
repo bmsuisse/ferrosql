@@ -1,7 +1,8 @@
 //! Port of `sqlglot/generators/spark.py`.
 
 use super::GeneratorPort;
-use super::hive::{func_of, value};
+use super::func_of;
+use super::value;
 use super::spark2::{self, temporary_storage_provider, version_at_least};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers;

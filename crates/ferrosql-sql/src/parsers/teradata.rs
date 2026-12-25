@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/teradata.py`. `SET QUERY_BAND` needs the base `SET` statement.
 
+use crate::ast::nodes;
 use std::cmp::Ordering;
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
@@ -365,7 +366,7 @@ fn parse_insert(p: &mut Parser) -> Res {
     else {
         return Ok(expression);
     };
-    let values = helpers::nodes(&p.ast, target, "expressions");
+    let values = nodes(&p.ast, target, "expressions");
     let constant = |&v: &NodeId| {
         p.ast.is_any(v, &[Kind::Literal, Kind::Null]) || p.ast[v].kind.is_subclass(Kind::Func)
     };

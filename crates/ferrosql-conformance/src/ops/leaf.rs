@@ -1,5 +1,5 @@
 //! Ops: generate, parse, validate, validate_transpile, assert_duckdb_sql, anonymize and
-//! anonymize_render. Each mirrors the method of the same name in `tools/oracle/replay.py`.
+//! anonymize_render.
 
 use ferrosql_core::anonymize;
 use ferrosql_core::ast::{Ast, NodeId, Value as Arg};

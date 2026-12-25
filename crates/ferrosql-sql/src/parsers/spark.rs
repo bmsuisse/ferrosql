@@ -1,6 +1,8 @@
 //! Port of `sqlglot/parsers/spark.py`.
 
-use super::hive::{arg, day_add, of_date, with_ignore_nulls};
+use super::parse_substring;
+use super::arg;
+use super::hive::{day_add, of_date, with_ignore_nulls};
 use super::spark2::{build_as_cast, build_element_at};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -130,15 +132,6 @@ fn parse_query_parameter(p: &mut Parser) -> Res {
         [("this", this.into()), ("widget", true.into())],
     )
     .map(Some)
-}
-
-// py: parsers/spark.py::SparkParser._parse_substring
-fn parse_substring(p: &mut Parser) -> Res {
-    let result = p.parse_substring_base()?;
-    if let Some(node) = result {
-        p.ast.set(node, "zero_start", true);
-    }
-    Ok(result)
 }
 
 // py: parsers/spark.py::SparkParser._parse_field_def

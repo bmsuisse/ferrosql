@@ -1,5 +1,6 @@
 //! The `<key>_sql` methods of `DuckDBGenerator`.
 
+use crate::ast::nodes;
 use super::transform::{
     REAL_TYPES,
     call, cast_to_bit, cast_to_varchar, gen_with_cast_to_blob, is_binary,
@@ -465,7 +466,7 @@ fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
         return g.in_sql(id);
     };
     let value = required(&mut g.ast, id, "this")?;
-    let items = helpers::nodes(&g.ast, unnest, "expressions");
+    let items = nodes(&g.ast, unnest, "expressions");
     let Some(&array) = items.first() else {
         return Err(crate::errors::SqlglotError::Value(
             "list index out of range".into(),
@@ -587,7 +588,7 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
     let value = required(&mut g.ast, agg, "this")?;
     let (holder, key, item) = match g.ast.is(value, Kind::Distinct) {
         true => {
-            let items = helpers::nodes(&g.ast, value, "expressions");
+            let items = nodes(&g.ast, value, "expressions");
             (value, "expressions", items.first().copied())
         }
         false => (agg, "this", Some(value)),
@@ -673,7 +674,7 @@ fn binary_concat(g: &mut Generator, id: NodeId, sql: String) -> Sql {
         && ["this", "expression"]
             .into_iter()
             .filter_map(|key| g.ast.child(id, key))
-            .chain(helpers::nodes(&g.ast, id, "expressions"))
+            .chain(nodes(&g.ast, id, "expressions"))
             .any(|arg| g.ast.is(arg, Kind::DPipe) || !is_binary(&g.ast, arg));
     match mixed {
         true => gen_with_cast_to_blob(g, id, sql),

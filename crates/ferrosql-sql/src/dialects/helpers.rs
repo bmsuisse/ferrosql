@@ -8,6 +8,7 @@
 //! `binary_from_function` is [`Ast::from_arg_list`]; neither needs a function of its own beyond
 //! [`rename_func`] for calls from another method.
 
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
@@ -162,12 +163,6 @@ fn lookup(table: &[(&str, &'static str)], key: &str) -> Option<&'static str> {
 
 // ---- small shared pieces ----
 
-/// The nodes of a list argument.
-pub(crate) fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
-}
-
 /// `maybe_parse(sql)` with the base dialect.
 pub fn maybe_parse(ast: &mut Ast, sql: &str) -> Res {
     let base = Dialect::get_or_raise("")?;
@@ -194,11 +189,11 @@ pub(crate) fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
     Ok(ast.cast(expression, &Value::DType(to), &[], true)?)
 }
 
-fn node(ast: &mut Ast, kind: Kind, this: NodeId) -> NodeId {
+pub(crate) fn node(ast: &mut Ast, kind: Kind, this: NodeId) -> NodeId {
     ast.create(kind, [("this", this.into())])
 }
 
-fn pair(ast: &mut Ast, kind: Kind, this: NodeId, expression: NodeId) -> NodeId {
+pub(crate) fn pair(ast: &mut Ast, kind: Kind, this: NodeId, expression: NodeId) -> NodeId {
     let args = [("this", this.into()), ("expression", expression.into())];
     ast.create(kind, args)
 }

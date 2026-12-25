@@ -1,5 +1,7 @@
 //! Port of `sqlglot/parsers/postgres.py`.
 
+use crate::ast::nodes;
+use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -157,10 +159,6 @@ fn json_arrow(p: &mut Parser, kind: Kind, this: Option<NodeId>, path: Option<Nod
         _ => p.ast.create(kind, [("this", this.into())]),
     };
     p.validate_expression(node, None).map(Some)
-}
-
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 fn sha_digest(p: &mut Parser, args: Vec<NodeId>, length: &str) -> Res<NodeId> {
@@ -460,7 +458,7 @@ fn parse_function_parameter(p: &mut Parser) -> Res {
     if let (Some(mode), Some(column_def)) = (mode, column_def) {
         let constraint = create_mode_constraint(p, mode)?;
         let mut constraints = vec![constraint];
-        constraints.extend(helpers::nodes(&p.ast, column_def, "constraints"));
+        constraints.extend(nodes(&p.ast, column_def, "constraints"));
         p.ast.set(column_def, "constraints", constraints);
     }
     Ok(column_def)

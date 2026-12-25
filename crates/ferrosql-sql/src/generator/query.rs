@@ -1,5 +1,6 @@
 //! The query methods of `sqlglot/generator.py`: clauses, joins, set operations and modifiers.
 
+use super::spaced;
 use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -50,14 +51,6 @@ const QUERY_MODIFIERS: [&str; 22] = [
     "options",
     "for_",
 ];
-
-/// `" x"`, or nothing for an empty `x`.
-fn spaced(sql: String) -> String {
-    match sql.is_empty() {
-        true => sql,
-        false => format!(" {sql}"),
-    }
-}
 
 impl Generator {
     // py: generator.py::Generator.prepend_ctes

@@ -1,8 +1,10 @@
 //! `BigQueryGenerator.TRANSFORMS` and the module functions of `sqlglot/generators/bigquery.py`
 //! behind it.
 
+use crate::ast::nodes;
+use crate::generators::func_of;
 use super::{cast_zoneless_operand, required, value, week_start_unit};
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
@@ -18,12 +20,6 @@ fn extract_part(g: &mut Generator, id: NodeId, part: &str) -> Sql {
         .ast
         .create(Kind::Extract, [("this", part.into()), ("expression", this)]);
     g.sql(extract)
-}
-
-/// `self.func(name, *[expression.args.get(key) for key in keys])`.
-fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
-    let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
-    g.func(name, &args)
 }
 
 fn comparison(g: &mut Generator, id: NodeId, op: &str) -> Sql {
@@ -75,7 +71,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::DayOfYear => |g, id| extract_part(g, id, "DAYOFYEAR"),
         Kind::Filter => helpers::no_filter_sql,
         Kind::FromTimeZone => |g, id| {
-            let timestamp = call(g, id, "TIMESTAMP", &["this", "zone"])?;
+            let timestamp = func_of(g, id, "TIMESTAMP", &["this", "zone"])?;
             g.func("DATETIME", &[timestamp.into(), "'UTC'".into()])
         },
         Kind::GenerateSeries => {
@@ -107,14 +103,14 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
                 true => "TO_JSON",
                 false => "TO_JSON_STRING",
             };
-            call(g, id, name, &["this", "options"])
+            func_of(g, id, name, &["this", "options"])
         },
         Kind::Levenshtein => levenshtein_sql,
         Kind::LT => |g, id| comparison(g, id, "<"),
         Kind::LTE => |g, id| comparison(g, id, "<="),
         Kind::Max => helpers::max_or_greatest,
         Kind::MD5 => |g, id| {
-            let digest = call(g, id, "MD5", &["this"])?;
+            let digest = func_of(g, id, "MD5", &["this"])?;
             g.func("TO_HEX", &[digest.into()])
         },
         Kind::Min => helpers::min_or_least,
@@ -125,7 +121,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
                 true => "NORMALIZE_AND_CASEFOLD",
                 false => "NORMALIZE",
             };
-            call(g, id, name, &["this", "form"])
+            func_of(g, id, name, &["this", "form"])
         },
         Kind::NullSafeEQ => |g, id| comparison(g, id, "IS NOT DISTINCT FROM"),
         Kind::NullSafeNEQ => |g, id| comparison(g, id, "IS DISTINCT FROM"),
@@ -135,10 +131,10 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Quarter => |g, id| extract_part(g, id, "QUARTER"),
         Kind::RegexpExtract => |g, id| {
             let keys = ["this", "expression", "position", "occurrence"];
-            call(g, id, "REGEXP_EXTRACT", &keys)
+            func_of(g, id, "REGEXP_EXTRACT", &keys)
         },
         Kind::RegexpExtractAll => {
-            |g, id| call(g, id, "REGEXP_EXTRACT_ALL", &["this", "expression"])
+            |g, id| func_of(g, id, "REGEXP_EXTRACT_ALL", &["this", "expression"])
         }
         Kind::RegexpReplace => helpers::regexp_replace_sql,
         Kind::ReturnsProperty => returnsproperty_sql,
@@ -211,11 +207,11 @@ fn derived_table_values_to_unnest(g: &mut Generator, id: NodeId) -> Sql {
     }
 
     let alias = g.ast.child(id, "alias");
-    let columns = alias.map_or_else(Vec::new, |alias| helpers::nodes(&g.ast, alias, "columns"));
+    let columns = alias.map_or_else(Vec::new, |alias| nodes(&g.ast, alias, "columns"));
     let tuples: Vec<NodeId> = g.ast.find_all(id, &[Kind::Tuple], true).collect();
     let mut structs = Vec::with_capacity(tuples.len());
     for tuple in tuples {
-        let fields = helpers::nodes(&g.ast, tuple, "expressions");
+        let fields = nodes(&g.ast, tuple, "expressions");
         let mut pairs = Vec::with_capacity(fields.len());
         for (i, field) in fields.into_iter().enumerate() {
             let name = match columns.get(i) {
@@ -292,12 +288,12 @@ fn alias_ordered_group(ast: &mut Ast, id: NodeId) -> Res {
     let Some(group) = ast.child(id, "group") else {
         return Ok(id);
     };
-    let aliases: Vec<(NodeId, NodeId)> = helpers::nodes(ast, id, "expressions")
+    let aliases: Vec<(NodeId, NodeId)> = nodes(ast, id, "expressions")
         .into_iter()
         .filter(|&select| ast.is(select, Kind::Alias))
         .filter_map(|select| Some((ast.child(select, "this")?, ast.child(select, "alias")?)))
         .collect();
-    for grouped in helpers::nodes(ast, group, "expressions") {
+    for grouped in nodes(ast, group, "expressions") {
         if ast.is_int(grouped) {
             continue;
         }
@@ -340,7 +336,7 @@ fn inline_value_window_order(ast: &Ast, window: NodeId, inherited: NodeId) -> bo
     order.is_some_and(|order| {
         is_value_window(ast, window)
             && spec.is_none_or(|spec| ast.text(spec, "kind").to_uppercase() == "RANGE")
-            && helpers::nodes(ast, order, "expressions")
+            && nodes(ast, order, "expressions")
                 .iter()
                 .any(|&key| nondefault_null_order(ast, key))
     })
@@ -352,7 +348,7 @@ fn unnest_explode_generate_series(ast: &mut Ast, id: NodeId) -> Res {
     if !ast.is(id, Kind::Select) {
         return Ok(id);
     }
-    for projection in helpers::nodes(ast, id, "expressions") {
+    for projection in nodes(ast, id, "expressions") {
         let series = ast.unalias(projection);
         if !ast.is(series, Kind::ExplodingGenerateSeries) {
             continue;
@@ -398,7 +394,7 @@ fn add_single_row_source(ast: &mut Ast, id: NodeId) -> Res {
         "where", "group", "having", "qualify", "order", "distinct", "windows",
     ];
     let needed = clauses.iter().any(|key| ast.get(id, key).truthy())
-        || helpers::nodes(ast, id, "expressions").iter().any(|&p| {
+        || nodes(ast, id, "expressions").iter().any(|&p| {
             transforms::find_in_scope(ast, p, Kind::AggFunc).is_some()
                 || transforms::find_in_scope(ast, p, Kind::Window).is_some()
         });
@@ -465,7 +461,7 @@ fn widen_decimal(ast: &mut Ast, id: NodeId) -> Res {
         if !ast.is_type(node, &[DType::DECIMAL]) {
             continue;
         }
-        let params: Vec<NodeId> = helpers::nodes(ast, node, "expressions")
+        let params: Vec<NodeId> = nodes(ast, node, "expressions")
             .into_iter()
             .filter_map(|param| ast.child(param, "this"))
             .collect();

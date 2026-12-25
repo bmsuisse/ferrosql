@@ -1,5 +1,6 @@
 //! `DuckDBGenerator` methods built from expression templates and builders.
 
+use crate::ast::nodes;
 use super::build::*;
 use super::templates::*;
 use super::transform::is_binary;
@@ -185,13 +186,13 @@ fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
     let mut col = g.ast.to_identifier(Name::Str("col"), None, false)?;
     if let Some(parent) = parent {
         if g.ast.is(parent, Kind::Aliases) {
-            if let [first, second] = helpers::nodes(&g.ast, parent, "expressions")[..] {
+            if let [first, second] = nodes(&g.ast, parent, "expressions")[..] {
                 (pos, col) = (first, second);
             }
         } else if g.ast.is(parent, Kind::Table)
             && let Some(alias) = g.ast.child(parent, "alias")
         {
-            if let [first, second] = helpers::nodes(&g.ast, alias, "columns")[..] {
+            if let [first, second] = nodes(&g.ast, alias, "columns")[..] {
                 (pos, col) = (first, second);
             }
             g.ast.pop(alias);
@@ -250,7 +251,7 @@ fn map_insert(g: &mut Generator, id: NodeId) -> Sql {
     let mut value = g.ast.child(id, "value");
     if let Some(node) = value
         && let Some(map_type) = g.ast.type_of(map)
-        && let Some(&value_type) = helpers::nodes(&g.ast, map_type, "expressions").get(1)
+        && let Some(&value_type) = nodes(&g.ast, map_type, "expressions").get(1)
     {
         value = Some(g.ast.cast(node, &value_type.into(), &[], true)?);
     }
@@ -381,7 +382,7 @@ fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.arrayszip_sql
 fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
-    let args = helpers::nodes(&g.ast, id, "expressions");
+    let args = nodes(&g.ast, id, "expressions");
     if args.is_empty() {
         let keys = g.ast.array(Kind::Array, &[], false);
         let values = g.ast.array(Kind::Array, &[], false);
@@ -555,7 +556,7 @@ fn table_from_rows(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.minhash_sql
 fn minhash(g: &mut Generator, id: NodeId) -> Sql {
     let k = required(&mut g.ast, id, "this")?;
-    let exprs = helpers::nodes(&g.ast, id, "expressions");
+    let exprs = nodes(&g.ast, id, "expressions");
     match exprs[..] {
         [expression] if !g.ast.is(expression, Kind::Star) => {
             let holes = [("expr", expression), ("k", k)];

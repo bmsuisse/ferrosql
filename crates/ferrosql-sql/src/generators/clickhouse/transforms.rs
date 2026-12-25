@@ -1,5 +1,6 @@
 //! `ClickHouseGenerator.TRANSFORMS` and the module functions behind it.
 
+use crate::generators::value;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, StrPosition};
 use crate::errors::SqlglotError;
@@ -64,11 +65,11 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Pivot => helpers::no_pivot_sql,
         Kind::Quantile => quantile_sql,
         Kind::RegexpLike => |g, id| {
-            let args = ["this", "expression"].map(|key| arg(g, id, key));
+            let args = ["this", "expression"].map(|key| value(g, id, key));
             g.func("match", &args)
         },
         Kind::Xor => |g, id| {
-            let args = ["this", "expression"].map(|key| arg(g, id, key));
+            let args = ["this", "expression"].map(|key| value(g, id, key));
             g.func("xor", &args)
         },
         Kind::StrPosition => |g, id| {
@@ -96,24 +97,20 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::SchemaCommentProperty => Generator::naked_property,
         Kind::ParseDatetime => |g, id| {
             let format = helpers::generator_format_time(g, id)?;
-            let args = [arg(g, id, "this"), format.into(), arg(g, id, "zone")];
+            let args = [value(g, id, "this"), format.into(), value(g, id, "zone")];
             g.func("parseDateTime", &args)
         },
         _ => return None,
     })
 }
 
-fn arg(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
 fn swapped(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let args = ["expression", "this"].map(|key| arg(g, id, key));
+    let args = ["expression", "this"].map(|key| value(g, id, key));
     g.func(name, &args)
 }
 
 fn split_by(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let args = ["expression", "this", "limit"].map(|key| arg(g, id, key));
+    let args = ["expression", "this", "limit"].map(|key| value(g, id, key));
     g.func(name, &args)
 }
 
@@ -131,7 +128,7 @@ fn lower_hex(g: &mut Generator, value: Value) -> Sql {
 }
 
 fn hex_digest(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let this = arg(g, id, "this");
+    let this = value(g, id, "this");
     let digest = g.func(name, &[this])?;
     lower_hex(g, digest.into())
 }
@@ -141,7 +138,7 @@ fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         g.unsupported("ClickHouse's arraySort does not support a comparator.")?;
     }
-    let this = arg(g, id, "this");
+    let this = value(g, id, "this");
     let Some((asc, nulls_first)) = helpers::array_sort_order(&g.ast, id) else {
         g.unsupported("arraySort only takes literal orders")?;
         return g.func("arraySort", &[this]);
@@ -211,19 +208,19 @@ fn datetime_delta_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
         return g.rename_func_sql(name, id);
     }
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
-    let [expression, this, zone] = ["expression", "this", "zone"].map(|key| arg(g, id, key));
+    let [expression, this, zone] = ["expression", "this", "zone"].map(|key| value(g, id, key));
     g.func(name, &[unit.into(), expression, this, zone])
 }
 
 fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = arg(g, id, "this");
+    let mut this = value(g, id, "this");
     if let Some(node) = this.as_node()
         && g.ast.is(node, Kind::TsOrDsToTimestamp)
     {
-        this = arg(g, node, "this");
+        this = value(g, node, "this");
     }
     let format = helpers::generator_format_time(g, id)?;
-    let zone = arg(g, id, "zone");
+    let zone = value(g, id, "zone");
     g.func("formatDateTime", &[this, format.into(), zone])
 }
 

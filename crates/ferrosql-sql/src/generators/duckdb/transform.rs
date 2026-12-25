@@ -1,5 +1,6 @@
 //! The functions behind `DuckDBGenerator.TRANSFORMS`.
 
+use crate::ast::nodes;
 use super::*;
 use super::{arrays, build, scalar, temporal};
 use crate::ast::Ast;
@@ -326,7 +327,7 @@ pub(super) const REAL_TYPES: &[DType] = &[
 
 // py: generators/duckdb.py::_arrow_json_extract_sql
 pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
-    let paths = helpers::nodes(&g.ast, id, "expressions");
+    let paths = nodes(&g.ast, id, "expressions");
     if g.ast.is(id, Kind::JSONExtract) && !paths.is_empty() {
         // Exasol builds the node with `expressions` alone
         let mut all: Vec<NodeId> = g.ast.child(id, "expression").into_iter().collect();
@@ -356,7 +357,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
         .ast
         .find_ancestor(id, &[Kind::Cast, Kind::Select])
         .filter(|&node| !g.ast.is(node, Kind::Select));
-    let items = helpers::nodes(&g.ast, id, "expressions");
+    let items = nodes(&g.ast, id, "expressions");
     if items.is_empty()
         && let Some(cast) = ancestor
         && let Some(to) = g.ast.child(cast, "to")
@@ -645,7 +646,7 @@ fn unqualify_pivot_columns(ast: &mut Ast, id: NodeId) -> Res {
     for &(key, _) in ast[id].kind.info().arg_types {
         if key != "this" && key != "with_" {
             clauses.extend(ast.child(id, key));
-            clauses.extend(helpers::nodes(ast, id, key));
+            clauses.extend(nodes(ast, id, key));
         }
     }
     for clause in clauses {
@@ -724,7 +725,7 @@ fn more(kind: Kind) -> Option<SqlFn> {
         Kind::ArrayRemoveAt => arrays::array_remove_at,
         Kind::ArrayOverlaps => arrays::array_overlaps,
         Kind::ArrayConstructCompact => |g, id| {
-            let items = helpers::nodes(&g.ast, id, "expressions");
+            let items = nodes(&g.ast, id, "expressions");
             let array = g
                 .ast
                 .create(Kind::Array, [("expressions", items.into())]);

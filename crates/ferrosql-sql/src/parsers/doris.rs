@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/doris.py`.
 
+use super::arg;
 use super::mysql::{self, Partitioned};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -73,11 +74,6 @@ pub(super) fn parse_composite_key_property(p: &mut Parser, kind: Kind) -> Res {
     let expressions = p.parse_wrapped_id_vars(false)?;
     p.expression(kind, [("expressions", expressions.into())])
         .map(Some)
-}
-
-/// `seq_get(args, index)`.
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 // py: parsers/doris.py::_build_date_trunc
