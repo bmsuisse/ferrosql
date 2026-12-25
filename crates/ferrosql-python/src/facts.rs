@@ -3,7 +3,7 @@
 use ferrosql_core::ast::{Ast, NodeId};
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
-use ferrosql_core::facts::{TableRef, query_facts};
+use ferrosql_core::facts::{TableRef, function_matches, query_facts_with};
 use ferrosql_core::redact::redact_node;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -37,17 +37,43 @@ fn render(ast: &Ast, node: NodeId, dialect: &Dialect, redact: bool) -> Option<St
 
 /// What each statement of `sql` reads and writes, as dicts. Tables are `(catalog, db, name)`.
 /// Where `complete` is false, a table may be missing: `incomplete` says why. The literals in the
-/// SQL of the predicates are `?` unless `redact=False`.
+/// SQL of the predicates are `?` unless `redact=False`. `known_functions` read no tables: a list
+/// of names, `udf_*` for a prefix, or a `(name) -> bool`.
 #[pyfunction]
-#[pyo3(name = "query_facts", signature = (sql, dialect=None, *, redact=true))]
+#[pyo3(name = "query_facts", signature = (sql, dialect=None, *, redact=true, known_functions=None))]
 fn facts_of_query<'py>(
     py: Python<'py>,
     sql: &str,
     dialect: Option<&Bound<'_, PyAny>>,
     redact: bool,
+    known_functions: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let dialect = resolve(dialect)?;
-    let found = py.detach(|| query_facts(sql, &dialect, |_, _, _| None));
+    let predicate = known_functions
+        .filter(|known| known.is_callable())
+        .map(|known| known.clone().unbind());
+    let names: Vec<String> = match known_functions {
+        Some(known) if predicate.is_none() => known.extract()?,
+        _ => Vec::new(),
+    };
+    let mut raised = None;
+    let found = py.detach(|| {
+        let known = |name: &str| match &predicate {
+            Some(predicate) if raised.is_none() => Python::attach(|py| {
+                let answer = predicate.bind(py).call1((name,));
+                answer.and_then(|answer| answer.is_truthy())
+            })
+            .unwrap_or_else(|error| {
+                raised = Some(error);
+                false
+            }),
+            _ => function_matches(&names, name),
+        };
+        query_facts_with(sql, &dialect, |_, _, _| None, known)
+    });
+    if let Some(error) = raised {
+        return Err(error);
+    }
     let found = found.map_err(|error| match redact {
         // The parser's message quotes the SQL
         true => to_py(

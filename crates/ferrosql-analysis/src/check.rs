@@ -443,6 +443,8 @@ fn check_statement(
         outputs: HashMap::new(),
         columns: HashMap::new(),
         unknown: HashSet::new(),
+        filtering: HashMap::new(),
+        seen: HashMap::new(),
         opaque: true,
         closed_only: false,
         work: 0,
@@ -503,32 +505,16 @@ impl Checker<'_, '_, '_, '_> {
             Ok(relations) => relations,
             Err(error) => return self.report.unchecked(error.to_string()),
         };
+        // Also what only filters, which is not seen everywhere
+        let relations = match self.analysis.filtering_joins(scope).is_empty() {
+            true => relations,
+            false => self.analysis.all_relations(scope).unwrap_or_default(),
+        };
         for (i, relation) in relations.iter().enumerate() {
             if let Source::Table(table) = relation.source {
                 self.table(scope, table, &relations[..i]);
             }
         }
-        // `selected_sources` leaves out what only filters
-        for table in self.filtering_joins(scope) {
-            let cte = self.analysis.ast.text(table, "db").is_empty()
-                && self
-                    .cte_names(scope)
-                    .iter()
-                    .any(|name| name == self.analysis.ast.name(table));
-            if self.analysis.ast.is(table, Kind::Table) && !cte {
-                self.table(scope, table, &relations);
-            }
-        }
-    }
-
-    /// What the `SEMI` and `ANTI` joins of a scope join.
-    fn filtering_joins(&self, scope: ScopeId) -> Vec<NodeId> {
-        let ast = &*self.analysis.ast;
-        nodes(ast, self.analysis.scopes[scope].expression, "joins")
-            .into_iter()
-            .filter(|&join| matches!(ast.text(join, "kind"), "SEMI" | "ANTI"))
-            .filter_map(|join| ast.child(join, "this"))
-            .collect()
     }
 
     fn table(&mut self, scope: ScopeId, table: NodeId, earlier: &[Relation]) {
@@ -785,16 +771,16 @@ impl Checker<'_, '_, '_, '_> {
         };
         // `t.$1` is a column by position
         let positional = |part: &String| part.chars().all(|c| c.is_ascii_digit());
-        if parts.iter().any(positional) || self.filtered(scope, &site, &parts) {
+        if parts.iter().any(positional) {
             return;
         }
         if star
-            && let Ok(relations) = self.analysis.relations(scope)
+            && let Ok(relations) = self.analysis.relations_at(scope, column)
             && relations.iter().any(|r| parts.last() == Some(&r.name))
         {
             return;
         }
-        match self.analysis.resolve(scope, None, &[], &parts) {
+        match self.analysis.resolve(scope, column, None, &[], &parts) {
             Resolution::Relations {
                 relations,
                 column,
@@ -858,7 +844,7 @@ impl Checker<'_, '_, '_, '_> {
                 }
             }
             Resolution::Unresolved(Unresolved::Ambiguous { .. }) => {
-                let found = self.owners(scope, &site, first);
+                let found = self.owners(scope, &site, column, first);
                 if found.len() < 2 || (site.clause && self.is_output(scope, first, true)) {
                     self.hint(scope, &identifiers, &parts);
                     return;
@@ -880,7 +866,9 @@ impl Checker<'_, '_, '_, '_> {
             return;
         }
         self.analysis.closed_only = true;
-        let resolution = self.analysis.resolve(scope, None, &[], parts);
+        let resolution = self
+            .analysis
+            .resolve(scope, identifiers[0], None, &[], parts);
         self.analysis.closed_only = false;
         let Resolution::Relations {
             relations,
@@ -924,11 +912,14 @@ impl Checker<'_, '_, '_, '_> {
     }
 
     /// The relations which are proven to have the column, where nothing merges them.
-    fn owners(&mut self, scope: ScopeId, site: &Site, column: &str) -> Vec<Relation> {
+    fn owners(&mut self, scope: ScopeId, site: &Site, at: NodeId, column: &str) -> Vec<Relation> {
         let query = self.analysis.scopes[scope].expression;
         let joins = nodes(self.analysis.ast, query, "joins");
         let ast = &*self.analysis.ast;
-        let merges = joins.iter().any(|&join| {
+        let mut merging = joins
+            .iter()
+            .filter(|&&join| !ast.is_semi_or_anti_join(join));
+        let merges = merging.any(|&join| {
             ast.join_method(join) == "NATURAL"
                 || nodes(ast, join, "using")
                     .iter()
@@ -946,7 +937,7 @@ impl Checker<'_, '_, '_, '_> {
             None => Vec::new(),
         };
         // An outer query's relations may not be visible here
-        let mut relations = self.analysis.relations(scope).unwrap_or_default();
+        let mut relations = self.analysis.relations_at(scope, at).unwrap_or_default();
         let ast = &*self.analysis.ast;
         if relations
             .iter()
@@ -958,25 +949,6 @@ impl Checker<'_, '_, '_, '_> {
             !later.contains(&r.node) && self.analysis.columns(r).names.iter().any(|n| n == column)
         });
         relations
-    }
-
-    /// Whether `parts` may be of a `SEMI` or `ANTI` joined table, whose columns are not followed.
-    fn filtered(&mut self, scope: ScopeId, site: &Site, parts: &[String]) -> bool {
-        let mut at = Some(scope);
-        while let Some(current) = at {
-            let joins = self.filtering_joins(current);
-            let ast = &*self.analysis.ast;
-            let named = joins.iter().any(|&table| {
-                let name = ast.alias_or_name(table);
-                parts.iter().any(|part| part == name)
-            });
-            let unqualified = parts.len() == 1 && site.join.is_some() && !joins.is_empty();
-            if named || unqualified {
-                return true;
-            }
-            at = self.analysis.scopes[current].parent;
-        }
-        false
     }
 
     /// A relation's own name stands for its whole row.

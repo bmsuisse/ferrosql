@@ -28,6 +28,13 @@ Even complete facts only name what the statement names. What a view, a policy, a
 foreign key or a built in function reads is not known here. Each statement is taken on its own:
 `USE` and temporary views of earlier statements are not applied.
 
+## Functions you vouch for
+
+Name the functions known to read no tables and they no longer make anything incomplete:
+`known_functions=["udf_*", "main.tools.clean"]` (a trailing `*` is a prefix, case is ignored) or a
+`(name) -> bool`; in Rust, `query_facts_with`. A name is matched as written, with its schema if it
+has one. For `databricks`, `format_number`, `get`, `make_date` and `xxhash64` are known already.
+
 ## Over, never under
 
 Where it cannot be told, more is listed:
