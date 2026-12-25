@@ -1,4 +1,4 @@
-"""The checks CI relies on must fail on broken input: python tools/test_gates.py"""
+"""The checks CI relies on must fail on broken input."""
 
 import json
 import os
@@ -10,9 +10,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-import run_sqlglot_tests
+TOOLS = pathlib.Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(TOOLS))
 
-TOOLS = pathlib.Path(__file__).resolve().parent
+import run_sqlglot_tests  # noqa: E402
+
 COMMIT = "a" * 40
 
 
@@ -21,14 +23,14 @@ class Ratchet(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = pathlib.Path(temp.name)
-        for name in ("tools", "conformance"):
-            (self.root / name).mkdir()
+        for name in ("tools", "docs", "tests/conformance"):
+            (self.root / name).mkdir(parents=True)
         shutil.copy(TOOLS / "upstream.py", self.root / "tools")
-        for name in ("AGENTS.md", "PLAN.md"):
+        for name in ("AGENTS.md", "docs/PLAN.md"):
             self.write(name, "")
         self.write("upstream.json", json.dumps({"commit": COMMIT}))
         self.record(2)
-        self.write("conformance/passing.txt", "a\nb\n")
+        self.write("tests/conformance/passing.txt", "a\nb\n")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PRE_COMMIT_"))}
         self.git("init", "-q")
         self.commit()
@@ -37,7 +39,7 @@ class Ratchet(unittest.TestCase):
         (self.root / name).write_text(text)
 
     def record(self, count):
-        self.write("conformance/manifest.json", json.dumps({"sqlglot_commit": COMMIT, "cases": count}))
+        self.write("tests/conformance/manifest.json", json.dumps({"sqlglot_commit": COMMIT, "cases": count}))
 
     def git(self, *args):
         config = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null"]
@@ -56,7 +58,7 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(self.check(), (0, ""))
 
     def test_committed_id_removal_fails(self):
-        self.write("conformance/passing.txt", "a\n")
+        self.write("tests/conformance/passing.txt", "a\n")
         self.commit()
         code, out = self.check("HEAD~1")
         self.assertEqual(code, 1)
@@ -72,6 +74,30 @@ class Ratchet(unittest.TestCase):
         self.assertIn("1 cases recorded, HEAD has 2", out)
 
     def test_committing_a_lower_count_fails_against_the_base(self):
+        self.record(1)
+        self.commit()
+        self.assertIn("HEAD~1 has 2", self.check("HEAD~1")[1])
+
+    def old_layout_base(self):
+        """HEAD~1 has conformance/ at the root, HEAD has it under tests/."""
+        self.git("mv", "tests/conformance", "conformance")
+        self.commit()
+        (self.root / "tests").mkdir(exist_ok=True)
+        self.git("mv", "conformance", "tests/conformance")
+
+    def test_move_alone_passes(self):
+        self.old_layout_base()
+        self.commit()
+        self.assertEqual(self.check("HEAD~1"), (0, ""))
+
+    def test_id_removal_across_the_move_fails(self):
+        self.old_layout_base()
+        self.write("tests/conformance/passing.txt", "a\n")
+        self.commit()
+        self.assertIn("lost 1 id(s)", self.check("HEAD~1")[1])
+
+    def test_lower_count_across_the_move_fails(self):
+        self.old_layout_base()
         self.record(1)
         self.commit()
         self.assertIn("HEAD~1 has 2", self.check("HEAD~1")[1])

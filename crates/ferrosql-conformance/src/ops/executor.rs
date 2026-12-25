@@ -242,7 +242,7 @@ fn shared(kind: &str) -> Option<&'static HashMap<String, Json>> {
     static SHARED: [OnceLock<HashMap<String, Json>>; 2] = [OnceLock::new(), OnceLock::new()];
     let slot = &SHARED[usize::from(kind == "tpcds")];
     let path = format!(
-        "{}/../../conformance/executor_{kind}.json",
+        "{}/../../tests/conformance/executor_{kind}.json",
         env!("CARGO_MANIFEST_DIR")
     );
     Some(slot.get_or_init(|| {

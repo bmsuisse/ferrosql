@@ -8,7 +8,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # What sqlglot's tests import, plus the build tool.
-PACKAGES = "maturin>=1.9,<2 duckdb pandas numpy python-dateutil pytz typing_extensions setuptools".split()
+PACKAGES = "maturin>=1.9,<2 duckdb pandas numpy python-dateutil pytz typing_extensions setuptools pytest".split()
 
 
 def build(coverage=False, release=False):

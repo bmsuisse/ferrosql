@@ -1,8 +1,8 @@
 """Build the wheel and the sdist, install each into a clean venv and test it from outside the repo.
 
-    python3 tests/packaging/run.py
+    pytest tests/packaging
 
-The venvs use the interpreter that runs this script. Needs uv and cargo.
+The venvs use the interpreter that runs pytest. Needs uv and cargo.
 """
 
 import os
@@ -15,7 +15,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
-def main():
+def test_installed_wheel_and_sdist():
     # Both builds of the sdist, and the wheel, share their dependencies' compiled artifacts.
     env = os.environ | {"CARGO_TARGET_DIR": str(ROOT / "target" / "packaging")}
 
@@ -36,7 +36,3 @@ def main():
             # --no-cache: an sdist is otherwise not rebuilt while its version stays the same.
             run("uv", "pip", "install", "-q", "--no-cache", "--python", python, artifact, cwd=work)
             run(python, "-I", test, cwd=work)
-
-
-if __name__ == "__main__":
-    main()

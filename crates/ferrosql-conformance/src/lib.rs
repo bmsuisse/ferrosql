@@ -11,7 +11,7 @@ use serde_json::Value;
 mod ops;
 use sha2::{Digest, Sha256};
 
-/// One recorded check: one line of `conformance/cases.jsonl`.
+/// One recorded check: one line of `tests/conformance/cases.jsonl`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Case {
     pub id: String,

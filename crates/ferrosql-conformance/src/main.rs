@@ -1,4 +1,4 @@
-//! Prints ferrosql's conformance pass counts and enforces the ratchet in `conformance/passing.txt`.
+//! Prints ferrosql's conformance pass counts and enforces the ratchet in `tests/conformance/passing.txt`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,7 +9,7 @@ use ferrosql_conformance::{
     run_port, save_passing, score_with, updated,
 };
 
-const CONFORMANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance");
+const CONFORMANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/conformance");
 
 const RATCHET: &str = "passing.txt";
 
@@ -102,7 +102,7 @@ fn cli() -> Result<bool, Error> {
     let newly = report.passing.difference(&listed).count();
     if update {
         save_passing(&passing_path, &updated(&listed, &report.passing))?;
-        println!("\nAdded {newly} newly passing id(s) to conformance/{RATCHET}");
+        println!("\nAdded {newly} newly passing id(s) to tests/conformance/{RATCHET}");
     } else if newly > 0 {
         println!("\n{newly} passing id(s) not yet listed; run with --update to add them");
     }
