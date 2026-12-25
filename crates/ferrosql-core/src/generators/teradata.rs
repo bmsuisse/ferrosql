@@ -210,26 +210,33 @@ fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!(" SAMPLE {text}"))
 }
 
-/// `Decimal(value).scaleb(-2)`, normalized below 1 (100 percent keeps its decimal point,
-/// otherwise it'd be read back as a row count).
+/// `format(Decimal(text).scaleb(-2).normalize(), "f")`.
 fn hundredth(text: &str) -> Option<String> {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let padded = format!("{whole:0>3}");
-    let (head, tail) = padded.split_at(padded.len() - 2);
+    // ponytail: exponents beyond 1000 digits are rejected, Python prints them all
+    let exponent: i16 = exponent.parse().ok().filter(|e| (-1000..=1000).contains(e))?;
+    let point = i64::try_from(whole.len()).ok()? + i64::from(exponent) - 2;
+    let zeros = usize::try_from(-point).unwrap_or(0);
+    let point = usize::try_from(point).unwrap_or(0);
+    let digits = format!("{}{whole}{fraction}", "0".repeat(zeros));
+    let digits = format!("{digits:0<point$}");
+    let (head, tail) = digits.split_at(point);
     let head = match head.trim_start_matches('0') {
         "" => "0",
         head => head,
     };
-    let decimals = format!("{tail}{fraction}");
-    Some(match head {
-        "0" => match decimals.trim_end_matches('0') {
-            "" => "0".to_owned(),
-            decimals => format!("0.{decimals}"),
-        },
-        head => format!("{head}.{decimals}"),
+    // Only a fraction below 1 is normalized
+    let tail = match head {
+        "0" => tail.trim_end_matches('0'),
+        _ => tail,
+    };
+    Some(match tail {
+        "" => head.to_owned(),
+        tail => format!("{head}.{tail}"),
     })
 }
 

@@ -228,10 +228,7 @@ fn sha2(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/tsql.py::_string_agg_sql
 fn string_agg(g: &mut Generator, id: NodeId) -> Sql {
-    let Some(original) = g.ast.child(id, "this") else {
-        return Err(SqlglotError::Value("'this'".to_owned()));
-    };
-    let mut this = Some(original);
+    let mut this = g.ast.child(id, "this");
     if let Some(distinct) = transforms::find_in_scope(&g.ast, id, Kind::Distinct) {
         // exp.Distinct can appear below an exp.Order or an exp.GroupConcat expression
         g.unsupported("T-SQL STRING_AGG doesn't support DISTINCT.")?;
@@ -270,9 +267,6 @@ fn qualify_derived_table_outputs(
     ast: &mut crate::ast::Ast,
     expression: NodeId,
 ) -> Result<NodeId, SqlglotError> {
-    if !ast.is_any(expression, &[Kind::CTE, Kind::Subquery]) {
-        return Ok(expression);
-    }
     let Some(alias) = ast.child(expression, "alias") else {
         return Ok(expression);
     };
@@ -625,13 +619,34 @@ fn lateral_op(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-/// `int(node.to_py())` of a literal, where Python does arithmetic on it.
-fn int_literal(g: &Generator, id: NodeId) -> Result<i64, SqlglotError> {
-    match g.ast.to_py(id)? {
-        PyScalar::Int(value) => value.parse().ok(),
+/// `str(total - node.to_py())` for an `int` or `Decimal` literal.
+// ponytail: i128 digits and no scientific notation for a tiny zero, unlike Python's `Decimal`
+fn subtract_from(g: &Generator, total: usize, id: NodeId) -> Result<String, SqlglotError> {
+    let number = match g.ast.to_py(id)? {
+        PyScalar::Int(text) | PyScalar::Decimal(text) => Some(text),
         _ => None,
-    }
-    .ok_or_else(|| not_ported("generators/tsql.py::TSQLGenerator.splitpart_sql"))
+    };
+    number
+        .and_then(|number| {
+            let (mantissa, exponent) = number.split_once(['e', 'E']).unwrap_or((&number, "0"));
+            let (int, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+            let digits: i128 = format!("{int}{fraction}").parse().ok()?;
+            let scale = exponent.parse::<i64>().ok()? - fraction.len() as i64;
+            let places = u32::try_from((-scale).max(0)).ok()?;
+            let unit = 10i128.checked_pow(places)?;
+            let shift = u32::try_from(scale + i64::from(places)).ok()?;
+            let value = unit
+                .checked_mul(total as i128)?
+                .checked_sub(digits.checked_mul(10i128.checked_pow(shift)?)?)?;
+            if places == 0 {
+                return Some(value.to_string());
+            }
+            let sign = if value < 0 { "-" } else { "" };
+            let (int, fraction) = (value / unit, value.unsigned_abs() % unit.unsigned_abs());
+            let width = places as usize;
+            Some(format!("{sign}{}.{fraction:0width$}", int.unsigned_abs()))
+        })
+        .ok_or_else(|| not_ported("generators/tsql.py::TSQLGenerator.splitpart_sql"))
 }
 
 // py: generators/tsql.py::TSQLGenerator.splitpart_sql
@@ -648,8 +663,8 @@ fn splitpart(g: &mut Generator, id: NodeId) -> Sql {
                 && delimiter.is_some_and(|delimiter| g.ast.name(delimiter) == ".")
                 && split_count <= 4 =>
         {
-            let part = split_count as i64 + 1 - int_literal(g, part_index)?;
-            let part = g.ast.number(&part.to_string());
+            let part = subtract_from(g, split_count + 1, part_index)?;
+            let part = g.ast.number(&part);
             g.func("PARSENAME", &[this.into(), part.into()])
         }
         _ => {
@@ -663,10 +678,10 @@ fn splitpart(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/tsql.py::TSQLGenerator.extract_sql
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
-    let Some(source) = g.ast.child(id, "expression") else {
-        return Err(SqlglotError::Value("'expression'".to_owned()));
-    };
-    if g.flag(id, "uses_session_timezone") && g.ast.is_type(source, &[DType::TIMESTAMPTZ]) {
+    let source = g.ast.child(id, "expression");
+    if g.flag(id, "uses_session_timezone")
+        && source.is_some_and(|source| g.ast.is_type(source, &[DType::TIMESTAMPTZ]))
+    {
         let name = g
             .ast
             .child(id, "this")
@@ -679,6 +694,7 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
 
     let mut result = if g.flag(id, "zero_based_dow") {
         // The earliest SQL Server date was a Monday, so the dividend is always positive
+        let source = super::operand(source)?;
         let date = g.cast_node(source, DType::DATE, true)?;
         let epoch = g.ast.string("00010101");
         let unit = g.ast.var(Name::Str("DAY"))?;
@@ -706,8 +722,12 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
                 _ => None,
             };
             let part = mapped.map_or_else(|| Value::from(part), Value::from);
-            return g.func("DATEPART", &[part, source.into()]);
+            let expression = g.ast.get(id, "expression").clone();
+            return g.func("DATEPART", &[part, expression]);
         }
+        let Some(source) = source else {
+            return Err(SqlglotError::Value("'expression'".to_owned()));
+        };
         let this = g.ast.copy(source);
         g.ast.create(Kind::DayOfYear, [("this", this.into())])
     };

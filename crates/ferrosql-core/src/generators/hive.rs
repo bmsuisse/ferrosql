@@ -141,21 +141,49 @@ pub(super) fn func_of(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) 
     g.func(name, &args)
 }
 
-/// `value * multiplier` for the `str` of an `int` or a plain `Decimal`.
+/// `str(value * multiplier)` for an `int` or a `Decimal` written as `number`.
 fn scaled(number: &str, multiplier: i64) -> Result<String, SqlglotError> {
-    let (int, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let error = || not_ported("generators/hive.py::_add_date_sql with such a number");
+    let (mantissa, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let (int, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let product = format!("{int}{fraction}")
         .parse::<i128>()
         .ok()
         .and_then(|value| value.checked_mul(multiplier.into()))
-        .ok_or_else(|| not_ported("generators/hive.py::_add_date_sql with such a number"))?;
-    if fraction.is_empty() {
-        return Ok(product.to_string());
+        .ok_or_else(error)?;
+    let places = i64::try_from(fraction.len()).map_err(|_| error())?;
+    let exponent = exponent.parse::<i64>().map_err(|_| error())?.checked_sub(places);
+    let mut exponent = exponent.ok_or_else(error)?;
+    let mut digits = product.unsigned_abs().to_string();
+    let is_int = !number.contains(['.', 'e', 'E']);
+    // A zero Decimal keeps its sign, an int has no negative zero
+    let negative_zero = !is_int && product == 0 && number.starts_with('-') != (multiplier < 0);
+    let sign = if product < 0 || negative_zero { "-" } else { "" };
+    // A Decimal keeps the 28 digits of Python's default context, rounded half to even
+    if !is_int && digits.len() > 28 {
+        let dropped = digits.split_off(28);
+        let half = format!("{:0<width$}", "5", width = dropped.len());
+        let mut kept: u128 = digits.parse().map_err(|_| error())?;
+        let up = dropped > half || (dropped == half && kept % 2 == 1);
+        kept += u128::from(up);
+        digits = kept.to_string();
+        let carried = digits.len() > 28;
+        digits.truncate(28);
+        exponent += (dropped.len() + usize::from(carried)) as i64;
     }
-    let sign = if product < 0 { "-" } else { "" };
-    let digits = format!("{:0>1$}", product.unsigned_abs(), fraction.len() + 1);
-    let (int, fraction) = digits.split_at(digits.len() - fraction.len());
-    Ok(format!("{sign}{int}.{fraction}"))
+    if exponent == 0 {
+        return Ok(format!("{sign}{digits}"));
+    }
+    let adjusted = exponent.saturating_add(digits.len() as i64 - 1);
+    let places = usize::try_from(exponent.saturating_neg()).unwrap_or(0);
+    if exponent < 0 && adjusted >= -6 {
+        let digits = format!("{digits:0>width$}", width = places + 1);
+        let (int, fraction) = digits.split_at(digits.len() - places);
+        return Ok(format!("{sign}{int}.{fraction}"));
+    }
+    let (head, tail) = digits.split_at(1);
+    let point = if tail.is_empty() { "" } else { "." };
+    Ok(format!("{sign}{head}{point}{tail}E{adjusted:+}"))
 }
 
 fn py_text(ast: &Ast, id: NodeId) -> Result<String, SqlglotError> {
@@ -523,12 +551,11 @@ pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     if !matches!(unit.as_str(), "HOUR" | "MINUTE" | "SECOND") {
         return add_date_sql(g, id);
     }
-    let Some(original) = g.ast.child(id, "this") else {
-        return Err(not_ported("generators/hive.py::dateadd_sql without this"));
-    };
+    let original = super::operand(g.ast.child(id, "this"))?;
     let mut this = g.ast.cast(original, &DType::TIMESTAMP.into(), g.flags.type_mapping, true)?;
     let Some(mut amount) = g.ast.child(id, "expression") else {
-        return Err(not_ported("generators/hive.py::dateadd_sql without an amount"));
+        // sqlglot reads `None.is_number` here
+        return Err(SqlglotError::Value("'expression'".to_owned()));
     };
     if g.ast.is_number(amount) {
         let text = py_text(&g.ast, amount)?;
@@ -654,9 +681,7 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/hive.py::HiveGenerator.trunc_sql
 fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["decimals"])?;
-    let Some(this) = g.ast.child(id, "this") else {
-        return Err(not_ported("generators/hive.py::trunc_sql without this"));
-    };
+    let this = super::operand(g.ast.child(id, "this"))?;
     let cast = g.ast.cast(this, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
     g.sql(cast)
 }

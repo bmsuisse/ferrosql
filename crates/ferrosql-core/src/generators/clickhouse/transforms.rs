@@ -4,7 +4,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, StrPosition};
 use crate::errors::SqlglotError;
 use crate::generator::{Expressions, Generator, Sql, SqlFn};
-use crate::helper::is_iso_datetime;
+use crate::optimizer::py_values::Temporal;
 
 // py: generators/clickhouse.py::ClickHouseGenerator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
@@ -269,50 +269,22 @@ fn without_zone(text: &str) -> Result<String, SqlglotError> {
         let fraction = parts.first().map_or("", String::as_str);
         text = format!("{head}.{fraction}{offset}");
     }
-    if !is_iso_datetime(&text) {
-        return Err(SqlglotError::Value(format!(
-            "Invalid isoformat string: '{text}'"
-        )));
-    }
-    reformat(&text)
-        .ok_or_else(|| crate::not_ported("generators/clickhouse.py::_timestrtotime_sql ISO week"))
+    Temporal::parse(&text)
+        .map(isoformat)
+        .ok_or_else(|| SqlglotError::Value(format!("Invalid isoformat string: '{text}'")))
 }
 
-/// `YYYY-MM-DD HH:MM:SS[.ffffff]` of an accepted ISO datetime; `None` for week dates.
-fn reformat(text: &str) -> Option<String> {
-    let extended = text.get(4..5)? == "-";
-    let date_length = if extended { 10 } else { 8 };
-    let date = text.get(..date_length.min(text.len()))?;
-    let digits: String = date.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() != 8 || date.contains('W') {
-        return None;
-    }
-    let rest = text.get(date_length..).unwrap_or("");
-    // any single character separates the date from the time
-    let mut rest = rest.chars();
-    rest.next();
-    let time = rest.as_str();
-    let time = time.split(['+', '-', 'Z']).next().unwrap_or("");
-    let (clock, fraction) = match time.split_once(['.', ',']) {
-        Some((clock, fraction)) => (clock, fraction),
-        None => (time, ""),
+fn isoformat(value: Temporal) -> String {
+    let (year, month, day) = value.civil();
+    let micros = value.clock.map_or(0, |clock| clock.micros);
+    let seconds = micros / 1_000_000;
+    let (hour, minute) = (seconds / 3600, seconds / 60 % 60);
+    let second = seconds % 60;
+    let fraction = match micros % 1_000_000 {
+        0 => String::new(),
+        micros => format!(".{micros:06}"),
     };
-    let clock: String = clock.chars().filter(char::is_ascii_digit).collect();
-    let clock = format!("{clock:0<6}");
-    let microsecond: String = format!("{fraction:0<6}").chars().take(6).collect();
-    let microsecond = match microsecond.as_str() {
-        "000000" => String::new(),
-        digits => format!(".{digits}"),
-    };
-    Some(format!(
-        "{}-{}-{} {}:{}:{}{microsecond}",
-        digits.get(..4)?,
-        digits.get(4..6)?,
-        digits.get(6..8)?,
-        clock.get(..2)?,
-        clock.get(2..4)?,
-        clock.get(4..6)?,
-    ))
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}{fraction}")
 }
 
 // py: generators/clickhouse.py::_lower_func

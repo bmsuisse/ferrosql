@@ -29,29 +29,21 @@ fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
 // py: generators/starrocks.py::StarRocksGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::ArgMax => |g, id| helpers::rename_func(g, id, "MAX_BY"),
-        Kind::ArgMin => |g, id| helpers::rename_func(g, id, "MIN_BY"),
         Kind::Array => helpers::inline_array_sql,
-        Kind::ArrayAgg => |g, id| helpers::rename_func(g, id, "ARRAY_AGG"),
         // a <@ b (ArrayContainedBy) is equivalent to ARRAY_CONTAINS_ALL(b, a)
         Kind::ArrayContainedBy => {
             |g, id| call(g, id, "ARRAY_CONTAINS_ALL", &["expression", "this"])
         }
-        Kind::ArrayContainsAll => |g, id| helpers::rename_func(g, id, "ARRAY_CONTAINS_ALL"),
-        Kind::ArrayFilter => |g, id| helpers::rename_func(g, id, "ARRAY_FILTER"),
-        Kind::ArrayToString => |g, id| helpers::rename_func(g, id, "ARRAY_JOIN"),
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
         Kind::CurrentVersion => |_, _| Ok("CURRENT_VERSION()".to_owned()),
         Kind::Delete => |g, id| {
             transforms::preprocess(g, id, &[eliminate_between_in_delete], None)
         },
-        Kind::Flatten => |g, id| helpers::rename_func(g, id, "ARRAY_FLATTEN"),
         Kind::JSONExtractScalar | Kind::JSONExtract => {
             |g, id| helpers::arrow_json_extract_sql(g, id, None)
         }
         Kind::Map | Kind::VarMap => |g, id| helpers::var_map_sql(g, id, "MAP"),
         Kind::Property => helpers::property_sql,
-        Kind::RegexpLike => |g, id| helpers::rename_func(g, id, "REGEXP"),
         Kind::Select => |g, id| {
             let steps = &[
                 transforms::eliminate_distinct_on,
@@ -74,13 +66,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let args = [unit.map_or(Value::None, Value::Node), value(g, id, "this")];
             g.func("DATE_TRUNC", &args)
         },
-        Kind::TimeStrToDate => |g, id| helpers::rename_func(g, id, "TO_DATE"),
         Kind::UnixToStr => |g, id| {
             let format = helpers::generator_format_time(g, id)?;
             let args = [value(g, id, "this"), format.into()];
             g.func("FROM_UNIXTIME", &args)
         },
-        Kind::UnixToTime => |g, id| helpers::rename_func(g, id, "FROM_UNIXTIME"),
         _ => return None,
     })
 }
@@ -175,14 +165,14 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
             }
         };
         g.ast.pop(primary_key);
-        let mut expressions = g.ast.expressions(props).to_vec();
-        // Insert after the engine property if there is one, otherwise at the beginning
-        let at = expressions.iter().position(|item| {
+        // Insert after the engine property if there is one, otherwise at the beginning. As
+        // `Expression.set` does, nothing is inserted where there is no entry to insert before
+        let at = g.ast.expressions(props).iter().position(|item| {
             item.as_node()
                 .is_some_and(|node| g.ast.is(node, Kind::EngineProperty))
         });
-        expressions.insert(at.map_or(0, |at| at + 1), primary_key.into());
-        g.ast.set(props, "expressions", expressions);
+        let at = at.map_or(0, |at| at as isize + 1);
+        g.ast.set_at(props, "expressions", primary_key, at, false);
     }
     g.create_sql(id)
 }

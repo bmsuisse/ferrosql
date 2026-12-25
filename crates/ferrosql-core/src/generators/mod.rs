@@ -2,8 +2,9 @@
 //! [`GeneratorPort`]: its `<key>_sql` methods, its `TRANSFORMS` functions and the slots it
 //! overrides.
 
-use crate::ast::Kind;
+use crate::ast::{Kind, NodeId};
 use crate::dialects::GeneratorClass;
+use crate::errors::SqlglotError;
 use crate::generator::{GeneratorHooks, SqlFn};
 
 /// What the Rust file of one generator class provides.
@@ -26,6 +27,11 @@ impl GeneratorPort {
         method: |_| None,
         transform: |_| None,
     };
+}
+
+/// The operand of an `exp.cast` in a generator: `maybe_parse(None)` is a `ParseError`.
+pub(crate) fn operand(node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
+    node.ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()))
 }
 
 macro_rules! classes {
