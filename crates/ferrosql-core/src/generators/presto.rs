@@ -239,8 +239,8 @@ fn date_delta_sql(g: &mut Generator, id: NodeId, negate: bool) -> Sql {
 // py: generators/presto.py::_date_diff_sql
 fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     // date_diff(unit, ts1, ts2) returns ts2 - ts1, so the operands are swapped
-    let mut this = required(g, id, "this")?;
-    let mut expr = required(g, id, "expression")?;
+    let mut this = value(g, id, "this");
+    let mut expr = value(g, id, "expression");
     let mut unit = helpers::unit_to_str(&mut g.ast, id, "DAY");
 
     // DATE_DIFF counts complete units, `date_part_boundary` counts boundary crossings, so the
@@ -257,25 +257,27 @@ fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
                 let day = g.ast.var(Name::Str("DAY"))?;
                 let parts = [("this", amount.into()), ("unit", day.into())];
                 let delta = g.ast.create(Kind::Interval, parts);
-                this = pair(&mut g.ast, Kind::Add, this, delta);
+                let parts = [("this", this), ("expression", delta.into())];
+                this = g.ast.create(Kind::Add, parts).into();
                 let copy = g.ast.copy(delta);
-                expr = pair(&mut g.ast, Kind::Add, expr, copy);
+                let parts = [("this", expr), ("expression", copy.into())];
+                expr = g.ast.create(Kind::Add, parts).into();
             }
         }
         let week_start = raw_unit.is_some_and(|raw| g.ast.is(raw, Kind::WeekStart));
         if (!week_start || dow.is_some())
             && let Some(unit) = unit
         {
-            let trunc = |ast: &mut Ast, operand: NodeId| {
+            let trunc = |ast: &mut Ast, operand: Value| {
                 let unit = ast.copy(unit);
-                let parts = [("unit", unit.into()), ("this", operand.into())];
-                ast.create(Kind::DateTrunc, parts)
+                let parts = [("unit", unit.into()), ("this", operand)];
+                Value::from(ast.create(Kind::DateTrunc, parts))
             };
             this = trunc(&mut g.ast, this);
             expr = trunc(&mut g.ast, expr);
         }
     }
-    g.func("DATE_DIFF", &[unit.into(), expr.into(), this.into()])
+    g.func("DATE_DIFF", &[unit.into(), expr, this])
 }
 
 // py: generators/presto.py::_explode_to_unnest_sql
@@ -905,16 +907,16 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn delete_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Presto only supports DELETE FROM for a single table without an alias
     let tables = helpers::nodes(&g.ast, id, "tables");
-    let table = match tables[..] {
-        [] => required(g, id, "this")?,
-        [only] => only,
-        _ => return g.delete_sql(id),
-    };
+    if tables.len() > 1 {
+        return g.delete_sql(id);
+    }
+    let table = tables.first().copied().or_else(|| g.ast.child(id, "this"));
     g.ast.set(id, "this", table);
     g.ast.set(id, "tables", Value::None);
 
     let mut expression = id;
-    if g.ast.is(table, Kind::Table)
+    if let Some(table) = table
+        && g.ast.is(table, Kind::Table)
         && let Some(alias) = g.ast.child(table, "alias")
     {
         g.ast.pop(alias);

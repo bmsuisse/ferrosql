@@ -3,9 +3,9 @@
 use super::GeneratorPort;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
-use crate::dialects::NormalizationStrategy;
 use crate::errors::SqlglotError;
 use crate::generator::{Generator, Sql, SqlFn};
+use crate::optimizer::normalize_identifiers::normalize_identifier;
 use crate::transforms;
 
 pub const PORT: GeneratorPort = GeneratorPort {
@@ -194,15 +194,17 @@ fn add_date(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/exasol.py::_timestamp_trunc_sql
 fn trunc(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     let unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
-    let Some(this) = g.ast.child(id, "this") else {
-        return Err(SqlglotError::Value("'this'".to_owned()));
-    };
-    let node = match g.ast.is(this, Kind::Cast) {
+    let node = g.ast.child(id, "this").map(|this| match g.ast.is(this, Kind::Cast) {
         true => g.ast.child(this, "this").unwrap_or(this),
         false => this,
+    });
+    let mut expression = match node {
+        Some(node) => g.sql(node)?,
+        None => String::new(),
     };
-    let mut expression = g.sql(node)?;
-    if g.ast.is(node, Kind::Literal) && g.ast.is_string(node) {
+    if let Some(node) = node
+        && g.ast.is_string(node)
+    {
         let name = g.ast.name(node).to_owned();
         let text = match kind {
             "TIMESTAMP" => name.replace('T', " "),
@@ -318,16 +320,10 @@ fn substring_index(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 /// `dialect.normalize_identifier(ident.copy()).this`.
-fn key(g: &Generator, identifier: NodeId) -> String {
-    let name = g.ast.name(identifier);
-    let quoted = g.ast.get(identifier, "quoted").truthy();
-    match g.dialect.normalization_strategy {
-        NormalizationStrategy::CaseInsensitive => name.to_lowercase(),
-        NormalizationStrategy::CaseInsensitiveUppercase => name.to_uppercase(),
-        NormalizationStrategy::Uppercase if !quoted => name.to_uppercase(),
-        NormalizationStrategy::Lowercase if !quoted => name.to_lowercase(),
-        _ => name.to_owned(),
-    }
+fn key(g: &mut Generator, identifier: NodeId) -> String {
+    let copy = g.ast.copy(identifier);
+    let copy = normalize_identifier(&mut g.ast, copy, &g.dialect);
+    g.ast.name(copy).to_owned()
 }
 
 /// Alias identifiers by normalized name; a later one replaces an earlier one.
@@ -374,6 +370,8 @@ fn add_local_prefix(g: &mut Generator, select: NodeId) {
         .iter()
         .filter(|&&s| g.ast.is(s, Kind::Alias))
         .filter_map(|&s| g.ast.child(s, "alias"))
+        .collect::<Vec<_>>()
+        .into_iter()
         .map(|alias| (key(g, alias), alias))
         .collect();
 
@@ -413,14 +411,14 @@ fn add_local_prefix(g: &mut Generator, select: NodeId) {
 }
 
 // py: generators/exasol.py::_qualify_unscoped_star
-fn qualify_unscoped_star(g: &mut Generator, select: NodeId) {
+fn qualify_unscoped_star(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
     let selects = helpers::nodes(&g.ast, select, "expressions");
     let bare = |g: &Generator, e: NodeId| g.ast.is(e, Kind::Star) && g.ast.get(e, "this").is_none();
     let Some(&star) = selects.iter().find(|&&e| bare(g, e)) else {
-        return;
+        return Ok(());
     };
     if selects.iter().all(|&e| bare(g, e)) {
-        return;
+        return Ok(());
     }
 
     let mut sources: Vec<NodeId> = g.ast.child(select, "from_").into_iter().collect();
@@ -444,13 +442,14 @@ fn qualify_unscoped_star(g: &mut Generator, select: NodeId) {
                 identifier(&mut g.ast, &name, !safe)
             }
         };
-        match names.iter_mut().find(|(found, _)| *found == name) {
-            Some(slot) => slot.1 = ident,
-            None => names.push((name, ident)),
+        // `Scope.selected_sources` rejects a name used twice
+        if names.iter().any(|(found, _)| *found == name) {
+            return Err(SqlglotError::Optimize(format!("Alias already used: {name}")));
         }
+        names.push((name, ident));
     }
     if names.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut expressions = Vec::new();
@@ -467,6 +466,7 @@ fn qualify_unscoped_star(g: &mut Generator, select: NodeId) {
         }
     }
     g.ast.set(select, "expressions", expressions);
+    Ok(())
 }
 
 fn has_aggregate(g: &Generator, expression: NodeId) -> bool {
@@ -519,7 +519,7 @@ fn group_by_all(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
 
 // py: generators/exasol.py::ExasolGenerator.select_sql
 fn select(g: &mut Generator, id: NodeId) -> Sql {
-    qualify_unscoped_star(g, id);
+    qualify_unscoped_star(g, id)?;
     add_local_prefix(g, id);
     group_by_all(g, id)?;
     g.select_sql(id)
@@ -563,7 +563,10 @@ fn show(g: &mut Generator, id: NodeId) -> Sql {
     let (column, table) = match name.as_str() {
         "TABLES" => ("TABLE_NAME", "EXA_ALL_TABLES"),
         "DATABASES" => ("SCHEMA_NAME", "EXA_SCHEMAS"),
-        _ => return Err(crate::not_ported("generator.py::Generator.show_sql")),
+        _ => {
+            g.unsupported("Unsupported SHOW statement")?;
+            return Ok(String::new());
+        }
     };
     let column = column_of(g, column);
     let table_name = g.ast.identifier(table, None);
