@@ -184,7 +184,7 @@ fn coerce_type(
         && let Some(other) = other
         && !ast.is_type(other, &TEMPORAL_TYPES)
     {
-        replace_cast(ast, other, DType::DATETIME)?;
+        replace_cast(ast, other, &Value::DType(DType::DATETIME))?;
     } else if ast.is_any(node, &[Kind::DateAdd, Kind::DateSub, Kind::DateTrunc]) {
         let (unit, promote) = (ast.child(node, "unit"), ast.is(node, Kind::DateTrunc));
         this.map(|this| coerce_timeunit_arg(ast, this, unit, promote))
@@ -279,13 +279,15 @@ fn coerce_date(
             let unit = ast.child(b, "unit");
             a = coerce_timeunit_arg(ast, a, unit, false)?;
         }
-        let Some(a_type) = dtype(ast, a).filter(|a_type| TEMPORAL_TYPES.contains(a_type)) else {
+        let temporal = ast.type_of(a).zip(dtype(ast, a));
+        let Some((data_type, a_type)) = temporal.filter(|(_, t)| TEMPORAL_TYPES.contains(t)) else {
             continue;
         };
         if !has_type(ast, b, &TEXT_TYPES) {
             continue;
         }
-        let mut target_type = a_type;
+        // `a.type` itself, unless the other side decides
+        let mut target_type = Value::Node(data_type);
         if promote_to_inferred_datetime_type {
             // A b that is not a datetime string is promoted to DATETIME, to avoid truncation
             let mut b_type = DType::DATETIME;
@@ -300,13 +302,13 @@ fn coerce_date(
                 };
             }
             if coerces_to(a_type, b_type) {
-                target_type = b_type;
+                target_type = Value::DType(b_type);
             }
         }
-        if target_type != a_type {
-            replace_cast(ast, a, target_type)?;
+        if matches!(target_type, Value::DType(_)) {
+            replace_cast(ast, a, &target_type)?;
         }
-        replace_cast(ast, b, target_type)?;
+        replace_cast(ast, b, &target_type)?;
     }
     Ok(())
 }
@@ -335,7 +337,7 @@ fn coerce_timeunit_arg(
         promote.then_some(DType::DATETIME)
     };
     match to {
-        Some(to) => replace_cast(ast, arg, to),
+        Some(to) => replace_cast(ast, arg, &Value::DType(to)),
         None => Ok(arg),
     }
 }
@@ -345,16 +347,16 @@ fn coerce_datediff_args(ast: &mut Ast, node: NodeId) -> Result<(), SqlglotError>
     let args = [ast.child(node, "this"), ast.child(node, "expression")];
     for e in args.into_iter().flatten() {
         if !has_type(ast, e, &TEMPORAL_TYPES) {
-            replace_cast(ast, e, DType::DATETIME)?;
+            replace_cast(ast, e, &Value::DType(DType::DATETIME))?;
         }
     }
     Ok(())
 }
 
 // py: optimizer/canonicalize.py::_replace_cast
-fn replace_cast(ast: &mut Ast, node: NodeId, to: DType) -> Result<NodeId, SqlglotError> {
+fn replace_cast(ast: &mut Ast, node: NodeId, to: &Value) -> Result<NodeId, SqlglotError> {
     let copy = ast.copy(node);
-    let new = cast(ast, copy, to)?;
+    let new = ast.cast(copy, to, &[], true)?;
     ast.replace(node, new);
     Ok(new)
 }
