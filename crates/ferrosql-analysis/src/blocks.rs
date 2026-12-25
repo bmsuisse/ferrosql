@@ -464,7 +464,10 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             }
         };
         let ast = self.ast();
-        let joins = nodes(ast, block.node, "joins");
+        let joins = nodes(ast, block.node, "joins")
+            .into_iter()
+            .zip(0..)
+            .collect();
         relations.sort_by_cached_key(|r| position(ast, block.node, &joins, r.node));
         for relation in &relations {
             self.reader.charge(scope);
@@ -493,7 +496,7 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 alias: relation.name.clone(),
                 node: relation.node,
                 kind,
-                tables: read.tables.into_iter().collect(),
+                tables: read.tables.iter().map(|t| TableRef::clone(t)).collect(),
                 complete: read.complete && self.complete,
             });
         }
@@ -502,10 +505,11 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
 
     fn joins(&mut self, scope: ScopeId, relations: &[Relation], block: &mut Block) {
         let joins = nodes(self.ast(), block.node, "joins");
+        let positions = joins.iter().copied().zip(0..).collect();
         // The relations of each position: 0 is `FROM`, `i + 1` is `joins[i]`
         let mut at_position = vec![Vec::new(); joins.len() + 2];
         for (at, relation) in relations.iter().enumerate() {
-            if let Some(found) = position(self.ast(), block.node, &joins, relation.node) {
+            if let Some(found) = position(self.ast(), block.node, &positions, relation.node) {
                 at_position[found].push(at);
             }
         }

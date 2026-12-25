@@ -38,6 +38,6 @@ subqueries, `struct.*`, column positions after a `*` of unknown width
 - `CREATE ... AS` and `INSERT` give the lineage of their query.
 - Empty statements are ignored. A script of several others is an error. Parse it with `Dialect::parse` and give the
   statement you want to `partial_lineage_of`; a `USE` or a view of an earlier one is not applied.
-- The call fails only if the SQL does not parse, holds no query, or is over a limit: 1 MiB of
-  text, a tree 3000 deep or 200000 nodes, 1000 CTEs, joins and lateral views, 2000000 columns and
-  steps. The parser limits nesting by itself.
+- The call fails only if the SQL does not parse, holds no query, or is over a limit: 1 MiB or
+  500000 tokens of text, a tree 3000 deep or 200000 nodes, 1000 CTEs, joins and lateral views,
+  1000000 names of CTEs over all scopes, 2000000 names and steps. The parser limits nesting by itself.

@@ -16,17 +16,35 @@ use crate::expressions::Name;
 use crate::lineage::{Lineage, Node};
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
-use crate::optimizer::scope::{ScopeId, ScopeType, Scopes, Source, build_scope, find_all_in_scope};
+use crate::optimizer::scope::{
+    ScopeId, ScopeType, Scopes, Source, build_scope, find_all_in_scope, walk_in_scope,
+};
 use crate::parser::ParserOptions;
 
 /// The longest SQL text, the deepest and the largest tree which are analyzed.
 pub(crate) const MAX_BYTES: usize = 1 << 20;
+/// A tree takes up to 800 bytes for each token of the text.
+const MAX_TOKENS: usize = 500_000;
 const MAX_DEPTH: usize = 3_000;
 pub(crate) const MAX_NODES: usize = 200_000;
-/// CTEs, joins and lateral views: building the scopes is cubic in a chain of them.
+/// CTEs, joins and lateral views: building the scopes is quadratic in a chain of them.
 const MAX_RELATIONS: usize = 1_000;
-/// Outputs and graph nodes made and visited: a `*` over self joins of CTEs doubles at each level.
+/// Names the scopes hold: each has one for every CTE, a lateral view one for what is joined.
+const MAX_SCOPE_NAMES: usize = 1_000_000;
+/// What is made while analyzing one statement, in units of about 100 bytes, and what is looked
+/// through, by [`SCAN`]: a `*` over self joins of CTEs doubles at each level.
 pub(crate) const MAX_WORK: usize = 2_000_000;
+/// The same for all statements of a script of [`MAX_BYTES`].
+pub(crate) const MAX_TOTAL_WORK: usize = 5 * MAX_WORK;
+/// Outputs of one name which are compared to find that they are the same column.
+const MAX_SAME: usize = 100;
+/// Items looked through for one unit of work.
+pub(crate) const SCAN: usize = 64;
+
+/// The work of keeping a copy of `text`.
+pub(crate) fn size(text: &str) -> usize {
+    1 + text.len() / SCAN
+}
 
 /// What the caller knows about a table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,7 +60,7 @@ pub(crate) type Lookup<'a> =
     dyn FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema> + 'a;
 
 /// A column of a physical table.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceColumn {
     pub catalog: Option<String>,
     pub db: Option<String>,
@@ -51,6 +69,15 @@ pub struct SourceColumn {
     pub column: String,
     /// The path into a struct column.
     pub fields: Vec<String>,
+}
+
+impl SourceColumn {
+    /// The work of keeping a copy.
+    pub(crate) fn size(&self) -> usize {
+        let parts = [&self.catalog, &self.db].into_iter().flatten();
+        let parts = parts.chain([&self.table, &self.column]).chain(&self.fields);
+        parts.map(|part| size(part)).sum()
+    }
 }
 
 impl fmt::Display for SourceColumn {
@@ -66,7 +93,7 @@ impl fmt::Display for SourceColumn {
 }
 
 /// Why a source of an output column is not known.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Unresolved {
     /// Several sources could own the column.
@@ -89,6 +116,28 @@ pub enum Unresolved {
     AllColumns { table: String },
     /// A construct which is not followed.
     Unsupported { what: String },
+}
+
+impl Unresolved {
+    /// The work of keeping a copy.
+    pub(crate) fn size(&self) -> usize {
+        let all = |names: &[String]| names.iter().map(|name| size(name)).sum::<usize>();
+        1 + match self {
+            Self::Ambiguous { column, candidates } => size(column) + all(candidates),
+            Self::LateralAlias {
+                column,
+                candidates,
+                sources,
+                ..
+            } => {
+                let sources = sources.iter().map(SourceColumn::size);
+                size(column) + all(candidates) + sources.sum::<usize>()
+            }
+            Self::UnknownColumn { column: text }
+            | Self::AllColumns { table: text }
+            | Self::Unsupported { what: text } => size(text),
+        }
+    }
 }
 
 impl fmt::Display for Unresolved {
@@ -201,6 +250,7 @@ pub(crate) fn one_statement(sql: &str, dialect: &Dialect) -> Result<(Ast, NodeId
     if sql.len() > MAX_BYTES {
         return Err(too_large("SQL text"));
     }
+    check_tokens(sql, dialect)?;
     let (ast, statements) = dialect.parse(sql, ParserOptions::default())?;
     // `;;` and a comment after the last `;` parse as statements of their own
     let mut written = statements.iter().flatten().copied();
@@ -211,39 +261,78 @@ pub(crate) fn one_statement(sql: &str, dialect: &Dialect) -> Result<(Ast, NodeId
     })
 }
 
+/// Fails if the tree of `sql` would be too large to make.
+pub(crate) fn check_tokens(sql: &str, dialect: &Dialect) -> Result<(), SqlglotError> {
+    // Each token has a byte. What the tokenizer refuses is for the parser to report
+    let many = |tokens: Vec<_>| tokens.len() > MAX_TOKENS;
+    match sql.len() > MAX_TOKENS && dialect.tokenize(sql).is_ok_and(many) {
+        true => Err(too_large("SQL text")),
+        false => Ok(()),
+    }
+}
+
 fn too_large(what: &str) -> SqlglotError {
     SqlglotError::Other(format!("Cannot build lineage, the {what} is too large"))
 }
 
-pub(crate) fn check_size(ast: &Ast, statement: NodeId) -> Result<(), SqlglotError> {
+/// Fails if a statement is too large; the work of building its scopes otherwise.
+pub(crate) fn check_size(ast: &Ast, statement: NodeId) -> Result<usize, SqlglotError> {
     let mut stack = vec![(statement, 0)];
     let (mut count, mut relations) = (0, 0);
+    // Every scope holds the names of the CTEs, a generator also those of what is joined
+    let (mut scopes, mut ctes, mut generators, mut joined) = (0, 0, 0, 0);
     while let Some((node, depth)) = stack.pop() {
         count += 1;
-        relations += usize::from(ast.is_any(node, &[Kind::CTE, Kind::Join, Kind::Lateral]));
+        let relation = ast.is_any(node, &[Kind::CTE, Kind::Join, Kind::Lateral]);
+        relations += usize::from(relation);
+        if ast.is(node, Kind::CTE) {
+            ctes += size(ast.alias(node));
+        } else if relation {
+            let source = ast.child(node, "this").unwrap_or(node);
+            joined += size(ast.alias_or_name(source)).max(size(ast.alias(node)));
+        }
+        let generator = ast.is(node, Kind::UDTF);
+        generators += usize::from(generator);
+        scopes += usize::from(generator || ast.is_any(node, &[Kind::Select, Kind::SetOperation]));
         if depth > MAX_DEPTH || count > MAX_NODES || relations > MAX_RELATIONS {
             return Err(too_large("syntax tree"));
         }
         stack.extend(ast.iter_expressions(node).map(|child| (child, depth + 1)));
     }
-    Ok(())
+    let names = scopes * ctes + generators * joined;
+    if names > MAX_SCOPE_NAMES {
+        return Err(too_large("syntax tree"));
+    }
+    Ok(names + relations * relations)
 }
 
 /// [`partial_lineage`] of a statement already parsed. The limit on the SQL text is the caller's.
 pub fn partial_lineage_of(
-    mut ast: Ast,
+    ast: Ast,
     statement: NodeId,
     dialect: &Dialect,
     mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<PartialLineage, SqlglotError> {
-    check_size(&ast, statement)?;
+    lineage_within(ast, statement, dialect, &mut schema, &mut 0)
+}
+
+/// [`partial_lineage_of`] which adds what it took to `total`.
+pub(crate) fn lineage_within(
+    mut ast: Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    schema: &mut Lookup<'_>,
+    total: &mut usize,
+) -> Result<PartialLineage, SqlglotError> {
+    *total += check_size(&ast, statement)?;
     let (query, view_columns) = inner_query(&mut ast, statement)?;
     let (mut columns, graph) = match scopes_of(&mut ast, query, dialect) {
         Ok(Some((scopes, root))) => {
-            let analysis = Analysis::new(&mut ast, scopes, &mut schema, dialect);
+            let analysis = Analysis::new(&mut ast, scopes, schema, dialect);
             let mut graph = Graph::new(analysis);
             let columns = graph.columns(root);
-            if graph.analysis.work > MAX_WORK {
+            *total += graph.analysis.work;
+            if graph.analysis.exhausted() {
                 return Err(too_large("query"));
             }
             (columns, (graph.nodes, graph.finished))
@@ -368,6 +457,15 @@ pub(crate) enum Origin {
 }
 
 impl Output {
+    /// The work of keeping a copy.
+    fn size(&self) -> usize {
+        let source = match &self.origin {
+            Origin::Star { source, .. } => size(source) + size(&self.name),
+            _ => 0,
+        };
+        2 + size(&self.name) + source
+    }
+
     /// A `*` which stands for an unknown number of columns.
     pub(crate) fn is_open(&self) -> bool {
         matches!(
@@ -377,6 +475,33 @@ impl Output {
                 | Origin::Struct(_)
                 | Origin::Unsupported(_)
         )
+    }
+}
+
+/// The outputs of a query, in order.
+#[derive(Default)]
+pub(crate) struct Outputs {
+    list: Vec<Output>,
+    /// The positions of those which are open.
+    open: Vec<usize>,
+}
+
+impl Outputs {
+    fn new(list: Vec<Output>) -> Self {
+        let open = list.iter().enumerate().filter(|(_, o)| o.is_open());
+        let open = open.map(|(i, _)| i).collect();
+        Self { list, open }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+}
+
+impl std::ops::Deref for Outputs {
+    type Target = [Output];
+    fn deref(&self) -> &[Output] {
+        &self.list
     }
 }
 
@@ -392,6 +517,41 @@ pub(crate) struct Relation {
 pub(crate) struct Columns {
     pub(crate) names: Vec<String>,
     pub(crate) open: bool,
+    /// The positions of `names`, sorted by name.
+    sorted: Vec<usize>,
+}
+
+impl Columns {
+    fn new(names: Vec<String>, open: bool) -> Self {
+        let mut sorted: Vec<usize> = (0..names.len()).collect();
+        sorted.sort_by(|&a, &b| names[a].cmp(&names[b]));
+        Self {
+            names,
+            open,
+            sorted,
+        }
+    }
+
+    /// The positions of `name`, in order.
+    fn find(&self, name: &str) -> &[usize] {
+        let from = self.sorted.partition_point(|&i| *self.names[i] < *name);
+        let found = &self.sorted[from..];
+        &found[..found.partition_point(|&i| self.names[i] == name)]
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        !self.find(name).is_empty()
+    }
+}
+
+/// What the select list of a scope names and reads, by the positions of its projections.
+#[derive(Default)]
+pub(crate) struct SelectList {
+    positions: HashMap<NodeId, usize>,
+    /// The projections with an alias of that name.
+    defined: HashMap<String, Vec<usize>>,
+    /// The first projection which reads a column of that name.
+    read: HashMap<String, usize>,
 }
 
 /// What a column reference means.
@@ -412,6 +572,9 @@ pub(crate) enum Resolution {
     },
     Unresolved(Unresolved),
 }
+
+/// Where each `*` of unknown width stands and what it is over.
+pub(crate) type Shape = Vec<Option<String>>;
 
 /// Catalog, db and name.
 pub(crate) type TableName = (Option<String>, Option<String>, String);
@@ -490,7 +653,7 @@ pub(crate) struct Analysis<'a, 'l> {
     pub(crate) lookup: &'a mut Lookup<'l>,
     pub(crate) dialect: &'a Dialect,
     pub(crate) tables: HashMap<TableName, Rc<TableSchema>>,
-    pub(crate) outputs: HashMap<ScopeId, Rc<Vec<Output>>>,
+    pub(crate) outputs: HashMap<ScopeId, Rc<Outputs>>,
     /// By the node of the relation.
     pub(crate) columns: HashMap<NodeId, Rc<Columns>>,
     pub(crate) work: usize,
@@ -500,6 +663,10 @@ pub(crate) struct Analysis<'a, 'l> {
     pub(crate) filtering: HashMap<ScopeId, Rc<Vec<NodeId>>>,
     /// What [`Analysis::relations_at`] found, by scope and the join around the place.
     pub(crate) seen: HashMap<(ScopeId, Option<NodeId>), Result<Vec<Relation>, Unresolved>>,
+    pub(crate) select_lists: HashMap<ScopeId, Rc<SelectList>>,
+    /// [`Analysis::shape`] of each scope, and a number for each shape.
+    pub(crate) shapes: HashMap<ScopeId, (usize, Rc<Shape>)>,
+    pub(crate) shape_ids: HashMap<Rc<Shape>, usize>,
     /// Take a query with an expression in its select list as having columns of unknown names, which
     /// each engine gives its own.
     pub(crate) opaque: bool,
@@ -525,10 +692,24 @@ impl<'a, 'l> Analysis<'a, 'l> {
             unknown: HashSet::new(),
             filtering: HashMap::new(),
             seen: HashMap::new(),
+            select_lists: HashMap::new(),
+            shapes: HashMap::new(),
+            shape_ids: HashMap::new(),
             opaque: false,
             closed_only: false,
             work: 0,
         }
+    }
+
+    /// Whether there was too much to do. What is found after that is cut short.
+    pub(crate) fn exhausted(&self) -> bool {
+        self.work > MAX_WORK
+    }
+
+    /// Counts `work`; `false` if that was too much.
+    pub(crate) fn spend(&mut self, work: usize) -> bool {
+        self.work = self.work.saturating_add(work);
+        !self.exhausted()
     }
 
     /// What the caller knows about a table, its column names normalized like those of the query.
@@ -537,17 +718,23 @@ impl<'a, 'l> Analysis<'a, 'l> {
         if let Some(found) = self.tables.get(&name) {
             return Rc::clone(found);
         }
+        if self.exhausted() {
+            return Rc::default();
+        }
         let mut schema = (self.lookup)(name.0.as_deref(), name.1.as_deref(), &name.2);
         if schema.is_none() {
             self.unknown.insert(name.clone());
         }
+        // Not in the tree of the query, which would keep a node for each
+        let mut scratch = Ast::new();
         for (column, _) in schema.iter_mut().flat_map(|schema| &mut schema.columns) {
+            self.work += 1 + size(column);
             let name = Name::Str(column);
-            let Ok(identifier) = self.ast.to_identifier(name, Some(true), true) else {
+            let Ok(identifier) = scratch.to_identifier(name, Some(true), true) else {
                 continue;
             };
-            let identifier = normalize_identifiers(self.ast, identifier, self.dialect, false);
-            self.ast.name(identifier).clone_into(column);
+            let identifier = normalize_identifiers(&mut scratch, identifier, self.dialect, false);
+            scratch.name(identifier).clone_into(column);
         }
         let schema = Rc::new(schema.unwrap_or_default());
         self.tables.insert(name, Rc::clone(&schema));
@@ -559,7 +746,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let mut open = false;
         for relation in self.relations(scope).ok()? {
             let columns = self.columns(&relation);
-            if columns.names.iter().any(|n| n == name) {
+            if columns.has(name) {
                 return Some(true);
             }
             open |= columns.open;
@@ -635,6 +822,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
         scope: ScopeId,
         at: NodeId,
     ) -> Result<Vec<Relation>, Unresolved> {
+        if self.exhausted() {
+            return Err(too_much());
+        }
         let joins = self.filtering_joins(scope);
         if joins.is_empty() {
             return self.selected_relations(scope);
@@ -644,18 +834,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let join = std::iter::successors(Some(at), |&node| ast[node].parent)
             .find(|&node| ast.is(node, Kind::Join));
         if let Some(found) = self.seen.get(&(scope, join)) {
-            return found.clone();
+            let found = found.clone();
+            self.work += copied(found.iter().flatten().map(|r| r.name.as_str()));
+            return found;
         }
         let mut found = self.all_relations(scope);
         if let Ok(relations) = &mut found {
-            self.work += relations.len() * joins.len() / 64;
-            if self.work > MAX_WORK {
-                return Err(Unresolved::Unsupported {
-                    what: "the query is too large".to_owned(),
-                });
+            // Every relation is compared to every join, for every join around a column
+            if !self.spend(relations.len() * joins.len() / SCAN) {
+                return Err(too_much());
             }
             let ast = &*self.ast;
-            relations.retain(|relation| sees(ast, &joins, at, relation.node));
+            let filters = filters(ast, &joins, at);
+            relations.retain(|relation| sees(ast, &filters, relation.node));
             let mut names = HashSet::new();
             let twice = relations.iter().find(|relation| {
                 let db = ["catalog", "db"].map(|key| ast.text(relation.node, key));
@@ -670,7 +861,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
     }
 
     fn selected_relations(&mut self, scope: ScopeId) -> Result<Vec<Relation>, Unresolved> {
-        match self.scopes.selected_sources(self.ast, scope) {
+        let selected = self.scopes.selected_sources(self.ast, scope);
+        let names = selected.iter().flat_map(|selected| &selected.0);
+        self.work += copied(names.map(|(name, _)| name.as_str()));
+        match selected {
             Ok(selected) => Ok(selected
                 .0
                 .into_iter()
@@ -699,6 +893,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
     pub(crate) fn columns(&mut self, relation: &Relation) -> Rc<Columns> {
         if let Some(found) = self.columns.get(&relation.node) {
             return Rc::clone(found);
+        }
+        if self.exhausted() {
+            return Rc::new(Columns::new(Vec::new(), true));
         }
         let mut aliases: Vec<String> = match relation.source {
             Source::Table(_) => self.ast.alias_column_names(relation.node),
@@ -752,8 +949,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             }
             Source::Scope(child) => {
                 let outputs = self.outputs(child);
-                let open = outputs.iter().any(Output::is_open)
-                    || self.opaque && self.names_expressions(child);
+                let open = outputs.is_open() || self.opaque && self.names_expressions(child);
                 let names = outputs.iter().filter(|output| !output.is_open());
                 (
                     names.map(|output| output.name.clone()).collect::<Vec<_>>(),
@@ -780,7 +976,8 @@ impl<'a, 'l> Analysis<'a, 'l> {
         {
             open = true;
         }
-        let columns = Rc::new(Columns { names, open });
+        self.work += names.iter().map(|name| size(name)).sum::<usize>();
+        let columns = Rc::new(Columns::new(names, open));
         self.columns.insert(relation.node, Rc::clone(&columns));
         columns
     }
@@ -834,43 +1031,54 @@ impl<'a, 'l> Analysis<'a, 'l> {
         parts
     }
 
-    /// Whether the projection reads a column of that name.
-    fn reads(&self, projection: NodeId, name: &str) -> bool {
-        let columns = find_all_in_scope(self.ast, projection, Kind::Column);
-        columns.iter().any(|&column| self.ast.name(column) == name)
-    }
-
-    fn defines(&self, projection: NodeId, name: &str) -> bool {
-        if self.ast.is(projection, Kind::Aliases) {
-            let aliases = nodes(self.ast, projection, "expressions");
-            return aliases.iter().any(|&alias| self.ast.name(alias) == name);
+    fn select_list(&mut self, scope: ScopeId) -> Rc<SelectList> {
+        if let Some(found) = self.select_lists.get(&scope) {
+            return Rc::clone(found);
         }
-        self.ast.is(projection, Kind::Alias) && self.ast.alias(projection) == name
+        let ast = &*self.ast;
+        let query = self.scopes[scope].expression;
+        let mut found = SelectList::default();
+        if ast.is(query, Kind::Select) {
+            let projections = nodes(ast, query, "expressions");
+            for (at, projection) in projections.into_iter().enumerate() {
+                found.positions.insert(projection, at);
+                let names = if ast.is(projection, Kind::Aliases) {
+                    let aliases = nodes(ast, projection, "expressions").into_iter();
+                    aliases.map(|alias| ast.name(alias)).collect()
+                } else if ast.is(projection, Kind::Alias) {
+                    vec![ast.alias(projection)]
+                } else {
+                    Vec::new()
+                };
+                for name in names {
+                    found.defined.entry(name.to_owned()).or_default().push(at);
+                }
+                for column in find_all_in_scope(ast, projection, Kind::Column) {
+                    found.read.entry(ast.name(column).to_owned()).or_insert(at);
+                }
+            }
+        }
+        let found = Rc::new(found);
+        self.select_lists.insert(scope, Rc::clone(&found));
+        found
     }
 
     /// The projection before `site` whose alias is `name`, and whether a source is proven to have
     /// that name: something up to the first such alias reads it, where no alias could be meant.
     fn lateral_alias(
-        &self,
+        &mut self,
         scope: ScopeId,
         site: Option<NodeId>,
         name: &str,
-    ) -> Option<(NodeId, bool)> {
-        let query = self.scopes[scope].expression;
-        if !self.ast.is(query, Kind::Select) {
-            return None;
-        }
-        let projections = nodes(self.ast, query, "expressions");
-        let before = projections.iter().position(|&p| Some(p) == site)?;
-        let first = projections[..before]
-            .iter()
-            .position(|&p| self.defines(p, name))?;
-        let proven = projections[..=first].iter().any(|&p| self.reads(p, name));
-        let closest = projections[..before]
-            .iter()
-            .rev()
-            .find(|&&p| self.defines(p, name));
-        closest.map(|&p| (p, proven))
+    ) -> Option<(usize, bool)> {
+        let site = site?;
+        let list = self.select_list(scope);
+        let before = *list.positions.get(&site)?;
+        let defined = list.defined.get(name)?;
+        let defined = &defined[..defined.partition_point(|&at| at < before)];
+        let (first, closest) = (*defined.first()?, *defined.last()?);
+        let proven = list.read.get(name).is_some_and(|&at| at <= first);
+        Some((closest, proven))
     }
 
     /// What the column `parts` means in `scope`. `at` is where it stands, `site` the projection
@@ -883,6 +1091,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
         hidden: &[String],
         parts: &[String],
     ) -> Resolution {
+        if !self.spend(1) {
+            return Resolution::Unresolved(too_much());
+        }
         // A qualifier names a relation of this scope, or of an outer one
         let mut missing = None;
         let mut filtered = false;
@@ -924,7 +1135,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 }
                 if let Some(relation) = found {
                     let columns = self.columns(relation);
-                    let listed = columns.open || columns.names.contains(&parts[split]);
+                    let listed = columns.open || columns.has(&parts[split]);
                     let resolution = Resolution::Relations {
                         scope: of,
                         relations: vec![relation.clone()],
@@ -953,9 +1164,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 column: name,
                 ..
             } = &found
-            && !relations
-                .iter()
-                .all(|r| self.columns(r).names.contains(name))
+            && !relations.iter().all(|r| self.columns(r).has(name))
         {
             let what = "a reference to a SEMI or ANTI joined table".to_owned();
             return Resolution::Unresolved(Unresolved::Unsupported { what });
@@ -986,6 +1195,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             Ok(relations) => relations,
             Err(error) => return Resolution::Unresolved(error),
         };
+        self.work += relations.len() * (SCAN / 4 + hidden.len()) / SCAN;
         relations.retain(|relation| {
             !hidden.contains(&relation.name) && !(self.closed_only && self.columns(relation).open)
         });
@@ -993,7 +1203,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let mut open = Vec::new();
         for relation in relations {
             let columns = self.columns(&relation);
-            if columns.names.iter().any(|name| name == column) {
+            if columns.has(column) {
                 hits.push(relation);
             } else if columns.open {
                 open.push(relation);
@@ -1002,20 +1212,33 @@ impl<'a, 'l> Analysis<'a, 'l> {
 
         let query = self.scopes[scope].expression;
         let mut joins = nodes(self.ast, query, "joins");
+        self.work += joins.len() / 8;
         // What a `SEMI` or `ANTI` join merges, it merges in its own condition
         let ast = &*self.ast;
-        joins.retain(|&join| !ast.is_semi_or_anti_join(join) || within(ast, at, join));
+        if joins.iter().any(|&join| ast.is_semi_or_anti_join(join)) {
+            let around = joins_around(ast, at);
+            joins.retain(|join| !ast.is_semi_or_anti_join(*join) || around.contains(join));
+        }
         let natural = joins.iter().any(|&j| self.ast.join_method(j) == "NATURAL");
         let using = joins.iter().any(|&join| {
             let keys = nodes(self.ast, join, "using");
+            self.work += 1 + keys.len() / SCAN;
             keys.iter().any(|&key| self.ast.name(key) == column)
         });
         // The join itself says both sides have the column
         let merged = (using && (open.is_empty() || hits.len() + open.len() == 2))
             || (natural && open.is_empty());
         let alias = self.lateral_alias(scope, site, column);
-        let candidates = |this: &Self, found: &[Relation]| -> Vec<String> {
-            found.iter().map(|r| this.describe(r)).collect()
+        let candidates = |this: &mut Self, found: &[Relation]| -> Vec<String> {
+            let mut names = Vec::new();
+            for relation in found {
+                let name = this.describe(relation);
+                if !this.spend(size(&name)) {
+                    break;
+                }
+                names.push(name);
+            }
+            names
         };
         let found = |relations| Resolution::Relations {
             scope,
@@ -1048,17 +1271,14 @@ impl<'a, 'l> Analysis<'a, 'l> {
         {
             return match open.is_empty() {
                 true => Resolution::Alias {
-                    projection,
+                    projection: nodes(self.ast, query, "expressions")[projection],
                     name: column.to_owned(),
                     fields: fields.to_vec(),
                 },
                 false => Resolution::Unresolved(Unresolved::LateralAlias {
                     column: column.to_owned(),
                     candidates: candidates(self, &open),
-                    projection: nodes(self.ast, query, "expressions")
-                        .iter()
-                        .take_while(|&&p| p != projection)
-                        .count(),
+                    projection,
                     // The graph fills them in
                     sources: Vec::new(),
                 }),
@@ -1095,6 +1315,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
     /// name which are the same column as one; an alias or a struct field makes a new one.
     #[recursive::recursive]
     fn passed_on(&mut self, scope: ScopeId, index: usize) -> Option<(Vec<NodeId>, String)> {
+        if !self.spend(1) {
+            return None;
+        }
         match self.outputs(scope)[index].origin.clone() {
             Origin::Projection(projection) if self.ast.is(projection, Kind::Column) => {
                 let parts = self.ast.parts(projection).unwrap_or_default();
@@ -1130,10 +1353,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
     }
 
-    /// Whether the outputs are all one column. Only a few are compared, as resolving each
-    /// scans the select list.
+    /// Whether the outputs are all one column. Only a few are compared.
     fn one_column(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
-        let Some((&first, rest)) = indexes.split_first().filter(|_| indexes.len() <= 100) else {
+        let Some((&first, rest)) = indexes.split_first().filter(|_| indexes.len() <= MAX_SAME)
+        else {
             return false;
         };
         let first = self.passed_on(scope, first);
@@ -1141,9 +1364,12 @@ impl<'a, 'l> Analysis<'a, 'l> {
     }
 
     #[recursive::recursive]
-    pub(crate) fn outputs(&mut self, scope: ScopeId) -> Rc<Vec<Output>> {
+    pub(crate) fn outputs(&mut self, scope: ScopeId) -> Rc<Outputs> {
         if let Some(found) = self.outputs.get(&scope) {
             return Rc::clone(found);
+        }
+        if self.exhausted() {
+            return Rc::default();
         }
         let query = self.scopes[scope].expression;
         let outputs = if self.ast.is(query, Kind::SetOperation) {
@@ -1160,15 +1386,18 @@ impl<'a, 'l> Analysis<'a, 'l> {
         } else if self.ast.is(query, Kind::Subquery)
             && let Some(&child) = self.scopes[scope].derived_table_scopes.first()
         {
-            self.outputs(child).to_vec()
+            let outputs = self.outputs(child);
+            match self.spend(outputs.iter().map(Output::size).sum()) {
+                true => outputs.to_vec(),
+                false => Vec::new(),
+            }
         } else {
             vec![Output {
                 name: "*".to_owned(),
                 origin: Origin::Unsupported("this kind of query".to_owned()),
             }]
         };
-        self.work += outputs.len();
-        let outputs = Rc::new(outputs);
+        let outputs = Rc::new(Outputs::new(outputs));
         self.outputs.insert(scope, Rc::clone(&outputs));
         outputs
     }
@@ -1183,7 +1412,11 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 origin: Origin::Unsupported("a set operation by name".to_owned()),
             }];
         };
-        self.outputs(left)
+        let outputs = self.outputs(left);
+        if !self.spend(outputs.iter().map(Output::size).sum()) {
+            return Vec::new();
+        }
+        outputs
             .iter()
             .enumerate()
             .map(|(index, output)| Output {
@@ -1196,37 +1429,49 @@ impl<'a, 'l> Analysis<'a, 'l> {
             .collect()
     }
 
-    /// Where each `*` of unknown width stands and what it is over. Operands of a set operation
-    /// with the same shape line up column by column.
+    /// The [`Shape`] of a query, with its number. Operands of a set operation with the same shape
+    /// line up column by column.
     #[recursive::recursive]
-    fn shape(&mut self, scope: ScopeId) -> Vec<Option<String>> {
+    fn shape(&mut self, scope: ScopeId) -> (usize, Rc<Shape>) {
         if let Some(&left) = self.scopes[scope].set_operation_scopes.first() {
             return self.shape(left);
         }
+        if let Some(found) = self.shapes.get(&scope) {
+            return found.clone();
+        }
         let relations = self.relations(scope).unwrap_or_default();
         let outputs = self.outputs(scope);
-        outputs
-            .iter()
-            .map(|output| match &output.origin {
-                Origin::Star {
-                    source,
-                    column: None,
-                } => relations
-                    .iter()
-                    .find(|r| r.name == *source)
-                    .map(|r| match r.source {
-                        Source::Table(_) => self.describe(r),
-                        // A derived table has the layout of what its own stars are over
-                        Source::Scope(child) => {
-                            let inner = self.shape(child).into_iter();
-                            let inner: Vec<String> =
-                                inner.map(|token| token.unwrap_or_default()).collect();
-                            inner.join(",")
-                        }
-                    }),
-                _ => None,
-            })
-            .collect()
+        let mut shape = vec![None; outputs.len()];
+        for &at in &outputs.open {
+            let Origin::Star { source, .. } = &outputs[at].origin else {
+                continue;
+            };
+            self.work += relations.len() / SCAN;
+            let Some(relation) = relations.iter().find(|r| r.name == *source) else {
+                continue;
+            };
+            let token = match relation.source {
+                Source::Table(_) => self.describe(relation),
+                // A derived table has the layout of what its own stars are over
+                Source::Scope(child) => {
+                    let (_, inner) = self.shape(child);
+                    // This doubles at each level too
+                    let length = inner.iter().flatten().map(String::len).sum::<usize>();
+                    if !self.spend((length + inner.len()) / SCAN) {
+                        break;
+                    }
+                    let inner = inner.iter().map(|token| token.as_deref().unwrap_or(""));
+                    inner.collect::<Vec<_>>().join(",")
+                }
+            };
+            self.work += size(&token);
+            shape[at] = Some(token);
+        }
+        let shape = Rc::new(shape);
+        let next = self.shape_ids.len();
+        let id = *self.shape_ids.entry(Rc::clone(&shape)).or_insert(next);
+        self.shapes.insert(scope, (id, Rc::clone(&shape)));
+        (id, shape)
     }
 
     /// The last key of a JSON path, which names an unaliased `variant:path`.
@@ -1325,11 +1570,6 @@ impl<'a, 'l> Analysis<'a, 'l> {
             .collect();
         let mut seen = HashSet::new();
         for relation in relations {
-            // A `*` over self joins of CTEs doubles at each level
-            if self.work + outputs.len() > MAX_WORK {
-                self.work = MAX_WORK + 1;
-                return;
-            }
             let columns = self.columns(&relation);
             let star = |column: Option<String>| Output {
                 name: column.clone().unwrap_or_else(|| "*".to_owned()),
@@ -1344,10 +1584,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 if except.contains(name) || (merged.contains(name) && !seen.insert(name.clone())) {
                     continue;
                 }
-                outputs.push(star(Some(name.clone())));
+                let output = star(Some(name.clone()));
+                // A `*` over self joins of CTEs doubles at each level
+                if !self.spend(output.size()) {
+                    return;
+                }
+                outputs.push(output);
             }
             if columns.open {
-                outputs.push(star(None));
+                let output = star(None);
+                if !self.spend(output.size()) {
+                    return;
+                }
+                outputs.push(output);
             }
         }
     }
@@ -1357,15 +1606,37 @@ fn within(ast: &Ast, node: NodeId, top: NodeId) -> bool {
     std::iter::successors(Some(node), |&at| ast[at].parent).any(|at| at == top)
 }
 
+fn too_much() -> Unresolved {
+    Unresolved::Unsupported {
+        what: "the query is too large".to_owned(),
+    }
+}
+
+/// The work of copying `names` for a short time.
+fn copied<'n>(names: impl Iterator<Item = &'n str>) -> usize {
+    1 + names.map(size).sum::<usize>() / 8
+}
+
 fn used_twice(name: &str) -> Unresolved {
     Unresolved::Unsupported {
         what: format!("Alias already used: {name}"),
     }
 }
 
-/// Where `node` stands among the sources of `holder`: 0 for the first, `i + 1` in `joins[i]`,
+/// The joins whose conditions or sources hold `node`.
+fn joins_around(ast: &Ast, node: NodeId) -> HashSet<NodeId> {
+    let above = std::iter::successors(Some(node), |&at| ast[at].parent);
+    above.filter(|&at| ast.is(at, Kind::Join)).collect()
+}
+
+/// Where `node` stands among the sources of `holder`: 0 for the first, `i + 1` in the join at `i`,
 /// past them all in a lateral view.
-pub(crate) fn position(ast: &Ast, holder: NodeId, joins: &[NodeId], node: NodeId) -> Option<usize> {
+pub(crate) fn position(
+    ast: &Ast,
+    holder: NodeId,
+    joins: &HashMap<NodeId, usize>,
+    node: NodeId,
+) -> Option<usize> {
     let mut below = node;
     while below != holder {
         let parent = ast[below].parent?;
@@ -1373,47 +1644,82 @@ pub(crate) fn position(ast: &Ast, holder: NodeId, joins: &[NodeId], node: NodeId
             if ast.is(below, Kind::Lateral) {
                 return Some(joins.len() + 1);
             }
-            return Some(joins.iter().position(|&j| j == below).map_or(0, |i| i + 1));
+            return Some(joins.get(&below).map_or(0, |i| i + 1));
         }
         below = parent;
     }
     Some(0)
 }
 
-/// Whether `at` sees the relation at `relation`, given the `SEMI` and `ANTI` joins of the scope.
-fn sees(ast: &Ast, filtering: &[NodeId], at: NodeId, relation: NodeId) -> bool {
-    filtering.iter().all(|&join| {
-        let Some(holder) = ast[join].parent else {
-            return true;
-        };
-        let joins = nodes(ast, holder, "joins");
-        let Some(own) = joins.iter().position(|&j| j == join) else {
-            return true;
-        };
-        let Some(of) = position(ast, holder, &joins, relation) else {
-            return true;
-        };
-        let here = within(ast, at, join);
+type Positions = Rc<HashMap<NodeId, usize>>;
+
+/// What a `SEMI` or `ANTI` join hides from a place.
+struct Filter {
+    /// What the join is of, with the positions of all its joins.
+    holder: NodeId,
+    joins: Positions,
+    /// The position of the join itself.
+    own: usize,
+    right: bool,
+    /// The place sees the side which only filters.
+    sees_filtered: bool,
+    /// The place is in the condition, which sees nothing that is joined later.
+    condition: bool,
+}
+
+fn filters(ast: &Ast, filtering: &[NodeId], at: NodeId) -> Vec<Filter> {
+    let around = joins_around(ast, at);
+    let mut holders: HashMap<NodeId, (Positions, Option<usize>)> = HashMap::new();
+    let filter = |&join: &NodeId| {
+        let holder = ast[join].parent?;
+        let (joins, first) = holders.entry(holder).or_insert_with(|| {
+            let joins = nodes(ast, holder, "joins");
+            let first = joins.iter().position(|join| around.contains(join));
+            (Rc::new(joins.into_iter().zip(0..).collect()), first)
+        });
+        let own = *joins.get(&join)?;
+        let here = around.contains(&join);
         let right = ast.side(join) == "RIGHT";
-        let filters = match right {
-            true => of <= own,
-            false => of == own + 1,
+        Some(Filter {
+            holder,
+            joins: Rc::clone(joins),
+            own,
+            right,
+            // What is left of a `RIGHT` join sees its own side in its conditions
+            sees_filtered: here || right && first.is_some_and(|first| first < own),
+            condition: here
+                && ast
+                    .child(join, "this")
+                    .is_none_or(|this| !within(ast, at, this)),
+        })
+    };
+    filtering.iter().filter_map(filter).collect()
+}
+
+/// Whether the place the `filters` are for sees the relation at `relation`.
+fn sees(ast: &Ast, filters: &[Filter], relation: NodeId) -> bool {
+    let mut found: Option<(NodeId, Option<usize>)> = None;
+    filters.iter().all(|filter| {
+        let of = match found {
+            Some((holder, of)) if holder == filter.holder => of,
+            _ => position(ast, filter.holder, &filter.joins, relation),
         };
-        // What is left of a `RIGHT` join sees its own side in its conditions
-        let sees_filtered = here || right && joins[..own].iter().any(|&j| within(ast, at, j));
-        // A condition sees nothing which is joined later
-        let condition = here
-            && ast
-                .child(join, "this")
-                .is_none_or(|this| !within(ast, at, this));
-        !(filters && !sees_filtered || condition && of > own + 1)
+        found = Some((filter.holder, of));
+        let Some(of) = of else {
+            return true;
+        };
+        let filters = match filter.right {
+            true => of <= filter.own,
+            false => of == filter.own + 1,
+        };
+        !(filters && !filter.sees_filtered || filter.condition && of > filter.own + 1)
     })
 }
 
 /// The column of a query which is looked up by name.
 struct Wanted<'a> {
-    /// The names of its closed outputs.
-    names: &'a [String],
+    /// Which of its closed outputs have that name.
+    found: &'a [usize],
     /// The name of its node.
     label: &'a str,
     column: &'a str,
@@ -1434,6 +1740,8 @@ pub(crate) struct Graph<'a, 'l> {
     cache: HashMap<(ScopeId, usize, Vec<String>), usize>,
     /// Nodes of a column of a relation, by its node.
     relations: HashMap<(NodeId, String, Vec<String>), usize>,
+    /// The subqueries of each scope, by their queries.
+    subqueries: HashMap<ScopeId, Rc<HashMap<NodeId, ScopeId>>>,
 }
 
 impl<'a, 'l> Graph<'a, 'l> {
@@ -1446,25 +1754,27 @@ impl<'a, 'l> Graph<'a, 'l> {
             unresolved: HashMap::new(),
             cache: HashMap::new(),
             relations: HashMap::new(),
+            subqueries: HashMap::new(),
         }
     }
 
     fn columns(&mut self, root: ScopeId) -> Vec<OutputColumn> {
         let outputs = self.analysis.outputs(root);
-        outputs
-            .iter()
-            .enumerate()
-            .map(|(i, output)| {
-                let node = self.output(root, i, &[]);
-                let (sources, unresolved) = self.reachable(node);
-                OutputColumn {
-                    name: output.name.clone(),
-                    node,
-                    sources,
-                    unresolved,
-                }
-            })
-            .collect()
+        let mut columns = Vec::new();
+        for (i, output) in outputs.iter().enumerate() {
+            let node = self.output(root, i, &[]);
+            let (sources, unresolved) = self.reachable(node);
+            if self.analysis.exhausted() {
+                break;
+            }
+            columns.push(OutputColumn {
+                name: output.name.clone(),
+                node,
+                sources,
+                unresolved,
+            });
+        }
+        columns
     }
 
     /// What a column standing in `scope`, outside the select list, comes from. Such a clause may
@@ -1487,6 +1797,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         }
         let name = self.analysis.ast.name(column).to_owned();
         let outputs = self.analysis.outputs(scope);
+        self.analysis.work += outputs.len() / SCAN;
         let aliased = outputs.iter().position(|output| {
             matches!(output.origin, Origin::Projection(p) if self.analysis.ast.is(p, Kind::Alias))
                 && output.name == name
@@ -1548,11 +1859,11 @@ impl<'a, 'l> Graph<'a, 'l> {
     /// The sources and gaps at and below `node`.
     fn reachable(&mut self, node: usize) -> (Vec<SourceColumn>, Vec<Unresolved>) {
         let (mut sources, mut unresolved) = (Vec::new(), Vec::new());
+        let (mut known, mut gaps) = (HashSet::new(), HashSet::new());
         let mut seen = HashSet::new();
         let mut queue = vec![node];
         while let Some(at) = queue.pop() {
-            self.analysis.work += 1;
-            if self.analysis.work > MAX_WORK {
+            if !self.analysis.spend(1) {
                 break;
             }
             if !seen.insert(at) {
@@ -1560,13 +1871,15 @@ impl<'a, 'l> Graph<'a, 'l> {
             }
             queue.extend(self.nodes[at].downstream.iter().rev());
             if let Some(source) = self.sources.get(&at)
-                && !sources.contains(source)
+                && known.insert(source)
             {
+                self.analysis.work += source.size();
                 sources.push(source.clone());
             }
             if let Some(gap) = self.unresolved.get(&at)
-                && !unresolved.contains(gap)
+                && gaps.insert(gap)
             {
+                self.analysis.work += gap.size();
                 unresolved.push(gap.clone());
             }
         }
@@ -1574,6 +1887,7 @@ impl<'a, 'l> Graph<'a, 'l> {
     }
 
     fn push(&mut self, name: String, expression: NodeId, source: NodeId) -> usize {
+        self.analysis.work += 1 + size(&name);
         self.nodes.push(Node {
             name,
             expression,
@@ -1596,6 +1910,7 @@ impl<'a, 'l> Graph<'a, 'l> {
     }
 
     fn gap(&mut self, parent: usize, name: String, gap: Unresolved) {
+        self.analysis.work += gap.size();
         let leaf = self.leaf(parent, name, None);
         self.unresolved.insert(leaf, gap);
     }
@@ -1615,9 +1930,9 @@ impl<'a, 'l> Graph<'a, 'l> {
             _ => query,
         };
         let node = self.push(output.name.clone(), expression, query);
+        self.analysis.work += fields.iter().map(|field| size(field)).sum::<usize>();
         self.cache.insert(key, node);
-        self.analysis.work += 1;
-        if self.analysis.work > MAX_WORK {
+        if self.analysis.exhausted() {
             return node;
         }
         match output.origin {
@@ -1631,12 +1946,12 @@ impl<'a, 'l> Graph<'a, 'l> {
             }
             Origin::Position { index: at, .. } => {
                 let operands = self.analysis.scopes[scope].set_operation_scopes.clone();
-                let shape = operands.first().map(|&left| self.analysis.shape(left));
+                let shape = operands.first().map(|&left| self.analysis.shape(left).0);
                 for operand in operands {
                     let outputs = self.analysis.outputs(operand);
-                    let aligned = shape.as_ref() == Some(&self.analysis.shape(operand));
+                    let aligned = shape == Some(self.analysis.shape(operand).0);
                     // Positions after an unexpanded `*` are only known if the operands line up
-                    let open = outputs.iter().take(at + 1).any(Output::is_open);
+                    let open = outputs.open.first().is_some_and(|&first| first <= at);
                     // An operand's own `*` stands for all of its columns, wherever it is
                     let star = output.name == "*" && outputs.get(at).is_some_and(Output::is_open);
                     if at < outputs.len() && (aligned || !open || star) {
@@ -1684,40 +1999,55 @@ impl<'a, 'l> Graph<'a, 'l> {
         fields: &[String],
     ) {
         let ast = &*self.analysis.ast;
-        for column in find_all_in_scope(ast, expression, Kind::Column) {
+        let found = walk_in_scope(ast, expression);
+        // `struct(*)`: every column of every source
+        let bare = found.iter().any(|&star| {
+            let parent = ast[star].parent;
+            ast.is(star, Kind::Star)
+                && parent.is_some_and(|parent| !ast.is_any(parent, &[Kind::Column, Kind::Count]))
+        });
+        let columns = found.iter().filter(|&&column| ast.is(column, Kind::Column));
+        for column in columns.copied().collect::<Vec<_>>() {
             self.reference(node, scope, site, hidden, column, fields);
         }
-        // `struct(*)`: every column of every source
-        let ast = &*self.analysis.ast;
-        let stars = find_all_in_scope(ast, expression, Kind::Star);
-        let bare = stars.into_iter().any(|star| {
-            let parent = ast[star].parent;
-            parent.is_some_and(|parent| !ast.is_any(parent, &[Kind::Column, Kind::Count]))
-        });
         if bare {
             for relation in self.analysis.relations(scope).unwrap_or_default() {
                 self.relation(node, scope, &relation, "*", &[]);
             }
         }
 
-        let children = self.analysis.scopes[scope].subquery_scopes.clone();
-        for child in children {
-            let query = self.analysis.scopes[child].expression;
-            let ast = &*self.analysis.ast;
-            let mut at = Some(query);
-            while let Some(current) = at.filter(|&current| current != expression) {
-                at = ast[current].parent;
-            }
+        let analysis = &self.analysis;
+        let subqueries = self.subqueries.entry(scope).or_insert_with(|| {
+            let children = analysis.scopes[scope].subquery_scopes.iter();
+            Rc::new(
+                children
+                    .map(|&child| (analysis.scopes[child].expression, child))
+                    .collect(),
+            )
+        });
+        let subqueries = Rc::clone(subqueries);
+        for query in found {
             // `EXISTS` reads rows, not columns
+            let ast = &*self.analysis.ast;
             let exists = ast[query]
                 .parent
                 .is_some_and(|parent| ast.is(parent, Kind::Exists));
-            if at.is_some() && !exists {
-                for i in 0..self.analysis.outputs(child).len() {
-                    let found = self.output(child, i, &[]);
-                    self.nodes[node].downstream.push(found);
-                }
+            if let Some(&child) = subqueries.get(&query)
+                && !exists
+            {
+                self.all_outputs(node, child);
             }
+        }
+    }
+
+    /// Links `node` to every output of `scope`.
+    fn all_outputs(&mut self, node: usize, scope: ScopeId) {
+        for i in 0..self.analysis.outputs(scope).len() {
+            if !self.analysis.spend(1) {
+                return;
+            }
+            let found = self.output(scope, i, &[]);
+            self.nodes[node].downstream.push(found);
         }
     }
 
@@ -1832,6 +2162,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         fields: &[String],
     ) -> Option<usize> {
         let outputs = self.analysis.outputs(scope);
+        self.analysis.work += outputs.len() / SCAN;
         let index = outputs.iter().position(|output| {
             output.name == name && matches!(output.origin, Origin::Projection(p) if p == projection)
         })?;
@@ -1859,6 +2190,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         };
         // A generated column or one behind a `*` gets one node, however often it is read
         let key = (relation.node, column.to_owned(), fields.to_vec());
+        self.analysis.work += fields.iter().map(|field| size(field)).sum::<usize>();
         if let Some(&found) = self.relations.get(&key) {
             self.nodes[node].downstream.push(found);
             return;
@@ -1894,6 +2226,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         let known = self.analysis.columns(relation);
         let physical = self.analysis.table_schema(table);
         let aliases = self.analysis.ast.alias_column_names(relation.node);
+        self.analysis.work += aliases.len() / SCAN;
         let mut gap = None;
         if column == "*" {
             if !physical.complete {
@@ -1910,7 +2243,7 @@ impl<'a, 'l> Graph<'a, 'l> {
                     return;
                 }
             }
-        } else if !known.open && !known.names.contains(&column) {
+        } else if !known.open && !known.has(&column) {
             self.gap(node, name, Unresolved::UnknownColumn { column });
             return;
         }
@@ -1964,6 +2297,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             let from = order.iter().position(|&n| n == relation.node);
             let later: Vec<NodeId> = from.map_or(Vec::new(), |from| order[from..].to_vec());
             let relations = self.analysis.relations(scope).unwrap_or_default();
+            self.analysis.work += relations.len() * later.len() / SCAN;
             let hidden: Vec<String> = relations
                 .into_iter()
                 .filter(|r| r.node == relation.node || later.contains(&r.node))
@@ -1986,29 +2320,22 @@ impl<'a, 'l> Graph<'a, 'l> {
     ) {
         let (column, fields) = (key.1.clone(), key.2.clone());
         if column == "*" {
-            for i in 0..self.analysis.outputs(child).len() {
-                let found = self.output(child, i, &[]);
-                self.nodes[node].downstream.push(found);
-            }
-            return;
+            return self.all_outputs(node, child);
         }
-        let listed = !self.analysis.scopes[child].outer_columns.is_empty()
-            || !self
-                .analysis
-                .ast
-                .alias_column_names(relation.node)
-                .is_empty();
-        if listed && self.analysis.outputs(child).iter().any(Output::is_open) {
+        let renamed = self.analysis.ast.alias_column_names(relation.node).len();
+        self.analysis.work += renamed / SCAN;
+        let listed = !self.analysis.scopes[child].outer_columns.is_empty() || renamed > 0;
+        if listed && self.analysis.outputs(child).is_open() {
             let what = "a column list over a `*`".to_owned();
             let label = format!("{}.{column}", relation.name);
             self.gap(node, label, Unresolved::Unsupported { what });
             return;
         }
         // The names after a column list; those of closed outputs line up with them
-        let names = self.analysis.columns(relation).names.clone();
+        let columns = self.analysis.columns(relation);
         let label = format!("{}.{column}", relation.name);
         let wanted = Wanted {
-            names: &names,
+            found: columns.find(&column),
             label: &label,
             column: &column,
             fields: &fields,
@@ -2018,11 +2345,11 @@ impl<'a, 'l> Graph<'a, 'l> {
         self.named(node, child, wanted);
     }
 
-    /// Links `node` to the column of `scope` which `names`, its closed outputs, list.
+    /// Links `node` to the column of `scope` which is `found` among its closed outputs.
     #[recursive::recursive]
     fn named(&mut self, node: usize, scope: ScopeId, wanted: Wanted<'_>) {
         let Wanted {
-            names,
+            found,
             label,
             column,
             fields,
@@ -2030,21 +2357,25 @@ impl<'a, 'l> Graph<'a, 'l> {
             key,
         } = wanted;
         let outputs = self.analysis.outputs(scope);
-        let closed = outputs.iter().enumerate().filter(|(_, o)| !o.is_open());
-        let listed: Vec<usize> = match outputs.iter().any(Output::is_open) {
+        let explicit: Vec<usize> = match outputs.is_open() {
             // A column list may be longer than the query is wide
-            false => (0..outputs.len()).collect(),
-            true => closed.map(|(i, _)| i).collect(),
+            false => {
+                let listed = found.iter().copied().take(MAX_SAME + 1);
+                listed.filter(|&i| i < outputs.len()).collect()
+            }
+            true if found.is_empty() => Vec::new(),
+            true => {
+                self.analysis.work += outputs.len() / SCAN;
+                let closed = (0..outputs.len()).filter(|&i| !outputs[i].is_open());
+                let closed: Vec<usize> = closed.collect();
+                let listed = found.iter().filter_map(|&i| closed.get(i).copied());
+                listed.take(MAX_SAME + 1).collect()
+            }
         };
-        let explicit: Vec<usize> = names
-            .iter()
-            .zip(listed)
-            .filter(|(name, _)| *name == column)
-            .map(|(_, i)| i)
-            .collect();
         let one = explicit.len() == 1 || !renamed && self.analysis.one_column(scope, &explicit);
         if let Some(&index) = explicit.first().filter(|_| one) {
             let found = self.output(scope, index, fields);
+            self.analysis.work += size(label);
             label.clone_into(&mut self.nodes[found].name);
             self.nodes[node].downstream.push(found);
             return;
@@ -2058,7 +2389,8 @@ impl<'a, 'l> Graph<'a, 'l> {
             return;
         }
         // Not listed, so it comes through one of the stars
-        let open: Vec<&Output> = outputs.iter().filter(|output| output.is_open()).collect();
+        self.analysis.work += outputs.open.len() / SCAN;
+        let open: Vec<&Output> = outputs.open.iter().map(|&i| &outputs[i]).collect();
         let Some(first) = open.first() else {
             let gap = Unresolved::UnknownColumn { column: owned };
             self.gap(node, label.to_owned(), gap);
@@ -2080,14 +2412,18 @@ impl<'a, 'l> Graph<'a, 'l> {
         // A set operation: by name in the first operand, and in those which line up with it
         let operands = self.analysis.scopes[scope].set_operation_scopes.clone();
         if let Some(&left) = operands.first() {
-            let shape = self.analysis.shape(left);
+            let (shape, _) = self.analysis.shape(left);
             for operand in operands {
-                if self.analysis.shape(operand) == shape {
+                if self.analysis.shape(operand).0 == shape {
                     let outputs = self.analysis.outputs(operand);
+                    self.analysis.work += outputs.len() / SCAN;
                     let closed = outputs.iter().filter(|output| !output.is_open());
-                    let names: Vec<String> = closed.map(|output| output.name.clone()).collect();
+                    let named = closed
+                        .enumerate()
+                        .filter(|(_, output)| output.name == column);
+                    let found: Vec<usize> = named.map(|(i, _)| i).collect();
                     let wanted = Wanted {
-                        names: &names,
+                        found: &found,
                         label,
                         column,
                         fields,
@@ -2103,6 +2439,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             return;
         }
         let relations = self.analysis.relations(scope).unwrap_or_default();
+        self.analysis.work += open.len() * relations.len() / SCAN;
         let stars: Vec<&Relation> = open
             .iter()
             .filter_map(|output| match &output.origin {
