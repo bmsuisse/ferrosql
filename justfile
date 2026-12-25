@@ -33,6 +33,10 @@ testc: unitc (_suite "--release")
 # style and test
 check: style test
 
+# Build the user book into book/book (needs mdbook)
+docs:
+    mdbook build book
+
 # Remove build artifacts and coverage profiles
 clean:
     cargo clean

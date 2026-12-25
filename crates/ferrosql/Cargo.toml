@@ -10,3 +10,32 @@ ferrosql-core = { path = "../ferrosql-core" }
 
 [features]
 tokio = ["ferrosql-core/tokio"]
+
+# For the examples: the batch one awaits on the tokio pool.
+[dev-dependencies]
+ferrosql-core = { path = "../ferrosql-core", features = ["tokio"] }
+tokio = { version = "1", features = ["rt"] }
+
+[[example]]
+name = "transpile"
+test = true
+
+[[example]]
+name = "parse_generate"
+test = true
+
+[[example]]
+name = "walk_ast"
+test = true
+
+[[example]]
+name = "optimize"
+test = true
+
+[[example]]
+name = "column_lineage"
+test = true
+
+[[example]]
+name = "batch_async_cache"
+test = true
