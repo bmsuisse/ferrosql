@@ -740,11 +740,11 @@ fn decorrelate(
     let value_grouped = value_this.is_some_and(|this| contains(ast, &group_by, this));
 
     if exists {
-        let name = group_by
+        let mut aliased = group_by
             .iter()
-            .find_map(|&key| alias_of(ast, &key_aliases, key))
-            .map(|at| key_aliases[at].1.clone())
-            .unwrap_or_default();
+            .filter_map(|&key| alias_of(ast, &key_aliases, key));
+        let at = aliased.next().ok_or_else(|| missing("key"))?;
+        let name = key_aliases[at].1.clone();
         let column = alias_column(ast, &name, &table_alias)?;
         let condition = format!("NOT {} IS NULL", sql(ast, column)?);
         parent_predicate = replace(ast, parent_predicate, &condition)?;

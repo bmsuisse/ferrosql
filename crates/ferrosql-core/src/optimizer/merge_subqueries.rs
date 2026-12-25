@@ -230,7 +230,7 @@ fn merge(
     merge_from(ast, &mut tree.scopes, [outer, inner], source, &alias)?;
     merge_expressions(ast, &mut tree.scopes, [outer, inner], &alias)?;
     merge_order(ast, &mut tree.scopes, [outer, inner])?;
-    merge_joins(ast, &mut tree.scopes, [outer, inner])?;
+    merge_joins(ast, &mut tree.scopes, [outer, inner], from_or_join)?;
     let select = tree.scopes[outer].expression;
     let inner_select = tree.scopes[inner].expression;
     merge_where(ast, select, inner_select, from_or_join)?;
@@ -925,7 +925,12 @@ fn merge_from(
 }
 
 // py: optimizer/merge_subqueries.py::_merge_joins
-fn merge_joins(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2]) -> Res<()> {
+fn merge_joins(
+    ast: &mut Ast,
+    scopes: &mut Scopes,
+    [outer, inner]: [ScopeId; 2],
+    from_or_join: NodeId,
+) -> Res<()> {
     let joins = nodes(ast, scopes[inner].expression, "joins");
     for &join in &joins {
         let name = ast.alias_or_name(join).to_owned();
@@ -940,8 +945,18 @@ fn merge_joins(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2])
     }
     let select = scopes[outer].expression;
     let mut outer_joins = nodes(ast, select, "joins");
-    // `mergeable` rejects inner joins unless the source is the FROM, so they go first
-    outer_joins.splice(0..0, joins);
+    // Maintain the join order
+    let is_from = ast.is(from_or_join, Kind::From);
+    let after = outer_joins
+        .iter()
+        .position(|&join| ast.eq(join, from_or_join));
+    let position = if is_from {
+        Some(0)
+    } else {
+        after.map(|at| at + 1)
+    };
+    let position = position.ok_or_else(|| SqlglotError::Value("join is not in list".to_owned()))?;
+    outer_joins.splice(position..position, joins);
     ast.set(select, "joins", outer_joins);
     Ok(())
 }
