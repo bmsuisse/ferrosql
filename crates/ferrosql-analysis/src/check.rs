@@ -18,8 +18,8 @@ use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    Analysis, Lookup, MAX_BYTES, MAX_WORK, Relation, Resolution, TableSchema, Unresolved,
-    check_size, inner_query,
+    Analysis, Lookup, MAX_BYTES, MAX_WORK, NamedTables, Relation, Resolution, TableSchema,
+    Unresolved, check_size, inner_query, table_name,
 };
 
 const MAX_DIAGNOSTICS: usize = 100;
@@ -185,9 +185,6 @@ pub fn check(
     report.finish()
 }
 
-/// Catalog, db and name, as far as given.
-type Parts = [Option<String>; 3];
-
 /// [`check`] against a list of tables by their possibly dotted names, such as `main.sales.orders`.
 ///
 /// A name matches as far as both sides give it: `orders` finds `sales.orders` and the other way
@@ -207,51 +204,11 @@ pub fn check_tables(
     dialect: &Dialect,
     tables: &[(String, TableSchema)],
 ) -> Vec<Diagnostic> {
-    let mut by_name: HashMap<String, Vec<(Parts, &TableSchema)>> = HashMap::new();
-    for (written, schema) in tables {
-        if let Some([catalog, db, Some(name)]) = table_parts(written, dialect) {
-            let parts = [catalog, db, None];
-            by_name.entry(name).or_default().push((parts, schema));
-        }
-    }
+    let by_name = NamedTables::new(tables, dialect);
     let names: Vec<String> = tables.iter().map(|(name, _)| name.clone()).collect();
     check(sql, dialect, &names, |catalog, db, name| {
-        let asked = [catalog, db];
-        let found = by_name.get(name)?.iter().filter(|(parts, _)| {
-            let mut pairs = asked.iter().zip(parts);
-            pairs.all(|(a, b)| a.is_none() || b.is_none() || *a == b.as_deref())
-        });
-        let found: Vec<_> = found.collect();
-        let exact = found.iter().find(|(parts, _)| {
-            let mut pairs = asked.iter().zip(parts);
-            pairs.all(|(a, b)| *a == b.as_deref())
-        });
-        match (exact, found.as_slice()) {
-            (Some((_, schema)), _) | (None, [(_, schema)]) => Some((*schema).clone()),
-            (None, []) => None,
-            (None, _) => Some(TableSchema::default()),
-        }
+        by_name.get(catalog, db, name)
     })
-}
-
-/// A table name, normalized as those of a query are.
-fn table_parts(written: &str, dialect: &Dialect) -> Option<Parts> {
-    let parsed = dialect.parse_into(Kind::Table, written, ParserOptions::default());
-    let parsed = parsed.ok().and_then(|(ast, table)| {
-        let table = table.into_iter().next().flatten()?;
-        Some((ast, table))
-    });
-    let Some((mut ast, table)) = parsed else {
-        // Such as `my-project.sales.orders`, written without quotes
-        let mut parts = written.rsplit('.').map(str::to_lowercase);
-        let [name, db, catalog] = std::array::from_fn(|_| parts.next());
-        return Some([catalog, db, name]);
-    };
-    let table = normalize_identifiers(&mut ast, table, dialect, false);
-    Some(["catalog", "db", "this"].map(|key| {
-        let part = ast.text(table, key);
-        (!part.is_empty()).then(|| part.to_owned())
-    }))
 }
 
 struct Report<'s> {
@@ -436,19 +393,8 @@ fn check_statement(
     };
     let order = scopes.traverse(root);
     let analysis = Analysis {
-        ast,
-        scopes,
-        lookup: schema,
-        dialect,
-        tables: HashMap::new(),
-        outputs: HashMap::new(),
-        columns: HashMap::new(),
-        unknown: HashSet::new(),
-        filtering: HashMap::new(),
-        seen: HashMap::new(),
         opaque: true,
-        closed_only: false,
-        work: 0,
+        ..Analysis::new(ast, scopes, schema, dialect)
     };
     let mut checker = Checker {
         analysis,
@@ -524,7 +470,7 @@ impl Checker<'_, '_, '_, '_> {
             return;
         }
         self.analysis.table_schema(table);
-        let name = self.analysis.table_name(table);
+        let name = table_name(self.analysis.ast, table);
         if !self.analysis.unknown.contains(&name) {
             return;
         }

@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
-use crate::dialects::{Dialect, single_statement};
+use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
+use crate::facts::sql_of;
 use crate::optimizer::annotate_types::TypeAnnotator;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify_columns::{self, qualify_columns};
@@ -15,9 +16,9 @@ use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::schema::{Mapping, MappingSchema, data_type_from_str};
 use crate::optimizer::scope::expr_error;
 use crate::optimizer::scope::{Source, build_scope};
-use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    MAX_BYTES, OutputColumn, TableSchema, inner_query, partial_lineage_of,
+    NamedTables, OutputColumn, TableName, TableSchema, inner_query, one_statement,
+    partial_lineage_of, table_name,
 };
 
 /// A column of a result.
@@ -36,9 +37,7 @@ pub struct OutputSchema {
     pub complete: bool,
 }
 
-/// `(catalog, db, table)` of a table, as `schema` is asked for it.
-type Asked = (Option<String>, Option<String>, String);
-type Known = HashMap<Asked, Option<TableSchema>>;
+type Known = HashMap<TableName, Option<TableSchema>>;
 
 /// The columns of `sql`, a query or a `CREATE ... AS` / `INSERT` of one. `schema` and the errors
 /// are those of [`partial_lineage`](crate::partial_lineage::partial_lineage).
@@ -61,18 +60,7 @@ pub fn output_schema(
     dialect: &Dialect,
     mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<OutputSchema, SqlglotError> {
-    if sql.len() > MAX_BYTES {
-        return Err(SqlglotError::Other(
-            "Cannot build lineage, the SQL text is too large".to_owned(),
-        ));
-    }
-    let (ast, statements) = dialect.parse(sql, ParserOptions::default())?;
-    let mut written = statements.iter().flatten().copied();
-    let mut written = std::iter::from_fn(|| written.find(|&s| !ast.is(s, Kind::Semicolon)));
-    let (ast, statement) = match (written.next(), written.next()) {
-        (Some(only), None) => (ast, only),
-        _ => single_statement(sql, (ast, statements))?,
-    };
+    let (ast, statement) = one_statement(sql, dialect)?;
     let copy = || {
         let mut copy = Ast::new();
         let root = copy.copy_from(&ast, statement);
@@ -134,53 +122,15 @@ pub fn output_schema(
 /// assert_eq!(found.columns[0].data_type.as_deref(), Some("BIGINT"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// ponytail: the matching of `check_tables` a second time; make the two one helper
 pub fn output_schema_tables(
     sql: &str,
     dialect: &Dialect,
     tables: &[(String, TableSchema)],
 ) -> Result<OutputSchema, SqlglotError> {
-    let tables: Vec<(Asked, &TableSchema)> = tables
-        .iter()
-        .filter_map(|(written, schema)| Some((table_parts(written, dialect)?, schema)))
-        .collect();
+    let tables = NamedTables::new(tables, dialect);
     output_schema(sql, dialect, |catalog, db, name| {
-        let fits = |part: Option<&str>, asked: Option<&str>| {
-            part.is_none() || asked.is_none() || part == asked
-        };
-        let found: Vec<_> = tables
-            .iter()
-            .filter(|((c, d, n), _)| {
-                n == name && fits(c.as_deref(), catalog) && fits(d.as_deref(), db)
-            })
-            .collect();
-        let exact = found
-            .iter()
-            .find(|((c, d, _), _)| c.as_deref() == catalog && d.as_deref() == db);
-        match (exact, found.as_slice()) {
-            (Some((_, schema)), _) | (None, [(_, schema)]) => Some((*schema).clone()),
-            (None, []) => None,
-            (None, _) => Some(TableSchema::default()),
-        }
+        tables.get(catalog, db, name)
     })
-}
-
-/// A table name, normalized as those of a query are.
-fn table_parts(written: &str, dialect: &Dialect) -> Option<Asked> {
-    let parsed = dialect.parse_into(Kind::Table, written, ParserOptions::default());
-    let parsed = parsed.ok().and_then(|(ast, table)| {
-        let table = table.into_iter().next().flatten()?;
-        Some((ast, table))
-    });
-    let Some((mut ast, table)) = parsed else {
-        // Such as `my-project.sales.orders`, written without quotes
-        let mut parts = written.rsplit('.').map(str::to_lowercase);
-        let [name, db, catalog] = std::array::from_fn(|_| parts.next());
-        return Some((catalog, db, name?));
-    };
-    let table = normalize_identifiers(&mut ast, table, dialect, false);
-    let part = |key| Some(ast.text(table, key).to_owned()).filter(|part| !part.is_empty());
-    Some((part("catalog"), part("db"), part("this")?))
 }
 
 /// Gives each column of the lineage its type: by position where both lists agree on the width, by
@@ -233,10 +183,9 @@ fn types(
                 }
             }
         }
-        let mut renamed: HashMap<Asked, String> = HashMap::new();
+        let mut renamed: HashMap<TableName, String> = HashMap::new();
         for table in tables {
-            let part = |key| Some(ast.text(table, key).to_owned()).filter(|p| !p.is_empty());
-            let asked = (part("catalog"), part("db"), ast.name(table).to_owned());
+            let asked = table_name(ast, table);
             let Some(Some(found)) = known.get(&asked) else {
                 continue;
             };
@@ -296,9 +245,5 @@ fn written(ast: &mut Ast, dialect: &Dialect, data_type: NodeId) -> Option<String
     if !known {
         return None;
     }
-    let mut copy = Ast::new();
-    let root = copy.copy_from(ast, data_type);
-    dialect
-        .generate_in_place(&mut copy, root, Default::default())
-        .ok()
+    sql_of(ast, data_type, dialect)
 }

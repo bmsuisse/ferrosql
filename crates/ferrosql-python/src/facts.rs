@@ -1,18 +1,12 @@
 //! `ferrosql.query_facts` over `ferrosql_core::facts`.
 
-use ferrosql_core::ast::{Ast, NodeId};
-use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::facts::{TableRef, function_matches, query_facts_with};
-use ferrosql_core::redact::redact_node;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::api::resolve;
 use crate::errors::to_py;
-
-/// Nodes of predicates written out, in all: nested subqueries repeat one another.
-const MAX_WRITTEN: usize = 1_000_000;
 
 fn table<'py>(py: Python<'py>, table: &TableRef) -> PyResult<Bound<'py, PyTuple>> {
     (&table.catalog, &table.db, &table.name).into_pyobject(py)
@@ -21,18 +15,6 @@ fn table<'py>(py: Python<'py>, table: &TableRef) -> PyResult<Bound<'py, PyTuple>
 fn tables<'py>(py: Python<'py>, found: &[TableRef]) -> PyResult<Bound<'py, PyList>> {
     let found: PyResult<Vec<_>> = found.iter().map(|t| table(py, t)).collect();
     PyList::new(py, found?)
-}
-
-/// The SQL of a condition; `None` if it cannot be written in full.
-fn render(ast: &Ast, node: NodeId, dialect: &Dialect, redact: bool) -> Option<String> {
-    if redact {
-        return redact_node(ast, node, dialect).ok();
-    }
-    let mut copy = Ast::new();
-    let root = copy.copy_from(ast, node);
-    dialect
-        .generate_in_place(&mut copy, root, Default::default())
-        .ok()
 }
 
 /// What each statement of `sql` reads and writes, as dicts. Tables are `(catalog, db, name)`.
@@ -85,7 +67,7 @@ fn facts_of_query<'py>(
         false => to_py(py, &error),
     })?;
 
-    let mut budget = MAX_WRITTEN;
+    let mut written = found.predicate_sql(&dialect, redact);
     let statements = PyList::empty(py);
     for statement in &found.statements {
         let columns = PyList::empty(py);
@@ -109,17 +91,7 @@ fn facts_of_query<'py>(
             }
             let entry = PyDict::new(py);
             entry.set_item("clause", predicate.clause.as_str())?;
-            let size = found
-                .ast
-                .walk(predicate.node, true)
-                .take(budget + 1)
-                .count();
-            let fits = size <= budget;
-            budget = budget.saturating_sub(size);
-            let written = fits
-                .then(|| render(&found.ast, predicate.node, &dialect, redact))
-                .flatten();
-            entry.set_item("sql", written)?;
+            entry.set_item("sql", written.next().flatten())?;
             entry.set_item("columns", resolved)?;
             predicates.append(entry)?;
         }

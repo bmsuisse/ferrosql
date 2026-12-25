@@ -2,6 +2,7 @@
 
 use ferrosql_core::check::check_tables;
 use ferrosql_core::partial_lineage::TableSchema;
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
 
@@ -31,6 +32,40 @@ impl Diagnostic {
     }
 }
 
+/// The `schema` of `check` and `output_schema`; the types of its columns are read if `typed`.
+pub(crate) fn tables_of(
+    schema: &Bound<'_, PyDict>,
+    incomplete: &[String],
+    typed: bool,
+) -> PyResult<Vec<(String, TableSchema)>> {
+    let mut tables = Vec::with_capacity(schema.len());
+    for (name, columns) in schema.iter() {
+        let name: String = name.extract()?;
+        let mut table = TableSchema {
+            complete: !columns.is_none() && !incomplete.contains(&name),
+            ..TableSchema::default()
+        };
+        if let Some(types) = columns.cast::<PyDict>().ok().filter(|_| typed) {
+            for (column, data_type) in types.iter() {
+                table
+                    .columns
+                    .push((column.extract()?, data_type.extract()?));
+            }
+        } else if !columns.is_none() {
+            // A string would read as its characters
+            if columns.is_instance_of::<PyString>() {
+                let message = format!("the columns of {name} must be a list, a dict or None");
+                return Err(PyTypeError::new_err(message));
+            }
+            for column in columns.try_iter()? {
+                table.columns.push((column?.extract()?, None));
+            }
+        }
+        tables.push((name, table));
+    }
+    Ok(tables)
+}
+
 /// Every problem of a query against `schema`: table name to its column names, a `dict` of them to
 /// their types, or `None` if they are not known. The tables in `incomplete` may have more.
 #[pyfunction]
@@ -43,25 +78,7 @@ fn check_query(
     incomplete: Vec<String>,
 ) -> PyResult<Vec<Diagnostic>> {
     let dialect = resolve(dialect)?;
-    let mut tables = Vec::with_capacity(schema.len());
-    for (name, columns) in schema.iter() {
-        let name: String = name.extract()?;
-        let mut table = TableSchema {
-            complete: !columns.is_none() && !incomplete.contains(&name),
-            ..TableSchema::default()
-        };
-        if !columns.is_none() {
-            // A string would read as its characters
-            if columns.is_instance_of::<PyString>() {
-                let message = format!("the columns of {name} must be a list, a dict or None");
-                return Err(pyo3::exceptions::PyTypeError::new_err(message));
-            }
-            for column in columns.try_iter()? {
-                table.columns.push((column?.extract()?, None));
-            }
-        }
-        tables.push((name, table));
-    }
+    let tables = tables_of(schema, &incomplete, false)?;
     let found = py.detach(|| check_tables(sql, &dialect, &tables));
     Ok(found
         .into_iter()
