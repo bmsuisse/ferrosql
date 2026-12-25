@@ -13,6 +13,20 @@ logging.disable(logging.CRITICAL)
 import ferrosql  # noqa: E402, F401
 import sqlglot  # noqa: E402, F401
 
+# Inputs of these tests whose outcome differs from sqlglot's on purpose, by issue (docs/fixes.md);
+# test_upstream_fixes.py asserts what ferrosql gives instead.
+FIXED = {
+    9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
+}
+
+
+def fixed(case):
+    """Whether a case, `(read, ..., sql)`, is one a fix changes."""
+    return isinstance(case, tuple) and any(
+        case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values()
+    )
+
+
 SQLGLOT_ERRORS = ("ParseError", "TokenError", "UnsupportedError", "OptimizeError", "SchemaError")
 
 
@@ -30,7 +44,7 @@ class Differences:
 
     def check(self, case, expected, got):
         # where sqlglot crashes, the port may do anything but crash itself (a Rust panic still fails)
-        if expected == ("error", "other"):
+        if expected == ("error", "other") or (got != expected and fixed(case)):
             return
         with self.subTest(case=case):
             self.assertEqual(got, expected)
