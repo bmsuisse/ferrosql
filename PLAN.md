@@ -85,6 +85,16 @@ tree, round trip and transpilation to postgres, tsql, databricks and duckdb; `pr
 | doris | 48 | 45 | 93.75% |
 | starrocks | 39 | 35 | 89.74% |
 
+## Packaging plan
+
+- [x] `pyproject.toml` at the repo root (maturin `manifest-path`), uv dependency groups, `uv.lock`.
+- [x] Tests of the installed wheel and sdist (`tests/packaging`), run in CI.
+- [ ] Mixed layout: `python/ferrosql/` with the extension as the private `ferrosql._native`.
+- [ ] Real `.py` files there instead of the ones `modules.rs` embeds and runs.
+- [ ] Type stubs and `py.typed`.
+- [ ] Group `tools/` (codegen apart from checks).
+- [ ] Release wheels per platform, and publishing.
+
 ## Roadmap after parity (2026-12-24, in this order)
 1. All of sqlglot's tests pass (named exceptions only).
 2. Add the new tests (external corpora, differential findings) and pass them.

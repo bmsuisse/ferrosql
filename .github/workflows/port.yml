@@ -64,3 +64,6 @@ jobs:
           python tests/python/test_differential.py || status=1
           python tests/python/test_boundaries.py || status=1
           exit $status
+      - name: Installed wheel and sdist
+        if: ${{ !cancelled() }}
+        run: python tests/packaging/run.py
