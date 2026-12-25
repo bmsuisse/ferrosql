@@ -1,6 +1,6 @@
 """Generate crates/ferrosql-core/src/dialects/data.rs from sqlglot's live dialect classes.
 
-Usage: PYTHONHASHSEED=0 python3 tools/gen_dialects.py SQLGLOT_CHECKOUT [OUTPUT]
+Usage: PYTHONHASHSEED=0 python3 tools/gen_dialects.py SQLGLOT_CHECKOUT OUTPUT
 (sqlglot builds some mappings from sets, so the seed fixes their order)
 
 Everything a Parser, Generator or Dialect class holds as data becomes a struct field; every dict of
@@ -25,7 +25,6 @@ from sqlglot.generator import Generator  # noqa: E402
 from sqlglot.parser import Parser  # noqa: E402
 from sqlglot.tokens import TokenType  # noqa: E402
 
-OUTPUT = Path(__file__).parents[1] / "crates/ferrosql-core/src/dialects/data.rs"
 TOKEN_INDEX = {t: i for i, t in enumerate(TokenType)}
 
 # Class attributes that are not data of their own: caches and derived lookups Rust rebuilds.
@@ -561,6 +560,6 @@ def generate():
 
 
 if __name__ == "__main__":
-    output = Path(sys.argv[2]) if len(sys.argv) > 2 else OUTPUT
+    output = Path(sys.argv[2])
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(generate())

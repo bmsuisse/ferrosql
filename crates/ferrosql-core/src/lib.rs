@@ -51,7 +51,8 @@ pub fn transpile(
     statements
         .into_iter()
         .map(|statement| match statement {
-            Some(root) => write.generate(&mut ast, root, generator.clone()),
+            // The tree is dropped with `ast`, so there is nothing to keep by copying it
+            Some(root) => write.generate_in_place(&mut ast, root, generator.clone()),
             None => Ok(String::new()),
         })
         .collect()

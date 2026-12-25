@@ -1,6 +1,6 @@
 """Generate crates/ferrosql-python/src/expressions_classes.py from sqlglot's live classes.
 
-Usage: python3 -I tools/gen_pyexpressions.py SQLGLOT_CHECKOUT
+Usage: python3 -I tools/gen_pyexpressions.py SQLGLOT_CHECKOUT OUTPUT
 
 The checkout is only read (no bytecode is written into it). The output is executed
 after expressions.py, in the same namespace: class statements first, then data.
@@ -19,7 +19,6 @@ sys.path.insert(0, sys.argv[1])
 
 from sqlglot import exp  # noqa: E402
 
-OUTPUT = Path(__file__).parents[1] / "crates/ferrosql-python/src/expressions_classes.py"
 HANDWRITTEN = (exp.Expr, exp.Expression)
 # Set by Python itself, by the class statement below, or by Expr.__init_subclass__.
 SKIP = {"arg_types", "key", "required_args"}
@@ -201,4 +200,4 @@ def generate():
 
 
 if __name__ == "__main__":
-    OUTPUT.write_text(generate())
+    Path(sys.argv[2]).write_text(generate())

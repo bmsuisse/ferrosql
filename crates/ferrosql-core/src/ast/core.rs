@@ -198,7 +198,8 @@ impl Ast {
     }
 
     // py: expressions/core.py::Expression.text
-    #[recursive::recursive]
+    // Not `#[recursive]`, which is costly this often: `text` only goes through `name` for a Star
+    // or a Null, which answer at once
     pub fn text(&self, id: NodeId, key: &str) -> &str {
         match self.get(id, key) {
             Value::Str(text) => text,
@@ -462,30 +463,35 @@ impl Ast {
                 value.each_node_mut(&mut |id| *id = self.copy_later(*id, &mut stack));
             }
             self[copy].meta = meta;
-            let hash = self[node].hash.get();
-            self[copy].hash.set(hash);
-
-            for (key, value) in self[node].args.clone().0 {
+            // The args are built in place: what `set` and `append` per child would leave
+            let mut args = self[node].args.clone();
+            // Those would also drop the hash, unless there is nothing to set or append
+            let mut changed = false;
+            for (key, value) in &mut args.0 {
                 match value {
                     Value::Node(child) => {
-                        let child = self.copy_later(child, &mut stack);
-                        self.set(copy, key, child);
+                        changed = true;
+                        *child = self.copy_later(*child, &mut stack);
+                        self.set_parent(copy, key, value, None);
                     }
                     Value::List(values) => {
-                        self[copy].args.insert(key, Value::List(Vec::new()));
-                        for value in values {
+                        changed |= !values.is_empty();
+                        for value in values.iter_mut() {
                             match value {
                                 Value::Node(child) => {
-                                    let child = self.copy_later(child, &mut stack);
-                                    self.append(copy, key, child);
+                                    *child = self.copy_later(*child, &mut stack);
                                 }
-                                value => self.append(copy, key, value),
+                                value => self.set_parent(copy, key, value, None),
                             }
                         }
+                        self.set_parent(copy, key, value, None);
                     }
-                    value => self[copy].args.insert(key, value),
+                    _ => {}
                 }
             }
+            self[copy].args = args;
+            let hash = self[node].hash.get().filter(|_| !changed);
+            self[copy].hash.set(hash);
         }
         root
     }
@@ -888,14 +894,18 @@ impl Ast {
         let info = self[id].kind.info();
         let key = self[id].subclass.map_or(info.key, |class| &class.key);
         let mut hash = hash_str(key);
-        let mut args: Vec<_> = self[id].args.iter().collect();
-        args.sort_unstable_by_key(|(key, _)| *key);
-
-        for (key, value) in args {
-            let key = hash_str(key);
+        // In key order, picked one at a time: nodes have few args, and sorting needs a list
+        let args = &self[id].args;
+        let mut last = None;
+        while let Some((name, value)) = args
+            .iter()
+            .filter(|(key, _)| last.is_none_or(|last| *key > last))
+            .min_by_key(|(key, _)| *key)
+        {
+            last = Some(name);
             if info.hash_raw_args {
                 if value.truthy() {
-                    hash = hash_tuple(&[hash, key, self.hash_value(value)]);
+                    hash = hash_arg(hash, name, Some(self.hash_value(value)));
                 }
                 continue;
             }
@@ -907,13 +917,13 @@ impl Ast {
                 Value::List(values) => {
                     for value in values {
                         hash = match value {
-                            Value::None | Value::Bool(false) => hash_tuple(&[hash, key]),
-                            value => hash_tuple(&[hash, key, lowered(value)]),
+                            Value::None | Value::Bool(false) => hash_arg(hash, name, None),
+                            value => hash_arg(hash, name, Some(lowered(value))),
                         };
                     }
                 }
                 Value::None | Value::Bool(false) => {}
-                value => hash = hash_tuple(&[hash, key, lowered(value)]),
+                value => hash = hash_arg(hash, name, Some(lowered(value))),
             }
         }
         hash
@@ -969,6 +979,13 @@ fn hash_str(text: &str) -> u64 {
     }
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Adds one arg to the hash of a node, in one run of the hasher.
+fn hash_arg(hash: u64, key: &str, value: Option<u64>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (hash, key, value).hash(&mut hasher);
     hasher.finish()
 }
 
