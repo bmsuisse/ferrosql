@@ -627,10 +627,21 @@ impl Generator {
         self.reach("drop_sql");
         let tables = self.expressions(id, Expressions::flat("tables"))?;
         let mut expressions = self.expressions(id, Expressions::flat("expressions"))?;
-        if !expressions.is_empty() {
+        let mut kind = self.str_of(id, "kind")?;
+        // `f()` names the overload without arguments where routines have signatures.
+        let dialect = self.dialect.data.name;
+        let by_name_only = match dialect {
+            "mysql" | "singlestore" | "tsql" | "fabric" | "oracle" | "databricks" => true,
+            "hive" | "spark2" | "spark" | "duckdb" | "exasol" | "clickhouse" => kind == "FUNCTION",
+            "bigquery" => kind == "PROCEDURE",
+            _ => false,
+        };
+        let empty_list = matches!(self.ast.get(id, "expressions"), Value::List(_))
+            && matches!(kind.as_str(), "FUNCTION" | "PROCEDURE")
+            && !by_name_only;
+        if !expressions.is_empty() || empty_list {
             expressions = format!(" ({expressions})");
         }
-        let mut kind = self.str_of(id, "kind")?;
         if let Some((_, name)) = self
             .dialect
             .inverse_creatable_kind_mapping
