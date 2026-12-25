@@ -165,12 +165,20 @@ for table, groups in tables.items():
     src += [
         "/// The settings of a dialect by name (`\"\"` is the base dialect).",
         f"pub fn {table}(dialect: &str) -> Option<TokenizerConfig> {{",
-        "    let mut c = TokenizerConfig::default();",
-        "    match dialect {",
+        # A function per arm: as one, their temporaries make a debug frame of over 200 KB.
+        "    let settings: fn(&mut TokenizerConfig) = match dialect {",
     ]
     for lines, group in groups.items():
-        src.append(f"        {pattern(group)} => {{{' '.join(lines)}}}")
-    src += ["        _ => return None,", "    }", "    Some(c)", "}", ""]
+        src.append(f"        {pattern(group)} => |{'c' if lines else '_'}| {{{' '.join(lines)}}},")
+    src += [
+        "        _ => return None,",
+        "    };",
+        "    let mut c = TokenizerConfig::default();",
+        "    settings(&mut c);",
+        "    Some(c)",
+        "}",
+        "",
+    ]
 src += [
     "/// `JSONPathTokenizer.VAR_TOKENS` of a dialect.",
     "pub fn jsonpath_var_tokens(dialect: &str) -> &'static [T] {",

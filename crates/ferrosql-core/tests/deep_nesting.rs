@@ -65,3 +65,17 @@ fn huge_exponents_are_an_error() {
         assert!(parsed.is_err(), "{literal}");
     }
 }
+
+/// No single frame may come near the stack's red zone, which growing cannot help with.
+#[test]
+fn a_first_parse_fits_a_tiny_stack() {
+    let run = || {
+        for dialect in ["", "bigquery", "snowflake", "hive"] {
+            let dialect = Dialect::get_or_raise(dialect).expect("dialect");
+            let parsed = dialect.parse_one("SELECT a FROM t", ParserOptions::default());
+            assert!(parsed.is_ok(), "{:?}", parsed.err());
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(128 * 1024);
+    thread.spawn(run).expect("spawn").join().expect("no panic");
+}
