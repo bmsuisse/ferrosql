@@ -93,13 +93,14 @@ fn list(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/materialize.py::MaterializeGenerator.tomap_sql
 fn tomap(g: &mut Generator, id: NodeId) -> Sql {
-    let Some(this) = g.ast.child(id, "this") else {
-        return g.func("MAP", &[]);
-    };
-    if g.ast.is(this, Kind::Select) {
-        return g.func("MAP", &[this.into()]);
+    let this = g.ast.child(id, "this");
+    if let Some(select) = this.filter(|&this| g.ast.is(this, Kind::Select)) {
+        return g.func("MAP", &[select.into()]);
     }
     let name = g.normalize_func("MAP");
-    let items = g.expressions(this, Expressions::default())?;
+    let items = match this {
+        Some(this) => g.expressions(this, Expressions::default())?,
+        None => String::new(),
+    };
     Ok(format!("{name}[{items}]"))
 }

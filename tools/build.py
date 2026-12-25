@@ -8,7 +8,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # What sqlglot's tests import, plus the build tool.
-PACKAGES = "maturin>=1,<2 duckdb pandas numpy python-dateutil pytz typing_extensions setuptools".split()
+PACKAGES = "maturin>=1.9,<2 duckdb pandas numpy python-dateutil pytz typing_extensions setuptools".split()
 
 
 def build(coverage=False, release=False):
@@ -40,5 +40,5 @@ def build(coverage=False, release=False):
                 name, _, value = line[len("export ") :].partition("=")
                 env[name] = "".join(shlex.split(value))
         run("cargo", "llvm-cov", "clean", "--workspace")
-    run(venv / "bin" / "maturin", "develop", "-q", *["--release"] * release, "-m", "crates/ferrosql-python/Cargo.toml")
+    run(venv / "bin" / "maturin", "develop", "-q", *["--release"] * release)
     return str(python), env

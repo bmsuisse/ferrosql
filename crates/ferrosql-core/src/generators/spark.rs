@@ -225,9 +225,7 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId, SqlglotError> {
     let asc = !g.flag(key, "desc");
     let nulls_first = g.flag(key, "nulls_first");
-    let Some(sort_key) = g.ast.child(key, "this") else {
-        return Err(not_ported("LISTAGG with an empty sort key"));
-    };
+    let sort_key = super::operand(g.ast.child(key, "this"))?;
     let aliased_key = g
         .ast
         .alias_(sort_key, Some(Name::Str("sort_key")), None, None, true)?;
