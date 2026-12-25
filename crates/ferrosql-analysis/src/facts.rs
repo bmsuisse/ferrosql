@@ -552,7 +552,7 @@ fn in_recursive_step(ast: &Ast, node: NodeId, body: NodeId) -> bool {
 }
 
 /// The body of the CTE which the unqualified `name` at `node` refers to.
-fn cte_of(ast: &Ast, node: NodeId, name: &str) -> Option<NodeId> {
+pub(crate) fn cte_of(ast: &Ast, node: NodeId, name: &str) -> Option<NodeId> {
     let (mut below, mut at) = (node, ast[node].parent);
     // The CTE which `node` is in
     let mut inside = None;

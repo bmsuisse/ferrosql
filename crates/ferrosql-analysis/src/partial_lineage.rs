@@ -615,6 +615,16 @@ impl Analysis<'_, '_> {
         .into_iter()
         .map(str::to_owned)
         .collect();
+        // `FROM cte AS r(b, a)` renames on top of the CTE's own list, by position too
+        if matches!(relation.source, Source::Scope(_)) && self.ast.is(relation.node, Kind::Table) {
+            let renamed = self.ast.alias_column_names(relation.node);
+            for (i, name) in renamed.into_iter().enumerate() {
+                match aliases.get_mut(i) {
+                    Some(alias) => name.clone_into(alias),
+                    None => aliases.push(name.to_owned()),
+                }
+            }
+        }
         let mut unnamed_values = false;
         // `qualify_tables` names the columns of bare `VALUES` `_col_0`; Spark says `col1`
         if let Source::Scope(child) = relation.source
@@ -664,7 +674,7 @@ impl Analysis<'_, '_> {
                 None => names.push(alias),
             }
         }
-        // A column list on a reference to a CTE renames what `names` does not know of
+        // Engines differ in whether `names` hold after a column list on a reference to a CTE
         if unnamed_values
             || !nodes(self.ast, relation.node, "pivots").is_empty()
             || self.opaque && self.refers_to_itself(relation.node)
