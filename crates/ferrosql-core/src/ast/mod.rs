@@ -394,7 +394,8 @@ impl Kind {
     /// `issubclass(self, other)`.
     pub fn is_subclass(self, other: Kind) -> bool {
         let other = other as usize;
-        self as usize == other || ANCESTOR_BITS[self as usize][other / 64] & (1 << (other % 64)) != 0
+        self as usize == other
+            || ANCESTOR_BITS[self as usize][other / 64] & (1 << (other % 64)) != 0
     }
 
     /// `FUNCTION_BY_NAME.get(name)`.

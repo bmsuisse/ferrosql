@@ -1235,7 +1235,9 @@ pub(crate) fn walk_scope(
             continue;
         }
         let from = stack.len();
-        stack.extend(ast.iter_expressions(node));
+        // `for_each` folds the flattened args, which `extend` steps through one `next` at a time
+        ast.iter_expressions(node)
+            .for_each(|child| stack.push(child));
         stack[from..].reverse();
     }
     found
