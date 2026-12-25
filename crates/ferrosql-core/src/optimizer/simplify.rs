@@ -2404,17 +2404,38 @@ enum Item<'a> {
     Value(&'a Value),
     Node(NodeId),
     Text(Cow<'a, str>),
+    /// A string between `mark`s, which are doubled inside it.
+    Quoted(char, &'a str),
+    /// `:key`
+    Key(&'a str),
 }
 
 /// A minimal SQL generator for sortable and unique strings, `gen` in sqlglot.
 // py: optimizer/simplify.py::gen
 // py: optimizer/simplify.py::Gen.gen
 pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String, SqlglotError> {
-    let mut stack = vec![Item::Node(expression)];
-    let mut sql = String::new();
+    // Sized for a typical operand: growing from empty shows in profiles
+    let mut stack = Vec::with_capacity(16);
+    stack.push(Item::Node(expression));
+    let mut sql = String::with_capacity(64);
     while let Some(item) = stack.pop() {
         match item {
             Item::Text(text) => sql.push_str(&text),
+            Item::Quoted(mark, value) => {
+                sql.push(mark);
+                for (index, part) in value.split(mark).enumerate() {
+                    if index > 0 {
+                        sql.push(mark);
+                        sql.push(mark);
+                    }
+                    sql.push_str(part);
+                }
+                sql.push(mark);
+            }
+            Item::Key(key) => {
+                sql.push(':');
+                sql.push_str(key);
+            }
             Item::Node(node) => {
                 let found = &ast[node].comments;
                 if comments && !found.is_empty() {
@@ -2470,11 +2491,11 @@ fn arg<'a>(ast: &'a Ast, id: NodeId, key: &str) -> Item<'a> {
 /// Pushes `:key,value` pairs of the args from `arg_index` on.
 // py: optimizer/simplify.py::Gen._args
 fn gen_args<'a>(ast: &'a Ast, node: NodeId, arg_index: usize, stack: &mut Vec<Item<'a>>) -> bool {
-    let mut pairs = Vec::new();
-    for (key, _) in ast.signature(node).arg_types.iter().skip(arg_index) {
-        let value = ast.get(node, key);
+    let mut any = false;
+    // Pushed back to front, so there is no list to reverse
+    for (key, _) in ast.signature(node).arg_types.iter().skip(arg_index).rev() {
         // Plain strings are repr()'d so their content can't mimic structural text
-        let value = match value {
+        let value = match ast.get(node, key) {
             Value::None => continue,
             Value::Str(value) => text(str_repr(value)),
             Value::DType(dtype) => text(format!(
@@ -2484,13 +2505,11 @@ fn gen_args<'a>(ast: &'a Ast, node: NodeId, arg_index: usize, stack: &mut Vec<It
             )),
             value => Item::Value(value),
         };
-        pairs.push(text(format!(":{key}")));
-        pairs.push(value);
-    }
-    let any = !pairs.is_empty();
-    if any {
-        push_list(stack, pairs.into_iter());
-        stack.pop();
+        if any {
+            stack.push(text(","));
+        }
+        any = true;
+        stack.extend([value, text(","), Item::Key(key)]);
     }
     any
 }
@@ -2546,20 +2565,16 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
         return Ok(());
     }
     let this = ast.this(node);
-    let quoted = |mark: char, value: &str| {
-        let doubled = value.replace(mark, &format!("{mark}{mark}"));
-        format!("{mark}{doubled}{mark}")
-    };
     match kind {
         Kind::Alias => stack.extend([arg(ast, node, "alias"), text(" AS "), Item::Value(this)]),
         Kind::Anonymous => {
             let name = match this {
-                Value::Str(name) => name.to_uppercase(),
+                Value::Str(name) => text(name.to_uppercase()),
                 Value::Node(id) if ast.is(*id, Kind::Identifier) => {
                     let name = ast.this(*id).as_str().unwrap_or("");
                     match ast.get(*id, "quoted").truthy() {
-                        true => quoted('"', name),
-                        false => name.to_uppercase(),
+                        true => Item::Quoted('"', name),
+                        false => text(name.to_uppercase()),
                     }
                 }
                 _ => {
@@ -2580,7 +2595,7 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
                 text(")"),
                 arg(ast, node, "expressions"),
                 text("("),
-                text(name),
+                name,
             ]);
         }
         Kind::Between => {
@@ -2610,13 +2625,13 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
         Kind::DataType => {
             gen_args(ast, node, 1, stack);
             let name = this.as_dtype().map_or("", DType::name);
-            stack.push(text(format!("{name} ")));
+            stack.extend([text(" "), text(name)]);
         }
         Kind::From => stack.extend([Item::Value(this), text("FROM ")]),
         Kind::Identifier => {
             let name = this.as_str().unwrap_or("");
             stack.push(match ast.get(node, "quoted").truthy() {
-                true => text(quoted('"', name)),
+                true => Item::Quoted('"', name),
                 false => text(name),
             });
         }
@@ -2628,7 +2643,7 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
         Kind::Literal => {
             let value = this.as_str().unwrap_or("");
             stack.push(match ast.is_string(node) {
-                true => text(quoted('\'', value)),
+                true => Item::Quoted('\'', value),
                 false => Item::Value(this),
             });
         }

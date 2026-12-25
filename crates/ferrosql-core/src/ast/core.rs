@@ -169,7 +169,9 @@ impl Ast {
 
     /// `isinstance(self, tuple(kinds))`.
     pub fn is_any(&self, id: NodeId, kinds: &[Kind]) -> bool {
-        kinds.iter().any(|kind| self.is(id, *kind))
+        let own = self[id].kind;
+        let ancestors = own.info().ancestors;
+        kinds.contains(&own) || ancestors.iter().any(|kind| kinds.contains(kind))
     }
 
     /// `self.args.get(key)`: an absent arg reads as [`Value::None`].
@@ -888,11 +890,16 @@ impl Ast {
         let info = self[id].kind.info();
         let key = self[id].subclass.map_or(info.key, |class| &class.key);
         let mut hash = hash_str(key);
-        let mut args: Vec<_> = self[id].args.iter().collect();
-        args.sort_unstable_by_key(|(key, _)| *key);
-
-        for (key, value) in args {
-            let key = hash_str(key);
+        // In key order, picked one at a time: nodes have few args, and sorting needs a list
+        let args = &self[id].args;
+        let mut last = None;
+        while let Some((name, value)) = args
+            .iter()
+            .filter(|(key, _)| last.is_none_or(|last| *key > last))
+            .min_by_key(|(key, _)| *key)
+        {
+            last = Some(name);
+            let key = hash_str(name);
             if info.hash_raw_args {
                 if value.truthy() {
                     hash = hash_tuple(&[hash, key, self.hash_value(value)]);
