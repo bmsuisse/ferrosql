@@ -1,7 +1,8 @@
 //! Methods of `sqlglot/generator.py` that the Hive family needed first.
 
 use super::{Expressions, Generator, Sql, SqlFn};
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, Kind, NodeId};
+use crate::expressions::Convert;
 use crate::expressions::Name;
 
 /// The base methods of this file, for the root method table.
@@ -82,17 +83,26 @@ impl Generator {
         ))
     }
 
+    /// `value + offset` as a literal, or `value <kind> shift` when the offset is a node.
+    fn shifted(&mut self, value: i64, offset: i64, kind: Kind, shift: Option<NodeId>) -> NodeId {
+        match shift {
+            Some(shift) => {
+                let value = self.ast.number(&value.to_string());
+                self.ast.binop(value, kind, &Convert::Node(shift), false)
+            }
+            None => self.ast.number(&(value + offset).to_string()),
+        }
+    }
+
     // py: generator.py::Generator.arrayinsert_sql
     pub fn arrayinsert_sql(&mut self, id: NodeId, index_offset: i64) -> Sql {
         self.reach("arrayinsert_sql");
         let this = self.ast.child(id, "this");
         let mut position = self.required(self.ast.child(id, "position"))?;
-        let own = match self.ast.get(id, "offset") {
-            Value::Int(value) => *value,
-            _ => 0,
-        };
-        let offset = index_offset - own;
-        if offset != 0 {
+        // Python does arithmetic with whatever `offset` is, so a node gives nodes
+        let node = self.ast.child(id, "offset");
+        let offset = index_offset - self.ast.get(id, "offset").as_int().unwrap_or(0);
+        if offset != 0 || node.is_some() {
             let value = match self.ast.is(position, Kind::Neg) {
                 true => self
                     .ast
@@ -101,17 +111,21 @@ impl Generator {
                     .map(|value| -value),
                 false => self.ast.name(position).parse::<i64>().ok(),
             };
+            let shift = node.map(|node| {
+                let base = self.ast.number(&index_offset.to_string());
+                self.ast.binop(base, Kind::Sub, &Convert::Node(node), false)
+            });
             match value.filter(|_| self.ast.is_int(position)) {
                 Some(value) if value >= 0 => {
-                    position = self.ast.number(&(value + offset).to_string());
+                    position = self.shifted(value, offset, Kind::Add, shift);
                 }
                 // 1-based -1 appends, which a 0-based position can only express as the size
-                Some(-1) if offset < 0 => {
+                Some(-1) if offset < 0 || shift.is_some() => {
                     let copy = this.map(|this| self.ast.copy(this)).into();
                     position = self.ast.create(Kind::ArraySize, [("this", copy)]);
                 }
                 // Negative positions count from the end, so they shift the other way
-                Some(value) => position = self.ast.number(&(value - offset).to_string()),
+                Some(value) => position = self.shifted(value, -offset, Kind::Sub, shift),
                 None => self
                     .unsupported("ARRAY_INSERT position can only be converted if it's a literal")?,
             }

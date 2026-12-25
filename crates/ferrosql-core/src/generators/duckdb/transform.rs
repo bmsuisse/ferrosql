@@ -784,9 +784,8 @@ fn others(kind: Kind) -> Option<SqlFn> {
         Kind::JSONObject => |g, id| json_constructor(g, id, "JSON_OBJECT"),
         Kind::ToVariant => |g, id| cast_this(g, id, DType::VARIANT),
         Kind::TsOrDsDiff => |g, id| {
-            let unit = g.ast.text(id, "unit");
-            let unit = if unit.is_empty() { "DAY" } else { unit }.to_owned();
-            let unit = g.ast.string(&unit);
+            let unit = g.str_of(id, "unit")?;
+            let unit = g.ast.string(if unit.is_empty() { "DAY" } else { &unit });
             let end = required(&mut g.ast, id, "this")?;
             let start = required(&mut g.ast, id, "expression")?;
             let start = cast(&mut g.ast, start, DType::TIMESTAMP)?;

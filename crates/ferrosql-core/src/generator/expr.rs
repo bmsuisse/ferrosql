@@ -1978,7 +1978,7 @@ impl Generator {
                 }
             }
         }
-        let modifier = prefixed(" ", self.sql_key(id, "modifier")?);
+        let modifier = prefixed(" ", self.str_of(id, "modifier")?);
         let function = self.func("MATCH", &expressions)?;
         let this = self.sql_key(id, "this")?;
         Ok(format!("{function} AGAINST({this}{modifier})"))
@@ -2079,7 +2079,7 @@ impl Generator {
     }
 
     fn null_handling(&mut self, id: NodeId) -> Sql {
-        Ok(prefixed(" ", self.sql_key(id, "null_handling")?))
+        Ok(prefixed(" ", self.str_of(id, "null_handling")?))
     }
 
     // py: generator.py::Generator._jsonobject_sql
@@ -2166,8 +2166,8 @@ impl Generator {
     pub fn jsontable_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
         let path = prefixed(", ", self.sql_key(id, "path")?);
-        let error = prefixed(" ", self.sql_key(id, "error_handling")?);
-        let empty = prefixed(" ", self.sql_key(id, "empty_handling")?);
+        let error = prefixed(" ", self.str_of(id, "error_handling")?);
+        let empty = prefixed(" ", self.str_of(id, "empty_handling")?);
         let schema = self.sql_key(id, "schema")?;
         let suffix = format!("{path}{error}{empty} {schema})");
         self.func_with_suffix("JSON_TABLE", &[this.into()], &suffix)

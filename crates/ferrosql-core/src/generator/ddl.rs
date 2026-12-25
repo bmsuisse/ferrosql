@@ -243,10 +243,20 @@ impl Generator {
             value if value.truthy() => " ALWAYS".to_owned(),
             _ => format!(" BY DEFAULT{}", word(self.flag(id, "on_null"), " ON NULL")),
         };
-        let start = self.clause_of(id, "start", "START WITH ")?;
-        let increment = self.clause_of(id, "increment", " INCREMENT BY ")?;
-        let minvalue = self.clause_of(id, "minvalue", " MINVALUE ")?;
-        let maxvalue = self.clause_of(id, "maxvalue", " MAXVALUE ")?;
+        // Python formats these four itself, so a node prints as the base dialect writes it
+        let mut clauses = [String::new(), String::new(), String::new(), String::new()];
+        for (clause, (key, words)) in clauses.iter_mut().zip([
+            ("start", "START WITH "),
+            ("increment", " INCREMENT BY "),
+            ("minvalue", " MINVALUE "),
+            ("maxvalue", " MAXVALUE "),
+        ]) {
+            let value = self.str_of(id, key)?;
+            if !value.is_empty() {
+                *clause = format!("{words}{value}");
+            }
+        }
+        let [start, increment, minvalue, maxvalue] = clauses;
         let mut cycle = String::new();
         if !self.ast.get(id, "cycle").is_none() {
             cycle = format!("{} CYCLE", word(!self.flag(id, "cycle"), " NO"));

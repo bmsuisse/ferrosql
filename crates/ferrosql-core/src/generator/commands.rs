@@ -379,7 +379,10 @@ impl Generator {
         ] {
             self.warn_unsupported_arg(id, name)?;
         }
-        let style = self.around(id, "style", " ", "")?;
+        let style = match self.str_of(id, "style")? {
+            text if text.is_empty() => text,
+            text => format!(" {text}"),
+        };
         let partition = self.around(id, "partition", " ", "")?;
         let format = self.around(id, "format", " ", "")?;
         let as_json = if self.flag(id, "as_json") {

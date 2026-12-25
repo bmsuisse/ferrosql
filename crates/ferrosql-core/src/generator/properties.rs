@@ -756,7 +756,7 @@ impl Generator {
     pub fn refreshtriggerproperty_sql(&mut self, id: NodeId) -> Sql {
         self.reach("refreshtriggerproperty_sql");
         let method = self.sql_key(id, "method")?;
-        let kind = self.sql_key(id, "kind")?;
+        let kind = self.str_of(id, "kind")?;
         if self.ast.get(id, "kind") == &Value::None {
             return Ok(format!("REFRESH {method}"));
         }

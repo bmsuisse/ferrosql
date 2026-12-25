@@ -111,9 +111,9 @@ fn install(g: &mut Generator, id: NodeId) -> Sql {
     let force = if g.flag(id, "force") { "FORCE " } else { "" };
     let this = g.sql_key(id, "this")?;
     // Python formats the `from_` node itself
-    let from = match g.ast.child(id, "from_") {
-        Some(from) => format!(" FROM {}", g.sql(from)?),
-        None => String::new(),
+    let from = match g.str_of(id, "from_")? {
+        text if text.is_empty() => text,
+        text => format!(" FROM {text}"),
     };
     Ok(format!("{force}INSTALL {this}{from}"))
 }

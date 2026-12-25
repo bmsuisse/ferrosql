@@ -1965,7 +1965,7 @@ impl Generator {
 
     // py: generator.py::Generator.forclause_sql
     pub fn forclause_sql(&mut self, id: NodeId) -> Sql {
-        let kind = self.sql_key(id, "kind")?;
+        let kind = self.str_of(id, "kind")?;
         if kind == "BROWSE" {
             return Ok(format!("{}FOR BROWSE", self.sep(" ")));
         }

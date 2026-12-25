@@ -102,6 +102,8 @@ pub(super) fn array_insert(g: &mut Generator, id: NodeId) -> Sql {
         .ast
         .create(Kind::Array, [("expressions", vec![element].into())]);
     let offset = g.ast.get(id, "offset").as_int().unwrap_or(0);
+    // Python does arithmetic with whatever `offset` is, so a node gives `position - offset`
+    let offset_node = g.ast.child(id, "offset");
     let Some(mut at) = position.and_then(|p| int_of(&g.ast, p)) else {
         g.unsupported("ARRAY_INSERT can only be transpiled with a literal position")?;
         return g.func("ARRAY_INSERT", &[this.into(), position.into(), element.into()]);
@@ -112,15 +114,30 @@ pub(super) fn array_insert(g: &mut Generator, id: NodeId) -> Sql {
     } else if at < 0 {
         at += offset;
     }
+    let shifted = match offset_node {
+        Some(node) if at != 0 => {
+            let position = num(&mut g.ast, at);
+            let kind = if at > 0 { Kind::Sub } else { Kind::Add };
+            Some(op(&mut g.ast, position, kind, node))
+        }
+        _ => None,
+    };
     let parts = if append {
         vec![this, elements]
     } else if at == 0 {
         vec![elements, this]
-    } else if at > 0 {
+    } else if at > 0 || shifted.is_some() {
+        // `Sub(..) > 0` is a node, which is truthy
         let one = num(&mut g.ast, 1);
-        let to = num(&mut g.ast, at);
+        let to = match shifted {
+            Some(node) => node,
+            None => num(&mut g.ast, at),
+        };
+        let next = match shifted {
+            Some(node) => op_n(&mut g.ast, node, Kind::Add, 1),
+            None => num(&mut g.ast, at + 1),
+        };
         let head = bracket(g, this, Some(one), Some(to));
-        let next = num(&mut g.ast, at + 1);
         vec![head, elements, bracket(g, this, Some(next), None)]
     } else {
         let length = node1(&mut g.ast, Kind::Length, this);
