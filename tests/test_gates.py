@@ -133,6 +133,15 @@ class Generators(unittest.TestCase):
                     ["crates/a/x.rs: no file b.py", "crates/a/x.rs:4: no C.gone in a.py"],
                 )
 
+    def test_python_comments_are_read_like_rust_ones(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "python").mkdir()
+            (root / "python/y.py").write_text("# py: str.strip\n# py: sqlglot.gone\n    # py: a.py::f\n")
+            with mock.patch.object(upstream, "ROOT", root):
+                self.assertEqual(upstream.lost_refs(), ["python/y.py:2"])
+                self.assertEqual(upstream.port_index()[0], {("a.py", "f"): ["python/y.py:3"]})
+
 
 class Strict(unittest.TestCase):
     def over(self, ported, accepted=()):
