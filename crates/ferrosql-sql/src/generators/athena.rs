@@ -99,7 +99,7 @@ fn wrap_added_columns(ast: &mut Ast, root: NodeId) {
 
 // py: generators/athena.py::AthenaGenerator.generate
 #[recursive::recursive]
-pub(crate) fn generate(g: &mut Generator, root: NodeId) -> Sql {
+pub(crate) fn generate(g: &mut Generator, root: NodeId, copy: bool) -> Sql {
     let hive = generate_as_hive(&g.ast, root);
     let (name, class) = match hive {
         true => ("hive", GeneratorClass::Hive),
@@ -108,15 +108,15 @@ pub(crate) fn generate(g: &mut Generator, root: NodeId) -> Sql {
     let dialect = Dialect::get_or_raise(name)?;
     let root = match hive {
         true => {
-            let copy = g.ast.copy(root);
-            wrap_added_columns(&mut g.ast, copy);
-            copy
+            let wrapped = g.ast.copy(root);
+            wrap_added_columns(&mut g.ast, wrapped);
+            wrapped
         }
         false => root,
     };
     let ast = std::mem::take(&mut g.ast);
     let mut inner = Generator::with_class(dialect, class, g.options.clone(), ast)?;
-    let sql = inner.generate(root);
+    let sql = inner.generate_as(root, copy);
     g.ast = inner.ast;
     sql
 }

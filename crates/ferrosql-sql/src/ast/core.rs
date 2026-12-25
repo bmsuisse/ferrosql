@@ -38,6 +38,11 @@ impl Ast {
         Self::default()
     }
 
+    /// Drops the nodes made since the arena had `nodes`; nothing older may refer to them.
+    pub(crate) fn truncate(&mut self, nodes: usize) {
+        self.nodes.truncate(nodes);
+    }
+
     /// Makes room for this many more nodes.
     pub(crate) fn reserve(&mut self, nodes: usize) {
         self.nodes.reserve(nodes);

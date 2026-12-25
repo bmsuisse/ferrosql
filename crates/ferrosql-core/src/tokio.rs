@@ -43,7 +43,7 @@ impl Pool {
             0 => thread::available_parallelism().map_or(1, NonZeroUsize::get),
             given => given,
         };
-        Self(Arc::new(Semaphore::new(limit)))
+        Self(Arc::new(Semaphore::new(limit.min(Semaphore::MAX_PERMITS))))
     }
 
     /// The pool's semaphore is never closed, so there always is a permit to wait for.

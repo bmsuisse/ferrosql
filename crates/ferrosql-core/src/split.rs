@@ -145,7 +145,7 @@ impl<R: BufRead> Statements<R> {
         };
         if self.dialect.user.is_none() {
             self.threads = threads;
-            self.window = WINDOW * threads;
+            self.window = WINDOW.saturating_mul(threads);
         }
         self
     }
@@ -193,7 +193,7 @@ impl<R: BufRead> Statements<R> {
         if pieces.is_empty() {
             if !self.eof {
                 // ponytail: a tokenizer error which more input cannot mend also reads to the end
-                self.window *= 2;
+                self.window = self.window.saturating_mul(2);
                 return Ok(());
             }
             self.done = true;
@@ -204,7 +204,7 @@ impl<R: BufRead> Statements<R> {
             }
             return Ok(());
         }
-        self.window = WINDOW * self.threads;
+        self.window = WINDOW.saturating_mul(self.threads);
 
         let (dialect, options, later, probe, buf) = (
             &self.dialect,

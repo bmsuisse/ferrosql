@@ -226,10 +226,20 @@ impl Generator {
         self.generate_as(root, false)
     }
 
-    fn generate_as(&mut self, root: NodeId, copy: bool) -> Sql {
+    pub(crate) fn generate_as(&mut self, root: NodeId, copy: bool) -> Sql {
+        let nodes = self.ast.node_count();
+        let sql = self.generate_any(root, copy);
+        // What was made for a copied tree is garbage now: without this it piles up in the arena
+        if copy {
+            self.ast.truncate(nodes);
+        }
+        sql
+    }
+
+    fn generate_any(&mut self, root: NodeId, copy: bool) -> Sql {
         self.reach("generate");
         if self.class == GeneratorClass::Athena {
-            return crate::generators::athena::generate(self, root);
+            return crate::generators::athena::generate(self, root, copy);
         }
         let root = self.ast.maybe_copy(root, copy);
         let sql = self.generate_unchecked(root);

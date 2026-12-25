@@ -267,6 +267,16 @@ fn remember<'py>(node: &Bound<'py, Node>, handle: Handle) -> PyResult<Bound<'py,
 /// The node of an object; `__init__` or the first use makes an empty one.
 fn handle(node: &Bound<'_, Node>) -> PyResult<Handle> {
     if let Some(handle) = node.get().handle.get() {
+        // A Python callback that runs with its own tree locked would wait for itself
+        if handle.is_held() {
+            return Err(PyValueError::new_err(
+                "the expression is in use by the running callback",
+            ));
+        }
+        // Such a callback on another thread needs the GIL to return, so wait without it
+        while handle.is_busy() {
+            node.py().detach(|| handle.with(&[], |_, _, _| ()));
+        }
         return Ok(handle.clone());
     }
     let (kind, subclass) = class_of(&node.get_type())?;
@@ -914,11 +924,10 @@ impl Node {
         copy: bool,
         opts: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        // The generator always works on a copy of the tree
-        let _ = copy;
         let dialect = resolve(dialect)?;
         let options = generator_options(slf.py(), opts)?;
-        // An override runs Python, so then the generator gets a copy outside the lock
+        // An override runs Python, so then the generator gets a copy outside the lock, whatever
+        // `copy` says
         let sql = match dialect.user.is_some() {
             true => {
                 let mut ast = Ast::new();
@@ -929,7 +938,10 @@ impl Node {
                 let handle = handle(slf)?;
                 // The tree is locked and unlocked without the GIL: nothing waits for both
                 slf.py().detach(|| {
-                    handle.with(&[], |tree, id, _| dialect.generate(tree.ast, id, options))
+                    handle.with(&[], |tree, id, _| match copy {
+                        true => dialect.generate(tree.ast, id, options),
+                        false => dialect.generate_in_place(tree.ast, id, options),
+                    })
                 })
             }
         };
@@ -1650,6 +1662,7 @@ fn expr_error(error: ExprError) -> PyErr {
         ExprError::NeedsParser => PyNotImplementedError::new_err(error.to_string()),
         ExprError::NoAttribute(key) => PyKeyError::new_err(key),
         ExprError::Invalid(message) => PyValueError::new_err(message),
+        other => PyValueError::new_err(other.to_string()),
     }
 }
 

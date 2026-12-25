@@ -5,15 +5,30 @@
 //! and collecting renumber nodes and update every live handle, so a [`NodeId`] must not outlive the
 //! [`Handle::with`] call that supplied it. Code that owns its [`Ast`] needs none of this.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::mem;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 
 use super::{Ast, Node, NodeId};
 
 /// Below this many nodes an arena is not worth collecting.
 const MIN_LIMIT: usize = 1024;
+
+thread_local! {
+    /// The arenas that the [`Handle::with`] calls of this thread have locked.
+    static HELD: RefCell<Vec<*const Mutex<Tree>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Forgets the last of [`HELD`], also if a panic unwinds.
+struct Held;
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.with_borrow_mut(Vec::pop);
+    }
+}
 
 /// A shared reference to one node. Handles are equal when they name the same node (`a is b`);
 /// use [`Ast::eq`] or [`Ast::hash`] for structure.
@@ -79,14 +94,17 @@ impl Handle {
 
     /// Runs `fun` with the arena that holds this node and `others`, merging arenas as needed, and
     /// with their current ids. `fun` must not use handles other than through its session: the arena
-    /// is locked, so [`Handle::with`] may deadlock. Nodes it leaves unreachable may be freed after.
+    /// is locked, so [`Handle::with`] panics on a node of it, see [`Handle::is_held`]. Nodes it
+    /// leaves unreachable may be freed after.
     pub fn with<R>(
         &self,
         others: &[Handle],
         fun: impl FnOnce(&mut Session, NodeId, &[NodeId]) -> R,
     ) -> R {
         // Arenas never split, so what is merged here stays together
+        self.assert_free();
         for other in others {
+            other.assert_free();
             self.merge(other);
         }
         loop {
@@ -97,8 +115,11 @@ impl Handle {
             }
             let ids: Vec<_> = others.iter().map(Self::id).collect();
             let Tree { ast, handles, .. } = &mut *guard;
+            HELD.with_borrow_mut(|held| held.push(Arc::as_ptr(&tree)));
+            let held = Held;
             let tree = &tree;
             let result = fun(&mut Session { ast, handles, tree }, self.id(), &ids);
+            drop(held);
             if guard.ast.nodes.len() > guard.limit {
                 guard.collect();
             }
@@ -109,6 +130,7 @@ impl Handle {
     /// Frees every node of the arena that no handle reaches. This happens by itself as an arena
     /// grows; call it when trees were dropped but small parts of them are kept.
     pub fn collect(&self) {
+        self.assert_free();
         loop {
             let tree = self.tree();
             let mut guard = lock(&tree);
@@ -116,6 +138,22 @@ impl Handle {
                 return guard.collect();
             }
         }
+    }
+
+    /// Whether a [`Handle::with`] further up this thread has the arena of this node locked, as
+    /// when code that it called comes back for the same tree.
+    pub fn is_held(&self) -> bool {
+        let tree = Arc::as_ptr(&self.tree());
+        HELD.with_borrow(|held| held.contains(&tree))
+    }
+
+    /// Whether the arena of this node is locked right now, so that [`Handle::with`] would wait.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.tree().try_lock(), Err(TryLockError::WouldBlock))
+    }
+
+    fn assert_free(&self) {
+        assert!(!self.is_held(), "Handle::with re-entered for a locked tree");
     }
 
     fn id(&self) -> NodeId {
