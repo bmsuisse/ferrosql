@@ -361,12 +361,30 @@ impl Ast {
             Some(Name::Node(alias)) => Some(alias),
             Some(name) if name.truthy() => {
                 let this = self.to_identifier(name, None, true)?;
-                Some(self.create(Kind::TableAlias, [("this", this.into())]))
+                Some(self.table_alias(this))
             }
             _ => None,
         };
+        Ok(self.aliased_subquery(instance, alias))
+    }
+
+    fn table_alias(&mut self, this: NodeId) -> NodeId {
+        self.create(Kind::TableAlias, [("this", this.into())])
+    }
+
+    fn aliased_subquery(&mut self, instance: NodeId, alias: Option<NodeId>) -> NodeId {
         let args = [("this", instance.into()), ("alias", alias.into())];
-        Ok(self.create(Kind::Subquery, args))
+        self.create(Kind::Subquery, args)
+    }
+
+    /// `query.subquery(name)` for a `str`, which cannot fail.
+    pub(super) fn named_subquery(&mut self, query: NodeId, name: &str) -> NodeId {
+        let query = self.copy(query);
+        let alias = (!name.is_empty()).then(|| {
+            let this = self.identifier(name, None);
+            self.table_alias(this)
+        });
+        self.aliased_subquery(query, alias)
     }
 
     // py: expressions/query.py::Query.select
@@ -439,11 +457,10 @@ impl Ast {
     ) -> Result<NodeId, ExprError> {
         let mut expressions = expressions.to_vec();
         if self.is(id, Kind::Query) {
-            for expression in &mut expressions {
-                if self.is(*expression, Kind::Where) {
-                    *expression = self.require(*expression, "this")?;
-                }
-            }
+            expressions = expressions
+                .into_iter()
+                .filter_map(|expression| self.inner_of(expression, Kind::Where))
+                .collect();
         }
         let into = Some(Kind::Where);
         self.apply_conjunction_builder(&expressions, id, "where", into, append, copy)

@@ -96,10 +96,7 @@ impl Generator {
         self.reach("jsonpath_sql");
         let mut path = String::new();
         for part in self.ast.expressions(id).to_vec() {
-            path.push_str(&match part {
-                Value::Node(id) => self.sql(id)?,
-                value => self.json_path_value(&value)?,
-            });
+            path.push_str(&self.sql_value(&part)?);
         }
         let path = path.trim_start_matches('.');
         if !self.flags.quote_json_path {

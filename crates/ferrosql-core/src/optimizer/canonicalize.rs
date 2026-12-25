@@ -1,11 +1,12 @@
 //! Port of `sqlglot/optimizer/canonicalize.py`.
 
+use super::annotate_types::annotate_types;
+use super::schema::MappingSchema;
 use super::simplify::{TEMPORAL_TYPES, TEXT_TYPES, is_date_unit};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::helper::{is_iso_date, is_iso_datetime};
-use crate::not_ported;
 
 const COERCIBLE_DATE_OPS: [Kind; 10] = [
     Kind::Add,
@@ -96,7 +97,7 @@ fn canonicalize_node(
         return Ok(expression);
     }
     expression = add_text_to_concat(ast, expression);
-    expression = replace_date_funcs(ast, expression)?;
+    expression = replace_date_funcs(ast, expression, dialect)?;
     expression = coerce_type(ast, expression, dialect.promote_to_inferred_datetime_type)?;
     expression = remove_redundant_casts(ast, expression);
     expression = ensure_bools(ast, expression, replace_int_predicate);
@@ -135,7 +136,11 @@ fn cast(ast: &mut Ast, node: NodeId, to: DType) -> Result<NodeId, SqlglotError> 
 }
 
 // py: optimizer/canonicalize.py::replace_date_funcs
-fn replace_date_funcs(ast: &mut Ast, node: NodeId) -> Result<NodeId, SqlglotError> {
+fn replace_date_funcs(
+    ast: &mut Ast,
+    node: NodeId,
+    dialect: &Dialect,
+) -> Result<NodeId, SqlglotError> {
     let Some(this) = ast.child(node, "this") else {
         return Ok(node);
     };
@@ -148,10 +153,13 @@ fn replace_date_funcs(ast: &mut Ast, node: NodeId) -> Result<NodeId, SqlglotErro
         return cast(ast, this, DType::DATE);
     }
     if ast.is(node, Kind::Timestamp) && !ast.get(node, "zone").truthy() {
-        let Some(data_type) = ast.type_of(node) else {
-            return Err(not_ported("optimizer/annotate_types.py::annotate_types"));
-        };
-        return Ok(ast.cast(this, &Value::Node(data_type), &[], true)?);
+        if ast.type_of(node).is_none() {
+            let mut schema = MappingSchema::empty(dialect.clone())?;
+            annotate_types(ast, node, &mut schema, true)?;
+        }
+        let data_type = ast.type_of(node);
+        let to = data_type.map_or(Value::DType(DType::TIMESTAMP), Value::Node);
+        return Ok(ast.cast(this, &to, &[], true)?);
     }
     Ok(node)
 }
@@ -165,23 +173,22 @@ fn coerce_type(
     let this = ast.child(node, "this");
     let other = ast.child(node, "expression");
     if ast.is_any(node, &COERCIBLE_DATE_OPS) {
-        if let Some((left, right)) = this.zip(other) {
-            coerce_date(ast, left, right, promote_to_inferred_datetime_type)?;
-        }
+        this.zip(other)
+            .map(|(l, r)| coerce_date(ast, l, r, promote_to_inferred_datetime_type))
+            .transpose()?;
     } else if ast.is(node, Kind::Between) {
-        if let Some((this, low)) = this.zip(ast.child(node, "low")) {
-            coerce_date(ast, this, low, promote_to_inferred_datetime_type)?;
-        }
+        this.zip(ast.child(node, "low"))
+            .map(|(this, low)| coerce_date(ast, this, low, promote_to_inferred_datetime_type))
+            .transpose()?;
     } else if ast.is(node, Kind::Extract)
         && let Some(other) = other
         && !ast.is_type(other, &TEMPORAL_TYPES)
     {
         replace_cast(ast, other, DType::DATETIME)?;
     } else if ast.is_any(node, &[Kind::DateAdd, Kind::DateSub, Kind::DateTrunc]) {
-        if let Some(this) = this {
-            let unit = ast.child(node, "unit");
-            coerce_timeunit_arg(ast, this, unit, ast.is(node, Kind::DateTrunc))?;
-        }
+        let (unit, promote) = (ast.child(node, "unit"), ast.is(node, Kind::DateTrunc));
+        this.map(|this| coerce_timeunit_arg(ast, this, unit, promote))
+            .transpose()?;
     } else if ast.is(node, Kind::DateDiff) {
         coerce_datediff_args(ast, node)?;
     }
