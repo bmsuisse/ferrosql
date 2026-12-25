@@ -9,6 +9,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
+use crate::expressions::Convert;
 use crate::expressions::Name;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
 use crate::transforms::{self, preprocess};
@@ -340,13 +341,7 @@ fn generate_series(g: &mut Generator, id: NodeId) -> Sql {
         return Err(SqlglotError::Value("'start'".to_owned()));
     };
     if !g.flag(id, "is_end_exclusive") {
-        let one = g.ast.number("1");
-        let left = match g.ast.is(end, Kind::Binary) {
-            true => g.ast.create(Kind::Paren, [("this", end.into())]),
-            false => end,
-        };
-        let args = [("this", left.into()), ("expression", one.into())];
-        end = g.ast.create(Kind::Add, args);
+        end = g.ast.binop(end, Kind::Add, &Convert::Number("1"), false);
     }
     let step = g.ast.get(id, "step").clone();
     g.func("ARRAY_GENERATE_RANGE", &[start.into(), end.into(), step])

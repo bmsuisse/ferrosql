@@ -48,7 +48,10 @@ pub(super) fn fold_sql(g: &mut Generator, id: NodeId) -> Sql {
         } else if sort.is_none() {
             sort = Some(agg);
         }
-        agg = required(g, agg, "this")?;
+        let Some(next) = g.ast.child(agg, "this") else {
+            break;
+        };
+        agg = next;
     }
 
     let order = sort.and_then(|sort| helpers::array_sort_order(&g.ast, sort));

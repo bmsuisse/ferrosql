@@ -91,6 +91,14 @@ fn overflow() -> PyError {
     error(PyErrorKind::Overflow, "integer overflow")
 }
 
+/// A `timedelta`, which holds no more than 999999999 days either way.
+fn delta(micros: i128) -> Result {
+    match micros.div_euclid(DAY).unsigned_abs() {
+        0..=999_999_999 => Ok(Value::Delta(micros)),
+        _ => Err(error(PyErrorKind::Overflow, "timedelta out of range")),
+    }
+}
+
 fn zero_division() -> PyError {
     error(PyErrorKind::ZeroDivision, "division by zero")
 }
@@ -319,6 +327,7 @@ impl Value {
             }
             Value::Time(clock) => format!("datetime.time({})", clock_repr(*clock)),
             Value::Delta(micros) => delta_repr(*micros),
+            Value::DType(dtype) => format!("<DType.{}: '{}'>", dtype.name(), dtype.value()),
             other => other.to_string(),
         }
     }
@@ -547,7 +556,7 @@ pub(crate) fn add(a: &Value, b: &Value) -> Result {
         (List(x), List(y)) => List(x.iter().chain(y.iter()).cloned().collect()),
         (Tuple(x), Tuple(y)) => Tuple(x.iter().chain(y.iter()).cloned().collect()),
         (Temporal(t), Delta(d)) | (Delta(d), Temporal(t)) => shift(*t, *d)?,
-        (Delta(x), Delta(y)) => Delta(x.checked_add(*y).ok_or_else(overflow)?),
+        (Delta(x), Delta(y)) => delta(x.checked_add(*y).ok_or_else(overflow)?)?,
         _ => return complex("+", a, b),
     })
 }
@@ -576,7 +585,7 @@ pub(crate) fn sub(a: &Value, b: &Value) -> Result {
             };
             Delta(instant(x) - instant(y))
         }
-        (Delta(x), Delta(y)) => Delta(x.checked_sub(*y).ok_or_else(overflow)?),
+        (Delta(x), Delta(y)) => delta(x.checked_sub(*y).ok_or_else(overflow)?)?,
         (Set(x), Set(y)) => Set(x.iter().filter(|i| !y.contains(i)).cloned().collect()),
         _ => return complex("-", a, b),
     })
@@ -603,10 +612,10 @@ pub(crate) fn mul(a: &Value, b: &Value) -> Result {
         }
         (Delta(d), Bool(_) | Int(_)) | (Bool(_) | Int(_), Delta(d)) => {
             let times = a.int().or_else(|| b.int()).unwrap_or(0);
-            Delta(d.checked_mul(times).ok_or_else(overflow)?)
+            delta(d.checked_mul(times).ok_or_else(overflow)?)?
         }
         (Delta(d), Float(f)) | (Float(f), Delta(d)) => {
-            Delta((*d as f64 * f).round_ties_even() as i128)
+            delta((*d as f64 * f).round_ties_even() as i128)?
         }
         (Str(s), Bool(_) | Int(_)) | (Bool(_) | Int(_), Str(s)) => {
             let times = a.int().or_else(|| b.int()).unwrap_or(0);
@@ -632,7 +641,7 @@ pub(crate) fn div(a: &Value, b: &Value) -> Result {
             Value::Delta(other) => Ok(Value::Float(*d as f64 / *other as f64)),
             _ => match b.float() {
                 Some(0.0) => Err(zero_division()),
-                Some(f) => Ok(Value::Delta((*d as f64 / f).round_ties_even() as i128)),
+                Some(f) => delta((*d as f64 / f).round_ties_even() as i128),
                 None => Err(unsupported("/", a, b)),
             },
         };
@@ -767,7 +776,7 @@ pub(crate) fn neg(a: &Value) -> Result {
             .ok_or_else(overflow),
         Value::Float(f) => Ok(Value::Float(-f)),
         Value::Complex(re, im) => Ok(Value::Complex(-re, -im)),
-        Value::Delta(d) => Ok(Value::Delta(-d)),
+        Value::Delta(d) => delta(-d),
         other => Err(type_error(format!(
             "bad operand type for unary -: '{}'",
             other.type_name()
@@ -995,10 +1004,8 @@ fn float_hash(value: f64) -> u64 {
         e -= 28;
         let whole = m as u64;
         m -= whole as f64;
+        // 53 bits are two rounds, so the sum stays below `MODULUS`
         x += whole;
-        if x >= MODULUS {
-            x -= MODULUS;
-        }
     }
     x = rotate(x, e.rem_euclid(i64::from(BITS)) as u32);
     let hash = if value < 0.0 { -(x as i64) } else { x as i64 };
@@ -1257,13 +1264,13 @@ fn method_arg<'a>(name: &str, args: &'a [Value], i: usize) -> Result<&'a str> {
     })
 }
 
-fn arg<'a>(name: &str, args: &'a [Value], i: usize) -> Result<&'a Value> {
-    args.get(i)
-        .ok_or_else(|| type_error(format!("{name}() is missing a required argument")))
+/// `call` checked the arity, so only an optional argument can be absent: `None`, its default.
+fn arg(args: &[Value], i: usize) -> Result<&Value> {
+    Ok(args.get(i).unwrap_or(&Value::None))
 }
 
 fn str_arg<'a>(name: &str, args: &'a [Value], i: usize) -> Result<&'a str> {
-    match arg(name, args, i)? {
+    match arg(args, i)? {
         Value::Str(text) => Ok(text),
         other => Err(type_error(format!(
             "{name}() expects a str, not {}",
@@ -1272,8 +1279,8 @@ fn str_arg<'a>(name: &str, args: &'a [Value], i: usize) -> Result<&'a str> {
     }
 }
 
-fn int_arg(name: &str, args: &[Value], i: usize) -> Result<i128> {
-    let value = arg(name, args, i)?;
+fn int_arg(args: &[Value], i: usize) -> Result<i128> {
+    let value = arg(args, i)?;
     value.int().ok_or_else(|| {
         type_error(format!(
             "'{}' object cannot be interpreted as an integer",
@@ -1345,7 +1352,10 @@ fn datetime_from_iso(text: &str) -> Result {
 fn cast(this: &Value, to: &Value) -> Result {
     use DType as T;
     let Value::DType(to) = to else {
-        return Err(type_error("CAST expects a type"));
+        return Err(error(
+            PyErrorKind::NotImplemented,
+            format!("Casting {this} to '{to}' not implemented."),
+        ));
     };
     let to = *to;
     match (to, this) {
@@ -1487,9 +1497,11 @@ fn interval(this: &Value, unit: &str) -> Result {
             )));
         }
     };
-    Ok(Value::Delta(
-        (count * scale as f64).round_ties_even() as i128
-    ))
+    // a whole count is exact, which the product as a float is not for large ones
+    delta(match count.fract() == 0.0 {
+        true => (count as i128).saturating_mul(scale),
+        false => (count * scale as f64).round_ties_even() as i128,
+    })
 }
 
 /// `datetime.strftime`.
@@ -1641,6 +1653,9 @@ fn strptime(text: &str, format: &str) -> Result {
     }
     if let Some(afternoon) = afternoon {
         hour = hour % 12 + if afternoon { 12 } else { 0 };
+    }
+    if year == 0 {
+        return Err(value_error("year 0 is out of range"));
     }
     let days = crate::helper::days_from_civil(year, month, day);
     let check = Temporal { days, clock: None };
@@ -1800,7 +1815,7 @@ fn fmean(values: &[Value]) -> Result {
 fn round(value: &Value, digits: &Value) -> Result {
     let digits = match digits {
         Value::None => None,
-        other => Some(int_arg("round", std::slice::from_ref(other), 0)?),
+        other => Some(int_arg(std::slice::from_ref(other), 0)?),
     };
     match value {
         Value::Bool(_) | Value::Int(_) => {
@@ -1862,7 +1877,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             "{name}() takes a different number of arguments"
         )));
     }
-    let at = |i| arg(name, args, i);
+    let at = |i| arg(args, i);
     let text = |i| str_arg(name, args, i);
     let null = Value::None;
     let optional = |i: usize| args.get(i).unwrap_or(&null);
@@ -2070,7 +2085,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             [] => Value::Int(0),
             [value] => to_int(value)?,
             _ => {
-                let base = int_arg(name, args, 1)?;
+                let base = int_arg(args, 1)?;
                 let base = u32::try_from(base)
                     .ok()
                     .filter(|base| (2..=36).contains(base))
@@ -2134,7 +2149,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
                 hashable(at(1)?)?;
                 return slice(at(0)?, None, None, None);
             }
-            let e = int_arg(name, args, 1)?;
+            let e = int_arg(args, 1)?;
             let (start, end) = match name {
                 "LEFT" => (None, Some(e)),
                 _ => (Some(-e), None),
@@ -2225,7 +2240,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         "STRPOSITION" => {
             let mut start = match optional(2) {
                 Value::None => 0,
-                _ => int_arg(name, args, 2)? - 1,
+                _ => int_arg(args, 2)? - 1,
             };
             let haystack: Vec<char> = method_arg(name, args, 0)?.chars().collect();
             let needle: Vec<char> = text(1)?.chars().collect();
@@ -2243,7 +2258,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             if optional(1).is_none() {
                 return Ok(this.clone());
             }
-            let mut start = int_arg(name, args, 1)?;
+            let mut start = int_arg(args, 1)?;
             if start == 0 {
                 return Ok(Value::from(""));
             }
@@ -2263,7 +2278,7 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             };
             let end = match optional(2) {
                 Value::None => None,
-                _ => Some(start + int_arg(name, args, 2)?),
+                _ => Some(start + int_arg(args, 2)?),
             };
             slice(this, Some(start), end, None)?
         }

@@ -22,10 +22,6 @@ fn value(g: &Generator, id: NodeId, key: &str) -> Value {
     g.ast.get(id, key).clone()
 }
 
-fn renamed(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    helpers::rename_func(g, id, name)
-}
-
 fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
     let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
     g.func(name, &args)
@@ -34,15 +30,10 @@ fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
 // py: generators/doris.py::DorisGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::AddMonths => |g, id| renamed(g, id, "MONTHS_ADD"),
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
-        Kind::ArgMax => |g, id| renamed(g, id, "MAX_BY"),
-        Kind::ArgMin => |g, id| renamed(g, id, "MIN_BY"),
         Kind::ArrayFilter => |g, id| call(g, id, "ARRAY_FILTER", &["expression", "this"]),
         Kind::ArrayFirst => |g, id| call(g, id, "ARRAY_FIRST", &["expression", "this"]),
         Kind::ArrayLast => |g, id| call(g, id, "ARRAY_LAST", &["expression", "this"]),
-        Kind::ArrayToString => |g, id| renamed(g, id, "ARRAY_JOIN"),
-        Kind::ArrayUniqueAgg => |g, id| renamed(g, id, "COLLECT_SET"),
         Kind::CommentColumnConstraint => |g, id| {
             let this = g.ast.child(id, "this");
             let kept = this.filter(|&this| g.ast[this].meta.get("doris_modify_comment").truthy());
@@ -75,7 +66,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let paren = g.ast.create(Kind::Paren, [("this", add.into())]);
             g.sql(paren)
         },
-        Kind::EuclideanDistance => |g, id| renamed(g, id, "L2_DISTANCE"),
         Kind::GroupConcat => |g, id| {
             let options = helpers::GroupConcat {
                 func_name: "GROUP_CONCAT",
@@ -88,11 +78,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Lead => |g, id| lag_lead_sql(g, id, "LEAD"),
         Kind::Map | Kind::VarMap => |g, id| helpers::var_map_sql(g, id, "MAP"),
         Kind::Property => helpers::property_sql,
-        Kind::Quantile => |g, id| renamed(g, id, "PERCENTILE"),
-        Kind::RegexpLike => |g, id| renamed(g, id, "REGEXP"),
-        Kind::RegexpSplit | Kind::Split | Kind::StringToArray => {
-            |g, id| renamed(g, id, "SPLIT_BY_STRING")
-        }
         Kind::Select => |g, id| {
             let steps = &[
                 transforms::eliminate_distinct_on,
@@ -105,16 +90,13 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let args = [value(g, id, "this"), format.into()];
             g.func("UNIX_TIMESTAMP", &args)
         },
-        Kind::TimeStrToDate => |g, id| renamed(g, id, "TO_DATE"),
         Kind::TsOrDsAdd => |g, id| call(g, id, "DATE_ADD", &["this", "expression"]),
         Kind::TsOrDsToDate => |g, id| call(g, id, "TO_DATE", &["this"]),
-        Kind::TimeToUnix => |g, id| renamed(g, id, "UNIX_TIMESTAMP"),
         Kind::UnixToStr => |g, id| {
             let format = helpers::time_format(g, id, "doris")?;
             let args = [value(g, id, "this"), format.into()];
             g.func("FROM_UNIXTIME", &args)
         },
-        Kind::UnixToTime => |g, id| renamed(g, id, "FROM_UNIXTIME"),
         _ => return None,
     })
 }
