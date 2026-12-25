@@ -1,9 +1,9 @@
 name: port
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  # pushes to main: workflow.yml runs this as the gate of a release
+  workflow_call:
 
 permissions:
   contents: read
@@ -36,6 +36,9 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --workspace
         if: ${{ !cancelled() }}
+      # so that a packaging problem fails the pull request, not the release
+      - run: cargo publish --workspace --dry-run --locked
+        if: ${{ !cancelled() }}
       - name: Tests of the checkers
         if: ${{ !cancelled() }}
         run: |
@@ -49,7 +52,7 @@ jobs:
       - name: No ratchet id or case lost since the base
         if: ${{ !cancelled() }}
         env:
-          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: python tools/upstream.py check --base "$BASE"
       - name: Recorded-case ratchet
         if: ${{ !cancelled() }}

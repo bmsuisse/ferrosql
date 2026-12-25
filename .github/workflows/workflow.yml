@@ -1,11 +1,23 @@
+# Every push to main runs the tests, then publishes to PyPI and crates.io if the version has no
+# `vX.Y.Z` tag yet, and tags it. So a release is: bump the version and CHANGELOG.md, merge.
 # The file name and the `pypi` environment are what PyPI's trusted publisher is registered with.
-# A manual run builds and checks everything and publishes nothing.
+# See docs/RELEASING.md.
 name: release
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check everything, publish and tag nothing
+        type: boolean
+        default: false
+
+# Two quick merges must not both publish one version.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -15,28 +27,48 @@ env:
   MATURIN: v1.17.0
 
 jobs:
-  version:
+  test:
+    uses: ./.github/workflows/port.yml
+
+  plan:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The release tag is the package version
-        if: github.event_name == 'release'
+          # for the tags
+          fetch-depth: 0
+      - id: plan
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          if [ "${TAG#v}" != "$version" ]; then
-            echo "::error::release tag $TAG does not match version $version in pyproject.toml"
+          read -r version crates < <(python3 -c '
+          import tomllib
+          load = lambda name: tomllib.load(open(name, "rb"))
+          cargo = load("Cargo.toml")["workspace"]
+          internal = {d["version"] for d in cargo["dependencies"].values()}
+          print(load("pyproject.toml")["project"]["version"], ",".join(internal | {cargo["package"]["version"]}))')
+          if [ -z "$version" ] || [ "$version" != "$crates" ]; then
+            echo "::error::pyproject.toml has $version, Cargo.toml has $crates"
             exit 1
           fi
+          release=false
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$DRY_RUN" != true ] &&
+            ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            release=true
+          fi
+          echo "version=$version release=$release" | tr ' ' '\n' | tee -a "$GITHUB_OUTPUT"
 
   # Every runner is of the wheel's own platform, so each wheel is trained (PGO) and tested there.
   # The sdist is not profile-guided: whoever installs it gets a plain release build.
   wheels:
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -88,7 +120,8 @@ jobs:
           if-no-files-found: error
 
   sdist:
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -130,8 +163,8 @@ jobs:
           pipx run twine==7.0.0 check --strict dist/*
 
   publish:
-    if: github.event_name == 'release'
-    needs: check
+    needs: [plan, check]
+    if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -146,3 +179,68 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # a re-run after a partial upload
+          skip-existing: true
+
+  # Waits for `check` too: nothing goes out anywhere unless everything built.
+  publish-crate:
+    needs: [plan, check]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - name: Crates not yet on crates.io, in dependency order
+        id: missing
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          missing=()
+          for name in base tokenizer sql optimizer executor analysis core ""; do
+            crate="ferrosql${name:+-$name}"
+            status=$(curl -s -o /dev/null -w '%{http_code}' -A ferrosql-release "https://crates.io/api/v1/crates/$crate/$VERSION")
+            case "$status" in
+              200) echo "$crate $VERSION is already published" ;;
+              404) missing+=("$crate") ;;
+              *) echo "::error::crates.io answered $status for $crate"; exit 1 ;;
+            esac
+          done
+          echo "crates=${missing[*]}" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.missing.outputs.crates != ''
+        id: auth
+      - name: Publish
+        if: steps.missing.outputs.crates != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CRATES: ${{ steps.missing.outputs.crates }}
+        run: for crate in $CRATES; do cargo publish --locked -p "$crate"; done
+
+  github-release:
+    needs: [plan, publish, publish-crate]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag and release, with the CHANGELOG.md section as notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '/^## / { if (found) exit; if ($2 == v) { found = 1; next } } found' \
+            CHANGELOG.md > notes.md
+          grep -q . notes.md || echo "ferrosql $VERSION" > notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "ferrosql v$VERSION" --notes-file notes.md
