@@ -509,6 +509,7 @@ class TestParserCorners(Differences, unittest.TestCase):
 
     def test_teradata_sample_percent(self):
         # trees only: the Teradata generator prints a large percent differently
+        modules = [importlib.import_module(name) for name in PACKAGES]
         for count in ("1e400", "1e1", "1.5E-3", "1e-30", "0.0", "123456789012345678901234567890.5",
                       "1.00000000000000000000000000050", "99999999999999999999999999995.0"):  # fmt: skip
             sql = f"SELECT a FROM t SAMPLE {count}"
