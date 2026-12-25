@@ -901,6 +901,10 @@ class Scope:
             int, {id(scopes[s] if isinstance(s, int) else s): count for s, count in found}
         )
 
+    def is_null_extended(self, source_name):
+        root, at, _ = self._origin
+        return exp._is_null_extended(root, at, source_name)
+
     def walk(self, prune=None):
         return walk_in_scope(self.expression, prune)
 
