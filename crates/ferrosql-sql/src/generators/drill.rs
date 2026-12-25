@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/drill.py`.
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -13,7 +12,6 @@ pub const PORT: GeneratorPort = GeneratorPort {
     ..GeneratorPort::NONE
 };
 
-/// `Drill.DATE_FORMAT` and `Drill.DATEINT_FORMAT`.
 const DATE_FORMAT: &str = "'yyyy-MM-dd'";
 const DATEINT_FORMAT: &str = "'yyyyMMdd'";
 
@@ -27,7 +25,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
-// py: generators/drill.py::DrillGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::CurrentTimestamp => |_, _| Ok("CURRENT_TIMESTAMP".to_owned()),
@@ -94,7 +91,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
-// py: generators/mysql.py::date_add_sql
 fn date_add(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
     let pairs = [
@@ -106,14 +102,12 @@ fn date_add(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.func(name, &[this, interval.into()])
 }
 
-/// `self.func(name, e.this, self.format_time(e))`.
 fn formatted(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let format = helpers::generator_format_time(g, id)?;
     let this = g.ast.get(id, "this").clone();
     g.func(name, &[this, format.into()])
 }
 
-// py: generators/drill.py::_str_to_date
 fn str_to_date(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let format = helpers::generator_format_time(g, id)?;
@@ -125,14 +119,12 @@ fn str_to_date(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TO_DATE", &[this.into(), format.into()])
 }
 
-// py: generators/drill.py::DrillGenerator.bytestring_sql
 fn bytestring(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "is_bytes") {
         let text = g.ast.this(id).as_str().unwrap_or_default().to_owned();
         let literal = g.ast.string(&text);
         return g.sql(literal);
     }
-    // py: generator.py::Generator.bytestring_sql, with `BYTE_STRING_FUNCTION`
     let this = g.sql_key(id, "this")?;
     let mut hex = String::new();
     for c in this.chars() {
@@ -150,7 +142,6 @@ fn quantified(g: &Generator, id: NodeId) -> bool {
         .is_some_and(|e| g.ast.is_any(e, &[Kind::All, Kind::Any]))
 }
 
-// py: generators/drill.py::DrillGenerator.ilike_sql
 fn ilike(g: &mut Generator, id: NodeId) -> Sql {
     if quantified(g, id) {
         return g.like_sql(id);
@@ -158,7 +149,6 @@ fn ilike(g: &mut Generator, id: NodeId) -> Sql {
     ilike_func(g, id, Value::None)
 }
 
-// py: generators/drill.py::DrillGenerator.escape_sql
 fn escape(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(this) = g.ast.child(id, "this")
         && g.ast.is(this, Kind::ILike)
@@ -170,7 +160,6 @@ fn escape(g: &mut Generator, id: NodeId) -> Sql {
     g.escape_sql(id)
 }
 
-// py: generators/drill.py::DrillGenerator._ilike_func_sql
 fn ilike_func(g: &mut Generator, id: NodeId, escape: Value) -> Sql {
     let this = g.ast.get(id, "this").clone();
     let expression = g.ast.get(id, "expression").clone();

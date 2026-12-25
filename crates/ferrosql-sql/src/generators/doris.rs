@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/doris.py`.
 
 use super::func_of;
 use super::value;
@@ -20,7 +19,6 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.query.refresh_options = refresh_options;
 }
 
-// py: generators/doris.py::DorisGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
@@ -94,7 +92,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/doris.py::DorisGenerator
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Join => |g, id| join_sql(g, id, None),
@@ -145,7 +142,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/doris.py::_lag_lead_sql
 fn lag_lead_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let offset = match g.ast.child(id, "offset") {
         Some(offset) => offset,
@@ -159,7 +155,6 @@ fn lag_lead_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.func(name, &args)
 }
 
-// py: generators/doris.py::DorisGenerator.join_sql
 fn join_sql(g: &mut Generator, id: NodeId, join_op: Option<&str>) -> Sql {
     let semi_or_anti = matches!(
         g.ast.text(id, "kind").to_uppercase().as_str(),
@@ -171,7 +166,6 @@ fn join_sql(g: &mut Generator, id: NodeId, join_op: Option<&str>) -> Sql {
     g.join_sql_base(id, join_op)
 }
 
-// py: generators/doris.py::DorisGenerator.filter_sql
 fn filter_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(agg) = g.ast.child(id, "this") else {
         return g.filter_sql(id);
@@ -229,7 +223,6 @@ fn filter_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::no_filter_sql(g, copy)
 }
 
-// py: generators/doris.py::DorisGenerator.countif_sql
 fn countif_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut cond = g.ast.child(id, "this");
     let distinct = cond.is_some_and(|cond| g.ast.is(cond, Kind::Distinct));
@@ -253,7 +246,6 @@ fn countif_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("COUNT", &[arg.into()])
 }
 
-// py: generators/doris.py::DorisGenerator.approxquantile_sql
 fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["accuracy", "error_tolerance"])?;
     let name = match g.flag(id, "weight") {
@@ -263,7 +255,6 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     func_of(g, id, name, &["this", "weight", "quantile"])
 }
 
-// py: generators/doris.py::DorisGenerator.jsonextractscalar_sql
 fn jsonextractscalar_sql(g: &mut Generator, id: NodeId) -> Sql {
     let sql = func_of(g, id, "GET_JSON_STRING", &["this", "expression"])?;
     if !g.flag(id, "scalar_only") {
@@ -288,7 +279,6 @@ fn jsonextractscalar_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("IF", &[is_in.into(), null.into(), sql.into()])
 }
 
-// py: generators/doris.py::DorisGenerator.datediff_sql
 fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = match g.ast.child(id, "unit") {
         Some(unit) => {
@@ -370,7 +360,6 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TIMESTAMPDIFF", &[unit.into(), start, end])
 }
 
-// py: generators/doris.py::DorisGenerator.array_sql
 fn array_sql(g: &mut Generator, id: NodeId) -> Sql {
     let args = g.ast.expressions(id).to_vec();
     let query = match args.as_slice() {
@@ -385,7 +374,6 @@ fn array_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ARRAY", &args)
 }
 
-// py: generators/doris.py::DorisGenerator.datatype_sql
 fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut id = id;
     if g.dialect.version < (4, 0, 3) && g.ast.is_type(id, &[DType::TIMESTAMPTZ]) {
@@ -419,7 +407,6 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     super::mysql::datatype_sql(g, id)
 }
 
-// py: generators/doris.py::DorisGenerator.struct_sql
 fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     let fields = g.ast.expressions(id).to_vec();
     let is_pair = |field: &Value| {
@@ -458,7 +445,6 @@ fn null_if_empty(g: &mut Generator, sql: String) -> Sql {
     g.func("NULLIF", &[sql.into(), empty.into()])
 }
 
-// py: generators/doris.py::DorisGenerator.arrayagg_sql
 fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = match g.flag(id, "nulls_excluded") {
         true => "COLLECT_LIST",
@@ -484,7 +470,6 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(sql)
 }
 
-// py: generators/doris.py::DorisGenerator.window_sql
 fn window_sql(g: &mut Generator, id: NodeId) -> Sql {
     let sql = g.window_sql(id)?;
     let nullable = g.ast.child(id, "this").is_some_and(|agg| {
@@ -496,7 +481,6 @@ fn window_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/doris.py::DorisGenerator.uniquekeyproperty_sql
 fn uniquekeyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     let materialized = g
         .ast
@@ -512,7 +496,6 @@ fn uniquekeyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{prefix} ({columns})"))
 }
 
-// py: generators/doris.py::DorisGenerator.partitionrange_sql
 fn partitionrange_sql(g: &mut Generator, id: NodeId) -> Sql {
     let name = g.sql_key(id, "this")?;
     let values = g.ast.expressions(id).to_vec();
@@ -536,7 +519,6 @@ fn partitionrange_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("PARTITION {name} VALUES [{})", listed.join(", ")))
 }
 
-// py: generators/doris.py::DorisGenerator.partitionbyrangepropertydynamic_sql
 fn partitionbyrangepropertydynamic_sql(g: &mut Generator, id: NodeId) -> Sql {
     let start = g.sql_key(id, "start")?;
     let end = g.sql_key(id, "end")?;
@@ -550,7 +532,6 @@ fn partitionbyrangepropertydynamic_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("FROM ({start}) TO ({end}) {interval}"))
 }
 
-// py: generators/doris.py::DorisGenerator.partitionedbyproperty_sql
 fn partitionedbyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(this) = g.ast.child(id, "this")
         && g.ast.is(this, Kind::Schema)
@@ -561,7 +542,6 @@ fn partitionedbyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("PARTITION BY ({})", g.sql_key(id, "this")?))
 }
 
-// py: generators/doris.py::DorisGenerator.refresh_options
 fn refresh_options(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["partition_start", "partition_end", "force", "mode"])?;
     if g.ast.text(id, "kind") != "MATERIALIZED VIEW" {
@@ -585,7 +565,6 @@ fn refresh_options(g: &mut Generator, id: NodeId) -> Sql {
     Ok(" AUTO".to_owned())
 }
 
-// py: generators/doris.py::DorisGenerator.table_sql
 fn table_sql(g: &mut Generator, id: NodeId) -> Sql {
     let ancestor = g
         .ast
@@ -594,7 +573,6 @@ fn table_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.table_sql_sep(id, if select { " AS " } else { " " })
 }
 
-// py: generators/doris.py::DorisGenerator.comment_sql
 fn comment_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["exists", "materialized"])?;
     let kind = g.ast.text(id, "kind").to_uppercase();
@@ -623,7 +601,6 @@ fn comment_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("ALTER TABLE {table}{sep}MODIFY{column} COMMENT {comment}"))
 }
 
-// py: generators/doris.py::DorisGenerator.schemacommentproperty_sql
 fn schemacommentproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast[id].parent.is_some_and(|parent| g.ast.is(parent, Kind::Alter)) {
         let value = g.ast.child(id, "this");
@@ -633,7 +610,6 @@ fn schemacommentproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.naked_property(id)
 }
 
-/// `_COMMENT_TEXT[quote].fullmatch(text)`: every quote is doubled, and no backslash escapes one.
 fn comment_text_fits(text: &str, quote: char) -> bool {
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -649,7 +625,6 @@ fn comment_text_fits(text: &str, quote: char) -> bool {
     true
 }
 
-// py: generators/doris.py::DorisGenerator._comment_value_sql
 fn comment_value_sql(g: &mut Generator, value: Option<NodeId>, column: bool) -> Sql {
     let Some(node) = value else {
         return Ok(String::new());

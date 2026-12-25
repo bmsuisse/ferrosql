@@ -6,7 +6,6 @@ use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::tokens::TokenType;
 
-/// Transforms that are a keyword before `this`.
 const PREFIXED: &[(Kind, &str)] = &[
     (Kind::CharacterSetColumnConstraint, "CHARACTER SET "),
     (Kind::CollateColumnConstraint, "COLLATE "),
@@ -24,7 +23,6 @@ const PREFIXED: &[(Kind, &str)] = &[
     (Kind::UsingData, "USING DATA "),
 ];
 
-/// Transforms that are fixed text.
 const CONSTANT: &[(Kind, &str)] = &[
     (Kind::BinaryColumnConstraint, "BINARY"),
     (Kind::InvisibleColumnConstraint, "INVISIBLE"),
@@ -51,8 +49,6 @@ fn constant_entry(generator: &mut Generator, id: NodeId) -> Sql {
     Ok(text.unwrap_or_default().to_owned())
 }
 
-/// The statement and constraint entries of `Generator.TRANSFORMS`.
-// py: generator.py::Generator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     if found(PREFIXED, kind).is_some() {
         return Some(prefixed_entry);
@@ -85,7 +81,6 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-/// The DDL methods of `generator.py`.
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Create => Generator::create_sql,
@@ -173,7 +168,6 @@ impl Generator {
         self.func(name, &args)
     }
 
-    // py: generator.py::Generator.token_sql
     pub(crate) fn token_sql(&self, token_type: TokenType) -> String {
         let found = self
             .flags
@@ -183,7 +177,6 @@ impl Generator {
         found.map_or_else(|| format!("{token_type:?}"), |(_, text)| (*text).to_owned())
     }
 
-    // py: generator.py::Generator.columnposition_sql
     pub fn columnposition_sql(&mut self, id: NodeId) -> Sql {
         self.reach("columnposition_sql");
         let this = spaced(self.sql_key(id, "this")?);
@@ -191,7 +184,6 @@ impl Generator {
         Ok(format!("{position}{this}"))
     }
 
-    // py: generator.py::Generator.columnconstraint_sql
     pub fn columnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("columnconstraint_sql");
         let this = self.sql_key(id, "this")?;
@@ -203,7 +195,6 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.computedcolumnconstraint_sql
     pub fn computedcolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("computedcolumnconstraint_sql");
         let this = self.sql_key(id, "this")?;
@@ -215,7 +206,6 @@ impl Generator {
         Ok(format!("AS {this}{persisted}"))
     }
 
-    // py: generator.py::Generator.compresscolumnconstraint_sql
     pub fn compresscolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("compresscolumnconstraint_sql");
         let this = match self.ast.get(id, "this") {
@@ -228,7 +218,6 @@ impl Generator {
         Ok(format!("COMPRESS {this}"))
     }
 
-    // py: generator.py::Generator.generatedasidentitycolumnconstraint_sql
     pub fn generatedasidentitycolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("generatedasidentitycolumnconstraint_sql");
         let this = match self.ast.get(id, "this") {
@@ -236,7 +225,6 @@ impl Generator {
             value if value.truthy() => " ALWAYS".to_owned(),
             _ => format!(" BY DEFAULT{}", word(self.flag(id, "on_null"), " ON NULL")),
         };
-        // Python formats these four itself, so a node prints as the base dialect writes it
         let mut clauses = [String::new(), String::new(), String::new(), String::new()];
         for (clause, (key, words)) in clauses.iter_mut().zip([
             ("start", "START WITH "),
@@ -270,7 +258,6 @@ impl Generator {
         Ok(format!("GENERATED{this} AS {expression}{options}"))
     }
 
-    // py: generator.py::Generator.generatedasrowcolumnconstraint_sql
     pub fn generatedasrowcolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("generatedasrowcolumnconstraint_sql");
         let start = if self.flag(id, "start") {
@@ -282,7 +269,6 @@ impl Generator {
         Ok(format!("GENERATED ALWAYS AS ROW {start}{hidden}"))
     }
 
-    // py: generator.py::Generator.periodforsystemtimeconstraint_sql
     pub fn periodforsystemtimeconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("periodforsystemtimeconstraint_sql");
         let this = self.sql_key(id, "this")?;
@@ -290,7 +276,6 @@ impl Generator {
         Ok(format!("PERIOD FOR SYSTEM_TIME ({this}, {expression})"))
     }
 
-    // py: generator.py::Generator.notnullcolumnconstraint_sql
     pub fn notnullcolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("notnullcolumnconstraint_sql");
         let conflict = spaced(self.sql_key(id, "on_conflict")?);
@@ -298,7 +283,6 @@ impl Generator {
         Ok(format!("{not}NULL{conflict}"))
     }
 
-    // py: generator.py::Generator.primarykeycolumnconstraint_sql
     pub fn primarykeycolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("primarykeycolumnconstraint_sql");
         let conflict = spaced(self.sql_key(id, "on_conflict")?);
@@ -315,7 +299,6 @@ impl Generator {
         Ok(format!("PRIMARY KEY{conflict}{include}{options}"))
     }
 
-    // py: generator.py::Generator.uniquecolumnconstraint_sql
     pub fn uniquecolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("uniquecolumnconstraint_sql");
         let this = spaced(self.sql_key(id, "this")?);
@@ -332,7 +315,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.inoutcolumnconstraint_sql
     pub fn inoutcolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("inoutcolumnconstraint_sql");
         if self.flag(id, "variadic") {
@@ -346,14 +328,12 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.checkcolumnconstraint_sql
     pub fn checkcolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("checkcolumnconstraint_sql");
         let enforced = word(self.flag(id, "enforced"), " ENFORCED");
         Ok(format!("CHECK ({}){enforced}", self.sql_key(id, "this")?))
     }
 
-    // py: generator.py::Generator.indexcolumnconstraint_sql
     pub fn indexcolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("indexcolumnconstraint_sql");
         let kind = self.sql_key(id, "kind")?;
@@ -377,7 +357,6 @@ impl Generator {
         Ok(format!("{kind}{this}{index_type}{items}{options}"))
     }
 
-    // py: generator.py::Generator.createable_sql
     pub fn createable_sql_base(
         &mut self,
         id: NodeId,
@@ -387,7 +366,6 @@ impl Generator {
         self.sql_key(id, "this")
     }
 
-    // py: generator.py::Generator.create_sql
     pub fn create_sql(&mut self, id: NodeId) -> Sql {
         self.reach("create_sql");
         let mut kind = self.sql_key(id, "kind")?;
@@ -520,7 +498,6 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 
-    // py: generator.py::Generator.sequenceproperties_sql
     pub fn sequenceproperties_sql(&mut self, id: NodeId) -> Sql {
         self.reach("sequenceproperties_sql");
         let start = self.clause_of(id, "start", "START WITH ")?;
@@ -538,7 +515,6 @@ impl Generator {
         Ok(sql.trim_start_matches(is_space).to_owned())
     }
 
-    // py: generator.py::Generator.triggerproperties_sql
     pub fn triggerproperties_sql(&mut self, id: NodeId) -> Sql {
         self.reach("triggerproperties_sql");
         let timing = self.str_of(id, "timing")?;
@@ -579,7 +555,6 @@ impl Generator {
         Ok(parts.join(&self.sep(" ")))
     }
 
-    // py: generator.py::Generator.triggerreferencing_sql
     pub fn triggerreferencing_sql(&mut self, id: NodeId) -> Sql {
         self.reach("triggerreferencing_sql");
         let mut parts = Vec::new();
@@ -591,7 +566,6 @@ impl Generator {
         Ok(format!("REFERENCING {}", parts.join(" ")))
     }
 
-    // py: generator.py::Generator.triggerevent_sql
     pub fn triggerevent_sql(&mut self, id: NodeId) -> Sql {
         self.reach("triggerevent_sql");
         if self.ast.get(id, "columns").truthy() {
@@ -602,7 +576,6 @@ impl Generator {
         self.sql_key(id, "this")
     }
 
-    // py: generator.py::Generator.clone_sql
     pub fn clone_sql(&mut self, id: NodeId) -> Sql {
         self.reach("clone_sql");
         let this = self.sql_key(id, "this")?;
@@ -614,7 +587,6 @@ impl Generator {
         Ok(format!("{shallow}{keyword} {this}"))
     }
 
-    // py: generator.py::Generator.heredoc_sql
     pub fn heredoc_sql(&mut self, id: NodeId) -> Sql {
         self.reach("heredoc_sql");
         let tag = self.sql_key(id, "tag")?;
@@ -622,7 +594,6 @@ impl Generator {
         Ok(format!("${tag}${this}${tag}$"))
     }
 
-    // py: generator.py::Generator.drop_sql
     pub fn drop_sql(&mut self, id: NodeId) -> Sql {
         self.reach("drop_sql");
         let tables = self.expressions(id, Expressions::flat("tables"))?;
@@ -679,7 +650,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.indexparameters_sql
     pub fn indexparameters_sql(&mut self, id: NodeId) -> Sql {
         self.reach("indexparameters_sql");
         let using = self.clause_of(id, "using", " USING ")?;
@@ -714,7 +684,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.index_sql
     pub fn index_sql(&mut self, id: NodeId) -> Sql {
         self.reach("index_sql");
         let unique = word(self.flag(id, "unique"), "UNIQUE ");
@@ -735,7 +704,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.partition_sql
     pub fn partition_sql(&mut self, id: NodeId) -> Sql {
         self.reach("partition_sql");
         let keyword = match self.flag(id, "subpartition") {
@@ -746,7 +714,6 @@ impl Generator {
         Ok(format!("{keyword}({items})"))
     }
 
-    // py: generator.py::Generator.schema_sql
     pub fn schema_sql(&mut self, id: NodeId) -> Sql {
         self.reach("schema_sql");
         let this = self.sql_key(id, "this")?;
@@ -758,7 +725,6 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.schema_columns_sql
     pub fn schema_columns_sql(&mut self, id: NodeId) -> Sql {
         self.reach("schema_columns_sql");
         if self.ast.expressions(id).is_empty() {
@@ -768,7 +734,6 @@ impl Generator {
         Ok(format!("({}{items}{}", self.sep(""), self.seg(")", "")))
     }
 
-    // py: generator.py::Generator.constraint_sql
     pub fn constraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("constraint_sql");
         let this = self.sql_key(id, "this")?;
@@ -776,7 +741,6 @@ impl Generator {
         Ok(format!("CONSTRAINT {this} {items}"))
     }
 
-    // py: generator.py::Generator.foreignkey_sql
     pub fn foreignkey_sql(&mut self, id: NodeId) -> Sql {
         self.reach("foreignkey_sql");
         let this = spaced(self.sql_key(id, "this")?);
@@ -793,7 +757,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.primarykey_sql
     pub fn primarykey_sql(&mut self, id: NodeId) -> Sql {
         self.reach("primarykey_sql");
         let this = spaced(self.sql_key(id, "this")?);
@@ -803,7 +766,6 @@ impl Generator {
         Ok(format!("PRIMARY KEY{this} ({columns}){include}{options}"))
     }
 
-    // py: generator.py::Generator.reference_sql
     pub fn reference_sql(&mut self, id: NodeId) -> Sql {
         self.reach("reference_sql");
         let this = self.sql_key(id, "this")?;
@@ -815,7 +777,6 @@ impl Generator {
         Ok(format!("REFERENCES {this}{columns}{options}"))
     }
 
-    /// `self.no_identify(self.expressions, expression)`.
     fn unidentified(&mut self, id: NodeId, args: Expressions) -> Sql {
         let identify = std::mem::replace(&mut self.options.identify, Identify::Never);
         let sql = self.expressions(id, args);
@@ -823,7 +784,6 @@ impl Generator {
         sql
     }
 
-    // py: generator.py::Generator.userdefinedfunction_sql
     pub fn userdefinedfunction_sql(&mut self, id: NodeId) -> Sql {
         self.reach("userdefinedfunction_sql");
         let this = self.sql_key(id, "this")?;
@@ -838,7 +798,6 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator.macrooverload_sql
     pub fn macrooverload_sql(&mut self, id: NodeId) -> Sql {
         self.reach("macrooverload_sql");
         let params = self.unidentified(id, Expressions::flat("expressions"))?;
@@ -847,7 +806,6 @@ impl Generator {
         Ok(format!("({params}) AS {prefix}{body}"))
     }
 
-    // py: generator.py::Generator.altercolumn_sql
     pub fn altercolumn_sql(&mut self, id: NodeId) -> Sql {
         self.reach("altercolumn_sql");
         let this = self.sql_key(id, "this")?;
@@ -899,7 +857,6 @@ impl Generator {
         Ok(format!("{column} DROP DEFAULT"))
     }
 
-    // py: generator.py::Generator._alter_column_null_constraint_sql
     pub(crate) fn alter_column_null_constraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("_alter_column_null_constraint_sql");
         if self.ast.get(id, "allow_null").is_none() {
@@ -917,7 +874,6 @@ impl Generator {
         Ok(text.to_owned())
     }
 
-    // py: generator.py::Generator.modifycolumn_sql
     pub fn modifycolumn_sql(&mut self, id: NodeId) -> Sql {
         self.reach("modifycolumn_sql");
         let this = self.sql_key(id, "this")?;
@@ -934,7 +890,6 @@ impl Generator {
         Ok(format!("MODIFY COLUMN {this}"))
     }
 
-    // py: generator.py::Generator.alterindex_sql
     pub fn alterindex_sql(&mut self, id: NodeId) -> Sql {
         self.reach("alterindex_sql");
         let this = self.sql_key(id, "this")?;
@@ -946,7 +901,6 @@ impl Generator {
         Ok(format!("ALTER INDEX {this} {visible}"))
     }
 
-    // py: generator.py::Generator.alterdiststyle_sql
     pub fn alterdiststyle_sql(&mut self, id: NodeId) -> Sql {
         self.reach("alterdiststyle_sql");
         let mut this = self.sql_key(id, "this")?;
@@ -960,7 +914,6 @@ impl Generator {
         Ok(format!("ALTER DISTSTYLE {this}"))
     }
 
-    // py: generator.py::Generator.altersortkey_sql
     pub fn altersortkey_sql(&mut self, id: NodeId) -> Sql {
         self.reach("altersortkey_sql");
         let compound = word(self.flag(id, "compound"), " COMPOUND");
@@ -972,12 +925,10 @@ impl Generator {
         Ok(format!("ALTER{compound} SORTKEY {this}"))
     }
 
-    // py: generator.py::Generator.alterrename_sql
     pub fn alterrename_sql(&mut self, id: NodeId, include_to: bool) -> Sql {
         self.reach("alterrename_sql");
         let table = self.ast.child(id, "this");
         let this = match table {
-            // Remove db from tables
             Some(table) if !self.flags.rename_table_with_db && self.ast.is(table, Kind::Table) => {
                 let name = self
                     .ast
@@ -992,7 +943,6 @@ impl Generator {
         Ok(format!("RENAME{to} {this}"))
     }
 
-    // py: generator.py::Generator.renamecolumn_sql
     pub fn renamecolumn_sql(&mut self, id: NodeId) -> Sql {
         self.reach("renamecolumn_sql");
         let exists = word(self.flag(id, "exists"), " IF EXISTS");
@@ -1001,7 +951,6 @@ impl Generator {
         Ok(format!("RENAME COLUMN{exists} {old} TO {new}"))
     }
 
-    // py: generator.py::Generator.alterset_sql
     pub fn alterset_sql(&mut self, id: NodeId) -> Sql {
         self.reach("alterset_sql");
         let mut items = self.expressions(id, Expressions::flat("expressions"))?;
@@ -1011,7 +960,6 @@ impl Generator {
         Ok(format!("SET {items}"))
     }
 
-    // py: generator.py::Generator.alter_sql
     pub fn alter_sql(&mut self, id: NodeId) -> Sql {
         self.reach("alter_sql");
         let actions = self.nodes(id, "actions");
@@ -1087,7 +1035,6 @@ impl Generator {
         ))
     }
 
-    // py: generator.py::Generator.add_column_sql
     pub fn add_column_sql(&mut self, id: NodeId) -> Sql {
         self.reach("add_column_sql");
         let schema = self.ast.is(id, Kind::Schema);
@@ -1103,7 +1050,6 @@ impl Generator {
         Ok(format!("ADD{column} {sql}"))
     }
 
-    // py: generator.py::Generator.droppartition_sql
     pub fn droppartition_sql(&mut self, id: NodeId) -> Sql {
         self.reach("droppartition_sql");
         let items = self.expressions(id, Expressions::default())?;
@@ -1115,7 +1061,6 @@ impl Generator {
         Ok(format!("DROP{exists}{items}"))
     }
 
-    // py: generator.py::Generator.addconstraint_sql
     pub fn addconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("addconstraint_sql");
         let items = self.expressions(
@@ -1128,7 +1073,6 @@ impl Generator {
         Ok(format!("ADD {items}"))
     }
 
-    // py: generator.py::Generator.addpartition_sql
     pub fn addpartition_sql(&mut self, id: NodeId) -> Sql {
         self.reach("addpartition_sql");
         let exists = word(self.flag(id, "exists"), "IF NOT EXISTS ");

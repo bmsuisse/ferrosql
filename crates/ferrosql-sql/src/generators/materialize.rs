@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/materialize.py`.
 
 use super::GeneratorPort;
 use super::postgres;
@@ -24,7 +23,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
-// py: generators/materialize.py::MaterializeGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::AutoIncrementColumnConstraint
@@ -47,7 +45,6 @@ fn tmp_view(
     transforms::ctas_with_tmp_tables_to_create_tmp_view(ast, expression, |_, id| Ok(id))
 }
 
-// py: generators/materialize.py::MaterializeGenerator.arraysize_sql
 fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         return g.arraysize_sql(id);
@@ -60,7 +57,6 @@ fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
-// py: generators/materialize.py::MaterializeGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     let dtype = g.ast.this(id).as_dtype();
     if dtype == Some(DType::LIST) {
@@ -79,7 +75,6 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     postgres::datatype(g, id)
 }
 
-// py: generators/materialize.py::MaterializeGenerator.list_sql
 fn list(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(&Value::Node(first)) = g.ast.expressions(id).first()
         && g.ast.is(first, Kind::Select)
@@ -91,7 +86,6 @@ fn list(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{name}[{items}]"))
 }
 
-// py: generators/materialize.py::MaterializeGenerator.tomap_sql
 fn tomap(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.ast.child(id, "this");
     if let Some(select) = this.filter(|&this| g.ast.is(this, Kind::Select)) {

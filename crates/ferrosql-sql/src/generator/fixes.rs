@@ -1,11 +1,9 @@
-//! Generator output that differs from sqlglot on purpose; see `docs/fixes.md`.
 
 use crate::ast::{GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId};
 
 use super::{Generator, Sql};
 
 impl Generator {
-    /// The fixed SQL of a node, or `None` to generate it as sqlglot does.
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
         if self.ast.is(id, Kind::RegexpReplace)
             && let Err(error) = self.rewrite_group_references(id)
@@ -54,7 +52,6 @@ impl Generator {
         )
     }
 
-    /// Rewrites `$1` to `\1`, or back, when the SQL was read with the other syntax.
     fn rewrite_group_references(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
         let target = GroupSyntax::of(self.dialect.data.name);
         let source = match self.ast[id].meta.get(GROUP_SYNTAX).as_str() {
@@ -89,7 +86,6 @@ impl Generator {
         &mut self,
         id: NodeId,
     ) -> Result<Option<String>, super::SqlglotError> {
-        // Neither form of a NULLS modifier exists there: leave those as sqlglot writes them.
         if self.ast[id].parent.is_some_and(|parent| {
             self.ast
                 .is_any(parent, &[Kind::IgnoreNulls, Kind::RespectNulls])
@@ -148,7 +144,6 @@ impl Generator {
     }
 }
 
-/// The replacement in the syntax other than `source`; `None` for named and two digit groups.
 fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = replacement.chars().peekable();

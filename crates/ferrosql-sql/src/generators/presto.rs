@@ -1,5 +1,3 @@
-//! Port of `sqlglot/generators/presto.py`. There is no annotator, so `_with_inferred_type` only
-//! answers for literals, casts and columns.
 
 use crate::ast::nodes;
 use crate::dialects::helpers::cast;
@@ -33,7 +31,6 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.native_dayofweek_sql = native_dayofweek_sql;
 }
 
-// py: generators/presto.py::PrestoGenerator._native_dayofweek_sql
 fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
     // ISO Sunday is 7, so modulo 7 gives Sunday = 0.
     let this = required(g, id, "this")?;
@@ -46,8 +43,6 @@ fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
 
-
-// py: generators/presto.py::_initcap_sql
 fn initcap_sql(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(delimiters) = g.ast.child(id, "expression") {
         let default = g.dialect.initcap_default_delimiter_chars;
@@ -61,7 +56,6 @@ fn initcap_sql(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
-// py: generators/presto.py::_array_sort_sql
 fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         return func_of(g, id, "ARRAY_SORT", &["this", "expression"]);
@@ -81,7 +75,6 @@ fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
 }
 
-// py: generators/presto.py::_schema_sql
 fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
     let parent = g.ast[id].parent;
     if parent.is_some_and(|parent| g.ast.is(parent, Kind::PartitionedByProperty)) {
@@ -122,26 +115,22 @@ fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.schema_sql(id)
 }
 
-// py: generators/presto.py::_quantile_sql
 fn quantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.unsupported("Presto does not support exact quantiles")?;
     func_of(g, id, "APPROX_PERCENTILE", &["this", "quantile"])
 }
 
-// py: generators/presto.py::_str_to_time_sql
 fn str_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let format = helpers::generator_format_time(g, id)?;
     let this = value(g, id, "this");
     g.func("DATE_PARSE", &[this, format.into()])
 }
 
-// py: generators/presto.py::_ts_or_ds_to_date_sql
 fn ts_or_ds_to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     let format = helpers::generator_format_time(g, id)?;
     let defaults = [g.dialect.time_format, g.dialect.date_format];
     if format.is_some_and(|format| !format.is_empty() && !defaults.contains(&format.as_str())) {
         let parsed = str_to_time_sql(g, id)?;
-        // `exp.cast` of SQL text parses it
         let parsed = g.ast.create(Kind::Var, [("this", parsed.into())]);
         let date = cast(&mut g.ast, parsed, DType::DATE)?;
         return g.sql(date);
@@ -152,7 +141,6 @@ fn ts_or_ds_to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(date)
 }
 
-// py: generators/presto.py::_ts_or_ds_add_sql
 fn ts_or_ds_add_sql(g: &mut Generator, id: NodeId) -> Sql {
     let id = helpers::ts_or_ds_add_cast(&mut g.ast, id)?;
     let unit = helpers::unit_to_str(&mut g.ast, id, "DAY");
@@ -160,7 +148,6 @@ fn ts_or_ds_add_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_ADD", &args)
 }
 
-// py: generators/presto.py::_ts_or_ds_diff_sql
 fn ts_or_ds_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
     let this = cast(&mut g.ast, this, DType::TIMESTAMP)?;
@@ -170,7 +157,6 @@ fn ts_or_ds_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_DIFF", &[unit.into(), expr.into(), this.into()])
 }
 
-// py: generators/presto.py::_first_last_sql
 fn first_last_sql(g: &mut Generator, id: NodeId) -> Sql {
     let ancestor = g
         .ast
@@ -181,7 +167,6 @@ fn first_last_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.rename_func_sql("ARBITRARY", id)
 }
 
-// py: generators/presto.py::_unix_to_time_sql
 fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = g.sql_key(id, "this")?;
     let seconds = g
@@ -197,7 +182,6 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
-// py: generators/presto.py::_date_delta_sql
 fn date_delta_sql(g: &mut Generator, id: NodeId, negate: bool) -> Sql {
     let mut interval = required(g, id, "expression")?;
     // Presto can retain DOUBLE for computed intervals (e.g. Spark FLOOR returns BIGINT)
@@ -216,7 +200,6 @@ fn date_delta_sql(g: &mut Generator, id: NodeId, negate: bool) -> Sql {
     g.func("DATE_ADD", &[unit.into(), interval.into(), this])
 }
 
-// py: generators/presto.py::_date_diff_sql
 fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     // date_diff(unit, ts1, ts2) returns ts2 - ts1, so the operands are swapped
     let mut this = value(g, id, "this");
@@ -260,7 +243,6 @@ fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_DIFF", &[unit.into(), expr, this])
 }
 
-// py: generators/presto.py::_explode_to_unnest_sql
 fn explode_to_unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     let left_join = g.flags.supports_left_join_unnest == Some(true);
     // Missing under `error_level` IGNORE: then it is a plain lateral
@@ -296,7 +278,6 @@ fn explode_to_unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::explode_to_unnest_sql(g, id, left_join)
 }
 
-// py: generators/presto.py::amend_exploded_column_table
 pub(super) fn amend_exploded_column_table(ast: &mut Ast, id: NodeId) -> Res {
     // Columns can be amended only if types were inferred
     if !ast.is(id, Kind::Select) || ast.type_of(id).is_none() {
@@ -345,7 +326,6 @@ pub(super) fn amend_exploded_column_table(ast: &mut Ast, id: NodeId) -> Res {
     Ok(id)
 }
 
-// py: generators/presto.py::PrestoGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ApproxQuantile => |g, id| {
@@ -538,7 +518,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generators/presto.py::PrestoGenerator.datatype_sql
 fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     let temporal = g
         .ast
@@ -555,7 +534,6 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.datatype_sql(id)
 }
 
-// py: generators/presto.py::PrestoGenerator._greatest_least_sql
 fn greatest_least_sql(g: &mut Generator, id: NodeId, array_func: &str) -> Sql {
     let ignores = g.ast.get(id, "ignore_nulls") != &Value::Bool(false);
     if g.ast.expressions(id).is_empty() || !ignores {
@@ -569,7 +547,6 @@ fn greatest_least_sql(g: &mut Generator, id: NodeId, array_func: &str) -> Sql {
     g.func(array_func, &[kept.into()])
 }
 
-// py: generators/presto.py::PrestoGenerator.timestamp_sql
 fn timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
     let zone = value(g, id, "zone");
     if g.flag(id, "with_tz") && zone.truthy() {
@@ -585,7 +562,6 @@ fn timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::no_timestamp_sql(g, id)
 }
 
-// py: generators/presto.py::PrestoGenerator.extract_sql
 fn extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     let date_part = g.ast.name(id).to_owned();
     if !date_part.starts_with("EPOCH") {
@@ -607,7 +583,6 @@ fn extract_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(to_unix)
 }
 
-// py: generators/presto.py::PrestoGenerator.addmonths_sql
 fn addmonths_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = required(g, id, "this")?;
     if g.ast.is_string(this) || g.ast.is_type(this, TEXT_TYPES) {
@@ -658,7 +633,6 @@ fn addmonths_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(case)
 }
 
-// py: generators/presto.py::PrestoGenerator.jsonformat_sql
 fn jsonformat_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
     if !(g.flag(id, "is_json") || inferred_type(&mut g.ast, this, &g.dialect)? == DType::JSON) {
@@ -668,7 +642,6 @@ fn jsonformat_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.function_fallback_sql(id)
 }
 
-/// `this.unnest()`: what the parentheses hold.
 fn unparen(ast: &Ast, mut id: NodeId) -> NodeId {
     while ast.is(id, Kind::Paren) {
         match ast.child(id, "this") {
@@ -679,7 +652,6 @@ fn unparen(ast: &Ast, mut id: NodeId) -> NodeId {
     id
 }
 
-// py: generators/presto.py::PrestoGenerator._hash_sql
 fn hash_sql(g: &mut Generator, id: NodeId, name: &str, hex_output: bool) -> Sql {
     let mut this = required(g, id, "this")?;
     let source = match g.ast.type_of(this) {
@@ -711,8 +683,6 @@ fn hash_sql(g: &mut Generator, id: NodeId, name: &str, hex_output: bool) -> Sql 
     g.func("LOWER", &[hex.into()])
 }
 
-// py: generators/presto.py::PrestoGenerator.sha2_sql
-// py: generators/presto.py::PrestoGenerator.sha2digest_sql
 fn sha2_sql(g: &mut Generator, id: NodeId) -> Sql {
     let length = match g.ast.text(id, "length") {
         "" => "256".to_owned(),
@@ -725,7 +695,6 @@ fn sha2_sql(g: &mut Generator, id: NodeId) -> Sql {
     hash_sql(g, id, &format!("SHA{length}"), hex_output)
 }
 
-// py: generators/presto.py::PrestoGenerator.timetostr_sql
 fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = value(g, id, "this");
     if g.flag(id, "joda") {
@@ -738,7 +707,6 @@ fn timetostr_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATE_FORMAT", &[this, format.into()])
 }
 
-/// `self.format_time(expression, inverse_time_mapping)`.
 fn mapped_time(g: &mut Generator, id: NodeId, mapping: &[(&str, &str)]) -> Res<Option<String>> {
     let format = g.sql_key(id, "format")?;
     let mapping = mapping
@@ -748,7 +716,6 @@ fn mapped_time(g: &mut Generator, id: NodeId, mapping: &[(&str, &str)]) -> Res<O
     Ok(format_time(&format, &mapping, None))
 }
 
-// py: generators/presto.py::PrestoGenerator.strtounix_sql
 fn strtounix_sql(g: &mut Generator, id: NodeId) -> Sql {
     // TO_UNIXTIME requires a TIMESTAMP: DATE_PARSE can fail on a timezone, so it is wrapped in
     // TRY with PARSE_DATETIME, which uses Hive's time mapping, as fallback
@@ -770,7 +737,6 @@ fn strtounix_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TO_UNIXTIME", &[coalesced.into()])
 }
 
-// py: generators/presto.py::PrestoGenerator.struct_sql
 fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     let (mut values, mut schema, mut unknown_type) = (Vec::new(), Vec::new(), false);
     let items = nodes(&g.ast, id, "expressions");
@@ -820,7 +786,6 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     ))
 }
 
-// py: generators/presto.py::PrestoGenerator.interval_sql
 fn interval_sql(g: &mut Generator, id: NodeId) -> Sql {
     let week = g.ast.text(id, "unit").to_uppercase().starts_with("WEEK");
     if let Some(this) = g.ast.child(id, "this")
@@ -837,7 +802,6 @@ fn interval_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.interval_sql(id)
 }
 
-// py: generators/presto.py::PrestoGenerator.show_sql
 fn show_sql(g: &mut Generator, id: NodeId) -> Sql {
     let clause = |g: &mut Generator, key: &str, keyword: &str| -> Sql {
         let sql = g.sql_key(id, key)?;
@@ -852,7 +816,6 @@ fn show_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("SHOW {}{target}{from}{like}", g.ast.name(id)))
 }
 
-// py: generators/presto.py::PrestoGenerator.transaction_sql
 fn transaction_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut modes = Vec::new();
     for mode in g.ast.get(id, "modes").items().to_vec() {
@@ -864,7 +827,6 @@ fn transaction_sql(g: &mut Generator, id: NodeId) -> Sql {
     })
 }
 
-// py: generators/presto.py::PrestoGenerator.offset_limit_modifiers
 fn offset_limit_modifiers(
     g: &mut Generator,
     id: NodeId,
@@ -879,7 +841,6 @@ fn offset_limit_modifiers(
     Ok([offset, limit])
 }
 
-// py: generators/presto.py::PrestoGenerator.create_sql
 fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Presto doesn't support `CREATE VIEW x (cola)`, so the columns are removed
     if g.ast.text(id, "kind") == "VIEW"
@@ -891,7 +852,6 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.create_sql(id)
 }
 
-// py: generators/presto.py::PrestoGenerator.delete_sql
 fn delete_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Presto only supports DELETE FROM for a single table without an alias
     let tables = nodes(&g.ast, id, "tables");
@@ -914,7 +874,6 @@ fn delete_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.delete_sql(expression)
 }
 
-// py: generators/presto.py::PrestoGenerator.jsonextract_sql
 pub(super) fn jsonextract_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "variant_extract")
         && !g
@@ -928,8 +887,6 @@ pub(super) fn jsonextract_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("JSON_EXTRACT", &args)
 }
 
-/// `JSON_EXTRACT(col, '$.x.y')` as the ROW access `col.x.y`.
-// py: generators/presto.py::PrestoGenerator.jsonextract_sql
 fn variant_row_access(g: &mut Generator, id: NodeId) -> Sql {
     let mut sql = g.sql_key(id, "this")?;
     let path = crate::dialects::helpers::required(&g.ast, id, "expression")?;
@@ -951,7 +908,6 @@ fn variant_row_access(g: &mut Generator, id: NodeId) -> Sql {
     Ok(sql)
 }
 
-// py: generators/presto.py::PrestoGenerator.execute_sql
 fn execute_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.warn_unsupported_arg(id, "return_status")?;
     let mut using = g.expressions(id, Expressions::flat("expressions"))?;

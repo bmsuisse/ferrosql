@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/trino.py`.
 
 use crate::ast::nodes;
 use super::GeneratorPort;
@@ -19,7 +18,6 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.query.set_operation = set_operation;
 }
 
-// py: generators/trino.py::TrinoGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ArraySum => |g, id| {
@@ -65,7 +63,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Unnest => unnest_sql,
-        // `unsupported_args("this")`
         Kind::CurrentSchema => |g, id| {
             helpers::unsupported_args(g, id, &["this"])?;
             Ok("CURRENT_SCHEMA".to_owned())
@@ -103,7 +100,6 @@ fn labelled(g: &mut Generator, id: NodeId, statement: String) -> Sql {
     })
 }
 
-// py: generators/trino.py::TrinoGenerator.set_operation
 fn set_operation(g: &mut Generator, id: NodeId) -> Sql {
     if g.flags.supports_corresponding == Some(true) && g.flag(id, "by_name") {
         let inner = g.ast.text(id, "kind").to_uppercase() == "INNER";
@@ -120,7 +116,6 @@ fn set_operation(g: &mut Generator, id: NodeId) -> Sql {
     g.set_operation_base(id)
 }
 
-// py: generators/trino.py::TrinoGenerator.unnest_sql
 fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     let columns = Some(("_value", "_ordinality"));
     let Some(query) = transforms::unnest_with_offset(&mut g.ast, id, false, columns)? else {
@@ -136,7 +131,6 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.sql(query)
 }
 
-// py: generators/trino.py::TrinoGenerator.concatws_sql
 fn concatws_sql(g: &mut Generator, id: NodeId) -> Sql {
     let items = nodes(&g.ast, id, "expressions");
     if !g.flag(id, "flatten") || items.is_empty() {
@@ -184,7 +178,6 @@ fn concatws_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("CONCAT_WS", &[items[0].into(), array.into()])
 }
 
-// py: generators/trino.py::TrinoGenerator.functionspecification_sql
 fn functionspecification_sql(g: &mut Generator, id: NodeId) -> Sql {
     let characteristics = match g.ast.child(id, "characteristics") {
         Some(characteristics) => g.properties(characteristics, " ", " ", false)?,
@@ -199,7 +192,6 @@ fn functionspecification_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("FUNCTION {this}{characteristics}{with} {body}"))
 }
 
-// py: generators/trino.py::TrinoGenerator.ifblock_sql
 fn ifblock_sql(g: &mut Generator, id: NodeId) -> Sql {
     // ELSEIF chains are nested into `false`; this flattens them back out
     let mut branches: Vec<String> = Vec::new();
@@ -217,7 +209,6 @@ fn ifblock_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("{} END IF", branches.join(" ")))
 }
 
-// py: generators/trino.py::TrinoGenerator.casestatement_sql
 fn casestatement_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut branches = vec![match this.is_empty() {
@@ -236,7 +227,6 @@ fn casestatement_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(branches.join(" "))
 }
 
-// py: generators/trino.py::TrinoGenerator.jsonextract_sql
 fn json_query_sql(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "json_query") {
         return jsonextract_sql(g, id);

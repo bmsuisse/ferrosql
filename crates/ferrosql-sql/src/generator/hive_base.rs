@@ -1,4 +1,3 @@
-//! Methods of `sqlglot/generator.py` that the Hive family needed first.
 
 use super::{Expressions, Generator, Sql, SqlFn};
 use crate::ast::{DType, Kind, NodeId};
@@ -18,7 +17,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
 }
 
 impl Generator {
-    // py: generator.py::Generator.optimize_sql
     pub fn optimize_sql(&mut self, id: NodeId) -> Sql {
         self.reach("optimize_sql");
         if !self.flags.supports_optimize {
@@ -35,7 +33,6 @@ impl Generator {
         Ok(format!("OPTIMIZE {this}{full}{filter}{zorder}"))
     }
 
-    // py: generator.py::Generator.multitableinserts_sql
     pub fn multitableinserts_sql(&mut self, id: NodeId) -> Sql {
         self.reach("multitableinserts_sql");
         let kind = self.sql_key(id, "kind")?;
@@ -60,7 +57,6 @@ impl Generator {
         self.prepend_ctes(id, sql)
     }
 
-    // py: generator.py::Generator.querytransform_sql
     pub fn querytransform_sql(&mut self, id: NodeId) -> Sql {
         self.reach("querytransform_sql");
         let expressions = self.ast.expressions(id).to_vec();
@@ -83,7 +79,6 @@ impl Generator {
         ))
     }
 
-    /// `value + offset` as a literal, or `value <kind> shift` when the offset is a node.
     fn shifted(&mut self, value: i64, offset: i64, kind: Kind, shift: Option<NodeId>) -> NodeId {
         match shift {
             Some(shift) => {
@@ -94,12 +89,10 @@ impl Generator {
         }
     }
 
-    // py: generator.py::Generator.arrayinsert_sql
     pub fn arrayinsert_sql(&mut self, id: NodeId, index_offset: i64) -> Sql {
         self.reach("arrayinsert_sql");
         let this = self.ast.child(id, "this");
         let mut position = self.required(self.ast.child(id, "position"))?;
-        // Python does arithmetic with whatever `offset` is, so a node gives nodes
         let node = self.ast.child(id, "offset");
         let offset = index_offset - self.ast.get(id, "offset").as_int().unwrap_or(0);
         if offset != 0 || node.is_some() {
@@ -134,7 +127,6 @@ impl Generator {
         self.func("ARRAY_INSERT", &[this.into(), position.into(), expression])
     }
 
-    // py: generator.py::Generator.unixseconds_sql
     pub fn unixseconds_sql(&mut self, id: NodeId) -> Sql {
         self.reach("unixseconds_sql");
         if self.flags.supports_unix_seconds {

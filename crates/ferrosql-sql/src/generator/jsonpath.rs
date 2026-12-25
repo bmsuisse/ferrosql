@@ -1,11 +1,9 @@
-//! The parts of `sqlglot/generator.py` ported so far: JSON paths in the default dialect.
 
 use super::{Generator, Sql};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Entry, GeneratorClass};
 
 impl Ast {
-    // py: generator.py::Generator.jsonpath_sql
     pub fn jsonpath_sql(&self, id: NodeId) -> String {
         let path: String = self
             .expressions(id)
@@ -15,8 +13,6 @@ impl Ast {
         format!("'{}'", path.trim_start_matches('.').replace('\'', "''"))
     }
 
-    /// `json_path_part`, with `jsonpath.py::JSON_PATH_PART_TRANSFORMS` for the node kinds.
-    // py: generator.py::Generator.json_path_part
     #[recursive::recursive]
     pub(crate) fn json_path_part(&self, value: &Value) -> String {
         let id = match value {
@@ -44,7 +40,6 @@ impl Ast {
                 .map(|part| self.json_path_part(part))
                 .collect::<Vec<_>>()
                 .join(":"),
-            // py: generator.py::Generator._jsonpathsubscript_sql
             Kind::JSONPathSubscript => bracketed(&self.json_path_part(this)),
             Kind::JSONPathUnion => {
                 let parts: Vec<_> = self
@@ -59,7 +54,6 @@ impl Ast {
         }
     }
 
-    // py: generator.py::Generator._jsonpathkey_sql
     #[recursive::recursive]
     fn jsonpathkey_sql(&self, id: NodeId) -> String {
         let this = self.this(id);
@@ -81,7 +75,6 @@ fn bracketed(this: &str) -> String {
     }
 }
 
-/// `SAFE_IDENTIFIER_RE.match`: `^[_a-zA-Z][\w]*$`, where `$` also allows a final newline.
 fn is_safe_identifier(text: &str) -> bool {
     let text = text.strip_suffix('\n').unwrap_or(text);
     let mut chars = text.chars();
@@ -91,9 +84,7 @@ fn is_safe_identifier(text: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
-/// The generator's JSON path methods, which follow the dialect's settings.
 impl Generator {
-    // py: generator.py::Generator.jsonpath_sql
     pub fn jsonpath_entry(&mut self, id: NodeId) -> Sql {
         self.reach("jsonpath_sql");
         let mut path = String::new();
@@ -111,15 +102,12 @@ impl Generator {
         ))
     }
 
-    /// `json_path_part(expression)` for any argument value.
-    // py: generator.py::Generator.json_path_part
     #[recursive::recursive]
     pub(crate) fn json_path_value(&mut self, value: &Value) -> Sql {
         Ok(match value {
             Value::Node(id) => {
                 let kind = self.ast[*id].kind;
                 return match self.class.entry(|flags| flags.transforms, &kind) {
-                    // A dialect's own `TRANSFORMS` entry for the part
                     Some(Entry::Ported(class)) if class != GeneratorClass::Root => {
                         self.dispatch(*id)
                     }
@@ -138,16 +126,11 @@ impl Generator {
         })
     }
 
-    /// The `TRANSFORMS` entry of a path part.
-    // py: jsonpath.py::JSON_PATH_PART_TRANSFORMS
-    // py: generator.py::Generator._jsonpathsubscript_sql
     pub(crate) fn jsonpathsubscript_sql_base(&mut self, this: Value) -> Sql {
         self.reach("_jsonpathsubscript_sql");
         Ok(bracketed(&self.json_path_value(&this)?))
     }
 
-    /// `sql(part)`: a part the generator has no transform for is an error here, while
-    /// `json_path_part` only reports it.
     pub(crate) fn json_path_dispatch(&mut self, id: NodeId) -> Sql {
         let kind = self.ast[id].kind;
         if !self.flags.supported_json_path_parts.contains(&kind) {
@@ -186,7 +169,6 @@ impl Generator {
                 }
                 parts.join(":")
             }
-            // py: generator.py::Generator._jsonpathsubscript_sql
             Kind::JSONPathSubscript => self.jsonpathsubscript_sql(this)?,
             Kind::JSONPathUnion => {
                 let mut parts = Vec::new();
@@ -200,10 +182,8 @@ impl Generator {
         })
     }
 
-    // py: generator.py::Generator._jsonpathkey_sql
     fn jsonpath_key_sql(&mut self, id: NodeId) -> Sql {
         let this = self.ast.this(id).clone();
-        // py: generators/hive.py::HiveGenerator._jsonpathkey_sql
         if this
             .as_node()
             .is_some_and(|part| self.ast.is(part, Kind::JSONPathWildcard))
@@ -232,7 +212,6 @@ impl Generator {
         )
     }
 
-    /// `SAFE_JSON_PATH_KEY_RE.match`, which BigQuery and Hive widen with `-`.
     fn is_safe_json_path_key(&self, key: &str) -> bool {
         let lineage = self.class.lineage();
         let word = |c: char| c == '_' || c.is_alphanumeric();

@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/spark.py`.
 
 use super::GeneratorPort;
 use super::func_of;
@@ -17,7 +16,6 @@ pub const PORT: GeneratorPort = GeneratorPort {
     ..GeneratorPort::NONE
 };
 
-// py: generators/spark.py::_normalize_partition
 fn normalize_partition(ast: &mut Ast, item: &Value) -> Result<Value, SqlglotError> {
     let name = match item {
         Value::Str(name) => name.clone(),
@@ -27,7 +25,6 @@ fn normalize_partition(ast: &mut Ast, item: &Value) -> Result<Value, SqlglotErro
     Ok(ast.to_identifier(Name::Str(&name), None, true)?.into())
 }
 
-// py: generators/spark.py::_dateadd_sql
 fn date_add_sql(g: &mut Generator, id: NodeId) -> Sql {
     let is_ts_or_ds = g.ast.is(id, Kind::TsOrDsAdd);
     if !g.flag(id, "unit") || (is_ts_or_ds && g.ast.text(id, "unit").to_uppercase() == "DAY") {
@@ -51,7 +48,6 @@ fn date_add_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(this)
 }
 
-// py: generators/spark.py::SparkGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ArrayConstructCompact => |g, id| {
@@ -134,16 +130,13 @@ fn method(kind: Kind) -> Option<SqlFn> {
             false => g.placeholder_sql(id),
         },
         Kind::ReadParquet => readparquet_sql,
-        // `Generator.ignorenulls_sql`, past Hive's override
         Kind::IgnoreNulls => Generator::nulls_sql,
-        // py: generators/spark.py::SparkGenerator.arrayinsert_sql
         Kind::ArrayInsert => |g, id| g.arrayinsert_sql(id, 1),
         Kind::IfBlock => ifblock_sql,
         _ => return None,
     })
 }
 
-// py: generators/spark.py::SparkGenerator.dateadd_sql
 fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.text(id, "unit").to_uppercase();
     if !matches!(
@@ -163,7 +156,6 @@ fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TIMESTAMPADD", &[unit.into(), amount, this])
 }
 
-// py: generators/spark.py::SparkGenerator.groupconcat_sql
 fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     let native = |g: &mut Generator| helpers::groupconcat_sql(g, id, Default::default());
     if g.flags
@@ -219,7 +211,6 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("ARRAY_JOIN", &[values.into(), separator.into()])
 }
 
-/// `SORT_ARRAY(ARRAY_AGG(STRUCT(..)), asc).value`, the ordered emulation of `LISTAGG`.
 fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId, SqlglotError> {
     let asc = !g.flag(key, "desc");
     let nulls_first = g.flag(key, "nulls_first");
@@ -251,7 +242,6 @@ fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId,
         ],
     );
     let rows = g.ast.create(Kind::ArrayAgg, [("this", row.into())]);
-    // `exp.func("SORT_ARRAY", ..)` runs `build_sort_array`
     let direction = g.ast.create(Kind::Boolean, [("this", asc.into())]);
     let nulls_first = g.ast.create(Kind::Boolean, [("this", asc.into())]);
     let sorted = g.ast.create(
@@ -269,7 +259,6 @@ fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId,
     ))
 }
 
-// py: generators/spark.py::SparkGenerator.bracket_sql
 fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "safe") {
         let keys = g.bracket_offset_expressions(id, Some(1))?;
@@ -280,7 +269,6 @@ fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     spark2::bracket_sql(g, id)
 }
 
-// py: generators/spark.py::SparkGenerator.datediff_sql
 fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let end = g.sql_key(id, "this")?;
     let start = g.sql_key(id, "expression")?;
@@ -291,7 +279,6 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("DATEDIFF", &[end.into(), start.into()])
 }
 
-// py: generators/spark.py::SparkGenerator.readparquet_sql
 fn readparquet_sql(g: &mut Generator, id: NodeId) -> Sql {
     let files = g.ast.expressions(id);
     let file = files.first().and_then(Value::as_node);
@@ -302,7 +289,6 @@ fn readparquet_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("parquet.`{}`", g.ast.name(file)))
 }
 
-// py: generators/spark.py::SparkGenerator.ifblock_sql
 fn ifblock_sql(g: &mut Generator, id: NodeId) -> Sql {
     let object = g
         .ast

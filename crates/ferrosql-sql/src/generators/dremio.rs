@@ -1,4 +1,3 @@
-//! Port of `sqlglot/generators/dremio.py`.
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId};
@@ -26,7 +25,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(method)
 }
 
-// py: generators/dremio.py::DremioGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::TimeToStr => |g, id| {
@@ -47,7 +45,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(entry)
 }
 
-// py: generators/dremio.py::_date_delta_sql
 fn date_delta(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let unit = g.ast.text(id, "unit").to_uppercase();
     if unit.is_empty() || unit == "DAY" {
@@ -59,7 +56,6 @@ fn date_delta(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     Ok(format!("{name}({this}, CAST({expression} AS INTERVAL {unit}))"))
 }
 
-// py: generators/dremio.py::DremioGenerator.version_sql
 fn version(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.text(id, "kind") == "AS OF" {
         let name = g.ast.name(id);
@@ -75,7 +71,6 @@ fn version(g: &mut Generator, id: NodeId) -> Sql {
     g.version_sql(id)
 }
 
-// py: generators/dremio.py::DremioGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is_type(id, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ]) {
         g.unsupported("Dremio does not support time-zone-aware TIMESTAMP")?;
@@ -83,7 +78,6 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     g.datatype_sql(id)
 }
 
-// py: generators/dremio.py::DremioGenerator.cast_sql
 fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     if g.ast.is_type(id, &[DType::DATE])
         && let Some(at) = g.ast.child(id, "this")
