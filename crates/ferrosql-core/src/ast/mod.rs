@@ -231,6 +231,12 @@ impl From<String> for Value {
     }
 }
 
+impl From<crate::tokens::Text> for Value {
+    fn from(value: crate::tokens::Text) -> Self {
+        Value::Str(value.into())
+    }
+}
+
 impl From<DType> for Value {
     fn from(value: DType) -> Self {
         Value::DType(value)

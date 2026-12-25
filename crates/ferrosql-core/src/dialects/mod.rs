@@ -406,7 +406,7 @@ impl Dialect {
             || config,
             |core| match athena {
                 true => athena_tokenize(core, sql, self.user.as_deref()),
-                false => core.tokenize(sql).map_err(Error::from),
+                false => core.tokenize_once(sql).map_err(Error::from),
             },
         )
     }

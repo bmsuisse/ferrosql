@@ -12,7 +12,7 @@ fn tokens_of(sql: &str) -> Vec<Token> {
 fn pairs(tokens: &[Token]) -> Vec<(TokenType, String)> {
     tokens
         .iter()
-        .map(|t| (t.token_type, t.text.clone()))
+        .map(|t| (t.token_type, t.text.to_string()))
         .collect()
 }
 

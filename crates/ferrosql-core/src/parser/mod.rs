@@ -188,7 +188,7 @@ fn unported(class: ParserClass) -> Unported<ParserClass> {
 fn sentinel() -> Token {
     Token {
         token_type: TokenType::SENTINEL,
-        text: "SENTINEL".to_owned(),
+        text: "SENTINEL".into(),
         line: 1,
         col: 1,
         start: 0,
@@ -307,7 +307,7 @@ impl Parser {
     }
 
     pub fn prev_text(&self) -> String {
-        self.prev().text.clone()
+        self.prev().text.to_string()
     }
 
     // py: parser.py::Parser._advance

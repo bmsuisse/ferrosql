@@ -222,7 +222,7 @@ pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> 
         tokens: cached(
             &format!("jsonpath:{dialect}"),
             || jsonpath_tokenizer_config(dialect).unwrap_or_default(),
-            |core| core.tokenize(path),
+            |core| core.tokenize_once(path),
         )
         .map_err(JsonPathError::Token)?,
         var_tokens: jsonpath_var_tokens(dialect),

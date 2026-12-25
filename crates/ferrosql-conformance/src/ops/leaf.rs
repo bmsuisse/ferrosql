@@ -253,7 +253,7 @@ fn token(data: &Value) -> Result<Token, Stop> {
     let comments = data["comments"].as_array().into_iter().flatten();
     Ok(Token {
         token_type: *kind.ok_or(Stop::Unknown)?,
-        text: data["text"].as_str().ok_or(Stop::Unknown)?.to_owned(),
+        text: data["text"].as_str().ok_or(Stop::Unknown)?.into(),
         line: number("line")?,
         col: number("col")?,
         start: number("start")?,
@@ -285,7 +285,7 @@ fn anonymized(case: &Case) -> Produced {
         .map(|token| {
             json!({
                 "token_type": format!("{:?}", token.token_type),
-                "text": token.text,
+                "text": token.text.as_str(),
                 "line": token.line,
                 "col": token.col,
                 "start": token.start,

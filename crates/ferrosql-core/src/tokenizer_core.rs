@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use crate::errors::TokenError;
 use crate::helper::{decode_unicode_escapes, seq_get};
-use crate::tokens::{HeredocTagPattern, HexStringWhitespace, Token, TokenType, TokenizerConfig};
+use crate::tokens::{
+    HeredocTagPattern, HexStringWhitespace, Text, Token, TokenType, TokenizerConfig,
+};
 use crate::trie::{FastMap, Trie, new_trie};
 
 // py: sqlglot.tokenizer_core::tokenize (TokenizerCore built by tokens.py::Tokenizer._init_core)
@@ -389,6 +391,18 @@ impl TokenizerCore {
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore.tokenize
     pub fn tokenize(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
+        self._run(sql)?;
+        Ok(self.tokens.clone())
+    }
+
+    /// [`Self::tokenize`] for a caller that does not read [`Self::tokens`] afterwards: the tokens
+    /// are moved out instead of copied.
+    pub(crate) fn tokenize_once(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
+        self._run(sql)?;
+        Ok(std::mem::take(&mut self.tokens))
+    }
+
+    fn _run(&mut self, sql: &str) -> Result<(), TokenError> {
         self.reset();
         if sql.is_ascii() {
             self.ascii.push_str(sql);
@@ -422,8 +436,7 @@ impl TokenizerCore {
         if self._has_unicode_identifiers {
             self._decode_unicode_identifiers()?;
         }
-        scanned?;
-        Ok(std::mem::take(&mut self.tokens))
+        scanned
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore.tokens (partial tokens survive an error)
@@ -460,7 +473,7 @@ impl TokenizerCore {
                         Some(keyword.end as i64 + 1),
                     ));
                 };
-                escape = literal.text.clone();
+                escape = literal.text.to_string();
                 let mut last_end = literal.end;
                 let mut j = i + 3;
                 while j < tokens.len() && tokens[j].token_type == TokenType::UESCAPE {
@@ -489,7 +502,7 @@ impl TokenizerCore {
             let mut token = tokens[i].clone();
             let decoded = decode_unicode_escapes(&token.text, &escape, true);
             match decoded {
-                Ok(text) if !text.is_empty() && !text.contains('\0') => token.text = text,
+                Ok(text) if !text.is_empty() && !text.contains('\0') => token.text = text.into(),
                 _ => {
                     return Err(TokenError::new(
                         "Invalid Unicode identifier",
@@ -634,6 +647,14 @@ impl TokenizerCore {
         }
     }
 
+    /// `_text` as a token keeps it.
+    fn _token_text(&self) -> Text {
+        match self.ascii.get(self._text_range()) {
+            Some(text) if !self.ascii.is_empty() => text.into(),
+            _ => Text::from_chars(self._text_chars()),
+        }
+    }
+
     fn _text_range(&self) -> std::ops::Range<usize> {
         let start = self._start.min(self.size);
         start..self._current.clamp(start, self.size)
@@ -645,7 +666,7 @@ impl TokenizerCore {
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._add
-    fn _add(&mut self, token_type: TokenType, text: Option<String>) -> Result<(), TokenError> {
+    fn _add(&mut self, token_type: TokenType, text: Option<Text>) -> Result<(), TokenError> {
         self._prev_token_line = Some(self._line);
 
         if !self._comments.is_empty()
@@ -684,10 +705,10 @@ impl TokenizerCore {
             self._comments = prev.comments;
             self._start = prev_start;
             token_type = kt;
-            text = Some(keyword);
+            text = Some(keyword.into());
         }
 
-        let text = text.unwrap_or_else(|| self._text());
+        let text = text.unwrap_or_else(|| self._token_text());
 
         self.tokens.push(Token {
             token_type,
@@ -727,7 +748,7 @@ impl TokenizerCore {
         self.tokens.truncate(count);
         let text = py_strip(&py_slice(&self.sql, start as isize, self._current as isize));
         if !text.is_empty() {
-            self._add(TokenType::STRING, Some(text))?;
+            self._add(TokenType::STRING, Some(text.into()))?;
         }
         Ok(())
     }
@@ -805,7 +826,7 @@ impl TokenizerCore {
                     if matches!(token_type, TokenType::STAGE_PATH | TokenType::URI_START) {
                         self._scan_unquoted_path(token_type)?;
                     } else {
-                        self._add(token_type, Some(word))?;
+                        self._add(token_type, Some(word.into()))?;
                     }
                     return Ok(());
                 }
@@ -815,7 +836,7 @@ impl TokenizerCore {
         if let Some(c) = self._char
             && let Some(token_type) = self.single_tokens.get(c)
         {
-            self._add(token_type, Some(c.to_string()))?;
+            self._add(token_type, Some((&*c.encode_utf8(&mut [0; 4])).into()))?;
             return Ok(());
         }
 
@@ -1032,12 +1053,12 @@ impl TokenizerCore {
             number_text = number_text.replace('_', "");
         }
 
-        self._add(TokenType::NUMBER, Some(number_text))?;
+        self._add(TokenType::NUMBER, Some(number_text.into()))?;
 
         // Normalize inputs such as 123L to 123::BIGINT so that they're parsed as casts
         if let Some(numeric_type) = numeric_type {
-            self._add(TokenType::DCOLON, Some("::".to_owned()))?;
-            self._add(numeric_type, Some(numeric_literal))?;
+            self._add(TokenType::DCOLON, Some("::".into()))?;
+            self._add(numeric_type, Some(numeric_literal.into()))?;
         }
         Ok(())
     }
@@ -1048,7 +1069,10 @@ impl TokenizerCore {
         let value = self._extract_value();
         // If `value` can't be converted to a binary, fallback to tokenizing it as an identifier
         if py_int_valid(&value, 2) {
-            self._add(TokenType::BIT_STRING, Some(value.chars().skip(2).collect()))
+            self._add(
+                TokenType::BIT_STRING,
+                Some(value.chars().skip(2).collect::<String>().into()),
+            )
         } else {
             self._add(TokenType::IDENTIFIER, None)
         }
@@ -1060,7 +1084,10 @@ impl TokenizerCore {
         let value = self._extract_value();
         // If `value` can't be converted to a hex, fallback to tokenizing it as an identifier
         if py_int_valid(&value, 16) {
-            self._add(TokenType::HEX_STRING, Some(value.chars().skip(2).collect()))
+            self._add(
+                TokenType::HEX_STRING,
+                Some(value.chars().skip(2).collect::<String>().into()),
+            )
         } else {
             self._add(TokenType::IDENTIFIER, None)
         }
@@ -1174,7 +1201,7 @@ impl TokenizerCore {
             }
         }
 
-        self._add(token_type, Some(text.clone()))?;
+        self._add(token_type, Some(text.as_str().into()))?;
         let n = self.tokens.len();
         if self._has_unicode_identifiers
             && matches!(token_type, TokenType::STRING | TokenType::BYTE_STRING)
@@ -1196,7 +1223,7 @@ impl TokenizerCore {
                 self._start = self._current - 1;
                 self._advance(1, false);
                 let continuation = self._extract_string("'", &escapes, false, false)?;
-                self._add(TokenType::UESCAPE, Some(continuation))?;
+                self._add(TokenType::UESCAPE, Some(continuation.into()))?;
             }
         }
         Ok(true)
@@ -1266,7 +1293,7 @@ impl TokenizerCore {
     ) -> Result<(), TokenError> {
         self._advance(1, false);
         let text = self._extract_string(identifier_end, escapes, false, false)?;
-        self._add(TokenType::IDENTIFIER, Some(text))
+        self._add(TokenType::IDENTIFIER, Some(text.into()))
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_unquoted_path
@@ -1284,7 +1311,7 @@ impl TokenizerCore {
         } else {
             token_type
         };
-        self._add(token_type, Some(text))
+        self._add(token_type, Some(text.into()))
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_var

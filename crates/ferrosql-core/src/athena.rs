@@ -73,7 +73,7 @@ pub fn athena_tokenize(
     let hive_marker = |tokens: Vec<Token>| {
         let marker = Token {
             token_type: TokenType::HIVE_TOKEN_STREAM,
-            text: String::new(),
+            text: "".into(),
             line: 1,
             col: 1,
             start: 0,

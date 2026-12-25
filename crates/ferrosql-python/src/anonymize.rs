@@ -28,7 +28,7 @@ fn token((kind, text, line, col, start, end, comments): Row) -> PyResult<Token> 
         .ok_or_else(|| PyValueError::new_err(format!("Unknown token type '{kind}'")))?;
     Ok(Token {
         token_type,
-        text,
+        text: text.into(),
         line,
         col,
         start,
@@ -40,7 +40,15 @@ fn token((kind, text, line, col, start, end, comments): Row) -> PyResult<Token> 
 fn rows(tokens: Vec<Token>) -> Vec<Row> {
     let row = |t: Token| {
         let kind = format!("{:?}", t.token_type);
-        (kind, t.text, t.line, t.col, t.start, t.end, t.comments)
+        (
+            kind,
+            t.text.into(),
+            t.line,
+            t.col,
+            t.start,
+            t.end,
+            t.comments,
+        )
     };
     tokens.into_iter().map(row).collect()
 }

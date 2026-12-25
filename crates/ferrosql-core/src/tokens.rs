@@ -475,10 +475,140 @@ pub enum TokenType {
     SENTINEL,
 }
 }
+/// The longest text a [`Text`] holds without allocating; it keeps `Text` as small as a `String`.
+const INLINE: usize = 22;
+
+/// The text of a token. Nearly every token is short, so making and copying one allocates nothing.
+///
+/// ```
+/// use ferrosql_core::tokens::Text;
+///
+/// assert_eq!(Text::from("SELECT"), "SELECT");
+/// ```
+#[derive(Clone)]
+pub struct Text(Repr);
+
+#[derive(Clone)]
+enum Repr {
+    Inline(u8, [u8; INLINE]),
+    Heap(Box<str>),
+}
+
+impl Text {
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            // Always a whole `str`, so the check cannot fail
+            Repr::Inline(len, bytes) => {
+                std::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or_default()
+            }
+            Repr::Heap(text) => text,
+        }
+    }
+
+    /// `text` as characters, of which `len` are ASCII or not.
+    pub(crate) fn from_chars(chars: &[char]) -> Self {
+        let mut bytes = [0; INLINE];
+        let mut len = 0;
+        for c in chars {
+            if len + c.len_utf8() > INLINE {
+                return chars.iter().collect::<String>().into();
+            }
+            len += c.encode_utf8(&mut bytes[len..]).len();
+        }
+        Self(Repr::Inline(len as u8, bytes))
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        let mut bytes = [0; INLINE];
+        match bytes.get_mut(..text.len()) {
+            Some(inline) => {
+                inline.copy_from_slice(text.as_bytes());
+                Self(Repr::Inline(text.len() as u8, bytes))
+            }
+            None => Self(Repr::Heap(text.into())),
+        }
+    }
+}
+
+impl From<String> for Text {
+    fn from(text: String) -> Self {
+        match text.len() > INLINE {
+            true => Self(Repr::Heap(text.into_boxed_str())),
+            false => text.as_str().into(),
+        }
+    }
+}
+
+impl From<Text> for String {
+    fn from(text: Text) -> Self {
+        text.as_str().to_owned()
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for Text {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for Text {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.as_str(), f)
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Text {}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for Text {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Token {
     pub token_type: TokenType,
-    pub text: String,
+    pub text: Text,
     pub line: usize,
     pub col: usize,
     pub start: usize,
