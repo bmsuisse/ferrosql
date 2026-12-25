@@ -33,3 +33,13 @@ def test_9707_no_pushdown_below_a_window_in_order_by():
     )
     out = optimized(sql, {"t": {"p": "INT", "v": "INT"}})
     assert out.index('OVER (PARTITION BY "t"."p")') < out.index('> 0')
+
+
+def test_9706_inner_order_survives_outer_windows():
+    schema = {"t": {"p": "INT", "v": "INT"}}
+    inner = " FROM (SELECT t.p, t.v FROM t ORDER BY t.v DESC) AS s"
+    for window in ("SUM(s.v) OVER ()", "ROW_NUMBER() OVER ()"):
+        out = optimized(f"SELECT s.p, {window} AS w{inner}", schema)
+        assert 'ORDER BY "t"."v" DESC) SELECT' in out, out
+    out = optimized(f"SELECT s.p, SUM(s.v) OVER (ORDER BY s.p) AS w{inner}", schema)
+    assert out.endswith('ORDER BY "t"."v" DESC'), out
