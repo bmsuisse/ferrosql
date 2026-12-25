@@ -113,6 +113,20 @@ issues. A long report is cut to GitHub's size limit.
 
 It runs only once it is on the default branch of a repository with Actions and issues enabled.
 
+### sqlglot main
+
+The same daily run also tests sqlglot's latest `main` against ferrosql
+(`tools/run_sqlglot_tests.py --strict` on a fresh clone). It blocks nothing and never runs on push
+or pull request. Failures go to the job summary and, once per set of failing tests, to the newest
+open watcher issue (or a new "sqlglot main fails against ferrosql" issue). Flaky tests change the
+set and are reported again.
+
+This job runs untrusted upstream code, so it is split: `main-tests` has `contents: read`, no
+secrets, no cache, and runs the code in a container that sees only read-only copies of the two
+trees (it has network access, to fetch dependencies). `report-main` has `issues: write`, runs no
+upstream code and treats the log as untrusted text: size-capped, inside a code block. The log
+itself, artifact `sqlglot-main`, is whatever upstream code printed.
+
 ### Handing an issue to Copilot
 
 The workflow never assigns an agent. To do it by hand:

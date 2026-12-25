@@ -239,5 +239,34 @@ class IssueBody(unittest.TestCase):
             self.assertIn("more lines left out", cut)
 
 
+class MainReport(unittest.TestCase):
+    def report(self, status, log):
+        with tempfile.TemporaryDirectory() as temp:
+            run = pathlib.Path(temp)
+            (run / "commit").write_text(COMMIT)
+            (run / "status").write_text(status)
+            (run / "tests.log").write_text(log)
+            out = run / "body.md"
+            with contextlib.redirect_stdout(io.StringIO()):
+                upstream.main_report(mock.Mock(dir=run, out=out))
+            return out.read_text() if out.exists() else None
+
+    def test_passing_run_posts_nothing(self):
+        self.assertIsNone(self.report("0", "unaccepted failures:\n  fake\n"))
+
+    def test_failures_are_inert_and_keyed_by_their_names(self):
+        log = "noise {}\nunaccepted failures:\n  tests.a ``` @someone\n  tests.b\n"
+        first, second = self.report("1", log.format(1)), self.report("1", log.format(2))
+        self.assertEqual(first.splitlines()[0], second.splitlines()[0])
+        outside, inside, after = first.split("\n````")
+        self.assertIn("tests.a ``` @someone", inside)
+        self.assertNotIn("@someone", outside + after)
+
+    def test_broken_run_and_huge_log_stay_within_the_limit(self):
+        self.assertIn("did not finish", self.report("101", "error[E0308]\n"))
+        many = "unaccepted failures:\n" + "".join(f"  tests.t{n:06}\n" for n in range(20000))
+        self.assertLess(len(self.report("1", many)), 65536)
+
+
 if __name__ == "__main__":
     unittest.main()
