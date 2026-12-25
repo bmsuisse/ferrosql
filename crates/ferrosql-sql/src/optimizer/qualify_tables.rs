@@ -96,6 +96,48 @@ impl<F: FnMut() -> String> Aliases<'_, F> {
     }
 }
 
+/// DuckDB's `FROM a JOIN b SELECT` parses with the joins on the table, where the later rules,
+/// which expect them on the SELECT, lose them.
+fn hoist_from_first_joins(ast: &mut Ast, expression: NodeId) {
+    let selects: Vec<NodeId> = ast
+        .walk(expression, true)
+        .filter(|&node| ast.is(node, Kind::Select))
+        .collect();
+    for select in selects {
+        let table = ast
+            .child(select, "from_")
+            .and_then(|from| ast.child(from, "this"))
+            .filter(|&table| ast.is(table, Kind::Table) && ast.get(table, "joins").truthy());
+        let Some(table) = table else {
+            continue;
+        };
+        let mut joins = ast.get(table, "joins").items().to_vec();
+        joins.extend_from_slice(ast.get(select, "joins").items());
+        ast.set(table, "joins", Value::None);
+        ast.set(select, "joins", joins);
+    }
+}
+
+/// A ClickHouse setting's name parses as a column, which `qualify_columns` cannot resolve.
+fn name_settings(ast: &mut Ast, expression: NodeId) {
+    let names: Vec<NodeId> = ast
+        .walk(expression, true)
+        .filter(|&node| ast.is(node, Kind::Column) && ast.text(node, "table").is_empty())
+        .filter(|&node| {
+            ast[node].parent.is_some_and(|eq| {
+                ast.is(eq, Kind::EQ)
+                    && ast[eq].arg_key == Some("settings")
+                    && ast[node].arg_key == Some("this")
+            })
+        })
+        .collect();
+    for column in names {
+        let name = ast.name(column).to_owned();
+        let var = ast.create(Kind::Var, [("this", name.into())]);
+        ast.replace(column, var);
+    }
+}
+
 /// `exp.parse_identifier(name, dialect)`, in `ast`.
 // py: expressions/builders.py::parse_identifier
 fn parse_identifier(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<NodeId> {
@@ -105,7 +147,8 @@ fn parse_identifier(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<NodeId>
     };
     Ok(match dialect.parse_into(Kind::Identifier, name, options) {
         Ok((parsed, statements)) => match statements[..] {
-            [Some(only)] => ast.copy_from(&parsed, only),
+            // A name like `$t` parses as a parameter: the identifier is the name itself.
+            [Some(only)] if parsed.is(only, Kind::Identifier) => ast.copy_from(&parsed, only),
             _ => ast.identifier(name, None),
         },
         Err(_) => ast.identifier(name, None),
@@ -194,6 +237,9 @@ pub fn qualify_tables(
             }
         }
     }
+
+    hoist_from_first_joins(ast, expression);
+    name_settings(ast, expression);
 
     // Expanding join constructs exposes new sources, so the scopes are rebuilt until done
     let (mut scopes, mut order) = traverse_scope(ast, expression)?;
