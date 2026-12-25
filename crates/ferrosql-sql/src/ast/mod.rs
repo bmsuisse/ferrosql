@@ -17,11 +17,11 @@ mod walk;
 
 use std::any::Any;
 use std::borrow::{Borrow, Cow};
-use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 pub use handle::{Handle, Session};
 pub use kinds::{
@@ -352,7 +352,8 @@ pub struct Node {
     /// `_meta` is `{}` rather than `None`; only `dump` and the Python `_meta` can tell them
     /// apart, and it is only meaningful while `meta` is empty.
     pub empty_meta: bool,
-    hash: Cell<Option<u64>>,
+    /// Not a `Cell`: a tree is shared between threads.
+    hash: OnceLock<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
