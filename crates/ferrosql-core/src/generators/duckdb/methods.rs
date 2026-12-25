@@ -508,19 +508,18 @@ fn bracket(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/duckdb.py::_unwrap_aggregate_modifiers
-fn unwrap_aggregate(g: &Generator, mut id: NodeId) -> NodeId {
-    // a wrapper of nothing stays, and is no aggregate either
-    while g.ast.is_any(id, &[Kind::Window, Kind::Filter])
-        && let Some(this) = g.ast.child(id, "this")
-    {
-        id = this;
+fn unwrap_aggregate(g: &Generator, mut id: NodeId) -> Option<NodeId> {
+    while g.ast.is_any(id, &[Kind::Window, Kind::Filter]) {
+        id = g.ast.child(id, "this")?;
     }
-    id
+    Some(id)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator._wrapped_aggregate_sql
 pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<String>> {
-    let agg = unwrap_aggregate(g, id);
+    let Some(agg) = unwrap_aggregate(g, id) else {
+        return Ok(None);
+    };
     if g.ast.is(agg, Kind::ApproxQuantile)
         && g.ast.is_type(agg, &[DType::DOUBLE, DType::FLOAT])
     {
@@ -529,8 +528,9 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
         let cast = helpers::cast(&mut g.ast, id, DType::DOUBLE)?;
         let inner = required(&mut g.ast, cast, "this")?;
         g.ast.pop_comments(inner);
-        let agg = unwrap_aggregate(g, inner);
-        g.ast[agg].dtype = None;
+        if let Some(agg) = unwrap_aggregate(g, inner) {
+            g.ast[agg].dtype = None;
+        }
         return g.sql(cast).map(Some);
     }
     if !(g.ast.is_any(agg, &[Kind::ArgMax, Kind::ArgMin])
@@ -542,7 +542,9 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
     // DuckDB's three argument aggregate skips NULL values: rank singleton lists
     let copy = g.ast.copy(id);
     g.ast.pop_comments(copy);
-    let agg = unwrap_aggregate(g, copy);
+    let Some(agg) = unwrap_aggregate(g, copy) else {
+        return Ok(None);
+    };
     let value = required(&mut g.ast, agg, "this")?;
     let (holder, key, item) = match g.ast.is(value, Kind::Distinct) {
         true => {
@@ -599,7 +601,7 @@ fn filter(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator._corr_sql
 // py: generators/duckdb.py::_maybe_corr_null_to_false
 fn corr(g: &mut Generator, id: NodeId) -> Sql {
-    let null_on_zero = Some(unwrap_aggregate(g, id))
+    let null_on_zero = unwrap_aggregate(g, id)
         .filter(|&agg| g.ast.is(agg, Kind::Corr) && g.flag(agg, "null_on_zero_variance"));
     let Some(agg) = null_on_zero else {
         return match g.ast[id].kind {

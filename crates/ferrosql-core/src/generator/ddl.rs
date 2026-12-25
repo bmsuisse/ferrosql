@@ -1089,11 +1089,8 @@ impl Generator {
         let schema = self.ast.is(id, Kind::Schema);
         let mut column = "";
         if self.flags.alter_table_include_column_keyword {
-            if self.ast.is(id, Kind::ColumnDef) {
-                column = " COLUMN";
-            } else if schema {
-                column = " COLUMNS";
-            }
+            // the only caller passes a `ColumnDef` or a `Schema`
+            column = if schema { " COLUMNS" } else { " COLUMN" };
         }
         let sql = match schema && !self.flags.alter_table_add_columns_wrapped {
             true => self.expressions(id, Expressions::flat("expressions"))?,

@@ -41,6 +41,12 @@ def one_sum(e):
     return [e.Sum(this=e.column("v"))]
 
 
+def typed(e, dtype):
+    column = e.column("m")
+    column.type = dtype
+    return column
+
+
 def connect(e, *projections, prior=None):
     condition = e.EQ(this=e.Prior(this=prior) if prior is not None else e.Prior(), expression=e.column("p"))
     return select(e, *projections, connect=e.Connect(connect=condition, start=e.column("s")))
@@ -61,7 +67,7 @@ def joined(e):
 
 
 def decimal(e, *params):
-    return e.DataType(this=e.DType.DECIMAL, expressions=list(params))
+    return e.DataType(this=e.DType.BIGDECIMAL, expressions=list(params))
 
 
 TREES = {
@@ -71,6 +77,9 @@ TREES = {
     "carried index": lambda e: bracket(e, number(e, 10**40 - 1), offset=0),
     "borrowed index": lambda e: bracket(e, number(e, 10**40), offset=1),
     "bracket of nothing": lambda e: e.Bracket(this=e.Bracket(expressions=[number(e, 1)]), expressions=[number(e, 2)]),
+    "bracket of an empty paren": lambda e: e.Bracket(this=e.Paren(), expressions=[number(e, 1)]),
+    "typed map": lambda e: e.Bracket(this=typed(e, "map<text, int>"), expressions=[e.Literal.string("k")]),
+    "update of a column": lambda e: e.Update(this=e.column("t"), expressions=[e.EQ(this=e.column("a"), expression=e.column("b"))], from_=e.From(this=e.table_("u"))),
     "interval in a refresh": lambda e: e.AutoRefreshProperty(this=e.Interval(this=e.Literal.string("1"), unit=e.var("DAY"))),
     "function specification": lambda e: e.FunctionSpecification(),
     "model attribute": lambda e: e.ModelAttribute(),
@@ -113,6 +122,7 @@ STATEMENTS = (
     ("duckdb", "SELECT x[1] FROM (SELECT [1] AS x, [2] AS x) AS s"),
     ("duckdb", "SELECT SUM(a ORDER BY b DESC NULLS LAST) OVER (ORDER BY c ASC NULLS FIRST) FROM t"),
     ("", "SELECT RANK() OVER (ORDER BY a DESC NULLS LAST, b NULLS FIRST), ARRAY_AGG(c ORDER BY d DESC NULLS LAST)"),
+    ("duckdb", "SELECT y.x[1] FROM (SELECT [1] AS x) AS s"),
     ("snowflake", "SELECT ADD_MONTHS(CURRENT_DATE, 1), ADD_MONTHS(CURRENT_TIMESTAMP, 1.5)"),
     ("bigquery", "SELECT CAST(x AS BYTES), b'a', rb'b'"),
     ("redshift", "CREATE MATERIALIZED VIEW v AUTO REFRESH YES AS SELECT INTERVAL '1 day'"),
