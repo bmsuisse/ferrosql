@@ -3,6 +3,7 @@
 use super::*;
 use crate::ast::Ast;
 use crate::errors::SqlglotError;
+use crate::generator::is_missing;
 use crate::expressions::Convert;
 
 pub(super) type Res<T = NodeId> = Result<T, SqlglotError>;
@@ -64,7 +65,9 @@ pub(super) fn case(
     operand: Option<NodeId>,
     branches: &[(NodeId, NodeId)],
     default: Option<NodeId>,
-) -> NodeId {
+) -> Res {
+    let parts = branches.iter().flat_map(|&(condition, then)| [condition, then]);
+    given(ast, parts.chain(default))?;
     let case = ast.case(operand, true);
     for &(condition, then) in branches {
         ast.when(case, condition, then, false);
@@ -72,21 +75,34 @@ pub(super) fn case(
     if let Some(default) = default {
         ast.else_(case, default, false);
     }
-    case
+    Ok(case)
 }
 
-/// `exp.replace_placeholders(exp.maybe_parse(template), **args)`. With the placeholders spelled
-/// as arguments this is also `exp.func(..)`, which runs the same builders of the base dialect.
+/// Python's builders raise on the `None` that `required` stands in for.
+pub(super) fn given(ast: &Ast, nodes: impl IntoIterator<Item = NodeId>) -> Res<()> {
+    match nodes.into_iter().any(|node| is_missing(ast, node)) {
+        true => Err(SqlglotError::parse("SQL cannot be None".to_owned())),
+        false => Ok(()),
+    }
+}
+
+/// `exp.func(..)` spelled with placeholders, which runs the builders of the base dialect.
 pub(super) fn template(ast: &mut Ast, sql: &str, args: &[(&str, NodeId)]) -> Res {
+    given(ast, args.iter().map(|&(_, node)| node))?;
+    fill(ast, sql, args)
+}
+
+/// `exp.replace_placeholders(exp.maybe_parse(template), **args)`: a `None` leaves its placeholder.
+pub(super) fn fill(ast: &mut Ast, sql: &str, args: &[(&str, NodeId)]) -> Res {
     let parsed = helpers::maybe_parse(ast, sql)?;
     let args: Vec<(&str, Convert)> = args
         .iter()
+        .filter(|&&(_, node)| !is_missing(ast, node))
         .map(|&(name, node)| (name, Convert::Node(node)))
         .collect();
     let filled = ast.replace_placeholders(parsed, &[], &args);
-    filled
-        .as_node()
-        .ok_or_else(|| SqlglotError::Value("empty template".to_owned()))
+    // the root of a template is never a placeholder, so it is filled in place
+    Ok(filled.as_node().unwrap_or(parsed))
 }
 
 /// `int(literal.to_py())` of an `is_int` node.
@@ -104,6 +120,6 @@ pub(super) fn int_of(ast: &Ast, id: NodeId) -> Option<i64> {
 }
 
 pub(super) fn sql_of(g: &mut Generator, sql: &str, args: &[(&str, NodeId)]) -> Sql {
-    let node = template(&mut g.ast, sql, args)?;
+    let node = fill(&mut g.ast, sql, args)?;
     g.sql(node)
 }

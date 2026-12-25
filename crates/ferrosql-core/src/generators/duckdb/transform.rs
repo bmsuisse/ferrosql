@@ -120,7 +120,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TimeStrToDate => |g, id| cast_this(g, id, DType::DATE),
         Kind::TimeStrToTime => |g, id| helpers::timestrtotime_sql(g, id, false),
         Kind::TimeStrToUnix => |g, id| {
-            let this = required(&g.ast, id, "this")?;
+            let this = required(&mut g.ast, id, "this")?;
             let time = cast(&mut g.ast, this, DType::TIMESTAMP)?;
             g.func("EPOCH", &[time.into()])
         },
@@ -161,7 +161,7 @@ fn format_time(g: &mut Generator, id: NodeId) -> Res<Value> {
 }
 
 fn cast_this(g: &mut Generator, id: NodeId, to: DType) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let node = cast(&mut g.ast, this, to)?;
     g.sql(node)
 }
@@ -264,8 +264,8 @@ pub(super) fn cast_to_varchar(ast: &mut Ast, id: NodeId) -> Res {
 }
 
 fn boolean_aggregate(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
-    if !g.ast.is_type(this, &[DType::BOOLEAN]) {
+    let mut this = required(&mut g.ast, id, "this")?;
+    if !is_missing(&g.ast, this) && !g.ast.is_type(this, &[DType::BOOLEAN]) {
         this = cast(&mut g.ast, this, DType::BOOLEAN)?;
     }
     g.func(name, &[this.into()])
@@ -287,11 +287,11 @@ fn date_delta(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
     let value = g.ast.child(id, "expression");
     if temporal::is_nanosecond(&g.ast, unit) {
-        let mut value = required(&g.ast, id, "expression")?;
+        let mut value = required(&mut g.ast, id, "expression")?;
         if g.ast.is(value, Kind::Interval) {
-            value = required(&g.ast, value, "this")?;
+            value = required(&mut g.ast, value, "this")?;
         }
-        let this = required(&g.ast, id, "this")?;
+        let this = required(&mut g.ast, id, "this")?;
         let this = cast(&mut g.ast, this, DType::TIMESTAMPNS)?;
         let epoch = build::template(&mut g.ast, "EPOCH_NS(:x)", &[("x", this)])?;
         let sum = build::node2(&mut g.ast, Kind::Add, epoch, value);
@@ -376,7 +376,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
         let property = g.ast.is(item, Kind::PropertyEQ);
         let this = g.ast.child(item, "this");
         let value = match property {
-            true => required(&g.ast, item, "expression")?,
+            true => required(&mut g.ast, item, "expression")?,
             false => item,
         };
         if inline {
@@ -407,7 +407,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::_unix_to_time_sql
 fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let scale = g.ast.child(id, "scale");
-    let mut timestamp = required(&g.ast, id, "this")?;
+    let mut timestamp = required(&mut g.ast, id, "this")?;
     let target = g
         .ast
         .child(id, "target_type")
@@ -440,9 +440,6 @@ const CONNECT_BY_ARGS_TO_SKIP: [&str; 5] = ["connect", "where", "from_", "with_"
 
 // py: generators/duckdb.py::connect_by_to_recursive_cte
 fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
-    if !ast.is(id, Kind::Select) {
-        return Ok(id);
-    }
     let Some(connect) = ast.child(id, "connect") else {
         return Ok(id);
     };
@@ -479,9 +476,10 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
     let mut inner_roots = Vec::new();
     for (i, root) in roots.into_iter().enumerate() {
         let name = format!("_connect_by_root_{i}");
-        if let Some(this) = ast.child(root, "this") {
-            anchor_roots.push(ast.alias_(this, Some(Name::Str(&name)), None, None, true)?);
-        }
+        let this = ast
+            .child(root, "this")
+            .ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()))?;
+        anchor_roots.push(ast.alias_(this, Some(Name::Str(&name)), None, None, true)?);
         let parent = column(ast, &name, Some("_parent_row"))?;
         inner_roots.push(ast.alias_(parent, Some(Name::Str(&name)), None, None, true)?);
         let plain = column(ast, &name, None)?;
@@ -528,9 +526,9 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
         ast.set(col, "table", row);
     }
     for prior in find_all_in_scope(ast, predicate, Kind::Prior) {
-        if let Some(this) = ast.child(prior, "this") {
-            ast.replace(prior, this);
-        }
+        // a `PRIOR` of nothing is removed
+        let this = ast.get(prior, "this").clone();
+        ast.replace(prior, this);
     }
     let on = JoinOptions {
         on: &[predicate],
@@ -691,8 +689,8 @@ fn has_offset(text: &str) -> bool {
 // py: generators/duckdb.py::_date_diff_sql
 pub(super) fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
     let unit = g.ast.child(id, "unit");
-    let mut end = required(&g.ast, id, "this")?;
-    let mut start = required(&g.ast, id, "expression")?;
+    let mut end = required(&mut g.ast, id, "this")?;
+    let mut start = required(&mut g.ast, id, "expression")?;
     if temporal::is_nanosecond(&g.ast, unit) {
         return temporal::nanosecond_diff(g, end, start);
     }
@@ -767,14 +765,14 @@ fn others(kind: Kind) -> Option<SqlFn> {
             g.func("current_schemas", &[this.into()])
         },
         Kind::HexDecodeString => |g, id| {
-            let this = required(&g.ast, id, "this")?;
+            let this = required(&mut g.ast, id, "this")?;
             let bytes = build::node1(&mut g.ast, Kind::Unhex, this);
             let node = build::node1(&mut g.ast, Kind::Decode, bytes);
             g.sql(node)
         },
         Kind::EqualNull => |g, id| {
-            let this = required(&g.ast, id, "this")?;
-            let other = required(&g.ast, id, "expression")?;
+            let this = required(&mut g.ast, id, "this")?;
+            let other = required(&mut g.ast, id, "expression")?;
             let node = build::node2(&mut g.ast, Kind::NullSafeEQ, this, other);
             g.sql(node)
         },
@@ -784,11 +782,10 @@ fn others(kind: Kind) -> Option<SqlFn> {
         Kind::JSONObject => |g, id| json_constructor(g, id, "JSON_OBJECT"),
         Kind::ToVariant => |g, id| cast_this(g, id, DType::VARIANT),
         Kind::TsOrDsDiff => |g, id| {
-            let unit = g.ast.text(id, "unit");
-            let unit = if unit.is_empty() { "DAY" } else { unit }.to_owned();
-            let unit = g.ast.string(&unit);
-            let end = required(&g.ast, id, "this")?;
-            let start = required(&g.ast, id, "expression")?;
+            let unit = g.str_of(id, "unit")?;
+            let unit = g.ast.string(if unit.is_empty() { "DAY" } else { &unit });
+            let end = required(&mut g.ast, id, "this")?;
+            let start = required(&mut g.ast, id, "expression")?;
             let start = cast(&mut g.ast, start, DType::TIMESTAMP)?;
             let end = cast(&mut g.ast, end, DType::TIMESTAMP)?;
             g.func("DATE_DIFF", &[unit.into(), start.into(), end.into()])
@@ -806,13 +803,13 @@ fn others(kind: Kind) -> Option<SqlFn> {
 }
 
 fn epoch_of(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let this = implicit_datetime_cast(&mut g.ast, this)?;
     g.func(name, &[this.into()])
 }
 
 fn json_type_is(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let json = build::template(&mut g.ast, "JSON_TYPE(:x)", &[("x", this)])?;
     let text = g.ast.string(kind);
     let node = g.ast.binop(
@@ -849,11 +846,11 @@ fn array_position(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_explode_to_unnest_sql
 fn lateral(g: &mut Generator, id: NodeId) -> Sql {
-    let explode = required(&g.ast, id, "this")?;
+    let explode = required(&mut g.ast, id, "this")?;
     if !g.ast.is(explode, Kind::Inline) {
         return helpers::explode_to_unnest_sql(g, id, true);
     }
-    let this = required(&g.ast, explode, "this")?;
+    let this = required(&mut g.ast, explode, "this")?;
     let depth = build::var(&mut g.ast, "max_depth");
     let two = build::num(&mut g.ast, 2);
     let option = build::node2(&mut g.ast, Kind::Kwarg, depth, two);

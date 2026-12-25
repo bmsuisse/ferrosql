@@ -8,7 +8,6 @@ use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::log::{Source, log};
-use crate::not_ported;
 use crate::optimizer::annotate_types::{annotate_types, inferred_type};
 use crate::optimizer::schema::MappingSchema;
 use crate::tokenizer_core::{py_int_valid, py_isspace};
@@ -77,6 +76,38 @@ pub(crate) const INTEGER_TYPES: [DType; 16] = [
     DType::UTINYINT,
     DType::BIT,
 ];
+
+/// `int(text) + offset` for a decimal integer of any length, much larger than `offset`
+/// whenever it does not fit a machine word.
+fn add_small(text: &str, offset: i64) -> String {
+    if let Some(sum) = text
+        .parse::<i128>()
+        .ok()
+        .and_then(|n| n.checked_add(offset.into()))
+    {
+        return sum.to_string();
+    }
+    let (sign, magnitude) = match text.strip_prefix('-') {
+        Some(magnitude) => ("-", magnitude),
+        None => ("", text),
+    };
+    let mut carry = i128::from(offset) * if sign.is_empty() { 1 } else { -1 };
+    let mut digits: Vec<char> = magnitude
+        .bytes()
+        .rev()
+        .map(|digit| {
+            carry += i128::from(digit - b'0');
+            let kept = char::from(b'0' + carry.rem_euclid(10) as u8);
+            carry = carry.div_euclid(10);
+            kept
+        })
+        .collect();
+    if carry > 0 {
+        digits.extend(carry.to_string().chars().rev());
+    }
+    let sum: String = digits.iter().rev().collect();
+    format!("{sign}{}", sum.trim_start_matches('0'))
+}
 
 impl Generator {
     // py: generator.py::Generator.column_parts
@@ -267,7 +298,14 @@ impl Generator {
         let own = match self.ast.index_offset(id) {
             Value::Int(value) => value,
             Value::Bool(value) => i64::from(value),
-            _ => return Err(not_ported("expressions/core.py::Bracket.index_offset")),
+            // only a lone index is shifted, so any other count is returned as it is
+            _ if items.len() != 1 => return Ok(items),
+            // ponytail: sqlglot subtracts whatever node `offset` is; only numbers are ported
+            _ => {
+                return Err(SqlglotError::Value(
+                    "Bracket offset is not an integer".to_owned(),
+                ));
+            }
         };
         let base = index_offset.filter(|&offset| offset != 0);
         let delta = base.unwrap_or(self.dialect.index_offset) - own;
@@ -319,16 +357,9 @@ impl Generator {
             Source::BuilderInfo,
             format!("Applying array index offset ({offset})"),
         );
-        let adjusted = if self.ast.is_int(index) {
-            // ponytail: i128, not Python's unbounded int
-            let value = match self.ast.to_py(index) {
-                Ok(PyScalar::Int(text)) => text.parse::<i128>().ok(),
-                _ => None,
-            };
-            let Some(value) = value.and_then(|value| value.checked_add(offset.into())) else {
-                return Err(not_ported("expressions/builders.py::apply_index_offset"));
-            };
-            self.ast.number(&value.to_string())
+        let literal = self.ast.is_int(index).then(|| self.ast.to_py(index));
+        let adjusted = if let Some(Ok(PyScalar::Int(value))) = literal {
+            self.ast.number(&add_small(&value, offset))
         } else {
             let kind = if offset > 0 { Kind::Add } else { Kind::Sub };
             let shift = self.ast.number(&offset.unsigned_abs().to_string());
@@ -1390,24 +1421,26 @@ impl Generator {
     pub fn intdiv_sql(&mut self, id: NodeId) -> Sql {
         self.reach("intdiv_sql");
         let Some(operator) = self.flags.int_div_operator else {
-            let this = self.required(self.ast.child(id, "this"))?;
-            let divisor = self.required(self.ast.child(id, "expression"))?;
+            // `None / x` and `x / None` both put a NULL where the operand is missing
+            let this = self.child_or_null(id, "this");
+            let divisor = self.child_or_null(id, "expression");
             return self.truncated_div_sql(this, divisor);
         };
         let mut node = Some(id);
         while let Some(int_div) = node.filter(|&node| self.ast.is(node, Kind::IntDiv)) {
-            let this = self.required(self.ast.child(int_div, "this"))?;
-            if !self
-                .flags
-                .mod_paren_parent_types
-                .contains(&self.ast[this].kind)
+            let this = self.ast.child(int_div, "this");
+            if let Some(this) = this
+                && !self
+                    .flags
+                    .mod_paren_parent_types
+                    .contains(&self.ast[this].kind)
             {
                 self.wrap_binary(int_div, "this", this);
             }
             if let Some(expression) = self.ast.child(int_div, "expression") {
                 self.wrap_binary(int_div, "expression", expression);
             }
-            node = Some(this);
+            node = this;
         }
         let sql = self.binary(id, operator)?;
         let wrapped = self.ast[id].parent.is_some_and(|parent| {
@@ -1630,8 +1663,15 @@ impl Generator {
         self.sql(cast)
     }
 
+    fn child_or_null(&mut self, id: NodeId, key: &str) -> NodeId {
+        match self.ast.child(id, key) {
+            Some(child) => child,
+            None => self.ast.create(Kind::Null, []),
+        }
+    }
+
     pub(super) fn required(&self, node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
-        node.ok_or_else(|| SqlglotError::Value("missing required argument".to_owned()))
+        node.ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()))
     }
 
     fn arg(&self, id: NodeId, key: &str) -> Value {
@@ -1847,7 +1887,8 @@ impl Generator {
 
     // py: generator.py::Generator.safedivide_sql
     pub fn safedivide_sql(&mut self, id: NodeId) -> Sql {
-        let n = self.required(self.ast.child(id, "this"))?;
+        // `None / d` is `NULL / d`
+        let n = self.child_or_null(id, "this");
         let n = self.wrapped_binary(n);
         let d = self.required(self.ast.child(id, "expression"))?;
         let d = self.wrapped_binary(d);
@@ -1937,7 +1978,7 @@ impl Generator {
                 }
             }
         }
-        let modifier = prefixed(" ", self.sql_key(id, "modifier")?);
+        let modifier = prefixed(" ", self.str_of(id, "modifier")?);
         let function = self.func("MATCH", &expressions)?;
         let this = self.sql_key(id, "this")?;
         Ok(format!("{function} AGAINST({this}{modifier})"))
@@ -1986,6 +2027,40 @@ impl Generator {
         self.sql(cast)
     }
 
+    // py: generator.py::Generator.functionspecification_sql
+    // py: generator.py::Generator.modelattribute_sql
+    pub fn unsupported_empty_sql(&mut self, id: NodeId) -> Sql {
+        self.unsupported(match self.ast.is(id, Kind::ModelAttribute) {
+            true => "The model!attribute syntax is not supported",
+            false => "Unsupported Inline UDFs syntax",
+        })?;
+        Ok(String::new())
+    }
+
+    // py: generator.py::Generator.check_sql
+    pub fn check_sql(&mut self, id: NodeId) -> Sql {
+        Ok(format!("CHECK ({})", self.sql_key(id, "this")?))
+    }
+
+    // py: generator.py::Generator.characterset_sql
+    pub fn characterset_sql(&mut self, id: NodeId) -> Sql {
+        let default = if self.flag(id, "default") {
+            "DEFAULT "
+        } else {
+            ""
+        };
+        let this = self.sql_key(id, "this")?;
+        Ok(format!("{default}CHARACTER SET={this}"))
+    }
+
+    // py: generator.py::Generator.partitionbyrangeproperty_sql
+    pub fn partitionbyrangeproperty_sql(&mut self, id: NodeId) -> Sql {
+        let partitions = self.expressions(id, Expressions::key("partition_expressions"))?;
+        let create = self.expressions(id, Expressions::key("create_expressions"))?;
+        let (partitions, create) = (self.wrap_sql(&partitions), self.wrap_sql(&create));
+        Ok(format!("PARTITION BY RANGE {partitions} {create}"))
+    }
+
     // py: generator.py::Generator.teradatatitle_sql
     // py: generator.py::Generator.teradatanamed_sql
     pub fn teradata_heading_sql(&mut self, id: NodeId) -> Sql {
@@ -2004,7 +2079,7 @@ impl Generator {
     }
 
     fn null_handling(&mut self, id: NodeId) -> Sql {
-        Ok(prefixed(" ", self.sql_key(id, "null_handling")?))
+        Ok(prefixed(" ", self.str_of(id, "null_handling")?))
     }
 
     // py: generator.py::Generator._jsonobject_sql
@@ -2091,8 +2166,8 @@ impl Generator {
     pub fn jsontable_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
         let path = prefixed(", ", self.sql_key(id, "path")?);
-        let error = prefixed(" ", self.sql_key(id, "error_handling")?);
-        let empty = prefixed(" ", self.sql_key(id, "empty_handling")?);
+        let error = prefixed(" ", self.str_of(id, "error_handling")?);
+        let empty = prefixed(" ", self.str_of(id, "empty_handling")?);
         let schema = self.sql_key(id, "schema")?;
         let suffix = format!("{path}{error}{empty} {schema})");
         self.func_with_suffix("JSON_TABLE", &[this.into()], &suffix)
@@ -2159,20 +2234,18 @@ impl Generator {
     // py: generator.py::Generator.least_sql
     // py: generator.py::Generator._extremum_sql
     pub fn extremum_sql(&mut self, id: NodeId) -> Sql {
-        let source = match self.ast.get(id, "ignore_nulls") {
-            Value::None => None,
-            value => Some(value.truthy()),
-        };
+        let source = self.ast.get(id, "ignore_nulls").clone();
         let target = self.dialect.least_greatest_ignores_nulls;
+        // only a boolean can equal the dialect's setting
         if source.is_none()
             || target.is_none()
-            || source == target
+            || matches!(source, Value::Bool(value) if Some(value) == target)
             || self.ast.expressions(id).is_empty()
         {
             return self.function_fallback_sql(id);
         }
         let name = self.function_name(id);
-        self.rewrite_extremum_sql(id, &name, source == Some(true))
+        self.rewrite_extremum_sql(id, &name, source.truthy())
     }
 
     // py: generator.py::Generator._rewrite_extremum_sql
@@ -3080,10 +3153,8 @@ fn replace_code_points(text: &str, marker: &str, template: &str) -> String {
             let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_numeric()).len();
             if digits > 0 {
                 out.push_str(&before);
-                if template.contains(r"\1") {
-                    out.push_str(&tail[..digits]);
-                    out.push_str(&after);
-                }
+                out.push_str(&tail[..digits]);
+                out.push_str(&after);
                 rest = &tail[digits..];
                 continue;
             }
