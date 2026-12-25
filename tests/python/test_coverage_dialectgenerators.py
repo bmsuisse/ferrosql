@@ -847,8 +847,8 @@ built("presto", lambda e: e.SHA2(this=e.Paren()), lambda e: e.MD5(this=e.Paren()
 sql("snowflake", "singlestore", "SELECT SPLIT_PART(x, ',', a * b)", "SELECT SPLIT_PART(x, ',', a + b)", "SELECT SPLIT_PART(x, ',', a - b)")
 built("tsql", lambda e: e.TimeToStr(this=col(e), format=e.Var(this="")))
 built("bigquery",
-    lambda e: e.DateDiff(this=e.CurrentDatetime(), expression=e.CurrentTimestamp(), unit=e.var("HOUR")),
-    lambda e: e.DateDiff(this=e.Paren(), expression=e.CurrentTimestamp(), unit=e.var("HOUR")),
+    lambda e: e.DateDiff(this=e.CurrentDatetime(), expression=e.CurrentTimestamp(), unit=e.var("MONTH")),
+    lambda e: e.DateDiff(this=e.Paren(), expression=e.CurrentTimestamp(), unit=e.var("MONTH")),
 )
 sql("postgres", "bigquery", "SELECT LAST_VALUE(x) OVER (ORDER BY a > 1 NULLS LAST)", "SELECT FIRST_VALUE(x) OVER (ORDER BY NOT a DESC NULLS FIRST)")
 sql("postgres", "sqlite", "SELECT CAST(x AS TIMESTAMP) + INTERVAL '1 day' > CAST(y AS TIMESTAMP)",
