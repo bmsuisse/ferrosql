@@ -1,6 +1,7 @@
 """Plans the optimizer would not make, hand built trees and rare values, run directly by the executor."""
 
 import datetime as dt
+import importlib
 import unittest
 
 from parity import Differences, ferrosql, outcome, sqlglot  # noqa: F401
@@ -327,13 +328,17 @@ class TestExecutorRefusals(unittest.TestCase):
             self.raises(TypeError, class_)
 
     def test_plan_in_use(self):
-        plan = planner.Plan(ferrosql.parse_one("SELECT custom(n.i) AS x FROM n AS n"))
-        for use in (repr, lambda p: p.root):
-            found = python.PythonExecutor(env={"CUSTOM": lambda i: use(plan)}, tables=table_module.ensure_tables(TABLES))
-            with self.assertRaises(Exception) as raised:
-                found.execute(plan)
-            self.assertIsInstance(raised.exception.__cause__, RuntimeError)
-            plan._found = None
+        def run(package, use):
+            module = lambda name: importlib.import_module(f"{package}.{name}")
+            plan = module("planner").Plan(importlib.import_module(package).parse_one("SELECT custom(n.i) AS x FROM n AS n"))
+            seen = []
+            tables = module("executor.table").ensure_tables(TABLES)
+            env = {**module("executor.env").ENV, "CUSTOM": lambda i: seen.append(use(plan)) or i}
+            found = module("executor.python").PythonExecutor(env=env, tables=tables).execute(plan)
+            return list(found.columns), [tuple(row) for row in found.rows], seen
+
+        for use in (lambda p: bool(repr(p)), lambda p: p.root.name):
+            self.assertEqual(run("ferrosql", use), run("sqlglot", use))
 
 
 if __name__ == "__main__":
