@@ -108,6 +108,23 @@ def names(package):
     return found
 
 
+def optimized(package):
+    sg, exp, dialects, _, _, _ = modules(package)
+    optimizer = importlib.import_module(package + ".optimizer")
+    parent = dialects.Databricks
+
+    class Generator(parent.generator_class):
+        TRANSFORMS = {**parent.generator_class.TRANSFORMS, exp.EQ: lambda s, e: s.binary(e, "==")}
+
+    custom = type("Custom", (parent,), {"Generator": Generator, "__module__": __name__})
+    schema = {"t": {"x": "int", "a": "int"}}
+    query = "select x from t where a = 1"
+    return [
+        outcome(lambda: optimizer.optimize(query, schema=schema, dialect=custom).sql(custom)),
+        outcome(lambda: (custom.SUPPORTS_FORWARD_ALIAS_REFS, parent.PREFER_PROJECTION_ALIASES_IN_DOT_PATHS)),
+    ]
+
+
 class TestApiGaps(unittest.TestCase):
     def same(self, run, *args):
         expected, got = run("sqlglot", *args), run("ferrosql", *args)
@@ -121,6 +138,9 @@ class TestApiGaps(unittest.TestCase):
     def test_transforms_overrides(self):
         for base in ("databricks", "duckdb"):
             self.same(transforms, base)
+
+    def test_optimize_with_a_subclass(self):
+        self.same(optimized)
 
     def test_tokenizer_subclass(self):
         self.same(tokenizers)
