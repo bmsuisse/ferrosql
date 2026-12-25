@@ -1,13 +1,18 @@
 [package]
 name = "ferrosql-tokenizer"
-version = "0.0.1"
-edition = "2024"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "the sqlglot tokenizer, ported"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+include = ["src/**/*", "LICENSE", "NOTICE"]
 
 [dependencies]
 recursive = "0.1.1"
-ferrosql-base = { version = "0.0.1", path = "../ferrosql-base" }
+ferrosql-base = { workspace = true }
 
 # The doc examples use the public `ferrosql_core` paths.
 [dev-dependencies]

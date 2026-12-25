@@ -2,6 +2,24 @@
 resolver = "3"
 members = ["crates/*"]
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/bmsuisse/ferrosql"
+readme = "README.md"
+keywords = ["sql", "parser", "transpiler", "sqlglot"]
+categories = ["parser-implementations", "database"]
+
+[workspace.dependencies]
+ferrosql-base = { version = "0.1.0", path = "crates/ferrosql-base" }
+ferrosql-tokenizer = { version = "0.1.0", path = "crates/ferrosql-tokenizer" }
+ferrosql-sql = { version = "0.1.0", path = "crates/ferrosql-sql" }
+ferrosql-optimizer = { version = "0.1.0", path = "crates/ferrosql-optimizer" }
+ferrosql-executor = { version = "0.1.0", path = "crates/ferrosql-executor" }
+ferrosql-analysis = { version = "0.1.0", path = "crates/ferrosql-analysis" }
+ferrosql-core = { version = "0.1.0", path = "crates/ferrosql-core" }
+
 # What ships. `panic` stays "unwind": PyO3 turns a panic into a Python exception by unwinding.
 [profile.release]
 lto = "fat"
