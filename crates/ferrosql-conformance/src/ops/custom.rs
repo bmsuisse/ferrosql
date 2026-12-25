@@ -1,7 +1,7 @@
 //! The dialects which sqlglot's tests declare or patch, rebuilt with the public API for custom
 //! dialects. A patch of `sqlglot.pretty` has no counterpart: the port has no such global.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId, Subclass, Value as Arg};
 use ferrosql_core::dialects::Dialect;
@@ -105,7 +105,7 @@ fn with_function(
     build: Build,
 ) -> Result<Dialect, SqlglotError> {
     let mut dialect = Dialect::get_or_raise(name)?;
-    dialect.user = Some(Rc::new(Function {
+    dialect.user = Some(Arc::new(Function {
         name: function,
         build,
     }));

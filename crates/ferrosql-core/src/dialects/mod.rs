@@ -9,7 +9,7 @@ pub mod helpers;
 use crate::generator::{Generator, GeneratorOptions};
 use crate::overrides::Overrides;
 use std::borrow::Borrow;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 pub use attributes::{Attribute, class_attribute};
@@ -187,13 +187,13 @@ pub struct DialectData {
 pub struct Dialect {
     pub data: &'static DialectData,
     /// What a Python subclass of the dialect, its parser or its generator overrides.
-    pub user: Option<Rc<dyn Overrides>>,
+    pub user: Option<Arc<dyn Overrides>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
     /// Settings other than the two above, in the order given.
     pub settings: Vec<(String, Setting)>,
     /// A user subclass's `DATE_PART_MAPPING`, which replaces the class's own.
-    pub date_parts: Option<Rc<[(String, String)]>>,
+    pub date_parts: Option<Arc<[(String, String)]>>,
     /// The class's flags of these names, which a caller may override per instance.
     pub supports_forward_alias_refs: bool,
     pub prefer_projection_aliases_in_dot_paths: bool,

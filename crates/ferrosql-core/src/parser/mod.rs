@@ -37,7 +37,7 @@ pub mod schema;
 pub mod statement;
 pub mod types;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, ParserFlags, TokenSet};
@@ -165,7 +165,7 @@ pub struct Parser {
     pub(crate) prior_is_function: bool,
     pub(crate) pipe_cte_counter: usize,
     /// Python's subclass or table edits.
-    pub user: Option<Rc<dyn Overrides>>,
+    pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
 }
 

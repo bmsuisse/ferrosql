@@ -41,7 +41,7 @@ mod lineage;
 mod modules;
 #[path = "optimizer.rs"]
 mod optimizer;
-pub use optimizer::PySchema;
+pub(crate) use optimizer::with_schema;
 #[path = "overrides.rs"]
 pub mod overrides;
 #[path = "transforms.rs"]
