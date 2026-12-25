@@ -1,0 +1,99 @@
+"""sqlglot's open issues fixed in ferrosql; see docs/fixes.md."""
+
+import ferrosql
+from ferrosql.optimizer import optimize
+from ferrosql.optimizer.qualify import qualify
+
+
+def transpiled(sql, read, write):
+    return ferrosql.transpile(sql, read=read, write=write)[0]
+
+
+def optimized(sql, schema, dialect="duckdb"):
+    return optimize(sql, schema=schema, dialect=dialect).sql(dialect)
+
+
+def test_9685_parameter_like_table_name():
+    query = ferrosql.parse_one('SELECT * FROM "$t"', read="snowflake")
+    assert qualify(query, dialect="snowflake").sql("snowflake") == 'SELECT * FROM "$t" AS "$t"'
+    assert ferrosql.exp.parse_identifier(":t", dialect="snowflake") == ferrosql.exp.to_identifier(":t")
+
+
+def test_9691_drop_keeps_an_empty_argument_list():
+    assert transpiled("DROP FUNCTION f()", "postgres", "postgres") == "DROP FUNCTION f ()"
+    assert transpiled("DROP PROCEDURE p()", "snowflake", "snowflake") == "DROP PROCEDURE p ()"
+    assert transpiled("DROP FUNCTION f", "postgres", "postgres") == "DROP FUNCTION f"
+    assert transpiled("DROP FUNCTION f()", "postgres", "mysql") == "DROP FUNCTION f"
+
+
+def test_9707_no_pushdown_below_a_window_in_order_by():
+    sql = (
+        "SELECT s.v FROM (SELECT t.v FROM t ORDER BY SUM(t.v) OVER (PARTITION BY t.p)) AS s "
+        "WHERE s.v > 0 LIMIT 1"
+    )
+    out = optimized(sql, {"t": {"p": "INT", "v": "INT"}})
+    assert out.index('OVER (PARTITION BY "t"."p")') < out.index('> 0')
+
+
+def test_9706_inner_order_survives_outer_windows():
+    schema = {"t": {"p": "INT", "v": "INT"}}
+    inner = " FROM (SELECT t.p, t.v FROM t ORDER BY t.v DESC) AS s"
+    for window in ("SUM(s.v) OVER ()", "ROW_NUMBER() OVER ()"):
+        out = optimized(f"SELECT s.p, {window} AS w{inner}", schema)
+        assert 'ORDER BY "t"."v" DESC) SELECT' in out, out
+    out = optimized(f"SELECT s.p, SUM(s.v) OVER (ORDER BY s.p) AS w{inner}", schema)
+    assert out.endswith('ORDER BY "t"."v" DESC'), out
+
+
+def test_9704_from_first_join_is_kept():
+    schema = {"o": {"id": "INT", "c": "INT"}, "c": {"id": "INT", "name": "TEXT"}}
+    for column in ("o.id", "c.name"):
+        out = optimized(f"FROM o JOIN c ON o.c = c.id SELECT {column}", schema)
+        assert out == optimized(f"SELECT {column} FROM o JOIN c ON o.c = c.id", schema)
+
+
+def test_9695_clickhouse_settings_are_not_columns():
+    for sql, expected in (
+        ("select x from t", 'SELECT "t"."x" AS "x" FROM "t" AS "t"'),
+        ("create view v as select x from t", 'CREATE VIEW "v" AS SELECT "t"."x" AS "x" FROM "t" AS "t"'),
+    ):
+        query = ferrosql.parse_one(f"{sql} settings max_threads = 1", read="clickhouse")
+        out = qualify(query, dialect="clickhouse", schema={"t": {"x": "Int64"}}).sql("clickhouse")
+        assert out == f"{expected} SETTINGS max_threads = 1"
+
+
+def test_9700_presto_dow_is_iso():
+    sql = "SELECT EXTRACT(DOW FROM d) FROM t"
+    assert transpiled(sql, "trino", "clickhouse") == "SELECT toDayOfWeek(d) FROM t"
+    assert transpiled(sql, "presto", "duckdb") == "SELECT ISODOW(d) FROM t"
+    assert transpiled(sql, "postgres", "clickhouse") == sql
+
+
+def test_9698_clickhouse_percentiles():
+    for sql, expected in (
+        ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)", "quantileExactInclusive(0.5)(x)"),
+        ("PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY x DESC)", "quantileExactInclusive(1 - 0.25)(x)"),
+        ("PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x)", "quantileExactWeighted(0.5)(x, 1)"),
+    ):
+        assert transpiled(f"SELECT {sql} FROM t", "postgres", "clickhouse") == f"SELECT {expected} FROM t"
+    out = transpiled("SELECT QUANTILE_CONT(x, 0.5) FROM t", "duckdb", "clickhouse")
+    assert out == "SELECT quantileExactInclusive(0.5)(x) FROM t"
+
+
+def test_9709_replacement_group_references():
+    sql = "SELECT REGEXP_REPLACE('ab', '(a)', '<$1>')"
+    for write in ("duckdb", "postgres"):
+        assert "'<\\1>'" in transpiled(sql, "spark", write)
+    assert transpiled(sql, "spark", "trino") == sql
+    back = transpiled(r"SELECT REGEXP_REPLACE('ab', '(a)', '<\1> $')", "duckdb", "spark")
+    assert r"'<$1> \\$'" in back, back
+
+
+def test_9708_nested_bitwise_functions_stay_grouped():
+    for sql, expected in (
+        ("BITAND(1, BITOR(1, 2))", "1 & (1 | 2)"),
+        ("BITNOT(BITOR(0, 1))", "~(0 | 1)"),
+        ("BITAND(BITOR(a, b), c)", "(a | b) & c"),
+    ):
+        assert transpiled(f"SELECT {sql}", "snowflake", "sqlite") == f"SELECT {expected}"
+    assert transpiled("SELECT a & b | c", "sqlite", "sqlite") == "SELECT a & b | c"
