@@ -356,6 +356,23 @@ impl IndexMut<NodeId> for Ast {
     }
 }
 
+/// `KindInfo::ancestors` as one bit per kind: walks ask `is_subclass` of every node.
+static ANCESTOR_BITS: [[u64; KIND_INFO.len().div_ceil(64)]; KIND_INFO.len()] = {
+    let mut bits = [[0; KIND_INFO.len().div_ceil(64)]; KIND_INFO.len()];
+    let mut kind = 0;
+    while kind < KIND_INFO.len() {
+        let ancestors = KIND_INFO[kind].ancestors;
+        let mut at = 0;
+        while at < ancestors.len() {
+            let ancestor = ancestors[at] as usize;
+            bits[kind][ancestor / 64] |= 1 << (ancestor % 64);
+            at += 1;
+        }
+        kind += 1;
+    }
+    bits
+};
+
 impl Kind {
     pub fn info(self) -> &'static KindInfo {
         &KIND_INFO[self as usize]
@@ -376,7 +393,8 @@ impl Kind {
 
     /// `issubclass(self, other)`.
     pub fn is_subclass(self, other: Kind) -> bool {
-        self == other || self.info().ancestors.contains(&other)
+        let other = other as usize;
+        self as usize == other || ANCESTOR_BITS[self as usize][other / 64] & (1 << (other % 64)) != 0
     }
 
     /// `FUNCTION_BY_NAME.get(name)`.

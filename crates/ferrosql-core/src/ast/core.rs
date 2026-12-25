@@ -169,9 +169,7 @@ impl Ast {
 
     /// `isinstance(self, tuple(kinds))`.
     pub fn is_any(&self, id: NodeId, kinds: &[Kind]) -> bool {
-        let own = self[id].kind;
-        let ancestors = own.info().ancestors;
-        kinds.contains(&own) || ancestors.iter().any(|kind| kinds.contains(kind))
+        kinds.iter().any(|kind| self.is(id, *kind))
     }
 
     /// `self.args.get(key)`: an absent arg reads as [`Value::None`].
