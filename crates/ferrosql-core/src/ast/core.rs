@@ -200,7 +200,8 @@ impl Ast {
     }
 
     // py: expressions/core.py::Expression.text
-    #[recursive::recursive]
+    // Not `#[recursive]`, which is costly this often: `text` only goes through `name` for a Star
+    // or a Null, which answer at once
     pub fn text(&self, id: NodeId, key: &str) -> &str {
         match self.get(id, key) {
             Value::Str(text) => text,
