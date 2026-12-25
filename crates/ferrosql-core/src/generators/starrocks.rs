@@ -181,8 +181,12 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
             item.as_node()
                 .is_some_and(|node| g.ast.is(node, Kind::EngineProperty))
         });
-        expressions.insert(at.map_or(0, |at| at + 1), primary_key.into());
-        g.ast.set(props, "expressions", expressions);
+        // `Expr.set(..., index)` does nothing past the end of the list, which loses the key.
+        let at = at.map_or(0, |at| at + 1);
+        if at < expressions.len() {
+            expressions.insert(at, primary_key.into());
+            g.ast.set(props, "expressions", expressions);
+        }
     }
     g.create_sql(id)
 }

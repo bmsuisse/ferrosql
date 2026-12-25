@@ -40,6 +40,7 @@ jobs:
         run: |
           cargo test -p ferrosql-conformance
           python tools/test_gates.py
+          python tools/test_corpus.py
       # Both clone sqlglot at the commit in upstream.json.
       - name: Record the cases
         if: ${{ !cancelled() }}

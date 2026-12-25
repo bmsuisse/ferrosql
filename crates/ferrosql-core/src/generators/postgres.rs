@@ -542,7 +542,9 @@ fn round(g: &mut Generator, id: NodeId) -> Sql {
     let Some(mut this) = g.ast.child(id, "this") else {
         return Err(SqlglotError::Value("'this'".to_owned()));
     };
-    if g.sql_key(id, "decimals")?.is_empty() {
+    // Generated once: a second time would apply mutating transforms (safe division) again.
+    let decimals = g.sql_key(id, "decimals")?;
+    if decimals.is_empty() {
         return g.func("ROUND", &[this.into()]);
     }
     // ROUND(double precision, integer) is not permitted, so it is cast to decimal first
@@ -552,8 +554,7 @@ fn round(g: &mut Generator, id: NodeId) -> Sql {
         g.ast.set(decimal, "expressions", params);
         this = g.ast.cast(this, &decimal.into(), &[], true)?;
     }
-    let decimals = g.ast.get(id, "decimals").clone();
-    g.func("ROUND", &[this.into(), decimals])
+    g.func("ROUND", &[this.into(), decimals.into()])
 }
 
 // py: generators/postgres.py::_left_right_sql

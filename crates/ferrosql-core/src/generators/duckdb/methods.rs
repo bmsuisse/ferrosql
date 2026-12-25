@@ -9,7 +9,8 @@ use super::*;
 use crate::optimizer::annotate_types::{annotate_types, inferred_type};
 use crate::optimizer::schema::MappingSchema;
 use super::{arrays, scalar, temporal};
-use super::build::int_of;
+use super::build::{int_of, node1, node2, num, op, op_n};
+use crate::errors::SqlglotError;
 use crate::generator::Expressions;
 
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
@@ -55,6 +56,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Extract => extract,
                 Kind::ArrayAgg => array_agg,
         Kind::Substring => substring,
+        Kind::Stuff => stuff,
         Kind::Collate => collate,
         Kind::Collation => |g, id| {
             g.unsupported("COLLATION function is not supported by DuckDB")?;
@@ -64,6 +66,43 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Length => length,
                         _ => return more(kind),
     })
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.stuff_sql
+fn stuff(g: &mut Generator, id: NodeId) -> Sql {
+    let keys = ["this", "start", "length", "expression"].map(|key| g.ast.child(id, key));
+    let [Some(mut base), Some(start), Some(length), Some(mut insertion)] = keys else {
+        return Err(SqlglotError::Value("STUFF requires start and length".to_owned()));
+    };
+    let is_binary = is_binary(&g.ast, base);
+    let ast = &mut g.ast;
+    let (previous, after) = if is_binary {
+        // DuckDB's SUBSTRING takes no BLOB: cut the HEX string (two characters a byte) instead.
+        base = node1(ast, Kind::Hex, base);
+        insertion = node1(ast, Kind::Hex, insertion);
+        let previous = op_n(ast, start, Kind::Sub, 1);
+        let previous = op_n(ast, previous, Kind::Mul, 2);
+        let after = op(ast, start, Kind::Add, length);
+        let after = op_n(ast, after, Kind::Sub, 1);
+        let after = op_n(ast, after, Kind::Mul, 2);
+        (previous, op_n(ast, after, Kind::Add, 1))
+    } else {
+        (op_n(ast, start, Kind::Sub, 1), op(ast, start, Kind::Add, length))
+    };
+    let [head, tail] = [(num(ast, 1), Some(previous)), (after, None)].map(|(from, length)| {
+        let this = ast.copy(base);
+        let node = ast.create(Kind::Substring, [("this", this.into()), ("start", from.into())]);
+        if let Some(length) = length {
+            ast.set(node, "length", length);
+        }
+        node
+    });
+    let left = node2(ast, Kind::DPipe, head, insertion);
+    let mut result = node2(ast, Kind::DPipe, left, tail);
+    if is_binary {
+        result = node1(ast, Kind::Unhex, result);
+    }
+    g.sql(result)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.datatype_sql
