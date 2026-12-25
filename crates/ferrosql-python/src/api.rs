@@ -379,7 +379,7 @@ fn transpile(
     let options = generator_options(py, opts.as_ref())?;
     let sqls: Result<_, _> = unlocked(py, &write, || {
         let written = statements.into_iter().map(|statement| match statement {
-            Some(root) => write.generate(&mut ast, root, options.clone()),
+            Some(root) => write.generate_in_place(&mut ast, root, options.clone()),
             None => Ok(String::new()),
         });
         written.collect()

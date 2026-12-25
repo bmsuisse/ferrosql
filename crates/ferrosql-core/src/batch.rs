@@ -216,7 +216,10 @@ impl Transpiler {
             Outcome::of(|| {
                 let (mut ast, statements) = self.read.parse(sql, self.parser)?;
                 let written = statements.into_iter().map(|statement| match statement {
-                    Some(root) => self.write.generate(&mut ast, root, self.generator.clone()),
+                    Some(root) => {
+                        self.write
+                            .generate_in_place(&mut ast, root, self.generator.clone())
+                    }
                     None => Ok(String::new()),
                 });
                 written.collect()
@@ -283,7 +286,7 @@ impl Optimizer {
             Outcome::of(|| {
                 let (mut ast, root) = self.tree(sql)?;
                 self.dialect
-                    .generate(&mut ast, root, GeneratorOptions::default())
+                    .generate_in_place(&mut ast, root, GeneratorOptions::default())
             })
         })
     }

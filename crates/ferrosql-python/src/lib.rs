@@ -10,6 +10,10 @@ mod tokens;
 
 use pyo3::prelude::*;
 
+// The tree is many small allocations, made on every core at once by the batches.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[pymodule]
 mod ferrosql {
     use super::*;

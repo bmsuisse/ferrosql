@@ -5,13 +5,15 @@
 
     uv run tools/bench.py ../sqlglot                 per-statement latency, throughput, memory
     uv run tools/bench.py ../sqlglot --instructions  CPU instructions per pass (needs valgrind)
-    uv run tools/bench.py ../sqlglot --threads       throughput of 1..8 threads
+    uv run tools/bench.py ../sqlglot --throughput    multi-core: threads, batches, awaitables,
+                                                     and the result cache cold and warm
 
 Each engine runs in a process and a venv of its own. Results go to stdout and, as JSON and
 markdown, to target/bench/. `$VALGRIND` names the valgrind to use.
 """
 
 import argparse
+import asyncio
 import gc
 import importlib
 import importlib.metadata
@@ -66,6 +68,10 @@ TABLES = {
 }
 
 
+def table_schema():
+    return {t: dict(c.split(":") for c in cols.split()) for t, cols in TABLES.items()}
+
+
 def cases(name, checkout):
     """`{task: (function of one statement, the statements)}`."""
     m = importlib.import_module(name)
@@ -76,7 +82,7 @@ def cases(name, checkout):
         for s in text.split(";")
         if "SELECT" in s.upper()
     ]
-    schema = {t: dict(c.split(":") for c in cols.split()) for t, cols in TABLES.items()}
+    schema = table_schema()
     dbx = [m.transpile(s, read="duckdb", write="databricks")[0] for s in duck]
 
     def parse(dialect):
@@ -131,23 +137,136 @@ def latency(run, statements, iterations):
     }
 
 
-def throughput(run, statements, threads, seconds=1.0):
-    """Statements per second of `threads` threads."""
-    done = [0] * threads
-    end = time.perf_counter() + seconds
+def rate(run, items, repeats=5):
+    """Items per second of the fastest of `repeats` calls of `run`, which handles `items`."""
+    best = float("inf")
+    for _ in range(repeats):
+        start = time.perf_counter()
+        run()
+        best = min(best, time.perf_counter() - start)
+    return items / best
 
-    def work(i):
-        while time.perf_counter() < end:
-            one_pass(run, statements)
-            done[i] += len(statements)
 
-    started = time.perf_counter()
+def threaded(run, items, threads):
+    """`run` of every item, shared out to `threads` threads."""
+
+    def work(start):
+        for item in items[start::threads]:
+            run(item)
+
     workers = [threading.Thread(target=work, args=(i,)) for i in range(threads)]
     for worker in workers:
         worker.start()
     for worker in workers:
         worker.join()
-    return sum(done) / (time.perf_counter() - started)
+
+
+def gathered(make, items):
+    async def run():
+        await asyncio.gather(*map(make, items))
+
+    asyncio.run(run())
+
+
+def throughput(name, found):
+    """Statements per second, by how the calls are made. Nothing here is cached."""
+    cores = os.cpu_count()
+    rows = {}
+    for task in ("parse duckdb", "duckdb->databricks", "databricks->duckdb", "optimize duckdb"):
+        run, statements = found[task]
+        items = statements * 20
+        ways = {"loop, one thread": lambda: one_pass(run, items)}
+        for n in (4, cores):
+            ways[f"{n} Python threads"] = lambda n=n: threaded(run, items, n)
+        if name == "ferrosql":
+            batch, awaitable = batched(task)
+            ways[f"batch, {cores} cores"] = lambda: batch(items)
+            ways["gather(asyncio.to_thread)"] = lambda: gathered(
+                lambda s: asyncio.to_thread(run, s), items
+            )
+            ways["gather(native awaitable)"] = lambda: gathered(awaitable, items)
+        for way, call in ways.items():
+            rows[f"{task}, {way}"] = {"statements/s": rate(call, len(items))}
+    return rows
+
+
+def batched(task):
+    """ferrosql's batch and native awaitable of a task of `cases`."""
+    import ferrosql
+    from ferrosql.optimizer import optimize
+
+    schema = table_schema()
+    if task.startswith("parse"):
+        return (
+            lambda items: ferrosql.parse_many(items, "duckdb"),
+            lambda s: ferrosql.aparse_one(s, read="duckdb"),
+        )
+    if task.startswith("optimize"):
+
+        async def awaitable(s):
+            return (await ferrosql.aoptimize(s, schema, "duckdb")).sql("duckdb")
+
+        def batch(items):
+            trees = ferrosql.optimize_many(items, schema, "duckdb")
+            return [tree.sql("duckdb") for tree in trees]
+
+        return batch, awaitable
+    read, write = task.split("->")
+    return (
+        lambda items: ferrosql.transpile_many(items, read, write),
+        lambda s: ferrosql.atranspile(s, read, write),
+    )
+
+
+def cache(found):
+    """Microseconds per statement: the plain function, a cache miss and a cache hit."""
+    import ferrosql
+
+    builders = {
+        "duckdb->databricks": lambda n: ferrosql.Transpiler("duckdb", "databricks", cache=n),
+        "databricks->duckdb": lambda n: ferrosql.Transpiler("databricks", "duckdb", cache=n),
+        "optimize duckdb": lambda n: ferrosql.Optimizer(table_schema(), "duckdb", cache=n),
+    }
+    rows = {}
+    for task, build_cache in builders.items():
+        run, statements = found[task]
+        method = "optimize" if task.startswith("optimize") else "transpile"
+        warm = getattr(build_cache(1000), method)
+        one_pass(warm, statements)
+
+        def cold():
+            one_pass(getattr(build_cache(1000), method), statements)
+
+        for way, call in {
+            "uncached": lambda: one_pass(run, statements),
+            "cache cold (miss)": cold,
+            "cache warm (hit)": lambda: one_pass(warm, statements),
+        }.items():
+            per_second = rate(call, len(statements), repeats=50)
+            rows[f"{task}, {way}"] = {"us/statement": 1e6 / per_second}
+    return rows
+
+
+def tiny():
+    """Microseconds per call of `transpile("SELECT 1")`, awaited one at a time."""
+    import ferrosql
+
+    async def await_each(make):
+        for _ in range(1000):
+            await make()
+
+    ways = {
+        "sync": lambda: [ferrosql.transpile("SELECT 1") for _ in range(1000)],
+        "native awaitable": lambda: asyncio.run(
+            await_each(lambda: ferrosql.atranspile("SELECT 1"))
+        ),
+        "asyncio.to_thread": lambda: asyncio.run(
+            await_each(lambda: asyncio.to_thread(ferrosql.transpile, "SELECT 1"))
+        ),
+    }
+    return {
+        f"SELECT 1, {way}": {"us/statement": 1e6 / rate(call, 1000)} for way, call in ways.items()
+    }
 
 
 def child(args):
@@ -158,15 +277,15 @@ def child(args):
         for _ in range(1 + args.passes):
             one_pass(*found[args.case])
         return
-    tasks = {}
-    for task, (run, statements) in found.items():
-        if args.threads:
-            tasks[task] = {
-                f"x{n} statements/s": max(throughput(run, statements, n) for _ in range(3))
-                for n in (1, 2, 4, 8)
-            }
-        else:
-            tasks[task] = latency(run, statements, args.iterations)
+    if args.throughput:
+        tasks = throughput(name, found)
+        if name == "ferrosql":
+            tasks |= cache(found) | tiny()
+    else:
+        tasks = {
+            task: latency(run, statements, args.iterations)
+            for task, (run, statements) in found.items()
+        }
     version = importlib.metadata.version(name)
     if args.child == "compiled":
         assert sys.modules["sqlglot.parser"].__file__.endswith(".so"), "sqlglot is not compiled"
@@ -239,17 +358,21 @@ def machine(checkout):
 
 
 def markdown(report):
-    rows = [
-        [task, engine, *found["tasks"][task].values()]
-        for task in TASKS
-        for engine, found in report["engines"].items()
-    ]
-    head = ["task", "engine", *next(iter(report["engines"].values()))["tasks"][TASKS[0]]]
+    engines = report["engines"]
+    # the rows of each kind of column make one table
+    tables = {}
+    for engine, found in engines.items():
+        for row, values in found["tasks"].items():
+            table = tables.setdefault(tuple(values), {})
+            table.setdefault(row, []).append((engine, values.values()))
     cell = lambda value: f"{value:.3g}" if value < 1000 else f"{value:.0f}"
     lines = [f"- {key}: {value}" for key, value in report["machine"].items()]
-    lines += ["", "| " + " | ".join(head) + " |", "|---|---|" + "--:|" * (len(head) - 2)]
-    lines += [f"| {t} | {e} | " + " | ".join(map(cell, v)) + " |" for t, e, *v in rows]
-    peaks = [f"{e} {f['peak MB']:.0f}" for e, f in report["engines"].items() if "peak MB" in f]
+    for head, rows in tables.items():
+        lines += ["", "| task | engine | " + " | ".join(head) + " |"]
+        lines += ["|---|---|" + "--:|" * len(head)]
+        for row, found in rows.items():
+            lines += [f"| {row} | {e} | " + " | ".join(map(cell, v)) + " |" for e, v in found]
+    peaks = [f"{e} {f['peak MB']:.0f}" for e, f in engines.items() if "peak MB" in f]
     if peaks:
         lines += ["", "Peak memory of the whole run (MB): " + ", ".join(peaks)]
     return "\n".join(lines) + "\n"
@@ -262,7 +385,7 @@ def main():
     parser.add_argument("--iterations", type=int, default=100, help="latency samples per statement")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--instructions", action="store_true")
-    mode.add_argument("--threads", action="store_true")
+    mode.add_argument("--throughput", action="store_true")
     parser.add_argument("--child", help=argparse.SUPPRESS)
     parser.add_argument("--case", help=argparse.SUPPRESS)
     parser.add_argument("--passes", type=int, help=argparse.SUPPRESS)
@@ -277,12 +400,12 @@ def main():
         if args.instructions:
             report["engines"][name] = instructions(command)
         else:
-            command += ["--iterations", str(args.iterations)] + ["--threads"] * args.threads
+            command += ["--iterations", str(args.iterations)] + ["--throughput"] * args.throughput
             run = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
             report["engines"][name] = json.loads(run.stdout)
     report["machine"]["load at end"] = round(os.getloadavg()[0], 1)
 
-    mode = "instructions" if args.instructions else "threads" if args.threads else "latency"
+    mode = "instructions" if args.instructions else "throughput" if args.throughput else "latency"
     out = ROOT / "target" / "bench"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{mode}.json").write_text(json.dumps(report, indent=2) + "\n")

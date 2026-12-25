@@ -12,10 +12,10 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
 
 import ferrosql
-from bench import TABLES, cases
+from bench import cases, table_schema
 from ferrosql.optimizer import optimize
 
-SCHEMA = {t: dict(c.split(":") for c in cols.split()) for t, cols in TABLES.items()}
+SCHEMA = table_schema()
 PAIRS = [("duckdb", "databricks"), ("databricks", "duckdb"), ("", "bigquery"), ("tsql", "snowflake")]
 BROKEN = ["SELECT (", "SELECT 'a", "", "SELECT APPROX_DISTINCT(a, 0.1) FROM t; SELECT 1", "FROM ("]
 
