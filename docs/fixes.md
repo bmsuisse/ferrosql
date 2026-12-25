@@ -8,3 +8,4 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 - [#9707](https://github.com/tobymao/sqlglot/issues/9707): `pushdown_predicates` leaves a subquery alone whose `ORDER BY` has a window or set returning function.
 - [#9706](https://github.com/tobymao/sqlglot/issues/9706): `merge_subqueries` keeps the inner `ORDER BY`: no merge under an outer window without `ORDER BY`, and an ordered window is not an aggregate.
 - [#9704](https://github.com/tobymao/sqlglot/issues/9704): the optimizer keeps the joins of a `FROM` first query (`qualify_tables` moves them to the `SELECT`).
+- [#9695](https://github.com/tobymao/sqlglot/issues/9695): `qualify` accepts ClickHouse `SETTINGS`: it turns the setting names from `Column` into `Var`.

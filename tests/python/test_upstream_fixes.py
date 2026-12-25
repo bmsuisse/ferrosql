@@ -50,3 +50,13 @@ def test_9704_from_first_join_is_kept():
     for column in ("o.id", "c.name"):
         out = optimized(f"FROM o JOIN c ON o.c = c.id SELECT {column}", schema)
         assert out == optimized(f"SELECT {column} FROM o JOIN c ON o.c = c.id", schema)
+
+
+def test_9695_clickhouse_settings_are_not_columns():
+    for sql, expected in (
+        ("select x from t", 'SELECT "t"."x" AS "x" FROM "t" AS "t"'),
+        ("create view v as select x from t", 'CREATE VIEW "v" AS SELECT "t"."x" AS "x" FROM "t" AS "t"'),
+    ):
+        query = ferrosql.parse_one(f"{sql} settings max_threads = 1", read="clickhouse")
+        out = qualify(query, dialect="clickhouse", schema={"t": {"x": "Int64"}}).sql("clickhouse")
+        assert out == f"{expected} SETTINGS max_threads = 1"
