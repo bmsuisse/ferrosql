@@ -1,4 +1,3 @@
-
 use super::isolate_table_selects::isolate_table_selects;
 use super::normalize_identifiers::normalize_identifiers;
 use super::qualify_columns::{self, qualify_columns, quote_identifiers, validate_qualify_columns};

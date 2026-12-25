@@ -1,4 +1,3 @@
-
 use super::simplify::{Simplifier, flatten};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;

@@ -1,4 +1,3 @@
-
 use super::{Expressions, Generator, Sql, SqlFn};
 use crate::ast::{DType, Kind, NodeId};
 use crate::expressions::Convert;

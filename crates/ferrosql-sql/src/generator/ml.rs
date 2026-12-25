@@ -1,4 +1,3 @@
-
 use super::{Generator, Sql, SqlFn};
 use crate::ast::{Kind, NodeId, Value};
 

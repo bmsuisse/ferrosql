@@ -1,4 +1,3 @@
-
 pub(crate) fn is_missing(ast: &Ast, id: NodeId) -> bool {
     ast.is(id, Kind::Var) && ast.get(id, "this").is_none()
 }

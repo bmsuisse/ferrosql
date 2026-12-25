@@ -1,4 +1,3 @@
-
 use std::collections::{HashMap, HashSet};
 
 use super::normalize_identifiers::normalize_identifier;

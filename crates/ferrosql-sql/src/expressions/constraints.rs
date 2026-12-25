@@ -1,4 +1,3 @@
-
 use crate::ast::{Ast, NodeId};
 
 impl Ast {

@@ -1,4 +1,3 @@
-
 use crate::optimizer::helpers::is_implicit_group_by_all;
 use std::cell::RefCell;
 

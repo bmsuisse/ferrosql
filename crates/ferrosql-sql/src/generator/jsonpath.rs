@@ -1,4 +1,3 @@
-
 use super::{Generator, Sql};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Entry, GeneratorClass};

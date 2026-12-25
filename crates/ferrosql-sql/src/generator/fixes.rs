@@ -1,4 +1,3 @@
-
 use crate::ast::{GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId};
 
 use super::{Generator, Sql};

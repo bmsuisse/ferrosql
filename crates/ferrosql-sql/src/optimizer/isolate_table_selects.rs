@@ -1,4 +1,3 @@
-
 use super::qualify_columns::is_table_pseudocolumn;
 use super::schema::MappingSchema;
 use super::scope::{Source, expr_error, traverse_scope};
