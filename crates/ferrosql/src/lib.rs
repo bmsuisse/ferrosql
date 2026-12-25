@@ -9,8 +9,8 @@
 //! ```
 
 pub use ferrosql_core::{
-    check, diff, errors, expressions, facts, join_lineage, jsonpath, lineage, output_schema,
-    partial_lineage, planner, redact, split, sql, template, transforms, transpile,
+    blocks, check, diff, errors, expressions, facts, join_lineage, jsonpath, lineage,
+    output_schema, partial_lineage, planner, redact, split, sql, template, transforms, transpile,
 };
 
 #[cfg(feature = "tokio")]
