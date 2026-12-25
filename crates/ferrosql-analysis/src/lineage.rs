@@ -969,7 +969,13 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     let source = if builder.trim_selects && builder.ast.is(query, Kind::Select) {
         // The label shows the select with only the column which is followed
         // Not a copy: sqlglot marks and qualifies `select` through this tree too
+        // The projections are replaced below, so they stay out of the copy: copying them at
+        // every step is quadratic in the width of the select
+        let projections = take_expressions(builder.ast, query);
         let source = builder.ast.copy(query);
+        if let Some(Value::List(list)) = builder.ast[query].args.get_mut("expressions") {
+            *list = projections;
+        }
         builder
             .ast
             .query_select(source, &[select], false, false)
@@ -1003,6 +1009,14 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     builder.cache.insert(key, node);
     builder.finished.push(node);
     Ok(node)
+}
+
+/// Empties the `expressions` list of `query`, keeping its position among the args.
+fn take_expressions(ast: &mut Ast, query: NodeId) -> Vec<Value> {
+    match ast[query].args.get_mut("expressions") {
+        Some(Value::List(list)) => std::mem::take(list),
+        _ => Vec::new(),
+    }
 }
 
 /// The `label`, `title` and `group` of a node in [`graph_html`]. As sqlglot does, it marks
