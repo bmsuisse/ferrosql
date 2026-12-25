@@ -133,9 +133,7 @@ def sqlglot_tests(checkout, python, env):
 
 def own_tests(checkout, python, env):
     env = env | {"SQLGLOT_CHECKOUT": str(checkout), "SQLGLOT_DIR": str(checkout), "PYTHONDONTWRITEBYTECODE": "1"}
-    tests = [*ROOT.glob("tests/python/test_coverage_*.py"), *ROOT.glob("crates/ferrosql-python/tests/test_*.py")]
-    for path in sorted(tests):
-        subprocess.run([python, path], cwd=ROOT, env=env, check=True)
+    subprocess.run([python, "-m", "pytest", "-q", "tests/python"], cwd=ROOT, env=env, check=True)
 
 
 def report_coverage(env):
