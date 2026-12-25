@@ -262,7 +262,10 @@ fn source_table(ast: &mut Ast, schema: &MappingSchema, name: &str) -> Res<NodeId
     };
     let words = split_num_words(name, ".", 3, true).unwrap_or_default();
     match words[..] {
-        [catalog, db, table] if matches!(error, SqlglotError::Parse(_)) => {
+        [catalog, db, table]
+            if matches!(error, SqlglotError::Parse(_))
+                && table.is_some_and(|table| !table.is_empty()) =>
+        {
             let [table, db, catalog] = [table, db, catalog].map(|word| word.map(Name::Str));
             ast.table_(table, db, catalog, None, None)
                 .map_err(expr_error)

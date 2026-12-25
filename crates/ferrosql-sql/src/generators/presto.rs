@@ -282,7 +282,11 @@ fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/presto.py::_explode_to_unnest_sql
 fn explode_to_unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let explode = required(g, id, "this")?;
+    let left_join = g.flags.supports_left_join_unnest == Some(true);
+    // Missing under `error_level` IGNORE: then it is a plain lateral
+    let Some(explode) = g.ast.child(id, "this") else {
+        return helpers::explode_to_unnest_sql(g, id, left_join);
+    };
     if g.ast.is(explode, Kind::Explode) {
         let exploded = g.ast.child(explode, "this");
         let exploded_type = exploded.and_then(|this| g.ast.type_of(this));
@@ -309,7 +313,6 @@ fn explode_to_unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         let replacement = node(&mut g.ast, Kind::Explode, this);
         g.ast.replace(explode, replacement);
     }
-    let left_join = g.flags.supports_left_join_unnest == Some(true);
     helpers::explode_to_unnest_sql(g, id, left_join)
 }
 
@@ -796,14 +799,21 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
             values.push(g.sql(e)?);
             continue;
         }
-        let item = required(g, e, "expression")?;
-        let data_type = match g.ast.type_of(e).or_else(|| g.ast.type_of(item)) {
-            Some(data_type) => data_type,
-            None => {
+        // The value is missing under `error_level` IGNORE, and its type then unknown
+        let item = g.ast.child(e, "expression");
+        let found = g.ast.type_of(e).or_else(|| g.ast.type_of(item?));
+        let data_type = match (found, item) {
+            (Some(data_type), _) => data_type,
+            (None, Some(item)) => {
                 let dtype = inferred_type(&mut g.ast, item, &g.dialect)?;
                 // the annotated node keeps nested fields, which the bare `DType` loses
                 let annotated = g.ast.type_of(item);
                 annotated.unwrap_or_else(|| g.ast.data_type(dtype))
+            }
+            (None, None) => {
+                unknown_type = true;
+                values.push(String::new());
+                continue;
             }
         };
         if g.ast.is_type(data_type, &[DType::UNKNOWN]) {

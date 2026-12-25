@@ -721,13 +721,13 @@ fn stgeogfromgeojson_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/bigquery.py::BigQueryGenerator.cast_sql
 fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
-    let this = required(g, id, "this")?;
-    let to = required(g, id, "to")?;
+    // Both arguments may be missing under `error_level` IGNORE; `to` is read only where Python does
+    let this = g.ast.child(id, "this");
 
     // The wall clock of <ts> AT TIME ZONE <zone> is DATETIME(<ts>, <zone>)
-    if g.ast.is(this, Kind::AtTimeZone)
+    if let Some(this) = this.filter(|&n| g.ast.is(n, Kind::AtTimeZone))
         && g.ast
-            .this(to)
+            .this(required(g, id, "to")?)
             .as_dtype()
             .is_some_and(|dtype| ZONELESS_TYPES.contains(&dtype))
         && !g.ast.get(id, "format").truthy()
@@ -738,10 +738,10 @@ fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     }
 
     // Typed array literals such as ARRAY<INT64>[1, 2, 3], but not ARRAY(SELECT ...)
-    if g.ast.is(this, Kind::Array) {
+    if let Some(this) = this.filter(|&n| g.ast.is(n, Kind::Array)) {
         let first = g.nodes(this, "expressions").first().copied();
         if !first.is_some_and(|item| g.ast.find(item, &[Kind::Query], true).is_some()) {
-            let to = g.sql(to)?;
+            let to = g.sql_key(id, "to")?;
             return Ok(format!("{to}{}", g.sql(this)?));
         }
     }
