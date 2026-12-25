@@ -505,8 +505,18 @@ fn one_statement_of_a_script() {
     ] {
         assert!(error(sql).ends_with("sql must be a query"), "{sql}");
     }
-    // a trailing semicolon is not a second statement
-    check("SELECT a FROM s.t;", &["a: s.t.a"]);
+    for sql in [
+        "SELECT a FROM s.t;",
+        "SELECT a FROM s.t;;",
+        ";SELECT a FROM s.t",
+        "SELECT a FROM s.t; -- done",
+        "SELECT a FROM s.t; /* done */ ;",
+    ] {
+        check(sql, &["a: s.t.a"]);
+    }
+    for sql in ["", ";", "-- nothing"] {
+        error(sql);
+    }
     let sql = "USE s; SELECT a FROM s.t; SELECT b FROM s.u";
     let (ast, statements) = dialect.parse(sql, ParserOptions::default()).unwrap();
     let last = statements[2].unwrap();

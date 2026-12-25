@@ -36,9 +36,8 @@ subqueries, `struct.*`, column positions after a `*` of unknown width
 - A name a CTE or subquery lists twice is one column if both pass on the same column unchanged
   (`SELECT v.x, v.x`), as in Spark; else it is `Ambiguous`.
 - `CREATE ... AS` and `INSERT` give the lineage of their query.
-- A script of several statements is an error. Parse it with `Dialect::parse` and give the
+- Empty statements are ignored. A script of several others is an error. Parse it with `Dialect::parse` and give the
   statement you want to `partial_lineage_of`; a `USE` or a view of an earlier one is not applied.
-  One trailing `;` is fine; `;;` or a comment after the last `;` makes a further statement.
 - The call fails only if the SQL does not parse, holds no query, or is over a limit: 1 MiB of
   text, a tree 3000 deep or 200000 nodes, 1000 CTEs, joins and lateral views, 2000000 columns and
   steps. The parser limits nesting by itself.

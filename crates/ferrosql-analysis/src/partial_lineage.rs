@@ -11,7 +11,7 @@ use std::rc::Rc;
 use ferrosql_sql::ast::nodes;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::Dialect;
+use crate::dialects::{Dialect, single_statement};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::lineage::{Lineage, Node};
@@ -163,9 +163,9 @@ pub struct PartialLineage {
 ///
 /// # Scripts
 ///
-/// A script of several statements is an error, "sql must be a query", even if only one of them is
-/// a query. One trailing `;` is fine; `;;` or a comment after the last `;` counts as a further
-/// statement. To analyze one, parse the script and give it to [`partial_lineage_of`]:
+/// Empty statements (`;;`, or only comments between or after `;`) are ignored. A script of several
+/// others is an error, "sql must be a query", even if only one of them is a query. To analyze one,
+/// parse the script and give it to [`partial_lineage_of`]:
 ///
 /// ```
 /// use ferrosql_core::dialects::Dialect;
@@ -177,7 +177,7 @@ pub struct PartialLineage {
 /// assert!(partial_lineage(script, &dialect, |_, _, _| None).is_err());
 ///
 /// let (ast, statements) = dialect.parse(script, ParserOptions::default())?;
-/// // `None` is an empty statement; clone the tree if you analyze more than one
+/// // `flatten` skips the `None` of an empty statement; clone the tree if you analyze more than one
 /// let last = statements.into_iter().flatten().last().ok_or("no statement")?;
 /// let found = partial_lineage_of(ast, last, &dialect, |_, _, _| None)?;
 /// assert_eq!(found.columns[0].sources[0].to_string(), "u.b");
@@ -193,7 +193,14 @@ pub fn partial_lineage(
     if sql.len() > MAX_BYTES {
         return Err(too_large("SQL text"));
     }
-    let (ast, statement) = dialect.parse_one(sql, ParserOptions::default())?;
+    let (ast, statements) = dialect.parse(sql, ParserOptions::default())?;
+    // `;;` and a comment after the last `;` parse as statements of their own
+    let mut written = statements.iter().flatten().copied();
+    let mut written = std::iter::from_fn(|| written.find(|&s| !ast.is(s, Kind::Semicolon)));
+    let (ast, statement) = match (written.next(), written.next()) {
+        (Some(only), None) => (ast, only),
+        _ => single_statement(sql, (ast, statements))?,
+    };
     partial_lineage_of(ast, statement, dialect, schema)
 }
 
