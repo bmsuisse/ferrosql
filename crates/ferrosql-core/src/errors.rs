@@ -114,6 +114,8 @@ impl Error for TokenError {}
 // py: sqlglot/errors.py::SqlglotError
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SqlglotError {
+    /// The base class itself, which lineage raises.
+    Sqlglot(String),
     // py: sqlglot/errors.py::UnsupportedError
     Unsupported(String),
     // py: sqlglot/errors.py::ParseError
@@ -137,7 +139,8 @@ pub enum SqlglotError {
 impl fmt::Display for SqlglotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SqlglotError::Unsupported(message)
+            SqlglotError::Sqlglot(message)
+            | SqlglotError::Unsupported(message)
             | SqlglotError::Optimize(message)
             | SqlglotError::Schema(message)
             | SqlglotError::Execute(message)

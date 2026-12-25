@@ -103,6 +103,7 @@ pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
                 Err(failure) => failure,
             }
         }
+        Error::Sqlglot(_) => SqlglotError::new_err(message),
         Error::Token(_) => TokenError::new_err(message),
         Error::Unsupported(_) => UnsupportedError::new_err(message),
         Error::Value(_) => PyValueError::new_err(message),
