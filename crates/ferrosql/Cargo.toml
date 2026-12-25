@@ -53,6 +53,10 @@ name = "differences"
 test = true
 
 [[example]]
+name = "redact"
+test = true
+
+[[example]]
 name = "template"
 test = true
 

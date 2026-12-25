@@ -203,8 +203,7 @@ pub(super) fn parse_alter_table_modify(p: &mut Parser) -> Res {
             _ => None,
         };
         if let (Some(start), Some(end)) = (meta("start"), meta("end")) {
-            let length = (end + 1).saturating_sub(start);
-            let literal: String = p.sql.chars().skip(start).take(length).collect();
+            let literal = p.sql_between(start, end + 1).to_owned();
             if p.ast.is(action, Kind::SchemaCommentProperty) {
                 let mut inner = literal.chars();
                 inner.next();
