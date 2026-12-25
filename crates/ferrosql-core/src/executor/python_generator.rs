@@ -1,6 +1,6 @@
 //! Port of `sqlglot/generators/python.py`: expressions as the Python code sqlglot would compile.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -23,15 +23,9 @@ use crate::parser::Parser;
 /// ```
 // py: executor/python.py::Python
 pub fn python_code(ast: &mut Ast, expression: NodeId) -> Sql {
-    let mut dialect = Dialect::get_or_raise("").map_err(error)?;
-    dialect.user = Some(Rc::new(PythonGenerator));
-    dialect
-        .generate(ast, expression, Default::default())
-        .map_err(error)
-}
-
-fn error(error: impl std::fmt::Display) -> SqlglotError {
-    SqlglotError::Value(error.to_string())
+    let mut dialect = Dialect::get_or_raise("")?;
+    dialect.user = Some(Arc::new(PythonGenerator));
+    dialect.generate(ast, expression, Default::default())
 }
 
 #[derive(Debug)]
@@ -43,7 +37,7 @@ impl Overrides for PythonGenerator {
     }
 
     fn function(&self, _: &mut Parser, name: &str, _: &[NodeId]) -> Result<NodeId, SqlglotError> {
-        Err(error(format!("no function {name}")))
+        Err(SqlglotError::Value(format!("no function {name}")))
     }
 
     fn transform(&self, g: &mut Generator, id: NodeId) -> Option<Sql> {
@@ -149,11 +143,9 @@ fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotErr
         Kind::Cast => {
             let this = child_sql(g, id, "this")?;
             // `str(to)`, which writes the type in the base dialect
-            let base = Dialect::get_or_raise("").map_err(error)?;
+            let base = Dialect::get_or_raise("")?;
             let to = match g.ast.child(id, "to") {
-                Some(to) => base
-                    .generate(&mut g.ast, to, Default::default())
-                    .map_err(error)?,
+                Some(to) => base.generate(&mut g.ast, to, Default::default())?,
                 None => String::new(),
             };
             format!("CAST({this}, exp.DType.{to})")
@@ -248,6 +240,15 @@ fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotErr
             Value::Int(index) => format!("'{index}'"),
             this => format!("'{}'", g.sql_value(&this)?),
         },
+        // parts the Python generator has no transform for
+        Kind::JSONPathFilter
+        | Kind::JSONPathRecursive
+        | Kind::JSONPathScript
+        | Kind::JSONPathSelector
+        | Kind::JSONPathUnion => {
+            let message = format!("Unsupported expression type {}", kind.info().name);
+            return Err(SqlglotError::Value(message));
+        }
         Kind::Lambda => {
             let copy = g.ast.copy(id);
             let params = g.ast.get(copy, "expressions").items().to_vec();
@@ -279,9 +280,8 @@ fn transform(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotErr
         Kind::Star => "1".to_owned(),
         // `STRING_ESCAPES = ["\\"]`, which writes strings as Hive does
         Kind::Literal if g.ast.is_string(id) => {
-            let hive = Dialect::get_or_raise("hive").map_err(error)?;
-            hive.generate(&mut g.ast, id, Default::default())
-                .map_err(error)?
+            let hive = Dialect::get_or_raise("hive")?;
+            hive.generate(&mut g.ast, id, Default::default())?
         }
         Kind::Between => rename(g, id)?,
         // Not one of `ALL_FUNCTIONS`: written under its own name

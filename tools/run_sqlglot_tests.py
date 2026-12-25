@@ -5,8 +5,9 @@
 Each test module runs in its own process, so a crash loses one module, not the run.
 A module's total is what unittest finds in it with the real sqlglot, so a module that cannot
 even be imported against ferrosql counts against us. The sum is checked against one plain
-unittest discovery. `--strict` fails if any test outside ACCEPTED does not pass. `--coverage` also reports the Rust lines these tests run; with `--own-tests` it
-counts the lines run by ferrosql's own Python comparisons with sqlglot too.
+unittest discovery. `--strict` fails if any test outside ACCEPTED does not pass, or a module crashes
+or times out. `--coverage` also reports the Rust lines these tests run; with `--own-tests` it counts the
+lines run by ferrosql's own Python comparisons with sqlglot too.
 """
 
 import argparse
@@ -21,15 +22,21 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMPAT = ROOT / "crates/ferrosql-python/compat"
-# Modules that cannot pass, with the number of tests in each: one tests sqlglot's mypyc build,
-# the other reads the sources of sqlglot.typing.
-ACCEPTED = {"tests.test_sqlglotc": 3, "tests.test_typing": 1}
+# Tests that cannot pass: some test sqlglot's mypyc build, one reads the sources of sqlglot.typing.
+ACCEPTED = {
+    "setUpClass (tests.test_sqlglotc.TestSQLGlotC)",
+    "tests.test_sqlglotc.TestSQLGlotC.test_build_removes_obsolete_extensions",
+    "tests.test_sqlglotc.TestSQLGlotC.test_editable_install_removes_obsolete_extensions",
+    "tests.test_sqlglotc.TestSQLGlotC.test_dry_run_preserves_obsolete_extensions",
+    "tests.test_typing.TestTyping.test_no_redundant_expression_metadata",
+}
+TIMEOUT = 900
 
 
 class Result(unittest.TestResult):
     def __init__(self):
         super().__init__()
-        self.passed, self.bad = 0, set()
+        self.passed, self.bad = set(), set()
 
     def addSubTest(self, test, subtest, err):
         if err:
@@ -37,7 +44,17 @@ class Result(unittest.TestResult):
 
     def addSuccess(self, test):
         if test.id() not in self.bad:
-            self.passed += 1
+            self.passed.add(test.id())
+
+
+def ids(suite):
+    for test in suite:
+        yield from ids(test) if isinstance(test, unittest.TestSuite) else [test.id()]
+
+
+def plain(test_id):
+    """The stand-in keeps sqlglot.X's doctests in sqlglot._doctests.X.__test__."""
+    return test_id.replace("sqlglot._doctests.", "sqlglot.").replace(".__test__.", ".")
 
 
 def child(mode, root, library, target):
@@ -52,11 +69,13 @@ def child(mode, root, library, target):
         if mode == "count":
             if loader.errors:
                 sys.exit("\n".join(loader.errors))
-            value = suite.countTestCases()
+            value = list(ids(suite))
         else:
             result = Result()
             suite.run(result)
-            value = result.passed
+            # errors also holds what belongs to no test, such as a failed tearDownClass
+            bad = [t.id() for t, _ in result.errors + result.failures]
+            value = [list(map(plain, result.passed)), list(map(plain, bad))]
     print("\n@@" + json.dumps(value))
 
 
@@ -68,20 +87,24 @@ def ask(python, env, mode, root, library, target=""):
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=900,
+            timeout=TIMEOUT,
             cwd=root,
             env=env,
         )
     except subprocess.TimeoutExpired:
+        print(f"{target}: no result after {TIMEOUT}s", file=sys.stderr)
         return None
     lines = [line for line in run.stdout.splitlines() if line.startswith("@@")]
     if not lines and mode != "run":
         sys.exit(f"cannot {mode} {target} with the real sqlglot:\n{run.stderr[-3000:]}")
-    return json.loads(lines[-1][2:]) if lines else None
+    if not lines or (mode == "run" and run.returncode):
+        print(f"{target}: exit status {run.returncode}\n{run.stderr[-3000:]}", file=sys.stderr)
+        return None
+    return json.loads(lines[-1][2:])
 
 
 def sqlglot_tests(checkout, python, env):
-    """The modules with more tests not passing than ACCEPTED allows."""
+    """What --strict rejects: tests not passing outside ACCEPTED, and modules that crashed."""
     with tempfile.TemporaryDirectory() as root:
         # Only tests/ is copied, so that `import sqlglot` cannot find the real one by accident.
         shutil.copytree(checkout / "tests", pathlib.Path(root) / "tests")
@@ -89,14 +112,18 @@ def sqlglot_tests(checkout, python, env):
         print(" passed/total  module")
         for path in sorted(pathlib.Path(root, "tests").rglob("test_*.py")):
             module = ".".join(path.relative_to(root).with_suffix("").parts)
-            count = ask(python, env, "count", root, checkout, module)
+            expected = ask(python, env, "count", root, checkout, module)
             # PYTHONPATH for the bare `python` some tests spawn; -I keeps it from the child itself.
             found = ask(python, env | {"PYTHONPATH": str(COMPAT)}, "run", root, COMPAT, module)
+            succeeded, errored = map(set, found or ([], []))
+            missed = set(expected) - succeeded
+            count = len(expected)
             total += count
-            passed += found or 0
-            if count - (found or 0) > ACCEPTED.get(module, 0):
-                over.append(module)
-            print(f"{found or 0:>7}/{count:<5}  {module}{'  (crashed)' if found is None else ''}", flush=True)
+            passed += count - len(missed)
+            if found is None:
+                over.append(f"{module} (crashed or timed out)")
+            over += sorted((missed | errored) - ACCEPTED) if found else []
+            print(f"{count - len(missed):>7}/{count:<5}  {module}{'  (crashed)' if found is None else ''}", flush=True)
         plain = ask(python, env, "discover", root, checkout)
     if plain != total:
         sys.exit(f"modules add up to {total} tests, plain unittest discovery finds {plain}")
@@ -161,7 +188,7 @@ def main():
         # Cargo does not see llvm-cov's compiler wrapper, so a later plain build would reuse these.
         subprocess.run(["cargo", "llvm-cov", "clean", "--workspace"], cwd=ROOT, env=env, check=True)
     if args.strict and over:
-        sys.exit(f"unaccepted failures in: {', '.join(over)}")
+        sys.exit("unaccepted failures:\n  " + "\n  ".join(over))
 
 
 if __name__ == "__main__":

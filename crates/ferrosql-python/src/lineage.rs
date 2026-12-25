@@ -100,7 +100,7 @@ fn _lineage<'py>(
     };
     let dialect = resolve(dialect)?;
     let schema = schema.borrow();
-    let mut schema = schema.0.borrow_mut();
+    let mut schema = schema.lock(py);
     let found = target.with(&[], |tree, id, _| {
         let graph: Graph = lineage_in(column, tree.ast, id, &mut schema, &dialect, options)?;
         let handles: Vec<_> = graph
@@ -110,6 +110,7 @@ fn _lineage<'py>(
             .collect();
         Ok::<_, SqlglotError>((graph, handles))
     });
+    drop(schema);
     emit_logs(py)?;
     let (graph, handles) = found.map_err(|error| to_py(py, &error))?;
     let rows = graph
