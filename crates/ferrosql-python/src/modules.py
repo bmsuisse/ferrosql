@@ -15,10 +15,10 @@ def _module(name, *functions, **members):
     module = sys.modules.get(full)
     if module is None:
         module = sys.modules[full] = types.ModuleType(full)
-        parent, _, child = full.rpartition(".")
-        if parent != "ferrosql":
-            _module(parent.removeprefix("ferrosql."))
-        setattr(sys.modules.get(parent, ferrosql), child, module)
+    parent, _, child = full.rpartition(".")
+    if parent != "ferrosql" and parent not in sys.modules:
+        _module(parent.removeprefix("ferrosql."))
+    setattr(sys.modules.get(parent, ferrosql), child, module)
     vars(module).update({f.__name__: f for f in functions}, **members)
     return module
 
@@ -26,13 +26,95 @@ def _module(name, *functions, **members):
 ferrosql = _parent
 
 
+def _export(**members):
+    """Puts names on the package: its `from .ferrosql import *` takes only `__all__`."""
+    ferrosql.__all__ += [name for name in members if name not in ferrosql.__all__]
+    vars(ferrosql).update(members)
+
+
+# The builders `sqlglot` re-exports from `sqlglot.expressions`
+_BUILDERS = (
+    "alias_ and_ case cast column condition delete except_ find_tables from_ func insert intersect "
+    "maybe_parse merge not_ or_ select subquery table_ to_column to_identifier to_table union"
+)
+_EXPRESSION_MODULES = (
+    "aggregate array builders constraints core datatypes ddl dml functions json math properties query "
+    "string temporal"
+)
+# What sqlglot's modules import from each other, so is reachable through them too
+_REEXPORTS = {
+    "expressions": "ErrorLevel ParseError Token TokenError",
+    "generator": "ErrorLevel Generator TokenType UnsupportedError apply_index_offset csv exp format_time "
+    "maybe_parse name_sequence seq_get",
+    "parser": "ErrorLevel ParseError Parser Token TokenError TokenType Tokenizer TrieResult exp format_time "
+    "highlight_sql in_trie new_trie seq_get walk_in_scope",
+    "jsonpath": "ParseError Token TokenType Tokenizer exp",
+    "optimizer.scope": "OptimizeError exp find_new_name seq_get",
+    "schema": "Dialect SchemaError TrieResult dict_depth exp in_trie new_trie",
+    "tokens": "new_trie",
+    "time": "TrieResult in_trie new_trie",
+    "dialects.dialect": "Generator ParseError Parser Token TokenError TokenType Tokenizer exp find_all_in_scope "
+    "find_new_name flatten format_time is_int new_trie seq_get subsecond_precision",
+    "parsers.base": "TokenType exp parser",
+}
+
+
+def tokenize(sql, read=None, dialect=None):
+    """Tokenizes the given SQL string."""
+    return ferrosql.Dialect.get_or_raise(read or dialect).tokenize(sql)
+
+
 # Import paths of sqlglot. Called once the whole package exists.
 def _aliases():
-    ferrosql.exp = sys.modules["ferrosql.exp"] = exp
     errors = "ErrorLevel SqlglotError ParseError TokenError UnsupportedError OptimizeError SchemaError ExecuteError highlight_sql"
     _module("errors", **{name: getattr(ferrosql, name) for name in errors.split()})
     _module("tokens", **{name: getattr(ferrosql, name) for name in ("Token", "Tokenizer", "TokenType")})
-    _module("dialects.postgres", Postgres=ferrosql.dialects.Postgres)
+    _module("time", ferrosql.format_time, ferrosql.subsecond_precision)
+    dialects = ferrosql.dialects
+    for name, class_name in ferrosql._dialects():
+        if name:
+            _module(f"dialects.{name}", **{class_name: getattr(dialects, class_name)})
+    _module(
+        "dialects.dialect",
+        Dialect=dialects.Dialect,
+        Dialects=dialects.Dialects,
+        NormalizationStrategy=dialects.NormalizationStrategy,
+    )
+    # `dialects.py` made these, without their parent attributes
+    for name in sorted(n for n in sys.modules if n.startswith("ferrosql.parsers")):
+        _module(name.removeprefix("ferrosql."))
+
+    # All of sqlglot's `expressions.<name>` are the one flat module here
+    sys.modules["ferrosql.exp"] = exp
+    for name in _EXPRESSION_MODULES.split():
+        sys.modules[f"ferrosql.expressions.{name}"] = exp
+        # `array` is already the builder of that name, as in sqlglot
+        vars(exp).setdefault(name, exp)
+
+    schema = sys.modules["ferrosql.schema"]
+    builders = {name.removesuffix("_") if name in ("alias_", "table_") else name: getattr(exp, name)
+                for name in _BUILDERS.split()}
+    _export(
+        exp=exp,
+        Expr=exp.Expr,
+        Parser=dialects.Dialect.Parser,
+        Generator=dialects.Dialect.Generator,
+        Schema=schema.Schema,
+        MappingSchema=schema.MappingSchema,
+        tokenize=tokenize,
+        logger=logging.getLogger("sqlglot"),
+        **builders,
+    )
+
+    shared = {
+        **vars(exp),
+        **vars(sys.modules["ferrosql.trie"]),
+        **vars(sys.modules["ferrosql.optimizer.scope"]),
+        **vars(ferrosql),
+        "exp": exp,
+    }
+    for target, names in _REEXPORTS.items():
+        _module(target, **{name: shared[name] for name in names.split()})
 
 
 # serde
@@ -114,7 +196,14 @@ def diff(source, target, matchings=None, delta_only=False, f=None, t=None, diale
     return [_EDITS[name](a) if b is None else _EDITS[name](a, b) for name, a, b in rows]
 
 
-_module("diff", diff, **_EDITS)
+class _CallableModule(types.ModuleType):
+    """`sqlglot.diff` is the function; here it stays the module too, so `ferrosql.diff.Insert` works."""
+
+    def __call__(self, *args, **kwargs):
+        return diff(*args, **kwargs)
+
+
+_module("diff", diff, **_EDITS).__class__ = _CallableModule
 
 
 # helper
