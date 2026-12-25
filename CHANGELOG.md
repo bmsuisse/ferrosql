@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1
+
+- Fixed: a few KB of SQL could make `partial_lineage`, `query_facts`, `check`, `output_schema` and
+  `join_lineage` take gigabytes of memory, which could end the process, or minutes. Such a query is
+  now an error, or marked as incomplete or unchecked. Wide select lists, chained lateral aliases and
+  wide CTEs are no longer quadratic.
+- Lower limits for these functions: SQL of more than 500,000 tokens is refused. Memory counts
+  towards the limit on work, so an ambiguous column over very many joins reaches it earlier.
+  `output_schema` leaves the types out for a query of about 25,000 columns or more.
+- Fixed: the column list of a CTE reference, `FROM c AS r(b, a)`, was ignored, which gave wrong
+  sources or an unknown column. `lineage` still ignores it, as sqlglot does.
+
 ## 0.1.0
 
 First release: a port of sqlglot v30.41.0 to Rust.
