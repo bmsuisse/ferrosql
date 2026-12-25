@@ -530,7 +530,9 @@ fn parse_semantic_view(p: &mut Parser) -> Res {
 // py: parsers/snowflake.py::SnowflakeParser._parse_substring
 fn parse_substring(p: &mut Parser) -> Res {
     let result = p.parse_substring_base()?;
-    result.inspect(|&node| p.ast.set(node, "zero_start", true));
+    if let Some(node) = result {
+        p.ast.set(node, "zero_start", true);
+    }
     Ok(result)
 }
 
@@ -1343,7 +1345,9 @@ fn parse_create(p: &mut Parser) -> Res {
 // py: parsers/snowflake.py::SnowflakeParser._parse_listagg
 fn parse_listagg(p: &mut Parser) -> Res {
     let expression = p.parse_string_agg()?;
-    expression.inspect(|&node| p.ast.set(node, "empty_string_on_empty", true));
+    if let Some(node) = expression {
+        p.ast.set(node, "empty_string_on_empty", true);
+    }
     Ok(expression)
 }
 
@@ -1574,7 +1578,9 @@ fn parse_set(p: &mut Parser, unset: bool, tag: bool) -> Res {
 // py: parsers/snowflake.py::SnowflakeParser._parse_position
 fn parse_position(p: &mut Parser, haystack_first: bool) -> Res {
     let result = p.parse_position_base(haystack_first)?;
-    result.inspect(|&node| p.ast.set(node, "clamp_position", true));
+    if let Some(node) = result {
+        p.ast.set(node, "clamp_position", true);
+    }
     Ok(result)
 }
 

@@ -302,7 +302,9 @@ impl Parser {
             Some(self.expression(Kind::Paren, [("this", first.into())])?)
         };
 
-        this.inspect(|&this| self.ast.add_comments(this, &comments, false));
+        if let Some(this) = this {
+            self.ast.add_comments(this, &comments, false);
+        }
         self.match_r_paren(this)?;
 
         if let Some(paren) = this
@@ -894,8 +896,11 @@ impl Parser {
 
         if self.peek_text_seq(&["COLUMNS", "("]) {
             let this = self.parse_function_default()?;
-            let columns = this.filter(|&columns| self.ast.is(columns, Kind::Columns));
-            columns.inspect(|&columns| self.ast.set(columns, "unpack", true));
+            if let Some(columns) = this
+                && self.ast.is(columns, Kind::Columns)
+            {
+                self.ast.set(columns, "unpack", true);
+            }
             return Ok(this);
         }
 

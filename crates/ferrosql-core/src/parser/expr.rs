@@ -299,19 +299,18 @@ impl Parser {
         };
 
         if IS_PREDICATES.contains(&kind) {
-            this = this.map(|node| {
+            if let Some(node) = this {
                 let exact = self.ast[node].kind;
-                let wrap = self
+                if self
                     .ast
                     .is_any(node, &[Kind::Connector, Kind::Not, Kind::NullSafeNEQ])
                     || flags.equality.iter().any(|(_, kind)| *kind == exact)
                     || flags.comparison.iter().any(|(_, kind)| *kind == exact)
-                    || (kind != Kind::Is && self.ast.is(node, Kind::Is));
-                match wrap {
-                    true => paren(self, node),
-                    false => node,
+                    || (kind != Kind::Is && self.ast.is(node, Kind::Is))
+                {
+                    this = Some(paren(self, node));
                 }
-            });
+            }
             if let Some(node) = expression
                 && self.ast.is_any(
                     node,
@@ -968,7 +967,7 @@ impl Parser {
                 return Ok(this);
             }
             this = self.binary(kind, this, expression, comments)?;
-            this.inspect(|&node| {
+            if let Some(node) = this {
                 if self.ast.is(node, Kind::Div) {
                     let (typed, safe) = (self.dialect.typed_division, self.dialect.safe_division);
                     self.ast.set(node, "typed", typed);
@@ -977,7 +976,7 @@ impl Parser {
                     let safe = self.dialect.safe_division;
                     self.ast.set(node, "safe", safe);
                 }
-            });
+            }
         }
         Ok(this)
     }

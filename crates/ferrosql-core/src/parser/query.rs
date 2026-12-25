@@ -393,9 +393,10 @@ impl Parser {
             )?)
         } else if let Some(aliased) = aliased {
             let alias = self.ast.child(aliased, "alias");
-            alias.inspect(|&alias| {
+            if let Some(alias) = alias {
                 self.ast.pop(alias);
-            })
+            }
+            alias
         } else {
             ordinality = Some(self.match_pair(TokenType::WITH, TokenType::ORDINALITY));
             self.parse_table_alias(None)?
@@ -2028,16 +2029,18 @@ impl Parser {
 
     // py: parser.py::Parser._parse_prewhere
     pub fn parse_prewhere(&mut self) -> Res {
-        let matched = self.match_(TokenType::PREWHERE);
-        let parsed = matched.then(|| self.parse_condition(Kind::PreWhere));
-        parsed.transpose().map(Option::flatten)
+        if !self.match_(TokenType::PREWHERE) {
+            return Ok(None);
+        }
+        self.parse_condition(Kind::PreWhere)
     }
 
     // py: parser.py::Parser._parse_having
     pub fn parse_having(&mut self) -> Res {
-        let matched = self.match_(TokenType::HAVING);
-        let parsed = matched.then(|| self.parse_condition(Kind::Having));
-        parsed.transpose().map(Option::flatten)
+        if !self.match_(TokenType::HAVING) {
+            return Ok(None);
+        }
+        self.parse_condition(Kind::Having)
     }
 
     // py: parser.py::Parser._parse_qualify
@@ -2068,9 +2071,9 @@ impl Parser {
                         elements.len() - 1
                     }
                 };
-                let mut list = elements[at].1.items().to_vec();
-                list.extend(items.into_iter().map(Value::Node));
-                elements[at].1 = Value::List(list);
+                if let Value::List(list) = &mut elements[at].1 {
+                    list.extend(items.into_iter().map(Value::Node));
+                }
             };
 
         if self.match_(TokenType::ALL) {
@@ -2637,9 +2640,11 @@ impl Parser {
 
     // py: parser.py::Parser._parse_window_clause
     pub fn parse_window_clause(&mut self) -> Res<Option<Vec<NodeId>>> {
-        let matched = self.match_(TokenType::WINDOW);
-        let parsed = matched.then(|| self.parse_csv(|parser| parser.parse_named_window()));
-        parsed.transpose()
+        if !self.match_(TokenType::WINDOW) {
+            return Ok(None);
+        }
+        self.parse_csv(|parser| parser.parse_named_window())
+            .map(Some)
     }
 }
 
@@ -2666,12 +2671,14 @@ impl Parser {
             }
         };
         let ctes = self.ast.child(query, "with_");
-        ctes.inspect(|&ctes| {
+        if let Some(ctes) = ctes {
             self.ast.pop(ctes);
-        });
+        }
         let select = self.ast.select(expressions, false)?;
         let select = self.ast.from_(select, source, false);
-        ctes.inspect(|&ctes| self.ast.set(select, "with_", ctes));
+        if let Some(ctes) = ctes {
+            self.ast.set(select, "with_", ctes);
+        }
         Ok(self
             .ast
             .with_(select, alias, query, [None; 3], true, false)?)
@@ -2825,10 +2832,9 @@ impl Parser {
         let Some(first) = self.parse_set_operation(Some(query), false, false)? else {
             return Ok(None);
         };
-        let this = self.ast.child(first, "this");
-        this.inspect(|&this| {
+        if let Some(this) = self.ast.child(first, "this") {
             self.ast.pop(this);
-        });
+        }
         let expression = self.ast.child(first, "expression");
         if let Some(expression) = expression {
             self.ast.pop(expression);
@@ -2844,32 +2850,37 @@ impl Parser {
 
         let query = self.pipe_cte_of_all(query)?;
         let ctes = self.ast.child(query, "with_");
-        ctes.inspect(|&ctes| {
+        if let Some(ctes) = ctes {
             self.ast.pop(ctes);
-        });
+        }
 
         let kind = self.ast[first].kind;
-        let rest: Vec<(&'static str, Value)> = self.ast[first]
+        let rest: Vec<(String, Value)> = self.ast[first]
             .args
             .iter()
-            .filter(|&(key, _)| key != "this" && key != "expression")
-            .filter_map(|(key, value)| {
-                let mut known = kind.info().arg_types.iter();
-                let &(key, _) = known.find(|(name, _)| *name == key)?;
-                Some((key, value.clone()))
-            })
+            .map(|(key, value)| (key.to_owned(), value.clone()))
+            .filter(|(key, _)| key != "this" && key != "expression")
             .collect();
         let count = operands.len();
         operands.insert(0, query);
         let distinct = self.ast.get(first, "distinct").truthy();
         let result = self.ast.set_operation(kind, &operands, distinct, false)?;
-        let nested = std::iter::successors(Some(result), |&node| self.ast.child(node, "this"));
-        for current in nested.take(count).collect::<Vec<_>>() {
+        let mut node = Some(result);
+        for _ in 0..count {
+            let Some(current) = node else {
+                break;
+            };
             for (key, value) in &rest {
-                self.ast.set(current, key, value.clone());
+                let key = kind.info().arg_types.iter().find(|(name, _)| name == key);
+                if let Some(&(key, _)) = key {
+                    self.ast.set(current, key, value.clone());
+                }
             }
+            node = self.ast.child(current, "this");
         }
-        ctes.inspect(|&ctes| self.ast.set(result, "with_", ctes));
+        if let Some(ctes) = ctes {
+            self.ast.set(result, "with_", ctes);
+        }
         self.pipe_cte_of_all(result).map(Some)
     }
 
@@ -2897,9 +2908,11 @@ impl Parser {
         let Some(pivots) = self.parse_pivots()? else {
             return Ok(query);
         };
-        let from = self.ast.child(query, "from_");
-        let table = from.and_then(|from| self.ast.child(from, "this"));
-        table.inspect(|&table| self.ast.set(table, "pivots", pivots));
+        if let Some(from) = self.ast.child(query, "from_")
+            && let Some(table) = self.ast.child(from, "this")
+        {
+            self.ast.set(table, "pivots", pivots);
+        }
         self.pipe_cte_of_all(query)
     }
 

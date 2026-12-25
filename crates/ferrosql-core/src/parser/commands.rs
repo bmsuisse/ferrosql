@@ -62,8 +62,7 @@ impl Parser {
             false,
             |items: &Vec<NodeId>| !items.is_empty(),
             |p| p.parse_csv(Self::parse_declareitem),
-        );
-        let expressions = expressions?;
+        )?;
 
         if expressions.is_empty() || self.has_curr() {
             return self.parse_as_command(&start);

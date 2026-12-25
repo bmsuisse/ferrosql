@@ -85,7 +85,9 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, Key::Str("JSON_VALUE")) => |p| p.parse_json_value(false),
         (Table::FunctionParser, Key::Str("STRING_AGG")) => |p| {
             let this = p.parse_string_agg()?;
-            this.inspect(|&node| p.ast.set(node, "null_separator_is_empty", true));
+            if let Some(node) = this {
+                p.ast.set(node, "null_separator_is_empty", true);
+            }
             Ok(this)
         },
         (Table::Unary, Key::Token(TokenType::PLUS)) => |p| {

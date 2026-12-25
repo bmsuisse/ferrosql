@@ -317,7 +317,9 @@ fn parse_wrapped_select(p: &mut Parser, table: bool) -> Res {
     if p.match_(TokenType::MERGE) {
         let comments = p.prev_comments.clone();
         let merge = p.parse_merge()?;
-        merge.inspect(|&merge| p.ast.add_comments(merge, &comments, true));
+        if let Some(merge) = merge {
+            p.ast.add_comments(merge, &comments, true);
+        }
         return Ok(merge);
     }
     p.parse_wrapped_select_base(table)
@@ -696,7 +698,9 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
 fn parse_update(p: &mut Parser) -> Res {
     let expression = p.parse_update_base()?;
     let options = parse_options(p)?;
-    expression.inspect(|&expression| p.ast.set(expression, "options", options));
+    if let Some(expression) = expression {
+        p.ast.set(expression, "options", options);
+    }
     Ok(expression)
 }
 

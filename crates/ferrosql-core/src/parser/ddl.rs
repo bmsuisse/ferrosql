@@ -902,8 +902,8 @@ impl Parser {
                 ),
                 ("is_table", is_table.into()),
             ],
-        );
-        let mut overloads = vec![first?];
+        )?;
+        let mut overloads = vec![first];
         self.ast.set(udf, "expressions", Value::None);
         self.ast.set(udf, "wrapped", false);
 
@@ -3086,8 +3086,7 @@ impl Parser {
                         false,
                         |found: &Vec<NodeId>| !found.is_empty(),
                         |p| p.run_alter(&name),
-                    );
-                    let parsed = parsed?;
+                    )?;
                     if parsed.is_empty()
                         || parsed
                             .iter()

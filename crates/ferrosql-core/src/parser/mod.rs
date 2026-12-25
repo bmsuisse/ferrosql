@@ -448,9 +448,9 @@ impl Parser {
                 for token in &mut self.tokens[matched.clone()] {
                     token.comments.clear();
                 }
-                matched
-                    .last()
-                    .inspect(|&last| self.tokens[last].comments = comments.clone());
+                if let Some(last) = matched.last() {
+                    self.tokens[last].comments = comments.clone();
+                }
                 self.prev_comments = comments;
             }
         }

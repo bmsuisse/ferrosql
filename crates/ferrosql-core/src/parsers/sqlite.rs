@@ -410,7 +410,9 @@ fn parse_iif(p: &mut Parser) -> Res {
 // py: parsers/sqlite.py::SQLiteParser._parse_string_agg
 fn parse_string_agg(p: &mut Parser) -> Res {
     let expression = p.parse_string_agg_base()?;
-    expression.inspect(|&node| p.ast.set(node, "null_separator_is_empty", true));
+    if let Some(node) = expression {
+        p.ast.set(node, "null_separator_is_empty", true);
+    }
     Ok(expression)
 }
 
