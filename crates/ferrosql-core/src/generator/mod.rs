@@ -613,18 +613,18 @@ impl Generator {
             result.push(if self.options.pretty {
                 if self.options.leading_comma {
                     let sep = if i > 0 { args.sep } else { "" };
-                    format!("{sep}{}{sql}{comments}", args.prefix)
+                    [sep, args.prefix, &sql, &comments].concat()
                 } else {
                     let sep = match (more, comments.is_empty()) {
                         (false, _) => "",
                         (true, false) => args.sep.trim_end_matches(is_space),
                         (true, true) => args.sep,
                     };
-                    format!("{}{sql}{sep}{comments}", args.prefix)
+                    [args.prefix, &sql, sep, &comments].concat()
                 }
             } else {
                 let sep = if more { args.sep } else { "" };
-                format!("{}{sql}{comments}{sep}", args.prefix)
+                [args.prefix, &sql, &comments, sep].concat()
             });
         }
 
