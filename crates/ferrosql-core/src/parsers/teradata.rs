@@ -1,5 +1,7 @@
 //! Port of `sqlglot/parsers/teradata.py`. `SET QUERY_BAND` needs the base `SET` statement.
 
+use std::cmp::Ordering;
+
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{TokenSet, helpers};
@@ -416,11 +418,25 @@ fn times_hundred(text: &str) -> Option<String> {
     }
     // ponytail: exponents beyond 1000 are rejected rather than written out in full
     let exponent: i64 = exponent.parse().ok().filter(|e: &i64| e.unsigned_abs() <= 1000)?;
+    // `normalize` rounds half to even at the context's 28 digits
+    let mut digits = format!("{whole}{fraction}")
+        .trim_start_matches('0')
+        .to_owned();
+    if digits.len() > 28 {
+        let (kept, rest) = digits.split_at(28);
+        let up = match rest.trim_end_matches('0').cmp("5") {
+            Ordering::Greater => 1,
+            Ordering::Equal => kept.parse::<u128>().ok()? % 2,
+            Ordering::Less => 0,
+        };
+        digits = format!("{}{}", kept.parse::<u128>().ok()? + up, "0".repeat(rest.len()));
+    }
     // where the point goes after the shift, padded with zeros on either side
-    let point = i64::try_from(whole.len()).ok()? + exponent + 2;
+    let point = i64::try_from(digits.len()).ok()? - i64::try_from(fraction.len()).ok()?;
+    let point = point + exponent + 2;
     let leading = usize::try_from(-point).unwrap_or(0);
     let point = usize::try_from(point).unwrap_or(0);
-    let mut digits = format!("{}{whole}{fraction}", "0".repeat(leading));
+    digits.insert_str(0, &"0".repeat(leading));
     digits.push_str(&"0".repeat(point.saturating_sub(digits.len())));
     let (whole, rest) = digits.split_at(point);
     let whole = match whole.trim_start_matches('0') {

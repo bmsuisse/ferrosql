@@ -3,7 +3,6 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res};
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::NormalizationStrategy;
 use crate::dialects::helpers;
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
@@ -11,6 +10,7 @@ use crate::expressions::{JoinOptions, Name, PyScalar};
 use crate::generator::{Generator, GeneratorOptions};
 use crate::helper::is_int;
 use crate::not_ported;
+use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::py_values::Number;
 use crate::parsers::{Key, Table, listed, ported};
 use crate::tokens::TokenType;
@@ -132,15 +132,16 @@ impl Parser {
 
         if self.flags.supports_implicit_unnest
             && let Some(node) = this
-            && self.ast.child(node, "from_").is_some()
+            && let Some(from) = self.ast.child(node, "from_")
+            && let Some(source) = self.ast.child(from, "this")
         {
-            self.implicit_unnests_to_explicit(node)?;
+            self.implicit_unnests_to_explicit(node, source)?;
         }
         Ok(this)
     }
 
     // py: parser.py::Parser._implicit_unnests_to_explicit
-    fn implicit_unnests_to_explicit(&mut self, this: NodeId) -> Res<()> {
+    fn implicit_unnests_to_explicit(&mut self, this: NodeId, source: NodeId) -> Res<()> {
         self.reach("_implicit_unnests_to_explicit");
         let joins: Vec<NodeId> = self
             .ast
@@ -164,25 +165,19 @@ impl Parser {
             return Ok(());
         }
 
-        let source = self
-            .ast
-            .child(this, "from_")
-            .and_then(|from| self.ast.child(from, "this"));
-        let Some(source) = source else {
-            return Ok(());
-        };
-        let mut refs = vec![self.normalized_ref(source, source, false)];
+        let source = self.normalized_copy(source, false);
+        let mut refs = vec![self.ast.alias_or_name(source).to_owned()];
         for join in joins {
             let Some(table) = self.ast.child(join, "this") else {
                 continue;
             };
-            let reference = self.normalized_ref(table, table, true);
+            let normalized = self.normalized_copy(table, true);
             if implicit(self, join).is_some() {
-                let parts = self.ast.parts(table)?;
+                let parts = self.ast.parts(normalized)?;
                 if let [first, _, ..] = parts[..]
-                    && refs.contains(&self.normalized_name(first, table, true))
+                    && refs.iter().any(|name| name == self.ast.name(first))
                 {
-                    let column = self.ast.table_to_column(table, true)?;
+                let column = self.ast.table_to_column(table, true)?;
                     let unnest = self
                         .ast
                         .create(Kind::Unnest, [("expressions", vec![column].into())]);
@@ -199,65 +194,19 @@ impl Parser {
                     self.ast.replace(table, unnest);
                 }
             }
-            refs.push(reference);
+            refs.push(self.ast.alias_or_name(normalized).to_owned());
         }
         Ok(())
     }
 
-    /// `_norm(table.copy()).alias_or_name`, where `parent` is the table itself.
-    fn normalized_ref(&self, node: NodeId, parent: NodeId, maybe_column: bool) -> String {
-        let alias = self.ast.child(node, "alias");
-        let identifier = match alias {
-            Some(alias) => self.ast.child(alias, "this"),
-            None => self.ast.child(node, "this"),
-        };
-        match identifier {
-            // An alias sits below `TableAlias`, which is not a table
-            Some(identifier) if alias.is_some() => {
-                self.normalized_name(identifier, identifier, maybe_column)
-            }
-            Some(identifier) => self.normalized_name(identifier, parent, maybe_column),
-            None => self.ast.alias_or_name(node).to_owned(),
+    /// `normalize_identifiers(table.copy())`.
+    fn normalized_copy(&mut self, table: NodeId, maybe_column: bool) -> NodeId {
+        let copy = self.ast.copy(table);
+        if maybe_column {
+            let meta = &mut self.ast[copy].meta;
+            meta.insert("maybe_column".into(), true);
         }
-    }
-
-    /// The name `normalize_identifiers` would give an identifier under `parent`.
-    // py: dialects/dialect.py::Dialect.normalize_identifier
-    fn normalized_name(&self, identifier: NodeId, parent: NodeId, maybe_column: bool) -> String {
-        let name = self.ast.name(identifier);
-        if !self.ast.is(identifier, Kind::Identifier) {
-            return name.to_owned();
-        }
-        let strategy = self.dialect.normalization_strategy;
-        let unchanged = match strategy {
-            NormalizationStrategy::CaseSensitive => true,
-            NormalizationStrategy::CaseInsensitiveExceptTables => {
-                let meta = |id: NodeId, key: &str| self.ast[id].meta.get(key).truthy();
-                (self.ast.is(parent, Kind::Table)
-                    && self.ast.get(parent, "db").truthy()
-                    && (meta(parent, "quoted_table") || !maybe_column))
-                    || meta(identifier, "is_table")
-            }
-            NormalizationStrategy::CaseInsensitive
-            | NormalizationStrategy::CaseInsensitiveUppercase => false,
-            _ => self.ast.get(identifier, "quoted").truthy(),
-        };
-        let ascii = self.dialect.ascii_only_normalization;
-        match (unchanged, strategy, ascii) {
-            (true, ..) => name.to_owned(),
-            (
-                false,
-                NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase,
-                true,
-            ) => name.to_ascii_uppercase(),
-            (
-                false,
-                NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase,
-                false,
-            ) => name.to_uppercase(),
-            (false, _, true) => name.to_ascii_lowercase(),
-            (false, _, false) => name.to_lowercase(),
-        }
+        normalize_identifiers(&mut self.ast, copy, &self.dialect, false)
     }
 
     /// `QUERY_MODIFIER_PARSERS[token_type](self)`: the argument name and its value.
@@ -444,10 +393,9 @@ impl Parser {
             )?)
         } else if let Some(aliased) = aliased {
             let alias = self.ast.child(aliased, "alias");
-            if let Some(alias) = alias {
+            alias.inspect(|&alias| {
                 self.ast.pop(alias);
-            }
-            alias
+            })
         } else {
             ordinality = Some(self.match_pair(TokenType::WITH, TokenType::ORDINALITY));
             self.parse_table_alias(None)?
@@ -626,12 +574,11 @@ impl Parser {
             } else {
                 self.retreat(index);
             }
-            if nested {
+            if nested && let Some(mut this) = args[0].1.as_node() {
                 for join in joins {
-                    if let Some(this) = args[0].1.as_node() {
-                        args[0].1 = self.append_table_join(this, join).into();
-                    }
+                    this = self.append_table_join(this, join);
                 }
+                args[0].1 = this.into();
             }
         }
 
@@ -2081,18 +2028,16 @@ impl Parser {
 
     // py: parser.py::Parser._parse_prewhere
     pub fn parse_prewhere(&mut self) -> Res {
-        if !self.match_(TokenType::PREWHERE) {
-            return Ok(None);
-        }
-        self.parse_condition(Kind::PreWhere)
+        let matched = self.match_(TokenType::PREWHERE);
+        let parsed = matched.then(|| self.parse_condition(Kind::PreWhere));
+        parsed.transpose().map(Option::flatten)
     }
 
     // py: parser.py::Parser._parse_having
     pub fn parse_having(&mut self) -> Res {
-        if !self.match_(TokenType::HAVING) {
-            return Ok(None);
-        }
-        self.parse_condition(Kind::Having)
+        let matched = self.match_(TokenType::HAVING);
+        let parsed = matched.then(|| self.parse_condition(Kind::Having));
+        parsed.transpose().map(Option::flatten)
     }
 
     // py: parser.py::Parser._parse_qualify
@@ -2692,11 +2637,9 @@ impl Parser {
 
     // py: parser.py::Parser._parse_window_clause
     pub fn parse_window_clause(&mut self) -> Res<Option<Vec<NodeId>>> {
-        if !self.match_(TokenType::WINDOW) {
-            return Ok(None);
-        }
-        self.parse_csv(|parser| parser.parse_named_window())
-            .map(Some)
+        let matched = self.match_(TokenType::WINDOW);
+        let parsed = matched.then(|| self.parse_csv(|parser| parser.parse_named_window()));
+        parsed.transpose()
     }
 }
 

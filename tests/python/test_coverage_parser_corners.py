@@ -507,6 +507,14 @@ class TestParserCorners(Differences, unittest.TestCase):
             with self.subTest(module=m.__name__), self.assertRaises(Exception):
                 m.parse_one("SELECT PARSENAME('a', 'x')", read="tsql")
 
+    def test_teradata_sample_percent(self):
+        # trees only: the Teradata generator prints a large percent differently
+        for count in ("1e400", "1e1", "1.5E-3", "1e-30", "0.0", "123456789012345678901234567890.5",
+                      "1.00000000000000000000000000050", "99999999999999999999999999995.0"):  # fmt: skip
+            sql = f"SELECT a FROM t SAMPLE {count}"
+            expected, got = (outcome(lambda m=m: repr(m.parse_one(sql, read="teradata"))) for m in modules)
+            self.check(sql, expected, got)
+
     def test_unknown_option_does_not_loop(self):
         # sqlglot never returns from these, so there is nothing to compare with
         ferrosql = importlib.import_module("ferrosql")
