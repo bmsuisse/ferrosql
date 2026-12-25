@@ -1,12 +1,17 @@
 //! Generator output that differs from sqlglot on purpose; see `docs/fixes.md`.
 
-use crate::ast::{Kind, NodeId};
+use crate::ast::{GROUP_SYNTAX, GroupSyntax, Kind, NodeId};
 
 use super::{Generator, Sql};
 
 impl Generator {
     /// The fixed SQL of a node, or `None` to generate it as sqlglot does.
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
+        if self.ast.is(id, Kind::RegexpReplace)
+            && let Err(error) = self.rewrite_group_references(id)
+        {
+            return Some(Err(error));
+        }
         let percentile = matches!(
             self.ast[id].kind,
             Kind::WithinGroup | Kind::PercentileCont | Kind::PercentileDisc
@@ -15,6 +20,35 @@ impl Generator {
             return self.clickhouse_percentile_sql(id).transpose();
         }
         None
+    }
+
+    /// Rewrites `$1` to `\1`, or back, when the SQL was read with the other syntax.
+    fn rewrite_group_references(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
+        let target = GroupSyntax::of(self.dialect.data.name);
+        let source = match self.ast[id].meta.get(GROUP_SYNTAX).as_str() {
+            Some("$") => GroupSyntax::Dollar,
+            Some("\\") => GroupSyntax::Backslash,
+            _ => return Ok(()),
+        };
+        let Some(target) = target.filter(|&target| target != source) else {
+            return Ok(());
+        };
+        let Some(replacement) = self.ast.child(id, "replacement") else {
+            return Ok(());
+        };
+        let whole = match self.dialect.data.name {
+            "postgres" => "\\&",
+            _ => "\\0",
+        };
+        match translate(self.ast.name(replacement), source, whole) {
+            Some(text) => {
+                let literal = self.ast.string(&text);
+                self.ast.replace(replacement, literal);
+                self.ast[id].meta.insert(GROUP_SYNTAX.into(), target.mark());
+                Ok(())
+            }
+            None => self.unsupported("REGEXP_REPLACE group reference has no equivalent"),
+        }
     }
 
     /// ClickHouse has no `PERCENTILE_CONT` or `PERCENTILE_DISC`.
@@ -80,4 +114,40 @@ impl Generator {
             false => format!("quantileExactInclusive({level})({value})"),
         }))
     }
+}
+
+/// The replacement in the syntax other than `source`; `None` for named and two digit groups.
+fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = replacement.chars().peekable();
+    while let Some(c) = chars.next() {
+        match source {
+            GroupSyntax::Dollar => match c {
+                '$' => match chars.next()? {
+                    '0' => out.push_str(whole),
+                    digit @ '1'..='9' => out.extend(['\\', digit]),
+                    _ => return None,
+                },
+                // Java: a backslash makes the next character literal.
+                '\\' => match chars.next()? {
+                    '\\' => out.push_str("\\\\"),
+                    literal => out.push(literal),
+                },
+                _ => out.push(c),
+            },
+            GroupSyntax::Backslash => match c {
+                '\\' => match chars.next() {
+                    Some('0' | '&') => out.push_str("$0"),
+                    Some(digit @ '1'..='9') => out.extend(['$', digit]),
+                    _ => {
+                        out.push_str("\\\\");
+                        chars.next_if_eq(&'\\');
+                    }
+                },
+                '$' => out.push_str("\\$"),
+                _ => out.push(c),
+            },
+        }
+    }
+    Some(out)
 }

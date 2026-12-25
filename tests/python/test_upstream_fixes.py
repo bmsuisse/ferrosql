@@ -78,3 +78,12 @@ def test_9698_clickhouse_percentiles():
         assert transpiled(f"SELECT {sql} FROM t", "postgres", "clickhouse") == f"SELECT {expected} FROM t"
     out = transpiled("SELECT QUANTILE_CONT(x, 0.5) FROM t", "duckdb", "clickhouse")
     assert out == "SELECT quantileExactInclusive(0.5)(x) FROM t"
+
+
+def test_9709_replacement_group_references():
+    sql = "SELECT REGEXP_REPLACE('ab', '(a)', '<$1>')"
+    for write in ("duckdb", "postgres"):
+        assert "'<\\1>'" in transpiled(sql, "spark", write)
+    assert transpiled(sql, "spark", "trino") == sql
+    back = transpiled(r"SELECT REGEXP_REPLACE('ab', '(a)', '<\1> $')", "duckdb", "spark")
+    assert r"'<$1> \\$'" in back, back

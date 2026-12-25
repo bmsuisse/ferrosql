@@ -77,6 +77,9 @@ impl Parser {
         if fn_syntax {
             self.match_(TokenType::R_BRACE);
         }
+        if let Some(call) = func {
+            self.note_call(call);
+        }
         Ok(func)
     }
 
