@@ -24,7 +24,7 @@ Follow [Beautiful Rust](https://www.beautifulrust.dev/) and
 | `super().method()` | call the `*_base` function (or the base class's function) |
 | Python subclasses made by users | `overrides::Overrides`, held by `Dialect::user` |
 
-`dialects/data.rs` is generated: `PYTHONHASHSEED=0 python3 tools/gen_dialects.py SQLGLOT_CHECKOUT`. Never edit
+`dialects/data.rs` is generated: `python3 tools/upstream.py generate REF` (see `docs/upstream.md`). Never edit
 it. Tokenizer settings come from `tools/gen_tokenizers.py` the same way.
 
 `Entry` is what a table value is: `Null`, `FromArgList(kind)`, `Rename(name)`, `BinaryRange`,

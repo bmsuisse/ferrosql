@@ -1,5 +1,6 @@
 """The checks CI relies on must fail on broken input."""
 
+import ast
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ TOOLS = pathlib.Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
 import run_sqlglot_tests  # noqa: E402
+import upstream  # noqa: E402
 
 COMMIT = "a" * 40
 
@@ -101,6 +103,35 @@ class Ratchet(unittest.TestCase):
         self.record(1)
         self.commit()
         self.assertIn("HEAD~1 has 2", self.check("HEAD~1")[1])
+
+
+class Generators(unittest.TestCase):
+    def test_registry_lists_every_source_generator_and_output(self):
+        root = TOOLS.parent
+        registered = {script for _, script, *_ in upstream.GENERATORS}
+        # gen_executor_cases.py makes fixtures, not source
+        scripts = {p.name for p in TOOLS.glob("gen_*.py")} - {"gen_executor_cases.py"}
+        self.assertEqual(registered, scripts)
+        for output, *_ in upstream.GENERATORS:
+            self.assertTrue((root / output).is_file(), output)
+
+    def test_unreadable_and_stale_references_are_found(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / "crates/a").mkdir(parents=True)
+            (root / "crates/a/x.rs").write_text(
+                "// py: sqlglot.tokens.gone\n// py: str.strip\n"
+                "// py: a.py::C.f\n// py: a.py::C.gone\n// py: b.py::f\n"
+            )
+            source = ast.parse("class C:\n    def f(self): pass\n")
+            repo = mock.Mock()
+            repo.sources = lambda ref, paths: {p: source for p in paths if p == "sqlglot/a.py"}
+            with mock.patch.object(upstream, "ROOT", root):
+                self.assertEqual(upstream.lost_refs(), ["crates/a/x.rs:1"])
+                self.assertEqual(
+                    upstream.stale_refs(repo, "x"),
+                    ["crates/a/x.rs: no file b.py", "crates/a/x.rs:4: no C.gone in a.py"],
+                )
 
 
 class Strict(unittest.TestCase):

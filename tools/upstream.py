@@ -41,15 +41,26 @@ RECORD_ENV = (
     " --with tzdata==2026.6 --with setuptools==84.2.1 python"
 )
 
-# (committed output, script, extra arguments, writes to stdout, upstream paths it reads)
+# kinds.rs records Python's Unicode version and dialects/data.rs depends on the version too.
+GENERATOR_PYTHON = "uv run --no-project --python 3.15 python"
+
+# Every committed file generated from sqlglot, each by `script CHECKOUT OUTPUT [extra]`.
+# (committed output, script, extra arguments, rustfmt it, upstream paths it reads)
+# gen_executor_cases.py makes uncommitted fixtures and is not listed: see docs/upstream.md.
 GENERATORS = (
     ("crates/ferrosql-core/src/ast/kinds.rs", "gen_expressions.py", (), False,
-     ("sqlglot/expressions",)),
-    ("crates/ferrosql-core/src/dialect_tokenizers.rs", "gen_tokenizers.py", (), False,
+     ("sqlglot/expressions",)),  # ast/mod.rs keeps rustfmt off it
+    ("crates/ferrosql-core/src/dialect_tokenizers.rs", "gen_tokenizers.py", (), True,
      ("sqlglot/tokens.py", "sqlglot/tokenizer_core.py", "sqlglot/dialects/")),
-    ("crates/ferrosql-core/tests/data/ast_cases.tsv", "gen_ast_cases.py", ("60", "1"), True,
+    ("crates/ferrosql-core/src/dialects/data.rs", "gen_dialects.py", (), False,
      ("sqlglot/",)),
-    ("crates/ferrosql-core/tests/data/expr_cases.tsv", "gen_expr_cases.py", ("6", "1"), True,
+    ("crates/ferrosql-core/src/optimizer/typing/data.rs", "gen_typing.py", (), True,
+     ("sqlglot/",)),
+    ("crates/ferrosql-python/src/expressions_classes.py", "gen_pyexpressions.py", (), False,
+     ("sqlglot/expressions",)),
+    ("crates/ferrosql-core/tests/data/ast_cases.tsv", "gen_ast_cases.py", ("60", "1"), False,
+     ("sqlglot/",)),
+    ("crates/ferrosql-core/tests/data/expr_cases.tsv", "gen_expr_cases.py", ("6", "1"), False,
      ("sqlglot/", "tests/fixtures/")),
 )  # fmt: skip
 
@@ -58,10 +69,11 @@ class Failed(Exception):
     pass
 
 
-def run(*cmd, cwd=ROOT, **kwargs):
+def run(*cmd, cwd=ROOT, env=None, **kwargs):
     # Git exports GIT_DIR and friends to hooks; they would redirect commands meant for sqlglot.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or cwd == ROOT}
-    env.pop("PYTHONHASHSEED", None)
+    if env is None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or cwd == ROOT}
+        env.pop("PYTHONHASHSEED", None)
     result = subprocess.run(
         cmd, check=False, cwd=cwd, env=env, capture_output=True, text=True, **kwargs
     )
@@ -211,6 +223,40 @@ def port_index():
     return symbols, files
 
 
+def lost_refs():
+    """`py:` comments that name sqlglot code in a form `port_index` cannot read."""
+    loose = re.compile(r"//[/!]?\s*py:\s*`?(?:sqlglot\b|\S+\.py\b)")
+    read = re.compile(r"//[/!]?\s*py:\s*(?:(?:sqlglot/)?[\w/]+\.py|sqlglot\.\w+::\w)")
+    return [
+        f"{path.relative_to(ROOT)}:{number}"
+        for path in sorted(ROOT.glob("crates/*/**/*.rs"))
+        for number, line in enumerate(path.read_text().splitlines(), 1)
+        if loose.search(line) and not read.search(line)
+    ]
+
+
+def stale_refs(upstream, ref):
+    """`py:` references to a file or name that sqlglot at `ref` does not have."""
+    symbols, files = port_index()
+    names = {}
+    for source in files:
+        for path in (f"sqlglot/{source}", source):
+            for tree in upstream.sources(ref, [path]).values():
+                nodes = list(ast.walk(tree))
+                found = {n.name for n in nodes if hasattr(n, "name")}
+                stored = [n for n in nodes if isinstance(getattr(n, "ctx", None), ast.Store)]
+                found |= {getattr(n, "id", getattr(n, "attr", None)) for n in stored}
+                names[source] = found
+    # ponytail: any definition of each part in the file counts; resolve scopes if that lets one slip
+    stale = [f"{', '.join(sorted(r))}: no file {s}" for s, r in files.items() if s not in names]
+    stale += [
+        f"{places[0]}: no {name} in {source}"
+        for (source, name), places in symbols.items()
+        if source in names and not set(name.split(".")) <= names[source]
+    ]
+    return sorted(stale)
+
+
 def where(index, path, name):
     symbols, files = index
     source = path.removeprefix("sqlglot/")
@@ -232,15 +278,15 @@ def clean(text, limit=300):
     return "".join(c if c.isprintable() else "?" for c in text)[:limit]
 
 
-def generate(tree, script, args, stdout, out):
-    cmd = [sys.executable, "-I", str(ROOT / "tools" / script), str(tree)]
-    if stdout:
-        out.write_text(run(*cmd, *args))
-    else:
-        run(*cmd, str(out))
-        # ast/mod.rs keeps rustfmt off kinds.rs.
-        if out.name == "dialect_tokenizers.rs":
-            run("rustfmt", "--edition", "2024", str(out))
+def generate(tree, script, args, rustfmt, out):
+    # sqlglot builds some mappings from sets, so the seed fixes the output. `-I` would ignore it:
+    # drop the PYTHON* variables by hand and keep the script and user directories off sys.path.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "GIT_"))}
+    env["PYTHONHASHSEED"] = "0"
+    script = str(ROOT / "tools" / script)
+    run(*GENERATOR_PYTHON.split(), "-s", "-P", script, str(tree), str(out), *args, env=env)
+    if rustfmt:
+        run("rustfmt", "--edition", "2024", str(out))
 
 
 def summary(upstream, index, old, new, run_generators):
@@ -310,14 +356,14 @@ def summary(upstream, index, old, new, run_generators):
     ]
     stale = [g for g in GENERATORS if any(p.startswith(g[4]) for p in status)]
     with tempfile.TemporaryDirectory() as temp:
-        for output, script, args, stdout, _ in stale:
+        for output, script, args, rustfmt, _ in stale:
             note = "its inputs changed"
             if run_generators:
                 try:
                     results = []
                     for ref in (old, new):
                         out = Path(temp) / f"{ref[:12]}-{Path(output).name}"
-                        generate(upstream.checkout(ref), script, args, stdout, out)
+                        generate(upstream.checkout(ref), script, args, rustfmt, out)
                         results.append(out.read_bytes())
                     note = (
                         "OUTPUT DIFFERS" if results[0] != results[1] else "same output, no change"
@@ -404,8 +450,8 @@ def plan(args):
 
 def regenerate(args):
     tree = Upstream(args.repo, fetch=not args.no_fetch).checkout(args.ref)
-    for output, script, extra, stdout, _ in GENERATORS:
-        generate(tree, script, extra, stdout, ROOT / output)
+    for output, script, extra, rustfmt, _ in GENERATORS:
+        generate(tree, script, extra, rustfmt, ROOT / output)
         print(output)
 
 
@@ -464,6 +510,8 @@ def problems(base):
         found.append(
             "tests/conformance/cases.jsonl does not match manifest.json: run `python3 tools/upstream.py record`"
         )
+
+    found += [f"{place}: unreadable `py:` reference" for place in lost_refs()]
 
     # A base that is not there (shallow clone, force push) would compare nothing and pass.
     try:
@@ -537,11 +585,14 @@ def bump(args):
             f"the cases are not those of {new[:12]}: run `python3 tools/upstream.py record {new}`"
         )
     with tempfile.TemporaryDirectory() as temp:
-        for output, script, extra, stdout, _ in GENERATORS:
+        for output, script, extra, rustfmt, _ in GENERATORS:
             out = Path(temp) / Path(output).name
-            generate(upstream.checkout(new), script, extra, stdout, out)
+            generate(upstream.checkout(new), script, extra, rustfmt, out)
             if out.read_bytes() != (ROOT / output).read_bytes():
                 raise Failed(f"{output} is stale: run `python3 tools/upstream.py generate {new}`")
+    stale = stale_refs(upstream, new)
+    if stale:
+        raise Failed("stale `py:` references:\n" + "\n".join(stale))
     for command in ("fmt --check", "clippy --all-targets -- -D warnings", "test"):
         print(f"cargo {command}")
         run("cargo", *command.split())
