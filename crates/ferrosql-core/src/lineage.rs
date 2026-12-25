@@ -174,7 +174,7 @@ pub fn lineage_in(
     if !options.qualified {
         expression = qualify(ast, expression, dialect, schema, options.qualify)?;
     }
-    let build = |message: &str| SqlglotError::Optimize(message.to_owned());
+    let build = |message: &str| SqlglotError::Other(message.to_owned());
     let (scopes, root) = build_scope(ast, expression)?
         .ok_or_else(|| build("Cannot build lineage, sql must be SELECT"))?;
     let selectable = scopes[root].expression;
@@ -203,7 +203,7 @@ pub fn lineage_in(
                 let name = ast.alias_or_name(select).to_owned();
                 if name.is_empty() {
                     let sql = dialect.generate(ast, select, GeneratorOptions::default())?;
-                    return Err(SqlglotError::Optimize(format!(
+                    return Err(SqlglotError::Other(format!(
                         "Cannot fetch lineage for unnamed projection: {sql}."
                     )));
                 }
@@ -456,15 +456,25 @@ impl Builder<'_> {
         };
         let index = match &step.column {
             Column::Index(index) => *index,
-            Column::Name(name) => projections
-                .iter()
-                .position(|&s| self.ast.alias_or_name(s) == name || self.ast.is_star(s))
-                .ok_or_else(|| {
-                    SqlglotError::Value(format!(
-                        "Could not find {name} in {}",
-                        self.ast.repr(query)
-                    ))
-                })?,
+            Column::Name(name) => {
+                let found = projections
+                    .iter()
+                    .position(|&s| self.ast.alias_or_name(s) == name || self.ast.is_star(s));
+                match found {
+                    Some(index) => index,
+                    None => {
+                        // `str(expression)` in Python: the base dialect's SQL
+                        let sql = Dialect::get_or_raise("")?.generate(
+                            self.ast,
+                            query,
+                            GeneratorOptions::default(),
+                        )?;
+                        return Err(SqlglotError::Value(format!(
+                            "Could not find {name} in {sql}"
+                        )));
+                    }
+                }
+            }
         };
         for scope in self.scopes[step.scope].set_operation_scopes.clone() {
             to_node(
@@ -869,7 +879,7 @@ impl Builder<'_> {
 
         // One output column per aggregation and category: `SUM(v) AS s, MAX(p)` over 'a', 'b'
         // makes a_s, a, b_s, b
-        if !ast.get(pivot, "columns").truthy() && !expressions.is_empty() {
+        if ast.get(pivot, "columns").is_none() && !expressions.is_empty() {
             return Err(SqlglotError::Value("'columns'".to_owned()));
         }
         let outputs = nodes(ast, pivot, "columns");
@@ -944,11 +954,11 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
 
     let source = if builder.trim_selects && builder.ast.is(query, Kind::Select) {
         // The label shows the select with only the column which is followed
-        let copy = builder.ast.copy(select);
+        // The select itself moves, so a table inferred for its columns below shows in the label
         let source = builder.ast.copy(query);
         builder
             .ast
-            .query_select(source, &[copy], false, false)
+            .query_select(source, &[select], false, false)
             .map_err(expr_error)?
     } else {
         query

@@ -3,6 +3,7 @@
 use super::build::*;
 use super::transform::{call, date_diff};
 use super::*;
+use crate::errors::SqlglotError;
 use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::Ast;
 
@@ -522,7 +523,9 @@ pub(super) fn time_diff(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_date_sql
 pub(super) fn date(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
+    // `exp.cast(None)`
+    let none = || SqlglotError::parse("SQL cannot be None".to_owned());
+    let mut this = g.ast.child(id, "this").ok_or_else(none)?;
     if let Some(zone) = g.ast.child(id, "zone")
         && !g.sql(zone)?.is_empty()
     {

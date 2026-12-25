@@ -450,19 +450,20 @@ impl Parser {
                                 .create(Kind::JSONPathSubscript, [("this", wildcard.into())]),
                         );
                     } else if self.ast.is_number(bracket) {
+                        // sqlglot keeps a `Decimal` here and crashes when it writes it
                         let index = match self.ast.to_py(bracket)? {
-                            PyScalar::Int(digits) => digits.parse::<i64>().ok(),
-                            _ => None,
+                            PyScalar::Int(digits) => {
+                                let Ok(index) = digits.parse() else {
+                                    return Err(not_ported(
+                                        "parser.py::Parser._parse_colon_as_variant_extract (to_py)",
+                                    ));
+                                };
+                                Value::Int(index)
+                            }
+                            // sqlglot keeps a `Decimal` and crashes when it writes it
+                            _ => Value::Str(self.ast.name(bracket).to_owned()),
                         };
-                        let Some(index) = index else {
-                            return Err(not_ported(
-                                "parser.py::Parser._parse_colon_as_variant_extract (to_py)",
-                            ));
-                        };
-                        path.push(
-                            self.ast
-                                .create(Kind::JSONPathSubscript, [("this", Value::Int(index))]),
-                        );
+                        path.push(self.ast.create(Kind::JSONPathSubscript, [("this", index)]));
                     } else {
                         this = self.build_json_extract(Ok(this), &mut path)?;
                         let access = self.expression(

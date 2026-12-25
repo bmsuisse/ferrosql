@@ -174,8 +174,8 @@ impl Generator {
 
     // py: generator.py::Generator.partitionbyrangeproperty_sql
     pub fn partitionbyrangeproperty_sql(&mut self, id: NodeId) -> Sql {
-        let partitions = self.expressions(id, Expressions::flat("partition_expressions"))?;
-        let create = self.expressions(id, Expressions::flat("create_expressions"))?;
+        let partitions = self.expressions(id, Expressions::key("partition_expressions"))?;
+        let create = self.expressions(id, Expressions::key("create_expressions"))?;
         let partitions = self.wrap_sql(&partitions);
         let create = self.wrap_sql(&create);
         Ok(format!("PARTITION BY RANGE {partitions} {create}"))

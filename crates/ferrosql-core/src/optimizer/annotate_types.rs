@@ -1330,10 +1330,12 @@ impl<'a> TypeAnnotator<'a> {
             };
             agg_types.push(self.ty(typed));
         }
-        let Some(offset) = output_to_src.len().checked_sub(constants * agg_types.len()) else {
-            return Err(SqlglotError::Optimize(
-                "Negative pivot column offset".to_owned(),
-            ));
+        let aggregated_count = constants * agg_types.len();
+        let Some(offset) = output_to_src.len().checked_sub(aggregated_count) else {
+            let short = aggregated_count - output_to_src.len();
+            return Err(SqlglotError::Optimize(format!(
+                "Negative pivot column offset: -{short}"
+            )));
         };
         for (name, source) in &output_to_src[..offset] {
             if let Some(&ty) = src_types.get(source) {

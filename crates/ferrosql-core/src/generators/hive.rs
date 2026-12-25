@@ -143,6 +143,14 @@ pub(super) fn func_of(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) 
 
 /// `value * multiplier` for the `str` of an `int` or a plain `Decimal`.
 fn scaled(number: &str, multiplier: i64) -> Result<String, SqlglotError> {
+    // `Decimal("1E+1") * 1` keeps its exponent
+    if number.contains('E') && multiplier.abs() == 1 {
+        let negated = number.strip_prefix('-').map(str::to_owned);
+        return Ok(match multiplier {
+            1 => number.to_owned(),
+            _ => negated.unwrap_or_else(|| format!("-{number}")),
+        });
+    }
     let (int, fraction) = number.split_once('.').unwrap_or((number, ""));
     let product = format!("{int}{fraction}")
         .parse::<i128>()
@@ -718,22 +726,10 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/hive.py::HiveGenerator.columndef_sql
 pub(super) fn columndef_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let sql = g.columndef_sql(id)?;
     let in_struct = g.ast[id].parent.is_some_and(|parent| {
         g.ast.is(parent, Kind::DataType) && g.ast.is_type(parent, &[DType::STRUCT])
     });
-    if !in_struct {
-        return Ok(sql);
-    }
-    // The base method has no `sep` argument: swap the separator after the column name
-    let column = g.sql_key(id, "this")?;
-    match sql.find(&format!("{column} ")) {
-        Some(at) if !g.flag(id, "exists") || at > 0 => {
-            let end = at + column.len();
-            Ok(format!("{}: {}", &sql[..end], &sql[end + 1..]))
-        }
-        _ => Ok(sql),
-    }
+    g.columndef_sql_sep(id, if in_struct { ": " } else { " " })
 }
 
 // py: generators/hive.py::HiveGenerator.altercolumn_sql

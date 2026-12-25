@@ -511,5 +511,75 @@ class Bindings(unittest.TestCase):
         self.both(scenario)
 
 
+class DatabricksDuckdb(unittest.TestCase):
+    """Differences found on corpora and random queries read and written as these dialects."""
+
+    both = Bindings.both
+
+    def test_transpile(self):
+        for sql, write in [
+            ("CREATE TABLE t (s STRUCT<a: STRING NOT NULL, b: INT>)", "spark"),
+            ("CREATE TABLE t (s STRUCT<a: STRING NOT NULL, b: INT>)", "databricks"),
+            ("SELECT DATE_ADD('2011-11-11', 1E1)", "spark"),
+            ("SELECT DATE()", "duckdb"),
+        ]:
+            self.both(lambda m, _: outcome(m, lambda m: m.transpile(sql, "duckdb", write)))
+
+    def test_pretty_partition_by_range(self):
+        sql = "ALTER TABLE t PARTITION BY RANGE (b) (PARTITION p0 VALUES LESS THAN (5))"
+        self.both(lambda m, _: m.transpile(sql, "mysql", "databricks", pretty=True))
+
+    def test_variant_index_that_crashes_sqlglot(self):
+        written = port.transpile("SELECT a:b[1.5] FROM t", "databricks", "databricks")
+        self.assertEqual(written, ['SELECT a:b["1.5"] FROM t'])
+
+    def test_lineage_shows_inferred_tables(self):
+        sql = "SELECT '' AS c0, COALESCE(b, t) AS c1 FROM y AS q00"
+        for dialect in ("databricks", "duckdb"):
+
+            def scenario(_, load):
+                node = load("lineage").lineage("c1", sql, {}, dialect=dialect)
+                return node.source.sql(dialect)
+
+            self.both(scenario)
+
+    def test_canonicalize_casts_to_the_column_type(self):
+        def scenario(module, load):
+            query = module.parse_one("SELECT x.d = x.s AS c FROM x AS x", "spark")
+            schema = {"x": {"d": "DATE", "s": "STRING"}}
+            tree = load("optimizer").optimize(query, schema=schema, dialect="spark")
+            return [repr(cast.args["to"]) for cast in tree.find_all(module.expressions.Cast)]
+
+        self.both(scenario)
+
+    def test_canonicalize_parenthesizes_an_int_predicate(self):
+        def scenario(module, load):
+            query = module.parse_one("SELECT * FROM t WHERE t.a AND (t.a | 1)", "duckdb")
+            optimize = load("optimizer").optimize
+            return optimize(query, schema={"t": {"a": "INT"}}, dialect="duckdb").sql("duckdb")
+
+        self.both(scenario)
+
+    def test_errors_of_lineage_and_annotate_types(self):
+        for sql in [
+            "SELECT SUM(a) AS s, COUNT(a) FROM t",
+            "SELECT COUNT(*) FROM t",
+            "SELECT x FROM (SELECT 1 AS y UNION SELECT 2) AS s",
+            "SELECT * FROM t PIVOT (SUM(a) FOR b IN ()) AS p",
+            "SELECT * FROM t PIVOT (SUM(a) FOR b IN (1, 1))",
+        ]:
+
+            def scenario(module, load):
+                schema = {"t": {"a": "INT", "b": "INT"}}
+
+                def names(m):
+                    found = load("lineage").lineage(None, sql, schema, dialect="duckdb")
+                    return {key: node.name for key, node in found.items()}
+
+                return outcome(module, names)
+
+            self.both(scenario)
+
+
 if __name__ == "__main__":
     unittest.main(argv=[os.path.basename(__file__), "-v"])

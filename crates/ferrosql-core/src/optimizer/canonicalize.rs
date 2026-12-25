@@ -4,6 +4,7 @@ use super::simplify::{TEMPORAL_TYPES, TEXT_TYPES, is_date_unit};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
+use crate::expressions::Convert;
 use crate::helper::{is_iso_date, is_iso_datetime};
 use crate::not_ported;
 
@@ -296,10 +297,17 @@ fn coerce_date(
                 target_type = b_type;
             }
         }
-        if target_type != a_type {
+        // sqlglot casts to `a`'s own type node unless it promoted to a plain one
+        let to = if target_type != a_type {
             replace_cast(ast, a, target_type)?;
-        }
-        replace_cast(ast, b, target_type)?;
+            Value::DType(target_type)
+        } else {
+            ast.type_of(a)
+                .map_or(Value::DType(target_type), Value::Node)
+        };
+        let copy = ast.copy(b);
+        let new = ast.cast(copy, &to, &[], true)?;
+        ast.replace(b, new);
     }
     Ok(())
 }
@@ -362,10 +370,8 @@ fn replace_int_predicate(ast: &mut Ast, expression: NodeId) {
             replace_int_predicate(ast, child);
         }
     } else if has_type(ast, expression, &INTEGER_TYPES) {
-        let zero = ast.literal_number("0");
-        let copy = ast.copy(expression);
-        let args = [("this", copy.into()), ("expression", zero.into())];
-        let new = ast.create(Kind::NEQ, args);
+        let zero = Convert::Node(ast.literal_number("0"));
+        let new = ast.binop(expression, Kind::NEQ, &zero, false);
         ast.replace(expression, new);
     }
 }
