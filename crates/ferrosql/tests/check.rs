@@ -229,3 +229,48 @@ fn stays_quiet_where_names_are_not_followed() {
     );
     assert_eq!(found[0].kind, DiagnosticKind::UnknownTable);
 }
+
+/// `UNNEST` names its ordinality column itself, also under `LATERAL`.
+#[test]
+fn lateral_ordinality_column_is_known() {
+    for dialect in ["duckdb", "postgres"] {
+        for from in [
+            ", LATERAL unnest(i.tags) WITH ORDINALITY u(ln, ord)",
+            "CROSS JOIN LATERAL unnest(i.tags) WITH ORDINALITY AS u(ln, ord)",
+        ] {
+            let sql = format!("SELECT ln, ord, u.ord FROM shop.items i {from}");
+            assert_eq!(brief(&sql, dialect), [], "{dialect}: {sql}");
+        }
+        let sql =
+            "SELECT ordinality FROM shop.items i, LATERAL unnest(i.tags) WITH ORDINALITY u(ln)";
+        assert_eq!(brief(sql, dialect), [], "{dialect}");
+    }
+}
+
+#[test]
+fn hints_at_a_column_a_known_table_lacks() {
+    use DiagnosticKind::UnknownColumnHint as Hint;
+    let join = "FROM shop.items x JOIN shop.blind y ON x.id = y.id";
+    for dialect in DIALECTS {
+        for from in [join.to_owned(), format!("{join} JOIN shop.wide z ON true")] {
+            let sql = format!("SELECT x.nope {from}");
+            assert_eq!(brief(&sql, dialect), [(Hint, "nope".to_owned())], "{sql}");
+            assert!(!run(&sql, dialect)[0].is_error());
+        }
+        for sql in [
+            "SELECT x.name, x.Name, x.rowid, y.nope",
+            // `x` may be a struct column of a known table, or a projection alias
+            "SELECT info.nope, x.info.nope",
+            "SELECT x.info AS z, z.nope",
+        ] {
+            let sql = format!("{sql} {join}");
+            assert_eq!(brief(&sql, dialect), [], "{sql}");
+        }
+        // No unknown source: the error it always was
+        let sql = "SELECT x.nope FROM shop.items x";
+        assert_eq!(
+            brief(sql, dialect),
+            [(DiagnosticKind::UnknownColumn, "nope".to_owned())]
+        );
+    }
+}

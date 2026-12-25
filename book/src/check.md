@@ -15,6 +15,7 @@ every finding, each with a kind, the bytes of the SQL it is about, a message and
 | `unknown_table` | A table the schema does not have, or a qualifier which names nothing. |
 | `unknown_column` | No table in scope has the column, and all of them are fully known. |
 | `ambiguous_column` | Two or more tables are known to have it. |
+| `unknown_column_hint` | A hint, not an error: `x.nope` where the table `x` is fully known and lacks `nope`, but another source has unknown columns, so it may be the field `nope` of a column `x` of that one. |
 | `unchecked` | Not an error: something was left unchecked, and the message says what. |
 
 ## What passes

@@ -524,7 +524,11 @@ impl Analysis<'_, '_> {
                 (names.collect(), !schema.complete)
             }
             Source::Scope(child) if self.scopes[child].scope_type == ScopeType::Udtf => {
-                let udtf = self.scopes[child].expression;
+                let mut udtf = self.scopes[child].expression;
+                // `LATERAL unnest(..) WITH ORDINALITY`: the ordinality column is the `UNNEST`'s
+                if self.ast.is(udtf, Kind::Lateral) {
+                    udtf = self.ast.child(udtf, "this").unwrap_or(udtf);
+                }
                 let ordinality = self.ast.get(udtf, "offset").truthy();
                 (Vec::new(), aliases.is_empty() || ordinality)
             }

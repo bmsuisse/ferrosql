@@ -523,3 +523,21 @@ fn one_statement_of_a_script() {
     let found = partial_lineage_of(ast, last, &dialect, |_, _, _| None).unwrap();
     assert_eq!(show(&found), ["b: s.u.b"]);
 }
+
+#[test]
+fn lateral_ordinality_column_is_of_the_unnest() {
+    let dialect = Dialect::get_or_raise("duckdb").unwrap();
+    let run = |from: &str| {
+        let sql = format!("SELECT ord FROM s.k s, {from} WITH ORDINALITY u(ln, ord)");
+        let found = partial_lineage(&sql, &dialect, |_, _, _| {
+            Some(TableSchema {
+                columns: vec![("a".to_owned(), None)],
+                complete: true,
+            })
+        });
+        show(&found.unwrap())
+    };
+    let lateral = run("LATERAL unnest(s.a)");
+    assert_eq!(lateral, run("unnest(s.a)"));
+    assert_eq!(lateral, ["ord: s.k.a"]);
+}
