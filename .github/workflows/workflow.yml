@@ -58,7 +58,7 @@ jobs:
             exit 1
           fi
           release=false
-          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$DRY_RUN" != true ] &&
+          if [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/heads/hotfix/* ]] && [ "$DRY_RUN" != true ] &&
             ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
             release=true
           fi
