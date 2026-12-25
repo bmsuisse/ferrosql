@@ -220,9 +220,8 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "LEAST_GREATEST_IGNORES_NULLS" => dialect
             .least_greatest_ignores_nulls
             .map_or(Attribute::Null, Attribute::Bool),
-        "LOCKING_READS_SUPPORTED" => dialect
-            .locking_reads_supported
-            .map_or(Attribute::Null, Attribute::Bool),
+        // the generator's: the dialect class attribute is only ever equal to it
+        "LOCKING_READS_SUPPORTED" => Attribute::Bool(generator.locking_reads_supported),
         "LOG_BASE_FIRST" => dialect
             .log_base_first
             .map_or(Attribute::Null, Attribute::Bool),

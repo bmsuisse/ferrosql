@@ -1087,9 +1087,7 @@ fn expand_group_by(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
     if !c.dialect.group_by_positions {
         return Ok(());
     }
-    if c.ast.is(expression, Kind::Selectable) {
-        expand_nested_positions(c, scope, group)?;
-    }
+    expand_nested_positions(c, scope, group)?;
     let keys = c.nodes(group, "expressions");
     let keys = expand_positional_references(c, scope, &keys, None)?;
     c.ast.set(group, "expressions", Value::from(keys));
@@ -1110,14 +1108,13 @@ fn expand_nested_positions(c: &mut Context<'_>, scope: ScopeId, group: NodeId) -
     }
     let is_number = |node: NodeId| ast.is(node, Kind::Literal) && ast.is_int(node);
     let in_grouping = |node: NodeId| {
-        let Some(parent) = ast[node].parent else {
-            return false;
-        };
-        ast.is_any(parent, &[Kind::Rollup, Kind::Cube, Kind::GroupingSets])
-            || (ast.is_any(parent, &[Kind::Tuple, Kind::Paren])
-                && ast[parent]
-                    .parent
-                    .is_some_and(|above| ast.is(above, Kind::GroupingSets)))
+        ast[node].parent.is_some_and(|parent| {
+            ast.is_any(parent, &[Kind::Rollup, Kind::Cube, Kind::GroupingSets])
+                || (ast.is_any(parent, &[Kind::Tuple, Kind::Paren])
+                    && ast[parent]
+                        .parent
+                        .is_some_and(|above| ast.is(above, Kind::GroupingSets)))
+        })
     };
     let mut positions = keys
         .iter()
@@ -1757,6 +1754,7 @@ fn qualify_positional_column(
     c: &mut Context<'_>,
     resolver: &mut Resolver,
     column: NodeId,
+    source: Source,
     source_columns: &[String],
     pivots: &[NodeId],
     allow_partial: bool,
@@ -1804,9 +1802,6 @@ fn qualify_positional_column(
 
     let position = c.ast.name(position).parse::<i64>().unwrap_or(i64::MAX);
     let index = usize::try_from(position).ok();
-    let Some(&source) = c.scopes[scope].sources.get(&column_table) else {
-        return Ok(false);
-    };
     let (mut alias_columns, mut incomplete) = (0, false);
     if let Source::Table(table) = source {
         alias_columns = c.ast.alias_column_names(table).len();
@@ -1963,6 +1958,7 @@ fn qualify_scope_columns(
                 c,
                 resolver,
                 column,
+                source,
                 &source_columns,
                 &pivots,
                 allow_partial,
@@ -2263,12 +2259,12 @@ impl Star {
             replace.set(c.ast.alias(entry), entry);
         }
         let mut rename = Dict::default();
-        for entry in c.nodes(star, "rename") {
+        let pairs = c.nodes(star, "rename").into_iter().filter_map(|entry| {
             let this = c.ast.child(entry, "this");
-            let alias = c.ast.child(entry, "alias");
-            if let (Some(this), Some(alias)) = (this, alias) {
-                rename.set(c.ast.name(this), alias);
-            }
+            this.zip(c.ast.child(entry, "alias"))
+        });
+        for (this, alias) in pairs {
+            rename.set(c.ast.name(this), alias);
         }
         for table in &self.tables {
             if !replace.0.is_empty() {

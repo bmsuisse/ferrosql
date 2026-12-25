@@ -174,9 +174,6 @@ class TestLineage(Differences, unittest.TestCase):
     def test_cases(self):
         for column, sql, kwargs in CASES:
             expected, got = (run(package, column, sql, kwargs) for package in PACKAGES)
-            if expected[:2] == ("error", "SqlglotError") and got[:2] == ("error", "OptimizeError"):
-                # known difference: lineage.rs raises the subclass for some of the base class's errors
-                expected = ("error", "OptimizeError", expected[2])
             self.check((column, sql, kwargs), expected, got)
 
     def test_arguments(self):
