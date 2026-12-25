@@ -53,6 +53,27 @@ pub enum Key<'a> {
     Kind(Kind),
 }
 
+/// `str(int(digits, 16))`, for any size; `None` where `int` raises.
+pub(crate) fn hex_to_decimal(digits: &str) -> Option<String> {
+    let mut decimal = vec![0_u32];
+    for c in digits.chars() {
+        let mut carry = c.to_digit(16)?;
+        for d in &mut decimal {
+            let value = *d * 16 + carry;
+            (*d, carry) = (value % 10, value / 10);
+        }
+        while carry > 0 {
+            decimal.push(carry % 10);
+            carry /= 10;
+        }
+    }
+    let text = decimal
+        .iter()
+        .rev()
+        .filter_map(|&d| char::from_digit(d, 10));
+    (!digits.is_empty()).then(|| text.collect())
+}
+
 /// `entry` of `table` under `key` has no port.
 pub fn not_ported(table: Table, key: Key, entry: Option<Entry<ParserClass>>) -> SqlglotError {
     let key = match key {
@@ -65,6 +86,26 @@ pub fn not_ported(table: Table, key: Key, entry: Option<Entry<ParserClass>>) -> 
         _ => String::new(),
     };
     crate::not_ported(&format!("parser table {table:?}[{key}]{owner}"))
+}
+
+/// The callable behind `entry`, from the port of the class which wrote it.
+pub fn ported<F>(
+    entry: Option<Entry<ParserClass>>,
+    table: Table,
+    key: Key,
+    find: impl FnOnce(&'static ParserPort) -> Option<F>,
+) -> Result<F, SqlglotError> {
+    let found = match entry {
+        Some(Entry::Ported(class)) => find(port(class)),
+        _ => None,
+    };
+    found.ok_or_else(|| not_ported(table, key, entry))
+}
+
+/// An entry matched by name where it is run: an error unless `known` to the code about to run it.
+pub fn listed(table: &str, name: &str, known: bool) -> Result<(), SqlglotError> {
+    let missing = || crate::not_ported(&format!("parser.py::Parser.{table}[{name}]"));
+    known.then_some(()).ok_or_else(missing)
 }
 
 /// What the Rust file of one parser class provides.

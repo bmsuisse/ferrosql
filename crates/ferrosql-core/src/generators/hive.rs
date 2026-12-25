@@ -2,6 +2,7 @@
 //! `_jsonpathkey_sql`, so that override is not here.
 
 use super::GeneratorPort;
+use crate::helper::is_int;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, TEMPORAL_TYPES};
 use crate::errors::SqlglotError;
@@ -63,20 +64,19 @@ fn specifier(text: &str) -> Option<usize> {
 
 // py: generators/hive.py::_lenient_parse_format
 fn lenient_parse_format(fmt: &str) -> String {
-    let (mut parts, mut formats) = (vec![String::new()], Vec::new());
+    let (mut parts, mut formats, mut part) = (Vec::new(), Vec::new(), String::new());
     let mut rest = fmt;
     while let Some(c) = rest.chars().next() {
         if let Some(length) = specifier(rest) {
             formats.push(rest[..length].to_owned());
-            parts.push(String::new());
+            parts.push(std::mem::take(&mut part));
             rest = &rest[length..];
         } else {
-            if let Some(part) = parts.last_mut() {
-                part.push(c);
-            }
+            part.push(c);
             rest = &rest[c.len_utf8()..];
         }
     }
+    parts.push(part);
     let count = formats.len();
     for (i, format) in formats.iter_mut().enumerate() {
         let lax = LAX_TO_NON_PADDED_FORMATS
@@ -141,24 +141,82 @@ pub(super) fn func_of(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) 
     g.func(name, &args)
 }
 
-/// `value * multiplier` for the `str` of an `int` or a plain `Decimal`.
-fn scaled(number: &str, multiplier: i64) -> Result<String, SqlglotError> {
-    let (int, fraction) = number.split_once('.').unwrap_or((number, ""));
-    let product = format!("{int}{fraction}")
-        .parse::<i128>()
-        .ok()
-        .and_then(|value| value.checked_mul(multiplier.into()))
-        .ok_or_else(|| not_ported("generators/hive.py::_add_date_sql with such a number"))?;
-    if fraction.is_empty() {
-        return Ok(product.to_string());
+/// The product of two unsigned integers, the first of any size.
+fn times(digits: &str, factor: u64) -> String {
+    let mut carry = 0;
+    let mut product: Vec<u8> = digits
+        .bytes()
+        .rev()
+        .map(|digit| {
+            let value = u64::from(digit - b'0') * factor + carry;
+            carry = value / 10;
+            b'0' + (value % 10) as u8
+        })
+        .collect();
+    while carry > 0 {
+        product.push(b'0' + (carry % 10) as u8);
+        carry /= 10;
     }
-    let sign = if product < 0 { "-" } else { "" };
-    let digits = format!("{:0>1$}", product.unsigned_abs(), fraction.len() + 1);
-    let (int, fraction) = digits.split_at(digits.len() - fraction.len());
-    Ok(format!("{sign}{int}.{fraction}"))
+    while product.len() > 1 && product.last() == Some(&b'0') {
+        product.pop();
+    }
+    product.into_iter().rev().map(char::from).collect()
 }
 
-fn py_text(ast: &Ast, id: NodeId) -> Result<String, SqlglotError> {
+/// `str(value * multiplier)` for an `int` or a `Decimal` written as `number`.
+fn scaled(number: &str, multiplier: i64) -> Result<String, SqlglotError> {
+    let error = || not_ported("generators/hive.py::_add_date_sql with such an exponent");
+    let negative = number.starts_with('-') != (multiplier < 0);
+    let unsigned = number.trim_start_matches('-');
+    if unsigned == "Infinity" {
+        let sign = if negative { "-" } else { "" };
+        return Ok(format!("{sign}Infinity"));
+    }
+    // a NaN keeps its sign
+    if unsigned.ends_with("NaN") {
+        return Ok(number.to_owned());
+    }
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let (int, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mut digits = times(&format!("{int}{fraction}"), multiplier.unsigned_abs());
+    let places = i64::try_from(fraction.len()).map_err(|_| error())?;
+    let exponent = exponent.parse::<i64>().ok();
+    let mut exponent = exponent.and_then(|e| e.checked_sub(places)).ok_or_else(error)?;
+    let is_int = !number.contains(['.', 'e', 'E']);
+    // A zero Decimal keeps its sign, an int has no negative zero
+    let sign = if negative && (!is_int || digits != "0") {
+        "-"
+    } else {
+        ""
+    };
+    // A Decimal keeps the 28 digits of Python's default context, rounded half to even
+    if !is_int && digits.len() > 28 {
+        let dropped = digits.split_off(28);
+        let half = format!("{:0<width$}", "5", width = dropped.len());
+        let mut kept: u128 = digits.parse().map_err(|_| error())?;
+        let up = dropped > half || (dropped == half && kept % 2 == 1);
+        kept += u128::from(up);
+        digits = kept.to_string();
+        let carried = digits.len() > 28;
+        digits.truncate(28);
+        exponent += (dropped.len() + usize::from(carried)) as i64;
+    }
+    if exponent == 0 {
+        return Ok(format!("{sign}{digits}"));
+    }
+    let adjusted = exponent.saturating_add(digits.len() as i64 - 1);
+    let places = usize::try_from(exponent.saturating_neg()).unwrap_or(0);
+    if exponent < 0 && adjusted >= -6 {
+        let digits = format!("{digits:0>width$}", width = places + 1);
+        let (int, fraction) = digits.split_at(digits.len() - places);
+        return Ok(format!("{sign}{int}.{fraction}"));
+    }
+    let (head, tail) = digits.split_at(1);
+    let point = if tail.is_empty() { "" } else { "." };
+    Ok(format!("{sign}{head}{point}{tail}E{adjusted:+}"))
+}
+
+pub(super) fn py_text(ast: &Ast, id: NodeId) -> Result<String, SqlglotError> {
     match ast.to_py(id)? {
         PyScalar::Int(text) | PyScalar::Decimal(text) | PyScalar::Str(text) => Ok(text),
         _ => Err(not_ported("expressions/core.py::Expression.to_py of this node")),
@@ -191,13 +249,15 @@ pub(super) fn add_date_sql(g: &mut Generator, id: NodeId) -> Sql {
             let number = match g.ast.is_number(node) {
                 true => py_text(&g.ast, node)?,
                 false => {
-                    let text = g.ast.name(node).trim();
-                    let parsed = text.parse::<i128>().map_err(|_| {
-                        SqlglotError::Value(format!(
+                    let text = g.ast.name(node).trim().to_owned();
+                    if !is_int(&text) {
+                        return Err(SqlglotError::Value(format!(
                             "invalid literal for int() with base 10: '{text}'"
-                        ))
-                    })?;
-                    parsed.to_string()
+                        )));
+                    }
+                    let args = [("this", text.into()), ("is_string", false.into())];
+                    let literal = g.ast.create(Kind::Literal, args);
+                    py_text(&g.ast, literal)?
                 }
             };
             increment = g.ast.number(&scaled(&number, multiplier)?).into();
@@ -523,12 +583,11 @@ pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
     if !matches!(unit.as_str(), "HOUR" | "MINUTE" | "SECOND") {
         return add_date_sql(g, id);
     }
-    let Some(original) = g.ast.child(id, "this") else {
-        return Err(not_ported("generators/hive.py::dateadd_sql without this"));
-    };
+    let original = super::operand(g.ast.child(id, "this"))?;
     let mut this = g.ast.cast(original, &DType::TIMESTAMP.into(), g.flags.type_mapping, true)?;
     let Some(mut amount) = g.ast.child(id, "expression") else {
-        return Err(not_ported("generators/hive.py::dateadd_sql without an amount"));
+        // sqlglot reads `None.is_number` here
+        return Err(SqlglotError::Value("'expression'".to_owned()));
     };
     if g.ast.is_number(amount) {
         let text = py_text(&g.ast, amount)?;
@@ -654,9 +713,7 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/hive.py::HiveGenerator.trunc_sql
 fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["decimals"])?;
-    let Some(this) = g.ast.child(id, "this") else {
-        return Err(not_ported("generators/hive.py::trunc_sql without this"));
-    };
+    let this = super::operand(g.ast.child(id, "this"))?;
     let cast = g.ast.cast(this, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
     g.sql(cast)
 }
@@ -859,4 +916,22 @@ fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/hive.py::HiveGenerator.version_sql
 fn version_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(g.version_sql(id)?.replacen("FOR ", "", 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // to_py refuses such an exponent before `add_date_sql` sees it
+    #[test]
+    fn an_exponent_out_of_range_is_an_error() {
+        assert!(scaled("1E+99999999999999999999", 7).is_err());
+    }
+
+    #[test]
+    fn a_node_that_is_no_scalar_has_no_text() {
+        let mut ast = Ast::new();
+        let node = ast.create(Kind::Null, []);
+        assert!(py_text(&ast, node).is_err());
+    }
 }

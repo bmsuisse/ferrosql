@@ -104,17 +104,15 @@ fn capitalization(g: &mut Generator, value: &str, delimiters: &str) -> Sql {
     let even = branch(g, 0)?;
     let odd = branch(g, 1)?;
     let condition = format!("REGEXP_MATCHES(LEFT({value}, 1), {delimiter})");
-    let mut parsed = Vec::new();
-    for text in [condition, even, odd] {
-        let (other, root) = g
-            .dialect
-            .parse_one(&text, crate::parser::ParserOptions::default())?;
-        parsed.push(g.ast.copy_from(&other, root));
-    }
-    let [condition, even, odd] = parsed[..] else {
-        return Err(not_ported("generators/duckdb.py::_build_capitalization_sql"));
+    let parse = |g: &mut Generator, text: String| -> Res {
+        let options = crate::parser::ParserOptions::default();
+        let (other, root) = g.dialect.parse_one(&text, options)?;
+        Ok(g.ast.copy_from(&other, root))
     };
-    let node = case(&mut g.ast, None, &[(condition, even)], Some(odd));
+    let condition = parse(g, condition)?;
+    let even = parse(g, even)?;
+    let odd = parse(g, odd)?;
+    let node = case(&mut g.ast, None, &[(condition, even)], Some(odd))?;
     g.func("ARRAY_TO_STRING", &[node.into(), "''".to_owned().into()])
 }
 
@@ -135,7 +133,7 @@ pub(super) fn initcap(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.round_sql
 pub(super) fn round(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
+    let mut this = required(&mut g.ast, id, "this")?;
     let mut decimals = g.ast.child(id, "decimals");
     let mut truncate = g.ast.child(id, "truncate");
     if let Some(value) = decimals
@@ -190,7 +188,7 @@ pub(super) fn ceil_floor(g: &mut Generator, id: NodeId) -> Sql {
     else {
         return g.ceil_floor(id);
     };
-    let mut this = required(&g.ast, id, "this")?;
+    let mut this = required(&mut g.ast, id, "this")?;
     if g.ast.is_any(this, &[Kind::Binary]) {
         this = g.ast.paren(this, false);
     }
@@ -236,8 +234,8 @@ fn flagged_pattern(g: &mut Generator, pattern: NodeId, flags: &str) -> NodeId {
 
 // py: generators/duckdb.py::DuckDBGenerator.regexpreplace_sql
 pub(super) fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
-    let mut subject = required(&g.ast, id, "this")?;
-    let pattern = required(&g.ast, id, "expression")?;
+    let mut subject = required(&mut g.ast, id, "this")?;
+    let pattern = required(&mut g.ast, id, "expression")?;
     let replacement = match g.ast.child(id, "replacement") {
         Some(node) => node,
         None => g.ast.string(""),
@@ -295,8 +293,8 @@ pub(super) fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.regexpcount_sql
 pub(super) fn regexp_count(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
-    let mut pattern = required(&g.ast, id, "expression")?;
+    let mut this = required(&mut g.ast, id, "this")?;
+    let mut pattern = required(&mut g.ast, id, "expression")?;
     let position = g.ast.child(id, "position");
     let parameters = g.ast.child(id, "parameters");
     let flags = super::methods::regexp_flags(g, parameters, "ims")?;
@@ -313,7 +311,7 @@ pub(super) fn regexp_count(g: &mut Generator, id: NodeId) -> Sql {
     let matches = helpers::anonymous(&mut g.ast, "REGEXP_EXTRACT_ALL", vec![this, pattern].into());
     let length = node1(&mut g.ast, Kind::Length, matches);
     let zero = num(&mut g.ast, 0);
-    let node = case(&mut g.ast, None, &[(is_empty, zero)], Some(length));
+    let node = case(&mut g.ast, None, &[(is_empty, zero)], Some(length))?;
     g.sql(node)
 }
 
@@ -323,8 +321,8 @@ pub(super) fn levenshtein(g: &mut Generator, id: NodeId) -> Sql {
     let Some(max) = g.ast.child(id, "max_dist") else {
         return call(g, id, "LEVENSHTEIN", &["this", "expression"]);
     };
-    let this = required(&g.ast, id, "this")?;
-    let other = required(&g.ast, id, "expression")?;
+    let this = required(&mut g.ast, id, "this")?;
+    let other = required(&mut g.ast, id, "expression")?;
     let distance = node2(&mut g.ast, Kind::Levenshtein, this, other);
     let args = [
         ("this", distance.into()),
@@ -337,12 +335,13 @@ pub(super) fn levenshtein(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.jarowinklersimilarity_sql
 pub(super) fn jarowinkler(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
-    let mut other = required(&g.ast, id, "expression")?;
+    let mut this = required(&mut g.ast, id, "this")?;
+    let mut other = required(&mut g.ast, id, "expression")?;
     if g.flag(id, "case_insensitive") {
         this = node1(&mut g.ast, Kind::Upper, this);
         other = node1(&mut g.ast, Kind::Upper, other);
     }
+    given(&g.ast, [this, other])?;
     let args = vec![this, other];
     let mut result = helpers::anonymous(&mut g.ast, "JARO_WINKLER_SIMILARITY", args.into());
     if g.flag(id, "integer_scale") {
@@ -355,7 +354,7 @@ pub(super) fn jarowinkler(g: &mut Generator, id: NodeId) -> Sql {
 /// `exp.cast(arg, "TEXT[]")`, which leaves a cast to that type alone.
 fn text_array(g: &mut Generator, item: NodeId) -> Res {
     let parsed = helpers::maybe_parse(&mut g.ast, "CAST(x AS TEXT[])")?;
-    let to = required(&g.ast, parsed, "to")?;
+    let to = required(&mut g.ast, parsed, "to")?;
     Ok(g.ast.cast(item, &Value::from(to), &[], true)?)
 }
 
@@ -431,7 +430,7 @@ pub(super) fn reverse(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is_type(id, &[DType::ARRAY]) {
         return call(g, id, "LIST_REVERSE", &["this"]);
     }
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let text = cast_to_varchar(&mut g.ast, this)?;
     let sql = g.func("REVERSE", &[text.into()])?;
     gen_with_cast_to_blob(g, id, sql)
@@ -439,8 +438,8 @@ pub(super) fn reverse(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator._left_right_sql
 pub(super) fn left_right(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let mut this = required(&g.ast, id, "this")?;
-    let mut length = required(&g.ast, id, "expression")?;
+    let mut this = required(&mut g.ast, id, "this")?;
+    let mut length = required(&mut g.ast, id, "expression")?;
     let binary = is_binary(&g.ast, this);
     if g.flag(id, "negative_length_returns_empty") {
         let negative = op_n(&mut g.ast, length, Kind::LT, 0);
@@ -463,7 +462,7 @@ pub(super) fn left_right(g: &mut Generator, id: NodeId, name: &str) -> Sql {
 pub(super) fn starts_with(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = Vec::new();
     for key in ["this", "expression"] {
-        let side = required(&g.ast, id, key)?;
+        let side = required(&mut g.ast, id, key)?;
         args.push(cast_to_varchar(&mut g.ast, side)?.into());
     }
     g.func("STARTS_WITH", &args)
@@ -471,7 +470,7 @@ pub(super) fn starts_with(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.space_sql
 pub(super) fn space(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let times = cast(&mut g.ast, this, DType::BIGINT)?;
     let blank = g.ast.string(" ");
     let args = [("this", blank.into()), ("times", times.into())];
@@ -481,7 +480,7 @@ pub(super) fn space(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.unicode_sql
 pub(super) fn unicode(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     if g.flag(id, "empty_is_null") {
         let inner = g.func("UNICODE", &[this.into()])?;
         return g.func("NULLIF", &[inner.into(), "-1".to_owned().into()]);
@@ -496,7 +495,7 @@ pub(super) fn unicode(g: &mut Generator, id: NodeId) -> Sql {
         );
         let zero = num(&mut g.ast, 0);
         let code = helpers::anonymous(&mut g.ast, "UNICODE", vec![this].into());
-        let node = case(&mut g.ast, None, &[(condition, zero)], Some(code));
+        let node = case(&mut g.ast, None, &[(condition, zero)], Some(code))?;
         return g.sql(node);
     }
     g.func("UNICODE", &[this.into()])
@@ -559,7 +558,7 @@ pub(super) fn to_number(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.child(id, "format").is_none()
         && let (Some(precision), Some(scale)) = (precision, scale)
     {
-        let this = required(&g.ast, id, "this")?;
+        let this = required(&mut g.ast, id, "this")?;
         let text = format!(
             "CAST(:x AS DECIMAL({}, {}))",
             g.ast.name(precision),
@@ -567,7 +566,7 @@ pub(super) fn to_number(g: &mut Generator, id: NodeId) -> Sql {
         );
         let node = template(&mut g.ast, &text, &[("x", this)])?;
         if g.flag(id, "safe") {
-            let to = required(&g.ast, node, "to")?;
+            let to = required(&mut g.ast, node, "to")?;
             let args = [("this", this.into()), ("to", to.into())];
             let node = g.ast.create(Kind::TryCast, args);
             return g.sql(node);
@@ -628,7 +627,7 @@ pub(super) fn uuid(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_sha_sql
 pub(super) fn sha(g: &mut Generator, id: NodeId, name: &str, binary: bool) -> Sql {
-    let mut value = required(&g.ast, id, "this")?;
+    let mut value = required(&mut g.ast, id, "this")?;
     if name == "SHA256" {
         let length = g.ast.text(id, "length");
         if !length.is_empty() && length != "256" {
@@ -656,7 +655,7 @@ pub(super) fn bitwise_agg(g: &mut Generator, id: NodeId) -> Sql {
         Kind::BitwiseAndAgg => "BIT_AND",
         _ => "BIT_XOR",
     };
-    let mut value = required(&g.ast, id, "this")?;
+    let mut value = required(&mut g.ast, id, "this")?;
     let dtype = inferred_type(&mut g.ast, value, &g.dialect)?;
     if super::transform::REAL_TYPES.contains(&dtype) || helpers::TEXT_TYPES.contains(&dtype) {
         if FLOAT_TYPES.contains(&dtype) {
@@ -673,7 +672,7 @@ pub(super) fn bitshift(g: &mut Generator, id: NodeId) -> Sql {
         Kind::BitwiseLeftShift => "<<",
         _ => ">>",
     };
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let blob = is_binary(&g.ast, this);
     if blob {
         let bits = cast(&mut g.ast, this, DType::BIT)?;
@@ -698,7 +697,7 @@ pub(super) fn bitshift(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_round_arg
 fn round_arg(g: &mut Generator, id: NodeId, key: &str) -> Res {
-    let value = required(&g.ast, id, key)?;
+    let value = required(&mut g.ast, id, key)?;
     if !g.flag(id, "round_input") {
         return Ok(value);
     }
@@ -708,6 +707,7 @@ fn round_arg(g: &mut Generator, id: NodeId, key: &str) -> Res {
 // py: generators/duckdb.py::_boolnot_sql
 pub(super) fn bool_not(g: &mut Generator, id: NodeId) -> Sql {
     let value = round_arg(g, id, "this")?;
+    given(&g.ast, [value])?;
     let paren = g.ast.paren(value, true);
     let node = g.ast.not_(paren, true);
     g.sql(node)
@@ -722,6 +722,7 @@ pub(super) fn bool_and_or(g: &mut Generator, id: NodeId) -> Sql {
     };
     let left = round_arg(g, id, "this")?;
     let right = round_arg(g, id, "expression")?;
+    given(&g.ast, [left, right])?;
     let left = g.ast.paren(left, true);
     let right = g.ast.paren(right, true);
     let joined = node2(&mut g.ast, kind, left, right);
@@ -733,6 +734,7 @@ pub(super) fn bool_and_or(g: &mut Generator, id: NodeId) -> Sql {
 pub(super) fn xor(g: &mut Generator, id: NodeId) -> Sql {
     let left = round_arg(g, id, "this")?;
     let right = round_arg(g, id, "expression")?;
+    given(&g.ast, [left, right])?;
     let not_right = g.ast.not_(right, true);
     let not_right = g.ast.paren(not_right, true);
     let first = g.ast.copy(left);
@@ -782,7 +784,7 @@ fn base64_alphabet(
 
 // py: generators/duckdb.py::_base64_decode_sql
 pub(super) fn base64_decode(g: &mut Generator, id: NodeId, to_string: bool) -> Sql {
-    let input = required(&g.ast, id, "this")?;
+    let input = required(&mut g.ast, id, "this")?;
     let alphabet = g.ast.child(id, "alphabet");
     let input = base64_alphabet(g, input, alphabet, true);
     let mut node = node1(&mut g.ast, Kind::FromBase64, input);
@@ -794,7 +796,7 @@ pub(super) fn base64_decode(g: &mut Generator, id: NodeId, to_string: bool) -> S
 
 // py: generators/duckdb.py::DuckDBGenerator.base64encode_sql
 pub(super) fn base64_encode(g: &mut Generator, id: NodeId) -> Sql {
-    let mut result = required(&g.ast, id, "this")?;
+    let mut result = required(&mut g.ast, id, "this")?;
     if g.ast.is_type(result, helpers::TEXT_TYPES) {
         result = node1(&mut g.ast, Kind::Encode, result);
     }
@@ -836,23 +838,28 @@ pub(super) fn base64_encode(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.bitmapbucketnumber_sql
 pub(super) fn bitmap_bucket_number(g: &mut Generator, id: NodeId) -> Sql {
-    let value = required(&g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "this")?;
     let less = op_n(&mut g.ast, value, Kind::Sub, 1);
     let bucket = op_n(&mut g.ast, less, Kind::IntDiv, 32768);
     let positive = op_n(&mut g.ast, bucket, Kind::Add, 1);
     let other = op_n(&mut g.ast, value, Kind::IntDiv, 32768);
     let zero = num(&mut g.ast, 0);
     let condition = node2(&mut g.ast, Kind::GT, value, zero);
-    let node = case(&mut g.ast, None, &[(condition, positive)], Some(other));
+    let node = case(&mut g.ast, None, &[(condition, positive)], Some(other))?;
     g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.bitmapbitposition_sql
 pub(super) fn bitmap_bit_position(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let zero = num(&mut g.ast, 0);
     let condition = node2(&mut g.ast, Kind::GT, this, zero);
-    let less = op_n(&mut g.ast, this, Kind::Sub, 1);
+    // `None - 1` is `NULL - 1`
+    let minuend = match is_missing(&g.ast, this) {
+        true => null(&mut g.ast),
+        false => this,
+    };
+    let less = op_n(&mut g.ast, minuend, Kind::Sub, 1);
     let absolute = node1(&mut g.ast, Kind::Abs, this);
     let chosen = if_(&mut g.ast, condition, less, absolute);
     let paren = g.ast.paren(chosen, false);

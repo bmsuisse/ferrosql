@@ -461,7 +461,10 @@ fn write(
         // `replace` puts the value next to `id`, `set` and `append` under it.
         let parent = match place {
             Place::Under => Some(id),
-            Place::Instead => tree.ast[id].parent,
+            // replacing a node by its own parent does nothing
+            Place::Instead => tree.ast[id]
+                .parent
+                .filter(|&parent| value != Value::Node(parent)),
         };
         if matches!(space, Space::Args)
             && parent.is_some_and(|parent| tree.ast.closes_cycle(parent, &value))
@@ -1154,7 +1157,7 @@ impl Node {
         let (kind, is_plain, is_number) = read(slf, |ast, id| {
             let is_plain = matches!(
                 ast.this(id),
-                Value::Str(_) | Value::Int(_) | Value::BigInt(_) | Value::Bool(_)
+                Value::Str(_) | Value::Int(_) | Value::BigInt(_)
             );
             (ast[id].kind, is_plain, ast.is_number(id))
         })?;
@@ -1334,8 +1337,8 @@ fn apply_index_offset<'py>(
             GeneratorOptions::default(),
             std::mem::take(tree.ast),
         )?;
-        // The caller's index is left as it is
-        let index = generator.ast.copy(ids[0]);
+        // As in Python, the caller's index is annotated and only a shifted one is new
+        let index = ids[0];
         let found =
             generator.apply_index_offset(Some(id), vec![index], offset, positional, dialect);
         *tree.ast = std::mem::take(&mut generator.ast);

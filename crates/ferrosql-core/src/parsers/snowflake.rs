@@ -253,11 +253,11 @@ fn parse_date_part(p: &mut Parser) -> Res {
     };
     // Handle both syntaxes: DATE_PART(part, expr) and DATE_PART(part FROM expr)
     let expression = match p.match_any(&[TokenType::FROM, TokenType::COMMA]) {
-        true => p.parse_bitwise()?,
-        false => None,
+        true => Value::from(p.parse_bitwise()?),
+        false => Value::Bool(false),
     };
     let part = helpers::map_date_part(&mut p.ast, this, &p.dialect);
-    let args = [("this", part.into()), ("expression", expression.into())];
+    let args = [("this", part.into()), ("expression", expression)];
     p.expression(Kind::Extract, args).map(Some)
 }
 
@@ -917,7 +917,8 @@ fn bitwise(p: &mut Parser, args: Vec<NodeId>, kind: Kind, name: &str) -> Res<Nod
         }
         return Ok(anonymous(p, name, args));
     }
-    let args = args.into_iter().map(Value::Node).collect();
+    // `binary_from_function` takes two arguments and ignores the rest
+    let args = args.into_iter().take(2).map(Value::Node).collect();
     let result = p.ast.from_arg_list(kind, args);
     // Snowflake specifies INT128 for bitwise shifts
     if matches!(kind, Kind::BitwiseLeftShift | Kind::BitwiseRightShift) {
@@ -1114,11 +1115,10 @@ fn array_sort(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 // py: parsers/snowflake.py::_date_trunc_to_time
 fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let trunc = helpers::date_trunc_to_time(&mut p.ast, &args);
-    let Some(unit) = p.ast.child(trunc, "unit") else {
-        return Err(crate::errors::SqlglotError::Value("'unit'".to_owned()));
-    };
-    let unit = helpers::map_date_part(&mut p.ast, unit, &p.dialect);
-    p.ast.set(trunc, "unit", unit);
+    if let Some(unit) = p.ast.child(trunc, "unit") {
+        let unit = helpers::map_date_part(&mut p.ast, unit, &p.dialect);
+        p.ast.set(trunc, "unit", unit);
+    }
     p.ast.set(trunc, "input_type_preserved", true);
     Ok(trunc)
 }

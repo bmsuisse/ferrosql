@@ -58,6 +58,7 @@ impl Generator {
             // `type_sql` is the `Interval` itself, which the f-string below prints as base SQL
             None => match type_value.as_node() {
                 Some(node) => base_sql(self, node)?,
+                None if type_value.is_none() => "None".to_owned(),
                 None => self.sql_value(&type_value)?,
             },
         };

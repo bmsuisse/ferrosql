@@ -608,3 +608,15 @@ fn hexstring_sql(g: &mut Generator, id: NodeId) -> Sql {
     let literal = g.ast.string(&this);
     g.func("FROM_HEX", &[literal.into()])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_selects_are_rewritten() {
+        let mut ast = crate::ast::Ast::new();
+        let node = ast.number("1");
+        assert_eq!(unnest_explode_generate_series(&mut ast, node), Ok(node));
+    }
+}

@@ -302,14 +302,15 @@ fn dialect(kind: Kind) -> Option<Rule> {
         | Kind::UnixToTimeStr
         | Kind::Upper => Returns(DType::VARCHAR),
         Kind::ToVariant => Returns(DType::VARIANT),
-        Kind::GenerateDateArray => Type("ARRAY<DATE>"),
-        Kind::GenerateTimestampArray => Type("ARRAY<TIMESTAMP>"),
+        Kind::GenerateDateArray => BaseType("ARRAY<DATE>"),
+        Kind::GenerateTimestampArray => BaseType("ARRAY<TIMESTAMP>"),
         _ => return None,
     })
 }
 
 fn bigquery(kind: Kind) -> Option<Rule> {
     Some(match kind {
+        Kind::GenerateTimestampArray => Type("ARRAY<TIMESTAMP>"),
         Kind::ArgMax
         | Kind::ArgMin
         | Kind::GroupConcat

@@ -35,6 +35,7 @@ use crate::planner::Plan;
 pub use env::{Clock, PyError, PyErrorKind, Temporal, Value};
 pub use python::{Function, PythonExecutor, StepError};
 pub use python_generator::python_code;
+use table::Node;
 pub use table::{Data, Row, Table, Tables};
 
 /// What `execute` raises.
@@ -101,7 +102,7 @@ pub fn execute_expression(
 
     let mut mapping = options.schema;
     if mapping.is_empty() {
-        mapping = infer_schema(&tables, &dialect)?;
+        mapping = infer_schema(&tables.mapping, &dialect)?;
     }
     let mut schema = MappingSchema::from_mapping(Mapping::Dict(mapping), dialect.clone(), true)
         .map_err(ExecuteError::Sqlglot)?;
@@ -128,35 +129,29 @@ pub fn execute_expression(
     executor.execute(&plan).map_err(ExecuteError::Step)
 }
 
-/// The types of the first row of each table.
+/// The types of the first row of each table. A table without columns has no entry.
 fn infer_schema(
-    tables: &Tables,
+    mapping: &[(String, Node)],
     dialect: &Dialect,
 ) -> Result<Vec<(String, Mapping)>, SqlglotError> {
-    let mut schema: Vec<(String, Mapping)> = Vec::new();
-    for (path, table) in tables.flatten() {
-        let rows = table.rows();
-        for (i, column) in table.columns().iter().enumerate() {
-            let value = rows
-                .first()
-                .and_then(|row| row.get(i))
-                .ok_or_else(|| SqlglotError::Execute("list index out of range".to_owned()))?;
-            let column_type = value_type(value, dialect)?;
-            let mut at = &mut schema;
-            for &key in &path {
-                let position = match at.iter().position(|(name, _)| name == key) {
-                    Some(position) => position,
-                    None => {
-                        at.push((key.to_owned(), Mapping::Dict(Vec::new())));
-                        at.len() - 1
-                    }
-                };
-                let Mapping::Dict(inner) = &mut at[position].1 else {
-                    return Err(SqlglotError::Schema(format!("`{key}` is not a mapping")));
-                };
-                at = inner;
+    let mut schema = Vec::new();
+    for (name, node) in mapping {
+        let inner = match node {
+            Node::Nested(inner) => infer_schema(inner, dialect)?,
+            Node::Table(table) => {
+                let rows = table.rows();
+                let columns = table.columns().iter().enumerate().map(|(i, column)| {
+                    let value = rows.first().and_then(|row| row.get(i)).ok_or_else(|| {
+                        SqlglotError::Execute("list index out of range".to_owned())
+                    })?;
+                    let column_type = value_type(value, dialect)?;
+                    Ok((column.clone(), Mapping::from(column_type.as_str())))
+                });
+                columns.collect::<Result<_, SqlglotError>>()?
             }
-            at.push((column.clone(), Mapping::from(column_type.as_str())));
+        };
+        if !inner.is_empty() {
+            schema.push((name.clone(), Mapping::Dict(inner)));
         }
     }
     Ok(schema)
@@ -167,14 +162,17 @@ fn value_type(value: &Value, dialect: &Dialect) -> Result<String, SqlglotError> 
     let dtype = match value {
         Value::Str(_) => DType::VARCHAR,
         Value::Bool(_) => DType::BOOLEAN,
-        Value::Float(_) => DType::DOUBLE,
-        Value::Int(i) if i64::try_from(*i).is_ok_and(|i| i32::try_from(i).is_ok()) => DType::INT,
-        Value::Int(_) => DType::BIGINT,
-        Value::None => DType::UNKNOWN,
+        Value::Float(f) if f.is_nan() => DType::UNKNOWN,
+        Value::Float(_) | Value::Complex(..) => DType::DOUBLE,
+        Value::Int(_) => DType::INT,
+        Value::None | Value::Time(_) | Value::Tuple(_) => DType::UNKNOWN,
         Value::Temporal(t) if t.is_datetime() => DType::TIMESTAMP,
         Value::Temporal(_) => DType::DATE,
         Value::List(_) => DType::ARRAY,
-        Value::Dict(_) => DType::STRUCT,
+        Value::Dict(_) => DType::MAP,
+        Value::Set(_) | Value::Delta(_) => {
+            return Err(SqlglotError::Value(format!("Cannot convert {value}")));
+        }
         other => return Ok(other.type_name().to_owned()),
     };
     let mut ast = Ast::new();

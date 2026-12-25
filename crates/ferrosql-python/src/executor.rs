@@ -18,7 +18,9 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
+use pyo3::types::{
+    PyBool, PyComplex, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple,
+};
 
 use super::{DTYPE_MEMBERS, Nesting, Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
@@ -41,9 +43,10 @@ fn clock(value: &Bound<'_, PyAny>) -> PyResult<Clock> {
     let part = |name: &str| -> PyResult<i64> { value.getattr(name)?.extract() };
     let seconds = (part("hour")? * 60 + part("minute")?) * 60 + part("second")?;
     let offset = value.call_method0("utcoffset")?;
-    let offset = (!offset.is_none())
-        .then(|| micros(&offset).map(|micros| micros as i64))
-        .transpose()?;
+    let offset = match offset.is_none() {
+        true => None,
+        false => Some(micros(&offset)? as i64),
+    };
     Ok(Clock {
         micros: seconds * 1_000_000 + part("microsecond")?,
         offset,
@@ -69,6 +72,9 @@ fn to_value(object: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
     if let Ok(value) = object.cast::<PyString>() {
         return Ok(Value::from(&*value.to_cow()?));
+    }
+    if let Ok(value) = object.cast::<PyComplex>() {
+        return Ok(Value::Complex(value.real(), value.imag()));
     }
     let items = |object: &Bound<'_, PyAny>| -> PyResult<Rc<[Value]>> {
         object.try_iter()?.map(|item| to_value(&item?)).collect()
@@ -160,6 +166,7 @@ fn to_object<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>>
         Value::Bool(value) => PyBool::new(py, *value).to_owned().into_any(),
         Value::Int(value) => value.into_pyobject(py)?.into_any(),
         Value::Float(value) => PyFloat::new(py, *value).into_any(),
+        Value::Complex(re, im) => PyComplex::from_doubles(py, *re, *im).into_any(),
         Value::Str(value) => PyString::new(py, value).into_any(),
         Value::List(items) => PyList::new(py, all(items)?)?.into_any(),
         Value::Tuple(items) => PyTuple::new(py, all(items)?)?.into_any(),

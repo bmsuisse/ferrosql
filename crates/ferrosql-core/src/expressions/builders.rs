@@ -2,6 +2,7 @@
 
 use super::{Convert, ExprError, Name, invalid};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::dialects::helpers::TEXT_TYPES;
 use crate::dialects::{Dialect, Entry, is_safe_identifier};
 use crate::errors::SqlglotError;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
@@ -620,19 +621,9 @@ impl Ast {
 
     // py: expressions/builders.py::unwrap_text_casts
     pub fn unwrap_text_casts(&self, expression: NodeId) -> NodeId {
-        const TEXT_TYPES: [DType; 8] = [
-            DType::CHAR,
-            DType::NCHAR,
-            DType::NVARCHAR,
-            DType::TEXT,
-            DType::TINYTEXT,
-            DType::MEDIUMTEXT,
-            DType::LONGTEXT,
-            DType::VARCHAR,
-        ];
         let mut expression = self.unnest(expression);
         while self.is(expression, Kind::Cast)
-            && self.is_type(expression, &TEXT_TYPES)
+            && self.is_type(expression, TEXT_TYPES)
             && let Some(this) = self.child(expression, "this")
         {
             expression = self.unnest(this);
@@ -668,8 +659,20 @@ impl Ast {
         let table = self.maybe_copy(table, copy);
         normalize_identifiers(self, table, dialect, false);
         let parts = self.parts(table)?;
+        Ok(self.joined_names(&parts))
+    }
+
+    /// `normalize_table_name` of a `Table`, which has parts to join.
+    fn normalized_name(&mut self, table: NodeId, dialect: &Dialect) -> String {
+        let table = self.copy(table);
+        normalize_identifiers(self, table, dialect, false);
+        let parts = self.table_parts(table);
+        self.joined_names(&parts)
+    }
+
+    fn joined_names(&self, parts: &[NodeId]) -> String {
         let names: Vec<_> = parts.iter().map(|&part| self.name(part)).collect();
-        Ok(names.join("."))
+        names.join(".")
     }
 
     /// Swaps the tables named in `mapping` (normalized names) for copies of the tables given.
@@ -685,8 +688,7 @@ impl Ast {
         copy: bool,
     ) -> Result<Value, ExprError> {
         let root = self.maybe_copy(expression, copy);
-        let mut failed = None;
-        let found = self.transform(root, |ast, node| {
+        Ok(self.transform(root, |ast, node| {
             if !ast.is(node, Kind::Table) || ast[node].meta.get("replace") == &Value::Bool(false) {
                 return node.into();
             }
@@ -694,13 +696,7 @@ impl Ast {
             if call.is_some_and(|c| ast.is(c, Kind::Func) && !ast.is(c, Kind::Anonymous)) {
                 return node.into();
             }
-            let original = match ast.normalize_table_name(node, dialect, true) {
-                Ok(original) => original,
-                Err(error) => {
-                    failed = Some(error);
-                    return node.into();
-                }
-            };
+            let original = ast.normalized_name(node, dialect);
             let Some(&(_, new)) = mapping.iter().rev().find(|(name, _)| *name == original) else {
                 return node.into();
             };
@@ -722,11 +718,7 @@ impl Ast {
             }
             ast.add_comments(table, &[original], false);
             table.into()
-        });
-        match failed {
-            Some(error) => Err(error),
-            None => Ok(found),
-        }
+        }))
     }
 
     /// Puts each query of `sources` (by normalized name) in place of the tables that name it,
@@ -744,23 +736,21 @@ impl Ast {
         copy: bool,
     ) -> Result<Value, ExprError> {
         let root = self.maybe_copy(expression, copy);
-        let mut failed = None;
-        let found = self.transform(root, |ast, node| {
+        Ok(self.expand_tables(root, sources, dialect))
+    }
+
+    fn expand_tables(
+        &mut self,
+        root: NodeId,
+        sources: &[(String, NodeId)],
+        dialect: &Dialect,
+    ) -> Value {
+        self.transform(root, |ast, node| {
             if !ast.is(node, Kind::Table) {
                 return node.into();
             }
-            match ast.expand_table(node, sources, dialect) {
-                Ok(found) => found,
-                Err(error) => {
-                    failed = Some(error);
-                    node.into()
-                }
-            }
-        });
-        match failed {
-            Some(error) => Err(error),
-            None => Ok(found),
-        }
+            ast.expand_table(node, sources, dialect)
+        })
     }
 
     #[recursive::recursive]
@@ -769,18 +759,18 @@ impl Ast {
         node: NodeId,
         sources: &[(String, NodeId)],
         dialect: &Dialect,
-    ) -> Result<Value, ExprError> {
-        let name = self.normalize_table_name(node, dialect, true)?;
+    ) -> Value {
+        let name = self.normalized_name(node, dialect);
         let Some(&(_, source)) = sources.iter().rev().find(|(key, _)| *key == name) else {
-            return Ok(node.into());
+            return node.into();
         };
         let alias = match self.alias(node) {
             "" => name.clone(),
             alias => alias.to_owned(),
         };
-        let subquery = self.subquery(source, Some(Name::Str(&alias)), true)?;
+        let subquery = self.named_subquery(source, &alias);
         self[subquery].comments = vec![format!("source: {name}")];
-        self.expand(subquery, sources, dialect, false)
+        self.expand_tables(subquery, sources, dialect)
     }
 }
 

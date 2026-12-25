@@ -12,7 +12,7 @@ use ferrosql_core::jsonpath::{self, JsonPathError};
 use ferrosql_core::serde::{self, Content, DATA_TYPE, Payload, SerdeError};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PySet, PyString};
+use pyo3::types::{PyBytes, PyDict, PyInt, PyIterator, PyList, PySet, PyString};
 
 use super::{Input, Nesting, Node, Output, Space, class_of, handle, host, input, object, wrap};
 use crate::api::{resolve, to_py_attached};
@@ -330,20 +330,44 @@ fn name_sequence(prefix: &str) -> NameSequence {
 ///     >>> merge_ranges([(1, 3), (2, 6)])
 ///     [(1, 6)]
 #[pyfunction]
-fn merge_ranges(ranges: Vec<(i128, i128)>) -> Vec<(i128, i128)> {
-    helper::merge_ranges(&ranges)
+fn merge_ranges<'py>(ranges: &Object<'py>) -> PyResult<Vec<(Object<'py>, Object<'py>)>> {
+    let sorted = PyList::empty(ranges.py());
+    for range in ranges.try_iter()? {
+        sorted.append(range?)?;
+    }
+    sorted.sort()?;
+    let pairs: PyResult<Vec<_>> = sorted.iter().map(|range| range.extract()).collect();
+    helper::merge_sorted_ranges(
+        pairs?,
+        |a: &Object<'py>, b| a.le(b),
+        |a: &Object<'py>, b| a.gt(b),
+    )
 }
 
 #[pyfunction]
 #[pyo3(signature = (value, max_digits=4300))]
-fn to_int(value: &Object<'_>, max_digits: usize) -> PyResult<Option<i128>> {
-    let text = value.str()?.to_cow()?.into_owned();
-    helper::to_int(&text, max_digits).map_err(|e| PyValueError::new_err(e.to_string()))
+fn to_int<'py>(value: &Object<'py>, max_digits: usize) -> PyResult<Option<Object<'py>>> {
+    let py = value.py();
+    let decimal = py.import("decimal")?.getattr("Decimal")?;
+    // `Decimal(value)`: a float is read exactly, not as its repr
+    let text = match value.cast::<PyString>() {
+        Ok(text) => text.to_cow()?.into_owned(),
+        Err(_) => decimal.call1((value,))?.str()?.to_cow()?.into_owned(),
+    };
+    // through `Decimal`, which has no limit on digits, unlike `int(str)`
+    let int = |digits: String| py.get_type::<PyInt>().call1((decimal.call1((digits,))?,));
+    helper::to_int_digits(&text, max_digits)
+        .map(int)
+        .transpose()
 }
 
 #[pyfunction]
 fn find_new_name(taken: &Object<'_>, base: &str) -> PyResult<String> {
-    let names = taken.try_iter()?.map(|name| name?.extract());
+    // `base not in taken`: what is not a string never matches
+    let names = taken
+        .try_iter()?
+        .map(|name| name.map(|name| name.extract().ok()));
+    let names = names.filter_map(Result::transpose);
     let names = names.collect::<PyResult<Vec<String>>>()?;
     Ok(helper::find_new_name(&names, base))
 }
@@ -482,6 +506,26 @@ fn split_num_words<'py>(
     let words = helper::split_num_words(value, sep, min_num_words, fill_from_start)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     PyList::new(py, words)
+}
+
+// py: helper.py::seq_get
+#[pyfunction]
+fn seq_get<'py>(seq: &Object<'py>, index: isize) -> PyResult<Option<Object<'py>>> {
+    let items: Vec<_> = seq.try_iter()?.collect::<PyResult<_>>()?;
+    Ok(helper::seq_get(&items, index).cloned())
+}
+
+// py: helper.py::csv
+#[pyfunction]
+#[pyo3(signature = (*args, sep=", "))]
+fn csv(args: Vec<String>, sep: &str) -> String {
+    helper::csv(&args, sep)
+}
+
+// py: helper.py::camel_to_snake_case
+#[pyfunction]
+fn camel_to_snake_case(name: &str) -> String {
+    helper::camel_to_snake_case(name)
 }
 
 // py: schema.py::nested_set
@@ -632,6 +676,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     add!(tsort, name_sequence, merge_ranges, to_int, find_new_name);
     add!(is_int, is_float, is_iso_date, is_iso_datetime);
     add!(dict_depth, is_iterable, flatten, split_num_words);
+    add!(seq_get, csv, camel_to_snake_case);
     add!(nested_set, new_trie, _in_trie);
     Ok(())
 }

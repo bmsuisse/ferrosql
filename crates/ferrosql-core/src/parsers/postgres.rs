@@ -373,9 +373,12 @@ fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
     let text = p.find_sql(token, token);
     let node = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         // `int(text, 16)` also allows one underscore between digits and after the prefix
-        Some(digits) => match u128::from_str_radix(&ungrouped(digits), 16) {
-            Ok(value) => p.ast.number(&value.to_string()),
-            Err(_) => return Err(not_ported("PostgresParser._parse_hex_string int()")),
+        Some(digits) => match super::hex_to_decimal(&ungrouped(digits)) {
+            Some(value) => p.ast.number(&value),
+            None => {
+                let message = "invalid literal for int() with base 16";
+                return Err(SqlglotError::Value(message.to_owned()));
+            }
         },
         None => p.ast.create(
             Kind::HexString,

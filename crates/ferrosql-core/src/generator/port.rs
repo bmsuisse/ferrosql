@@ -3,7 +3,6 @@
 use super::{Expressions, Generator, Sql, SqlFn};
 use crate::ast::{DType, Kind, NodeId};
 use crate::generators::GeneratorPort;
-use crate::not_ported;
 
 pub const PORT: GeneratorPort = GeneratorPort {
     method,
@@ -146,9 +145,7 @@ fn convert_to_charset(generator: &mut Generator, id: NodeId) -> Sql {
 }
 
 fn int64(generator: &mut Generator, id: NodeId) -> Sql {
-    let Some(this) = generator.ast.child(id, "this") else {
-        return Err(not_ported("generator.py::Generator.TRANSFORMS[Int64]"));
-    };
+    let this = generator.required(generator.ast.child(id, "this"))?;
     let cast = generator.cast_node(this, DType::BIGINT, false)?;
     generator.sql(cast)
 }
@@ -192,6 +189,10 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Aliases => Generator::aliases_sql,
         Kind::And | Kind::Or | Kind::Xor => Generator::connector_sql,
         Kind::Anonymous => Generator::anonymous_sql,
+        Kind::FunctionSpecification | Kind::ModelAttribute => Generator::unsupported_empty_sql,
+        Kind::Check => Generator::check_sql,
+        Kind::CharacterSet => Generator::characterset_sql,
+        Kind::PartitionByRangeProperty => Generator::partitionbyrangeproperty_sql,
         Kind::Any => Generator::any_sql,
         Kind::AtTimeZone => Generator::attimezone_sql,
         Kind::ArrayInsert
@@ -390,7 +391,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::TimeseriesKey => Generator::timeserieskey_sql,
         Kind::Disconnect => Generator::disconnect_sql,
         Kind::UnpivotColumns => Generator::unpivotcolumns_sql,
-        Kind::PartitionByRangeProperty => Generator::partitionbyrangeproperty_sql,
         Kind::WhileBlock | Kind::LoopBlock | Kind::RepeatBlock | Kind::Leave | Kind::Iterate => {
             Generator::block_statement_sql
         }
@@ -428,8 +428,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::XMLKeyValueOption => xml_key_value_option,
         Kind::Block => block,
         Kind::Detach => detach,
-        Kind::Attach => Generator::attach_sql,
         Kind::AttachOption => attach_option,
+        Kind::Tag => tag,
         Kind::ParameterizedAgg | Kind::CombinedParameterizedAgg => parameterized_agg,
         Kind::AnonymousAggFunc | Kind::CombinedAggFunc => anonymous_agg,
         Kind::AlterModifySqlSecurity => alter_modify_sql_security,
@@ -487,6 +487,17 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
         true => format!("BEGIN {expressions}"),
         false => expressions,
     })
+}
+
+// py: generator.py::Generator.tag_sql
+fn tag(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let mut affix = |key: &str| match generator.ast.get(id, key).is_none() {
+        true => Ok("None".to_owned()),
+        false => generator.str_of(id, key),
+    };
+    let (prefix, postfix) = (affix("prefix")?, affix("postfix")?);
+    Ok(format!("{prefix}{this}{postfix}"))
 }
 
 // py: generator.py::Generator.attachoption_sql

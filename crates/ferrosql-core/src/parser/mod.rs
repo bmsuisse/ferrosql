@@ -44,8 +44,9 @@ use crate::dialects::{Dialect, Entry, ParserClass, ParserFlags, TokenSet};
 use crate::errors::{
     ErrorDetail, ErrorLevel, ParseError, SqlglotError, concat_messages, highlight_sql, merge_errors,
 };
+use crate::optimizer::schema::MappingSchema;
 use crate::overrides::Overrides;
-use crate::parsers::{Key, ParseFn, Table};
+use crate::parsers::{Key, ParseFn, Table, ported};
 use crate::tokens::{Token, TokenType};
 use crate::unported::Unported;
 
@@ -137,6 +138,8 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
         return SqlglotError::Parse(error);
     }
     let errors = merge_errors(std::slice::from_ref(&error));
+    // py: `sql or raw_tokens`, and no SQL means no tokens
+    let sql = if sql.is_empty() { "[]" } else { sql };
     SqlglotError::Parse(ParseError::with_errors(
         &format!("Failed to parse '{sql}' into {}", class_repr(kind)),
         errors.into_iter().cloned().collect(),
@@ -165,6 +168,8 @@ pub struct Parser {
     /// `PRIOR` is a no paren function inside `CONNECT BY`.
     pub(crate) prior_is_function: bool,
     pub(crate) pipe_cte_counter: usize,
+    /// The `schema` argument, for the dialects whose parser reads it.
+    pub schema: Option<MappingSchema>,
     /// Python's subclass or table edits.
     pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
@@ -232,6 +237,7 @@ impl Parser {
         Ok(Self {
             flags: class.flags(),
             user: dialect.user.clone(),
+            schema: None,
             dialect,
             class,
             hooks,
@@ -647,14 +653,9 @@ impl Parser {
         table: Table,
         key: Key,
     ) -> Res<Option<ParseFn>> {
-        let found = match entry {
-            None | Some(Entry::Null) => return Ok(None),
-            Some(Entry::Ported(class)) => (crate::parsers::port(class).parser)(table, key),
-            Some(_) => None,
-        };
-        match found {
-            Some(parse) => Ok(Some(parse)),
-            None => Err(crate::parsers::not_ported(table, key, entry)),
+        match entry {
+            None | Some(Entry::Null) => Ok(None),
+            Some(_) => ported(entry, table, key, |port| (port.parser)(table, key)).map(Some),
         }
     }
 

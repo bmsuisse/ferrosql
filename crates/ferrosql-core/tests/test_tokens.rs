@@ -317,7 +317,8 @@ fn partial_tokens_of_unterminated_comments_and_fractions_without_seconds() {
         assert_eq!(found, texts);
         assert!(tokenizer.tokens().iter().all(|t| t.comments.is_empty()));
     }
-    assert_eq!(subsecond_precision("2023-01-01 12:13.5"), 0);
+    // Python 3.13, the reference; 3.14 rejects the literal and gives 0
+    assert_eq!(subsecond_precision("2023-01-01 12:13.5"), 3);
 }
 
 // `Tokenizer.tokens` reads the core after a run.

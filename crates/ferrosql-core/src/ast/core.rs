@@ -675,10 +675,9 @@ impl Ast {
         let is_self = value == Value::Node(id);
         if let Some(key) = self[id].arg_key {
             match (&value, self.child(parent, key)) {
-                (Value::List(_), Some(current)) => {
-                    if let Some(parent) = self[current].parent {
-                        self.replace(parent, value);
-                    }
+                // `old.parent.replace(value)`: the parent of the old child is `parent`
+                (Value::List(_), Some(_)) => {
+                    self.replace(parent, value);
                 }
                 _ => match self[id].index {
                     Some(index) => self.set_at(parent, key, value, index as isize, true),
@@ -1043,28 +1042,15 @@ mod tests {
     }
 
     fn names(ast: &Ast, parent: NodeId) -> Vec<String> {
-        match ast.get(parent, "expressions") {
-            Value::List(values) => values
-                .iter()
-                .filter_map(Value::as_node)
-                .map(|id| match ast.get(id, "this") {
-                    Value::Str(name) => name.clone(),
-                    _ => String::new(),
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
+        let values = ast.get(parent, "expressions").items().iter();
+        let nodes = values.filter_map(Value::as_node);
+        nodes.map(|id| ast.name(id).to_owned()).collect()
     }
 
     fn indexes(ast: &Ast, parent: NodeId) -> Vec<Option<usize>> {
-        match ast.get(parent, "expressions") {
-            Value::List(values) => values
-                .iter()
-                .filter_map(Value::as_node)
-                .map(|id| ast[id].index)
-                .collect(),
-            _ => Vec::new(),
-        }
+        let values = ast.get(parent, "expressions").items().iter();
+        let nodes = values.filter_map(Value::as_node);
+        nodes.map(|id| ast[id].index).collect()
     }
 
     #[test]

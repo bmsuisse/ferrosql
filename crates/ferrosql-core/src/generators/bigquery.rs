@@ -4,6 +4,7 @@ mod array_agg;
 mod transforms;
 
 use super::GeneratorPort;
+use super::hive;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{self, TEXT_TYPES};
@@ -269,10 +270,7 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     // The k/n quantile is APPROX_QUANTILES(x, n)[k], e.g. 0.95 -> n = 20, k = 19
     let quantile = required(g, id, "quantile")?;
     let found = match g.ast.is_number(quantile) {
-        true => match g.ast.to_py(quantile)? {
-            PyScalar::Int(text) | PyScalar::Decimal(text) => fraction(&text),
-            _ => None,
-        },
+        true => fraction(&hive::py_text(&g.ast, quantile)?),
         false => None,
     };
     let weighted = match g.ast.child(id, "weight") {
@@ -331,9 +329,12 @@ fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
         true => "SUB",
         false => "ADD",
     };
-    let this = required(g, id, "this")?;
     let calendar = ["WEEK", "MONTH", "QUARTER", "YEAR"].contains(&g.ast.text(id, "unit"));
-    if calendar && is_timestamp(g, this) {
+    // a missing operand is only looked at for calendar units, where sqlglot crashes on it
+    if calendar
+        && let Some(this) = g.ast.child(id, "this")
+        && is_timestamp(g, this)
+    {
         // TIMESTAMP arithmetic only takes units up to DAY, so use the UTC DATETIME instead
         let datetime = g
             .ast
@@ -537,19 +538,22 @@ fn escape_sql(g: &mut Generator, id: NodeId) -> Sql {
     let expression = required(g, id, "expression")?;
     let like = g.ast.copy(this);
     let escape = g.ast.name(expression).to_owned();
-    let mut pattern = required(g, like, "expression")?;
+    let mut pattern = g.ast.child(like, "expression");
     // UPPER/LOWER can't change a caseless escape character, e.g. ^
-    if g.ast.is_any(pattern, &[Kind::Upper, Kind::Lower])
+    if let Some(wrapper) = pattern
+        && g.ast.is_any(wrapper, &[Kind::Upper, Kind::Lower])
         && escape.to_uppercase() == escape.to_lowercase()
     {
-        pattern = required(g, pattern, "this")?;
+        pattern = g.ast.child(wrapper, "this");
     }
     let mut chars = escape.chars();
     let single = chars.next().filter(|_| chars.next().is_none());
     let rewritable = g.ast.is(like, Kind::Like)
-        && g.ast.is_string(expression)
-        && g.ast.is_string(pattern);
-    let Some(escape) = single.filter(|&e| rewritable && is_escaped(g.ast.name(pattern), e))
+        && g.ast.is_string(expression);
+    let pattern = pattern.filter(|&pattern| rewritable && g.ast.is_string(pattern));
+    let Some((escape, pattern)) = single
+        .zip(pattern)
+        .filter(|&(escape, pattern)| is_escaped(g.ast.name(pattern), escape))
     else {
         return g.escape_sql(id);
     };
@@ -579,13 +583,17 @@ fn attimezone_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/bigquery.py::BigQueryGenerator._datetime_at_zone_sql
 fn datetime_at_zone_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(g, id, "this")?;
-    if g.ast.get(id, "session_zone").truthy() && !g.ast.is(this, Kind::Timestamp) {
+    let mut this = g.ast.child(id, "this");
+    if g.ast.get(id, "session_zone").truthy()
+        && !this.is_some_and(|this| g.ast.is(this, Kind::Timestamp))
+    {
         // Assumes the source session time zone is UTC
-        this = helpers::cast(&mut g.ast, this, DType::TIMESTAMPTZ)?;
+        let operand = super::operand(this)?;
+        this = Some(helpers::cast(&mut g.ast, operand, DType::TIMESTAMPTZ)?);
     }
+    let this = this.map_or(Value::None, Value::Node);
     let zone = value(g, id, "zone");
-    g.func("DATETIME", &[this.into(), zone])
+    g.func("DATETIME", &[this, zone])
 }
 
 // py: generators/bigquery.py::BigQueryGenerator.concat_sql
@@ -643,8 +651,21 @@ fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
         Value::None => {}
         Value::Int(0) | Value::Bool(false) => inner = format!("OFFSET({inner})"),
         Value::Int(1) | Value::Bool(true) => inner = format!("ORDINAL({inner})"),
+        // A float from the host compares equal to 0 and 1
+        Value::Host(host) => match host.text.parse::<f64>() {
+            Ok(0.0) => inner = format!("OFFSET({inner})"),
+            Ok(1.0) => inner = format!("ORDINAL({inner})"),
+            _ => g.unsupported(&format!("Unsupported array offset: {}", host.text))?,
+        },
         Value::Int(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
-        _ => return Err(not_ported("generators/bigquery.py::bracket_sql offset")),
+        Value::Str(other) | Value::BigInt(other) => {
+            g.unsupported(&format!("Unsupported array offset: {other}"))?
+        }
+        Value::Node(other) => {
+            let other = g.sql(other)?;
+            g.unsupported(&format!("Unsupported array offset: {other}"))?;
+        }
+        Value::DType(_) | Value::List(_) => g.unsupported("Unsupported array offset")?,
     }
     if safe.truthy() {
         inner = format!("SAFE_{inner}");

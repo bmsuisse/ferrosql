@@ -2,6 +2,11 @@
 //! `<key>_sql` methods are split by topic into the submodules; dialect differences live in
 //! [`crate::generators`].
 
+/// The argument-less `Var` a dialect passes where Python passes `None` on.
+pub(crate) fn is_missing(ast: &Ast, id: NodeId) -> bool {
+    ast.is(id, Kind::Var) && ast.get(id, "this").is_none()
+}
+
 /// Declares the methods of one topic that other methods call with extra arguments, or that are
 /// not reached through a node kind: a slot per method, the base implementation as its default,
 /// and the method that dispatches through the slot. A dialect overrides a slot in its `hooks`
@@ -384,6 +389,18 @@ impl Generator {
         }
     }
 
+    /// `f"{expression.args.get(key)}"`, but `""` for a missing one.
+    pub(crate) fn str_of(&mut self, id: NodeId, key: &str) -> Sql {
+        match self.ast.child(id, key) {
+            Some(child) => Dialect::get_or_raise("")?.generate(
+                &mut self.ast,
+                child,
+                GeneratorOptions::default(),
+            ),
+            None => self.sql_key(id, key),
+        }
+    }
+
     /// `self.sql(expression, key)`.
     pub fn sql_key(&mut self, id: NodeId, key: &str) -> Sql {
         match self.ast.child(id, key) {
@@ -558,7 +575,8 @@ impl Generator {
     pub fn format_args(&mut self, args: &[Value], sep: &str) -> Sql {
         let mut sqls = Vec::with_capacity(args.len());
         for arg in args {
-            if !matches!(arg, Value::None | Value::Bool(_)) {
+            let missing = matches!(arg, Value::Node(id) if is_missing(&self.ast, *id));
+            if !missing && !matches!(arg, Value::None | Value::Bool(_)) {
                 sqls.push(self.sql_value(arg)?);
             }
         }
@@ -679,20 +697,20 @@ impl Generator {
 
 /// The keyword arguments of `Generator.expressions`.
 #[derive(Clone, Copy, Debug)]
-pub struct Expressions {
+pub struct Expressions<'a> {
     pub key: &'static str,
     pub flat: bool,
     pub indent: bool,
     pub skip_first: bool,
     pub skip_last: bool,
-    pub sep: &'static str,
+    pub sep: &'a str,
     /// Written before every expression, except when `flat`.
-    pub prefix: &'static str,
+    pub prefix: &'a str,
     pub dynamic: bool,
     pub new_line: bool,
 }
 
-impl Default for Expressions {
+impl Default for Expressions<'_> {
     fn default() -> Self {
         Self {
             key: "expressions",
@@ -708,7 +726,7 @@ impl Default for Expressions {
     }
 }
 
-impl Expressions {
+impl Expressions<'_> {
     pub fn key(key: &'static str) -> Self {
         Self {
             key,

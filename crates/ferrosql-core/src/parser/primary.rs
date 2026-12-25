@@ -7,7 +7,7 @@ use crate::dialects::{Entry, TokenSet};
 use crate::expressions::Name;
 use crate::expressions::PyScalar;
 use crate::not_ported;
-use crate::parsers::{Key, Table};
+use crate::parsers::{Key, Table, ported};
 use crate::tokens::{Token, TokenType};
 
 hooks! { primary;
@@ -199,17 +199,8 @@ impl Parser {
             Table::String => self.class.entry(|flags| flags.string_parsers, &token_type),
             _ => self.class.entry(|flags| flags.numeric_parsers, &token_type),
         };
-        let found = match entry {
-            Some(Entry::Ported(class)) => (crate::parsers::port(class).token)(table, token_type),
-            _ => None,
-        };
-        let Some(parse) = found else {
-            return Err(crate::parsers::not_ported(
-                table,
-                Key::Token(token_type),
-                entry,
-            ));
-        };
+        let key = Key::Token(token_type);
+        let parse = ported(entry, table, key, |port| (port.token)(table, token_type))?;
         let token = self.prev().clone();
         parse(self, &token)
     }
@@ -218,20 +209,11 @@ impl Parser {
     pub(crate) fn parse_primary_token(&mut self, token: &crate::tokens::Token) -> Res {
         let token_type = token.token_type;
         let entry = self.class.entry(|flags| flags.primary_parsers, &token_type);
-        let found = match entry {
-            Some(Entry::Ported(class)) => {
-                (crate::parsers::port(class).token)(Table::Primary, token_type)
-            }
-            _ => None,
-        };
-        match found {
-            Some(parse) => parse(self, token),
-            None => Err(crate::parsers::not_ported(
-                Table::Primary,
-                Key::Token(token_type),
-                entry,
-            )),
-        }
+        let key = Key::Token(token_type);
+        let parse = ported(entry, Table::Primary, key, |port| {
+            (port.token)(Table::Primary, token_type)
+        })?;
+        parse(self, token)
     }
 
     fn is_primary(&self, token_type: TokenType) -> bool {
@@ -451,18 +433,17 @@ impl Parser {
                         );
                     } else if self.ast.is_number(bracket) {
                         let index = match self.ast.to_py(bracket)? {
-                            PyScalar::Int(digits) => digits.parse::<i64>().ok(),
-                            _ => None,
+                            PyScalar::Int(digits) => digits
+                                .parse()
+                                .map_or_else(|_| Value::BigInt(digits), Value::Int),
+                            // The tree holds no `Decimal`
+                            _ => {
+                                return Err(not_ported(
+                                    "parser.py::Parser._parse_colon_as_variant_extract (Decimal)",
+                                ));
+                            }
                         };
-                        let Some(index) = index else {
-                            return Err(not_ported(
-                                "parser.py::Parser._parse_colon_as_variant_extract (to_py)",
-                            ));
-                        };
-                        path.push(
-                            self.ast
-                                .create(Kind::JSONPathSubscript, [("this", Value::Int(index))]),
-                        );
+                        path.push(self.ast.create(Kind::JSONPathSubscript, [("this", index)]));
                     } else {
                         this = self.build_json_extract(Ok(this), &mut path)?;
                         let access = self.expression(
@@ -757,18 +738,11 @@ impl Parser {
         this: Option<NodeId>,
         field: Option<NodeId>,
     ) -> Res {
-        let found = match op {
-            Entry::Ported(class) => (crate::parsers::port(class).column_operator)(op_token),
-            _ => None,
-        };
-        match found {
-            Some(parse) => parse(self, this, field),
-            None => Err(crate::parsers::not_ported(
-                Table::ColumnOperator,
-                Key::Token(op_token),
-                Some(op),
-            )),
-        }
+        let key = Key::Token(op_token);
+        let parse = ported(Some(op), Table::ColumnOperator, key, |port| {
+            (port.column_operator)(op_token)
+        })?;
+        parse(self, this, field)
     }
 
     /// `_parse_id_var()`.
@@ -899,16 +873,6 @@ impl Parser {
     pub fn parse_null(&mut self) -> Res {
         if self.match_any(&[TokenType::NULL, TokenType::UNKNOWN]) {
             return self.matched_primary(TokenType::NULL);
-        }
-        self.parse_placeholder()
-    }
-
-    // py: parser.py::Parser._parse_boolean
-    pub fn parse_boolean(&mut self) -> Res {
-        for token_type in [TokenType::TRUE, TokenType::FALSE] {
-            if self.match_(token_type) {
-                return self.matched_primary(token_type);
-            }
         }
         self.parse_placeholder()
     }

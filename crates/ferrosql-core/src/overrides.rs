@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::ast::NodeId;
+use crate::ast::{Kind, NodeId};
 use crate::errors::SqlglotError;
 use crate::generator::{Generator, Sql};
 use crate::parser::{Parser, Res};
@@ -33,5 +33,12 @@ pub trait Overrides: fmt::Debug + Send + Sync {
         _sql: &str,
     ) -> Option<Result<Vec<Token>, SqlglotError>> {
         None
+    }
+}
+
+impl Generator {
+    /// `self.<key>_sql(node)` as the generator class defines it, which is what `super()` reaches.
+    pub fn class_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
+        self.class_method_sql(kind, id)
     }
 }
