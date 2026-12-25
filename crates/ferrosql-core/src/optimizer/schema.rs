@@ -215,7 +215,7 @@ pub struct MappingSchema {
     name_cache: HashMap<(String, bool), String>,
     depth: usize,
     // py: schema.py::MappingSchema._find_cache
-    find_cache: HashMap<(Vec<String>, bool), Option<Mapping>>,
+    find_cache: HashMap<(Vec<String>, bool), Option<Arc<Mapping>>>,
     // py: schema.py::MappingSchema._normalized_table_cache
     table_cache: HashMap<TableKey, Vec<String>>,
     /// Answers in place of the mapping.
@@ -563,7 +563,8 @@ impl MappingSchema {
         raise_on_missing: bool,
     ) -> Res<Option<Mapping>> {
         let parts = ast.clone_parts(table)?;
-        self.find_parts(parts, raise_on_missing, false)
+        let found = self.find_parts(parts, raise_on_missing, false)?;
+        Ok(found.map(|found| (*found).clone()))
     }
 
     /// `_find`: the columns of a table.
@@ -573,12 +574,13 @@ impl MappingSchema {
         mut parts: Vec<String>,
         raise_on_missing: bool,
         ensure_data_types: bool,
-    ) -> Res<Option<Mapping>> {
+    ) -> Res<Option<Arc<Mapping>>> {
         let key = (parts.clone(), ensure_data_types);
         if let Some(Some(found)) = self.find_cache.get(&key) {
             return Ok(Some(found.clone()));
         }
         let found = self.find_uncached(&mut parts, raise_on_missing)?;
+        let found = found.map(Arc::new);
         self.find_cache.insert(key, found.clone());
         Ok(found)
     }
