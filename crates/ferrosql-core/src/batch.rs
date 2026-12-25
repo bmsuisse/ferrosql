@@ -261,6 +261,14 @@ impl Optimizer {
 
     /// The optimized tree, which is not cached.
     pub fn tree(&self, sql: &str) -> Result<(Ast, NodeId), SqlglotError> {
+        let (mut ast, root) = self.run(sql)?;
+        // The rules leave more nodes behind than they keep, and callers hold the trees
+        let root = ast.compact(root);
+        Ok((ast, root))
+    }
+
+    /// As [`Optimizer::tree`], with what the rules left behind.
+    fn run(&self, sql: &str) -> Result<(Ast, NodeId), SqlglotError> {
         let (mut ast, root) = self.dialect.parse_one(sql, ParserOptions::default())?;
         // The guard is a temporary: it must not live while the query is optimized
         let mut schema = self
@@ -282,7 +290,7 @@ impl Optimizer {
     pub fn optimize(&self, sql: &str) -> Arc<Outcome<String>> {
         self.cache.get(sql, || {
             Outcome::of(|| {
-                let (mut ast, root) = self.tree(sql)?;
+                let (mut ast, root) = self.run(sql)?;
                 self.dialect
                     .generate_in_place(&mut ast, root, GeneratorOptions::default())
             })
@@ -301,6 +309,24 @@ impl Optimizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_optimized_tree_holds_no_leftovers() -> Result<(), SqlglotError> {
+        let dialect = Dialect::get_or_raise("duckdb")?;
+        let optimizer = Optimizer::new(dialect.clone(), MappingSchema::empty(dialect)?, 0)?;
+        let sql = "WITH c AS (SELECT 1 AS a) SELECT a FROM c WHERE 1 = 1 AND a > 1 + 2";
+        let (mut ast, root) = optimizer.tree(sql)?;
+        let kept = ast.node_count();
+        ast.compact(root);
+        assert_eq!(ast.node_count(), kept);
+        assert!(kept < optimizer.run(sql)?.0.node_count());
+        let options = GeneratorOptions::default();
+        let written = optimizer
+            .dialect
+            .generate_in_place(&mut ast, root, options)?;
+        assert_eq!(optimizer.optimize(sql).replay().as_ref(), Ok(&written));
+        Ok(())
+    }
 
     #[test]
     fn the_least_recently_used_entry_goes_first() {
