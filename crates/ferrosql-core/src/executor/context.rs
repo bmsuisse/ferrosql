@@ -34,16 +34,18 @@ impl Reader {
         }
         let missing = || error(PyErrorKind::Key, column.repr());
         let index = self.table.position(column).ok_or_else(missing)?;
-        // every row is as wide as the columns
-        let cell = |row: &Row| row.get(index).cloned().unwrap_or_default();
+        let out_of_range = || error(PyErrorKind::Index, "tuple index out of range");
         match &self.rows {
-            Rows::Row(row) => Ok(cell(row)),
+            Rows::Row(row) => row.get(index).cloned().ok_or_else(out_of_range),
             Rows::Range(start, end) => {
                 let rows = self.table.rows.borrow();
-                let rows = rows.get(*start..(*end).min(rows.len()));
-                Ok(Value::List(
-                    rows.unwrap_or_default().iter().map(cell).collect(),
-                ))
+                let values: Result<Vec<_>, _> = rows
+                    .get(*start..(*end).min(rows.len()))
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|row| row.get(index).cloned().ok_or_else(out_of_range))
+                    .collect();
+                Ok(Value::List(values?.into()))
             }
         }
     }
@@ -87,11 +89,23 @@ impl Context {
             })
     }
 
-    /// The first table. All tables of a step's context are views of the same columns and rows.
+    /// The first table, after checking that all have its columns and length.
     // py: executor/context.py::Context.table
     pub(crate) fn first(&self) -> Result<Table, PyError> {
-        let first = self.tables.first().map(|(_, table)| table.clone());
-        first.ok_or_else(|| error(PyErrorKind::Index, "list index out of range"))
+        let Some((_, first)) = self.tables.first() else {
+            return Err(error(PyErrorKind::Index, "list index out of range"));
+        };
+        for (_, other) in &self.tables {
+            let message = if first.columns() != other.columns() {
+                "Columns are different."
+            } else if first.len() != other.len() {
+                "Rows are different."
+            } else {
+                continue;
+            };
+            return Err(error(PyErrorKind::Execute, message));
+        }
+        Ok(first.clone())
     }
 
     // py: executor/context.py::Context.columns
@@ -109,10 +123,11 @@ impl Context {
         }
     }
 
-    /// Callers count up to the length of the table.
-    fn row_of(&self, table: usize, index: usize) -> Row {
+    fn row_of(&self, table: usize, index: usize) -> Result<Row, PyError> {
         let rows = self.tables[table].1.rows.borrow();
-        rows.get(index).cloned().unwrap_or_else(|| Row::from([]))
+        rows.get(index)
+            .cloned()
+            .ok_or_else(|| error(PyErrorKind::Index, "list index out of range"))
     }
 
     // py: executor/context.py::Context.set_row
@@ -124,17 +139,18 @@ impl Context {
     }
 
     // py: executor/context.py::Context.set_index
-    pub(crate) fn set_index(&mut self, index: usize) {
+    pub(crate) fn set_index(&mut self, index: usize) -> Result<(), PyError> {
         for i in 0..self.tables.len() {
-            self.cursors[i] = self.row_of(i, index);
+            self.cursors[i] = self.row_of(i, index)?;
         }
         self.range = None;
+        Ok(())
     }
 
     /// One step of `table_iter`: only that table moves, under all the names it has.
     // py: executor/context.py::Context.table_iter
-    pub(crate) fn set_table_index(&mut self, table: usize, index: usize) {
-        let row = self.row_of(table, index);
+    pub(crate) fn set_table_index(&mut self, table: usize, index: usize) -> Result<(), PyError> {
+        let row = self.row_of(table, index)?;
         let moved = self.tables[table].1.clone();
         for ((_, other), cursor) in self.tables.iter().zip(&mut self.cursors) {
             if Rc::ptr_eq(&other.rows, &moved.rows) && other.column_range == moved.column_range {
@@ -142,6 +158,7 @@ impl Context {
             }
         }
         self.range = None;
+        Ok(())
     }
 
     /// The row of the last table, which iteration yields.
@@ -388,5 +405,61 @@ impl Context {
                 executor.subquery(subquery, value, scope, outer)?
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(columns: &[&str], rows: usize) -> Table {
+        let mut table = Table::new(columns.iter().copied());
+        for _ in 0..rows {
+            let row = vec![Value::Int(1); columns.len()];
+            table.append(row).expect("as wide as the columns");
+        }
+        table
+    }
+
+    fn context(tables: Vec<Table>) -> Context {
+        Context::new(tables.into_iter().map(|t| (None, t)).collect(), None)
+    }
+
+    #[test]
+    fn first_checks_that_the_tables_agree() {
+        let message = |tables| {
+            context(tables)
+                .first()
+                .map(|t| t.len())
+                .map_err(|e| e.message)
+        };
+        assert_eq!(message(vec![table(&["a"], 2), table(&["a"], 2)]), Ok(2));
+        let found = message(vec![table(&["a"], 1), table(&["b"], 1)]);
+        assert_eq!(found, Err("Columns are different.".to_owned()));
+        let found = message(vec![table(&["a"], 1), table(&["a"], 2)]);
+        assert_eq!(found, Err("Rows are different.".to_owned()));
+        assert!(message(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_row_past_the_end_is_an_error() {
+        let mut context = context(vec![table(&["a"], 1)]);
+        assert!(context.set_index(0).is_ok());
+        assert!(context.set_index(1).is_err());
+        assert!(context.set_table_index(0, 1).is_err());
+    }
+
+    #[test]
+    fn a_cell_past_the_row_is_an_error() {
+        let table = table(&["a"], 0);
+        table.rows.borrow_mut().push(Row::from([]));
+        for rows in [Rows::Row(Row::from([])), Rows::Range(0, 1)] {
+            let table = table.clone();
+            assert!(
+                Reader { table, rows }
+                    .get(&Value::from("a".to_owned()))
+                    .is_err()
+            );
+        }
     }
 }

@@ -330,11 +330,11 @@ impl<'a> PythonExecutor<'a> {
             let reader = match iterate {
                 Iterate::Static => 0,
                 Iterate::Table(table) => {
-                    context.set_table_index(table, i);
+                    context.set_table_index(table, i)?;
                     table
                 }
                 Iterate::All => {
-                    context.set_index(i);
+                    context.set_index(i)?;
                     context.tables.len() - 1
                 }
             };
@@ -527,7 +527,7 @@ impl<'a> PythonExecutor<'a> {
 
         for (side, context) in [&mut *source, &mut *joined].into_iter().enumerate() {
             for index in 0..context.first()?.len() {
-                context.set_index(index);
+                context.set_index(index)?;
                 let key = context.eval_tuple(self, &keys[side])?;
                 if key.iter().any(Value::is_none) {
                     continue;
@@ -591,7 +591,7 @@ impl<'a> PythonExecutor<'a> {
             let source = context.first()?;
             let mut computed = Vec::new();
             for i in 0..source.len() {
-                context.set_index(i);
+                context.set_index(i)?;
                 computed.push(context.eval_tuple(self, &operand_codes)?);
             }
             for (row, values) in source.rows.borrow_mut().iter_mut().zip(computed) {
@@ -632,7 +632,7 @@ impl<'a> PythonExecutor<'a> {
 
         if length > 0 {
             for i in 0..length {
-                context.set_index(i);
+                context.set_index(i)?;
                 let key = context.eval_tuple(self, &group_by)?;
                 let current = key_of_group.get_or_insert_with(|| key.clone());
                 end += 1;
@@ -687,7 +687,7 @@ impl<'a> PythonExecutor<'a> {
         all_columns.extend(projection_columns.iter().cloned());
         let mut sink = Table::new(all_columns);
         for i in 0..context.first()?.len() {
-            context.set_index(i);
+            context.set_index(i)?;
             let mut row = context.current(context.tables.len() - 1).to_vec();
             row.extend(context.eval_tuple(self, &projections)?);
             sink.append(row).map_err(from_sqlglot)?;
@@ -925,7 +925,8 @@ impl<'a> PythonExecutor<'a> {
 
         let rows = table.rows.borrow();
         // the number of columns was checked when the subquery was compiled
-        let first = |row: &Row| row.first().cloned().unwrap_or_default();
+        let no_column = || error(PyErrorKind::Index, "tuple index out of range");
+        let first = |row: &Row| row.first().cloned().ok_or_else(no_column);
         let (op, is_any) = match &subquery.kind {
             SubqueryKind::Exists => return Ok(Value::Bool(!rows.is_empty())),
             SubqueryKind::Scalar if rows.len() > 1 => {
@@ -935,14 +936,14 @@ impl<'a> PythonExecutor<'a> {
                 ));
             }
             SubqueryKind::Scalar => {
-                return Ok(rows.first().map(first).unwrap_or_default());
+                return rows.first().map_or(Ok(Value::None), first);
             }
             SubqueryKind::Any(op) => (op, true),
             SubqueryKind::All(op) => (op, false),
         };
         let mut saw_null = false;
         for row in rows.iter() {
-            let args = [value.clone(), first(row)];
+            let args = [value.clone(), first(row)?];
             let result = match self.functions.get(op.as_str()) {
                 Some(function) => function(&args)?,
                 None => env::call(op, &args)?,
