@@ -7,14 +7,15 @@ use std::collections::HashMap;
 
 use ferrosql_sql::ast::nodes;
 
-use crate::ast::{Ast, Kind, NodeId};
+use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
-use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare};
+use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare, sql_of};
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
-    Relation, TableSchema, Unresolved, check_size, inner_query, one_statement, position,
+    Relation, SourceColumn, TableSchema, Unresolved, check_size, inner_query, one_statement,
+    position,
 };
 use crate::redact::quietly;
 
@@ -28,6 +29,9 @@ pub struct QueryBlocks {
     /// As in [`crate::facts::StatementFacts::incomplete`]: empty when the tables are all the
     /// statement names.
     pub incomplete: Vec<Incomplete>,
+    /// The columns which are a plain rename of one physical column.
+    direct: HashMap<NodeId, SourceColumn>,
+    dialect: Dialect,
 }
 
 /// One `SELECT`.
@@ -129,6 +133,8 @@ pub struct Condition {
 pub struct ConditionColumn {
     pub node: NodeId,
     pub column: PredicateColumn,
+    /// A plain rename of exactly one physical column: what [`render_physical`] can write.
+    pub direct: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +147,126 @@ pub struct Projection {
     /// Contains an aggregate which is not a window call.
     pub aggregate: bool,
     pub subquery: bool,
+}
+
+/// Why [`render_physical`] cannot write an expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotPhysical {
+    /// The node is not an expression of the block.
+    NotInBlock,
+    /// A subquery, a lambda or `IN name`, which name things that are not replaced.
+    Unsupported,
+    /// A column, as written, which is not a plain rename of one physical column, or which the
+    /// callback has no name for.
+    Column(String),
+    /// The dialect cannot write the result.
+    Unwritable,
+}
+
+impl std::fmt::Display for NotPhysical {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInBlock => f.write_str("not an expression of the block"),
+            Self::Unsupported => f.write_str("a subquery, lambda or `IN name`"),
+            Self::Column(name) => write!(f, "column '{name}' is not one physical column"),
+            Self::Unwritable => f.write_str("the expression cannot be written"),
+        }
+    }
+}
+
+impl std::error::Error for NotPhysical {}
+
+/// The SQL of the expression `node` of `found.blocks[block]` over physical columns: `name` gives
+/// the text for each column, which is written as it is; struct fields are appended to it.
+///
+/// Fails, and never guesses, unless every column is a plain rename of exactly one physical column
+/// through CTEs and derived tables.
+///
+/// ```
+/// use ferrosql_core::blocks::{query_blocks, render_physical};
+/// use ferrosql_core::dialects::Dialect;
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let sql = "WITH c AS (SELECT k AS id, upper(n) AS u FROM s.a) \
+///            SELECT 1 FROM c JOIN s.b b ON c.id = b.a_id WHERE c.u = 'x'";
+/// let found = query_blocks(sql, &dialect, |_, _, _| None)?;
+/// let root = &found.blocks[0];
+/// let name = |c: &ferrosql_core::partial_lineage::SourceColumn| Some(format!("{}.{}", c.table, c.column));
+/// let on = render_physical(&found, 0, root.joins[0].on[0].node, name)?;
+/// assert_eq!(on, "a.k = b.a_id");
+/// assert!(render_physical(&found, 0, root.where_[0].node, name).is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn render_physical(
+    found: &QueryBlocks,
+    block: usize,
+    node: NodeId,
+    mut name: impl FnMut(&SourceColumn) -> Option<String>,
+) -> Result<String, NotPhysical> {
+    let ast = &found.ast;
+    let block = found.blocks.get(block).ok_or(NotPhysical::NotInBlock)?;
+    // Ids of another tree would index out of `ast`
+    let own = || {
+        std::iter::successors(Some(node), |&at| ast[at].parent).find(|&at| ast.is(at, Kind::Select))
+    };
+    if !ast.walk(block.node, true).any(|at| at == node) || own() != Some(block.node) {
+        return Err(NotPhysical::NotInBlock);
+    }
+    let nodes: Vec<NodeId> = ast.walk(node, true).collect();
+    for &at in &nodes {
+        if ast.is_any(at, &[Kind::Table, Kind::Join, Kind::From]) {
+            return Err(NotPhysical::NotInBlock);
+        }
+        if ast.is_any(at, &[Kind::Select, Kind::SetOperation, Kind::Lambda])
+            || ast.is(at, Kind::In) && ast.get(at, "field").truthy()
+        {
+            return Err(NotPhysical::Unsupported);
+        }
+    }
+    let mut out = Ast::new();
+    let mut root = out.copy_from(ast, node);
+    let copied: Vec<NodeId> = out.walk(root, true).collect();
+    for (&old, new) in nodes.iter().zip(copied) {
+        if !ast.is(old, Kind::Column) {
+            continue;
+        }
+        let written = || NotPhysical::Column(sql_of(ast, old, &found.dialect).unwrap_or_default());
+        let source = found.direct.get(&old).ok_or_else(written)?;
+        let mut text = name(source).ok_or_else(written)?;
+        for field in &source.fields {
+            let plain = field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !field.starts_with(|c: char| c.is_ascii_digit());
+            let identifier = out.create(
+                Kind::Identifier,
+                [
+                    ("this", Value::Str(field.clone())),
+                    ("quoted", Value::Bool(!plain)),
+                ],
+            );
+            let field = sql_of(&out, identifier, &found.dialect).ok_or(NotPhysical::Unwritable)?;
+            text.push('.');
+            text.push_str(&field);
+        }
+        // The fields past the fourth part are `Dot`s around the column, and in `source.fields`
+        let mut target = new;
+        while let Some(dot) = out[target].parent.filter(|&p| out.is(p, Kind::Dot))
+            && out.child(dot, "this") == Some(target)
+        {
+            target = dot;
+        }
+        let var = out.create(Kind::Var, [("this", Value::Str(text))]);
+        match target == root {
+            true => root = var,
+            false => {
+                out.replace(target, Value::Node(var));
+            }
+        }
+    }
+    found
+        .dialect
+        .generate_in_place(&mut out, root, Default::default())
+        .map_err(|_| NotPhysical::Unwritable)
 }
 
 /// The blocks of the one statement of `sql`, a query or a `CREATE ... AS` / `INSERT` of one.
@@ -195,10 +321,13 @@ pub fn query_blocks(
         let complete = prepared.tables.incomplete.is_empty();
         let mut builder = Builder::new(&mut reader, query, complete);
         let blocks = builder.blocks(&by_select);
+        let direct = builder.direct;
         Ok(QueryBlocks {
             ast,
             blocks,
             incomplete: prepared.tables.incomplete,
+            direct,
+            dialect: dialect.clone(),
         })
     })
 }
@@ -212,6 +341,7 @@ struct Builder<'r, 'a, 'l, 't> {
     query: NodeId,
     /// The statement hides no table.
     complete: bool,
+    direct: HashMap<NodeId, SourceColumn>,
 }
 
 impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
@@ -220,6 +350,7 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             reader,
             query,
             complete,
+            direct: HashMap::new(),
         }
     }
 
@@ -235,6 +366,17 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             .filter(|&n| self.ast().is(n, Kind::Select))
             .filter_map(|n| Some((n, *scopes.get(&n)?)))
             .collect();
+        // Before the blocks, which say which columns of theirs are direct
+        let columns: Vec<NodeId> = self
+            .ast()
+            .walk(top, true)
+            .filter(|&n| self.ast().is(n, Kind::Column))
+            .collect();
+        for column in columns {
+            if let Some(source) = self.reader.plain(column) {
+                self.direct.insert(column, source);
+            }
+        }
         let numbers: HashMap<NodeId, usize> = selects
             .iter()
             .enumerate()
@@ -448,6 +590,7 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                     columns.push(ConditionColumn {
                         node: column,
                         column: found,
+                        direct: self.direct.contains_key(&column),
                     });
                 }
                 read.sort_unstable();

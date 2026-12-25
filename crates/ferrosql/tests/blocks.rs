@@ -1,11 +1,18 @@
-//! `query_blocks`, on made-up queries.
+//! `query_blocks` and `render_physical`, on made-up queries.
 
-use ferrosql::blocks::{Block, JoinKind, QueryBlocks, RelationKind, query_blocks};
+use ferrosql::blocks::{
+    Block, JoinKind, NotPhysical, QueryBlocks, RelationKind, query_blocks, render_physical,
+};
 use ferrosql::dialects::Dialect;
+use ferrosql::partial_lineage::SourceColumn;
 
 fn blocks(sql: &str) -> QueryBlocks {
     let dialect = Dialect::get_or_raise("databricks").unwrap();
     query_blocks(sql, &dialect, |_, _, _| None).unwrap()
+}
+
+fn short(c: &SourceColumn) -> Option<String> {
+    Some(format!("{}.{}", c.table, c.column))
 }
 
 fn tables(block: &Block) -> Vec<(String, RelationKind, String)> {
@@ -17,6 +24,14 @@ fn tables(block: &Block) -> Vec<(String, RelationKind, String)> {
             (r.alias.clone(), r.kind, tables.join(","))
         })
         .collect()
+}
+
+/// The first conjunct of `WHERE` of the root block, over `WITH ... AS c`.
+fn rendered(body: &str, condition: &str) -> Result<String, NotPhysical> {
+    let found = blocks(&format!(
+        "WITH c AS ({body}) SELECT 1 FROM c WHERE {condition}"
+    ));
+    render_physical(&found, 0, found.blocks[0].where_[0].node, short)
 }
 
 #[test]
@@ -108,6 +123,74 @@ fn groups_projections_and_set_operations() {
 }
 
 #[test]
+fn renders_the_example() {
+    let found = blocks(
+        "WITH c AS (SELECT k AS id, upper(n) AS u FROM s.a) \
+         SELECT 1 FROM c JOIN s.b b ON c.id = b.a_id WHERE c.u = 'x'",
+    );
+    let root = &found.blocks[0];
+    let on = &root.joins[0].on[0];
+    assert_eq!(
+        render_physical(&found, 0, on.node, short).unwrap(),
+        "a.k = b.a_id"
+    );
+    assert!(on.columns.iter().all(|c| c.direct));
+    assert_eq!(
+        render_physical(&found, 0, root.where_[0].node, short),
+        Err(NotPhysical::Column("c.u".to_owned()))
+    );
+    assert!(!root.where_[0].columns[0].direct);
+}
+
+#[test]
+fn renders_renames_only() {
+    let through = "SELECT a.id AS x FROM (SELECT k AS id FROM s.a) AS a";
+    assert_eq!(rendered(through, "x IS NULL").unwrap(), "a.k IS NULL");
+    let field = "SELECT t.s.f AS x FROM s.a AS t";
+    assert_eq!(rendered(field, "x.g = 1").unwrap(), "a.s.f.g = 1");
+    assert_eq!(rendered("SELECT * FROM s.a", "c.k = 1").unwrap(), "a.k = 1");
+    let swapped = "WITH c AS (SELECT x AS a, y AS b FROM s.t) \
+                   SELECT 1 FROM c AS r(b, a) WHERE r.a = 1";
+    let found = blocks(swapped);
+    let node = found.blocks[0].where_[0].node;
+    assert_eq!(render_physical(&found, 0, node, short).unwrap(), "t.y = 1");
+    for (body, condition) in [
+        ("SELECT k + 1 AS x FROM s.a", "x = 1"),
+        ("SELECT max(k) AS x FROM s.a", "x = 1"),
+        ("SELECT explode(k) AS x FROM s.a", "x = 1"),
+        ("SELECT (SELECT k FROM s.b) AS x FROM s.a", "x = 1"),
+        ("SELECT k AS x FROM s.a UNION SELECT j FROM s.b", "x = 1"),
+        ("SELECT k AS x FROM s.a UNION SELECT k FROM s.a", "x = 1"),
+        // Ambiguous, unknown, merged
+        ("SELECT k AS x FROM s.a, s.b", "x = 1"),
+        ("SELECT k AS x FROM s.a", "nope.x.y = 1 AND c.z = 1"),
+        ("SELECT k AS x FROM s.a JOIN s.b USING (k)", "x = 1"),
+        // `u` may be the alias or a column of `s.a`
+        ("SELECT upper(n) AS v, u FROM s.a", "upper(1) = c.w"),
+    ] {
+        let found = rendered(body, condition);
+        assert!(found.is_err(), "{body} / {condition}: {found:?}");
+    }
+    let alias = blocks("SELECT upper(n) AS u FROM s.a WHERE u = 'x'");
+    let node = alias.blocks[0].where_[0].node;
+    assert!(render_physical(&alias, 0, node, short).is_err());
+    assert_eq!(
+        rendered("SELECT k AS x FROM s.a", "EXISTS (SELECT 1 FROM c)"),
+        Err(NotPhysical::Unsupported)
+    );
+    assert_eq!(
+        render_physical(&alias, 9, node, short),
+        Err(NotPhysical::NotInBlock)
+    );
+    let other = blocks(swapped);
+    let projection = other.blocks[1].projections[0].node;
+    assert_eq!(
+        render_physical(&other, 0, projection, short),
+        Err(NotPhysical::NotInBlock)
+    );
+}
+
+#[test]
 fn takes_queries_only_and_never_panics() {
     let dialect = Dialect::get_or_raise("databricks").unwrap();
     for sql in ["DELETE FROM t", "", "SELECT 1; SELECT 2", "SELECT ("] {
@@ -127,6 +210,10 @@ fn takes_queries_only_and_never_panics() {
         "SELECT * FROM t AS a, t AS a WHERE a.x = 1",
     ] {
         let found = query_blocks(sql, &dialect, |_, _, _| None).unwrap();
-        assert!(!found.blocks.is_empty());
+        for (i, block) in found.blocks.iter().enumerate() {
+            for condition in &block.where_ {
+                let _ = render_physical(&found, i, condition.node, short);
+            }
+        }
     }
 }

@@ -1056,6 +1056,43 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         }
     }
 
+    /// The physical column `column` is a plain rename of, through CTEs and derived tables.
+    pub(crate) fn plain(&mut self, column: NodeId) -> Option<SourceColumn> {
+        let &scope = self.owners.get(&column)?;
+        self.charge(scope);
+        if self.exhausted() {
+            return None;
+        }
+        let analysis = &mut self.graph.analysis;
+        let ast = &*analysis.ast;
+        if ast
+            .child(column, "this")
+            .is_some_and(|this| ast.is(this, Kind::Star))
+        {
+            return None;
+        }
+        let query = analysis.scopes[scope].expression;
+        let mut site = column;
+        while let Some(parent) = ast[site].parent
+            && parent != query
+        {
+            site = parent;
+            self.resolved += 1;
+        }
+        // In a clause, a bare name may be a projection's alias, unless a source is seen to have it
+        if ast[site].arg_key != Some("expressions") && ast.text(column, "table").is_empty() {
+            let name = ast.name(column).to_owned();
+            let aliased = nodes(ast, query, "expressions").into_iter().any(|p| {
+                let of = ast.unalias(p);
+                ast.alias(p) == name && !(ast.is(of, Kind::Column) && ast.name(of) == name)
+            });
+            if aliased && analysis.listed(scope, &name) != Some(true) {
+                return None;
+            }
+        }
+        self.graph.plain(scope, Some(site), column)
+    }
+
     pub(crate) fn exhausted(&self) -> bool {
         self.work > MAX_WORK
             || self.resolved > MAX_RESOLVE_WORK

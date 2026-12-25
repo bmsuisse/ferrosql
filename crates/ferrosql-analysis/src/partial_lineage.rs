@@ -1515,6 +1515,38 @@ impl<'a, 'l> Graph<'a, 'l> {
         self.reachable(node)
     }
 
+    /// The one physical column which `column` passes on unchanged: a single chain of columns
+    /// down to a source, without a gap.
+    pub(crate) fn plain(
+        &mut self,
+        scope: ScopeId,
+        site: Option<NodeId>,
+        column: NodeId,
+    ) -> Option<SourceColumn> {
+        let query = self.analysis.scopes[scope].expression;
+        let mut at = self.push(String::new(), query, query);
+        self.reference(at, scope, site, &[], column, &[]);
+        for _ in 0..MAX_DEPTH {
+            if self.unresolved.contains_key(&at) || self.analysis.work > MAX_WORK {
+                return None;
+            }
+            if let Some(source) = self.sources.get(&at) {
+                return self.nodes[at].downstream.is_empty().then(|| source.clone());
+            }
+            let [next] = self.nodes[at].downstream[..] else {
+                return None;
+            };
+            at = next;
+            let ast = &*self.analysis.ast;
+            let expression = ast.unalias(self.nodes[at].expression);
+            let passes = [Kind::Column, Kind::Select, Kind::SetOperation];
+            if !self.sources.contains_key(&at) && !ast.is_any(expression, &passes) {
+                return None;
+            }
+        }
+        None
+    }
+
     /// The sources and gaps at and below `node`.
     fn reachable(&mut self, node: usize) -> (Vec<SourceColumn>, Vec<Unresolved>) {
         let (mut sources, mut unresolved) = (Vec::new(), Vec::new());
