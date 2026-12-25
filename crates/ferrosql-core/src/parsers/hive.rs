@@ -459,12 +459,9 @@ fn parse_using_property(p: &mut Parser) -> Res {
     if p.match_texts(&["JAR", "FILE", "ARCHIVE"]) {
         let kind = p.prev_upper();
         let this = p.parse_string()?;
-        return p
-            .expression(
-                Kind::UsingProperty,
-                [("this", this.into()), ("kind", kind.into())],
-            )
-            .map(Some);
+        // Built directly, so a missing path is not an error.
+        let parts = [("this", this.into()), ("kind", kind.into())];
+        return Ok(Some(p.ast.create(Kind::UsingProperty, parts)));
     }
     p.parse_property_assignment(Kind::FileFormatProperty, &Default::default())
         .map(Some)

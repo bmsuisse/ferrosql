@@ -419,8 +419,11 @@ impl Parser {
         args.push(("this", table.into()));
 
         let mut set = |name: &'static str, value: Value| {
-            args.retain(|(key, _)| *key != name);
-            args.push((name, value));
+            // Like a Python dict: a repeated clause keeps its first position.
+            match args.iter_mut().find(|(key, _)| *key == name) {
+                Some(entry) => entry.1 = value,
+                None => args.push((name, value)),
+            }
         };
         while self.has_curr() {
             if self.match_(TokenType::SET) {

@@ -85,6 +85,24 @@ tree, round trip and transpilation to postgres, tsql, databricks and duckdb; `pr
 | doris | 48 | 45 | 93.75% |
 | starrocks | 39 | 35 | 89.74% |
 
+The second batch (measured 2026-12-25; `corpus.py $C/ext --sources sqlparser-rs,...`, `--sources ""` for the
+differential) is all Apache-2.0 except sqllogictest (BSD/MIT/CC0/GPL, at the user's choice). Every difference
+left is a Python crash in sqlglot, plus `CAST(x AS date())` (another exception class), one MySQL view with a
+long `_UTF8MB4` literal (the port accepts it) and one Hive query past Python's recursion limit.
+
+| Source | Statements | Identical | Rate |
+|---|---|---|---|
+| SQLite sqllogictest (all `select*` and evidence, one generated file per kind) | 321,731 | 321,731 | 100.00% |
+| Hive `ql/src/test/queries` | 47,596 | 47,595 | 99.99% |
+| TiDB integration tests | 34,169 | 33,892 | 99.19% |
+| StarRocks `test/sql` | 29,692 | 29,547 | 99.51% |
+| Trino test literals and `.sql` | 24,113 | 24,106 | 99.97% |
+| Presto test literals and `.sql` | 22,851 | 22,849 | 99.99% |
+| DataFusion `.slt` | 22,389 | 22,386 | 99.99% |
+| RisingWave `.slt` | 14,564 | 14,563 | 99.99% |
+| datafusion-sqlparser-rs tests | 6,297 | 6,292 | 99.92% |
+| **Total** | **523,402** | **522,961** | **99.92%** |
+
 ## Packaging plan
 
 - [x] `pyproject.toml` at the repo root (maturin `manifest-path`), uv dependency groups, `uv.lock`.

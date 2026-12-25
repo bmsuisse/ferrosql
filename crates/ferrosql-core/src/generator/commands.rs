@@ -45,6 +45,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Show
         | Kind::Install
         | Kind::StoredProcedure
+        | Kind::FunctionSpecification
         | Kind::IfBlock
         | Kind::CaseStatement
         | Kind::WhileBlock
@@ -58,11 +59,15 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-// py: generator.py::Generator.show_sql, install_sql, ... execute_sql: each only reports itself
+// py: generator.py::Generator.show_sql, install_sql, functionspecification_sql, ... execute_sql: each only reports itself
 const UNSUPPORTED: &[(Kind, &str)] = &[
     (Kind::Show, "Unsupported SHOW statement"),
     (Kind::Install, "Unsupported INSTALL statement"),
     (Kind::StoredProcedure, "Unsupported Stored Procedure syntax"),
+    (
+        Kind::FunctionSpecification,
+        "Unsupported Inline UDFs syntax",
+    ),
     (Kind::IfBlock, "Unsupported If block syntax"),
     (Kind::CaseStatement, "Unsupported Case statement syntax"),
     (Kind::WhileBlock, "Unsupported While block syntax"),
