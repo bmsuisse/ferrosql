@@ -1,6 +1,6 @@
 //! Generator output that differs from sqlglot on purpose; see `docs/fixes.md`.
 
-use crate::ast::{GROUP_SYNTAX, GroupSyntax, Kind, NodeId};
+use crate::ast::{GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId};
 
 use super::{Generator, Sql};
 
@@ -20,6 +20,37 @@ impl Generator {
             return self.clickhouse_percentile_sql(id).transpose();
         }
         None
+    }
+
+    /// Whether the infix form of a bitwise function must be parenthesized under its parent.
+    pub(super) fn loses_grouping(&self, id: NodeId) -> bool {
+        let node = &self.ast[id];
+        let Some(parent) = node
+            .parent
+            .filter(|_| node.meta.get(GROUPED).truthy() && node.kind.is_bitwise_binary())
+        else {
+            return false;
+        };
+        let above = self.ast[parent].kind;
+        // DuckDB's shifts already parenthesize themselves under an operator.
+        let shift = |kind| matches!(kind, Kind::BitwiseLeftShift | Kind::BitwiseRightShift);
+        if self.dialect.data.name == "duckdb" && shift(node.kind) {
+            return false;
+        }
+        if above.is_bitwise_binary() {
+            return above != node.kind || (shift(above) && node.arg_key == Some("expression"));
+        }
+        matches!(
+            above,
+            Kind::BitwiseNot
+                | Kind::Neg
+                | Kind::Add
+                | Kind::Sub
+                | Kind::Mul
+                | Kind::Div
+                | Kind::Mod
+                | Kind::IntDiv
+        )
     }
 
     /// Rewrites `$1` to `\1`, or back, when the SQL was read with the other syntax.

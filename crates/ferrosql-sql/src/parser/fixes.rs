@@ -1,12 +1,16 @@
 //! What the parser notes for the generator's fixes; see `docs/fixes.md`.
 
-use crate::ast::{GROUP_SYNTAX, GroupSyntax, Kind, NodeId};
+use crate::ast::{GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId};
 
 use super::Parser;
 
 impl Parser {
     /// Records in `meta`, which trees do not compare, what a function call says about its source.
     pub(super) fn note_call(&mut self, call: NodeId) {
+        // A bitwise operation written as a function stays grouped, whatever infix precedence says.
+        if self.ast[call].kind.is_bitwise_binary() {
+            self.ast[call].meta.insert(GROUPED.into(), true);
+        }
         if !self.ast.is(call, Kind::RegexpReplace) {
             return;
         }

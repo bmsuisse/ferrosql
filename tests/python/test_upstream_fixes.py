@@ -87,3 +87,13 @@ def test_9709_replacement_group_references():
     assert transpiled(sql, "spark", "trino") == sql
     back = transpiled(r"SELECT REGEXP_REPLACE('ab', '(a)', '<\1> $')", "duckdb", "spark")
     assert r"'<$1> \\$'" in back, back
+
+
+def test_9708_nested_bitwise_functions_stay_grouped():
+    for sql, expected in (
+        ("BITAND(1, BITOR(1, 2))", "1 & (1 | 2)"),
+        ("BITNOT(BITOR(0, 1))", "~(0 | 1)"),
+        ("BITAND(BITOR(a, b), c)", "(a | b) & c"),
+    ):
+        assert transpiled(f"SELECT {sql}", "snowflake", "sqlite") == f"SELECT {expected}"
+    assert transpiled("SELECT a & b | c", "sqlite", "sqlite") == "SELECT a & b | c"

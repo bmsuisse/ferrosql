@@ -64,6 +64,22 @@ impl GroupSyntax {
     }
 }
 
+/// The meta key of a bitwise operation written as a function call.
+pub const GROUPED: &str = "grouped";
+
+impl Kind {
+    pub fn is_bitwise_binary(self) -> bool {
+        matches!(
+            self,
+            Self::BitwiseAnd
+                | Self::BitwiseOr
+                | Self::BitwiseXor
+                | Self::BitwiseLeftShift
+                | Self::BitwiseRightShift
+        )
+    }
+}
+
 /// An argument or meta value: what sqlglot stores in `Expr.args` and `Expr.meta`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Value {
