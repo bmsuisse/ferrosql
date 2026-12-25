@@ -914,3 +914,15 @@ fn windowspec(g: &mut Generator, id: NodeId) -> Sql {
     }
     g.windowspec_sql(id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_column_definitions_are_rewritten() {
+        let mut ast = crate::ast::Ast::new();
+        let node = ast.number("1");
+        assert_eq!(generated_to_auto_increment(&mut ast, node), Ok(node));
+    }
+}

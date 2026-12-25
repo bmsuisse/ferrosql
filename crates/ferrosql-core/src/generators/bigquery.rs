@@ -4,6 +4,7 @@ mod array_agg;
 mod transforms;
 
 use super::GeneratorPort;
+use super::hive;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{self, TEXT_TYPES};
@@ -269,10 +270,7 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     // The k/n quantile is APPROX_QUANTILES(x, n)[k], e.g. 0.95 -> n = 20, k = 19
     let quantile = required(g, id, "quantile")?;
     let found = match g.ast.is_number(quantile) {
-        true => match g.ast.to_py(quantile)? {
-            PyScalar::Int(text) | PyScalar::Decimal(text) => fraction(&text),
-            _ => None,
-        },
+        true => fraction(&hive::py_text(&g.ast, quantile)?),
         false => None,
     };
     let weighted = match g.ast.child(id, "weight") {
@@ -331,9 +329,12 @@ fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
         true => "SUB",
         false => "ADD",
     };
-    let this = required(g, id, "this")?;
     let calendar = ["WEEK", "MONTH", "QUARTER", "YEAR"].contains(&g.ast.text(id, "unit"));
-    if calendar && is_timestamp(g, this) {
+    // a missing operand is only looked at for calendar units, where sqlglot crashes on it
+    if calendar
+        && let Some(this) = g.ast.child(id, "this")
+        && is_timestamp(g, this)
+    {
         // TIMESTAMP arithmetic only takes units up to DAY, so use the UTC DATETIME instead
         let datetime = g
             .ast
@@ -650,13 +651,21 @@ fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
         Value::None => {}
         Value::Int(0) | Value::Bool(false) => inner = format!("OFFSET({inner})"),
         Value::Int(1) | Value::Bool(true) => inner = format!("ORDINAL({inner})"),
+        // A float from the host compares equal to 0 and 1
+        Value::Host(host) => match host.text.parse::<f64>() {
+            Ok(0.0) => inner = format!("OFFSET({inner})"),
+            Ok(1.0) => inner = format!("ORDINAL({inner})"),
+            _ => g.unsupported(&format!("Unsupported array offset: {}", host.text))?,
+        },
         Value::Int(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
-        Value::Str(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
+        Value::Str(other) | Value::BigInt(other) => {
+            g.unsupported(&format!("Unsupported array offset: {other}"))?
+        }
         Value::Node(other) => {
             let other = g.sql(other)?;
             g.unsupported(&format!("Unsupported array offset: {other}"))?;
         }
-        _ => return Err(not_ported("generators/bigquery.py::bracket_sql offset")),
+        Value::DType(_) | Value::List(_) => g.unsupported("Unsupported array offset")?,
     }
     if safe.truthy() {
         inner = format!("SAFE_{inner}");

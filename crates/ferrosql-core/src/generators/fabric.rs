@@ -1,10 +1,11 @@
 //! Port of `sqlglot/generators/fabric.py`.
 
 use super::GeneratorPort;
+use super::hive;
 use super::tsql::base_sql;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
-use crate::expressions::{Convert, Name, PyScalar};
+use crate::expressions::{Convert, Name};
 use crate::generator::{Generator, GeneratorHooks, Sql, SqlFn};
 use crate::transforms::{self, preprocess};
 
@@ -46,10 +47,7 @@ fn precision(ast: &Ast, data_type: NodeId) -> Result<Option<i64>, SqlglotError> 
     let Some(this) = ast.child(param, "this").filter(|&this| ast.is_int(this)) else {
         return Ok(None);
     };
-    Ok(match ast.to_py(this)? {
-        PyScalar::Int(value) => value.parse().ok(),
-        _ => None,
-    })
+    Ok(hive::py_text(ast, this)?.parse().ok())
 }
 
 /// The type with its precision capped to 6 digits, which is also the default.
@@ -120,16 +118,15 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/fabric.py::FabricGenerator.cast_sql
 fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     // Cast to DATETIMEOFFSET if inside an AT TIME ZONE expression
-    if !g.ast.is_type(id, &[DType::TIMESTAMPTZ]) {
+    let zoned = |&to: &NodeId| g.ast.is_type(to, &[DType::TIMESTAMPTZ]);
+    let Some(to) = g.ast.child(id, "to").filter(zoned) else {
         return g.cast_sql_base(id, safe_prefix);
-    }
+    };
     let at_time_zone = g.ast.find_ancestor(id, &[Kind::AtTimeZone, Kind::Select]);
     if !at_time_zone.is_some_and(|node| g.ast.is(node, Kind::AtTimeZone)) {
         return g.cast_sql_base(id, safe_prefix);
     }
-    let Some(to) = g.ast.child(id, "to") else {
-        return g.cast_sql_base(id, safe_prefix);
-    };
+
     let (_, precision) = cap_data_type_precision(&mut g.ast, to)?;
     // Do the cast explicitly to bypass the default handling
     let this = match g.ast.child(id, "this") {

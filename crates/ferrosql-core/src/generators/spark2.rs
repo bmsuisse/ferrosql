@@ -5,7 +5,6 @@ use super::hive::{self, func_of, value};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
-use crate::not_ported;
 use crate::transforms;
 
 pub const PORT: GeneratorPort = GeneratorPort {
@@ -171,9 +170,7 @@ pub(super) fn temporary_storage_provider(
     // spark2, spark, Databricks require a storage provider for temporary tables
     let parquet = ast.string("parquet");
     let provider = ast.create(Kind::FileFormatProperty, [("this", parquet.into())]);
-    let Some(properties) = ast.child(id, "properties") else {
-        return Err(not_ported("temporary_storage_provider without properties"));
-    };
+    let properties = helpers::required(ast, id, "properties")?;
     ast.append(properties, "expressions", provider);
     Ok(id)
 }
@@ -278,7 +275,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Cast => Generator::cast_entry,
         Kind::WithinGroup => withingroup_sql,
-        Kind::DateAdd | Kind::DateSub => dateadd_sql,
+        Kind::DateAdd => dateadd_sql,
         Kind::FileFormatProperty => fileformatproperty_sql,
         Kind::OptionsProperty => |g, id| {
             let options = g.expressions(id, Expressions::flat("expressions"))?;

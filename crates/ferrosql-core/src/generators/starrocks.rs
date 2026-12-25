@@ -39,7 +39,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Delete => |g, id| {
             transforms::preprocess(g, id, &[eliminate_between_in_delete], None)
         },
-        Kind::JSONExtractScalar | Kind::JSONExtract => {
+        Kind::JSONExtract => {
             |g, id| helpers::arrow_json_extract_sql(g, id, None)
         }
         Kind::Map | Kind::VarMap => |g, id| helpers::var_map_sql(g, id, "MAP"),

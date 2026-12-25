@@ -4,7 +4,6 @@ use super::GeneratorPort;
 use super::presto::{amend_exploded_column_table, jsonextract_sql};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
-use crate::errors::SqlglotError;
 use crate::generator::{Generator, GeneratorHooks, Sql, SqlFn};
 use crate::transforms;
 
@@ -171,16 +170,15 @@ fn concatws_sql(g: &mut Generator, id: NodeId) -> Sql {
     if has_unknown {
         g.unsupported("Cannot transpile CONCAT_WS with unknown argument types to Trino.")?;
     }
-    if !has_array {
+    let Some((&first, rest)) = arrays.split_first().filter(|_| has_array) else {
         return g.concatws_sql(id);
-    }
-    let array = match arrays[..] {
-        [only] => only,
-        [first, ref rest @ ..] => {
+    };
+    let array = match rest {
+        [] => first,
+        rest => {
             let parts = [("this", first.into()), ("expressions", rest.to_vec().into())];
             g.ast.create(Kind::ArrayConcat, parts)
         }
-        [] => return Err(SqlglotError::Value("list index out of range".to_owned())),
     };
     g.func("CONCAT_WS", &[items[0].into(), array.into()])
 }
