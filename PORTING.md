@@ -143,8 +143,10 @@ in trees.
 - Warnings are kept in `ferrosql_core::log` until taken. The `info` record of an applied array
   index offset is not written.
 - A property a dialect does not list raises `SqlglotError::Value` where Python raises `KeyError`.
-- Recursion limits: parsing stops at 200 nested levels, generating at 2000, both with an error;
-  Python's limit is its recursion limit.
+- Recursion limits: parsing stops at 1000 nested levels, generating at 2000, Python data passed in
+  (lists, dicts) at 500, all with an error; Python's limit is its recursion limit. The native stack
+  grows on demand (`#[recursive]`), so a new recursive function needs that attribute.
+- `set`, `append` and `replace` raise `RecursionError` for a node that would contain itself.
 - With several missing required arguments, the messages follow declaration order. sqlglot follows
   set order, which changes between processes.
 - `SET_OP_MODIFIERS` is applied in the order Python uses with `PYTHONHASHSEED=0`.

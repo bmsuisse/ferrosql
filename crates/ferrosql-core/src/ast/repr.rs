@@ -23,6 +23,7 @@ impl Ast {
     }
 
     // py: expressions/core.py::_to_s
+    #[recursive::recursive]
     fn to_s(&self, value: &Value, level: usize, repr_str: bool, verbose: bool) -> String {
         let mut indent = format!("\n{}", "  ".repeat(level + 1));
         let text = match value {

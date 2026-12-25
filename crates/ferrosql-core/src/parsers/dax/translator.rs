@@ -51,6 +51,7 @@ fn expressions_of(ast: &Ast, id: NodeId) -> Vec<NodeId> {
 }
 
 /// `node.transform(fun, copy=False)` with a `fun` that can raise.
+#[recursive::recursive]
 fn transform(
     ast: &mut Ast,
     id: NodeId,
@@ -289,6 +290,7 @@ impl Table {
     /// reference to none of them is a measure, e.g. [Revenue], and an aggregation that CALCULATE
     /// doesn't compute in a row's context is the total.
     // py: parsers/dax.py::_Table.scope
+    #[recursive::recursive]
     fn scope(&self, ast: &mut Ast, expression: NodeId, measures: bool, copy: bool) -> Res {
         let expression = match copy {
             true => ast.copy(expression),
@@ -989,6 +991,7 @@ impl State<'_> {
     }
 
     // py: parsers/dax.py::_Translator._count_uses
+    #[recursive::recursive]
     fn count_uses(&mut self, ast: &mut Ast, expression: NodeId) -> Res<()> {
         // A variable's expression is translated once, inline or as a CTE, so its uses count once.
         let columns: Vec<NodeId> = ast.find_all(expression, &[Kind::Column], true).collect();
@@ -1107,6 +1110,7 @@ impl State<'_> {
     }
 
     // py: parsers/dax.py::_Translator.table
+    #[recursive::recursive]
     fn table(&mut self, ast: &mut Ast, node: NodeId) -> Res<Table> {
         if let Some(name) = self.variable(ast, node) {
             return self.table_variable(ast, &name);
@@ -1193,6 +1197,7 @@ impl State<'_> {
     /// Only an expression computed in the query's context, e.g. a variable's, can count a table's
     /// rows.
     // py: parsers/dax.py::_Translator.scalar
+    #[recursive::recursive]
     fn scalar(&mut self, ast: &mut Ast, node: NodeId, query_level: bool) -> Res {
         let copy = ast.copy(node);
         transform(ast, copy, |ast, node| {

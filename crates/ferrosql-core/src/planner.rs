@@ -170,6 +170,7 @@ impl Plan {
     // py: planner.py::Aggregate._to_s
     // py: planner.py::Sort._to_s
     // py: planner.py::SetOperation._to_s
+    #[recursive::recursive]
     fn step_to_s(&self, ast: &mut Ast, id: StepId, level: usize) -> Result<String, SqlglotError> {
         let step = &self.steps[id];
         let indent = "  ".repeat(level);
@@ -303,6 +304,7 @@ impl Planner<'_> {
     }
 
     // py: planner.py::Step.from_expression
+    #[recursive::recursive]
     fn step(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
         let mut ctes = ctes.clone();
         let expression = self.ast.unnest(expression);

@@ -6,3 +6,4 @@ license = "MIT"
 description = "sqlglot internals ported to Rust: expression tree, tokenizer, errors, helpers"
 
 [dependencies]
+recursive = "0.1.1"

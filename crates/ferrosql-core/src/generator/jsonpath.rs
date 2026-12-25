@@ -17,6 +17,7 @@ impl Ast {
 
     /// `json_path_part`, with `jsonpath.py::JSON_PATH_PART_TRANSFORMS` for the node kinds.
     // py: generator.py::Generator.json_path_part
+    #[recursive::recursive]
     pub(crate) fn json_path_part(&self, value: &Value) -> String {
         let id = match value {
             Value::Node(id) => *id,
@@ -59,6 +60,7 @@ impl Ast {
     }
 
     // py: generator.py::Generator._jsonpathkey_sql
+    #[recursive::recursive]
     fn jsonpathkey_sql(&self, id: NodeId) -> String {
         let this = self.this(id);
         let Value::Str(key) = this else {
@@ -114,6 +116,7 @@ impl Generator {
 
     /// `json_path_part(expression)` for any argument value.
     // py: generator.py::Generator.json_path_part
+    #[recursive::recursive]
     pub(crate) fn json_path_value(&mut self, value: &Value) -> Sql {
         Ok(match value {
             Value::Node(id) => {

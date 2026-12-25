@@ -106,6 +106,7 @@ impl Resolver {
 
     /// The table of a column or struct root, as an identifier that is not yet in the tree.
     // py: optimizer/resolver.py::Resolver.get_table
+    #[recursive::recursive]
     pub fn get_table(
         &mut self,
         c: &mut Context<'_>,
@@ -275,6 +276,7 @@ impl Resolver {
     }
 
     // py: optimizer/resolver.py::Resolver.get_source_columns_from_set_op
+    #[recursive::recursive]
     fn source_columns_from_set_op(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<String>> {
         if c.ast.is(expression, Kind::Select) {
             return c.named_selects(expression);
@@ -660,6 +662,7 @@ impl Resolver {
     }
 
     // py: optimizer/resolver.py::Resolver._get_column_type_from_scope
+    #[recursive::recursive]
     fn column_type_from_scope(
         &mut self,
         c: &mut Context<'_>,

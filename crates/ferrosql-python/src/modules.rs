@@ -14,7 +14,7 @@ use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyIterator, PyList, PySet, PyString};
 
-use super::{Input, Node, Output, Space, class_of, handle, host, input, object, wrap};
+use super::{Input, Nesting, Node, Output, Space, class_of, handle, host, input, object, wrap};
 use crate::api::{resolve, to_py_attached};
 use crate::errors::{TokenError, to_py};
 
@@ -28,6 +28,7 @@ fn serde_error(error: SerdeError) -> PyErr {
 type Stored = BTreeMap<NodeId, Handle>;
 
 /// A value of `meta` or `v`. A node stored as a value is the expression itself.
+#[recursive::recursive]
 fn plain<'py>(py: Python<'py>, value: &Value, stored: &Stored) -> PyResult<Object<'py>> {
     Ok(match value {
         Value::Node(id) if stored.contains_key(id) => wrap(py, &stored[id])?.into_any(),
@@ -39,6 +40,7 @@ fn plain<'py>(py: Python<'py>, value: &Value, stored: &Stored) -> PyResult<Objec
     })
 }
 
+#[recursive::recursive]
 fn payload_dicts<'py>(
     py: Python<'py>,
     payloads: &[Payload],
@@ -136,7 +138,9 @@ fn import_class(py: Python<'_>, name: &str) -> PyResult<()> {
     Ok(())
 }
 
+#[recursive::recursive]
 fn read_payload(dict: &Bound<'_, PyDict>) -> PyResult<Payload> {
+    let _nesting = Nesting::enter()?;
     let py = dict.py();
     let index = dict.get_item("i")?.map(|i| i.extract()).transpose()?;
     let arg_key = dict.get_item("k")?.map(|k| k.extract()).transpose()?;
@@ -193,6 +197,7 @@ fn read_payload(dict: &Bound<'_, PyDict>) -> PyResult<Payload> {
     })
 }
 
+#[recursive::recursive]
 fn read_payloads(payloads: &Object<'_>) -> PyResult<Vec<Payload>> {
     let payloads = payloads.try_iter()?;
     payloads
@@ -403,7 +408,9 @@ fn is_iso_datetime(text: &str) -> bool {
 ///     >>> dict_depth({"a": {"b": {}}})
 ///     3
 #[pyfunction]
+#[recursive::recursive]
 fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
+    let _nesting = Nesting::enter()?;
     let Ok(values) = d.getattr("values") else {
         return Ok(0);
     };
@@ -451,7 +458,9 @@ fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
 ///     Non-iterable elements in `values`.
 #[pyfunction]
 fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
+    #[recursive::recursive]
     fn push<'py>(values: &Object<'py>, out: &Bound<'py, PyList>) -> PyResult<()> {
+        let _nesting = Nesting::enter()?;
         for value in values.try_iter()? {
             let value = value?;
             match is_iterable(&value)? {
@@ -563,8 +572,11 @@ fn new_trie<'py>(
     let py = keywords.py();
     let trie = trie.unwrap_or_else(|| PyDict::new(py));
     for key in keywords.try_iter()? {
+        let key = key?;
+        // A trie is one level deep per character.
+        Nesting::check(key.len()?)?;
         let mut current = trie.clone();
-        for token in key?.try_iter()? {
+        for token in key.try_iter()? {
             let token = token?;
             current = match current.get_item(&token)? {
                 Some(next) => next.cast_into::<PyDict>()?,

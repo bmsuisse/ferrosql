@@ -215,6 +215,16 @@ impl Ast {
         self.walk(id, bfs).filter(|node| self.is_any(*node, kinds))
     }
 
+    /// Whether putting `value` under `parent` would make a node its own descendant. Python's
+    /// walks then end in `RecursionError`; ours would not end.
+    pub fn closes_cycle(&self, parent: NodeId, value: &Value) -> bool {
+        match value {
+            Value::Node(id) => *id == parent || self.ancestors(parent).any(|above| above == *id),
+            Value::List(values) => values.iter().any(|v| self.closes_cycle(parent, v)),
+            _ => false,
+        }
+    }
+
     /// The node's ancestors, nearest first.
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(self[id].parent, |node| self[*node].parent)

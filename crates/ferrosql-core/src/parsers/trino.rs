@@ -328,6 +328,7 @@ fn parse_routine_repeat(p: &mut Parser, label: Option<NodeId>) -> Res<NodeId> {
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_statement
+#[recursive::recursive]
 fn parse_routine_statement(p: &mut Parser) -> Res {
     // `label :` may precede WHILE, LOOP and REPEAT; any non reserved keyword is a valid label
     let mut label = None;

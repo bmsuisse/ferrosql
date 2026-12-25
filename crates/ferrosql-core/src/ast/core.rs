@@ -71,6 +71,7 @@ impl Ast {
 
     /// `Expression.__init__` of a node that was just made: stores `args` and links the children.
     // py: expressions/core.py::Expression.__init__
+    #[recursive::recursive]
     pub fn init(&mut self, id: NodeId, args: impl IntoIterator<Item = (&'static str, Value)>) {
         let kind = self[id].kind;
         for (key, value) in args {
@@ -197,6 +198,7 @@ impl Ast {
     }
 
     // py: expressions/core.py::Expression.text
+    #[recursive::recursive]
     pub fn text(&self, id: NodeId, key: &str) -> &str {
         match self.get(id, key) {
             Value::Str(text) => text,
@@ -649,6 +651,7 @@ impl Ast {
     /// Puts `value` where the node is: [`Value::None`] removes it, a list is spliced in. A list
     /// that replaces a non-list arg replaces the parent instead. Returns `value`, as Python does.
     // py: expressions/core.py::Expression.replace
+    #[recursive::recursive]
     pub fn replace(&mut self, id: NodeId, value: impl Into<Value>) -> Value {
         let value = value.into();
         let returned = value.clone();
@@ -917,6 +920,7 @@ impl Ast {
     }
 
     /// `hash(value)`, keeping Python's coincidences: `True == 1`, and `""` hashes like `0`.
+    #[recursive::recursive]
     fn hash_value(&self, value: &Value) -> u64 {
         match value {
             Value::None => hash_tuple(&[]),

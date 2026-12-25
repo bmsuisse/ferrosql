@@ -39,6 +39,7 @@ impl Ast {
     }
 
     /// A deep copy of a node of another arena, comments, types and meta included.
+    #[recursive::recursive]
     pub fn copy_from(&mut self, source: &Ast, id: NodeId) -> NodeId {
         let node = &source[id];
         let copy = self.push(node.kind);
@@ -68,6 +69,7 @@ impl Ast {
         copy
     }
 
+    #[recursive::recursive]
     fn value_from(&mut self, source: &Ast, value: &Value) -> Value {
         match value {
             Value::Node(id) => Value::Node(self.copy_from(source, *id)),

@@ -519,6 +519,7 @@ fn non_expression_leaves(ast: &Ast, expression: NodeId) -> Vec<(&str, &Value)> {
 }
 
 /// Python's `==` between two arg values: `True == 1`, and nodes compare structurally.
+#[recursive::recursive]
 fn py_eq(ast: &Ast, a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Node(a), Value::Node(b)) => ast.eq(*a, *b),

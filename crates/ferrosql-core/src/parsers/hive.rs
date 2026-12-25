@@ -1,6 +1,7 @@
 //! Port of `sqlglot/parsers/hive.py`.
 
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use crate::errors::SqlglotError;
 use crate::parser::port::var_map;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -268,7 +269,10 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
             .and_then(|(_, value)| value.as_node())
     {
         let text = p.ast.name(this).to_owned();
-        let (mut digits, exponent) = decimal_tuple(&text);
+        let Some((mut digits, exponent)) = decimal_tuple(&text) else {
+            // Python's `decimal.InvalidOperation`.
+            return Err(SqlglotError::Value(format!("invalid decimal literal: {text}")));
+        };
         let (mut precision, mut scale) = (digits.len() as i64, -exponent);
         if p.flags.normalize_decimal_literals == Some(true) {
             if digits.bytes().all(|digit| digit == b'0') {
@@ -314,7 +318,9 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
 }
 
 /// The digits and the exponent of `Decimal(text).as_tuple()` for a number literal.
-fn decimal_tuple(text: &str) -> (String, i64) {
+fn decimal_tuple(text: &str) -> Option<(String, i64)> {
+    // `decimal.MAX_EMAX`; within it the precision and scale arithmetic cannot overflow.
+    const MAX_EXPONENT: u64 = 999_999_999_999_999_999;
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (int, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits: String = int
@@ -323,11 +329,15 @@ fn decimal_tuple(text: &str) -> (String, i64) {
         .filter(char::is_ascii_digit)
         .skip_while(|&digit| digit == '0')
         .collect();
-    let exponent = exponent.parse::<i64>().unwrap_or(0) - fraction.len() as i64;
-    match digits.is_empty() {
+    let exponent = exponent.parse::<i64>().ok()?;
+    if exponent.unsigned_abs() > MAX_EXPONENT {
+        return None;
+    }
+    let exponent = exponent - fraction.len() as i64;
+    Some(match digits.is_empty() {
         true => ("0".to_owned(), exponent),
         false => (digits, exponent),
-    }
+    })
 }
 
 // py: parsers/hive.py::HiveParser._parse_transform
@@ -449,12 +459,9 @@ fn parse_using_property(p: &mut Parser) -> Res {
     if p.match_texts(&["JAR", "FILE", "ARCHIVE"]) {
         let kind = p.prev_upper();
         let this = p.parse_string()?;
-        return p
-            .expression(
-                Kind::UsingProperty,
-                [("this", this.into()), ("kind", kind.into())],
-            )
-            .map(Some);
+        // Built directly, so a missing path is not an error.
+        let parts = [("this", this.into()), ("kind", kind.into())];
+        return Ok(Some(p.ast.create(Kind::UsingProperty, parts)));
     }
     p.parse_property_assignment(Kind::FileFormatProperty, &Default::default())
         .map(Some)

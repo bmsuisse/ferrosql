@@ -200,6 +200,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_select
+    #[recursive::recursive]
     pub fn parse_select(&mut self, args: SelectArgs) -> Res {
         let query = self.nested(|parser| parser.parse_select_query(args))?;
         match query {

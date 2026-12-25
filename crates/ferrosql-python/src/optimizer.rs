@@ -50,7 +50,7 @@ use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
-use super::{Node, handle, wrap};
+use super::{Nesting, Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
@@ -93,7 +93,9 @@ fn finish(py: Python<'_>, found: Result<Handle, SqlglotError>) -> PyResult<Bound
 }
 
 /// One value of a schema dict; data type nodes are copied into `types`.
+#[recursive::recursive]
 fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
+    let _nesting = Nesting::enter()?;
     if let Ok(entries) = value.cast::<PyDict>() {
         let entries = entries
             .iter()
@@ -121,6 +123,7 @@ fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
     Ok(Mapping::Other)
 }
 
+#[recursive::recursive]
 fn mapping_object<'py>(py: Python<'py>, value: &Mapping, types: &Ast) -> PyResult<Object<'py>> {
     Ok(match value {
         Mapping::Dict(entries) => {
@@ -422,6 +425,7 @@ impl PySchema {
     }
 
     #[getter]
+    #[recursive::recursive]
     fn mapping<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
         let schema = self.lock(py);
         mapping_object(py, &schema.mapping, &schema.types)
@@ -454,6 +458,7 @@ impl PySchema {
 }
 
 /// Moves the data types of a mapping from their tree into the schema's.
+#[recursive::recursive]
 fn adopt(mapping: &mut Mapping, from: &Ast, into: &mut Ast) {
     match mapping {
         Mapping::Dict(entries) => entries

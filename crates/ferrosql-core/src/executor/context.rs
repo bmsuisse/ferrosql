@@ -234,6 +234,7 @@ impl Context {
     }
 
     // py: executor/context.py::Context.eval
+    #[recursive::recursive]
     pub(crate) fn eval(
         &self,
         executor: &mut PythonExecutor<'_>,
@@ -242,6 +243,7 @@ impl Context {
         self.eval_in(executor, code, &[])
     }
 
+    #[recursive::recursive]
     fn eval_in(
         &self,
         executor: &mut PythonExecutor<'_>,

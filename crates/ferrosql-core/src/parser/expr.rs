@@ -4,8 +4,7 @@ use super::statement::SelectArgs;
 use super::{Parser, Res, token_get};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, IsPredicatePrecedence};
-use crate::expressions::Name;
-use crate::expressions::PyScalar;
+use crate::expressions::{Name, PyScalar};
 use crate::not_ported;
 use crate::parsers::{Key, Table};
 use crate::tokens::TokenType;
@@ -737,8 +736,8 @@ impl Parser {
             match self.ast.to_py(this) {
                 Ok(PyScalar::Int(text) | PyScalar::Decimal(text)) => this = self.ast.string(&text),
                 _ => {
-                    let name = crate::ast::str_repr(self.ast.name(this));
-                    self.raise_error(&format!("Invalid numeric interval literal: {name}"))?;
+                    let message = format!("Invalid interval literal: '{}'", self.ast.name(this));
+                    self.raise_error(&message)?;
                 }
             }
         } else if self.ast.is_string(this) {
@@ -1004,16 +1003,22 @@ impl Parser {
 
     // py: parser.py::Parser._parse_unary
     pub fn parse_unary_base(&mut self) -> Res {
+        // Every nested expression comes through here, so this bounds their depth.
+        self.nested(Self::parse_unary_body)
+    }
+
+    fn parse_unary_body(&mut self) -> Res {
         let token_type = self.curr_type();
         let entry = self.class.entry(|flags| flags.unary_parsers, &token_type);
         if let Some(parse) = self.parser_entry(entry, Table::Unary, Key::Token(token_type))? {
             self.advance();
-            return self.nested(parse);
+            return parse(self);
         }
         self.parse_type(true, false)
     }
 
     // py: parser.py::Parser._parse_at_time_zone
+    #[recursive::recursive]
     pub fn parse_at_time_zone(&mut self, this: Option<NodeId>) -> Res {
         if !self.match_text_seq(&["AT", "TIME", "ZONE"]) {
             return Ok(this);

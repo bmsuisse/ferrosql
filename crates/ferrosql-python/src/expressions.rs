@@ -5,6 +5,7 @@
 
 use std::any::Any;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CString;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -224,6 +225,38 @@ fn wrap_all<'py>(py: Python<'py>, handles: &[Handle]) -> PyResult<Vec<Bound<'py,
     handles.iter().map(|handle| wrap(py, handle)).collect()
 }
 
+/// How deep Python data may nest. Values drop and clone recursively, and containers may hold
+/// themselves; sqlglot raises `RecursionError` in the same range.
+const MAX_NESTING: usize = 500;
+
+thread_local!(static NESTING: Cell<usize> = const { Cell::new(0) });
+
+/// One level of a conversion of nested Python data, until it is dropped.
+pub(crate) struct Nesting(());
+
+impl Nesting {
+    pub(crate) fn enter() -> PyResult<Self> {
+        Self::check(NESTING.get() + 1)?;
+        NESTING.set(NESTING.get() + 1);
+        Ok(Self(()))
+    }
+
+    pub(crate) fn check(depth: usize) -> PyResult<()> {
+        match depth > MAX_NESTING {
+            true => Err(PyRecursionError::new_err(
+                "maximum recursion depth exceeded",
+            )),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Drop for Nesting {
+    fn drop(&mut self) {
+        NESTING.set(NESTING.get() - 1);
+    }
+}
+
 /// A Python value on its way into a tree: nodes are still handles.
 enum Input {
     Value(Value),
@@ -233,6 +266,7 @@ enum Input {
 
 impl Input {
     /// `ids` are the ids of the collected handles, in the arena the value goes into.
+    #[recursive::recursive]
     fn resolve(self, ids: &[NodeId]) -> Value {
         match self {
             Input::Value(value) => value,
@@ -246,7 +280,9 @@ impl Input {
 
 /// Converts exactly the types that sqlglot tells apart; anything else is kept as it is.
 /// Lists in `meta` are not converted: they must stay the caller's objects.
+#[recursive::recursive]
 fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> PyResult<Input> {
+    let _nesting = Nesting::enter()?;
     let py = value.py();
     let scalar = |value| Ok(Input::Value(value));
     if value.is_none() {
@@ -304,6 +340,7 @@ enum Output {
     List(Vec<Output>),
 }
 
+#[recursive::recursive]
 fn output(tree: &mut Session, value: &Value) -> Output {
     match value {
         Value::Node(id) => Output::Node(tree.handle(*id)),
@@ -317,6 +354,7 @@ fn host_object(host: &Host) -> Option<&Py<PyAny>> {
     object.downcast_ref()
 }
 
+#[recursive::recursive]
 fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
         Output::Node(handle) => wrap(py, &handle)?.into_any(),
@@ -402,18 +440,37 @@ fn parent<'py>(node: &Bound<'py, Node>) -> PyResult<Option<Bound<'py, Node>>> {
 }
 
 /// Runs `fun` on the node with `value` moved into its arena.
+/// Where [`write`] puts its value, relative to the node.
+#[derive(Clone, Copy)]
+enum Place {
+    Under,
+    Instead,
+}
+
 fn write(
     node: &Bound<'_, Node>,
     value: &Bound<'_, PyAny>,
     space: Space,
+    place: Place,
     fun: impl FnOnce(&mut Ast, NodeId, Value),
 ) -> PyResult<()> {
     let mut handles = Vec::new();
     let value = input(value, space, &mut handles)?;
     handle(node)?.with(&handles, |tree, id, ids| {
-        fun(tree.ast, id, value.resolve(ids))
-    });
-    Ok(())
+        let value = value.resolve(ids);
+        // `replace` puts the value next to `id`, `set` and `append` under it.
+        let parent = match place {
+            Place::Under => Some(id),
+            Place::Instead => tree.ast[id].parent,
+        };
+        if matches!(space, Space::Args)
+            && parent.is_some_and(|parent| tree.ast.closes_cycle(parent, &value))
+        {
+            return Err(PyRecursionError::new_err("a node cannot contain itself"));
+        }
+        fun(tree.ast, id, value);
+        Ok(())
+    })
 }
 
 /// `Ast::repr` recurses, so a deeper tree would overflow the stack and end the process.
@@ -512,10 +569,16 @@ impl Node {
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let arg = (space == Space::Args).then(|| intern(key));
-        write(slf, value, space, |ast, id, value| match arg {
-            Some(key) => ast[id].args.insert(key, value),
-            None => ast[id].meta.insert(Cow::Owned(key.to_owned()), value),
-        })
+        write(
+            slf,
+            value,
+            space,
+            Place::Under,
+            |ast, id, value| match arg {
+                Some(key) => ast[id].args.insert(key, value),
+                None => ast[id].meta.insert(Cow::Owned(key.to_owned()), value),
+            },
+        )
     }
 
     fn _del(slf: &Bound<'_, Self>, space: Space, key: &str) -> PyResult<bool> {
@@ -616,7 +679,7 @@ impl Node {
 
     #[setter]
     fn set_parent(slf: &Bound<'_, Self>, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        write(slf, value, Space::Meta, |ast, id, value| {
+        write(slf, value, Space::Meta, Place::Under, |ast, id, value| {
             ast[id].parent = value.as_node()
         })
     }
@@ -651,7 +714,7 @@ impl Node {
 
     #[setter(_type)]
     fn set_dtype(slf: &Bound<'_, Self>, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        write(slf, value, Space::Meta, |ast, id, value| {
+        write(slf, value, Space::Meta, Place::Under, |ast, id, value| {
             ast[id].dtype = value.as_node()
         })
     }
@@ -958,16 +1021,22 @@ impl Node {
         overwrite: bool,
     ) -> PyResult<()> {
         let key = intern(arg_key);
-        write(slf, value, Space::Args, |ast, id, value| match index {
-            Some(index) => ast.set_at(id, key, value, index, overwrite),
-            None => ast.set(id, key, value),
-        })
+        write(
+            slf,
+            value,
+            Space::Args,
+            Place::Under,
+            |ast, id, value| match index {
+                Some(index) => ast.set_at(id, key, value, index, overwrite),
+                None => ast.set(id, key, value),
+            },
+        )
     }
 
     // py: expressions/core.py::Expression.append
     fn append(slf: &Bound<'_, Self>, arg_key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let key = intern(arg_key);
-        write(slf, value, Space::Args, |ast, id, value| {
+        write(slf, value, Space::Args, Place::Under, |ast, id, value| {
             ast.append(id, key, value)
         })
     }
@@ -994,9 +1063,15 @@ impl Node {
         slf: &Bound<'py, Self>,
         expression: Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        write(slf, &expression, Space::Args, |ast, id, value| {
-            ast.replace(id, value);
-        })?;
+        write(
+            slf,
+            &expression,
+            Space::Args,
+            Place::Instead,
+            |ast, id, value| {
+                ast.replace(id, value);
+            },
+        )?;
         Ok(expression)
     }
 

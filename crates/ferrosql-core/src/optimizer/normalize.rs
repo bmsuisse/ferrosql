@@ -105,6 +105,7 @@ pub fn normalization_distance(ast: &Ast, expression: NodeId, dnf: bool, max: u64
 /// Yields the predicate lengths when expanded to normal form; `yield_` returns whether the
 /// caller wants more.
 // py: optimizer/normalize.py::_predicate_lengths
+#[recursive::recursive]
 fn predicate_lengths(
     ast: &Ast,
     expression: NodeId,
@@ -139,6 +140,7 @@ fn predicate_lengths(
 
 /// x OR (y AND z) -> (x OR y) AND (x OR z)
 // py: optimizer/normalize.py::distributive_law
+#[recursive::recursive]
 fn distributive_law(
     ast: &mut Ast,
     expression: NodeId,

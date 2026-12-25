@@ -344,6 +344,7 @@ impl Generator {
     }
 
     /// `self.sql(expression, comment=comment)`.
+    #[recursive::recursive]
     pub fn sql_comment(&mut self, id: NodeId, comment: bool) -> Sql {
         if self.depth >= MAX_DEPTH {
             return Err(SqlglotError::Value(

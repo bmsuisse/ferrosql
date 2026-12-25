@@ -25,6 +25,7 @@ pub type Transform = fn(&mut Ast, NodeId) -> Res;
 /// Runs `transforms` in order and generates the result with `generator`, or with the method or
 /// `TRANSFORMS` entry of the resulting node.
 // py: transforms.py::preprocess
+#[recursive::recursive]
 pub fn preprocess(
     g: &mut Generator,
     id: NodeId,

@@ -97,6 +97,7 @@ impl Ast {
     }
 
     // py: expressions/core.py::convert
+    #[recursive::recursive]
     pub fn convert(&mut self, value: &Convert, copy: bool) -> NodeId {
         match value {
             Convert::Node(id) => self.maybe_copy(*id, copy),
@@ -149,6 +150,7 @@ impl Ast {
         }
     }
 
+    #[recursive::recursive]
     fn convert_all(&mut self, kind: Kind, values: &[Convert], copy: bool) -> NodeId {
         let values: Vec<_> = values.iter().map(|v| self.convert(v, copy)).collect();
         self.create(kind, [("expressions", Ast::list(&values))])
@@ -224,6 +226,7 @@ impl Ast {
     // py: expressions/core.py::Null.to_py
     // py: expressions/core.py::Boolean.to_py
     // py: expressions/core.py::Expression.to_py
+    #[recursive::recursive]
     pub fn to_py(&self, id: NodeId) -> Result<PyScalar, ExprError> {
         let cannot = || invalid("cannot be converted to a Python object.");
         match self[id].kind {

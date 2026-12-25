@@ -1028,6 +1028,7 @@ impl<'a> PythonExecutor<'a> {
     }
 
     // py: generators/python.py::PythonGenerator
+    #[recursive::recursive]
     fn compile(&mut self, id: NodeId) -> Res<Code> {
         let kind = self.ast[id].kind;
         if SUBQUERY_NODES.contains(&kind) {
@@ -1482,6 +1483,7 @@ fn append_unmatched_join_rows(
 
 /// A string equal for values which Python's dicts take as the same key.
 fn hash_key(values: &[Value]) -> Res<String> {
+    #[recursive::recursive]
     fn write(value: &Value, out: &mut String) -> Res<()> {
         env::hashable(value)?;
         match value {
@@ -1531,6 +1533,7 @@ fn sort_table(executor: &mut PythonExecutor<'_>, context: &mut Context, key: &[C
 }
 
 /// A stable sort which only asks `<`, as `list.sort` does, and passes on its errors.
+#[recursive::recursive]
 fn merge_sort(mut items: Vec<(Value, Row)>) -> Res<Vec<(Value, Row)>> {
     if items.len() < 2 {
         return Ok(items);

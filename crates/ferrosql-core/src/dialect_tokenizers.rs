@@ -4,10 +4,9 @@ use crate::tokens::{HeredocTagPattern, HexStringWhitespace, TokenType as T, Toke
 
 /// The settings of a dialect by name (`""` is the base dialect).
 pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
-    let mut c = TokenizerConfig::default();
-    match dialect {
-        "" | "druid" => {}
-        "athena" => {
+    let settings: fn(&mut TokenizerConfig) = match dialect {
+        "" | "druid" => |_| {},
+        "athena" => |c| {
             c.identifiers = vec![("\u{22}".into(), "\u{22}".into()), ("`".into(), "`".into())];
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
             c.unicode_strings = vec![("U&'".into(), "'".into()), ("u&'".into(), "'".into())];
@@ -56,8 +55,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "\u{b}".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "bigquery" => {
+        },
+        "bigquery" => |c| {
             c.quotes = vec![
                 ("'".into(), "'".into()),
                 ("\u{22}".into(), "\u{22}".into()),
@@ -138,8 +137,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "\u{b}".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "clickhouse" => {
+        },
+        "clickhouse" => |c| {
             c.identifiers = vec![("\u{22}".into(), "\u{22}".into()), ("`".into(), "`".into())];
             c.bit_strings = vec![("0b".into(), "".into())];
             c.hex_strings = vec![("0x".into(), "".into()), ("0X".into(), "".into())];
@@ -250,8 +249,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}\u{1e}".into(), "\u{1e}".into()),
                 ("\u{5c}\u{1f}".into(), "\u{1f}".into()),
             ]);
-        }
-        "databricks" => {
+        },
+        "databricks" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.hex_strings = vec![("X'".into(), "'".into()), ("x'".into(), "'".into())];
@@ -315,8 +314,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "dax" => {
+        },
+        "dax" => |c| {
             c.quotes = vec![("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("'".into(), "'".into()), ("[".into(), "]".into())];
             c.string_escapes = vec!["\u{22}".into()];
@@ -326,8 +325,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("//".into(), None),
                 ("/*".into(), Some("*/".into())),
             ];
-        }
-        "doris" => {
+        },
+        "doris" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.bit_strings = vec![
@@ -439,19 +438,19 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "dremio" => {
+        },
+        "dremio" => |c| {
             c.comments = vec![
                 ("--".into(), None),
                 ("//".into(), None),
                 ("/*".into(), Some("*/".into())),
             ];
-        }
-        "drill" => {
+        },
+        "drill" => |c| {
             c.identifiers = vec![("`".into(), "`".into())];
             c.keywords.remove("/*+");
-        }
-        "duckdb" => {
+        },
+        "duckdb" => |c| {
             c.byte_strings = vec![("e'".into(), "'".into()), ("E'".into(), "'".into())];
             c.heredoc_strings = vec![("$".into(), "$".into())];
             c.byte_string_escapes = vec!["'".into(), "\u{5c}".into()];
@@ -515,8 +514,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "dune" => {
+        },
+        "dune" => |c| {
             c.hex_strings = vec![("0x".into(), "0x".into()), ("X'".into(), "'".into())];
             c.hex_string_whitespace = Some(HexStringWhitespace::Trino);
             c.unicode_strings = vec![("U&'".into(), "'".into()), ("u&'".into(), "'".into())];
@@ -541,8 +540,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("REFRESH".into(), T::REFRESH),
                 ("DECLARE".into(), T::DECLARE),
             ]);
-        }
-        "exasol" => {
+        },
+        "exasol" => |c| {
             c.identifiers = vec![("\u{22}".into(), "\u{22}".into()), ("[".into(), "]".into())];
             c.keywords.remove("DIV");
             c.keywords.extend([
@@ -556,8 +555,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("SYSTIMESTAMP".into(), T::SYSTIMESTAMP),
                 ("MINUS".into(), T::EXCEPT),
             ]);
-        }
-        "fabric" => {
+        },
+        "fabric" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("[".into(), "]".into()), ("\u{22}".into(), "\u{22}".into())];
             c.hex_strings = vec![("0x".into(), "".into()), ("0X".into(), "".into())];
@@ -591,8 +590,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("XML".into(), T::XML),
                 ("UTINYINT".into(), T::UTINYINT),
             ]);
-        }
-        "hive" => {
+        },
+        "hive" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.string_escapes = vec!["\u{5c}".into()];
@@ -640,8 +639,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "materialize" => {
+        },
+        "materialize" => |c| {
             c.bit_strings = vec![("b'".into(), "'".into()), ("B'".into(), "'".into())];
             c.byte_strings = vec![("e'".into(), "'".into()), ("E'".into(), "'".into())];
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
@@ -731,8 +730,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "mysql" => {
+        },
+        "mysql" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.bit_strings = vec![
@@ -838,8 +837,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "oracle" => {
+        },
+        "oracle" => |c| {
             c.national_raw_strings = vec![
                 ("nq'[".into(), "]'".into()),
                 ("Nq'[".into(), "]'".into()),
@@ -1428,8 +1427,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("SUBPARTITION".into(), T::PARTITION),
                 ("SYSTIMESTAMP".into(), T::SYSTIMESTAMP),
             ]);
-        }
-        "postgres" => {
+        },
+        "postgres" => |c| {
             c.bit_strings = vec![("b'".into(), "'".into()), ("B'".into(), "'".into())];
             c.byte_strings = vec![("e'".into(), "'".into()), ("E'".into(), "'".into())];
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
@@ -1525,8 +1524,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "\u{b}".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "presto" => {
+        },
+        "presto" => |c| {
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
             c.unicode_strings = vec![("U&'".into(), "'".into()), ("u&'".into(), "'".into())];
             c.commands = vec![T::COMMAND, T::EXECUTE, T::FETCH, T::RENAME];
@@ -1546,8 +1545,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("TDIGEST".into(), T::TDIGEST),
                 ("HYPERLOGLOG".into(), T::HLLSKETCH),
             ]);
-        }
-        "prql" => {
+        },
+        "prql" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.single_tokens.extend([
@@ -1557,8 +1556,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ('`', T::IDENTIFIER),
                 ('"', T::QUOTE),
             ]);
-        }
-        "redshift" => {
+        },
+        "redshift" => |c| {
             c.byte_strings = vec![("e'".into(), "'".into()), ("E'".into(), "'".into())];
             c.heredoc_strings = vec![("$".into(), "$".into())];
             c.unicode_strings = vec![("U&'".into(), "'".into()), ("u&'".into(), "'".into())];
@@ -1655,8 +1654,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "risingwave" => {
+        },
+        "risingwave" => |c| {
             c.bit_strings = vec![("b'".into(), "'".into()), ("B'".into(), "'".into())];
             c.byte_strings = vec![("e'".into(), "'".into()), ("E'".into(), "'".into())];
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
@@ -1750,8 +1749,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "singlestore" => {
+        },
+        "singlestore" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.bit_strings = vec![
@@ -1868,8 +1867,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "snowflake" => {
+        },
+        "snowflake" => |c| {
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
             c.raw_strings = vec![("$$".into(), "$$".into())];
             c.string_escapes = vec!["\u{5c}".into(), "'".into()];
@@ -1941,11 +1940,11 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "solr" => {
+        },
+        "solr" => |c| {
             c.identifiers = vec![("`".into(), "`".into())];
-        }
-        "spark" => {
+        },
+        "spark" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.hex_strings = vec![("X'".into(), "'".into()), ("x'".into(), "'".into())];
@@ -2004,8 +2003,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "spark2" => {
+        },
+        "spark2" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.hex_strings = vec![("X'".into(), "'".into()), ("x'".into(), "'".into())];
@@ -2055,8 +2054,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "sqlite" => {
+        },
+        "sqlite" => |c| {
             c.identifiers = vec![
                 ("\u{22}".into(), "\u{22}".into()),
                 ("[".into(), "]".into()),
@@ -2089,8 +2088,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("MATCH".into(), T::MATCH),
                 ("REINDEX".into(), T::COMMAND),
             ]);
-        }
-        "starrocks" => {
+        },
+        "starrocks" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("`".into(), "`".into())];
             c.bit_strings = vec![
@@ -2215,12 +2214,12 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "tableau" => {
+        },
+        "tableau" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("[".into(), "]".into())];
-        }
-        "teradata" => {
+        },
+        "teradata" => |c| {
             c.hex_strings = vec![
                 ("X'".into(), "'".into()),
                 ("x'".into(), "'".into()),
@@ -2254,8 +2253,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("TOP".into(), T::TOP),
                 ("UPD".into(), T::UPDATE),
             ]);
-        }
-        "trino" => {
+        },
+        "trino" => |c| {
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
             c.hex_string_whitespace = Some(HexStringWhitespace::Trino);
             c.unicode_strings = vec![("U&'".into(), "'".into()), ("u&'".into(), "'".into())];
@@ -2280,8 +2279,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("REFRESH".into(), T::REFRESH),
                 ("DECLARE".into(), T::DECLARE),
             ]);
-        }
-        "tsql" => {
+        },
+        "tsql" => |c| {
             c.quotes = vec![("'".into(), "'".into()), ("\u{22}".into(), "\u{22}".into())];
             c.identifiers = vec![("[".into(), "]".into()), ("\u{22}".into(), "\u{22}".into())];
             c.hex_strings = vec![("0x".into(), "".into()), ("0X".into(), "".into())];
@@ -2315,8 +2314,8 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("UPDATE STATISTICS".into(), T::COMMAND),
                 ("XML".into(), T::XML),
             ]);
-        }
-        "athena_trino" => {
+        },
+        "athena_trino" => |c| {
             c.hex_strings = vec![("x'".into(), "'".into()), ("X'".into(), "'".into())];
             c.hex_string_whitespace = Some(HexStringWhitespace::Trino);
             c.unicode_strings = vec![("U&'".into(), "'".into()), ("u&'".into(), "'".into())];
@@ -2351,18 +2350,19 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "\u{b}".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
+        },
         _ => return None,
-    }
+    };
+    let mut c = TokenizerConfig::default();
+    settings(&mut c);
     Some(c)
 }
 
 /// The settings of a dialect by name (`""` is the base dialect).
 pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
-    let mut c = TokenizerConfig::default();
-    match dialect {
+    let settings: fn(&mut TokenizerConfig) = match dialect {
         "" | "dax" | "dremio" | "drill" | "druid" | "exasol" | "fabric" | "oracle" | "presto"
-        | "prql" | "solr" | "tableau" | "teradata" | "tsql" => {
+        | "prql" | "solr" | "tableau" | "teradata" | "tsql" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2386,8 +2386,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
             ]);
             c.keywords.clear();
             c.keywords.extend([("..".into(), T::DOT)]);
-        }
-        "athena" => {
+        },
+        "athena" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2421,8 +2421,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "\u{b}".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "bigquery" => {
+        },
+        "bigquery" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2457,8 +2457,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "\u{b}".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "clickhouse" => {
+        },
+        "clickhouse" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2532,8 +2532,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}\u{1e}".into(), "\u{1e}".into()),
                 ("\u{5c}\u{1f}".into(), "\u{1f}".into()),
             ]);
-        }
-        "databricks" => {
+        },
+        "databricks" => |c| {
             c.identifiers = vec![("`".into(), "`".into()), ("\u{22}".into(), "\u{22}".into())];
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
@@ -2573,8 +2573,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "doris" | "hive" | "mysql" | "singlestore" | "spark" | "spark2" | "starrocks" => {
+        },
+        "doris" | "hive" | "mysql" | "singlestore" | "spark" | "spark2" | "starrocks" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2613,8 +2613,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}%".into(), "\u{5c}%".into()),
                 ("\u{5c}_".into(), "\u{5c}_".into()),
             ]);
-        }
-        "duckdb" => {
+        },
+        "duckdb" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2649,8 +2649,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "dune" | "sqlite" | "trino" => {
+        },
+        "dune" | "sqlite" | "trino" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2675,8 +2675,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
             ]);
             c.keywords.clear();
             c.keywords.extend([("..".into(), T::DOT)]);
-        }
-        "materialize" | "redshift" | "risingwave" => {
+        },
+        "materialize" | "redshift" | "risingwave" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2710,8 +2710,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "postgres" => {
+        },
+        "postgres" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2746,8 +2746,8 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "\u{b}".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
-        "snowflake" => {
+        },
+        "snowflake" => |c| {
             c.string_escapes = vec!["\u{5c}".into()];
             c.byte_string_escapes = vec!["\u{5c}".into()];
             c.identifier_escapes = vec!["\u{5c}".into()];
@@ -2780,9 +2780,11 @@ pub fn jsonpath_tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
                 ("\u{5c}v".into(), "v".into()),
                 ("\u{5c}\u{5c}".into(), "\u{5c}".into()),
             ]);
-        }
+        },
         _ => return None,
-    }
+    };
+    let mut c = TokenizerConfig::default();
+    settings(&mut c);
     Some(c)
 }
 

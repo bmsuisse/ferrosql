@@ -167,6 +167,7 @@ pub(crate) enum Node {
 }
 
 /// `dict_depth`.
+#[recursive::recursive]
 fn depth(mapping: &[(String, Node)]) -> usize {
     match mapping.first() {
         Some((_, Node::Nested(inner))) => 1 + depth(inner),
@@ -255,6 +256,7 @@ impl Tables {
 }
 
 // py: executor/table.py::_ensure_tables
+#[recursive::recursive]
 fn ensure(
     data: Vec<(String, Data)>,
     names: &mut MappingSchema,

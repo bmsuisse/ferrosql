@@ -59,6 +59,7 @@ impl Ast {
     ///
     /// For a cast without a target, and as [`Ast::data_type_is_type`].
     // py: expressions/core.py::Expression.is_type
+    #[recursive::recursive]
     pub fn expr_is_type(
         &mut self,
         id: NodeId,

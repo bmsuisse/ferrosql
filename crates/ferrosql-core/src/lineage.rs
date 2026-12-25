@@ -305,6 +305,7 @@ fn expand(
     }
 }
 
+#[recursive::recursive]
 fn expand_table(
     ast: &mut Ast,
     node: NodeId,
@@ -902,6 +903,7 @@ impl Builder<'_> {
 }
 
 // py: lineage.py::to_node
+#[recursive::recursive]
 fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     let expression = builder.scopes[step.scope].expression;
     if builder.ast.is(expression, Kind::Subquery) {

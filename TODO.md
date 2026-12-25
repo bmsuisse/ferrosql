@@ -13,7 +13,8 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
 ## P1: parity
 - [ ] Remove the `not_ported(..)` sites in `ferrosql-core/src`, and the class overrides `unported.rs` still rejects
 - [ ] Integers, hex literals and decimals beyond 128 bits raise `NotPorted`
-- [ ] Recursion limits are fixed (parse 200, generate 2000), not Python's
+- [ ] Recursion limits are fixed (parse 1000, generate 2000), not Python's
+- [ ] sqlglot's own crashes in the corpora (444): copy the behaviour or list each as an exception
 - [ ] `ParseError.errors` is `None` where sqlglot gives `[]` *(unverified)*
 - [ ] Import segfaults on CPython 3.14.8 (uv build), and 3.14 is advertised in `pyproject.toml` *(unverified)*
 - [ ] Python subclass gaps: built-in `FUNCTIONS`/`TRANSFORMS`, data attributes, custom `Schema`, `TypeAnnotator` state *(unverified)*
