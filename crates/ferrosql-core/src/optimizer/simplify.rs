@@ -2669,3 +2669,21 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Raise, SqlglotError};
+    use crate::expressions::ExprError;
+
+    // nothing in a tree from the parser makes a rule fail with these
+    #[test]
+    fn errors_of_the_helpers_stay_errors() {
+        let optimize = SqlglotError::Optimize(String::new());
+        assert!(matches!(Raise::from(optimize), Raise::Error(_)));
+        let missing = ExprError::Value(String::new());
+        assert!(matches!(
+            Raise::from(missing),
+            Raise::Value(_) | Raise::Error(_)
+        ));
+    }
+}

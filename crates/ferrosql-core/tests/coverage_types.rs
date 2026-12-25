@@ -9,7 +9,10 @@ use ferrosql_core::diff::{DiffError, DiffOptions, diff};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::expressions::{ExprError, PyScalar};
 use ferrosql_core::optimizer::annotate_types::TypeAnnotator;
+use ferrosql_core::optimizer::canonicalize::canonicalize;
+use ferrosql_core::optimizer::normalize::normalize;
 use ferrosql_core::optimizer::schema::MappingSchema;
+use ferrosql_core::{jsonpath, log, serde, trie};
 
 fn parse(sql: &str) -> (Ast, NodeId) {
     let dialect = Dialect::get_or_raise("").expect("generic dialect");
@@ -222,4 +225,64 @@ fn annotating_a_scope_that_is_none_types_the_expression() {
     let kind = |id| ast.type_of(id).map(|t| ast.this(t).clone());
     assert!(kind(root).is_some());
     assert_eq!(kind(root), kind(copy));
+}
+
+fn find(ast: &Ast, root: NodeId, kind: Kind) -> NodeId {
+    let found = ast.walk(root, true).find(|&node| ast[node].kind == kind);
+    found.expect("a node of the kind")
+}
+
+#[test]
+fn rust_only_entry_points() {
+    // no statement between the separators
+    let out = ferrosql_core::transpile(";", "", "", Default::default(), Default::default())
+        .expect("transpiles");
+    assert_eq!(out, [""]);
+    let trie = trie::new_trie(["a"]);
+    assert_eq!(trie::in_trie(&trie, "").0, trie::TrieResult::Failed);
+    let unknown = jsonpath::parse("$", "nope").expect_err("no such dialect");
+    assert!(unknown.to_string().contains("nope"));
+    let dtype = serde::dtype_value("nope").expect_err("no such type");
+    assert!(dtype.to_string().contains("nope"));
+    assert!(!serde::class_name(Kind::Expression, None).contains(' '));
+}
+
+#[test]
+fn records_that_are_never_taken_stop_growing() {
+    log::take();
+    let sql = "SELECT x FROM t WHERE y";
+    let dialect = Dialect::get_or_raise("").expect("generic dialect");
+    for _ in 0..1100 {
+        // an unsupported command logs a warning
+        dialect
+            .parse("SHOW TABLES", Default::default())
+            .expect("parses");
+    }
+    assert_eq!(log::take().len(), 1000, "{sql}");
+}
+
+#[test]
+fn optimizer_errors_inside_a_tree_are_reported() {
+    let dialect = Dialect::get_or_raise("").expect("generic dialect");
+
+    // a Div without a divisor under a TIMESTAMP, which canonicalize annotates
+    let (mut ast, root) = parse("SELECT TIMESTAMP(a / b)");
+    let div = find(&ast, root, Kind::Div);
+    ast.set(div, "expression", Value::None);
+    assert!(canonicalize(&mut ast, root, &dialect).is_err());
+
+    // an operand of a connector that is missing is nothing to distribute over
+    let (mut ast, root) = parse("(a AND b) OR c");
+    let and = find(&ast, root, Kind::And);
+    ast.set(and, "expression", Value::None);
+    assert!(normalize(&mut ast, root, false, 128).is_ok());
+}
+
+#[test]
+fn a_jsonpath_part_sql_skips_what_is_not_a_part() {
+    let (mut ast, column) = parse("x");
+    let path = ast.push(Kind::JSONPath);
+    ast.set(path, "expressions", Value::List(vec![column.into()]));
+    let empty = ast.push(Kind::JSONPath);
+    assert_eq!(ast.jsonpath_sql(path), ast.jsonpath_sql(empty));
 }

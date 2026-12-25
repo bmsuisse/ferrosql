@@ -155,7 +155,8 @@ NORMALIZE = [
     for e in (
         "exp.or_(exp.and_('a', 'b'), exp.Between(this=exp.column('x')))", "exp.Between(this=exp.column('x'))",
         "exp.Or(this=exp.And(this=exp.column('a'), expression=exp.column('b')), expression=exp.column('x'))",
-        "exp.or_(exp.and_(exp.Anonymous(this=1), 'b'), 'c')", "parse('a OR (b OR (c AND c))')", "parse('(a AND a) OR (b AND b)')", "parse('a OR b OR (c AND (d OR NOT d))')",
+        "exp.or_(exp.and_(exp.Anonymous(this=1), 'b'), 'c')",
+        "exp.and_('x', exp.or_(exp.and_(exp.Anonymous(this=1), 'b'), 'c'), dialect='')", "parse('a OR (b OR (c AND c))')", "parse('(a AND a) OR (b AND b)')", "parse('a OR b OR (c AND (d OR NOT d))')",
     )
 ]
 
@@ -196,6 +197,67 @@ TREES = [
 ]
 
 
+def _ann(sql, schema, dialect=""):
+    return f"out = annotate(parse({sql!r}, read={dialect!r}), dialect={dialect!r}, schema={schema!r})"
+
+
+S = {"t": {"a": "int", "c": "int", "d": "text", "k": "int"}}
+
+# sqlglot crashes on some of these, which `check` skips
+REST = [
+ _ann("SELECT t.x, t.k FROM UNNEST([1]) AS t PIVOT(SUM(x) FOR k IN (1))", {}),
+ _ann("SELECT q.x, q._col_0 FROM LATERAL (SELECT 1) AS q PIVOT(SUM(x) FOR k IN (1))", {}),
+ _ann("WITH w AS (SELECT 1 AS a) SELECT z.v FROM zz AS z PIVOT(SUM(a) FOR k IN (1))", {}),
+ PIVOT.format("exp.Pivot(unpivot=True, expressions=[exp.column('v')], fields=[exp.In(expressions=[exp.column('c')])])").replace("SELECT * FROM t","SELECT t.v, t.k FROM t"),
+ PIVOT.format("exp.Pivot(unpivot=True, fields=[exp.In(this=exp.column('k'), expressions=[exp.column('c')])])").replace("SELECT * FROM t","SELECT t.k, t.a FROM t"),
+ PIVOT.format("exp.Pivot(expressions=[parse('SUM(a)')], fields=[exp.column('k')])").replace("SELECT * FROM t","SELECT t.k, t.a FROM t"),
+ PIVOT.format("exp.Pivot(expressions=[parse('SUM(a)'), parse('MAX(a)'), parse('MIN(a)')], fields=[exp.In(this=exp.column('k'), expressions=[exp.Literal.number(1)])], columns=[exp.to_identifier('z')])").replace("SELECT * FROM t","SELECT t.z, t.a FROM t"),
+ _ann("SELECT t.c, t.\"1\" FROM t PIVOT(SUM(a) FOR k IN (1))", S),
+ _ann("SELECT t.zz, t.\"1\" FROM t PIVOT(SUM(nope) FOR k IN (1))", S),
+ _ann("SELECT u.a FROM TABLE(f(1)) AS u", {}),
+ _ann("SELECT u.a FROM TABLE(f(1)) AS u(a)", {}, 'snowflake'),
+ _ann("SELECT u.a FROM (VALUES (x)) AS u(a)", {}),
+ _ann("SELECT u.a FROM UNNEST(x) AS u(a)", {}),
+ "from_ = exp.table_('t'); u = exp.Unnest(expressions=[exp.cast('x', exp.DataType(this=exp.DType.ARRAY, expressions=[exp.DataType(this=exp.DType.STRUCT, nested=True, expressions=[exp.ColumnDef(this=exp.to_identifier('a')), exp.ColumnDef(this=exp.to_identifier('b'), kind=exp.DataType.build('int'))])], nested=True))], alias=exp.TableAlias(this=exp.to_identifier('u'))); out = annotate(exp.select('u.a', 'u.b').from_(u), dialect='bigquery')",
+ "e = parse('SELECT a FROM t'); col = e.find(exp.Column); col.meta['dot_parts'] = ['P','Q','R']; e.set('expressions', [exp.Dot(this=col.copy(), expression=exp.Anonymous(this='f'))]); out = annotate(e, schema={'t': {'a': 'json'}})",
+ "e = parse('SELECT a FROM t'); col = e.find(exp.Column); col.meta['dot_parts'] = ['P','Q','R']; e.set('expressions', [exp.Dot(this=col.copy(), expression=exp.Literal.number(1))]); out = annotate(e, schema={'t': {'a': 'json'}})",
+ "e = parse('SELECT a FROM t'); col = e.find(exp.Column); col.meta['dot_parts'] = ['P','Q','R']; e.set('expressions', [exp.Dot(this=col.copy())]); out = annotate(e, schema={'t': {'a': 'json'}})",
+ "out = annotate(exp.Add(this=exp.Literal.number(1)))",
+ "out = annotate(exp.Struct(expressions=[exp.Add(this=exp.Literal.number(1))]))",
+ "out = annotate(exp.Bracket(this=parse('CAST(x AS STRUCT<a INT, b TEXT>)'), expressions=[exp.Literal(this='-1', is_string=False)]), dialect='spark')",
+ "out = annotate(exp.Bracket(this=parse('CAST(x AS STRUCT<a INT, b TEXT>)'), expressions=[exp.Literal(this='+1', is_string=False)]), dialect='duckdb')",
+ "out = annotate(exp.ToMap(this=exp.cast('a', 'int')))",
+ "out = annotate(exp.StarMap(this=parse('STRUCT(1 AS a)')))",
+ _ann("SELECT CAST(a AS UBIGINT) + CAST(b AS INT) FROM t", {}, 'mysql'),
+ _ann("SELECT a + 1, a + b FROM t", {'t':{'a':'ubigint','b':'int'}}, 'mysql'),
+ _ann("SELECT ARRAY_CONCAT(CAST(NULL AS ARRAY<INT>), [1]), COALESCE([CAST(NULL AS STRING)], [1]), COALESCE(NULL, 1)", {}, 'bigquery'),
+ _ann("SELECT ARRAY_CONCAT([NULL], [[1]]), ARRAY_CONCAT([], [1])", {}, 'bigquery'),
+ _ann("SELECT -(x), -(CAST(y AS UInt8))", {}, 'clickhouse'),
+ _ann("SELECT ((SELECT CAST(1 AS UInt8))) + 1", {}, 'clickhouse'),
+ _ann("SELECT -(f(1))", {}, 'clickhouse'),
+ _ann("SELECT ARRAY(SELECT AS STRUCT CAST(1 AS INT64) AS a)", {}, 'bigquery'),
+ _ann("SELECT ARRAY(SELECT AS STRUCT 1)", {}, 'bigquery'),
+ _ann("SELECT ARRAY(SELECT AS STRUCT x AS a FROM t)", {}, 'bigquery'),
+ _ann("SELECT ARRAY(SELECT AS VALUE STRUCT(1 AS a, 2 AS b))", {}, 'bigquery'),
+ "out = S(parse(\"x + INTERVAL '1' DAY = CAST('bad' AS DATE)\"))",
+ "out = S(parse(\"x + INTERVAL 'y' DAY = CAST('2024-01-01' AS DATE)\"))",
+ "out = S(parse(\"DATE_TRUNC('month', x) = '2024-01-01'\"))",
+ "out = S(parse(\"DATE_TRUNC('month', x) BETWEEN CAST('2024-01-01' AS TEXT) AND '2024-02-01'\"))",
+ "out = S(parse(\"CAST(x AS DATE) + INTERVAL '1' DAY > CAST('2024-01-01' AS DATE)\"))",
+ "out = S(exp.Is(this=exp.Literal.number(1), expression=exp.Not(this=exp.Literal.number(1))))",
+ "out = S(exp.Is(this=exp.column('x'), expression=exp.Not(this=exp.true())))",
+ "out = S(exp.or_(exp.Anonymous(this=exp.DType.INT), exp.Anonymous(this=exp.DType.INT), 'a'))",
+ "out = S(exp.or_(exp.Anonymous(this=1.5), 'a'))",
+ "out = S(exp.or_(exp.Anonymous(this=True), 'a'))",
+ "out = S(exp.and_(exp.Pos(this=exp.DType.INT), exp.Pos(this=exp.DType.INT), 'a'))",
+ "out = canonicalize(exp.DateTrunc(this=exp.column('x'), unit=exp.var('day')))",
+ "out = canonicalize(exp.DateAdd(this=exp.column('x')))",
+ "out = canonicalize(parse('CAST(\\'2024-01-01\\' AS DATE) < \\'2024-13-45\\''))",
+ "out = canonicalize(annotate(parse(\"CAST('2024' AS DATE) = 'x'\")))",
+ "out = normalize(exp.Or(this=exp.And(this=exp.column('a'), expression=exp.column('b'))))",
+]
+
+
 class TestEdges(unittest.TestCase, Differences):
     def compare(self, scripts):
         for script in scripts:
@@ -212,6 +274,9 @@ class TestEdges(unittest.TestCase, Differences):
 
     def test_canonicalize(self):
         self.compare(CANONICALIZE)
+
+    def test_rest(self):
+        self.compare(REST)
 
     def test_trees(self):
         self.compare(TREES)
