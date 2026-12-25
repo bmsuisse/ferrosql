@@ -28,6 +28,7 @@ A finding needs proof from the schema, so a passed check does not mean that the 
 - A name which is also a projection alias, a table in scope or a pseudo column such as `rowid`.
 - Files read as tables, `information_schema` and other system tables, `ORDER BY` of a set
   operation, lambda parameters.
+- In a `LATERAL VIEW`, a name which is not qualified by a table or derived table of its query.
 - Types, functions, grouping and the number of columns are not checked at all.
 
 A bare name which is a session variable is not known to `check` and is reported as an unknown

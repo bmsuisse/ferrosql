@@ -248,6 +248,7 @@ pub fn partial_lineage_of(
                 columns: HashMap::new(),
                 unknown: HashSet::new(),
                 opaque: false,
+                closed_only: false,
                 work: 0,
             };
             let mut graph = Graph::new(analysis);
@@ -430,6 +431,8 @@ pub(crate) struct Analysis<'a, 'l> {
     /// Take a query with an expression in its select list as having columns of unknown names, which
     /// each engine gives its own.
     pub(crate) opaque: bool,
+    /// Look unqualified names up as if no source, at any depth, had unknown columns.
+    pub(crate) closed_only: bool,
 }
 
 impl Analysis<'_, '_> {
@@ -733,7 +736,9 @@ impl Analysis<'_, '_> {
             Ok(relations) => relations,
             Err(error) => return Resolution::Unresolved(error),
         };
-        relations.retain(|relation| !hidden.contains(&relation.name));
+        relations.retain(|relation| {
+            !hidden.contains(&relation.name) && !(self.closed_only && self.columns(relation).open)
+        });
         let mut hits = Vec::new();
         let mut open = Vec::new();
         for relation in relations {

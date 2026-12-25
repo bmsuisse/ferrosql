@@ -769,6 +769,7 @@ fn columns(
         columns: HashMap::new(),
         unknown: HashSet::new(),
         opaque: false,
+        closed_only: false,
         work: 0,
     };
     let mut reader = Reader {

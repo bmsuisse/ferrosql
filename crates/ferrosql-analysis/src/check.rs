@@ -444,6 +444,7 @@ fn check_statement(
         columns: HashMap::new(),
         unknown: HashSet::new(),
         opaque: true,
+        closed_only: false,
         work: 0,
     };
     let mut checker = Checker {
@@ -601,6 +602,37 @@ impl Checker<'_, '_, '_, '_> {
                 return;
             }
             self.column(scope, column);
+        }
+        self.lateral_view_columns(scope);
+    }
+
+    /// What a `LATERAL VIEW` reads through the name of a source. Its other names are not followed.
+    fn lateral_view_columns(&mut self, scope: ScopeId) {
+        let query = self.analysis.scopes[scope].expression;
+        for lateral in nodes(self.analysis.ast, query, "laterals") {
+            if !self.analysis.ast.get(lateral, "view").truthy() {
+                continue;
+            }
+            for column in find_all_in_scope(self.analysis.ast, lateral, Kind::Column) {
+                self.work += self.cost(scope);
+                if self.work > MAX_CHECK_WORK || self.analysis.work > MAX_WORK {
+                    return;
+                }
+                let parts = self.analysis.column_parts(column);
+                let Some(&first) = parts.first().filter(|_| parts.len() > 1) else {
+                    continue;
+                };
+                let qualifier = self.analysis.ast.name(first).to_owned();
+                let relations = self.analysis.relations(scope).unwrap_or_default();
+                let of_a_source = relations.iter().any(|r| {
+                    r.name == qualifier
+                        && !matches!(r.source, Source::Scope(child)
+                            if self.analysis.scopes[child].scope_type == ScopeType::Udtf)
+                });
+                if of_a_source {
+                    self.column(scope, column);
+                }
+            }
         }
     }
 
@@ -847,15 +879,15 @@ impl Checker<'_, '_, '_, '_> {
         if parts.len() < 2 || self.is_output(scope, &parts[0], false) {
             return;
         }
-        let mut relations = self.analysis.relations(scope).unwrap_or_default();
-        relations.retain(|r| self.analysis.columns(r).open);
-        let open: Vec<String> = relations.into_iter().map(|r| r.name).collect();
+        self.analysis.closed_only = true;
+        let resolution = self.analysis.resolve(scope, None, &[], parts);
+        self.analysis.closed_only = false;
         let Resolution::Relations {
             relations,
             column,
             fields,
             ..
-        } = self.analysis.resolve(scope, None, &open, parts)
+        } = resolution
         else {
             return;
         };
