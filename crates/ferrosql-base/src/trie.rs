@@ -3,11 +3,11 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 /// A map with a multiplicative hash, for the small trusted keys of the tokenizer's tables:
 /// SipHash dominates their lookups.
-pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 /// The `FxHash` of rustc.
 #[derive(Default)]
-pub(crate) struct FastHasher(u64);
+pub struct FastHasher(u64);
 
 impl Hasher for FastHasher {
     fn write(&mut self, bytes: &[u8]) {
@@ -44,8 +44,8 @@ pub enum TrieResult {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Trie<K: Eq + Hash = char> {
-    pub(crate) terminal: bool,
-    pub(crate) children: FastMap<K, Trie<K>>,
+    pub terminal: bool,
+    pub children: FastMap<K, Trie<K>>,
 }
 
 impl<K: Eq + Hash> Default for Trie<K> {

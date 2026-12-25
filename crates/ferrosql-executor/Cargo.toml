@@ -1,0 +1,15 @@
+[package]
+name = "ferrosql-executor"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "sqlglot planner and executor, ported"
+
+[dependencies]
+recursive = "0.1.1"
+ferrosql-sql = { version = "0.0.1", path = "../ferrosql-sql" }
+ferrosql-optimizer = { version = "0.0.1", path = "../ferrosql-optimizer" }
+
+# The doc examples use the public `ferrosql_core` paths.
+[dev-dependencies]
+ferrosql-core = { path = "../ferrosql-core" }

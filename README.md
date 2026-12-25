@@ -86,7 +86,7 @@ From a clone, with `rustfmt` and `clippy` installed:
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p ferrosql-core
+cargo test --workspace
 
 # The Python tests and, once the cases are recorded, the replay. Builds the package into .venv.
 uv run pytest

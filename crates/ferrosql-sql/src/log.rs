@@ -26,7 +26,7 @@ thread_local! {
     static RECORDS: RefCell<Vec<(Source, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-pub(crate) fn log(source: Source, message: impl Into<String>) {
+pub fn log(source: Source, message: impl Into<String>) {
     RECORDS.with_borrow_mut(|records| {
         if records.len() < MAX_RECORDS {
             records.push((source, message.into()));

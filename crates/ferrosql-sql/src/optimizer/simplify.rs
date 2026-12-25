@@ -27,7 +27,7 @@ const COMPARABLE_TEMPORAL_TYPES: [DType; 5] = [
 ];
 
 // py: expressions/datatypes.py::DataType.TEMPORAL_TYPES
-pub(super) const TEMPORAL_TYPES: [DType; 15] = [
+pub const TEMPORAL_TYPES: [DType; 15] = [
     DType::DATE,
     DType::DATE32,
     DType::DATETIME,
@@ -46,7 +46,7 @@ pub(super) const TEMPORAL_TYPES: [DType; 15] = [
 ];
 
 // py: expressions/datatypes.py::DataType.TEXT_TYPES
-pub(super) const TEXT_TYPES: [DType; 9] = [
+pub const TEXT_TYPES: [DType; 9] = [
     DType::CHAR,
     DType::NCHAR,
     DType::NVARCHAR,
@@ -765,7 +765,7 @@ fn is_exact_interval_move(
 }
 
 // py: sqlglot/helper.py::is_date_unit
-pub(super) fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
+pub fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
     unit.is_some_and(|unit| {
         matches!(
             ast.name(unit).to_lowercase().as_str(),

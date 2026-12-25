@@ -1,40 +1,20 @@
-//! Parts of sqlglot ported function by function.
+//! Parts of sqlglot ported function by function. The code is in the `ferrosql-*` crates below this
+//! one (see docs/ARCHITECTURE.md); this crate keeps it under one name, with what needs all of them:
+//! `transpile`, the batches and the tokio pool.
 
-pub mod anonymize;
-pub mod ast;
-pub mod athena;
+pub use ferrosql_analysis::{anonymize, diff, lineage, serde};
+pub use ferrosql_base::{errors, helper, time, trie};
+pub use ferrosql_executor::{executor, planner};
+pub use ferrosql_optimizer::optimizer;
+pub use ferrosql_sql::{
+    ast, athena, dialects, expressions, generator, generators, jsonpath, log, overrides, parser,
+    parsers, transforms,
+};
+pub use ferrosql_tokenizer::{dialect_tokenizers, tokenizer_core, tokens};
+
 pub mod batch;
-pub mod dialect_tokenizers;
-pub mod dialects;
-pub mod diff;
-pub mod errors;
-pub mod executor;
-pub mod expressions;
-pub mod generator;
-pub mod generators;
-pub mod helper;
-pub mod jsonpath;
-pub mod lineage;
-pub mod log;
-pub mod optimizer;
-pub mod overrides;
-pub mod parser;
-pub mod parsers;
-pub mod planner;
-pub mod serde;
-pub mod time;
-pub mod tokenizer_core;
-pub mod tokens;
 #[cfg(feature = "tokio")]
 pub mod tokio;
-pub mod transforms;
-pub mod trie;
-mod unported;
-
-/// The Python code at `place` has no port yet.
-fn not_ported(place: &str) -> errors::SqlglotError {
-    errors::SqlglotError::NotPorted(place.to_owned())
-}
 
 /// One SQL string per statement of `sql`, read as `read` and written as `write`.
 /// `""` names the base dialect.

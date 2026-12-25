@@ -628,7 +628,7 @@ pub(crate) fn iso_datetime_microsecond(text: &str) -> Option<u32> {
 
 /// The time of day of an ISO datetime, with its UTC offset in microseconds.
 #[derive(Clone, Copy)]
-pub(crate) struct IsoTime {
+pub struct IsoTime {
     pub hour: u32,
     pub minute: u32,
     pub second: u32,
@@ -637,7 +637,7 @@ pub(crate) struct IsoTime {
 }
 
 /// `datetime.datetime.fromisoformat(text)` as days since 1970-01-01 and the time, if any.
-pub(crate) fn iso_datetime(text: &str) -> Option<(i64, Option<IsoTime>)> {
+pub fn iso_datetime(text: &str) -> Option<(i64, Option<IsoTime>)> {
     let mut chars: Vec<char> = text.chars().collect();
     if chars.len() < 7 {
         return None;
@@ -780,12 +780,12 @@ fn iso_week_date(year: u32, week: u32, day: u32) -> Option<i64> {
     (days >= days_from_civil(1, 1, 1) && days <= days_from_civil(9999, 12, 31)).then_some(days)
 }
 
-pub(crate) fn is_leap(year: u32) -> bool {
+pub fn is_leap(year: u32) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 /// Days since 1970-01-01 in the proleptic Gregorian calendar.
-pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -796,7 +796,7 @@ pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// Monday is 0 and Sunday is 6. 1970-01-01 was a Thursday.
-pub(crate) fn weekday(days: i64) -> i64 {
+pub fn weekday(days: i64) -> i64 {
     (days + 3).rem_euclid(7)
 }
 

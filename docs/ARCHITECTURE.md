@@ -1,3 +1,28 @@
+# Architecture
+
+## Crates
+
+The library is split along the seams of its module graph, without traits or wrappers added to make a
+split possible.
+
+| Crate | Depends on | Modules |
+|---|---|---|
+| `ferrosql-base` | | `errors`, `helper`, `trie`, `time` |
+| `ferrosql-tokenizer` | base | `tokens`, `tokenizer_core`, `dialect_tokenizers` |
+| `ferrosql-sql` | tokenizer | `ast`, `expressions`, `dialects`, `parser`, `parsers`, `generator`, `generators`, the optimizer files those call, the rest |
+| `ferrosql-optimizer` | sql | the other `optimizer/` rules |
+| `ferrosql-executor` | optimizer | `planner`, `executor` |
+| `ferrosql-analysis` | sql | `lineage`, `diff`, `anonymize`, `serde` |
+| `ferrosql-core` | all of the above | re-exports them under the old paths; `transpile`, `batch`, `tokio` |
+
+- `ferrosql-sql` stays one crate. Parser, parsers, generator, generators, dialects, `transforms` and
+  the `expressions` builders call each other, and so do `schema`, `annotate_types`, `scope`,
+  `simplify`, `normalize` and `qualify*` (type inference in the parser and generator).
+- `ast` has no dependencies but cannot leave: `dialects`, `expressions`, `generator` and `optimizer`
+  add inherent methods to `Ast`, which Rust only allows in the crate that defines it.
+- A change in `base`, `tokenizer` or `sql` still rebuilds everything above it.
+- Releases keep `lto = "fat"` and `codegen-units = 1`, so calls still inline across the crates.
+
 # Architecture rounds (owner asked for 10; Claude + Codex, 2026-12-25)
 
 Order overall: speed, architecture, cleanup, nanolize (unattended, merge if green, tag before, never push).

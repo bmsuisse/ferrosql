@@ -1,4 +1,4 @@
-"""Generate crates/ferrosql-core/src/ast/kinds.rs from sqlglot's live expression classes.
+"""Generate crates/ferrosql-sql/src/ast/kinds.rs from sqlglot's live expression classes.
 
 Usage: python3 -I tools/gen_expressions.py SQLGLOT_CHECKOUT OUTPUT
 

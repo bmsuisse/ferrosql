@@ -57,8 +57,6 @@ pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
 /// on demand; this bounds the memory it takes.
 const MAX_DEPTH: usize = 1000;
 
-const RECURSION: &str = "Maximum recursion depth exceeded while parsing";
-
 /// `repr` of the Python class of a node.
 pub fn class_repr(kind: Kind) -> String {
     let info = kind.info();
@@ -99,17 +97,6 @@ pub struct ParserHooks {
     pub primary: primary::Hooks,
     pub functions: functions::Hooks,
     pub types: types::Hooks,
-}
-
-impl ParseError {
-    /// Whether Python's `__cause__` is a `RecursionError`.
-    pub fn is_recursion(&self) -> bool {
-        let first = self
-            .errors
-            .first()
-            .and_then(|error| error.description.as_deref());
-        first == Some(RECURSION)
-    }
 }
 
 impl ParserHooks {
@@ -643,7 +630,7 @@ impl Parser {
     /// What sqlglot raises for Python's `RecursionError`.
     // py: parser.py::Parser._parse
     pub fn recursion_error(&mut self) -> SqlglotError {
-        self.make_error(RECURSION, None)
+        self.make_error(crate::errors::RECURSION, None)
     }
 
     /// `cls.TABLE.get(key)` of a table of `(self)` parsers.

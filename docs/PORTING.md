@@ -35,7 +35,9 @@ is written by hand in the file of that class; while it is missing, using it rais
 The generator dispatches a node in this order: user `TRANSFORMS`, `TRANSFORMS`, user method, the
 method of the most derived class that has one, the `Func` or `Property` fallback, `ValueError`.
 
-## Layout (`crates/ferrosql-core/src`)
+## Layout (`crates/ferrosql-*/src`)
+
+`ferrosql-core` re-exports the crates below it (graph: ARCHITECTURE.md, "Crates").
 
 | Python | Rust |
 |---|---|

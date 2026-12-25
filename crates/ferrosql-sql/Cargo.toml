@@ -1,0 +1,15 @@
+[package]
+name = "ferrosql-sql"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "sqlglot tree, dialects, parser and generator, ported"
+
+[dependencies]
+recursive = "0.1.1"
+ferrosql-base = { version = "0.0.1", path = "../ferrosql-base" }
+ferrosql-tokenizer = { version = "0.0.1", path = "../ferrosql-tokenizer" }
+
+# The doc examples use the public `ferrosql_core` paths.
+[dev-dependencies]
+ferrosql-core = { path = "../ferrosql-core" }

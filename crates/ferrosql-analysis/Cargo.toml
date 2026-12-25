@@ -1,0 +1,14 @@
+[package]
+name = "ferrosql-analysis"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "sqlglot lineage, diff, anonymize and serde, ported"
+
+[dependencies]
+recursive = "0.1.1"
+ferrosql-sql = { version = "0.0.1", path = "../ferrosql-sql" }
+
+# The doc examples use the public `ferrosql_core` paths.
+[dev-dependencies]
+ferrosql-core = { path = "../ferrosql-core" }
