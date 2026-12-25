@@ -186,10 +186,17 @@ impl<'a> PythonExecutor<'a> {
         queue.reverse();
         let mut contexts: Vec<Option<Context>> = plan.steps.iter().map(|_| None).collect();
 
+        let mut result = Table::new(Vec::<String>::new());
         while let Some(id) = queue.pop() {
             let node = &plan.steps[id];
             let context = self
                 .run_step(plan, id, &contexts)
+                .and_then(|context| {
+                    if id == plan.root {
+                        result = context.table(node.name.as_deref())?;
+                    }
+                    Ok(context)
+                })
                 .map_err(|cause| StepError {
                     message: format!("Step '{}' failed: {cause}", node.id(id)),
                     cause,
@@ -210,17 +217,7 @@ impl<'a> PythonExecutor<'a> {
             }
         }
 
-        let root = &plan.steps[plan.root];
-        contexts[plan.root]
-            .as_ref()
-            .and_then(|context| context.table(root.name.as_deref()).ok())
-            .ok_or_else(|| {
-                let cause = error(PyErrorKind::Key, format!("{:?}", root.name));
-                StepError {
-                    message: cause.message.clone(),
-                    cause,
-                }
-            })
+        Ok(result)
     }
 
     fn run_step(&mut self, plan: &Plan, id: StepId, contexts: &[Option<Context>]) -> Res<Context> {
@@ -233,11 +230,23 @@ impl<'a> PythonExecutor<'a> {
         }
         let context = self.context(tables);
         let result = match &node.kind {
-            StepKind::Scan { .. } => self.scan(plan, id, context)?,
-            StepKind::Aggregate { .. } => self.aggregate(plan, id, context)?,
-            StepKind::Join { .. } => self.join(plan, id, context)?,
-            StepKind::Sort { .. } => self.sort(plan, id, context)?,
-            StepKind::SetOperation { .. } => self.set_operation(plan, id, context)?,
+            StepKind::Scan { source } => self.scan(plan, id, context, *source)?,
+            StepKind::Aggregate {
+                aggregations,
+                operands,
+                group,
+                ..
+            } => self.aggregate(plan, id, context, aggregations, operands, group)?,
+            StepKind::Join { source_name, joins } => {
+                self.join(plan, id, context, source_name.clone(), joins)?
+            }
+            StepKind::Sort { key } => self.sort(plan, id, context, key)?,
+            StepKind::SetOperation {
+                op,
+                left,
+                right,
+                distinct,
+            } => self.set_operation(plan, id, context, (*op, left, right, *distinct))?,
         };
         if node.offset != 0 {
             let table = result.table(node.name.as_deref())?;
@@ -263,16 +272,19 @@ impl<'a> PythonExecutor<'a> {
     }
 
     // py: executor/python.py::PythonExecutor.scan
-    fn scan(&mut self, plan: &Plan, id: StepId, context: Context) -> Res<Context> {
+    fn scan(
+        &mut self,
+        plan: &Plan,
+        id: StepId,
+        context: Context,
+        source: Option<NodeId>,
+    ) -> Res<Context> {
         let step = &plan.steps[id];
-        let StepKind::Scan { source } = &step.kind else {
-            return Ok(context);
-        };
         let name = source.map(|source| match self.ast.name(source) {
             "" => self.ast.alias(source).to_owned(),
             name => name.to_owned(),
         });
-        let (mut context, rows) = match (name, *source) {
+        let (mut context, rows) = match (name, source) {
             (Some(name), _) if context.contains(&name) => {
                 if step.projections.is_empty() && step.condition.is_none() {
                     let table = context.table(Some(&name))?;
@@ -318,11 +330,11 @@ impl<'a> PythonExecutor<'a> {
             let reader = match iterate {
                 Iterate::Static => 0,
                 Iterate::Table(table) => {
-                    context.set_table_index(table, i)?;
+                    context.set_table_index(table, i);
                     table
                 }
                 Iterate::All => {
-                    context.set_index(i)?;
+                    context.set_index(i);
                     context.tables.len() - 1
                 }
             };
@@ -365,12 +377,15 @@ impl<'a> PythonExecutor<'a> {
     }
 
     // py: executor/python.py::PythonExecutor.join
-    fn join(&mut self, plan: &Plan, id: StepId, context: Context) -> Res<Context> {
+    fn join(
+        &mut self,
+        plan: &Plan,
+        id: StepId,
+        context: Context,
+        source: Option<String>,
+        joins: &[(String, JoinStep)],
+    ) -> Res<Context> {
         let step = &plan.steps[id];
-        let StepKind::Join { source_name, joins } = &step.kind else {
-            return Ok(context);
-        };
-        let source = source_name.clone();
         let source_table = context.table(source.as_deref())?;
         let width = source_table.width();
         let mut source_context = self.context(vec![(source.clone(), source_table)]);
@@ -512,7 +527,7 @@ impl<'a> PythonExecutor<'a> {
 
         for (side, context) in [&mut *source, &mut *joined].into_iter().enumerate() {
             for index in 0..context.first()?.len() {
-                context.set_index(index)?;
+                context.set_index(index);
                 let key = context.eval_tuple(self, &keys[side])?;
                 if key.iter().any(Value::is_none) {
                     continue;
@@ -556,17 +571,16 @@ impl<'a> PythonExecutor<'a> {
     }
 
     // py: executor/python.py::PythonExecutor.aggregate
-    fn aggregate(&mut self, plan: &Plan, id: StepId, mut context: Context) -> Res<Context> {
+    fn aggregate(
+        &mut self,
+        plan: &Plan,
+        id: StepId,
+        mut context: Context,
+        aggregations: &[NodeId],
+        operands: &[NodeId],
+        group: &[(String, NodeId)],
+    ) -> Res<Context> {
         let step = &plan.steps[id];
-        let StepKind::Aggregate {
-            aggregations,
-            operands,
-            group,
-            ..
-        } = &step.kind
-        else {
-            return Ok(context);
-        };
         let group_nodes: Vec<NodeId> = group.iter().map(|g| g.1).collect();
         let group_by = self.generate_tuple(&group_nodes)?;
         let aggregate_codes = self.generate_tuple(aggregations)?;
@@ -577,7 +591,7 @@ impl<'a> PythonExecutor<'a> {
             let source = context.first()?;
             let mut computed = Vec::new();
             for i in 0..source.len() {
-                context.set_index(i)?;
+                context.set_index(i);
                 computed.push(context.eval_tuple(self, &operand_codes)?);
             }
             for (row, values) in source.rows.borrow_mut().iter_mut().zip(computed) {
@@ -618,7 +632,7 @@ impl<'a> PythonExecutor<'a> {
 
         if length > 0 {
             for i in 0..length {
-                context.set_index(i)?;
+                context.set_index(i);
                 let key = context.eval_tuple(self, &group_by)?;
                 let current = key_of_group.get_or_insert_with(|| key.clone());
                 end += 1;
@@ -658,11 +672,14 @@ impl<'a> PythonExecutor<'a> {
     }
 
     // py: executor/python.py::PythonExecutor.sort
-    fn sort(&mut self, plan: &Plan, id: StepId, mut context: Context) -> Res<Context> {
+    fn sort(
+        &mut self,
+        plan: &Plan,
+        id: StepId,
+        mut context: Context,
+        key: &[NodeId],
+    ) -> Res<Context> {
         let step = &plan.steps[id];
-        let StepKind::Sort { key } = &step.kind else {
-            return Ok(context);
-        };
         let projections = self.generate_tuple(&step.projections)?;
         let projection_columns = self.table(&step.projections).columns().to_vec();
         let width = context.columns()?.len();
@@ -670,7 +687,7 @@ impl<'a> PythonExecutor<'a> {
         all_columns.extend(projection_columns.iter().cloned());
         let mut sink = Table::new(all_columns);
         for i in 0..context.first()?.len() {
-            context.set_index(i)?;
+            context.set_index(i);
             let mut row = context.current(context.tables.len() - 1).to_vec();
             row.extend(context.eval_tuple(self, &projections)?);
             sink.append(row).map_err(from_sqlglot)?;
@@ -704,22 +721,19 @@ impl<'a> PythonExecutor<'a> {
     }
 
     // py: executor/python.py::PythonExecutor.set_operation
-    fn set_operation(&mut self, plan: &Plan, id: StepId, context: Context) -> Res<Context> {
+    fn set_operation(
+        &mut self,
+        plan: &Plan,
+        id: StepId,
+        context: Context,
+        (op, left, right, distinct): (Kind, &str, &str, bool),
+    ) -> Res<Context> {
         let step = &plan.steps[id];
-        let StepKind::SetOperation {
-            op,
-            left,
-            right,
-            distinct,
-        } = &step.kind
-        else {
-            return Ok(context);
-        };
         let left = context.table(Some(left))?;
         let right = context.table(Some(right))?;
         let (left_rows, right_rows) = (left.rows(), right.rows());
-        let intersect = op.is_subclass(Kind::Intersect) || *op == Kind::Intersect;
-        let except = op.is_subclass(Kind::Except) || *op == Kind::Except;
+        let intersect = op.is_subclass(Kind::Intersect) || op == Kind::Intersect;
+        let except = op.is_subclass(Kind::Except) || op == Kind::Except;
 
         let rows: Vec<Row> = if intersect || except {
             let mut right_counts: HashMap<String, usize> = HashMap::new();
@@ -749,14 +763,12 @@ impl<'a> PythonExecutor<'a> {
                 }
             }
             rows
-        } else if *distinct && (op.is_subclass(Kind::Union) || *op == Kind::Union) {
+        } else if distinct && (op.is_subclass(Kind::Union) || op == Kind::Union) {
             let tuples = |rows: Vec<Row>| rows.into_iter().map(Value::Tuple).collect();
             env::py_union(tuples(left_rows), tuples(right_rows))?
                 .into_iter()
-                .filter_map(|row| match row {
-                    Value::Tuple(row) => Some(row),
-                    _ => None,
-                })
+                .flat_map(|row| row.items())
+                .map(Row::from)
                 .collect()
         } else {
             left_rows.into_iter().chain(right_rows).collect()
@@ -830,10 +842,8 @@ impl<'a> PythonExecutor<'a> {
                     true => "EQ".to_owned(),
                     false => self.ast[comparison].kind.info().key.to_uppercase(),
                 };
-                let value = match self.ast.child(comparison, "this") {
-                    Some(this) => Some(self.compile(this)?),
-                    None => None,
-                };
+                let this = self.ast.child(comparison, "this");
+                let value = this.map(|this| self.compile(this)).transpose()?;
                 let kind = match quantifier {
                     "ALL" => SubqueryKind::All(op),
                     _ => SubqueryKind::Any(op),
@@ -841,10 +851,7 @@ impl<'a> PythonExecutor<'a> {
                 (kind, value)
             }
         };
-        let outer = outer
-            .into_iter()
-            .map(|column| self.compile(column))
-            .collect::<Res<_>>()?;
+        let outer = self.compile_all(&outer)?;
         Ok(Code::Subquery(Box::new(Subquery {
             plan,
             kind,
@@ -862,8 +869,7 @@ impl<'a> PythonExecutor<'a> {
             let ctes = self.ast.copy(ctes);
             self.ast.set(query, "with_", ctes);
         }
-        let base =
-            Dialect::get_or_raise("").map_err(|e| error(PyErrorKind::Value, e.to_string()))?;
+        let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
         let sql = base
             .generate(self.ast, query, GeneratorOptions::default())
             .map_err(from_sqlglot)?;
@@ -918,11 +924,8 @@ impl<'a> PythonExecutor<'a> {
         };
 
         let rows = table.rows.borrow();
-        let first = |row: &Row| {
-            row.first()
-                .cloned()
-                .ok_or_else(|| error(PyErrorKind::Index, "tuple index out of range"))
-        };
+        // the number of columns was checked when the subquery was compiled
+        let first = |row: &Row| row.first().cloned().unwrap_or_default();
         let (op, is_any) = match &subquery.kind {
             SubqueryKind::Exists => return Ok(Value::Bool(!rows.is_empty())),
             SubqueryKind::Scalar if rows.len() > 1 => {
@@ -932,14 +935,14 @@ impl<'a> PythonExecutor<'a> {
                 ));
             }
             SubqueryKind::Scalar => {
-                return rows.first().map_or(Ok(Value::None), first);
+                return Ok(rows.first().map(first).unwrap_or_default());
             }
             SubqueryKind::Any(op) => (op, true),
             SubqueryKind::All(op) => (op, false),
         };
         let mut saw_null = false;
         for row in rows.iter() {
-            let args = [value.clone(), first(row)?];
+            let args = [value.clone(), first(row)];
             let result = match self.functions.get(op.as_str()) {
                 Some(function) => function(&args)?,
                 None => env::call(op, &args)?,
@@ -1033,11 +1036,9 @@ impl<'a> PythonExecutor<'a> {
         if self.ast.is(id, Kind::Binary) || kind == Kind::In {
             if kind == Kind::In
                 && let Some(query) = self.ast.child(id, "query")
+                && self.ast.is(query, Kind::Subquery)
             {
-                return match self.ast.is(query, Kind::Subquery) {
-                    true => self.compile_subquery(query, Some(id), true),
-                    false => Ok(syntax_error("IN")),
-                };
+                return self.compile_subquery(query, Some(id), true);
             }
             for key in ["expression", "this"] {
                 if let Some(child) = self.ast.child(id, key)
@@ -1175,15 +1176,26 @@ impl<'a> PythonExecutor<'a> {
                 let parts = nodes(self.ast, id, "expressions");
                 let mut keys = Vec::new();
                 for &part in parts.iter().skip(1) {
-                    let part_kind = self.ast[part].kind;
-                    keys.push(match (part_kind, self.ast.get(part, "this")) {
+                    let held = self.ast.get(part, "this").clone();
+                    keys.push(match (self.ast[part].kind, held) {
                         (Kind::JSONPathKey, Arg::Str(key)) => {
                             Code::Const(Value::from(key.as_str()))
                         }
                         (Kind::JSONPathSubscript, Arg::Int(key)) => {
                             Code::Const(Value::from(key.to_string()))
                         }
-                        _ => syntax_error("JSON path"),
+                        // `str(this)`: a wildcard or a slice, as the base dialect writes it
+                        (Kind::JSONPathSubscript, Arg::Node(node)) => {
+                            let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
+                            let text = base
+                                .generate(self.ast, node, GeneratorOptions::default())
+                                .map_err(from_sqlglot)?;
+                            Code::Const(Value::from(text))
+                        }
+                        (kind, _) => Code::Raise(error(
+                            PyErrorKind::Value,
+                            format!("Unsupported expression type {}", kind.info().name),
+                        )),
                     });
                 }
                 Code::List(keys)
@@ -1217,11 +1229,7 @@ impl<'a> PythonExecutor<'a> {
     /// `Anonymous` is not in `ALL_FUNCTIONS`, so it keeps the base method and its own name.
     // py: generator.py::Generator.anonymous_sql
     fn anonymous(&mut self, id: NodeId) -> Res<Code> {
-        let name = match self.ast.get(id, "this") {
-            Arg::Str(name) => name.clone(),
-            Arg::Node(node) => self.ast.name(*node).to_owned(),
-            _ => String::new(),
-        };
+        let name = self.ast.name(id).to_owned();
         // A qualified name `a.b.f()` keeps its case
         let qualified = self.ast[id].parent.is_some_and(|parent| {
             self.ast.is(parent, Kind::Dot) && self.ast.child(parent, "expression") == Some(id)
@@ -1235,12 +1243,10 @@ impl<'a> PythonExecutor<'a> {
         if self.ast[id].kind != Kind::ArrayAny {
             return Ok(None);
         }
-        let Some(lambda) = self.ast.child(id, "expression") else {
+        let lambda = self.ast.child(id, "expression");
+        let Some(lambda) = lambda.filter(|&child| self.ast.is(child, Kind::Lambda)) else {
             return Ok(None);
         };
-        if !self.ast.is(lambda, Kind::Lambda) {
-            return Ok(None);
-        }
         let params: Vec<String> = nodes(self.ast, lambda, "expressions")
             .iter()
             .map(|&p| self.ast.name(p).to_lowercase())
@@ -1315,16 +1321,15 @@ impl<'a> PythonExecutor<'a> {
 
     fn cast(&mut self, id: NodeId) -> Res<Code> {
         let this = self.compile_key(id, "this")?;
-        let to = match self.ast.child(id, "to") {
-            Some(to) => {
-                let base = Dialect::get_or_raise("")
-                    .map_err(|e| error(PyErrorKind::Value, e.to_string()))?;
-                let to = self.ast.copy(to);
-                base.generate(self.ast, to, GeneratorOptions::default())
-                    .map_err(from_sqlglot)?
-            }
-            None => String::new(),
+        // `exp.DType.` is not Python
+        let Some(to) = self.ast.child(id, "to") else {
+            return Ok(syntax_error("CAST"));
         };
+        let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
+        let to = self.ast.copy(to);
+        let to = base
+            .generate(self.ast, to, GeneratorOptions::default())
+            .map_err(from_sqlglot)?;
         // `exp.DType.VARCHAR(3)` calls the member
         let parametrized = to
             .split_once('(')
@@ -1334,6 +1339,8 @@ impl<'a> PythonExecutor<'a> {
             None if parametrized.is_some() => {
                 Code::Raise(error(PyErrorKind::Type, "'DType' object is not callable"))
             }
+            // `exp.DType.ARRAY<INT>` and `exp.DType.INTERVAL DAY` are not Python
+            None if to.contains([' ', '<']) => syntax_error("CAST"),
             None => Code::Raise(error(
                 PyErrorKind::Attribute,
                 format!("type object 'DType' has no attribute '{to}'"),
@@ -1383,8 +1390,7 @@ impl<'a> PythonExecutor<'a> {
     fn bracket(&mut self, id: NodeId) -> Res<Code> {
         let this = self.compile_key(id, "this")?;
         // The Python dialect indexes from 0, as the base dialect does
-        let base =
-            Dialect::get_or_raise("").map_err(|e| error(PyErrorKind::Value, e.to_string()))?;
+        let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
         let ast = std::mem::take(self.ast);
         let mut generator =
             Generator::new(base, GeneratorOptions::default(), ast).map_err(from_sqlglot)?;
@@ -1394,16 +1400,12 @@ impl<'a> PythonExecutor<'a> {
         if let [key] = keys[..]
             && self.ast.is(key, Kind::Slice)
         {
-            let mut bounds = Vec::new();
-            for part in ["this", "expression", "step"] {
-                bounds.push(match self.ast.child(key, part) {
-                    Some(bound) => self.compile(bound)?,
-                    None => Code::Const(Value::None),
-                });
+            let mut bounds = [(); 3].map(|()| Code::Const(Value::None));
+            for (bound, part) in bounds.iter_mut().zip(["this", "expression", "step"]) {
+                if let Some(child) = self.ast.child(key, part) {
+                    *bound = self.compile(child)?;
+                }
             }
-            let bounds: [Code; 3] = bounds
-                .try_into()
-                .unwrap_or_else(|_| std::array::from_fn(|_| Code::Const(Value::None)));
             return Ok(Code::Slice(Box::new(this), Box::new(bounds)));
         }
         let mut codes = self.compile_all(&keys)?;
@@ -1550,10 +1552,11 @@ fn merge_sort(mut items: Vec<(Value, Row)>) -> Res<Vec<(Value, Row)>> {
 
 /// The number of columns of the leftmost select.
 fn set_operation_width(ast: &Ast, mut query: NodeId) -> usize {
-    while ast.is(query, Kind::SetOperation) {
-        let Some(left) = ast.child(query, "this") else {
-            break;
-        };
+    let left = |query| {
+        ast.child(query, "this")
+            .filter(|_| ast.is(query, Kind::SetOperation))
+    };
+    while let Some(left) = left(query) {
         query = ast.unnest(left);
     }
     ast.get(query, "expressions").items().len()

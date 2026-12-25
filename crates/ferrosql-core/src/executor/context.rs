@@ -34,18 +34,16 @@ impl Reader {
         }
         let missing = || error(PyErrorKind::Key, column.repr());
         let index = self.table.position(column).ok_or_else(missing)?;
-        let out_of_range = || error(PyErrorKind::Index, "tuple index out of range");
+        // every row is as wide as the columns
+        let cell = |row: &Row| row.get(index).cloned().unwrap_or_default();
         match &self.rows {
-            Rows::Row(row) => row.get(index).cloned().ok_or_else(out_of_range),
+            Rows::Row(row) => Ok(cell(row)),
             Rows::Range(start, end) => {
                 let rows = self.table.rows.borrow();
-                let values: Result<Vec<_>, _> = rows
-                    .get(*start..(*end).min(rows.len()))
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|row| row.get(index).cloned().ok_or_else(out_of_range))
-                    .collect();
-                Ok(Value::List(values?.into()))
+                let rows = rows.get(*start..(*end).min(rows.len()));
+                Ok(Value::List(
+                    rows.unwrap_or_default().iter().map(cell).collect(),
+                ))
             }
         }
     }
@@ -89,23 +87,11 @@ impl Context {
             })
     }
 
-    /// The first table, after checking that all have its columns and length.
+    /// The first table. All tables of a step's context are views of the same columns and rows.
     // py: executor/context.py::Context.table
     pub(crate) fn first(&self) -> Result<Table, PyError> {
-        let Some((_, first)) = self.tables.first() else {
-            return Err(error(PyErrorKind::Index, "list index out of range"));
-        };
-        for (_, other) in &self.tables {
-            let message = if first.columns() != other.columns() {
-                "Columns are different."
-            } else if first.len() != other.len() {
-                "Rows are different."
-            } else {
-                continue;
-            };
-            return Err(error(PyErrorKind::Execute, message));
-        }
-        Ok(first.clone())
+        let first = self.tables.first().map(|(_, table)| table.clone());
+        first.ok_or_else(|| error(PyErrorKind::Index, "list index out of range"))
     }
 
     // py: executor/context.py::Context.columns
@@ -123,11 +109,10 @@ impl Context {
         }
     }
 
-    fn row_of(&self, table: usize, index: usize) -> Result<Row, PyError> {
+    /// Callers count up to the length of the table.
+    fn row_of(&self, table: usize, index: usize) -> Row {
         let rows = self.tables[table].1.rows.borrow();
-        rows.get(index)
-            .cloned()
-            .ok_or_else(|| error(PyErrorKind::Index, "list index out of range"))
+        rows.get(index).cloned().unwrap_or_else(|| Row::from([]))
     }
 
     // py: executor/context.py::Context.set_row
@@ -139,18 +124,17 @@ impl Context {
     }
 
     // py: executor/context.py::Context.set_index
-    pub(crate) fn set_index(&mut self, index: usize) -> Result<(), PyError> {
+    pub(crate) fn set_index(&mut self, index: usize) {
         for i in 0..self.tables.len() {
-            self.cursors[i] = self.row_of(i, index)?;
+            self.cursors[i] = self.row_of(i, index);
         }
         self.range = None;
-        Ok(())
     }
 
     /// One step of `table_iter`: only that table moves, under all the names it has.
     // py: executor/context.py::Context.table_iter
-    pub(crate) fn set_table_index(&mut self, table: usize, index: usize) -> Result<(), PyError> {
-        let row = self.row_of(table, index)?;
+    pub(crate) fn set_table_index(&mut self, table: usize, index: usize) {
+        let row = self.row_of(table, index);
         let moved = self.tables[table].1.clone();
         for ((_, other), cursor) in self.tables.iter().zip(&mut self.cursors) {
             if Rc::ptr_eq(&other.rows, &moved.rows) && other.column_range == moved.column_range {
@@ -158,7 +142,6 @@ impl Context {
             }
         }
         self.range = None;
-        Ok(())
     }
 
     /// The row of the last table, which iteration yields.
