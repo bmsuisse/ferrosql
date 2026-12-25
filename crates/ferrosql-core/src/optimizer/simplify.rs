@@ -2591,12 +2591,7 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
                     )));
                 }
             };
-            stack.extend([
-                text(")"),
-                arg(ast, node, "expressions"),
-                text("("),
-                name,
-            ]);
+            stack.extend([text(")"), arg(ast, node, "expressions"), text("("), name]);
         }
         Kind::Between => {
             let between = match ast.get(node, "symmetric").truthy() {
