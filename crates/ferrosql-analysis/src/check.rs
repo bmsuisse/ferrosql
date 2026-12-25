@@ -13,13 +13,11 @@ use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::{ErrorDetail, ErrorLevel, SqlglotError};
 use crate::helper::closest_match;
-use crate::optimizer::normalize_identifiers::normalize_identifiers;
-use crate::optimizer::qualify_tables::{self, qualify_tables};
-use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
+use crate::optimizer::scope::{ScopeId, ScopeType, Source, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
     Analysis, Lookup, MAX_BYTES, MAX_WORK, NamedTables, Relation, Resolution, TableSchema,
-    Unresolved, check_size, inner_query, table_name,
+    Unresolved, check_size, inner_query, scopes_of, table_name,
 };
 
 const MAX_DIAGNOSTICS: usize = 100;
@@ -375,11 +373,7 @@ fn check_statement(
 ) {
     let built = check_size(ast, statement)
         .and_then(|()| inner_query(ast, statement))
-        .and_then(|(query, _)| {
-            let query = normalize_identifiers(ast, query, dialect, false);
-            let query = qualify_tables(ast, query, dialect, qualify_tables::Options::default())?;
-            build_scope(ast, query)
-        });
+        .and_then(|(query, _)| scopes_of(ast, query, dialect));
     let (scopes, root) = match built {
         Ok(Some(built)) => built,
         Ok(None) => return report.unchecked("a query without a scope"),

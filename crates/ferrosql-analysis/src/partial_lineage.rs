@@ -239,10 +239,7 @@ pub fn partial_lineage_of(
 ) -> Result<PartialLineage, SqlglotError> {
     check_size(&ast, statement)?;
     let (query, view_columns) = inner_query(&mut ast, statement)?;
-    let query = normalize_identifiers(&mut ast, query, dialect, false);
-    let built = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())
-        .and_then(|query| build_scope(&mut ast, query));
-    let (mut columns, graph) = match built {
+    let (mut columns, graph) = match scopes_of(&mut ast, query, dialect) {
         Ok(Some((scopes, root))) => {
             let analysis = Analysis::new(&mut ast, scopes, &mut schema, dialect);
             let mut graph = Graph::new(analysis);
@@ -289,6 +286,17 @@ pub fn partial_lineage_of(
         },
         columns,
     })
+}
+
+/// Normalizes and qualifies the names of `query` and builds its scopes.
+pub(crate) fn scopes_of(
+    ast: &mut Ast,
+    query: NodeId,
+    dialect: &Dialect,
+) -> Result<Option<(Scopes, ScopeId)>, SqlglotError> {
+    let query = normalize_identifiers(ast, query, dialect, false);
+    let query = qualify_tables(ast, query, dialect, qualify_tables::Options::default())?;
+    build_scope(ast, query)
 }
 
 /// The query of a statement, and the column names a view gives it.
