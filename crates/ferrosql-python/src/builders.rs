@@ -8,7 +8,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
-use super::{Nesting, Node, Space, expr_error, handle, input, intern, related, wrap};
+use super::{Nesting, Node, Space, expr_error, handle, input, intern, link, related, wrap};
 use crate::api::{emit_logs, parse_one, resolve};
 use crate::errors::{ParseError, TokenError, to_py};
 use ferrosql_core::optimizer::schema::data_type_from_str;
@@ -42,7 +42,9 @@ fn build<'py>(
         }
         fun(tree.ast, &ids).map(|built| tree.handle(built))
     });
-    wrap(py, &built.map_err(expr_error)?)
+    let built = wrap(py, &built.map_err(expr_error)?)?;
+    nodes.iter().try_for_each(|node| link(node))?;
+    Ok(built)
 }
 
 /// The keyword arguments the builders share.

@@ -193,7 +193,6 @@ class Expr(Node):
         args: a mapping used for retrieving the arguments of an expression, given their arg keys.
     """
 
-    __slots__ = ()
     key = "expression"
     arg_types = {"this": True}
     required_args = {"this"}

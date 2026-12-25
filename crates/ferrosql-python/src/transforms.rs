@@ -7,7 +7,7 @@ use ferrosql_core::transforms::{self as t, Transform};
 use pyo3::exceptions::{PyAssertionError, PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 
-use super::{Node, handle, wrap};
+use super::{Node, handle, link, wrap};
 use crate::errors::to_py;
 
 /// The transforms that take the expression alone.
@@ -91,7 +91,9 @@ fn rewrite<'py>(
         Ok::<_, SqlglotError>(new.map(|new| tree.handle(new)))
     });
     let found = found.map_err(|error| to_py(py, &error))?;
-    found.map(|handle| wrap(py, &handle)).transpose()
+    let found = found.map(|handle| wrap(py, &handle)).transpose()?;
+    link(node)?;
+    Ok(found)
 }
 
 #[pyfunction]

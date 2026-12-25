@@ -50,7 +50,7 @@ use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
-use super::{Nesting, Node, handle, wrap};
+use super::{Nesting, Node, handle, link, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
@@ -73,7 +73,7 @@ fn rule<'py>(
     fun: impl FnOnce(&mut Ast, NodeId) -> Result<NodeId, SqlglotError>,
 ) -> PyResult<Bound<'py, Node>> {
     let found = run(expression, fun)?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 fn run(
@@ -87,9 +87,20 @@ fn run(
 }
 
 /// Logs what a rule reported. A schema must be unlocked: log handlers may use it.
-fn finish(py: Python<'_>, found: Result<Handle, SqlglotError>) -> PyResult<Bound<'_, Node>> {
+fn finish<'py>(
+    expression: &Object<'py>,
+    found: Result<Handle, SqlglotError>,
+) -> PyResult<Bound<'py, Node>> {
+    let py = expression.py();
     emit_logs(py)?;
-    wrap(py, &found.map_err(|error| to_py(py, &error))?)
+    handed_back(expression, &found.map_err(|error| to_py(py, &error))?)
+}
+
+/// The object of a rule's result, which may now hold the tree it was given.
+fn handed_back<'py>(expression: &Object<'py>, found: &Handle) -> PyResult<Bound<'py, Node>> {
+    let found = wrap(expression.py(), found)?;
+    link(node(expression)?)?;
+    Ok(found)
 }
 
 /// One value of a schema dict; data type nodes are copied into `types`.
@@ -839,7 +850,7 @@ fn journaled<'py>(
             journal.append((wrap(py, &node)?, key, before))?;
         }
     }
-    wrap(py, &found.map_err(|error| to_py(py, &error))?)
+    handed_back(expression, &found.map_err(|error| to_py(py, &error))?)
 }
 
 /// `SUPPORTS_FORWARD_ALIAS_REFS` and `PREFER_PROJECTION_ALIASES_IN_DOT_PATHS` of a dialect.
@@ -874,7 +885,7 @@ fn _annotate_types<'py>(
             annotate_types(ast, id, schema, overwrite_types)
         })
     })?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 #[pyfunction]
@@ -1288,7 +1299,7 @@ fn with_on_qualify<'py>(
             callback.call1((wrap(py, &table)?,))?;
         }
     }
-    wrap(py, &new.map_err(|error| to_py(py, &error))?)
+    handed_back(expression, &new.map_err(|error| to_py(py, &error))?)
 }
 
 fn columns_options(
@@ -1412,7 +1423,7 @@ fn _qualify_columns<'py>(
             qualify_columns(ast, id, schema, options)
         })
     })?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 #[pyfunction]
@@ -1462,7 +1473,7 @@ fn _isolate_table_selects<'py>(
     let found = with_schema(schema, false, |schema| {
         run(expression, |ast, id| isolate_table_selects(ast, id, schema))
     })?;
-    finish(expression.py(), found)
+    finish(expression, found)
 }
 
 #[pyfunction]
