@@ -52,3 +52,15 @@ jobs:
           commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
           SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0 \
             target/venv-3.13/bin/python crates/ferrosql-python/tests/test_port.py
+      - name: More comparisons and the differential tools' own tests
+        if: ${{ !cancelled() }}
+        run: |
+          commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
+          export SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0
+          status=0
+          SQLGLOT_DIR="$SQLGLOT_CHECKOUT" target/venv-3.13/bin/python crates/ferrosql-python/tests/test_anonymize_port.py || status=1
+          target/venv-3.13/bin/python -I crates/ferrosql-python/tests/diff_expressions.py \
+            "$SQLGLOT_CHECKOUT" target/venv-3.13/lib/python3.13/site-packages || status=1
+          python tests/python/test_differential.py || status=1
+          python tests/python/test_boundaries.py || status=1
+          exit $status

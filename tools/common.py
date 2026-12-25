@@ -1,4 +1,4 @@
-"""Serialization shared by the recorder and the replay oracle.
+"""Serialization for the recorder.
 
 Import only after the sqlglot checkout is on sys.path.
 """
@@ -159,13 +159,6 @@ def node_path(node) -> list:
         path.append([node.arg_key, node.index])
         node = node.parent
     return path[::-1]
-
-
-def follow(node, path: list):
-    for key, index in path:
-        arg = node.args[key]
-        node = arg if index is None else arg[index]
-    return node
 
 
 def root_of(node):
