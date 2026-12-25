@@ -3,8 +3,8 @@
 //! `transpile`, the batches and the tokio pool.
 
 pub use ferrosql_analysis::{
-    anonymize, check, diff, facts, join_lineage, lineage, output_schema, partial_lineage, redact,
-    serde,
+    anonymize, blocks, check, diff, facts, join_lineage, lineage, output_schema, partial_lineage,
+    redact, serde,
 };
 pub use ferrosql_base::{errors, helper, time, trie};
 pub use ferrosql_executor::{executor, planner};

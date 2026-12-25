@@ -17,7 +17,7 @@ use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
-use crate::optimizer::scope::{ScopeId, Source, build_scope, find_all_in_scope};
+use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
     Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_WORK, Origin, Relation, Resolution,
@@ -397,29 +397,35 @@ enum Named {
 
 /// The tables of one statement.
 #[derive(Default)]
-struct Tables {
+pub(crate) struct Tables {
     by_node: HashMap<NodeId, Named>,
     reads: BTreeSet<TableRef>,
     writes: BTreeSet<TableRef>,
-    incomplete: Vec<Incomplete>,
+    pub(crate) incomplete: Vec<Incomplete>,
     flagged: HashSet<Incomplete>,
 }
 
 impl Tables {
-    fn flag(&mut self, why: Incomplete) {
+    pub(crate) fn flag(&mut self, why: Incomplete) {
         if self.flagged.insert(why.clone()) {
             self.incomplete.push(why);
         }
     }
 }
 
-fn facts(
+/// A statement with normalized names, and the tables it names.
+pub(crate) struct Prepared {
+    pub(crate) statement: NodeId,
+    pub(crate) kind: StatementKind,
+    pub(crate) tables: Tables,
+}
+
+pub(crate) fn prepare(
     ast: &mut Ast,
     statement: NodeId,
     dialect: &Dialect,
-    schema: &mut Lookup<'_>,
     known: &mut dyn FnMut(&str) -> bool,
-) -> StatementFacts {
+) -> Prepared {
     // A `/* sqlglot.meta case_sensitive */` in the SQL must not change the names reported
     let all: Vec<NodeId> = ast.walk(statement, true).collect();
     for node in all {
@@ -436,6 +442,25 @@ fn facts(
         let name = format!("{:?}", ast[statement].kind);
         tables.flag(Incomplete::Statement(name));
     }
+    Prepared {
+        statement,
+        kind,
+        tables,
+    }
+}
+
+fn facts(
+    ast: &mut Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    schema: &mut Lookup<'_>,
+    known: &mut dyn FnMut(&str) -> bool,
+) -> StatementFacts {
+    let Prepared {
+        statement,
+        kind,
+        tables,
+    } = prepare(ast, statement, dialect, known);
     let (columns, predicates) = columns(ast, statement, kind, dialect, schema, &tables);
     let complete = tables.incomplete.is_empty();
     StatementFacts {
@@ -909,25 +934,7 @@ fn columns(
         Ok(Some((scopes, root))) => (scopes, Some(root)),
         _ => (Default::default(), None),
     };
-    let order = root.map(|root| scopes.traverse(root)).unwrap_or_default();
-    let mut owners = HashMap::new();
-    for &scope in &order {
-        for column in find_all_in_scope(ast, scopes[scope].expression, Kind::Column) {
-            owners.entry(column).or_insert(scope);
-        }
-    }
-    let analysis = Analysis::new(ast, scopes, schema, dialect);
-    let mut reader = Reader {
-        graph: Graph::new(analysis),
-        tables,
-        owners,
-        memo: HashMap::new(),
-        dml: HashMap::new(),
-        costs: HashMap::new(),
-        work: 0,
-        resolved: 0,
-        named: 0,
-    };
+    let mut reader = Reader::new(ast, scopes, root, schema, dialect, tables);
 
     let mut columns = Vec::new();
     if let Some((query, names)) = query {
@@ -951,9 +958,9 @@ fn columns(
 }
 
 #[derive(Clone)]
-struct Read {
-    tables: BTreeSet<TableRef>,
-    complete: bool,
+pub(crate) struct Read {
+    pub(crate) tables: BTreeSet<TableRef>,
+    pub(crate) complete: bool,
 }
 
 impl Default for Read {
@@ -980,8 +987,8 @@ impl Read {
     }
 }
 
-struct Reader<'a, 'l, 't> {
-    graph: Graph<'a, 'l>,
+pub(crate) struct Reader<'a, 'l, 't> {
+    pub(crate) graph: Graph<'a, 'l>,
     tables: &'t Tables,
     /// The scope each column stands in.
     owners: HashMap<NodeId, ScopeId>,
@@ -997,15 +1004,66 @@ struct Reader<'a, 'l, 't> {
     named: usize,
 }
 
-impl Reader<'_, '_, '_> {
-    fn exhausted(&self) -> bool {
+impl<'a, 'l, 't> Reader<'a, 'l, 't> {
+    pub(crate) fn new(
+        ast: &'a mut Ast,
+        scopes: Scopes,
+        root: Option<ScopeId>,
+        schema: &'a mut Lookup<'l>,
+        dialect: &'a Dialect,
+        tables: &'t Tables,
+    ) -> Self {
+        let order = root.map(|root| scopes.traverse(root)).unwrap_or_default();
+        let mut owners = HashMap::new();
+        for &scope in &order {
+            for column in find_all_in_scope(ast, scopes[scope].expression, Kind::Column) {
+                owners.entry(column).or_insert(scope);
+            }
+        }
+        Self {
+            graph: Graph::new(Analysis::new(ast, scopes, schema, dialect)),
+            tables,
+            owners,
+            memo: HashMap::new(),
+            dml: HashMap::new(),
+            costs: HashMap::new(),
+            work: 0,
+            resolved: 0,
+            named: 0,
+        }
+    }
+
+    /// Counts a column listed for a condition; `false` if there are too many.
+    pub(crate) fn name_one(&mut self) -> bool {
+        self.named += 1;
+        self.named <= MAX_NODES
+    }
+
+    /// The relations `column` names, and the scope they are of.
+    pub(crate) fn resolved(&mut self, column: NodeId) -> Option<(ScopeId, Vec<Relation>)> {
+        let &scope = self.owners.get(&column)?;
+        let analysis = &mut self.graph.analysis;
+        let identifiers = analysis.column_parts(column);
+        let parts: Vec<String> = identifiers
+            .into_iter()
+            .map(|part| analysis.ast.name(part).to_owned())
+            .collect();
+        match analysis.resolve(scope, column, None, &[], &parts) {
+            Resolution::Relations {
+                scope, relations, ..
+            } => Some((scope, relations)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
         self.work > MAX_WORK
             || self.resolved > MAX_RESOLVE_WORK
             || self.graph.analysis.work > MAX_WORK
     }
 
     /// Counts what resolving a column of `scope` scans: its relations and select list.
-    fn charge(&mut self, scope: ScopeId) {
+    pub(crate) fn charge(&mut self, scope: ScopeId) {
         let cost = match self.costs.get(&scope) {
             Some(&cost) => cost,
             None => {
@@ -1140,7 +1198,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    fn relation(&mut self, relation: &Relation, read: &mut Read) {
+    pub(crate) fn relation(&mut self, relation: &Relation, read: &mut Read) {
         let found = self.reads(relation.node);
         read.add(&found);
         if let Source::Scope(child) = relation.source {
@@ -1283,7 +1341,7 @@ impl Reader<'_, '_, '_> {
         found
     }
 
-    fn predicate_column(&mut self, column: NodeId, holder: NodeId) -> PredicateColumn {
+    pub(crate) fn predicate_column(&mut self, column: NodeId, holder: NodeId) -> PredicateColumn {
         let identifiers = self.graph.analysis.column_parts(column);
         let ast = &*self.graph.analysis.ast;
         let parts: Vec<&str> = identifiers.iter().map(|&part| ast.name(part)).collect();
@@ -1359,7 +1417,7 @@ impl Reader<'_, '_, '_> {
     }
 
     /// The keys of `USING`, on both sides of the join.
-    fn using_columns(&mut self, join: NodeId) -> Vec<PredicateColumn> {
+    pub(crate) fn using_columns(&mut self, join: NodeId) -> Vec<PredicateColumn> {
         let ast = &*self.graph.analysis.ast;
         let keys: Vec<String> = nodes(ast, join, "using")
             .into_iter()

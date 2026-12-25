@@ -555,6 +555,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
         schema
     }
 
+    /// Whether a source of `scope` has the column `name`; `None` if none is seen to but one may.
+    pub(crate) fn listed(&mut self, scope: ScopeId, name: &str) -> Option<bool> {
+        let mut open = false;
+        for relation in self.relations(scope).ok()? {
+            let columns = self.columns(&relation);
+            if columns.names.iter().any(|n| n == name) {
+                return Some(true);
+            }
+            open |= columns.open;
+        }
+        (!open).then_some(false)
+    }
+
     /// The relations the select list and the clauses of `scope` see.
     pub(crate) fn relations(&mut self, scope: ScopeId) -> Result<Vec<Relation>, Unresolved> {
         let query = self.scopes[scope].expression;
@@ -1354,7 +1367,7 @@ fn used_twice(name: &str) -> Unresolved {
 
 /// Where `node` stands among the sources of `holder`: 0 for the first, `i + 1` in `joins[i]`,
 /// past them all in a lateral view.
-fn position(ast: &Ast, holder: NodeId, joins: &[NodeId], node: NodeId) -> Option<usize> {
+pub(crate) fn position(ast: &Ast, holder: NodeId, joins: &[NodeId], node: NodeId) -> Option<usize> {
     let mut below = node;
     while below != holder {
         let parent = ast[below].parent?;
