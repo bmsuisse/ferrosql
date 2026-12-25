@@ -255,12 +255,10 @@ fn _diff<'py>(
 ) -> PyResult<Vec<Row<'py>>> {
     let py = source.py();
     let dialect = resolve(dialect)?;
-    let defaults = DiffOptions::default();
-    let options = DiffOptions {
-        f: f.unwrap_or(defaults.f),
-        t: t.unwrap_or(defaults.t),
-        dialect: dialect.data.name,
-    };
+    let mut options = DiffOptions::default();
+    options.f = f.unwrap_or(options.f);
+    options.t = t.unwrap_or(options.t);
+    options.dialect = dialect.data.name;
     let mut others = vec![handle(target)?];
     for (source, target) in &matchings {
         others.push(handle(source)?);

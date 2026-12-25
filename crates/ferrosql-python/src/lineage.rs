@@ -61,11 +61,9 @@ fn _lineage<'py>(
     qualified: bool,
     qualify: &Bound<'py, PyDict>,
 ) -> PyResult<Rows<'py>> {
-    let mut options = Options {
-        trim_selects,
-        qualified,
-        ..Options::default()
-    };
+    let mut options = Options::default();
+    options.trim_selects = trim_selects;
+    options.qualified = qualified;
     for (key, value) in qualify {
         let flags = &mut options.qualify;
         let flag = match key.extract::<&str>()? {

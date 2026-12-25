@@ -94,6 +94,7 @@ pub const RULES: [Rule; 14] = [
 
 /// The arguments of `optimize`, with sqlglot's defaults. Python passes each rule the ones its
 /// signature names.
+#[non_exhaustive]
 pub struct Options<'a> {
     pub db: Option<&'a str>,
     pub catalog: Option<&'a str>,

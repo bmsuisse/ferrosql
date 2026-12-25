@@ -1,6 +1,7 @@
 # Rust usage
 
-The `ferrosql` crate is `ferrosql-core` under the product's name. A dialect is looked up by name
+`ferrosql` is the crate to depend on. The other `ferrosql-*` crates are internal and may change in
+any release. A dialect is looked up by name
 with `Dialect::get_or_raise`; `""` is the base dialect. Run an example from a clone with
 `cargo run -p ferrosql --example transpile`.
 

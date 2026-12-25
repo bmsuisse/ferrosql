@@ -124,13 +124,11 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
                 return Ok(None);
             };
             let mut schema = schema(&json!({"schema": case.opts["schema"], "dialect": case.read}))?;
-            let options = OptimizeOptions {
-                rules: &rules,
-                leave_tables_isolated: case.opts["leave_tables_isolated"]
-                    .as_bool()
-                    .unwrap_or(false),
-                ..OptimizeOptions::default()
-            };
+            let mut options = OptimizeOptions::default();
+            options.rules = &rules;
+            options.leave_tables_isolated = case.opts["leave_tables_isolated"]
+                .as_bool()
+                .unwrap_or(false);
             optimize(&mut ast, root, &dialect, &mut schema, options)?
         }
         // Both annotate the types of the input first
@@ -149,10 +147,8 @@ fn check_file(case: &Case, input: &str) -> Result<Option<String>, SqlglotError> 
     if !links_hold(&ast, new) {
         return Ok(Some("broken tree links".to_owned()));
     }
-    let options = GeneratorOptions {
-        pretty: case.opts["pretty"].as_bool().unwrap_or(false),
-        ..GeneratorOptions::default()
-    };
+    let mut options = GeneratorOptions::default();
+    options.pretty = case.opts["pretty"].as_bool().unwrap_or(false);
     Ok(Some(dialect.generate(&mut ast, new, options)?))
 }
 

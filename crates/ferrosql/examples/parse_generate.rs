@@ -10,10 +10,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The tree lives in an arena, `ast`; `root` is the id of its top node
     let (mut ast, root) = duckdb.parse_one("SELECT a FROM t WHERE a > 1", Default::default())?;
 
-    let pretty = GeneratorOptions {
-        pretty: true,
-        ..Default::default()
-    };
+    let mut pretty = GeneratorOptions::default();
+    pretty.pretty = true;
     let sql = duckdb.generate(&mut ast, root, pretty)?;
     assert_eq!(sql, "SELECT\n  a\nFROM t\nWHERE\n  a > 1");
 

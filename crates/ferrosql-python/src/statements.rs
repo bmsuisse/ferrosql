@@ -505,11 +505,9 @@ fn table_name(
         tree.ast.table_name(id, identify, |ast, part| {
             let mut copy = Ast::new();
             let root = copy.copy_from(ast, part);
-            let options = GeneratorOptions {
-                identify: Identify::Always,
-                comments: false,
-                ..GeneratorOptions::default()
-            };
+            let mut options = GeneratorOptions::default();
+            options.identify = Identify::Always;
+            options.comments = false;
             dialect
                 .generate(&mut copy, root, options)
                 .unwrap_or_else(|error| {

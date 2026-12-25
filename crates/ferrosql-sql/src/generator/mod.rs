@@ -77,6 +77,7 @@ impl GeneratorHooks {
 
 /// The keyword arguments of `Generator.__init__`.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct GeneratorOptions {
     pub pretty: bool,
     pub identify: Identify,

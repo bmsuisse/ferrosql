@@ -255,10 +255,8 @@ fn shared(kind: &str) -> Option<&'static HashMap<String, Json>> {
 
 fn options(case: &Case) -> Option<ExecuteOptions> {
     let opts = &case.opts;
-    let mut options = ExecuteOptions {
-        dialect: case.read.clone().unwrap_or_default(),
-        ..ExecuteOptions::default()
-    };
+    let mut options = ExecuteOptions::default();
+    options.dialect = case.read.clone().unwrap_or_default();
     if let Some(encoded) = opts.get("schema") {
         options.schema = schema(encoded)?;
     }

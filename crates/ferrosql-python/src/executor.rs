@@ -501,15 +501,14 @@ fn _execute<'py>(
             Err(_) => found.getattr("_spec")?.extract()?,
         },
     };
-    let options = ExecuteOptions {
-        schema: mapping
-            .map(|mapping| schema(mapping, dialect))
-            .transpose()?
-            .unwrap_or_default(),
-        dialect: spec,
-        tables: tables.map(data).transpose()?.unwrap_or_default(),
-        functions: functions(env)?,
-    };
+    let mut options = ExecuteOptions::default();
+    options.schema = mapping
+        .map(|mapping| schema(mapping, dialect))
+        .transpose()?
+        .unwrap_or_default();
+    options.dialect = spec;
+    options.tables = tables.map(data).transpose()?.unwrap_or_default();
+    options.functions = functions(env)?;
     RAISED.take();
     let result = match sql.cast::<Node>() {
         Ok(node) => {

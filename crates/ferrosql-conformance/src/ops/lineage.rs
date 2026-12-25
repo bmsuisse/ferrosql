@@ -55,11 +55,9 @@ fn graph(case: &Case) -> Result<Value, SqlglotError> {
         })
         .collect();
     let flag = |key: &str, default: bool| case.opts[key].as_bool().unwrap_or(default);
-    let mut options = Options {
-        sources: &sources,
-        trim_selects: flag("trim_selects", true),
-        ..Options::default()
-    };
+    let mut options = Options::default();
+    options.sources = &sources;
+    options.trim_selects = flag("trim_selects", true);
     options.qualify.columns.expand_stars = flag("expand_stars", true);
     options.qualify.validate_qualify_columns = flag("validate_qualify_columns", false);
     let column = case.opts["column"].as_str();

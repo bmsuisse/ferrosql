@@ -207,7 +207,7 @@ The exceptions:
 
 | Crate | Contents |
 |---|---|
-| `ferrosql` | the one to depend on: `ferrosql-core` under the product's name |
+| `ferrosql` | the one to depend on: the public API. The crates below are internal and may change in any release |
 | `ferrosql-core` | all of the below, with `transpile`, batches and the tokio pool |
 | `ferrosql-base` | errors, helpers, trie, time |
 | `ferrosql-tokenizer` | tokenizer |

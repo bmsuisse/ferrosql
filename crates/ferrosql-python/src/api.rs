@@ -81,13 +81,11 @@ pub fn generator_options(
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<GeneratorOptions> {
     // `sqlglot.pretty`, unless the call says otherwise
-    let mut options = GeneratorOptions {
-        pretty: py
-            .import(intern!(py, "ferrosql"))?
-            .getattr(intern!(py, "pretty"))?
-            .is_truthy()?,
-        ..GeneratorOptions::default()
-    };
+    let mut options = GeneratorOptions::default();
+    options.pretty = py
+        .import(intern!(py, "ferrosql"))?
+        .getattr(intern!(py, "pretty"))?
+        .is_truthy()?;
     for (key, value) in kwargs.into_iter().flatten() {
         let key: String = key.extract()?;
         if value.is_none() {
@@ -329,13 +327,10 @@ pub fn transpile_settings(
         true => write.filter(|found| !found.is_none()).or(read),
         false => write,
     };
-    let parser = ParserOptions {
-        error_level: match error_level {
-            Some(found) => level(found)?,
-            None => ParserOptions::default().error_level,
-        },
-        ..ParserOptions::default()
-    };
+    let mut parser = ParserOptions::default();
+    if let Some(found) = error_level {
+        parser.error_level = level(found)?;
+    }
     let write = resolve(write)?;
     Ok((resolve(read)?, write, parser))
 }

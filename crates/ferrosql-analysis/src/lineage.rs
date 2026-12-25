@@ -78,6 +78,7 @@ pub enum Query<'a> {
 }
 
 /// The arguments of `lineage`, with sqlglot's defaults.
+#[non_exhaustive]
 pub struct Options<'a> {
     /// Queries to continue the lineage into, by table name.
     pub sources: &'a [(&'a str, Query<'a>)],
@@ -443,10 +444,8 @@ impl Builder<'_> {
 
     fn sql_without_comments(&mut self, node: NodeId) -> Res<String> {
         let base = Dialect::get_or_raise("")?;
-        let options = GeneratorOptions {
-            comments: false,
-            ..GeneratorOptions::default()
-        };
+        let mut options = GeneratorOptions::default();
+        options.comments = false;
         base.generate(self.ast, node, options)
     }
 
@@ -1041,9 +1040,10 @@ pub fn html_node(
         let title = format!("<pre>SELECT {name} FROM {this}</pre>");
         return Ok((format!("FROM {this}"), title, 1));
     }
-    let pretty = || GeneratorOptions {
-        pretty: true,
-        ..GeneratorOptions::default()
+    let pretty = || {
+        let mut options = GeneratorOptions::default();
+        options.pretty = true;
+        options
     };
     let label = dialect.generate(ast, expression, pretty())?;
     let tagged = ast.transform(source, |ast, node| {

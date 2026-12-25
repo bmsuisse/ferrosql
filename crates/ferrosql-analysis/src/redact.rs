@@ -132,12 +132,10 @@ fn write(ast: &mut Ast, root: NodeId, dialect: &Dialect) -> Result<String, Redac
         return Ok(String::new());
     }
     redact_tree(ast, root)?;
-    let options = GeneratorOptions {
-        comments: false,
-        // A part the dialect cannot write would drop out of the fingerprint unnoticed.
-        unsupported_level: ErrorLevel::Raise,
-        ..GeneratorOptions::default()
-    };
+    let mut options = GeneratorOptions::default();
+    options.comments = false;
+    // A part the dialect cannot write would drop out of the fingerprint unnoticed.
+    options.unsupported_level = ErrorLevel::Raise;
     let sql = dialect
         .generate_in_place(ast, root, options)
         .map_err(|_| RedactError::Unredactable)?;

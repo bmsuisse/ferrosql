@@ -17,10 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let rows = [("a", 3), ("b", 1), ("a", 4)]
         .map(|(g, n)| vec![("g".into(), g.into()), ("n".into(), Value::Int(n))]);
-    let options = ExecuteOptions {
-        tables: vec![("t".into(), Data::Records(rows.into()))],
-        ..ExecuteOptions::default()
-    };
+    let mut options = ExecuteOptions::default();
+    options.tables = vec![("t".into(), Data::Records(rows.into()))];
     let result = execute(
         "SELECT g, SUM(n) AS total FROM t GROUP BY g ORDER BY total",
         options,

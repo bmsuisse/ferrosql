@@ -358,10 +358,8 @@ fn parse(sql: &str, dialect: &Dialect, report: &mut Report) -> Option<(Ast, Node
         report.unchecked("the SQL text is too large");
         return None;
     }
-    let options = ParserOptions {
-        error_level: ErrorLevel::Raise,
-        ..ParserOptions::default()
-    };
+    let mut options = ParserOptions::default();
+    options.error_level = ErrorLevel::Raise;
     match dialect.parse(sql, options) {
         Ok((ast, statements)) => {
             let mut statements = statements.into_iter().flatten();

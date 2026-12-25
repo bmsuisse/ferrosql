@@ -1,6 +1,9 @@
 //! Parts of sqlglot ported function by function. The code is in the `ferrosql-*` crates below this
 //! one (see docs/ARCHITECTURE.md); this crate keeps it under one name, with what needs all of them:
 //! `transpile`, the batches and the tokio pool.
+//!
+//! Internal: depend on `ferrosql`, which exports the public part. Anything here may change in any
+//! release.
 
 pub use ferrosql_analysis::{
     anonymize, check, diff, facts, join_lineage, lineage, output_schema, partial_lineage, redact,
