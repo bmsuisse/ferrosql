@@ -80,10 +80,6 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::PartitionedByBucket => |g, id| g.binary_call("BUCKET", id),
         Kind::PartitionByTruncate => |g, id| g.binary_call("TRUNCATE", id),
-        Kind::WithOperator => |g, id| {
-            let this = g.sql_key(id, "this")?;
-            Ok(format!("{this} WITH {}", g.sql_key(id, "op")?))
-        },
         _ => return None,
     })
 }
@@ -247,10 +243,20 @@ impl Generator {
             value if value.truthy() => " ALWAYS".to_owned(),
             _ => format!(" BY DEFAULT{}", word(self.flag(id, "on_null"), " ON NULL")),
         };
-        let start = self.clause_of(id, "start", "START WITH ")?;
-        let increment = self.clause_of(id, "increment", " INCREMENT BY ")?;
-        let minvalue = self.clause_of(id, "minvalue", " MINVALUE ")?;
-        let maxvalue = self.clause_of(id, "maxvalue", " MAXVALUE ")?;
+        // Python formats these four itself, so a node prints as the base dialect writes it
+        let mut clauses = [String::new(), String::new(), String::new(), String::new()];
+        for (clause, (key, words)) in clauses.iter_mut().zip([
+            ("start", "START WITH "),
+            ("increment", " INCREMENT BY "),
+            ("minvalue", " MINVALUE "),
+            ("maxvalue", " MAXVALUE "),
+        ]) {
+            let value = self.str_of(id, key)?;
+            if !value.is_empty() {
+                *clause = format!("{words}{value}");
+            }
+        }
+        let [start, increment, minvalue, maxvalue] = clauses;
         let mut cycle = String::new();
         if !self.ast.get(id, "cycle").is_none() {
             cycle = format!("{} CYCLE", word(!self.flag(id, "cycle"), " NO"));
@@ -320,9 +326,9 @@ impl Generator {
     pub fn uniquecolumnconstraint_sql(&mut self, id: NodeId) -> Sql {
         self.reach("uniquecolumnconstraint_sql");
         let this = spaced(self.sql_key(id, "this")?);
-        let index_type = match self.ast.text(id, "index_type") {
-            "" => String::new(),
-            index_type => format!(" USING {index_type}"),
+        let index_type = match self.str_of(id, "index_type")? {
+            text if text.is_empty() => text,
+            text => format!(" USING {text}"),
         };
         let conflict = spaced(self.sql_key(id, "on_conflict")?);
         let nulls = word(self.flag(id, "nulls"), " NULLS NOT DISTINCT");
@@ -542,7 +548,7 @@ impl Generator {
     // py: generator.py::Generator.triggerproperties_sql
     pub fn triggerproperties_sql(&mut self, id: NodeId) -> Sql {
         self.reach("triggerproperties_sql");
-        let timing = self.ast.text(id, "timing").to_owned();
+        let timing = self.str_of(id, "timing")?;
         let mut events = Vec::new();
         for event in self.nodes(id, "events") {
             events.push(self.sql(event)?);
@@ -558,18 +564,18 @@ impl Generator {
             parts.push("FROM".to_owned());
             parts.push(self.sql_key(id, "referenced_table")?);
         }
-        let deferrable = self.ast.text(id, "deferrable");
+        let deferrable = self.str_of(id, "deferrable")?;
         if !deferrable.is_empty() {
-            parts.push(deferrable.to_owned());
+            parts.push(deferrable);
         }
-        let initially = self.ast.text(id, "initially");
+        let initially = self.str_of(id, "initially")?;
         if !initially.is_empty() {
             parts.push(format!("INITIALLY {initially}"));
         }
         if self.ast.get(id, "referencing").truthy() {
             parts.push(self.sql_key(id, "referencing")?);
         }
-        let for_each = self.ast.text(id, "for_each");
+        let for_each = self.str_of(id, "for_each")?;
         if !for_each.is_empty() {
             parts.push(format!("FOR EACH {for_each}"));
         }
@@ -596,7 +602,7 @@ impl Generator {
     pub fn triggerevent_sql(&mut self, id: NodeId) -> Sql {
         self.reach("triggerevent_sql");
         if self.ast.get(id, "columns").truthy() {
-            let this = self.ast.text(id, "this").to_owned();
+            let this = self.str_of(id, "this")?;
             let columns = self.expressions(id, Expressions::flat("columns"))?;
             return Ok(format!("{this} OF {columns}"));
         }
@@ -631,7 +637,7 @@ impl Generator {
         if !expressions.is_empty() {
             expressions = format!(" ({expressions})");
         }
-        let mut kind = self.ast.text(id, "kind").to_owned();
+        let mut kind = self.str_of(id, "kind")?;
         if let Some((_, name)) = self
             .dialect
             .inverse_creatable_kind_mapping
@@ -1083,11 +1089,8 @@ impl Generator {
         let schema = self.ast.is(id, Kind::Schema);
         let mut column = "";
         if self.flags.alter_table_include_column_keyword {
-            if self.ast.is(id, Kind::ColumnDef) {
-                column = " COLUMN";
-            } else if schema {
-                column = " COLUMNS";
-            }
+            // the only caller passes a `ColumnDef` or a `Schema`
+            column = if schema { " COLUMNS" } else { " COLUMN" };
         }
         let sql = match schema && !self.flags.alter_table_add_columns_wrapped {
             true => self.expressions(id, Expressions::flat("expressions"))?,

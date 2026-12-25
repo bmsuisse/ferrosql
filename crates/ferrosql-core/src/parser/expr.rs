@@ -6,7 +6,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, IsPredicatePrecedence};
 use crate::expressions::{Name, PyScalar};
 use crate::not_ported;
-use crate::parsers::{Key, Table};
+use crate::parsers::{Key, Table, ported};
 use crate::tokens::TokenType;
 
 hooks! { expr;
@@ -456,19 +456,11 @@ impl Parser {
             Some(Entry::BinaryRange(kind, reverse_args)) => {
                 self.binary_range(kind, reverse_args, this)
             }
-            Some(Entry::Ported(class)) => match (crate::parsers::port(class).range)(token_type) {
-                Some(parse) => parse(self, this),
-                None => Err(crate::parsers::not_ported(
-                    Table::Range,
-                    Key::Token(token_type),
-                    entry,
-                )),
-            },
-            _ => Err(crate::parsers::not_ported(
-                Table::Range,
-                Key::Token(token_type),
-                entry,
-            )),
+            _ => {
+                let key = Key::Token(token_type);
+                let parse = ported(entry, Table::Range, key, |port| (port.range)(token_type))?;
+                parse(self, this)
+            }
         }
     }
 

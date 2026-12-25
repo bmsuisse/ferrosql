@@ -9,8 +9,21 @@ import sys
 exp = _parent.expressions
 
 
+# Their `isinstance` guard in sqlglot returns anything that is not the node they rewrite
+_GUARDED = {
+    "unnest_generate_date_array_using_recursive_cte", "eliminate_distinct_on", "eliminate_qualify",
+    "unqualify_unnest", "add_within_group_for_percentiles", "remove_within_group_for_percentiles",
+    "add_recursive_cte_column_names", "pushdown_alias_column_names", "epoch_cast_to_ts",
+    "eliminate_semi_and_anti_joins", "eliminate_full_outer_join", "unqualify_pivot_fields",
+    "struct_kv_to_alias", "eliminate_join_marks", "any_to_exists", "inherit_struct_field_names",
+    "_unalias_pivot", "_unqualify_pivot_columns", "_eliminate_between_in_delete",
+}
+
+
 def _transform(name):
     def transform(expression):
+        if name in _GUARDED and not isinstance(expression, exp.Expr):
+            return expression
         return exp._transform(name, expression)
 
     transform.__name__ = transform.__qualname__ = name
@@ -22,11 +35,15 @@ def unnest_with_offset(expression, *, require_alias=False, input_columns=None):
 
 
 def unnest_to_explode(expression, unnest_using_arrays_zip=True):
+    if not isinstance(expression, exp.Expr):
+        return expression
     return exp._unnest_to_explode(expression, unnest_using_arrays_zip)
 
 
 def explode_projection_to_unnest(index_offset=0, unnest_map=False):
     def _explode_projection_to_unnest(expression):
+        if not isinstance(expression, exp.Expr):
+            return expression
         return exp._explode_projection_to_unnest(expression, index_offset, unnest_map)
 
     return _explode_projection_to_unnest
@@ -55,20 +72,12 @@ _module(
 )
 
 
-def _rewrite(name):
-    def transform(expression):
-        return exp._transform(name, expression)
-
-    transform.__name__ = transform.__qualname__ = name
-    return transform
-
-
 for _dialect, _name in (
     ("spark2", "_unalias_pivot"),
     ("snowflake", "_unqualify_pivot_columns"),
     ("starrocks", "_eliminate_between_in_delete"),
 ):
-    _module(f"generators.{_dialect}", _rewrite(_name))
+    _module(f"generators.{_dialect}", _transform(_name))
 
 sys.modules["ferrosql.generators.snowflake"]._unqualify_pivot_columns.__doc__ = """Snowflake doesn't allow columns referenced in UNPIVOT to be qualified,
 so we need to unqualify them. Same goes for ANY ORDER BY <column>.

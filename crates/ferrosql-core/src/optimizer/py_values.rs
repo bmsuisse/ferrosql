@@ -12,16 +12,21 @@ const PRECISION: u32 = 28;
 
 /// An `int`, or a finite `Decimal` as `coefficient * 10 ^ exponent`; the flag is the sign of a
 /// negative zero.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Number {
+#[derive(Debug, Clone)]
+pub(crate) enum Number {
     Int(i128),
+    /// An `int` beyond 128 bits.
+    Big(BigInt),
     Decimal(i128, i64, bool),
 }
 
 impl Number {
-    /// From `str(int)`. `None` beyond 128 bits.
+    /// From `str(int)`.
     pub fn int(text: &str) -> Option<Number> {
-        text.parse().ok().map(Number::Int)
+        match text.parse() {
+            Ok(value) => Some(Number::Int(value)),
+            Err(_) => BigInt::parse(text).map(Number::Big),
+        }
     }
 
     /// From `str(Decimal)`. `None` for a special value or one beyond 128 bits.
@@ -38,35 +43,58 @@ impl Number {
         Some(Number::Decimal(coefficient, exponent, negative_zero))
     }
 
-    fn is_negative(self) -> bool {
+    fn is_negative(&self) -> bool {
         match self {
-            Number::Int(value) => value < 0,
-            Number::Decimal(coefficient, _, negative_zero) => coefficient < 0 || negative_zero,
+            Number::Int(value) => *value < 0,
+            Number::Big(value) => value.negative,
+            Number::Decimal(coefficient, _, negative_zero) => *coefficient < 0 || *negative_zero,
         }
     }
 
-    fn parts(self) -> (i128, i64) {
+    /// Coefficient and exponent. `None` for an `int` beyond 128 bits: no `Decimal` work with one.
+    fn parts(&self) -> Option<(i128, i64)> {
         match self {
-            Number::Int(value) => (value, 0),
-            Number::Decimal(coefficient, exponent, _) => (coefficient, exponent),
+            Number::Int(value) => Some((*value, 0)),
+            Number::Big(_) => None,
+            Number::Decimal(coefficient, exponent, _) => Some((*coefficient, *exponent)),
         }
     }
 
-    pub fn is_int(self) -> bool {
-        matches!(self, Number::Int(_))
+    pub fn is_int(&self) -> bool {
+        matches!(self, Number::Int(_) | Number::Big(_))
     }
 
-    pub fn is_zero(self) -> bool {
-        self.parts().0 == 0
+    pub fn is_zero(&self) -> bool {
+        matches!(self.parts(), Some((0, _)))
     }
 
-    /// `a + b`, or `a - b` with `subtract`. `None` when 128 bits do not hold the work.
-    pub fn add(self, other: Number, subtract: bool) -> Option<Number> {
-        let ((a, a_exp), (b, b_exp)) = (self.parts(), other.parts());
-        let b = if subtract { b.checked_neg()? } else { b };
+    fn big(&self) -> Option<BigInt> {
+        match self {
+            Number::Int(value) => BigInt::parse(&value.to_string()),
+            Number::Big(value) => Some(value.clone()),
+            Number::Decimal(..) => None,
+        }
+    }
+
+    /// `a + b`, or `a - b` with `subtract`. `None` when 128 bits do not hold a `Decimal`.
+    pub fn add(&self, other: &Number, subtract: bool) -> Option<Number> {
         if self.is_int() && other.is_int() {
-            return a.checked_add(b).map(Number::Int);
+            if let (Number::Int(a), Number::Int(b)) = (self, other) {
+                let sum = if subtract {
+                    a.checked_sub(*b)
+                } else {
+                    a.checked_add(*b)
+                };
+                if let Some(sum) = sum {
+                    return Some(Number::Int(sum));
+                }
+            }
+            let mut b = other.big()?;
+            b.negative ^= subtract;
+            return Number::int(&self.big()?.add(&b).to_string());
         }
+        let ((a, a_exp), (b, b_exp)) = (self.parts()?, other.parts()?);
+        let b = if subtract { b.checked_neg()? } else { b };
         let exponent = a_exp.min(b_exp);
         let scale = |c: i128, e: i64| {
             let shift = u32::try_from(e.checked_sub(exponent)?).ok()?;
@@ -78,19 +106,24 @@ impl Number {
         Some(round(sum, exponent, negative))
     }
 
-    pub fn mul(self, other: Number) -> Option<Number> {
-        let ((a, a_exp), (b, b_exp)) = (self.parts(), other.parts());
-        let product = a.checked_mul(b)?;
+    pub fn mul(&self, other: &Number) -> Option<Number> {
         if self.is_int() && other.is_int() {
-            return Some(Number::Int(product));
+            if let (Number::Int(a), Number::Int(b)) = (self, other)
+                && let Some(product) = a.checked_mul(*b)
+            {
+                return Some(Number::Int(product));
+            }
+            return Number::int(&self.big()?.mul(&other.big()?).to_string());
         }
+        let ((a, a_exp), (b, b_exp)) = (self.parts()?, other.parts()?);
+        let product = a.checked_mul(b)?;
         let negative = self.is_negative() != other.is_negative();
         Some(round(product, a_exp.checked_add(b_exp)?, negative))
     }
 
     /// `Decimal.__truediv__`; the caller has ruled out a zero divisor and two ints.
-    pub fn div(self, other: Number) -> Option<Number> {
-        let ((a, a_exp), (b, b_exp)) = (self.parts(), other.parts());
+    pub fn div(&self, other: &Number) -> Option<Number> {
+        let ((a, a_exp), (b, b_exp)) = (self.parts()?, other.parts()?);
         let ideal = a_exp.checked_sub(b_exp)?;
         let negative = self.is_negative() != other.is_negative();
         if a == 0 {
@@ -123,6 +156,88 @@ impl Number {
         let quotient = i128::try_from(quotient).ok()?;
         let quotient = if negative { -quotient } else { quotient };
         Some(round(quotient, exponent, negative))
+    }
+}
+
+/// The little Python `int` needs beyond 128 bits: `+`, `-`, `*`, `str`.
+#[derive(Debug, Clone)]
+pub(crate) struct BigInt {
+    negative: bool,
+    /// Decimal digits, least significant first, without leading zeros.
+    digits: Vec<u8>,
+}
+
+impl BigInt {
+    fn parse(text: &str) -> Option<BigInt> {
+        let (negative, digits) = match text.strip_prefix('-') {
+            Some(digits) => (true, digits),
+            None => (false, text),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let digits = digits.bytes().rev().map(|b| u32::from(b - b'0'));
+        Some(BigInt::carried(negative, digits.collect()))
+    }
+
+    /// From columns that may exceed 9.
+    fn carried(negative: bool, columns: Vec<u32>) -> BigInt {
+        let mut digits = Vec::with_capacity(columns.len() + 1);
+        let mut carry = 0;
+        for column in columns {
+            let value = column + carry;
+            digits.push((value % 10) as u8);
+            carry = value / 10;
+        }
+        while carry > 0 {
+            digits.push((carry % 10) as u8);
+            carry /= 10;
+        }
+        while digits.last() == Some(&0) {
+            digits.pop();
+        }
+        let negative = negative && !digits.is_empty();
+        BigInt { negative, digits }
+    }
+
+    fn add(&self, other: &BigInt) -> BigInt {
+        let magnitude = |n: &BigInt| (n.digits.len(), n.digits.iter().rev().copied().collect());
+        let (a, b): ((usize, Vec<u8>), (usize, Vec<u8>)) = (magnitude(self), magnitude(other));
+        let (large, small) = if a >= b { (self, other) } else { (other, self) };
+        let subtract = large.negative != small.negative;
+        let mut borrow = 0;
+        let columns = large.digits.iter().enumerate().map(|(i, &digit)| {
+            let digit = u32::from(digit);
+            let other = u32::from(small.digits.get(i).copied().unwrap_or(0));
+            if !subtract {
+                return digit + other;
+            }
+            let value = digit + 10 - other - borrow;
+            borrow = u32::from(value < 10);
+            value % 10
+        });
+        BigInt::carried(large.negative, columns.collect())
+    }
+
+    fn mul(&self, other: &BigInt) -> BigInt {
+        let mut columns = vec![0; self.digits.len() + other.digits.len()];
+        for (i, &a) in self.digits.iter().enumerate() {
+            for (j, &b) in other.digits.iter().enumerate() {
+                columns[i + j] += u32::from(a) * u32::from(b);
+            }
+        }
+        BigInt::carried(self.negative != other.negative, columns)
+    }
+}
+
+impl fmt::Display for BigInt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.negative {
+            f.write_str("-")?;
+        }
+        let digits = self.digits.iter().rev();
+        let text: String = digits.map(|&d| char::from(b'0' + d)).collect();
+        f.write_str(if text.is_empty() { "0" } else { &text })
     }
 }
 
@@ -167,33 +282,41 @@ impl PartialOrd for Number {
 
 impl Ord for Number {
     fn cmp(&self, other: &Self) -> Ordering {
-        let ((a, a_exp), (b, b_exp)) = (self.parts(), other.parts());
-        if a.signum() != b.signum() || a == 0 {
-            return a.signum().cmp(&b.signum());
-        }
-        // Same sign: compare the position of the leading digit, then the digits
-        let lead = |c: i128, e: i64| e.saturating_add(i64::from(digits(c.unsigned_abs())));
-        let padded = |c: i128| {
-            let c = c.unsigned_abs();
-            c * 10u128.pow(38u32.saturating_sub(digits(c)))
+        // Sign, position of the leading digit, then the digits without trailing zeros
+        let key = |n: &Number| {
+            let (mut text, exponent) = match n {
+                Number::Int(value) => (value.unsigned_abs().to_string(), 0),
+                Number::Big(value) => (value.to_string().trim_start_matches('-').to_string(), 0),
+                Number::Decimal(c, exponent, _) => (c.unsigned_abs().to_string(), *exponent),
+            };
+            let sign = match text.as_str() {
+                "0" => 0,
+                _ if n.is_negative() => -1,
+                _ => 1,
+            };
+            let lead = exponent.saturating_add(text.len() as i64);
+            text.truncate(text.trim_end_matches('0').len());
+            (sign, lead, text)
         };
-        let magnitude = lead(a, a_exp)
-            .cmp(&lead(b, b_exp))
-            .then_with(|| padded(a).cmp(&padded(b)));
-        if a < 0 {
-            magnitude.reverse()
-        } else {
-            magnitude
-        }
+        let ((sign, lead, text), (other_sign, other_lead, other_text)) = (key(self), key(other));
+        sign.cmp(&other_sign).then_with(|| {
+            let magnitude = lead.cmp(&other_lead).then_with(|| text.cmp(&other_text));
+            match sign {
+                -1 => magnitude.reverse(),
+                0 => Ordering::Equal,
+                _ => magnitude,
+            }
+        })
     }
 }
 
 /// `str(value)`.
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (coefficient, exponent) = match *self {
+        let (coefficient, exponent) = match self {
             Number::Int(value) => return write!(f, "{value}"),
-            Number::Decimal(coefficient, exponent, _) => (coefficient, exponent),
+            Number::Big(value) => return write!(f, "{value}"),
+            Number::Decimal(coefficient, exponent, _) => (*coefficient, *exponent),
         };
         let text = coefficient.unsigned_abs().to_string();
         let length = text.len() as i64;

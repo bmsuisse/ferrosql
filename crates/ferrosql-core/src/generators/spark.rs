@@ -8,7 +8,6 @@ use crate::dialects::helpers;
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, Sql, SqlFn};
-use crate::not_ported;
 use crate::transforms;
 
 pub const PORT: GeneratorPort = GeneratorPort {
@@ -83,9 +82,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             |g, id| helpers::date_delta_to_binary_interval_op(g, id, false)
         }
         Kind::PartitionedByProperty => |g, id| {
-            let Some(schema) = g.ast.child(id, "this") else {
-                return Err(not_ported("PARTITIONED BY without a list"));
-            };
+            let schema = helpers::required(&g.ast, id, "this")?;
             let mut sqls = Vec::new();
             for item in g.ast.expressions(schema).to_vec() {
                 let item = normalize_partition(&mut g.ast, &item)?;
@@ -120,7 +117,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 
 fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::DateAdd | Kind::DateSub => dateadd_sql,
+        Kind::DateAdd => dateadd_sql,
         Kind::GroupConcat => groupconcat_sql,
         Kind::Bracket => bracket_sql,
         Kind::ComputedColumnConstraint => |g, id| {
@@ -225,9 +222,7 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId, SqlglotError> {
     let asc = !g.flag(key, "desc");
     let nulls_first = g.flag(key, "nulls_first");
-    let Some(sort_key) = g.ast.child(key, "this") else {
-        return Err(not_ported("LISTAGG with an empty sort key"));
-    };
+    let sort_key = super::operand(g.ast.child(key, "this"))?;
     let aliased_key = g
         .ast
         .alias_(sort_key, Some(Name::Str("sort_key")), None, None, true)?;

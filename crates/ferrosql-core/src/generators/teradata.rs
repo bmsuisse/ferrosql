@@ -1,6 +1,7 @@
 //! Port of `sqlglot/generators/teradata.py`.
 
 use super::GeneratorPort;
+use super::hive;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::dialects::helpers::{self, StrPosition};
@@ -192,7 +193,7 @@ fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(percent) = g.ast.child(id, "percent")
         && g.ast.is_number(percent)
     {
-        let Some(fraction) = hundredth(g.ast.name(percent)) else {
+        let Some(fraction) = hundredth(&hive::py_text(&g.ast, percent)?) else {
             return Err(crate::not_ported(
                 "generators/teradata.py::TeradataGenerator.tablesample_sql (to_py)",
             ));
@@ -210,26 +211,38 @@ fn tablesample(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!(" SAMPLE {text}"))
 }
 
-/// `Decimal(value).scaleb(-2)`, normalized below 1 (100 percent keeps its decimal point,
-/// otherwise it'd be read back as a row count).
+/// `format(Decimal(text).scaleb(-2).normalize(), "f")`.
 fn hundredth(text: &str) -> Option<String> {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let unsigned = text.trim_start_matches('-');
+    let sign = &text[..text.len() - unsigned.len()];
+    if unsigned == "Infinity" {
+        return Some(text.to_owned());
+    }
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let padded = format!("{whole:0>3}");
-    let (head, tail) = padded.split_at(padded.len() - 2);
+    // ponytail: exponents beyond 1000 digits are rejected, Python prints them all
+    let exponent: i16 = exponent.parse().ok().filter(|e| (-1000..=1000).contains(e))?;
+    let point = i64::try_from(whole.len()).ok()? + i64::from(exponent) - 2;
+    let zeros = usize::try_from(-point).unwrap_or(0);
+    let point = usize::try_from(point).unwrap_or(0);
+    let digits = format!("{}{whole}{fraction}", "0".repeat(zeros));
+    let digits = format!("{digits:0<point$}");
+    let (head, tail) = digits.split_at(point);
     let head = match head.trim_start_matches('0') {
         "" => "0",
         head => head,
     };
-    let decimals = format!("{tail}{fraction}");
-    Some(match head {
-        "0" => match decimals.trim_end_matches('0') {
-            "" => "0".to_owned(),
-            decimals => format!("0.{decimals}"),
-        },
-        head => format!("{head}.{decimals}"),
+    // Only a fraction below 1 is normalized
+    let tail = match head == "0" || !sign.is_empty() {
+        true => tail.trim_end_matches('0'),
+        false => tail,
+    };
+    Some(match tail {
+        "" => format!("{sign}{head}"),
+        tail => format!("{sign}{head}.{tail}"),
     })
 }
 
@@ -337,4 +350,16 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
         .ast
         .create(Kind::Interval, [("this", this), ("unit", day.into())]);
     Ok(format!("({multiplier} * {})", g.interval_sql(days)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // sqlglot crashes on a NaN; an exponent beyond the port's limit is refused
+    #[test]
+    fn a_percent_without_a_fraction_is_refused() {
+        assert_eq!(hundredth("NaN"), None);
+        assert_eq!(hundredth("1e1001"), None);
+    }
 }

@@ -2,14 +2,15 @@
 //! and the base `bytestring_sql` for text byte strings are not ported.
 
 use super::GeneratorPort;
+use super::hive;
 use crate::optimizer::annotate_types::inferred_type;
+use crate::optimizer::normalize_identifiers::normalize_identifier;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
-use crate::dialects::{Dialect, Entry, NormalizationStrategy};
+use crate::dialects::{Dialect, Entry};
 use crate::errors::SqlglotError;
-use crate::expressions::{Convert, Name, PyScalar};
+use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
-use crate::not_ported;
 use crate::parser::ParserOptions;
 use crate::transforms::{self, preprocess};
 
@@ -236,9 +237,7 @@ fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
 
 /// `self.sql(exp.cast(e.this, to))`.
 fn cast_of(g: &mut Generator, id: NodeId, to: DType) -> Sql {
-    let Some(this) = g.ast.child(id, "this") else {
-        return Err(SqlglotError::Value("'this'".to_owned()));
-    };
+    let this = super::operand(g.ast.child(id, "this"))?;
     let cast = g.ast.cast(this, &Value::DType(to), &[], true)?;
     g.sql(cast)
 }
@@ -278,10 +277,7 @@ fn date_add(g: &mut Generator, id: NodeId, operator: Kind) -> Sql {
     let interval = if g.ast.is(e, Kind::Interval) {
         e
     } else if g.ast.is_number(e) || g.ast.is_string(e) {
-        let text = match g.ast.to_py(e)? {
-            PyScalar::Int(text) | PyScalar::Decimal(text) | PyScalar::Str(text) => text,
-            _ => return Err(not_ported("generators/postgres.py::_date_add_sql (to_py)")),
-        };
+        let text = hive::py_text(&g.ast, e)?;
         interval_of(&mut g.ast, &text, unit)
     } else {
         let one = g.ast.number("1");
@@ -356,10 +352,8 @@ fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
         },
     };
     let boundary = g.flag(id, "date_part_boundary");
-    let (Some(this), Some(other)) = (g.ast.child(id, "this"), g.ast.child(id, "expression"))
-    else {
-        return Err(SqlglotError::Value("'expression'".to_owned()));
-    };
+    let this = super::operand(g.ast.child(id, "this"))?;
+    let other = super::operand(g.ast.child(id, "expression"))?;
 
     // Dialects like MySQL count crossed day boundaries, which maps to DATE subtraction
     if unit == "DAY" && boundary {
@@ -559,25 +553,24 @@ fn round(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/postgres.py::_left_right_sql
 fn left_right(g: &mut Generator, id: NodeId) -> Sql {
-    let Some(mut length) = g.ast.child(id, "expression") else {
-        return Err(SqlglotError::Value("'expression'".to_owned()));
-    };
+    let mut length = g.ast.get(id, "expression").clone();
     // A negative length drops characters from the other end, so it is clamped to 0
     if g.flag(id, "negative_length_returns_empty") {
+        let node = super::operand(length.as_node())?;
         let zero = g.ast.number("0");
         let negative = g
             .ast
-            .binop(length, Kind::LT, &Convert::Number("0"), false);
+            .binop(node, Kind::LT, &Convert::Number("0"), false);
         let pairs = [
             ("this", negative.into()),
             ("true", zero.into()),
-            ("false", length.into()),
+            ("false", length),
         ];
-        length = g.ast.create(Kind::If, pairs);
+        length = g.ast.create(Kind::If, pairs).into();
     }
     let name = g.ast[id].kind.info().sql_names.first().copied().unwrap_or("");
     let this = g.ast.get(id, "this").clone();
-    g.func(name, &[this, length.into()])
+    g.func(name, &[this, length])
 }
 
 // py: generators/postgres.py::PostgresGenerator.TRANSFORMS
@@ -608,32 +601,10 @@ fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
     g.func("REGEXP_REPLACE", &args)
 }
 
-/// `self.dialect.normalize_identifier(identifier).name`, for the strategies these dialects and
-/// their `normalization_strategy` setting can have.
-// py: dialects/dialect.py::Dialect.normalize_identifier
-fn normalized(g: &mut Generator, identifier: Option<NodeId>) -> Result<Option<String>, SqlglotError> {
-    let Some(identifier) = identifier else {
-        return Ok(None);
-    };
-    let name = g.ast.name(identifier);
-    let quoted = g.flag(identifier, "quoted");
-    let normalized = match g.dialect.normalization_strategy {
-        NormalizationStrategy::CaseSensitive => name.to_owned(),
-        NormalizationStrategy::Lowercase if quoted => name.to_owned(),
-        NormalizationStrategy::Uppercase if quoted => name.to_owned(),
-        NormalizationStrategy::Lowercase | NormalizationStrategy::CaseInsensitive => {
-            name.to_lowercase()
-        }
-        NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase => {
-            name.to_uppercase()
-        }
-        NormalizationStrategy::CaseInsensitiveExceptTables => {
-            return Err(not_ported("dialects/dialect.py::Dialect.normalize_identifier"));
-        }
-    };
-    // It rewrites the identifier in place
-    g.ast.set(identifier, "this", normalized.clone());
-    Ok(Some(normalized))
+/// `self.dialect.normalize_identifier(identifier).name`, which rewrites it in place.
+fn normalized(g: &mut Generator, identifier: Option<NodeId>) -> Option<String> {
+    let identifier = normalize_identifier(&mut g.ast, identifier?, &g.dialect);
+    Some(g.ast.name(identifier).to_owned())
 }
 
 /// Removes references to the target table from the columns written in `WHEN` clauses.
@@ -643,10 +614,10 @@ pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
         return Err(SqlglotError::Value("'whens'".to_owned()));
     };
     let name = g.ast.child(table, "this");
-    let mut targets = vec![normalized(g, name)?];
+    let mut targets = vec![normalized(g, name)];
     if let Some(alias) = g.ast.child(table, "alias") {
         let name = g.ast.child(alias, "this");
-        targets.push(normalized(g, name)?);
+        targets.push(normalized(g, name));
     }
     for when in helpers::nodes(&g.ast, whens, "expressions") {
         let Some(then) = g.ast.child(when, "then") else {
@@ -666,7 +637,7 @@ pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
         };
         for column in columns {
             let table = g.ast.child(column, "table");
-            if targets.contains(&normalized(g, table)?) {
+            if targets.contains(&normalized(g, table)) {
                 let this = g.ast.get(column, "this").clone();
                 let bare = g.ast.create(Kind::Column, [("this", this)]);
                 g.ast.replace(column, bare);
@@ -758,17 +729,15 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "date_part") {
         return g.extract_sql(id);
     }
-    let Some(mut part) = g.ast.child(id, "this") else {
-        return Err(SqlglotError::Value("'this'".to_owned()));
-    };
+    let mut part = g.ast.get(id, "this").clone();
     let mut name = g.flags.date_part_with_expression.unwrap_or("DATE_PART");
-    if g.ast.is(part, Kind::Var) {
+    if let Some(var) = part.as_node().filter(|&node| g.ast.is(node, Kind::Var)) {
         name = "DATE_PART";
-        let text = g.ast.name(part).to_lowercase();
-        part = g.ast.string(&text);
+        let text = g.ast.name(var).to_lowercase();
+        part = g.ast.string(&text).into();
     }
     let expression = g.ast.get(id, "expression").clone();
-    g.func(name, &[part.into(), expression])
+    g.func(name, &[part, expression])
 }
 
 // py: generators/postgres.py::PostgresGenerator._native_dayofweek_sql
@@ -1256,4 +1225,16 @@ fn arraycontains(g: &mut Generator, id: NodeId) -> Sql {
     let case = g.ast.when(case, is_null, null, false);
     let case = g.ast.else_(case, coalesce, false);
     g.sql(case)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_column_definitions_are_rewritten() {
+        let mut ast = crate::ast::Ast::new();
+        let node = ast.number("1");
+        assert_eq!(serial_to_generated(&mut ast, node), Ok(node));
+    }
 }

@@ -1455,9 +1455,6 @@ impl<'a> Simplifier<'a> {
                 let keep_left = if or_ { av < bv } else { av >= bv };
                 return Ok(Some(if keep_left { left } else { right }));
             }
-            if or_ {
-                continue;
-            }
             if ast.is(a, Kind::LT) && ast.is_any(b, &GT_GTE) {
                 if av <= bv {
                     return Ok(never);
@@ -1824,21 +1821,21 @@ impl<'a> Simplifier<'a> {
             let beyond = || Raise::Error(not_ported("arithmetic beyond 128 bits"));
             let same_parent = ast[a].parent == ast[b].parent;
             let result = if ast.is(expression, Kind::Add) {
-                num_a.add(num_b, false).ok_or_else(beyond)?
+                num_a.add(&num_b, false).ok_or_else(beyond)?
             } else if ast.is(expression, Kind::Mul) {
-                num_a.mul(num_b).ok_or_else(beyond)?
+                num_a.mul(&num_b).ok_or_else(beyond)?
             } else if ast.is(expression, Kind::Sub) {
                 // Sub and Div are not associative, so a and b must have the same parent
                 if !same_parent {
                     return Ok(None);
                 }
-                num_a.add(num_b, true).ok_or_else(beyond)?
+                num_a.add(&num_b, true).ok_or_else(beyond)?
             } else if ast.is(expression, Kind::Div) {
                 // engines have differing int div behavior so intdiv is not safe
                 if (num_a.is_int() && num_b.is_int()) || !same_parent || num_b.is_zero() {
                     return Ok(None);
                 }
-                num_a.div(num_b).ok_or_else(beyond)?
+                num_a.div(&num_b).ok_or_else(beyond)?
             } else {
                 return Ok(eval_boolean(ast, expression, &num_a, &num_b));
             };
@@ -2447,7 +2444,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 Value::None => {}
                 Value::Node(node) => stack.push(Item::Node(*node)),
                 // A raw Python object in `args`
-                Value::Host(_) => return Err(not_ported("gen of a host object")),
+                Value::Host(host) => sql.push_str(&host.text),
                 Value::List(values) => {
                     push_list(
                         &mut stack,
@@ -2583,6 +2580,7 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
                         Value::Bool(_) => "bool",
                         Value::Int(_) | Value::BigInt(_) => "int",
                         Value::List(_) => "list",
+                        Value::DType(_) => "DType",
                         Value::Node(id) => ast[*id].kind.info().name,
                         _ => "object",
                     };
@@ -2693,4 +2691,22 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Raise, SqlglotError};
+    use crate::expressions::ExprError;
+
+    // nothing in a tree from the parser makes a rule fail with these
+    #[test]
+    fn errors_of_the_helpers_stay_errors() {
+        let optimize = SqlglotError::Optimize(String::new());
+        assert!(matches!(Raise::from(optimize), Raise::Error(_)));
+        let invalid = ExprError::Invalid(String::new());
+        assert!(matches!(
+            Raise::from(invalid),
+            Raise::Value(_) | Raise::Error(_)
+        ));
+    }
 }

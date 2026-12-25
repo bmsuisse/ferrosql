@@ -78,3 +78,28 @@ impl<C: Copy + Debug> Unported<C> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overrides(class: u8) -> &'static [&'static str] {
+        match class {
+            0 => &["a_sql", "b_sql"],
+            _ => &["b_sql"],
+        }
+    }
+
+    // No dialect has an unported method today, so only this test reaches one
+    #[test]
+    fn the_first_missing_method_fails_the_call() {
+        let unported = Unported::new(&[0, 1], overrides, |class, _| class == 1);
+        unported.reach("b_sql");
+        assert!(unported.finish("Generator", Ok(1)).is_ok());
+        unported.reach("a_sql");
+        unported.reach("a_sql");
+        let found = unported.finish("Generator", Ok(1));
+        let message = found.map_err(|error| error.to_string());
+        assert!(message.is_err_and(|message| message.contains("0Generator.a_sql")));
+    }
+}

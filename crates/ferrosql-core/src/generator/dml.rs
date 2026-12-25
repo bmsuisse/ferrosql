@@ -71,9 +71,9 @@ impl Generator {
         .to_owned();
 
         let stored = self.clause_of(id, "stored", " ")?;
-        let alternative = match self.ast.text(id, "alternative") {
-            "" => String::new(),
-            alternative => format!(" OR {alternative}"),
+        let alternative = match self.str_of(id, "alternative")? {
+            text if text.is_empty() => text,
+            text => format!(" OR {text}"),
         };
         let ignore = if self.flag(id, "ignore") {
             " IGNORE"

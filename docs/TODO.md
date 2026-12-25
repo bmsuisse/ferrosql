@@ -12,16 +12,24 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
 
 ## P1: parity
 - [ ] Remove the `not_ported(..)` sites in `ferrosql-core/src`, and the class overrides `unported.rs` still rejects
-- [ ] Integers, hex literals and decimals beyond 128 bits raise `NotPorted`
+- [ ] Decimals beyond 128 bits raise `NotPorted` (`FROM t |> LIMIT 100000000000000000000000000000000000000.5`), so do string pipe limits; integers work
 - [ ] Recursion limits are fixed (parse 1000, generate 2000), not Python's
 - [ ] sqlglot's own crashes in the corpora (444): copy the behaviour or list each as an exception
 - [ ] `ParseError.errors` is `None` where sqlglot gives `[]` *(unverified)*
 - [ ] Import segfaults on CPython 3.14.8 (uv build), and 3.14 is advertised in `pyproject.toml` *(unverified)*
+- [ ] Overrides in Python subclasses: tokenizer classes have no `KEYWORDS`, generator classes no `TYPE_MAPPING`, a subclass
+  with its own `Tokenizer` fails, and most class flags are ignored. Flags are `&'static` in Rust, so this is a redesign
+- [ ] Differences found by the coverage work: `where()` on a `Where` without a condition raises; `Table.to_column()` is
+  not wired in Python; `SEARCH(a, 'x', foo => 1)` and other undeclared argument names raise; `prune_projections` twice on
+  one analysis; `qualify_tables(db="a;b")`
+- [ ] `ferrosql.exp` is missing (sqlglot has `sqlglot.exp`); only `ferrosql.expressions` works
 - [ ] Python subclass gaps: built-in `FUNCTIONS`/`TRANSFORMS`, data attributes, custom `Schema`, `TypeAnnotator` state *(unverified)*
 
 ## P2: CI and coverage
 - [ ] Measure coverage in CI: `tools/run_sqlglot_tests.py --coverage` reports it, nothing enforces it
-- [ ] Reach 100% coverage (PLAN goal), with tests for lines sqlglot's tests miss
+- [ ] Reach 100% coverage (PLAN goal): `tests/python/test_coverage_*.py` compare with sqlglot at run time; 98.9% of the lines
+  of core and bindings run (`--coverage --own-tests` plus cargo tests and recorded cases).
+  Mostly guards on trees no parser builds, untaken `else` paths and binding macros. Do not rewrite plain branches to hide them
 - [ ] `tools/differential_api.py`: CI only checks its optimizer, override, ast, numeric and deep areas for crashes (known differences)
 
 ## P3: switch Rust to the port and restructure (PLAN "Target layout", in this order)

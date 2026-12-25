@@ -5,7 +5,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::errors::ParseError;
 use crate::expressions::Name;
-use crate::not_ported;
+use crate::parsers::listed;
 use crate::tokens::TokenType;
 
 hooks! { types;
@@ -409,10 +409,12 @@ impl Parser {
                 Entry::Ported(crate::dialects::ParserClass::DuckDB) => {
                     crate::parsers::duckdb::convert_type(&mut self.ast, dtype, this)
                 }
-                Entry::Ported(crate::dialects::ParserClass::Snowflake) => {
+                // DuckDB and Snowflake are the two classes with converters
+                _ => {
+                    let known = entry == Entry::Ported(crate::dialects::ParserClass::Snowflake);
+                    listed("TYPE_CONVERTERS", dtype.value(), known)?;
                     crate::parsers::snowflake::convert_type(&mut self.ast, dtype, this)
                 }
-                _ => return Err(not_ported("parser.py::Parser.TYPE_CONVERTERS")),
             };
         }
 
@@ -532,17 +534,25 @@ impl Parser {
             ..Default::default()
         };
         let (ast, statements) = self.dialect.parse_into(Kind::DataType, dtype, options)?;
-        match statements[..] {
-            [Some(only)] => Ok(self.ast.copy_from(&ast, only)),
-            [] | [None, ..] if udt => Ok(self.new_data_type([
-                ("this", DType::USERDEFINED.into()),
-                ("kind", dtype.to_owned().into()),
-            ])),
-            [] | [None, ..] => {
-                let message = format!("No expression was parsed from '{dtype}'");
-                Err(ParseError::with_errors(&message, Vec::new()).into())
+        // py: `parse_one` rejects any empty statement and wraps several in a `Block`
+        let found: Vec<NodeId> = statements.iter().copied().flatten().collect();
+        if found.is_empty() || found.len() < statements.len() {
+            if udt {
+                return Ok(self.new_data_type([
+                    ("this", DType::USERDEFINED.into()),
+                    ("kind", dtype.to_owned().into()),
+                ]));
             }
-            _ => Err(not_ported("__init__.py::parse_one (several statements)")),
+            let message = format!("No expression was parsed from '{dtype}'");
+            return Err(ParseError::with_errors(&message, Vec::new()).into());
+        }
+        let copies: Vec<Value> = found
+            .iter()
+            .map(|&id| Value::Node(self.ast.copy_from(&ast, id)))
+            .collect();
+        match copies.as_slice() {
+            [Value::Node(only)] => Ok(*only),
+            _ => self.expression(Kind::Block, [("expressions", Value::List(copies))]),
         }
     }
 }

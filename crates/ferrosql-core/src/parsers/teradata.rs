@@ -1,5 +1,7 @@
 //! Port of `sqlglot/parsers/teradata.py`. `SET QUERY_BAND` needs the base `SET` statement.
 
+use std::cmp::Ordering;
+
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{TokenSet, helpers};
@@ -163,10 +165,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 // py: parsers/teradata.py::TeradataParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
-        "CARDINALITY" => |p, args| Ok(from_values(p, Kind::ArraySize, args)),
-        "CHARACTERS" => |p, args| Ok(from_values(p, Kind::Length, args)),
-        "CURDATE" => |p, args| Ok(from_values(p, Kind::CurrentDate, args)),
-        "CURTIME" => |p, args| Ok(from_values(p, Kind::CurrentTime, args)),
         "RANDOM" => |p, args| {
             let lower = args.first().copied();
             let upper = args.get(1).copied();
@@ -180,11 +178,6 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         _ => return None,
     })
-}
-
-fn from_values(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
-    let args = args.into_iter().map(Value::Node).collect();
-    p.ast.from_arg_list(kind, args)
 }
 
 // py: parsers/teradata.py::TeradataParser._is_hex_character_string
@@ -416,15 +409,36 @@ fn parse_update(p: &mut Parser) -> Res {
     p.expression(Kind::Update, pairs).map(Some)
 }
 
-/// `format(value.scaleb(2).normalize(), "f")` of a plain decimal literal.
+/// `format(value.scaleb(2).normalize(), "f")` of a decimal literal.
 fn times_hundred(text: &str) -> Option<String> {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let padded = format!("{fraction:0<2}");
-    let (shifted, rest) = padded.split_at(2);
-    let whole = format!("{whole}{shifted}");
+    // ponytail: exponents beyond 1000 are rejected rather than written out in full
+    let exponent: i64 = exponent.parse().ok().filter(|e: &i64| e.unsigned_abs() <= 1000)?;
+    // `normalize` rounds half to even at the context's 28 digits
+    let mut digits = format!("{whole}{fraction}")
+        .trim_start_matches('0')
+        .to_owned();
+    if digits.len() > 28 {
+        let (kept, rest) = digits.split_at(28);
+        let up = match rest.trim_end_matches('0').cmp("5") {
+            Ordering::Greater => 1,
+            Ordering::Equal => kept.parse::<u128>().ok()? % 2,
+            Ordering::Less => 0,
+        };
+        digits = format!("{}{}", kept.parse::<u128>().ok()? + up, "0".repeat(rest.len()));
+    }
+    // where the point goes after the shift, padded with zeros on either side
+    let point = i64::try_from(digits.len()).ok()? - i64::try_from(fraction.len()).ok()?;
+    let point = point + exponent + 2;
+    let leading = usize::try_from(-point).unwrap_or(0);
+    let point = usize::try_from(point).unwrap_or(0);
+    digits.insert_str(0, &"0".repeat(leading));
+    digits.push_str(&"0".repeat(point.saturating_sub(digits.len())));
+    let (whole, rest) = digits.split_at(point);
     let whole = match whole.trim_start_matches('0') {
         "" => "0",
         whole => whole,
@@ -517,13 +531,7 @@ fn parse_table_function(p: &mut Parser) -> Res {
     };
     if !parts.is_empty() {
         parts.push(call);
-        let mut parts = parts.into_iter();
-        if let Some(first) = parts.next() {
-            call = parts.fold(first, |this, expression| {
-                let pairs = [("this", this.into()), ("expression", expression.into())];
-                p.ast.create(Kind::Dot, pairs)
-            });
-        }
+        call = p.ast.dot_build(&parts)?;
     }
     p.expression(Kind::TableFromRows, [("this", call.into())])
         .map(Some)

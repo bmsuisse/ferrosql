@@ -84,20 +84,20 @@ fn strptime_date(g: &mut Generator, source: NodeId, format: &str) -> Res {
 
 // py: generators/duckdb.py::DuckDBGenerator.trycast_sql
 fn try_cast(g: &mut Generator, id: NodeId) -> Sql {
-    let to = required(&g.ast, id, "to")?;
-    let source = required(&g.ast, id, "this")?;
+    let to = required(&mut g.ast, id, "to")?;
+    let source = required(&mut g.ast, id, "this")?;
     let to_type = g.ast.this(to).as_dtype();
     let first = g.ast.expressions(to).first().and_then(Value::as_node);
     if g.flag(id, "null_on_text_overflow")
         && to_type.is_some_and(|t| helpers::TEXT_TYPES.contains(&t))
         && let Some(size) = first
     {
-        let size = required(&g.ast, size, "this")?;
+        let size = required(&mut g.ast, size, "this")?;
         let length = template(&mut g.ast, "LENGTH(:x)", &[("x", source)])?;
         let fits = node2(&mut g.ast, Kind::LTE, length, size);
         let text = cast(&mut g.ast, source, DType::TEXT)?;
         let otherwise = null(&mut g.ast);
-        let node = case(&mut g.ast, None, &[(fits, text)], Some(otherwise));
+        let node = case(&mut g.ast, None, &[(fits, text)], Some(otherwise))?;
         return g.sql(node);
     }
     if to_type == Some(DType::DATE) && g.flag(id, "probe_date_format") {
@@ -111,7 +111,7 @@ fn try_cast(g: &mut Generator, id: NodeId) -> Sql {
         let args = [("this", source.into()), ("to", to.into())];
         let fallback = g.ast.create(Kind::TryCast, args);
         let branches = [(has_slash, slash_date), (has_letters, month_date)];
-        let node = case(&mut g.ast, None, &branches, Some(fallback));
+        let node = case(&mut g.ast, None, &branches, Some(fallback))?;
         return g.sql(node);
     }
     if let Some(interval) = g.ast.child(to, "this")
@@ -172,7 +172,7 @@ fn quotient(i: u128, n: u128) -> String {
 
 // py: generators/duckdb.py::DuckDBGenerator.approxquantiles_sql
 fn approx_quantiles(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let count = if g.ast.is(this, Kind::Distinct) {
         let items = helpers::nodes(&g.ast, this, "expressions");
         let Some(&count) = items.get(1) else {
@@ -209,7 +209,7 @@ fn timestamp(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "with_tz")
         && let Some(zone) = g.ast.child(id, "zone")
     {
-        let this = required(&g.ast, id, "this")?;
+        let this = required(&mut g.ast, id, "this")?;
         let this = cast(&mut g.ast, this, DType::TIMESTAMP)?;
         let zone = super::temporal::normalize_timezone_offset(&mut g.ast, zone);
         let args = [("this", this.into()), ("zone", zone.into())];
@@ -221,7 +221,7 @@ fn timestamp(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.strposition_sql
 fn str_position(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let mut position = g.ast.child(id, "position");
     let clamp = g.flag(id, "clamp_position");
     if clamp && let Some(value) = position {
@@ -244,7 +244,7 @@ fn str_position(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.checkjson_sql
 fn check_json(g: &mut Generator, id: NodeId) -> Sql {
-    let value = required(&g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "this")?;
     let missing = is_null(&mut g.ast, value);
     let empty = g.ast.string("");
     let blank = g.ast.binop(value, Kind::EQ, &Convert::Node(empty), false);
@@ -252,7 +252,7 @@ fn check_json(g: &mut Generator, id: NodeId) -> Sql {
     let condition = g.ast.or_(&[missing, blank, valid], true, true)?;
     let then = null(&mut g.ast);
     let message = g.ast.string("Invalid JSON");
-    let node = case(&mut g.ast, None, &[(condition, then)], Some(message));
+    let node = case(&mut g.ast, None, &[(condition, then)], Some(message))?;
     g.sql(node)
 }
 
@@ -261,18 +261,18 @@ fn parse_json(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "safe") {
         return call(g, id, "JSON", &["this"]);
     }
-    let value = required(&g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "this")?;
     let valid = template(&mut g.ast, "json_valid(:x)", &[("x", value)])?;
     let copy = g.ast.copy(value);
     let json = cast(&mut g.ast, copy, DType::JSON)?;
     let otherwise = null(&mut g.ast);
-    let node = case(&mut g.ast, None, &[(valid, json)], Some(otherwise));
+    let node = case(&mut g.ast, None, &[(valid, json)], Some(otherwise))?;
     g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.bitlength_sql
 fn bit_length(g: &mut Generator, id: NodeId) -> Sql {
-    let value = required(&g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "this")?;
     if !is_binary(&g.ast, value) {
         return g.func("BIT_LENGTH", &[value.into()]);
     }
@@ -288,7 +288,7 @@ fn datetime_array(g: &mut Generator, id: NodeId) -> Sql {
     let to = if dates { DType::DATE } else { DType::TIMESTAMP };
     let mut bounds = Vec::new();
     for key in ["start", "end"] {
-        let value = required(&g.ast, id, key)?;
+        let value = required(&mut g.ast, id, key)?;
         bounds.push(super::transform::implicit_cast_to(&mut g.ast, value, to)?);
     }
     let args = [
@@ -328,7 +328,7 @@ fn lambda_of_x(g: &mut Generator, body: NodeId, x: NodeId) -> NodeId {
 
 // py: generators/duckdb.py::DuckDBGenerator.mapdelete_sql
 fn map_delete(g: &mut Generator, id: NodeId) -> Sql {
-    let map = required(&g.ast, id, "this")?;
+    let map = required(&mut g.ast, id, "this")?;
     let keys = helpers::nodes(&g.ast, id, "expressions");
     let (dot, x) = entry_key(g);
     let args = [("this", dot.into()), ("expressions", keys.into())];
@@ -342,7 +342,7 @@ fn map_delete(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.mappick_sql
 fn map_pick(g: &mut Generator, id: NodeId) -> Sql {
-    let map = required(&g.ast, id, "this")?;
+    let map = required(&mut g.ast, id, "this")?;
     let keys = helpers::nodes(&g.ast, id, "expressions");
     let (dot, x) = entry_key(g);
     let body = match keys[..] {
@@ -357,7 +357,12 @@ fn map_pick(g: &mut Generator, id: NodeId) -> Sql {
     };
     let lambda = lambda_of_x(g, body, x);
     let args = [("m", map), ("f", lambda)];
-    sql_of(g, "MAP_FROM_ENTRIES(LIST_FILTER(MAP_ENTRIES(:m), :f))", &args)
+    let node = template(
+        &mut g.ast,
+        "MAP_FROM_ENTRIES(LIST_FILTER(MAP_ENTRIES(:m), :f))",
+        &args,
+    )?;
+    g.sql(node)
 }
 
 // py: generators/duckdb.py::_seq_sql
@@ -428,7 +433,7 @@ pub(super) fn json_extract_scalar(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.hex_sql
 fn hex(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let Some(case_arg) = g.ast.child(id, "case") else {
         return g.func("HEX", &[this.into()]);
     };
@@ -441,24 +446,24 @@ fn hex(g: &mut Generator, id: NodeId) -> Sql {
     let copy = g.ast.copy(hex);
     let lower = node1(&mut g.ast, Kind::Lower, copy);
     let branches = [(missing, nothing), (upper, lower)];
-    let node = case(&mut g.ast, None, &branches, Some(hex));
+    let node = case(&mut g.ast, None, &branches, Some(hex))?;
     g.sql(node)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.stripnullvalue_sql
 fn strip_null_value(g: &mut Generator, id: NodeId) -> Sql {
-    let this = required(&g.ast, id, "this")?;
+    let this = required(&mut g.ast, id, "this")?;
     let kind = template(&mut g.ast, "json_type(:x)", &[("x", this)])?;
     let text = g.ast.string("NULL");
     let is_null_value = g.ast.binop(kind, Kind::EQ, &Convert::Node(text), false);
     let nothing = null(&mut g.ast);
-    let node = case(&mut g.ast, None, &[(is_null_value, nothing)], Some(this));
+    let node = case(&mut g.ast, None, &[(is_null_value, nothing)], Some(this))?;
     g.sql(node)
 }
 
 // py: generators/duckdb.py::_to_boolean_sql
 fn to_boolean(g: &mut Generator, id: NodeId) -> Sql {
-    let value = required(&g.ast, id, "this")?;
+    let value = required(&mut g.ast, id, "this")?;
     let mut branches = Vec::new();
     for (word, result) in [("ON", true), ("OFF", false)] {
         let text = cast(&mut g.ast, value, DType::VARCHAR)?;
@@ -482,7 +487,7 @@ fn to_boolean(g: &mut Generator, id: NodeId) -> Sql {
         branches.push((check, error));
         cast(&mut g.ast, value, DType::BOOLEAN)?
     };
-    let node = case(&mut g.ast, None, &branches, Some(default));
+    let node = case(&mut g.ast, None, &branches, Some(default))?;
     g.sql(node)
 }
 
@@ -501,8 +506,8 @@ fn hashed_random(g: &mut Generator, seed: NodeId) -> NodeId {
 
 // py: generators/duckdb.py::DuckDBGenerator.uniform_sql
 fn uniform(g: &mut Generator, id: NodeId) -> Sql {
-    let low = required(&g.ast, id, "this")?;
-    let high = required(&g.ast, id, "expression")?;
+    let low = required(&mut g.ast, id, "this")?;
+    let high = required(&mut g.ast, id, "expression")?;
     let seed = g.ast.child(id, "gen").or_else(|| g.ast.child(id, "seed"));
     let whole = int_of(&g.ast, low).is_some() && int_of(&g.ast, high).is_some();
     let random = match seed.filter(|&s| !g.ast.is(s, Kind::Rand)) {
@@ -529,15 +534,15 @@ fn uniform(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.normal_sql
 fn normal(g: &mut Generator, id: NodeId) -> Sql {
-    let mean = required(&g.ast, id, "this")?;
-    let deviation = required(&g.ast, id, "stddev")?;
-    let gen_node = required(&g.ast, id, "gen")?;
+    let mean = required(&mut g.ast, id, "this")?;
+    let deviation = required(&mut g.ast, id, "stddev")?;
+    let gen_node = required(&mut g.ast, id, "gen")?;
     let random = g.ast.is(gen_node, Kind::Rand);
     let [u1, u2] = if random && g.ast.child(gen_node, "this").is_none() {
         [(); 2].map(|()| g.ast.create(Kind::Rand, []))
     } else {
         let seed = match random {
-            true => required(&g.ast, gen_node, "this")?,
+            true => required(&mut g.ast, gen_node, "this")?,
             false => gen_node,
         };
         const SEEDED: &str = "(ABS(HASH(:seed)) % 1000000) / 1000000.0";
@@ -557,7 +562,7 @@ fn normal(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.randstr_sql
 fn rand_str(g: &mut Generator, id: NodeId) -> Sql {
-    let length = required(&g.ast, id, "this")?;
+    let length = required(&mut g.ast, id, "this")?;
     let seed = match g.ast.child(id, "generator") {
         Some(node) if g.ast.is(node, Kind::Rand) => g.ast.child(node, "this").unwrap_or(node),
         Some(node) => node,
@@ -577,9 +582,9 @@ fn rand_str(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.zipf_sql
 fn zipf(g: &mut Generator, id: NodeId) -> Sql {
-    let s = required(&g.ast, id, "this")?;
-    let n = required(&g.ast, id, "elementcount")?;
-    let gen_node = required(&g.ast, id, "gen")?;
+    let s = required(&mut g.ast, id, "this")?;
+    let n = required(&mut g.ast, id, "elementcount")?;
+    let gen_node = required(&mut g.ast, id, "gen")?;
     let random = match g.ast.is(gen_node, Kind::Rand) {
         true => g.ast.create(Kind::Rand, []),
         false => {
@@ -600,8 +605,8 @@ fn zipf(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.mapcat_sql
 fn map_cat(g: &mut Generator, id: NodeId) -> Sql {
-    let first = required(&g.ast, id, "this")?;
-    let second = required(&g.ast, id, "expression")?;
+    let first = required(&mut g.ast, id, "this")?;
+    let second = required(&mut g.ast, id, "expression")?;
     sql_of(
         g,
         "CASE WHEN :map1 IS NULL OR :map2 IS NULL THEN NULL ELSE MAP_FROM_ENTRIES(LIST_FILTER(\
@@ -614,7 +619,7 @@ fn map_cat(g: &mut Generator, id: NodeId) -> Sql {
 
 /// The BLOB branch of `strposition_sql`: DuckDB's `STRPOS` takes no BLOB.
 fn binary_position(g: &mut Generator, id: NodeId, this: NodeId, position: Option<NodeId>) -> Sql {
-    let substr = required(&g.ast, id, "substr")?;
+    let substr = required(&mut g.ast, id, "substr")?;
     let mut haystack = node1(&mut g.ast, Kind::Hex, this);
     let mut offset = num(&mut g.ast, 0);
     if let Some(position) = position {
@@ -666,7 +671,7 @@ fn binary_position(g: &mut Generator, id: NodeId, this: NodeId, position: Option
         let shifted = op(&mut g.ast, found, Kind::Add, offset);
         let fallback = template(&mut g.ast, "COALESCE(:x, 0)", &[("x", shifted)])?;
         let branches = [(unknown, null_result), (past, zero)];
-        result = case(&mut g.ast, None, &branches, Some(fallback));
+        result = case(&mut g.ast, None, &branches, Some(fallback))?;
     }
     g.sql(result)
 }

@@ -7,6 +7,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::{Name, PyScalar};
+use crate::parser::query::count_sum;
 use crate::parser::query::TableArgs;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::time::format_time;
@@ -93,7 +94,10 @@ pub(crate) fn builder_arg_count(p: &Parser, name: &str, args: &[NodeId]) -> usiz
     {
         return args.len().min(2);
     }
-    args.len() - usize::from(pops)
+    // `_build_levenshtein_less_equal` pops its last argument
+    let popped = name == "LEVENSHTEIN_LESS_EQUAL"
+        && p.class.lineage().contains(&crate::dialects::ParserClass::Postgres);
+    args.len().saturating_sub(usize::from(pops || popped))
 }
 
 // ---- tables ----
@@ -650,15 +654,14 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
         .and_then(|table| p.ast.child(table, "this"))
         .is_some_and(|this| p.ast.get(this, "temporary").truthy());
     if temporary {
-        if p.ast.child(node, "properties").is_none() {
+        let properties = p.ast.child(node, "properties").unwrap_or_else(|| {
             let empty = [("expressions", Value::List(Vec::new()))];
             let properties = p.ast.create(Kind::Properties, empty);
             p.ast.set(node, "properties", properties);
-        }
-        if let Some(properties) = p.ast.child(node, "properties") {
-            let temporary = p.ast.create(Kind::TemporaryProperty, []);
-            p.ast.append(properties, "expressions", temporary);
-        }
+            properties
+        });
+        let temporary = p.ast.create(Kind::TemporaryProperty, []);
+        p.ast.append(properties, "expressions", temporary);
     }
     Ok(create)
 }
@@ -770,7 +773,7 @@ fn function(name: &str) -> Option<FunctionFn> {
                 &args,
                 Kind::DateAdd,
                 &DATE_DELTA_INTERVAL,
-                None,
+                Some("DAY"),
                 false,
             ))
         },
@@ -1039,16 +1042,13 @@ fn build_date_delta(p: &mut Parser, args: &[NodeId], big_int: bool) -> Res<NodeI
     if let Some(number) = start
         && p.ast.is_number(number)
     {
-        // Numeric types are valid DATETIME values
-        match p.ast.is_int(number) {
-            true => {
-                let PyScalar::Int(days) = p.ast.to_py(number)? else {
-                    return Err(crate::not_ported("parsers/tsql.py::_build_date_delta"));
-                };
+        // Numeric types are valid DATETIME values; `to_py` is an `int` exactly when `is_int`
+        match p.ast.to_py(number)? {
+            PyScalar::Int(days) => {
                 let adds = days_from_1900(&days)?;
                 start = Some(p.ast.string(&adds));
             }
-            false => {
+            _ => {
                 let pair = [
                     ("this", this),
                     ("expression", number.into()),
@@ -1085,6 +1085,17 @@ fn build_with_arg_as_text(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<No
     Ok(node)
 }
 
+/// `str(total - part_index.to_py())`, where the literal is an `int` or a `Decimal`.
+fn part_number(p: &mut Parser, total: usize, part_index: NodeId) -> Res<NodeId> {
+    // `str(part_index.to_py())`: a `Decimal` writes its exponent its own way
+    let (PyScalar::Int(part) | PyScalar::Decimal(part)) = p.ast.to_py(part_index)? else {
+        let message = "unsupported operand type(s) for -: 'int' and 'str'";
+        return Err(SqlglotError::Value(message.to_owned()));
+    };
+    let text = count_sum(&total.to_string(), &part, true)?;
+    Ok(p.ast.number(&text))
+}
+
 // py: parsers/tsql.py::_build_parsename
 fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if let &[this, part_index] = args.as_slice()
@@ -1093,14 +1104,8 @@ fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     {
         let split_count = p.ast.name(this).split('.').count();
         if split_count <= 4 {
-            let PyScalar::Int(index) = p.ast.to_py(part_index)? else {
-                return Err(crate::not_ported("parsers/tsql.py::_build_parsename"));
-            };
-            let index: i64 = index
-                .parse()
-                .map_err(|_| crate::not_ported("parsers/tsql.py::_build_parsename"))?;
+            let part = part_number(p, split_count + 1, part_index)?;
             let delimiter = p.ast.string(".");
-            let part = p.ast.number(&(split_count as i64 + 1 - index).to_string());
             let pair = [
                 ("this", this.into()),
                 ("delimiter", delimiter.into()),

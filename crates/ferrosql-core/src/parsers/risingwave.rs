@@ -27,14 +27,14 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::Property, Key::Str("KEY")) => |p| parse_encode_property(p, true.into()),
         (Table::Constraint, Key::Str("WATERMARK")) => |p| {
             let this = match p.match_(TokenType::FOR) {
-                true => p.parse_column()?,
-                false => None,
+                true => Value::from(p.parse_column()?),
+                false => Value::Bool(false),
             };
             let expression = match p.match_(TokenType::ALIAS) {
-                true => p.parse_disjunction()?,
-                false => None,
+                true => Value::from(p.parse_disjunction()?),
+                false => Value::Bool(false),
             };
-            let pairs = [("this", this.into()), ("expression", expression.into())];
+            let pairs = [("this", this), ("expression", expression)];
             p.expression(Kind::WatermarkColumnConstraint, pairs)
                 .map(Some)
         },

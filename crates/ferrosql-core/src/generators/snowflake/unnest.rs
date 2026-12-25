@@ -14,16 +14,12 @@ fn identifiers(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 }
 
 fn map_unit(ast: &mut Ast, unit: NodeId) -> Res {
-    let snowflake = Dialect::get_or_raise("snowflake")
-        .map_err(|error| SqlglotError::Value(error.to_string()))?;
+    let snowflake = Dialect::get_or_raise("snowflake")?;
     Ok(helpers::map_date_part(ast, unit, &snowflake))
 }
 
 // py: generators/snowflake.py::_unnest_generate_date_array
-fn unnest_generate_date_array(ast: &mut Ast, unnest: NodeId) -> Res<()> {
-    let Some(&array) = helpers::nodes(ast, unnest, "expressions").first() else {
-        return Ok(());
-    };
+fn unnest_generate_date_array(ast: &mut Ast, unnest: NodeId, array: NodeId) -> Res<()> {
     let (Some(start), Some(end), Some(step)) = (
         ast.child(array, "start"),
         ast.child(array, "end"),
@@ -155,9 +151,9 @@ pub(super) fn generate_date_array(ast: &mut Ast, expression: NodeId) -> Res {
         } else if ast[parent]
             .parent
             .is_some_and(|outer| ast.is_any(outer, &[Kind::From, Kind::Join]))
-            && helpers::nodes(ast, parent, "expressions").len() == 1
+            && let [first] = helpers::nodes(ast, parent, "expressions")[..]
         {
-            unnest_generate_date_array(ast, parent)?;
+            unnest_generate_date_array(ast, parent, first)?;
         }
     }
     Ok(expression)
@@ -401,4 +397,37 @@ pub(super) fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         false => format!("{} FROM ", g.sql(value)?),
     };
     Ok(format!("{value}{explode}{alias}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generator::GeneratorOptions;
+
+    #[test]
+    fn select_steps_leave_other_nodes_alone() {
+        let mut ast = Ast::new();
+        let node = ast.number("1");
+        for step in [
+            generate_date_array,
+            qualify_unnested_columns,
+            dot_variant_lookup,
+        ] {
+            assert_eq!(step(&mut ast, node), Ok(node));
+        }
+    }
+
+    // sqlglot raises an `IndexError` here
+    #[test]
+    fn unnest_without_an_input_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
+        let mut ast = Ast::new();
+        let unnest = ast.create(Kind::Unnest, []);
+        let dialect = Dialect::get_or_raise("snowflake")?;
+        let mut generator = Generator::new(dialect, GeneratorOptions::default(), ast)?;
+        assert!(matches!(
+            generator.sql(unnest),
+            Err(SqlglotError::Value(_))
+        ));
+        Ok(())
+    }
 }

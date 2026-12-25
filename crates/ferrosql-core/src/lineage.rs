@@ -8,6 +8,7 @@ use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::generator::GeneratorOptions;
+use crate::helper::split_num_words;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify::{self, qualify};
 use crate::optimizer::schema::MappingSchema;
@@ -157,8 +158,7 @@ pub fn lineage_in(
     if !options.sources.is_empty() {
         let mut sources = Vec::new();
         for &(name, query) in options.sources {
-            let (other, root) = schema.parse_table(name)?;
-            let table = ast.copy_from(&other, root);
+            let table = source_table(ast, schema, name)?;
             let name = normalize_table_name(ast, table, dialect)?;
             let query = match query {
                 Query::Sql(sql) => {
@@ -174,7 +174,7 @@ pub fn lineage_in(
     if !options.qualified {
         expression = qualify(ast, expression, dialect, schema, options.qualify)?;
     }
-    let build = |message: &str| SqlglotError::Optimize(message.to_owned());
+    let build = |message: &str| SqlglotError::Other(message.to_owned());
     let (scopes, root) = build_scope(ast, expression)?
         .ok_or_else(|| build("Cannot build lineage, sql must be SELECT"))?;
     let selectable = scopes[root].expression;
@@ -203,7 +203,7 @@ pub fn lineage_in(
                 let name = ast.alias_or_name(select).to_owned();
                 if name.is_empty() {
                     let sql = dialect.generate(ast, select, GeneratorOptions::default())?;
-                    return Err(SqlglotError::Optimize(format!(
+                    return Err(SqlglotError::Other(format!(
                         "Cannot fetch lineage for unnamed projection: {sql}."
                     )));
                 }
@@ -251,6 +251,24 @@ fn normalize_table_name(ast: &mut Ast, table: NodeId, dialect: &Dialect) -> Res<
     let parts = ast.parts(table).map_err(expr_error)?;
     let names: Vec<&str> = parts.into_iter().map(|part| ast.name(part)).collect();
     Ok(names.join("."))
+}
+
+/// The table a source is named after; a dotted name which does not parse is split at the dots.
+// py: expressions/builders.py::to_table
+fn source_table(ast: &mut Ast, schema: &MappingSchema, name: &str) -> Res<NodeId> {
+    let error = match schema.parse_table(name) {
+        Ok((other, root)) => return Ok(ast.copy_from(&other, root)),
+        Err(error) => error,
+    };
+    let words = split_num_words(name, ".", 3, true).unwrap_or_default();
+    match words[..] {
+        [catalog, db, table] if matches!(error, SqlglotError::Parse(_)) => {
+            let [table, db, catalog] = [table, db, catalog].map(|word| word.map(Name::Str));
+            ast.table_(table, db, catalog, None, None)
+                .map_err(expr_error)
+        }
+        _ => Err(error),
+    }
 }
 
 /// Replaces every table named in `sources` by a subquery of its query.
@@ -944,11 +962,11 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
 
     let source = if builder.trim_selects && builder.ast.is(query, Kind::Select) {
         // The label shows the select with only the column which is followed
-        let copy = builder.ast.copy(select);
+        // Not a copy: sqlglot marks and qualifies `select` through this tree too
         let source = builder.ast.copy(query);
         builder
             .ast
-            .query_select(source, &[copy], false, false)
+            .query_select(source, &[select], false, false)
             .map_err(expr_error)?
     } else {
         query
@@ -1009,10 +1027,9 @@ pub fn html_node(
         if node != expression {
             return node.into();
         }
-        let tag = ast.push(Kind::Tag);
-        ast.set(tag, "this", Value::Node(node));
-        ast.set(tag, "prefix", Value::Str("<b>".to_owned()));
-        ast.set(tag, "postfix", Value::Str("</b>".to_owned()));
+        // What `tag_sql` writes for `Tag(this=node)`, as a single token
+        let tag = ast.push(Kind::Var);
+        ast.set(tag, "this", Value::Str(format!("<b>{label}</b>")));
         tag.into()
     });
     let tagged = tagged.as_node().unwrap_or(source);

@@ -39,6 +39,9 @@ mod ferrosql {
         super::batch::register(m)?;
         let optimizer = m.py().import("ferrosql._wrappers_optimizer")?;
         optimizer.call_method1("_install_alias_flags", (m.getattr("Dialect")?,))?;
-        m.add("TokenType", super::tokens::token_types(m.py())?)
+        m.add("TokenType", super::tokens::token_types(m.py())?)?;
+        m.add_class::<super::tokens::Token>()?;
+        let modules = m.py().import("ferrosql._wrappers_modules")?;
+        modules.call_method0("_aliases").map(drop)
     }
 }

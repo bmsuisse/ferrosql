@@ -1,12 +1,13 @@
 """Build ferrosql and run sqlglot's own tests, unchanged, against it.
 
-    python3 tools/run_sqlglot_tests.py <sqlglot checkout> [--strict] [--coverage]
+    python3 tools/run_sqlglot_tests.py <sqlglot checkout> [--strict] [--coverage [--own-tests]]
 
 Each test module runs in its own process, so a crash loses one module, not the run.
 A module's total is what unittest finds in it with the real sqlglot, so a module that cannot
 even be imported against ferrosql counts against us. The sum is checked against one plain
 unittest discovery. `--strict` fails if any test outside ACCEPTED does not pass, or a module crashes
-or times out. `--coverage` also reports the Rust lines these tests run.
+or times out. `--coverage` also reports the Rust lines these tests run; with `--own-tests` it counts the
+lines run by ferrosql's own Python comparisons with sqlglot too.
 """
 
 import argparse
@@ -130,6 +131,11 @@ def sqlglot_tests(checkout, python, env):
     return over
 
 
+def own_tests(checkout, python, env):
+    env = env | {"SQLGLOT_CHECKOUT": str(checkout), "SQLGLOT_DIR": str(checkout), "PYTHONDONTWRITEBYTECODE": "1"}
+    subprocess.run([python, "-m", "pytest", "-q", "tests/python"], cwd=ROOT, env=env, check=True)
+
+
 def report_coverage(env):
     with tempfile.TemporaryDirectory() as directory:
         out = pathlib.Path(directory) / "coverage.json"
@@ -163,6 +169,7 @@ def main():
     parser.add_argument("checkout", type=pathlib.Path)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--coverage", action="store_true")
+    parser.add_argument("--own-tests", action="store_true")
     args = parser.parse_args()
     # Imported here: the children run with -I, which leaves tools/ off the path.
     from build import build
@@ -173,6 +180,8 @@ def main():
     env["PYTHONHASHSEED"] = "0"
     over = sqlglot_tests(checkout, python, env)
     if args.coverage:
+        if args.own_tests:
+            own_tests(checkout, python, env)
         report_coverage(env)
         # Cargo does not see llvm-cov's compiler wrapper, so a later plain build would reuse these.
         subprocess.run(["cargo", "llvm-cov", "clean", "--workspace"], cwd=ROOT, env=env, check=True)

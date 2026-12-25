@@ -3,14 +3,16 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res};
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::NormalizationStrategy;
 use crate::dialects::helpers;
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
 use crate::generator::{Generator, GeneratorOptions};
+use crate::helper::is_int;
 use crate::not_ported;
-use crate::parsers::{Key, Table};
+use crate::optimizer::normalize_identifiers::normalize_identifiers;
+use crate::optimizer::py_values::Number;
+use crate::parsers::{Key, Table, listed, ported};
 use crate::tokens::TokenType;
 
 hooks! { query;
@@ -130,15 +132,16 @@ impl Parser {
 
         if self.flags.supports_implicit_unnest
             && let Some(node) = this
-            && self.ast.child(node, "from_").is_some()
+            && let Some(from) = self.ast.child(node, "from_")
+            && let Some(source) = self.ast.child(from, "this")
         {
-            self.implicit_unnests_to_explicit(node)?;
+            self.implicit_unnests_to_explicit(node, source)?;
         }
         Ok(this)
     }
 
     // py: parser.py::Parser._implicit_unnests_to_explicit
-    fn implicit_unnests_to_explicit(&mut self, this: NodeId) -> Res<()> {
+    fn implicit_unnests_to_explicit(&mut self, this: NodeId, source: NodeId) -> Res<()> {
         self.reach("_implicit_unnests_to_explicit");
         let joins: Vec<NodeId> = self
             .ast
@@ -162,23 +165,17 @@ impl Parser {
             return Ok(());
         }
 
-        let source = self
-            .ast
-            .child(this, "from_")
-            .and_then(|from| self.ast.child(from, "this"));
-        let Some(source) = source else {
-            return Ok(());
-        };
-        let mut refs = vec![self.normalized_ref(source, source, false)];
+        let source = self.normalized_copy(source, false);
+        let mut refs = vec![self.ast.alias_or_name(source).to_owned()];
         for join in joins {
             let Some(table) = self.ast.child(join, "this") else {
                 continue;
             };
-            let reference = self.normalized_ref(table, table, true);
+            let normalized = self.normalized_copy(table, true);
             if implicit(self, join).is_some() {
-                let parts = self.ast.parts(table)?;
+                let parts = self.ast.parts(normalized)?;
                 if let [first, _, ..] = parts[..]
-                    && refs.contains(&self.normalized_name(first, table, true))
+                    && refs.iter().any(|name| name == self.ast.name(first))
                 {
                     let column = self.ast.table_to_column(table, true)?;
                     let unnest = self
@@ -197,65 +194,19 @@ impl Parser {
                     self.ast.replace(table, unnest);
                 }
             }
-            refs.push(reference);
+            refs.push(self.ast.alias_or_name(normalized).to_owned());
         }
         Ok(())
     }
 
-    /// `_norm(table.copy()).alias_or_name`, where `parent` is the table itself.
-    fn normalized_ref(&self, node: NodeId, parent: NodeId, maybe_column: bool) -> String {
-        let alias = self.ast.child(node, "alias");
-        let identifier = match alias {
-            Some(alias) => self.ast.child(alias, "this"),
-            None => self.ast.child(node, "this"),
-        };
-        match identifier {
-            // An alias sits below `TableAlias`, which is not a table
-            Some(identifier) if alias.is_some() => {
-                self.normalized_name(identifier, identifier, maybe_column)
-            }
-            Some(identifier) => self.normalized_name(identifier, parent, maybe_column),
-            None => self.ast.alias_or_name(node).to_owned(),
+    /// `normalize_identifiers(table.copy())`.
+    fn normalized_copy(&mut self, table: NodeId, maybe_column: bool) -> NodeId {
+        let copy = self.ast.copy(table);
+        if maybe_column {
+            let meta = &mut self.ast[copy].meta;
+            meta.insert("maybe_column".into(), true);
         }
-    }
-
-    /// The name `normalize_identifiers` would give an identifier under `parent`.
-    // py: dialects/dialect.py::Dialect.normalize_identifier
-    fn normalized_name(&self, identifier: NodeId, parent: NodeId, maybe_column: bool) -> String {
-        let name = self.ast.name(identifier);
-        if !self.ast.is(identifier, Kind::Identifier) {
-            return name.to_owned();
-        }
-        let strategy = self.dialect.normalization_strategy;
-        let unchanged = match strategy {
-            NormalizationStrategy::CaseSensitive => true,
-            NormalizationStrategy::CaseInsensitiveExceptTables => {
-                let meta = |id: NodeId, key: &str| self.ast[id].meta.get(key).truthy();
-                (self.ast.is(parent, Kind::Table)
-                    && self.ast.get(parent, "db").truthy()
-                    && (meta(parent, "quoted_table") || !maybe_column))
-                    || meta(identifier, "is_table")
-            }
-            NormalizationStrategy::CaseInsensitive
-            | NormalizationStrategy::CaseInsensitiveUppercase => false,
-            _ => self.ast.get(identifier, "quoted").truthy(),
-        };
-        let ascii = self.dialect.ascii_only_normalization;
-        match (unchanged, strategy, ascii) {
-            (true, ..) => name.to_owned(),
-            (
-                false,
-                NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase,
-                true,
-            ) => name.to_ascii_uppercase(),
-            (
-                false,
-                NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase,
-                false,
-            ) => name.to_uppercase(),
-            (false, _, true) => name.to_ascii_lowercase(),
-            (false, _, false) => name.to_lowercase(),
-        }
+        normalize_identifiers(&mut self.ast, copy, &self.dialect, false)
     }
 
     /// `QUERY_MODIFIER_PARSERS[token_type](self)`: the argument name and its value.
@@ -264,14 +215,10 @@ impl Parser {
         let entry = self
             .class
             .entry(|flags| flags.query_modifier_parsers, &token_type);
-        let found = match entry {
-            Some(Entry::Ported(class)) => (crate::parsers::port(class).modifier)(token_type),
-            _ => None,
-        };
-        match found {
-            Some(parse) => parse(self),
-            None => Err(crate::parsers::not_ported(Table::QueryModifier, key, entry)),
-        }
+        let parse = ported(entry, Table::QueryModifier, key, |port| {
+            (port.modifier)(token_type)
+        })?;
+        parse(self)
     }
 
     // py: parser.py::Parser._parse_hint
@@ -628,12 +575,11 @@ impl Parser {
             } else {
                 self.retreat(index);
             }
-            if nested {
+            if nested && let Some(mut this) = args[0].1.as_node() {
                 for join in joins {
-                    if let Some(this) = args[0].1.as_node() {
-                        args[0].1 = self.append_table_join(this, join).into();
-                    }
+                    this = self.append_table_join(this, join);
                 }
+                args[0].1 = this.into();
             }
         }
 
@@ -2768,8 +2714,8 @@ impl Parser {
             .collect()
     }
 
-    /// `limit.expression.to_py()` of an integer count.
-    fn count_of(&self, clause: NodeId) -> Res<i128> {
+    /// `str(limit.expression.to_py())` of a numeric count.
+    fn count_of(&self, clause: NodeId) -> Res<String> {
         let count = self.ast.child(clause, "expression");
         // A column, as in `LIMIT after`, raises in `to_py`; `str()` of a bare one is its name
         if let Some(column) = count
@@ -2781,12 +2727,13 @@ impl Parser {
                 self.ast.name(column)
             )));
         }
-        count
-            .and_then(|count| match self.ast.to_py(count) {
-                Ok(PyScalar::Int(text)) => text.parse().ok(),
-                _ => None,
-            })
-            .ok_or_else(|| not_ported("parser.py::Parser._parse_pipe_syntax_limit (to_py)"))
+        match count.map(|count| self.ast.to_py(count)) {
+            Some(Ok(PyScalar::Int(text) | PyScalar::Decimal(text))) => Ok(text),
+            Some(Ok(PyScalar::Bool(value))) => Ok(u8::from(value).to_string()),
+            _ => Err(not_ported(
+                "parser.py::Parser._parse_pipe_syntax_limit (to_py)",
+            )),
+        }
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_limit
@@ -2801,7 +2748,7 @@ impl Parser {
             let replace = if self.ast.is_limit_all(limit) {
                 current_all
             } else {
-                current_all || self.count_of(current)? >= self.count_of(limit)?
+                current_all || at_least(&self.count_of(current)?, &self.count_of(limit)?)?
             };
             if replace {
                 self.ast.limit(query, limit, false);
@@ -2810,10 +2757,10 @@ impl Parser {
         if let Some(offset) = offset {
             let current = match self.ast.child(query, "offset") {
                 Some(current) => self.count_of(current)?,
-                None => 0,
+                None => "0".to_owned(),
             };
-            let total = current + self.count_of(offset)?;
-            let total = self.ast.number(&total.to_string());
+            let total = count_sum(&current, &self.count_of(offset)?, false)?;
+            let total = self.ast.number(&total);
             self.ast.offset(query, total, false);
         }
         Ok(query)
@@ -3003,11 +2950,10 @@ impl Parser {
             .entry(|flags| flags.pipe_syntax_transform_parsers, name);
         match entry {
             None | Some(Entry::Null) => return Ok(None),
-            Some(Entry::Ported(ParserClass::Root)) => {}
-            Some(_) => {
-                return Err(not_ported(
-                    "parser.py::Parser.PIPE_SYNTAX_TRANSFORM_PARSERS",
-                ));
+            // Only the base class writes entries for this table
+            Some(owner) => {
+                let base = owner == Entry::Ported(ParserClass::Root);
+                listed("PIPE_SYNTAX_TRANSFORM_PARSERS", name, base)?;
             }
         }
         Ok(Some(match name {
@@ -3031,7 +2977,10 @@ impl Parser {
             "SELECT" => self.parse_pipe_syntax_select(query)?,
             "TABLESAMPLE" => self.parse_pipe_syntax_tablesample(query)?,
             "WHERE" => {
-                let condition: Vec<NodeId> = self.parse_where(false)?.into_iter().collect();
+                let condition = self.parse_where(false)?;
+                // py: `Query.where` unwraps the `Where` and drops one that has no condition
+                let condition = condition.filter(|id| self.ast.child(*id, "this").is_some());
+                let condition: Vec<NodeId> = condition.into_iter().collect();
                 self.ast.where_(query, &condition, true, false)?
             }
             _ => return Ok(None),
@@ -3079,4 +3028,28 @@ impl Parser {
             .create(Kind::Select, [("expressions", vec![star].into())]);
         self.ast.from_(select, source, false)
     }
+}
+
+fn unsupported_number() -> SqlglotError {
+    not_ported("a Decimal beyond 128 bits")
+}
+
+/// An `int`, or a `Decimal` within 128 bits.
+fn py_number(text: &str) -> Res<Number> {
+    let number = match is_int(text) {
+        true => Number::int(text),
+        false => Number::decimal(text),
+    };
+    number.ok_or_else(unsupported_number)
+}
+
+/// `a >= b` of Python numbers written out.
+fn at_least(a: &str, b: &str) -> Res<bool> {
+    Ok(py_number(a)? >= py_number(b)?)
+}
+
+/// `str(a + b)`, or `str(a - b)` with `subtract`, of Python numbers written out.
+pub(crate) fn count_sum(a: &str, b: &str, subtract: bool) -> Res<String> {
+    let sum = py_number(a)?.add(&py_number(b)?, subtract);
+    Ok(sum.ok_or_else(unsupported_number)?.to_string())
 }

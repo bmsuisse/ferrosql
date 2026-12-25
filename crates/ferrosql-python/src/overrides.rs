@@ -1,8 +1,7 @@
 //! What Python subclasses of `Dialect`, `Parser` and `Generator` override, as the core's
 //! [`Overrides`]. Nodes cross to Python as copies.
 
-use std::cell::RefCell;
-use std::fmt;
+use std::cell::{Cell, RefCell};
 use std::mem;
 use std::sync::Arc;
 
@@ -14,7 +13,9 @@ use ferrosql_core::overrides::Overrides;
 use ferrosql_core::parser::{Parser, Res};
 use ferrosql_core::tokenizer_core::TokenizerCore;
 use ferrosql_core::tokens::Token;
-use pyo3::exceptions::{PyRecursionError, PyRuntimeError};
+use pyo3::exceptions::{
+    PyAttributeError, PyRecursionError, PyRuntimeError, PyTypeError, PyValueError,
+};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
@@ -23,7 +24,11 @@ use super::{Node, class_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
 use crate::tokens::{Token as PyToken, Tokenizer};
 
+// ponytail: a fixed bound that a 2 MiB thread survives; measure the stack if real overrides nest deeper.
+const MAX_NESTED_OVERRIDES: usize = 128;
+
 thread_local! {
+    static NESTED_OVERRIDES: Cell<usize> = const { Cell::new(0) };
     /// The exception an override raised during the call into the core that is running.
     static PENDING: RefCell<Option<PyErr>> = const { RefCell::new(None) };
 }
@@ -144,9 +149,12 @@ fn _class_attribute<'py>(
     Ok(match class_attribute(dialect.data, name) {
         None => None,
         Some(Attribute::Str(text)) => Some(("str", text.into_pyobject(py)?.into_any())),
-        Some(Attribute::DTypes(keys)) => {
-            let keys = keys.iter().map(|key| format!("{key:?}")).collect();
-            Some(("dtypes", names(keys)?))
+        Some(Attribute::DTypes(pairs)) => {
+            let found = PyDict::new(py);
+            for &(key, value) in pairs {
+                found.set_item(format!("{key:?}"), value)?;
+            }
+            Some(("dtypes", found.into_any()))
         }
         Some(Attribute::Names(found)) => {
             let found = found.iter().map(|&name| name.to_owned()).collect();
@@ -163,6 +171,8 @@ fn _class_attribute<'py>(
             }
             Some(("dict", found.into_any()))
         }
+        Some(Attribute::Int(value)) => Some(("int", value.into_pyobject(py)?.into_any())),
+        Some(Attribute::Null) => Some(("none", py.None().into_bound(py))),
         Some(Attribute::Bool(value)) => {
             Some(("bool", value.into_pyobject(py)?.to_owned().into_any()))
         }
@@ -196,6 +206,7 @@ fn adopt(node: &Bound<'_, Node>, into: &mut Ast) -> PyResult<NodeId> {
     Ok(handle(node)?.with(&[], |tree, id, _| into.copy_from(tree.ast, id)))
 }
 
+#[derive(Debug)]
 struct PyOverrides {
     functions: Vec<(String, Py<PyAny>)>,
     transforms: Vec<(Kind, Py<PyAny>)>,
@@ -204,12 +215,6 @@ struct PyOverrides {
     generator: Py<PyAny>,
     /// The tokenizer class whose replaced `tokenize` Athena calls.
     tokenizer: Option<Py<PyAny>>,
-}
-
-impl fmt::Debug for PyOverrides {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PyOverrides").finish_non_exhaustive()
-    }
 }
 
 impl PyOverrides {
@@ -227,10 +232,16 @@ impl PyOverrides {
                 Ast::new(),
             )?;
             instance.borrow_mut().0 = Some(mem::replace(generator, placeholder));
-            let result = fun
-                .bind(py)
-                .call1((&instance, expression))
-                .and_then(|sql| sql.extract::<String>());
+            let depth = NESTED_OVERRIDES.get();
+            NESTED_OVERRIDES.set(depth + 1);
+            let result = match depth < MAX_NESTED_OVERRIDES {
+                true => fun.bind(py).call1((&instance, expression)),
+                false => Err(PyRecursionError::new_err(
+                    "maximum recursion depth exceeded",
+                )),
+            };
+            NESTED_OVERRIDES.set(depth);
+            let result = result.and_then(|sql| sql.extract::<String>());
             // Python cannot keep the borrow past the call, so the generator is still there
             let returned = instance
                 .try_borrow_mut()
@@ -298,7 +309,7 @@ impl Overrides for PyOverrides {
 /// Runs the `tokenize` method of a `class` instance that holds `core`'s settings.
 fn scan(class: &Bound<'_, PyAny>, core: &TokenizerCore, sql: &str) -> PyResult<Vec<Token>> {
     let instance = class.call0()?;
-    instance.cast::<Tokenizer>()?.borrow_mut().0 = core.clone();
+    instance.cast::<Tokenizer>()?.borrow_mut().set_run(core);
     let found = instance.call_method1("tokenize", (sql,))?;
     found
         .try_iter()?
@@ -342,53 +353,294 @@ impl PyGenerator {
     }
 
     /// `Generator.sql`: an expression, a string, or nothing.
-    #[pyo3(signature = (expression=None, key=None))]
+    #[pyo3(signature = (expression=None, key=None, comment=true))]
     fn sql(
         &mut self,
         py: Python<'_>,
         expression: Option<&Bound<'_, PyAny>>,
         key: Option<&str>,
+        comment: bool,
     ) -> PyResult<String> {
-        if let (Some(expression), Some(key)) = (expression, key) {
-            let value = expression.getattr("args")?.call_method1("get", (key,))?;
-            let skip = value.is_exact_instance_of::<PyBool>() && !value.is_truthy()?;
-            return self.sql(py, (!skip).then_some(&value), None);
-        }
         let generator = self.running()?;
-        let Some(expression) = expression.filter(|expression| !expression.is_none()) else {
+        // `if not expression`
+        let expression = expression.filter(|found| found.is_truthy().unwrap_or(true));
+        let Some(expression) = expression else {
             return Ok(String::new());
         };
         if let Ok(text) = expression.extract::<String>() {
             return Ok(text);
         }
-        let id = adopt(expression.cast()?, &mut generator.ast)?;
-        generator.sql(id).map_err(|error| to_py(py, &error))
+        let Ok(node) = expression.cast::<Node>() else {
+            let message = format!("Unsupported expression type {}", expression.get_type());
+            return Err(PyValueError::new_err(message));
+        };
+        let id = adopt(node, &mut generator.ast)?;
+        match key.filter(|key| !key.is_empty()) {
+            Some(key) => generator.sql_key(id, key),
+            None => generator.sql_comment(id, comment),
+        }
+        .map_err(|error| to_py(py, &error))
+    }
+
+    /// `self.<name>_sql(expression)` of the generator's class, for `super()`.
+    fn _method_sql(
+        &mut self,
+        py: Python<'_>,
+        name: &str,
+        expression: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        let sql = Kind::from_name(name).and_then(|kind| generator.class_sql(kind, id));
+        let missing = || {
+            let key = name.to_lowercase();
+            PyAttributeError::new_err(format!("'Generator' object has no attribute '{key}_sql'"))
+        };
+        sql.ok_or_else(missing)?.map_err(|error| to_py(py, &error))
     }
 
     /// `Generator.func`.
-    #[pyo3(signature = (name, *args))]
-    fn func(&mut self, py: Python<'_>, name: &str, args: &Bound<'_, PyTuple>) -> PyResult<String> {
-        let mut sqls = Vec::new();
-        for arg in args.iter().filter(|arg| !arg.is_none()) {
-            sqls.push(Value::Str(self.sql(py, Some(&arg), None)?));
-        }
+    #[pyo3(signature = (name, *args, prefix="(", suffix=")", normalize=true))]
+    fn func(
+        &mut self,
+        py: Python<'_>,
+        name: &str,
+        args: &Bound<'_, PyTuple>,
+        prefix: &str,
+        suffix: &str,
+        normalize: bool,
+    ) -> PyResult<String> {
+        let name = match normalize {
+            true => self.running()?.normalize_func(name),
+            false => name.to_owned(),
+        };
+        let args = self.format_args(py, args, ", ")?;
+        Ok(format!("{name}{prefix}{args}{suffix}"))
+    }
+
+    /// `Generator.format_args`.
+    #[pyo3(signature = (*args, sep=", "))]
+    fn format_args(
+        &mut self,
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        sep: &str,
+    ) -> PyResult<String> {
+        let values = self.values(args.as_any())?;
         self.running()?
-            .func(name, &sqls)
+            .format_args(&values, sep)
             .map_err(|error| to_py(py, &error))
     }
 
-    /// `Generator.expressions(sqls=..., flat=True)`.
-    fn expressions(&mut self, py: Python<'_>, sqls: &Bound<'_, PyAny>) -> PyResult<String> {
-        let mut values = Vec::new();
-        for item in sqls.try_iter()? {
-            values.push(Value::Str(self.sql(py, Some(&item?), None)?));
-        }
-        let flat = Expressions {
-            flat: true,
+    /// `Generator.expressions`; the layout options are keywords.
+    #[pyo3(signature = (expression=None, key=None, sqls=None, flat=false, **layout))]
+    fn expressions(
+        &mut self,
+        py: Python<'_>,
+        expression: Option<&Bound<'_, PyAny>>,
+        key: Option<&str>,
+        sqls: Option<&Bound<'_, PyAny>>,
+        flat: bool,
+        layout: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        let mut args = Expressions {
+            flat,
             ..Expressions::default()
         };
+        let (mut sep, mut prefix) = (args.sep.to_owned(), String::new());
+        for (name, value) in layout.into_iter().flatten() {
+            match name.extract::<&str>()? {
+                "indent" => args.indent = value.is_truthy()?,
+                "skip_first" => args.skip_first = value.is_truthy()?,
+                "skip_last" => args.skip_last = value.is_truthy()?,
+                "sep" => sep = value.extract()?,
+                "prefix" => prefix = value.extract()?,
+                "dynamic" => args.dynamic = value.is_truthy()?,
+                "new_line" => args.new_line = value.is_truthy()?,
+                name => {
+                    let message = format!("got an unexpected keyword argument '{name}'");
+                    return Err(PyTypeError::new_err(message));
+                }
+            }
+        }
+        let items = match expression.filter(|expression| !expression.is_none()) {
+            Some(expression) => {
+                let (generator, id) = self.adopted(expression)?;
+                let key = key.filter(|key| !key.is_empty()).unwrap_or("expressions");
+                generator.ast.get(id, key).items().to_vec()
+            }
+            None => match sqls.filter(|sqls| !sqls.is_none()) {
+                Some(sqls) => self.values(sqls)?,
+                None => Vec::new(),
+            },
+        };
+        let args = Expressions {
+            sep: &sep,
+            prefix: &prefix,
+            ..args
+        };
         self.running()?
-            .join_expressions(&values, flat)
+            .join_expressions(&items, args)
             .map_err(|error| to_py(py, &error))
+    }
+
+    fn unsupported(&mut self, py: Python<'_>, message: &str) -> PyResult<()> {
+        self.running()?
+            .unsupported(message)
+            .map_err(|error| to_py(py, &error))
+    }
+
+    fn function_fallback_sql(
+        &mut self,
+        py: Python<'_>,
+        expression: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        generator
+            .function_fallback_sql(id)
+            .map_err(|error| to_py(py, &error))
+    }
+
+    fn binary(
+        &mut self,
+        py: Python<'_>,
+        expression: &Bound<'_, PyAny>,
+        op: &str,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        generator.binary(id, op).map_err(|error| to_py(py, &error))
+    }
+
+    #[pyo3(signature = (op, expression, flat=false))]
+    fn op_expressions(
+        &mut self,
+        py: Python<'_>,
+        op: &str,
+        expression: &Bound<'_, PyAny>,
+        flat: bool,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        generator
+            .op_expressions(op, id, flat)
+            .map_err(|error| to_py(py, &error))
+    }
+
+    fn naked_property(
+        &mut self,
+        py: Python<'_>,
+        expression: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        generator
+            .naked_property(id)
+            .map_err(|error| to_py(py, &error))
+    }
+
+    fn prepend_ctes(
+        &mut self,
+        py: Python<'_>,
+        expression: &Bound<'_, PyAny>,
+        sql: String,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        generator
+            .prepend_ctes(id, sql)
+            .map_err(|error| to_py(py, &error))
+    }
+
+    #[pyo3(signature = (expression, *sqls))]
+    fn query_modifiers(
+        &mut self,
+        py: Python<'_>,
+        expression: &Bound<'_, PyAny>,
+        sqls: Vec<String>,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        generator
+            .query_modifiers(id, sqls)
+            .map_err(|error| to_py(py, &error))
+    }
+
+    fn wrap(&mut self, py: Python<'_>, expression: &Bound<'_, PyAny>) -> PyResult<String> {
+        if let Ok(text) = expression.extract::<String>() {
+            return Ok(self.running()?.wrap_sql(&text));
+        }
+        let (generator, id) = self.adopted(expression)?;
+        generator.wrap(id).map_err(|error| to_py(py, &error))
+    }
+
+    #[pyo3(signature = (sep=" "))]
+    fn sep(&mut self, sep: &str) -> PyResult<String> {
+        Ok(self.running()?.sep(sep))
+    }
+
+    #[pyo3(signature = (sql, sep=" "))]
+    fn seg(&mut self, sql: &str, sep: &str) -> PyResult<String> {
+        Ok(self.running()?.seg(sql, sep))
+    }
+
+    #[pyo3(signature = (sql, level=0, pad=None, skip_first=false, skip_last=false))]
+    fn indent(
+        &mut self,
+        sql: &str,
+        level: usize,
+        pad: Option<usize>,
+        skip_first: bool,
+        skip_last: bool,
+    ) -> PyResult<String> {
+        Ok(self
+            .running()?
+            .indent(sql, level, pad, skip_first, skip_last))
+    }
+
+    fn normalize_func(&mut self, name: &str) -> PyResult<String> {
+        Ok(self.running()?.normalize_func(name))
+    }
+
+    #[pyo3(signature = (sql, expression=None, comments=None, separated=false))]
+    fn maybe_comment(
+        &mut self,
+        sql: String,
+        expression: Option<&Bound<'_, PyAny>>,
+        comments: Option<Vec<String>>,
+        separated: bool,
+    ) -> PyResult<String> {
+        let id = match expression.filter(|expression| !expression.is_none()) {
+            Some(expression) => Some(self.adopted(expression)?.1),
+            None => None,
+        };
+        let generator = self.running()?;
+        let comments = match (comments, id) {
+            (Some(comments), _) => comments,
+            (None, Some(id)) => generator.ast[id].comments.clone(),
+            (None, None) => Vec::new(),
+        };
+        Ok(generator.comment_with(sql, id, &comments, separated))
+    }
+}
+
+impl PyGenerator {
+    /// A copy of `expression` in the running generator's tree.
+    fn adopted(&mut self, expression: &Bound<'_, PyAny>) -> PyResult<(&mut Generator, NodeId)> {
+        let generator = self.running()?;
+        let id = adopt(expression.cast()?, &mut generator.ast)?;
+        Ok((generator, id))
+    }
+
+    /// The `*args` of a generator method: expressions, strings, and what gets skipped.
+    fn values(&mut self, items: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
+        let mut values = Vec::new();
+        for item in items.try_iter()? {
+            let item = item?;
+            values.push(if item.is_none() {
+                Value::None
+            } else if let Ok(flag) = item.cast::<PyBool>() {
+                Value::Bool(flag.is_true())
+            } else if let Ok(text) = item.extract::<String>() {
+                Value::Str(text)
+            } else {
+                Value::Node(self.adopted(&item)?.1)
+            });
+        }
+        Ok(values)
     }
 }

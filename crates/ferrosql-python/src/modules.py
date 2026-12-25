@@ -26,6 +26,15 @@ def _module(name, *functions, **members):
 ferrosql = _parent
 
 
+# Import paths of sqlglot. Called once the whole package exists.
+def _aliases():
+    ferrosql.exp = sys.modules["ferrosql.exp"] = exp
+    errors = "ErrorLevel SqlglotError ParseError TokenError UnsupportedError OptimizeError SchemaError ExecuteError highlight_sql"
+    _module("errors", **{name: getattr(ferrosql, name) for name in errors.split()})
+    _module("tokens", **{name: getattr(ferrosql, name) for name in ("Token", "Tokenizer", "TokenType")})
+    _module("dialects.postgres", Postgres=ferrosql.dialects.Postgres)
+
+
 # serde
 def dump(expression):
     return exp._dump(expression)
@@ -114,7 +123,7 @@ _module(
     *(getattr(exp, name) for name in (
         "tsort", "name_sequence", "merge_ranges", "to_int", "find_new_name",
         "is_int", "is_float", "is_iso_date", "is_iso_datetime", "dict_depth", "is_iterable",
-        "flatten", "split_num_words",
+        "flatten", "split_num_words", "seq_get", "csv", "camel_to_snake_case",
     )),
     logger=logging.getLogger("sqlglot"),
 )

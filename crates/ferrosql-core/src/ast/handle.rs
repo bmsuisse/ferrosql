@@ -46,10 +46,15 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// The handle of a node if one is alive.
+    pub fn live_handle(&self, id: NodeId) -> Option<Handle> {
+        self.handles.get(&id).and_then(Weak::upgrade).map(Handle)
+    }
+
     /// The handle of a node: the existing one while any clone of it is alive.
     pub fn handle(&mut self, id: NodeId) -> Handle {
-        if let Some(place) = self.handles.get(&id).and_then(Weak::upgrade) {
-            return Handle(place);
+        if let Some(found) = self.live_handle(id) {
+            return found;
         }
         let tree = Arc::clone(self.tree);
         let place = Arc::new(Mutex::new(Place { tree, id }));
@@ -192,6 +197,11 @@ impl Tree {
 }
 
 impl Ast {
+    /// The nodes of the arena, those no longer linked included.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// Moves every node of `other` into this arena. Returns the map from its old ids to the new.
     pub fn absorb(&mut self, mut other: Ast) -> impl Fn(NodeId) -> NodeId + use<> {
         let offset = self.nodes.len() as u32;
