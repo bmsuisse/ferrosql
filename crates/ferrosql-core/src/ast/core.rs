@@ -904,10 +904,9 @@ impl Ast {
             .min_by_key(|(key, _)| *key)
         {
             last = Some(name);
-            let key = hash_str(name);
             if info.hash_raw_args {
                 if value.truthy() {
-                    hash = hash_tuple(&[hash, key, self.hash_value(value)]);
+                    hash = hash_arg(hash, name, Some(self.hash_value(value)));
                 }
                 continue;
             }
@@ -919,13 +918,13 @@ impl Ast {
                 Value::List(values) => {
                     for value in values {
                         hash = match value {
-                            Value::None | Value::Bool(false) => hash_tuple(&[hash, key]),
-                            value => hash_tuple(&[hash, key, lowered(value)]),
+                            Value::None | Value::Bool(false) => hash_arg(hash, name, None),
+                            value => hash_arg(hash, name, Some(lowered(value))),
                         };
                     }
                 }
                 Value::None | Value::Bool(false) => {}
-                value => hash = hash_tuple(&[hash, key, lowered(value)]),
+                value => hash = hash_arg(hash, name, Some(lowered(value))),
             }
         }
         hash
@@ -981,6 +980,13 @@ fn hash_str(text: &str) -> u64 {
     }
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Adds one arg to the hash of a node, in one run of the hasher.
+fn hash_arg(hash: u64, key: &str, value: Option<u64>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (hash, key, value).hash(&mut hasher);
     hasher.finish()
 }
 

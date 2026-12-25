@@ -4,6 +4,7 @@
 //! the methods that read it, so that a caller can rewrite it while it holds scopes.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -71,6 +72,29 @@ pub enum ScopeType {
     Udtf,
 }
 
+/// A set of nodes. SipHash, the default, is wasted on arena indexes.
+pub type NodeSet = HashSet<NodeId, BuildHasherDefault<NodeHasher>>;
+
+/// Multiplicative hashing of a [`NodeId`].
+#[derive(Default)]
+pub struct NodeHasher(u64);
+
+impl Hasher for NodeHasher {
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u32(u32::from(byte));
+        }
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(value)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
 /// What `_collect` finds in one scope.
 #[derive(Debug, Default)]
 pub struct Collected {
@@ -87,7 +111,7 @@ pub struct Collected {
     pub join_hints: Vec<NodeId>,
     pub comprehensions: Vec<NodeId>,
     pub semi_anti_join_tables: HashSet<String>,
-    pub column_index: HashSet<NodeId>,
+    pub column_index: NodeSet,
     pub scans_all_subscope_columns: bool,
 }
 
@@ -404,7 +428,7 @@ impl Scopes {
         if let Some(found) = &self[id].local_columns {
             return Ok(found.clone());
         }
-        let external: HashSet<NodeId> = self.external_columns(ast, id)?.into_iter().collect();
+        let external: NodeSet = self.external_columns(ast, id)?.into_iter().collect();
         let mut columns = self.columns(ast, id)?;
         columns.retain(|column| !external.contains(column));
         self[id].local_columns = Some(columns.clone());
