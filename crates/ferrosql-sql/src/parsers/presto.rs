@@ -304,8 +304,8 @@ fn parse_show(p: &mut Parser) -> Res {
     let command = p.parse_as_command(&start)?;
     let last = p.prev();
     if !last.comments.is_empty() && last.start != start.start {
-        let tail: String = p.sql.chars().skip(last.end + 1).collect();
-        let tail = &tail[..delimiter(&tail)];
+        let tail = p.sql_between(last.end + 1, usize::MAX);
+        let tail = &tail[..delimiter(tail)];
         let expression = format!("{}{tail}", p.ast.text(command, "expression"));
         p.ast.set(command, "expression", expression);
     }

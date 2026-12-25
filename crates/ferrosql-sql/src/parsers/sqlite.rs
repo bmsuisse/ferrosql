@@ -471,7 +471,7 @@ fn invalid_int() -> crate::errors::SqlglotError {
 
 // py: parsers/sqlite.py::SQLiteParser._parse_hex_string
 fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
-    let raw: String = p.sql.chars().skip(token.start).take(2).collect();
+    let raw = p.sql_between(token.start, token.start + 2);
     if raw.eq_ignore_ascii_case("0x") {
         let digits = token.text.replace('_', "");
         // SQLite interprets hex integers as signed 64-bit two's-complement values.
