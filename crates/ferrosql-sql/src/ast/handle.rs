@@ -210,6 +210,8 @@ impl Ast {
             node.each_node_mut(&mut |id| *id = moved(*id));
         }
         self.nodes.append(&mut other.nodes);
+        // Past what either arena had, so that no earlier `revision` comes back
+        self.revision += other.revision + 1;
         moved
     }
 

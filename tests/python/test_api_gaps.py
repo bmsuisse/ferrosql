@@ -190,6 +190,24 @@ class TestApiGaps(unittest.TestCase):
             with self.subTest(index=index):
                 self.assertEqual(ours, theirs)
 
+    def test_get_column_type_override(self):
+        def run(package):
+            sg, exp, _, _, _, _ = modules(package)
+            schema = importlib.import_module(package + ".schema")
+            annotate = importlib.import_module(package + ".optimizer.annotate_types")
+
+            class Custom(schema.MappingSchema):
+                def get_column_type(self, table, column, *args, **kwargs):
+                    if column.name == "a":
+                        return exp.DataType.build("text")
+                    return super().get_column_type(table, column, *args, **kwargs)
+
+            query = sg.parse_one("select t.a, t.b from t")
+            typed = annotate.annotate_types(query, schema=Custom({"t": {"a": "int", "b": "date"}}))
+            return [projection.type.sql() for projection in typed.selects]
+
+        self.assertEqual(run("ferrosql"), run("sqlglot"))
+
     def test_optimize_with_a_subclass(self):
         self.same(optimized)
 
