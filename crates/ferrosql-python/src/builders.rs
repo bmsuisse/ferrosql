@@ -1508,7 +1508,8 @@ fn replace_children<'py>(
     handle(expression)?.with(&handles, |tree, id, ids| {
         let mut found = found.into_iter().map(|new| new.resolve(ids));
         tree.ast
-            .replace_children(id, |_, _| found.next().unwrap_or_default());
+            // a child that `fun` added meanwhile stays
+            .replace_children(id, |_, child| found.next().unwrap_or(Value::Node(child)));
     });
     Ok(())
 }

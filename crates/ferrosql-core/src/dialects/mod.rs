@@ -386,15 +386,16 @@ impl Dialect {
     }
 
     pub fn tokenizer_config(&self) -> Result<&'static TokenizerConfig, Error> {
-        static CONFIGS: [OnceLock<TokenizerConfig>; DIALECTS.len()] =
+        static CONFIGS: [OnceLock<Option<TokenizerConfig>>; DIALECTS.len()] =
             [const { OnceLock::new() }; DIALECTS.len()];
         let at = DIALECTS
             .iter()
             .position(|data| data.name == self.data.name)
             .unwrap_or(0);
-        // every name in `DIALECTS` is in the generated table
-        let config = || tokenizer_config(self.data.name).unwrap_or_default();
-        Ok(CONFIGS[at].get_or_init(config))
+        CONFIGS[at]
+            .get_or_init(|| tokenizer_config(self.data.name))
+            .as_ref()
+            .ok_or_else(|| crate::not_ported("tokenizer settings"))
     }
 
     /// This class's `Tokenizer(dialect=dialect)`: its tables, with the settings that the
