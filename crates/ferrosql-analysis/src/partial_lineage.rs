@@ -193,6 +193,12 @@ pub fn partial_lineage(
     dialect: &Dialect,
     schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<PartialLineage, SqlglotError> {
+    let (ast, statement) = one_statement(sql, dialect)?;
+    partial_lineage_of(ast, statement, dialect, schema)
+}
+
+/// The one statement of `sql`, within the limit on its length.
+pub(crate) fn one_statement(sql: &str, dialect: &Dialect) -> Result<(Ast, NodeId), SqlglotError> {
     if sql.len() > MAX_BYTES {
         return Err(too_large("SQL text"));
     }
@@ -200,11 +206,10 @@ pub fn partial_lineage(
     // `;;` and a comment after the last `;` parse as statements of their own
     let mut written = statements.iter().flatten().copied();
     let mut written = std::iter::from_fn(|| written.find(|&s| !ast.is(s, Kind::Semicolon)));
-    let (ast, statement) = match (written.next(), written.next()) {
+    Ok(match (written.next(), written.next()) {
         (Some(only), None) => (ast, only),
         _ => single_statement(sql, (ast, statements))?,
-    };
-    partial_lineage_of(ast, statement, dialect, schema)
+    })
 }
 
 fn too_large(what: &str) -> SqlglotError {
@@ -234,26 +239,9 @@ pub fn partial_lineage_of(
 ) -> Result<PartialLineage, SqlglotError> {
     check_size(&ast, statement)?;
     let (query, view_columns) = inner_query(&mut ast, statement)?;
-    let query = normalize_identifiers(&mut ast, query, dialect, false);
-    let built = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())
-        .and_then(|query| build_scope(&mut ast, query));
-    let (mut columns, graph) = match built {
+    let (mut columns, graph) = match scopes_of(&mut ast, query, dialect) {
         Ok(Some((scopes, root))) => {
-            let analysis = Analysis {
-                ast: &mut ast,
-                scopes,
-                lookup: &mut schema,
-                dialect,
-                tables: HashMap::new(),
-                outputs: HashMap::new(),
-                columns: HashMap::new(),
-                unknown: HashSet::new(),
-                filtering: HashMap::new(),
-                seen: HashMap::new(),
-                opaque: false,
-                closed_only: false,
-                work: 0,
-            };
+            let analysis = Analysis::new(&mut ast, scopes, &mut schema, dialect);
             let mut graph = Graph::new(analysis);
             let columns = graph.columns(root);
             if graph.analysis.work > MAX_WORK {
@@ -298,6 +286,17 @@ pub fn partial_lineage_of(
         },
         columns,
     })
+}
+
+/// Normalizes and qualifies the names of `query` and builds its scopes.
+pub(crate) fn scopes_of(
+    ast: &mut Ast,
+    query: NodeId,
+    dialect: &Dialect,
+) -> Result<Option<(Scopes, ScopeId)>, SqlglotError> {
+    let query = normalize_identifiers(ast, query, dialect, false);
+    let query = qualify_tables(ast, query, dialect, qualify_tables::Options::default())?;
+    build_scope(ast, query)
 }
 
 /// The query of a statement, and the column names a view gives it.
@@ -418,6 +417,73 @@ pub(crate) enum Resolution {
 /// Catalog, db and name.
 pub(crate) type TableName = (Option<String>, Option<String>, String);
 
+pub(crate) fn table_name(ast: &Ast, table: NodeId) -> TableName {
+    let part = |key| Some(ast.text(table, key).to_owned()).filter(|part| !part.is_empty());
+    (part("catalog"), part("db"), ast.name(table).to_owned())
+}
+
+/// Tables by their possibly dotted names, as [`check_tables`](crate::check::check_tables) and
+/// [`output_schema_tables`](crate::output_schema::output_schema_tables) take them.
+pub(crate) struct NamedTables<'t>(HashMap<String, Vec<NamedTable<'t>>>);
+
+/// Catalog, db and schema of a table of one name.
+type NamedTable<'t> = (Option<String>, Option<String>, &'t TableSchema);
+
+impl<'t> NamedTables<'t> {
+    pub(crate) fn new(tables: &'t [(String, TableSchema)], dialect: &Dialect) -> Self {
+        let mut by_name: HashMap<_, Vec<_>> = HashMap::new();
+        for (written, schema) in tables {
+            if let Some((catalog, db, name)) = written_name(written, dialect) {
+                let found = by_name.entry(name).or_default();
+                found.push((catalog, db, schema));
+            }
+        }
+        Self(by_name)
+    }
+
+    /// A name matches as far as both sides give it. Where several tables match and none exactly,
+    /// the columns are not known.
+    pub(crate) fn get(
+        &self,
+        catalog: Option<&str>,
+        db: Option<&str>,
+        name: &str,
+    ) -> Option<TableSchema> {
+        let fits = |part: &Option<String>, asked: Option<&str>| {
+            part.is_none() || asked.is_none() || part.as_deref() == asked
+        };
+        let found = self.0.get(name)?.iter();
+        let found: Vec<_> = found
+            .filter(|(c, d, _)| fits(c, catalog) && fits(d, db))
+            .collect();
+        let exact = found
+            .iter()
+            .find(|(c, d, _)| c.as_deref() == catalog && d.as_deref() == db);
+        match (exact, found.as_slice()) {
+            (Some((.., schema)), _) | (None, [(.., schema)]) => Some((*schema).clone()),
+            (None, []) => None,
+            (None, _) => Some(TableSchema::default()),
+        }
+    }
+}
+
+/// A table name, normalized as those of a query are.
+fn written_name(written: &str, dialect: &Dialect) -> Option<TableName> {
+    let parsed = dialect.parse_into(Kind::Table, written, ParserOptions::default());
+    let parsed = parsed.ok().and_then(|(ast, table)| {
+        let table = table.into_iter().next().flatten()?;
+        Some((ast, table))
+    });
+    let Some((mut ast, table)) = parsed else {
+        // Such as `my-project.sales.orders`, written without quotes
+        let mut parts = written.rsplit('.').map(str::to_lowercase);
+        let [name, db, catalog] = std::array::from_fn(|_| parts.next());
+        return Some((catalog, db, name?));
+    };
+    let table = normalize_identifiers(&mut ast, table, dialect, false);
+    Some(table_name(&ast, table)).filter(|(.., name)| !name.is_empty())
+}
+
 /// The scopes of a query, and what names mean in them.
 pub(crate) struct Analysis<'a, 'l> {
     pub(crate) ast: &'a mut Ast,
@@ -442,15 +508,33 @@ pub(crate) struct Analysis<'a, 'l> {
     pub(crate) closed_only: bool,
 }
 
-impl Analysis<'_, '_> {
-    pub(crate) fn table_name(&self, table: NodeId) -> TableName {
-        let part = |key| Some(self.ast.text(table, key).to_owned()).filter(|part| !part.is_empty());
-        (part("catalog"), part("db"), self.ast.name(table).to_owned())
+impl<'a, 'l> Analysis<'a, 'l> {
+    pub(crate) fn new(
+        ast: &'a mut Ast,
+        scopes: Scopes,
+        lookup: &'a mut Lookup<'l>,
+        dialect: &'a Dialect,
+    ) -> Self {
+        Self {
+            ast,
+            scopes,
+            lookup,
+            dialect,
+            tables: HashMap::new(),
+            outputs: HashMap::new(),
+            columns: HashMap::new(),
+            unknown: HashSet::new(),
+            filtering: HashMap::new(),
+            seen: HashMap::new(),
+            opaque: false,
+            closed_only: false,
+            work: 0,
+        }
     }
 
     /// What the caller knows about a table, its column names normalized like those of the query.
     pub(crate) fn table_schema(&mut self, table: NodeId) -> Rc<TableSchema> {
-        let name = self.table_name(table);
+        let name = table_name(self.ast, table);
         if let Some(found) = self.tables.get(&name) {
             return Rc::clone(found);
         }
@@ -469,6 +553,19 @@ impl Analysis<'_, '_> {
         let schema = Rc::new(schema.unwrap_or_default());
         self.tables.insert(name, Rc::clone(&schema));
         schema
+    }
+
+    /// Whether a source of `scope` has the column `name`; `None` if none is seen to but one may.
+    pub(crate) fn listed(&mut self, scope: ScopeId, name: &str) -> Option<bool> {
+        let mut open = false;
+        for relation in self.relations(scope).ok()? {
+            let columns = self.columns(&relation);
+            if columns.names.iter().any(|n| n == name) {
+                return Some(true);
+            }
+            open |= columns.open;
+        }
+        (!open).then_some(false)
     }
 
     /// The relations the select list and the clauses of `scope` see.
@@ -615,6 +712,16 @@ impl Analysis<'_, '_> {
         .into_iter()
         .map(str::to_owned)
         .collect();
+        // `FROM cte AS r(b, a)` renames on top of the CTE's own list, by position too
+        if matches!(relation.source, Source::Scope(_)) && self.ast.is(relation.node, Kind::Table) {
+            let renamed = self.ast.alias_column_names(relation.node);
+            for (i, name) in renamed.into_iter().enumerate() {
+                match aliases.get_mut(i) {
+                    Some(alias) => name.clone_into(alias),
+                    None => aliases.push(name.to_owned()),
+                }
+            }
+        }
         let mut unnamed_values = false;
         // `qualify_tables` names the columns of bare `VALUES` `_col_0`; Spark says `col1`
         if let Source::Scope(child) = relation.source
@@ -664,7 +771,7 @@ impl Analysis<'_, '_> {
                 None => names.push(alias),
             }
         }
-        // A column list on a reference to a CTE renames what `names` does not know of
+        // Engines differ in whether `names` hold after a column list on a reference to a CTE
         if unnamed_values
             || !nodes(self.ast, relation.node, "pivots").is_empty()
             || self.opaque && self.refers_to_itself(relation.node)
@@ -1260,7 +1367,7 @@ fn used_twice(name: &str) -> Unresolved {
 
 /// Where `node` stands among the sources of `holder`: 0 for the first, `i + 1` in `joins[i]`,
 /// past them all in a lateral view.
-fn position(ast: &Ast, holder: NodeId, joins: &[NodeId], node: NodeId) -> Option<usize> {
+pub(crate) fn position(ast: &Ast, holder: NodeId, joins: &[NodeId], node: NodeId) -> Option<usize> {
     let mut below = node;
     while below != holder {
         let parent = ast[below].parent?;
@@ -1406,6 +1513,38 @@ impl<'a, 'l> Graph<'a, 'l> {
         let node = self.push(String::new(), query, query);
         self.named_parts(node, scope, join, None, &[], &[column.to_owned()]);
         self.reachable(node)
+    }
+
+    /// The one physical column which `column` passes on unchanged: a single chain of columns
+    /// down to a source, without a gap.
+    pub(crate) fn plain(
+        &mut self,
+        scope: ScopeId,
+        site: Option<NodeId>,
+        column: NodeId,
+    ) -> Option<SourceColumn> {
+        let query = self.analysis.scopes[scope].expression;
+        let mut at = self.push(String::new(), query, query);
+        self.reference(at, scope, site, &[], column, &[]);
+        for _ in 0..MAX_DEPTH {
+            if self.unresolved.contains_key(&at) || self.analysis.work > MAX_WORK {
+                return None;
+            }
+            if let Some(source) = self.sources.get(&at) {
+                return self.nodes[at].downstream.is_empty().then(|| source.clone());
+            }
+            let [next] = self.nodes[at].downstream[..] else {
+                return None;
+            };
+            at = next;
+            let ast = &*self.analysis.ast;
+            let expression = ast.unalias(self.nodes[at].expression);
+            let passes = [Kind::Column, Kind::Select, Kind::SetOperation];
+            if !self.sources.contains_key(&at) && !ast.is_any(expression, &passes) {
+                return None;
+            }
+        }
+        None
     }
 
     /// The sources and gaps at and below `node`.
@@ -1751,7 +1890,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             self.gap(node, name, Unresolved::Unsupported { what });
             return;
         }
-        let (catalog, db, base) = self.analysis.table_name(table);
+        let (catalog, db, base) = table_name(self.analysis.ast, table);
         let mut column = column.to_owned();
 
         let known = self.analysis.columns(relation);

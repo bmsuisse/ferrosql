@@ -9,6 +9,7 @@ use ferrosql_sql::{
 };
 
 pub mod anonymize;
+pub mod blocks;
 pub mod check;
 pub mod diff;
 pub mod facts;

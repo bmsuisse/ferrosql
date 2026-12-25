@@ -13,7 +13,7 @@ use crate::facts::TableRef;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    MAX_BYTES, MAX_WORK, SourceColumn, TableSchema, Unresolved, partial_lineage_of,
+    MAX_BYTES, MAX_WORK, SourceColumn, TableSchema, Unresolved, partial_lineage_of, table_name,
 };
 
 /// A column of a written table.
@@ -167,12 +167,8 @@ fn written(
     let mut copy = Ast::new();
     let root = copy.copy_from(ast, target);
     let root = normalize_identifiers(&mut copy, root, dialect, false);
-    let part = |key| Some(copy.text(root, key).to_owned()).filter(|part| !part.is_empty());
-    let table = TableRef {
-        catalog: part("catalog"),
-        db: part("db"),
-        name: copy.name(root).to_owned(),
-    };
+    let (catalog, db, name) = table_name(&copy, root);
+    let table = TableRef { catalog, db, name };
     let unread = |why| Write {
         table: table.clone(),
         outputs: Vec::new(),

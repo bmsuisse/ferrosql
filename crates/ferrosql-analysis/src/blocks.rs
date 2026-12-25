@@ -1,0 +1,794 @@
+//! A query taken apart block by block, one per `SELECT`: what it reads, how it joins, filters,
+//! groups and projects. Not part of sqlglot.
+//!
+//! Over the reader of [`crate::facts`], so tables, columns and completeness are those there.
+
+use std::collections::HashMap;
+
+use ferrosql_sql::ast::nodes;
+
+use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::dialects::Dialect;
+use crate::errors::SqlglotError;
+use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare, sql_of};
+use crate::optimizer::qualify_tables::{self, qualify_tables};
+use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
+use crate::partial_lineage::{
+    MAX_WORK, Relation, SourceColumn, TableSchema, Unresolved, check_size, inner_query,
+    one_statement, position,
+};
+use crate::redact::quietly;
+
+/// The blocks of one query and the tree their nodes are in.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct QueryBlocks {
+    pub ast: Ast,
+    /// In source order; outer blocks come before those inside them.
+    pub blocks: Vec<Block>,
+    /// As in [`crate::facts::StatementFacts::incomplete`]: empty when the tables are all the
+    /// statement names.
+    pub incomplete: Vec<Incomplete>,
+    /// The columns which are a plain rename of one physical column.
+    direct: HashMap<NodeId, SourceColumn>,
+    dialect: Dialect,
+}
+
+/// One `SELECT`.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Block {
+    pub node: NodeId,
+    /// The name of the CTE or derived table it is the body, or an operand of. An unaliased
+    /// derived table is named `_0` and so on.
+    pub name: Option<String>,
+    /// The query itself, or an operand of it.
+    pub is_root: bool,
+    /// The block in [`QueryBlocks::blocks`] around this one.
+    pub parent: Option<usize>,
+    /// Its position among the operands of a set operation.
+    pub set_branch: Option<usize>,
+    /// In `FROM` order, lateral views last.
+    pub relations: Vec<BlockRelation>,
+    pub joins: Vec<Join>,
+    /// `WHERE`, split at the top level `AND`s; so are `having` and `qualify`.
+    pub where_: Vec<Condition>,
+    pub having: Vec<Condition>,
+    pub qualify: Vec<Condition>,
+    /// One per key, with ordinals, aliases and `ALL` replaced by the projected expression.
+    pub group_by: Vec<NodeId>,
+    /// `ROLLUP`, `CUBE`, `GROUPING SETS` or `WITH TOTALS`: `group_by` lists the keys of all sets.
+    pub grouping_sets: bool,
+    pub projections: Vec<Projection>,
+    pub distinct: bool,
+    pub limit: Option<NodeId>,
+    pub has_windows: bool,
+    pub lateral_views: bool,
+    pub pivot: bool,
+    /// What of this block could not be told.
+    pub unresolved: Vec<Unresolved>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RelationKind {
+    Table,
+    Cte,
+    Derived,
+    /// A table function, `UNNEST`, `VALUES` or a lateral view.
+    Other,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct BlockRelation {
+    pub alias: String,
+    pub node: NodeId,
+    pub kind: RelationKind,
+    /// The physical tables behind it, sorted.
+    pub tables: Vec<TableRef>,
+    /// `false` if `tables` may lack one.
+    pub complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JoinKind {
+    Inner,
+    Left,
+    Right,
+    Full,
+    Cross,
+    Semi,
+    Anti,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Join {
+    pub kind: JoinKind,
+    pub node: NodeId,
+    /// The right side, in [`Block::relations`].
+    pub relation: Option<usize>,
+    /// `ON` and `MATCH_CONDITION`, split at the top level `AND`s.
+    pub on: Vec<Condition>,
+    /// The keys of `USING`, each on both sides.
+    pub using: Vec<PredicateColumn>,
+}
+
+/// One conjunct.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Condition {
+    pub node: NodeId,
+    /// The relations of this block it reads, also from its subqueries.
+    pub relations: Vec<usize>,
+    pub columns: Vec<ConditionColumn>,
+    /// `false` if a column of it has an unknown source.
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ConditionColumn {
+    pub node: NodeId,
+    pub column: PredicateColumn,
+    /// A plain rename of exactly one physical column: what [`render_physical`] can write.
+    pub direct: bool,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Projection {
+    /// `*` for a star.
+    pub name: String,
+    /// The expression, without its alias.
+    pub node: NodeId,
+    /// Contains an aggregate which is not a window call.
+    pub aggregate: bool,
+    pub subquery: bool,
+}
+
+/// Why [`render_physical`] cannot write an expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotPhysical {
+    /// The node is not an expression of the block.
+    NotInBlock,
+    /// A subquery, a lambda or `IN name`, which name things that are not replaced.
+    Unsupported,
+    /// A column, as written, which is not a plain rename of one physical column, or which the
+    /// callback has no name for.
+    Column(String),
+    /// The dialect cannot write the result.
+    Unwritable,
+}
+
+impl std::fmt::Display for NotPhysical {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInBlock => f.write_str("not an expression of the block"),
+            Self::Unsupported => f.write_str("a subquery, lambda or `IN name`"),
+            Self::Column(name) => write!(f, "column '{name}' is not one physical column"),
+            Self::Unwritable => f.write_str("the expression cannot be written"),
+        }
+    }
+}
+
+impl std::error::Error for NotPhysical {}
+
+/// The SQL of the expression `node` of `found.blocks[block]` over physical columns: `name` gives
+/// the text for each column, which is written as it is; struct fields are appended to it.
+///
+/// Fails, and never guesses, unless every column is a plain rename of exactly one physical column
+/// through CTEs and derived tables.
+///
+/// ```
+/// use ferrosql_core::blocks::{query_blocks, render_physical};
+/// use ferrosql_core::dialects::Dialect;
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let sql = "WITH c AS (SELECT k AS id, upper(n) AS u FROM s.a) \
+///            SELECT 1 FROM c JOIN s.b b ON c.id = b.a_id WHERE c.u = 'x'";
+/// let found = query_blocks(sql, &dialect, |_, _, _| None)?;
+/// let root = &found.blocks[0];
+/// let name = |c: &ferrosql_core::partial_lineage::SourceColumn| Some(format!("{}.{}", c.table, c.column));
+/// let on = render_physical(&found, 0, root.joins[0].on[0].node, name)?;
+/// assert_eq!(on, "a.k = b.a_id");
+/// assert!(render_physical(&found, 0, root.where_[0].node, name).is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn render_physical(
+    found: &QueryBlocks,
+    block: usize,
+    node: NodeId,
+    mut name: impl FnMut(&SourceColumn) -> Option<String>,
+) -> Result<String, NotPhysical> {
+    let ast = &found.ast;
+    let block = found.blocks.get(block).ok_or(NotPhysical::NotInBlock)?;
+    // Ids of another tree would index out of `ast`
+    let own = || {
+        std::iter::successors(Some(node), |&at| ast[at].parent).find(|&at| ast.is(at, Kind::Select))
+    };
+    if !ast.walk(block.node, true).any(|at| at == node) || own() != Some(block.node) {
+        return Err(NotPhysical::NotInBlock);
+    }
+    let nodes: Vec<NodeId> = ast.walk(node, true).collect();
+    for &at in &nodes {
+        if ast.is_any(at, &[Kind::Table, Kind::Join, Kind::From]) {
+            return Err(NotPhysical::NotInBlock);
+        }
+        if ast.is_any(at, &[Kind::Select, Kind::SetOperation, Kind::Lambda])
+            || ast.is(at, Kind::In) && ast.get(at, "field").truthy()
+        {
+            return Err(NotPhysical::Unsupported);
+        }
+    }
+    let mut out = Ast::new();
+    let mut root = out.copy_from(ast, node);
+    let copied: Vec<NodeId> = out.walk(root, true).collect();
+    for (&old, new) in nodes.iter().zip(copied) {
+        if !ast.is(old, Kind::Column) {
+            continue;
+        }
+        let written = || NotPhysical::Column(sql_of(ast, old, &found.dialect).unwrap_or_default());
+        let source = found.direct.get(&old).ok_or_else(written)?;
+        let mut text = name(source).ok_or_else(written)?;
+        for field in &source.fields {
+            let plain = field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !field.starts_with(|c: char| c.is_ascii_digit());
+            let identifier = out.create(
+                Kind::Identifier,
+                [
+                    ("this", Value::Str(field.clone())),
+                    ("quoted", Value::Bool(!plain)),
+                ],
+            );
+            let field = sql_of(&out, identifier, &found.dialect).ok_or(NotPhysical::Unwritable)?;
+            text.push('.');
+            text.push_str(&field);
+        }
+        // The fields past the fourth part are `Dot`s around the column, and in `source.fields`
+        let mut target = new;
+        while let Some(dot) = out[target].parent.filter(|&p| out.is(p, Kind::Dot))
+            && out.child(dot, "this") == Some(target)
+        {
+            target = dot;
+        }
+        let var = out.create(Kind::Var, [("this", Value::Str(text))]);
+        match target == root {
+            true => root = var,
+            false => {
+                out.replace(target, Value::Node(var));
+            }
+        }
+    }
+    found
+        .dialect
+        .generate_in_place(&mut out, root, Default::default())
+        .map_err(|_| NotPhysical::Unwritable)
+}
+
+/// The blocks of the one statement of `sql`, a query or a `CREATE ... AS` / `INSERT` of one.
+/// Fails like [`crate::partial_lineage::partial_lineage`], and also if the scopes of the query
+/// cannot be built. `schema` is as there.
+///
+/// ```
+/// use ferrosql_core::blocks::{JoinKind, query_blocks};
+/// use ferrosql_core::dialects::Dialect;
+///
+/// let dialect = Dialect::get_or_raise("duckdb")?;
+/// let sql = "SELECT a.k, count(*) FROM a LEFT JOIN b ON a.k = b.k AND b.x > 0 GROUP BY 1";
+/// let found = query_blocks(sql, &dialect, |_, _, _| None)?;
+/// let block = &found.blocks[0];
+/// assert_eq!(block.joins[0].kind, JoinKind::Left);
+/// assert_eq!(block.joins[0].on[1].relations, [1]);
+/// assert_eq!(block.group_by, [block.projections[0].node]);
+/// assert!(block.projections[1].aggregate);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn query_blocks(
+    sql: &str,
+    dialect: &Dialect,
+    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+) -> Result<QueryBlocks, SqlglotError> {
+    // The parser's warnings quote the SQL
+    quietly(|| {
+        let (mut ast, statement) = one_statement(sql, dialect)?;
+        check_size(&ast, statement)?;
+        let mut prepared = prepare(&mut ast, statement, dialect, &mut |_| false);
+        if sql.contains("/*!") || sql.contains("/*M!") {
+            prepared.tables.flag(Incomplete::ExecutableComment);
+        }
+        let (query, _) = inner_query(&mut ast, prepared.statement)?;
+        let query = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())?;
+        let Some((scopes, root)) = build_scope(&mut ast, query)? else {
+            return Err(SqlglotError::Other("a query without a scope".to_owned()));
+        };
+        let by_select: HashMap<NodeId, ScopeId> = scopes
+            .traverse(root)
+            .into_iter()
+            .map(|scope| (scopes[scope].expression, scope))
+            .collect();
+        let mut reader = Reader::new(
+            &mut ast,
+            scopes,
+            Some(root),
+            &mut schema,
+            dialect,
+            &prepared.tables,
+        );
+        let complete = prepared.tables.incomplete.is_empty();
+        let mut builder = Builder::new(&mut reader, query, complete);
+        let blocks = builder.blocks(&by_select);
+        let direct = builder.direct;
+        Ok(QueryBlocks {
+            ast,
+            blocks,
+            incomplete: prepared.tables.incomplete,
+            direct,
+            dialect: dialect.clone(),
+        })
+    })
+}
+
+fn unsupported(what: impl Into<String>) -> Unresolved {
+    Unresolved::Unsupported { what: what.into() }
+}
+
+struct Builder<'r, 'a, 'l, 't> {
+    reader: &'r mut Reader<'a, 'l, 't>,
+    query: NodeId,
+    /// The statement hides no table.
+    complete: bool,
+    direct: HashMap<NodeId, SourceColumn>,
+}
+
+impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
+    fn new(reader: &'r mut Reader<'a, 'l, 't>, query: NodeId, complete: bool) -> Self {
+        Self {
+            reader,
+            query,
+            complete,
+            direct: HashMap::new(),
+        }
+    }
+
+    fn ast(&self) -> &Ast {
+        self.reader.graph.analysis.ast
+    }
+
+    fn blocks(&mut self, scopes: &HashMap<NodeId, ScopeId>) -> Vec<Block> {
+        let top = self.query;
+        let selects: Vec<(NodeId, ScopeId)> = self
+            .ast()
+            .walk(top, false)
+            .filter(|&n| self.ast().is(n, Kind::Select))
+            .filter_map(|n| Some((n, *scopes.get(&n)?)))
+            .collect();
+        // Before the blocks, which say which columns of theirs are direct
+        let columns: Vec<NodeId> = self
+            .ast()
+            .walk(top, true)
+            .filter(|&n| self.ast().is(n, Kind::Column))
+            .collect();
+        for column in columns {
+            if let Some(source) = self.reader.plain(column) {
+                self.direct.insert(column, source);
+            }
+        }
+        let numbers: HashMap<NodeId, usize> = selects
+            .iter()
+            .enumerate()
+            .map(|(i, &(n, _))| (n, i))
+            .collect();
+        selects
+            .into_iter()
+            .map(|(select, scope)| self.block(select, scope, &numbers))
+            .collect()
+    }
+
+    fn block(&mut self, select: NodeId, scope: ScopeId, numbers: &HashMap<NodeId, usize>) -> Block {
+        let ast = self.ast();
+        let parent = std::iter::successors(ast[select].parent, |&at| ast[at].parent)
+            .find_map(|at| numbers.get(&at).copied());
+        // The set operation this is an operand of, if any
+        let mut top = select;
+        while top != self.query
+            && let Some(above) = ast[top].parent
+            && (ast.is(above, Kind::SetOperation)
+                || ast.is(above, Kind::Subquery)
+                    && ast[above]
+                        .parent
+                        .is_some_and(|p| ast.is(p, Kind::SetOperation)))
+        {
+            top = above;
+        }
+        let set_branch = (top != select)
+            .then(|| operand_index(ast, top, select))
+            .flatten();
+        let name = ast[top]
+            .parent
+            .filter(|&p| ast.is_any(p, &[Kind::CTE, Kind::Subquery]))
+            .map(|p| ast.alias(p).to_owned())
+            .filter(|name| !name.is_empty());
+        let mut block = Block {
+            node: select,
+            name,
+            is_root: top == self.query,
+            parent,
+            set_branch,
+            relations: Vec::new(),
+            joins: Vec::new(),
+            where_: Vec::new(),
+            having: Vec::new(),
+            qualify: Vec::new(),
+            group_by: Vec::new(),
+            grouping_sets: false,
+            projections: Vec::new(),
+            distinct: ast.get(select, "distinct").truthy(),
+            limit: ast.child(select, "limit"),
+            has_windows: !find_all_in_scope(ast, select, Kind::Window).is_empty(),
+            lateral_views: !nodes(ast, select, "laterals").is_empty(),
+            pivot: false,
+            unresolved: Vec::new(),
+        };
+        let relations = self.relations(scope, &mut block);
+        self.joins(scope, &relations, &mut block);
+        for (key, clause) in [("where", 0), ("having", 1), ("qualify", 2)] {
+            let Some(this) = self
+                .ast()
+                .child(select, key)
+                .and_then(|c| self.ast().child(c, "this"))
+            else {
+                continue;
+            };
+            let found = self.conditions(this, scope, &relations);
+            match clause {
+                0 => block.where_ = found,
+                1 => block.having = found,
+                _ => block.qualify = found,
+            }
+        }
+        block.projections = self.projections(select);
+        self.group_by(scope, &mut block);
+        if self.reader.exhausted() {
+            block.unresolved.push(unsupported("the query is too large"));
+        }
+        block
+    }
+
+    fn relations(&mut self, scope: ScopeId, block: &mut Block) -> Vec<Relation> {
+        let mut relations = match self.reader.graph.analysis.all_relations(scope) {
+            Ok(relations) => relations,
+            Err(error) => {
+                block.unresolved.push(error);
+                return Vec::new();
+            }
+        };
+        let ast = self.ast();
+        let joins = nodes(ast, block.node, "joins");
+        relations.sort_by_cached_key(|r| position(ast, block.node, &joins, r.node));
+        for relation in &relations {
+            self.reader.charge(scope);
+            let mut read = Read::default();
+            self.reader.relation(relation, &mut read);
+            let ast = self.ast();
+            let kind = match relation.source {
+                Source::Table(table)
+                    if ast
+                        .child(table, "this")
+                        .is_some_and(|this| ast.is(this, Kind::Identifier)) =>
+                {
+                    RelationKind::Table
+                }
+                Source::Scope(_) if ast.is(relation.node, Kind::Table) => RelationKind::Cte,
+                Source::Scope(child)
+                    if self.reader.graph.analysis.scopes[child].scope_type
+                        == ScopeType::DerivedTable =>
+                {
+                    RelationKind::Derived
+                }
+                _ => RelationKind::Other,
+            };
+            block.pivot |= !nodes(self.ast(), relation.node, "pivots").is_empty();
+            block.relations.push(BlockRelation {
+                alias: relation.name.clone(),
+                node: relation.node,
+                kind,
+                tables: read.tables.into_iter().collect(),
+                complete: read.complete && self.complete,
+            });
+        }
+        relations
+    }
+
+    fn joins(&mut self, scope: ScopeId, relations: &[Relation], block: &mut Block) {
+        let joins = nodes(self.ast(), block.node, "joins");
+        // The relations of each position: 0 is `FROM`, `i + 1` is `joins[i]`
+        let mut at_position = vec![Vec::new(); joins.len() + 2];
+        for (at, relation) in relations.iter().enumerate() {
+            if let Some(found) = position(self.ast(), block.node, &joins, relation.node) {
+                at_position[found].push(at);
+            }
+        }
+        for (i, &join) in joins.iter().enumerate() {
+            let ast = self.ast();
+            let side = ast.side(join);
+            let kind = ast.text(join, "kind").to_ascii_uppercase();
+            let on: Vec<NodeId> = ["on", "match_condition"]
+                .iter()
+                .filter_map(|key| ast.child(join, key))
+                .collect();
+            let using = ast.get(join, "using").truthy();
+            let natural = ast.join_method(join) == "NATURAL";
+            let kind = match (kind.as_str(), side.as_str()) {
+                ("SEMI", _) => JoinKind::Semi,
+                ("ANTI", _) => JoinKind::Anti,
+                ("CROSS", _) => JoinKind::Cross,
+                (_, "LEFT") => JoinKind::Left,
+                (_, "RIGHT") => JoinKind::Right,
+                (_, "FULL") => JoinKind::Full,
+                ("", _) if on.is_empty() && !using && !natural => JoinKind::Cross,
+                _ => JoinKind::Inner,
+            };
+            if natural {
+                block.unresolved.push(unsupported("a NATURAL join"));
+            }
+            let right = &at_position[i + 1];
+            if right.len() != 1 {
+                block
+                    .unresolved
+                    .push(unsupported("a join whose right side is not one relation"));
+            }
+            let mut conditions = Vec::new();
+            for condition in on {
+                conditions.extend(self.conditions(condition, scope, relations));
+            }
+            let using = match using {
+                true => self.reader.using_columns(join),
+                false => Vec::new(),
+            };
+            block.joins.push(Join {
+                kind,
+                node: join,
+                relation: right.first().copied(),
+                on: conditions,
+                using,
+            });
+        }
+    }
+
+    fn conditions(
+        &mut self,
+        condition: NodeId,
+        scope: ScopeId,
+        relations: &[Relation],
+    ) -> Vec<Condition> {
+        conjuncts(self.ast(), condition)
+            .into_iter()
+            .map(|node| {
+                let ast = self.ast();
+                let found: Vec<NodeId> = ast
+                    .walk(node, true)
+                    .filter(|&n| ast.is(n, Kind::Column))
+                    .collect();
+                let mut read = Vec::new();
+                let mut columns = Vec::new();
+                let mut complete = true;
+                for column in found {
+                    if self.reader.exhausted() || !self.reader.name_one() {
+                        complete = false;
+                        break;
+                    }
+                    let found = self.reader.predicate_column(column, node);
+                    complete &= found.unresolved.is_empty();
+                    if let Some((of, sources)) = self.reader.resolved(column)
+                        && of == scope
+                    {
+                        let at = |s: &Relation| relations.iter().position(|r| r.node == s.node);
+                        read.extend(sources.iter().filter_map(at));
+                    }
+                    columns.push(ConditionColumn {
+                        node: column,
+                        column: found,
+                        direct: self.direct.contains_key(&column),
+                    });
+                }
+                read.sort_unstable();
+                read.dedup();
+                Condition {
+                    node,
+                    relations: read,
+                    columns,
+                    complete,
+                }
+            })
+            .collect()
+    }
+
+    fn projections(&mut self, select: NodeId) -> Vec<Projection> {
+        let ast = self.ast();
+        nodes(ast, select, "expressions")
+            .into_iter()
+            .map(|projection| {
+                let node = ast.unalias(projection);
+                let star = ast.is(node, Kind::Star)
+                    || ast.is(node, Kind::Column)
+                        && ast
+                            .child(node, "this")
+                            .is_some_and(|t| ast.is(t, Kind::Star));
+                let name = match star {
+                    true => "*".to_owned(),
+                    false => ast.alias_or_name(projection).to_owned(),
+                };
+                Projection {
+                    name,
+                    node,
+                    aggregate: aggregates(ast, node),
+                    subquery: ast
+                        .walk(node, true)
+                        .any(|n| ast.is_any(n, &[Kind::Select, Kind::SetOperation])),
+                }
+            })
+            .collect()
+    }
+
+    fn group_by(&mut self, scope: ScopeId, block: &mut Block) {
+        let ast = self.ast();
+        let Some(group) = ast.child(block.node, "group") else {
+            return;
+        };
+        let sets = ["rollup", "cube", "grouping_sets"];
+        block.grouping_sets = sets.iter().any(|key| !nodes(ast, group, key).is_empty())
+            || ast.get(group, "totals").truthy();
+        if ast.get(group, "all").truthy() {
+            let keys = block.projections.iter().filter(|p| !p.aggregate);
+            block.group_by = keys.map(|p| p.node).collect();
+            return;
+        }
+        let mut stack: Vec<NodeId> = ["expressions", "rollup", "cube", "grouping_sets"]
+            .iter()
+            .flat_map(|key| nodes(ast, group, key))
+            .collect();
+        stack.reverse();
+        let mut keys = Vec::new();
+        let mut work = 0;
+        while let Some(key) = stack.pop() {
+            // Each key is looked up in the select list
+            work += block.projections.len();
+            if work > MAX_WORK {
+                block.unresolved.push(unsupported("the query is too large"));
+                break;
+            }
+            let ast = self.ast();
+            let grouping = [Kind::Rollup, Kind::Cube, Kind::GroupingSets, Kind::Tuple];
+            if ast.is_any(key, &grouping) {
+                block.grouping_sets |= !ast.is(key, Kind::Tuple);
+                stack.extend(nodes(ast, key, "expressions").into_iter().rev());
+            } else if ast.is(key, Kind::Paren)
+                && let Some(inner) = ast.child(key, "this")
+            {
+                stack.push(inner);
+            } else {
+                keys.push(self.group_key(scope, key, block));
+            }
+        }
+        block.group_by = keys;
+    }
+
+    /// What a `GROUP BY` key stands for.
+    fn group_key(&mut self, scope: ScopeId, key: NodeId, block: &mut Block) -> NodeId {
+        let ast = self.ast();
+        if ast.is(key, Kind::Literal) && !ast.get(key, "is_string").truthy() {
+            let ordinal = ast.name(key).parse::<usize>().ok();
+            let found = ordinal.and_then(|n| block.projections.get(n.checked_sub(1)?));
+            // A `*` before it would shift the positions
+            let star = |n: usize| block.projections[..n].iter().any(|p| p.name == "*");
+            match found {
+                Some(p) if !star(ordinal.unwrap_or_default()) => return p.node,
+                _ => block
+                    .unresolved
+                    .push(unsupported("a GROUP BY position which is not known")),
+            }
+            return key;
+        }
+        if !ast.is(key, Kind::Column) || !ast.text(key, "table").is_empty() {
+            return key;
+        }
+        let name = ast.name(key);
+        let aliased = nodes(ast, block.node, "expressions")
+            .into_iter()
+            .find(|&p| ast.is(p, Kind::Alias) && ast.alias(p) == name)
+            .map(|p| ast.unalias(p));
+        let Some(aliased) = aliased else {
+            return key;
+        };
+        let name = name.to_owned();
+        match self.reader.graph.analysis.listed(scope, &name) {
+            // A column of a source goes before an alias
+            Some(true) => key,
+            Some(false) => aliased,
+            None => {
+                let what = format!("'{name}' is a projection alias or a column of a source");
+                block.unresolved.push(unsupported(what));
+                key
+            }
+        }
+    }
+}
+
+/// The operands of the top level `AND`s.
+fn conjuncts(ast: &Ast, condition: NodeId) -> Vec<NodeId> {
+    let mut stack = vec![condition];
+    let mut found = Vec::new();
+    while let Some(node) = stack.pop() {
+        let mut inner = node;
+        while ast.is(inner, Kind::Paren)
+            && let Some(this) = ast.child(inner, "this")
+        {
+            inner = this;
+        }
+        match ast.is(inner, Kind::And) {
+            true => {
+                let sides = ["expression", "this"].iter();
+                stack.extend(sides.filter_map(|key| ast.child(inner, key)));
+            }
+            false => found.push(node),
+        }
+    }
+    found
+}
+
+/// Where `select` stands among the operands of the set operation `top`.
+fn operand_index(ast: &Ast, top: NodeId, select: NodeId) -> Option<usize> {
+    let mut stack = vec![top];
+    let mut index = 0;
+    while let Some(node) = stack.pop() {
+        if node == select {
+            return Some(index);
+        }
+        if ast.is(node, Kind::SetOperation) {
+            let sides = ["expression", "this"].iter();
+            stack.extend(sides.filter_map(|key| ast.child(node, key)));
+        } else if ast.is(node, Kind::Subquery)
+            && let Some(this) = ast.child(node, "this")
+        {
+            stack.push(this);
+        } else {
+            index += 1;
+        }
+    }
+    None
+}
+
+/// Whether `node` has an aggregate, not counting those which are window calls or in a subquery.
+fn aggregates(ast: &Ast, node: NodeId) -> bool {
+    let query = |n| ast.is_any(n, &[Kind::Select, Kind::SetOperation]);
+    ast.walk_pruned(node, true, query).any(|at| {
+        if !ast.is(at, Kind::AggFunc) {
+            return false;
+        }
+        let mut call = at;
+        while let Some(parent) = ast[call].parent
+            && ast.child(parent, "this") == Some(call)
+        {
+            if ast.is(parent, Kind::Window) {
+                return false;
+            }
+            if !ast.is_any(
+                parent,
+                &[
+                    Kind::Filter,
+                    Kind::IgnoreNulls,
+                    Kind::RespectNulls,
+                    Kind::WithinGroup,
+                ],
+            ) {
+                break;
+            }
+            call = parent;
+        }
+        true
+    })
+}
