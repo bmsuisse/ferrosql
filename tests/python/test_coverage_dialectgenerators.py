@@ -3,7 +3,7 @@
 import importlib
 import unittest
 
-from parity import Differences, outcome
+from parity import Differences, outcome, sqlglot
 from sqlglot.errors import ErrorLevel
 
 PACKAGES = ("sqlglot", "ferrosql")
@@ -881,6 +881,237 @@ built("clickhouse",
     *[lambda e, keys=keys: e.Select(expressions=[num(e, 1)], settings=[e.EQ(this=e.var("a"), expression=e.Map(**keys(e)))])
       for keys in (lambda e: {}, lambda e: {"keys": col(e, "k"), "values": col(e, "v")})],
 )
+
+def custom(package, base, transforms=None, **settings):
+    """A user dialect over `base`; `transforms` is given the package's `expressions`."""
+    module = importlib.import_module(package)
+    parent = module.Dialect.get_or_raise(base).__class__
+    exp = module.expressions
+    table = {**parent.generator_class.TRANSFORMS, **(transforms(module, exp) if transforms else {})}
+    generator = type("Generator", (parent.generator_class,), {"TRANSFORMS": table})
+    return type("Custom", (parent,), {"Generator": generator, **settings})
+
+
+def run_custom(package, base, build, unsupported_level=None, transforms=None, **settings):
+    exp = importlib.import_module(f"{package}.expressions")
+    dialect = custom(package, base, transforms, **settings)
+    return build(exp).sql(dialect, **level_options(unsupported_level))
+
+
+def calls_method(name, build):
+    """`Column` renders through the class's own `<key>_sql`, which its TRANSFORMS shadow."""
+
+    def transforms(module, exp):
+        return {exp.Column: lambda self, e: getattr(self, name)(build(exp))}
+
+    return transforms
+
+
+def refuses(node_type):
+    def transforms(module, exp):
+        def fail(self, e):
+            raise getattr(module, "errors", module).UnsupportedError("not here")
+
+        return {getattr(exp, node_type): fail}
+
+    return transforms
+
+
+def bracket(offset, safe=None):
+    return lambda exp: exp.Bracket(this=col(exp), expressions=[num(exp, 1)], offset=offset, safe=safe)
+
+
+def sample(value):
+    return lambda exp: exp.TableSample(percent=num(exp, value))
+
+
+def date_add(kind, unit, amount, literal="number"):
+    def build(exp):
+        increment = getattr(exp.Literal, literal)(amount)
+        return getattr(exp, kind)(this=col(exp), expression=increment, unit=exp.var(unit))
+
+    return build
+
+
+BIG = str(2**130)
+
+SECOND_PASS_BUILT = [
+    (
+        "bigquery",
+        [
+            bracket(offset, safe)
+            for offset in (0.0, -0.0, 1.0, 1.5, 2**70, "a", True, [], 2)
+            for safe in (None, True)
+        ],
+    ),
+    (
+        "teradata",
+        [sample(value) for value in ("1_000", "-5", "-500", "-0", "-0.5", "Infinity", "-Infinity", "5E+2")]
+        + [lambda exp: exp.TableSample(percent=exp.Neg(this=num(exp, 5)))],
+    ),
+    (
+        "hive",
+        [
+            date_add(kind, unit, amount)
+            for kind in ("DateAdd", "DateSub")
+            for unit in ("DAY", "WEEK", "QUARTER")
+            for amount in (BIG, BIG + ".5", "1e40", "-0.0", "1_000", "Infinity", "-Infinity", "NaN", "25.50")
+        ]
+        + [date_add("DateAdd", "WEEK", text, "string") for text in (BIG, " +1_000 ", "-0", "1.5")],
+    ),
+    ("tsql", [lambda exp: exp.TimeStrToTime()]),
+    ("bigquery", [lambda exp: exp.TimeStrToTime(), lambda exp: exp.DateAdd()]),
+    ("presto", [lambda exp: exp.Lateral(this=col(exp))]),
+    (
+        "exasol",
+        [
+            lambda exp: exp.DateTrunc(this=col(exp)),
+            lambda exp: exp.DateTrunc(this=col(exp), unit=string(exp, "")),
+            lambda exp: exp.TimestampTrunc(this=col(exp)),
+            lambda exp: exp.select(exp.Alias(this=col(exp)), "y AS z"),
+            lambda exp: exp.select(exp.Alias(alias=exp.to_identifier("a")), "a"),
+        ],
+    ),
+    (
+        "singlestore",
+        [
+            lambda exp: exp.JSONValue(this=col(exp), path=string(exp, "$.a")),
+            lambda exp: exp.DataType(this=exp.DType.VECTOR, expressions=[exp.DataTypeParam(this=num(exp, 3))]),
+            lambda exp: exp.UnicodeString(this="a\\zz\\0061", escape=string(exp, "\\")),
+        ],
+    ),
+    (
+        "snowflake",
+        [
+            lambda exp: exp.RegexpILike(this=col(exp), expression=string(exp, "a"), flag=string(exp, "i")),
+        ],
+    ),
+    (
+        "postgres",
+        [lambda exp: exp.Interval(this=string(exp, "2"), unit="quarter")],
+    ),
+    (
+        "databricks",
+        [
+            lambda exp: exp.Lateral(this=exp.Unnest(expressions=[col(exp)]), view=True),
+            lambda exp: exp.DataType(this=exp.DType.TIMESTAMP, expressions=[exp.DataTypeParam()]),
+        ],
+    ),
+    (
+        "doris",
+        [
+            lambda exp: exp.Struct(expressions=[exp.PropertyEQ(this="a", expression=num(exp, 1))]),
+            lambda exp: exp.Struct(expressions=[exp.PropertyEQ(expression=num(exp, 1))]),
+        ],
+    ),
+    ("spark", [lambda exp: exp.PartitionedByProperty()]),
+    ("bigquery", [lambda exp: exp.ArraySort(this=exp.ArraySort(this=exp.ArrayAgg(this=col(exp))))]),
+    (
+        "clickhouse",
+        [
+            lambda exp: exp.Cast(
+                this=exp.JSONExtract(this=col(exp), expression=string(exp, "$.a"), requires_json=True),
+                to=exp.DataType.build("int"),
+            )
+        ],
+    ),
+    (
+        "singlestore",
+        [
+            lambda exp: exp.DataType(this=exp.DType.VECTOR, expressions=[exp.var("F32"), num(exp, 3)]),
+            lambda exp: exp.DataType(this=exp.DType.VECTOR, expressions=[exp.DataType.build("float"), num(exp, 3)]),
+        ],
+    ),
+]
+
+SECOND_PASS_SQL = [
+    ("bigquery", "snowflake", ["SELECT * FROM (t CROSS JOIN UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01')) AS d)"]),
+    ("bigquery", "doris", ["SELECT DATE_DIFF(a, b, WEEK(MONDAY))", "SELECT DATE_DIFF(a, b, WEEK(SUNDAY))"]),
+    ("bigquery", "presto", ["SELECT ARRAY_AGG(ARRAY_SORT(ARRAY_SORT(x)))"]),
+    ("bigquery", "postgres", ["SELECT ARRAY_AGG(ARRAY_SORT(ARRAY_SORT(x)))"]),
+    ("clickhouse", "clickhouse", ["SELECT CAST(JSONExtractString(x, 'a') AS Int32)"]),
+    ("spark", "presto", ["SELECT INITCAP(x, '_')"]),
+    ("mysql", "starrocks", ["SELECT x ->> '$.a'", "SELECT JSON_EXTRACT(x, '$.a')"]),
+    ("bigquery", "spark2", ["SELECT DATE_SUB(x, INTERVAL 1 DAY)", "SELECT DATE_SUB(x, INTERVAL '1' WEEK)"]),
+    ("bigquery", "spark", ["SELECT DATE_SUB(x, INTERVAL 1 DAY)", "SELECT DATE_SUB(x, INTERVAL '1' WEEK)"]),
+    ("tsql", "spark", ["IF OBJECT_ID('t') IS NOT NULL BEGIN SELECT 1 END"]),
+    (
+        "tsql",
+        "tsql",
+        [
+            "WITH c AS (SELECT a, 1, (SELECT 2), b.\"C\" FROM b UNION SELECT 1, 2, 3, 4) SELECT * FROM c",
+            "SELECT * FROM (SELECT A, a + 1, t.*, CURRENT_USER FROM t) AS s",
+        ],
+    ),
+    (
+        "doris",
+        "doris",
+        ["ALTER TABLE t MODIFY COMMENT 'a\\\\ \"b\" c'", "ALTER TABLE t MODIFY COMMENT 'it''s \"x\"'"],
+    ),
+]
+
+# (base, build, settings)
+SECOND_PASS_CUSTOM = [
+    (
+        "redshift",
+        col,
+        {"transforms": calls_method("explode_sql", lambda exp: exp.Explode(this=exp.var("v")))},
+    ),
+    (
+        "snowflake",
+        col,
+        {
+            "transforms": calls_method(
+                "rowaccessproperty_sql",
+                lambda exp: exp.RowAccessProperty(this=exp.var("v"), expressions=[exp.var("w")]),
+            )
+        },
+    ),
+    (
+        "snowflake",
+        lambda exp: exp.Unnest(expressions=[col(exp)]),
+        {"transforms": lambda module, exp: {exp.TableAlias: lambda self, e: ""}},
+    ),
+    (
+        "mysql",
+        lambda exp: exp.MakeInterval(day=num(exp, 1), hour=num(exp, 2)),
+        {"transforms": refuses("Literal")},
+    ),
+    (
+        "bigquery",
+        lambda exp: exp.StrToTime(this=col(exp), format=string(exp, "%Y"), safe=True),
+        {"INVERSE_FORMAT_MAPPING": {}},
+    ),
+]
+
+
+class SecondPass(unittest.TestCase, Differences):
+    def compare(self, case, function, *args, **kwargs):
+        self.check(case, outcome(function, "sqlglot", *args, **kwargs), outcome(function, "ferrosql", *args, **kwargs))
+
+    def test_built(self):
+        for write, builds in SECOND_PASS_BUILT:
+            for index, build in enumerate(builds):
+                for level in (None, "RAISE"):
+                    self.compare((write, index, level), run_built, build, write, unsupported_level=level)
+
+    def test_transpile(self):
+        for read, write, queries in SECOND_PASS_SQL:
+            for sql in queries:
+                for level in (None, "RAISE"):
+                    self.compare((read, write, sql, level), transpile, sql, read, write, unsupported_level=level)
+
+    def test_custom(self):
+        for index, (base, build, settings) in enumerate(SECOND_PASS_CUSTOM):
+            for level in (None, "RAISE"):
+                self.compare((base, index, level), run_custom, base, build, unsupported_level=level, **settings)
+
+    def test_initcap_default_delimiters(self):
+        for write in ("presto", "trino"):
+            default = sqlglot.Dialect.get_or_raise(write).INITCAP_DEFAULT_DELIMITER_CHARS
+            build = lambda exp: exp.Initcap(this=col(exp), expression=string(exp, default))  # noqa: E731
+            self.compare((write, default), run_built, build, write, unsupported_level="RAISE")
+
 
 if __name__ == "__main__":
     unittest.main()
