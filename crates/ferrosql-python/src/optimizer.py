@@ -5,6 +5,7 @@ import enum
 import inspect
 import logging
 import sys
+import typing as t
 
 ferrosql, exp = _parent, _parent.expressions
 
@@ -647,6 +648,47 @@ def pushdown_projections(expression, journal=None):
     return exp._tree_rule("pushdown_projections", expression)
 
 
+class ProjectionReachability(t.NamedTuple):
+    """Which root outputs reach each scope and output column, as bitsets."""
+
+    scopes: list
+    live: dict
+    selections: dict
+    is_agg: dict
+    group_by_ordinals: dict
+    set_names: dict
+
+
+class _Reachability(ProjectionReachability):
+    # what was analyzed, for `prune_projections`
+    _origin = None
+
+
+def _bits(words):
+    return sum(word << (64 * i) for i, word in enumerate(words))
+
+
+def projection_reachability(expression, whole_query=False):
+    """Find which scopes and projections each outermost output reaches through dependencies."""
+    rows = exp._projection_reachability(expression, whole_query)
+    result = _Reachability([], {}, {}, {}, {}, {})
+    result._origin = (expression, whole_query)
+    result.scopes.extend(traverse_scope(expression) if rows else ())
+    for scope, (live, selections, is_agg, ordinals, names) in zip(result.scopes, rows):
+        result.live[scope] = _bits(live)
+        result.selections[scope] = [_bits(words) for words in selections]
+        for found, value in ((result.is_agg, is_agg), (result.group_by_ordinals, ordinals), (result.set_names, names)):
+            if value is not None:
+                found[scope] = value
+    return result
+
+
+def prune_projections(reachability, root, journal=None, remove_ctes=True):
+    """Prune the analyzed tree to what is reachable from root output index `root`."""
+    expression, whole_query = reachability._origin
+    exp._prune_projections(expression, whole_query, root, remove_ctes, journal)
+
+
 def eliminate_ctes(expression, journal=None):
     """Remove unused CTEs from an expression.
 
@@ -855,7 +897,9 @@ class Scope:
     def ref_count(self):
         root, at, scopes = self._origin
         found = exp._ref_count(root, at)
-        return collections.defaultdict(int, {id(scopes[i]): count for i, count in found})
+        return collections.defaultdict(
+            int, {id(scopes[s] if isinstance(s, int) else s): count for s, count in found}
+        )
 
     def walk(self, prune=None):
         return walk_in_scope(self.expression, prune)
@@ -942,7 +986,7 @@ def traverse_scope(expression):
     Returns:
         A list of the created scope instances
     """
-    found = exp._traverse_scope(expression)
+    found, listed = exp._traverse_scope(expression)
     scopes = [Scope() for _ in found]
 
     def resolve(source):
@@ -959,7 +1003,7 @@ def traverse_scope(expression):
             if key.endswith("_scopes"):
                 members[key] = [scopes[at] for at in members[key]]
         vars(scope).update(members)
-    return scopes
+    return scopes[:listed]
 
 
 def build_scope(expression):
@@ -992,7 +1036,7 @@ for _module_name, _functions in (
     ("eliminate_subqueries", (eliminate_subqueries,)),
     ("merge_subqueries", (merge_subqueries,)),
     ("pushdown_predicates", (pushdown_predicates,)),
-    ("pushdown_projections", (pushdown_projections,)),
+    ("pushdown_projections", (pushdown_projections, projection_reachability, prune_projections, ProjectionReachability)),
     ("unnest_subqueries", (unnest_subqueries,)),
     ("annotate_types", (annotate_types, TypeAnnotator)),
     ("canonicalize", (canonicalize,)),
