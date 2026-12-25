@@ -41,8 +41,9 @@ pub fn eliminate_ctes(
         {
             continue;
         }
-        let expression = scopes[scope].expression;
-        let cte = ast[expression].parent.unwrap_or(expression);
+        let Some(cte) = ast[scopes[scope].expression].parent else {
+            continue;
+        };
         let with = ast[cte].parent;
         if let (Some(journal), Some(with)) = (journal.as_deref_mut(), with) {
             record(journal, ast, with, "expressions");

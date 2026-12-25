@@ -197,7 +197,10 @@ fn merge_derived_tables(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget)
             };
             let alias = ast.alias_or_name(subquery).to_owned();
             let Some(&Source::Scope(inner)) = tree.scopes[outer].sources.get(&alias) else {
-                continue;
+                if tree.scopes[outer].sources.contains(&alias) {
+                    continue;
+                }
+                return Err(key_error(&alias));
             };
             if merge(ast, tree, budget, [outer, inner], from_or_join, subquery)? {
                 tree.scopes[outer].clear_cache();
@@ -233,6 +236,10 @@ fn merge(
     merge_where(ast, select, inner_select, from_or_join)?;
     merge_hints(ast, select, inner_select);
     Ok(true)
+}
+
+fn key_error(key: &str) -> SqlglotError {
+    SqlglotError::Value(format!("'{key}'"))
 }
 
 fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
@@ -600,15 +607,13 @@ fn joins_on_inner_join(
         })
         .map(|column| ast.name(column).to_owned())
         .collect();
-    let inner_from = ast.child(scopes[inner_scope].expression, "from_");
-    let inner_table = inner_from.map_or("", |from| ast.alias_or_name(from));
-    let inner_table = inner_table.to_owned();
-    // sqlglot raises KeyError on a selection without a projection
-    let selected = selections.iter().filter_map(|selection| {
-        let found = projections.by_name.iter().find(|(k, _)| k == selection);
-        found.map(|&(_, projection)| projection)
-    });
-    for projection in selected {
+    let Some(inner_from) = ast.child(scopes[inner_scope].expression, "from_") else {
+        return Ok(false);
+    };
+    let inner_table = ast.alias_or_name(inner_from).to_owned();
+    for selection in selections {
+        let projection = projections.by_name.iter().find(|(k, _)| *k == selection);
+        let &(_, projection) = projection.ok_or_else(|| key_error(&selection))?;
         if ast
             .find_all(projection, &[Kind::Column], true)
             .any(|column| ast.text(column, "table") != inner_table)
@@ -843,10 +848,7 @@ fn rename_inner_sources(
         taken.set(&new_name, ());
 
         let selected = scopes.selected_sources(ast, inner)?;
-        let inner_query = scopes[inner].expression;
-        let source = selected
-            .get(conflict)
-            .map_or(inner_query, |&(source, _)| source);
+        let &(source, _) = selected.get(conflict).ok_or_else(|| key_error(conflict))?;
         let holder = ast[source]
             .parent
             .filter(|parent| ast.is(*parent, Kind::Subquery))
@@ -901,22 +903,24 @@ fn merge_from(
     node_to_replace: NodeId,
     alias: &str,
 ) -> Res<()> {
-    let from = ast.child(scopes[inner].expression, "from_");
-    // `mergeable` checked that the inner query has a FROM and knows its source
-    if let Some(subquery) = from.and_then(|from| ast.child(from, "this")) {
-        let joins = ast.get(node_to_replace, "joins").clone();
-        ast.set(subquery, "joins", joins);
-        ast.replace(node_to_replace, subquery);
-        let replaced = ast.alias_or_name(node_to_replace).to_owned();
-        let name = ast.alias_or_name(subquery).to_owned();
-        for hint in scopes.collected(ast, outer).join_hints.clone() {
-            rename_tables(ast, hint, &replaced, &name)?;
-        }
-        scopes[outer].remove_source(alias);
-        if let Some(&source) = scopes[inner].sources.get(&name) {
-            scopes[outer].add_source(&name, source);
-        }
+    let subquery = ast
+        .child(scopes[inner].expression, "from_")
+        .and_then(|from| ast.child(from, "this"))
+        .ok_or_else(|| key_error("from_"))?;
+    let joins = ast.get(node_to_replace, "joins").clone();
+    ast.set(subquery, "joins", joins);
+    ast.replace(node_to_replace, subquery);
+    let replaced = ast.alias_or_name(node_to_replace).to_owned();
+    let name = ast.alias_or_name(subquery).to_owned();
+    for hint in scopes.collected(ast, outer).join_hints.clone() {
+        rename_tables(ast, hint, &replaced, &name)?;
     }
+    scopes[outer].remove_source(alias);
+    let &source = scopes[inner]
+        .sources
+        .get(&name)
+        .ok_or_else(|| key_error(&name))?;
+    scopes[outer].add_source(&name, source);
     Ok(())
 }
 
@@ -925,9 +929,11 @@ fn merge_joins(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2])
     let joins = nodes(ast, scopes[inner].expression, "joins");
     for &join in &joins {
         let name = ast.alias_or_name(join).to_owned();
-        if let Some(&source) = scopes[inner].sources.get(&name) {
-            scopes[outer].add_source(&name, source);
-        }
+        let &source = scopes[inner]
+            .sources
+            .get(&name)
+            .ok_or_else(|| key_error(&name))?;
+        scopes[outer].add_source(&name, source);
     }
     if joins.is_empty() {
         return Ok(());
@@ -959,6 +965,9 @@ fn merge_expressions(
     let group = ast.child(select, "group");
     for projection in nodes(ast, scopes[inner].expression, "expressions") {
         let projection_name = ast.alias_or_name(projection).to_owned();
+        if projection_name.is_empty() {
+            continue;
+        }
         let Some(columns) = outer_columns.get(&projection_name) else {
             continue;
         };

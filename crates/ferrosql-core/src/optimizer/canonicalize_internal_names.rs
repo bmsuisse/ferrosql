@@ -450,9 +450,10 @@ fn rename_unqualified(ast: &mut Ast, query: NodeId, names: &[(String, String)]) 
 
 /// UNION BY NAME matches branches by alias, so the right branch takes the names of the left.
 fn align_by_name(ast: &mut Ast, scopes: &Scopes, scope: ScopeId, state: &mut State) -> Res<()> {
-    let operands = &scopes[scope].set_operation_scopes;
-    let (Some(&left), Some(&right)) = (operands.first(), operands.last()) else {
-        return Ok(());
+    let [left, right] = scopes[scope].set_operation_scopes[..] else {
+        return Err(SqlglotError::Value(
+            "not enough values to unpack (expected 2)".to_owned(),
+        ));
     };
     let get = |scope: ScopeId| {
         let found = state.scope_outputs.get(&scopes[scope].expression);

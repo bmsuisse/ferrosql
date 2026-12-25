@@ -2,13 +2,14 @@
 
 use std::cell::RefCell;
 
-use ferrosql_core::ast::{Ast, NodeId};
+use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::lineage::{self, lineage};
 use ferrosql_core::optimizer::annotate_types::Memory;
 use ferrosql_core::optimizer::eliminate_ctes::eliminate_ctes;
 use ferrosql_core::optimizer::journal::{Journal, revert};
+use ferrosql_core::optimizer::optimize_joins::reorder_joins;
 use ferrosql_core::optimizer::qualify_columns::{self, qualify_columns};
 use ferrosql_core::optimizer::schema::{Mapping, MappingSchema, SchemaCache, SchemaHost};
 use ferrosql_core::optimizer::scope::traverse_scope;
@@ -113,5 +114,35 @@ fn scopes_answer_the_same_twice() -> Res {
         assert_eq!(scopes.local_columns(&mut ast, scope)?, first);
         assert!(!scopes.is_null_extended(&ast, scope, "nope"));
     }
+    Ok(())
+}
+
+/// A tree no parser builds, to reach the guards of the rules.
+fn without(sql: &str, kind: Kind, key: &'static str) -> Result<(Ast, NodeId), SqlglotError> {
+    let (mut ast, root) = parse(sql)?;
+    let found: Vec<NodeId> = ast.find_all(root, &[kind], true).collect();
+    for node in found {
+        ast.set(node, key, Value::None);
+    }
+    Ok((ast, root))
+}
+
+#[test]
+fn broken_trees_are_errors() -> Res {
+    let union = "SELECT a FROM x UNION SELECT a FROM y";
+    let (mut ast, root) = without(union, Kind::Union, "expression")?;
+    assert!(traverse_scope(&mut ast, root).is_err());
+
+    let (mut ast, root) = without(
+        "WITH c AS (SELECT a FROM x) SELECT a FROM c",
+        Kind::CTE,
+        "this",
+    )?;
+    assert!(traverse_scope(&mut ast, root).is_err());
+
+    let (mut ast, root) = parse("SELECT a FROM x")?;
+    let from: Vec<NodeId> = ast.find_all(root, &[Kind::From], true).collect();
+    ast.pop(from[0]);
+    assert!(reorder_joins(&mut ast, from[0]).is_err());
     Ok(())
 }

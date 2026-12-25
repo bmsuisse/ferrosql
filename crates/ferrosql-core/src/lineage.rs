@@ -178,6 +178,9 @@ pub fn lineage_in(
     let (scopes, root) = build_scope(ast, expression)?
         .ok_or_else(|| build("Cannot build lineage, sql must be SELECT"))?;
     let selectable = scopes[root].expression;
+    if !ast.is(selectable, Kind::Selectable) {
+        return Err(build("Cannot build lineage, sql must be a query"));
+    }
     let projections = ast.selects(selectable).map_err(expr_error)?;
     let names: Vec<String> = match column {
         Some(column) => {

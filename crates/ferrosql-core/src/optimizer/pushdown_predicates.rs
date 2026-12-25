@@ -176,12 +176,19 @@ fn pushdown(
 }
 
 /// Whether every table other than `name` which `predicate` reads precedes `name`.
-fn precedes(ast: &Ast, predicate: NodeId, name: &str, positions: &HashMap<String, isize>) -> bool {
-    positions.get(name).is_some_and(|this| {
-        ast.column_table_names(predicate, name)
-            .iter()
-            .all(|table| positions.get(*table).is_some_and(|at| at < this))
-    })
+fn precedes(
+    ast: &Ast,
+    predicate: NodeId,
+    name: &str,
+    positions: &HashMap<String, isize>,
+) -> Res<bool> {
+    let this = positions
+        .get(name)
+        .ok_or_else(|| SqlglotError::Value(format!("'{name}'")))?;
+    Ok(ast
+        .column_table_names(predicate, name)
+        .iter()
+        .all(|table| positions.get(*table).is_some_and(|at| at < this)))
 }
 
 fn truth(ast: &mut Ast) -> NodeId {
@@ -213,7 +220,7 @@ fn pushdown_cnf(
             if ast.is(node, Kind::Join)
                 && let Some(positions) = positions
                 // Only push if every other referenced source precedes this join.
-                && precedes(ast, predicate, &name, positions)
+                && precedes(ast, predicate, &name, positions)?
             {
                 let replacement = truth(ast);
                 ast.replace(predicate, replacement);
@@ -275,13 +282,12 @@ fn pushdown_dnf(
         };
         if ast.is(node, Kind::Join) {
             if let Some(positions) = positions
-                && !precedes(ast, predicate, &table, positions)
+                && !precedes(ast, predicate, &table, positions)?
             {
                 continue;
             }
             ast.on(node, &[predicate], true, false)?;
-        } else {
-            // `nodes_for_predicate` yields joins and selects
+        } else if ast.is(node, Kind::Select) {
             filter(ast, node, predicate)?;
         }
     }
@@ -320,7 +326,9 @@ fn nodes_for_predicate(
         if node.is_some_and(|node| ast.is(node, Kind::From))
             && let Source::Scope(scope) = source
         {
-            let parent = context.scopes[scope].parent.unwrap_or(scope);
+            let Some(parent) = context.scopes[scope].parent else {
+                return Err(SqlglotError::Value("Source node has no parent".to_owned()));
+            };
             let with = ast.child(context.scopes[parent].expression, "with_");
             if with.is_some_and(|with| ast.recursive(with)) {
                 return Ok(Vec::new());
@@ -417,7 +425,9 @@ fn replace_aliases(ast: &mut Ast, source: NodeId, predicate: NodeId) -> Res<Node
     let mut aliases: HashMap<String, NodeId> = HashMap::new();
     for select in ast.selects(source).map_err(expr_error)? {
         if ast.is(select, Kind::Alias) {
-            aliases.insert(ast.alias(select).to_owned(), ast.unalias(select));
+            if let Some(this) = ast.child(select, "this") {
+                aliases.insert(ast.alias(select).to_owned(), this);
+            }
         } else {
             aliases.insert(ast.name(select).to_owned(), select);
         }
@@ -441,5 +451,7 @@ fn replace_aliases(ast: &mut Ast, source: NodeId, predicate: NodeId) -> Res<Node
         }
         replaced.into()
     });
-    Ok(result.as_node().unwrap_or(predicate))
+    result
+        .as_node()
+        .ok_or_else(|| SqlglotError::Value("predicate was removed".to_owned()))
 }

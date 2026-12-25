@@ -372,10 +372,13 @@ impl Scopes {
             return Ok(found.clone());
         }
         let external = if ast.is(self[id].expression, Kind::SetOperation) {
-            let mut columns = Vec::new();
-            for operand in self[id].set_operation_scopes.clone() {
-                columns.extend(self.external_columns(ast, operand)?);
-            }
+            let [left, right] = self[id].set_operation_scopes[..] else {
+                return Err(SqlglotError::Value(
+                    "not enough values to unpack (expected 2)".to_owned(),
+                ));
+            };
+            let mut columns = self.external_columns(ast, left)?;
+            columns.extend(self.external_columns(ast, right)?);
             columns
         } else {
             let local: HashSet<String> = self
@@ -600,16 +603,19 @@ impl Scopes {
         let mut prev_scope: Option<ScopeId> = None;
         let mut set_op_scope_stack = vec![root];
         let set_op = self[root].expression;
-        // Right first, so the left one is popped first
-        let operands = |ast: &Ast, id: NodeId| {
-            let keys = ["expression", "this"].into_iter();
-            keys.filter_map(|key| ast.child(id, key))
-                .collect::<Vec<_>>()
+        let operand = |ast: &Ast, id: NodeId, key: &str| {
+            ast.child(id, key)
+                .ok_or_else(|| SqlglotError::Value("set operation without operand".to_owned()))
         };
-        let mut expression_stack = operands(ast, set_op);
+        let mut expression_stack = vec![
+            operand(ast, set_op, "expression")?,
+            operand(ast, set_op, "this")?,
+        ];
         let mut by_name_col_map: Option<HashMap<String, String>> = None;
         while let Some(expression) = expression_stack.pop() {
-            let set_op_scope = set_op_scope_stack.last().copied().unwrap_or(root);
+            let Some(&set_op_scope) = set_op_scope_stack.last() else {
+                break;
+            };
             let mut outer = self[set_op_scope].outer_columns.clone();
             let set_op_expr = self[set_op_scope].expression;
             if !outer.is_empty()
@@ -646,7 +652,8 @@ impl Scopes {
             if prev_scope.is_none() && ast.is(inner, Kind::SetOperation) {
                 self.traverse_ctes(ast, new_scope, out)?;
                 set_op_scope_stack.push(new_scope);
-                expression_stack.extend(operands(ast, inner));
+                expression_stack.push(operand(ast, inner, "expression")?);
+                expression_stack.push(operand(ast, inner, "this")?);
                 continue;
             }
             let Some(branch_scope) = self.traverse_child(ast, new_scope, out)? else {
@@ -675,7 +682,9 @@ impl Scopes {
             let recursive = ast
                 .child(expression, "with_")
                 .is_some_and(|with| ast.recursive(with));
-            let body = ast.child(cte, "this").unwrap_or(cte);
+            let body = ast
+                .child(cte, "this")
+                .ok_or_else(|| SqlglotError::Value("CTE without a query".to_owned()))?;
             if recursive
                 && ast.is(body, Kind::SetOperation)
                 && let Some(first) = ast.child(body, "this")
@@ -723,7 +732,10 @@ impl Scopes {
             let mut expression = expressions[at];
             at += 1;
             if ast.is(expression, Kind::Final) {
-                expression = ast.child(expression, "this").unwrap_or(expression);
+                let Some(this) = ast.child(expression, "this") else {
+                    continue;
+                };
+                expression = this;
             }
             if ast.is(expression, Kind::Table) && expression != root {
                 expressions.extend(joined(ast, expression));

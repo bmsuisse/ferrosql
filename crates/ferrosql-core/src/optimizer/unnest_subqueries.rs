@@ -115,7 +115,10 @@ fn missing(key: &str) -> SqlglotError {
 
 fn first_select(ast: &mut Ast, select: NodeId) -> Res<NodeId> {
     let selects = ast.selects(select).map_err(expr_error)?;
-    selects.first().copied().map_or(Ok(select), Ok)
+    selects
+        .first()
+        .copied()
+        .ok_or_else(|| SqlglotError::Value("list index out of range".to_owned()))
 }
 
 fn in_scope(ast: &Ast, expression: NodeId, kinds: &[Kind]) -> bool {
@@ -200,7 +203,7 @@ fn unnest(
     let clauses = [Kind::Having, Kind::Where, Kind::Join, Kind::Select];
     let clause = ast
         .find_ancestor(predicate, &clauses)
-        .unwrap_or(parent_select);
+        .ok_or_else(|| missing("clause"))?;
     if ast.is(clause, Kind::Join)
         && (ast[clause].parent != Some(parent_select)
             || !ast.side(clause).is_empty()
@@ -590,8 +593,12 @@ fn decorrelate(
         else {
             return Ok(());
         };
-        let left = ast.child(predicate, "this").unwrap_or(predicate);
-        let right = ast.child(predicate, "expression").unwrap_or(predicate);
+        let left = ast
+            .child(predicate, "this")
+            .ok_or_else(|| missing("this"))?;
+        let right = ast
+            .child(predicate, "expression")
+            .ok_or_else(|| missing("expression"))?;
         let key = match ast.walk(left, true).any(|node| node == column) {
             true => right,
             false => left,
@@ -797,7 +804,7 @@ fn decorrelate(
             let args = [("this", alias.into()), ("expressions", vec![number].into())];
             alias = ast.create(Kind::Coalesce, args);
         }
-        let wrapper = ast[select].parent.unwrap_or(select);
+        let wrapper = ast[select].parent.ok_or_else(|| missing("parent"))?;
         if is_subquery_projection && !ast.alias(wrapper).is_empty() {
             let name = ast.alias(wrapper).to_owned();
             alias = aliased(ast, alias, &name, None)?;
@@ -866,8 +873,10 @@ fn decorrelate(
     if let Some(index) = on_clause_index {
         // Move the generated LEFT JOIN before the join that owns the ON clause
         let mut joins = nodes(ast, parent_select, "joins");
-        joins[index..].rotate_right(1);
-        ast.set(parent_select, "joins", joins);
+        if let Some(moved) = joins.pop() {
+            ast.set(parent_select, "joins", joins);
+            ast.set_at(parent_select, "joins", moved, index as isize, false);
+        }
     }
     Ok(())
 }

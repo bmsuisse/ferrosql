@@ -51,7 +51,9 @@ pub fn isolate_table_selects(
             let Source::Table(source) = source else {
                 continue;
             };
-            let parent = ast[source].parent.unwrap_or(source);
+            let Some(parent) = ast[source].parent else {
+                continue;
+            };
             if schema.column_names(ast, source, false)?.is_empty()
                 || ast.is(parent, Kind::Subquery)
                 || ast[parent]

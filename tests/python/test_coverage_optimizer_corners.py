@@ -25,7 +25,7 @@ NULLABILITY = [
  ("SELECT (SELECT y.a FROM y WHERE y.a = x.a ORDER BY x.b LIMIT 1) AS q, nope.a FROM x", None),
 ]
 # (sql, dialect)
-QUERIES = [
+QUERIES = [("SELECT * FROM (SELECT a FROM x OUTER UNION ALL BY NAME SELECT b FROM y)", "bigquery")] + [
  ("SELECT (SELECT u FROM UNNEST(t.arr) AS u) FROM t", "bigquery"),
  ("SELECT (SELECT u FROM UNNEST(t.s) AS u) FROM t", "bigquery"),
  ("SELECT (SELECT p FROM UNNEST(t.l)) FROM t", "bigquery"),

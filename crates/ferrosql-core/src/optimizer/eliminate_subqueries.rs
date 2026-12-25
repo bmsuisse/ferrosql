@@ -55,8 +55,9 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     // Every alias already used, so that no new CTE takes it
     let mut taken: Dict<()> = Dict::default();
     for &scope in &scopes[root].cte_scopes.clone() {
-        let parent = ast[scopes[scope].expression].parent;
-        taken.set(parent.map_or("", |parent| ast.alias(parent)), ());
+        if let Some(parent) = ast[scopes[scope].expression].parent {
+            taken.set(ast.alias(parent), ());
+        }
     }
     for scope in scopes.traverse(root) {
         for (_, source) in &scopes[scope].sources.0 {
@@ -76,8 +77,9 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     if let Some(with) = ast.child(root_expression, "with_") {
         recursive = ast.get(with, "recursive").clone();
         for cte in ast.expressions(with).iter().filter_map(Value::as_node) {
-            let this = ast.child(cte, "this").unwrap_or(cte);
-            existing.set(ast, this, ast.alias(cte).to_owned());
+            if let Some(this) = ast.child(cte, "this") {
+                existing.set(ast, this, ast.alias(cte).to_owned());
+            }
         }
     }
     let mut new_ctes = Vec::new();
@@ -193,8 +195,9 @@ fn eliminate_cte(
     existing: &mut ExistingCtes,
     taken: &mut Dict<()>,
 ) -> Res<Option<NodeId>> {
-    let expression = scopes[scope].expression;
-    let parent = ast[expression].parent.unwrap_or(expression);
+    let Some(parent) = ast[scopes[scope].expression].parent else {
+        return Ok(None);
+    };
     let (name, cte) = new_cte(ast, scopes, scope, existing, taken)?;
     let with = ast[parent].parent;
     ast.pop(parent);

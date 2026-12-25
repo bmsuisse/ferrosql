@@ -226,7 +226,7 @@ pub fn validate_qualify_columns(
             if let Some((line, col)) = position(ast, column) {
                 message += &format!(" Line: {line}, Col: {col}");
             }
-            highlight(ast, column, sql, &mut message);
+            highlight(ast, column, sql, &mut message)?;
             return Err(SqlglotError::Optimize(message));
         }
         all_unqualified.extend(unqualified);
@@ -236,7 +236,7 @@ pub fn validate_qualify_columns(
         if let Some((line, col)) = position(ast, first) {
             message += &format!(" (Line: {line}, Col: {col})");
         }
-        highlight(ast, first, sql, &mut message);
+        highlight(ast, first, sql, &mut message)?;
         return Err(SqlglotError::Optimize(message));
     }
     Ok(expression)
@@ -254,15 +254,16 @@ fn position(ast: &Ast, column: NodeId) -> Option<(i64, i64)> {
     Some((line, col))
 }
 
-fn highlight(ast: &Ast, column: NodeId, sql: Option<&str>, message: &mut String) {
+fn highlight(ast: &Ast, column: NodeId, sql: Option<&str>, message: &mut String) -> Res<()> {
     if let Some(sql) = sql.filter(|sql| !sql.is_empty())
         && let Some(start) = meta_int(ast, column, "start")
         && let Some(end) = meta_int(ast, column, "end")
-        // it fails only without positions
-        && let Ok(found) = highlight_sql(sql, &[(start, end)], 100)
     {
+        let found = highlight_sql(sql, &[(start, end)], 100)
+            .map_err(|error| SqlglotError::Value(error.to_string()))?;
         *message += &format!("\n  {}", found.formatted_sql);
     }
+    Ok(())
 }
 
 // py: dialects/snowflake.py::Snowflake.pseudocolumn_in_scope
@@ -272,16 +273,19 @@ fn pseudocolumn_in_scope(c: &Context<'_>, name: &str, column: NodeId, query: Nod
     match c.dialect.data.name {
         "snowflake" => name != "LEVEL" || connect,
         "oracle" => {
-            // `name` is a pseudocolumn, so `column.this` is its identifier
-            let quoted = c
+            let Some(identifier) = c
                 .ast
                 .child(column, "this")
-                .is_some_and(|this| c.ast.get(this, "quoted").truthy());
+                .filter(|this| c.ast.is(*this, Kind::Identifier))
+            else {
+                return false;
+            };
+            let quoted = c.ast.get(identifier, "quoted").truthy();
             let connect_by = c.dialect.connect_by_pseudocolumns;
             if connect_by.is_some_and(|names| names.contains(&name)) {
                 return connect && c.ast.text(column, "table").is_empty() && !quoted;
             }
-            !quoted || c.ast.name(column) == name
+            !quoted || c.ast.name(identifier) == name
         }
         _ => true,
     }
@@ -660,7 +664,9 @@ fn expand_forward_alias_refs(
         let projection = c.selects(expression)?[i];
         for &(column, target) in references.get(&i).into_iter().flatten() {
             let target = c.selects(expression)?[target];
-            let definition = c.ast.unalias(target);
+            let Some(definition) = c.ast.child(target, "this") else {
+                continue;
+            };
             let old = match column == c.ast.unnest(projection) {
                 true => projection,
                 false => column,
@@ -1176,6 +1182,9 @@ fn expand_order_by_and_distinct_on(
 ) -> Res<()> {
     let scope = resolver.scope;
     let expression = c.scopes[scope].expression;
+    if !c.ast.is(expression, Kind::Selectable) {
+        return Ok(());
+    }
     let mut counts: HashMap<String, usize> = HashMap::new();
     for name in c.named_selects(expression)? {
         *counts.entry(name).or_default() += 1;
@@ -1298,7 +1307,9 @@ fn same_dot_parts(ast: &Ast, left: NodeId, right: NodeId) -> bool {
             return false;
         }
         for child in ast.iter_expressions(left) {
-            let key = ast[child].arg_key.unwrap_or_default();
+            let Some(key) = ast[child].arg_key else {
+                continue;
+            };
             let other = match (ast.get(right, key), ast[child].index) {
                 (Value::List(items), Some(index)) => items.get(index).and_then(Value::as_node),
                 (value, _) => value.as_node(),
@@ -1319,6 +1330,9 @@ fn expand_positional_references(
     let mut found = Vec::new();
     let mut ambiguous_projections: Option<HashSet<String>> = None;
     let expression = c.scopes[scope].expression;
+    if !c.ast.is(expression, Kind::Selectable) {
+        return Ok(found);
+    }
     for &node in expressions {
         if !(c.ast.is_int(node) && c.ast.is(node, Kind::Literal)) {
             found.push(node);
@@ -1340,7 +1354,10 @@ fn expand_positional_references(
             });
             continue;
         }
-        let definition = c.ast.unalias(select);
+        let Some(definition) = c.ast.child(select, "this") else {
+            found.push(node);
+            continue;
+        };
         let mut ambiguous = false;
         if c.dialect.projection_aliases_shadow_source_names {
             // BigQuery cannot tell what a projection name which is also a source name means
@@ -1423,8 +1440,10 @@ fn qualify_comprehensions(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<(
             };
             for column in find_all_in_scope(c.ast, body, Kind::Column) {
                 let parts = c.parts(column)?;
-                let first = parts.first().map_or("", |&part| c.ast.name(part));
-                let first = first.to_owned();
+                let Some(&first) = parts.first() else {
+                    continue;
+                };
+                let first = c.ast.name(first).to_owned();
                 if !names.contains(&first) {
                     continue;
                 }
@@ -1517,8 +1536,11 @@ fn convert_columns_to_dots(
             && c.scopes.collected(c.ast, scope).column_index.contains(&column)
         {
             // The root stays unqualified, so alias expansion can resolve it
-            let mut fields = c.parts(column)?;
-            let alias_root = fields.drain(..1).next().unwrap_or(column);
+            let parts = c.parts(column)?;
+            let Some((&alias_root, fields)) = parts.split_first() else {
+                continue;
+            };
+            let mut fields = fields.to_vec();
             let mut path = column;
             while let Some(parent) = c.ast[path].parent
                 && c.ast.is(parent, Kind::Dot)
@@ -1617,8 +1639,11 @@ fn convert_columns_to_dots(
             continue;
         }
 
-        let mut rest = c.parts(column)?.into_iter();
-        let mut root = rest.next().unwrap_or(column);
+        let parts = c.parts(column)?;
+        let Some((&first, rest)) = parts.split_first() else {
+            continue;
+        };
+        let (mut root, mut rest) = (first, rest.to_vec());
         let mut was_qualified = false;
         let mut table: Option<NodeId> = None;
 
@@ -1644,7 +1669,9 @@ fn convert_columns_to_dots(
             {
                 // Already qualified, but the tree still changes
                 table = Some(root);
-                root = rest.next().unwrap_or(root);
+                if !rest.is_empty() {
+                    root = rest.remove(0);
+                }
                 was_qualified = true;
                 break;
             }
@@ -2011,9 +2038,10 @@ fn qualify_scope_columns(
                         Some(alias) => c.ast.child(alias, "this"),
                         None => c.ast.child(source, "this"),
                     };
-                    let copy = from.map(|from| c.ast.copy(from));
-                    c.ast
-                        .set(column, "table", copy.map_or(Value::None, Value::from));
+                    if let Some(from) = from {
+                        let copy = c.ast.copy(from);
+                        c.ast.set(column, "table", copy);
+                    }
                 }
                 replace_table_pseudocolumn(c, scope, column);
                 break;
@@ -2095,16 +2123,15 @@ fn table_column(c: &mut Context<'_>, scope: ScopeId, column: NodeId) {
 
 // py: optimizer/qualify_columns.py::_expand_struct_stars
 fn expand_struct_stars(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<NodeId>> {
-    let operand = c.ast.child(expression, "this").unwrap_or(expression);
+    let Some(operand) = c.ast.child(expression, "this") else {
+        return Ok(Vec::new());
+    };
     let parens = c.dialect.requires_parenthesized_struct_access;
     if parens && !c.ast.is(operand, Kind::Paren) {
         return Ok(Vec::new());
     }
     let mut root = operand;
-    while let (true, Some(this)) = (
-        c.ast.is_any(root, &[Kind::Dot, Kind::Paren]),
-        c.ast.child(root, "this"),
-    ) {
+    while c.ast.is_any(root, &[Kind::Dot, Kind::Paren]) {
         if c.ast.is(root, Kind::Paren) {
             if !parens {
                 return Ok(Vec::new());
@@ -2116,15 +2143,20 @@ fn expand_struct_stars(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<NodeI
         {
             return Ok(Vec::new());
         }
-        root = this;
+        match c.ast.child(root, "this") {
+            Some(this) => root = this,
+            None => return Ok(Vec::new()),
+        }
     }
     if !c.ast.is(root, Kind::Column) || !c.ast.is_type(operand, &[DType::STRUCT]) {
         return Ok(Vec::new());
     }
+    let Some(struct_type) = c.ast.type_of(operand) else {
+        return Ok(Vec::new());
+    };
     let mut taken = HashSet::new();
     let mut selections = Vec::new();
-    let struct_type = c.ast.type_of(operand);
-    for field in struct_type.map_or_else(Vec::new, |found| c.nodes(found, "expressions")) {
+    for field in c.nodes(struct_type, "expressions") {
         let identifier = c
             .ast
             .child(field, "this")
@@ -2279,19 +2311,23 @@ fn expand_stars(
 
     if c.dialect.supports_struct_star_expansion {
         for star in c.scopes.collected(c.ast, scope).stars.clone() {
-            let this = c.ast.child(star, "this");
-            let Some(this) = this.filter(|_| c.ast.is(star, Kind::Dot)) else {
+            if !c.ast.is(star, Kind::Dot) {
                 continue;
-            };
+            }
             // The operand's type may come from sources which are not annotated yet
             for other in std::mem::take(unannotated) {
                 annotate(c, annotator, |a| a.annotate_scope(other))?;
             }
-            annotate(c, annotator, |a| a.annotate_expression(this, Some(scope)))?;
+            if let Some(this) = c.ast.child(star, "this") {
+                annotate(c, annotator, |a| a.annotate_expression(this, Some(scope)))?;
+            }
         }
     }
 
     let expression = c.scopes[scope].expression;
+    if !c.ast.is(expression, Kind::Selectable) {
+        return Ok(());
+    }
     for pivot in c.scopes.pivots(c.ast, scope) {
         let columns = c.ast.get(pivot, "columns");
         if !c.ast.unpivot(pivot)
@@ -2323,16 +2359,16 @@ fn expand_stars(
             star.add_modifiers(c, projection);
             star.add_ilike(c, projection);
         } else if c.ast.is_star(projection) {
-            if c.ast.is(projection, Kind::Column)
-                && let Some(this) = c.ast.child(projection, "this")
-            {
-                if opaque(c.ast, this) {
-                    selections.push(projection);
-                    continue;
+            if c.ast.is(projection, Kind::Column) {
+                if let Some(this) = c.ast.child(projection, "this") {
+                    if opaque(c.ast, this) {
+                        selections.push(projection);
+                        continue;
+                    }
+                    star.tables.push(c.ast.text(projection, "table").to_owned());
+                    star.add_modifiers(c, this);
+                    star.add_ilike(c, this);
                 }
-                star.tables.push(c.ast.text(projection, "table").to_owned());
-                star.add_modifiers(c, this);
-                star.add_ilike(c, this);
             } else if c.ast.is(projection, Kind::Dot) {
                 let fields = match c.dialect.supports_struct_star_expansion {
                     true => expand_struct_stars(c, projection)?,
@@ -2424,11 +2460,14 @@ fn expand_stars(
                         return Err(SqlglotError::Optimize(format!("Unknown table: {table}")));
                     }
                 }
+                if source.is_none() {
+                    // An unknown source may own the star
+                    selections.push(projection);
+                    break;
+                }
             }
             let Some(source) = source else {
-                // An unknown source may own the star
-                selections.push(projection);
-                break;
+                continue;
             };
 
             let mut columns = match outer {
@@ -2632,6 +2671,9 @@ fn outputs(
     outer_columns: &[String],
     dialect: &Dialect,
 ) -> Res<()> {
+    if !ast.is(expression, Kind::Selectable) {
+        return Ok(());
+    }
     let selects = ast.selects(expression).map_err(super::scope::expr_error)?;
     let mut selections = Vec::new();
     for (i, mut selection) in selects.into_iter().enumerate() {
@@ -2718,24 +2760,26 @@ fn outputs(
 // py: optimizer/qualify_columns.py::pushdown_cte_alias_columns
 pub fn pushdown_cte_alias_columns(ast: &mut Ast, ctes: &[NodeId]) -> Res<()> {
     for &cte in ctes {
-        let query = ast.child(cte, "this");
-        let table_alias = ast.child(cte, "alias");
-        let (Some(query), Some(table_alias)) = (
-            query.filter(|this| ast.is(*this, Kind::Select)),
-            table_alias.filter(|_| !ast.alias_column_names(cte).is_empty()),
-        ) else {
+        let Some(query) = ast
+            .child(cte, "this")
+            .filter(|this| ast.is(*this, Kind::Select))
+        else {
             continue;
         };
-        let columns = ast.get(table_alias, "columns").items().iter();
-        let columns = columns.filter_map(Value::as_node);
-        let projections = ast
-            .get(query, "expressions")
-            .items()
-            .iter()
-            .filter_map(Value::as_node);
+        if ast.alias_column_names(cte).is_empty() {
+            continue;
+        }
+        let Some(table_alias) = ast.child(cte, "alias") else {
+            continue;
+        };
+        let columns = ast.get(table_alias, "columns").items().to_vec();
+        let projections = ast.get(query, "expressions").items().to_vec();
         let mut expressions = Vec::new();
-        let pairs: Vec<_> = columns.zip(projections).collect();
-        for (column, mut projection) in pairs {
+        for (column, projection) in columns.iter().zip(&projections) {
+            let (Some(column), Some(mut projection)) = (column.as_node(), projection.as_node())
+            else {
+                continue;
+            };
             if ast.is(projection, Kind::Alias) {
                 let copy = ast.copy(column);
                 ast.set(projection, "alias", copy);
