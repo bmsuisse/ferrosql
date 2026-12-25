@@ -1,0 +1,148 @@
+# The file name and the `pypi` environment are what PyPI's trusted publisher is registered with.
+# A manual run builds and checks everything and publishes nothing.
+name: release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST: 1.100.1
+  MATURIN: v1.17.0
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The release tag is the package version
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "::error::release tag $TAG does not match version $version in pyproject.toml"
+            exit 1
+          fi
+
+  # Every runner is of the wheel's own platform, so each wheel is trained (PGO) and tested there.
+  # The sdist is not profile-guided: whoever installs it gets a plain release build.
+  wheels:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The last one, the oldest supported, is `python`.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.14
+            3.10
+      # Linux builds in the manylinux container. The action adds llvm-tools, which PGO needs.
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ env.MATURIN }}
+          rust-toolchain: ${{ env.RUST }}
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --locked --pgo --out dist -i ${{ runner.os == 'Linux' && 'python3.10' || 'python' }}
+      - name: Test the installed wheel
+        shell: bash
+        run: |
+          for version in 3.10 3.14; do
+            venv="$RUNNER_TEMP/venv-$version"
+            if [ "$RUNNER_OS" = Windows ]; then
+              py -$version -m venv "$venv"
+              python="$venv/Scripts/python"
+            else
+              "python$version" -m venv "$venv"
+              python="$venv/bin/python"
+            fi
+            "$python" -m pip install --no-index dist/*.whl
+            "$python" -I tests/packaging/installed.py
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ env.MATURIN }}
+          command: sdist
+          args: --out dist
+      - name: Build, install and test it
+        run: |
+          rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.tar.gz
+          "$RUNNER_TEMP/venv/bin/python" -I tests/packaging/installed.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  check:
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Five wheels, one sdist, metadata PyPI accepts
+        run: |
+          ls -l dist
+          test "$(ls dist/*.whl | wc -l)" = 5
+          test "$(ls dist/*.tar.gz | wc -l)" = 1
+          pipx run twine==7.0.0 check --strict dist/*
+
+  publish:
+    if: github.event_name == 'release'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/ferrosql/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

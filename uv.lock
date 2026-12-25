@@ -165,6 +165,7 @@ dev = [
     { name = "setuptools" },
     { name = "typing-extensions" },
 ]
+pgo = []
 test = [
     { name = "duckdb" },
     { name = "numpy" },

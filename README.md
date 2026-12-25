@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img alt="ferrosql" src="assets/logo.svg" width="420">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/logo-dark.svg">
+    <img alt="ferrosql" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/logo.svg" width="420">
   </picture>
 </p>
 
@@ -9,17 +9,19 @@ ferrosql is a SQL parser and transpiler in Rust with Python bindings, ported fro
 [sqlglot](https://github.com/tobymao/sqlglot).
 
 > [!NOTE]
-> Early work: nothing is on PyPI or crates.io yet, and the API is not stable.
+> Early work: the API is not stable, and nothing is on crates.io yet.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), `git` and a recent Rust toolchain (tested with 1.100.1).
 Python 3.10 or later.
 
 ```sh
-uv venv
-uv pip install "git+https://github.com/bmsuisse/ferrosql"
+pip install ferrosql
 ```
+
+There are wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64). Elsewhere,
+and from git (`pip install "git+https://github.com/bmsuisse/ferrosql"`), it is built from source,
+which needs a recent Rust toolchain (tested with 1.100.1).
 
 ## Python
 
@@ -32,8 +34,6 @@ print(ferrosql.transpile("SELECT TOP 5 name FROM users", read="tsql", write="pos
 print(ferrosql.parse_one("SELECT IFNULL(a, 0) FROM t", read="mysql").sql("postgres"))
 # SELECT COALESCE(a, 0) FROM t
 ```
-
-Save it as `example.py` and run `uv run --no-project example.py`.
 
 ## Rust
 
@@ -98,7 +98,7 @@ A cache is fixed to one set of dialects, options and schema, and refuses custom 
 
 ## Status
 
-ferrosql ports sqlglot v30.41.0 (commit `e43ff35`, see [upstream.json](upstream.json)).
+ferrosql ports sqlglot v30.41.0 (commit `e43ff35`, see [upstream.json](https://github.com/bmsuisse/ferrosql/blob/main/upstream.json)).
 
 | Measure | Passing |
 |---|---|
@@ -144,6 +144,6 @@ and the total is one lower.
 ## Credits and licence
 
 ferrosql ports [sqlglot](https://github.com/tobymao/sqlglot) by Toby Mao and its contributors (MIT):
-the design, the behaviour and the tests are theirs. Their licence text is in [NOTICE](NOTICE).
+the design, the behaviour and the tests are theirs. Their licence text is in [NOTICE](https://github.com/bmsuisse/ferrosql/blob/main/NOTICE).
 
-ferrosql is [MIT licensed](LICENSE).
+ferrosql is [MIT licensed](https://github.com/bmsuisse/ferrosql/blob/main/LICENSE).
