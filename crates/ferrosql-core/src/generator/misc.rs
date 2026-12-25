@@ -173,15 +173,6 @@ impl Generator {
         Ok(format!("NAME {name} VALUE {values}"))
     }
 
-    // py: generator.py::Generator.partitionbyrangeproperty_sql
-    pub fn partitionbyrangeproperty_sql(&mut self, id: NodeId) -> Sql {
-        let partitions = self.expressions(id, Expressions::flat("partition_expressions"))?;
-        let create = self.expressions(id, Expressions::flat("create_expressions"))?;
-        let partitions = self.wrap_sql(&partitions);
-        let create = self.wrap_sql(&create);
-        Ok(format!("PARTITION BY RANGE {partitions} {create}"))
-    }
-
     // py: generator.py::Generator.whileblock_sql
     // py: generator.py::Generator.loopblock_sql
     // py: generator.py::Generator.repeatblock_sql

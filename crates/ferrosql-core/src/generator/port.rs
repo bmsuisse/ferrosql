@@ -391,7 +391,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::TimeseriesKey => Generator::timeserieskey_sql,
         Kind::Disconnect => Generator::disconnect_sql,
         Kind::UnpivotColumns => Generator::unpivotcolumns_sql,
-        Kind::PartitionByRangeProperty => Generator::partitionbyrangeproperty_sql,
         Kind::WhileBlock | Kind::LoopBlock | Kind::RepeatBlock | Kind::Leave | Kind::Iterate => {
             Generator::block_statement_sql
         }
