@@ -11,8 +11,8 @@ use std::ffi::CString;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ferrosql_core::ast::{
-    Ast, ChildCursor, DTYPES, Handle, Host, Kind, NodeId, Session, Signature, Slot, Subclass,
-    UnexpectedKeyword, Value,
+    self, Ast, ChildCursor, DTYPES, Handle, Host, Key, Kind, NodeId, Session, Signature, Slot,
+    Subclass, UnexpectedKeyword, Value, arg_key,
 };
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::{ErrorLevel, SqlglotError};
@@ -64,7 +64,7 @@ struct Registry {
     subclasses: HashMap<usize, Py<PyType>>,
     /// The object of each node that has one, weakly, and its address.
     objects: HashMap<Handle, (Py<PyWeakrefReference>, usize)>,
-    /// Arg keys that `Args` borrows for ever.
+    /// Arg names of expression classes, which a [`Subclass`] borrows for ever.
     keys: HashSet<&'static str>,
 }
 
@@ -79,6 +79,7 @@ static DTYPE_MEMBERS: PyOnceLock<Vec<Py<PyAny>>> = PyOnceLock::new();
 /// What `_lookup` returns for a list arg, which Python reads through a live view.
 static LIST: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
+/// For class declarations only: keys that come with data are owned by their nodes ([`arg_key`]).
 fn intern(key: &str) -> &'static str {
     let mut registry = registry();
     if let Some(found) = registry.keys.get(key) {
@@ -675,7 +676,7 @@ impl Node {
         let mut handles = Vec::new();
         let mut found = Vec::new();
         for (key, value) in args {
-            let key = intern(key.extract()?);
+            let key = arg_key(key.extract()?);
             found.push((key, input(&value, Space::Args, &mut handles)?));
         }
         handle(slf)?.with(&handles, |tree, id, ids| {
@@ -733,7 +734,7 @@ impl Node {
         key: &str,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let arg = (space == Space::Args).then(|| intern(key));
+        let arg = (space == Space::Args).then(|| arg_key(key));
         write(
             slf,
             value,
@@ -850,13 +851,13 @@ impl Node {
     }
 
     #[getter]
-    fn get_arg_key(slf: &Bound<'_, Self>) -> PyResult<Option<&'static str>> {
-        read(slf, |ast, id| ast[id].arg_key)
+    fn get_arg_key(slf: &Bound<'_, Self>) -> PyResult<Option<Key>> {
+        read(slf, |ast, id| ast[id].arg_key.clone())
     }
 
     #[setter]
     fn set_arg_key(slf: &Bound<'_, Self>, value: Option<&str>) -> PyResult<()> {
-        let value = value.map(intern);
+        let value = value.map(arg_key);
         handle(slf)?.with(&[], |tree, id, _| tree.ast[id].arg_key = value);
         Ok(())
     }
@@ -1197,7 +1198,7 @@ impl Node {
         index: Option<isize>,
         overwrite: bool,
     ) -> PyResult<()> {
-        let key = intern(arg_key);
+        let key = ast::arg_key(arg_key);
         write(
             slf,
             value,
@@ -1212,7 +1213,7 @@ impl Node {
 
     // py: expressions/core.py::Expression.append
     fn append(slf: &Bound<'_, Self>, arg_key: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let key = intern(arg_key);
+        let key = ast::arg_key(arg_key);
         write(slf, value, Space::Args, Place::Under, |ast, id, value| {
             ast.append(id, key, value)
         })
@@ -1420,7 +1421,7 @@ impl Node {
         let mut stack = vec![start];
         while let Some(node) = stack.pop() {
             let parent = parent(&node)?;
-            let (arg_key, index) = read(&node, |ast, id| (ast[id].arg_key, ast[id].index))?;
+            let (arg_key, index) = read(&node, |ast, id| (ast[id].arg_key.clone(), ast[id].index))?;
             let mut call = vec![node.clone().into_any()];
             call.extend(args);
             let new = fun.call(PyTuple::new(py, call)?, kwargs)?;
@@ -1694,7 +1695,7 @@ fn _build_data_type<'py>(
     let given = parsed.is_none() && matches!(value, Input::Node(_));
     let mut found = Vec::new();
     for (key, value) in kwargs.into_iter().flatten() {
-        let key = intern(key.extract()?);
+        let key = arg_key(key.extract()?);
         found.push((key, input(&value, Space::Args, &mut handles)?));
     }
     // The arena the new node is made in; the placeholder is freed with its handle

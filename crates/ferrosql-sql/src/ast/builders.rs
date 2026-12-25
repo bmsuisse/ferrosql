@@ -50,20 +50,20 @@ impl Ast {
             let value = self.value_from(source, value);
             self[copy].meta.insert(key.to_owned().into(), value);
         }
-        for &(key, ref value) in &node.args.0 {
+        for (key, value) in &node.args.0 {
             match value {
                 Value::Node(child) => {
                     let child = self.copy_from(source, *child);
-                    self.set(copy, key, child);
+                    self.set(copy, key.clone(), child);
                 }
                 Value::List(values) => {
-                    self[copy].args.insert(key, Value::List(Vec::new()));
+                    self[copy].args.insert(key.clone(), Value::List(Vec::new()));
                     for value in values {
                         let value = self.value_from(source, value);
-                        self.append(copy, key, value);
+                        self.append(copy, key.clone(), value);
                     }
                 }
-                value => self[copy].args.insert(key, value.clone()),
+                value => self[copy].args.insert(key.clone(), value.clone()),
             }
         }
         copy

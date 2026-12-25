@@ -1008,12 +1008,11 @@ fn collect(ast: &Ast, root: NodeId) -> Collected {
 
 /// The filter of `Scope.columns`.
 fn is_scope_column(ast: &Ast, column: NodeId, named_selects: &HashSet<String>) -> bool {
-    let arg_key = ast[column].arg_key;
+    let arg_key = ast[column].arg_key.as_deref();
     // Star RENAME sources are column labels, not references
-    if ast[column]
-        .parent
-        .is_some_and(|parent| ast.is(parent, Kind::Alias) && ast[parent].arg_key == Some("rename"))
-    {
+    if ast[column].parent.is_some_and(|parent| {
+        ast.is(parent, Kind::Alias) && ast[parent].arg_key.as_deref() == Some("rename")
+    }) {
         return false;
     }
     let ancestor = ast.find_ancestor(

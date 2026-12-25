@@ -174,7 +174,7 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
     let this = g.ast.child(id, "this");
     let windowed = g.ast[id].parent.is_some_and(|parent| {
-        g.ast.is_any(parent, &[Kind::Filter, Kind::Window]) && g.ast[id].arg_key == Some("this")
+        g.ast.is_any(parent, &[Kind::Filter, Kind::Window]) && g.ast[id].arg_key.as_deref() == Some("this")
     });
     if windowed || this.is_some_and(|this| g.ast.is(this, Kind::Limit)) {
         g.unsupported("Cannot emulate LISTAGG with LIMIT, FILTER or OVER")?;

@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 use super::{
-    Args, Ast, DType, Kind, Meta, Node, NodeId, Signature, Slot, UNABBREVIATED_UNIT_NAME,
+    Args, Ast, DType, Key, Kind, Meta, Node, NodeId, Signature, Slot, UNABBREVIATED_UNIT_NAME,
     UnexpectedKeyword, Value, Walk, is_space,
 };
 
@@ -82,10 +82,10 @@ impl Ast {
     /// `Expression.__init__` of a node that was just made: stores `args` and links the children.
     // py: expressions/core.py::Expression.__init__
     #[recursive::recursive]
-    pub fn init(&mut self, id: NodeId, args: impl IntoIterator<Item = (&'static str, Value)>) {
+    pub fn init<K: Into<Key>>(&mut self, id: NodeId, args: impl IntoIterator<Item = (K, Value)>) {
         let kind = self[id].kind;
         for (key, value) in args {
-            self[id].args.insert(key, value);
+            self[id].args.insert(key.into(), value);
         }
         if kind.is_subclass(Kind::DateTrunc) {
             self.init_date_trunc(id);
@@ -112,8 +112,8 @@ impl Ast {
             let name = self.name(unit);
             let name = unabbreviate(name).unwrap_or(name).to_uppercase();
             let var = self.create(Kind::Var, [("this", name.into())]);
-            self[id].args.insert("unit", var);
-            self.set_parent(id, "unit", &var.into(), None);
+            self[id].args.insert("unit".into(), var);
+            self.set_parent(id, &"unit".into(), &var.into(), None);
         } else if kind == Kind::Week {
             let name = self.child(unit, "this").map_or("", |this| self.name(this));
             let name = name.to_uppercase();
@@ -138,7 +138,7 @@ impl Ast {
             }
             let args = [("this", name.into()), ("is_string", true.into())];
             let literal = self.create(Kind::Literal, args);
-            self[id].args.insert("unit", literal);
+            self[id].args.insert("unit".into(), literal);
         }
     }
 
@@ -562,32 +562,34 @@ impl Ast {
 
     /// Appends to a list arg, replacing any arg that is not a list.
     // py: expressions/core.py::Expression.append
-    pub fn append(&mut self, id: NodeId, key: &'static str, value: impl Into<Value>) {
+    pub fn append(&mut self, id: NodeId, key: impl Into<Key>, value: impl Into<Value>) {
+        let key = key.into();
         let value = value.into();
         self.invalidate_hash(id);
-        let len = match self.get(id, key) {
+        let len = match self.get(id, &key) {
             Value::List(values) => values.len(),
             _ => {
-                self[id].args.insert(key, Value::List(Vec::new()));
+                self[id].args.insert(key.clone(), Value::List(Vec::new()));
                 0
             }
         };
-        self.set_parent(id, key, &value, Some(len));
-        if let Some(Value::List(values)) = self[id].args.get_mut(key) {
+        self.set_parent(id, &key, &value, Some(len));
+        if let Some(Value::List(values)) = self[id].args.get_mut(&key) {
             values.push(value);
         }
     }
 
     /// `self.set(key, value)`: [`Value::None`] removes the arg.
     // py: expressions/core.py::Expression.set
-    pub fn set(&mut self, id: NodeId, key: &'static str, value: impl Into<Value>) {
+    pub fn set(&mut self, id: NodeId, key: impl Into<Key>, value: impl Into<Value>) {
+        let key = key.into();
         let value = value.into();
         self.invalidate_hash(id);
         if value.is_none() {
-            self[id].args.remove(key);
+            self[id].args.remove(&key);
             return;
         }
-        self.set_parent(id, key, &value, None);
+        self.set_parent(id, &key, &value, None);
         self[id].args.insert(key, value);
     }
 
@@ -598,13 +600,14 @@ impl Ast {
     pub fn set_at(
         &mut self,
         id: NodeId,
-        key: &'static str,
+        key: impl Into<Key>,
         value: impl Into<Value>,
         index: isize,
         overwrite: bool,
     ) {
+        let key = key.into();
         self.invalidate_hash(id);
-        let Some(Value::List(values)) = self[id].args.get_mut(key) else {
+        let Some(Value::List(values)) = self[id].args.get_mut(&key) else {
             return;
         };
         let Some(at) = py_index(values.len(), index) else {
@@ -635,7 +638,7 @@ impl Ast {
             }
         }
         let values = Value::List(std::mem::take(values));
-        self.set_parent(id, key, &values, None);
+        self.set_parent(id, &key, &values, None);
         self[id].args.insert(key, values);
     }
 
@@ -643,7 +646,7 @@ impl Ast {
     pub(crate) fn set_parent(
         &mut self,
         id: NodeId,
-        key: &'static str,
+        key: &Key,
         value: &Value,
         index: Option<usize>,
     ) {
@@ -651,7 +654,7 @@ impl Ast {
             if let Value::Node(child) = child {
                 let child = &mut self[*child];
                 child.parent = Some(id);
-                child.arg_key = Some(key);
+                child.arg_key = Some(key.clone());
                 child.index = index;
             }
         };
@@ -679,8 +682,8 @@ impl Ast {
             return returned;
         };
         let is_self = value == Value::Node(id);
-        if let Some(key) = self[id].arg_key {
-            match (&value, self.child(parent, key)) {
+        if let Some(key) = self[id].arg_key.clone() {
+            match (&value, self.child(parent, &key)) {
                 // `old.parent.replace(value)`: the parent of the old child is `parent`
                 (Value::List(_), Some(_)) => {
                     self.replace(parent, value);
@@ -720,10 +723,11 @@ impl Ast {
         while let Some(node) = walk.next(self) {
             let Node {
                 parent,
-                arg_key,
+                ref arg_key,
                 index,
                 ..
             } = self[node];
+            let arg_key = arg_key.clone();
             let new_node = fun(self, node);
             let is_same = new_node == Value::Node(node);
             if !root.truthy() {
@@ -780,10 +784,10 @@ impl Ast {
     // py: expressions/core.py::Expression.error_messages
     pub fn check_args(&self, id: NodeId) -> Result<(), UnexpectedKeyword> {
         let arg_types = self.signature(id).arg_types;
-        let mut keys = self[id].args.0.iter().map(|(key, _)| *key);
+        let mut keys = self[id].args.0.iter().map(|(key, _)| key);
         match keys.find(|key| arg_types.iter().all(|(known, _)| known != key)) {
             Some(key) => Err(UnexpectedKeyword {
-                key,
+                key: key.clone(),
                 class: self.class_repr(id),
             }),
             None => Ok(()),

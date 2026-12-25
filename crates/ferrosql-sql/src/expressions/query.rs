@@ -495,7 +495,7 @@ impl Ast {
         let cte = self.create(Kind::CTE, args);
         let mut properties = Args::default();
         if recursive == Some(true) {
-            properties.insert("recursive", true);
+            properties.insert("recursive".into(), true);
         }
         self.apply_child_list_builder(&[cte], id, "with_", [append, copy], Kind::With, properties)
     }

@@ -90,6 +90,7 @@ fn is_ungrouped(
     let anonymous = ast.iter_expressions(parent).any(|clause| {
         !ast[clause]
             .arg_key
+            .as_deref()
             .is_some_and(|key| INPUT_ROW_CLAUSES.contains(&key))
             && walk_in_scope(ast, clause)
                 .into_iter()
@@ -1034,12 +1035,12 @@ fn is_post_aggregation(ast: &Ast, expression: NodeId, select: NodeId) -> bool {
         // Look through FILTER, IGNORE NULLS and parentheses for an enclosing window.
         while let Some(parent) = ast[node].parent.filter(|parent| {
             *parent != select
-                && ast[node].arg_key == Some("this")
+                && ast[node].arg_key.as_deref() == Some("this")
                 && !ast.is_any(*parent, &[Kind::Func, Kind::Window])
         }) {
             node = parent;
         }
-        let windowed = ast[node].arg_key == Some("this")
+        let windowed = ast[node].arg_key.as_deref() == Some("this")
             && ast[node]
                 .parent
                 .is_some_and(|parent| ast.is(parent, Kind::Window));
@@ -1054,6 +1055,7 @@ fn is_post_aggregation(ast: &Ast, expression: NodeId, select: NodeId) -> bool {
     node.is_some_and(|node| {
         !ast[node]
             .arg_key
+            .as_deref()
             .is_some_and(|key| INPUT_ROW_CLAUSES.contains(&key))
     })
 }

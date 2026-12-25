@@ -846,8 +846,8 @@ impl Parser {
                         .as_node()
                         .is_some_and(|node| self.ast[node].meta.get("top").truthy());
                     if !(*arg == "limit" && top) {
-                        self.ast.set(expression, arg, Value::None);
-                        self.ast.set(root, arg, value);
+                        self.ast.set(expression, *arg, Value::None);
+                        self.ast.set(root, *arg, value);
                     }
                 }
             }

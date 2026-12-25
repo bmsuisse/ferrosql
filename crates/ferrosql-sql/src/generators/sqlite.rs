@@ -560,7 +560,7 @@ fn attimezone(g: &mut Generator, id: NodeId) -> Sql {
         return g.attimezone_sql(id);
     }
     // SQLite date functions accept 'now' directly and retain its milliseconds.
-    let direct = g.ast[id].arg_key == Some("this")
+    let direct = g.ast[id].arg_key.as_deref() == Some("this")
         && g.ast[id]
             .parent
             .is_some_and(|p| g.ast.is_any(p, &[Kind::Date, Kind::TimeToStr]));

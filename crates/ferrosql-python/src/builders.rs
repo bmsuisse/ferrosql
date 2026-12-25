@@ -8,7 +8,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
-use super::{Nesting, Node, Space, expr_error, handle, input, intern, link, related, wrap};
+use super::{Nesting, Node, Space, expr_error, handle, input, link, related, wrap};
 use crate::api::{emit_logs, parse_one, resolve};
 use crate::errors::{ParseError, TokenError, to_py};
 use ferrosql_core::optimizer::schema::data_type_from_str;
@@ -185,14 +185,15 @@ fn func<'py>(
     let mut nodes: Vec<_> = converted.iter().collect();
     let mut values = Vec::new();
     for (key, value) in kwargs.into_iter().flatten() {
-        keys.push(intern(key.extract()?));
+        keys.push(key.extract::<String>()?);
         values.push(parsed(value)?);
     }
     nodes.extend(&values);
     let mut failure = None;
     let function = build(py, &nodes, |ast, ids| {
         let (args, values) = ids.split_at(converted.len());
-        let kwargs: Vec<_> = keys.into_iter().zip(values.iter().copied()).collect();
+        let keys = keys.iter().map(String::as_str);
+        let kwargs: Vec<_> = keys.zip(values.iter().copied()).collect();
         let found = resolved.func(ast, name, args, &kwargs);
         found.map_err(|error| {
             failure = Some(error);

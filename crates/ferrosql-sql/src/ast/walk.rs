@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::slice;
 
-use super::{Ast, Kind, NodeId, Value};
+use super::{Ast, Key, Kind, NodeId, Value};
 
 /// Resumable traversal with the laziness of sqlglot's generators: a node's children are read only
 /// when the next node is requested, so the tree may be edited between calls to [`Walk::next`].
@@ -49,14 +49,14 @@ impl Walk {
 
 /// Where a loop over a node's direct children stands. Like Python's generator it holds positions
 /// rather than borrows, so the tree can be edited between steps.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ChildCursor {
     reverse: bool,
     args_done: usize,
     /// How many args there were at the start.
     len: Option<usize>,
     /// The list being read and the next index in it.
-    list: Option<(&'static str, usize)>,
+    list: Option<(Key, usize)>,
 }
 
 impl ChildCursor {
@@ -113,10 +113,9 @@ impl Ast {
     ) -> Result<Option<NodeId>, ArgsChanged> {
         let args = &self[id].args;
         loop {
-            if let Some((key, at)) = cursor.list {
-                let items = self.get(id, key).items();
+            if let Some((key, at)) = cursor.list.take() {
+                let items = self.get(id, &key).items();
                 let Some(item) = items.get(at) else {
-                    cursor.list = None;
                     continue;
                 };
                 let next = match cursor.reverse {
@@ -147,7 +146,7 @@ impl Ast {
                         true => items.len().checked_sub(1),
                         false => Some(0),
                     };
-                    cursor.list = start.map(|start| (*key, start));
+                    cursor.list = start.map(|start| (key.clone(), start));
                 }
                 value => {
                     if let Some(child) = value.as_node() {

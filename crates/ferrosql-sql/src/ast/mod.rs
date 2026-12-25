@@ -17,11 +17,11 @@ mod walk;
 
 use std::any::Any;
 use std::borrow::{Borrow, Cow};
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 use std::ops::{Index, IndexMut};
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 pub use handle::{Handle, Session};
 pub use kinds::{
@@ -174,7 +174,7 @@ impl Signature<'_> {
 /// `Expression.error_messages` raises `TypeError` on an arg the class does not declare.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnexpectedKeyword {
-    pub key: &'static str,
+    pub key: Key,
     /// The node's class as Python prints it.
     pub class: String,
 }
@@ -312,8 +312,23 @@ impl<T: Into<Value>> From<Option<T>> for Value {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dict<K>(Vec<(K, Value)>);
 
-pub type Args = Dict<&'static str>;
-pub type Meta = Dict<Cow<'static, str>>;
+/// A dict key: borrowed when it is known at compile time, else owned by the node that holds it, so
+/// that keys read from data are freed with their tree.
+pub type Key = Cow<'static, str>;
+pub type Args = Dict<Key>;
+pub type Meta = Dict<Key>;
+
+/// `key` as an [`Args`] key: the static name when some class declares it, else an owned copy.
+pub fn arg_key(key: &str) -> Key {
+    static DECLARED: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+        let args = KIND_INFO.iter().flat_map(|info| info.arg_types);
+        args.map(|(name, _)| *name).collect()
+    });
+    match DECLARED.get(key) {
+        Some(name) => Cow::Borrowed(name),
+        None => Cow::Owned(key.to_owned()),
+    }
+}
 
 impl<K> Default for Dict<K> {
     fn default() -> Self {
@@ -387,7 +402,7 @@ pub struct Node {
     pub kind: Kind,
     pub args: Args,
     pub parent: Option<NodeId>,
-    pub arg_key: Option<&'static str>,
+    pub arg_key: Option<Key>,
     pub index: Option<usize>,
     pub comments: Vec<String>,
     /// `comments` is `[]` rather than `None`; only meaningful while it is empty.

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Key, Kind, NodeId, Value};
 use crate::dialects::{Dialect, first_parsed};
 use crate::errors::SqlglotError;
 use crate::optimizer::annotate_types::annotate_types;
@@ -17,11 +17,11 @@ struct Twin {
     twin: NodeId,
     this: Option<NodeId>,
     parent: Option<NodeId>,
-    arg_key: Option<&'static str>,
+    arg_key: Option<Key>,
     index: Option<usize>,
 }
 
-type ListKey = (NodeId, &'static str);
+type ListKey = (NodeId, Key);
 
 /// The list arg of a column before `qualify`: its nodes, and which of them are stars.
 type Snapshot = (Vec<NodeId>, Vec<bool>);
@@ -101,13 +101,13 @@ pub fn infer_types(
         let mut lists: HashMap<ListKey, Snapshot> = HashMap::new();
         let mut twins = Vec::with_capacity(pairs.len());
         for (node, twin) in pairs {
-            let (parent, arg_key) = (ast[twin].parent, ast[twin].arg_key);
-            if let (true, Some(parent), Some(key)) = (ast.is(twin, Kind::Column), parent, arg_key)
-                && !lists.contains_key(&(parent, key))
+            let (parent, arg_key) = (ast[twin].parent, ast[twin].arg_key.clone());
+            if let (true, Some(parent), Some(key)) = (ast.is(twin, Kind::Column), parent, &arg_key)
+                && !lists.contains_key(&(parent, key.clone()))
                 && let Some(siblings) = list(ast, parent, key)
             {
                 let stars = siblings.iter().map(|&id| ast.is_star(id)).collect();
-                lists.insert((parent, key), (siblings, stars));
+                lists.insert((parent, key.clone()), (siblings, stars));
             }
             twins.push(Twin {
                 node,
@@ -156,18 +156,18 @@ fn carry_types(
             typed = Some(found.twin);
         } else if ast.is(found.node, Kind::Column)
             && !ast.is_star(found.node)
-            && let (Some(parent), Some(key)) = (found.parent, found.arg_key)
+            && let (Some(parent), Some(key)) = (found.parent, &found.arg_key)
             && in_tree.contains(&parent)
         {
             if let Some(current) = ast.child(parent, key) {
                 typed = Some(current);
             } else if let (Some(current), Some((siblings, stars)), Some(index)) = (
                 list(ast, parent, key),
-                lists.get(&(parent, key)),
+                lists.get(&(parent, key.clone())),
                 found.index,
             ) {
                 typed = mappings
-                    .entry((parent, key))
+                    .entry((parent, key.clone()))
                     .or_insert_with(|| list_replacements(siblings, stars, &current))
                     .get(&index)
                     .copied();

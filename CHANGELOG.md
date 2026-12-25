@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+- Arg keys that no expression class declares no longer leak: they are freed with their tree.
+- `sql("athena", copy=False)` rewrites the tree for statements that are written as Hive, as sqlglot does.
+- A panic inside `redact` can no longer leave warnings quoting the SQL in the thread's log records.
+
+Breaking changes of the Rust API:
+
+- `ast::Args` is `Dict<Cow<'static, str>>` (`ast::Key`), so `Dict::entries` yields `Cow` keys.
+- `Node::arg_key` is `Option<Key>`: compare with `node.arg_key.as_deref() == Some("this")`.
+- `UnexpectedKeyword::key` is `Key`.
+- `ast::ChildCursor` is no longer `Copy`.
+
 ## 0.1.0
 
 First release: a port of sqlglot v30.41.0 to Rust.

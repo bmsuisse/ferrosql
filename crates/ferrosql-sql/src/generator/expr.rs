@@ -1105,7 +1105,7 @@ impl Generator {
         let subscripted = self.ast[id]
             .parent
             .is_some_and(|parent| self.ast.is(parent, Kind::Bracket))
-            && self.ast[id].arg_key == Some("this");
+            && self.ast[id].arg_key.as_deref() == Some("this");
         if self.ast.is(result, Kind::DPipe) && subscripted {
             result = self.ast.create(Kind::Paren, [("this", result.into())]);
         }
@@ -1220,7 +1220,7 @@ impl Generator {
         if over.is_empty() {
             over = "OVER".to_owned();
         }
-        let named = self.ast[id].arg_key == Some("windows");
+        let named = self.ast[id].arg_key.as_deref() == Some("windows");
         let this = format!("{this} {}", if named { "AS" } else { over.as_str() });
         let first = match self.ast.get(id, "first") {
             Value::None => "",

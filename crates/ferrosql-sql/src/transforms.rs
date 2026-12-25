@@ -593,7 +593,7 @@ pub fn unqualify_unnest(ast: &mut Ast, expression: NodeId) -> Res {
             continue;
         };
         let name = ast.this(leftmost).as_str();
-        if ast[leftmost].arg_key != Some("this")
+        if ast[leftmost].arg_key.as_deref() != Some("this")
             && name.is_some_and(|name| aliases.iter().any(|alias| alias == name))
         {
             ast.pop(leftmost);

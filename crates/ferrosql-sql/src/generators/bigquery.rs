@@ -256,7 +256,7 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     let in_window = g.ast[node]
         .parent
         .is_some_and(|parent| g.ast.is(parent, Kind::Window));
-    if in_window && g.ast[node].arg_key == Some("this") {
+    if in_window && g.ast[node].arg_key.as_deref() == Some("this") {
         g.unsupported("APPROX_QUANTILES does not support window functions")?;
         return g.function_fallback_sql(id);
     }

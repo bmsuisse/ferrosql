@@ -108,7 +108,8 @@ pub(crate) fn generate(g: &mut Generator, root: NodeId, copy: bool) -> Sql {
     let dialect = Dialect::get_or_raise(name)?;
     let root = match hive {
         true => {
-            let wrapped = g.ast.copy(root);
+            // `copy=False` rewrites the caller's tree here too
+            let wrapped = g.ast.maybe_copy(root, copy);
             wrap_added_columns(&mut g.ast, wrapped);
             wrapped
         }

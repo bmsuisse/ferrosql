@@ -1112,9 +1112,9 @@ impl<'a> Simplifier<'a> {
             // Resets the parent pointers, which the rules above can leave inconsistent
             for (key, value) in ast[original].args.entries().to_vec() {
                 if value.is_none() {
-                    ast[original].args.remove(key);
+                    ast[original].args.remove(&key);
                 } else {
-                    ast.set_parent(original, key, &value, None);
+                    ast.set_parent(original, &key, &value, None);
                 }
             }
 

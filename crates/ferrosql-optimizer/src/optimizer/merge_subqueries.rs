@@ -723,7 +723,7 @@ fn outer_join_blocks_merge(
         };
         // Include later joins and enclosing parenthesized joins that null-extend this source.
         let start = match ast[node].index {
-            Some(index) if ast[node].arg_key == Some("joins") => index + 1,
+            Some(index) if ast[node].arg_key.as_deref() == Some("joins") => index + 1,
             _ => 0,
         };
         joins = nodes(ast, parent, "joins");
@@ -1064,7 +1064,7 @@ fn must_wrap(ast: &Ast, expression: NodeId, column: NodeId) -> bool {
     };
     if ast.is(parent, Kind::Paren)
         || !(ast.is_any(parent, &[Kind::Unary, Kind::Binary, Kind::Between])
-            || (ast.is(parent, Kind::In) && ast[column].arg_key == Some("this")))
+            || (ast.is(parent, Kind::In) && ast[column].arg_key.as_deref() == Some("this")))
     {
         return false;
     }

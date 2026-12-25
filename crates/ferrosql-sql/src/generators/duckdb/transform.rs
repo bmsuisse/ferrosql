@@ -576,11 +576,11 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
     let alias = ast.create(Kind::TableAlias, [("this", alias.into())]);
     let outer = ast.with_(outer, alias, union, [Some(true), None, None], true, false)?;
 
-    let kept: Vec<(&'static str, Value)> = ast[id]
+    let kept: Vec<_> = ast[id]
         .args
         .entries()
         .iter()
-        .filter(|(key, value)| value.truthy() && !CONNECT_BY_ARGS_TO_SKIP.contains(key))
+        .filter(|(key, value)| value.truthy() && !CONNECT_BY_ARGS_TO_SKIP.contains(&key.as_ref()))
         .cloned()
         .collect();
     for (key, value) in kept {

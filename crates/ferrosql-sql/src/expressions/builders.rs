@@ -1,7 +1,7 @@
 //! Port of `sqlglot/expressions/builders.py`, for arguments that need no parser.
 
 use super::{Convert, ExprError, Name, invalid};
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Key, Kind, NodeId, Value, arg_key};
 use crate::dialects::helpers::TEXT_TYPES;
 use crate::dialects::{Dialect, Entry, is_safe_identifier};
 use crate::errors::SqlglotError;
@@ -37,7 +37,7 @@ impl Dialect {
         ast: &mut Ast,
         name: &str,
         args: &[NodeId],
-        kwargs: &[(&'static str, NodeId)],
+        kwargs: &[(&str, NodeId)],
     ) -> Result<NodeId, SqlglotError> {
         if !args.is_empty() && !kwargs.is_empty() {
             return Err(SqlglotError::Value(
@@ -45,17 +45,19 @@ impl Dialect {
             ));
         }
         let upper = name.to_uppercase();
-        let kwargs = kwargs.iter().map(|&(key, value)| (key, Value::Node(value)));
+        let kwargs = kwargs
+            .iter()
+            .map(|&(key, value)| (arg_key(key), Value::Node(value)));
         let mut parser = Parser::new(self.clone(), ParserOptions::default())?;
         let entry = parser.class.entry(|flags| flags.functions, upper.as_str());
         let known = parser.has_function(&upper)?;
         let function = if !known {
-            let this = ("this", Value::Str(name.to_owned()));
+            let this = (Key::Borrowed("this"), Value::Str(name.to_owned()));
             let mut all: Vec<_> = kwargs.collect();
             if all.is_empty() {
-                all.push(("expressions", args.to_vec().into()));
+                all.push((Key::Borrowed("expressions"), args.to_vec().into()));
             }
-            ast.create(Kind::Anonymous, [this].into_iter().chain(all))
+            node(ast, Kind::Anonymous, [this].into_iter().chain(all))
         } else if !args.is_empty() {
             std::mem::swap(&mut parser.ast, ast);
             let built = parser.build_function(&upper, args.to_vec());
@@ -66,16 +68,21 @@ impl Dialect {
                 Some(Entry::FromArgList(kind)) => Some(kind),
                 _ => Kind::from_function_name(&upper),
             };
-            ast.create(
-                kind.ok_or_else(|| unknown_function(name))?,
-                kwargs.collect::<Vec<_>>(),
-            )
+            let kind = kind.ok_or_else(|| unknown_function(name))?;
+            node(ast, kind, kwargs)
         };
         match ast.error_messages(function, Some(args.len())).first() {
             Some(message) => Err(SqlglotError::Value(message.clone())),
             None => Ok(function),
         }
     }
+}
+
+/// [`Ast::create`] with keys a caller gave.
+fn node(ast: &mut Ast, kind: Kind, args: impl IntoIterator<Item = (Key, Value)>) -> NodeId {
+    let id = ast.push(kind);
+    ast.init(id, args);
+    id
 }
 
 fn unknown_function(name: &str) -> SqlglotError {
@@ -510,7 +517,7 @@ impl Ast {
             return false;
         };
         if self.is_any(parent, &[Kind::Bracket, Kind::In]) {
-            return self[placeholder].arg_key == Some("this");
+            return self[placeholder].arg_key.as_deref() == Some("this");
         }
         self.is_operator(parent)
     }
@@ -535,7 +542,7 @@ impl Ast {
             return true;
         };
         if self.is(parent, Kind::In) {
-            return self[placeholder].arg_key == Some("expressions")
+            return self[placeholder].arg_key.as_deref() == Some("expressions")
                 && self.expressions(parent).len() == 1;
         }
         if self.is(parent, Kind::Func) {
@@ -705,8 +712,8 @@ impl Ast {
                 .args
                 .entries()
                 .iter()
-                .filter(|(key, _)| !["this", "db", "catalog"].contains(key))
-                .map(|(key, value)| (*key, value.clone()))
+                .filter(|(key, _)| !["this", "db", "catalog"].contains(&key.as_ref()))
+                .cloned()
                 .collect();
             for (key, value) in rest {
                 ast.set(table, key, value);

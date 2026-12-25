@@ -396,7 +396,7 @@ fn quoted_only(dialect: &Dialect, sql: &str) -> bool {
 fn bare_column(ast: &Ast, id: NodeId) -> Option<NodeId> {
     let parent = ast[id].parent?;
     let bare = ast.is(parent, Kind::Column)
-        && ast[id].arg_key == Some("this")
+        && ast[id].arg_key.as_deref() == Some("this")
         && ["table", "db", "catalog"]
             .iter()
             .all(|key| ast.get(parent, key).is_none());
@@ -416,7 +416,7 @@ fn fill_slot(ast: &mut Ast, id: NodeId, slot: &Slot, arg: &Arg) -> Res<Option<(N
     let column = bare_column(ast, id);
     let table = ast[id].parent.filter(|&parent| {
         ast.is(parent, Kind::Table)
-            && ast[id].arg_key == Some("this")
+            && ast[id].arg_key.as_deref() == Some("this")
             && ast.get(parent, "db").is_none()
             && ast.get(parent, "catalog").is_none()
     });
@@ -533,11 +533,12 @@ fn fill_value(
     name: &str,
 ) -> Res<Option<(NodeId, NodeId)>> {
     let parent = ast[column].parent;
-    let key = ast[column].arg_key;
-    let in_list = parent.filter(|&parent| ast.is(parent, Kind::In) && key != Some("this"));
+    let key = ast[column].arg_key.clone();
+    let in_list =
+        parent.filter(|&parent| ast.is(parent, Kind::In) && key.as_deref() != Some("this"));
     // `x IN {v}`: the parser read a column after IN
     if let Some(parent) = in_list
-        && key == Some("field")
+        && key.as_deref() == Some("field")
     {
         let items = match arg {
             Arg::List(items) => items_of(ast, items, name)?,

@@ -126,8 +126,8 @@ fn name_settings(ast: &mut Ast, expression: NodeId) {
         .filter(|&node| {
             ast[node].parent.is_some_and(|eq| {
                 ast.is(eq, Kind::EQ)
-                    && ast[eq].arg_key == Some("settings")
-                    && ast[node].arg_key == Some("this")
+                    && ast[eq].arg_key.as_deref() == Some("settings")
+                    && ast[node].arg_key.as_deref() == Some("this")
             })
         })
         .collect();

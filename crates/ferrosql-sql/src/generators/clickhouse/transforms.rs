@@ -293,7 +293,7 @@ fn lower_func(sql: &str) -> String {
 fn map_sql(g: &mut Generator, id: NodeId) -> Sql {
     let in_settings = g.ast[id]
         .parent
-        .is_some_and(|parent| g.ast[parent].arg_key == Some("settings"));
+        .is_some_and(|parent| g.ast[parent].arg_key.as_deref() == Some("settings"));
     if !in_settings {
         return Ok(lower_func(&helpers::var_map_sql(g, id, "MAP")?));
     }

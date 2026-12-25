@@ -136,7 +136,7 @@ impl Replay {
             "parent_select" => ast.parent_select(id).into(),
             "links" => Value::List(vec![
                 ast[id].parent.into(),
-                ast[id].arg_key.into(),
+                ast[id].arg_key.as_deref().into(),
                 ast[id].index.map(|index| index as i64).into(),
             ]),
             "bfs" => ast.bfs(id).collect::<Vec<_>>().into(),
@@ -386,4 +386,15 @@ fn deep_trees() {
     assert!(ast.eq(root, copy));
     assert_eq!(ast.dfs(copy).count(), 200_001);
     assert_eq!((ast.unnest(root), ast.root(leaf)), (leaf, root));
+}
+
+/// Keys read from data are freed with their tree; only declared names are borrowed for ever.
+#[test]
+fn undeclared_arg_keys_are_owned() {
+    use std::borrow::Cow;
+    assert!(matches!(
+        ferrosql_core::ast::arg_key("this"),
+        Cow::Borrowed("this")
+    ));
+    assert!(matches!(ferrosql_core::ast::arg_key("nope"), Cow::Owned(_)));
 }

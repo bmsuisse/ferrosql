@@ -116,13 +116,18 @@ fn digest(sql: String, dialect: &Dialect) -> Fingerprint {
 
 /// Runs `work` without its log records: the parser's and generator's warnings quote the SQL.
 pub(crate) fn quietly<T>(work: impl FnOnce() -> T) -> T {
-    let before = crate::log::take();
-    let result = work();
-    crate::log::take();
-    for (source, message) in before {
-        crate::log::log(source, message);
+    /// Drops what was logged since, also when `work` panics, and puts the earlier records back.
+    struct Restore(Vec<(crate::log::Source, String)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::log::take();
+            for (source, message) in self.0.drain(..) {
+                crate::log::log(source, message);
+            }
+        }
     }
-    result
+    let _restore = Restore(crate::log::take());
+    work()
 }
 
 /// Redacts the tree at `root` in place, writes it and checks that no literal is left.
@@ -318,4 +323,23 @@ fn check_words(source: &[Token], written: &[Token]) -> Result<(), RedactError> {
         return Err(RedactError::Unredactable);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::log::{Source, log, take};
+
+    #[test]
+    fn a_panic_leaves_no_quoted_sql_in_the_log() {
+        take();
+        log(Source::ParserError, "earlier");
+        let caught = std::panic::catch_unwind(|| {
+            super::quietly(|| {
+                log(Source::ParserWarning, "SELECT 'secret'");
+                panic!("partway");
+            })
+        });
+        assert!(caught.is_err());
+        assert_eq!(take(), [(Source::ParserError, "earlier".to_owned())]);
+    }
 }

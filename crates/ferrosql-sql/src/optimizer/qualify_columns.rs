@@ -294,8 +294,10 @@ fn pseudocolumn_in_scope(c: &Context<'_>, name: &str, column: NodeId, query: Nod
 
 /// `exp.Pseudocolumn(**column.args)`.
 fn pseudocolumn(ast: &mut Ast, column: NodeId) -> NodeId {
-    let args: Vec<(&'static str, Value)> = ast[column].args.entries().to_vec();
-    ast.create(Kind::Pseudocolumn, args)
+    let args = ast[column].args.entries().to_vec();
+    let pseudocolumn = ast.push(Kind::Pseudocolumn);
+    ast.init(pseudocolumn, args);
+    pseudocolumn
 }
 
 // py: optimizer/qualify_columns.py::_separate_pseudocolumns
@@ -1298,7 +1300,7 @@ fn same_dot_parts(ast: &Ast, left: NodeId, right: NodeId) -> bool {
             return false;
         }
         for child in ast.iter_expressions(left) {
-            let Some(key) = ast[child].arg_key else {
+            let Some(key) = &ast[child].arg_key else {
                 continue;
             };
             let other = match (ast.get(right, key), ast[child].index) {

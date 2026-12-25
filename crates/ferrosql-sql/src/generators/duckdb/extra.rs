@@ -535,7 +535,7 @@ fn strtok(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.onconflict_sql
 fn on_conflict(g: &mut Generator, id: NodeId) -> Sql {
-    if g.ast[id].arg_key == Some("on_conflict") {
+    if g.ast[id].arg_key.as_deref() == Some("on_conflict") {
         g.unsupported("DuckDB does not support ON CONFLICT on table or column constraints")?;
         return Ok(String::new());
     }

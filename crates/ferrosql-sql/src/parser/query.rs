@@ -1116,7 +1116,7 @@ impl Parser {
         {
             if let Some(identifier) = identifier {
                 let name = format!("{}*", self.ast.this(identifier).as_str().unwrap_or(""));
-                self.ast[identifier].args.insert("this", name);
+                self.ast[identifier].args.insert("this".into(), name);
             } else {
                 table = self
                     .ast
@@ -1377,7 +1377,7 @@ impl Parser {
             for (arg, _) in Kind::TableFromRows.info().arg_types {
                 if *arg != "this" {
                     let value = self.ast.get(this, arg).clone();
-                    self.ast.set(inner, arg, value);
+                    self.ast.set(inner, *arg, value);
                 }
             }
             this = inner;

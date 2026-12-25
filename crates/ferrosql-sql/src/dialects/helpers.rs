@@ -1129,7 +1129,7 @@ pub fn concat_to_dpipe_sql(g: &mut Generator, id: NodeId) -> Sql {
     let subscripted = g.ast[id]
         .parent
         .is_some_and(|parent| g.ast.is(parent, Kind::Bracket))
-        && g.ast[id].arg_key == Some("this");
+        && g.ast[id].arg_key.as_deref() == Some("this");
     if subscripted && g.ast.is(result, Kind::DPipe) {
         result = g.ast.paren(result, false);
     }
@@ -1809,7 +1809,7 @@ pub fn timestampdiff_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: dialects/dialect.py::no_make_interval_sql
 pub fn no_make_interval_sql(g: &mut Generator, id: NodeId, sep: &str) -> Sql {
-    let entries: Vec<(&'static str, Value)> = g.ast[id].args.entries().to_vec();
+    let entries = g.ast[id].args.entries().to_vec();
     let mut parts = Vec::new();
     for (unit, value) in entries {
         let Some(mut value) = value.as_node() else {

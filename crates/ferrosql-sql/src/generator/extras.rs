@@ -241,7 +241,7 @@ impl Generator {
         let windowed = self.ast[node]
             .parent
             .is_some_and(|parent| self.ast.is(parent, Kind::Window));
-        if window.is_none() && windowed && self.ast[node].arg_key == Some("this") {
+        if window.is_none() && windowed && self.ast[node].arg_key.as_deref() == Some("this") {
             self.unsupported(
                 "VARIANCE returning 0 for a single value is not supported in a window",
             )?;

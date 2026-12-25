@@ -1,6 +1,7 @@
 //! Runs one case of `tools/gen_expr_cases.py` against the Rust port; the script documents the
 //! format. Used by `tests/expressions.rs`.
 
+use std::borrow::Cow;
 use std::iter::Peekable;
 use std::str::Split;
 
@@ -134,7 +135,7 @@ fn decode(ast: &mut Ast, tokens: &mut Tokens) -> In {
                     .iter()
                     .map(|(key, _)| *key)
                     .find(|k| *k == key)
-                    .unwrap_or_else(|| Box::leak(key.to_owned().into_boxed_str()));
+                    .map_or_else(|| key.to_owned().into(), Cow::Borrowed);
                 let value = match decode(ast, tokens) {
                     In::Value(value) => value,
                     other => panic!("not a value: {other:?}"),
@@ -142,7 +143,8 @@ fn decode(ast: &mut Ast, tokens: &mut Tokens) -> In {
                 args.push((key, value));
             }
             tokens.next();
-            let node = ast.create(kind, args);
+            let node = ast.push(kind);
+            ast.init(node, args);
             ast[node].dtype = dtype;
             ast[node].comments = comments;
             Value::Node(node)
@@ -282,7 +284,10 @@ fn dump(ast: &Ast, value: &Value, container: Option<NodeId>) -> String {
                     "x"
                 };
                 let index = node.index.map_or(String::new(), |i| i.to_string());
-                out.push_str(&format!("{linked}{}:{index}", node.arg_key.unwrap_or("")));
+                out.push_str(&format!(
+                    "{linked}{}:{index}",
+                    node.arg_key.as_deref().unwrap_or("")
+                ));
             }
             for (key, value) in node.args.iter() {
                 out.push_str(&format!(" {key}={}", dump(ast, value, Some(*id))));

@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::mem;
 use std::sync::Arc;
 
-use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
+use ferrosql_core::ast::{Ast, Handle, Key, Kind, NodeId, Value};
 use ferrosql_core::dialects::{Attribute, Dialect, class_attribute};
 use ferrosql_core::errors::{SqlglotError, TokenError as CoreTokenError};
 use ferrosql_core::generator::{Expressions, Generator, GeneratorOptions, Sql};
@@ -201,20 +201,20 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 /// The steps from the top of a node's tree down to it, as `(arg_key, index)`, and that top.
 fn path(ast: &Ast, id: NodeId) -> (NodeId, Vec<Step>) {
     let (mut at, mut steps) = (id, Vec::new());
-    while let (Some(parent), Some(key)) = (ast[at].parent, ast[at].arg_key) {
-        steps.push((key, ast[at].index));
+    while let (Some(parent), Some(key)) = (ast[at].parent, &ast[at].arg_key) {
+        steps.push((key.clone(), ast[at].index));
         at = parent;
     }
     steps.reverse();
     (at, steps)
 }
 
-type Step = (&'static str, Option<usize>);
+type Step = (Key, Option<usize>);
 
 fn follow(ast: &Ast, top: NodeId, steps: &[Step]) -> Option<NodeId> {
-    steps.iter().try_fold(top, |at, &(key, index)| {
+    steps.iter().try_fold(top, |at, (key, index)| {
         let value = ast.get(at, key);
-        match index {
+        match *index {
             Some(index) => value.items().get(index)?.as_node(),
             None => value.as_node(),
         }
@@ -335,7 +335,7 @@ fn adopt(
         }
         let copy = into.copy_from(tree.ast, id);
         into[copy].parent = found.and_then(|found| into[found].parent);
-        into[copy].arg_key = tree.ast[id].arg_key;
+        into[copy].arg_key = tree.ast[id].arg_key.clone();
         into[copy].index = tree.ast[id].index;
         copy
     }))

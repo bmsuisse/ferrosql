@@ -40,7 +40,7 @@ fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
 fn positional(p: &mut Parser, kind: Kind, names: &[&'static str], args: &[NodeId]) -> NodeId {
     let node = p.ast.create(kind, []);
     for (at, name) in names.iter().enumerate() {
-        p.ast.set(node, name, arg(args, at));
+        p.ast.set(node, *name, arg(args, at));
     }
     node
 }

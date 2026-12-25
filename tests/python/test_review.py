@@ -6,6 +6,7 @@ import sys
 import pytest
 
 import ferrosql
+from ferrosql import expressions as exp
 
 COERCION = """
 from ferrosql import exp, parse_one
@@ -85,3 +86,21 @@ def test_sql_copy_false_rewrites_the_tree_as_sqlglot_does(dialect):
     whole = f"SELECT a, b FROM ({inner}) AS _t WHERE _row_number = 1"
     assert tree.sql(dialect, copy=False) == whole
     assert tree.sql() == inner
+
+
+def test_athena_statements_written_as_hive_honour_copy_false():
+    tree = ferrosql.parse_one("ALTER TABLE t ADD COLUMN a INT")
+    before = repr(tree)
+    assert tree.sql("athena") == "ALTER TABLE t ADD COLUMNS (a INT)"
+    assert repr(tree) == before
+    assert tree.sql("athena", copy=False) == "ALTER TABLE t ADD COLUMNS (a INT)"
+    assert isinstance(tree.args["actions"][0], exp.Schema)
+
+
+def test_arg_keys_no_class_declares_behave_as_in_sqlglot():
+    var = exp.Var(this="x")
+    var.set("undeclared_key", exp.Var(this="y"))
+    loaded = exp.Expr.load(var.dump())
+    assert loaded == var
+    assert loaded.args["undeclared_key"].arg_key == "undeclared_key"
+    assert loaded.copy().args["undeclared_key"].arg_key == "undeclared_key"

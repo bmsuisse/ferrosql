@@ -91,7 +91,7 @@ impl Ast {
     // py: expressions/core.py::Expression.set_kwargs
     pub fn set_kwargs(&mut self, id: NodeId, kwargs: &[(&'static str, Value)]) -> NodeId {
         for (key, value) in kwargs {
-            self.set(id, key, value.clone());
+            self.set(id, *key, value.clone());
         }
         id
     }
@@ -702,10 +702,10 @@ impl Ast {
                 self.create(into, [("expressions", Ast::list(&[expression]))])
             };
             for (key, value) in self[expression].args.entries() {
-                if *key == "expressions" {
+                if key == "expressions" {
                     parsed.extend_from_slice(value.items());
                 } else {
-                    properties.insert(key, value.clone());
+                    properties.insert(key.clone(), value.clone());
                 }
             }
         }
@@ -715,7 +715,7 @@ impl Ast {
         }
         let child = self.create(into, [("expressions", Value::List(parsed))]);
         for (key, value) in properties.entries() {
-            self.set(child, key, value.clone());
+            self.set(child, key.clone(), value.clone());
         }
         self.set(instance, arg, child);
         Ok(instance)

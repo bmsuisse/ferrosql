@@ -3,11 +3,9 @@
 //! A [`Payload`] is one of Python's dicts. Its JSON keys are `i`, `k`, `a`, `c`, `t`, `o`, `m`, `v`;
 //! turning it into JSON or Python objects is left to the caller.
 
-use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
 
-use crate::ast::{Ast, DType, KIND_INFO, Kind, Meta, NodeId, Subclass, Value};
+use crate::ast::{Ast, DType, Kind, Meta, NodeId, Subclass, Value};
 
 /// `klass` of a `DType` value, which `dump` writes under `c` with the member's value under `v`.
 pub const DATA_TYPE: &str = "DataType.Type";
@@ -182,7 +180,7 @@ pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> 
             .and_then(Value::as_node)
             .ok_or(SerdeError::BadParent(index))?;
         let arg_key = payload.arg_key.ok_or(SerdeError::Missing("k"))?;
-        let arg_key = static_key(ast.signature(parent).arg_types, &arg_key);
+        let arg_key = crate::ast::arg_key(&arg_key);
 
         if payload.is_array {
             ast.append(parent, arg_key, node);
@@ -217,26 +215,6 @@ fn _load(ast: &mut Ast, content: Content) -> Result<Value, SerdeError> {
     node.empty_meta = meta.as_ref().is_some_and(|meta| meta.iter().len() == 0);
     node.meta = meta.unwrap_or_default();
     Ok(Value::Node(id))
-}
-
-/// Args are keyed by `&'static str`: a key no class declares is leaked, once per distinct name.
-fn static_key(own: &[(&'static str, bool)], key: &str) -> &'static str {
-    static OTHERS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    let declared = own
-        .iter()
-        .chain(KIND_INFO.iter().flat_map(|info| info.arg_types))
-        .find(|(name, _)| *name == key);
-    if let Some((name, _)) = declared {
-        return name;
-    }
-    // A poisoned set is still a valid set
-    let mut others = OTHERS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(name) = others.get(key) {
-        return name;
-    }
-    let name: &'static str = String::leak(key.to_owned());
-    others.insert(name);
-    name
 }
 
 /// The `DType(value)` of a `DataType.Type` payload.

@@ -38,7 +38,8 @@ impl Generator {
             return false;
         }
         if above.is_bitwise_binary() {
-            return above != node.kind || (shift(above) && node.arg_key == Some("expression"));
+            return above != node.kind
+                || (shift(above) && node.arg_key.as_deref() == Some("expression"));
         }
         matches!(
             above,

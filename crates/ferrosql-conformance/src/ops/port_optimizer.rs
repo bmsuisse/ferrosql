@@ -193,10 +193,9 @@ fn links_hold(ast: &Ast, root: NodeId) -> bool {
                 Value::List(values) => values.as_slice(),
                 value => std::slice::from_ref(value),
             };
-            children
-                .iter()
-                .filter_map(Value::as_node)
-                .all(|child| ast[child].parent == Some(node) && ast[child].arg_key == Some(key))
+            children.iter().filter_map(Value::as_node).all(|child| {
+                ast[child].parent == Some(node) && ast[child].arg_key.as_deref() == Some(key)
+            })
         })
     })
 }
