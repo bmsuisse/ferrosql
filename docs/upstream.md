@@ -51,7 +51,7 @@ PYTHONHASHSEED=0 python3 tools/gen_typing.py "$SQLGLOT"
 rustfmt --edition 2024 crates/ferrosql-core/src/optimizer/typing/data.rs
 python3 -I tools/gen_pyexpressions.py "$SQLGLOT"
 PYTHONHASHSEED=0 uv run --no-project --python 3.13 --with python-dateutil --with duckdb --with pandas --with numpy \
-    python tools/gen_executor_cases.py "$SQLGLOT" conformance
+    python tools/gen_executor_cases.py "$SQLGLOT" tests/conformance
 ```
 
 Do not run rustfmt on `dialects/data.rs`.
@@ -63,7 +63,7 @@ Do not run rustfmt on `dialects/data.rs`.
 contain it. If upstream kept a passing check and only changed its expected result, the new case
 must pass too. The retired ids are printed; review them.
 
-`check` also fails when `AGENTS.md` or `PLAN.md` names another commit. `AGENTS.md` still names
+`check` also fails when `AGENTS.md` or `docs/PLAN.md` names another commit. `AGENTS.md` still names
 `e43ff35`, so whoever integrates the first pin move updates or removes that hash.
 
 ## Hooks (prek)
@@ -86,7 +86,7 @@ Remove with `prek uninstall -t pre-commit -t pre-merge-commit -t post-merge -t p
 | `pre-push` | `check`, clippy, tests, full ratchet | Slow checks, once, before work leaves the machine. A failure stops the push. |
 
 There is no `post-commit` hook: it would repeat `pre-commit` when it is too late to block.
-The cargo hooks take minutes on a cold build. The pre-push ratchet needs `conformance/cases.jsonl`, which is not committed: run
+The cargo hooks take minutes on a cold build. The pre-push ratchet needs `tests/conformance/cases.jsonl`, which is not committed: run
 `python3 tools/upstream.py record` once per worktree. `git commit --no-verify` and
 `git push --no-verify` skip the hooks, so they are not a substitute for CI.
 
