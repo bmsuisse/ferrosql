@@ -4,3 +4,4 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 `tools/differential.py` tolerates exactly these; drop both entries when the upstream pin has the fix.
 
 - [#9685](https://github.com/tobymao/sqlglot/issues/9685): a table named like a parameter (`"$t"`) keeps its name as alias; `parse_identifier` always returns an `Identifier`.
+- [#9691](https://github.com/tobymao/sqlglot/issues/9691): `DROP FUNCTION f()` and `DROP PROCEDURE p()` keep `()` where the dialect has routine signatures.

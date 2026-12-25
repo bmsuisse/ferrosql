@@ -17,3 +17,10 @@ def test_9685_parameter_like_table_name():
     query = ferrosql.parse_one('SELECT * FROM "$t"', read="snowflake")
     assert qualify(query, dialect="snowflake").sql("snowflake") == 'SELECT * FROM "$t" AS "$t"'
     assert ferrosql.exp.parse_identifier(":t", dialect="snowflake") == ferrosql.exp.to_identifier(":t")
+
+
+def test_9691_drop_keeps_an_empty_argument_list():
+    assert transpiled("DROP FUNCTION f()", "postgres", "postgres") == "DROP FUNCTION f ()"
+    assert transpiled("DROP PROCEDURE p()", "snowflake", "snowflake") == "DROP PROCEDURE p ()"
+    assert transpiled("DROP FUNCTION f", "postgres", "postgres") == "DROP FUNCTION f"
+    assert transpiled("DROP FUNCTION f()", "postgres", "mysql") == "DROP FUNCTION f"
