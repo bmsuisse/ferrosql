@@ -3,7 +3,7 @@
 //! A schema owns the arena of its data types; a caller copies the type it looks up.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::normalize_identifiers::normalize_identifier;
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
@@ -219,7 +219,7 @@ pub struct MappingSchema {
     // py: schema.py::MappingSchema._normalized_table_cache
     table_cache: HashMap<TableKey, Vec<String>>,
     /// Answers in place of the mapping.
-    pub host: Option<Rc<dyn SchemaHost>>,
+    pub host: Option<Arc<dyn SchemaHost>>,
 }
 
 /// The names of a table with their quoting, the dialect and `normalize`.
@@ -227,7 +227,7 @@ type TableKey = (Vec<(String, Option<bool>)>, &'static str, u8, bool);
 
 /// A schema of the caller, such as another `Schema` subclass or a replaced `column_names`.
 // py: schema.py::Schema
-pub trait SchemaHost: std::fmt::Debug {
+pub trait SchemaHost: std::fmt::Debug + Send + Sync {
     fn column_names(&self, ast: &Ast, table: NodeId, only_visible: bool) -> Res<Vec<String>>;
 
     /// The type of a column in an arena of its own; `None` asks the mapping.

@@ -18,7 +18,7 @@ use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
-use crate::expressions::{PySchema, wrap_roots};
+use crate::expressions::{with_schema, wrap_roots};
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
     let spec = match dialect.filter(|dialect| !dialect.is_none()) {
@@ -212,9 +212,11 @@ fn infer(
     kwargs.set_item("dialect", dialect.data.name)?;
     let found = py.import("ferrosql.schema")?;
     let found = found.call_method("ensure_schema", (schema,), Some(&kwargs))?;
-    let found = found.cast::<PySchema>()?.borrow();
-    let mut schema = found.0.borrow_mut();
-    let inferred = infer_types(ast, statements, dialect, &mut schema, sql, max_nodes);
+    let inferred = with_schema(&found, false, |schema| {
+        Ok(infer_types(
+            ast, statements, dialect, schema, sql, max_nodes,
+        ))
+    })?;
     emit_logs(py)?;
     inferred.map_err(|error| {
         let error = match into {

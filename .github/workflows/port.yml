@@ -21,10 +21,12 @@ jobs:
         with:
           persist-credentials: false
       # 3.13 is what the cases are recorded with: other versions record some of them differently.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
+      # uv's Python, not the runner's: the sqlite tests need a newer SQLite than Ubuntu ships.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: |
+          uv venv --seed --managed-python --python 3.13 "$RUNNER_TEMP/python"
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+          echo UV_PYTHON_PREFERENCE=only-managed >> "$GITHUB_ENV"
       - run: rustup toolchain install 1.100.1 --profile minimal -c rustfmt,clippy && rustup default 1.100.1
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -50,6 +52,19 @@ jobs:
           commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
           SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0 \
             target/venv-3.13/bin/python crates/ferrosql-python/tests/test_port.py
-      - name: Deep nesting does not crash
+      - name: More comparisons and the differential tools' own tests
         if: ${{ !cancelled() }}
-        run: target/venv-3.13/bin/python tests/python/test_deep_nesting.py
+        run: |
+          commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
+          export SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0
+          status=0
+          SQLGLOT_DIR="$SQLGLOT_CHECKOUT" target/venv-3.13/bin/python crates/ferrosql-python/tests/test_anonymize_port.py || status=1
+          target/venv-3.13/bin/python -I crates/ferrosql-python/tests/diff_expressions.py \
+            "$SQLGLOT_CHECKOUT" target/venv-3.13/lib/python3.13/site-packages || status=1
+          python tests/python/test_differential.py || status=1
+          python tests/python/test_boundaries.py || status=1
+          target/venv-3.13/bin/python tests/python/test_deep_nesting.py || status=1
+          exit $status
+      - name: Installed wheel and sdist
+        if: ${{ !cancelled() }}
+        run: python tests/packaging/run.py

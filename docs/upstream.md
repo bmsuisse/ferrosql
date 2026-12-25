@@ -40,6 +40,22 @@ the brief first, give the agent no credentials or push rights, and review the di
 
 `generate`, `record`, `bump` and `plan --run-generators` execute upstream code.
 
+## Generators `generate` does not run
+
+After moving the pin, also run these by hand on the new checkout and review the diff
+(`SQLGLOT=$(python3 tools/upstream.py checkout <commit>)`):
+
+```sh
+PYTHONHASHSEED=0 python3 tools/gen_dialects.py "$SQLGLOT"
+PYTHONHASHSEED=0 python3 tools/gen_typing.py "$SQLGLOT"
+rustfmt --edition 2024 crates/ferrosql-core/src/optimizer/typing/data.rs
+python3 -I tools/gen_pyexpressions.py "$SQLGLOT"
+PYTHONHASHSEED=0 uv run --no-project --python 3.13 --with python-dateutil --with duckdb --with pandas --with numpy \
+    python tools/gen_executor_cases.py "$SQLGLOT" conformance
+```
+
+Do not run rustfmt on `dialects/data.rs`.
+
 ## Moving the pin
 
 `bump` requires cases recorded from the new commit, up-to-date generated files, and passing

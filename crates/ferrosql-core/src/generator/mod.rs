@@ -41,7 +41,7 @@ mod properties;
 mod query;
 mod types;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, GeneratorClass, GeneratorFlags, Identify};
@@ -116,7 +116,7 @@ pub struct Generator {
     pub ast: Ast,
     pub unsupported_messages: Vec<String>,
     /// Python's subclass or table edits.
-    pub user: Option<Rc<dyn Overrides>>,
+    pub user: Option<Arc<dyn Overrides>>,
     pub(crate) hooks: GeneratorHooks,
     escaped_quote_end: String,
     /// `_quote_json_path_key_using_brackets`.

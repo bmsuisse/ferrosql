@@ -6,11 +6,13 @@ Every expected value comes from sqlglot at run time. A `NotImplementedError` mar
 that has no port yet; anything else must be identical, errors included.
 """
 
+import importlib
 import json
 import os
 import random
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, os.environ["SQLGLOT_CHECKOUT"])
@@ -407,6 +409,106 @@ class Overrides(unittest.TestCase):
             m.Anonymous(this="g", expressions=[a.this.expressions[0].copy(), m.convert(2)])
         )
         self.assertEqual(build(port_exp, alias), build(exp, real_alias))
+
+
+class Bindings(unittest.TestCase):
+    """Threads and callbacks, which sqlglot, being Python, allows."""
+
+    def both(self, scenario):
+        def run(module):
+            def load(name):
+                return importlib.import_module(f"{module.__name__}.{name}")
+
+            return scenario(module, load)
+
+        self.assertEqual(run(port), run(sqlglot))
+
+    def test_objects_cross_threads(self):
+        def scenario(module, load):
+            annotate = load("optimizer.annotate_types")
+            planner, python = load("planner"), load("executor.python")
+            schemas = load("schema")
+            schema = schemas.MappingSchema({"t": {"a": "int"}})
+            annotator = annotate.TypeAnnotator(schema)
+            tables = load("executor.table").ensure_tables({"t": [{"a": 1}]})
+            plan = planner.Plan(module.parse_one("SELECT 1 + 1 AS x"))
+            runner = python.PythonExecutor(tables=tables)
+
+            def use():
+                return (
+                    schema.column_names("t"),
+                    annotator.annotate(module.parse_one("SELECT 1")).selects[0].type.sql(),
+                    tables.find(module.expressions.to_table("t")).rows,
+                    plan.root.name,
+                    runner.execute(plan).rows,
+                )
+
+            with ThreadPoolExecutor(4) as pool:
+                return [found.result() for found in [pool.submit(use) for _ in range(20)]][-1]
+
+        # One annotator used by several threads at once is not part of this
+        self.both(scenario)
+
+    def test_coercion_uses_its_schema(self):
+        def scenario(module, load):
+            annotate = load("optimizer.annotate_types")
+            schemas, kinds = load("schema"), module.expressions.DType
+            schema = schemas.MappingSchema({"t": {"a": "int", "b": "text"}})
+
+            def coerce(left, right):
+                schema.column_names("t")
+                schema.add_table("u", {"c": "int"})
+                return kinds.INT
+
+            annotator = annotate.TypeAnnotator(
+                schema, binary_coercions={(kinds.INT, kinds.TEXT): coerce}
+            )
+            query = annotator.annotate(module.parse_one("SELECT t.a + t.b AS x FROM t AS t"))
+            return query.selects[0].type.sql(), schema.column_names("u")
+
+        self.both(scenario)
+
+    def test_annotator_keeps_its_nodes_after_a_bad_argument(self):
+        def scenario(module, load):
+            annotate = load("optimizer.annotate_types")
+            annotator = annotate.TypeAnnotator(load("schema").MappingSchema())
+            query = module.parse_one("SELECT 1 + 1")
+            annotator.annotate(query)
+            with self.assertRaises(Exception):
+                annotator.annotate("x")
+            return len(annotator._visited)
+
+        self.both(scenario)
+
+    def test_parse_with_a_schema_of_its_own(self):
+        def scenario(module, load):
+            class Fixed(load("schema").Schema):
+                dialect = None
+                empty = False
+                supported_table_args = ("this",)
+
+                def add_table(self, *args, **kwargs):
+                    pass
+
+                def column_names(self, *args, **kwargs):
+                    return ["a"]
+
+                def get_column_type(self, *args, **kwargs):
+                    return module.expressions.DataType.build("bigint")
+
+                def has_column(self, *args, **kwargs):
+                    return True
+
+                def find(self, *args, **kwargs):
+                    return None
+
+                def get_udf_type(self, *args, **kwargs):
+                    return module.expressions.DataType.build("unknown")
+
+            query = module.parse_one("SELECT t.a + 1 FROM t", schema=Fixed())
+            return query.selects[0].type.sql()
+
+        self.both(scenario)
 
 
 if __name__ == "__main__":
