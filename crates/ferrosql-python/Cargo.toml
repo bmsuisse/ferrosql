@@ -10,6 +10,8 @@ publish = false
 name = "ferrosql"
 crate-type = ["cdylib"]
 doc = false
+# No Rust tests here, and a test binary would need libpython to link
+test = false
 
 [dependencies]
 recursive = "0.1.1"
