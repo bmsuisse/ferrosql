@@ -105,7 +105,8 @@ fn parse_identifier(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<NodeId>
     };
     Ok(match dialect.parse_into(Kind::Identifier, name, options) {
         Ok((parsed, statements)) => match statements[..] {
-            [Some(only)] => ast.copy_from(&parsed, only),
+            // A name like `$t` parses as a parameter: the identifier is the name itself.
+            [Some(only)] if parsed.is(only, Kind::Identifier) => ast.copy_from(&parsed, only),
             _ => ast.identifier(name, None),
         },
         Err(_) => ast.identifier(name, None),

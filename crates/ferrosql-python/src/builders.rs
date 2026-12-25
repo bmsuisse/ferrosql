@@ -651,8 +651,18 @@ fn parse_identifier<'py>(name: &Object<'py>, dialect: Option<&Object<'py>>) -> B
                 ast.to_identifier(required(name)?, None, true)
             })
         }
+        // A name like `$t` parses as a parameter: the identifier is the name itself.
+        Ok(found) if name.extract::<String>().is_ok() && !is_identifier(&found)? => {
+            named(py, [Some(name)], |ast, [name]| {
+                ast.to_identifier(required(name)?, None, true)
+            })
+        }
         found => found,
     }
+}
+
+fn is_identifier(node: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(node.get_type().name()? == "Identifier")
 }
 
 /// `_combine`: the conditions parsed, `None` left out.
