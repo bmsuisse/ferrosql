@@ -230,7 +230,7 @@ fn merge(
     merge_from(ast, &mut tree.scopes, [outer, inner], source, &alias)?;
     merge_expressions(ast, &mut tree.scopes, [outer, inner], &alias)?;
     merge_order(ast, &mut tree.scopes, [outer, inner])?;
-    merge_joins(ast, &mut tree.scopes, [outer, inner], from_or_join)?;
+    merge_joins(ast, &mut tree.scopes, [outer, inner])?;
     let select = tree.scopes[outer].expression;
     let inner_select = tree.scopes[inner].expression;
     merge_where(ast, select, inner_select, from_or_join)?;
@@ -249,11 +249,10 @@ fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 
 // py: optimizer/merge_subqueries.py::_is_numeric_literal
 fn is_numeric_literal(ast: &Ast, mut expression: NodeId) -> bool {
-    while ast.is_any(expression, &[Kind::Paren, Kind::Neg]) {
-        match ast.child(expression, "this") {
-            Some(this) => expression = this,
-            None => return false,
-        }
+    while ast.is_any(expression, &[Kind::Paren, Kind::Neg])
+        && let Some(this) = ast.child(expression, "this")
+    {
+        expression = this;
     }
     ast.is_number(expression)
 }
@@ -926,12 +925,7 @@ fn merge_from(
 }
 
 // py: optimizer/merge_subqueries.py::_merge_joins
-fn merge_joins(
-    ast: &mut Ast,
-    scopes: &mut Scopes,
-    [outer, inner]: [ScopeId; 2],
-    from_or_join: NodeId,
-) -> Res<()> {
+fn merge_joins(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2]) -> Res<()> {
     let joins = nodes(ast, scopes[inner].expression, "joins");
     for &join in &joins {
         let name = ast.alias_or_name(join).to_owned();
@@ -946,16 +940,8 @@ fn merge_joins(
     }
     let select = scopes[outer].expression;
     let mut outer_joins = nodes(ast, select, "joins");
-    // Maintain the join order
-    let position = match ast.is(from_or_join, Kind::From) {
-        true => 0,
-        false => outer_joins
-            .iter()
-            .position(|&join| ast.eq(join, from_or_join))
-            .map(|at| at + 1)
-            .ok_or_else(|| SqlglotError::Value("join is not in list".to_owned()))?,
-    };
-    outer_joins.splice(position..position, joins);
+    // `mergeable` rejects inner joins unless the source is the FROM, so they go first
+    outer_joins.splice(0..0, joins);
     ast.set(select, "joins", outer_joins);
     Ok(())
 }
@@ -1138,15 +1124,10 @@ fn merge_hints(ast: &mut Ast, select: NodeId, inner: NodeId) {
 /// Removes the CTE of `query` from the tree.
 // py: optimizer/merge_subqueries.py::_pop_cte
 fn pop_cte(ast: &mut Ast, query: NodeId) {
-    let Some(cte) = ast[query].parent else {
-        return;
-    };
-    let Some(with) = ast[cte].parent else {
-        return;
-    };
-    if ast.expressions(with).len() == 1 {
-        ast.pop(with);
-    } else {
-        ast.pop(cte);
+    if let Some(cte) = ast[query].parent
+        && let Some(with) = ast[cte].parent
+    {
+        let alone = ast.expressions(with).len() == 1;
+        ast.pop(if alone { with } else { cte });
     }
 }

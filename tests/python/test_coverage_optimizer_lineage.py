@@ -174,9 +174,6 @@ class TestLineage(Differences, unittest.TestCase):
     def test_cases(self):
         for column, sql, kwargs in CASES:
             expected, got = (run(package, column, sql, kwargs) for package in PACKAGES)
-            if expected[:2] == ("error", "SqlglotError"):
-                # known difference: ferrosql has no error variant for the base class, so it raises the subclass
-                expected = ("error", "OptimizeError", expected[2])
             self.check((column, sql, kwargs), expected, got)
 
     def test_arguments(self):

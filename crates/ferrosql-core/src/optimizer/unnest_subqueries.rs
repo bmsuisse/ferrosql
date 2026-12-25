@@ -394,18 +394,17 @@ fn on_clause_join(
         .map(|this| ast.alias_or_name(this))
         .into_iter()
         .collect();
-    for (index, join) in nodes(ast, parent_select, "joins").into_iter().enumerate() {
-        if join == on_clause {
-            let all = external
-                .iter()
-                .all(|&column| available.contains(&ast.text(column, "table")));
-            return all.then_some(index);
-        }
+    let joins = nodes(ast, parent_select, "joins");
+    let index = joins.iter().position(|&join| join == on_clause)?;
+    for &join in &joins[..index] {
         if !ast.is_semi_or_anti_join(join) {
             available.push(ast.alias_or_name(join));
         }
     }
-    None
+    let all = external
+        .iter()
+        .all(|&column| available.contains(&ast.text(column, "table")));
+    all.then_some(index)
 }
 
 /// A dict keyed by expressions, in insertion order.
@@ -745,13 +744,14 @@ fn decorrelate(
             .iter()
             .find_map(|&key| alias_of(ast, &key_aliases, key))
             .map(|at| key_aliases[at].1.clone())
-            .ok_or_else(|| missing("key"))?;
+            .unwrap_or_default();
         let column = alias_column(ast, &name, &table_alias)?;
         let condition = format!("NOT {} IS NULL", sql(ast, column)?);
         parent_predicate = replace(ast, parent_predicate, &condition)?;
     } else if all || any {
-        let op = op.filter(|op| op.is_subclass(Kind::Binary));
-        let op = op.ok_or_else(|| SqlglotError::Value("AssertionError".to_owned()))?;
+        let compared = outer.zip(op).filter(|(_, op)| op.is_subclass(Kind::Binary));
+        let (target, op) =
+            compared.ok_or_else(|| SqlglotError::Value("AssertionError".to_owned()))?;
         if all {
             let predicate = if value_grouped {
                 ast.create(op, [("this", other_value()), ("expression", alias.into())])
@@ -773,31 +773,24 @@ fn decorrelate(
             let either = ast.or_(&[is_null, predicate], true, true)?;
             let wrapped = ast.paren(either, true);
             let wrapped = ast.copy(wrapped);
-            if let Some(target) = outer {
-                ast.replace(target, wrapped);
-            }
+            ast.replace(target, wrapped);
             parent_predicate = Some(wrapped);
         } else if value_grouped {
             let predicate = ast.create(op, [("this", other_value()), ("expression", alias.into())]);
             let predicate = ast.copy(predicate);
-            if let Some(target) = outer {
-                ast.replace(target, predicate);
-            }
+            ast.replace(target, predicate);
             parent_predicate = Some(predicate);
         } else {
             let item = ast.column(Name::Str("_x"), [None, None, None], &[], None, true)?;
             let predicate = ast.create(op, [("this", other_value()), ("expression", item.into())]);
             let (alias, predicate) = (sql(ast, alias)?, sql(ast, predicate)?);
             let condition = format!("ARRAY_ANY({alias}, _x -> {predicate})");
-            parent_predicate = replace(ast, outer, &condition)?;
+            parent_predicate = replace(ast, Some(target), &condition)?;
         }
     } else if is_in {
         let alias = sql(ast, alias)?;
         let condition = if value_grouped {
-            let other = match other {
-                Some(other) => sql(ast, other)?,
-                None => "None".to_owned(),
-            };
+            let other = other.map_or_else(|| Ok("None".to_owned()), |other| sql(ast, other))?;
             format!("{other} = {alias}")
         } else {
             let this = parent_predicate.and_then(|p| ast.child(p, "this"));

@@ -302,10 +302,7 @@ fn rename_sources(
 
 /// Renames the column list of a table alias after `names`.
 fn rename_alias_columns(ast: &mut Ast, alias: NodeId, names: &Names) -> Res<()> {
-    let columns = match ast.is(alias, Kind::TableAlias) {
-        true => nodes(ast, alias, "columns"),
-        false => Vec::new(),
-    };
+    let columns = nodes(ast, alias, "columns");
     if columns.is_empty() {
         return Ok(());
     }
