@@ -1,9 +1,9 @@
 """Record random syntax-tree edits and what Python sqlglot observes after them.
 
-Usage: python3 -I tools/gen_ast_cases.py SQLGLOT_CHECKOUT CASES SEED > cases.tsv
+Usage: python3 -I tools/gen_ast_cases.py SQLGLOT_CHECKOUT OUTPUT CASES SEED
 
 crates/ferrosql-core/tests/ast.rs replays the output; it documents the line format. The checkout is
-only read. Regenerate the committed file with `60 1`; point FERROSQL_AST_CASES at a larger one
+only read. Regenerate the committed file with `tools/upstream.py generate`; point FERROSQL_AST_CASES at a larger one
 to test more.
 """
 
@@ -339,10 +339,10 @@ def no_name(_):
 def main():
     # Random trees hold DTypes where nodes belong; Enum.name would pass for Expr.name there
     exp.DType.name = property(no_name)
-    root, count, seed = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+    root, count, seed = Path(sys.argv[1]), int(sys.argv[3]), int(sys.argv[4])
     rng = random.Random(seed)
     sqls = (root / "tests/fixtures/identity.sql").read_text().splitlines()
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    sys.stdout = open(sys.argv[2], "w", encoding="utf-8", newline="\n")
     for number in range(count):
         try:
             lines = record(Case(rng), rng, sqls if number % 2 else None)

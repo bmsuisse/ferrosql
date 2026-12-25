@@ -1,6 +1,6 @@
 """Writes the per-dialect tokenizer settings, read from sqlglot's own classes.
 
-usage: python3 -I tools/gen_tokenizers.py <sqlglot checkout> crates/ferrosql-core/src/dialect_tokenizers.rs
+usage: python3 -I tools/gen_tokenizers.py SQLGLOT_CHECKOUT OUTPUT
 """
 
 import sys
