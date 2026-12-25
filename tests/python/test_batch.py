@@ -137,6 +137,13 @@ def test_optimize(queries, dialect):
         assert observed(many) == written
 
 
+def test_batch_trees_keep_one_object_per_node():
+    (tree,) = ferrosql.parse_many(["SELECT a + 1 FROM t"])
+    column = tree.selects[0].this
+    column.meta["seen"] = 1
+    assert tree.selects[0].this is column and column.parent is tree.selects[0]
+
+
 def test_custom_dialects_run_serially_and_are_not_cached():
     class Custom(ferrosql.Dialect):
         class Generator(ferrosql.Dialect.generator_class):

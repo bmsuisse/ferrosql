@@ -44,6 +44,7 @@ ENGINES = {
 TASKS = (
     "parse duckdb",
     "parse databricks",
+    "parse+walk duckdb",
     "duckdb->databricks",
     "databricks->duckdb",
     "optimize duckdb",
@@ -90,6 +91,9 @@ def cases(name, checkout):
     def parse(dialect):
         return lambda s: m.parse_one(s, read=dialect)
 
+    def walked(s):
+        return sum(1 for _ in m.parse_one(s, read="duckdb").walk())
+
     def transpile(read, write):
         return lambda s: m.transpile(s, read=read, write=write)
 
@@ -101,6 +105,7 @@ def cases(name, checkout):
     return {
         "parse duckdb": (parse("duckdb"), duck),
         "parse databricks": (parse("databricks"), dbx),
+        "parse+walk duckdb": (walked, duck),
         "duckdb->databricks": (transpile("duckdb", "databricks"), duck),
         "databricks->duckdb": (transpile("databricks", "duckdb"), dbx),
         "optimize duckdb": (optimized("duckdb"), duck),
