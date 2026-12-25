@@ -26,7 +26,7 @@ from build import build
 from differential import Worker
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-STAND_IN = ROOT / "crates/ferrosql-python/compat"
+STAND_IN = ROOT / "tests/compat"
 # What sqlglot raises only when it breaks, not to reject input.
 CRASHES = ("AttributeError", "KeyError", "IndexError", "TypeError", "AssertionError", "RecursionError",
            "UnboundLocalError")  # fmt: skip

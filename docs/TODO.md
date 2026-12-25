@@ -28,8 +28,8 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
 - [ ] Merge open port work and remove finished worktrees
 - [ ] Make the whole sqlglot feature set public Rust API, usable without Python *(unverified how far)*
 - [ ] sqlparser fallback behind a cargo feature of the port (the old facade, `crates/ferrosql/src/transpile` at `0396367`, has the earlier fallback)
-- [ ] Rename `ferrosql-core` to `ferrosql`, `ferrosql-conformance` to `ferrosql-parity`, `conformance/` to `parity/`
-- [ ] Move `PORTING.md` under `docs/`, `tools/gen_*.py` under `tools/codegen/`; update README credits
+- [ ] Rename `ferrosql-core` to `ferrosql`, `ferrosql-conformance` to `ferrosql-parity`, `tests/conformance/` to `tests/parity/`
+- [ ] Move `tools/gen_*.py` under `tools/codegen/`; update README credits
 
 ## P4: docs and release
 - [ ] Decide on `sqlox/docs/logo` (3 banded logo commits and one more, not on main); delete merged and old `sqlox` branches

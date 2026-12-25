@@ -68,7 +68,12 @@ fn round_generates_its_decimals_once() {
 #[test]
 fn starrocks_primary_key_without_properties_is_kept_unlike_sqlglot() {
     let sql = "CREATE TABLE t (id INT) PRIMARY KEY (id)";
-    check(sql, "starrocks", "starrocks", "CREATE TABLE t (id INT) PRIMARY KEY (id)");
+    check(
+        sql,
+        "starrocks",
+        "starrocks",
+        "CREATE TABLE t (id INT) PRIMARY KEY (id)",
+    );
 }
 
 #[test]

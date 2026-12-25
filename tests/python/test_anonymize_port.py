@@ -36,9 +36,12 @@ def render(sql, tokens, dialect=None):
     return ferrosql._render(sql, [row(t) for t in tokens], dialect or "")
 
 
+# sqlglot's tests bind the two names on import; restored, so other tests here still see sqlglot's.
 original.anonymize, original.render = anonymize, render
-
-from tests.test_anonymize import TestAnonymize  # noqa: E402, F401
+try:
+    from tests.test_anonymize import TestAnonymize  # noqa: E402, F401
+finally:
+    original.anonymize, original.render = PY_ANONYMIZE, PY_RENDER
 
 DIALECTS = [None, "athena", "bigquery", "clickhouse", "databricks", "duckdb", "hive", "mysql",
             "oracle", "postgres", "presto", "redshift", "snowflake", "spark", "sqlite",
