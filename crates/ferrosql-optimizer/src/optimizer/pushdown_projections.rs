@@ -1,11 +1,12 @@
 //! Port of `sqlglot/optimizer/pushdown_projections.py`. The journal arguments are not ported.
 
 use super::journal::{Journal, record};
+use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, VecDeque};
 
 use super::helpers::{has_implicit_grouping, projection_has_aggregate};
 use super::scope::{ScopeId, ScopeType, Scopes, Source, expr_error, traverse_scope, walk_in_scope};
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 
@@ -165,11 +166,6 @@ pub fn pushdown_projections(
     let reachability = projection_reachability(ast, expression, true)?;
     prune_projections(ast, &reachability, 0, true, journal)?;
     Ok(expression)
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 fn optimize_error(message: &str) -> SqlglotError {

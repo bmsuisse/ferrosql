@@ -1,5 +1,6 @@
 //! Port of `sqlglot/optimizer/unnest_subqueries.py`.
 
+use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, HashSet};
 
 use super::helpers::{
@@ -102,11 +103,6 @@ fn is_ungrouped(
     };
     Ok(scopes.is_correlated_subquery(ast, above)?
         && (ast.get(parent, "having").truthy() || projection_has_aggregate(ast, parent, &[], None)))
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 fn missing(key: &str) -> SqlglotError {

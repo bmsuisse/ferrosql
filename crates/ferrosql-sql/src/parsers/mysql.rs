@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/mysql.py`.
 
+use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, singlestore};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet, helpers, is_safe_identifier};
@@ -129,11 +130,6 @@ fn range(token: TokenType) -> Option<RangeFn> {
         )
         .map(Some)
     })
-}
-
-/// `seq_get(args, index)`.
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 /// `exp_class(this=this)`.

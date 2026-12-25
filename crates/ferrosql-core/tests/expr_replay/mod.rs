@@ -1,5 +1,5 @@
 //! Runs one case of `tools/gen_expr_cases.py` against the Rust port; the script documents the
-//! format. Shared by `tests/expressions.rs` and `examples/exprs.rs`.
+//! format. Used by `tests/expressions.rs`.
 
 use std::iter::Peekable;
 use std::str::Split;

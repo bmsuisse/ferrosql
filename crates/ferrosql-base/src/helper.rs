@@ -198,8 +198,7 @@ fn push_char(units: &mut Vec<u16>, c: char) {
 }
 
 // py: sqlglot/helper.py::while_changing
-// Skipped: Python compares `hash()` values of expression nodes, which has no Rust equivalent
-// until the expression types are ported.
+// Skipped: Python compares `hash()` values of expression nodes, which has no Rust equivalent.
 
 // py: sqlglot/helper.py::tsort
 /// Topological sort. Like the Python, it mutates `dag`, adding missing dependencies as empty

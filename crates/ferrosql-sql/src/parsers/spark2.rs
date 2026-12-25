@@ -1,6 +1,7 @@
 //! Port of `sqlglot/parsers/spark2.py`.
 
-use super::hive::{arg, of_date, of_first};
+use super::arg;
+use super::hive::{of_date, of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::expressions::{Name, TypeMapping};

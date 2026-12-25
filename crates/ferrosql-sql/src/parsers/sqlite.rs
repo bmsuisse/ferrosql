@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/sqlite.py`.
 
+use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -88,10 +89,6 @@ fn range(token: TokenType) -> Option<RangeFn> {
         TokenType::MATCH => Some(|p, this| p.binary_range(Kind::Match, false, this)),
         _ => None,
     }
-}
-
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 // py: parsers/sqlite.py::SQLITE_NOW

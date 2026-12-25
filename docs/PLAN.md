@@ -13,11 +13,10 @@
 - Coverage: all of sqlglot's tests run, and every ported line is executed by a test (`cargo llvm-cov`).
   Lines sqlglot's tests miss get tests with values from real sqlglot.
 - Never special-case a test; compare with Python on random inputs; scores only go up.
-- The `polyglot-sql` engine and the porting handoff notes are deleted; history has them.
 
 ## Target layout
 
-Agreed from two reviews. Restructure in one step, after the open port branches are merged.
+Restructure in one step.
 
 ```text
 crates/ferrosql/           the library's one public name, over the crates of ARCHITECTURE.md (from ferrosql-core)
@@ -28,9 +27,8 @@ tests/parity/  tools/ (codegen/ for gen_*.py)  docs/ (PLAN.md, TODO.md, PORTING.
 
 - The library is split along the seams of its module graph: see ARCHITECTURE.md, "Crates".
 - Order:
-  1. Merge the open port branches.
-  2. Rename `ferrosql-core` to `ferrosql` (replacing the re-export), and `tests/conformance/` to `tests/parity/`.
-  3. Group `tools/gen_*.py` under `tools/codegen/`.
+  1. Rename `ferrosql-core` to `ferrosql` (replacing the re-export), and `tests/conformance/` to `tests/parity/`.
+  2. Group `tools/gen_*.py` under `tools/codegen/`.
 
 ## External corpora (measured 2026-12-24)
 
@@ -39,7 +37,7 @@ included, never the source project's expectation. SQL is data only: nothing runs
 this repository (third-party licences). Open differences: TODO.md.
 
 ```sh
-C=../sqlox-corpora   # any directory outside every repository; about 350 MB
+C=../ferrosql-corpora   # any directory outside every repository; about 350 MB
 python3 -I tools/corpus.py $C/engines
 python3 -I tools/corpus_differential.py ../sqlglot --cache $C/other --out $C/findings.jsonl \
     --jsonl $C/engines/{clickhouse,postgres,duckdb,spark}.jsonl
@@ -104,8 +102,6 @@ long `_UTF8MB4` literal (the port accepts it) and one Hive query past Python's r
 
 ## Packaging plan
 
-- [x] `pyproject.toml` at the repo root (maturin `manifest-path`), uv dependency groups, `uv.lock`.
-- [x] Tests of the installed wheel and sdist (`tests/packaging`), run in CI.
 - [ ] Mixed layout: `python/ferrosql/` with the extension as the private `ferrosql._native`.
 - [ ] Real `.py` files there instead of the ones `modules.rs` embeds and runs.
 - [ ] Type stubs and `py.typed`.

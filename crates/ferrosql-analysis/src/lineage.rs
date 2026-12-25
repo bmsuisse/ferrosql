@@ -1,6 +1,7 @@
 //! Port of `sqlglot/lineage.py`. Instead of the `on_node` hook and `Node.payload`, the finished
 //! graph lists its nodes in the order the hook would see them.
 
+use ferrosql_sql::ast::nodes;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -236,11 +237,6 @@ pub fn lineage_in(
         roots,
         finished: builder.finished,
     })
-}
-
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    let items = ast.get(id, key).items();
-    items.iter().filter_map(Value::as_node).collect()
 }
 
 /// The case normalized name of a table, without quotes.

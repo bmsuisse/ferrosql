@@ -1,5 +1,7 @@
 //! Port of `sqlglot/generators/exasol.py`.
 
+use crate::ast::nodes;
+use super::value;
 use super::GeneratorPort;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
@@ -51,10 +53,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
         _ => return None,
     };
     Some(method)
-}
-
-fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
 }
 
 // py: generators/exasol.py::ExasolGenerator.TRANSFORMS
@@ -365,7 +363,7 @@ fn identifier(ast: &mut Ast, name: &str, quoted: bool) -> NodeId {
 
 // py: generators/exasol.py::_add_local_prefix_for_aliases
 fn add_local_prefix(g: &mut Generator, select: NodeId) {
-    let selects = helpers::nodes(&g.ast, select, "expressions");
+    let selects = nodes(&g.ast, select, "expressions");
     let aliases: Aliases = selects
         .iter()
         .filter(|&&s| g.ast.is(s, Kind::Alias))
@@ -412,7 +410,7 @@ fn add_local_prefix(g: &mut Generator, select: NodeId) {
 
 // py: generators/exasol.py::_qualify_unscoped_star
 fn qualify_unscoped_star(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
-    let selects = helpers::nodes(&g.ast, select, "expressions");
+    let selects = nodes(&g.ast, select, "expressions");
     let bare = |g: &Generator, e: NodeId| g.ast.is(e, Kind::Star) && g.ast.get(e, "this").is_none();
     let Some(&star) = selects.iter().find(|&&e| bare(g, e)) else {
         return Ok(());
@@ -422,7 +420,7 @@ fn qualify_unscoped_star(g: &mut Generator, select: NodeId) -> Result<(), Sqlglo
     }
 
     let mut sources: Vec<NodeId> = g.ast.child(select, "from_").into_iter().collect();
-    sources.extend(helpers::nodes(&g.ast, select, "joins"));
+    sources.extend(nodes(&g.ast, select, "joins"));
     let mut names: Vec<(String, NodeId)> = Vec::new();
     for source in sources {
         let Some(source) = g.ast.child(source, "this") else {
@@ -484,7 +482,7 @@ fn group_by_all(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
     else {
         return Ok(());
     };
-    let selects = helpers::nodes(&g.ast, select, "expressions");
+    let selects = nodes(&g.ast, select, "expressions");
 
     if g.ast.is_star(select) {
         if selects.iter().any(|&p| has_aggregate(g, p)) {

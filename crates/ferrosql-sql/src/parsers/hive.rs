@@ -1,5 +1,6 @@
 //! Port of `sqlglot/parsers/hive.py`.
 
+use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::errors::SqlglotError;
 use crate::parser::port::var_map;
@@ -66,11 +67,6 @@ pub(super) fn parse_distinct_arg_function(p: &mut Parser, kind: Kind, distinct_i
     let args = p.parse_distinct_args(distinct_index)?;
     let args = args.into_iter().map(Value::Node).collect();
     Ok(Some(p.ast.from_arg_list(kind, args)))
-}
-
-/// `seq_get(args, index)`.
-pub(super) fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 /// `exp_class(this=seq_get(args, 0))`.

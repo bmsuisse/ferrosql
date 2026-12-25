@@ -1,6 +1,8 @@
 //! Port of `sqlglot/generators/postgres.py`. `merge_without_target_sql` (`normalize_identifier`)
 //! and the base `bytestring_sql` for text byte strings are not ported.
 
+use crate::ast::nodes;
+use super::with_format;
 use super::GeneratorPort;
 use super::hive;
 use crate::optimizer::annotate_types::inferred_type;
@@ -226,13 +228,6 @@ fn args<const N: usize>(g: &Generator, id: NodeId, keys: [&str; N]) -> [Value; N
 fn unsupported(g: &mut Generator, message: &str) -> Sql {
     g.unsupported(message)?;
     Ok(String::new())
-}
-
-/// `self.func(name, e.this, self.format_time(e))`.
-fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let this = g.ast.get(id, "this").clone();
-    let format = helpers::generator_format_time(g, id)?;
-    g.func(name, &[this, format.map_or(Value::None, Value::Str)])
 }
 
 /// `self.sql(exp.cast(e.this, to))`.
@@ -464,7 +459,7 @@ fn serial_to_generated(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlg
     let not_null = ast.create(Kind::NotNullColumnConstraint, []);
     let not_null = ast.create(Kind::ColumnConstraint, [("kind", not_null.into())]);
 
-    let mut constraints = helpers::nodes(ast, expression, "constraints");
+    let mut constraints = nodes(ast, expression, "constraints");
     for wanted in [not_null, generated] {
         if !constraints.iter().any(|&found| ast.eq(found, wanted)) {
             constraints.insert(0, wanted);
@@ -619,7 +614,7 @@ pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
         let name = g.ast.child(alias, "this");
         targets.push(normalized(g, name));
     }
-    for when in helpers::nodes(&g.ast, whens, "expressions") {
+    for when in nodes(&g.ast, whens, "expressions") {
         let Some(then) = g.ast.child(when, "then") else {
             continue;
         };
@@ -631,7 +626,7 @@ pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
             && let Some(list) = g.ast.child(then, "this")
             && g.ast.is(list, Kind::Tuple)
         {
-            helpers::nodes(&g.ast, list, "expressions")
+            nodes(&g.ast, list, "expressions")
         } else {
             Vec::new()
         };

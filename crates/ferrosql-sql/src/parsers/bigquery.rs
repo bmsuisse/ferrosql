@@ -1,6 +1,8 @@
 //! Port of `sqlglot/parsers/bigquery.py`.
 
-use super::hive::{arg, of_first};
+use crate::ast::nodes;
+use super::arg;
+use super::hive::{of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
@@ -766,8 +768,8 @@ fn parse_json_object(p: &mut Parser, _agg: bool) -> Res {
         (p.ast.is(keys, Kind::Array) && p.ast.is(values, Kind::Array)).then_some((keys, values))
     });
     if let Some((keys, values)) = arrays {
-        let keys = helpers::nodes(&p.ast, keys, "expressions");
-        let values = helpers::nodes(&p.ast, values, "expressions");
+        let keys = nodes(&p.ast, keys, "expressions");
+        let values = nodes(&p.ast, values, "expressions");
         let pairs: Vec<NodeId> = keys
             .into_iter()
             .zip(values)
@@ -793,7 +795,7 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     if this == bracket || !p.ast.is(node, Kind::Bracket) {
         return Ok(bracket);
     }
-    for expression in helpers::nodes(&p.ast, node, "expressions") {
+    for expression in nodes(&p.ast, node, "expressions") {
         let found = match p.ast.name(expression).to_uppercase().as_str() {
             "OFFSET" => Some((0, false)),
             "ORDINAL" => Some((1, false)),

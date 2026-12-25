@@ -1,5 +1,6 @@
 //! `sqlglot/planner.py`: a query as a DAG of steps.
 
+use ferrosql_sql::ast::nodes;
 use std::fmt::Write as _;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -759,13 +760,4 @@ type Res = Result<NodeId, SqlglotError>;
 struct Aggs {
     operands: Vec<(NodeId, String)>,
     aggregations: Vec<NodeId>,
-}
-
-/// The expressions of a list arg.
-fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
-    ast.get(id, key)
-        .items()
-        .iter()
-        .filter_map(Value::as_node)
-        .collect()
 }

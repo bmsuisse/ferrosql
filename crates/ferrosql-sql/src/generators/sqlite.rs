@@ -1,5 +1,6 @@
 //! Port of `sqlglot/generators/sqlite.py`.
 
+use crate::ast::nodes;
 use super::GeneratorPort;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
@@ -172,7 +173,7 @@ fn child(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
 
 // py: generators/sqlite.py::_has_auto_increment
 fn has_auto_increment(g: &crate::ast::Ast, column: NodeId) -> bool {
-    helpers::nodes(g, column, "constraints")
+    nodes(g, column, "constraints")
         .into_iter()
         .filter_map(|constraint| g.child(constraint, "kind"))
         .any(|kind| {
@@ -192,7 +193,7 @@ fn transform_create(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<Nod
     };
     let mut defs: Vec<(String, NodeId)> = Vec::new();
     let mut primary_key = None;
-    for e in helpers::nodes(ast, schema, "expressions") {
+    for e in nodes(ast, schema, "expressions") {
         if ast.is(e, Kind::ColumnDef) {
             let name = ast.name(e).to_owned();
             match defs.iter_mut().find(|(n, _)| *n == name) {
@@ -229,7 +230,7 @@ fn transform_create(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<Nod
     }
 
     for (_, column) in defs {
-        let mut constraints = helpers::nodes(ast, column, "constraints");
+        let mut constraints = nodes(ast, column, "constraints");
         let mut primary_key_index = None;
         let mut auto_increment = None;
         for (i, &constraint) in constraints.iter().enumerate() {
@@ -393,9 +394,9 @@ fn is_sqlite_aggregate(ast: &Ast, func: NodeId) -> bool {
 
 // py: generators/sqlite.py::_has_aggregate_projection
 fn has_aggregate_projection(g: &mut Generator, select: NodeId) -> bool {
-    let projections = helpers::nodes(&g.ast, select, "expressions");
+    let projections = nodes(&g.ast, select, "expressions");
     if !g.flag(select, "having") {
-        let windows = helpers::nodes(&g.ast, select, "windows");
+        let windows = nodes(&g.ast, select, "windows");
         return projections.into_iter().any(|projection| {
             let filter = Some(is_sqlite_aggregate as fn(&Ast, NodeId) -> bool);
             projection_has_aggregate(&mut g.ast, projection, &windows, filter)
@@ -418,7 +419,7 @@ fn has_aggregate_projection(g: &mut Generator, select: NodeId) -> bool {
 
 // py: generators/sqlite.py::SQLiteGenerator.group_sql
 fn group(g: &mut Generator, id: NodeId) -> Sql {
-    let expressions = helpers::nodes(&g.ast, id, "expressions");
+    let expressions = nodes(&g.ast, id, "expressions");
     let empty = |&e: &NodeId| g.ast.is(e, Kind::Tuple) && g.ast.expressions(e).is_empty();
     if expressions.iter().any(empty) {
         let select = g.ast[id].parent.filter(|&p| g.ast.is(p, Kind::Select));
@@ -792,7 +793,7 @@ fn generateseries(g: &mut Generator, id: NodeId) -> Sql {
         .parent
         .and_then(|parent| g.ast.child(parent, "alias"))
         .filter(|&alias| g.ast.is(alias, Kind::TableAlias));
-    let column = alias.and_then(|alias| helpers::nodes(&g.ast, alias, "columns").first().copied());
+    let column = alias.and_then(|alias| nodes(&g.ast, alias, "columns").first().copied());
     let (Some(alias), Some(column)) = (alias, column) else {
         return helpers::generate_series_sql(g, id, "GENERATE_SERIES", None);
     };

@@ -1,5 +1,7 @@
 //! Port of `sqlglot/generators/starrocks.py`.
 
+use super::func_of;
+use super::value;
 use super::GeneratorPort;
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -17,22 +19,13 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.query.refresh_options = refresh_options;
 }
 
-fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
-fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
-    let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
-    g.func(name, &args)
-}
-
 // py: generators/starrocks.py::StarRocksGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Array => helpers::inline_array_sql,
         // a <@ b (ArrayContainedBy) is equivalent to ARRAY_CONTAINS_ALL(b, a)
         Kind::ArrayContainedBy => {
-            |g, id| call(g, id, "ARRAY_CONTAINS_ALL", &["expression", "this"])
+            |g, id| func_of(g, id, "ARRAY_CONTAINS_ALL", &["expression", "this"])
         }
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
         Kind::CurrentVersion => |_, _| Ok("CURRENT_VERSION()".to_owned()),
@@ -122,7 +115,7 @@ fn st_distance_sphere(g: &mut Generator, id: NodeId) -> Sql {
     let mut args = Vec::with_capacity(4);
     for key in ["this", "expression"] {
         for name in ["ST_X", "ST_Y"] {
-            args.push(Value::from(call(g, id, name, &[key])?));
+            args.push(Value::from(func_of(g, id, name, &[key])?));
         }
     }
     g.func("ST_Distance_Sphere", &args)
@@ -261,7 +254,7 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
         None => true,
     };
     if g.flag(id, "date_part_boundary") && day {
-        return call(g, id, "DATEDIFF", &["this", "expression"]);
+        return func_of(g, id, "DATEDIFF", &["this", "expression"]);
     }
     let unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
     let args = [

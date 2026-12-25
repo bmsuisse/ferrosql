@@ -1,5 +1,8 @@
 //! Port of `sqlglot/generators/snowflake.py`.
 
+use crate::ast::nodes;
+use crate::generator::spaced;
+use super::with_format;
 use super::GeneratorPort;
 
 mod unnest;
@@ -257,12 +260,6 @@ fn safe_name(g: &Generator, id: NodeId, name: &str) -> String {
     }
 }
 
-fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let this = g.ast.get(id, "this").clone();
-    let format = helpers::generator_format_time(g, id)?;
-    g.func(name, &[this, format.map_or(Value::None, Value::Str)])
-}
-
 fn try_with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let name = safe_name(g, id, name);
     with_format(g, id, &name)
@@ -432,9 +429,9 @@ pub fn unqualify_pivot_columns(
     if ast.get(expression, "unpivot").truthy() {
         return transforms::unqualify_columns(ast, expression);
     }
-    let fields = helpers::nodes(ast, expression, "fields");
+    let fields = nodes(ast, expression, "fields");
     for field in fields {
-        if let Some(&first) = helpers::nodes(ast, field, "expressions").first()
+        if let Some(&first) = nodes(ast, field, "expressions").first()
             && ast.is(first, Kind::PivotAny)
         {
             let unqualified = transforms::unqualify_columns(ast, first)?;
@@ -519,7 +516,7 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     {
         return Ok("FLOAT".to_owned());
     }
-    let fields = helpers::nodes(&g.ast, id, "expressions");
+    let fields = nodes(&g.ast, id, "expressions");
     let struct_types = [DType::STRUCT, DType::OBJECT, DType::UNION];
     if !fields.is_empty() && g.ast.is_type(id, &struct_types) {
         for field in fields {
@@ -692,7 +689,7 @@ fn identity(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/snowflake.py::SnowflakeGenerator.struct_sql
 fn struct_literal(g: &mut Generator, id: NodeId) -> Sql {
-    let fields = helpers::nodes(&g.ast, id, "expressions");
+    let fields = nodes(&g.ast, id, "expressions");
     if let [field] = fields[..] {
         let star_like = g.ast.is(field, Kind::ILike)
             && g.ast
@@ -832,7 +829,7 @@ fn datesub(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/snowflake.py::SnowflakeGenerator.array_sql
 fn array(g: &mut Generator, id: NodeId) -> Sql {
-    if let Some(&first) = helpers::nodes(&g.ast, id, "expressions").first()
+    if let Some(&first) = nodes(&g.ast, id, "expressions").first()
         && g.ast.is(first, Kind::Select)
         && g.ast.text(first, "kind").eq_ignore_ascii_case("STRUCT")
     {
@@ -844,7 +841,7 @@ fn array(g: &mut Generator, id: NodeId) -> Sql {
 /// `array_sql` of `ARRAY(SELECT AS STRUCT ...)`: an `ARRAY_AGG` of `OBJECT_CONSTRUCT`s.
 fn struct_array(g: &mut Generator, select: NodeId) -> Sql {
     let mut pairs = Vec::new();
-    for expression in helpers::nodes(&g.ast, select, "expressions") {
+    for expression in nodes(&g.ast, select, "expressions") {
         let value = match g.ast.is(expression, Kind::Alias) {
             true => g.ast.child(expression, "this").unwrap_or(expression),
             false => expression,
@@ -964,7 +961,7 @@ fn withingroup(g: &mut Generator, id: NodeId) -> Sql {
         && !g.flag(mode, "this")
         && let Some(order) = g.ast.child(id, "expression")
         && g.ast.is(order, Kind::Order)
-        && let [ordered] = helpers::nodes(&g.ast, order, "expressions")[..]
+        && let [ordered] = nodes(&g.ast, order, "expressions")[..]
     {
         let value = g.ast.get(ordered, "this").clone();
         let mode = g.ast.create(Kind::Mode, [("this", value)]);
@@ -1041,13 +1038,6 @@ fn describe(g: &mut Generator, id: NodeId) -> Sql {
     let expressions = g.expressions(id, Expressions::flat("expressions"))?;
     let expressions = spaced(expressions);
     Ok(format!("DESCRIBE {kind} {this}{expressions}"))
-}
-
-fn spaced(sql: String) -> String {
-    match sql.is_empty() {
-        true => sql,
-        false => format!(" {sql}"),
-    }
 }
 
 // py: generators/snowflake.py::SnowflakeGenerator.createable_sql

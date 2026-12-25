@@ -1,5 +1,7 @@
 //! Port of `sqlglot/generators/singlestore.py`.
 
+use super::func_of;
+use super::value;
 use super::GeneratorPort;
 use crate::optimizer::schema::parse_data_type;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -27,15 +29,6 @@ const VECTOR_TYPES: &[(&str, &str)] = &[
     ("FLOAT", "F32"),
     ("DOUBLE", "F64"),
 ];
-
-fn value(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
-fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> Sql {
-    let args: Vec<Value> = keys.iter().map(|key| value(g, id, key)).collect();
-    g.func(name, &args)
-}
 
 fn without(g: &mut Generator, id: NodeId, args: &[&str]) -> Result<(), SqlglotError> {
     helpers::unsupported_args(g, id, args)
@@ -87,7 +80,7 @@ fn date_int(g: &mut Generator, id: NodeId) -> Sql {
 
 fn diff(g: &mut Generator, id: NodeId) -> Sql {
     match g.ast.get(id, "unit") {
-        Value::None => call(g, id, "DATEDIFF", &["this", "expression"]),
+        Value::None => func_of(g, id, "DATEDIFF", &["this", "expression"]),
         _ => helpers::timestampdiff_sql(g, id),
     }
 }
@@ -122,7 +115,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::TsOrDsToDate => |g, id| match g.flag(id, "format") {
             true => with_time(g, id, "TO_DATE"),
-            false => call(g, id, "DATE", &["this"]),
+            false => func_of(g, id, "DATE", &["this"]),
         },
         Kind::StrToTime => |g, id| with_time(g, id, "TO_TIMESTAMP"),
         Kind::ToChar => |g, id| with_time(g, id, "TO_CHAR"),
@@ -152,7 +145,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::StrToUnix => |g, id| renamed(g, id, "UNIX_TIMESTAMP", &["format"]),
         Kind::DateBin => |g, id| {
             without(g, id, &["unit", "zone"])?;
-            call(g, id, "TIME_BUCKET", &["this", "expression", "origin"])
+            func_of(g, id, "TIME_BUCKET", &["this", "expression", "origin"])
         },
         Kind::TimeStrToDate => |g, id| {
             let this = super::operand(g.ast.child(id, "this"))?;
@@ -239,20 +232,20 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let unsupported = ["null_handling", "return_type", "strict"];
             renamed(g, id, "JSON_BUILD_ARRAY", &unsupported)
         },
-        Kind::JSONBExists => |g, id| call(g, id, "BSON_MATCH_ANY_EXISTS", &["this", "path"]),
+        Kind::JSONBExists => |g, id| func_of(g, id, "BSON_MATCH_ANY_EXISTS", &["this", "path"]),
         Kind::JSONExists => |g, id| {
             if g.flag(id, "from_dcolonqmark") {
                 let this = g.sql_key(id, "this")?;
                 return Ok(format!("{this}::?{}", g.sql_key(id, "path")?));
             }
-            call(g, id, "JSON_MATCH_ANY_EXISTS", &["this", "path"])
+            func_of(g, id, "JSON_MATCH_ANY_EXISTS", &["this", "path"])
         },
         Kind::JSONObject => |g, id| {
             let unsupported = ["null_handling", "unique_keys", "return_type", "encoding"];
             renamed(g, id, "JSON_BUILD_OBJECT", &unsupported)
         },
         Kind::DayOfWeekIso => |g, id| {
-            let day = call(g, id, "DAYOFWEEK", &["this"])?;
+            let day = func_of(g, id, "DAYOFWEEK", &["this"])?;
             Ok(format!("(({day} + 5) % 7 + 1)"))
         },
         Kind::CountIf => helpers::count_if_to_sum,
@@ -261,7 +254,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::ApproxQuantile => |g, id| {
             without(g, id, &["accuracy", "weight"])?;
             let keys = ["this", "quantile", "error_tolerance"];
-            call(g, id, "APPROX_PERCENTILE", &keys)
+            func_of(g, id, "APPROX_PERCENTILE", &keys)
         },
         Kind::Xor => helpers::bool_xor_sql,
         Kind::Cbrt => |g, id| {
@@ -276,7 +269,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::RegexpLike => |g, id| g.binary(id, "RLIKE"),
         Kind::Repeat => |g, id| {
             let empty = g.ast.string("");
-            let length = call(g, id, "LENGTH", &["this"])?;
+            let length = func_of(g, id, "LENGTH", &["this"])?;
             // sqlglot puts the generated `LENGTH` call into the tree as a string
             let length = g.ast.create(Kind::Var, [("this", length.into())]);
             let times = g.ast.create(
@@ -287,17 +280,17 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.func("LPAD", &args)
         },
         Kind::MD5Digest => |g, id| {
-            let digest = call(g, id, "MD5", &["this"])?;
+            let digest = func_of(g, id, "MD5", &["this"])?;
             g.func("UNHEX", &[digest.into()])
         },
         Kind::RegexpExtractAll => |g, id| {
             without(g, id, &["position", "occurrence", "group"])?;
-            call(g, id, "REGEXP_MATCH", &["this", "expression", "parameters"])
+            func_of(g, id, "REGEXP_MATCH", &["this", "expression", "parameters"])
         },
         Kind::RegexpExtract => |g, id| {
             without(g, id, &["group"])?;
             let keys = ["this", "expression", "position", "occurrence", "parameters"];
-            call(g, id, "REGEXP_SUBSTR", &keys)
+            func_of(g, id, "REGEXP_SUBSTR", &keys)
         },
         Kind::StartsWith => |g, id| {
             let caret = g.ast.string("^");
@@ -326,7 +319,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::Reduce => |g, id| {
             without(g, id, &["finish"])?;
-            call(g, id, "REDUCE", &["initial", "this", "merge"])
+            func_of(g, id, "REDUCE", &["initial", "this", "merge"])
         },
         Kind::MatchAgainst => |g, id| {
             without(g, id, &["modifier"])?;
@@ -536,9 +529,9 @@ fn jsonarraycontains_sql(g: &mut Generator, id: NodeId) -> Sql {
     let json_type = g.ast.text(id, "json_type").to_uppercase();
     if !json_type.is_empty() {
         let name = format!("JSON_ARRAY_CONTAINS_{json_type}");
-        return call(g, id, &name, &["expression", "this"]);
+        return func_of(g, id, &name, &["expression", "this"]);
     }
-    let this = call(g, id, "TO_JSON", &["this"])?;
+    let this = func_of(g, id, "TO_JSON", &["this"])?;
     let args = [value(g, id, "expression"), this.into()];
     g.func("JSON_ARRAY_CONTAINS_JSON", &args)
 }
@@ -647,7 +640,7 @@ fn standardhash_sql(g: &mut Generator, id: NodeId) -> Sql {
             g.unsupported("STANDARD_HASH function is not supported in SingleStore")?;
         }
     }
-    call(g, id, name, &["this"])
+    func_of(g, id, name, &["this"])
 }
 
 // py: generators/singlestore.py::SingleStoreGenerator.truncatetable_sql

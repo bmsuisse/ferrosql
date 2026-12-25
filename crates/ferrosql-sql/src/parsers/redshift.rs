@@ -1,5 +1,7 @@
 //! Port of `sqlglot/parsers/redshift.py`.
 
+use crate::ast::nodes;
+use super::arg;
 use super::postgres::parse_date_part;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -51,10 +53,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, "OBJECT_TRANSFORM") => parse_object_transform,
         _ => return None,
     })
-}
-
-fn arg(args: &[NodeId], index: usize) -> Value {
-    args.get(index).copied().into()
 }
 
 // py: parsers/redshift.py::_build_date_delta
@@ -190,7 +188,7 @@ fn parse_approximate_count(p: &mut Parser) -> Res {
         && let Some(this) = p.ast.child(func, "this")
     {
         if p.ast.is(func, Kind::Count) && p.ast.is(this, Kind::Distinct) {
-            let first = helpers::nodes(&p.ast, this, "expressions").first().copied();
+            let first = nodes(&p.ast, this, "expressions").first().copied();
             return p
                 .expression(Kind::ApproxDistinct, [("this", first.into())])
                 .map(Some);
@@ -199,7 +197,7 @@ fn parse_approximate_count(p: &mut Parser) -> Res {
             && p.ast.is(this, Kind::PercentileDisc)
             && let Some(order) = p.ast.child(func, "expression")
         {
-            let ordered = helpers::nodes(&p.ast, order, "expressions").first().copied();
+            let ordered = nodes(&p.ast, order, "expressions").first().copied();
             let value = ordered.and_then(|ordered| p.ast.child(ordered, "this"));
             let quantile = p.ast.get(this, "this").clone();
             let pairs = [("this", value.into()), ("quantile", quantile)];

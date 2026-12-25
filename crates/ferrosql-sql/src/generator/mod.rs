@@ -791,3 +791,11 @@ fn is_ported(class: GeneratorClass, name: &str) -> bool {
     };
     port.ported.contains(&name) || class.methods().iter().any(answers)
 }
+
+/// `" x"`, or nothing for an empty `x`.
+pub(crate) fn spaced(sql: String) -> String {
+    match sql.is_empty() {
+        true => sql,
+        false => format!(" {sql}"),
+    }
+}

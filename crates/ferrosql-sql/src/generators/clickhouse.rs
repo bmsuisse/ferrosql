@@ -2,6 +2,8 @@
 
 mod transforms;
 
+use super::required;
+use super::value;
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
@@ -108,14 +110,6 @@ const ON_CLUSTER_TARGETS: [&str; 8] = [
     "NAMED COLLECTION",
 ];
 
-fn arg(g: &Generator, id: NodeId, key: &str) -> Value {
-    g.ast.get(id, key).clone()
-}
-
-fn required(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
-    helpers::required(&g.ast, id, key)
-}
-
 /// `" prefix sql"`, or nothing when the key has no sql.
 fn prefixed(g: &mut Generator, id: NodeId, prefix: &str, key: &str) -> Sql {
     let sql = g.sql_key(id, key)?;
@@ -133,7 +127,7 @@ fn is_type(g: &mut Generator, id: NodeId, types: &[DType]) -> Result<bool, Sqlgl
 // py: generators/clickhouse.py::ClickHouseGenerator.dayofweek_sql
 fn dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mode = if g.flag(id, "zero_based") { "2" } else { "3" };
-    let args = [arg(g, id, "this"), mode.into()];
+    let args = [value(g, id, "this"), mode.into()];
     g.func("toDayOfWeek", &args)
 }
 
@@ -177,7 +171,7 @@ fn dot_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["json_scope"])?;
     // ClickHouse has no CONTAINS; keep the parentheses only where the parent needs them
-    let args = [("this", arg(g, id, "this")), ("substr", arg(g, id, "expression"))];
+    let args = [("this", value(g, id, "this")), ("substr", value(g, id, "expression"))];
     let position = g.ast.create(Kind::StrPosition, args);
     let greater = g.ast.binop(position, Kind::GT, &Convert::Number("0"), false);
     let paren = g.ast.paren(greater, false);
@@ -208,8 +202,8 @@ fn simplify_parens(g: &Generator, paren: NodeId, this: NodeId) -> NodeId {
 
 // py: generators/clickhouse.py::ClickHouseGenerator.groupconcat_sql
 fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = arg(g, id, "this");
-    let separator = arg(g, id, "separator");
+    let mut this = value(g, id, "this");
+    let separator = value(g, id, "separator");
 
     let mut limit = None;
     if let Some(node) = this.as_node().filter(|&node| g.ast.is(node, Kind::Limit))
@@ -221,7 +215,7 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
 
     let expressions = match limit {
-        Some(limit) => vec![separator, arg(g, limit, "expression")],
+        Some(limit) => vec![separator, value(g, limit, "expression")],
         None if separator.truthy() => vec![separator],
         None => return g.func("groupConcat", &[this]),
     };
@@ -361,9 +355,9 @@ fn neq_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/clickhouse.py::ClickHouseGenerator.regexpcount_sql
 fn regexpcount_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = arg(g, id, "this");
-    let mut pattern = arg(g, id, "expression");
-    let position = arg(g, id, "position");
+    let mut this = value(g, id, "this");
+    let mut pattern = value(g, id, "expression");
+    let position = value(g, id, "position");
 
     if position.truthy() {
         // SUBSTRING counts bytes in ClickHouse, the position counts characters
@@ -397,9 +391,9 @@ fn regexpcount_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/clickhouse.py::ClickHouseGenerator.regexpilike_sql
 fn regexpilike_sql(g: &mut Generator, id: NodeId) -> Sql {
     // Manually add a flag to make the search case-insensitive
-    let args = ["'(?i)'".into(), arg(g, id, "expression")];
+    let args = ["'(?i)'".into(), value(g, id, "expression")];
     let regex = g.func("CONCAT", &args)?;
-    let args = [arg(g, id, "this"), regex.into()];
+    let args = [value(g, id, "this"), regex.into()];
     g.func("match", &args)
 }
 
@@ -419,7 +413,7 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
 
     // Wrap in `Nullable(...)` if it is marked as nullable, or unmarked while being neither the
     // key type of a `Map` nor a composite type
-    let nullable = arg(g, id, "nullable");
+    let nullable = value(g, id, "nullable");
     let wrap = if nullable == Value::Bool(true) {
         true
     } else if nullable.is_none() {
@@ -714,6 +708,6 @@ fn timestamptrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
         let name = g.ast.name(found).to_lowercase();
         unit = Some(g.ast.literal_string(&name));
     }
-    let args = [unit.into(), arg(g, id, "this"), arg(g, id, "zone")];
+    let args = [unit.into(), value(g, id, "this"), value(g, id, "zone")];
     g.func("dateTrunc", &args)
 }

@@ -2,8 +2,8 @@
 
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res};
+use crate::ast::nodes;
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::helpers;
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
@@ -713,7 +713,7 @@ impl Parser {
             return Ok(this);
         }
 
-        let joins = helpers::nodes(&self.ast, this, "joins");
+        let joins = nodes(&self.ast, this, "joins");
         let mut start = joins.len();
         while start > 0
             && JOIN_QUALIFIERS
