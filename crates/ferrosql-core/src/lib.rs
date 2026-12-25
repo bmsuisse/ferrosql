@@ -2,7 +2,7 @@
 //! one (see docs/ARCHITECTURE.md); this crate keeps it under one name, with what needs all of them:
 //! `transpile`, the batches and the tokio pool.
 
-pub use ferrosql_analysis::{anonymize, diff, lineage, serde};
+pub use ferrosql_analysis::{anonymize, diff, lineage, redact, serde};
 pub use ferrosql_base::{errors, helper, time, trie};
 pub use ferrosql_executor::{executor, planner};
 pub use ferrosql_optimizer::optimizer;
@@ -13,6 +13,7 @@ pub use ferrosql_sql::{
 pub use ferrosql_tokenizer::{dialect_tokenizers, tokenizer_core, tokens};
 
 pub mod batch;
+pub mod template;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
