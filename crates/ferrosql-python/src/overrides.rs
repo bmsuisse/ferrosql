@@ -198,16 +198,147 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_class_attribute, module)?)
 }
 
-/// A copy of a node of the core's tree, as a Python object.
-fn copied<'py>(py: Python<'py>, from: &Ast, id: NodeId) -> PyResult<Bound<'py, Node>> {
-    let mut ast = Ast::new();
-    let root = ast.copy_from(from, id);
-    wrap(py, &Handle::new(ast, root))
+/// The steps from the top of a node's tree down to it, as `(arg_key, index)`, and that top.
+fn path(ast: &Ast, id: NodeId) -> (NodeId, Vec<Step>) {
+    let (mut at, mut steps) = (id, Vec::new());
+    while let (Some(parent), Some(key)) = (ast[at].parent, ast[at].arg_key) {
+        steps.push((key, ast[at].index));
+        at = parent;
+    }
+    steps.reverse();
+    (at, steps)
 }
 
-/// Copies the tree of a Python node into `into`.
-fn adopt(node: &Bound<'_, Node>, into: &mut Ast) -> PyResult<NodeId> {
-    Ok(handle(node)?.with(&[], |tree, id, _| into.copy_from(tree.ast, id)))
+type Step = (&'static str, Option<usize>);
+
+fn follow(ast: &Ast, top: NodeId, steps: &[Step]) -> Option<NodeId> {
+    steps.iter().try_fold(top, |at, &(key, index)| {
+        let value = ast.get(at, key);
+        match index {
+            Some(index) => value.items().get(index)?.as_node(),
+            None => value.as_node(),
+        }
+    })
+}
+
+/// A copy of a node in `into`, with copies of its ancestors, which callbacks walk up.
+fn mirror(from: &Ast, id: NodeId, into: &mut Ast) -> (NodeId, NodeId) {
+    let (top, steps) = path(from, id);
+    let top = into.copy_from(from, top);
+    match follow(into, top, &steps) {
+        Some(found) => (top, found),
+        // The node names a parent that no longer holds it: only the parent is kept
+        None => {
+            let found = into.copy_from(from, id);
+            into[found].parent = from[id].parent.map(|parent| mirror(from, parent, into).1);
+            (top, found)
+        }
+    }
+}
+
+/// The copy of one tree of the generator's that its callbacks are shown. It is made once for as
+/// long as neither side edits it: a copy per callback is quadratic in the size of the query.
+struct Shown {
+    /// The tree copied, and the generator's arena as it was then.
+    origin: (NodeId, u64),
+    top: Handle,
+    /// The copy's arena as it was made.
+    revision: u64,
+}
+
+/// `id` in a copy of its tree, as a node, and the copy's top with the node it stands for.
+fn show(generator: &mut Generator, id: NodeId) -> (Handle, (Handle, NodeId)) {
+    let (above, steps) = path(&generator.ast, id);
+    let origin = (above, generator.ast.revision());
+    let kept = generator
+        .shown
+        .as_ref()
+        .and_then(|kept| kept.downcast_ref::<Shown>());
+    if let Some(kept) = kept.filter(|kept| kept.origin == origin) {
+        let found = kept.top.with(&[], |tree, top, _| {
+            let unedited = tree.ast.revision() == kept.revision;
+            let found = follow(tree.ast, top, &steps).filter(|_| unedited)?;
+            Some(tree.handle(found))
+        });
+        if let Some(found) = found {
+            return (found, (kept.top.clone(), above));
+        }
+    }
+    let mut ast = Ast::new();
+    let (top, found) = mirror(&generator.ast, id, &mut ast);
+    let node = Handle::new(ast, found);
+    let (top, revision) = node.with(&[], |tree, _, _| (tree.handle(top), tree.ast.revision()));
+    // A node its parent no longer holds has a copy of its own
+    if follow(&generator.ast, above, &steps) == Some(id) {
+        let top = top.clone();
+        generator.shown = Some(Box::new(Shown {
+            origin,
+            top,
+            revision,
+        }));
+    }
+    (node, (top, above))
+}
+
+/// A copy of a node of the core's tree and of what is above it, as a Python object.
+fn copied<'py>(py: Python<'py>, from: &Ast, id: NodeId) -> PyResult<Bound<'py, Node>> {
+    let mut ast = Ast::new();
+    let (_, found) = mirror(from, id, &mut ast);
+    wrap(py, &Handle::new(ast, found))
+}
+
+/// Whether two subtrees are still the same, comments and annotations included.
+#[recursive::recursive]
+fn same(a: &Ast, x: NodeId, b: &Ast, y: NodeId) -> bool {
+    let (m, n) = (&a[x], &b[y]);
+    let dtype = match (m.dtype, n.dtype) {
+        (Some(s), Some(t)) => same(a, s, b, t),
+        (s, t) => s == t,
+    };
+    m.kind == n.kind
+        && dtype
+        && m.comments == n.comments
+        && m.args.iter().len() == n.args.iter().len()
+        && m.meta.iter().len() == n.meta.iter().len()
+        && (m.args.iter().zip(n.args.iter()))
+            .chain(m.meta.iter().zip(n.meta.iter()))
+            .all(|((k, v), (l, w))| k == l && same_value(a, v, b, w))
+}
+
+fn same_value(a: &Ast, v: &Value, b: &Ast, w: &Value) -> bool {
+    match (v, w) {
+        (Value::Node(x), Value::Node(y)) => same(a, *x, b, *y),
+        (Value::List(v), Value::List(w)) => {
+            v.len() == w.len() && v.iter().zip(w).all(|(v, w)| same_value(a, v, b, w))
+        }
+        _ => v == w,
+    }
+}
+
+/// Brings a Python node into the generator's tree. `shown` is the tree the callback was given and
+/// the node it stands for: an unchanged node of it is the generator's own, so that nested
+/// callbacks see its ancestors. Anything else is copied, below the ancestors it has in Python.
+fn adopt(
+    node: &Bound<'_, Node>,
+    into: &mut Ast,
+    shown: Option<&(Handle, NodeId)>,
+) -> PyResult<NodeId> {
+    Ok(handle(node)?.with(&[], |tree, id, _| {
+        let (top, steps) = path(tree.ast, id);
+        let own = shown.filter(|(shown, _)| *shown == tree.handle(top));
+        let Some(&(_, origin)) = own else {
+            return mirror(tree.ast, id, into).1;
+        };
+        let found = follow(into, origin, &steps);
+        if let Some(found) = found.filter(|&found| same(tree.ast, id, into, found)) {
+            return found;
+        }
+        let copy = into.copy_from(tree.ast, id);
+        into[copy].parent = found.and_then(|found| into[found].parent);
+        into[copy].arg_key = tree.ast[id].arg_key;
+        into[copy].index = tree.ast[id].index;
+        copy
+    }))
 }
 
 #[derive(Debug)]
@@ -225,7 +356,8 @@ impl PyOverrides {
     /// Runs `fun(self, expression)` with the generator moved into a Python object.
     fn call(&self, fun: &Py<PyAny>, generator: &mut Generator, id: NodeId) -> Sql {
         Python::attach(|py| {
-            let expression = copied(py, &generator.ast, id).map_err(stash)?;
+            let (expression, top) = show(generator, id);
+            let expression = wrap(py, &expression).map_err(stash)?;
             let instance = self.generator.bind(py).call0().map_err(stash)?;
             let instance = instance
                 .cast_into::<PyGenerator>()
@@ -235,7 +367,11 @@ impl PyOverrides {
                 GeneratorOptions::default(),
                 Ast::new(),
             )?;
-            instance.borrow_mut().0 = Some(mem::replace(generator, placeholder));
+            {
+                let mut instance = instance.borrow_mut();
+                instance.0 = Some(mem::replace(generator, placeholder));
+                instance.1 = Some(top);
+            }
             let depth = NESTED_OVERRIDES.get();
             NESTED_OVERRIDES.set(depth + 1);
             let result = match depth < MAX_NESTED_OVERRIDES {
@@ -278,7 +414,7 @@ impl Overrides for PyOverrides {
                 args.iter().map(|&id| copied(py, &parser.ast, id)).collect();
             let built = args
                 .and_then(|args| builder.bind(py).call1((args,)))
-                .and_then(|built| adopt(built.cast()?, &mut parser.ast));
+                .and_then(|built| adopt(built.cast()?, &mut parser.ast, None));
             built.map_err(|error| match error.is_instance_of::<PyRecursionError>(py) {
                 true => parser.recursion_error(),
                 false => stash(error),
@@ -339,7 +475,7 @@ fn token_error(py: Python<'_>, error: PyErr) -> SqlglotError {
 /// The base class of Python's `Generator`. It holds the Rust generator while an override runs.
 #[pyclass(subclass, unsendable, name = "_Generator")]
 #[derive(Default)]
-pub struct PyGenerator(Option<Generator>);
+pub struct PyGenerator(Option<Generator>, Option<(Handle, NodeId)>);
 
 impl PyGenerator {
     fn running(&mut self) -> PyResult<&mut Generator> {
@@ -365,6 +501,7 @@ impl PyGenerator {
         key: Option<&str>,
         comment: bool,
     ) -> PyResult<String> {
+        let shown = self.1.clone();
         let generator = self.running()?;
         // `if not expression`
         let expression = expression.filter(|found| found.is_truthy().unwrap_or(true));
@@ -378,7 +515,7 @@ impl PyGenerator {
             let message = format!("Unsupported expression type {}", expression.get_type());
             return Err(PyValueError::new_err(message));
         };
-        let id = adopt(node, &mut generator.ast)?;
+        let id = adopt(node, &mut generator.ast, shown.as_ref())?;
         match key.filter(|key| !key.is_empty()) {
             Some(key) => generator.sql_key(id, key),
             None => generator.sql_comment(id, comment),
@@ -625,8 +762,9 @@ impl PyGenerator {
 impl PyGenerator {
     /// A copy of `expression` in the running generator's tree.
     fn adopted(&mut self, expression: &Bound<'_, PyAny>) -> PyResult<(&mut Generator, NodeId)> {
+        let shown = self.1.clone();
         let generator = self.running()?;
-        let id = adopt(expression.cast()?, &mut generator.ast)?;
+        let id = adopt(expression.cast()?, &mut generator.ast, shown.as_ref())?;
         Ok((generator, id))
     }
 

@@ -164,6 +164,9 @@ in trees.
 - `POSEXPLODE` with other than two column aliases raises for DuckDB, where sqlglot fails to unpack
   them. Garbage input under `error_level` IGNORE still prints a few things differently, and some
   generator methods raise on a missing argument where sqlglot writes SQL.
+- `TRANSFORMS` and `<key>_sql` callbacks see a copy of the whole tree, so that ancestors are
+  there; editing an ancestor does not reach the generator. `binary_coercions` functions and `Schema`
+  methods get copies of their arguments without ancestors, as a tree per call would be quadratic.
 - A replaced `Tokenizer.tokenize` is called only for Athena's inner tokenizers. Parsing any other
   dialect tokenizes in the core without it, and `Athena().tokenize` skips Athena's routing.
 - The Python objects of one tree are freed together, by the garbage collector, and never split
