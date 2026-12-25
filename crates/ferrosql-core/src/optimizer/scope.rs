@@ -1168,8 +1168,10 @@ pub(crate) fn walk_scope(
     include_udtfs: bool,
     prune: &dyn Fn(NodeId) -> bool,
 ) -> Vec<NodeId> {
-    let mut found = Vec::new();
-    let mut stack = vec![expression];
+    // Trees are walked often enough that growing these from empty shows in profiles
+    let mut found = Vec::with_capacity(64);
+    let mut stack = Vec::with_capacity(32);
+    stack.push(expression);
     while let Some(node) = stack.pop() {
         found.push(node);
         let parent = ast[node].parent;
@@ -1208,8 +1210,9 @@ pub(crate) fn walk_scope(
         if prune(node) {
             continue;
         }
-        let children: Vec<_> = ast.iter_expressions(node).collect();
-        stack.extend(children.into_iter().rev());
+        let from = stack.len();
+        stack.extend(ast.iter_expressions(node));
+        stack[from..].reverse();
     }
     found
 }
