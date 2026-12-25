@@ -127,12 +127,15 @@ fn cast(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     if !at_time_zone.is_some_and(|node| g.ast.is(node, Kind::AtTimeZone)) {
         return g.cast_sql_base(id, safe_prefix);
     }
-    let (Some(this), Some(to)) = (g.ast.child(id, "this"), g.ast.child(id, "to")) else {
+    let Some(to) = g.ast.child(id, "to") else {
         return g.cast_sql_base(id, safe_prefix);
     };
     let (_, precision) = cap_data_type_precision(&mut g.ast, to)?;
     // Do the cast explicitly to bypass the default handling
-    let this = base_sql(g, this)?;
+    let this = match g.ast.child(id, "this") {
+        Some(this) => base_sql(g, this)?,
+        None => "None".to_owned(),
+    };
     Ok(format!("CAST({this} AS DATETIMEOFFSET({precision}))"))
 }
 
@@ -170,15 +173,15 @@ fn unixtotime(g: &mut Generator, id: NodeId) -> Sql {
         g.unsupported(&format!("UnixToTime scale {scale} is not supported by Fabric"))?;
         return Ok(String::new());
     }
-    let Some(timestamp) = g.ast.child(id, "this") else {
-        return Err(SqlglotError::Value("'this'".to_owned()));
-    };
-
     // Convert the unix timestamp to microseconds and round to avoid decimals
     let million = g.ast.number("1e6");
-    let microseconds = g
-        .ast
-        .binop(timestamp, Kind::Mul, &Convert::Node(million), false);
+    let microseconds = match g.ast.child(id, "this") {
+        Some(timestamp) => g
+            .ast
+            .binop(timestamp, Kind::Mul, &Convert::Node(million), false),
+        // `None * literal` multiplies from the other side: `NULL * 1e6`
+        None => g.ast.binop(million, Kind::Mul, &Convert::Null, true),
+    };
     let zero = g.ast.number("0");
     let args = [("this", microseconds.into()), ("decimals", zero.into())];
     let rounded = g.ast.create(Kind::Round, args);

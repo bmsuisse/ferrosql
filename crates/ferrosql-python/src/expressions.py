@@ -444,7 +444,7 @@ Returns:
 Expr.dump = lambda self: _dump(self)
 Expr.load = classmethod(lambda cls, obj: _load(obj))
 Expr.__reduce__ = lambda self: (_load, (_dump(self),))
-Expr.to_s = _unported("Expr.to_s")
+Expr.to_s = lambda self: self._text(True)
 
 
 class _AutoName(Enum):

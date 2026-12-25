@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ferrosql_core::ast::{Ast, DTYPES, NodeId};
 use ferrosql_core::executor::{
@@ -12,10 +13,11 @@ use ferrosql_core::optimizer::schema::Mapping;
 use ferrosql_core::planner::{Plan, StepKind};
 use pyo3::exceptions::{
     PyAssertionError, PyAttributeError, PyIndexError, PyKeyError, PyNameError,
-    PyNotImplementedError, PyOverflowError, PyRuntimeError, PySyntaxError, PyTypeError,
-    PyValueError, PyZeroDivisionError,
+    PyNotImplementedError, PyOverflowError, PySyntaxError, PyTypeError, PyValueError,
+    PyZeroDivisionError,
 };
 use pyo3::prelude::*;
+use pyo3::sync::MutexExt;
 use pyo3::types::{
     PyBool, PyComplex, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple,
 };
@@ -41,9 +43,10 @@ fn clock(value: &Bound<'_, PyAny>) -> PyResult<Clock> {
     let part = |name: &str| -> PyResult<i64> { value.getattr(name)?.extract() };
     let seconds = (part("hour")? * 60 + part("minute")?) * 60 + part("second")?;
     let offset = value.call_method0("utcoffset")?;
-    let offset = (!offset.is_none())
-        .then(|| micros(&offset).map(|micros| micros as i64))
-        .transpose()?;
+    let offset = match offset.is_none() {
+        true => None,
+        false => Some(micros(&offset)? as i64),
+    };
     Ok(Clock {
         micros: seconds * 1_000_000 + part("microsecond")?,
         offset,
@@ -517,18 +520,51 @@ fn _execute<'py>(
 }
 
 /// `executor.table.Tables`.
-#[pyclass(name = "Tables", module = "ferrosql.executor.table", unsendable)]
-struct PyTables(Tables);
+///
+/// It keeps the Python objects, as `Table` does, so that it can change threads.
+// ponytail: each use converts the rows again; make the core's values `Send` if that shows up
+#[pyclass(name = "Tables", module = "ferrosql.executor.table", frozen)]
+struct PyTables {
+    tables: Py<PyDict>,
+    dialect: Option<Py<PyAny>>,
+}
+
+impl PyTables {
+    fn core(&self, py: Python<'_>) -> PyResult<Tables> {
+        let dialect = resolve(self.dialect.as_ref().map(|found| found.bind(py)))?;
+        Tables::new(data(self.tables.bind(py))?, &dialect).map_err(|error| to_py(py, &error))
+    }
+}
+
+/// A copy of the dicts of `tables=`, with iterators read into lists so they can be read again.
+fn kept<'py>(tables: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+    let py = tables.py();
+    let found = PyDict::new(py);
+    for (name, table) in tables.iter() {
+        let table = if let Ok(nested) = table.cast::<PyDict>() {
+            kept(nested)?.into_any()
+        } else if table.cast::<PyTable>().is_ok() {
+            table
+        } else {
+            let rows = table.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+            PyList::new(py, rows)?.into_any()
+        };
+        found.set_item(name, table)?;
+    }
+    Ok(found)
+}
 
 #[pymethods]
 impl PyTables {
     #[new]
     #[pyo3(signature = (tables, dialect=None))]
     fn new(tables: &Bound<'_, PyDict>, dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
-        let dialect = resolve(dialect)?;
-        Tables::new(data(tables)?, &dialect)
-            .map(Self)
-            .map_err(|error| to_py(tables.py(), &error))
+        let found = Self {
+            tables: kept(tables)?.unbind(),
+            dialect: dialect.map(|found| found.clone().unbind()),
+        };
+        found.core(tables.py())?;
+        Ok(found)
     }
 
     fn find(&self, table: &Bound<'_, Node>) -> PyResult<Option<PyTable>> {
@@ -541,7 +577,8 @@ impl PyTables {
         });
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         let py = table.py();
-        let found = self.0.find(&parts).map_err(|error| to_py(py, &error))?;
+        let found = self.core(py)?.find(&parts);
+        let found = found.map_err(|error| to_py(py, &error))?;
         found
             .map(|found| PyTable::from_core(py, &found))
             .transpose()
@@ -549,17 +586,17 @@ impl PyTables {
 }
 
 /// `planner.Plan`: the steps and the tree they point into.
-#[pyclass(name = "_Plan", unsendable, subclass)]
+#[pyclass(name = "_Plan", subclass, frozen)]
 struct PyPlan {
-    ast: RefCell<Ast>,
+    ast: Mutex<Ast>,
     plan: Plan,
 }
 
 impl PyPlan {
-    fn ast(&self) -> PyResult<std::cell::RefMut<'_, Ast>> {
-        self.ast
-            .try_borrow_mut()
-            .map_err(|_| PyRuntimeError::new_err("the plan is being executed"))
+    /// No Python code may run while this is locked.
+    fn ast(&self, py: Python<'_>) -> MutexGuard<'_, Ast> {
+        let found = self.ast.lock_py_attached(py);
+        found.unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -570,7 +607,7 @@ impl PyPlan {
         let (mut ast, root) = copied(expression)?;
         let plan = Plan::new(&mut ast, root).map_err(|error| to_py(expression.py(), &error))?;
         Ok(Self {
-            ast: RefCell::new(ast),
+            ast: Mutex::new(ast),
             plan,
         })
     }
@@ -579,7 +616,7 @@ impl PyPlan {
     #[getter]
     fn expression<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Node>> {
         let mut ast = Ast::new();
-        let root = ast.copy_from(&*self.ast()?, self.plan.expression);
+        let root = ast.copy_from(&self.ast(py), self.plan.expression);
         wrap(py, &ferrosql_core::ast::Handle::new(ast, root))
     }
 
@@ -587,7 +624,7 @@ impl PyPlan {
     fn _steps<'py>(&self, py: Python<'py>) -> PyResult<(usize, Vec<Bound<'py, PyDict>>)> {
         let copy = |id: NodeId| -> PyResult<Bound<'py, Node>> {
             let mut ast = Ast::new();
-            let root = ast.copy_from(&*self.ast()?, id);
+            let root = ast.copy_from(&self.ast(py), id);
             wrap(py, &ferrosql_core::ast::Handle::new(ast, root))
         };
         let copies = |ids: &[NodeId]| ids.iter().map(|&id| copy(id)).collect::<PyResult<Vec<_>>>();
@@ -621,17 +658,31 @@ impl PyPlan {
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let mut ast = self.ast()?;
-        self.plan.to_s(&mut ast).map_err(|error| to_py(py, &error))
+        let found = self.plan.to_s(&mut self.ast(py));
+        found.map_err(|error| to_py(py, &error))
     }
 }
 
 /// `executor.python.PythonExecutor`.
-#[pyclass(name = "_PythonExecutor", unsendable, subclass)]
+#[pyclass(name = "_PythonExecutor", subclass, frozen)]
 struct PyExecutor {
     env: Py<PyDict>,
-    tables: Tables,
-    subquery_runs: Vec<usize>,
+    tables: Option<Py<PyTables>>,
+    subquery_runs: Mutex<Vec<usize>>,
+}
+
+impl PyExecutor {
+    fn tables(&self, py: Python<'_>) -> PyResult<Tables> {
+        match &self.tables {
+            Some(tables) => tables.get().core(py),
+            None => Ok(Tables::default()),
+        }
+    }
+
+    fn runs(&self, py: Python<'_>) -> MutexGuard<'_, Vec<usize>> {
+        let found = self.subquery_runs.lock_py_attached(py);
+        found.unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[pymethods]
@@ -641,22 +692,23 @@ impl PyExecutor {
     fn new(env: Py<PyDict>, tables: Option<&Bound<'_, PyTables>>) -> Self {
         Self {
             env,
-            tables: tables.map_or_else(Tables::default, |tables| tables.borrow().0.clone()),
-            subquery_runs: Vec::new(),
+            tables: tables.map(|tables| tables.clone().unbind()),
+            subquery_runs: Mutex::default(),
         }
     }
 
-    fn execute(&mut self, py: Python<'_>, plan: &Bound<'_, PyPlan>) -> PyResult<PyTable> {
+    fn execute(&self, py: Python<'_>, plan: &Bound<'_, PyPlan>) -> PyResult<PyTable> {
         let functions = functions(self.env.bind(py))?;
-        let plan = plan.borrow();
-        let mut ast = plan.ast()?;
-        let mut executor = PythonExecutor::new(&mut ast, self.tables.clone());
+        let plan = plan.get();
+        // A copy, so that the plan stays usable while custom functions run
+        let mut ast = plan.ast(py).clone();
+        let mut executor = PythonExecutor::new(&mut ast, self.tables(py)?);
         for (name, function) in functions {
             executor.set_function(name, function);
         }
         RAISED.take();
         let result = executor.execute(&plan.plan);
-        self.subquery_runs = executor.subquery_runs();
+        *self.runs(py) = executor.subquery_runs();
         emit_logs(py)?;
         match result {
             Ok(table) => PyTable::from_core(py, &table),
@@ -669,7 +721,7 @@ impl PyExecutor {
         let py = expression.py();
         let functions = functions(self.env.bind(py))?;
         let (mut ast, root) = copied(expression)?;
-        let mut executor = PythonExecutor::new(&mut ast, self.tables.clone());
+        let mut executor = PythonExecutor::new(&mut ast, self.tables(py)?);
         for (name, function) in functions {
             executor.set_function(name, function);
         }
@@ -682,7 +734,8 @@ impl PyExecutor {
     #[getter]
     fn _subquery_plans<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let plans = PyDict::new(py);
-        for (i, &runs) in self.subquery_runs.iter().enumerate() {
+        let found = self.runs(py).clone();
+        for (i, runs) in found.into_iter().enumerate() {
             plans.set_item(
                 i,
                 (py.None(), (0..runs).map(|_| py.None()).collect::<Vec<_>>()),

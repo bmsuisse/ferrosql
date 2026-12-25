@@ -407,3 +407,59 @@ impl Context {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(columns: &[&str], rows: usize) -> Table {
+        let mut table = Table::new(columns.iter().copied());
+        for _ in 0..rows {
+            let row = vec![Value::Int(1); columns.len()];
+            table.append(row).expect("as wide as the columns");
+        }
+        table
+    }
+
+    fn context(tables: Vec<Table>) -> Context {
+        Context::new(tables.into_iter().map(|t| (None, t)).collect(), None)
+    }
+
+    #[test]
+    fn first_checks_that_the_tables_agree() {
+        let message = |tables| {
+            context(tables)
+                .first()
+                .map(|t| t.len())
+                .map_err(|e| e.message)
+        };
+        assert_eq!(message(vec![table(&["a"], 2), table(&["a"], 2)]), Ok(2));
+        let found = message(vec![table(&["a"], 1), table(&["b"], 1)]);
+        assert_eq!(found, Err("Columns are different.".to_owned()));
+        let found = message(vec![table(&["a"], 1), table(&["a"], 2)]);
+        assert_eq!(found, Err("Rows are different.".to_owned()));
+        assert!(message(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_row_past_the_end_is_an_error() {
+        let mut context = context(vec![table(&["a"], 1)]);
+        assert!(context.set_index(0).is_ok());
+        assert!(context.set_index(1).is_err());
+        assert!(context.set_table_index(0, 1).is_err());
+    }
+
+    #[test]
+    fn a_cell_past_the_row_is_an_error() {
+        let table = table(&["a"], 0);
+        table.rows.borrow_mut().push(Row::from([]));
+        for rows in [Rows::Row(Row::from([])), Rows::Range(0, 1)] {
+            let table = table.clone();
+            assert!(
+                Reader { table, rows }
+                    .get(&Value::from("a".to_owned()))
+                    .is_err()
+            );
+        }
+    }
+}

@@ -282,10 +282,9 @@ impl Planner<'_> {
 
     // py: planner.py::Step.add_dependency
     fn add_dependency(&mut self, step: StepId, dependency: StepId) {
-        if !self.steps[step].dependencies.contains(&dependency) {
-            self.steps[step].dependencies.push(dependency);
-            self.steps[dependency].dependents.push(step);
-        }
+        // a step is made for one dependent at a time, so no pair is added twice
+        self.steps[step].dependencies.push(dependency);
+        self.steps[dependency].dependents.push(step);
     }
 
     /// `exp.column(name, table, quoted=quoted)`; a `None` or empty table is left out.
@@ -293,14 +292,14 @@ impl Planner<'_> {
         let table = table.filter(|table| !table.is_empty()).map(Name::Str);
         self.ast
             .column(Name::Str(name), [table, None, None], &[], quoted, false)
-            .map_err(expr_error)
+            .map_err(SqlglotError::from)
     }
 
     /// `exp.alias_(expression, alias, quoted=quoted)`, which copies.
     fn alias(&mut self, expression: NodeId, alias: &str, quoted: Option<bool>) -> Res {
         self.ast
             .alias_(expression, Some(Name::Str(alias)), None, quoted, true)
-            .map_err(expr_error)
+            .map_err(SqlglotError::from)
     }
 
     // py: planner.py::Step.from_expression
@@ -333,12 +332,8 @@ impl Planner<'_> {
         };
 
         if !matches!(self.ast.get(expression, "joins"), Value::None) {
-            let join = self.join_step(expression, &ctes)?;
             let name = self.steps[step].name.clone();
-            self.steps[join].name = name.clone();
-            if let StepKind::Join { source_name, .. } = &mut self.steps[join].kind {
-                *source_name = name;
-            }
+            let join = self.join_step(expression, &ctes, name)?;
             self.add_dependency(join, step);
             step = join;
         }
@@ -361,8 +356,18 @@ impl Planner<'_> {
             self.steps[step].condition = self.ast.child(filter, "this");
         }
 
+        // `ORDER BY` keys with their position
+        let order = self.ast.child(expression, "order");
+        let ordered = order.map(|order| nodes(self.ast, order, "expressions"));
+        let order_keys: Vec<(usize, NodeId)> = ordered
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, &item)| Some((i, self.ast.child(item, "this")?)))
+            .collect();
+
         let group = self.ast.child(expression, "group");
-        let mut aggregate = None;
+        let mut aggregated = false;
         if group.is_some() || !aggs.aggregations.is_empty() {
             let name = self.steps[step].name.clone();
             let mut condition = None;
@@ -376,8 +381,6 @@ impl Planner<'_> {
                     this
                 });
             }
-
-            let (operands, aggregations) = self.set_ops_and_aggs(&aggs)?;
 
             // give aggregates names and replace projections with references to them
             let keys = group.map_or_else(Vec::new, |g| nodes(self.ast, g, "expressions"));
@@ -404,6 +407,16 @@ impl Planner<'_> {
                 self.rename(condition, name.as_deref(), &by_node, &by_name)?;
             }
 
+            for &(i, this) in &order_keys {
+                let alias = format!("_o_{i}");
+                let aliased = self.alias(this, &alias, Some(true))?;
+                if self.extract_agg_operands(&mut aggs, aliased)? {
+                    let column = self.column(&alias, name.as_deref(), Some(true))?;
+                    self.ast.replace(this, column);
+                }
+            }
+
+            let (operands, aggregations) = self.set_ops_and_aggs(&aggs)?;
             let mut aggregate_step = Step::new(StepKind::Aggregate {
                 aggregations,
                 operands,
@@ -415,19 +428,25 @@ impl Planner<'_> {
             let id = self.push(aggregate_step);
             self.add_dependency(id, step);
             step = id;
-            aggregate = Some(id);
+            aggregated = true;
         }
 
+        // the keys were replaced by now where they hold an aggregate
+        let order_keys: Vec<(usize, NodeId)> = match aggregated {
+            true => ordered
+                .iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(i, &item)| Some((i, self.ast.child(item, "this")?)))
+                .collect(),
+            false => order_keys,
+        };
+
         // Plan DISTINCT before ORDER BY, since Aggregate sorts by its own group key
-        let mut distinct = None;
         if is_select && self.ast.get(expression, "distinct").truthy() {
             let name = self.steps[step].name.clone();
-            let selected = match projections.is_empty() {
-                true => nodes(self.ast, expression, "expressions"),
-                false => projections.clone(),
-            };
             let mut grouped: Vec<(String, NodeId)> = Vec::new();
-            for e in selected {
+            for &e in &projections {
                 let key = self.ast.alias_or_name(e).to_owned();
                 let value = self.ast.unalias(e);
                 match grouped.iter_mut().find(|(other, _)| *other == key) {
@@ -439,9 +458,11 @@ impl Planner<'_> {
             for (key, _) in &grouped {
                 projections.push(self.column(key, name.as_deref(), Some(true))?);
             }
+            let (operands, aggregations) =
+                self.order_distinct(&grouped, name.as_deref(), &order_keys)?;
             let mut distinct_step = Step::new(StepKind::Aggregate {
-                aggregations: Vec::new(),
-                operands: Vec::new(),
+                aggregations,
+                operands,
                 group: grouped,
                 source: name.clone(),
             });
@@ -449,42 +470,11 @@ impl Planner<'_> {
             let id = self.push(distinct_step);
             self.add_dependency(id, step);
             step = id;
-            distinct = Some(id);
         }
 
-        if let Some(order) = self.ast.child(expression, "order") {
-            let ordered = nodes(self.ast, order, "expressions");
-            if let Some(aggregate) = aggregate {
-                for (i, &item) in ordered.iter().enumerate() {
-                    let Some(this) = self.ast.child(item, "this") else {
-                        continue;
-                    };
-                    let alias = format!("_o_{i}");
-                    let aliased = self.alias(this, &alias, Some(true))?;
-                    if self.extract_agg_operands(&mut aggs, aliased)? {
-                        let name = self.steps[aggregate].name.clone();
-                        let column = self.column(&alias, name.as_deref(), Some(true))?;
-                        self.ast.replace(this, column);
-                    }
-                }
-                let (new_operands, new_aggregations) = self.set_ops_and_aggs(&aggs)?;
-                if let StepKind::Aggregate {
-                    operands,
-                    aggregations,
-                    ..
-                } = &mut self.steps[aggregate].kind
-                {
-                    *operands = new_operands;
-                    *aggregations = new_aggregations;
-                }
-            }
-
-            if let Some(distinct) = distinct {
-                self.order_distinct(distinct, &ordered)?;
-            }
-
+        if let Some(key) = ordered {
             let name = self.steps[step].name.clone();
-            let mut sort = Step::new(StepKind::Sort { key: ordered });
+            let mut sort = Step::new(StepKind::Sort { key });
             sort.name = name;
             let id = self.push(sort);
             self.add_dependency(id, step);
@@ -518,19 +508,18 @@ impl Planner<'_> {
     }
 
     /// The loop of `from_expression` over the keys of an `ORDER BY` after a `DISTINCT`.
-    fn order_distinct(&mut self, distinct: StepId, ordered: &[NodeId]) -> Result<(), SqlglotError> {
-        let name = self.steps[distinct].name.clone();
-        let StepKind::Aggregate { group, .. } = &self.steps[distinct].kind else {
-            return Ok(());
-        };
-        let group = group.clone();
-        for (i, &item) in ordered.iter().enumerate() {
-            let Some(key) = self.ast.child(item, "this") else {
-                continue;
-            };
+    /// Returns the operands and aggregations the keys add to the `DISTINCT` step.
+    fn order_distinct(
+        &mut self,
+        group: &[(String, NodeId)],
+        name: Option<&str>,
+        keys: &[(usize, NodeId)],
+    ) -> Result<(Vec<NodeId>, Vec<NodeId>), SqlglotError> {
+        let (mut operands, mut aggregations) = (Vec::new(), Vec::new());
+        for &(i, key) in keys {
             let found = group.iter().find(|(_, e)| self.ast.eq(*e, key));
             if let Some((group_name, _)) = found.filter(|(name, _)| !name.is_empty()) {
-                let column = self.column(group_name, name.as_deref(), Some(true))?;
+                let column = self.column(group_name, name, Some(true))?;
                 self.ast.replace(key, column);
                 continue;
             }
@@ -562,26 +551,18 @@ impl Planner<'_> {
             // duckdb/sqlite and take an arbitrary one
             if !self.ast.is(key_copy, Kind::Column) {
                 let alias = format!("_a_{i}");
-                let operand = self.alias(key_copy, &alias, None)?;
-                if let StepKind::Aggregate { operands, .. } = &mut self.steps[distinct].kind {
-                    operands.push(operand);
-                }
+                operands.push(self.alias(key_copy, &alias, None)?);
                 key_copy = self.column(&alias, None, Some(true))?;
             }
 
             let first = self.ast.push(Kind::First);
             self.ast.set(first, "this", key_copy);
             let alias = format!("_o_{i}");
-            let aggregation = self.alias(first, &alias, Some(true))?;
-            if let StepKind::Aggregate { aggregations, .. } = &mut self.steps[distinct].kind {
-                aggregations.push(aggregation);
-            }
-            let column = self.column(&alias, name.as_deref(), Some(true))?;
-            if let Some(this) = self.ast.child(item, "this") {
-                self.ast.replace(this, column);
-            }
+            aggregations.push(self.alias(first, &alias, Some(true))?);
+            let column = self.column(&alias, name, Some(true))?;
+            self.ast.replace(key, column);
         }
-        Ok(())
+        Ok((operands, aggregations))
     }
 
     // py: planner.py::Step.from_expression (extract_agg_operands)
@@ -698,7 +679,12 @@ impl Planner<'_> {
     }
 
     // py: planner.py::Join.from_joins
-    fn join_step(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
+    fn join_step(
+        &mut self,
+        expression: NodeId,
+        ctes: &Ctes,
+        source_name: Option<String>,
+    ) -> Result<StepId, SqlglotError> {
         let mut joined: Vec<(String, JoinStep)> = Vec::new();
         let mut dependencies = Vec::new();
         for join in nodes(self.ast, expression, "joins") {
@@ -718,10 +704,12 @@ impl Planner<'_> {
                 dependencies.push(self.scan(this, ctes)?);
             }
         }
-        let step = self.push(Step::new(StepKind::Join {
-            source_name: None,
+        let mut step = Step::new(StepKind::Join {
+            source_name: source_name.clone(),
             joins: joined,
-        }));
+        });
+        step.name = source_name;
+        let step = self.push(step);
         for dependency in dependencies {
             self.add_dependency(step, dependency);
         }
@@ -778,8 +766,4 @@ fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
         .iter()
         .filter_map(Value::as_node)
         .collect()
-}
-
-fn expr_error(error: impl std::fmt::Display) -> SqlglotError {
-    SqlglotError::Value(error.to_string())
 }

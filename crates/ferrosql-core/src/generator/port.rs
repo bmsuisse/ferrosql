@@ -1,7 +1,7 @@
 //! The method and `TRANSFORMS` tables of `generator.py::Generator` itself.
 
 use super::{Expressions, Generator, Sql, SqlFn};
-use crate::ast::{DType, Kind, NodeId};
+use crate::ast::{DType, Kind, NodeId, Value};
 use crate::generators::GeneratorPort;
 use crate::not_ported;
 
@@ -427,8 +427,8 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::XMLKeyValueOption => xml_key_value_option,
         Kind::Block => block,
         Kind::Detach => detach,
-        Kind::Attach => Generator::attach_sql,
         Kind::AttachOption => attach_option,
+        Kind::Tag => tag,
         Kind::ParameterizedAgg | Kind::CombinedParameterizedAgg => parameterized_agg,
         Kind::AnonymousAggFunc | Kind::CombinedAggFunc => anonymous_agg,
         Kind::AlterModifySqlSecurity => alter_modify_sql_security,
@@ -486,6 +486,16 @@ fn block(generator: &mut Generator, id: NodeId) -> Sql {
         true => format!("BEGIN {expressions}"),
         false => expressions,
     })
+}
+
+// py: generator.py::Generator.tag_sql
+fn tag(generator: &mut Generator, id: NodeId) -> Sql {
+    let this = generator.sql_key(id, "this")?;
+    let [prefix, postfix] = ["prefix", "postfix"].map(|key| match generator.ast.get(id, key) {
+        Value::None => "None".to_owned(),
+        _ => generator.ast.text(id, key).to_owned(),
+    });
+    Ok(format!("{prefix}{this}{postfix}"))
 }
 
 // py: generator.py::Generator.attachoption_sql

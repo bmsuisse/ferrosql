@@ -157,7 +157,7 @@ pub enum Data {
 // py: executor/table.py::Tables
 #[derive(Debug, Clone, Default)]
 pub struct Tables {
-    mapping: Vec<(String, Node)>,
+    pub(crate) mapping: Vec<(String, Node)>,
 }
 
 #[derive(Debug, Clone)]

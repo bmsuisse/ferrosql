@@ -13,7 +13,6 @@ const SIMILAR_TO_REGEX_CHARS: &str = r"\|*+?{}()[]";
 
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::ByteLength => byte_length,
         Kind::Pad => pad,
         Kind::Posexplode => posexplode,
         Kind::Aliases => aliases,
@@ -82,15 +81,6 @@ fn wrapped(g: &mut Generator, id: NodeId, sql: &str) -> Sql {
     let this = required(&g.ast, id, "this")?;
     let node = template(&mut g.ast, sql, &[("arg", this), ("expr", this)])?;
     Ok(format!("({})", g.sql(node)?))
-}
-
-// py: generators/duckdb.py::DuckDBGenerator.bytelength_sql
-fn byte_length(g: &mut Generator, id: NodeId) -> Sql {
-    let mut value = required(&g.ast, id, "this")?;
-    if g.ast.is_type(value, TEXT_TYPES) {
-        value = node1(&mut g.ast, Kind::Encode, value);
-    }
-    g.func("OCTET_LENGTH", &[value.into()])
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.pad_sql

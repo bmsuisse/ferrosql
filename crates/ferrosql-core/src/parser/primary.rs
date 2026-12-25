@@ -272,6 +272,11 @@ impl Parser {
         if !self.match_(TokenType::L_PAREN) {
             return Ok(None);
         }
+        self.nested(Self::parse_paren_body)
+    }
+
+    // py: parser.py::Parser._parse_paren, after the `(`
+    fn parse_paren_body(&mut self) -> Res {
         let comments = self.prev_comments.clone();
         let expressions = match self.parse_select(SelectArgs::default())? {
             Some(query) => vec![query],

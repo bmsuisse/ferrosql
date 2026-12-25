@@ -41,7 +41,7 @@ mod lineage;
 mod modules;
 #[path = "optimizer.rs"]
 mod optimizer;
-pub use optimizer::PySchema;
+pub(crate) use optimizer::with_schema;
 #[path = "overrides.rs"]
 pub mod overrides;
 #[path = "transforms.rs"]
@@ -284,12 +284,17 @@ fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> P
         let items: PyResult<_> = items.map(|item| input(&item?, space, handles)).collect();
         return Ok(Input::List(items?));
     }
-    scalar(Value::Host(Arc::new(Host {
+    scalar(Value::Host(Arc::new(host(value)?)))
+}
+
+/// A Python object the tree only carries.
+fn host(value: &Bound<'_, PyAny>) -> PyResult<Host> {
+    Ok(Host {
         hash: value.hash().map_or(0, |hash| hash as u64),
         text: value.str()?.to_string(),
         truthy: value.is_truthy()?,
         object: Box::new(value.clone().unbind()),
-    })))
+    })
 }
 
 /// A value on its way out of a tree.
@@ -711,11 +716,19 @@ impl Node {
 
     // py: expressions/core.py::Expression.__repr__
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        Self::_text(slf, false)
+    }
+
+    /// `repr(self)`, or `to_s()` if `verbose`.
+    fn _text(slf: &Bound<'_, Self>, verbose: bool) -> PyResult<String> {
         let sys = slf.py().import("sys")?;
         let limit: usize = sys.call_method0("getrecursionlimit")?.extract()?;
         let limit = limit.min(MAX_REPR_DEPTH);
         let text = read(slf, |ast, id| {
-            (!is_deeper(ast, id, limit)).then(|| ast.repr(id))
+            (!is_deeper(ast, id, limit)).then(|| match verbose {
+                true => ast.repr_verbose(id),
+                false => ast.repr(id),
+            })
         })?;
         text.ok_or_else(|| PyRecursionError::new_err("maximum recursion depth exceeded"))
     }

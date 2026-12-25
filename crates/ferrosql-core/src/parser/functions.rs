@@ -2,7 +2,7 @@
 
 use crate::expressions::Name;
 use crate::time::format_time;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::query::TableArgs;
 use super::{Parser, Res, token_get};
@@ -44,7 +44,7 @@ const SQLGLOT_ANONYMOUS: &str = "sqlglot.anonymous";
 enum Builder {
     FromArgList(Kind),
     Ported(FunctionFn),
-    User(Rc<dyn Overrides>, String),
+    User(Arc<dyn Overrides>, String),
 }
 
 impl Parser {
