@@ -957,7 +957,7 @@ impl Default for TokenizerConfig {
 /// patterns sqlglot's dialects use are representable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeredocTagPattern {
-    /// py: sqlglot/tokenizer_core.py::_IDENTIFIER_HEREDOC_TAG
+    /// py: sqlglot/tokens.py::_IDENTIFIER_HEREDOC_TAG
     /// `[A-Za-z_\x80-\U0010ffff][A-Za-z_0-9\x80-\U0010ffff]*`
     Identifier,
     /// py: sqlglot/dialects/materialize.py::Tokenizer.HEREDOC_TAG_PATTERN `[^0-9$][^$]*`

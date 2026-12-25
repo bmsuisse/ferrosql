@@ -10,13 +10,13 @@ release at or below it. Everything else is checked against it.
 | `new` | Lists releases newer than the pin. |
 | `plan` | Writes one agent brief per release step to `target/upstream/briefs/`. `--from`/`--to` take any tag or commit. |
 | `checkout REF` | Prints the path of a sqlglot checkout at `REF`. |
-| `generate REF` | Rewrites the generated tables and recorded tree cases from `REF`. |
+| `generate REF` | Rewrites every committed generated file from `REF`. |
 | `record [REF] [OUT]` | Records the conformance cases, by default at the pin. |
-| `check` | Fast: pin consistent, cases match the pin, `passing.txt` not shrunk. |
+| `check` | Fast: pin consistent, cases match the pin, `passing.txt` not shrunk, `// py:` readable. |
 | `ratchet` | The full conformance ratchet. |
 | `bump REF OLD_CASES` | Runs every check and moves the pin only when all pass. |
 
-The first use clones sqlglot into `target/upstream/`. `record` needs `uv`.
+The first use clones sqlglot into `target/upstream/`. `record`, `generate` and `bump` need `uv`.
 
 ## A new release
 
@@ -40,25 +40,32 @@ the brief first, give the agent no credentials or push rights, and review the di
 
 `generate`, `record`, `bump` and `plan --run-generators` execute upstream code.
 
-## Generators `generate` does not run
+## Generators
 
-After moving the pin, also run these by hand on the new checkout and review the diff
-(`SQLGLOT=$(python3 tools/upstream.py checkout <commit>)`):
+`GENERATORS` in `tools/upstream.py` is the list of committed files generated from sqlglot: output,
+script, extra arguments, whether rustfmt runs on it, and the upstream paths it reads. `generate`,
+`bump` and `plan` all use it. Each script is called as `script CHECKOUT OUTPUT [extra]` with
+the Python in `GENERATOR_PYTHON` (through `uv`; the output depends on its Unicode version) and
+`PYTHONHASHSEED=0` (sqlglot builds some mappings from sets). To add a generator, add a row.
+`dialects/data.rs` and `ast/kinds.rs` stay unformatted.
+
+### Executor fixtures
+
+`gen_executor_cases.py` writes uncommitted test fixtures, not source, and needs more packages, so
+`generate` does not run it. After moving the pin:
 
 ```sh
-PYTHONHASHSEED=0 python3 tools/gen_dialects.py "$SQLGLOT"
-PYTHONHASHSEED=0 python3 tools/gen_typing.py "$SQLGLOT"
-rustfmt --edition 2024 crates/ferrosql-core/src/optimizer/typing/data.rs
-python3 -I tools/gen_pyexpressions.py "$SQLGLOT"
+SQLGLOT=$(python3 tools/upstream.py checkout <commit>)
 PYTHONHASHSEED=0 uv run --no-project --python 3.13 --with python-dateutil --with duckdb --with pandas --with numpy \
     python tools/gen_executor_cases.py "$SQLGLOT" tests/conformance
 ```
 
-Do not run rustfmt on `dialects/data.rs`.
+It also writes the TPC-H and TPC-DS cases (`executor_tpc.jsonl`), too large to commit.
 
 ## Moving the pin
 
-`bump` requires cases recorded from the new commit, up-to-date generated files, and passing
+`bump` requires cases recorded from the new commit, up-to-date generated files, `// py:` comments
+that name files and definitions the new commit has, and passing
 `fmt`, `clippy`, `test` and ratchet. An id leaves `passing.txt` only if the new cases no longer
 contain it. If upstream kept a passing check and only changed its expected result, the new case
 must pass too. The retired ids are printed; review them.
@@ -99,7 +106,8 @@ once it is on the default branch of a repository with Actions and issues enabled
 
 - The summary compares Python syntax trees. Comments and docstrings are ignored, a rename shows as
   removed plus new, and a change in one definition that alters another is not traced.
-- The Rust mapping is only as good as the `// py:` comments.
+- The Rust mapping is only as good as the `// py:` comments. The stale check does not resolve
+  scopes, and a deleted comment goes unnoticed.
 - `record.py` patches sqlglot internals, so a release can require changes to the recorder.
 - Cases cover what sqlglot's tests assert. Parity beyond that still needs the comparisons in AGENTS.md.
 - The hooks look at the checked-out files, not at each pushed commit.
