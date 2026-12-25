@@ -901,8 +901,10 @@ pub fn no_timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
     let required = || this.ok_or_else(|| SqlglotError::parse("SQL cannot be None".to_owned()));
     let Some(zone) = g.ast.child(id, "zone") else {
         inferred_type(&mut g.ast, id, &g.dialect)?;
-        let target = g.ast.type_of(id);
-        let target = target.map_or(Value::DType(DType::TIMESTAMP), Value::Node);
+        let target = match g.ast.type_of(id) {
+            Some(data_type) => Value::Node(data_type),
+            None => Value::DType(DType::TIMESTAMP),
+        };
         let cast = g.ast.cast(required()?, &target, &[], true)?;
         return g.sql(cast);
     };

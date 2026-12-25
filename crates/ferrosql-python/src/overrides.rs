@@ -83,8 +83,10 @@ fn set_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
             "SUPPORTS_FORWARD_ALIAS_REFS" => {
                 dialect.supports_forward_alias_refs = value.is_truthy()?;
             }
-            // `PREFER_PROJECTION_ALIASES_IN_DOT_PATHS`, the last of `_OVERRIDABLE`
-            _ => dialect.prefer_projection_aliases_in_dot_paths = value.is_truthy()?,
+            "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS" => {
+                dialect.prefer_projection_aliases_in_dot_paths = value.is_truthy()?;
+            }
+            _ => {}
         }
     }
     Ok(())
