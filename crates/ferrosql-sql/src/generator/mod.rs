@@ -35,6 +35,7 @@ mod ddl;
 mod dml;
 mod expr;
 mod extras;
+mod fixes;
 pub(crate) use expr::INTEGER_TYPES;
 mod hive_base;
 mod jsonpath;
@@ -286,6 +287,9 @@ impl Generator {
         let kind = self.ast[id].kind;
         let user = self.user.clone();
         if let Some(sql) = user.as_ref().and_then(|user| user.transform(self, id)) {
+            return sql;
+        }
+        if let Some(sql) = self.fixed_sql(id) {
             return sql;
         }
         match self.class.entry(|flags| flags.transforms, &kind) {

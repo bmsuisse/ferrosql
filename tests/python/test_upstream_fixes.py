@@ -67,3 +67,14 @@ def test_9700_presto_dow_is_iso():
     assert transpiled(sql, "trino", "clickhouse") == "SELECT toDayOfWeek(d) FROM t"
     assert transpiled(sql, "presto", "duckdb") == "SELECT ISODOW(d) FROM t"
     assert transpiled(sql, "postgres", "clickhouse") == sql
+
+
+def test_9698_clickhouse_percentiles():
+    for sql, expected in (
+        ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)", "quantileExactInclusive(0.5)(x)"),
+        ("PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY x DESC)", "quantileExactInclusive(1 - 0.25)(x)"),
+        ("PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x)", "quantileExactWeighted(0.5)(x, 1)"),
+    ):
+        assert transpiled(f"SELECT {sql} FROM t", "postgres", "clickhouse") == f"SELECT {expected} FROM t"
+    out = transpiled("SELECT QUANTILE_CONT(x, 0.5) FROM t", "duckdb", "clickhouse")
+    assert out == "SELECT quantileExactInclusive(0.5)(x) FROM t"
