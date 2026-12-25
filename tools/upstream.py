@@ -48,13 +48,13 @@ GENERATOR_PYTHON = "uv run --no-project --python 3.15 python"
 # (committed output, script, extra arguments, rustfmt it, upstream paths it reads)
 # gen_executor_cases.py makes uncommitted fixtures and is not listed: see docs/upstream.md.
 GENERATORS = (
-    ("crates/ferrosql-core/src/ast/kinds.rs", "gen_expressions.py", (), False,
+    ("crates/ferrosql-sql/src/ast/kinds.rs", "gen_expressions.py", (), False,
      ("sqlglot/expressions",)),  # ast/mod.rs keeps rustfmt off it
-    ("crates/ferrosql-core/src/dialect_tokenizers.rs", "gen_tokenizers.py", (), True,
+    ("crates/ferrosql-tokenizer/src/dialect_tokenizers.rs", "gen_tokenizers.py", (), True,
      ("sqlglot/tokens.py", "sqlglot/tokenizer_core.py", "sqlglot/dialects/")),
-    ("crates/ferrosql-core/src/dialects/data.rs", "gen_dialects.py", (), False,
+    ("crates/ferrosql-sql/src/dialects/data.rs", "gen_dialects.py", (), False,
      ("sqlglot/",)),
-    ("crates/ferrosql-core/src/optimizer/typing/data.rs", "gen_typing.py", (), True,
+    ("crates/ferrosql-sql/src/optimizer/typing/data.rs", "gen_typing.py", (), True,
      ("sqlglot/",)),
     ("crates/ferrosql-python/src/expressions_classes.py", "gen_pyexpressions.py", (), False,
      ("sqlglot/expressions",)),

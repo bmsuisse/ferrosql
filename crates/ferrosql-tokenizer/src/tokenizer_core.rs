@@ -89,11 +89,11 @@ type Escapes = Arc<BTreeSet<String>>;
 pub struct TokenizerCore {
     single_tokens: SingleTokens,
     keywords: FastMap<String, TokenType>,
-    pub(crate) quotes: BTreeMap<String, String>,
-    pub(crate) format_strings: BTreeMap<String, (String, TokenType)>,
+    pub quotes: BTreeMap<String, String>,
+    pub format_strings: BTreeMap<String, (String, TokenType)>,
     /// The closing delimiter of each identifier quote, and the escapes within it.
-    pub(crate) identifiers: BTreeMap<String, (Arc<String>, Escapes)>,
-    pub(crate) comments: BTreeMap<String, Option<String>>,
+    pub identifiers: BTreeMap<String, (Arc<String>, Escapes)>,
+    pub comments: BTreeMap<String, Option<String>>,
     string_escapes: Escapes,
     byte_string_escapes: Escapes,
     commands: Vec<TokenType>,
@@ -153,7 +153,7 @@ fn char_upper(c: char) -> char {
 }
 
 // py: str.isspace (Unicode White_Space plus the ASCII separators U+001C..U+001F)
-pub(crate) fn py_isspace(c: char) -> bool {
+pub fn py_isspace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 
@@ -216,7 +216,7 @@ fn pairs_to_map(pairs: &[(String, String)]) -> BTreeMap<String, String> {
 
 // py: int(text, base) accepts only these spellings (a sign, a base prefix, single underscores
 // between digits) and raises ValueError otherwise. Unicode decimal digits are not accepted here.
-pub(crate) fn py_int_valid(text: &str, base: u32) -> bool {
+pub fn py_int_valid(text: &str, base: u32) -> bool {
     let t = text.trim_matches(py_isspace);
     let t = t.strip_prefix(['+', '-']).unwrap_or(t);
     // every caller passes 2 or 16
@@ -391,7 +391,7 @@ impl TokenizerCore {
 
     /// [`Self::tokenize`] for a caller that does not read [`Self::tokens`] afterwards: the tokens
     /// are moved out instead of copied.
-    pub(crate) fn tokenize_once(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
+    pub fn tokenize_once(&mut self, sql: &str) -> Result<Vec<Token>, TokenError> {
         self._run(sql)?;
         Ok(std::mem::take(&mut self.tokens))
     }

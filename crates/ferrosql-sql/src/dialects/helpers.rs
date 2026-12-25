@@ -169,7 +169,7 @@ pub(crate) fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 }
 
 /// `maybe_parse(sql)` with the base dialect.
-pub(crate) fn maybe_parse(ast: &mut Ast, sql: &str) -> Res {
+pub fn maybe_parse(ast: &mut Ast, sql: &str) -> Res {
     let base = Dialect::get_or_raise("")?;
     let (other, root) = base.parse_one(sql, ParserOptions::default())?;
     Ok(ast.copy_from(&other, root))

@@ -20,14 +20,13 @@
 Agreed from two reviews. Restructure in one step, after the open port branches are merged.
 
 ```text
-crates/ferrosql/           the library, pure Rust, one module per sqlglot file (from ferrosql-core)
+crates/ferrosql/           the library's one public name, over the crates of ARCHITECTURE.md (from ferrosql-core)
 crates/ferrosql-python/    PyO3 and the thin Python package (from ferrosql-python)
 crates/ferrosql-parity/    scores parity with sqlglot, not published (from ferrosql-conformance)
 tests/parity/  tools/ (codegen/ for gen_*.py)  docs/ (PLAN.md, TODO.md, PORTING.md)  assets/
 ```
 
-- Do not split the library: parser, generator, dialects, expressions and optimizer depend on each
-  other, so separate crates would need traits and wrappers and break the one-file-per-file rule.
+- The library is split along the seams of its module graph: see ARCHITECTURE.md, "Crates".
 - Order:
   1. Merge the open port branches.
   2. Rename `ferrosql-core` to `ferrosql` (replacing the re-export), and `tests/conformance/` to `tests/parity/`.

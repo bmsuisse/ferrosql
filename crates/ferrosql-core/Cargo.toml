@@ -3,10 +3,15 @@ name = "ferrosql-core"
 version = "0.0.1"
 edition = "2024"
 license = "MIT"
-description = "sqlglot internals ported to Rust: expression tree, tokenizer, errors, helpers"
+description = "sqlglot ported to Rust: the ferrosql-* crates under one name"
 
 [dependencies]
-recursive = "0.1.1"
+ferrosql-base = { version = "0.0.1", path = "../ferrosql-base" }
+ferrosql-tokenizer = { version = "0.0.1", path = "../ferrosql-tokenizer" }
+ferrosql-sql = { version = "0.0.1", path = "../ferrosql-sql" }
+ferrosql-optimizer = { version = "0.0.1", path = "../ferrosql-optimizer" }
+ferrosql-executor = { version = "0.0.1", path = "../ferrosql-executor" }
+ferrosql-analysis = { version = "0.0.1", path = "../ferrosql-analysis" }
 tokio = { version = "1", features = ["rt", "sync"], optional = true }
 
 [features]

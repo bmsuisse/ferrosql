@@ -79,6 +79,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrosql-analysis"
+version = "0.0.1"
+dependencies = [
+ "ferrosql-core",
+ "ferrosql-sql",
+ "recursive",
+]
+
+[[package]]
+name = "ferrosql-base"
+version = "0.0.1"
+dependencies = [
+ "ferrosql-core",
+]
+
+[[package]]
 name = "ferrosql-conformance"
 version = "0.0.1"
 dependencies = [
@@ -91,8 +107,32 @@ dependencies = [
 name = "ferrosql-core"
 version = "0.0.1"
 dependencies = [
- "recursive",
+ "ferrosql-analysis",
+ "ferrosql-base",
+ "ferrosql-executor",
+ "ferrosql-optimizer",
+ "ferrosql-sql",
+ "ferrosql-tokenizer",
  "tokio",
+]
+
+[[package]]
+name = "ferrosql-executor"
+version = "0.0.1"
+dependencies = [
+ "ferrosql-core",
+ "ferrosql-optimizer",
+ "ferrosql-sql",
+ "recursive",
+]
+
+[[package]]
+name = "ferrosql-optimizer"
+version = "0.0.1"
+dependencies = [
+ "ferrosql-core",
+ "ferrosql-sql",
+ "recursive",
 ]
 
 [[package]]
@@ -106,6 +146,25 @@ dependencies = [
  "pyo3-build-config",
  "recursive",
  "tokio",
+]
+
+[[package]]
+name = "ferrosql-sql"
+version = "0.0.1"
+dependencies = [
+ "ferrosql-base",
+ "ferrosql-core",
+ "ferrosql-tokenizer",
+ "recursive",
+]
+
+[[package]]
+name = "ferrosql-tokenizer"
+version = "0.0.1"
+dependencies = [
+ "ferrosql-base",
+ "ferrosql-core",
+ "recursive",
 ]
 
 [[package]]

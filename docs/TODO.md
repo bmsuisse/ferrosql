@@ -11,7 +11,7 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
 - [ ] Full `--targets all` run over the ClickHouse and DuckDB inputs
 
 ## P1: parity
-- [ ] Remove the `not_ported(..)` sites in `ferrosql-core/src`, and the class overrides `unported.rs` still rejects
+- [ ] Remove the `not_ported(..)` sites in `crates/ferrosql-*/src`, and the class overrides `unported.rs` still rejects
 - [ ] Decimals beyond 128 bits raise `NotPorted` (`FROM t |> LIMIT 100000000000000000000000000000000000000.5`), so do string pipe limits; integers work
 - [ ] Recursion limits are fixed (parse 1000, generate 2000), not Python's
 - [ ] sqlglot's own crashes in the corpora (444): copy the behaviour or list each as an exception

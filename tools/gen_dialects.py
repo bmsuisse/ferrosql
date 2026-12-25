@@ -1,4 +1,4 @@
-"""Generate crates/ferrosql-core/src/dialects/data.rs from sqlglot's live dialect classes.
+"""Generate crates/ferrosql-sql/src/dialects/data.rs from sqlglot's live dialect classes.
 
 Usage: PYTHONHASHSEED=0 python3 tools/gen_dialects.py SQLGLOT_CHECKOUT OUTPUT
 (sqlglot builds some mappings from sets, so the seed fixes their order)

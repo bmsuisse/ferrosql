@@ -290,7 +290,7 @@ impl Generator {
     }
 
     // py: generator.py::Generator.bracket_offset_expressions
-    pub(crate) fn bracket_offset_expressions(
+    pub fn bracket_offset_expressions(
         &mut self,
         id: NodeId,
         index_offset: Option<i64>,

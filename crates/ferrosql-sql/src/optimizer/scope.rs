@@ -907,12 +907,12 @@ fn owned(names: Vec<&str>) -> Vec<String> {
     names.into_iter().map(str::to_owned).collect()
 }
 
-pub(crate) fn expr_error(error: ExprError) -> SqlglotError {
+pub fn expr_error(error: ExprError) -> SqlglotError {
     SqlglotError::Value(error.to_string())
 }
 
 // py: helper.py::find_new_name
-pub(crate) fn find_new_name<V: Clone>(taken: &Dict<V>, base: &str) -> String {
+pub fn find_new_name<V: Clone>(taken: &Dict<V>, base: &str) -> String {
     if !taken.contains(base) {
         return base.to_owned();
     }

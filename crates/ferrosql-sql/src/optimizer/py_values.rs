@@ -469,7 +469,7 @@ impl Temporal {
     }
 
     /// Microseconds since 1970 in UTC.
-    pub(crate) fn instant(self) -> i128 {
+    pub fn instant(self) -> i128 {
         let clock = self.clock.map_or(0, |clock| {
             i128::from(clock.micros) - i128::from(clock.offset.unwrap_or(0))
         });

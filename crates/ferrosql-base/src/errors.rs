@@ -71,7 +71,19 @@ impl ParseError {
     pub fn new(message: &str, detail: ErrorDetail) -> Self {
         Self::with_errors(message, vec![detail])
     }
+
+    /// Whether Python's `__cause__` is a `RecursionError`.
+    pub fn is_recursion(&self) -> bool {
+        let first = self
+            .errors
+            .first()
+            .and_then(|error| error.description.as_deref());
+        first == Some(RECURSION)
+    }
 }
+
+/// The description of the parser's recursion limit error.
+pub const RECURSION: &str = "Maximum recursion depth exceeded while parsing";
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
