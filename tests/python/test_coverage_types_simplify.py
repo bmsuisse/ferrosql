@@ -64,7 +64,7 @@ TRUNC = [
     )
 ] + [f"DATE_TRUNC(WEEK({day}), c) = CAST('2024-01-01' AS DATE)" for day in ("MONDAY", "SUNDAY", "FRIDAY")]
 
-# known difference: the port's number folding stops at 128 bits, Python integers do not
+# past the 128 bits of the fast path
 BEYOND_128_BITS = ["170141183460469231731687303715884105727 + 1", "99999999999999999999999999 * 99999999999999999999999999"]
 
 STATEMENTS = [
@@ -154,10 +154,10 @@ class TestSimplify(unittest.TestCase, Differences):
                     case = (sql, dialect, typed, option)
                     self.check(case, outcome(simplified, "sqlglot", *case), outcome(simplified, "ferrosql", *case))
 
-    def test_beyond_128_bits_still_differs(self):
+    def test_beyond_128_bits(self):
         for sql in BEYOND_128_BITS:
             case = (sql, "", False, {})
-            self.assertNotEqual(outcome(simplified, "ferrosql", *case), outcome(simplified, "sqlglot", *case))
+            self.check(case, outcome(simplified, "sqlglot", *case), outcome(simplified, "ferrosql", *case))
 
     def test_normalize_and_canonicalize(self):
         def run(package, function, sql, dialect, **options):
