@@ -615,5 +615,104 @@ class TestBindings(Cases, unittest.TestCase):
         self.check_all(BUILDERS)
 
 
+def custom(package, transforms, **members):
+    """A postgres dialect whose generator has `transforms` and `members`."""
+    glot = importlib.import_module(package)
+    postgres = type(glot.Dialect.get_or_raise("postgres"))
+    generator = type("G", (postgres.generator_class,), {"TRANSFORMS": transforms, **members})
+    return type("Custom", (postgres,), {"Generator": generator})
+
+
+def boom(*_):
+    raise ValueError("boom")
+
+
+HELPER_CALLS = {
+    "sql": lambda exp, col, query: lambda g, e: g.sql(col),
+    "sql_key": lambda exp, col, query: lambda g, e: g.sql(e, "this"),
+    "format_args": lambda exp, col, query: lambda g, e: g.format_args(col),
+    "expressions": lambda exp, col, query: lambda g, e: g.expressions(sqls=[col]),
+    "function_fallback_sql": lambda exp, col, query: lambda g, e: g.function_fallback_sql(exp.Upper(this=col.copy())),
+    "op_expressions": lambda exp, col, query: lambda g, e: g.op_expressions("AND", exp.Tuple(expressions=[col.copy()])),
+    "prepend_ctes": lambda exp, col, query: lambda g, e: g.prepend_ctes(query.copy(), "x"),
+    "query_modifiers": lambda exp, col, query: lambda g, e: g.query_modifiers(query.copy(), "x"),
+    "wrap": lambda exp, col, query: lambda g, e: g.wrap(col.copy()),
+    "binary": lambda exp, col, query: lambda g, e: g.binary(exp.EQ(this=col.copy(), expression=col.copy()), "="),
+    "naked_property": lambda exp, col, query: lambda g, e: g.naked_property(exp.Property(this=col.copy(), value=col.copy())),
+    "no such method": lambda exp, col, query: lambda g, e: g.condition_sql(e),
+}
+
+
+class TestOverrideHelpers(unittest.TestCase):
+    def outcomes(self, run):
+        found = []
+        for package in ("sqlglot", "ferrosql"):
+            try:
+                found.append(("ok", run(package)))
+            except Exception as error:  # noqa: BLE001
+                found.append(("error", type(error).__name__))
+        return found
+
+    def test_errors_of_helpers(self):
+        for name, helper in HELPER_CALLS.items():
+
+            def run(package, helper=helper):
+                exp = importlib.import_module(package + ".expressions")
+                query = importlib.import_module(package).parse_one("WITH c AS (SELECT a FROM t) SELECT a FROM t WHERE a")
+                dialect = custom(package, {exp.Column: boom, exp.Where: helper(exp, exp.column("a"), query)})
+                return exp.select("1").where("x").sql(dialect)
+
+            with self.subTest(name):
+                self.assertEqual(*self.outcomes(run))
+
+    def test_generator_that_cannot_be_built(self):
+        def run(package):
+            exp = importlib.import_module(package + ".expressions")
+
+            def init(*_, **__):
+                raise KeyError("init")
+
+            return exp.column("a").sql(custom(package, {exp.Column: lambda g, e: "x"}, __init__=init))
+
+        self.assertEqual(*self.outcomes(run))
+
+
+class TestBindingGuards(unittest.TestCase):
+    """Refusals that sqlglot, being all Python, has no counterpart for."""
+
+    def setUp(self):
+        self.exp = importlib.import_module("ferrosql.expressions")
+        self.glot = importlib.import_module("ferrosql")
+
+    def test_generator_that_is_no_generator(self):
+        dialect = custom("ferrosql", {self.exp.Column: lambda g, e: "x"}, __new__=lambda *_, **__: 5)
+        with self.assertRaises(TypeError):
+            self.exp.column("a").sql(dialect)
+
+    def test_nested_override_limit(self):
+        tree = self.exp.column("a")
+        for _ in range(140):
+            tree = self.exp.Paren(this=tree)
+        with self.assertRaises(RecursionError):
+            tree.sql(custom("ferrosql", {self.exp.Paren: lambda g, e: g.sql(e, "this")}))
+
+    def test_helper_outside_an_override(self):
+        with self.assertRaises(RuntimeError):
+            self.glot.Dialect().generator_class().wrap(self.exp.column("a"))
+
+    def test_private_arguments(self):
+        node = self.exp.column("a")
+        with self.assertRaises(ValueError):
+            node._keys("nowhere")
+        with self.assertRaises(RuntimeError):
+            self.exp.Expr._register(int, "Nope")
+        # a node that was never initialised can be dropped
+        self.exp.Column.__new__(self.exp.Column)
+
+    def test_transform_for_no_expression_class(self):
+        with self.assertRaises(Exception):
+            self.exp.column("a").sql(custom("ferrosql", {int: lambda g, e: "x"}))
+
+
 if __name__ == "__main__":
     unittest.main()

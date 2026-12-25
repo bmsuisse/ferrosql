@@ -1,6 +1,6 @@
 //! Public API that no Python path reaches.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId, Value};
 use ferrosql_core::dialects::helpers::build_timestamp_from_parts;
@@ -42,7 +42,7 @@ impl Overrides for Nothing {
 fn overrides_without_a_tokenizer_leave_athena_alone() -> Test {
     let plain = Dialect::get_or_raise("athena")?;
     let mut hooked = plain.clone();
-    hooked.user = Some(Rc::new(Nothing));
+    hooked.user = Some(Arc::new(Nothing));
     for sql in ["SELECT 1", "SHOW TABLES", "SHOW"] {
         assert_eq!(hooked.tokenize(sql)?, plain.tokenize(sql)?);
     }
