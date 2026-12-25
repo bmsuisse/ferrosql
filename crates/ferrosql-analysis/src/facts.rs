@@ -54,9 +54,28 @@ const ALIAS_TARGETS: &[&str] = &[
     "tsql",
 ];
 
-/// Built-ins of Databricks which sqlglot does not know. No user function takes their place when
-/// they are called without a schema.
-const DATABRICKS_BUILTINS: &[&str] = &["format_number", "get", "make_date", "xxhash64"];
+/// Built-ins of Databricks which sqlglot does not know, scalar and table functions. No persisted
+/// function takes their place when they are called without a schema; a temporary one may, as it
+/// may for the built-ins sqlglot knows.
+const DATABRICKS_BUILTINS: &[&str] = &[
+    "arrays_overlap",
+    "date_part",
+    "format_number",
+    "get",
+    "is_account_group_member",
+    "is_variant_null",
+    "make_date",
+    "raise_error",
+    "range",
+    "try_variant_get",
+    "url_decode",
+    "url_encode",
+    "variant_explode",
+    "variant_explode_outer",
+    "variant_get",
+    "weekday",
+    "xxhash64",
+];
 
 /// Whether `name` is one of `patterns`, ignoring case. A pattern ending in `*` is a prefix.
 pub fn function_matches(patterns: &[impl AsRef<str>], name: &str) -> bool {
@@ -448,7 +467,12 @@ fn table_ref(
                 .collect();
             parts.join(".")
         }
-        Kind::GenerateSeries | Kind::Unnest | Kind::Explode | Kind::Posexplode => return Ok(None),
+        // With a schema it is a user's function, whatever its name
+        Kind::GenerateSeries | Kind::Unnest | Kind::Explode | Kind::Posexplode
+            if ast.child(table, "db").is_none() =>
+        {
+            return Ok(None);
+        }
         _ if vouched(ast, this, known) => return Ok(None),
         _ if ast.is(this, Kind::Func) => {
             return Err(Incomplete::TableFunction(function_name(ast, this)));
@@ -482,6 +506,14 @@ fn called_as(ast: &Ast, function: NodeId) -> String {
         parts.extend(identifiers.map(|n| ast.name(n).to_owned()));
         at = dot;
     }
+    // A table function has its schema on the `Table` node around it
+    if let Some(table) = ast[at].parent.filter(|&p| ast.is(p, Kind::Table))
+        && ast.child(table, "this") == Some(at)
+    {
+        let qualifiers = ["catalog", "db"].iter();
+        let qualifiers = qualifiers.filter_map(|key| ast.child(table, key));
+        parts.splice(0..0, qualifiers.map(|n| ast.name(n).to_owned()));
+    }
     parts.push(function_name(ast, function));
     parts.join(".")
 }
@@ -489,11 +521,10 @@ fn called_as(ast: &Ast, function: NodeId) -> String {
 /// Whether the caller vouches for a function sqlglot does not know, or one with a schema, which
 /// is a user's too.
 fn vouched(ast: &Ast, function: NodeId, known: &mut dyn FnMut(&str) -> bool) -> bool {
-    let qualified = ast[function].parent.is_some_and(|parent| {
-        ast.is(parent, Kind::Dot) && ast.child(parent, "expression") == Some(function)
-    });
+    let name = called_as(ast, function);
+    let qualified = name != function_name(ast, function);
     let unknown = ast.is_any(function, &[Kind::Anonymous, Kind::AnonymousAggFunc]);
-    (unknown || qualified && ast.is(function, Kind::Func)) && known(&called_as(ast, function))
+    (unknown || qualified && ast.is(function, Kind::Func)) && known(&name)
 }
 
 /// Whether `node`, which is in `body`, is in a step of a recursion rather than in its anchor.

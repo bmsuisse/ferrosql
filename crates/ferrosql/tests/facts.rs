@@ -256,7 +256,7 @@ fn incomplete_statements() {
         ("databricks", "SELECT * FROM :name"),
         ("databricks", "INSERT INTO IDENTIFIER('secret') VALUES (1)"),
         ("databricks", "SELECT * FROM table_changes('secret', 1)"),
-        ("databricks", "SELECT * FROM range(3)"),
+        ("databricks", "SELECT * FROM load_rows(3)"),
         ("databricks", "SELECT load_rows(a) FROM t"),
         ("databricks", "SELECT s.upper(a) FROM t"),
         (

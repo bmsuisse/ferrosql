@@ -192,6 +192,31 @@ fn known_functions_read_nothing() {
     };
     let built_in = "SELECT xxhash64(a), get(b, 0), make_date(c, 1, 1), format_number(d, 2) FROM t";
     assert!(complete(built_in, ""));
+    let built_in = "SELECT variant_get(a, '$.b', 'int'), try_variant_get(a, '$', 'int'), \
+        is_variant_null(a), weekday(d), date_part('year', d), arrays_overlap(x, y), url_encode(s), \
+        url_decode(s), raise_error(s), is_account_group_member(g) FROM t";
+    assert!(complete(built_in, ""));
+    for sql in [
+        "SELECT * FROM range(1, 10)",
+        "SELECT * FROM variant_explode(parse_json('[1]'))",
+        "SELECT * FROM t, LATERAL variant_explode_outer(t.v) AS e",
+        "SELECT * FROM t LATERAL VIEW variant_explode(t.v) e AS p, k, v",
+    ] {
+        assert!(complete(sql, ""), "{sql}");
+    }
+    // With a schema a table function is a user's too
+    for sql in [
+        "SELECT * FROM s.range(1)",
+        "SELECT * FROM c.s.variant_explode(v)",
+        "SELECT * FROM s.explode(array(1))",
+        "SELECT * FROM s.udf_rows(1)",
+        "SELECT * FROM t, LATERAL s.variant_explode(t.v)",
+        "SELECT * FROM t, LATERAL s.explode(t.v)",
+    ] {
+        assert!(!complete(sql, "udf_rows"), "{sql}");
+    }
+    assert!(complete("SELECT * FROM s.udf_rows(1)", "s.udf_rows"));
+    assert!(complete("SELECT * FROM c.s.udf_rows(1)", "c.s.udf_rows"));
     assert!(complete("SELECT udf_x(a) FROM t", "udf_x"));
     assert!(complete("SELECT s.udf_x(a) FROM t", "s.udf_x"));
     assert!(complete("SELECT * FROM udf_rows(1)", "udf_rows"));

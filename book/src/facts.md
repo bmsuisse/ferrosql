@@ -33,7 +33,10 @@ foreign key or a built in function reads is not known here. Each statement is ta
 Name the functions known to read no tables and they no longer make anything incomplete:
 `known_functions=["udf_*", "main.tools.clean"]` (a trailing `*` is a prefix, case is ignored) or a
 `(name) -> bool`; in Rust, `query_facts_with`. A name is matched as written, with its schema if it
-has one. For `databricks`, `format_number`, `get`, `make_date` and `xxhash64` are known already.
+has one. For `databricks`, these are known already: `arrays_overlap`, `date_part`, `format_number`,
+`get`, `is_account_group_member`, `is_variant_null`, `make_date`, `raise_error`, `range`,
+`try_variant_get`, `url_decode`, `url_encode`, `variant_explode`, `variant_explode_outer`,
+`variant_get`, `weekday` and `xxhash64`.
 
 ## Over, never under
 
