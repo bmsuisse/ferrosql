@@ -7,6 +7,7 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::{Name, PyScalar};
+use crate::parser::query::count_sum;
 use crate::parser::query::TableArgs;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::time::format_time;
@@ -653,15 +654,14 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
         .and_then(|table| p.ast.child(table, "this"))
         .is_some_and(|this| p.ast.get(this, "temporary").truthy());
     if temporary {
-        if p.ast.child(node, "properties").is_none() {
+        let properties = p.ast.child(node, "properties").unwrap_or_else(|| {
             let empty = [("expressions", Value::List(Vec::new()))];
             let properties = p.ast.create(Kind::Properties, empty);
             p.ast.set(node, "properties", properties);
-        }
-        if let Some(properties) = p.ast.child(node, "properties") {
-            let temporary = p.ast.create(Kind::TemporaryProperty, []);
-            p.ast.append(properties, "expressions", temporary);
-        }
+            properties
+        });
+        let temporary = p.ast.create(Kind::TemporaryProperty, []);
+        p.ast.append(properties, "expressions", temporary);
     }
     Ok(create)
 }
@@ -1042,16 +1042,13 @@ fn build_date_delta(p: &mut Parser, args: &[NodeId], big_int: bool) -> Res<NodeI
     if let Some(number) = start
         && p.ast.is_number(number)
     {
-        // Numeric types are valid DATETIME values
-        match p.ast.is_int(number) {
-            true => {
-                let PyScalar::Int(days) = p.ast.to_py(number)? else {
-                    return Err(crate::not_ported("parsers/tsql.py::_build_date_delta"));
-                };
+        // Numeric types are valid DATETIME values; `to_py` is an `int` exactly when `is_int`
+        match p.ast.to_py(number)? {
+            PyScalar::Int(days) => {
                 let adds = days_from_1900(&days)?;
                 start = Some(p.ast.string(&adds));
             }
-            false => {
+            _ => {
                 let pair = [
                     ("this", this),
                     ("expression", number.into()),
@@ -1089,33 +1086,13 @@ fn build_with_arg_as_text(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<No
 }
 
 /// `str(total - part_index.to_py())`, where the literal is an `int` or a `Decimal`.
-fn part_number(p: &mut Parser, total: i128, part_index: NodeId) -> Res<NodeId> {
-    if p.ast.is_string(part_index) {
+fn part_number(p: &mut Parser, total: usize, part_index: NodeId) -> Res<NodeId> {
+    // `str(part_index.to_py())`: a `Decimal` writes its exponent its own way
+    let (PyScalar::Int(part) | PyScalar::Decimal(part)) = p.ast.to_py(part_index)? else {
         let message = "unsupported operand type(s) for -: 'int' and 'str'";
         return Err(SqlglotError::Value(message.to_owned()));
-    }
-    let text = p.ast.name(part_index);
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let difference = u32::try_from(fraction.len())
-        .ok()
-        .and_then(|places| 10_i128.checked_pow(places))
-        .and_then(|scale| {
-            let value: i128 = format!("{whole}{fraction}").parse().ok()?;
-            Some((total.checked_mul(scale)?.checked_sub(value)?, scale))
-        });
-    // exponents and more than 128 bits
-    let Some((difference, scale)) = difference else {
-        return Err(crate::not_ported("parsers/tsql.py::_build_parsename"));
     };
-    let sign = if difference < 0 { "-" } else { "" };
-    let (units, rest) = (
-        difference.unsigned_abs() / scale.unsigned_abs(),
-        difference.unsigned_abs() % scale.unsigned_abs(),
-    );
-    let text = match fraction.len() {
-        0 => format!("{sign}{units}"),
-        places => format!("{sign}{units}.{rest:0places$}"),
-    };
+    let text = count_sum(&total.to_string(), &part, true)?;
     Ok(p.ast.number(&text))
 }
 
@@ -1127,7 +1104,7 @@ fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     {
         let split_count = p.ast.name(this).split('.').count();
         if split_count <= 4 {
-            let part = part_number(p, split_count as i128 + 1, part_index)?;
+            let part = part_number(p, split_count + 1, part_index)?;
             let delimiter = p.ast.string(".");
             let pair = [
                 ("this", this.into()),

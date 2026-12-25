@@ -13,7 +13,7 @@ const PRECISION: u32 = 28;
 /// An `int`, or a finite `Decimal` as `coefficient * 10 ^ exponent`; the flag is the sign of a
 /// negative zero.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Number {
+pub(crate) enum Number {
     Int(i128),
     Decimal(i128, i64, bool),
 }

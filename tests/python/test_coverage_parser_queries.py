@@ -157,10 +157,9 @@ class TestQueries(unittest.TestCase, Differences):
                     compare((read, level, sql), self, sql, read, level)
 
     def test_offset_sum_beyond_128_bits(self):
-        # known limit: sqlglot adds unbounded ints; ferrosql must raise an error rather than overflow
         big = 2**127 - 1
-        with self.assertRaisesRegex(Exception, "not ported"):
-            ferrosql.parse_one(f"FROM t |> LIMIT 1 OFFSET {big} |> LIMIT 1 OFFSET 1")
+        sql = f"FROM t |> LIMIT 1 OFFSET {big} |> LIMIT 1 OFFSET 1"
+        compare(sql, self, sql, "", None)
 
     def test_normalization_strategies(self):
         for base in ["redshift", "bigquery", "snowflake", "duckdb"]:

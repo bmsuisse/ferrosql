@@ -683,6 +683,11 @@ fn aggregated(ast: &mut Ast, measure: NodeId) -> Res {
     })
 }
 
+/// `exp.select()`, which stores an empty list of projections.
+fn empty_select(ast: &mut Ast) -> NodeId {
+    ast.create(Kind::Select, [("expressions", Value::List(Vec::new()))])
+}
+
 // py: parsers/dax.py::_measures_query
 fn measures_query(ast: &mut Ast, measures: &[NodeId], columns: &[NodeId]) -> Res {
     // The query reads the measures' table, through which other tables' columns are reached: that of
@@ -695,7 +700,7 @@ fn measures_query(ast: &mut Ast, measures: &[NodeId], columns: &[NodeId]) -> Res
         .collect();
     sources.sort_by_key(|&c| !ast[c].parent.is_some_and(|p| ast.is(p, Kind::Agg)));
     sources.extend(columns.iter().copied().filter(|&c| has_table(ast, c)));
-    let query = ast.create(Kind::Select, []);
+    let query = empty_select(ast);
     if let Some(&source) = sources.first() {
         let name = require(ast.child(source, "table"), "table")?;
         let table = table_node(ast, name);
@@ -908,7 +913,7 @@ fn joined(ast: &mut Ast, left: &Table, right: &Table, join_type: Option<&str>) -
         }
         ast.create(Kind::Join, pairs)
     });
-    let query = ast.create(Kind::Select, []);
+    let query = empty_select(ast);
     let query = ast.from_(query, left_source, false);
     let options = JoinOptions {
         on: condition.as_slice(),

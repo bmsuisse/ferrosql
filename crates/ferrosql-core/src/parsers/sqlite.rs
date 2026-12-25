@@ -337,7 +337,7 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
     if let Some(node) = this
         && matches!(p.curr_type(), TokenType::ASC | TokenType::DESC)
     {
-        return p.parse_ordered_of(node, p.index);
+        return p.parse_ordered_of(node);
     }
     Ok(this)
 }
