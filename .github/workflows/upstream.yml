@@ -1,28 +1,56 @@
-# Opens an issue when sqlglot publishes a release newer than the pin. Runs no upstream code.
+# Opens an issue for each sqlglot release newer than the pin. Runs no upstream code.
 name: upstream
 on:
   schedule:
-    - cron: "17 6 * * 1"
+    - cron: "17 6 * * *"
   workflow_dispatch:
 permissions:
   contents: read
   issues: write
+# Two runs at once would both open the same issue.
+concurrency: upstream
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Open an issue for a new release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # Never add --run-generators: that runs upstream code next to a token that writes issues.
+      - name: Write the briefs and issue bodies
+        id: plan
         run: |
           releases=$(python3 tools/upstream.py new)
           [ -n "$releases" ] || exit 0
-          title="sqlglot $(echo "$releases" | tail -1) is newer than the pin"
-          found=$(gh issue list --state all --search "\"$title\" in:title" --json title --jq "map(select(.title == \"$title\")) | length")
-          [ "$found" = 0 ] || exit 0
-          printf 'Releases past the pin:\n\n%s\n\nRun `python3 tools/upstream.py plan` and follow docs/upstream.md.\n' "$releases" |
-            gh issue create --title "$title" --body-file -
+          python3 tools/upstream.py plan --out "$RUNNER_TEMP/briefs"
+          echo "releases=$(echo $releases)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.releases
+        with:
+          name: upstream-briefs
+          path: ${{ runner.temp }}/briefs
+      - name: Open or update one issue per release
+        if: steps.plan.outputs.releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASES: ${{ steps.plan.outputs.releases }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          for tag in $RELEASES; do
+            body="$RUNNER_TEMP/briefs/$tag.issue.md"
+            printf '\nFull briefs: artifact `upstream-briefs` of %s\n' "$RUN_URL" >> "$body"
+            title="sqlglot $tag is newer than the pin"
+            # Only the workflow's own issues and comments count: anyone can write the others.
+            number=$(gh issue list --state all --author "app/github-actions" --search "\"$title\" in:title" \
+              --json number,title --jq "map(select(.title == \"$title\")) | first | .number // empty")
+            if [ -z "$number" ]; then
+              gh issue create --title "$title" --body-file "$body"
+              continue
+            fi
+            # Comment only if the issue does not report this release commit yet.
+            seen=$(gh issue view "$number" --json author,body,comments \
+              --jq '.body, (.comments[] | select(.author.login == "github-actions") | .body)')
+            grep -qxF -- "$(head -n 1 "$body")" <<< "${seen//$'\r'/}" ||
+              gh issue comment "$number" --body-file "$body"
+          done
