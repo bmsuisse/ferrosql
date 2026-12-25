@@ -1,5 +1,5 @@
-//! The functions `data.rs` names: the lambdas of `typing/__init__.py` that are not data, and the
-//! named annotators of the dialect files.
+//! The annotator functions that `data.rs` names.
+//! Named annotators shared by the dialects.
 
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -22,7 +22,6 @@ fn is_literal(a: &TypeAnnotator<'_>, node: NodeId) -> bool {
     a.ast.is(node, Kind::Literal)
 }
 
-/// `expression.this.is_type(...)`.
 fn this_is(a: &TypeAnnotator<'_>, e: NodeId, dtypes: &[DType]) -> Res<bool> {
     Ok(a.is_type(a.this(e)?, dtypes))
 }
@@ -42,7 +41,7 @@ fn from_str_type(a: A, e: NodeId, sql: &str) -> Res<()> {
     a.set_type(e, Ty::N(dtype))
 }
 
-/// `int(node.to_py())` of a signed number literal.
+/// The value of a signed number literal.
 fn int_value(a: &TypeAnnotator<'_>, mut node: NodeId) -> Option<i128> {
     let mut negated = false;
     while a.ast.is(node, Kind::Neg) {
@@ -51,8 +50,6 @@ fn int_value(a: &TypeAnnotator<'_>, mut node: NodeId) -> Option<i128> {
     }
     Some(TypeAnnotator::int_of(a.ast.name(node), negated))
 }
-
-// ---- methods ----
 
 pub(super) use methods::*;
 
@@ -125,9 +122,6 @@ pub(super) fn min_max(a: A, e: NodeId) -> Res<()> {
     a.annotate_by_args(e, &["this", "expressions"], false, array)
 }
 
-// ---- typing/__init__.py ----
-
-// py: typing/__init__.py::annotate_signed_integer_literal
 fn signed_integer_literal(a: A, e: NodeId, negated_operand: Option<NodeId>) -> Res<()> {
     let mut operand = negated_operand.unwrap_or(e);
     let mut negated = negated_operand.is_some();
@@ -155,7 +149,6 @@ pub(super) fn typing_annotate_signed_integer_literal(a: A, e: NodeId) -> Res<()>
     signed_integer_literal(a, e, None)
 }
 
-// py: typing/__init__.py::annotate_negated_literal
 fn negated_literal(a: A, e: NodeId, promote_to_bigint: &[DType]) -> Res<()> {
     if is_literal(a, a.this(e)?) {
         return signed_integer_literal(a, e, None);
@@ -179,14 +172,12 @@ pub(super) fn singlestore_neg(a: A, e: NodeId) -> Res<()> {
     negated_literal(a, e, &[DType::UBIGINT])
 }
 
-// py: typing/__init__.py::_array_type
 fn set_array_of(a: A, e: NodeId, element: Ty) -> Res<()> {
     let element = a.build(element);
     let array = a.nested(DType::ARRAY, vec![element]);
     a.set_type(e, Ty::N(array))
 }
 
-// py: typing/__init__.py::annotate_array_transform
 fn array_transform(a: A, e: NodeId, lambda_arg: &str) -> Res<()> {
     let func = a.ast.child(e, lambda_arg);
     let body = func
@@ -204,7 +195,6 @@ pub(super) fn zip_with(a: A, e: NodeId) -> Res<()> {
     array_transform(a, e, "function")
 }
 
-// py: typing/__init__.py::coerce_element_types
 #[recursive::recursive]
 fn coerce_element_types(a: A, type1: Ty, type2: Ty) -> Ty {
     let first = a.data_type(type1);
@@ -235,7 +225,6 @@ fn coerce_element_types(a: A, type1: Ty, type2: Ty) -> Ty {
     }
 }
 
-// py: typing/__init__.py::_common_element_type
 fn common_element_type(a: A, types: Vec<Ty>) -> Ty {
     let mut common = None;
     for ty in types {
@@ -247,7 +236,6 @@ fn common_element_type(a: A, types: Vec<Ty>) -> Ty {
     common.unwrap_or(Ty::D(DType::UNKNOWN))
 }
 
-// py: typing/__init__.py::annotate_array_args
 fn array_args(a: A, e: NodeId, args: &[NodeId]) -> Res<()> {
     let types = args
         .iter()
@@ -287,7 +275,6 @@ pub(super) fn map_values(a: A, e: NodeId) -> Res<()> {
     set_array_of(a, e, element)
 }
 
-// py: typing/__init__.py::_annotate_array_with_value
 pub(super) fn typing_annotate_array_with_value(a: A, e: NodeId) -> Res<()> {
     let element = a.element_type(a.this(e)?, DType::ARRAY, 0);
     let value = a.arg(e, "expression")?;
@@ -296,7 +283,6 @@ pub(super) fn typing_annotate_array_with_value(a: A, e: NodeId) -> Res<()> {
     set_array_of(a, e, element)
 }
 
-// py: typing/__init__.py::_annotate_array
 pub(super) fn typing_annotate_array(a: A, e: NodeId) -> Res<()> {
     let elements = a.expressions(e);
     if elements.len() > 1 && elements.iter().all(|&x| a.is_type(x, &[DType::ARRAY])) {
@@ -307,7 +293,6 @@ pub(super) fn typing_annotate_array(a: A, e: NodeId) -> Res<()> {
     a.annotate_by_args(e, &["expressions"], false, true)
 }
 
-// py: typing/__init__.py::_annotate_flatten
 pub(super) fn typing_annotate_flatten(a: A, e: NodeId) -> Res<()> {
     let element = match a.element_type(a.this(e)?, DType::ARRAY, 0) {
         Ty::N(inner) if a.is_type(inner, &[DType::ARRAY]) => Ty::from(a.type_arg(inner, 0)),
@@ -316,7 +301,6 @@ pub(super) fn typing_annotate_flatten(a: A, e: NodeId) -> Res<()> {
     set_array_of(a, e, element)
 }
 
-// py: typing/__init__.py::annotate_binary_concat
 pub(super) fn typing_annotate_binary_concat(a: A, e: NodeId) -> Res<()> {
     let binary = a
         .ast
@@ -330,7 +314,6 @@ pub(super) fn typing_annotate_binary_concat(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/__init__.py::annotate_by_numeric_arg
 pub(super) fn typing_annotate_by_numeric_arg(a: A, e: NodeId) -> Res<()> {
     let kept = union(&numeric_types(), &[DType::UNKNOWN]);
     match this_is(a, e, &kept)? {
@@ -339,7 +322,6 @@ pub(super) fn typing_annotate_by_numeric_arg(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/__init__.py::annotate_int_as_double
 pub(super) fn typing_annotate_int_as_double(a: A, e: NodeId) -> Res<()> {
     match this_is(a, e, &union(&integer_types(), TEXT_TYPES))? {
         true => a.set_type(e, DType::DOUBLE),
@@ -347,9 +329,6 @@ pub(super) fn typing_annotate_int_as_double(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// ---- typing/hive.py, spark2.py ----
-
-// py: typing/hive.py::_annotate_floor_ceil
 pub(super) fn hive_annotate_floor_ceil(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     let unknown = *a.ast.get(e, "decimals") != Value::None
@@ -363,7 +342,6 @@ pub(super) fn hive_annotate_floor_ceil(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/spark2.py::_annotate_by_similar_args
 fn by_similar_args(a: A, e: NodeId, keys: &[&str]) -> Res<()> {
     let mut args = Vec::new();
     for key in keys {
@@ -404,9 +382,6 @@ pub(super) fn spark2_approx_quantile(a: A, e: NodeId) -> Res<()> {
     a.annotate_by_args(e, &["this"], false, array)
 }
 
-// ---- typing/presto.py ----
-
-// py: typing/presto.py::_annotate_approx_percentile
 pub(super) fn presto_annotate_approx_percentile(a: A, e: NodeId) -> Res<()> {
     let value = if this_is(a, e, &union(&integer_types(), &[DType::NULL]))? {
         DType::BIGINT
@@ -421,7 +396,6 @@ pub(super) fn presto_annotate_approx_percentile(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, value)
 }
 
-// py: typing/presto.py::_array_depth
 fn array_depth(a: &TypeAnnotator<'_>, mut dtype: Option<NodeId>) -> i64 {
     let mut depth = 0;
     while let Some(node) = dtype.filter(|&node| a.is_type(node, &[DType::ARRAY])) {
@@ -431,7 +405,6 @@ fn array_depth(a: &TypeAnnotator<'_>, mut dtype: Option<NodeId>) -> i64 {
     depth
 }
 
-// py: typing/presto.py::_annotate_concat
 pub(super) fn presto_annotate_concat(a: A, e: NodeId) -> Res<()> {
     let args = a.expressions(e);
     if args.iter().any(|&x| a.is_type(x, &[DType::ARRAY])) {
@@ -487,9 +460,6 @@ pub(super) fn presto_rand(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// ---- typing/mysql.py ----
-
-// py: typing/mysql.py::_annotate_neg
 pub(super) fn mysql_annotate_neg(a: A, e: NodeId) -> Res<()> {
     let operand = a.ast.unnest(a.this(e)?);
     if is_literal(a, operand) {
@@ -511,7 +481,6 @@ pub(super) fn mysql_annotate_neg(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/mysql.py::_annotate_integer_arithmetic
 pub(super) fn mysql_annotate_integer_arithmetic(a: A, e: NodeId) -> Res<()> {
     a.annotate_binary(e)?;
     let (left, right) = (a.this(e)?, a.arg(e, "expression")?);
@@ -523,7 +492,6 @@ pub(super) fn mysql_annotate_integer_arithmetic(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/mysql.py::_annotate_reverse
 pub(super) fn mysql_annotate_reverse(a: A, e: NodeId) -> Res<()> {
     match this_is(a, e, &[DType::BINARY, DType::VARBINARY, DType::UNKNOWN])? {
         true => by_this(a, e),
@@ -531,7 +499,6 @@ pub(super) fn mysql_annotate_reverse(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/mysql.py::_annotate_truncate
 pub(super) fn mysql_annotate_truncate(a: A, e: NodeId) -> Res<()> {
     match this_is(a, e, TEXT_TYPES)? {
         true => a.set_type(e, DType::DOUBLE),
@@ -539,7 +506,6 @@ pub(super) fn mysql_annotate_truncate(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/mysql.py::_annotate_regexp_replace
 pub(super) fn mysql_annotate_regexp_replace(a: A, e: NodeId) -> Res<()> {
     let mut has_binary = false;
     for key in ["this", "expression", "replacement"] {
@@ -558,7 +524,6 @@ pub(super) fn mysql_annotate_regexp_replace(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/mysql.py::_annotate_compress
 pub(super) fn mysql_annotate_compress(a: A, e: NodeId) -> Res<()> {
     use DType as D;
     let varbinary = [
@@ -596,7 +561,6 @@ pub(super) fn mysql_annotate_compress(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/mysql.py::_annotate_bit_func
 pub(super) fn mysql_annotate_bit_func(a: A, e: NodeId) -> Res<()> {
     let dtype = if this_is(a, e, &[DType::UNKNOWN])? {
         DType::UNKNOWN
@@ -608,9 +572,6 @@ pub(super) fn mysql_annotate_bit_func(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// ---- typing/postgres.py ----
-
-// py: typing/postgres.py::_annotate_extract
 pub(super) fn postgres_annotate_extract(a: A, e: NodeId) -> Res<()> {
     let version = [
         a.dialect.version.0,
@@ -627,7 +588,6 @@ pub(super) fn postgres_annotate_extract(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/postgres.py::_annotate_math_function
 pub(super) fn postgres_annotate_math_function(a: A, e: NodeId) -> Res<()> {
     match this_is(a, e, &[DType::FLOAT])? {
         true => a.set_type(e, DType::DOUBLE),
@@ -643,7 +603,6 @@ fn date_arithmetic_operands(a: A, e: NodeId) -> Res<(NodeId, NodeId)> {
     Ok(if swap { (right, left) } else { (left, right) })
 }
 
-// py: typing/postgres.py::_annotate_add_sub
 pub(super) fn postgres_annotate_add_sub(a: A, e: NodeId) -> Res<()> {
     let (left, right) = date_arithmetic_operands(a, e)?;
     if a.is_type(right, &[DType::INTERVAL]) {
@@ -657,9 +616,6 @@ pub(super) fn postgres_annotate_add_sub(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// ---- typing/sqlite.py, tsql.py, redshift.py ----
-
-// py: typing/sqlite.py::_annotate_neg
 pub(super) fn sqlite_annotate_neg(a: A, e: NodeId) -> Res<()> {
     let mut operand = a.ast.unnest(a.this(e)?);
     while a.ast.is(operand, Kind::Pos) {
@@ -675,7 +631,6 @@ pub(super) fn sqlite_annotate_neg(a: A, e: NodeId) -> Res<()> {
     signed_integer_literal(a, e, Some(operand))
 }
 
-// py: typing/tsql.py::_annotate_math_function
 pub(super) fn tsql_annotate_math_function(a: A, e: NodeId) -> Res<()> {
     let double = union(&union(&[DType::BIT], FLOAT_TYPES), TEXT_TYPES);
     let dtype = if this_is(a, e, &[DType::UTINYINT, DType::SMALLINT])? {
@@ -692,7 +647,6 @@ pub(super) fn tsql_annotate_math_function(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/redshift.py::_annotate_at_time_zone
 pub(super) fn redshift_annotate_at_time_zone(a: A, e: NodeId) -> Res<()> {
     let naive = [DType::DATE, DType::TIMESTAMP, DType::TIMESTAMPNTZ];
     at_time_zone(a, e, &naive)
@@ -711,7 +665,6 @@ fn at_time_zone(a: A, e: NodeId, naive: &[DType]) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/redshift.py::_annotate_extract
 pub(super) fn redshift_annotate_extract(a: A, e: NodeId) -> Res<()> {
     let source = a.arg(e, "expression")?;
     let dtype = if a.ast.get(e, "date_part").truthy() || a.is_type(source, &[DType::TIMESTAMPTZ]) {
@@ -724,7 +677,6 @@ pub(super) fn redshift_annotate_extract(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/redshift.py::_annotate_sha2
 pub(super) fn redshift_annotate_sha2(a: A, e: NodeId) -> Res<()> {
     let mut size = 128;
     let length = a.ast.child(e, "length");
@@ -741,8 +693,6 @@ pub(super) fn redshift_annotate_sha2(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, Ty::N(dtype))
 }
 
-// ---- typing/doris.py, starrocks.py, dremio.py, clickhouse.py ----
-
 fn wider_integer(dtype: DType) -> Option<DType> {
     Some(match dtype {
         DType::TINYINT => DType::SMALLINT,
@@ -752,7 +702,6 @@ fn wider_integer(dtype: DType) -> Option<DType> {
     })
 }
 
-// py: typing/doris.py::annotate_integer_arithmetic
 pub(super) fn doris_annotate_integer_arithmetic(a: A, e: NodeId) -> Res<()> {
     a.annotate_binary(e)?;
     let (left, right) = (a.this(e)?, a.arg(e, "expression")?);
@@ -766,7 +715,6 @@ pub(super) fn doris_annotate_integer_arithmetic(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: dialects/starrocks.py::_annotate_neg
 pub(super) fn starrocks_annotate_neg(a: A, e: NodeId) -> Res<()> {
     let mut operand = a.ast.unnest(a.this(e)?);
     while a.ast.is(operand, Kind::Neg) {
@@ -782,7 +730,6 @@ pub(super) fn starrocks_annotate_neg(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: dialects/starrocks.py::_annotate_date_add
 pub(super) fn starrocks_annotate_date_add(a: A, e: NodeId) -> Res<()> {
     match this_is(a, e, &[DType::DATE])? {
         true => a.set_type(e, DType::DATETIME),
@@ -790,7 +737,6 @@ pub(super) fn starrocks_annotate_date_add(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/dremio.py::_annotate_mod
 pub(super) fn dremio_annotate_mod(a: A, e: NodeId) -> Res<()> {
     a.annotate_binary(e)?;
     let integers = [DType::INT, DType::BIGINT];
@@ -804,7 +750,6 @@ pub(super) fn dremio_annotate_mod(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/clickhouse.py::_annotate_numeric_literal
 pub(super) fn clickhouse_annotate_numeric_literal(a: A, e: NodeId) -> Res<()> {
     signed_integer_literal(a, e, None)?;
     if a.ast.is_number(e)
@@ -815,7 +760,6 @@ pub(super) fn clickhouse_annotate_numeric_literal(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/clickhouse.py::_annotate_neg
 pub(super) fn clickhouse_annotate_neg(a: A, e: NodeId) -> Res<()> {
     let operand = a.this(e)?;
     let in_pos = a.ast[e].parent.is_some_and(|p| a.ast.is(p, Kind::Pos));
@@ -843,7 +787,6 @@ pub(super) fn clickhouse_annotate_neg(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, Ty::N(negated))
 }
 
-// py: typing/clickhouse.py::_annotate_subquery
 pub(super) fn clickhouse_annotate_subquery(a: A, e: NodeId) -> Res<()> {
     a.annotate_subquery(e)?;
     let Some(dtype) = a.ty(e) else {
@@ -867,7 +810,6 @@ pub(super) fn clickhouse_annotate_subquery(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/clickhouse.py::_annotate_quantile
 pub(super) fn clickhouse_annotate_quantile(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     let mut dtype = a.ty(this);
@@ -888,8 +830,6 @@ pub(super) fn clickhouse_annotate_quantile(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, Ty::from(dtype))
 }
 
-// ---- typing/bigquery.py ----
-
 pub(super) fn bigquery_date_func(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     if is_literal(a, this) && a.ast.is_string(this) {
@@ -903,7 +843,6 @@ pub(super) fn bigquery_date_func(a: A, e: NodeId) -> Res<()> {
     by_this(a, e)
 }
 
-// py: typing/bigquery.py::_annotate_datetime_or_timestamp_add
 pub(super) fn bigquery_annotate_datetime_or_timestamp_add(a: A, e: NodeId) -> Res<()> {
     let naive = [DType::DATE, DType::DATETIME, DType::TIMESTAMP];
     let dtype = if this_is(a, e, &[DType::TIMESTAMPTZ])? {
@@ -918,7 +857,6 @@ pub(super) fn bigquery_annotate_datetime_or_timestamp_add(a: A, e: NodeId) -> Re
     a.set_type(e, dtype)
 }
 
-// py: typing/bigquery.py::_annotate_by_args_with_coerce
 pub(super) fn bigquery_by_args_with_coerce(a: A, e: NodeId) -> Res<()> {
     let ty = match a.ast.child(e, "expression") {
         Some(other) => {
@@ -931,7 +869,6 @@ pub(super) fn bigquery_by_args_with_coerce(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, ty)
 }
 
-// py: typing/bigquery.py::_annotate_int_pair_as_double
 pub(super) fn bigquery_int_pair_as_double(a: A, e: NodeId) -> Res<()> {
     bigquery_by_args_with_coerce(a, e)?;
     if a.is_type(e, &union(&integer_types(), &[DType::NULL])) {
@@ -940,7 +877,6 @@ pub(super) fn bigquery_int_pair_as_double(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/bigquery.py::_annotate_by_args_approx_top
 pub(super) fn bigquery_approx_top(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     let Some(dtype) = a.ty(this).filter(|_| !a.is_type(this, &[DType::UNKNOWN])) else {
@@ -952,7 +888,6 @@ pub(super) fn bigquery_approx_top(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, Ty::N(array))
 }
 
-// py: typing/bigquery.py::_annotate_concat
 pub(super) fn bigquery_annotate_concat(a: A, e: NodeId) -> Res<()> {
     a.annotate_by_args(e, &["expressions"], false, false)?;
     if !a.is_type(e, &[DType::BINARY, DType::UNKNOWN]) {
@@ -961,7 +896,6 @@ pub(super) fn bigquery_annotate_concat(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/bigquery.py::_all_struct_kind
 fn all_struct_kind(a: &TypeAnnotator<'_>, node: NodeId) -> bool {
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
@@ -1032,7 +966,6 @@ fn subquery_element(a: A, query: NodeId) -> Res<Option<Ty>> {
     })
 }
 
-// py: typing/bigquery.py::_annotate_array
 pub(super) fn bigquery_annotate_array(a: A, e: NodeId) -> Res<()> {
     let args = a.expressions(e);
     if let [only] = args[..] {
@@ -1076,8 +1009,6 @@ pub(super) fn bigquery_dot(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// ---- typing/duckdb.py ----
-
 const NAIVE_DATETIMES: [DType; 6] = [
     DType::DATE,
     DType::TIMESTAMP,
@@ -1087,12 +1018,10 @@ const NAIVE_DATETIMES: [DType; 6] = [
     DType::TIMESTAMPNS,
 ];
 
-// py: typing/duckdb.py::_annotate_at_time_zone
 pub(super) fn duckdb_annotate_at_time_zone(a: A, e: NodeId) -> Res<()> {
     at_time_zone(a, e, &NAIVE_DATETIMES)
 }
 
-// py: typing/duckdb.py::_annotate_date_trunc
 pub(super) fn duckdb_annotate_date_trunc(a: A, e: NodeId) -> Res<()> {
     let widened = [
         DType::DATE,
@@ -1106,7 +1035,6 @@ pub(super) fn duckdb_annotate_date_trunc(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/duckdb.py::_annotate_floor_ceil
 pub(super) fn duckdb_annotate_floor_ceil(a: A, e: NodeId) -> Res<()> {
     match this_is(a, e, &[DType::DECIMAL])? {
         true => a.set_type(e, DType::UNKNOWN),
@@ -1129,7 +1057,6 @@ fn quantile_coercion(dtype: DType) -> Option<(DType, DType)> {
     })
 }
 
-// py: typing/duckdb.py::_annotate_approx_quantile
 pub(super) fn duckdb_annotate_approx_quantile(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     let quantile = a.arg(e, "quantile")?;
@@ -1149,7 +1076,6 @@ pub(super) fn duckdb_annotate_approx_quantile(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/duckdb.py::_annotate_add_sub
 pub(super) fn duckdb_annotate_add_sub(a: A, e: NodeId) -> Res<()> {
     let (left, right) = date_arithmetic_operands(a, e)?;
     if a.is_type(right, &[DType::INTERVAL]) {
@@ -1163,7 +1089,6 @@ pub(super) fn duckdb_annotate_add_sub(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/duckdb.py::_annotate_dot
 pub(super) fn duckdb_annotate_dot(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     if a.ast.is(a.arg(e, "expression")?, Kind::Identifier) {
@@ -1178,7 +1103,6 @@ pub(super) fn duckdb_annotate_dot(a: A, e: NodeId) -> Res<()> {
     a.annotate_dot(e)
 }
 
-// py: typing/duckdb.py::_annotate_bracket
 pub(super) fn duckdb_annotate_bracket(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     let index = a.expressions(e).first().copied();
@@ -1203,12 +1127,9 @@ pub(super) fn duckdb_annotate_bracket(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// ---- typing/snowflake.py ----
-
 const MAX_PRECISION: i128 = 38;
 const MAX_SCALE: i128 = 37;
 
-// py: typing/snowflake.py::_annotate_array
 pub(super) fn snowflake_annotate_array(a: A, e: NodeId) -> Res<()> {
     let mut types: Vec<NodeId> = Vec::new();
     for value in a.expressions(e) {
@@ -1234,7 +1155,6 @@ pub(super) fn snowflake_annotate_array(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, DType::ARRAY)
 }
 
-// py: typing/snowflake.py::_annotate_reverse
 pub(super) fn snowflake_annotate_reverse(a: A, e: NodeId) -> Res<()> {
     by_this(a, e)?;
     if a.is_type(e, &[DType::NULL]) {
@@ -1243,7 +1163,6 @@ pub(super) fn snowflake_annotate_reverse(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/snowflake.py::_annotate_concat_ws
 pub(super) fn snowflake_annotate_concat_ws(a: A, e: NodeId) -> Res<()> {
     let args = a.expressions(e);
     match args[..] {
@@ -1256,7 +1175,6 @@ pub(super) fn snowflake_annotate_concat_ws(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/snowflake.py::_annotate_left_right_substring_pad
 pub(super) fn snowflake_annotate_left_right_substring_pad(a: A, e: NodeId) -> Res<()> {
     by_this(a, e)?;
     if a.ast.is(e, Kind::Pad) && a.is_type(e, &[DType::NULL]) {
@@ -1275,7 +1193,6 @@ pub(super) fn snowflake_annotate_left_right_substring_pad(a: A, e: NodeId) -> Re
     Ok(())
 }
 
-// py: typing/snowflake.py::_annotate_timestamp_from_parts
 pub(super) fn snowflake_annotate_timestamp_from_parts(a: A, e: NodeId) -> Res<()> {
     let dtype = match a.ast.get(e, "zone").truthy() {
         true => DType::TIMESTAMPTZ,
@@ -1284,7 +1201,6 @@ pub(super) fn snowflake_annotate_timestamp_from_parts(a: A, e: NodeId) -> Res<()
     a.set_type(e, dtype)
 }
 
-// py: typing/snowflake.py::_annotate_date_or_time_add
 pub(super) fn snowflake_annotate_date_or_time_add(a: A, e: NodeId) -> Res<()> {
     let unit = a.ast.text(e, "unit").to_uppercase();
     if this_is(a, e, TEXT_TYPES)?
@@ -1296,7 +1212,6 @@ pub(super) fn snowflake_annotate_date_or_time_add(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/snowflake.py::_annotate_sub
 pub(super) fn snowflake_annotate_sub(a: A, e: NodeId) -> Res<()> {
     a.annotate_binary(e)?;
     let (left, right) = (a.this(e)?, a.arg(e, "expression")?);
@@ -1306,7 +1221,6 @@ pub(super) fn snowflake_annotate_sub(a: A, e: NodeId) -> Res<()> {
     Ok(())
 }
 
-// py: typing/snowflake.py::_annotate_nvl2
 pub(super) fn snowflake_annotate_nvl2(a: A, e: NodeId) -> Res<()> {
     let first = a.ty(a.arg(e, "true")?);
     let second = a.ast.child(e, "false").and_then(|f| a.ty(f));
@@ -1318,7 +1232,6 @@ pub(super) fn snowflake_annotate_nvl2(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, ty)
 }
 
-// py: typing/snowflake.py::_annotate_decode_case
 pub(super) fn snowflake_annotate_decode_case(a: A, e: NodeId) -> Res<()> {
     let expressions = a.expressions(e);
     let mut results: Vec<NodeId> = expressions.iter().skip(2).step_by(2).copied().collect();
@@ -1333,7 +1246,6 @@ pub(super) fn snowflake_annotate_decode_case(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, last.unwrap_or(Ty::D(DType::UNKNOWN)))
 }
 
-// py: typing/snowflake.py::_annotate_arg_max_min
 pub(super) fn snowflake_annotate_arg_max_min(a: A, e: NodeId) -> Res<()> {
     match a.ast.get(e, "count").truthy() {
         true => a.set_type(e, DType::ARRAY),
@@ -1341,7 +1253,6 @@ pub(super) fn snowflake_annotate_arg_max_min(a: A, e: NodeId) -> Res<()> {
     }
 }
 
-// py: typing/snowflake.py::_annotate_within_group
 pub(super) fn snowflake_annotate_within_group(a: A, e: NodeId) -> Res<()> {
     let this = a.this(e)?;
     if a.ast
@@ -1370,7 +1281,6 @@ fn input_type(a: A, e: NodeId) -> Res<NodeId> {
     Ok(a.data_type(ty))
 }
 
-// py: typing/snowflake.py::_annotate_median
 pub(super) fn snowflake_annotate_median(a: A, e: NodeId) -> Res<()> {
     let input = input_type(a, e)?;
     if a.is_type(input, &[DType::DOUBLE]) {
@@ -1383,7 +1293,6 @@ pub(super) fn snowflake_annotate_median(a: A, e: NodeId) -> Res<()> {
     from_str_type(a, e, &format!("NUMBER({precision}, {scale})"))
 }
 
-// py: typing/snowflake.py::_annotate_variance
 pub(super) fn snowflake_annotate_variance(a: A, e: NodeId) -> Res<()> {
     let input = input_type(a, e)?;
     if a.is_type(input, &[DType::DECFLOAT]) {
@@ -1399,7 +1308,6 @@ pub(super) fn snowflake_annotate_variance(a: A, e: NodeId) -> Res<()> {
     from_str_type(a, e, &format!("NUMBER({MAX_PRECISION}, {scale})"))
 }
 
-// py: typing/snowflake.py::_annotate_kurtosis
 pub(super) fn snowflake_annotate_kurtosis(a: A, e: NodeId) -> Res<()> {
     let input = input_type(a, e)?;
     if a.is_type(input, &[DType::DECFLOAT]) {
@@ -1411,7 +1319,6 @@ pub(super) fn snowflake_annotate_kurtosis(a: A, e: NodeId) -> Res<()> {
     from_str_type(a, e, &format!("NUMBER({MAX_PRECISION}, 12)"))
 }
 
-// py: typing/snowflake.py::_annotate_math_with_float_decfloat
 pub(super) fn snowflake_annotate_math_with_float_decfloat(a: A, e: NodeId) -> Res<()> {
     by_this(a, e)?;
     match this_is(a, e, &[DType::DECFLOAT])? {
@@ -1420,7 +1327,6 @@ pub(super) fn snowflake_annotate_math_with_float_decfloat(a: A, e: NodeId) -> Re
     }
 }
 
-// py: typing/snowflake.py::_annotate_str_to_time
 pub(super) fn snowflake_annotate_str_to_time(a: A, e: NodeId) -> Res<()> {
     let target = a.ast.child(e, "target_type");
     let dtype = match target.filter(|&t| a.ast.is(t, Kind::DataType)) {
@@ -1430,7 +1336,6 @@ pub(super) fn snowflake_annotate_str_to_time(a: A, e: NodeId) -> Res<()> {
     a.set_type(e, dtype)
 }
 
-// py: typing/snowflake.py::_annotate_floor_ceil
 pub(super) fn snowflake_annotate_floor_ceil(a: A, e: NodeId) -> Res<()> {
     if this_is(a, e, TEXT_TYPES)? {
         let dtype = match *a.ast.get(e, "decimals") {

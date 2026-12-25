@@ -1,6 +1,5 @@
 //! Tree, dialects, parser and generator, with the parts of the optimizer they call. One crate
 //! because they call each other, and builders are methods of [`ast::Ast`].
-//!
 //! Internal: depend on `ferrosql`, which exports the public part. Anything here may change in any
 //! release.
 
@@ -22,7 +21,6 @@ pub mod parsers;
 pub mod transforms;
 mod unported;
 
-/// The Python code at `place` has no port yet.
 #[doc(hidden)]
 pub fn not_ported(place: &str) -> errors::SqlglotError {
     errors::SqlglotError::NotPorted(place.to_owned())

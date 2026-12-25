@@ -1,10 +1,7 @@
-//! The parts of `sqlglot/expressions/*.py` beyond the tree itself: per-class properties and the
-//! builders, as methods of [`Ast`](crate::ast::Ast), one file per Python file.
-//!
-//! Where Python takes `str | Expr`, these take nodes: parse strings first (`Dialect::parse_one`).
-//! Strings that Python does not parse (identifiers, variables, data) are still accepted.
-//! Properties that already live in [`crate::ast`] (`name`, `output_name`, `alias_or_name`,
-//! `is_star`, ...) are not repeated here.
+//! Builders and per-class properties, as methods of [`Ast`](crate::ast::Ast).
+//! These take nodes where the API takes `str | Expr`: parse strings first with `Dialect::parse_one`.
+//! Identifiers, variables and data strings are still accepted as text.
+//! Properties that already live in [`crate::ast`] are not repeated here.
 
 mod array;
 mod builders;
@@ -24,15 +21,15 @@ pub use builders::{TypeMapping, find_tables};
 pub use core::{Convert, Name, PyScalar};
 pub use query::JoinOptions;
 
-/// Where Python raises.
+/// Errors from the builders.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ExprError {
-    /// `AttributeError`: the node's class has no such member.
+    /// The node's class has no such member.
     NoAttribute(&'static str),
-    /// `ValueError` or `AssertionError`, with sqlglot's message where it has one.
+    /// Invalid input.
     Invalid(String),
-    /// Python would call the SQL parser, which these builders do not.
+    /// Needs the SQL parser, which these builders do not call.
     NeedsParser,
 }
 
@@ -48,7 +45,7 @@ impl fmt::Display for ExprError {
 
 impl std::error::Error for ExprError {}
 
-/// The parser and generator raise what a builder raises.
+/// Lets the parser and generator propagate builder errors.
 impl From<ExprError> for crate::errors::SqlglotError {
     fn from(error: ExprError) -> Self {
         match error {

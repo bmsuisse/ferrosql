@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/isolate_table_selects.py`.
 
 use super::qualify_columns::is_table_pseudocolumn;
 use super::schema::MappingSchema;
@@ -25,7 +24,6 @@ use crate::expressions::Name;
 /// assert_eq!(sql, "SELECT * FROM (SELECT * FROM x AS x) AS x, (SELECT * FROM y AS y) AS y");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/isolate_table_selects.py::isolate_table_selects
 pub fn isolate_table_selects(
     ast: &mut Ast,
     expression: NodeId,

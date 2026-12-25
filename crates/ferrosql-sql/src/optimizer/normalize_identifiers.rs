@@ -1,4 +1,4 @@
-//! Port of `sqlglot/optimizer/normalize_identifiers.py`, with `Dialect.normalize_identifier`.
+//! Folds identifier case, per dialect.
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, NormalizationStrategy};
@@ -8,7 +8,6 @@ fn is_case_sensitive(ast: &Ast, id: NodeId) -> bool {
 }
 
 /// Folds the case of an identifier as `dialect` resolves it.
-// py: dialects/dialect.py::Dialect.normalize_identifier
 pub fn normalize_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect) -> NodeId {
     use NormalizationStrategy as Strategy;
     if !ast.is(id, Kind::Identifier) {
@@ -70,7 +69,6 @@ pub fn normalize_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect) -> Nod
 /// assert_eq!(sql, "SELECT A FROM \"b\"");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/normalize_identifiers.py::normalize_identifiers
 pub fn normalize_identifiers(
     ast: &mut Ast,
     expression: NodeId,

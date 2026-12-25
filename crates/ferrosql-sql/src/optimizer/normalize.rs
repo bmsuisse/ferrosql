@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/normalize.py`.
 
 use super::simplify::{Simplifier, flatten};
 use crate::ast::{Ast, Kind, NodeId, Value};
@@ -6,11 +5,9 @@ use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::transforms::find_all_in_scope;
 
-/// The `max_distance` default of `normalize`.
 pub const MAX_DISTANCE: u64 = 128;
 
 /// Rewrites the tree into conjunctive normal form, or disjunctive normal form with `dnf`.
-// py: optimizer/normalize.py::normalize
 pub fn normalize(
     ast: &mut Ast,
     mut expression: NodeId,
@@ -58,7 +55,6 @@ pub fn normalize(
     Ok(expression)
 }
 
-/// `node.transform(simplifier.rewrite_between, copy=False)`.
 fn rewrite_between(
     ast: &mut Ast,
     node: NodeId,
@@ -78,7 +74,6 @@ fn rewrite_between(
 }
 
 /// Whether the expression is in the normal form of interest.
-// py: optimizer/normalize.py::normalized
 pub fn normalized(ast: &Ast, expression: NodeId, dnf: bool) -> bool {
     let (ancestor, root) = match dnf {
         true => (Kind::And, Kind::Or),
@@ -89,9 +84,7 @@ pub fn normalized(ast: &Ast, expression: NodeId, dnf: bool) -> bool {
         .any(|connector| ast.find_ancestor(connector, &[ancestor]).is_some())
 }
 
-/// The difference in the number of predicates between the expression and its normal form,
-/// counted no further than past `max`.
-// py: optimizer/normalize.py::normalization_distance
+/// The difference in predicate count from the normal form, counted no further than `max`.
 pub fn normalization_distance(ast: &Ast, expression: NodeId, dnf: bool, max: u64) -> i128 {
     let connectors = ast.find_all(expression, &[Kind::Connector], true).count();
     let mut total = -(connectors as i128 + 1);
@@ -104,7 +97,6 @@ pub fn normalization_distance(ast: &Ast, expression: NodeId, dnf: bool, max: u64
 
 /// Yields the predicate lengths when expanded to normal form; `yield_` returns whether the
 /// caller wants more.
-// py: optimizer/normalize.py::_predicate_lengths
 #[recursive::recursive]
 fn predicate_lengths(
     ast: &Ast,
@@ -139,7 +131,6 @@ fn predicate_lengths(
 }
 
 /// x OR (y AND z) -> (x OR y) AND (x OR z)
-// py: optimizer/normalize.py::distributive_law
 #[recursive::recursive]
 fn distributive_law(
     ast: &mut Ast,
@@ -195,7 +186,6 @@ fn distributive_law(
     Ok(expression)
 }
 
-// py: optimizer/normalize.py::_distribute
 fn distribute(
     ast: &mut Ast,
     a: NodeId,
@@ -207,7 +197,6 @@ fn distribute(
     let (Some(left), Some(right)) = (ast.child(b, "this"), ast.child(b, "expression")) else {
         return Ok(a);
     };
-    // `to_func(uniq_sort(flatten(from_func(c, b.left))), ..., copy=False)`
     let cross = |ast: &mut Ast, c: NodeId| -> Result<NodeId, SqlglotError> {
         let mut terms = Vec::new();
         for other in [left, right] {

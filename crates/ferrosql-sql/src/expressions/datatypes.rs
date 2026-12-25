@@ -1,10 +1,10 @@
-//! Port of `sqlglot/expressions/datatypes.py`.
+//! Data type builders and comparisons.
 
 use super::{ExprError, invalid};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 
 impl Ast {
-    /// `DataType.build` for a `DType`, a node, or the one string that needs no parser.
+    /// Builds a data type from a `DType`, a node, or a string that needs no parser.
     ///
     /// ```
     /// use ferrosql_core::ast::{Ast, DType};
@@ -14,13 +14,6 @@ impl Ast {
     /// assert_eq!(ast.repr(int), "DataType(this=DType.INT)");
     /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// When `dtype` names no data type, or is SQL.
-    // py: expressions/datatypes.py::DataType.build
-    // py: expressions/datatypes.py::DataType.from_str
-    // py: expressions/datatypes.py::DType.into_expr
     pub fn build_data_type(
         &mut self,
         dtype: &Value,
@@ -42,8 +35,7 @@ impl Ast {
         }
     }
 
-    /// `self.is_type(*dtypes)` of any expression: a data type compares itself, a cast its target
-    /// and anything else its annotated `_type`. [`Ast::is_type`] covers plain `DType` members.
+    /// Whether the expression has one of the data types: a cast compares its target, anything else its annotated type.
     ///
     /// ```
     /// use ferrosql_core::ast::{Ast, DType, Kind};
@@ -54,11 +46,6 @@ impl Ast {
     /// assert!(ast.expr_is_type(cast, &[DType::TEXT.into(), DType::INT.into()], false)?);
     /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// For a cast without a target, and as [`Ast::data_type_is_type`].
-    // py: expressions/core.py::Expression.is_type
     #[recursive::recursive]
     pub fn expr_is_type(
         &mut self,
@@ -80,8 +67,7 @@ impl Ast {
         }
     }
 
-    /// `DataType.is_type`. Types with parameters, user defined ones and, with `check_nullable`,
-    /// nullable ones are compared structurally.
+    /// Compares data types structurally when they have parameters, are user defined, or are nullable with `check_nullable`.
     ///
     /// ```
     /// use ferrosql_core::ast::{Ast, DType};
@@ -93,11 +79,6 @@ impl Ast {
     /// assert!(!ast.data_type_is_type(int, &[DType::INT.into()], true)?);
     /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// When a member of `dtypes` reached before a match names no data type.
-    // py: expressions/datatypes.py::DataType.is_type
     pub fn data_type_is_type(
         &mut self,
         id: NodeId,

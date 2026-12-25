@@ -1,15 +1,14 @@
-//! `repr(expression)`, from `sqlglot/expressions/core.py`.
+//! Debug-style rendering of expression trees.
 
 use super::kinds::NON_PRINTABLE;
 use super::{Ast, Kind, NodeId, Value};
 
 impl Ast {
-    // py: expressions/core.py::Expression.__repr__
     pub fn repr(&self, id: NodeId) -> String {
         self.to_s(&Value::Node(id), 0, false, false)
     }
 
-    /// `expression.to_s()`: [`Ast::repr`] with missing and empty args and the node ids.
+    /// Like [`Ast::repr`], also showing missing args and node ids.
     ///
     /// ```
     /// # use ferrosql_core::ast::{Ast, Kind};
@@ -17,12 +16,10 @@ impl Ast {
     /// let null = ast.create(Kind::Null, []);
     /// assert!(ast.repr_verbose(null).starts_with("Null(_type=None, _comments="));
     /// ```
-    // py: expressions/core.py::Expression.to_s
     pub fn repr_verbose(&self, id: NodeId) -> String {
         self.to_s(&Value::Node(id), 0, false, true)
     }
 
-    // py: expressions/core.py::_to_s
     #[recursive::recursive]
     fn to_s(&self, value: &Value, level: usize, repr_str: bool, verbose: bool) -> String {
         let mut indent = format!("\n{}", "  ".repeat(level + 1));
@@ -74,7 +71,7 @@ impl Ast {
             .collect();
         let info = node.kind.info();
         if !info.is_data_type {
-            // `self.type`: a cast without `_type` shows its target, whatever that is
+            // A cast without a type shows its target.
             let to = || match info.is_cast {
                 true => self.get(id, "to").clone(),
                 false => Value::None,
@@ -85,7 +82,6 @@ impl Ast {
             }
         }
         if verbose || !node.comments.is_empty() {
-            // Python holds `None` until a comment is added
             let comments = match node.comments.is_empty() {
                 true => Value::None,
                 false => node.comments.clone().into(),
@@ -102,7 +98,6 @@ impl Ast {
     }
 }
 
-/// `repr(str)`.
 pub(crate) fn str_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
@@ -130,16 +125,15 @@ pub(crate) fn str_repr(text: &str) -> String {
     out
 }
 
-/// `str.isprintable` for one character.
 fn is_printable(c: char) -> bool {
     let code = c as u32;
     let next = NON_PRINTABLE.partition_point(|(start, _)| *start <= code);
     next == 0 || NON_PRINTABLE[next - 1].1 < code
 }
 
-/// `textwrap.dedent`.
+/// Removes the common leading indentation of the lines.
 fn dedent(text: &str) -> String {
-    // The cases are recorded with Python 3.13, which blanks only lines of spaces and tabs
+    // Blank lines count as blank only when they hold spaces and tabs
     let is_blank = |line: &&str| line.chars().all(|c| matches!(c, ' ' | '\t'));
     let lines = || text.split('\n');
     let first = lines().filter(|line| !is_blank(line)).min().unwrap_or("");
@@ -155,7 +149,6 @@ fn dedent(text: &str) -> String {
     dedented.join("\n")
 }
 
-/// `str.splitlines`.
 fn splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut rest = text;

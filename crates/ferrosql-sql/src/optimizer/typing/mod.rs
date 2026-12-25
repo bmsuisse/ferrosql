@@ -1,5 +1,4 @@
-//! Port of `sqlglot/typing/`: what each dialect's `EXPRESSION_METADATA` says about a node.
-//!
+//! What each dialect's expression metadata says about a node.
 //! `data.rs` is generated; `rules.rs` holds the functions it names.
 
 mod data;
@@ -10,13 +9,12 @@ pub use data::{COERCES_TO, Typing, typing};
 use super::annotate_types::Annotate;
 use crate::ast::DType;
 
-/// One `EXPRESSION_METADATA` entry.
 #[derive(Debug, Clone, Copy)]
 pub enum Rule {
     /// The node passes through unannotated.
     Keep,
     Returns(DType),
-    /// `_annotate_by_args(e, *args, promote=..., array=...)`.
+    /// Annotates by the types of the args; the `promote` and `array` flags change the result.
     ByArgs(&'static [&'static str], bool, bool),
     /// A `returns` data type, written in the base dialect.
     BaseType(&'static str),

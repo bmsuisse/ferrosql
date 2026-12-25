@@ -1,5 +1,3 @@
-//! Port of `sqlglot/optimizer/scope.py`.
-//!
 //! Scopes live in a [`Scopes`] arena and refer to each other by [`ScopeId`]; the tree is passed to
 //! the methods that read it, so that a caller can rewrite it while it holds scopes.
 
@@ -15,7 +13,7 @@ use crate::log::Source as LogSource;
 
 type Res<T> = Result<T, SqlglotError>;
 
-/// A Python dict with string keys: insertion order is observable.
+/// A string-keyed map whose insertion order is observable.
 #[derive(Debug, Clone)]
 pub struct Dict<V>(pub Vec<(String, V)>);
 
@@ -56,7 +54,7 @@ impl<V: Clone> Dict<V> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScopeId(pub usize);
 
-/// `exp.Table | Scope`.
+/// A table or a scope source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     Table(NodeId),
@@ -76,7 +74,6 @@ pub enum ScopeType {
 /// A set of nodes. SipHash, the default, is wasted on arena indexes.
 pub type NodeSet = HashSet<NodeId, BuildHasherDefault<NodeHasher>>;
 
-/// Multiplicative hashing of a [`NodeId`].
 #[derive(Default)]
 pub struct NodeHasher(u64);
 
@@ -96,7 +93,6 @@ impl Hasher for NodeHasher {
     }
 }
 
-/// What `_collect` finds in one scope.
 #[derive(Debug, Default)]
 pub struct Collected {
     pub raw_columns: Vec<NodeId>,
@@ -116,7 +112,6 @@ pub struct Collected {
     pub scans_all_subscope_columns: bool,
 }
 
-// py: optimizer/scope.py::Scope
 #[derive(Debug)]
 pub struct Scope {
     pub expression: NodeId,
@@ -173,14 +168,12 @@ impl Scope {
         }
     }
 
-    // py: optimizer/scope.py::Scope.clear_column_cache
     pub fn clear_column_cache(&mut self) {
         self.columns = None;
         self.external_columns = None;
         self.local_columns = None;
     }
 
-    // py: optimizer/scope.py::Scope.clear_cache
     pub fn clear_cache(&mut self) {
         self.collected = None;
         self.selected_sources = None;
@@ -190,20 +183,17 @@ impl Scope {
         self.clear_column_cache();
     }
 
-    // py: optimizer/scope.py::Scope.rename_source
     pub fn rename_source(&mut self, old_name: &str, new_name: &str) {
         if let Some(source) = self.sources.remove(old_name) {
             self.sources.set(new_name, source);
         }
     }
 
-    // py: optimizer/scope.py::Scope.add_source
     pub fn add_source(&mut self, name: &str, source: Source) {
         self.sources.set(name, source);
         self.clear_cache();
     }
 
-    // py: optimizer/scope.py::Scope.remove_source
     pub fn remove_source(&mut self, name: &str) {
         self.sources.remove(name);
         self.clear_cache();
@@ -229,7 +219,7 @@ impl std::ops::IndexMut<ScopeId> for Scopes {
     }
 }
 
-/// `isinstance(expression, exp.UNWRAPPED_QUERIES)`.
+/// Whether the node is one of the query kinds that unwrap.
 pub fn is_unwrapped_query(ast: &Ast, id: NodeId) -> bool {
     ast.is_any(id, &[Kind::Select, Kind::SetOperation])
 }
@@ -240,7 +230,6 @@ impl Scopes {
         ScopeId(self.list.len() - 1)
     }
 
-    // py: optimizer/scope.py::Scope.branch
     fn branch(&mut self, ast: &Ast, from: ScopeId, branch: Branch<'_>) -> ScopeId {
         let parent = &self[from];
         let mut cte_sources = parent.cte_sources.clone();
@@ -264,13 +253,11 @@ impl Scopes {
     }
 
     /// Replaces `old` with `new` and drops what was collected from the old tree.
-    // py: optimizer/scope.py::Scope.replace
     pub fn replace(&mut self, ast: &mut Ast, id: ScopeId, old: NodeId, new: NodeId) {
         ast.replace(old, new);
         self[id].clear_cache();
     }
 
-    /// Everything `_collect` finds in the scope.
     pub fn collected(&mut self, ast: &Ast, id: ScopeId) -> &Collected {
         let scope = &mut self.list[id.0];
         let expression = scope.expression;
@@ -279,7 +266,6 @@ impl Scopes {
             .get_or_insert_with(|| collect(ast, expression))
     }
 
-    // py: optimizer/scope.py::Scope.columns
     pub fn columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
         if let Some(columns) = &self[id].columns {
             return Ok(columns.clone());
@@ -311,7 +297,6 @@ impl Scopes {
         Ok(columns)
     }
 
-    // py: optimizer/scope.py::Scope.selected_sources
     pub fn selected_sources(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Dict<(NodeId, Source)>> {
         if let Some(found) = &self[id].selected_sources {
             return Ok(found.clone());
@@ -338,7 +323,6 @@ impl Scopes {
         Ok(result)
     }
 
-    // py: optimizer/scope.py::Scope.table_argument_sources
     pub fn table_argument_sources(&mut self, ast: &Ast, id: ScopeId) -> Vec<(NodeId, Source)> {
         let arguments = self.collected(ast, id).table_arguments.clone();
         let cte_sources = &self[id].cte_sources;
@@ -351,7 +335,6 @@ impl Scopes {
             .collect()
     }
 
-    // py: optimizer/scope.py::Scope.is_null_extended
     pub fn is_null_extended(&mut self, ast: &Ast, id: ScopeId, source_name: &str) -> bool {
         let mut scope = Some(id);
         while let Some(id) = scope {
@@ -368,7 +351,6 @@ impl Scopes {
         false
     }
 
-    // py: optimizer/scope.py::Scope.references
     pub fn references(&mut self, ast: &Ast, id: ScopeId) -> Vec<(String, NodeId)> {
         if let Some(found) = &self[id].references {
             return found.clone();
@@ -383,7 +365,6 @@ impl Scopes {
         references
     }
 
-    // py: optimizer/scope.py::Scope.external_columns
     #[recursive::recursive]
     pub fn external_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
         if let Some(found) = &self[id].external_columns {
@@ -416,7 +397,6 @@ impl Scopes {
         Ok(external)
     }
 
-    // py: optimizer/scope.py::Scope.local_columns
     pub fn local_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
         if let Some(found) = &self[id].local_columns {
             return Ok(found.clone());
@@ -428,14 +408,12 @@ impl Scopes {
         Ok(columns)
     }
 
-    // py: optimizer/scope.py::Scope.unqualified_columns
     pub fn unqualified_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
         let mut columns = self.columns(ast, id)?;
         columns.retain(|&column| ast.text(column, "table").is_empty());
         Ok(columns)
     }
 
-    // py: optimizer/scope.py::Scope.source_columns
     pub fn source_columns(
         &mut self,
         ast: &mut Ast,
@@ -447,7 +425,6 @@ impl Scopes {
         Ok(columns)
     }
 
-    // py: optimizer/scope.py::Scope.pivots
     pub fn pivots(&mut self, ast: &Ast, id: ScopeId) -> Vec<NodeId> {
         if let Some(found) = &self[id].pivots {
             return found.clone();
@@ -461,13 +438,11 @@ impl Scopes {
         pivots
     }
 
-    // py: optimizer/scope.py::Scope.is_correlated_subquery
     pub fn is_correlated_subquery(&mut self, ast: &mut Ast, id: ScopeId) -> Res<bool> {
         Ok(self[id].can_be_correlated && !self.external_columns(ast, id)?.is_empty())
     }
 
     /// The scopes below `id` and `id` itself, children first.
-    // py: optimizer/scope.py::Scope.traverse
     pub fn traverse(&self, id: ScopeId) -> Vec<ScopeId> {
         let mut stack = vec![id];
         let mut result = Vec::new();
@@ -483,7 +458,6 @@ impl Scopes {
         result
     }
 
-    // py: optimizer/scope.py::Scope.ref_count
     pub fn ref_count(&mut self, ast: &mut Ast, id: ScopeId) -> Res<HashMap<Source, usize>> {
         let mut counts = HashMap::new();
         for scope in self.traverse(id) {
@@ -508,7 +482,6 @@ impl Scopes {
         Ok(counts)
     }
 
-    // py: optimizer/scope.py::_traverse_scope
     #[recursive::recursive]
     fn traverse_from(&mut self, ast: &mut Ast, id: ScopeId, out: &mut Vec<ScopeId>) -> Res<()> {
         let expression = self[id].expression;
@@ -593,14 +566,13 @@ impl Scopes {
         Ok(())
     }
 
-    // py: optimizer/scope.py::_traverse_select
     fn traverse_select(&mut self, ast: &mut Ast, id: ScopeId, out: &mut Vec<ScopeId>) -> Res<()> {
         self.traverse_ctes(ast, id, out)?;
         self.traverse_tables(ast, id, out)?;
         self.traverse_subqueries(ast, id, out)
     }
 
-    /// Traverses a child and returns the scope Python's loop variable ends up with.
+    /// Traverses a child and returns the last scope it visited.
     #[recursive::recursive]
     fn traverse_child(
         &mut self,
@@ -613,7 +585,6 @@ impl Scopes {
         Ok(out[before..].last().copied())
     }
 
-    // py: optimizer/scope.py::_traverse_set_operation
     fn traverse_set_operation(
         &mut self,
         ast: &mut Ast,
@@ -693,7 +664,6 @@ impl Scopes {
         Ok(())
     }
 
-    // py: optimizer/scope.py::_traverse_ctes
     fn traverse_ctes(&mut self, ast: &mut Ast, id: ScopeId, out: &mut Vec<ScopeId>) -> Res<()> {
         let mut sources = Dict::default();
         for cte in self.collected(ast, id).ctes.clone() {
@@ -726,7 +696,6 @@ impl Scopes {
         Ok(())
     }
 
-    // py: optimizer/scope.py::_traverse_tables
     fn traverse_tables(&mut self, ast: &mut Ast, id: ScopeId, out: &mut Vec<ScopeId>) -> Res<()> {
         let mut sources: Dict<Source> = Dict::default();
         let root = self[id].expression;
@@ -823,7 +792,6 @@ impl Scopes {
         Ok(())
     }
 
-    // py: optimizer/scope.py::_traverse_subqueries
     fn traverse_subqueries(
         &mut self,
         ast: &mut Ast,
@@ -839,7 +807,6 @@ impl Scopes {
         Ok(())
     }
 
-    // py: optimizer/scope.py::_traverse_udtfs
     fn traverse_udtfs(&mut self, ast: &mut Ast, id: ScopeId, out: &mut Vec<ScopeId>) -> Res<()> {
         let root = self[id].expression;
         let udtf_expressions = if ast.is(root, Kind::Unnest) {
@@ -873,7 +840,6 @@ impl Scopes {
     }
 }
 
-/// The arguments of `Scope.branch`.
 struct Branch<'a> {
     expression: NodeId,
     scope_type: ScopeType,
@@ -904,7 +870,6 @@ pub fn expr_error(error: ExprError) -> SqlglotError {
     SqlglotError::Value(error.to_string())
 }
 
-// py: helper.py::find_new_name
 pub fn find_new_name<V: Clone>(taken: &Dict<V>, base: &str) -> String {
     if !taken.contains(base) {
         return base.to_owned();
@@ -919,7 +884,6 @@ pub fn find_new_name<V: Clone>(taken: &Dict<V>, base: &str) -> String {
     }
 }
 
-// py: optimizer/scope.py::Scope._collect
 fn collect(ast: &Ast, root: NodeId) -> Collected {
     let mut found = Collected::default();
     let inner_query = ast.is(root, Kind::Subquery).then(|| ast.unnest(root));
@@ -1006,7 +970,6 @@ fn collect(ast: &Ast, root: NodeId) -> Collected {
     found
 }
 
-/// The filter of `Scope.columns`.
 fn is_scope_column(ast: &Ast, column: NodeId, named_selects: &HashSet<String>) -> bool {
     let arg_key = ast[column].arg_key.as_deref();
     // Star RENAME sources are column labels, not references
@@ -1048,7 +1011,6 @@ fn is_scope_column(ast: &Ast, column: NodeId, named_selects: &HashSet<String>) -
         || (ast.is(ancestor, Kind::Star) && arg_key != Some("except_"))
 }
 
-/// One entry of `Scope.references`.
 fn reference(ast: &Ast, expression: NodeId) -> (String, NodeId) {
     if ast.is(expression, Kind::Table) {
         return (ast.alias_or_name(expression).to_owned(), expression);
@@ -1060,8 +1022,6 @@ fn reference(ast: &Ast, expression: NodeId) -> (String, NodeId) {
     (get_source_alias(ast, expression).to_owned(), node)
 }
 
-/// The names of `Scope(expression).references`.
-// py: optimizer/scope.py::Scope.references
 pub fn source_names(ast: &Ast, expression: NodeId) -> Vec<String> {
     collect(ast, expression)
         .ordered_sources
@@ -1070,7 +1030,6 @@ pub fn source_names(ast: &Ast, expression: NodeId) -> Vec<String> {
         .collect()
 }
 
-// py: optimizer/scope.py::_is_derived_table
 pub fn is_derived_table(ast: &Ast, id: NodeId) -> bool {
     ast.is(id, Kind::Subquery)
         && (!ast.alias(id).is_empty()
@@ -1080,7 +1039,6 @@ pub fn is_derived_table(ast: &Ast, id: NodeId) -> bool {
                 .is_some_and(|this| is_unwrapped_query(ast, this)))
 }
 
-// py: optimizer/scope.py::_get_join_nullability
 fn get_join_nullability(ast: &Ast, expression: NodeId) -> HashMap<String, bool> {
     let mut sources = HashMap::new();
     let mut stack = vec![(expression, false)];
@@ -1130,7 +1088,6 @@ fn get_join_nullability(ast: &Ast, expression: NodeId) -> HashMap<String, bool> 
     sources
 }
 
-// py: optimizer/scope.py::_is_from_or_join
 pub fn is_from_or_join(ast: &Ast, id: NodeId) -> bool {
     let mut parent = ast[id].parent;
     while let Some(node) = parent.filter(|node| ast[*node].kind == Kind::Subquery) {
@@ -1139,14 +1096,12 @@ pub fn is_from_or_join(ast: &Ast, id: NodeId) -> bool {
     parent.is_some_and(|node| matches!(ast[node].kind, Kind::From | Kind::Join))
 }
 
-// py: optimizer/scope.py::_is_semi_or_anti_join_rhs
 fn is_semi_or_anti_join_rhs(ast: &Ast, node: NodeId) -> bool {
     ast[node]
         .parent
         .is_some_and(|parent| ast.is(parent, Kind::Join) && ast.is_semi_or_anti_join(parent))
 }
 
-// py: optimizer/scope.py::_get_source_alias
 pub fn get_source_alias(ast: &Ast, expression: NodeId) -> &str {
     let name = ast.alias(expression);
     if name.is_empty()
@@ -1161,7 +1116,6 @@ pub fn get_source_alias(ast: &Ast, expression: NodeId) -> &str {
 }
 
 /// The nodes of the scope rooted at `expression`, without those of child scopes.
-// py: optimizer/scope.py::walk_in_scope
 pub fn walk_in_scope(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
     walk_in_scope_pruned(ast, expression, &|_| false)
 }
@@ -1175,8 +1129,6 @@ pub fn walk_in_scope_pruned(
     walk_scope(ast, expression, false, prune)
 }
 
-/// `walk_in_scope(expression, prune, include_udtfs)`.
-// py: optimizer/scope.py::walk_in_scope
 #[recursive::recursive]
 pub(crate) fn walk_scope(
     ast: &Ast,
@@ -1235,14 +1187,12 @@ pub(crate) fn walk_scope(
     found
 }
 
-// py: optimizer/scope.py::find_all_in_scope
 pub fn find_all_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Vec<NodeId> {
     let mut found = walk_in_scope(ast, expression);
     found.retain(|node| ast.is(*node, kind));
     found
 }
 
-// py: optimizer/scope.py::find_in_scope
 pub fn find_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Option<NodeId> {
     find_all_in_scope(ast, expression, kind).first().copied()
 }
@@ -1263,7 +1213,6 @@ pub fn find_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Option<NodeId
 /// assert_eq!(scopes.columns(&mut ast, top)?.len(), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/scope.py::traverse_scope
 pub fn traverse_scope(ast: &mut Ast, expression: NodeId) -> Res<(Scopes, Vec<ScopeId>)> {
     let mut scopes = Scopes::default();
     let mut order = Vec::new();
@@ -1274,7 +1223,6 @@ pub fn traverse_scope(ast: &mut Ast, expression: NodeId) -> Res<(Scopes, Vec<Sco
     Ok((scopes, order))
 }
 
-// py: optimizer/scope.py::build_scope
 pub fn build_scope(ast: &mut Ast, expression: NodeId) -> Res<Option<(Scopes, ScopeId)>> {
     let (scopes, order) = traverse_scope(ast, expression)?;
     Ok(order.last().map(|&root| (scopes, root)))

@@ -1,4 +1,4 @@
-//! JSON path strings to `exp.JSONPath` trees, port of `sqlglot/jsonpath.py`.
+//! Parses JSON path strings into `JSONPath` trees.
 
 use std::error::Error;
 use std::fmt;
@@ -18,7 +18,7 @@ pub enum JsonPathError {
     Parse(ParseError),
     Token(TokenError),
     UnknownDialect(String),
-    /// The path ends in `?` or `(`, where Python raises a bare `IndexError`.
+    /// Raised when the path ends in `?` or `(`.
     Index,
 }
 
@@ -35,7 +35,6 @@ impl fmt::Display for JsonPathError {
 
 impl Error for JsonPathError {}
 
-/// The closure state of `parse`.
 struct Parser<'a> {
     ast: Ast,
     path: &'a str,
@@ -74,7 +73,6 @@ impl Parser<'_> {
         Value::Node(self.ast.create(kind, args))
     }
 
-    // py: jsonpath.py::parse._parse_literal
     fn literal(&mut self) -> Result<Value, JsonPathError> {
         if self.matches(TokenType::STRING) || self.matches(TokenType::IDENTIFIER) {
             return Ok(self.prev().text.as_str().into());
@@ -121,7 +119,6 @@ impl Parser<'_> {
         py_int(&number).ok_or_else(|| self.error(&format!("Invalid integer index: {number}")))
     }
 
-    // py: jsonpath.py::parse._parse_slice
     #[recursive::recursive]
     fn slice_(&mut self) -> Result<Value, JsonPathError> {
         let start = self.literal()?;
@@ -139,7 +136,6 @@ impl Parser<'_> {
         Ok(self.node(Kind::JSONPathSlice, args))
     }
 
-    // py: jsonpath.py::parse._parse_bracket
     #[recursive::recursive]
     fn bracket(&mut self) -> Result<NodeId, JsonPathError> {
         let literal = self.slice_()?;
@@ -178,7 +174,6 @@ impl Parser<'_> {
     }
 
     /// Consumes a run of var tokens and returns its source text, spaces included.
-    // py: jsonpath.py::parse._parse_var_text
     fn var_text(&mut self) -> String {
         let prev_index = self.i.checked_sub(2);
         while self.match_var() {}
@@ -191,7 +186,7 @@ impl Parser<'_> {
     }
 }
 
-/// `int(text)` for an optional `-` and a number token; `None` where Python raises.
+/// Parses an optional `-` and digits; `None` when they do not parse.
 fn py_int(text: &str) -> Option<Value> {
     if let Ok(value) = text.parse() {
         return Some(Value::Int(value));
@@ -205,13 +200,11 @@ fn py_int(text: &str) -> Option<Value> {
     Some(Value::BigInt(format!("{sign}{digits}")))
 }
 
-/// `text[start:end]` in characters.
 fn slice(text: &str, start: usize, end: usize) -> String {
     text.chars().take(end).skip(start).collect()
 }
 
-/// Takes in a JSON path string and parses it into a `JSONPath` expression.
-// py: jsonpath.py::parse
+/// Parses a JSON path string into a `JSONPath` tree.
 pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> {
     // Building the settings costs far more than tokenizing a path, so only the cache does it
     if !DIALECTS.iter().any(|data| data.name == dialect) {

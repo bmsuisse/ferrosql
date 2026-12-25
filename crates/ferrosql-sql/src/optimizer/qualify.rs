@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/qualify.py`.
 
 use super::isolate_table_selects::isolate_table_selects;
 use super::normalize_identifiers::normalize_identifiers;
@@ -9,7 +8,7 @@ use crate::ast::{Ast, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 
-/// The arguments of `qualify`, with sqlglot's defaults.
+/// The arguments of [`qualify`].
 pub struct Options<'a> {
     pub tables: qualify_tables::Options<'a>,
     pub columns: qualify_columns::Options<'a>,
@@ -38,8 +37,7 @@ impl Default for Options<'_> {
     }
 }
 
-/// Rewrites `expression` to have normalized and qualified tables and columns, which the other
-/// optimizer rules need.
+/// Rewrites `expression` to have normalized and qualified tables and columns.
 ///
 /// ```
 /// use ferrosql_core::dialects::Dialect;
@@ -55,7 +53,6 @@ impl Default for Options<'_> {
 /// assert_eq!(sql, r#"SELECT "tbl"."col" AS "col" FROM "tbl" AS "tbl""#);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-// py: optimizer/qualify.py::qualify
 pub fn qualify(
     ast: &mut Ast,
     expression: NodeId,
@@ -69,7 +66,6 @@ pub fn qualify(
 }
 
 /// The steps of [`qualify`] up to the point where every table has been passed to `on_qualify`.
-// py: optimizer/qualify.py::qualify
 pub fn qualify_names(
     ast: &mut Ast,
     expression: NodeId,
@@ -81,7 +77,6 @@ pub fn qualify_names(
 }
 
 /// The steps of [`qualify`] after [`qualify_names`]; `options.tables` is not read.
-// py: optimizer/qualify.py::qualify
 pub fn qualify_rest(
     ast: &mut Ast,
     mut expression: NodeId,

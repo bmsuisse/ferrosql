@@ -1,4 +1,3 @@
-//! Port of `sqlglot/optimizer/resolver.py`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,7 +10,6 @@ use crate::expressions::Name;
 
 type Res<T> = Result<T, SqlglotError>;
 
-/// The column names of sources, in the order of the sources.
 pub type SourceColumns = Dict<Vec<String>>;
 
 /// What the resolvers of one tree share.
@@ -23,7 +21,6 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// The nodes of a list arg.
     pub(crate) fn nodes(&self, id: NodeId, key: &str) -> Vec<NodeId> {
         let items = self.ast.get(id, key).items();
         items.iter().filter_map(Value::as_node).collect()
@@ -58,7 +55,6 @@ impl Context<'_> {
 }
 
 /// Resolves the columns of one scope, loading what it needs once.
-// py: optimizer/resolver.py::Resolver
 ///
 /// ```
 /// use ferrosql_core::dialects::Dialect;
@@ -89,7 +85,6 @@ pub struct Resolver {
 }
 
 impl Resolver {
-    // py: optimizer/resolver.py::Resolver.__init__
     pub fn new(scope: ScopeId) -> Self {
         Self {
             scope,
@@ -105,7 +100,6 @@ impl Resolver {
     }
 
     /// The table of a column or struct root, as an identifier that is not yet in the tree.
-    // py: optimizer/resolver.py::Resolver.get_table
     #[recursive::recursive]
     pub fn get_table(
         &mut self,
@@ -185,7 +179,6 @@ impl Resolver {
     }
 
     /// The resolvers of the outer scopes a correlated subquery can reference, innermost first.
-    // py: optimizer/resolver.py::Resolver.outer_resolvers
     pub fn outer_resolvers(&mut self, c: &Context<'_>) -> &mut Vec<Resolver> {
         let start = self.scope;
         self.outer_resolvers.get_or_insert_with(|| {
@@ -201,7 +194,6 @@ impl Resolver {
         })
     }
 
-    // py: optimizer/resolver.py::Resolver._get_unknown_tvf_table
     fn unknown_tvf_table(
         &mut self,
         c: &mut Context<'_>,
@@ -233,7 +225,6 @@ impl Resolver {
     }
 
     /// Whether some source's columns cannot be determined.
-    // py: optimizer/resolver.py::Resolver.has_unknown_sources
     pub fn has_unknown_sources(&mut self, c: &mut Context<'_>) -> Res<bool> {
         let sources = self.all_source_columns(c)?;
         Ok(sources
@@ -242,7 +233,6 @@ impl Resolver {
             .any(|(_, columns)| columns.is_empty() || columns.iter().any(|column| column == "*")))
     }
 
-    // py: optimizer/resolver.py::Resolver.all_columns
     pub fn all_columns(&mut self, c: &mut Context<'_>) -> Res<&HashSet<String>> {
         let all = match self.all_columns.take() {
             Some(all) => all,
@@ -255,7 +245,6 @@ impl Resolver {
         Ok(self.all_columns.insert(all))
     }
 
-    // py: optimizer/resolver.py::Resolver.select_aliases
     pub fn select_aliases(&mut self, c: &mut Context<'_>) -> Res<&HashSet<String>> {
         let aliases = match self.select_aliases.take() {
             Some(aliases) => aliases,
@@ -275,7 +264,6 @@ impl Resolver {
         Ok(self.select_aliases.insert(aliases))
     }
 
-    // py: optimizer/resolver.py::Resolver.get_source_columns_from_set_op
     #[recursive::recursive]
     fn source_columns_from_set_op(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<String>> {
         if c.ast.is(expression, Kind::Select) {
@@ -330,8 +318,6 @@ impl Resolver {
         Ok(columns)
     }
 
-    /// The columns of the source `name`.
-    // py: optimizer/resolver.py::Resolver.get_source_columns
     pub fn get_source_columns(
         &mut self,
         c: &mut Context<'_>,
@@ -397,7 +383,6 @@ impl Resolver {
         Ok(columns)
     }
 
-    /// `get_source_columns` of a source that is a scope.
     fn scope_columns(&mut self, c: &mut Context<'_>, source: ScopeId) -> Res<Vec<String>> {
         let expression = c.scopes[source].expression;
         if c.ast
@@ -481,7 +466,6 @@ impl Resolver {
         }
     }
 
-    // py: optimizer/resolver.py::Resolver._get_all_source_columns
     pub fn all_source_columns(&mut self, c: &mut Context<'_>) -> Res<&SourceColumns> {
         let all = match self.source_columns.take() {
             Some(all) => all,
@@ -501,7 +485,6 @@ impl Resolver {
         Ok(self.source_columns.insert(all))
     }
 
-    // py: optimizer/resolver.py::Resolver._get_table_name_from_sources
     fn table_name_from_sources(
         &mut self,
         c: &mut Context<'_>,
@@ -522,7 +505,6 @@ impl Resolver {
         Ok(self.unambiguous(c, source_columns).remove(column_name))
     }
 
-    // py: optimizer/resolver.py::Resolver._get_column_join_context
     fn column_join_context(&mut self, c: &mut Context<'_>, column: NodeId) -> Option<NodeId> {
         let expression = c.scopes[self.scope].expression;
         let truthy = |key| c.ast.get(expression, key).truthy();
@@ -544,9 +526,7 @@ impl Resolver {
         (selected || semi.contains(&name)).then_some(join)
     }
 
-    /// The columns of the sources visible where `join` is. With `join_group`, those of the
-    /// enclosing join group, where comma joins are boundaries.
-    // py: optimizer/resolver.py::Resolver._get_available_source_columns
+    /// The columns of the sources visible where `join` is.
     pub fn available_source_columns(
         &mut self,
         c: &mut Context<'_>,
@@ -594,7 +574,6 @@ impl Resolver {
     }
 
     /// Column name to source name, for the columns only one source has.
-    // py: optimizer/resolver.py::Resolver._get_unambiguous_columns
     fn unambiguous(
         &mut self,
         c: &mut Context<'_>,
@@ -641,7 +620,6 @@ impl Resolver {
     }
 
     /// The type of the column being unnested, from its source scope or table.
-    // py: optimizer/resolver.py::Resolver._get_unnest_column_type
     fn unnest_column_type(
         &mut self,
         c: &mut Context<'_>,
@@ -661,7 +639,6 @@ impl Resolver {
         }
     }
 
-    // py: optimizer/resolver.py::Resolver._get_column_type_from_scope
     #[recursive::recursive]
     fn column_type_from_scope(
         &mut self,
@@ -710,7 +687,6 @@ impl Resolver {
     }
 }
 
-// py: optimizer/resolver.py::Resolver._struct_field_names
 fn struct_field_names(c: &Context<'_>, column_type: Option<NodeId>) -> Vec<String> {
     let mut column_type = column_type;
     if let Some(array) = column_type.filter(|t| c.ast.is_type(*t, &[DType::ARRAY])) {
@@ -725,7 +701,7 @@ fn struct_field_names(c: &Context<'_>, column_type: Option<NodeId>) -> Vec<Strin
     }
 }
 
-/// `node.sql()` in the base dialect.
+/// SQL text of a node, in the base dialect.
 pub(crate) fn node_sql(c: &mut Context<'_>, node: NodeId) -> Res<String> {
     let dialect = Dialect::get_or_raise("")?;
     dialect.generate(c.ast, node, Default::default())

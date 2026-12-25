@@ -1,21 +1,21 @@
-//! What sqlglot writes to its `logger`: kept per thread until the caller takes it.
+//! Log records the tree code writes, kept per thread until taken.
 
 use std::cell::RefCell;
 
 use crate::ast::Kind;
 
-/// The module whose `logger` sqlglot calls, and how.
+/// The module that logs a record, and how.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Source {
-    /// `parser.logger.warning`
+    /// A parser warning.
     ParserWarning,
-    /// `parser.logger.error`
+    /// A parser error.
     ParserError,
-    /// `generator.logger.warning`
+    /// A generator warning.
     GeneratorWarning,
-    /// `logger.warning` of `optimizer/scope.py`; the message is the SQL of a node of this kind
+    /// A scope warning, whose message is the SQL of a node of this kind.
     ScopeWarning(Kind),
-    /// `logger.info` of `expressions/builders.py`
+    /// A builder info record.
     BuilderInfo,
 }
 

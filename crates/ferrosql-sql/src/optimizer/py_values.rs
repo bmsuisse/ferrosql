@@ -1,5 +1,4 @@
-//! The `int`, `Decimal`, `date`, `datetime` and `relativedelta` behaviour that `simplify.py`
-//! takes from Python and dateutil.
+//! The `int`, `Decimal`, `date`, `datetime` and `relativedelta` values the simplifier needs.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -7,11 +6,10 @@ use std::fmt;
 use crate::helper::{days_from_civil, is_leap, iso_datetime, weekday};
 
 const DAY: i128 = 86_400_000_000;
-/// The precision of Python's default decimal context.
+/// The precision of the default decimal context.
 const PRECISION: u32 = 28;
 
-/// An `int`, or a finite `Decimal` as `coefficient * 10 ^ exponent`; the flag is the sign of a
-/// negative zero.
+/// An `int`, or a finite `Decimal` as `coefficient * 10 ^ exponent`.
 #[derive(Debug, Clone)]
 pub(crate) enum Number {
     Int(i128),
@@ -21,7 +19,6 @@ pub(crate) enum Number {
 }
 
 impl Number {
-    /// From `str(int)`.
     pub fn int(text: &str) -> Option<Number> {
         match text.parse() {
             Ok(value) => Some(Number::Int(value)),
@@ -159,7 +156,7 @@ impl Number {
     }
 }
 
-/// The little Python `int` needs beyond 128 bits: `+`, `-`, `*`, `str`.
+/// The integer beyond 128 bits: `+`, `-`, `*` and `str`.
 #[derive(Debug, Clone)]
 pub(crate) struct BigInt {
     negative: bool,
@@ -310,7 +307,6 @@ impl Ord for Number {
     }
 }
 
-/// `str(value)`.
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (coefficient, exponent) = match self {
@@ -355,7 +351,6 @@ pub struct Temporal {
 }
 
 impl Temporal {
-    /// `datetime.fromisoformat(text)`.
     pub fn parse(text: &str) -> Option<Temporal> {
         let (days, time) = iso_datetime(text)?;
         let clock = time.map_or(
@@ -403,7 +398,6 @@ impl Temporal {
         self.clock.is_some_and(|clock| clock.offset.is_some())
     }
 
-    /// `(year, month, day)`.
     pub fn civil(self) -> (i64, i64, i64) {
         let z = self.days + 719_468;
         let era = z.div_euclid(146_097);
@@ -428,7 +422,7 @@ impl Temporal {
         weekday(self.days)
     }
 
-    /// `d + delta`; the error is the message of Python's `ValueError` or `OverflowError`.
+    /// `d + delta`; the error is the message for an invalid date or an overflow.
     pub(crate) fn add(self, delta: Delta) -> Result<Temporal, &'static str> {
         const OUT_OF_RANGE: &str = "date value out of range";
         // A delta with a time of day turns a date into a datetime
@@ -497,7 +491,6 @@ impl Ord for Temporal {
     }
 }
 
-/// `str(value)`.
 impl fmt::Display for Temporal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (year, month, day) = self.civil();
@@ -535,8 +528,7 @@ pub(crate) struct Delta {
 }
 
 impl Delta {
-    /// `relativedelta(months=..., days=..., microseconds=...)`, with whole days carried out of
-    /// the microseconds.
+    /// `relativedelta(months=..., days=..., microseconds=...)`, carrying whole days out of the microseconds.
     pub fn new(months: i128, days: i128, micros: i128) -> Delta {
         Delta {
             months,
