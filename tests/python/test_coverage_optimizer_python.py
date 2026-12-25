@@ -23,7 +23,7 @@ QUERIES = [
 
 FLAGS = ("is_subquery", "is_derived_table", "is_set_operation", "is_cte", "is_root", "is_udtf",
          "is_correlated_subquery")
-LISTS = ("columns", "external_columns", "local_columns", "unqualified_columns", "pivots", "stars", "derived_tables",
+LISTS = ("table_columns", "comprehensions", "scans_all_subscope_columns", "columns", "external_columns", "local_columns", "unqualified_columns", "pivots", "stars", "derived_tables",
          "udtfs", "subqueries", "tables", "join_hints", "selected_table_arguments")
 SCOPES = ("cte_scopes", "derived_table_scopes", "subquery_scopes", "table_scopes", "set_operation_scopes",
           "udtf_scopes")
@@ -61,15 +61,13 @@ def describe(package, sql):
         found = []
         for s in scope.traverse_scope(tree):
             info = [s.expression.sql(), repr(s), s.scope_type.name, show(s.outer_columns),
-                    # known difference: a DML scope is not listed, so ferrosql's queries under it have no parent
-                    show(s.parent) if s.parent and not sql.startswith(("DELETE", "UPDATE", "MERGE")) else None]
+                    show(s.parent) if s.parent else None, s.can_be_correlated]
             for key in (*FLAGS, *LISTS, *SCOPES, "sources", "lateral_sources", "cte_sources", "references",
                         "selected_sources", "semi_or_anti_join_tables"):
                 info.append((key, call(lambda: show(getattr(s, key)))))
-            # None and False at the root
-            info.append(bool(s.can_be_correlated))
-            # known difference: ferrosql counts no references of tables
             info.append(call(lambda: [s.ref_count()[id(other)] for other in s.traverse()]))
+            info.append(call(lambda: [s.ref_count()[id(x)] for o in s.traverse() for x in o.sources.values()]))
+            info.append(show(s.parent.sources) if s.parent else None)
             info.append([show(x) for x in s.traverse()])
             info.append([node.sql() for node in s.walk()])
             info.append(show(s.find(exp.Column)))
