@@ -23,7 +23,7 @@ use crate::parser::ParserOptions;
 /// The longest SQL text, the deepest and the largest tree which are analyzed.
 pub(crate) const MAX_BYTES: usize = 1 << 20;
 const MAX_DEPTH: usize = 3_000;
-const MAX_NODES: usize = 200_000;
+pub(crate) const MAX_NODES: usize = 200_000;
 /// CTEs, joins and lateral views: building the scopes is cubic in a chain of them.
 const MAX_RELATIONS: usize = 1_000;
 /// Outputs and graph nodes made and visited: a `*` over self joins of CTEs doubles at each level.
@@ -342,12 +342,12 @@ pub(crate) fn inner_query(
 /// An output of a query.
 #[derive(Clone)]
 pub(crate) struct Output {
-    name: String,
-    origin: Origin,
+    pub(crate) name: String,
+    pub(crate) origin: Origin,
 }
 
 #[derive(Clone)]
-enum Origin {
+pub(crate) enum Origin {
     /// A projection of a select.
     Projection(NodeId),
     /// What a `*` takes from a source: a column, or all of them when they are not known.
@@ -367,7 +367,7 @@ enum Origin {
 
 impl Output {
     /// A `*` which stands for an unknown number of columns.
-    fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         matches!(
             self.origin,
             Origin::Star { column: None, .. }
@@ -1105,8 +1105,8 @@ struct Wanted<'a> {
 }
 
 /// Builds the nodes of the graph. A node is a source, a gap, or what its downstream is.
-struct Graph<'a, 'l> {
-    analysis: Analysis<'a, 'l>,
+pub(crate) struct Graph<'a, 'l> {
+    pub(crate) analysis: Analysis<'a, 'l>,
     nodes: Vec<Node>,
     finished: Vec<usize>,
     sources: HashMap<usize, SourceColumn>,
@@ -1117,7 +1117,7 @@ struct Graph<'a, 'l> {
 }
 
 impl<'a, 'l> Graph<'a, 'l> {
-    fn new(analysis: Analysis<'a, 'l>) -> Self {
+    pub(crate) fn new(analysis: Analysis<'a, 'l>) -> Self {
         Self {
             analysis,
             nodes: Vec::new(),
@@ -1145,6 +1145,51 @@ impl<'a, 'l> Graph<'a, 'l> {
                 }
             })
             .collect()
+    }
+
+    /// What a column standing in `scope`, outside the select list, comes from. Such a clause may
+    /// name a projection.
+    pub(crate) fn column_sources(
+        &mut self,
+        scope: ScopeId,
+        column: NodeId,
+    ) -> (Vec<SourceColumn>, Vec<Unresolved>) {
+        let query = self.analysis.scopes[scope].expression;
+        let node = self.push(String::new(), query, query);
+        self.reference(node, scope, None, &[], column, &[]);
+        let (sources, unresolved) = self.reachable(node);
+        let unknown = |gap: &Unresolved| matches!(gap, Unresolved::UnknownColumn { .. });
+        if !sources.is_empty()
+            || !unresolved.iter().all(unknown)
+            || !self.analysis.ast.text(column, "table").is_empty()
+        {
+            return (sources, unresolved);
+        }
+        let name = self.analysis.ast.name(column).to_owned();
+        let outputs = self.analysis.outputs(scope);
+        let aliased = outputs.iter().position(|output| {
+            matches!(output.origin, Origin::Projection(p) if self.analysis.ast.is(p, Kind::Alias))
+                && output.name == name
+        });
+        match aliased {
+            Some(index) => {
+                let found = self.output(scope, index, &[]);
+                self.reachable(found)
+            }
+            None => (sources, unresolved),
+        }
+    }
+
+    /// What the name `column` means in `scope`, as a key of `USING` does.
+    pub(crate) fn named_sources(
+        &mut self,
+        scope: ScopeId,
+        column: &str,
+    ) -> (Vec<SourceColumn>, Vec<Unresolved>) {
+        let query = self.analysis.scopes[scope].expression;
+        let node = self.push(String::new(), query, query);
+        self.named_parts(node, scope, None, &[], &[column.to_owned()]);
+        self.reachable(node)
     }
 
     /// The sources and gaps at and below `node`.

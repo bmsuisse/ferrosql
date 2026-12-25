@@ -1,0 +1,1265 @@
+//! What each statement of a script reads and writes, for access checks and logs. Not part of
+//! sqlglot.
+//!
+//! The table lists come from a walk over every `Table` node of the parsed tree, not from the
+//! scopes, so a table cannot be lost to a construct the scopes do not follow. Whatever could hide
+//! a table is listed in [`StatementFacts::incomplete`]: see [`Incomplete`]. Columns are resolved by
+//! the pass of [`crate::partial_lineage`].
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::rc::Rc;
+
+use ferrosql_sql::ast::nodes;
+
+use crate::ast::{Ast, Kind, NodeId};
+use crate::dialects::Dialect;
+use crate::errors::SqlglotError;
+use crate::optimizer::normalize_identifiers::normalize_identifiers;
+use crate::optimizer::qualify_tables::{self, qualify_tables};
+use crate::optimizer::scope::{ScopeId, Source, build_scope, find_all_in_scope};
+use crate::parser::ParserOptions;
+use crate::partial_lineage::{
+    Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_WORK, Origin, Relation, Resolution,
+    SourceColumn, TableSchema, Unresolved, check_size, inner_query,
+};
+use crate::redact::quietly;
+
+/// Names compared while resolving columns, as in `check`.
+const MAX_RESOLVE_WORK: usize = 20_000_000;
+
+/// Words which, unquoted and read as a table name, mean the parser misread the syntax: it takes
+/// `(TABLE t)` as a table `TABLE` aliased `t`.
+const MISREAD: &[&str] = &[
+    "from",
+    "identifier",
+    "lateral",
+    "only",
+    "select",
+    "stream",
+    "table",
+    "unnest",
+    "values",
+    "with",
+];
+
+/// Where `UPDATE a ... FROM t AS a` writes `t`. DuckDB, for one, writes the table `a`.
+const ALIAS_TARGETS: &[&str] = &[
+    "doris",
+    "fabric",
+    "mysql",
+    "singlestore",
+    "starrocks",
+    "teradata",
+    "tsql",
+];
+
+/// A table as the statement names it, normalized by the dialect.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TableRef {
+    pub catalog: Option<String>,
+    pub db: Option<String>,
+    pub name: String,
+}
+
+impl fmt::Display for TableRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for part in [&self.catalog, &self.db].into_iter().flatten() {
+            write!(f, "{part}.")?;
+        }
+        f.write_str(&self.name)
+    }
+}
+
+/// Why the tables of a statement may not be all it touches.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Incomplete {
+    /// A part the parser only keeps as raw text.
+    Command,
+    /// A statement whose effects are not followed, by its node kind.
+    Statement(String),
+    /// A function sqlglot does not know, which may be a user's that reads tables.
+    Function(String),
+    /// A table function, or another source which is not a table.
+    TableFunction(String),
+    /// A table named by a variable, a placeholder or syntax which is not understood.
+    DynamicTable,
+    /// `x IN name`, where `name` may be a table.
+    InName,
+    /// A write through a name which is also a CTE's: what is written is not known.
+    CteTarget(String),
+    /// A comment which the engine runs, such as `/*! ... */` of MySQL.
+    ExecutableComment,
+    /// Files, or a write to something which is not a table.
+    Files,
+}
+
+impl fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Command => f.write_str("syntax kept as a raw command"),
+            Self::Statement(kind) => write!(f, "statement not supported: {kind}"),
+            Self::Function(name) => write!(f, "unknown function: {name}"),
+            Self::TableFunction(name) => write!(f, "table function: {name}"),
+            Self::DynamicTable => f.write_str("a table name which is not known"),
+            Self::InName => f.write_str("`IN` with a name which may be a table"),
+            Self::CteTarget(name) => write!(f, "write to '{name}', which is also a CTE"),
+            Self::ExecutableComment => f.write_str("a comment which the engine may run"),
+            Self::Files => f.write_str("files, or a target which is not a table"),
+        }
+    }
+}
+
+/// What a statement does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StatementKind {
+    Query,
+    Insert,
+    Update,
+    Delete,
+    Merge,
+    Create,
+    Drop,
+    Alter,
+    Truncate,
+    Other,
+}
+
+impl StatementKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Insert => "insert",
+            Self::Update => "update",
+            Self::Delete => "delete",
+            Self::Merge => "merge",
+            Self::Create => "create",
+            Self::Drop => "drop",
+            Self::Alter => "alter",
+            Self::Truncate => "truncate",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// An output column of a query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnFacts {
+    pub name: String,
+    /// Every table its expression reads, sorted. A column of a CTE or derived table reads all that
+    /// its body reads. What only filters or joins the outer query is not listed here.
+    pub reads: Vec<TableRef>,
+    /// `false` if `reads` may lack a table, also when the statement is incomplete.
+    pub complete: bool,
+}
+
+/// Where a [`Predicate`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Clause {
+    Where,
+    Having,
+    Qualify,
+    On,
+    /// The node is the join itself.
+    Using,
+    MergeOn,
+    /// The condition of a `WHEN` of a `MERGE`.
+    When,
+}
+
+impl Clause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Where => "where",
+            Self::Having => "having",
+            Self::Qualify => "qualify",
+            Self::On => "on",
+            Self::Using => "using",
+            Self::MergeOn => "merge_on",
+            Self::When => "when",
+        }
+    }
+}
+
+/// A column a predicate names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PredicateColumn {
+    /// As written, normalized: `t.a`.
+    pub name: String,
+    /// The table columns it certainly comes from.
+    pub sources: Vec<SourceColumn>,
+    /// Empty when `sources` is complete.
+    pub unresolved: Vec<Unresolved>,
+}
+
+/// A condition which filters or joins rows.
+#[derive(Clone, Debug)]
+pub struct Predicate {
+    pub clause: Clause,
+    /// In [`QueryFacts::ast`]. Render it with [`crate::redact::redact_node`].
+    pub node: NodeId,
+    pub columns: Vec<PredicateColumn>,
+}
+
+/// The facts of one statement.
+#[derive(Clone, Debug)]
+pub struct StatementFacts {
+    pub kind: StatementKind,
+    /// Every table read, sorted: also those only filtered on, joined or in a subquery. Names of
+    /// CTEs are not tables. The target of `UPDATE`, `DELETE` and `MERGE` is read and written.
+    pub reads: Vec<TableRef>,
+    /// Every table written, created, altered or dropped, sorted.
+    pub writes: Vec<TableRef>,
+    /// The output columns of a query, `CREATE ... AS` or `INSERT ... SELECT`.
+    pub columns: Vec<ColumnFacts>,
+    pub predicates: Vec<Predicate>,
+    /// Empty when `reads` and `writes` are all the statement names. What a view, a function
+    /// sqlglot knows or a policy reads is not in them.
+    pub incomplete: Vec<Incomplete>,
+}
+
+impl StatementFacts {
+    pub fn is_complete(&self) -> bool {
+        self.incomplete.is_empty()
+    }
+}
+
+/// The statements of a script and the tree their predicates are in.
+#[derive(Debug)]
+pub struct QueryFacts {
+    pub ast: Ast,
+    pub statements: Vec<StatementFacts>,
+}
+
+/// The facts of every statement of `sql`. Fails if it does not parse or is too large or deep.
+/// `schema` is asked for tables by their normalized names, as by
+/// [`crate::partial_lineage::partial_lineage`]; it only sharpens the resolution of columns, never
+/// the table lists. Each statement is taken on its own: a `USE` or temporary view is not applied.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::facts::query_facts;
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let sql = "DELETE FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k)";
+/// let found = query_facts(sql, &dialect, |_, _, _| None)?;
+/// let reads: Vec<String> = found.statements[0].reads.iter().map(ToString::to_string).collect();
+/// assert_eq!(reads, ["t", "u"]);
+/// assert_eq!(found.statements[0].writes[0].name, "t");
+/// assert!(found.statements[0].is_complete());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn query_facts(
+    sql: &str,
+    dialect: &Dialect,
+    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+) -> Result<QueryFacts, SqlglotError> {
+    if sql.len() > MAX_BYTES {
+        return Err(SqlglotError::Other("the SQL text is too large".to_owned()));
+    }
+    // The parser's warnings quote the SQL
+    quietly(|| {
+        let executable = sql.contains("/*!") || sql.contains("/*M!");
+        let (mut ast, parsed) = dialect.parse(sql, ParserOptions::default())?;
+        let mut statements = Vec::new();
+        for statement in parsed.into_iter().flatten() {
+            if !ast.is(statement, Kind::Semicolon) {
+                check_size(&ast, statement)?;
+                let mut found = facts(&mut ast, statement, dialect, &mut schema);
+                if executable {
+                    found.incomplete.push(Incomplete::ExecutableComment);
+                    found.columns.iter_mut().for_each(|c| c.complete = false);
+                }
+                statements.push(found);
+            }
+        }
+        // Nothing to carry the flag
+        if executable && statements.is_empty() {
+            return Err(SqlglotError::Other(
+                "the SQL is a comment which the engine may run".to_owned(),
+            ));
+        }
+        Ok(QueryFacts { ast, statements })
+    })
+}
+
+/// What a `Table` node stands for.
+enum Named {
+    Table(TableRef),
+    /// A reference to the CTE with this body.
+    Cte(NodeId),
+}
+
+/// The tables of one statement.
+#[derive(Default)]
+struct Tables {
+    by_node: HashMap<NodeId, Named>,
+    reads: BTreeSet<TableRef>,
+    writes: BTreeSet<TableRef>,
+    incomplete: Vec<Incomplete>,
+    flagged: HashSet<Incomplete>,
+}
+
+impl Tables {
+    fn flag(&mut self, why: Incomplete) {
+        if self.flagged.insert(why.clone()) {
+            self.incomplete.push(why);
+        }
+    }
+}
+
+fn facts(
+    ast: &mut Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    schema: &mut Lookup<'_>,
+) -> StatementFacts {
+    // A `/* sqlglot.meta case_sensitive */` in the SQL must not change the names reported
+    let all: Vec<NodeId> = ast.walk(statement, true).collect();
+    for node in all {
+        ast[node].meta.remove("case_sensitive");
+    }
+    let statement = normalize_identifiers(ast, statement, dialect, false);
+    let kind = statement_kind(ast, statement);
+    // Before any rewrite of the tree, so that none can lose a table
+    let aliased = ALIAS_TARGETS
+        .iter()
+        .any(|name| dialect.data.name.eq_ignore_ascii_case(name));
+    let mut tables = tables(ast, statement, aliased);
+    if kind == StatementKind::Other {
+        let name = format!("{:?}", ast[statement].kind);
+        tables.flag(Incomplete::Statement(name));
+    }
+    let (columns, predicates) = columns(ast, statement, kind, dialect, schema, &tables);
+    let complete = tables.incomplete.is_empty();
+    StatementFacts {
+        kind,
+        reads: tables.reads.into_iter().collect(),
+        writes: tables.writes.into_iter().collect(),
+        columns: columns
+            .into_iter()
+            .map(|column| ColumnFacts {
+                complete: column.complete && complete,
+                ..column
+            })
+            .collect(),
+        predicates,
+        incomplete: tables.incomplete,
+    }
+}
+
+fn statement_kind(ast: &Ast, statement: NodeId) -> StatementKind {
+    let object = || matches!(ast.text(statement, "kind"), "TABLE" | "VIEW");
+    match ast[statement].kind {
+        Kind::Select
+        | Kind::Union
+        | Kind::Intersect
+        | Kind::Except
+        | Kind::Subquery
+        | Kind::Values => StatementKind::Query,
+        Kind::Insert | Kind::MultitableInserts => StatementKind::Insert,
+        Kind::Update => StatementKind::Update,
+        Kind::Delete => StatementKind::Delete,
+        Kind::Merge => StatementKind::Merge,
+        Kind::Create if object() => StatementKind::Create,
+        Kind::Drop if object() => StatementKind::Drop,
+        Kind::Alter if object() => StatementKind::Alter,
+        Kind::TruncateTable => StatementKind::Truncate,
+        _ => StatementKind::Other,
+    }
+}
+
+/// The table a `Table` node names, or why it names none. `None` for a generator of rows.
+fn table_ref(ast: &Ast, table: NodeId) -> Result<Option<TableRef>, Incomplete> {
+    let part = |key: &str| match ast.child(table, key) {
+        None => Ok(None),
+        Some(part) if ast.is(part, Kind::Identifier) => Ok(Some(ast.name(part).to_owned())),
+        Some(_) => Err(Incomplete::DynamicTable),
+    };
+    let Some(this) = ast.child(table, "this") else {
+        return Err(Incomplete::DynamicTable);
+    };
+    let name = match ast[this].kind {
+        Kind::Identifier => {
+            let quoted = ast.get(this, "quoted").truthy();
+            let name = ast.name(this);
+            if !quoted && MISREAD.iter().any(|word| name.eq_ignore_ascii_case(word)) {
+                return Err(Incomplete::DynamicTable);
+            }
+            name.to_owned()
+        }
+        // More than three parts
+        Kind::Dot => {
+            let parts: Vec<&str> = ast
+                .walk(this, true)
+                .filter(|&node| ast.is(node, Kind::Identifier))
+                .map(|node| ast.name(node))
+                .collect();
+            parts.join(".")
+        }
+        Kind::GenerateSeries | Kind::Unnest | Kind::Explode | Kind::Posexplode => return Ok(None),
+        _ if ast.is(this, Kind::Func) => {
+            return Err(Incomplete::TableFunction(function_name(ast, this)));
+        }
+        _ => return Err(Incomplete::DynamicTable),
+    };
+    Ok(Some(TableRef {
+        catalog: part("catalog")?,
+        db: part("db")?,
+        name,
+    }))
+}
+
+fn function_name(ast: &Ast, function: NodeId) -> String {
+    match ast[function].kind {
+        Kind::Anonymous | Kind::AnonymousAggFunc => ast.name(function).to_owned(),
+        kind => format!("{kind:?}"),
+    }
+}
+
+/// Whether `node`, which is in `body`, is in a step of a recursion rather than in its anchor.
+fn in_recursive_step(ast: &Ast, node: NodeId, body: NodeId) -> bool {
+    if !ast.is(body, Kind::SetOperation) {
+        return false;
+    }
+    let mut anchor = body;
+    while ast.is(anchor, Kind::SetOperation)
+        && let Some(left) = ast.child(anchor, "this")
+    {
+        anchor = left;
+    }
+    let mut at = Some(node);
+    while let Some(current) = at.filter(|&current| current != body) {
+        if current == anchor {
+            return false;
+        }
+        at = ast[current].parent;
+    }
+    true
+}
+
+/// The body of the CTE which the unqualified `name` at `node` refers to.
+fn cte_of(ast: &Ast, node: NodeId, name: &str) -> Option<NodeId> {
+    let (mut below, mut at) = (node, ast[node].parent);
+    // The CTE which `node` is in
+    let mut inside = None;
+    while let Some(current) = at {
+        if ast.is(current, Kind::CTE) {
+            inside = Some(current);
+            let recursive = ast[current]
+                .parent
+                .is_some_and(|with| ast.get(with, "recursive").truthy());
+            if let Some(body) = ast.child(current, "this")
+                && recursive
+                && ast.alias(current) == name
+                && in_recursive_step(ast, node, body)
+            {
+                return Some(body);
+            }
+        } else {
+            if let Some(with) = ast.child(current, "with_") {
+                let ctes = nodes(ast, with, "expressions");
+                // A CTE sees those before it
+                let end = match ctes.iter().position(|&cte| Some(cte) == inside) {
+                    Some(own) if below == with => own,
+                    _ => ctes.len(),
+                };
+                let found = ctes[..end].iter().rev().find_map(|&cte| {
+                    let body = ast.child(cte, "this")?;
+                    // `(SELECT ...) AS x` of ClickHouse names a value, not a table
+                    let rows = ast.is_any(body, &[Kind::Query, Kind::DML])
+                        && !ast.get(cte, "scalar").truthy();
+                    (rows && ast.alias(cte) == name).then_some(body)
+                });
+                if found.is_some() {
+                    return found;
+                }
+            }
+            if !ast.is(current, Kind::With) {
+                inside = Some(current);
+            }
+        }
+        below = current;
+        at = ast[current].parent;
+    }
+    None
+}
+
+/// What an `UPDATE`, `DELETE` or `MERGE` can call by a name where it names its target: its
+/// tables and derived tables, also those in parentheses, not those inside a query.
+fn dml_sources(ast: &Ast, dml: NodeId) -> Vec<NodeId> {
+    let query = |node| ast.is_any(node, &[Kind::Select, Kind::SetOperation]);
+    let parts = ["this", "from_"]
+        .iter()
+        .filter_map(|key| ast.child(dml, key))
+        .chain(nodes(ast, dml, "using"))
+        .chain(ast.child(dml, "using"))
+        .chain(nodes(ast, dml, "joins"));
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for part in parts {
+        let named = ast
+            .walk_pruned(part, true, query)
+            .filter(|&n| ast.is_any(n, &[Kind::Table, Kind::Subquery]));
+        for node in named {
+            if seen.insert(node) {
+                found.push(node);
+            }
+        }
+    }
+    found
+}
+
+fn tables(ast: &Ast, statement: NodeId, alias_targets: bool) -> Tables {
+    let mut found = Tables::default();
+    let all: Vec<NodeId> = ast.walk(statement, true).collect();
+
+    // Which nodes name what is written, and which only repeat an alias
+    let mut written: HashSet<NodeId> = HashSet::new();
+    let mut only_written: HashSet<NodeId> = HashSet::new();
+    let mut aliases: HashSet<NodeId> = HashSet::new();
+    for &node in &all {
+        let target = |key: &str| {
+            let this = ast.child(node, key)?;
+            match ast.is(this, Kind::Schema) {
+                true => ast.child(this, "this"),
+                false => Some(this),
+            }
+        };
+        match ast[node].kind {
+            // The `INSERT` of a `MERGE` writes the target of the merge
+            Kind::Insert if ast[node].parent.is_some_and(|p| ast.is(p, Kind::When)) => {}
+            Kind::Insert => match target("this").filter(|&t| ast.is(t, Kind::Table)) {
+                Some(table) => {
+                    written.insert(table);
+                    // `ON CONFLICT DO UPDATE` and `RETURNING` read the target
+                    if !ast.get(node, "conflict").truthy() && !ast.get(node, "returning").truthy() {
+                        only_written.insert(table);
+                    }
+                }
+                None => found.flag(Incomplete::Files),
+            },
+            Kind::Create => match target("this").filter(|&t| ast.is(t, Kind::Table)) {
+                Some(table) => {
+                    written.insert(table);
+                    only_written.insert(table);
+                }
+                // An index, a function or the like
+                None => found.flag(Incomplete::Statement("Create".to_owned())),
+            },
+            Kind::Update | Kind::Delete | Kind::Merge => {
+                let sources = dml_sources(ast, node);
+                let mut targets: Vec<NodeId> = nodes(ast, node, "tables");
+                if targets.is_empty() {
+                    targets.extend(target("this"));
+                    // `UPDATE a JOIN b SET ...` may write any of them
+                    if ast.is(node, Kind::Update)
+                        && let Some(this) = ast.child(node, "this")
+                    {
+                        let joins = nodes(ast, this, "joins").into_iter();
+                        let joins = joins.chain(nodes(ast, node, "joins"));
+                        targets.extend(joins.filter_map(|join| ast.child(join, "this")));
+                    }
+                }
+                let mut by_alias: HashMap<&str, Vec<NodeId>> = HashMap::new();
+                for &source in &sources {
+                    by_alias.entry(ast.alias(source)).or_default().push(source);
+                }
+                for table in targets {
+                    if !ast.is(table, Kind::Table) {
+                        found.flag(Incomplete::DynamicTable);
+                        continue;
+                    }
+                    let unqualified = ast.text(table, "db").is_empty();
+                    // An alias of itself says nothing new
+                    let renames = |source: NodeId| {
+                        source != table
+                            && (!ast.is(source, Kind::Table)
+                                || ast.name(source) != ast.name(table)
+                                || !ast.text(source, "db").is_empty())
+                    };
+                    let called: Vec<NodeId> = by_alias
+                        .get(ast.name(table))
+                        .filter(|_| unqualified)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|&source| renames(source))
+                        .collect();
+                    if called.is_empty() {
+                        written.insert(table);
+                        continue;
+                    }
+                    match alias_targets {
+                        true => aliases.insert(table),
+                        false => written.insert(table),
+                    };
+                    for source in called {
+                        match ast.is(source, Kind::Table) {
+                            true => written.insert(source),
+                            false => {
+                                found.flag(Incomplete::DynamicTable);
+                                false
+                            }
+                        };
+                    }
+                }
+            }
+            Kind::Drop | Kind::Alter | Kind::TruncateTable => {
+                let tables = ast
+                    .walk_pruned(node, true, |n| ast.is(n, Kind::Query))
+                    .filter(|&n| ast.is(n, Kind::Table));
+                for table in tables {
+                    written.insert(table);
+                    only_written.insert(table);
+                }
+            }
+            Kind::Select => {
+                if let Some(table) = ast.child(node, "into").and_then(|i| ast.child(i, "this")) {
+                    written.insert(table);
+                    only_written.insert(table);
+                }
+            }
+            Kind::Copy | Kind::LoadData => {
+                found.flag(Incomplete::Files);
+                written.extend(target("this"));
+            }
+            // An external table: whose files these are is not known
+            Kind::LocationProperty => found.flag(Incomplete::Files),
+            Kind::Command => found.flag(Incomplete::Command),
+            Kind::Anonymous | Kind::AnonymousAggFunc => {
+                found.flag(Incomplete::Function(function_name(ast, node)));
+            }
+            // `schema.upper(x)` is a user's function, whatever its name
+            Kind::Dot => {
+                if let Some(function) = ast.child(node, "expression")
+                    && ast.is(function, Kind::Func)
+                {
+                    found.flag(Incomplete::Function(function_name(ast, function)));
+                }
+            }
+            Kind::In if ast.get(node, "field").truthy() => found.flag(Incomplete::InName),
+            Kind::ReadCSV
+            | Kind::ReadParquet
+            | Kind::VectorSearch
+            | Kind::Predict
+            | Kind::MLForecast
+            | Kind::MLTranslate
+            | Kind::FeaturesAtTime
+            | Kind::GapFill
+            | Kind::TableArgument
+            // Hive's `TRANSFORM ... USING` runs a script
+            | Kind::QueryTransform => {
+                found.flag(Incomplete::TableFunction(function_name(ast, node)));
+            }
+            Kind::From | Kind::Join | Kind::Lateral => {
+                let sources = [
+                    Kind::Table,
+                    Kind::Subquery,
+                    Kind::Values,
+                    Kind::Unnest,
+                    Kind::Lateral,
+                    Kind::Explode,
+                    Kind::Posexplode,
+                    Kind::Inline,
+                    Kind::Final,
+                    Kind::Stream,
+                    Kind::Pivot,
+                ];
+                if let Some(source) = ast.child(node, "this")
+                    && !ast.is_any(source, &sources)
+                {
+                    found.flag(Incomplete::TableFunction(function_name(ast, source)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for &node in &all {
+        if !ast.is(node, Kind::Table) || aliases.contains(&node) {
+            continue;
+        }
+        // Hints and `FOR UPDATE OF` name the aliases of tables which are read anyway
+        let mut above = ast[node].parent;
+        while above.is_some_and(|a| !ast.is_any(a, &[Kind::Hint, Kind::Lock])) {
+            above = above.and_then(|a| ast[a].parent);
+        }
+        if above.is_some() {
+            continue;
+        }
+        let table = match table_ref(ast, node) {
+            Ok(Some(table)) => table,
+            Ok(None) => continue,
+            Err(why) => {
+                found.flag(why);
+                continue;
+            }
+        };
+        let cte = match table.db.is_none() {
+            true => cte_of(ast, node, &table.name),
+            false => None,
+        };
+        if written.contains(&node) {
+            if cte.is_some() {
+                found.flag(Incomplete::CteTarget(table.name.clone()));
+            }
+            found.writes.insert(table.clone());
+            if !only_written.contains(&node) {
+                found.reads.insert(table.clone());
+            }
+            found.by_node.insert(node, Named::Table(table));
+        } else if let Some(body) = cte {
+            found.by_node.insert(node, Named::Cte(body));
+        } else {
+            found.reads.insert(table.clone());
+            found.by_node.insert(node, Named::Table(table));
+        }
+    }
+    found
+}
+
+/// The output columns and predicates of a statement.
+fn columns(
+    ast: &mut Ast,
+    statement: NodeId,
+    kind: StatementKind,
+    dialect: &Dialect,
+    schema: &mut Lookup<'_>,
+    tables: &Tables,
+) -> (Vec<ColumnFacts>, Vec<Predicate>) {
+    let is_query = matches!(
+        kind,
+        StatementKind::Query | StatementKind::Insert | StatementKind::Create
+    );
+    let query = is_query.then(|| inner_query(ast, statement).ok()).flatten();
+    // The tree the columns are resolved in, and where its predicates are looked for
+    let (built, top) = match &query {
+        Some((query, _)) => {
+            let query = *query;
+            let whole = query == statement;
+            let qualified = qualify_tables(ast, query, dialect, qualify_tables::Options::default());
+            let top = match (&qualified, whole) {
+                (Ok(qualified), true) => *qualified,
+                _ => statement,
+            };
+            (qualified.and_then(|query| build_scope(ast, query)), top)
+        }
+        None => (build_scope(ast, statement), statement),
+    };
+    let failed = built.is_err();
+    let (scopes, root) = match built {
+        Ok(Some((scopes, root))) => (scopes, Some(root)),
+        _ => (Default::default(), None),
+    };
+    let order = root.map(|root| scopes.traverse(root)).unwrap_or_default();
+    let mut owners = HashMap::new();
+    for &scope in &order {
+        for column in find_all_in_scope(ast, scopes[scope].expression, Kind::Column) {
+            owners.entry(column).or_insert(scope);
+        }
+    }
+    let analysis = Analysis {
+        ast,
+        scopes,
+        lookup: schema,
+        dialect,
+        tables: HashMap::new(),
+        outputs: HashMap::new(),
+        columns: HashMap::new(),
+        unknown: HashSet::new(),
+        opaque: false,
+        work: 0,
+    };
+    let mut reader = Reader {
+        graph: Graph::new(analysis),
+        tables,
+        owners,
+        memo: HashMap::new(),
+        dml: HashMap::new(),
+        costs: HashMap::new(),
+        work: 0,
+        resolved: 0,
+        named: 0,
+    };
+
+    let mut columns = Vec::new();
+    if let Some((query, names)) = query {
+        match root {
+            Some(root) => columns = reader.outputs(root),
+            None => {
+                let mut read = reader.reads(query).as_ref().clone();
+                read.complete &= !failed;
+                columns.push(read.column("*".to_owned()));
+                columns[0].complete = false;
+            }
+        }
+        if names.len() == columns.len() {
+            for (column, name) in columns.iter_mut().zip(names) {
+                column.name = name;
+            }
+        }
+    }
+    let predicates = reader.predicates(top);
+    (columns, predicates)
+}
+
+#[derive(Clone)]
+struct Read {
+    tables: BTreeSet<TableRef>,
+    complete: bool,
+}
+
+impl Default for Read {
+    fn default() -> Self {
+        Self {
+            tables: BTreeSet::new(),
+            complete: true,
+        }
+    }
+}
+
+impl Read {
+    fn add(&mut self, other: &Read) {
+        self.tables.extend(other.tables.iter().cloned());
+        self.complete &= other.complete;
+    }
+
+    fn column(self, name: String) -> ColumnFacts {
+        ColumnFacts {
+            name,
+            reads: self.tables.into_iter().collect(),
+            complete: self.complete,
+        }
+    }
+}
+
+struct Reader<'a, 'l, 't> {
+    graph: Graph<'a, 'l>,
+    tables: &'t Tables,
+    /// The scope each column stands in.
+    owners: HashMap<NodeId, ScopeId>,
+    /// What the subtree of a node reads; `None` while it is being walked.
+    memo: HashMap<NodeId, Option<Rc<Read>>>,
+    /// What each `UPDATE`, `DELETE` or `MERGE` can call by a name, by that name.
+    dml: HashMap<NodeId, Rc<HashMap<String, Vec<NodeId>>>>,
+    /// What resolving one column of a scope costs.
+    costs: HashMap<ScopeId, usize>,
+    work: usize,
+    resolved: usize,
+    /// Columns listed for predicates, which repeat those of the subqueries they hold.
+    named: usize,
+}
+
+impl Reader<'_, '_, '_> {
+    fn exhausted(&self) -> bool {
+        self.work > MAX_WORK
+            || self.resolved > MAX_RESOLVE_WORK
+            || self.graph.analysis.work > MAX_WORK
+    }
+
+    /// Counts what resolving a column of `scope` scans: its relations and select list.
+    fn charge(&mut self, scope: ScopeId) {
+        let cost = match self.costs.get(&scope) {
+            Some(&cost) => cost,
+            None => {
+                let analysis = &mut self.graph.analysis;
+                let query = analysis.scopes[scope].expression;
+                let mut cost = 1;
+                for join in nodes(analysis.ast, query, "joins") {
+                    cost += 1 + nodes(analysis.ast, join, "using").len();
+                }
+                cost += nodes(analysis.ast, query, "expressions").len();
+                for relation in analysis.relations(scope).unwrap_or_default() {
+                    cost += 1 + analysis.columns(&relation).names.len();
+                }
+                self.costs.insert(scope, cost);
+                cost
+            }
+        };
+        self.resolved += cost;
+    }
+
+    /// Every table the subtree of `node` reads, directly, through a CTE or through a column.
+    #[recursive::recursive]
+    fn reads(&mut self, node: NodeId) -> Rc<Read> {
+        match self.memo.get(&node) {
+            Some(Some(found)) => return Rc::clone(found),
+            // A recursive CTE: what it reads is being collected
+            Some(None) => return Rc::default(),
+            None => {}
+        }
+        let mut read = Read::default();
+        if self.exhausted() {
+            read.complete = false;
+            return Rc::new(read);
+        }
+        self.memo.insert(node, None);
+        let below: Vec<NodeId> = self.graph.analysis.ast.walk(node, true).collect();
+        for at in below {
+            self.work += 1 + read.tables.len() / 64;
+            if self.exhausted() {
+                read.complete = false;
+                break;
+            }
+            let tables = self.tables;
+            match tables.by_node.get(&at) {
+                Some(Named::Table(table)) => {
+                    read.tables.insert(table.clone());
+                }
+                Some(Named::Cte(body)) => {
+                    let found = self.reads(*body);
+                    read.add(&found);
+                }
+                None => {}
+            }
+            if self.graph.analysis.ast.is(at, Kind::Column) {
+                self.column(at, &mut read);
+            }
+        }
+        let read = Rc::new(read);
+        self.memo.insert(node, Some(Rc::clone(&read)));
+        read
+    }
+
+    /// Adds what the column reference `column` takes its value from.
+    fn column(&mut self, column: NodeId, read: &mut Read) {
+        let Some(&scope) = self.owners.get(&column) else {
+            read.complete = false;
+            return;
+        };
+        self.charge(scope);
+        let analysis = &mut self.graph.analysis;
+        let ast = &*analysis.ast;
+        let star = ast
+            .child(column, "this")
+            .is_some_and(|this| ast.is(this, Kind::Star));
+        if star {
+            let qualifier = ast.text(column, "table").to_owned();
+            let relations = analysis.relations(scope).unwrap_or_default();
+            match relations.into_iter().find(|r| r.name == qualifier) {
+                Some(relation) => self.relation(&relation, read),
+                None => self.all_relations(scope, read),
+            }
+            return;
+        }
+        let identifiers = analysis.column_parts(column);
+        let parts: Vec<String> = identifiers
+            .into_iter()
+            .map(|part| analysis.ast.name(part).to_owned())
+            .collect();
+        // The projection which holds the column, if one does, may use an earlier alias
+        let query = analysis.scopes[scope].expression;
+        let mut site = Some(column);
+        while let Some(at) = site
+            && analysis.ast[at].parent != Some(query)
+        {
+            site = analysis.ast[at].parent;
+            self.resolved += 1;
+        }
+        match analysis.resolve(scope, site, &[], &parts) {
+            Resolution::Relations { relations, .. } => {
+                for relation in &relations {
+                    self.relation(relation, read);
+                }
+            }
+            Resolution::Alias { projection, .. } => {
+                let found = self.reads(projection);
+                read.add(&found);
+            }
+            Resolution::Unresolved(gap) => {
+                read.complete = false;
+                if let Unresolved::LateralAlias { projection, .. } = gap {
+                    let aliased = nodes(self.graph.analysis.ast, query, "expressions")[projection];
+                    let found = self.reads(aliased);
+                    read.add(&found);
+                }
+                let mut at = Some(scope);
+                while let Some(scope) = at {
+                    self.all_relations(scope, read);
+                    at = self.graph.analysis.outer(scope);
+                }
+            }
+        }
+    }
+
+    fn all_relations(&mut self, scope: ScopeId, read: &mut Read) {
+        match self.graph.analysis.relations(scope) {
+            Ok(relations) => {
+                for relation in &relations {
+                    self.relation(relation, read);
+                }
+            }
+            Err(_) => read.complete = false,
+        }
+    }
+
+    fn relation(&mut self, relation: &Relation, read: &mut Read) {
+        let found = self.reads(relation.node);
+        read.add(&found);
+        if let Source::Scope(child) = relation.source {
+            let found = self.reads(self.graph.analysis.scopes[child].expression);
+            read.add(&found);
+        }
+    }
+
+    fn outputs(&mut self, root: ScopeId) -> Vec<ColumnFacts> {
+        let outputs = self.graph.analysis.outputs(root);
+        outputs
+            .iter()
+            .enumerate()
+            .map(|(i, output)| {
+                let read = self.output(root, i);
+                // Many columns over many tables make a long list
+                self.work += read.tables.len();
+                read.column(output.name.clone())
+            })
+            .collect()
+    }
+
+    #[recursive::recursive]
+    fn output(&mut self, scope: ScopeId, index: usize) -> Read {
+        let mut read = Read::default();
+        let output = self.graph.analysis.outputs(scope)[index].clone();
+        let query = self.graph.analysis.scopes[scope].expression;
+        self.work += 1;
+        if self.exhausted() {
+            read.complete = false;
+            return read;
+        }
+        match output.origin {
+            Origin::Projection(projection) => {
+                read.add(&self.reads(projection));
+                if reads_rows(self.graph.analysis.ast, projection) {
+                    self.all_relations(scope, &mut read);
+                }
+            }
+            Origin::Star { source, .. } => {
+                let relations = self.graph.analysis.relations(scope).unwrap_or_default();
+                match relations.iter().find(|r| r.name == source) {
+                    Some(relation) => self.relation(relation, &mut read),
+                    None => read.complete = false,
+                }
+            }
+            Origin::Position { index, .. } => {
+                let operands = self.graph.analysis.scopes[scope]
+                    .set_operation_scopes
+                    .clone();
+                let widths: Vec<Option<usize>> = operands
+                    .iter()
+                    .map(|&operand| {
+                        let outputs = self.graph.analysis.outputs(operand);
+                        (!outputs.iter().any(|o| o.is_open())).then_some(outputs.len())
+                    })
+                    .collect();
+                if widths.iter().all(|w| w.is_some() && *w == widths[0]) {
+                    for operand in operands {
+                        read.add(&self.output(operand, index));
+                    }
+                } else {
+                    read.add(&self.reads(query));
+                    read.complete = false;
+                }
+            }
+            Origin::Struct(_) | Origin::Unsupported(_) => {
+                read.add(&self.reads(query));
+                read.complete = false;
+            }
+        }
+        read
+    }
+
+    fn predicates(&mut self, top: NodeId) -> Vec<Predicate> {
+        let ast = &*self.graph.analysis.ast;
+        let mut found = Vec::new();
+        for node in ast.walk(top, true) {
+            let mut add = |clause, condition: Option<NodeId>| {
+                if let Some(condition) = condition {
+                    found.push((clause, condition, node));
+                }
+            };
+            match ast[node].kind {
+                Kind::Where => add(Clause::Where, ast.child(node, "this")),
+                Kind::Having => add(Clause::Having, ast.child(node, "this")),
+                Kind::Qualify => add(Clause::Qualify, ast.child(node, "this")),
+                Kind::Join => {
+                    add(Clause::On, ast.child(node, "on"));
+                    add(Clause::On, ast.child(node, "match_condition"));
+                    let using = ast.get(node, "using").truthy();
+                    add(Clause::Using, using.then_some(node));
+                }
+                Kind::Merge => add(Clause::MergeOn, ast.child(node, "on")),
+                Kind::When => add(Clause::When, ast.child(node, "condition")),
+                // `INSERT ... REPLACE WHERE`
+                Kind::Insert => add(Clause::Where, ast.child(node, "where")),
+                _ => {}
+            }
+        }
+        found
+            .into_iter()
+            .map(|(clause, node, holder)| {
+                let columns = match clause {
+                    Clause::Using => self.using_columns(holder),
+                    _ => self.predicate_columns(node, holder),
+                };
+                Predicate {
+                    clause,
+                    node,
+                    columns,
+                }
+            })
+            .collect()
+    }
+
+    fn predicate_columns(&mut self, condition: NodeId, holder: NodeId) -> Vec<PredicateColumn> {
+        let ast = &*self.graph.analysis.ast;
+        let left = MAX_NODES.saturating_sub(self.named);
+        let mut columns: Vec<NodeId> = ast
+            .walk(condition, true)
+            .filter(|&node| ast.is(node, Kind::Column))
+            .take(left + 1)
+            .collect();
+        let cut = columns.len() > left;
+        columns.truncate(left);
+        self.named += columns.len();
+        let mut found: Vec<PredicateColumn> = columns
+            .into_iter()
+            .map(|column| self.predicate_column(column, holder))
+            .collect();
+        if cut {
+            let what = "more columns than are listed".to_owned();
+            found.push(PredicateColumn {
+                name: "*".to_owned(),
+                sources: Vec::new(),
+                unresolved: vec![Unresolved::Unsupported { what }],
+            });
+        }
+        found
+    }
+
+    fn predicate_column(&mut self, column: NodeId, holder: NodeId) -> PredicateColumn {
+        let identifiers = self.graph.analysis.column_parts(column);
+        let ast = &*self.graph.analysis.ast;
+        let parts: Vec<&str> = identifiers.iter().map(|&part| ast.name(part)).collect();
+        let name = parts.join(".");
+        let (mut sources, mut unresolved) = (Vec::new(), Vec::new());
+        match self.owners.get(&column) {
+            Some(&scope) => {
+                self.charge(scope);
+                if !self.exhausted() {
+                    (sources, unresolved) = self.graph.column_sources(scope, column);
+                }
+            }
+            None => unresolved.push(Unresolved::UnknownColumn {
+                column: name.clone(),
+            }),
+        }
+        if self.exhausted() {
+            let what = "the query is too large".to_owned();
+            unresolved.push(Unresolved::Unsupported { what });
+        } else if sources.is_empty()
+            && !unresolved.is_empty()
+            && let Some(source) = self.dml_source(column, holder)
+        {
+            sources.push(source);
+            unresolved.clear();
+        }
+        PredicateColumn {
+            name,
+            sources,
+            unresolved,
+        }
+    }
+
+    /// A column of the target or a source of an `UPDATE`, `DELETE` or `MERGE`, where its
+    /// qualifier, or their being one table only, says which.
+    fn dml_source(&mut self, column: NodeId, holder: NodeId) -> Option<SourceColumn> {
+        let ast = &*self.graph.analysis.ast;
+        let mut dml = Some(holder);
+        while let Some(at) = dml
+            && !ast.is_any(at, &[Kind::Update, Kind::Delete, Kind::Merge])
+        {
+            dml = ast[at].parent;
+        }
+        let dml = dml?;
+        let by_name = self.dml.entry(dml).or_insert_with(|| {
+            let mut found: HashMap<String, Vec<NodeId>> = HashMap::new();
+            for relation in dml_sources(ast, dml) {
+                let name = ast.alias_or_name(relation).to_owned();
+                found.entry(name).or_default().push(relation);
+                // Every one of them, for a column without a qualifier
+                found.entry(String::new()).or_default().push(relation);
+            }
+            Rc::new(found)
+        });
+        let db = ast.text(column, "db");
+        let mut named = by_name
+            .get(ast.text(column, "table"))?
+            .iter()
+            .filter(|&&relation| db.is_empty() || ast.text(relation, "db") == db);
+        let (Some(&only), None) = (named.next(), named.next()) else {
+            return None;
+        };
+        let Some(Named::Table(table)) = self.tables.by_node.get(&only) else {
+            return None;
+        };
+        Some(SourceColumn {
+            catalog: table.catalog.clone(),
+            db: table.db.clone(),
+            table: table.name.clone(),
+            column: ast.name(column).to_owned(),
+            fields: Vec::new(),
+        })
+    }
+
+    /// The keys of `USING`, on both sides of the join.
+    fn using_columns(&mut self, join: NodeId) -> Vec<PredicateColumn> {
+        let ast = &*self.graph.analysis.ast;
+        let keys: Vec<String> = nodes(ast, join, "using")
+            .into_iter()
+            .map(|key| ast.name(key).to_owned())
+            .collect();
+        let query = ast[join].parent;
+        let scope = self
+            .owners
+            .values()
+            .copied()
+            .find(|&s| Some(self.graph.analysis.scopes[s].expression) == query);
+        keys.into_iter()
+            .map(|key| {
+                let (sources, unresolved) = match scope {
+                    Some(scope) if !self.exhausted() => {
+                        self.charge(scope);
+                        self.graph.named_sources(scope, &key)
+                    }
+                    _ => {
+                        let column = key.clone();
+                        (Vec::new(), vec![Unresolved::UnknownColumn { column }])
+                    }
+                };
+                PredicateColumn {
+                    name: key,
+                    sources,
+                    unresolved,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Whether a projection takes rows rather than columns, as `count(*)` does.
+fn reads_rows(ast: &Ast, projection: NodeId) -> bool {
+    let mut counts = false;
+    for node in find_all_in_scope(ast, projection, Kind::Expression) {
+        if ast.is(node, Kind::Column) {
+            return false;
+        }
+        counts |= ast.is_any(node, &[Kind::AggFunc, Kind::Window]);
+        let bare =
+            ast.is(node, Kind::Star) && ast[node].parent.is_none_or(|p| !ast.is(p, Kind::Count));
+        if bare && node != projection {
+            return true;
+        }
+    }
+    counts
+}

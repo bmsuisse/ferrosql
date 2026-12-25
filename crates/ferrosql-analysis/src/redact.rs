@@ -114,7 +114,7 @@ fn digest(sql: String, dialect: &Dialect) -> Fingerprint {
 }
 
 /// Runs `work` without its log records: the parser's and generator's warnings quote the SQL.
-fn quietly<T>(work: impl FnOnce() -> T) -> T {
+pub(crate) fn quietly<T>(work: impl FnOnce() -> T) -> T {
     let before = crate::log::take();
     let result = work();
     crate::log::take();

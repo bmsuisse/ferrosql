@@ -8,6 +8,7 @@ use ferrosql_sql::{
 pub mod anonymize;
 pub mod check;
 pub mod diff;
+pub mod facts;
 pub mod lineage;
 pub mod partial_lineage;
 pub mod redact;
