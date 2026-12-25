@@ -142,15 +142,19 @@ SCRIPTS = (
             "[{'v': 1}, {'i': 0, 'k': 'this', 'v': 1}]", "[{'c': 'Column'}, {'i': 0, 'k': 'alias', 'v': 1}]",
             "[{'c': 'Column', 't': [{'v': 1}]}]", "[{'c': 'Column', 't': [{'d': 'INT'}]}]", "[{'c': 'Column', 'm': {}}]", "[{'c': 'Column', 'o': ['x']}]",
         )],
+        "e = parse('f(a, b)'); exp.replace_children(e, lambda n: n); out = e",
+        "out = exp.DateAdd(this=exp.column('a'), expression=exp.Literal.number(1), unit=exp.var('mm')).interval()",
+        "out = exp.column('a').to_s()",
+        "e = parse('f(a, b, c)'); exp.replace_children(e, lambda n, x, y=None: [n, x.copy()] if n.name == 'a' else (y if n.name == 'b' else None), exp.column('p'), y=exp.column('q')); out = e",
+        "e = parse('a + b'); exp.replace_children(e, lambda n: (exp.column('p'), exp.column('q'))); out = e",
+        "e = parse('a + b'); exp.replace_children(e, lambda n: []); out = e",
+        "out = [exp.DateSub(this=exp.column('a'), expression=exp.column('b')).interval(), exp.TimestampAdd(this=exp.column('a')).interval()]",
     ]
 )
 
 
 # known differences, all outside the core: not wired in the Python package, or an arg no class declares
 KNOWN_SCRIPTS = [
-    "e = parse('f(a, b)'); exp.replace_children(e, lambda n: n); out = e",
-    "out = exp.DateAdd(this=exp.column('a'), expression=exp.Literal.number(1), unit=exp.var('mm')).interval()",
-    "out = exp.column('a').to_s()",
     "out = serde.load([{'c': 'Column'}, {'i': 0, 'k': 'zzz', 'v': 1}])",
 ]
 

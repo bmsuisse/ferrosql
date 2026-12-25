@@ -87,8 +87,8 @@ class TestTokens(unittest.TestCase, Differences):
                 self.check((dialect, sql), token_outcome("sqlglot", dialect, sql), token_outcome("ferrosql", dialect, sql))
 
     def test_athena_tokenize(self):
-        # known difference: ferrosql-python's tokenize skips Athena.Tokenizer.tokenize (no HIVE_TOKEN_STREAM)
-        self.assertNotEqual(*(token_outcome(p, "athena", "SHOW TABLES") for p in PACKAGES))
+        for sql in (*SQL, "SHOW TABLES"):
+            self.check(sql, token_outcome("sqlglot", "athena", sql), token_outcome("ferrosql", "athena", sql))
 
     def test_base_tokenizer(self):
         # the tokens scanned before an error stay readable on the tokenizer
