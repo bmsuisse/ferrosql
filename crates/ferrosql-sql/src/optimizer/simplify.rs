@@ -2293,13 +2293,16 @@ impl<'a> Simplifier<'a> {
         root: bool,
     ) -> Rule {
         let is_add_or_sub = ast.is_any(expression, &[Kind::Add, Kind::Sub]);
-        if is_add_or_sub {
+        // A side may be missing under `error_level` IGNORE: ask for both only next to an interval
+        let interval = |key| {
+            ast.child(expression, key)
+                .is_some_and(|side| ast.is(side, Kind::Interval))
+        };
+        if is_add_or_sub && (interval("this") || interval("expression")) {
             let (left, right) = operands(ast, expression)?;
-            if ast.is(left, Kind::Interval) || ast.is(right, Kind::Interval) {
-                // Fold calendar offsets against their original operand, in tree order
-                let new = simplifier(self, ast, expression, left, right)?;
-                return Ok(new.unwrap_or(expression));
-            }
+            // Fold calendar offsets against their original operand, in tree order
+            let new = simplifier(self, ast, expression, left, right)?;
+            return Ok(new.unwrap_or(expression));
         }
 
         if root || !ast.same_parent(expression) {

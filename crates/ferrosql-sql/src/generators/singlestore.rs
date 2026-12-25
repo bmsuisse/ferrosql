@@ -117,6 +117,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             true => with_time(g, id, "TO_DATE"),
             false => func_of(g, id, "DATE", &["this"]),
         },
+        Kind::Describe => |g, id| {
+            let unsupported = ["style", "kind", "expressions", "partition", "format"];
+            without(g, id, &unsupported)?;
+            g.describe_sql(id)
+        },
         Kind::StrToTime => |g, id| with_time(g, id, "TO_TIMESTAMP"),
         Kind::ToChar => |g, id| with_time(g, id, "TO_CHAR"),
         Kind::StrToDate => |g, id| with_mysql_time(g, id, "STR_TO_DATE"),
