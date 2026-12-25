@@ -134,7 +134,7 @@ SCRIPTS = (
         "h = Host(); out = [exp.Anonymous(this='f', expressions=[h]) == exp.Anonymous(this='f', expressions=[h]), bool(exp.Anonymous(this=h).this)]",
         # serde
         "e = parse('SELECT CAST(a AS STRUCT<x INT>) /* c */ FROM t'); e.meta['m'] = 1; e.selects[0].type = 'int'; out = [serde.dump(e), serde.load(serde.dump(e))]",
-        "out = serde.load([])", "out = serde.load(None)",
+        "out = serde.load([])", "out = serde.load(None)", "out = exp.column('a').to_s()",
         *[f"out = serde.load({payload})" for payload in (
             "[{'c': 'Nope'}]", "[{'c': 'sqlglot.expressions.core.Nope'}]", "[{'c': 'other.Column'}]", "[{'c': 'Column'}]", "[{'d': 'INT'}]", "[{'d': 'int'}]", "[{'v': 1}]",
             "[{'c': 'Column'}, {'c': 'Identifier'}]", "[{'c': 'Column'}, {'i': 0, 'c': 'Identifier'}]", "[{'c': 'Column'}, {'i': 0, 'k': 'this', 'c': 'Identifier'}]",
@@ -153,17 +153,7 @@ SCRIPTS = (
 )
 
 
-# known differences, all outside the core: not wired in the Python package, or an arg no class declares
-KNOWN_SCRIPTS = [
-    "out = serde.load([{'c': 'Column'}, {'i': 0, 'k': 'zzz', 'v': 1}])",
-]
-
-
 class TestTree(unittest.TestCase, Differences):
-    def test_known_differences(self):
-        for script in KNOWN_SCRIPTS:
-            self.assertNotEqual(outcome(run, "ferrosql", script), outcome(run, "sqlglot", script))
-
     def test_scripts(self):
         for script in SCRIPTS:
             self.check(script, outcome(run, "sqlglot", script), outcome(run, "ferrosql", script))

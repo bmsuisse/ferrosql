@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
+use std::rc::Rc;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -164,6 +165,8 @@ impl NodeIndex {
     }
 }
 
+type Histogram = HashMap<(char, char), usize>;
+
 // py: diff.py::ChangeDistiller
 struct ChangeDistiller {
     f: f64,
@@ -172,7 +175,7 @@ struct ChangeDistiller {
     generator: Generator,
     unmatched_source_nodes: HashSet<NodeId>,
     unmatched_target_nodes: HashSet<NodeId>,
-    bigram_histo_cache: HashMap<NodeId, HashMap<(char, char), usize>>,
+    bigram_histo_cache: HashMap<NodeId, Rc<Histogram>>,
 }
 
 impl ChangeDistiller {
@@ -362,13 +365,9 @@ impl ChangeDistiller {
 
                 let target_leaves_num = target_leaf_ids.len();
                 let max_leaves_num = source_leaves_num.max(target_leaves_num);
-                let leaf_similarity_score = if max_leaves_num > 0 {
-                    let common = candidate_target_leaf_ids.iter();
-                    let common = common.filter(|t| target_leaf_ids.contains(t)).count();
-                    common as f64 / max_leaves_num as f64
-                } else {
-                    0.0
-                };
+                let common = candidate_target_leaf_ids.iter();
+                let common = common.filter(|t| target_leaf_ids.contains(t)).count();
+                let leaf_similarity_score = common as f64 / max_leaves_num.max(1) as f64;
 
                 let adjusted_t = if source_leaves_num.min(target_leaves_num) > 4 {
                     self.t
@@ -439,14 +438,8 @@ impl ChangeDistiller {
 
     // py: diff.py::ChangeDistiller._dice_coefficient
     fn dice_coefficient(&mut self, source: NodeId, target: NodeId) -> Result<f64, DiffError> {
-        self.bigram_histo(source)?;
-        self.bigram_histo(target)?;
-        let (Some(source_histo), Some(target_histo)) = (
-            self.bigram_histo_cache.get(&source),
-            self.bigram_histo_cache.get(&target),
-        ) else {
-            return Err(DiffError::UnknownNode);
-        };
+        let source_histo = self.bigram_histo(source)?;
+        let target_histo = self.bigram_histo(target)?;
 
         let total_grams =
             source_histo.values().sum::<usize>() + target_histo.values().sum::<usize>();
@@ -463,9 +456,9 @@ impl ChangeDistiller {
     }
 
     // py: diff.py::ChangeDistiller._bigram_histo
-    fn bigram_histo(&mut self, expression: NodeId) -> Result<(), DiffError> {
-        if self.bigram_histo_cache.contains_key(&expression) {
-            return Ok(());
+    fn bigram_histo(&mut self, expression: NodeId) -> Result<Rc<Histogram>, DiffError> {
+        if let Some(histogram) = self.bigram_histo_cache.get(&expression) {
+            return Ok(Rc::clone(histogram));
         }
 
         let expression_str: Vec<char> = self.generator.generate(expression)?.chars().collect();
@@ -474,8 +467,10 @@ impl ChangeDistiller {
             *bigram_histo.entry((gram[0], gram[1])).or_insert(0) += 1;
         }
 
-        self.bigram_histo_cache.insert(expression, bigram_histo);
-        Ok(())
+        let bigram_histo = Rc::new(bigram_histo);
+        self.bigram_histo_cache
+            .insert(expression, Rc::clone(&bigram_histo));
+        Ok(bigram_histo)
     }
 }
 

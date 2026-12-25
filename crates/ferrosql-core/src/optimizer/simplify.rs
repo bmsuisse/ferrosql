@@ -406,6 +406,12 @@ fn node_arg(ast: &Ast, id: NodeId, key: &'static str) -> Result<NodeId, Raise> {
     })
 }
 
+/// `a, b = expression.unnest_operands()`.
+fn unnested_operands(ast: &Ast, id: NodeId) -> Result<(NodeId, NodeId), Raise> {
+    let (a, b) = operands(ast, id)?;
+    Ok((ast.unnest(a), ast.unnest(b)))
+}
+
 /// `(expression.left, expression.right)`.
 fn operands(ast: &Ast, id: NodeId) -> Result<(NodeId, NodeId), Raise> {
     Ok((node_arg(ast, id, "this")?, node_arg(ast, id, "expression")?))
@@ -1455,9 +1461,6 @@ impl<'a> Simplifier<'a> {
                 let keep_left = if or_ { av < bv } else { av >= bv };
                 return Ok(Some(if keep_left { left } else { right }));
             }
-            if or_ {
-                continue;
-            }
             if ast.is(a, Kind::LT) && ast.is_any(b, &GT_GTE) {
                 if av <= bv {
                     return Ok(never);
@@ -1612,9 +1615,7 @@ impl<'a> Simplifier<'a> {
             for &i in &subset {
                 subops.entry(i).or_default().push(subset.clone());
             }
-            let [a, b] = ast.unnest_operands(op)[..] else {
-                continue;
-            };
+            let (a, b) = unnested_operands(ast, op)?;
             if let Some(this) = not_of_nonnull(ast, a) {
                 let pair = BTreeSet::from([key(ast, this), key(ast, b)]);
                 pairs.entry(pair).or_default().push((op, b));
@@ -1629,9 +1630,7 @@ impl<'a> Simplifier<'a> {
             if !ast.is(op, kind) {
                 continue;
             }
-            let [a, b] = ast.unnest_operands(op)[..] else {
-                continue;
-            };
+            let (a, b) = unnested_operands(ast, op)?;
             // Absorb
             for operand in [a, b] {
                 if let Some(this) = not_of_nonnull(ast, operand)
@@ -1824,21 +1823,21 @@ impl<'a> Simplifier<'a> {
             let beyond = || Raise::Error(not_ported("arithmetic beyond 128 bits"));
             let same_parent = ast[a].parent == ast[b].parent;
             let result = if ast.is(expression, Kind::Add) {
-                num_a.add(num_b, false).ok_or_else(beyond)?
+                num_a.add(&num_b, false).ok_or_else(beyond)?
             } else if ast.is(expression, Kind::Mul) {
-                num_a.mul(num_b).ok_or_else(beyond)?
+                num_a.mul(&num_b).ok_or_else(beyond)?
             } else if ast.is(expression, Kind::Sub) {
                 // Sub and Div are not associative, so a and b must have the same parent
                 if !same_parent {
                     return Ok(None);
                 }
-                num_a.add(num_b, true).ok_or_else(beyond)?
+                num_a.add(&num_b, true).ok_or_else(beyond)?
             } else if ast.is(expression, Kind::Div) {
                 // engines have differing int div behavior so intdiv is not safe
                 if (num_a.is_int() && num_b.is_int()) || !same_parent || num_b.is_zero() {
                     return Ok(None);
                 }
-                num_a.div(num_b).ok_or_else(beyond)?
+                num_a.div(&num_b).ok_or_else(beyond)?
             } else {
                 return Ok(eval_boolean(ast, expression, &num_a, &num_b));
             };
@@ -2036,18 +2035,13 @@ impl<'a> Simplifier<'a> {
         if let Some(separator) = separator {
             new_args.insert(0, separator);
         } else if ast.is(expression, Kind::DPipe) {
-            let mut rest = new_args.into_iter();
-            let Some(mut new) = rest.next() else {
-                return Ok(expression);
-            };
-            for next in rest {
+            let joined = new_args.into_iter().reduce(|new, next| {
                 let args = [("this", new.into()), ("expression", next.into())];
-                new = ast.create(Kind::DPipe, args);
-                if !safe.is_none() {
-                    ast.set(new, "safe", safe.clone());
-                }
-            }
-            return Ok(new);
+                let new = ast.create(Kind::DPipe, args);
+                ast.set(new, "safe", safe.clone());
+                new
+            });
+            return Ok(joined.unwrap_or(expression));
         }
         let kind = if is_ws { Kind::ConcatWs } else { Kind::Concat };
         let items = new_args.into_iter().map(Value::Node).collect();
@@ -2200,14 +2194,12 @@ impl<'a> Simplifier<'a> {
 
         if ast.is(expression, Kind::Binary) {
             let (l, r) = operands(ast, expression)?;
-            if !self.is_datetrunc_predicate(ast, l, r) {
-                return Ok(expression);
-            }
-            let trunc_arg = node_arg(ast, l, "this")?;
-            let unit = trunc_unit(ast, ast.child(l, "unit"), dialect)?;
-            let Some(date) = extract_date(ast, r) else {
+            let date = extract_date(ast, r).filter(|_| self.is_datetrunc_predicate(ast, l, r));
+            let Some(date) = date else {
                 return Ok(expression);
             };
+            let trunc_arg = node_arg(ast, l, "this")?;
+            let unit = trunc_unit(ast, ast.child(l, "unit"), dialect)?;
             let target_type = extract_type(ast, &[r]);
             let simplified = datetrunc_comparison(
                 ast,
@@ -2230,13 +2222,14 @@ impl<'a> Simplifier<'a> {
         if ast.is(expression, Kind::In) {
             let l = node_arg(ast, expression, "this")?;
             let rs = nodes(ast, expression, "expressions");
-            if !rs.is_empty() && rs.iter().all(|r| self.is_datetrunc_predicate(ast, l, *r)) {
+            let dates: Option<Vec<Temporal>> = rs
+                .iter()
+                .map(|&r| extract_date(ast, r).filter(|_| self.is_datetrunc_predicate(ast, l, r)))
+                .collect();
+            if let Some(dates) = dates.filter(|dates| !dates.is_empty()) {
                 let unit = trunc_unit(ast, ast.child(l, "unit"), dialect)?;
                 let mut ranges = Vec::new();
-                for &r in &rs {
-                    let Some(date) = extract_date(ast, r) else {
-                        return Ok(expression);
-                    };
+                for date in dates {
                     ranges.extend(datetrunc_range(date, &unit, dialect)?);
                 }
                 if ranges.is_empty() {
@@ -2342,9 +2335,8 @@ impl<'a> Simplifier<'a> {
                 }
                 match combined {
                     Some((b, result)) => {
-                        if let Some(at) = queue.iter().position(|item| ast.eq(*item, b)) {
-                            queue.remove(at);
-                        }
+                        let at = queue.iter().position(|item| ast.eq(*item, b));
+                        queue.remove(at.unwrap_or(queue.len()));
                         queue.push_front(result);
                     }
                     None => operands.push(a),
@@ -2353,14 +2345,10 @@ impl<'a> Simplifier<'a> {
 
             if operands.len() < size {
                 let kind = ast[expression].kind;
-                let mut rest = operands.into_iter();
-                let Some(mut new) = rest.next() else {
-                    return Ok(expression);
-                };
-                for b in rest {
-                    new = ast.create(kind, [("this", new.into()), ("expression", b.into())]);
-                }
-                return Ok(new);
+                let joined = operands.into_iter().reduce(|a, b| {
+                    ast.create(kind, [("this", a.into()), ("expression", b.into())])
+                });
+                return Ok(joined.unwrap_or(expression));
             }
         }
         Ok(expression)
@@ -2390,11 +2378,10 @@ fn set_final(ast: &mut Ast, id: NodeId) {
 // py: expressions/core.py::IntervalOp.interval
 fn interval_of(ast: &mut Ast, id: NodeId) -> NodeId {
     let mut args = Vec::new();
-    if let Some(expression) = ast.child(id, "expression") {
-        args.push(("this", Value::Node(ast.copy(expression))));
-    }
-    if let Some(unit) = ast.child(id, "unit") {
-        args.push(("unit", Value::Node(ast.copy(unit))));
+    for (key, from) in [("this", "expression"), ("unit", "unit")] {
+        if let Some(value) = ast.child(id, from) {
+            args.push((key, Value::Node(ast.copy(value))));
+        }
     }
     ast.create(Kind::Interval, args)
 }
@@ -2426,7 +2413,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 Value::None => {}
                 Value::Node(node) => stack.push(Item::Node(*node)),
                 // A raw Python object in `args`
-                Value::Host(_) => return Err(not_ported("gen of a host object")),
+                Value::Host(host) => sql.push_str(&host.text),
                 Value::List(values) => {
                     push_list(
                         &mut stack,
@@ -2568,6 +2555,7 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
                         Value::Bool(_) => "bool",
                         Value::Int(_) | Value::BigInt(_) => "int",
                         Value::List(_) => "list",
+                        Value::DType(_) => "DType",
                         Value::Node(id) => ast[*id].kind.info().name,
                         _ => "object",
                     };
@@ -2683,4 +2671,22 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Raise, SqlglotError};
+    use crate::expressions::ExprError;
+
+    // nothing in a tree from the parser makes a rule fail with these
+    #[test]
+    fn errors_of_the_helpers_stay_errors() {
+        let optimize = SqlglotError::Optimize(String::new());
+        assert!(matches!(Raise::from(optimize), Raise::Error(_)));
+        let invalid = ExprError::Invalid(String::new());
+        assert!(matches!(
+            Raise::from(invalid),
+            Raise::Value(_) | Raise::Error(_)
+        ));
+    }
 }

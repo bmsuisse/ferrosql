@@ -66,6 +66,15 @@ def rules(dialect):
     return [c.__name__ for c, rule in own.items() if not dialect or rule is not base.get(c)]
 
 
+KEY_SPECS = ["INT", "VARCHAR", "DOUBLE", "DATE", "ARRAY<INT>", "UBIGINT", "DECIMAL(10, 2)", "TIMESTAMP", "NULL", "1"]
+
+def behaviour(function):
+    """Equal for annotators that do the same thing."""
+    code = function.__code__
+    closure = tuple(repr(cell.cell_contents) for cell in function.__closure__ or ())
+    return code.co_code, code.co_names, repr(code.co_consts), closure, repr(function.__defaults__)
+
+
 # operand pairs and shapes the matrix above does not make
 STATEMENTS = [
     f"SELECT {e} FROM t" for e in [
@@ -81,6 +90,7 @@ STATEMENTS = [
         "MEDIAN(CAST(x AS DECIMAL(38, 37)))", "VAR_SAMP(CAST(x AS DECFLOAT))", "KURTOSIS(CAST(x AS DOUBLE))", "DATE_TRUNC('month', '2024-01-01')", "DATE_TRUNC(MONTH, d)", "TIMESTAMP_ADD(x, INTERVAL 1 DAY)",
         "SHA2(x, 0)", "SHA2(x, 224)", "SHA2(x, 7)", "SHA2(x, n)", "EXTRACT(EPOCH FROM d)", "DATE_PART('epoch', d)", "x::VARIANT:a", "CAST(x AS ARRAY)[0]", "CAST(x AS ARRAY<INT>)[0]",
         "TO_TIMESTAMP(x, 'YYYY')", "TIMESTAMP_FROM_PARTS(1, 2, 3, 4, 5, 6)", "MAX_BY(i, u, 3)", "FLOOR(CAST(x AS TEXT), 2)", "APPROX_QUANTILE(i, unknown_column)", "APPROX_QUANTILE(CAST(x AS TIMESTAMP_NS), 0.5)",
+        "DATETIME_TRUNC('2024-01-01', MONTH)", "TIMESTAMP_TRUNC('2024-01-01', MONTH)", "CEIL(CAST(x AS DECIMAL))", "SIGN(CAST(x AS DECIMAL))",
         "QUANTILE_CONT(x, 0.5)", "x + INTERVAL 1 DAY", "INTERVAL 1 DAY + d", "d - d", "STRUCT(1 AS a, 'x')", "MAP(['a'], [1])", "i IS NULL", "EXISTS(SELECT 1)", "x.y.z", "f.a.b", "f['a'].b",
     ]
 ]
@@ -114,8 +124,16 @@ class TestTypingTables(unittest.TestCase, Differences):
         self.assertEqual(table("ferrosql"), table("sqlglot"))
 
     def test_rules(self):
+        # test_every_rule_in_every_dialect checks each class; here each distinct annotator runs over every type once
+        ran = set()
         for dialect in DIALECTS:
-            for name in rules(dialect):
+            metadata = sqlglot.Dialect.get_or_raise(dialect).EXPRESSION_METADATA
+            for cls, rule in metadata.items():
+                name = cls.__name__
+                annotator = rule.get("annotator")
+                if annotator is None or behaviour(annotator) in ran or name not in rules(dialect):
+                    continue
+                ran.add(behaviour(annotator))
                 seen = set()
                 for i, spec in enumerate(TYPES + OTHERS):
                     for second, full in ((spec, True), ("INT", False), (TYPES[i % 7 + 3], True)):
@@ -130,7 +148,8 @@ class TestTypingTables(unittest.TestCase, Differences):
     def test_every_rule_in_every_dialect(self):
         for dialect in DIALECTS:
             for cls in sqlglot.Dialect.get_or_raise(dialect).EXPRESSION_METADATA:
-                for spec in ("INT", "VARCHAR"):
+                # a rule that returns one type whatever the operand needs one operand
+                for spec in ("INT", "VARCHAR")[: 1 if "returns" in sqlglot.Dialect.get_or_raise(dialect).EXPRESSION_METADATA[cls] else 2]:
                     case = (cls.__name__, spec, spec, True)
                     self.check((dialect, *case), outcome(built, "sqlglot", dialect, *case), outcome(built, "ferrosql", dialect, *case))
 

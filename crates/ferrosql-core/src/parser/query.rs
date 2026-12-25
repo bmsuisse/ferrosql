@@ -3034,7 +3034,7 @@ fn unsupported_number() -> SqlglotError {
     not_ported("a Decimal beyond 128 bits")
 }
 
-/// An `int` or `Decimal` within 128 bits.
+/// An `int`, or a `Decimal` within 128 bits.
 fn py_number(text: &str) -> Res<Number> {
     let number = match is_int(text) {
         true => Number::int(text),
@@ -3045,60 +3045,11 @@ fn py_number(text: &str) -> Res<Number> {
 
 /// `a >= b` of Python numbers written out.
 fn at_least(a: &str, b: &str) -> Res<bool> {
-    if is_int(a) && is_int(b) {
-        return Ok(!count_sum(a, b, true)?.starts_with('-'));
-    }
     Ok(py_number(a)? >= py_number(b)?)
 }
 
 /// `str(a + b)`, or `str(a - b)` with `subtract`, of Python numbers written out.
 pub(crate) fn count_sum(a: &str, b: &str, subtract: bool) -> Res<String> {
-    if is_int(a) && is_int(b) {
-        let negated = || {
-            b.strip_prefix('-')
-                .map_or_else(|| format!("-{b}"), str::to_owned)
-        };
-        let b = if subtract { negated() } else { b.to_owned() };
-        return Ok(int_sum(a, &b));
-    }
-    let sum = py_number(a)?.add(py_number(b)?, subtract);
+    let sum = py_number(a)?.add(&py_number(b)?, subtract);
     Ok(sum.ok_or_else(unsupported_number)?.to_string())
-}
-
-/// `int(a) + int(b)` of any size, by ten's complement over the digits.
-fn int_sum(a: &str, b: &str) -> String {
-    let width = a.len().max(b.len()) + 1;
-    let complement = |digits: &mut Vec<u8>| {
-        let mut carry = 1;
-        for d in digits {
-            let value = 9 - *d + carry;
-            (*d, carry) = (value % 10, value / 10);
-        }
-    };
-    let digits = |text: &str| {
-        let mut digits: Vec<u8> = text.bytes().rev().filter(u8::is_ascii_digit).collect();
-        digits.iter_mut().for_each(|d| *d -= b'0');
-        digits.resize(width, 0);
-        if text.starts_with('-') {
-            complement(&mut digits);
-        }
-        digits
-    };
-    let mut carry = 0;
-    let mut sum = digits(a);
-    for (d, other) in sum.iter_mut().zip(digits(b)) {
-        let value = *d + other + carry;
-        (*d, carry) = (value % 10, value / 10);
-    }
-    let negative = sum.last() == Some(&9);
-    if negative {
-        complement(&mut sum);
-    }
-    let text: String = sum.iter().rev().map(|d| char::from(b'0' + d)).collect();
-    let text = text.trim_start_matches('0');
-    match (text.is_empty(), negative) {
-        (true, _) => "0".to_owned(),
-        (false, true) => format!("-{text}"),
-        (false, false) => text.to_owned(),
-    }
 }

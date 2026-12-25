@@ -467,8 +467,19 @@ impl Ast {
         }))
     }
 
-    // py: expressions/core.py::Column.parts
     // py: expressions/query.py::Table.parts
+    pub(super) fn table_parts(&self, id: NodeId) -> Vec<NodeId> {
+        let mut parts = Vec::new();
+        for key in ["catalog", "db", "this"] {
+            match self.child(id, key) {
+                Some(part) if self.is(part, Kind::Dot) => parts.extend(self.flatten(part, true)),
+                part => parts.extend(part),
+            }
+        }
+        parts
+    }
+
+    // py: expressions/core.py::Column.parts
     // py: expressions/core.py::Dot.parts
     pub fn parts(&self, id: NodeId) -> Result<Vec<NodeId>, ExprError> {
         if self.is(id, Kind::Column) {
@@ -476,16 +487,7 @@ impl Ast {
             return Ok(keys.iter().filter_map(|key| self.child(id, key)).collect());
         }
         if self.is(id, Kind::Table) {
-            let mut parts = Vec::new();
-            for key in ["catalog", "db", "this"] {
-                match self.child(id, key) {
-                    Some(part) if self.is(part, Kind::Dot) => {
-                        parts.extend(self.flatten(part, true))
-                    }
-                    part => parts.extend(part),
-                }
-            }
-            return Ok(parts);
+            return Ok(self.table_parts(id));
         }
         if self.is(id, Kind::Dot) {
             let mut flat = self.flatten(id, true);
@@ -753,11 +755,14 @@ impl Ast {
         let instance = self.maybe_copy(instance, copy);
         let mut filtered = expressions.to_vec();
         if append && !self.get(instance, arg).is_none() {
-            let mut existing = self.require(instance, arg)?;
-            if into.is_some() {
-                existing = self.require(existing, "this")?;
+            let existing = self.require(instance, arg)?;
+            let existing = match into {
+                Some(into) => self.inner_of(existing, into),
+                None => Some(existing),
+            };
+            if let Some(existing) = existing {
+                filtered.insert(0, existing);
             }
-            filtered.insert(0, existing);
         }
         let mut node = self.and_(&filtered, copy, true)?;
         if let Some(into) = into {
@@ -765,6 +770,15 @@ impl Ast {
         }
         self.set(instance, arg, node);
         Ok(instance)
+    }
+
+    /// `node.this if isinstance(node, wrapper) else node`; `None` for a wrapper without `this`.
+    pub(super) fn inner_of(&self, node: NodeId, wrapper: Kind) -> Option<NodeId> {
+        if self.is(node, wrapper) {
+            self.get(node, "this").as_node()
+        } else {
+            Some(node)
+        }
     }
 }
 

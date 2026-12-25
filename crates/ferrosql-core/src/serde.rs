@@ -3,7 +3,9 @@
 //! A [`Payload`] is one of Python's dicts. Its JSON keys are `i`, `k`, `a`, `c`, `t`, `o`, `m`, `v`;
 //! turning it into JSON or Python objects is left to the caller.
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use crate::ast::{Ast, DType, KIND_INFO, Kind, Meta, NodeId, Subclass, Value};
 
@@ -43,8 +45,6 @@ pub enum Content {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SerdeError {
     UnknownClass(String),
-    /// An arg key that no expression class declares.
-    UnknownArgKey(String),
     UnknownDType(String),
     Missing(&'static str),
     /// `i` does not name an earlier expression.
@@ -57,7 +57,6 @@ impl fmt::Display for SerdeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SerdeError::UnknownClass(name) => write!(f, "unknown expression class {name}"),
-            SerdeError::UnknownArgKey(key) => write!(f, "unknown arg key {key}"),
             SerdeError::UnknownDType(value) => write!(f, "'{value}' is not a valid DType"),
             SerdeError::Missing(key) => write!(f, "payload has no '{key}'"),
             SerdeError::BadParent(index) => write!(f, "payload {index} is not an expression"),
@@ -182,7 +181,7 @@ pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> 
             .and_then(Value::as_node)
             .ok_or(SerdeError::BadParent(index))?;
         let arg_key = payload.arg_key.ok_or(SerdeError::Missing("k"))?;
-        let arg_key = static_key(ast.signature(parent).arg_types, &arg_key)?;
+        let arg_key = static_key(ast.signature(parent).arg_types, &arg_key);
 
         if payload.is_array {
             ast.append(parent, arg_key, node);
@@ -219,13 +218,24 @@ fn _load(ast: &mut Ast, content: Content) -> Result<Value, SerdeError> {
     Ok(Value::Node(id))
 }
 
-/// Args are keyed by `&'static str`, so a loaded key has to be one that some class declares.
-fn static_key(own: &[(&'static str, bool)], key: &str) -> Result<&'static str, SerdeError> {
-    own.iter()
+/// Args are keyed by `&'static str`: a key no class declares is leaked, once per distinct name.
+fn static_key(own: &[(&'static str, bool)], key: &str) -> &'static str {
+    static OTHERS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let declared = own
+        .iter()
         .chain(KIND_INFO.iter().flat_map(|info| info.arg_types))
-        .find(|(name, _)| *name == key)
-        .map(|(name, _)| *name)
-        .ok_or_else(|| SerdeError::UnknownArgKey(key.to_owned()))
+        .find(|(name, _)| *name == key);
+    if let Some((name, _)) = declared {
+        return name;
+    }
+    // A poisoned set is still a valid set
+    let mut others = OTHERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(name) = others.get(key) {
+        return name;
+    }
+    let name: &'static str = String::leak(key.to_owned());
+    others.insert(name);
+    name
 }
 
 /// The `DType(value)` of a `DataType.Type` payload.

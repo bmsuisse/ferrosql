@@ -1,11 +1,12 @@
 //! Port of `sqlglot/optimizer/canonicalize.py`.
 
+use super::annotate_types::annotate_types;
+use super::schema::MappingSchema;
 use super::simplify::{TEMPORAL_TYPES, TEXT_TYPES, is_date_unit};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::helper::{is_iso_date, is_iso_datetime};
-use crate::not_ported;
 
 const COERCIBLE_DATE_OPS: [Kind; 10] = [
     Kind::Add,
@@ -96,7 +97,7 @@ fn canonicalize_node(
         return Ok(expression);
     }
     expression = add_text_to_concat(ast, expression);
-    expression = replace_date_funcs(ast, expression)?;
+    expression = replace_date_funcs(ast, expression, dialect)?;
     expression = coerce_type(ast, expression, dialect.promote_to_inferred_datetime_type)?;
     expression = remove_redundant_casts(ast, expression);
     expression = ensure_bools(ast, expression, replace_int_predicate);
@@ -135,7 +136,11 @@ fn cast(ast: &mut Ast, node: NodeId, to: DType) -> Result<NodeId, SqlglotError> 
 }
 
 // py: optimizer/canonicalize.py::replace_date_funcs
-fn replace_date_funcs(ast: &mut Ast, node: NodeId) -> Result<NodeId, SqlglotError> {
+fn replace_date_funcs(
+    ast: &mut Ast,
+    node: NodeId,
+    dialect: &Dialect,
+) -> Result<NodeId, SqlglotError> {
     let Some(this) = ast.child(node, "this") else {
         return Ok(node);
     };
@@ -148,10 +153,13 @@ fn replace_date_funcs(ast: &mut Ast, node: NodeId) -> Result<NodeId, SqlglotErro
         return cast(ast, this, DType::DATE);
     }
     if ast.is(node, Kind::Timestamp) && !ast.get(node, "zone").truthy() {
-        let Some(data_type) = ast.type_of(node) else {
-            return Err(not_ported("optimizer/annotate_types.py::annotate_types"));
-        };
-        return Ok(ast.cast(this, &Value::Node(data_type), &[], true)?);
+        if ast.type_of(node).is_none() {
+            let mut schema = MappingSchema::empty(dialect.clone())?;
+            annotate_types(ast, node, &mut schema, true)?;
+        }
+        let data_type = ast.type_of(node);
+        let to = data_type.map_or(Value::DType(DType::TIMESTAMP), Value::Node);
+        return Ok(ast.cast(this, &to, &[], true)?);
     }
     Ok(node)
 }
@@ -165,23 +173,22 @@ fn coerce_type(
     let this = ast.child(node, "this");
     let other = ast.child(node, "expression");
     if ast.is_any(node, &COERCIBLE_DATE_OPS) {
-        if let Some((left, right)) = this.zip(other) {
-            coerce_date(ast, left, right, promote_to_inferred_datetime_type)?;
-        }
+        this.zip(other)
+            .map(|(l, r)| coerce_date(ast, l, r, promote_to_inferred_datetime_type))
+            .transpose()?;
     } else if ast.is(node, Kind::Between) {
-        if let Some((this, low)) = this.zip(ast.child(node, "low")) {
-            coerce_date(ast, this, low, promote_to_inferred_datetime_type)?;
-        }
+        this.zip(ast.child(node, "low"))
+            .map(|(this, low)| coerce_date(ast, this, low, promote_to_inferred_datetime_type))
+            .transpose()?;
     } else if ast.is(node, Kind::Extract)
         && let Some(other) = other
         && !ast.is_type(other, &TEMPORAL_TYPES)
     {
-        replace_cast(ast, other, DType::DATETIME)?;
+        replace_cast(ast, other, &Value::DType(DType::DATETIME))?;
     } else if ast.is_any(node, &[Kind::DateAdd, Kind::DateSub, Kind::DateTrunc]) {
-        if let Some(this) = this {
-            let unit = ast.child(node, "unit");
-            coerce_timeunit_arg(ast, this, unit, ast.is(node, Kind::DateTrunc))?;
-        }
+        let (unit, promote) = (ast.child(node, "unit"), ast.is(node, Kind::DateTrunc));
+        this.map(|this| coerce_timeunit_arg(ast, this, unit, promote))
+            .transpose()?;
     } else if ast.is(node, Kind::DateDiff) {
         coerce_datediff_args(ast, node)?;
     }
@@ -272,13 +279,15 @@ fn coerce_date(
             let unit = ast.child(b, "unit");
             a = coerce_timeunit_arg(ast, a, unit, false)?;
         }
-        let Some(a_type) = dtype(ast, a).filter(|a_type| TEMPORAL_TYPES.contains(a_type)) else {
+        let temporal = ast.type_of(a).zip(dtype(ast, a));
+        let Some((data_type, a_type)) = temporal.filter(|(_, t)| TEMPORAL_TYPES.contains(t)) else {
             continue;
         };
         if !has_type(ast, b, &TEXT_TYPES) {
             continue;
         }
-        let mut target_type = a_type;
+        // `a.type` itself, unless the other side decides
+        let mut target_type = Value::Node(data_type);
         if promote_to_inferred_datetime_type {
             // A b that is not a datetime string is promoted to DATETIME, to avoid truncation
             let mut b_type = DType::DATETIME;
@@ -293,13 +302,13 @@ fn coerce_date(
                 };
             }
             if coerces_to(a_type, b_type) {
-                target_type = b_type;
+                target_type = Value::DType(b_type);
             }
         }
-        if target_type != a_type {
-            replace_cast(ast, a, target_type)?;
+        if matches!(target_type, Value::DType(_)) {
+            replace_cast(ast, a, &target_type)?;
         }
-        replace_cast(ast, b, target_type)?;
+        replace_cast(ast, b, &target_type)?;
     }
     Ok(())
 }
@@ -328,7 +337,7 @@ fn coerce_timeunit_arg(
         promote.then_some(DType::DATETIME)
     };
     match to {
-        Some(to) => replace_cast(ast, arg, to),
+        Some(to) => replace_cast(ast, arg, &Value::DType(to)),
         None => Ok(arg),
     }
 }
@@ -338,16 +347,16 @@ fn coerce_datediff_args(ast: &mut Ast, node: NodeId) -> Result<(), SqlglotError>
     let args = [ast.child(node, "this"), ast.child(node, "expression")];
     for e in args.into_iter().flatten() {
         if !has_type(ast, e, &TEMPORAL_TYPES) {
-            replace_cast(ast, e, DType::DATETIME)?;
+            replace_cast(ast, e, &Value::DType(DType::DATETIME))?;
         }
     }
     Ok(())
 }
 
 // py: optimizer/canonicalize.py::_replace_cast
-fn replace_cast(ast: &mut Ast, node: NodeId, to: DType) -> Result<NodeId, SqlglotError> {
+fn replace_cast(ast: &mut Ast, node: NodeId, to: &Value) -> Result<NodeId, SqlglotError> {
     let copy = ast.copy(node);
-    let new = cast(ast, copy, to)?;
+    let new = ast.cast(copy, to, &[], true)?;
     ast.replace(node, new);
     Ok(new)
 }
