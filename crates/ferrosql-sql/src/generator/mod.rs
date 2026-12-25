@@ -47,9 +47,9 @@ mod properties;
 mod query;
 mod types;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, KIND_INFO, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, GeneratorClass, GeneratorFlags, Identify};
 use crate::errors::{ErrorLevel, SqlglotError, concat_messages};
 use crate::not_ported;
@@ -112,6 +112,34 @@ impl Default for GeneratorOptions {
 
 /// Beyond this nesting sqlglot hits Python's recursion limit and Rust would overflow its stack.
 const MAX_DEPTH: usize = 2000;
+
+/// What the lineage of one class says about each [`Kind`] and each method name, searched once.
+struct ClassTable {
+    /// The `TRANSFORMS` entry and the class whose `<key>_sql` method applies, by `Kind`.
+    kinds: Vec<(Option<Entry<GeneratorClass>>, Option<GeneratorClass>)>,
+    missing: Arc<[(&'static str, GeneratorClass)]>,
+}
+
+fn class_table(class: GeneratorClass) -> &'static ClassTable {
+    static CACHE: [OnceLock<ClassTable>; 64] = [const { OnceLock::new() }; 64];
+    CACHE[class as usize].get_or_init(|| {
+        let owner = |kind: Kind| {
+            class.lineage().iter().rev().find_map(|class| {
+                let methods = class.methods();
+                let at = methods.binary_search_by_key(&kind, |(kind, _)| *kind);
+                Some(methods[at.ok()?].1)
+            })
+        };
+        let kinds = KIND_INFO.iter().map(|info| {
+            let transform = class.entry(|flags| flags.transforms, &info.kind);
+            (transform, owner(info.kind))
+        });
+        ClassTable {
+            kinds: kinds.collect(),
+            missing: Unported::new(class.lineage(), GeneratorClass::overrides, is_ported).missing,
+        }
+    })
+}
 
 // py: generator.py::Generator
 pub struct Generator {
@@ -184,7 +212,7 @@ impl Generator {
             escaped_identifier_end,
             next_name: 0,
             depth: 0,
-            unported: Unported::new(class.lineage(), GeneratorClass::overrides, is_ported),
+            unported: Unported::of(class_table(class).missing.clone()),
         })
     }
 
@@ -295,7 +323,7 @@ impl Generator {
         if let Some(sql) = self.fixed_sql(id) {
             return sql;
         }
-        match self.class.entry(|flags| flags.transforms, &kind) {
+        match class_table(self.class).kinds[kind as usize].0 {
             Some(Entry::Rename(name)) => return self.rename_func_sql(name, id),
             Some(Entry::Ported(class)) => {
                 let transform = (crate::generators::port(class).transform)(kind)
@@ -343,13 +371,7 @@ impl Generator {
     /// `self.<key>_sql(node)` for the `<key>` of `kind`, which the node need not be: how one
     /// method calls another that subclasses override.
     pub(crate) fn class_method_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
-        let owner = self.class.lineage().iter().rev().find_map(|class| {
-            let methods = class.methods();
-            let at = methods
-                .binary_search_by_key(&kind, |(kind, _)| *kind)
-                .ok()?;
-            Some(methods[at].1)
-        })?;
+        let owner = class_table(self.class).kinds[kind as usize].1?;
         Some(match (crate::generators::port(owner).method)(kind) {
             Some(method) => method(self, id),
             None => Err(not_ported(&format!(

@@ -38,12 +38,14 @@ pub mod schema;
 pub mod statement;
 pub mod types;
 
+use std::cell::OnceCell;
 use std::sync::{Arc, OnceLock};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, ParserFlags, TokenSet};
 use crate::errors::{
-    ErrorDetail, ErrorLevel, ParseError, SqlglotError, concat_messages, highlight_sql, merge_errors,
+    ErrorDetail, ErrorLevel, Highlight, HighlightError, ParseError, SqlglotError, concat_messages,
+    highlight_sql, merge_errors,
 };
 use crate::optimizer::schema::MappingSchema;
 use crate::overrides::Overrides;
@@ -134,6 +136,8 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
     ))
 }
 
+const STRIDE: usize = 64;
+
 // py: parser.py::Parser
 pub struct Parser {
     pub dialect: Dialect,
@@ -143,6 +147,8 @@ pub struct Parser {
     pub options: ParserOptions,
     pub ast: Ast,
     pub sql: String,
+    /// The byte offset of every [`STRIDE`]th character of `sql`, built on first use.
+    char_offsets: OnceCell<Vec<usize>>,
     errors: Vec<ParseError>,
     pub tokens: Vec<Token>,
     pub index: isize,
@@ -232,6 +238,7 @@ impl Parser {
             options,
             ast: Ast::new(),
             sql: String::new(),
+            char_offsets: OnceCell::new(),
             errors: Vec::new(),
             tokens: Vec::new(),
             index: 0,
@@ -479,10 +486,41 @@ impl Parser {
             && prev.end + 1 == curr.start
     }
 
+    /// `self.sql[start:end]`, counted in characters. It costs the length of the piece, not of
+    /// what precedes it, which matters since backtracking builds errors all the time.
+    pub(crate) fn sql_between(&self, start: usize, end: usize) -> &str {
+        let offsets = self.char_offsets.get_or_init(|| {
+            let starts = self.sql.char_indices().map(|(at, _)| at);
+            starts.step_by(STRIDE).collect()
+        });
+        let byte = |index: usize| {
+            let Some(&from) = offsets.get(index / STRIDE) else {
+                return self.sql.len();
+            };
+            let found = self.sql[from..].char_indices().nth(index % STRIDE);
+            found.map_or(self.sql.len(), |(at, _)| from + at)
+        };
+        &self.sql[byte(start)..byte(end.max(start))]
+    }
+
     // py: parser.py::Parser._find_sql
     pub fn find_sql(&self, start: &Token, end: &Token) -> String {
-        let length = (end.end + 1).saturating_sub(start.start);
-        self.sql.chars().skip(start.start).take(length).collect()
+        self.sql_between(start.start, end.end + 1).to_owned()
+    }
+
+    /// `highlight_sql(self.sql, [(start, end)], context)`, handed only the text it can show.
+    fn highlight(&self, start: usize, end: usize) -> Result<Highlight, HighlightError> {
+        let context = self.options.error_message_context;
+        // Python slices with a negative context count from the end of the whole string
+        let (from, to) = match usize::try_from(context) {
+            Ok(context) => (
+                start.saturating_sub(context),
+                end.max(start).saturating_add(1).saturating_add(context),
+            ),
+            Err(_) => (0, usize::MAX),
+        };
+        let positions = [((start - from) as i64, end as i64 - from as i64)];
+        highlight_sql(self.sql_between(from, to), &positions, context)
     }
 
     // py: parser.py::Parser._make_error
@@ -494,11 +532,7 @@ impl Parser {
         let (start, end, line, col) = token.map_or((0, 0, 1, 1), |token| {
             (token.start, token.end, token.line, token.col)
         });
-        let highlight = match highlight_sql(
-            &self.sql,
-            &[(start as i64, end as i64)],
-            self.options.error_message_context,
-        ) {
+        let highlight = match self.highlight(start, end) {
             Ok(highlight) => highlight,
             Err(error) => return SqlglotError::Value(error.to_string()),
         };
@@ -737,6 +771,7 @@ impl Parser {
         sql: &str,
     ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
         self.sql = sql.to_owned();
+        self.char_offsets = OnceCell::new();
         let total = raw_tokens.len();
         // Nearly every token becomes at most one node
         self.ast.reserve(total);
@@ -784,5 +819,42 @@ impl Parser {
         let statements = self.parse_batch_statements(parse_method, false);
         let statements = self.unported.finish("Parser", statements)?;
         Ok((self.ast, statements))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The window handed to `highlight_sql` must change nothing, whatever the characters.
+    #[test]
+    fn highlight_of_a_window_equals_highlight_of_the_whole_text() {
+        let sql = "SELECT 'é€😀' AS ü, b\n".repeat(20);
+        let len = sql.chars().count();
+        let dialect = Dialect::get_or_raise("").unwrap();
+        for context in [-300, -3, 0, 1, 7, 100, i64::MAX] {
+            let options = ParserOptions {
+                error_message_context: context,
+                ..ParserOptions::default()
+            };
+            let mut parser = Parser::new(dialect.clone(), options).unwrap();
+            parser.sql = sql.clone();
+            for start in (0..len + 70).step_by(3) {
+                for end in [start, start + 1, start + 65, len.saturating_sub(1)] {
+                    let whole = highlight_sql(&sql, &[(start as i64, end as i64)], context);
+                    assert_eq!(
+                        parser.highlight(start, end),
+                        whole,
+                        "{context} {start} {end}"
+                    );
+                    let text: String = sql
+                        .chars()
+                        .skip(start)
+                        .take((end + 1).saturating_sub(start))
+                        .collect();
+                    assert_eq!(parser.sql_between(start, end + 1), text);
+                }
+            }
+        }
     }
 }
