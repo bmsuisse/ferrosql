@@ -1,0 +1,118 @@
+"""The checks CI relies on must fail on broken input: python tools/test_gates.py"""
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import run_sqlglot_tests
+
+TOOLS = pathlib.Path(__file__).resolve().parent
+COMMIT = "a" * 40
+
+
+class Ratchet(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = pathlib.Path(temp.name)
+        for name in ("tools", "conformance"):
+            (self.root / name).mkdir()
+        shutil.copy(TOOLS / "upstream.py", self.root / "tools")
+        for name in ("AGENTS.md", "PLAN.md"):
+            self.write(name, "")
+        self.write("upstream.json", json.dumps({"commit": COMMIT}))
+        self.record(2)
+        self.write("conformance/passing.txt", "a\nb\n")
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PRE_COMMIT_"))}
+        self.git("init", "-q")
+        self.commit()
+
+    def write(self, name, text):
+        (self.root / name).write_text(text)
+
+    def record(self, count):
+        self.write("conformance/manifest.json", json.dumps({"sqlglot_commit": COMMIT, "cases": count}))
+
+    def git(self, *args):
+        config = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null"]
+        subprocess.run(["git", *config, *args], cwd=self.root, env=self.env, check=True)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x", "--no-gpg-sign")
+
+    def check(self, base="HEAD"):
+        command = [sys.executable, self.root / "tools/upstream.py", "check", "--base", base]
+        run = subprocess.run(command, env=self.env, capture_output=True, text=True)
+        return run.returncode, run.stdout
+
+    def test_unchanged_passes(self):
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_committed_id_removal_fails(self):
+        self.write("conformance/passing.txt", "a\n")
+        self.commit()
+        code, out = self.check("HEAD~1")
+        self.assertEqual(code, 1)
+        self.assertIn("lost 1 id(s)", out)
+
+    def test_missing_base_fails(self):
+        self.assertIn("cannot find the base", self.check("0" * 40)[1])
+
+    def test_fewer_recorded_cases_fail(self):
+        self.record(1)
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("1 cases recorded, HEAD has 2", out)
+
+    def test_committing_a_lower_count_fails_against_the_base(self):
+        self.record(1)
+        self.commit()
+        self.assertIn("HEAD~1 has 2", self.check("HEAD~1")[1])
+
+
+class Strict(unittest.TestCase):
+    def over(self, ported, accepted=()):
+        """--strict's complaints when `ported` is the body of a test that passes on real sqlglot."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            for name, body in (("real", "pass"), ("port", ported)):
+                (root / name / "sqlglot").mkdir(parents=True)
+                (root / name / "sqlglot/__init__.py").write_text(f"def f():\n    {body}\n")
+            (root / "real/tests").mkdir()
+            (root / "real/tests/__init__.py").write_text("")
+            (root / "real/tests/test_x.py").write_text(
+                "import unittest, sqlglot\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_a(self):\n        sqlglot.f()\n"
+            )
+            with mock.patch.multiple(
+                run_sqlglot_tests, COMPAT=root / "port", ACCEPTED=set(accepted), TIMEOUT=5
+            ):
+                return run_sqlglot_tests.sqlglot_tests(root / "real", sys.executable, dict(os.environ))
+
+    def test_pass(self):
+        self.assertEqual(self.over("pass"), [])
+
+    def test_only_the_named_failure_is_accepted(self):
+        self.assertEqual(self.over("raise ValueError", ["tests.test_x.T.test_a"]), [])
+        self.assertEqual(self.over("raise ValueError", ["tests.test_x.T.other"]), ["tests.test_x.T.test_a"])
+
+    def test_stand_in_doctest_ids_match(self):
+        ported = "sqlglot._doctests.a.__test__.f"
+        self.assertEqual(run_sqlglot_tests.plain(ported), "sqlglot.a.f")
+
+    def test_crash_and_timeout_fail_even_if_accepted(self):
+        for body in ("import os; os._exit(3)", "import time; time.sleep(60)"):
+            over = self.over(body, ["tests.test_x.T.test_a"])
+            self.assertEqual(over, ["tests.test_x (crashed or timed out)"])
+
+
+if __name__ == "__main__":
+    unittest.main()

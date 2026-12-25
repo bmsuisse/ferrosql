@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrosql_core::ast::{Ast, DType, Handle, Kind, NodeId, Session, Value};
 use ferrosql_core::dialects::Dialect;
@@ -44,6 +45,7 @@ use ferrosql_core::optimizer::unnest_subqueries::unnest_subqueries;
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
 use super::{Node, handle, wrap};
@@ -68,11 +70,22 @@ fn rule<'py>(
     expression: &Object<'py>,
     fun: impl FnOnce(&mut Ast, NodeId) -> Result<NodeId, SqlglotError>,
 ) -> PyResult<Bound<'py, Node>> {
-    let py = expression.py();
-    let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
+    let found = run(expression, fun)?;
+    finish(expression.py(), found)
+}
+
+fn run(
+    expression: &Object<'_>,
+    fun: impl FnOnce(&mut Ast, NodeId) -> Result<NodeId, SqlglotError>,
+) -> PyResult<Result<Handle, SqlglotError>> {
+    Ok(handle(node(expression)?)?.with(&[], |tree, id, _| {
         let new = fun(tree.ast, id)?;
-        Ok::<_, SqlglotError>(tree.handle(new))
-    });
+        Ok(tree.handle(new))
+    }))
+}
+
+/// Logs what a rule reported. A schema must be unlocked: log handlers may use it.
+fn finish(py: Python<'_>, found: Result<Handle, SqlglotError>) -> PyResult<Bound<'_, Node>> {
     emit_logs(py)?;
     wrap(py, &found.map_err(|error| to_py(py, &error))?)
 }
@@ -134,14 +147,20 @@ fn data_type<'py>(py: Python<'py>, types: &Ast, id: Option<NodeId>) -> PyResult<
 /// The `dialect=` and `normalize=` of one method call.
 type Call<'a, 'py> = (Option<&'a Object<'py>>, Option<bool>);
 
-#[pyclass(name = "_MappingSchema", subclass, unsendable)]
+/// No Python code may run while the schema is locked: it could use the schema again.
+#[pyclass(name = "_MappingSchema", subclass)]
 pub struct PySchema(
-    pub(crate) RefCell<MappingSchema>,
+    Mutex<MappingSchema>,
     /// `visible` as it was given, which the property gives back.
     Option<Py<PyAny>>,
 );
 
 impl PySchema {
+    pub(crate) fn lock(&self, py: Python<'_>) -> MutexGuard<'_, MappingSchema> {
+        let found = self.0.lock_py_attached(py);
+        found.unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn fail<T>(py: Python<'_>, result: Result<T, SqlglotError>) -> PyResult<T> {
         result.map_err(|error| to_py(py, &error))
     }
@@ -159,7 +178,7 @@ impl PySchema {
             .filter(|dialect| !dialect.is_none())
             .map(|dialect| resolve(Some(dialect)))
             .transpose()?;
-        let mut schema = self.0.borrow_mut();
+        let mut schema = self.lock(py);
         if let Ok(node) = table.cast::<Node>() {
             let found = handle(node)?.with(&[], |tree, id, _| {
                 schema.call_with(dialect, normalize, |schema| fun(schema, tree.ast, id))
@@ -196,7 +215,7 @@ impl PySchema {
             Err(_) => {
                 let mut ast = Ast::new();
                 let name: String = column.extract()?;
-                let root = self.0.borrow().parse_column(&mut ast, &name);
+                let root = self.lock(column.py()).parse_column(&mut ast, &name);
                 let root = Self::fail(column.py(), root)?;
                 (ast, root)
             }
@@ -235,15 +254,15 @@ impl PySchema {
         })?;
         found.visible = visible;
         let given = visible_given.map(|value| value.clone().unbind());
-        Ok(Self(RefCell::new(found), given))
+        Ok(Self(Mutex::new(found), given))
     }
 
-    fn _cache_len(&self, name: &str) -> usize {
-        self.0.borrow().cache_len(cache(name))
+    fn _cache_len(&self, py: Python<'_>, name: &str) -> usize {
+        self.lock(py).cache_len(cache(name))
     }
 
-    fn _cache_clear(&self, name: &str) {
-        self.0.borrow_mut().clear_cache(cache(name));
+    fn _cache_clear(&self, py: Python<'_>, name: &str) {
+        self.lock(py).clear_cache(cache(name));
     }
 
     #[pyo3(signature = (table, column_mapping=None, dialect=None, normalize=None, match_depth=true))]
@@ -273,11 +292,17 @@ impl PySchema {
                             value.get_type()
                         ))
                     })?;
-                    let mut schema = self.0.borrow_mut();
-                    let entries = entries.iter().map(|(key, value)| {
-                        Ok((key.extract()?, mapping(&value, &mut schema.types)?))
-                    });
-                    entries.collect::<PyResult<_>>()?
+                    // Read into a tree of their own: reading runs Python code
+                    let mut types = Ast::new();
+                    let entries = entries
+                        .iter()
+                        .map(|(key, value)| Ok((key.extract()?, mapping(&value, &mut types)?)));
+                    let mut entries: Vec<(String, Mapping)> = entries.collect::<PyResult<_>>()?;
+                    let mut schema = self.lock(table.py());
+                    for (_, value) in &mut entries {
+                        adopt(value, &types, &mut schema.types);
+                    }
+                    entries
                 }
             }
         };
@@ -311,7 +336,7 @@ impl PySchema {
         let found = self.with_column(table, column, call, |schema, ast, table, column| {
             schema.get_column_type(ast, table, column)
         })?;
-        data_type(table.py(), &self.0.borrow().types, found)
+        data_type(table.py(), &self.lock(table.py()).types, found)
     }
 
     #[pyo3(signature = (table, column, dialect=None, normalize=None))]
@@ -330,7 +355,7 @@ impl PySchema {
 
     fn get_udf_type<'py>(&self, udf: &Object<'py>) -> PyResult<Bound<'py, Node>> {
         let py = udf.py();
-        let mut schema = self.0.borrow_mut();
+        let mut schema = self.lock(py);
         let found = match udf.cast::<PyString>() {
             Ok(sql) => {
                 let (mut ast, root) = Self::fail(py, schema.parse_udf(&sql.to_cow()?))?;
@@ -356,7 +381,7 @@ impl PySchema {
             let found = self.with_table(table, (None, None), |schema, ast, table| {
                 schema.find_mapping(ast, table, raise_on_missing)
             })?;
-            let types = &self.0.borrow().types;
+            let types = &self.lock(py).types;
             return found
                 .map(|found| mapping_object(py, &found, types))
                 .transpose();
@@ -367,7 +392,7 @@ impl PySchema {
         let Some(columns) = found else {
             return Ok(None);
         };
-        let schema = self.0.borrow();
+        let schema = self.lock(py);
         let dict = PyDict::new(py);
         for (name, kind) in columns {
             let kind = kind.map(|kind| data_type(py, &schema.types, Some(kind)));
@@ -377,12 +402,12 @@ impl PySchema {
     }
 
     #[getter]
-    fn empty(&self) -> bool {
-        self.0.borrow().is_empty()
+    fn empty(&self, py: Python<'_>) -> bool {
+        self.lock(py).is_empty()
     }
 
-    fn depth(&self) -> usize {
-        self.0.borrow_mut().depth()
+    fn depth(&self, py: Python<'_>) -> usize {
+        self.lock(py).depth()
     }
 
     #[getter]
@@ -390,19 +415,19 @@ impl PySchema {
         &self,
         py: Python<'py>,
     ) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
-        let found = self.0.borrow_mut().supported_table_args();
+        let found = self.lock(py).supported_table_args();
         pyo3::types::PyTuple::new(py, Self::fail(py, found)?)
     }
 
     #[getter]
     fn mapping<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
-        let schema = self.0.borrow();
+        let schema = self.lock(py);
         mapping_object(py, &schema.mapping, &schema.types)
     }
 
     #[getter]
     fn udf_mapping<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
-        let schema = self.0.borrow();
+        let schema = self.lock(py);
         mapping_object(py, &schema.udf_mapping, &schema.types)
     }
 
@@ -411,18 +436,29 @@ impl PySchema {
         if let Some(given) = &self.1 {
             return Ok(given.bind(py).clone());
         }
-        let schema = self.0.borrow();
+        let schema = self.lock(py);
         mapping_object(py, &schema.visible, &schema.types)
     }
 
     #[getter]
-    fn normalize(&self) -> bool {
-        self.0.borrow().normalize
+    fn normalize(&self, py: Python<'_>) -> bool {
+        self.lock(py).normalize
     }
 
     #[getter]
-    fn _dialect_name(&self) -> &'static str {
-        self.0.borrow().dialect.data.name
+    fn _dialect_name(&self, py: Python<'_>) -> &'static str {
+        self.lock(py).dialect.data.name
+    }
+}
+
+/// Moves the data types of a mapping from their tree into the schema's.
+fn adopt(mapping: &mut Mapping, from: &Ast, into: &mut Ast) {
+    match mapping {
+        Mapping::Dict(entries) => entries
+            .iter_mut()
+            .for_each(|(_, value)| adopt(value, from, into)),
+        Mapping::DataType(id) => *id = into.copy_from(from, *id),
+        _ => {}
     }
 }
 
@@ -438,7 +474,7 @@ struct PyHost {
     schema: Py<PyAny>,
     /// Whether it is no `MappingSchema`, so that column types are its own too.
     custom: bool,
-    error: Rc<RefCell<Option<PyErr>>>,
+    error: Arc<Mutex<Option<PyErr>>>,
 }
 
 impl std::fmt::Debug for PyHost {
@@ -451,7 +487,8 @@ impl PyHost {
     fn catch<T>(&self, result: PyResult<T>) -> Result<T, SqlglotError> {
         result.map_err(|error| {
             let message = error.to_string();
-            self.error.borrow_mut().get_or_insert(error);
+            let mut first = self.error.lock().unwrap_or_else(PoisonError::into_inner);
+            first.get_or_insert(error);
             SqlglotError::Schema(message)
         })
     }
@@ -504,9 +541,11 @@ fn copied<'py>(py: Python<'py>, source: &Ast, id: NodeId) -> PyResult<Bound<'py,
 }
 
 /// Runs a rule with the `MappingSchema` of a schema object. A replaced `column_names` and another
-/// `Schema` subclass are called back, on a copy so that they can use the object meanwhile.
-fn with_schema<R>(
+/// `Schema` subclass are called back, on a copy so that they can use the object meanwhile. So is
+/// the object if `fun` `calls_back` into Python by itself.
+pub(crate) fn with_schema<R>(
     schema: &Object<'_>,
+    calls_back: bool,
     fun: impl FnOnce(&mut MappingSchema) -> PyResult<R>,
 ) -> PyResult<R> {
     let py = schema.py();
@@ -521,58 +560,68 @@ fn with_schema<R>(
     };
     if let Some(own) = own
         && !replaced
+        && !calls_back
     {
-        return fun(&mut own.borrow().0.borrow_mut());
+        return fun(&mut own.borrow().lock(py));
     }
     let mut stand_in = match own {
-        Some(own) => own.borrow().0.borrow().clone(),
+        Some(own) => own.borrow().lock(py).clone(),
         None => PySchema::fail(py, MappingSchema::empty(resolve(None)?))?,
     };
-    let error = Rc::new(RefCell::new(None));
-    stand_in.host = Some(Rc::new(PyHost {
-        schema: schema.clone().unbind(),
-        custom: own.is_none(),
-        error: Rc::clone(&error),
-    }));
+    let error = Arc::new(Mutex::new(None));
+    if replaced {
+        stand_in.host = Some(Arc::new(PyHost {
+            schema: schema.clone().unbind(),
+            custom: own.is_none(),
+            error: Arc::clone(&error),
+        }));
+    }
     let result = fun(&mut stand_in);
-    match error.take() {
+    let raised = error.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match raised {
         Some(error) => Err(error),
         None => result,
     }
 }
 
 /// The `_TypeAnnotator` behind `TypeAnnotator`: what it remembers between calls.
-#[pyclass(name = "_TypeAnnotator", subclass, unsendable)]
+#[pyclass(name = "_TypeAnnotator", subclass)]
 #[derive(Default)]
-pub struct PyAnnotator {
-    memory: RefCell<Memory>,
+pub struct PyAnnotator(Mutex<Remembered>);
+
+#[derive(Default)]
+struct Remembered {
+    memory: Memory,
     /// The nodes `memory` names, under the ids it uses.
-    nodes: RefCell<Vec<(NodeId, Handle)>>,
+    nodes: Vec<(NodeId, Handle)>,
 }
 
 impl PyAnnotator {
+    /// Never waits: the holder may be further up this thread, calling a `binary_coercions` entry.
+    fn state(&self) -> PyResult<MutexGuard<'_, Remembered>> {
+        let found = self.0.try_lock();
+        found.map_err(|_| PyValueError::new_err("the type annotator is in use"))
+    }
+
     /// Runs `fun` on the tree of `expression`, with the memory in its ids.
     fn with<R>(
         &self,
         expression: &Object<'_>,
         fun: impl FnOnce(&mut Session, NodeId, &mut Memory) -> R,
     ) -> PyResult<R> {
-        let in_use = |_| PyValueError::new_err("the type annotator is in use");
-        let mut memory = self.memory.try_borrow_mut().map_err(in_use)?;
-        let in_use = |_| PyValueError::new_err("the type annotator is in use");
-        let mut nodes = self.nodes.try_borrow_mut().map_err(in_use)?;
+        let target = handle(node(expression)?)?;
+        let mut state = self.state()?;
+        let Remembered { memory, nodes } = &mut *state;
         let (ids, others): (Vec<NodeId>, Vec<Handle>) = nodes.drain(..).unzip();
-        Ok(
-            handle(node(expression)?)?.with(&others, |tree, id, current| {
-                let moved: HashMap<NodeId, NodeId> =
-                    ids.iter().copied().zip(current.iter().copied()).collect();
-                memory.remap(|id| moved.get(&id).copied().unwrap_or(id));
-                let result = fun(tree, id, &mut memory);
-                let named = memory.nodes().into_iter();
-                nodes.extend(named.map(|id| (id, tree.handle(id))));
-                result
-            }),
-        )
+        Ok(target.with(&others, |tree, id, current| {
+            let moved: HashMap<NodeId, NodeId> =
+                ids.iter().copied().zip(current.iter().copied()).collect();
+            memory.remap(|id| moved.get(&id).copied().unwrap_or(id));
+            let result = fun(tree, id, memory);
+            let named = memory.nodes().into_iter();
+            nodes.extend(named.map(|id| (id, tree.handle(id))));
+            result
+        }))
     }
 }
 
@@ -613,7 +662,8 @@ impl PyAnnotator {
         coercions: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<()> {
         let mut raised = None;
-        let found = with_schema(schema, |schema| {
+        let calls_back = coercions.is_some_and(|table| table.values().iter().any(|f| !f.is_none()));
+        let found = with_schema(schema, calls_back, |schema| {
             self.with(expression, |tree, id, memory| {
                 let mut annotator = TypeAnnotator::new(tree.ast, schema, overwrite_types);
                 if let Some(table) = coercions {
@@ -657,9 +707,10 @@ impl PyAnnotator {
     /// `_visited`: the annotated nodes by the `id` of their objects.
     #[getter]
     fn _visited<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let visited: Vec<NodeId> = self.memory.borrow().visited().collect();
+        let state = self.state()?;
+        let visited: Vec<NodeId> = state.memory.visited().collect();
         let dict = PyDict::new(py);
-        for (id, found) in self.nodes.borrow().iter() {
+        for (id, found) in &state.nodes {
             if visited.contains(id) {
                 let found = wrap(py, found)?;
                 dict.set_item(found.as_ptr() as usize, found)?;
@@ -668,9 +719,9 @@ impl PyAnnotator {
         Ok(dict)
     }
 
-    fn clear(&self) {
-        self.memory.take();
-        self.nodes.borrow_mut().clear();
+    fn clear(&self) -> PyResult<()> {
+        *self.state()? = Remembered::default();
+        Ok(())
     }
 }
 
@@ -806,11 +857,12 @@ fn _annotate_types<'py>(
     schema: &Object<'py>,
     overwrite_types: bool,
 ) -> PyResult<Bound<'py, Node>> {
-    with_schema(schema, |schema| {
-        rule(expression, |ast, id| {
+    let found = with_schema(schema, false, |schema| {
+        run(expression, |ast, id| {
             annotate_types(ast, id, schema, overwrite_types)
         })
-    })
+    })?;
+    finish(expression.py(), found)
 }
 
 #[pyfunction]
@@ -1214,7 +1266,7 @@ fn _qualify<'py>(
     let own = PyAnnotator::default();
     let borrowed = annotator.as_ref().map(|found| found.borrow());
     let annotator = borrowed.as_deref().unwrap_or(&own);
-    let found = with_schema(schema, |schema| {
+    let found = with_schema(schema, false, |schema| {
         annotator.with(named.as_any(), |tree, id, memory| {
             let cell = RefCell::new(std::mem::take(memory));
             let options = qualify::Options {
@@ -1280,11 +1332,12 @@ fn _qualify_columns<'py>(
         allow_partial_qualification,
         max_nodes,
     );
-    with_schema(schema, |schema| {
-        rule(expression, |ast, id| {
+    let found = with_schema(schema, false, |schema| {
+        run(expression, |ast, id| {
             qualify_columns(ast, id, schema, options)
         })
-    })
+    })?;
+    finish(expression.py(), found)
 }
 
 #[pyfunction]
@@ -1331,9 +1384,10 @@ fn _isolate_table_selects<'py>(
     expression: &Object<'py>,
     schema: &Object<'py>,
 ) -> PyResult<Bound<'py, Node>> {
-    with_schema(schema, |schema| {
-        rule(expression, |ast, id| isolate_table_selects(ast, id, schema))
-    })
+    let found = with_schema(schema, false, |schema| {
+        run(expression, |ast, id| isolate_table_selects(ast, id, schema))
+    })?;
+    finish(expression.py(), found)
 }
 
 #[pyfunction]

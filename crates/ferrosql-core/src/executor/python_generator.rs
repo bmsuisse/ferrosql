@@ -1,6 +1,6 @@
 //! Port of `sqlglot/generators/python.py`: expressions as the Python code sqlglot would compile.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -24,7 +24,7 @@ use crate::parser::Parser;
 // py: executor/python.py::Python
 pub fn python_code(ast: &mut Ast, expression: NodeId) -> Sql {
     let mut dialect = Dialect::get_or_raise("")?;
-    dialect.user = Some(Rc::new(PythonGenerator));
+    dialect.user = Some(Arc::new(PythonGenerator));
     dialect.generate(ast, expression, Default::default())
 }
 

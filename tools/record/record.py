@@ -19,6 +19,7 @@ import hashlib
 import inspect
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -92,7 +93,10 @@ def main(argv: list[str]) -> int:
         if not dialect:
             return None
         if isinstance(dialect, str):
-            return dialect
+            # sqlglot's sqlite tests name the SQLite running them, which differs between
+            # Python builds: record one version, so that the ids do not.
+            running = f"sqlite, version={sqlite3.sqlite_version}"
+            return "sqlite, version=3.53.1" if dialect == running else dialect
         if isinstance(dialect, enum.Enum):
             val = dialect.value
             return val or None if isinstance(val, str) else str(val)

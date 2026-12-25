@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::mem;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use ferrosql_core::ast::{Ast, Handle, Kind, NodeId, Value};
 use ferrosql_core::dialects::{Attribute, Dialect, class_attribute};
@@ -129,7 +129,7 @@ fn install(dialect: &mut Dialect, found: &Bound<'_, PyAny>) -> PyResult<()> {
     for (key, method) in methods {
         user.methods.push((key.extract()?, method.unbind()));
     }
-    dialect.user = Some(Rc::new(user));
+    dialect.user = Some(Arc::new(user));
     Ok(())
 }
 
