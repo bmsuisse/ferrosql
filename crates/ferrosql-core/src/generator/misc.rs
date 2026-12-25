@@ -172,6 +172,14 @@ impl Generator {
         Ok(format!("NAME {name} VALUE {values}"))
     }
 
+    // py: generator.py::Generator.tag_sql
+    pub fn tag_sql(&mut self, id: NodeId) -> Sql {
+        let prefix = self.ast.text(id, "prefix").to_owned();
+        let this = self.sql_key(id, "this")?;
+        let postfix = self.ast.text(id, "postfix");
+        Ok(format!("{prefix}{this}{postfix}"))
+    }
+
     // py: generator.py::Generator.partitionbyrangeproperty_sql
     pub fn partitionbyrangeproperty_sql(&mut self, id: NodeId) -> Sql {
         let partitions = self.expressions(id, Expressions::key("partition_expressions"))?;

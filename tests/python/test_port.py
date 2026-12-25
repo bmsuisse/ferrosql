@@ -543,6 +543,13 @@ class DatabricksDuckdb(unittest.TestCase):
 
             self.both(scenario)
 
+    def test_lineage_html_highlights_the_column(self):
+        def scenario(_, load):
+            node = load("lineage").lineage("a", "SELECT a, b FROM y", {}, dialect="duckdb")
+            return [(n["label"], n["title"]) for n in node.to_html(dialect="duckdb").nodes.values()]
+
+        self.both(scenario)
+
     def test_canonicalize_casts_to_the_column_type(self):
         def scenario(module, load):
             query = module.parse_one("SELECT x.d = x.s AS c FROM x AS x", "spark")
