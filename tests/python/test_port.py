@@ -238,6 +238,14 @@ class Compare(unittest.TestCase):
                 )
         self.assertGreater(compared, len(SQL))
 
+    def test_type_of_a_bracketed_cast_target(self):
+        """Hive rewrites VARCHAR after the inner cast is built: its type follows."""
+        sql = "SELECT CAST(a AS STRUCT<b VARCHAR(3)>[1])"
+        for read in ("hive", "spark", "databricks"):
+            self.assertTrue(
+                self.check(lambda m: repr(m.parse_one(sql, read=read)), read)
+            )
+
     def test_escape_sequences(self):
         """Every dialect's escape tables, which `dialects/data.rs` is generated with."""
         texts = ["\a\b\f\n\r\t\v\\", "\\a\\b\\f\\n\\r\\t\\v\\\\", "\x00\x01\x1f\x7f"]

@@ -393,6 +393,16 @@ fn parse_types(
                 p.ast.set(node, "expressions", Value::None);
             }
         }
+        // sqlglot's `_type` of a `[...]` cast is its target itself, ours a copy to redo
+        let casts: Vec<NodeId> = p.ast.find_all(this, &[Kind::Cast], true).collect();
+        for cast in casts {
+            if let Some(to) = p.ast.child(cast, "to")
+                && p.ast[cast].dtype.is_some()
+            {
+                let copy = p.ast.copy(to);
+                p.ast[cast].dtype = Some(copy);
+            }
+        }
     }
     Ok(this)
 }
