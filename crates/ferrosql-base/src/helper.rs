@@ -961,7 +961,8 @@ fn two_digits(t: &[u8], p: usize) -> Option<u32> {
     }
 }
 
-fn closest_match<'a, S: AsRef<str>>(word: &str, possibilities: &'a [S]) -> Option<&'a str> {
+/// The possibility closest to `word`, if one is close.
+pub fn closest_match<'a, S: AsRef<str>>(word: &str, possibilities: &'a [S]) -> Option<&'a str> {
     let b: Vec<char> = word.chars().collect();
     let b2j = chain_b(&b);
     let mut best: Option<(f64, &str)> = None;

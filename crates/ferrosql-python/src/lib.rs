@@ -3,6 +3,7 @@
 mod anonymize;
 mod api;
 mod batch;
+mod check;
 mod errors;
 mod expressions;
 mod split;
@@ -39,6 +40,7 @@ mod ferrosql {
         super::expressions::install(m)?;
         super::api::register(m)?;
         super::expressions::redact::register(m)?;
+        super::check::register(m)?;
         super::batch::register(m)?;
         super::split::register(m)?;
         let optimizer = m.py().import("ferrosql._wrappers_optimizer")?;
