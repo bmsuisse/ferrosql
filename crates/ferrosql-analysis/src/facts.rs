@@ -1080,7 +1080,9 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             self.resolved += 1;
         }
         // In a clause, a bare name may be a projection's alias, unless a source is seen to have it
-        if ast[site].arg_key != Some("expressions") && ast.text(column, "table").is_empty() {
+        if ast[site].arg_key.as_deref() != Some("expressions")
+            && ast.text(column, "table").is_empty()
+        {
             let name = ast.name(column).to_owned();
             let aliased = nodes(ast, query, "expressions").into_iter().any(|p| {
                 let of = ast.unalias(p);
