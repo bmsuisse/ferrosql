@@ -170,19 +170,15 @@ impl Resolver {
             return Ok(Some(c.ast.identifier(&table_name, None)));
         };
         if c.ast.is(node, Kind::Query) {
-            while c.ast.alias(node) != table_name {
-                let Some(parent) = c.ast[node].parent else {
-                    break;
-                };
+            while c.ast.alias(node) != table_name
+                && let Some(parent) = c.ast[node].parent
+            {
                 node = parent;
             }
         }
         let alias = c.ast.child(node, "alias");
         Ok(match alias {
-            Some(alias) => match c.ast.child(alias, "this") {
-                Some(this) => Some(c.ast.copy(this)),
-                None => None,
-            },
+            Some(alias) => c.ast.child(alias, "this").map(|this| c.ast.copy(this)),
             None => Some(c.ast.identifier(&table_name, None)),
         })
     }
@@ -302,15 +298,12 @@ impl Resolver {
         if side.is_empty() && kind.is_empty() {
             return c.named_selects(expression);
         }
-        let operand = |c: &Context<'_>, key: &str| {
-            c.ast
-                .child(expression, key)
-                .ok_or_else(|| SqlglotError::Value("set operation without operand".to_owned()))
+        let operand = |c: &mut Context<'_>, key: &str| match c.ast.child(expression, key) {
+            Some(operand) => Self::source_columns_from_set_op(c, operand),
+            None => Ok(Vec::new()),
         };
-        let this = operand(c, "this")?;
-        let left = Self::source_columns_from_set_op(c, this)?;
-        let other = operand(c, "expression")?;
-        let right = Self::source_columns_from_set_op(c, other)?;
+        let left = operand(c, "this")?;
+        let right = operand(c, "expression")?;
         let unique = |names: &mut Vec<String>| {
             let mut seen = HashSet::new();
             names.retain(|name| seen.insert(name.clone()));
@@ -320,12 +313,6 @@ impl Resolver {
             columns.extend(right);
             unique(&mut columns);
         } else if side != "LEFT" {
-            if kind != "INNER" {
-                return Err(SqlglotError::Value(format!(
-                    "cannot access local variable 'columns' where it is not associated with a \
-                     value: {side} {kind}"
-                )));
-            }
             unique(&mut columns);
             columns.retain(|name| right.contains(name));
         }
@@ -556,9 +543,7 @@ impl Resolver {
         join_group: bool,
     ) -> Res<SourceColumns> {
         let expression = match join_group {
-            true => c.ast[join_ancestor]
-                .parent
-                .ok_or_else(|| SqlglotError::Value("join without a parent".to_owned()))?,
+            true => c.ast[join_ancestor].parent.unwrap_or(join_ancestor),
             false => c.scopes[self.scope].expression,
         };
         let from = c.ast.child(expression, "from_");
@@ -587,11 +572,9 @@ impl Resolver {
                 && let Some(this) = c.ast.child(source, "this")
             {
                 sources.push(this);
-                for join in c.nodes(this, "joins") {
-                    if !c.ast.is_semi_or_anti_join(join) {
-                        sources.extend(c.ast.child(join, "this"));
-                    }
-                }
+                let joins = c.nodes(this, "joins").into_iter();
+                let joined = joins.filter(|&join| !c.ast.is_semi_or_anti_join(join));
+                sources.extend(joined.filter_map(|join| c.ast.child(join, "this")));
             }
         }
         Ok(available)

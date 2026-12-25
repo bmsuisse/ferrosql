@@ -115,12 +115,11 @@ fn store_dot_parts(ast: &mut Ast, node: NodeId) {
     } else if !ast.is_star(node) {
         let mut root = node;
         let mut dot_parts = Vec::new();
-        while ast.is(root, Kind::Dot) {
+        while let (true, this) = (ast.is(root, Kind::Dot), ast.child(root, "this"))
+            && let Some(this) = this
+        {
             let name = ast.child(root, "expression").map_or("", |e| ast.name(e));
             dot_parts.push(Value::Str(name.to_owned()));
-            let Some(this) = ast.child(root, "this") else {
-                break;
-            };
             root = this;
         }
         dot_parts.reverse();

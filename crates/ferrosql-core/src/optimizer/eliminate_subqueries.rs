@@ -44,9 +44,9 @@ impl ExistingCtes {
 pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     // It's possible to have subqueries at the root, e.g. (SELECT * FROM x) LIMIT 1
     if ast.is(expression, Kind::Subquery) {
-        if let Some(this) = ast.child(expression, "this") {
-            eliminate_subqueries(ast, this)?;
-        }
+        let this = ast.child(expression, "this");
+        this.map(|this| eliminate_subqueries(ast, this))
+            .transpose()?;
         return Ok(expression);
     }
     let Some((mut scopes, root)) = build_scope(ast, expression)? else {
@@ -55,9 +55,8 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     // Every alias already used, so that no new CTE takes it
     let mut taken: Dict<()> = Dict::default();
     for &scope in &scopes[root].cte_scopes.clone() {
-        if let Some(parent) = ast[scopes[scope].expression].parent {
-            taken.set(ast.alias(parent), ());
-        }
+        let parent = ast[scopes[scope].expression].parent;
+        taken.set(parent.map_or("", |parent| ast.alias(parent)), ());
     }
     for scope in scopes.traverse(root) {
         for (_, source) in &scopes[scope].sources.0 {
@@ -77,9 +76,8 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     if let Some(with) = ast.child(root_expression, "with_") {
         recursive = ast.get(with, "recursive").clone();
         for cte in ast.expressions(with).iter().filter_map(Value::as_node) {
-            if let Some(this) = ast.child(cte, "this") {
-                existing.set(ast, this, ast.alias(cte).to_owned());
-            }
+            let this = ast.child(cte, "this").unwrap_or(cte);
+            existing.set(ast, this, ast.alias(cte).to_owned());
         }
     }
     let mut new_ctes = Vec::new();
@@ -120,19 +118,18 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
         }
     }
     if !new_ctes.is_empty() {
-        let mut query = match ast.is(expression, Kind::DDL) {
+        let query = match ast.is(expression, Kind::DDL) {
             true => ast.child(expression, "expression"),
             false => Some(expression),
         };
-        if !query.is_some_and(|query| ast.is(query, Kind::Query)) {
-            // DMLs shouldn't hold the WITH clause: attach it to the root query
-            query = Some(ast.unnest(root_expression));
-        }
-        if let Some(query) = query {
-            let args = [("expressions", new_ctes.into()), ("recursive", recursive)];
-            let with = ast.create(Kind::With, args);
-            ast.set(query, "with_", with);
-        }
+        // DMLs shouldn't hold the WITH clause: attach it to the root query
+        let query = match query.filter(|&query| ast.is(query, Kind::Query)) {
+            Some(query) => query,
+            None => ast.unnest(root_expression),
+        };
+        let args = [("expressions", new_ctes.into()), ("recursive", recursive)];
+        let with = ast.create(Kind::With, args);
+        ast.set(query, "with_", with);
     }
     Ok(expression)
 }
@@ -161,15 +158,16 @@ fn eliminate_derived_table(
     taken: &mut Dict<()>,
 ) -> Res<Option<NodeId>> {
     // Neither drop the pivots of a subquery nor eliminate a lateral correlated one
-    let Some(parent) = scopes[scope].parent else {
-        return Ok(None);
-    };
-    if !scopes.pivots(ast, parent).is_empty() || ast.is(scopes[parent].expression, Kind::Lateral) {
+    let parent = scopes[scope].parent;
+    if parent.is_some_and(|parent| {
+        !scopes.pivots(ast, parent).is_empty() || ast.is(scopes[parent].expression, Kind::Lateral)
+    }) {
         return Ok(None);
     }
     // A wrapper which is the parent scope's root is not one of its derived tables
     let Some(wrapper) = ast[scopes[scope].expression].parent.filter(|wrapper| {
-        ast.is(*wrapper, Kind::Subquery) && *wrapper != scopes[parent].expression
+        ast.is(*wrapper, Kind::Subquery)
+            && parent.is_some_and(|parent| *wrapper != scopes[parent].expression)
     }) else {
         return Ok(None);
     };
@@ -195,9 +193,8 @@ fn eliminate_cte(
     existing: &mut ExistingCtes,
     taken: &mut Dict<()>,
 ) -> Res<Option<NodeId>> {
-    let Some(parent) = ast[scopes[scope].expression].parent else {
-        return Ok(None);
-    };
+    let expression = scopes[scope].expression;
+    let parent = ast[expression].parent.unwrap_or(expression);
     let (name, cte) = new_cte(ast, scopes, scope, existing, taken)?;
     let with = ast[parent].parent;
     ast.pop(parent);
@@ -207,10 +204,8 @@ fn eliminate_cte(
         ast.pop(with);
     }
     // Rename references to this CTE
-    let Some(outer) = scopes[scope].parent else {
-        return Ok(cte);
-    };
-    for child in scopes.traverse(outer) {
+    let outer = scopes[scope].parent;
+    for child in outer.map_or_else(Vec::new, |outer| scopes.traverse(outer)) {
         for (argument, source) in scopes.table_argument_sources(ast, child) {
             if source == Source::Scope(scope) {
                 let identifier = ast.to_identifier(Name::Str(&name), None, true)?;
@@ -244,10 +239,8 @@ fn new_cte(
         .find(ast, expression)
         .map(|name| name.clone())
         .filter(|name| !name.is_empty());
-    let mut name = match ast[expression].parent {
-        Some(parent) => ast.alias(parent).to_owned(),
-        None => String::new(),
-    };
+    let parent = ast[expression].parent;
+    let mut name = parent.map_or("", |parent| ast.alias(parent)).to_owned();
     if name.is_empty() {
         name = find_new_name(taken, "cte");
     }

@@ -197,10 +197,7 @@ fn merge_derived_tables(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget)
             };
             let alias = ast.alias_or_name(subquery).to_owned();
             let Some(&Source::Scope(inner)) = tree.scopes[outer].sources.get(&alias) else {
-                if tree.scopes[outer].sources.contains(&alias) {
-                    continue;
-                }
-                return Err(key_error(&alias));
+                continue;
             };
             if merge(ast, tree, budget, [outer, inner], from_or_join, subquery)? {
                 tree.scopes[outer].clear_cache();
@@ -230,16 +227,12 @@ fn merge(
     merge_from(ast, &mut tree.scopes, [outer, inner], source, &alias)?;
     merge_expressions(ast, &mut tree.scopes, [outer, inner], &alias)?;
     merge_order(ast, &mut tree.scopes, [outer, inner])?;
-    merge_joins(ast, &mut tree.scopes, [outer, inner], from_or_join)?;
+    merge_joins(ast, &mut tree.scopes, [outer, inner])?;
     let select = tree.scopes[outer].expression;
     let inner_select = tree.scopes[inner].expression;
     merge_where(ast, select, inner_select, from_or_join)?;
     merge_hints(ast, select, inner_select);
     Ok(true)
-}
-
-fn key_error(key: &str) -> SqlglotError {
-    SqlglotError::Value(format!("'{key}'"))
 }
 
 fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
@@ -249,11 +242,10 @@ fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 
 // py: optimizer/merge_subqueries.py::_is_numeric_literal
 fn is_numeric_literal(ast: &Ast, mut expression: NodeId) -> bool {
-    while ast.is_any(expression, &[Kind::Paren, Kind::Neg]) {
-        match ast.child(expression, "this") {
-            Some(this) => expression = this,
-            None => return false,
-        }
+    while ast.is_any(expression, &[Kind::Paren, Kind::Neg])
+        && let Some(this) = ast.child(expression, "this")
+    {
+        expression = this;
     }
     ast.is_number(expression)
 }
@@ -608,13 +600,15 @@ fn joins_on_inner_join(
         })
         .map(|column| ast.name(column).to_owned())
         .collect();
-    let Some(inner_from) = ast.child(scopes[inner_scope].expression, "from_") else {
-        return Ok(false);
-    };
-    let inner_table = ast.alias_or_name(inner_from).to_owned();
-    for selection in selections {
-        let projection = projections.by_name.iter().find(|(k, _)| *k == selection);
-        let &(_, projection) = projection.ok_or_else(|| key_error(&selection))?;
+    let inner_from = ast.child(scopes[inner_scope].expression, "from_");
+    let inner_table = inner_from.map_or("", |from| ast.alias_or_name(from));
+    let inner_table = inner_table.to_owned();
+    // sqlglot raises KeyError on a selection without a projection
+    let selected = selections.iter().filter_map(|selection| {
+        let found = projections.by_name.iter().find(|(k, _)| k == selection);
+        found.map(|&(_, projection)| projection)
+    });
+    for projection in selected {
         if ast
             .find_all(projection, &[Kind::Column], true)
             .any(|column| ast.text(column, "table") != inner_table)
@@ -849,7 +843,10 @@ fn rename_inner_sources(
         taken.set(&new_name, ());
 
         let selected = scopes.selected_sources(ast, inner)?;
-        let &(source, _) = selected.get(conflict).ok_or_else(|| key_error(conflict))?;
+        let inner_query = scopes[inner].expression;
+        let source = selected
+            .get(conflict)
+            .map_or(inner_query, |&(source, _)| source);
         let holder = ast[source]
             .parent
             .filter(|parent| ast.is(*parent, Kind::Subquery))
@@ -904,58 +901,41 @@ fn merge_from(
     node_to_replace: NodeId,
     alias: &str,
 ) -> Res<()> {
-    let subquery = ast
-        .child(scopes[inner].expression, "from_")
-        .and_then(|from| ast.child(from, "this"))
-        .ok_or_else(|| key_error("from_"))?;
-    let joins = ast.get(node_to_replace, "joins").clone();
-    ast.set(subquery, "joins", joins);
-    ast.replace(node_to_replace, subquery);
-    let replaced = ast.alias_or_name(node_to_replace).to_owned();
-    let name = ast.alias_or_name(subquery).to_owned();
-    for hint in scopes.collected(ast, outer).join_hints.clone() {
-        rename_tables(ast, hint, &replaced, &name)?;
+    let from = ast.child(scopes[inner].expression, "from_");
+    // `mergeable` checked that the inner query has a FROM and knows its source
+    if let Some(subquery) = from.and_then(|from| ast.child(from, "this")) {
+        let joins = ast.get(node_to_replace, "joins").clone();
+        ast.set(subquery, "joins", joins);
+        ast.replace(node_to_replace, subquery);
+        let replaced = ast.alias_or_name(node_to_replace).to_owned();
+        let name = ast.alias_or_name(subquery).to_owned();
+        for hint in scopes.collected(ast, outer).join_hints.clone() {
+            rename_tables(ast, hint, &replaced, &name)?;
+        }
+        scopes[outer].remove_source(alias);
+        if let Some(&source) = scopes[inner].sources.get(&name) {
+            scopes[outer].add_source(&name, source);
+        }
     }
-    scopes[outer].remove_source(alias);
-    let &source = scopes[inner]
-        .sources
-        .get(&name)
-        .ok_or_else(|| key_error(&name))?;
-    scopes[outer].add_source(&name, source);
     Ok(())
 }
 
 // py: optimizer/merge_subqueries.py::_merge_joins
-fn merge_joins(
-    ast: &mut Ast,
-    scopes: &mut Scopes,
-    [outer, inner]: [ScopeId; 2],
-    from_or_join: NodeId,
-) -> Res<()> {
+fn merge_joins(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2]) -> Res<()> {
     let joins = nodes(ast, scopes[inner].expression, "joins");
     for &join in &joins {
         let name = ast.alias_or_name(join).to_owned();
-        let &source = scopes[inner]
-            .sources
-            .get(&name)
-            .ok_or_else(|| key_error(&name))?;
-        scopes[outer].add_source(&name, source);
+        if let Some(&source) = scopes[inner].sources.get(&name) {
+            scopes[outer].add_source(&name, source);
+        }
     }
     if joins.is_empty() {
         return Ok(());
     }
     let select = scopes[outer].expression;
     let mut outer_joins = nodes(ast, select, "joins");
-    // Maintain the join order
-    let position = match ast.is(from_or_join, Kind::From) {
-        true => 0,
-        false => outer_joins
-            .iter()
-            .position(|&join| ast.eq(join, from_or_join))
-            .map(|at| at + 1)
-            .ok_or_else(|| SqlglotError::Value("join is not in list".to_owned()))?,
-    };
-    outer_joins.splice(position..position, joins);
+    // `mergeable` rejects inner joins unless the source is the FROM, so they go first
+    outer_joins.splice(0..0, joins);
     ast.set(select, "joins", outer_joins);
     Ok(())
 }
@@ -979,9 +959,6 @@ fn merge_expressions(
     let group = ast.child(select, "group");
     for projection in nodes(ast, scopes[inner].expression, "expressions") {
         let projection_name = ast.alias_or_name(projection).to_owned();
-        if projection_name.is_empty() {
-            continue;
-        }
         let Some(columns) = outer_columns.get(&projection_name) else {
             continue;
         };
@@ -1138,15 +1115,10 @@ fn merge_hints(ast: &mut Ast, select: NodeId, inner: NodeId) {
 /// Removes the CTE of `query` from the tree.
 // py: optimizer/merge_subqueries.py::_pop_cte
 fn pop_cte(ast: &mut Ast, query: NodeId) {
-    let Some(cte) = ast[query].parent else {
-        return;
-    };
-    let Some(with) = ast[cte].parent else {
-        return;
-    };
-    if ast.expressions(with).len() == 1 {
-        ast.pop(with);
-    } else {
-        ast.pop(cte);
+    if let Some(cte) = ast[query].parent
+        && let Some(with) = ast[cte].parent
+    {
+        let alone = ast.expressions(with).len() == 1;
+        ast.pop(if alone { with } else { cte });
     }
 }

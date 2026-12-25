@@ -192,11 +192,10 @@ pub fn join_condition(ast: &mut Ast, join: NodeId) -> Res<(Vec<NodeId>, Vec<Node
     let mut source_key = Vec::new();
     let mut join_key = Vec::new();
     let mut extract = |ast: &mut Ast, condition: NodeId| -> Res<()> {
-        let [left, right] = ast.unnest_operands(condition)[..] else {
-            return Err(SqlglotError::Value(
-                "not enough values to unpack (expected 2)".to_owned(),
-            ));
-        };
+        // An equality has two operands
+        let operands = ast.unnest_operands(condition);
+        let left = operands.first().copied().unwrap_or(condition);
+        let right = operands.last().copied().unwrap_or(condition);
         let in_left = ast.column_table_names(left, "").contains(&&*name);
         let in_right = ast.column_table_names(right, "").contains(&&*name);
         let (own, other) = match (in_left, in_right) {

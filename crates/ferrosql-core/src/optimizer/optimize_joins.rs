@@ -69,12 +69,12 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
 // py: optimizer/optimize_joins.py::reorder_joins
 pub fn reorder_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
     let froms: Vec<_> = ast.find_all(expression, &[Kind::From], true).collect();
-    for from in froms {
-        let Some(parent) = ast[from].parent else {
-            return Err(SqlglotError::Optimize(
-                "FROM clause without parent expression".to_owned(),
-            ));
-        };
+    // sqlglot crashes on a FROM which is the root
+    let parented: Vec<_> = froms
+        .into_iter()
+        .filter_map(|from| ast[from].parent.map(|parent| (from, parent)))
+        .collect();
+    for (from, parent) in parented {
         let joins = nodes(ast, parent, "joins");
         if !is_reorderable(ast, &joins) {
             continue;

@@ -372,13 +372,10 @@ impl Scopes {
             return Ok(found.clone());
         }
         let external = if ast.is(self[id].expression, Kind::SetOperation) {
-            let [left, right] = self[id].set_operation_scopes[..] else {
-                return Err(SqlglotError::Value(
-                    "not enough values to unpack (expected 2)".to_owned(),
-                ));
-            };
-            let mut columns = self.external_columns(ast, left)?;
-            columns.extend(self.external_columns(ast, right)?);
+            let mut columns = Vec::new();
+            for operand in self[id].set_operation_scopes.clone() {
+                columns.extend(self.external_columns(ast, operand)?);
+            }
             columns
         } else {
             let local: HashSet<String> = self
@@ -603,19 +600,16 @@ impl Scopes {
         let mut prev_scope: Option<ScopeId> = None;
         let mut set_op_scope_stack = vec![root];
         let set_op = self[root].expression;
-        let operand = |ast: &Ast, id: NodeId, key: &str| {
-            ast.child(id, key)
-                .ok_or_else(|| SqlglotError::Value("set operation without operand".to_owned()))
+        // Right first, so the left one is popped first
+        let operands = |ast: &Ast, id: NodeId| {
+            let keys = ["expression", "this"].into_iter();
+            keys.filter_map(|key| ast.child(id, key))
+                .collect::<Vec<_>>()
         };
-        let mut expression_stack = vec![
-            operand(ast, set_op, "expression")?,
-            operand(ast, set_op, "this")?,
-        ];
+        let mut expression_stack = operands(ast, set_op);
         let mut by_name_col_map: Option<HashMap<String, String>> = None;
         while let Some(expression) = expression_stack.pop() {
-            let Some(&set_op_scope) = set_op_scope_stack.last() else {
-                break;
-            };
+            let set_op_scope = set_op_scope_stack.last().copied().unwrap_or(root);
             let mut outer = self[set_op_scope].outer_columns.clone();
             let set_op_expr = self[set_op_scope].expression;
             if !outer.is_empty()
@@ -652,8 +646,7 @@ impl Scopes {
             if prev_scope.is_none() && ast.is(inner, Kind::SetOperation) {
                 self.traverse_ctes(ast, new_scope, out)?;
                 set_op_scope_stack.push(new_scope);
-                expression_stack.push(operand(ast, inner, "expression")?);
-                expression_stack.push(operand(ast, inner, "this")?);
+                expression_stack.extend(operands(ast, inner));
                 continue;
             }
             let Some(branch_scope) = self.traverse_child(ast, new_scope, out)? else {
@@ -682,9 +675,7 @@ impl Scopes {
             let recursive = ast
                 .child(expression, "with_")
                 .is_some_and(|with| ast.recursive(with));
-            let body = ast
-                .child(cte, "this")
-                .ok_or_else(|| SqlglotError::Value("CTE without a query".to_owned()))?;
+            let body = ast.child(cte, "this").unwrap_or(cte);
             if recursive
                 && ast.is(body, Kind::SetOperation)
                 && let Some(first) = ast.child(body, "this")
@@ -732,10 +723,7 @@ impl Scopes {
             let mut expression = expressions[at];
             at += 1;
             if ast.is(expression, Kind::Final) {
-                let Some(this) = ast.child(expression, "this") else {
-                    continue;
-                };
-                expression = this;
+                expression = ast.child(expression, "this").unwrap_or(expression);
             }
             if ast.is(expression, Kind::Table) && expression != root {
                 expressions.extend(joined(ast, expression));
@@ -791,13 +779,12 @@ impl Scopes {
             for &child in &out[before..] {
                 sources.set(&alias, Source::Scope(child));
             }
-            if let Some(&last) = out[before..].last() {
-                match is_udtf {
-                    true => self[id].udtf_scopes.push(last),
-                    false => self[id].derived_table_scopes.push(last),
-                }
-                self[id].table_scopes.push(last);
+            let last = out[before..].last().copied();
+            match is_udtf {
+                true => self[id].udtf_scopes.extend(last),
+                false => self[id].derived_table_scopes.extend(last),
             }
+            self[id].table_scopes.extend(last);
         }
         self[id].sources.update(&sources);
         Ok(())
@@ -812,9 +799,8 @@ impl Scopes {
     ) -> Res<()> {
         for subquery in self.collected(ast, id).subqueries.clone() {
             let child = self.branch(ast, id, Branch::new(subquery, ScopeType::Subquery));
-            if let Some(top) = self.traverse_child(ast, child, out)? {
-                self[id].subquery_scopes.push(top);
-            }
+            let top = self.traverse_child(ast, child, out)?;
+            self[id].subquery_scopes.extend(top);
         }
         Ok(())
     }
@@ -843,9 +829,7 @@ impl Scopes {
             for &child in &out[before..] {
                 sources.set(alias, Source::Scope(child));
             }
-            if let Some(&top) = out[before..].last() {
-                self[id].subquery_scopes.push(top);
-            }
+            self[id].subquery_scopes.extend(out[before..].last());
         }
         self.traverse_subqueries(ast, id, out)?;
         self[id].sources.update(&sources);
@@ -1079,9 +1063,8 @@ fn get_join_nullability(ast: &Ast, expression: NodeId) -> HashMap<String, bool> 
             if ast.join_method(join) == "POSITIONAL" {
                 side = "FULL".to_owned();
             }
-            if let Some(this) = ast.child(join, "this") {
-                stack.push((this, nullable || side == "LEFT" || side == "FULL"));
-            }
+            let right_side = nullable || side == "LEFT" || side == "FULL";
+            stack.extend(ast.child(join, "this").map(|this| (this, right_side)));
             nullable = nullable || side == "RIGHT" || side == "FULL";
         }
         if ast.is(node, Kind::Select) {

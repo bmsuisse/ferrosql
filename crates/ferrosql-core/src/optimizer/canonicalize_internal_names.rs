@@ -302,10 +302,7 @@ fn rename_sources(
 
 /// Renames the column list of a table alias after `names`.
 fn rename_alias_columns(ast: &mut Ast, alias: NodeId, names: &Names) -> Res<()> {
-    let columns = match ast.is(alias, Kind::TableAlias) {
-        true => nodes(ast, alias, "columns"),
-        false => Vec::new(),
-    };
+    let columns = nodes(ast, alias, "columns");
     if columns.is_empty() {
         return Ok(());
     }
@@ -453,10 +450,9 @@ fn rename_unqualified(ast: &mut Ast, query: NodeId, names: &[(String, String)]) 
 
 /// UNION BY NAME matches branches by alias, so the right branch takes the names of the left.
 fn align_by_name(ast: &mut Ast, scopes: &Scopes, scope: ScopeId, state: &mut State) -> Res<()> {
-    let [left, right] = scopes[scope].set_operation_scopes[..] else {
-        return Err(SqlglotError::Value(
-            "not enough values to unpack (expected 2)".to_owned(),
-        ));
+    let operands = &scopes[scope].set_operation_scopes;
+    let (Some(&left), Some(&right)) = (operands.first(), operands.last()) else {
+        return Ok(());
     };
     let get = |scope: ScopeId| {
         let found = state.scope_outputs.get(&scopes[scope].expression);

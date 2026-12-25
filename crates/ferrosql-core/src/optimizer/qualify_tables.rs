@@ -492,9 +492,8 @@ fn udtf_source(ast: &Ast, expression: NodeId) -> NodeId {
 /// wrapper.
 // py: optimizer/qualify_tables.py::_expand_join_construct
 fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
-    let Some(mut source) = ast.child(derived, "this") else {
-        return Ok(false);
-    };
+    let this = ast.child(derived, "this").unwrap_or(derived);
+    let mut source = this;
     let mut joins: Vec<NodeId> = Vec::new();
     while ast.is_any(source, &[Kind::Subquery, Kind::Table]) {
         let found = ast.get(source, "joins").items().iter();
@@ -513,9 +512,6 @@ fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
         return Ok(false);
     }
     ast.set(source, "joins", Value::None);
-    let Some(this) = ast.child(derived, "this") else {
-        return Ok(false);
-    };
     let star = ast.create(Kind::Star, []);
     let select = ast.create(Kind::Select, [("expressions", Value::from(vec![star]))]);
     let copy = ast.copy(source);

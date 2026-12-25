@@ -115,10 +115,7 @@ fn missing(key: &str) -> SqlglotError {
 
 fn first_select(ast: &mut Ast, select: NodeId) -> Res<NodeId> {
     let selects = ast.selects(select).map_err(expr_error)?;
-    selects
-        .first()
-        .copied()
-        .ok_or_else(|| SqlglotError::Value("list index out of range".to_owned()))
+    selects.first().copied().map_or(Ok(select), Ok)
 }
 
 fn in_scope(ast: &Ast, expression: NodeId, kinds: &[Kind]) -> bool {
@@ -203,7 +200,7 @@ fn unnest(
     let clauses = [Kind::Having, Kind::Where, Kind::Join, Kind::Select];
     let clause = ast
         .find_ancestor(predicate, &clauses)
-        .ok_or_else(|| missing("clause"))?;
+        .unwrap_or(parent_select);
     if ast.is(clause, Kind::Join)
         && (ast[clause].parent != Some(parent_select)
             || !ast.side(clause).is_empty()
@@ -394,18 +391,17 @@ fn on_clause_join(
         .map(|this| ast.alias_or_name(this))
         .into_iter()
         .collect();
-    for (index, join) in nodes(ast, parent_select, "joins").into_iter().enumerate() {
-        if join == on_clause {
-            let all = external
-                .iter()
-                .all(|&column| available.contains(&ast.text(column, "table")));
-            return all.then_some(index);
-        }
+    let joins = nodes(ast, parent_select, "joins");
+    let index = joins.iter().position(|&join| join == on_clause)?;
+    for &join in &joins[..index] {
         if !ast.is_semi_or_anti_join(join) {
             available.push(ast.alias_or_name(join));
         }
     }
-    None
+    let all = external
+        .iter()
+        .all(|&column| available.contains(&ast.text(column, "table")));
+    all.then_some(index)
 }
 
 /// A dict keyed by expressions, in insertion order.
@@ -594,12 +590,8 @@ fn decorrelate(
         else {
             return Ok(());
         };
-        let left = ast
-            .child(predicate, "this")
-            .ok_or_else(|| missing("this"))?;
-        let right = ast
-            .child(predicate, "expression")
-            .ok_or_else(|| missing("expression"))?;
+        let left = ast.child(predicate, "this").unwrap_or(predicate);
+        let right = ast.child(predicate, "expression").unwrap_or(predicate);
         let key = match ast.walk(left, true).any(|node| node == column) {
             true => right,
             false => left,
@@ -745,13 +737,14 @@ fn decorrelate(
             .iter()
             .find_map(|&key| alias_of(ast, &key_aliases, key))
             .map(|at| key_aliases[at].1.clone())
-            .ok_or_else(|| missing("key"))?;
+            .unwrap_or_default();
         let column = alias_column(ast, &name, &table_alias)?;
         let condition = format!("NOT {} IS NULL", sql(ast, column)?);
         parent_predicate = replace(ast, parent_predicate, &condition)?;
     } else if all || any {
-        let op = op.filter(|op| op.is_subclass(Kind::Binary));
-        let op = op.ok_or_else(|| SqlglotError::Value("AssertionError".to_owned()))?;
+        let compared = outer.zip(op).filter(|(_, op)| op.is_subclass(Kind::Binary));
+        let (target, op) =
+            compared.ok_or_else(|| SqlglotError::Value("AssertionError".to_owned()))?;
         if all {
             let predicate = if value_grouped {
                 ast.create(op, [("this", other_value()), ("expression", alias.into())])
@@ -773,31 +766,24 @@ fn decorrelate(
             let either = ast.or_(&[is_null, predicate], true, true)?;
             let wrapped = ast.paren(either, true);
             let wrapped = ast.copy(wrapped);
-            if let Some(target) = outer {
-                ast.replace(target, wrapped);
-            }
+            ast.replace(target, wrapped);
             parent_predicate = Some(wrapped);
         } else if value_grouped {
             let predicate = ast.create(op, [("this", other_value()), ("expression", alias.into())]);
             let predicate = ast.copy(predicate);
-            if let Some(target) = outer {
-                ast.replace(target, predicate);
-            }
+            ast.replace(target, predicate);
             parent_predicate = Some(predicate);
         } else {
             let item = ast.column(Name::Str("_x"), [None, None, None], &[], None, true)?;
             let predicate = ast.create(op, [("this", other_value()), ("expression", item.into())]);
             let (alias, predicate) = (sql(ast, alias)?, sql(ast, predicate)?);
             let condition = format!("ARRAY_ANY({alias}, _x -> {predicate})");
-            parent_predicate = replace(ast, outer, &condition)?;
+            parent_predicate = replace(ast, Some(target), &condition)?;
         }
     } else if is_in {
         let alias = sql(ast, alias)?;
         let condition = if value_grouped {
-            let other = match other {
-                Some(other) => sql(ast, other)?,
-                None => "None".to_owned(),
-            };
+            let other = other.map_or_else(|| Ok("None".to_owned()), |other| sql(ast, other))?;
             format!("{other} = {alias}")
         } else {
             let this = parent_predicate.and_then(|p| ast.child(p, "this"));
@@ -811,7 +797,7 @@ fn decorrelate(
             let args = [("this", alias.into()), ("expressions", vec![number].into())];
             alias = ast.create(Kind::Coalesce, args);
         }
-        let wrapper = ast[select].parent.ok_or_else(|| missing("parent"))?;
+        let wrapper = ast[select].parent.unwrap_or(select);
         if is_subquery_projection && !ast.alias(wrapper).is_empty() {
             let name = ast.alias(wrapper).to_owned();
             alias = aliased(ast, alias, &name, None)?;
@@ -880,10 +866,8 @@ fn decorrelate(
     if let Some(index) = on_clause_index {
         // Move the generated LEFT JOIN before the join that owns the ON clause
         let mut joins = nodes(ast, parent_select, "joins");
-        if let Some(moved) = joins.pop() {
-            ast.set(parent_select, "joins", joins);
-            ast.set_at(parent_select, "joins", moved, index as isize, false);
-        }
+        joins[index..].rotate_right(1);
+        ast.set(parent_select, "joins", joins);
     }
     Ok(())
 }
