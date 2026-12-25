@@ -14,8 +14,8 @@ use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare,
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
-    Relation, SourceColumn, TableSchema, Unresolved, check_size, inner_query, one_statement,
-    position,
+    MAX_WORK, Relation, SourceColumn, TableSchema, Unresolved, check_size, inner_query,
+    one_statement, position,
 };
 use crate::redact::quietly;
 
@@ -505,6 +505,13 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
 
     fn joins(&mut self, scope: ScopeId, relations: &[Relation], block: &mut Block) {
         let joins = nodes(self.ast(), block.node, "joins");
+        // The relations of each position: 0 is `FROM`, `i + 1` is `joins[i]`
+        let mut at_position = vec![Vec::new(); joins.len() + 2];
+        for (at, relation) in relations.iter().enumerate() {
+            if let Some(found) = position(self.ast(), block.node, &joins, relation.node) {
+                at_position[found].push(at);
+            }
+        }
         for (i, &join) in joins.iter().enumerate() {
             let ast = self.ast();
             let side = ast.side(join);
@@ -528,12 +535,7 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             if natural {
                 block.unresolved.push(unsupported("a NATURAL join"));
             }
-            let right: Vec<usize> = relations
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| position(self.ast(), block.node, &joins, r.node) == Some(i + 1))
-                .map(|(at, _)| at)
-                .collect();
+            let right = &at_position[i + 1];
             if right.len() != 1 {
                 block
                     .unresolved
@@ -651,7 +653,14 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             .collect();
         stack.reverse();
         let mut keys = Vec::new();
+        let mut work = 0;
         while let Some(key) = stack.pop() {
+            // Each key is looked up in the select list
+            work += block.projections.len();
+            if work > MAX_WORK {
+                block.unresolved.push(unsupported("the query is too large"));
+                break;
+            }
             let ast = self.ast();
             let grouping = [Kind::Rollup, Kind::Cube, Kind::GroupingSets, Kind::Tuple];
             if ast.is_any(key, &grouping) {
