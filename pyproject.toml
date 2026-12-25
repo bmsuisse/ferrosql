@@ -1,0 +1,27 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ferrosql"
+version = "0.0.1"
+requires-python = ">=3.10"
+license = "MIT"
+# NOTICE carries sqlglot's licence, which has to ship with the code derived from it.
+license-files = ["LICENSE", "NOTICE"]
+classifiers = [
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+]
+
+[tool.maturin]
+manifest-path = "crates/ferrosql-python/Cargo.toml"
+
+[dependency-groups]
+# What sqlglot's tests import; tools/build.py installs the same list into its own venvs.
+test = ["duckdb", "numpy", "pandas", "python-dateutil", "pytz", "setuptools", "typing_extensions"]
+dev = ["maturin>=1.9,<2", { include-group = "test" }]

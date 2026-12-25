@@ -18,7 +18,7 @@ Python 3.10 or later.
 
 ```sh
 uv venv
-uv pip install "git+https://github.com/bmsuisse/ferrosql#subdirectory=crates/ferrosql-python"
+uv pip install "git+https://github.com/bmsuisse/ferrosql"
 ```
 
 ## Python

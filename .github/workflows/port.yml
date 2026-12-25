@@ -52,3 +52,6 @@ jobs:
           commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
           SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0 \
             target/venv-3.13/bin/python crates/ferrosql-python/tests/test_port.py
+      - name: Installed wheel and sdist
+        if: ${{ !cancelled() }}
+        run: python tests/packaging/run.py
