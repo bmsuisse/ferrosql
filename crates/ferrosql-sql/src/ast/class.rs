@@ -18,6 +18,17 @@ impl Subclass {
     }
 
     /// Declares `path` as a class derived from `base`; call `register` after changing its fields.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind, Subclass};
+    ///
+    /// let class = Subclass::new(Kind::Expression, "my_app.Custom").register();
+    /// let mut ast = Ast::new();
+    /// let node = ast.create(class.base, []);
+    /// ast[node].subclass = Some(class);
+    /// assert_eq!(ast.repr(node), "Custom()");
+    /// assert_eq!(Subclass::find("my_app.Custom"), Some(class));
+    /// ```
     pub fn new(base: Kind, path: &str) -> Self {
         let name = path.rsplit_once('.').map_or(path, |(_, name)| name);
         let Signature {

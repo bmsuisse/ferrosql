@@ -276,6 +276,21 @@ impl MappingSchema {
     }
 
     /// A schema from a nested mapping of names, `{catalog: {db: {table: {column: type}}}}`
+    ///
+    /// ```
+    /// use ferrosql_core::dialects::Dialect;
+    /// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
+    ///
+    /// let columns = Mapping::from_iter([("a", "INT".into()), ("b", "TEXT".into())]);
+    /// let tables = Mapping::from_iter([("x", columns)]);
+    /// let dialect = Dialect::get_or_raise("")?;
+    /// let mut schema = MappingSchema::from_mapping(tables, dialect, true)?;
+    /// assert_eq!(schema.depth(), 1);
+    ///
+    /// let (mut ast, table) = schema.parse_table("X")?;
+    /// assert_eq!(schema.column_names(&mut ast, table, false)?, ["a", "b"]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn from_mapping(mapping: Mapping, dialect: Dialect, normalize: bool) -> Res<Self> {
         let none = Mapping::Dict(Vec::new());
         Self::new(mapping, none, Ast::new(), dialect, normalize)
@@ -750,6 +765,15 @@ impl Ast {
 }
 
 /// Parses a data type in an arena of its own; with `udt`, what the dialect cannot parse is a user defined type.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::schema::data_type_from_str;
+///
+/// let (ast, dtype) = data_type_from_str(&Dialect::get_or_raise("")?, "foo", true)?;
+/// assert_eq!(ast.text(dtype, "kind"), "foo");
+/// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
+/// ```
 pub fn data_type_from_str(dialect: &Dialect, sql: &str, udt: bool) -> Res<(Ast, NodeId)> {
     built_data_type(dialect, sql, udt)?.ok_or_else(|| {
         let message = format!("No expression was parsed from '{sql}'");

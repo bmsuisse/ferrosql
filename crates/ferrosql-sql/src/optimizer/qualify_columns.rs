@@ -64,6 +64,21 @@ struct Using {
 }
 
 /// Rewrites `expression` so that every column names its source.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::qualify_columns::{Options, qualify_columns};
+/// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
+///
+/// let tables = Mapping::from_iter([("tbl", Mapping::from_iter([("col", "INT".into())]))]);
+/// let dialect = Dialect::get_or_raise("")?;
+/// let mut schema = MappingSchema::from_mapping(tables, dialect.clone(), true)?;
+/// let (mut ast, root) = dialect.parse_one("SELECT col FROM tbl", Default::default())?;
+/// let root = qualify_columns(&mut ast, root, &mut schema, Options::default())?;
+/// let sql = dialect.generate(&mut ast, root, Default::default())?;
+/// assert_eq!(sql, "SELECT tbl.col AS col FROM tbl");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn qualify_columns(
     ast: &mut Ast,
     expression: NodeId,
@@ -2661,6 +2676,28 @@ fn outputs(
     Ok(())
 }
 
+/// Pushes the column names of CTE aliases down into the projections.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::qualify_columns::{
+///     pushdown_cte_alias_columns, qualify_outputs, quote_identifiers, validate_qualify_columns,
+/// };
+/// use ferrosql_core::optimizer::scope::build_scope;
+///
+/// let dialect = Dialect::get_or_raise("")?;
+/// let sql = "WITH t(a) AS (SELECT 1) SELECT t.a FROM t";
+/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
+/// let (mut scopes, scope) = build_scope(&mut ast, root)?.ok_or("no scope")?;
+/// let ctes = scopes.collected(&ast, scope).ctes.clone();
+/// pushdown_cte_alias_columns(&mut ast, &ctes)?;
+/// qualify_outputs(&mut ast, root, &dialect)?;
+/// validate_qualify_columns(&mut ast, root, Some(sql))?;
+/// quote_identifiers(&mut ast, root, &dialect, false);
+/// let sql = dialect.generate(&mut ast, root, Default::default())?;
+/// assert_eq!(sql, "WITH t(a) AS (SELECT 1 AS a) SELECT t.a AS a FROM t");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn pushdown_cte_alias_columns(ast: &mut Ast, ctes: &[NodeId]) -> Res<()> {
     for &cte in ctes {
         let Some(query) = ast

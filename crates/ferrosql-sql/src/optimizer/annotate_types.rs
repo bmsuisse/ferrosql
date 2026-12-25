@@ -283,6 +283,21 @@ pub fn binary_coercion(
     })
 }
 
+/// Annotates `expression` and everything below it with types.
+///
+/// ```
+/// use ferrosql_core::ast::DType;
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::annotate_types::annotate_types;
+/// use ferrosql_core::optimizer::schema::MappingSchema;
+///
+/// let dialect = Dialect::get_or_raise("")?;
+/// let mut schema = MappingSchema::empty(dialect.clone())?;
+/// let (mut ast, root) = dialect.parse_one("1 + 2.5", Default::default())?;
+/// annotate_types(&mut ast, root, &mut schema, true)?;
+/// assert!(ast.is_type(root, &[DType::DOUBLE]));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn annotate_types(
     ast: &mut Ast,
     expression: NodeId,

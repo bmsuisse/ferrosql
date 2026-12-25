@@ -14,6 +14,17 @@ pub type TypeMapping<'a> = &'a [(DType, &'a str)];
 
 impl Dialect {
     /// `func(name, *args, **kwargs)`: the function this dialect knows as `name`, else an anonymous one.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    /// use ferrosql_core::dialects::Dialect;
+    ///
+    /// let mut ast = Ast::new();
+    /// let x = ast.create(Kind::Var, [("this", "x".into())]);
+    /// let abs = Dialect::get_or_raise("")?.func(&mut ast, "abs", &[x], &[])?;
+    /// assert_eq!(ast.repr(abs), "Abs(\n  this=Var(this=x))");
+    /// # Ok::<(), ferrosql_core::errors::SqlglotError>(())
+    /// ```
     pub fn func(
         &self,
         ast: &mut Ast,
@@ -591,6 +602,18 @@ impl Ast {
 
 impl Ast {
     /// The names of a table, case normalized and without quotes.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::Kind;
+    /// use ferrosql_core::dialects::Dialect;
+    /// use ferrosql_core::parser::ParserOptions;
+    ///
+    /// let dialect = Dialect::get_or_raise("bigquery").unwrap();
+    /// let options = ParserOptions::default();
+    /// let (mut ast, roots) = dialect.parse_into(Kind::Table, "`A-B`.c", options).unwrap();
+    /// let table = roots[0].unwrap();
+    /// assert_eq!(ast.normalize_table_name(table, &dialect, true).unwrap(), "A-B.c");
+    /// ```
     pub fn normalize_table_name(
         &mut self,
         table: NodeId,
@@ -706,6 +729,16 @@ impl Ast {
 }
 
 /// Equal tables appear once.
+///
+/// ```
+/// use ferrosql_core::expressions::find_tables;
+///
+/// let dialect = ferrosql_core::dialects::Dialect::get_or_raise("")?;
+/// let sql = "WITH c AS (SELECT a FROM t) SELECT a FROM c";
+/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
+/// assert_eq!(find_tables(&mut ast, root)?.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn find_tables(ast: &mut Ast, expression: NodeId) -> Result<Vec<NodeId>, SqlglotError> {
     let (mut scopes, order) = traverse_scope(ast, expression)?;
     let mut found: Vec<NodeId> = Vec::new();

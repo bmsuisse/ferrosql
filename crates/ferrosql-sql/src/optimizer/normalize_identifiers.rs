@@ -57,6 +57,18 @@ pub fn normalize_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect) -> Nod
 }
 
 /// Normalizes every identifier below `expression` in place.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::normalize_identifiers::normalize_identifiers;
+///
+/// let dialect = Dialect::get_or_raise("snowflake")?;
+/// let (mut ast, root) = dialect.parse_one("SELECT a FROM \"b\"", Default::default())?;
+/// normalize_identifiers(&mut ast, root, &dialect, false);
+/// let sql = dialect.generate(&mut ast, root, Default::default())?;
+/// assert_eq!(sql, "SELECT A FROM \"b\"");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn normalize_identifiers(
     ast: &mut Ast,
     expression: NodeId,

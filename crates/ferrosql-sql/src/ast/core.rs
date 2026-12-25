@@ -148,6 +148,14 @@ impl Ast {
     }
 
     /// Builds a function from positional arguments.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let count = ast.from_arg_list(Kind::Abs, vec![1.into()]);
+    /// assert_eq!(ast.repr(count), "Abs(this=1)");
+    /// ```
     pub fn from_arg_list(&mut self, kind: Kind, args: Vec<Value>) -> NodeId {
         let args = kind.signature().split_arg_list(args);
         let args = args.into_iter().map(|(key, slot)| match slot {
@@ -713,6 +721,14 @@ impl Ast {
     }
 
     /// Fails on the first arg the class does not declare.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let var = ast.create(Kind::Var, [("nope", 1.into())]);
+    /// assert!(ast.check_args(var).is_err());
+    /// ```
     pub fn check_args(&self, id: NodeId) -> Result<(), UnexpectedKeyword> {
         let arg_types = self.signature(id).arg_types;
         let mut keys = self[id].args.0.iter().map(|(key, _)| key);
@@ -726,6 +742,15 @@ impl Ast {
     }
 
     /// Messages for missing required args, and for too many positional ones when `args_len` is given.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let paren = ast.create(Kind::Paren, []);
+    /// let expected = "Required keyword: 'this' missing for <class 'sqlglot.expressions.core.Paren'>";
+    /// assert_eq!(ast.error_messages(paren, None), [expected]);
+    /// ```
     pub fn error_messages(&self, id: NodeId, args_len: Option<usize>) -> Vec<String> {
         let signature = self.signature(id);
         let is_missing = |key: &str| match self.get(id, key) {
@@ -760,6 +785,15 @@ impl Ast {
     }
 
     /// Sets the four position entries of `meta`, in that order.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind, Value};
+    ///
+    /// let mut ast = Ast::new();
+    /// let var = ast.create(Kind::Var, []);
+    /// ast.update_positions(var, [1, 2, 0, 5]);
+    /// assert_eq!(ast[var].meta.get("col"), &Value::from(2));
+    /// ```
     pub fn update_positions<T: Into<Value>>(&mut self, id: NodeId, positions: [T; 4]) {
         let entries = POSITION_META_KEYS.into_iter().zip(positions);
         let entries = entries.map(|(key, position)| (Cow::Borrowed(key), position.into()));
@@ -767,6 +801,16 @@ impl Ast {
     }
 
     /// Copies the positions of another expression.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind, Value};
+    ///
+    /// let mut ast = Ast::new();
+    /// let [from, to] = [Kind::Var; 2].map(|kind| ast.create(kind, []));
+    /// ast.update_positions(from, [1, 2, 0, 5]);
+    /// ast.copy_positions(to, from);
+    /// assert_eq!(ast[to].meta.get("end"), &Value::from(5));
+    /// ```
     pub fn copy_positions(&mut self, id: NodeId, other: NodeId) {
         let has_meta = self[other].meta.iter().len() > 0;
         self[id].empty_meta |= has_meta;

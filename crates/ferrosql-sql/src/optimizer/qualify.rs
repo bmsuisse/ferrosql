@@ -38,6 +38,21 @@ impl Default for Options<'_> {
 }
 
 /// Rewrites `expression` to have normalized and qualified tables and columns.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::qualify::{Options, qualify};
+/// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
+///
+/// let tables = Mapping::from_iter([("tbl", Mapping::from_iter([("col", "INT".into())]))]);
+/// let dialect = Dialect::get_or_raise("")?;
+/// let mut schema = MappingSchema::from_mapping(tables, dialect.clone(), true)?;
+/// let (mut ast, root) = dialect.parse_one("SELECT col FROM tbl", Default::default())?;
+/// let root = qualify(&mut ast, root, &dialect, &mut schema, Options::default())?;
+/// let sql = dialect.generate(&mut ast, root, Default::default())?;
+/// assert_eq!(sql, r#"SELECT "tbl"."col" AS "col" FROM "tbl" AS "tbl""#);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn qualify(
     ast: &mut Ast,
     expression: NodeId,

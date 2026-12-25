@@ -5,6 +5,15 @@ use crate::ast::{Ast, DType, Kind, NodeId, Value};
 
 impl Ast {
     /// Builds a data type from a `DType`, a node, or a string that needs no parser.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, DType};
+    ///
+    /// let mut ast = Ast::new();
+    /// let int = ast.build_data_type(&DType::INT.into(), false, true)?;
+    /// assert_eq!(ast.repr(int), "DataType(this=DType.INT)");
+    /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
+    /// ```
     pub fn build_data_type(
         &mut self,
         dtype: &Value,
@@ -27,6 +36,16 @@ impl Ast {
     }
 
     /// Whether the expression has one of the data types: a cast compares its target, anything else its annotated type.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, DType, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let int = ast.build_data_type(&DType::INT.into(), false, true)?;
+    /// let cast = ast.create(Kind::Cast, [("to", int.into())]);
+    /// assert!(ast.expr_is_type(cast, &[DType::TEXT.into(), DType::INT.into()], false)?);
+    /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
+    /// ```
     #[recursive::recursive]
     pub fn expr_is_type(
         &mut self,
@@ -49,6 +68,17 @@ impl Ast {
     }
 
     /// Compares data types structurally when they have parameters, are user defined, or are nullable with `check_nullable`.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, DType};
+    ///
+    /// let mut ast = Ast::new();
+    /// let int = ast.build_data_type(&DType::INT.into(), false, true)?;
+    /// ast.set(int, "nullable", true);
+    /// assert!(ast.data_type_is_type(int, &[DType::INT.into()], false)?);
+    /// assert!(!ast.data_type_is_type(int, &[DType::INT.into()], true)?);
+    /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
+    /// ```
     pub fn data_type_is_type(
         &mut self,
         id: NodeId,

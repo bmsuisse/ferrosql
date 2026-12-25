@@ -55,6 +55,23 @@ impl Context<'_> {
 }
 
 /// Resolves the columns of one scope, loading what it needs once.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::resolver::{Context, Resolver};
+/// use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
+/// use ferrosql_core::optimizer::scope::build_scope;
+///
+/// let tables = Mapping::from_iter([("tbl", Mapping::from_iter([("col", "INT".into())]))]);
+/// let dialect = Dialect::get_or_raise("")?;
+/// let mut schema = MappingSchema::from_mapping(tables, dialect.clone(), true)?;
+/// let (mut ast, root) = dialect.parse_one("SELECT col FROM tbl", Default::default())?;
+/// let (scopes, scope) = build_scope(&mut ast, root)?.ok_or("no scope")?;
+/// let mut context = Context { ast: &mut ast, schema: &mut schema, scopes, dialect };
+/// let mut resolver = Resolver::new(scope);
+/// assert_eq!(resolver.get_source_columns(&mut context, "tbl", false)?, ["col"]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Resolver {
     pub scope: ScopeId,
     source_columns: Option<SourceColumns>,

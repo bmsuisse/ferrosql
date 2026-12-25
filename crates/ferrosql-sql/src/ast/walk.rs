@@ -80,6 +80,24 @@ impl Error for ArgsChanged {}
 
 impl Ast {
     /// The next child for a loop that edits the tree as it goes; removing a child from a list skips the one after.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, ChildCursor, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let items = ["a", "b", "c"].map(|name| ast.create(Kind::Var, [("this", name.into())]));
+    /// let tuple = ast.create(Kind::Tuple, [("expressions", items.to_vec().into())]);
+    /// let mut cursor = ChildCursor::new(false);
+    /// let mut seen = Vec::new();
+    /// while let Some(child) = ast.next_expression(tuple, &mut cursor)? {
+    ///     seen.push(ast.name(child).to_owned());
+    ///     if seen.len() == 2 {
+    ///         ast.pop(child);
+    ///     }
+    /// }
+    /// assert_eq!(seen, ["a", "b"]);
+    /// # Ok::<(), ferrosql_core::ast::ArgsChanged>(())
+    /// ```
     pub fn next_expression(
         &self,
         id: NodeId,

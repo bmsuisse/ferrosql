@@ -151,6 +151,14 @@ impl Ast {
     }
 
     /// `number` is `str(number)`. A negative one becomes `Neg` of its absolute value.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::Ast;
+    ///
+    /// let mut ast = Ast::new();
+    /// let minus_one = ast.literal_number("-1");
+    /// assert!(ast.repr(minus_one).starts_with("Neg("));
+    /// ```
     pub fn literal_number(&mut self, number: &str) -> NodeId {
         let args = [("this", number.into()), ("is_string", false.into())];
         let literal = self.create(Kind::Literal, args);
@@ -187,6 +195,15 @@ impl Ast {
     }
 
     /// The value of a literal, a negated number, a boolean or `NULL`.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::Ast;
+    /// use ferrosql_core::expressions::PyScalar;
+    ///
+    /// let mut ast = Ast::new();
+    /// let number = ast.literal_number("-07");
+    /// assert_eq!(ast.to_py(number), Ok(PyScalar::Int("-7".to_owned())));
+    /// ```
     #[recursive::recursive]
     pub fn to_py(&self, id: NodeId) -> Result<PyScalar, ExprError> {
         let cannot = || invalid("cannot be converted to a Python object.");

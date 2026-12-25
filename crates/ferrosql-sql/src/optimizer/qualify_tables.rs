@@ -160,6 +160,19 @@ fn normalized_name(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<String> 
 }
 
 /// Rewrites `expression` so that tables are qualified and aliased.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::qualify_tables::{Options, qualify_tables};
+///
+/// let dialect = Dialect::get_or_raise("")?;
+/// let (mut ast, root) = dialect.parse_one("SELECT 1 FROM tbl", Default::default())?;
+/// let options = Options { db: Some("db"), ..Options::default() };
+/// qualify_tables(&mut ast, root, &dialect, options)?;
+/// let sql = dialect.generate(&mut ast, root, Default::default())?;
+/// assert_eq!(sql, "SELECT 1 FROM db.tbl AS tbl");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn qualify_tables(
     ast: &mut Ast,
     expression: NodeId,

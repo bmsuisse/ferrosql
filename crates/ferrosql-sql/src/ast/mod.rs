@@ -146,6 +146,13 @@ pub enum Slot<T> {
 
 impl Signature<'_> {
     /// Keyword arguments the class is built with from a positional list.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Kind, Slot};
+    ///
+    /// let split = Kind::Coalesce.signature().split_arg_list(vec![1, 2, 3]);
+    /// assert_eq!(split, [("this", Slot::One(1)), ("expressions", Slot::Rest(vec![2, 3]))]);
+    /// ```
     pub fn split_arg_list<T>(self, mut args: Vec<T>) -> Vec<(&'static str, Slot<T>)> {
         let keys = self.arg_types.iter().map(|(key, _)| *key);
         let Some(var_len) = self.var_len_arg_key else {

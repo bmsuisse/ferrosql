@@ -1198,6 +1198,21 @@ pub fn find_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Option<NodeId
 }
 
 /// Every scope of `expression`, children first and the root last.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::optimizer::scope::{build_scope, traverse_scope};
+///
+/// let dialect = Dialect::get_or_raise("")?;
+/// let sql = "SELECT a FROM (SELECT a FROM t) AS s";
+/// let (mut ast, root) = dialect.parse_one(sql, Default::default())?;
+/// let (scopes, order) = traverse_scope(&mut ast, root)?;
+/// assert_eq!(order.len(), 2);
+/// assert_eq!(scopes[order[1]].expression, root);
+/// let (mut scopes, top) = build_scope(&mut ast, root)?.ok_or("no scope")?;
+/// assert_eq!(scopes.columns(&mut ast, top)?.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn traverse_scope(ast: &mut Ast, expression: NodeId) -> Res<(Scopes, Vec<ScopeId>)> {
     let mut scopes = Scopes::default();
     let mut order = Vec::new();

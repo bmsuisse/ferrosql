@@ -9,6 +9,13 @@ impl Ast {
     }
 
     /// Like [`Ast::repr`], also showing missing args and node ids.
+    ///
+    /// ```
+    /// # use ferrosql_core::ast::{Ast, Kind};
+    /// let mut ast = Ast::default();
+    /// let null = ast.create(Kind::Null, []);
+    /// assert!(ast.repr_verbose(null).starts_with("Null(_type=None, _comments="));
+    /// ```
     pub fn repr_verbose(&self, id: NodeId) -> String {
         self.to_s(&Value::Node(id), 0, false, true)
     }
