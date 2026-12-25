@@ -265,11 +265,13 @@ class Compare(unittest.TestCase):
         dialects = ["presto", "trino", "athena", "dune"]
         compared = 0
         for sql in PRESTO_SQL:
+            # docs/fixes.md 9700: ferrosql reads this EXTRACT as Presto's DAY_OF_WEEK
+            theirs = sql.replace("EXTRACT(dow FROM a)", "DAY_OF_WEEK(a)")
             for read in dialects:
                 for write in dialects + ["", "hive", "spark"]:
                     for options in ({}, {"pretty": True}):
                         compared += self.check(
-                            lambda m: m.transpile(sql, read=read, write=write, **options),
+                            lambda m: m.transpile(theirs if m is sqlglot else sql, read=read, write=write, **options),
                             (sql, read, write, options),
                         )
         self.assertGreater(compared, len(PRESTO_SQL) * 20)

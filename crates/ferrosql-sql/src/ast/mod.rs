@@ -33,6 +33,53 @@ pub use walk::{ArgsChanged, ChildCursor, Walk};
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(u32);
 
+/// The meta key of a `RegexpReplace` whose replacement refers to groups.
+pub const GROUP_SYNTAX: &str = "group_syntax";
+
+/// How a dialect's replacement strings refer to capture groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupSyntax {
+    /// Java's `$1`.
+    Dollar,
+    /// `\1`.
+    Backslash,
+}
+
+impl GroupSyntax {
+    pub fn of(dialect: &str) -> Option<Self> {
+        match dialect {
+            "hive" | "spark2" | "spark" | "databricks" | "presto" | "trino" | "athena" | "dune" => {
+                Some(Self::Dollar)
+            }
+            "duckdb" | "postgres" | "snowflake" | "bigquery" => Some(Self::Backslash),
+            _ => None,
+        }
+    }
+
+    pub fn mark(self) -> &'static str {
+        match self {
+            Self::Dollar => "$",
+            Self::Backslash => "\\",
+        }
+    }
+}
+
+/// The meta key of a bitwise operation written as a function call.
+pub const GROUPED: &str = "grouped";
+
+impl Kind {
+    pub fn is_bitwise_binary(self) -> bool {
+        matches!(
+            self,
+            Self::BitwiseAnd
+                | Self::BitwiseOr
+                | Self::BitwiseXor
+                | Self::BitwiseLeftShift
+                | Self::BitwiseRightShift
+        )
+    }
+}
+
 /// An argument or meta value: what sqlglot stores in `Expr.args` and `Expr.meta`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Value {

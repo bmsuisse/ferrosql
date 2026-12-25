@@ -77,6 +77,9 @@ impl Parser {
         if fn_syntax {
             self.match_(TokenType::R_BRACE);
         }
+        if let Some(call) = func {
+            self.note_call(call);
+        }
         Ok(func)
     }
 
@@ -796,6 +799,16 @@ impl Parser {
             && self.ast.is_any(part, &[Kind::Var, Kind::Literal])
         {
             let name = self.ast.name(part).to_uppercase();
+            // Presto numbers Sunday 7, unlike the `DOW` of the other dialects.
+            if matches!(
+                self.dialect.data.name,
+                "presto" | "trino" | "athena" | "dune"
+            ) && self.ast.is(part, Kind::Var)
+                && matches!(name.as_str(), "DOW" | "DAY_OF_WEEK")
+            {
+                let args = [("this", expression.into())];
+                return self.expression(Kind::DayOfWeekIso, args).map(Some);
+            }
             if let Some(entry) = self
                 .class
                 .entry(|flags| flags.extract_functions, name.as_str())

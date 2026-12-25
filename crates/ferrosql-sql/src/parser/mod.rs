@@ -27,6 +27,7 @@ pub mod commands;
 pub mod ddl;
 pub mod dml;
 pub mod expr;
+mod fixes;
 pub mod functions;
 mod misc;
 pub(crate) use functions::TEMPORAL_TYPES;

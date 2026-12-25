@@ -1,0 +1,25 @@
+# Examples
+
+Each topic exists in Python and Rust. The Rust files live in the crate, so that the published crate
+includes them. Run the commands from the repository root; Python needs the built package
+(`uv sync`).
+
+| Topic | Python | Rust |
+| --- | --- | --- |
+| quickstart | [`uv run python examples/python/quickstart.py`](python/quickstart.py) | [`cargo run -p ferrosql --example quickstart`](../crates/ferrosql/examples/quickstart.rs) |
+| transpile | [`uv run python examples/python/transpile.py`](python/transpile.py) | [`cargo run -p ferrosql --example transpile`](../crates/ferrosql/examples/transpile.rs) |
+| parse_generate | [`uv run python examples/python/parse_generate.py`](python/parse_generate.py) | [`cargo run -p ferrosql --example parse_generate`](../crates/ferrosql/examples/parse_generate.rs) |
+| walk_ast | [`uv run python examples/python/walk_ast.py`](python/walk_ast.py) | [`cargo run -p ferrosql --example walk_ast`](../crates/ferrosql/examples/walk_ast.rs) |
+| optimize | [`uv run python examples/python/optimize.py`](python/optimize.py) | [`cargo run -p ferrosql --example optimize`](../crates/ferrosql/examples/optimize.rs) |
+| column_lineage | [`uv run python examples/python/column_lineage.py`](python/column_lineage.py) | [`cargo run -p ferrosql --example column_lineage`](../crates/ferrosql/examples/column_lineage.rs) |
+| custom_dialect | [`uv run python examples/python/custom_dialect.py`](python/custom_dialect.py) | [`cargo run -p ferrosql --example custom_dialect`](../crates/ferrosql/examples/custom_dialect.rs) |
+| batch_async_cache | [`uv run python examples/python/batch_async_cache.py`](python/batch_async_cache.py) | [`cargo run -p ferrosql --example batch_async_cache`](../crates/ferrosql/examples/batch_async_cache.rs) |
+| differences | [`uv run python examples/python/differences.py`](python/differences.py) | [`cargo run -p ferrosql --example differences`](../crates/ferrosql/examples/differences.rs) |
+| tstring | [`uv run --python 3.14 examples/python/tstring.py`](python/tstring.py) | [`cargo run -p ferrosql --example template`](../crates/ferrosql/examples/template.rs) |
+
+`batch_async_cache` needs the `tokio` feature in your own project; the `cargo run` above has it
+already. Rust differs from Python in these places:
+
+- There is no subclassing: a custom dialect implements the `Overrides` trait, and `transpile` takes
+  dialect names only, so parse and generate with the `Dialect` itself.
+- There is no `import ferrosql` in place of `import sqlglot`: the Rust API is not sqlglot's.

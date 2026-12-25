@@ -39,3 +39,19 @@ test = true
 [[example]]
 name = "batch_async_cache"
 test = true
+
+[[example]]
+name = "quickstart"
+test = true
+
+[[example]]
+name = "custom_dialect"
+test = true
+
+[[example]]
+name = "differences"
+test = true
+
+[[example]]
+name = "template"
+test = true
