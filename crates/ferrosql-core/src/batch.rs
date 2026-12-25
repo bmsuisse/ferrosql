@@ -321,7 +321,9 @@ mod tests {
         assert_eq!(ast.node_count(), kept);
         assert!(kept < optimizer.run(sql)?.0.node_count());
         let options = GeneratorOptions::default();
-        let written = optimizer.dialect.generate_in_place(&mut ast, root, options)?;
+        let written = optimizer
+            .dialect
+            .generate_in_place(&mut ast, root, options)?;
         assert_eq!(optimizer.optimize(sql).replay().as_ref(), Ok(&written));
         Ok(())
     }
