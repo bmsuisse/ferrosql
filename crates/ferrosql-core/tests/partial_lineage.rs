@@ -1,7 +1,10 @@
 //! `partial_lineage`: what resolves, what is marked unresolved, and that nothing is guessed.
 
 use ferrosql_core::dialects::Dialect;
-use ferrosql_core::partial_lineage::{PartialLineage, TableSchema, partial_lineage};
+use ferrosql_core::parser::ParserOptions;
+use ferrosql_core::partial_lineage::{
+    PartialLineage, TableSchema, Unresolved, partial_lineage, partial_lineage_of,
+};
 
 /// A table and its columns; a name starting with `~` marks an incomplete list.
 type Tables<'a> = &'a [(&'a str, &'a [&'a str])];
@@ -406,4 +409,107 @@ fn column_lists_which_do_not_fit() {
         "WITH z(a) AS (SELECT * FROM s.x) SELECT a FROM z",
         &["a:  ! not supported: a column list over a `*`"],
     );
+}
+
+#[test]
+fn a_column_named_twice_is_one_column() {
+    // as Spark 4.3 runs these
+    for sql in [
+        "WITH b AS (SELECT v.x, v.x, v.y FROM s.t v) SELECT b.x FROM b",
+        "WITH b AS (SELECT v.x, x FROM s.t v) SELECT x FROM b",
+        "SELECT x FROM (SELECT v.x, v.x FROM s.t v)",
+        "WITH c AS (SELECT x FROM s.t), b AS (SELECT c.x, c.x FROM c) SELECT b.x FROM b",
+    ] {
+        check(sql, &["x: s.t.x"]);
+    }
+    check(
+        "WITH b AS (SELECT v.x, v.x FROM s.t v) SELECT * FROM b",
+        &["x: s.t.x", "x: s.t.x"],
+    );
+    check(
+        "WITH b AS (SELECT v.x, v.x FROM s.t v UNION ALL SELECT p, q FROM s.u) SELECT x FROM b",
+        &["x: s.t.x, s.u.p"],
+    );
+    let found = run_with(
+        "WITH b AS (SELECT v.x, * FROM s.t v) SELECT x FROM b",
+        &[("t", &["x"])],
+    );
+    assert_eq!(show(&found), ["x: s.t.x"]);
+    // and these it rejects
+    for sql in [
+        "SELECT x FROM (SELECT v.x, f.x FROM s.t v JOIN s.u f ON 1 = 1) AS b",
+        "SELECT x FROM (SELECT v.x, f.x FROM s.t v JOIN s.t f ON 1 = 1) AS b",
+        "SELECT x FROM (SELECT v.x, v.x AS x FROM s.t v) AS b",
+        "SELECT x FROM (SELECT v.x AS x, v.x AS x FROM s.t v) AS b",
+        "SELECT x FROM (SELECT v.x, v.y AS x FROM s.t v) AS b",
+        "SELECT x FROM (SELECT v.s.x, v.s.x FROM s.t v) AS b",
+        "WITH b(x, x) AS (SELECT v.x, v.x FROM s.t v) SELECT x FROM b",
+    ] {
+        let found = run_with(sql, &[]);
+        assert!(
+            matches!(
+                found.columns[0].unresolved[..],
+                [Unresolved::Ambiguous { .. }]
+            ),
+            "{sql}: {:?}",
+            show(&found)
+        );
+    }
+}
+
+#[test]
+fn lateral_alias_says_what_the_alias_would_give() {
+    let meant = |sql: &str| {
+        let found = run_with(sql, &[]);
+        let column = found.columns.last().unwrap();
+        assert!(column.sources.is_empty(), "{sql}");
+        let [
+            Unresolved::LateralAlias {
+                projection,
+                sources,
+                ..
+            },
+        ] = &column.unresolved[..]
+        else {
+            panic!("{sql}: {:?}", show(&found));
+        };
+        let sources: Vec<String> = sources.iter().map(ToString::to_string).collect();
+        (*projection, sources)
+    };
+    assert_eq!(
+        meant("SELECT k, concat(a, b) AS id, id AS n FROM s.t"),
+        (1, vec!["s.t.a".to_owned(), "s.t.b".to_owned()])
+    );
+    assert_eq!(
+        meant("SELECT info AS a, a.b AS c FROM s.t"),
+        (0, vec!["s.t.info.b".to_owned()])
+    );
+    // inside a CTE the position is that of its own select list
+    assert_eq!(
+        meant("WITH c AS (SELECT p AS id, id AS n FROM s.t) SELECT n FROM c"),
+        (0, vec!["s.t.p".to_owned()])
+    );
+}
+
+#[test]
+fn one_statement_of_a_script() {
+    let dialect = Dialect::get_or_raise("databricks").unwrap();
+    let error = |sql: &str| {
+        partial_lineage(sql, &dialect, |_, _, _| None)
+            .unwrap_err()
+            .to_string()
+    };
+    for sql in [
+        "SELECT a FROM s.t; SELECT b FROM s.u",
+        "USE s; SELECT a FROM t",
+    ] {
+        assert!(error(sql).ends_with("sql must be a query"), "{sql}");
+    }
+    // a trailing semicolon is not a second statement
+    check("SELECT a FROM s.t;", &["a: s.t.a"]);
+    let sql = "USE s; SELECT a FROM s.t; SELECT b FROM s.u";
+    let (ast, statements) = dialect.parse(sql, ParserOptions::default()).unwrap();
+    let last = statements[2].unwrap();
+    let found = partial_lineage_of(ast, last, &dialect, |_, _, _| None).unwrap();
+    assert_eq!(show(&found), ["b: s.u.b"]);
 }
