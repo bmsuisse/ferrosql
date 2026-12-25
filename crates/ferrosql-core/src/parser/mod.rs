@@ -37,7 +37,7 @@ pub mod schema;
 pub mod statement;
 pub mod types;
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, ParserFlags, TokenSet};
@@ -170,7 +170,7 @@ pub struct Parser {
     /// The `schema` argument, for the dialects whose parser reads it.
     pub schema: Option<MappingSchema>,
     /// Python's subclass or table edits.
-    pub user: Option<Rc<dyn Overrides>>,
+    pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
 }
 

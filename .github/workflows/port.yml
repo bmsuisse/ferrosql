@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # the ratchet is compared with the base commit
+          fetch-depth: 0
       # 3.13 is what the cases are recorded with: other versions record some of them differently.
       # uv's Python, not the runner's: the sqlite tests need a newer SQLite than Ubuntu ships.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -33,10 +35,22 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test -p ferrosql-core
         if: ${{ !cancelled() }}
+      - name: Tests of the checkers
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p ferrosql-conformance
+          python tools/test_gates.py
       # Both clone sqlglot at the commit in upstream.json.
       - name: Record the cases
         if: ${{ !cancelled() }}
         run: python tools/upstream.py record
+      # After recording: it compares the recorded case count with the committed one.
+      # HEAD^1 of a pull request's merge commit is the branch it goes into.
+      - name: No ratchet id or case lost since the base
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: python tools/upstream.py check --base "$BASE"
       - name: Recorded-case ratchet
         if: ${{ !cancelled() }}
         run: cargo run --release -p ferrosql-conformance
@@ -52,3 +66,18 @@ jobs:
           commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
           SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0 \
             target/venv-3.13/bin/python crates/ferrosql-python/tests/test_port.py
+      - name: More comparisons and the differential tools' own tests
+        if: ${{ !cancelled() }}
+        run: |
+          commit=$(python -c 'import json; print(json.load(open("upstream.json"))["commit"])')
+          export SQLGLOT_CHECKOUT="$(python tools/upstream.py checkout "$commit")" PYTHONHASHSEED=0
+          status=0
+          SQLGLOT_DIR="$SQLGLOT_CHECKOUT" target/venv-3.13/bin/python crates/ferrosql-python/tests/test_anonymize_port.py || status=1
+          target/venv-3.13/bin/python -I crates/ferrosql-python/tests/diff_expressions.py \
+            "$SQLGLOT_CHECKOUT" target/venv-3.13/lib/python3.13/site-packages || status=1
+          python tests/python/test_differential.py || status=1
+          python tests/python/test_boundaries.py || status=1
+          exit $status
+      - name: Installed wheel and sdist
+        if: ${{ !cancelled() }}
+        run: python tests/packaging/run.py

@@ -150,17 +150,12 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::TryCast => |g, id| cast_operator(g, id, "!:>"),
         Kind::StrToUnix => |g, id| renamed(g, id, "UNIX_TIMESTAMP", &["format"]),
-        Kind::TimeToUnix | Kind::TimeStrToUnix | Kind::UnixSeconds => {
-            |g, id| renamed(g, id, "UNIX_TIMESTAMP", &[])
-        }
         Kind::DateBin => |g, id| {
             without(g, id, &["unit", "zone"])?;
             call(g, id, "TIME_BUCKET", &["this", "expression", "origin"])
         },
         Kind::TimeStrToDate => |g, id| {
-            let Some(this) = g.ast.child(id, "this") else {
-                return Ok(String::new());
-            };
+            let this = super::operand(g.ast.child(id, "this"))?;
             let mapping = GeneratorClass::Root.flags().type_mapping;
             let cast = g.ast.cast(this, &DType::DATE.into(), mapping, true)?;
             g.sql(cast)
@@ -260,10 +255,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let day = call(g, id, "DAYOFWEEK", &["this"])?;
             Ok(format!("(({day} + 5) % 7 + 1)"))
         },
-        Kind::DayOfMonth => |g, id| renamed(g, id, "DAY", &[]),
-        Kind::Hll | Kind::ApproxDistinct => {
-            |g, id| renamed(g, id, "APPROX_COUNT_DISTINCT", &[])
-        }
         Kind::CountIf => helpers::count_if_to_sum,
         Kind::LogicalOr => |g, id| Ok(format!("MAX(ABS({}))", g.sql_key(id, "this")?)),
         Kind::LogicalAnd => |g, id| Ok(format!("MIN(ABS({}))", g.sql_key(id, "this")?)),
@@ -272,7 +263,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let keys = ["this", "quantile", "error_tolerance"];
             call(g, id, "APPROX_PERCENTILE", &keys)
         },
-        Kind::VariancePop => |g, id| renamed(g, id, "VAR_POP", &[]),
         Kind::Xor => helpers::bool_xor_sql,
         Kind::Cbrt => |g, id| {
             let [one, three] = ["1", "3"].map(|number| g.ast.number(number));
@@ -300,7 +290,6 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let digest = call(g, id, "MD5", &["this"])?;
             g.func("UNHEX", &[digest.into()])
         },
-        Kind::Contains => |g, id| renamed(g, id, "INSTR", &[]),
         Kind::RegexpExtractAll => |g, id| {
             without(g, id, &["position", "occurrence", "group"])?;
             call(g, id, "REGEXP_MATCH", &["this", "expression", "parameters"])
@@ -503,11 +492,12 @@ fn jsonvalue_sql(g: &mut Generator, id: NodeId) -> Sql {
             ("json_type", "STRING".into()),
         ],
     );
-    if let Some(returning) = g.ast.child(id, "returning") {
-        result = g.ast.create(
-            Kind::Cast,
-            [("this", result.into()), ("to", returning.into())],
-        );
+    // Oracle leaves `False` here, which sqlglot still casts to
+    let returning = value(g, id, "returning");
+    if !returning.is_none() {
+        result = g
+            .ast
+            .create(Kind::Cast, [("this", result.into()), ("to", returning)]);
     }
     g.sql(result)
 }

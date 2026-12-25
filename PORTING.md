@@ -117,8 +117,7 @@ cargo run -q -p ferrosql-conformance                                      # befo
 
 The proof is at the Python level, with all code in Rust: sqlglot's tests and Python comparisons
 against the real sqlglot, run on the extension. Do not write a Rust copy of a Python test; add
-Rust unit tests only where Python cannot reach. This replaces the "one Rust test per Python test"
-line of `AGENTS.md`.
+Rust unit tests only where Python cannot reach.
 
 ```sh
 python3 tools/run_sqlglot_tests.py SQLGLOT_CHECKOUT --strict     # sqlglot's tests; builds the package

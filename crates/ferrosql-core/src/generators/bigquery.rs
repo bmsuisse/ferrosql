@@ -537,19 +537,22 @@ fn escape_sql(g: &mut Generator, id: NodeId) -> Sql {
     let expression = required(g, id, "expression")?;
     let like = g.ast.copy(this);
     let escape = g.ast.name(expression).to_owned();
-    let mut pattern = required(g, like, "expression")?;
+    let mut pattern = g.ast.child(like, "expression");
     // UPPER/LOWER can't change a caseless escape character, e.g. ^
-    if g.ast.is_any(pattern, &[Kind::Upper, Kind::Lower])
+    if let Some(wrapper) = pattern
+        && g.ast.is_any(wrapper, &[Kind::Upper, Kind::Lower])
         && escape.to_uppercase() == escape.to_lowercase()
     {
-        pattern = required(g, pattern, "this")?;
+        pattern = g.ast.child(wrapper, "this");
     }
     let mut chars = escape.chars();
     let single = chars.next().filter(|_| chars.next().is_none());
     let rewritable = g.ast.is(like, Kind::Like)
-        && g.ast.is_string(expression)
-        && g.ast.is_string(pattern);
-    let Some(escape) = single.filter(|&e| rewritable && is_escaped(g.ast.name(pattern), e))
+        && g.ast.is_string(expression);
+    let pattern = pattern.filter(|&pattern| rewritable && g.ast.is_string(pattern));
+    let Some((escape, pattern)) = single
+        .zip(pattern)
+        .filter(|&(escape, pattern)| is_escaped(g.ast.name(pattern), escape))
     else {
         return g.escape_sql(id);
     };
@@ -579,13 +582,17 @@ fn attimezone_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/bigquery.py::BigQueryGenerator._datetime_at_zone_sql
 fn datetime_at_zone_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let mut this = required(g, id, "this")?;
-    if g.ast.get(id, "session_zone").truthy() && !g.ast.is(this, Kind::Timestamp) {
+    let mut this = g.ast.child(id, "this");
+    if g.ast.get(id, "session_zone").truthy()
+        && !this.is_some_and(|this| g.ast.is(this, Kind::Timestamp))
+    {
         // Assumes the source session time zone is UTC
-        this = helpers::cast(&mut g.ast, this, DType::TIMESTAMPTZ)?;
+        let operand = super::operand(this)?;
+        this = Some(helpers::cast(&mut g.ast, operand, DType::TIMESTAMPTZ)?);
     }
+    let this = this.map_or(Value::None, Value::Node);
     let zone = value(g, id, "zone");
-    g.func("DATETIME", &[this.into(), zone])
+    g.func("DATETIME", &[this, zone])
 }
 
 // py: generators/bigquery.py::BigQueryGenerator.concat_sql
@@ -644,6 +651,11 @@ fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
         Value::Int(0) | Value::Bool(false) => inner = format!("OFFSET({inner})"),
         Value::Int(1) | Value::Bool(true) => inner = format!("ORDINAL({inner})"),
         Value::Int(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
+        Value::Str(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
+        Value::Node(other) => {
+            let other = g.sql(other)?;
+            g.unsupported(&format!("Unsupported array offset: {other}"))?;
+        }
         _ => return Err(not_ported("generators/bigquery.py::bracket_sql offset")),
     }
     if safe.truthy() {

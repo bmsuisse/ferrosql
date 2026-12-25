@@ -35,7 +35,11 @@ CASES = CONFORMANCE / "cases.jsonl"
 PASSING = CONFORMANCE / "passing.txt"
 CACHE = ROOT / "target/upstream"
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
-RECORD_ENV = "uv run --no-project --python 3.13 --with python-dateutil --with duckdb --with pandas --with numpy --with pytz --with setuptools python"
+RECORD_ENV = (
+    "uv run --no-project --python 3.13 --with python-dateutil==4.0.0 --with six==1.17.0"
+    " --with duckdb==2.0.1 --with pandas==3.1.2 --with numpy==2.5.5 --with pytz==2026.6"
+    " --with tzdata==2026.6 --with setuptools==84.2.1 python"
+)
 
 # (committed output, script, extra arguments, writes to stdout, upstream paths it reads)
 GENERATORS = (
@@ -437,7 +441,7 @@ def at(ref, path):
 
 
 def problems(base):
-    """Why the tree is not consistent with the pin, or has lost ratchet entries since `base`."""
+    """Why the tree is not consistent with the pin, or has lost ratchet entries or cases since `base`."""
     found = []
     commit, recorded = pin()["commit"], manifest()
     for name in ("AGENTS.md", "PLAN.md"):
@@ -454,6 +458,19 @@ def problems(base):
         found.append(
             "conformance/cases.jsonl does not match manifest.json: run `python3 tools/upstream.py record`"
         )
+
+    # A base that is not there (shallow clone, force push) would compare nothing and pass.
+    try:
+        run("git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
+    except Failed:
+        found.append(f"cannot find the base {base}: nothing to compare with")
+
+    # `record` rewrites manifest.json, so the committed count is read from git.
+    for ref in dict.fromkeys(("HEAD", base, "MERGE_HEAD")):
+        text = at(ref, "conformance/manifest.json")
+        before = json.loads(text) if text else {}
+        if before.get("sqlglot_commit") == commit and recorded["cases"] < before["cases"]:
+            found.append(f"{recorded['cases']} cases recorded, {ref} has {before['cases']}")
 
     passing = set(PASSING.read_text().split())
     for ref in (base, "MERGE_HEAD"):
