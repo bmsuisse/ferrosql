@@ -11,7 +11,7 @@ use std::rc::Rc;
 use ferrosql_sql::ast::nodes;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::Dialect;
+use crate::dialects::{Dialect, single_statement};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::lineage::{Lineage, Node};
@@ -77,6 +77,10 @@ pub enum Unresolved {
     LateralAlias {
         column: String,
         candidates: Vec<String>,
+        /// The position of the aliased projection in the select list which reads the name.
+        projection: usize,
+        /// The certain sources of that projection, which count only if the alias is meant.
+        sources: Vec<SourceColumn>,
     },
     /// No source has the column.
     UnknownColumn { column: String },
@@ -93,7 +97,9 @@ impl fmt::Display for Unresolved {
                 let candidates = candidates.join(", ");
                 write!(f, "column '{column}' is ambiguous between {candidates}")
             }
-            Self::LateralAlias { column, candidates } => {
+            Self::LateralAlias {
+                column, candidates, ..
+            } => {
                 let candidates = candidates.join(", ");
                 write!(
                     f,
@@ -154,6 +160,31 @@ pub struct PartialLineage {
 /// assert!(found.columns[1].sources.is_empty() && !found.columns[1].is_complete());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # Scripts
+///
+/// Empty statements (`;;`, or only comments between or after `;`) are ignored. A script of several
+/// others is an error, "sql must be a query", even if only one of them is a query. To analyze one,
+/// parse the script and give it to [`partial_lineage_of`]:
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::parser::ParserOptions;
+/// use ferrosql_core::partial_lineage::{partial_lineage, partial_lineage_of};
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let script = "USE s; SELECT a FROM t; SELECT b FROM u";
+/// assert!(partial_lineage(script, &dialect, |_, _, _| None).is_err());
+///
+/// let (ast, statements) = dialect.parse(script, ParserOptions::default())?;
+/// // `flatten` skips the `None` of an empty statement; clone the tree if you analyze more than one
+/// let last = statements.into_iter().flatten().last().ok_or("no statement")?;
+/// let found = partial_lineage_of(ast, last, &dialect, |_, _, _| None)?;
+/// assert_eq!(found.columns[0].sources[0].to_string(), "u.b");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// Each statement is analyzed on its own: a `USE` or a view made by an earlier one is not applied.
 pub fn partial_lineage(
     sql: &str,
     dialect: &Dialect,
@@ -162,7 +193,14 @@ pub fn partial_lineage(
     if sql.len() > MAX_BYTES {
         return Err(too_large("SQL text"));
     }
-    let (ast, statement) = dialect.parse_one(sql, ParserOptions::default())?;
+    let (ast, statements) = dialect.parse(sql, ParserOptions::default())?;
+    // `;;` and a comment after the last `;` parse as statements of their own
+    let mut written = statements.iter().flatten().copied();
+    let mut written = std::iter::from_fn(|| written.find(|&s| !ast.is(s, Kind::Semicolon)));
+    let (ast, statement) = match (written.next(), written.next()) {
+        (Some(only), None) => (ast, only),
+        _ => single_statement(sql, (ast, statements))?,
+    };
     partial_lineage_of(ast, statement, dialect, schema)
 }
 
@@ -184,7 +222,7 @@ fn check_size(ast: &Ast, statement: NodeId) -> Result<(), SqlglotError> {
     Ok(())
 }
 
-/// [`partial_lineage`] of a statement already parsed.
+/// [`partial_lineage`] of a statement already parsed. The limit on the SQL text is the caller's.
 pub fn partial_lineage_of(
     mut ast: Ast,
     statement: NodeId,
@@ -679,6 +717,12 @@ impl Analysis<'_, '_> {
                 false => Resolution::Unresolved(Unresolved::LateralAlias {
                     column: column.to_owned(),
                     candidates: candidates(self, &open),
+                    projection: nodes(self.ast, query, "expressions")
+                        .iter()
+                        .take_while(|&&p| p != projection)
+                        .count(),
+                    // The graph fills them in
+                    sources: Vec::new(),
                 }),
             };
         }
@@ -707,6 +751,55 @@ impl Analysis<'_, '_> {
                 ambiguous(names)
             }
         }
+    }
+
+    /// The column an output passes on unchanged, by its relations. Spark takes outputs of one
+    /// name which are the same column as one; an alias or a struct field makes a new one.
+    #[recursive::recursive]
+    fn passed_on(&mut self, scope: ScopeId, index: usize) -> Option<(Vec<NodeId>, String)> {
+        match self.outputs(scope)[index].origin.clone() {
+            Origin::Projection(projection) if self.ast.is(projection, Kind::Column) => {
+                let parts = self.ast.parts(projection).unwrap_or_default();
+                let parts: Vec<String> = parts
+                    .into_iter()
+                    .map(|part| self.ast.name(part).to_owned())
+                    .collect();
+                match self.resolve(scope, Some(projection), &[], &parts) {
+                    Resolution::Relations {
+                        relations,
+                        column,
+                        fields,
+                        ..
+                    } if fields.is_empty() => {
+                        Some((relations.iter().map(|r| r.node).collect(), column))
+                    }
+                    _ => None,
+                }
+            }
+            Origin::Star {
+                source,
+                column: Some(column),
+            } => {
+                let relations = self.relations(scope).ok()?;
+                let relation = relations.into_iter().find(|r| r.name == source)?;
+                Some((vec![relation.node], column))
+            }
+            Origin::Position { index, .. } => {
+                let left = *self.scopes[scope].set_operation_scopes.first()?;
+                self.passed_on(left, index)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the outputs are all one column. Only a few are compared, as resolving each
+    /// scans the select list.
+    fn one_column(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
+        let Some((&first, rest)) = indexes.split_first().filter(|_| indexes.len() <= 100) else {
+            return false;
+        };
+        let first = self.passed_on(scope, first);
+        first.is_some() && rest.iter().all(|&i| self.passed_on(scope, i) == first)
     }
 
     #[recursive::recursive]
@@ -929,6 +1022,8 @@ struct Wanted<'a> {
     label: &'a str,
     column: &'a str,
     fields: &'a [String],
+    /// A column list named the outputs, which makes each a column of its own.
+    renamed: bool,
     /// Where to remember a node made for it.
     key: Option<(NodeId, String, Vec<String>)>,
 }
@@ -965,37 +1060,43 @@ impl<'a, 'l> Graph<'a, 'l> {
             .enumerate()
             .map(|(i, output)| {
                 let node = self.output(root, i, &[]);
-                let mut column = OutputColumn {
+                let (sources, unresolved) = self.reachable(node);
+                OutputColumn {
                     name: output.name.clone(),
                     node,
-                    sources: Vec::new(),
-                    unresolved: Vec::new(),
-                };
-                let mut seen = HashSet::new();
-                let mut queue = vec![node];
-                while let Some(at) = queue.pop() {
-                    self.analysis.work += 1;
-                    if self.analysis.work > MAX_WORK {
-                        break;
-                    }
-                    if !seen.insert(at) {
-                        continue;
-                    }
-                    queue.extend(self.nodes[at].downstream.iter().rev());
-                    if let Some(source) = self.sources.get(&at)
-                        && !column.sources.contains(source)
-                    {
-                        column.sources.push(source.clone());
-                    }
-                    if let Some(gap) = self.unresolved.get(&at)
-                        && !column.unresolved.contains(gap)
-                    {
-                        column.unresolved.push(gap.clone());
-                    }
+                    sources,
+                    unresolved,
                 }
-                column
             })
             .collect()
+    }
+
+    /// The sources and gaps at and below `node`.
+    fn reachable(&mut self, node: usize) -> (Vec<SourceColumn>, Vec<Unresolved>) {
+        let (mut sources, mut unresolved) = (Vec::new(), Vec::new());
+        let mut seen = HashSet::new();
+        let mut queue = vec![node];
+        while let Some(at) = queue.pop() {
+            self.analysis.work += 1;
+            if self.analysis.work > MAX_WORK {
+                break;
+            }
+            if !seen.insert(at) {
+                continue;
+            }
+            queue.extend(self.nodes[at].downstream.iter().rev());
+            if let Some(source) = self.sources.get(&at)
+                && !sources.contains(source)
+            {
+                sources.push(source.clone());
+            }
+            if let Some(gap) = self.unresolved.get(&at)
+                && !unresolved.contains(gap)
+            {
+                unresolved.push(gap.clone());
+            }
+        }
+        (sources, unresolved)
     }
 
     fn push(&mut self, name: String, expression: NodeId, source: NodeId) -> usize {
@@ -1232,18 +1333,43 @@ impl<'a, 'l> Graph<'a, 'l> {
                 name,
                 fields,
             } => {
-                let outputs = self.analysis.outputs(scope);
-                let found = outputs.iter().position(|output| {
-                    output.name == name
-                        && matches!(output.origin, Origin::Projection(p) if p == projection)
-                });
-                if let Some(index) = found {
-                    let child = self.output(scope, index, &fields);
+                if let Some(child) = self.alias(scope, projection, &name, &fields) {
                     self.nodes[node].downstream.push(child);
                 }
             }
-            Resolution::Unresolved(gap) => self.gap(node, name, gap),
+            Resolution::Unresolved(mut gap) => {
+                if let Unresolved::LateralAlias {
+                    column,
+                    projection,
+                    sources,
+                    ..
+                } = &mut gap
+                {
+                    let query = self.analysis.scopes[scope].expression;
+                    let aliased = nodes(self.analysis.ast, query, "expressions")[*projection];
+                    // Not linked under `node`: these are not its sources
+                    if let Some(found) = self.alias(scope, aliased, column, &parts[1..]) {
+                        *sources = self.reachable(found).0;
+                    }
+                }
+                self.gap(node, name, gap);
+            }
         }
+    }
+
+    /// The node of the output `projection` names `name`.
+    fn alias(
+        &mut self,
+        scope: ScopeId,
+        projection: NodeId,
+        name: &str,
+        fields: &[String],
+    ) -> Option<usize> {
+        let outputs = self.analysis.outputs(scope);
+        let index = outputs.iter().position(|output| {
+            output.name == name && matches!(output.origin, Origin::Projection(p) if p == projection)
+        })?;
+        Some(self.output(scope, index, fields))
     }
 
     /// Links `node` to a column of a relation of `scope`; `*` for all of them.
@@ -1420,6 +1546,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             label: &label,
             column: &column,
             fields: &fields,
+            renamed: listed,
             key: Some(key),
         };
         self.named(node, child, wanted);
@@ -1433,6 +1560,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             label,
             column,
             fields,
+            renamed,
             key,
         } = wanted;
         let outputs = self.analysis.outputs(scope);
@@ -1448,7 +1576,8 @@ impl<'a, 'l> Graph<'a, 'l> {
             .filter(|(name, _)| *name == column)
             .map(|(_, i)| i)
             .collect();
-        if let [index] = explicit[..] {
+        let one = explicit.len() == 1 || !renamed && self.analysis.one_column(scope, &explicit);
+        if let Some(&index) = explicit.first().filter(|_| one) {
             let found = self.output(scope, index, fields);
             label.clone_into(&mut self.nodes[found].name);
             self.nodes[node].downstream.push(found);
@@ -1496,6 +1625,7 @@ impl<'a, 'l> Graph<'a, 'l> {
                         label,
                         column,
                         fields,
+                        renamed: false,
                         key: None,
                     };
                     self.named(through, operand, wanted);
