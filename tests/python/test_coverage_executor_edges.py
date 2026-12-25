@@ -327,6 +327,16 @@ class TestExecutorRefusals(unittest.TestCase):
         for class_ in (table_module.Table, table_module.Tables, planner.Plan):
             self.raises(TypeError, class_)
 
+    def test_distinct_complex(self):
+        def run(package, query, values):
+            tables = {"t": [{"a": value} for value in values]}
+            return importlib.import_module(f"{package}.executor").execute(query, tables=tables).rows
+
+        for values in ([1, 1 + 0j, 1.0, True], [1 + 2j, 1 + 2j, 2], ["a", "b", "a", 1, 1 + 0j], ["a", 1 + 2j, 1 + 2j]):
+            for query in ("SELECT COUNT(DISTINCT a) AS n FROM t", "SELECT DISTINCT a FROM t"):
+                expected, got = (outcome(run, package, query, values) for package in ("sqlglot", "ferrosql"))
+                self.assertEqual(got, expected, (query, values))
+
     def test_plan_in_use(self):
         def run(package, use):
             module = lambda name: importlib.import_module(f"{package}.{name}")

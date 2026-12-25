@@ -513,6 +513,19 @@ impl Dialect {
         sql
     }
 
+    /// [`Self::generate`] with `copy=False`: cheaper, and the tree at `root` is left rewritten.
+    pub fn generate_in_place(
+        &self,
+        ast: &mut Ast,
+        root: NodeId,
+        options: GeneratorOptions,
+    ) -> Result<String, Error> {
+        let mut generator = Generator::new(self.clone(), options, std::mem::take(ast))?;
+        let sql = generator.generate_in_place(root);
+        *ast = generator.ast;
+        sql
+    }
+
     // py: dialects/dialect.py::Dialect.case_sensitive
     pub fn case_sensitive(&self, text: &str) -> bool {
         match self.normalization_strategy {

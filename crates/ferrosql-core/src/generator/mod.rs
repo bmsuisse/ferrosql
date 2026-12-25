@@ -186,10 +186,20 @@ impl Generator {
 
     // py: generator.py::Generator.generate
     pub fn generate(&mut self, root: NodeId) -> Sql {
+        self.generate_as(root, true)
+    }
+
+    /// `generate(copy=False)`: preprocessing rewrites the tree at `root` itself.
+    pub fn generate_in_place(&mut self, root: NodeId) -> Sql {
+        self.generate_as(root, false)
+    }
+
+    fn generate_as(&mut self, root: NodeId, copy: bool) -> Sql {
         self.reach("generate");
         if self.class == GeneratorClass::Athena {
             return crate::generators::athena::generate(self, root);
         }
+        let root = self.ast.maybe_copy(root, copy);
         let sql = self.generate_unchecked(root);
         self.unported.finish("Generator", sql)
     }
@@ -200,8 +210,7 @@ impl Generator {
     }
 
     fn generate_unchecked(&mut self, root: NodeId) -> Sql {
-        let copy = self.ast.copy(root);
-        let expression = self.preprocess(copy)?;
+        let expression = self.preprocess(root)?;
         self.unsupported_messages.clear();
         let sql = self.sql(expression)?;
         let mut sql = if self.ast.is(expression, Kind::Command) {
@@ -422,7 +431,9 @@ impl Generator {
 
     // py: generator.py::Generator.seg
     pub fn seg(&self, sql: &str, sep: &str) -> String {
-        format!("{}{sql}", self.sep(sep))
+        let mut found = self.sep(sep);
+        found.push_str(sql);
+        found
     }
 
     // py: generator.py::Generator.sanitize_comment
@@ -510,20 +521,18 @@ impl Generator {
             return sql.to_owned();
         }
         let pad = " ".repeat(level * self.options.indent + pad.unwrap_or(self.options.pad));
-        let lines: Vec<&str> = sql.split('\n').collect();
-        let last = lines.len() - 1;
-        let lines: Vec<String> = lines
-            .iter()
-            .enumerate()
-            .map(|(i, line)| {
-                if (skip_first && i == 0) || (skip_last && i == last) {
-                    (*line).to_owned()
-                } else {
-                    format!("{pad}{line}")
-                }
-            })
-            .collect();
-        lines.join("\n")
+        let last = sql.bytes().filter(|&byte| byte == b'\n').count();
+        let mut indented = String::with_capacity(sql.len() + (last + 1) * pad.len());
+        for (i, line) in sql.split('\n').enumerate() {
+            if i > 0 {
+                indented.push('\n');
+            }
+            if !((skip_first && i == 0) || (skip_last && i == last)) {
+                indented.push_str(&pad);
+            }
+            indented.push_str(line);
+        }
+        indented
     }
 
     // py: generator.py::Generator._replace_line_breaks
@@ -622,18 +631,18 @@ impl Generator {
             result.push(if self.options.pretty {
                 if self.options.leading_comma {
                     let sep = if i > 0 { args.sep } else { "" };
-                    format!("{sep}{}{sql}{comments}", args.prefix)
+                    [sep, args.prefix, &sql, &comments].concat()
                 } else {
                     let sep = match (more, comments.is_empty()) {
                         (false, _) => "",
                         (true, false) => args.sep.trim_end_matches(is_space),
                         (true, true) => args.sep,
                     };
-                    format!("{}{sql}{sep}{comments}", args.prefix)
+                    [args.prefix, &sql, sep, &comments].concat()
                 }
             } else {
                 let sep = if more { args.sep } else { "" };
-                format!("{}{sql}{comments}{sep}", args.prefix)
+                [args.prefix, &sql, &comments, sep].concat()
             });
         }
 

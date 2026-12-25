@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::normalize_identifiers::normalize_identifier;
 use super::schema::{MappingSchema, parse_data_type};
-use super::scope::{Dict, ScopeId, ScopeType, Scopes, Source, expr_error, traverse_scope};
+use super::scope::{Dict, NodeSet, ScopeId, ScopeType, Scopes, Source, expr_error, traverse_scope};
 use super::typing::{COERCES_TO, Rule, Typing, typing};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -184,7 +184,7 @@ pub struct TypeAnnotator<'a> {
     pub dialect: Dialect,
     pub(crate) typing: Typing,
     scopes: Scopes,
-    visited: HashSet<NodeId>,
+    visited: NodeSet,
     null_expressions: Vec<NodeId>,
     setop_column_types: HashMap<NodeId, Vec<(String, Ty)>>,
     table_column_aliases: HashMap<NodeId, HashMap<String, String>>,
@@ -196,7 +196,7 @@ pub struct TypeAnnotator<'a> {
 /// What an annotator remembers between calls, for a caller that owns the tree in between.
 #[derive(Debug, Default)]
 pub struct Memory {
-    visited: HashSet<NodeId>,
+    visited: NodeSet,
     null_expressions: Vec<NodeId>,
     setop_column_types: HashMap<NodeId, Vec<(String, Ty)>>,
     table_column_aliases: HashMap<NodeId, HashMap<String, String>>,
@@ -383,7 +383,7 @@ impl<'a> TypeAnnotator<'a> {
             dialect,
             typing,
             scopes: Scopes::default(),
-            visited: HashSet::new(),
+            visited: NodeSet::default(),
             null_expressions: Vec::new(),
             setop_column_types: HashMap::new(),
             table_column_aliases: HashMap::new(),

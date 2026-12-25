@@ -22,7 +22,6 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::RegexpInstr => regexp_instr,
         Kind::ArraysZip => arrays_zip,
         Kind::Strtok => strtok,
-        Kind::Stuff => stuff,
         Kind::StrtokToArray => strtok_to_array,
         Kind::OnConflict => on_conflict,
         Kind::TableFromRows => table_from_rows,
@@ -445,49 +444,6 @@ fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
         ("transform_struct", filled),
     ];
     sql_of(g, ARRAYS_ZIP_TEMPLATE, &holes)
-}
-
-// py: generators/duckdb.py::DuckDBGenerator.stuff_sql
-fn stuff(g: &mut Generator, id: NodeId) -> Sql {
-    let mut base = required(&mut g.ast, id, "this")?;
-    let start = required(&mut g.ast, id, "start")?;
-    let length = required(&mut g.ast, id, "length")?;
-    let mut insertion = required(&mut g.ast, id, "expression")?;
-    let binary = is_binary(&g.ast, base);
-    // DuckDB's SUBSTRING takes no BLOB, so it cuts the hex string, two characters a byte
-    if binary {
-        base = node1(&mut g.ast, Kind::Hex, base);
-        insertion = node1(&mut g.ast, Kind::Hex, insertion);
-    }
-    let substring = |g: &mut Generator, from: NodeId, length: Option<NodeId>| {
-        let this = g.ast.copy(base);
-        let args = [
-            ("this", this.into()),
-            ("start", from.into()),
-            ("length", length.into()),
-        ];
-        g.ast.create(Kind::Substring, args)
-    };
-    let one = num(&mut g.ast, 1);
-    let copy = g.ast.copy(start);
-    let mut before = op_n(&mut g.ast, copy, Kind::Sub, 1);
-    if binary {
-        before = op_n(&mut g.ast, before, Kind::Mul, 2);
-    }
-    let left = substring(g, one, Some(before));
-    let mut after = op(&mut g.ast, start, Kind::Add, length);
-    if binary {
-        after = op_n(&mut g.ast, after, Kind::Sub, 1);
-        after = op_n(&mut g.ast, after, Kind::Mul, 2);
-        after = op_n(&mut g.ast, after, Kind::Add, 1);
-    }
-    let right = substring(g, after, None);
-    let joined = node2(&mut g.ast, Kind::DPipe, left, insertion);
-    let mut result = node2(&mut g.ast, Kind::DPipe, joined, right);
-    if binary {
-        result = node1(&mut g.ast, Kind::Unhex, result);
-    }
-    g.sql(result)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.strtoktoarray_sql

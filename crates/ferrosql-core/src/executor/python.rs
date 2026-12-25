@@ -75,7 +75,7 @@ enum SubqueryKind {
 struct SubqueryPlan {
     plan: Rc<Plan>,
     /// One result per distinct values of the outer columns.
-    cache: Vec<(Vec<Value>, Table)>,
+    cache: HashMap<u64, Vec<(Vec<Value>, Table)>>,
 }
 
 /// Why a query failed: `ExecuteError` with the exception that caused it.
@@ -143,7 +143,8 @@ impl<'a> PythonExecutor<'a> {
 
     /// The number of distinct correlated values each subquery ran for, in plan order.
     pub fn subquery_runs(&self) -> Vec<usize> {
-        self.subquery_plans.iter().map(|p| p.cache.len()).collect()
+        let runs = |plan: &SubqueryPlan| plan.cache.values().map(Vec::len).sum();
+        self.subquery_plans.iter().map(runs).collect()
     }
 
     /// Compiles and evaluates an expression which reads no table, as `context({}).eval` of
@@ -881,7 +882,7 @@ impl<'a> PythonExecutor<'a> {
         self.plan_names_by_sql.insert(sql, name);
         self.subquery_plans.push(SubqueryPlan {
             plan: Rc::new(plan),
-            cache: Vec::new(),
+            cache: HashMap::new(),
         });
         Ok(name)
     }
@@ -900,10 +901,11 @@ impl<'a> PythonExecutor<'a> {
     ) -> Res {
         // an unhashable correlated value can't be memoized
         let memoize = args.iter().all(|arg| env::hashable(arg).is_ok());
+        let key = env::eq_hash(&args);
         let cached = memoize
             .then(|| {
-                let cache = &self.subquery_plans[subquery.plan].cache;
-                cache.iter().find(|(key, _)| *key == args)
+                let cache = self.subquery_plans[subquery.plan].cache.get(&key)?;
+                cache.iter().find(|(seen, _)| *seen == args)
             })
             .flatten()
             .map(|(_, table)| table.clone());
@@ -917,6 +919,8 @@ impl<'a> PythonExecutor<'a> {
                 if memoize {
                     self.subquery_plans[subquery.plan]
                         .cache
+                        .entry(key)
+                        .or_default()
                         .push((args, table.clone()));
                 }
                 table

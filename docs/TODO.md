@@ -27,7 +27,8 @@ Current sqlglot test and recorded-case scores: README "Status". Corpus rates: `P
 
 ## P2: CI and coverage
 - [ ] Measure coverage in CI: `tools/run_sqlglot_tests.py --coverage` reports it, nothing enforces it
-- [ ] Reach 100% coverage (PLAN goal): `tests/python/test_coverage_*.py` compare with sqlglot at run time; COVLINE.
+- [ ] Reach 100% coverage (PLAN goal): `tests/python/test_coverage_*.py` compare with sqlglot at run time; 98.9% of the lines
+  of core and bindings run (`--coverage --own-tests` plus cargo tests and recorded cases).
   Mostly guards on trees no parser builds, untaken `else` paths and binding macros. Do not rewrite plain branches to hide them
 - [ ] `tools/differential_api.py`: CI only checks its optimizer, override, ast, numeric and deep areas for crashes (known differences)
 

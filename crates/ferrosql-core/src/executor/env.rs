@@ -4,7 +4,9 @@
 //! comparisons, arithmetic, `str()` and the errors are Python's.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use crate::ast::DType;
@@ -1030,6 +1032,41 @@ pub(crate) fn hashable(value: &Value) -> Result<()> {
     }
 }
 
+/// A hash which equal values share, to narrow a search by `==` without changing what it finds.
+pub(crate) fn eq_hash<'a>(values: impl IntoIterator<Item = &'a Value>) -> u64 {
+    let mut state = DefaultHasher::new();
+    for value in values {
+        hash_eq(value, &mut state);
+    }
+    state.finish()
+}
+
+#[recursive::recursive]
+fn hash_eq(value: &Value, state: &mut DefaultHasher) {
+    match value {
+        // `1 == 1.0 == True`; `-0.0 + 0.0` is `0.0`
+        Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
+            (1u8, value.float().map(|number| (number + 0.0).to_bits())).hash(state)
+        }
+        // `1 + 0j == 1`
+        Value::Complex(re, im) if *im == 0.0 => (1u8, Some((re + 0.0).to_bits())).hash(state),
+        Value::Complex(re, im) => (9u8, (re + 0.0).to_bits(), im.to_bits()).hash(state),
+        Value::Str(text) => (2u8, text).hash(state),
+        Value::Temporal(t) => (3u8, t.is_datetime(), t.is_aware(), t.instant()).hash(state),
+        Value::Time(clock) => (4u8, clock.micros, clock.offset).hash(state),
+        Value::Delta(micros) => (5u8, micros).hash(state),
+        Value::List(items) | Value::Tuple(items) => {
+            (6u8, items.len()).hash(state);
+            items.iter().for_each(|item| hash_eq(item, state));
+        }
+        // Equal in any order, and unhashable in Python: only the size narrows these
+        Value::Set(items) => (7u8, items.len()).hash(state),
+        Value::Dict(entries) => (8u8, entries.len()).hash(state),
+        Value::Reverse(value) => hash_eq(value, state),
+        Value::None | Value::DType(_) => std::mem::discriminant(value).hash(state),
+    }
+}
+
 /// The open addressing of CPython's `setobject.c`, which decides the order a set iterates in.
 struct SetTable {
     slots: Vec<Option<(u64, Value)>>,
@@ -1122,8 +1159,12 @@ pub(crate) fn py_set(items: impl IntoIterator<Item = Value>) -> Result<Vec<Value
         return Ok(SetTable::new(entries).items());
     }
     let mut distinct: Vec<Value> = Vec::new();
+    // Where in `distinct` the values of one `eq_hash` are, not to compare each with all
+    let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     for item in items {
-        if !distinct.contains(&item) {
+        let bucket = buckets.entry(eq_hash([&item])).or_default();
+        if !bucket.iter().any(|&at| distinct[at] == item) {
+            bucket.push(distinct.len());
             distinct.push(item);
         }
     }
@@ -2348,4 +2389,27 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
             ));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Clock, Temporal, Value, py_set};
+
+    #[test]
+    fn set_finds_values_that_are_equal_but_written_differently() {
+        let at = |micros, offset| {
+            let clock = Some(Clock { micros, offset });
+            Value::Temporal(Temporal { days: 1, clock })
+        };
+        let set = py_set([
+            Value::Int(1),
+            Value::Float(1.0),
+            Value::Bool(true),
+            Value::Float(0.0),
+            Value::Float(-0.0),
+            at(3_600_000_000, Some(3_600_000_000)),
+            at(0, Some(0)),
+        ]);
+        assert_eq!(set.map(|set| set.len()).ok(), Some(3));
+    }
 }
