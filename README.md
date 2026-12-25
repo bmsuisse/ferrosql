@@ -59,6 +59,32 @@ fn main() -> Result<(), SqlglotError> {
 }
 ```
 
+## SQL templating
+
+A ferrosql extra: values in a template become escaped literals, never raw SQL, and names need
+`:ident`, `:table` or `:column`. See [the guide](book/src/templating.md). t-strings need Python 3.14+:
+
+```python
+name = "x' OR '1'='1"
+query = ferrosql.sql(
+    t"SELECT * FROM {'sales.customers':table} WHERE name = {name} AND id IN {[1, 2, 3]}",
+    dialect="databricks",
+)
+written = query.sql("databricks")
+```
+
+In Rust the same rules apply through the `sql!` macro:
+
+```rust
+let (mut ast, root) = sql!(
+    "duckdb",
+    "SELECT * FROM {tbl:table} WHERE name = {name} AND id IN {ids}",
+    tbl = "sales.customers",
+    name = user_input,
+    ids = vec![1, 2, 3],
+)?;
+```
+
 ## Performance
 
 ```sh
