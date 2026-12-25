@@ -14,3 +14,9 @@ ferrosql ports sqlglot v30.41.0 (commit `e43ff35`).
 ```python
 {{#include ../../examples/python/differences.py}}
 ```
+
+The same limits in Rust:
+
+```rust
+{{#include ../../crates/ferrosql/examples/differences.rs:main}}
+```
