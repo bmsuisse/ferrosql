@@ -80,6 +80,9 @@ jobs:
           - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # maturin installs the PGO dependency group with `uv export`, which would add `dev` to it
+    env:
+      UV_NO_DEFAULT_GROUPS: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +100,7 @@ jobs:
           rust-toolchain: ${{ env.RUST }}
           target: ${{ matrix.target }}
           manylinux: auto
+          docker-options: -e UV_NO_DEFAULT_GROUPS=1
           args: --release --locked --pgo --out dist -i ${{ runner.os == 'Linux' && 'python3.10' || 'python' }}
       - name: Test the installed wheel
         shell: bash
