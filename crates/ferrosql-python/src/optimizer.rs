@@ -50,7 +50,7 @@ use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
-use super::{Nesting, Node, handle, link, wrap};
+use super::{Nesting, Node, are_plain, handle, is_any, link, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
@@ -1635,12 +1635,26 @@ fn _gen(expression: &Object<'_>, comments: bool) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn _walk_in_scope<'py>(expression: &Object<'py>) -> PyResult<Vec<Bound<'py, Node>>> {
+#[pyo3(signature = (expression, types=None))]
+fn _walk_in_scope<'py>(
+    expression: &Object<'py>,
+    types: Option<&Bound<'py, PyTuple>>,
+) -> PyResult<Vec<Bound<'py, Node>>> {
     let py = expression.py();
+    // Other types are left to the caller's `isinstance`
+    let types = types.filter(|types| are_plain(types));
     let found = handle(node(expression)?)?.with(&[], |tree, id, _| {
-        let found = walk_in_scope(tree.ast, id).into_iter();
-        found.map(|id| tree.handle(id)).collect::<Vec<_>>()
-    });
+        let mut found = Vec::new();
+        for id in walk_in_scope(tree.ast, id) {
+            if match types {
+                Some(types) => is_any(types, tree.ast, id)?,
+                None => true,
+            } {
+                found.push(tree.handle(id));
+            }
+        }
+        Ok::<_, PyErr>(found)
+    })?;
     found.iter().map(|found| wrap(py, found)).collect()
 }
 

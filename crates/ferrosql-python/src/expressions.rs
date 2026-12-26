@@ -292,6 +292,34 @@ fn handle(node: &Bound<'_, Node>) -> PyResult<Handle> {
     Ok(handle)
 }
 
+/// The class that new objects of such nodes get.
+fn registered(py: Python<'_>, kind: Kind, subclass: Option<&Subclass>) -> PyResult<Py<PyType>> {
+    let registry = registry();
+    let cls = match subclass {
+        Some(subclass) => registry.subclasses.get(&subclass.id()),
+        None => registry.kinds.get(&kind),
+    };
+    cls.map(|cls| cls.clone_ref(py))
+        .ok_or_else(|| PyRuntimeError::new_err("unregistered expression class"))
+}
+
+/// Whether `isinstance` against these runs no Python code and depends on the class alone, so it
+/// can be answered without making the node's object. Not so for `ABCMeta` and other metaclasses.
+fn are_plain(types: &Bound<'_, PyTuple>) -> bool {
+    types.iter().all(|cls| cls.is_exact_instance_of::<PyType>())
+}
+
+/// `isinstance(node, types)` for [`are_plain`] types.
+fn is_any(types: &Bound<'_, PyTuple>, ast: &Ast, id: NodeId) -> PyResult<bool> {
+    let cls = registered(types.py(), ast[id].kind, ast[id].subclass)?;
+    for base in types {
+        if cls.bind(types.py()).is_subclass(&base)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The object of a node: the live one, else a new instance of its class.
 fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     let weak = registry()
@@ -304,15 +332,7 @@ fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     let (kind, subclass, above) = handle.with(&[], |tree, id, _| {
         (tree.ast[id].kind, tree.ast[id].subclass, holder(tree, id))
     });
-    let cls = {
-        let registry = registry();
-        let cls = match subclass {
-            Some(subclass) => registry.subclasses.get(&subclass.id()),
-            None => registry.kinds.get(&kind),
-        };
-        cls.map(|cls| cls.clone_ref(py))
-    };
-    let cls = cls.ok_or_else(|| PyRuntimeError::new_err("unregistered expression class"))?;
+    let cls = registered(py, kind, subclass)?;
     let node = py.get_type::<Node>().call_method1("__new__", (cls,))?;
     let node: Bound<'py, Node> = node.cast_into()?;
     node.get().handle.get_or_init(|| handle.clone());
@@ -1057,6 +1077,19 @@ impl Node {
         slf: &Bound<'py, Self>,
         expression_types: &Bound<'py, PyTuple>,
     ) -> PyResult<Option<Bound<'py, Node>>> {
+        if are_plain(expression_types) {
+            let found = handle(slf)?.with(&[], |tree, id, _| {
+                let mut above = tree.ast[id].parent;
+                while let Some(id) = above {
+                    if is_any(expression_types, tree.ast, id)? {
+                        return Ok::<_, PyErr>(Some(tree.handle(id)));
+                    }
+                    above = tree.ast[id].parent;
+                }
+                Ok(None)
+            })?;
+            return found.map(|found| wrap(slf.py(), &found)).transpose();
+        }
         let mut ancestor = parent(slf)?;
         while let Some(node) = &ancestor {
             if node.is_instance(expression_types)? {
@@ -1131,9 +1164,17 @@ impl Node {
 
     // py: expressions/core.py::Expression.find_all
     #[pyo3(signature = (*expression_types, bfs=true))]
-    fn find_all(slf: &Bound<'_, Self>, expression_types: &Bound<'_, PyTuple>, bfs: bool) -> Walker {
+    fn find_all<'py>(
+        slf: &Bound<'py, Self>,
+        expression_types: &Bound<'py, PyTuple>,
+        bfs: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
         let types = expression_types.clone().unbind();
-        Walker::new(slf, bfs, Filter::Types(types))
+        Ok(match are_plain(expression_types) {
+            true => Bound::new(py, Finder::new(slf, bfs, types)?)?.into_any(),
+            false => Bound::new(py, Walker::new(slf, bfs, Filter::Types(types)))?.into_any(),
+        })
     }
 
     // py: expressions/core.py::Expression.find
@@ -1143,7 +1184,13 @@ impl Node {
         expression_types: &Bound<'py, PyTuple>,
         bfs: bool,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        Self::find_all(slf, expression_types, bfs).__next__(slf.py())
+        let py = slf.py();
+        let types = expression_types.clone().unbind();
+        if are_plain(expression_types) {
+            let found = Finder::new(slf, bfs, types)?.search(py, false)?;
+            return Ok(found.map(Bound::into_any));
+        }
+        Walker::new(slf, bfs, Filter::Types(types)).__next__(py)
     }
 
     // py: expressions/core.py::Expression.flatten
@@ -1627,6 +1674,93 @@ impl Walker {
                 _ => {}
             }
         }
+    }
+}
+
+/// A node still to be visited by a [`Finder`]: an id while its tree is locked, else a handle.
+enum Pending {
+    Id(NodeId),
+    Kept(Handle),
+}
+
+/// [`Walker`] for [`are_plain`] types: only the matches become Python objects.
+#[pyclass(module = "ferrosql.expressions")]
+struct Finder {
+    /// Keeps the objects of the tree alive; every pending node is in its arena.
+    root: Py<Node>,
+    pending: VecDeque<Pending>,
+    /// The last match, whose children are read when the next one is asked for.
+    last: Option<Handle>,
+    bfs: bool,
+    types: Py<PyTuple>,
+}
+
+impl Finder {
+    fn new(root: &Bound<'_, Node>, bfs: bool, types: Py<PyTuple>) -> PyResult<Self> {
+        Ok(Self {
+            root: root.clone().unbind(),
+            pending: VecDeque::from([Pending::Kept(handle(root)?)]),
+            last: None,
+            bfs,
+            types,
+        })
+    }
+
+    // py: expressions/core.py::Expression.find_all
+    // py: expressions/core.py::Expression.bfs
+    // py: expressions/core.py::Expression.dfs
+    fn search<'py>(
+        &mut self,
+        py: Python<'py>,
+        resumable: bool,
+    ) -> PyResult<Option<Bound<'py, Node>>> {
+        let types = self.types.bind(py);
+        let found = handle(self.root.bind(py))?.with(&[], |tree, _, _| {
+            let mut last = self.last.take().map(|last| tree.id_of(&last));
+            let found = loop {
+                if let Some(last) = last.take() {
+                    let children = tree.ast.iter_expressions(last).map(Pending::Id);
+                    match self.bfs {
+                        true => self.pending.extend(children),
+                        false => self.pending.extend(children.rev()),
+                    }
+                }
+                let next = match self.bfs {
+                    true => self.pending.pop_front(),
+                    false => self.pending.pop_back(),
+                };
+                let id = match next {
+                    Some(Pending::Id(id)) => id,
+                    Some(Pending::Kept(kept)) => tree.id_of(&kept),
+                    None => break None,
+                };
+                if is_any(types, tree.ast, id)? {
+                    break Some(tree.handle(id));
+                }
+                last = Some(id);
+            };
+            // Ids are only good while the tree is locked; the new ones are all at the back
+            if resumable {
+                for entry in self.pending.iter_mut().rev() {
+                    let Pending::Id(id) = *entry else { break };
+                    *entry = Pending::Kept(tree.handle(id));
+                }
+            }
+            Ok::<_, PyErr>(found)
+        })?;
+        self.last.clone_from(&found);
+        found.map(|found| wrap(py, &found)).transpose()
+    }
+}
+
+#[pymethods]
+impl Finder {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, Node>>> {
+        self.search(py, true)
     }
 }
 
