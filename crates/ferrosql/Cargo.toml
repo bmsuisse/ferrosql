@@ -72,3 +72,7 @@ test = true
 [[example]]
 name = "facts"
 test = true
+
+[[example]]
+name = "format"
+test = true
