@@ -122,3 +122,38 @@ def test_outer_generator_keeps_rows(engine, join):
 )
 def test_lateral_as_source(engine, sql, want):
     assert rows(engine, ferrosql.transpile(sql, "databricks", "duckdb")[0]) == sorted(want, key=repr)
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        ("SELECT id, x FROM t, LATERAL explode_outer(arr) AS z(x) WHERE x IS NULL", [(2, None), (3, None)]),
+        ("SELECT id FROM t, LATERAL explode_outer(arr) AS z(x) WHERE coalesce(x, 0) < 2", [(1,), (2,), (3,)]),
+        ("SELECT id FROM t, LATERAL explode_outer(arr) AS z(x) WHERE id + coalesce(x, 0) > 1", [(1,), (1,), (2,), (3,)]),
+        ("SELECT id, x FROM t JOIN LATERAL explode_outer(arr) AS z(x) ON id > 1", [(2, None), (3, None)]),
+    ],
+)
+def test_outer_generator_filter_after_optimize(engine, sql, want):
+    schema = {"t": {"id": "int", "arr": "array<int>"}}
+    tree = optimize(ferrosql.parse_one(sql, "databricks"), schema=schema, dialect="databricks")
+    for written in (tree.sql("duckdb"), ferrosql.transpile(sql, "databricks", "duckdb")[0]):
+        assert rows(engine, written) == sorted(want, key=repr), written
+
+
+def test_outer_generator_before_a_right_join():
+    sql = "SELECT * FROM t JOIN LATERAL explode_outer(arr) AS z(x) ON id > 1 RIGHT JOIN u ON id = k"
+    with pytest.raises(ferrosql.UnsupportedError):
+        ferrosql.transpile(sql, "databricks", "duckdb")
+
+
+@pytest.mark.parametrize(
+    "sql, source",
+    [
+        ("SELECT * FROM generate_series(1, 3) AS a(i), generate_series(1, 2) AS b(i)", ["AS a", "AS b"]),
+        ("SELECT * FROM s AS i, generate_series(1, 2) AS g(i)", ["AS i", "AS g"]),
+        ("SELECT * FROM i, generate_series(1, 2) AS g(i)", ["FROM i", "AS g"]),
+    ],
+)
+def test_bigquery_series_name_taken(sql, source):
+    written = ferrosql.transpile(sql, "postgres", "bigquery")[0]
+    assert all(part in written for part in source) and written.count("AS i") <= 1, written
