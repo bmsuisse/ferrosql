@@ -9,6 +9,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 
 import semantic_ablation  # noqa: E402
 import semantic_catalogue  # noqa: E402
+import semantic_compare  # noqa: E402
+import semantic_runner  # noqa: E402
 import semantics  # noqa: E402
 
 GOOD = {"direction": "duckdb->databricks", "sql": "SELECT 1", "function": "x", "status": "refused", "reason": "r"}
@@ -44,3 +46,10 @@ def test_catalogues_know_what_databricks_lacks():
 def test_ablation_finds_a_lost_order_by():
     sql = "SELECT array_agg(x ORDER BY y) FROM t"
     assert ("ArrayAgg.Order", "expressions", "delete") in semantic_ablation.losses("duckdb->databricks", [sql])
+
+
+def test_duckdb_structs_are_not_arrays_or_maps():
+    status, rows = semantic_runner.Engines().run("duckdb", "SELECT [(1, 2)], MAP {1: 2}")
+    assert status == "ok"
+    assert semantic_compare.normal(rows[0][0])[1][0][0] == "struct"
+    assert semantic_compare.normal(rows[0][1])[0] == "map"
