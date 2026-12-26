@@ -97,7 +97,7 @@ def _execute(*args, **kwargs):
     return execute(*args, **kwargs)
 
 
-_PID = os.getpid()
+_PID = None  # the process that started the runtime: its threads do not survive a fork
 _IN_JOB = ContextVar("ferrosql_in_job", default=False)
 
 
@@ -108,9 +108,11 @@ def _job(function, *args, **kwargs):
 
 def _async(name, function):
     async def run(*args, **kwargs):
+        global _PID
         # A forked child has no runtime threads, and a job that waits for another may wait for ever
-        if _IN_JOB.get() or os.getpid() != _PID:
+        if _IN_JOB.get() or _PID not in (None, os.getpid()):
             return await to_thread(function, *args, **kwargs)
+        _PID = os.getpid()
         return await _spawn(copy_context().run, _job, function, *args, **kwargs)
 
     run.__name__ = run.__qualname__ = name
