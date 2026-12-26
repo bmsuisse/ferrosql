@@ -30,8 +30,8 @@ CASES = {
     "date_add(a, INTERVAL 1 MONTH)": "a + INTERVAL '1' MONTH",
     "date_diff('month', a, b)": "DATEDIFF(MONTH, DATE_TRUNC('MONTH', a), DATE_TRUNC('MONTH', b))",
     "date_diff('year', a, b)": "DATEDIFF(YEAR, DATE_TRUNC('YEAR', a), DATE_TRUNC('YEAR', b))",
-    "arg_max(s, x, 2)": "MAX_BY(s, x, 2)",
-    "arg_min(s, x, 2)": "MIN_BY(s, x, 2)",
+    "arg_max(s, x, 2)": "MAX_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
+    "arg_min(s, x, 2)": "MIN_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
 }
 # Not readable back: DuckDB's OCTET_LENGTH takes only a BLOB, and it has no DOW_ISO.
 ONE_WAY = {"strlen(s)", "date_part('isodow', a)"}

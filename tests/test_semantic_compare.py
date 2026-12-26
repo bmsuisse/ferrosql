@@ -40,7 +40,9 @@ def test_different(left, right):
     assert difference(ok(left), ok(right))
 
 
-@pytest.mark.parametrize("left, right", [(1, decimal.Decimal("1.00")), (NAN, NAN), ({"a": 1, "b": 2}, {"b": 2, "a": 1})])
+@pytest.mark.parametrize(
+    "left, right", [(1, decimal.Decimal("1.00")), (NAN, NAN), ({"a": 1, "b": 2}, {"b": 2, "a": 1})]
+)
 def test_same(left, right):
     assert difference(ok(left), ok(right)) is None
 

@@ -1,6 +1,7 @@
 """sqlglot's open issues fixed in ferrosql; see docs/fixes.md."""
 
 import ferrosql
+import pytest
 from ferrosql.optimizer import optimize
 from ferrosql.optimizer.qualify import qualify
 
@@ -97,3 +98,9 @@ def test_9708_nested_bitwise_functions_stay_grouped():
     ):
         assert transpiled(f"SELECT {sql}", "snowflake", "sqlite") == f"SELECT {expected}"
     assert transpiled("SELECT a & b | c", "sqlite", "sqlite") == "SELECT a & b | c"
+
+
+@pytest.mark.parametrize("dialect", ["spark", "databricks"])
+def test_time_and_instr_occurrence_are_kept(dialect):
+    sql = "SELECT INSTR(a, b, 1, 2), CAST(b AS TIME) FROM t"
+    assert ferrosql.transpile(sql, read=dialect, write=dialect) == [sql]

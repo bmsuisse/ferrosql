@@ -26,7 +26,9 @@ TRIES = 200
 NUMBERS = ["7", "2", "0", "-3", "1"]
 TEXTS = ["'abc'", "'b'", "'a,b'", "'1'", "'2024-01-31'", "'month'", "'%Y'", "'$.a'", "'{\"a\":1}'", "' '", "'UTC'"]
 POOL = {
-    **dict.fromkeys("TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT".split(), NUMBERS),
+    **dict.fromkeys(
+        "TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT".split(), NUMBERS
+    ),
     "BIGNUM": ["7::BIGNUM"],
     "VARCHAR": TEXTS,
     "DOUBLE": ["2.5::DOUBLE", "0.5::DOUBLE", "-1.0::DOUBLE"],
@@ -76,12 +78,12 @@ BY_HAND = {
     "array_reduce": "list_reduce([1,2,3], lambda x, y : x + y)",
     "bitstring_agg": "bitstring_agg(c0, 1, 9) FROM (VALUES (1), (3), (NULL)) AS t(c0)",
     "create_sort_key": "create_sort_key(1, 'asc nulls last')",
-    "from_json": "from_json('{\"a\": 1}', '{\"a\": \"INTEGER\"}')",
-    "from_json_strict": "from_json_strict('{\"a\": 1}', '{\"a\": \"INTEGER\"}')",
+    "from_json": 'from_json(\'{"a": 1}\', \'{"a": "INTEGER"}\')',
+    "from_json_strict": 'from_json_strict(\'{"a": 1}\', \'{"a": "INTEGER"}\')',
     "generate_subscripts": "generate_subscripts([3, 1], 1)",
     "json_object": "json_object('a', 1)",
-    "json_transform": "json_transform('{\"a\": 1}', '{\"a\": \"INTEGER\"}')",
-    "json_transform_strict": "json_transform_strict('{\"a\": 1}', '{\"a\": \"INTEGER\"}')",
+    "json_transform": 'json_transform(\'{"a": 1}\', \'{"a": "INTEGER"}\')',
+    "json_transform_strict": 'json_transform_strict(\'{"a": 1}\', \'{"a": "INTEGER"}\')',
     "map_concat": "map_concat(MAP {'a': 1}, MAP {'b': 2})",
     "map_from_entries": "map_from_entries([('a', 1)])",
     "make_timestamptz": "make_timestamptz(2024, 1, 31, 13, 45, 10.5, 'UTC')",
@@ -118,11 +120,15 @@ SKIP_PREFIX = "collate_"
 
 def signatures():
     """name -> (kind, stability, [(parameter types, varargs)], example calls)."""
-    rows = duckdb_connection().execute(
-        "SELECT function_name, function_type, parameter_types, varargs, stability, examples FROM duckdb_functions()"
-        " WHERE function_type IN ('scalar', 'aggregate', 'macro') AND regexp_matches(function_name, '^[a-z]')"
-        " AND NOT starts_with(function_name, '__') ORDER BY ALL"
-    ).fetchall()
+    rows = (
+        duckdb_connection()
+        .execute(
+            "SELECT function_name, function_type, parameter_types, varargs, stability, examples FROM duckdb_functions()"
+            " WHERE function_type IN ('scalar', 'aggregate', 'macro') AND regexp_matches(function_name, '^[a-z]')"
+            " AND NOT starts_with(function_name, '__') ORDER BY ALL"
+        )
+        .fetchall()
+    )
     functions = {}
     for name, kind, types, varargs, stability, examples in rows:
         entry = functions.setdefault(name, (kind, stability, [], []))

@@ -13,10 +13,13 @@ logging.disable(logging.CRITICAL)
 import ferrosql  # noqa: E402, F401
 import sqlglot  # noqa: E402, F401
 
-# Inputs of these tests whose outcome differs from sqlglot's on purpose, by issue (docs/fixes.md);
+# Inputs of these tests whose outcome differs from sqlglot's on purpose, by issue or fix (docs/fixes.md);
 # test_upstream_fixes.py asserts what ferrosql gives instead.
+KEPT = ("INSTR(a, b, 1, 2)", "CAST(b AS TIME WITHOUT TIME ZONE)")
 FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
+    "spark": ("spark", KEPT),
+    "databricks": ("databricks", KEPT),
 }
 
 

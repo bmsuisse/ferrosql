@@ -1,4 +1,6 @@
-use crate::ast::{FROM_DUCKDB, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value};
+use crate::ast::{
+    FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value,
+};
 
 use super::{Generator, Sql};
 
@@ -16,10 +18,16 @@ impl Generator {
         if percentile && self.dialect.data.name == "clickhouse" {
             return self.clickhouse_percentile_sql(id).transpose();
         }
-        if self.dialect.data.name == "databricks" {
-            return self.databricks_sql(id).transpose();
-        }
-        None
+        let written = match self.dialect.data.name {
+            "databricks" => self.databricks_sql(id).and_then(|sql| match sql {
+                None => self.spark_sql(id),
+                sql => Ok(sql),
+            }),
+            "spark" => self.spark_sql(id),
+            "duckdb" => self.duckdb_sql(id),
+            _ => return None,
+        };
+        written.transpose()
     }
 
     /// Whether the infix form of a bitwise function must be parenthesized under its parent.
@@ -159,8 +167,76 @@ impl Generator {
             Kind::ArgMin => self.with_count(id, "MIN_BY"),
             Kind::Anonymous => self.renamed_function(id),
             Kind::Log => self.log10(id),
+            Kind::Dayname => self.full_name(id, "EEEE"),
+            Kind::Monthname => self.full_name(id, "MMMM"),
             _ => Ok(None),
         }
+    }
+
+    /// What Spark and Databricks wrote and can read back, where sqlglot loses part of it.
+    fn spark_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        if !self.ast[id].meta.get(FROM_SPARK).truthy() {
+            return Ok(None);
+        }
+        match self.ast[id].kind {
+            Kind::DataType => Ok(Some("TIME".to_owned())),
+            // LOCATE has no occurrence.
+            Kind::StrPosition if self.ast.child(id, "occurrence").is_some() => {
+                let one = self.ast.number("1");
+                let position = self.ast.child(id, "position").unwrap_or(one);
+                let mut args: Vec<Value> = ["this", "substr", "position", "occurrence"]
+                    .map(|key| self.ast.get(id, key).clone())
+                    .into();
+                args[2] = position.into();
+                self.func("INSTR", &args).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn duckdb_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        match self.ast[id].kind {
+            Kind::Reduce if self.ast[id].meta.get(FROM_SPARK).truthy() => self.reduce_finish(id),
+            // Spark's `percentile` interpolates, DuckDB's `quantile` picks a value.
+            Kind::Quantile if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                if self.ast.child(id, "weight").is_some() {
+                    self.unsupported("DuckDB has no weighted percentile")?;
+                }
+                let args = ["this", "quantile"].map(|key| self.ast.get(id, key).clone());
+                self.func("QUANTILE_CONT", &args).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `list_reduce` has no final function: it is applied to a list of the one result. A NULL list
+    /// stays NULL, whatever the function makes of a NULL.
+    fn reduce_finish(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let (Some(list), Some(finish)) = (self.ast.child(id, "this"), self.ast.child(id, "finish"))
+        else {
+            return Ok(None);
+        };
+        let list = self.sql(list)?;
+        let reduced = ["this", "merge", "initial"].map(|key| self.ast.get(id, key).clone());
+        let reduced = self.func("LIST_REDUCE", &reduced)?;
+        let finish = self.sql(finish)?;
+        Ok(Some(format!(
+            "CASE WHEN NOT {list} IS NULL THEN LIST_TRANSFORM([{reduced}], {finish})[1] END"
+        )))
+    }
+
+    /// DuckDB's `dayname` and `monthname` are full words, Databricks' are three letters.
+    fn full_name(
+        &mut self,
+        id: NodeId,
+        format: &str,
+    ) -> Result<Option<String>, super::SqlglotError> {
+        if !self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            return Ok(None);
+        }
+        let format = self.ast.string(format);
+        let value = self.ast.get(id, "this").clone();
+        self.func("DATE_FORMAT", &[value, format.into()]).map(Some)
     }
 
     /// Databricks has no two argument `percentile_cont` or `percentile_disc`.
@@ -235,16 +311,37 @@ impl Generator {
         Ok(())
     }
 
-    /// `max_by` and `min_by` take the count as a third argument.
+    /// `max_by` and `min_by` take the count as a third argument. DuckDB's `arg_max` also skips a
+    /// NULL value, which a NULL ordering key does here.
     fn with_count(
         &mut self,
         id: NodeId,
         name: &str,
     ) -> Result<Option<String>, super::SqlglotError> {
-        if self.ast.child(id, "count").is_none() || self.ast.child(id, "expression").is_none() {
+        let (Some(value), Some(key)) =
+            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        else {
+            return Ok(None);
+        };
+        let skips_nulls = self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            && !self.flag(id, "include_nulls")
+            && !self
+                .ast
+                .is_any(value, &[Kind::Order, Kind::Distinct, Kind::Literal]);
+        let count = self.ast.child(id, "count");
+        if count.is_none() && !skips_nulls {
             return Ok(None);
         }
-        let args = ["this", "expression", "count"].map(|key| self.ast.get(id, key).clone());
+        let key = match skips_nulls {
+            true => {
+                let value = self.sql(value)?;
+                let key = self.sql(key)?;
+                Value::from(format!("CASE WHEN NOT {value} IS NULL THEN {key} END"))
+            }
+            false => key.into(),
+        };
+        let mut args = vec![value.into(), key];
+        args.extend(count.map(Value::from));
         self.func(name, &args).map(Some)
     }
 

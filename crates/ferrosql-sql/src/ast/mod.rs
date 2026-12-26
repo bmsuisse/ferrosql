@@ -65,6 +65,9 @@ impl GroupSyntax {
 /// The meta key of a call that means something else in DuckDB than in Databricks.
 pub const FROM_DUCKDB: &str = "from_duckdb";
 
+/// The same for a call or type written in Spark or Databricks.
+pub const FROM_SPARK: &str = "from_spark";
+
 /// The meta key of a bitwise operation written as a function call.
 pub const GROUPED: &str = "grouped";
 

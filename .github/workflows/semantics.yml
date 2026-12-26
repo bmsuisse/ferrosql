@@ -1,0 +1,59 @@
+# Runs translated SQL on DuckDB and Spark: docs/semantics.md.
+name: semantics
+
+on:
+  pull_request:
+    paths:
+      - "crates/ferrosql-sql/**"
+      - "crates/ferrosql-tokenizer/**"
+      - "tools/semantic*.py"
+      - "tools/semantics.py"
+      - "tests/semantics/**"
+      - ".github/workflows/semantics.yml"
+      # an engine update
+      - "pyproject.toml"
+      - "uv.lock"
+  schedule:
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # to see whether a pull request moves an engine version
+  pull-requests: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          uv sync --locked --python 3.13 --group semantics
+      - run: uv run --no-sync python tools/semantic_ablation.py
+      - run: uv run --no-sync python tools/semantic_catalogue.py check
+        if: ${{ !cancelled() }}
+      - run: uv run --no-sync python tools/semantic_runner.py
+        if: ${{ !cancelled() }}
+      # The full sweeps: nightly, by hand, and when an engine's version moves.
+      - name: Is this a full run?
+        id: full
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$PR" ] || gh pr diff "$PR" --repo "$GITHUB_REPOSITORY" --name-only | grep -qx uv.lock; then
+            echo yes=true >> "$GITHUB_OUTPUT"
+          fi
+      - run: uv run --no-sync python tools/semantic_sweep.py --check
+        if: ${{ !cancelled() && steps.full.outputs.yes }}

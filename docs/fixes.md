@@ -25,3 +25,14 @@ They have no `FIXES` entry, so `tools/differential.py` reports them:
 - Adding an interval uses `+`: `DATEADD` takes a number.
 - `DATEDIFF` that counts boundaries (DuckDB `date_diff`, and Snowflake and others alike) truncates its operands first, except for weeks: Databricks counts whole units.
 - `arg_max` / `arg_min` keep their count: `max_by(x, y, n)`, Databricks Runtime 18.1 and later.
+
+Found by running both engines (`tests/semantics/ledger.jsonl`, `docs/semantics.md`), Spark 4.3 standing in for
+Databricks:
+
+- Spark and Databricks SQL keeps `TIME` (sqlglot writes `TIMESTAMP`; `TIME` is in preview on both) and the
+  occurrence of a four argument `instr` (sqlglot writes `LOCATE` and drops it). The Databricks reference documents
+  only two arguments: this keeps what was written, and is verified on Spark only.
+- DuckDB `dayname` / `monthname` become `DATE_FORMAT(d, 'EEEE')` / `'MMMM'`: Databricks' own give three letters.
+- DuckDB `arg_max` / `arg_min` skip a `NULL` value: `MAX_BY(x, CASE WHEN NOT x IS NULL THEN y END)`.
+- To DuckDB, the final function of `reduce` / `aggregate` written in Spark or Databricks is applied to the result of `LIST_REDUCE`.
+- To DuckDB, Spark's `percentile` becomes `QUANTILE_CONT` (it interpolates); a weight is reported as unsupported.

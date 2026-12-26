@@ -36,6 +36,8 @@ def spark_session():
         "spark.driver.bindAddress": "127.0.0.1",
         "spark.ui.enabled": "false",
         "spark.sql.ansi.enabled": "true",
+        # TIME, in preview in Spark as in Databricks
+        "spark.sql.timeType.enabled": "true",
         "spark.sql.session.timeZone": "UTC",
         "spark.sql.shuffle.partitions": "1",
     }.items():
@@ -47,9 +49,7 @@ def spark_session():
 
 def duckdb_connection():
     """A sandbox: no files, no network, no extension downloads, and the SQL cannot change that."""
-    connection = duckdb.connect(
-        config={"memory_limit": "1GB", "threads": 2, "autoinstall_known_extensions": False}
-    )
+    connection = duckdb.connect(config={"memory_limit": "1GB", "threads": 2, "autoinstall_known_extensions": False})
     connection.execute("SET TimeZone = 'UTC'")
     connection.execute("SET enable_external_access = false")
     connection.execute("SET lock_configuration = true")
@@ -183,7 +183,9 @@ def main():
             continue
         failed = replay(engines, cases)
         for case, status, reason in failed:
-            print(f"FAIL {case['id']} {case['direction']} {case['sql'][:120]}\n  {case['status']} -> {status}: {reason}")
+            print(
+                f"FAIL {case['id']} {case['direction']} {case['sql'][:120]}\n  {case['status']} -> {status}: {reason}"
+            )
         print(f"{path}: {len(cases) - len(failed)}/{len(cases)} as recorded")
         bad += len(failed)
     sys.exit(bool(bad))
