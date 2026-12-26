@@ -111,6 +111,23 @@ def test_class_settings_as_in_sqlglot(name, value, sql):
     assert found[1] == found[0]
 
 
+def test_a_built_in_class_changed_between_calls_as_in_sqlglot(monkeypatch):
+    found = []
+    for lib in (sqlglot, ferrosql):
+        dialects = importlib.import_module(f"{lib.__name__}.dialects")
+        instance = dialects.Trino()
+        results = []
+        for owner in (None, instance, dialects.Trino, dialects.Presto, lib.Dialect):
+            if owner:
+                monkeypatch.setattr(owner, "INDEX_OFFSET", 5 + len(results), raising=False)
+            for dialect in ("trino", "presto", "", instance):
+                results.append(lib.parse_one("SELECT x[9]", read=dialect).sql("duckdb"))
+        monkeypatch.undo()
+        results.append(lib.parse_one("SELECT x[9]", read="trino").sql("duckdb"))
+        found.append(results)
+    assert found[1] == found[0]
+
+
 @pytest.mark.parametrize(
     "body",
     [{"TIME_MAPPING": {"yyyy": "%Y"}}, {"PSEUDOCOLUMNS": {"ROWNUM"}}, {"NULL_ORDERING": "nulls_are_first"}],
