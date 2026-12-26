@@ -95,3 +95,21 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
 - Spark and Databricks read `TABLE t`, alone or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.
+
+LATERAL forms, checked against DuckDB and Spark 4.2 (`tests/hardening/test_hardening_lateral.py`):
+
+- `FROM` or `JOIN LATERAL EXPLODE(..)` (also `POSEXPLODE`, `INLINE`) writes one join for DuckDB and Presto. sqlglot
+  writes `CROSS JOIN  CROSS JOIN UNNEST`.
+- `LATERAL EXPLODE_OUTER` / `POSEXPLODE_OUTER` in a comma, `CROSS` or `ON TRUE` join become `LEFT JOIN .. ON TRUE`
+  for DuckDB and Trino, and another `ON` condition of such a join moves to `WHERE`. Where that would change rows
+  (`USING`, `SEMI`, a later `RIGHT` or `FULL` join) it is an `UnsupportedError`. Presto has no such join and reports
+  the dropped rows as unsupported.
+- `LATERAL POSEXPLODE(..)` without column aliases transpiles, as `pos` and `col`. sqlglot raises `IndexError` for
+  `AS p` and, without an alias, drops `pos` (still so towards Presto).
+- The `POSEXPLODE` subquery keeps its alias when the query reads `alias.column` or when it is joined, and
+  `FROM POSEXPLODE(..) AS p` keeps `p` for DuckDB, also next to other tables.
+- `range(3) AS t(i)` towards Databricks and Presto stays `AS t(i)`. sqlglot writes `AS _u(t)`, which loses `i`.
+  sqlglot's form stays where the statement reads any column named `t`, in any scope (PostgreSQL's whole row is one),
+  and towards BigQuery also where `i` already names another source. Spark, Spark 2 and Hive still
+  write the alias inside the call, `EXPLODE(.., t(i))`, which no engine accepts (as sqlglot does).
+- The optimizer leaves a correlated subquery in a `SELECT` without `FROM`. sqlglot writes `SELECT .. LEFT JOIN ..`.

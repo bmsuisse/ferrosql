@@ -2,6 +2,7 @@ use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
 use super::{prefixed, spaced};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
+use crate::dialects::helpers::{boolean, is_outer_generator};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 
@@ -516,6 +517,7 @@ impl Generator {
             }
         }
 
+        self.keep_outer_rows(id)?;
         let kind = self.ast.text(id, "kind").to_uppercase();
         let side = match !self.flags.semi_anti_join_with_side && (kind == "SEMI" || kind == "ANTI")
         {
@@ -612,6 +614,61 @@ impl Generator {
             "{} {this_sql}{match_cond}{nearest}{on}{pivots}",
             self.seg(&op, " ")
         ))
+    }
+
+    /// `JOIN LATERAL EXPLODE_OUTER(..)` becomes a left join where the generator turns into
+    /// `UNNEST`, which drops NULL and empty arrays otherwise. The condition of an inner join
+    /// then filters in `WHERE` (docs/fixes.md).
+    fn keep_outer_rows(&mut self, id: NodeId) -> Result<(), SqlglotError> {
+        let unnests = self.dialect.data.class_name == "DuckDB"
+            || self.flags.supports_left_join_unnest == Some(true);
+        let outer = self.ast.child(id, "this").is_some_and(|lateral| {
+            self.ast.is(lateral, Kind::Lateral)
+                && !self.flag(lateral, "view")
+                && self
+                    .ast
+                    .child(lateral, "this")
+                    .is_some_and(|this| is_outer_generator(&self.ast, this))
+        });
+        if !unnests || !outer || self.ast.text(id, "side").eq_ignore_ascii_case("LEFT") {
+            return Ok(());
+        }
+        let inner = matches!(
+            self.ast.text(id, "kind").to_uppercase().as_str(),
+            "" | "CROSS" | "INNER"
+        ) && ["side", "method", "using"]
+            .iter()
+            .all(|key| !self.flag(id, key));
+        let condition = self
+            .ast
+            .child(id, "on")
+            .filter(|&on| !(self.ast.is(on, Kind::Boolean) && self.ast.get(on, "this").truthy()));
+        let select = self.ast[id].parent.filter(|&parent| {
+            // A later RIGHT or FULL join would see rows that `WHERE` has not removed yet
+            self.ast.is(parent, Kind::Select)
+                && self.ast.get(parent, "joins").items().iter().all(|join| {
+                    join.as_node().is_none_or(|join| {
+                        !matches!(
+                            self.ast.text(join, "side").to_uppercase().as_str(),
+                            "RIGHT" | "FULL"
+                        )
+                    })
+                })
+        });
+        if !inner || (condition.is_some() && select.is_none()) {
+            return Err(SqlglotError::Unsupported(
+                "Cannot keep the NULL or empty arrays of an outer generator in this join"
+                    .to_owned(),
+            ));
+        }
+        if let (Some(condition), Some(select)) = (condition, select) {
+            self.ast.where_(select, &[condition], true, false)?;
+        }
+        let on = boolean(&mut self.ast, true);
+        self.ast.set(id, "on", on);
+        self.ast.set(id, "kind", Value::None);
+        self.ast.set(id, "side", "LEFT");
+        Ok(())
     }
 
     pub(crate) fn join_entry(&mut self, id: NodeId) -> Sql {

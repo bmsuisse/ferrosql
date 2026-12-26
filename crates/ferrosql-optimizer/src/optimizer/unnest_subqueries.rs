@@ -454,6 +454,10 @@ fn decorrelate(
     external: &[NodeId],
     next_alias: &mut Aliases<'_>,
 ) -> Res<()> {
+    // Without FROM there is nothing to join to (docs/fixes.md)
+    if !ast.get(parent_select, "from_").truthy() {
+        return Ok(());
+    }
     let Some(where_) = ast.child(select, "where") else {
         return Ok(());
     };

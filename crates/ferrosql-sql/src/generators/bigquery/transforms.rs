@@ -159,7 +159,10 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::StrToDate => |g, id| str_to_datetime_sql(g, id, "DATE"),
         Kind::StrToTime => |g, id| str_to_datetime_sql(g, id, "TIMESTAMP"),
         Kind::SessionUser => |_, _| Ok("SESSION_USER()".to_owned()),
-        Kind::Table => |g, id| preprocess(g, id, &[transforms::unnest_generate_series], None),
+        Kind::Table => |g, id| {
+            let steps = [drop_taken_series_column, transforms::unnest_generate_series];
+            preprocess(g, id, &steps, None)
+        },
         Kind::TimeAdd => |g, id| interval(g, id, "TIME", "ADD"),
         Kind::TimeSub => |g, id| interval(g, id, "TIME", "SUB"),
         Kind::TimestampAdd => |g, id| interval(g, id, "TIMESTAMP", "ADD"),
@@ -342,6 +345,48 @@ fn inline_value_window_order(ast: &Ast, window: NodeId, inherited: NodeId) -> bo
                 .iter()
                 .any(|&key| nondefault_null_order(ast, key))
     })
+}
+
+/// BigQuery names the source after the column of `AS g(i)`. Where `i` already names another
+/// source, the column goes and `g` stays (docs/fixes.md).
+fn drop_taken_series_column(ast: &mut Ast, id: NodeId) -> Res {
+    let is_series = |ast: &Ast, node| {
+        ast.child(node, "this")
+            .is_some_and(|this| ast.is(this, Kind::GenerateSeries))
+    };
+    let Some(alias) = ast.child(id, "alias").filter(|_| is_series(ast, id)) else {
+        return Ok(id);
+    };
+    let [column] = nodes(ast, alias, "columns")[..] else {
+        return Ok(id);
+    };
+    let name = ast.name(column).to_owned();
+    let mut root = id;
+    while let Some(parent) = ast[root].parent {
+        root = parent;
+    }
+    let same = |other: &str| other.eq_ignore_ascii_case(&name);
+    let taken = ast.walk(root, true).any(|node| {
+        if node == alias {
+            false
+        } else if ast.is(node, Kind::TableAlias) {
+            same(ast.name(node))
+                || nodes(ast, node, "columns")
+                    .iter()
+                    .any(|&column| same(ast.name(column)))
+        } else {
+            ast.is(node, Kind::Table) && ast.child(node, "alias").is_none() && same(ast.name(node))
+        }
+    });
+    if !taken {
+        return Ok(id);
+    }
+    // A copy, so that the next series still sees this column
+    let copy = ast.copy(id);
+    if let Some(alias) = ast.child(copy, "alias") {
+        ast.set(alias, "columns", crate::generators::Value::None);
+    }
+    Ok(copy)
 }
 
 // py: generators/bigquery.py::_unnest_explode_generate_series

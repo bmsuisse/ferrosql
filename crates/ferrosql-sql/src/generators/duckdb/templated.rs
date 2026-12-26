@@ -200,7 +200,13 @@ fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
             if !columns.is_empty() {
                 (pos, col) = pair(columns)?;
             }
-            g.ast.pop(alias);
+            // `AS p` still names the source; sqlglot drops it (docs/fixes.md)
+            match g.ast.child(alias, "this") {
+                Some(_) => g.ast.set(alias, "columns", Value::None),
+                None => {
+                    g.ast.pop(alias);
+                }
+            }
         }
     }
     // Spark's position is 0-indexed, `GENERATE_SUBSCRIPTS` is 1-indexed
@@ -212,12 +218,9 @@ fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
     let aliased = make!(g.ast, Kind::Alias, this = shifted, alias = pos);
     let subscripts = g.sql(aliased)?;
     let sql = g.format_args(&[subscripts.into(), unnest.into()], ", ")?;
-    let in_from = parent.is_some_and(|parent| {
-        g.ast.is(parent, Kind::From)
-            || g.ast[parent]
-                .parent
-                .is_some_and(|outer| g.ast.is(outer, Kind::From))
-    });
+    let source = |node| g.ast.is(node, Kind::From) || g.ast.is(node, Kind::Join);
+    let in_from =
+        parent.is_some_and(|parent| source(parent) || g.ast[parent].parent.is_some_and(source));
     if in_from {
         let select = make!(g.ast, Kind::Select, expressions = vec![Value::from(sql)]);
         let subquery = node1(&mut g.ast, Kind::Subquery, select);
