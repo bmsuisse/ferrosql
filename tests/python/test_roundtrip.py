@@ -33,6 +33,7 @@ CASES = {
     "date_diff('d', a, b)": "DATEDIFF(DAY, DATE_TRUNC('DAY', a), DATE_TRUNC('DAY', b))",
     "date_diff('mons', a, b)": "DATEDIFF(MONTH, DATE_TRUNC('MONTH', a), DATE_TRUNC('MONTH', b))",
     "date_diff('years', a, b)": "DATEDIFF(YEAR, DATE_TRUNC('YEAR', a), DATE_TRUNC('YEAR', b))",
+    "quantile(x, 0.5)": "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x)",
     "arg_max(s, x, 2)": "MAX_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
     "arg_min(s, x, 2)": "MIN_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
     "arg_max(x > 2 OR s = 'ab', x)": "MAX_BY(x > 2 OR s = 'ab', CASE WHEN NOT (x > 2 OR s = 'ab') IS NULL THEN x END)",

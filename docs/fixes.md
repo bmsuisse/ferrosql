@@ -48,6 +48,7 @@ Databricks:
 - To DuckDB, Spark's `percentile` becomes `QUANTILE_CONT` (it interpolates); a weight is reported as unsupported.
 - A backslash in a replacement keeps the character after it, and `\\\1` keeps its group (extends #9709).
 - Such a `DATEDIFF` unit is written by its full name, so `d`, `days` or `yr` are truncated like `DAY` and `YEAR`.
+- DuckDB aggregates: `list` keeps NULLs (`TRANSFORM(COLLECT_LIST(STRUCT(x AS v)), s -> s.v)`; its `ORDER BY` is reported as unsupported), `avg` / `mean` average `x * 1.0D`, `quantile` is `PERCENTILE_DISC`, and `corr` / `regr_slope` are NaN without variance.
 
 Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
 

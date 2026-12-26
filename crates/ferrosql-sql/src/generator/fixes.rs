@@ -286,8 +286,8 @@ impl Generator {
     /// Where sqlglot writes SQL that Databricks rejects or reads differently (docs/fixes.md).
     fn databricks_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         match self.ast[id].kind {
-            Kind::PercentileCont => self.within_group(id, "PERCENTILE_CONT"),
-            Kind::PercentileDisc => self.within_group(id, "PERCENTILE_DISC"),
+            Kind::PercentileCont => self.within_group(id, "PERCENTILE_CONT", "expression"),
+            Kind::PercentileDisc => self.within_group(id, "PERCENTILE_DISC", "expression"),
             Kind::DateAdd => self.add_interval(id),
             Kind::DateDiff => {
                 self.truncate_to_unit(id)?;
@@ -299,7 +299,7 @@ impl Generator {
             Kind::Log => self.log10(id),
             Kind::Dayname => self.full_name(id, "EEEE"),
             Kind::Monthname => self.full_name(id, "MMMM"),
-            _ => Ok(None),
+            _ => self.from_duckdb_sql(id),
         }
     }
 
@@ -371,24 +371,13 @@ impl Generator {
         else {
             return Ok(None);
         };
-        let list = self.null_tested(list)?;
+        let list = self.operand(list)?;
         let reduced = ["this", "merge", "initial"].map(|key| self.ast.get(id, key).clone());
         let reduced = self.func("LIST_REDUCE", &reduced)?;
         let finish = self.sql(finish)?;
         Ok(Some(format!(
             "CASE WHEN NOT {list} IS NULL THEN LIST_TRANSFORM([{reduced}], {finish})[1] END"
         )))
-    }
-
-    /// The SQL of `id` before `IS NULL`, which would otherwise bind to its last operand.
-    fn null_tested(&mut self, id: NodeId) -> Result<String, super::SqlglotError> {
-        let loose = !self.ast.is(id, Kind::Paren)
-            && self.ast.is_any(
-                id,
-                &[Kind::Binary, Kind::Connector, Kind::Unary, Kind::Predicate],
-            );
-        let sql = self.sql(id)?;
-        Ok(if loose { format!("({sql})") } else { sql })
     }
 
     /// DuckDB's `dayname` and `monthname` are full words, Databricks' are three letters.
@@ -406,13 +395,13 @@ impl Generator {
     }
 
     /// Databricks has no two argument `percentile_cont` or `percentile_disc`.
-    fn within_group(
+    pub(super) fn within_group(
         &mut self,
         id: NodeId,
         name: &str,
+        level: &str,
     ) -> Result<Option<String>, super::SqlglotError> {
-        let (Some(value), Some(level)) =
-            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        let (Some(value), Some(level)) = (self.ast.child(id, "this"), self.ast.child(id, level))
         else {
             return Ok(None);
         };
@@ -513,7 +502,7 @@ impl Generator {
         }
         let key = match skips_nulls {
             true => {
-                let value = self.null_tested(value)?;
+                let value = self.operand(value)?;
                 let key = self.sql(key)?;
                 Value::from(format!("CASE WHEN NOT {value} IS NULL THEN {key} END"))
             }
@@ -566,6 +555,12 @@ impl Generator {
         }
         let mut args = self.ast.expressions(id).to_vec();
         let name = self.ast.name(id).to_ascii_uppercase();
+        // `mean` is DuckDB's `avg`, which is in DOUBLE.
+        if name == "MEAN" && args.len() == 1 && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            self.in_double(args[0].as_node())?;
+            let args = self.ast.expressions(id).to_vec();
+            return self.func("AVG", &args).map(Some);
+        }
         if name == "DATE_PART" {
             return self.weekday_part(id);
         }

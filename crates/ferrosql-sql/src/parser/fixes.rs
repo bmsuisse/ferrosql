@@ -80,6 +80,11 @@ impl Parser {
             Kind::ArgMin,
             Kind::Dayname,
             Kind::Monthname,
+            Kind::ArrayAgg,
+            Kind::Avg,
+            Kind::Quantile,
+            Kind::Corr,
+            Kind::RegrSlope,
         ];
         if self.dialect.data.name == "duckdb" && self.ast.is_any(call, &meaning) {
             self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
