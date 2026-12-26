@@ -101,16 +101,6 @@ fn zoned(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
     Ok(make!(p.ast, kind, this, zone = arg(args, 1)))
 }
 
-fn sized(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    make!(
-        p.ast,
-        kind,
-        this = arg(args, 0),
-        expression = arg(args, 1),
-        negative_length_returns_empty = true
-    )
-}
-
 fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     make!(p.ast, kind, this = arg(args, 0), expression = arg(args, 1))
 }
@@ -173,12 +163,16 @@ fn function(name: &str) -> Option<FunctionFn> {
         "DIV" => build_int_div,
         "ELEMENT_AT" => |p, args| Ok(build_element_at(p, &args, false)),
         "FROM_UTC_TIMESTAMP" => |p, args| zoned(p, Kind::AtTimeZone, &args),
-        "LEFT" => |p, args| Ok(sized(p, Kind::Left, &args)),
+        "LEFT" => {
+            positional!(Left, ["this": 0, "expression": 1], ["negative_length_returns_empty"])
+        }
         "LTRIM" => |p, args| Ok(build_trim(p, &args, true)),
         "MONTHS_BETWEEN" => {
             positional!(MonthsBetween, ["this": 0, "expression": 1, "roundoff": 2], ["uses_string_timezones"])
         }
-        "RIGHT" => |p, args| Ok(sized(p, Kind::Right, &args)),
+        "RIGHT" => {
+            positional!(Right, ["this": 0, "expression": 1], ["negative_length_returns_empty"])
+        }
         "RTRIM" => |p, args| Ok(build_trim(p, &args, false)),
         "SHIFTLEFT" => |p, args| Ok(binary(p, Kind::BitwiseLeftShift, &args)),
         "SHIFTRIGHT" => |p, args| Ok(binary(p, Kind::BitwiseRightShift, &args)),

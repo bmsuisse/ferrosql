@@ -209,7 +209,9 @@ fn function(name: &str) -> Option<FunctionFn> {
             ))
         },
         "ISNULL" => |p, args| Ok(helpers::isnull_to_is_null(&mut p.ast, &args, false)),
-        "LEFT" => |p, args| Ok(substring_side(p, Kind::Left, &args)),
+        "LEFT" => {
+            positional!(Left, ["this": 0, "expression": 1], ["negative_length_returns_empty"])
+        }
         "LENGTH" => positional!(Length, ["this": 0], ["binary"]),
         "MONTH" => |p, args| Ok(of_date(p, Kind::Month, &args)),
         "MONTHNAME" => |p, args| {
@@ -217,7 +219,9 @@ fn function(name: &str) -> Option<FunctionFn> {
             let format = p.ast.string("%B");
             Ok(make!(p.ast, Kind::TimeToStr, this, format))
         },
-        "RIGHT" => |p, args| Ok(substring_side(p, Kind::Right, &args)),
+        "RIGHT" => {
+            positional!(Right, ["this": 0, "expression": 1], ["negative_length_returns_empty"])
+        }
         "STR_TO_DATE" => str_to_date,
         "TIMESTAMPADD" => build_timestampadd,
         "TIMESTAMPDIFF" => |p, args| {
@@ -250,17 +254,6 @@ fn function(name: &str) -> Option<FunctionFn> {
         "YEAR" => |p, args| Ok(of_date(p, Kind::Year, &args)),
         _ => return None,
     })
-}
-
-/// `LEFT` and `RIGHT`.
-fn substring_side(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    make!(
-        p.ast,
-        kind,
-        this = arg(args, 0),
-        expression = arg(args, 1),
-        negative_length_returns_empty = true
-    )
 }
 
 fn binary(
