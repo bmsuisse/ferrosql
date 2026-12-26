@@ -39,3 +39,4 @@ Input that sqlglot turns into something else without an error (no sqlglot issue 
 `tests/python/test_silent_changes.py`). No `FIXES` entry either:
 
 - Joins without a condition parse in linear time. In sqlglot each one doubles time and memory. More than about 1000 in a row are a `ParseError`.
+- `CREATE SCHEMA` and `DROP SCHEMA` keep all parts of `a.b.c`. sqlglot drops the first.

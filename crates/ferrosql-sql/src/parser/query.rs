@@ -1121,8 +1121,13 @@ impl Parser {
         }
 
         if is_db_reference {
-            catalog = db;
-            db = table;
+            // A schema inside a schema: `a.b.c` has the db `b.c`.
+            if catalog.truthy() && table.truthy() {
+                db = node!(self, Kind::Dot, this = db, expression = table)?.into();
+            } else {
+                catalog = db;
+                db = table;
+            }
             table = Value::None;
         }
 

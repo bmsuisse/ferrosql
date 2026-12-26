@@ -24,3 +24,10 @@ def test_too_many_joins_without_condition_are_an_error():
 def test_later_conditions_close_earlier_joins():
     sql = "SELECT * FROM t CROSS JOIN a CROSS JOIN b JOIN c JOIN d ON x ON y CROSS JOIN e"
     assert transpiled(sql.replace("CROSS JOIN", "JOIN"), "postgres") == sql
+
+
+@pytest.mark.parametrize("dialect", ["duckdb", "snowflake", ""])
+@pytest.mark.parametrize("name", ["b", "a.b", "a.b.c", "a.b.c.d"])
+def test_schema_names_keep_every_part(name, dialect):
+    for sql in (f"CREATE SCHEMA IF NOT EXISTS {name}", f"DROP SCHEMA {name} CASCADE"):
+        assert transpiled(sql, dialect) == sql
