@@ -27,7 +27,7 @@ fn extremum_coalesce(g: &mut Generator, args: &[Value]) -> Sql {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::Coalesce => |g, id| {
             let name = match g.flag(id, "is_nvl") {
                 true => "NVL",
@@ -99,13 +99,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Variance => variance,
         Kind::Version => version,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/oracle.py::OracleGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
         Kind::CurrentUser => |g, id| {
             helpers::unsupported_args(g, id, &["this"])?;
@@ -174,8 +173,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Systimestamp => |_, _| Ok("SYSTIMESTAMP".to_owned()),
         Kind::TableSpaceProperty => |g, id| Ok(format!("TABLESPACE {}", g.sql_key(id, "this")?)),
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 fn with_format(g: &mut Generator, id: NodeId, name: &str, nls: bool) -> Sql {

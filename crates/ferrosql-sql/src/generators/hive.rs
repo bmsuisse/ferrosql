@@ -5,7 +5,7 @@ use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, TEMPORAL_TYPES};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, PyScalar};
-use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
+use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn, prefixed};
 use crate::helper::is_int;
 use crate::not_ported;
 use crate::time::format_time;
@@ -665,16 +665,9 @@ fn constraint_sql(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("CONSTRAINT {this} {expressions}"))
 }
 
-fn spaced(prefix: &str, sql: String) -> String {
-    match sql.is_empty() {
-        true => sql,
-        false => format!("{prefix}{sql}"),
-    }
-}
-
 // py: generators/hive.py::HiveGenerator.rowformatserdeproperty_sql
 fn rowformatserdeproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let serde_props = spaced(" ", g.sql_key(id, "serde_properties")?);
+    let serde_props = prefixed(" ", g.sql_key(id, "serde_properties")?);
     let this = g.sql_key(id, "this")?;
     Ok(format!("ROW FORMAT SERDE {this}{serde_props}"))
 }
@@ -798,19 +791,19 @@ fn renamecolumn_sql(g: &mut Generator, _: NodeId) -> Sql {
 
 // py: generators/hive.py::HiveGenerator.alterset_sql
 fn alterset_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let exprs = spaced(" ", g.expressions(id, Expressions::flat("expressions"))?);
-    let location = spaced(" LOCATION ", g.sql_key(id, "location")?);
+    let exprs = prefixed(" ", g.expressions(id, Expressions::flat("expressions"))?);
+    let location = prefixed(" LOCATION ", g.sql_key(id, "location")?);
     let file_format = Expressions {
         sep: " ",
         ..Expressions::flat("file_format")
     };
-    let file_format = spaced(" FILEFORMAT ", g.expressions(id, file_format)?);
-    let serde = spaced(" SERDE ", g.sql_key(id, "serde")?);
+    let file_format = prefixed(" FILEFORMAT ", g.expressions(id, file_format)?);
+    let serde = prefixed(" SERDE ", g.sql_key(id, "serde")?);
     let tags = Expressions {
         sep: "",
         ..Expressions::flat("tag")
     };
-    let tags = spaced(" TAGS ", g.expressions(id, tags)?);
+    let tags = prefixed(" TAGS ", g.expressions(id, tags)?);
     Ok(format!("SET{serde}{exprs}{location}{file_format}{tags}"))
 }
 

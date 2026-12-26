@@ -10,21 +10,19 @@ pub const PORT: GeneratorPort = GeneratorPort {
 };
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::ComputedColumnConstraint => Generator::computedcolumnconstraint_sql,
         Kind::DataType => datatype,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/risingwave.py::RisingWaveGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::FileFormatProperty => |g, id| Ok(format!("FORMAT {}", g.sql_key(id, "this")?)),
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 // py: generators/risingwave.py::RisingWaveGenerator.datatype_sql

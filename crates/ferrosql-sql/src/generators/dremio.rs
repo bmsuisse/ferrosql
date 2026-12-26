@@ -15,18 +15,17 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::Cast => |g, id| g.cast_sql(id, None),
         Kind::DataType => datatype,
         Kind::Version => version,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/dremio.py::DremioGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::TimeToStr => |g, id| {
             let format = helpers::generator_format_time(g, id)?;
             let this = g.ast.get(id, "this").clone();
@@ -41,8 +40,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.func("REGEXP_SPLIT", &args)
         },
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 // py: generators/dremio.py::_date_delta_sql

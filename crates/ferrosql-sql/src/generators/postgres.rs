@@ -1,4 +1,5 @@
 use super::GeneratorPort;
+use super::func_of;
 use super::hive;
 use super::with_format;
 use crate::ast::nodes;
@@ -7,6 +8,7 @@ use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::dialects::{Dialect, Entry};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
+use crate::generator::prefixed;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
 use crate::optimizer::annotate_types::inferred_type;
 use crate::optimizer::normalize_identifiers::normalize_identifier;
@@ -27,7 +29,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::AlterSet => alterset,
         Kind::Array => array,
         Kind::ArrayContains => arraycontains,
@@ -95,13 +97,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Timestamp => timestamp,
         Kind::Unnest => unnest,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/postgres.py::PostgresGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::AnyValue => versioned_anyvalue,
         Kind::ArrayConcat => |g, id| helpers::array_concat_sql(g, id, "ARRAY_CAT"),
         Kind::ArrayFilter => helpers::filter_array_using_unnest,
@@ -216,8 +217,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::FileFormatProperty => |g, id| Ok(format!("USING {}", g.sql_key(id, "this")?)),
         Kind::TableSpaceProperty => |g, id| Ok(format!("TABLESPACE {}", g.sql_key(id, "this")?)),
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 fn args<const N: usize>(g: &Generator, id: NodeId, keys: [&str; N]) -> [Value; N] {
@@ -397,14 +397,8 @@ fn substring(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let start = g.sql_key(id, "start")?;
     let length = g.sql_key(id, "length")?;
-    let from = match start.is_empty() {
-        true => start,
-        false => format!(" FROM {start}"),
-    };
-    let count = match length.is_empty() {
-        true => length,
-        false => format!(" FOR {length}"),
-    };
+    let from = prefixed(" FROM ", start);
+    let count = prefixed(" FOR ", length);
     Ok(format!("SUBSTRING({this}{from}{count})"))
 }
 
@@ -673,8 +667,7 @@ fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         return g.arraysize_sql(id);
     }
-    let this = g.ast.get(id, "this").clone();
-    g.func("CARDINALITY", &[this])
+    func_of(g, id, "CARDINALITY", &["this"])
 }
 
 // py: generators/postgres.py::PostgresGenerator.star_sql

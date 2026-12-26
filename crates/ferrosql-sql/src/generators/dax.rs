@@ -17,15 +17,14 @@ fn method(kind: Kind) -> Option<SqlFn> {
 
 // py: generators/dax.py::DAXGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::Is => |g, id| {
             let this = g.ast.this(id).clone();
             g.func("ISBLANK", &[this])
         },
         Kind::Null => |_, _| Ok("BLANK()".to_owned()),
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 // py: generators/dax.py::DAXGenerator.concat_sql

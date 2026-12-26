@@ -41,13 +41,12 @@ fn count(generator: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/tableau.py::TableauGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::Select => {
             |g, id| transforms::preprocess(g, id, &[transforms::eliminate_distinct_on], None)
         }
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 // py: generators/tableau.py::TableauGenerator.strposition_sql

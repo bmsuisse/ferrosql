@@ -8,10 +8,10 @@ use crate::transforms;
 
 mod arrays;
 mod build;
-mod extra;
+mod functions;
 mod methods;
-mod more;
 mod scalar;
+mod templated;
 pub(crate) use scalar::WS_CONTROL_CHARS;
 mod templates;
 mod temporal;

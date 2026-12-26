@@ -6,6 +6,7 @@ use super::*;
 use crate::ast::Ast;
 use crate::ast::nodes;
 use crate::expressions::Convert;
+use crate::generators::unsupported_function;
 
 const TEXT_TO_DATE_SLASH: &str = "%m/%d/%Y";
 const TEXT_TO_DATE_MONTH: &str = "%d-%b-%Y";
@@ -20,17 +21,21 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::ParseJSON => parse_json,
         Kind::BitLength => bit_length,
         Kind::Compress => {
-            |g, id| no_function(g, id, "DuckDB does not support the COMPRESS() function")
+            |g, id| unsupported_function(g, id, "DuckDB does not support the COMPRESS() function")
         }
-        Kind::Encrypt => |g, id| no_function(g, id, "ENCRYPT is not supported in DuckDB"),
-        Kind::EncryptRaw => |g, id| no_function(g, id, "ENCRYPT_RAW is not supported in DuckDB"),
-        Kind::ParseUrl => |g, id| no_function(g, id, "PARSE_URL is not supported in DuckDB"),
-        Kind::ParseIp => |g, id| no_function(g, id, "PARSE_IP is not supported in DuckDB"),
+        Kind::Encrypt => |g, id| unsupported_function(g, id, "ENCRYPT is not supported in DuckDB"),
+        Kind::EncryptRaw => {
+            |g, id| unsupported_function(g, id, "ENCRYPT_RAW is not supported in DuckDB")
+        }
+        Kind::ParseUrl => {
+            |g, id| unsupported_function(g, id, "PARSE_URL is not supported in DuckDB")
+        }
+        Kind::ParseIp => |g, id| unsupported_function(g, id, "PARSE_IP is not supported in DuckDB"),
         Kind::DecompressString => {
-            |g, id| no_function(g, id, "DECOMPRESS_STRING is not supported in DuckDB")
+            |g, id| unsupported_function(g, id, "DECOMPRESS_STRING is not supported in DuckDB")
         }
         Kind::DecompressBinary => {
-            |g, id| no_function(g, id, "DECOMPRESS_BINARY is not supported in DuckDB")
+            |g, id| unsupported_function(g, id, "DECOMPRESS_BINARY is not supported in DuckDB")
         }
         Kind::Decrypt => |g, id| no_decrypt(g, id, "DECRYPT"),
         Kind::DecryptRaw => |g, id| no_decrypt(g, id, "DECRYPT_RAW"),
@@ -66,14 +71,9 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     })
 }
 
-fn no_function(g: &mut Generator, id: NodeId, message: &str) -> Sql {
-    g.unsupported(message)?;
-    g.function_fallback_sql(id)
-}
-
 fn no_decrypt(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let prefix = if g.flag(id, "safe") { "TRY_" } else { "" };
-    no_function(g, id, &format!("{prefix}{name} is not supported in DuckDB"))
+    unsupported_function(g, id, &format!("{prefix}{name} is not supported in DuckDB"))
 }
 
 fn strptime_date(g: &mut Generator, source: NodeId, format: &str) -> Res {

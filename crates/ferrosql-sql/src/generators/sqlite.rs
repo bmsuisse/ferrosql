@@ -1,4 +1,5 @@
 use super::GeneratorPort;
+use super::func_of;
 use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
@@ -23,7 +24,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::Add | Kind::Sub => add_or_sub,
         Kind::AtTimeZone => attimezone,
         Kind::AutoIncrementColumnConstraint => autoincrementcolumnconstraint,
@@ -76,18 +77,16 @@ fn method(kind: Kind) -> Option<SqlFn> {
         },
         Kind::Trunc => |g, id| {
             helpers::unsupported_args(g, id, &["decimals"])?;
-            let this = g.ast.get(id, "this").clone();
-            g.func("TRUNC", &[this])
+            func_of(g, id, "TRUNC", &["this"])
         },
         Kind::WindowSpec => windowspec,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/sqlite.py::SQLiteGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::AnyValue => helpers::any_value_to_max_sql,
         Kind::CountIf => helpers::count_if_to_sum,
         Kind::Create => |g, id| preprocess(g, id, &[transform_create], None),
@@ -147,8 +146,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::TryCast => helpers::no_trycast_sql,
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 const DATETIME_TYPES: [DType; 5] = [

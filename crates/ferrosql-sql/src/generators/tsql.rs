@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::GeneratorPort;
+use super::{func_of, string_sql};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{self, StrPosition};
@@ -42,7 +43,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::Alter => alter,
         Kind::Boolean => boolean,
         Kind::Coalesce => coalesce,
@@ -83,13 +84,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Version => version,
         Kind::WhileBlock => whileblock,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/tsql.py::TSQLGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::AnyValue => helpers::any_value_to_max_sql,
         Kind::AutoIncrementColumnConstraint => |_, _| Ok("IDENTITY".to_owned()),
         Kind::Chr => |g, id| g.chr_sql_named(id, "CHAR"),
@@ -115,10 +115,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         }
         Kind::GroupConcat => string_agg,
         Kind::JSONExtract | Kind::JSONExtractScalar => json_extract,
-        Kind::LastDay => |g, id| {
-            let this = g.ast.get(id, "this").clone();
-            g.func("EOMONTH", &[this])
-        },
+        Kind::LastDay => |g, id| func_of(g, id, "EOMONTH", &["this"]),
         Kind::MD5 => |g, id| hashbytes(g, id, "MD5"),
         Kind::SHA | Kind::SHA1Digest => |g, id| hashbytes(g, id, "SHA1"),
         Kind::SHA2 | Kind::SHA2Digest => sha2,
@@ -136,10 +133,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TemporaryProperty => |_, _| Ok(String::new()),
         Kind::TimeStrToTime => timestrtotime,
         Kind::Trim => |g, id| helpers::trim_sql(g, id, ""),
-        Kind::TimestampTrunc => |g, id| {
-            let [unit, this] = ["unit", "this"].map(|key| g.ast.get(id, key).clone());
-            g.func("DATETRUNC", &[unit, this])
-        },
+        Kind::TimestampTrunc => |g, id| func_of(g, id, "DATETRUNC", &["unit", "this"]),
         Kind::Trunc => |g, id| {
             let [this, mut decimals] = ["this", "decimals"].map(|key| g.ast.get(id, key).clone());
             if !decimals.truthy() {
@@ -150,8 +144,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::Uuid => |_, _| Ok("NEWID()".to_owned()),
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 fn tsql() -> Result<Dialect, SqlglotError> {
@@ -161,19 +154,6 @@ fn tsql() -> Result<Dialect, SqlglotError> {
 pub(crate) fn base_sql(g: &mut Generator, id: NodeId) -> Sql {
     let base = Dialect::get_or_raise("")?;
     base.generate(&mut g.ast, id, GeneratorOptions::default())
-}
-
-fn literal(g: &mut Generator, text: &str) -> Sql {
-    let node = g.ast.string(text);
-    g.sql(node)
-}
-
-fn prefixed(g: &mut Generator, id: NodeId, key: &str, prefix: &str) -> Sql {
-    let sql = g.sql_key(id, key)?;
-    Ok(match sql.is_empty() {
-        true => sql,
-        false => format!("{prefix}{sql}"),
-    })
 }
 
 fn rename(g: &mut Generator, id: NodeId, name: &str) -> Sql {
@@ -194,7 +174,7 @@ fn format_call(g: &mut Generator, id: NodeId) -> Sql {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         let mapped = format_time(g.ast.name(fmt), &mapping, None);
-        literal(g, mapped.as_deref().unwrap_or("None"))?
+        string_sql(g, mapped.as_deref().unwrap_or("None"))?
     } else {
         match helpers::generator_format_time(g, id)?.filter(|sql| !sql.is_empty()) {
             Some(sql) => sql,
@@ -862,9 +842,9 @@ fn create(g: &mut Generator, id: NodeId) -> Sql {
             })?,
             None => String::new(),
         };
-        let identifier = literal(g, &name)?;
+        let identifier = string_sql(g, &name)?;
         let with_ctes = g.prepend_ctes(id, sql.clone())?;
-        let statement = literal(g, &with_ctes)?;
+        let statement = string_sql(g, &with_ctes)?;
         if kind == "SCHEMA" {
             return Ok(format!(
                 "IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = {identifier}) EXEC({statement})"
@@ -902,7 +882,7 @@ fn create(g: &mut Generator, id: NodeId) -> Sql {
                 .ast
                 .child(id, "this")
                 .map_or_else(String::new, |this| g.ast.text(this, "this").to_owned());
-            let index = literal(g, &index)?;
+            let index = string_sql(g, &index)?;
             return Ok(format!(
                 "IF NOT EXISTS (SELECT * FROM sys.indexes WHERE object_id = object_id({identifier}) AND name = {index}) EXEC({statement})"
             ));
@@ -1006,14 +986,14 @@ fn returning(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/tsql.py::TSQLGenerator.transaction_sql
 fn transaction(g: &mut Generator, id: NodeId) -> Sql {
-    let this = prefixed(g, id, "this", " ")?;
-    let mark = prefixed(g, id, "mark", " WITH MARK ")?;
+    let this = g.prefixed_key(id, " ", "this")?;
+    let mark = g.prefixed_key(id, " WITH MARK ", "mark")?;
     Ok(format!("BEGIN TRANSACTION{this}{mark}"))
 }
 
 // py: generators/tsql.py::TSQLGenerator.commit_sql
 fn commit(g: &mut Generator, id: NodeId) -> Sql {
-    let this = prefixed(g, id, "this", " ")?;
+    let this = g.prefixed_key(id, " ", "this")?;
     let durability = match g.ast.get(id, "durability") {
         Value::None => String::new(),
         value => {
@@ -1026,7 +1006,7 @@ fn commit(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/tsql.py::TSQLGenerator.rollback_sql
 fn rollback(g: &mut Generator, id: NodeId) -> Sql {
-    let this = prefixed(g, id, "this", " ")?;
+    let this = g.prefixed_key(id, " ", "this")?;
     Ok(format!("ROLLBACK TRANSACTION{this}"))
 }
 
@@ -1090,12 +1070,12 @@ fn alter(g: &mut Generator, id: NodeId) -> Sql {
         && g.ast.is(action, Kind::AlterRename)
     {
         let old = g.sql_key(id, "this")?;
-        let old = literal(g, &old)?;
+        let old = string_sql(g, &old)?;
         let new = g
             .ast
             .child(action, "this")
             .map_or_else(String::new, |this| g.ast.name(this).to_owned());
-        let new = literal(g, &new)?;
+        let new = string_sql(g, &new)?;
         return Ok(format!("EXEC sp_rename {old}, {new}"));
     }
     g.alter_sql(id)
@@ -1145,8 +1125,8 @@ fn isascii(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/tsql.py::TSQLGenerator.columndef_sql
 fn columndef(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.columndef_sql(id)?;
-    let default = prefixed(g, id, "default", " = ")?;
-    let output = prefixed(g, id, "output", " ")?;
+    let default = g.prefixed_key(id, " = ", "default")?;
+    let output = g.prefixed_key(id, " ", "output")?;
     Ok(format!("{this}{default}{output}"))
 }
 
@@ -1183,7 +1163,7 @@ fn ifblock(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let mut on_true = g.sql_key(id, "true")?;
     on_true.insert(0, ' ');
-    let on_false = prefixed(g, id, "false", "; ELSE BEGIN ")?;
+    let on_false = g.prefixed_key(id, "; ELSE BEGIN ", "false")?;
     Ok(format!("IF {this} BEGIN{on_true}{on_false}"))
 }
 

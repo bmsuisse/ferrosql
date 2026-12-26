@@ -1,4 +1,5 @@
 use super::GeneratorPort;
+use super::unsupported_function;
 use super::value;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{GeneratorClass, PropertiesLocation, helpers};
@@ -147,9 +148,9 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Cast => |g, id| g.cast_sql(id, None),
         Kind::MakeInterval => make_interval_sql,
         Kind::ComputedColumnConstraint => computedcolumnconstraint_sql,
-        Kind::Array => |g, id| unsupported_fallback(g, id, "Arrays are not supported by MySQL"),
+        Kind::Array => |g, id| unsupported_function(g, id, "Arrays are not supported by MySQL"),
         Kind::ArrayContainsAll | Kind::ArrayContainedBy => {
-            |g, id| unsupported_fallback(g, id, "Array operations are not supported by MySQL")
+            |g, id| unsupported_function(g, id, "Array operations are not supported by MySQL")
         }
         Kind::DPipe => |g, id| {
             let parts: Vec<Value> = g.ast.flatten(id, true).map(Value::Node).collect();
@@ -193,11 +194,6 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::PartitionRange => |g, id| partition_values_sql(g, id, "LESS THAN"),
         _ => return None,
     })
-}
-
-fn unsupported_fallback(g: &mut Generator, id: NodeId, message: &str) -> Sql {
-    g.unsupported(message)?;
-    g.function_fallback_sql(id)
 }
 
 // py: generators/mysql.py::_date_trunc_sql

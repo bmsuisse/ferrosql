@@ -107,14 +107,6 @@ const ON_CLUSTER_TARGETS: [&str; 8] = [
     "NAMED COLLECTION",
 ];
 
-fn prefixed(g: &mut Generator, id: NodeId, prefix: &str, key: &str) -> Sql {
-    let sql = g.sql_key(id, key)?;
-    Ok(match sql.is_empty() {
-        true => sql,
-        false => format!("{prefix}{sql}"),
-    })
-}
-
 fn is_type(g: &mut Generator, id: NodeId, types: &[DType]) -> Result<bool, SqlglotError> {
     let types: Vec<Value> = types.iter().map(|&dtype| Value::DType(dtype)).collect();
     Ok(g.ast.data_type_is_type(id, &types, true)?)
@@ -510,7 +502,7 @@ fn autorefreshproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
     if !dependencies.is_empty() {
         dependencies = format!(" DEPENDS ON {dependencies}");
     }
-    let settings = prefixed(g, id, " ", "settings")?;
+    let settings = g.prefixed_key(id, " ", "settings")?;
     let append = if g.flag(id, "append") { " APPEND" } else { "" };
     Ok(format!(
         "REFRESH{schedule}{offset}{randomize}{dependencies}{settings}{append}"
@@ -591,10 +583,10 @@ fn prewhere_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/clickhouse.py::ClickHouseGenerator.indexcolumnconstraint_sql
 fn indexcolumnconstraint_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let this = prefixed(g, id, " ", "this")?;
-    let expression = prefixed(g, id, " ", "expression")?;
-    let index_type = prefixed(g, id, " TYPE ", "index_type")?;
-    let granularity = prefixed(g, id, " GRANULARITY ", "granularity")?;
+    let this = g.prefixed_key(id, " ", "this")?;
+    let expression = g.prefixed_key(id, " ", "expression")?;
+    let index_type = g.prefixed_key(id, " TYPE ", "index_type")?;
+    let granularity = g.prefixed_key(id, " GRANULARITY ", "granularity")?;
     Ok(format!("INDEX{this}{expression}{index_type}{granularity}"))
 }
 
