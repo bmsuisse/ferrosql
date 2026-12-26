@@ -51,6 +51,7 @@ Databricks:
 - DuckDB aggregates: `list` keeps NULLs (`TRANSFORM(COLLECT_LIST(STRUCT(x AS v)), s -> s.v)`; its `ORDER BY` is reported as unsupported), `avg` / `mean` average `x * 1.0D`, `quantile` is `PERCENTILE_DISC`, and `corr` / `regr_slope` are NaN without variance.
 - DuckDB lists: `list_concat` reads a NULL list as empty, `list_distinct` drops NULL (`ARRAY_COMPACT`; DuckDB promises no order), a missing `array_position` is NULL and a two argument `generate_series` from a higher number is empty.
 - DuckDB scalars: `trunc(x, n)` is `FLOOR` / `CEIL` with a scale, `date_trunc` keeps a unit column (all targets), `isnan(NULL)` is NULL, `json_array_length` is 0 and `json_keys` empty for other JSON shapes, `sign` is a `TINYINT`.
+- DuckDB `epoch` is `UNIX_MICROS(..) / 1000000`, `to_timestamp` of a number `TIMESTAMP_SECONDS`, `to_binary` of a number `BIN`; `hash` and `to_binary` of a string literal are unsupported.
 
 Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
 

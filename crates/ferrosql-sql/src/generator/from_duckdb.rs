@@ -73,6 +73,46 @@ impl Generator {
                 }))
             }
             Kind::Trunc if self.ast.child(id, "decimals").is_some() => self.toward_zero(id),
+            // `UNIX_TIMESTAMP` drops the fraction, and DuckDB's `epoch` is a DOUBLE.
+            Kind::TimeToUnix => {
+                let Some(value) = self.ast.child(id, "this") else {
+                    return Ok(None);
+                };
+                let value = self.sql(value)?;
+                let micros = format!("UNIX_MICROS(CAST({value} AS TIMESTAMP)) / 1000000");
+                let operand = self.ast[id]
+                    .parent
+                    .is_some_and(|parent| self.ast.is(parent, Kind::Binary));
+                Ok(Some(if operand {
+                    format!("({micros})")
+                } else {
+                    micros
+                }))
+            }
+            // `FROM_UNIXTIME` drops the fraction.
+            Kind::UnixToTime
+                if ["scale", "format", "zone", "hours", "minutes"]
+                    .iter()
+                    .all(|key| !self.ast.get(id, key).truthy()) =>
+            {
+                let seconds = self.ast.get(id, "this").clone();
+                self.func("TIMESTAMP_SECONDS", &[seconds]).map(Some)
+            }
+            // The bits of a number, not its bytes.
+            Kind::ToBinary if self.ast.get(id, "format") == &Value::None => {
+                let Some(value) = self.ast.child(id, "this") else {
+                    return Ok(None);
+                };
+                if self.ast.is_string(value) {
+                    self.unsupported("Databricks has no TO_BINARY of the bits of a string")?;
+                    return Ok(None);
+                }
+                self.func("BIN", &[value.into()]).map(Some)
+            }
+            Kind::Hash => {
+                self.unsupported("Databricks has no DuckDB HASH")?;
+                self.written_as_usual(id)
+            }
             _ => Ok(None),
         }
     }

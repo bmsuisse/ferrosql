@@ -26,6 +26,9 @@ Fixed, DuckDB scalar functions to Databricks: `trunc(x, n)` became a cast to `BI
 column took the column name as unit, `isnan(NULL)` was false, `json_array_length` / `json_keys` gave NULL for other
 JSON shapes, and `sign` returned a `DOUBLE`.
 
+Fixed, DuckDB to Databricks: `epoch` and `to_timestamp` dropped the fraction of a second and `to_binary` of a number
+parsed it as hex. `hash`, and `to_binary` of a string literal, are reported as unsupported.
+
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
 - New: a formatter that keeps comments, names and functions as written, and leaves a statement it
