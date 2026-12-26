@@ -189,6 +189,8 @@ fn except_of_one_side_of_a_joined_column() {
     assert_eq!(outputs(&format!("SELECT * EXCEPT (b.id) {from}")), "*=?");
     let found = outputs(&format!("SELECT hash(* EXCEPT (a.id)) AS h {from}"));
     assert!(found.ends_with('?'), "{found}");
+    let sql = "SELECT * EXCEPT (a.id) FROM (s.a a JOIN s.b b USING (id))";
+    assert_eq!(outputs(sql), "*=?");
     let sql = "SELECT * EXCEPT (a.id) FROM s.a a NATURAL JOIN s.b b";
     assert_eq!(outputs(sql), "*=?");
 }

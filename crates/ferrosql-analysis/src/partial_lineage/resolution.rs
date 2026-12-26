@@ -1260,7 +1260,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
         scope: ScopeId,
         except: &HashSet<(String, String)>,
     ) -> bool {
-        let joins = nodes(self.ast, self.scopes[scope].expression, "joins");
+        let query = self.scopes[scope].expression;
+        let mut pending: Vec<NodeId> = self.ast.child(query, "from_").into_iter().collect();
+        pending.extend(nodes(self.ast, query, "joins").iter().copied());
+        // Joins inside parentheses merge columns too, also once rewritten as a subquery
+        let mut joins = Vec::new();
+        while let Some(at) = pending.pop() {
+            if self.ast.is(at, Kind::Join) {
+                joins.push(at);
+            }
+            pending.extend(nodes(self.ast, at, "joins").iter().copied());
+            pending.extend(self.ast.child(at, "from_"));
+            pending.extend(self.ast.child(at, "this"));
+        }
         except.iter().any(|(of, name)| {
             !of.is_empty()
                 && joins.iter().any(|&join| {
@@ -1363,7 +1375,16 @@ impl<'a, 'l> Analysis<'a, 'l> {
             for (of, name) in except.iter().filter(|(of, _)| !of.is_empty()) {
                 let left = relations.iter().find(|r| self.columns(r).has(name));
                 let left = left.is_some_and(|left| left.name == *of);
-                if natural || merged.contains(name) && !(left && (spark || dialect == "duckdb")) {
+                // A join inside parentheses merges the column out of reach of `merged`
+                let nested = !merged.contains(name)
+                    && self.excludes_a_joined_column(
+                        scope,
+                        &HashSet::from([(of.clone(), name.clone())]),
+                    );
+                if natural
+                    || nested
+                    || merged.contains(name) && !(left && (spark || dialect == "duckdb"))
+                {
                     outputs.push(unsupported(super::EXCEPT_JOINED));
                     return;
                 }
