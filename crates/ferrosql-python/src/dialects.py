@@ -23,6 +23,8 @@ class NormalizationStrategy(str, Enum):
 # The core prints a strategy as its Rust variant name
 _STRATEGIES = {s.value.replace("_", ""): s for s in NormalizationStrategy}
 _CLASSES = {}
+# Whether a class attribute was assigned after its class was made: until then built in classes set none
+_assigned = False
 
 
 def _value(kind, value):
@@ -39,11 +41,14 @@ def _value(kind, value):
 
 def _flags(dialect):
     """The class attributes set on a dialect instance or on one of its classes."""
-    classes = dialect.__mro__ if isinstance(dialect, type) else (dialect, *type(dialect).__mro__)
+    cls = dialect if isinstance(dialect, type) else type(dialect)
+    if not _assigned and _BUILTIN.get(cls._spec) is cls:
+        if dialect is cls or not any(map(str.isupper, vars(dialect))):
+            return {}
+    classes = cls.__mro__ if dialect is cls else (dialect, *cls.__mro__)
     found = {name: value for c in reversed(classes) for name, value in vars(c).items() if name.isupper()}
     # `_AliasFlag` on the base class only reads the core's value back: it overrides nothing
     found = {name: value for name, value in found.items() if not hasattr(value, "__get__")}
-    cls = dialect if isinstance(dialect, type) else type(dialect)
     if "NORMALIZATION_STRATEGY" in found and dialect is not cls:
         found["NORMALIZATION_STRATEGY"] = dialect.normalization_strategy
     # As `_Dialect.__new__`, which looks at the class's own name
@@ -200,6 +205,13 @@ class _Dialect(type):
     def __getattr__(cls, name):
         return _attribute(cls, cls._spec, name)
 
+    def __setattr__(cls, name, value):
+        global _assigned
+        # `_flags` ignores descriptors
+        if name.isupper() and not hasattr(value, "__get__"):
+            _assigned = True
+        super().__setattr__(name, value)
+
     def get(cls, key, default=None):
         _try_load(key)
         return _CLASSES.get(key, default)
@@ -342,6 +354,9 @@ def _module(name, **members):
 _CLASSES[""] = _CLASSES["dialect"] = Dialect
 def _registered(spec):
     """The instance a spec names, or `None` where the core knows the name itself."""
+    # A plain name needs no parsing
+    if (found := _CLASSES.get(spec)) is not None and found is _BUILTIN.get(spec):
+        return None
     name = _split_spec(spec)[0]
     if name in _BUILTIN and Dialect.get(name) is _BUILTIN[name]:
         return None
