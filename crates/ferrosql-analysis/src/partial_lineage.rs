@@ -433,7 +433,73 @@ pub(crate) fn inner_query(
     {
         ast.set(query, "with_", with);
     }
+    unstream(ast, query);
+    keep_pivots(ast, query);
     Ok((query, names))
+}
+
+/// `qualify_tables` drops the `PIVOT` of parentheses inside others, as sqlglot does. An alias keeps
+/// them, and what selects through it is then not followed.
+fn keep_pivots(ast: &mut Ast, query: NodeId) {
+    let wrappers: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| {
+            ast.is(n, Kind::Subquery)
+                && ast.alias(n).is_empty()
+                && ast.get(n, "pivots").truthy()
+                && ast[n].parent.is_some_and(|p| ast.is(p, Kind::Subquery))
+                && ast
+                    .child(n, "this")
+                    .is_some_and(|this| ast.is_any(this, &[Kind::Table, Kind::Subquery]))
+        })
+        .collect();
+    for wrapper in wrappers {
+        let name = ("this", crate::ast::Value::Str("_pivot".to_owned()));
+        let name = ast.create(Kind::Identifier, [name]);
+        let alias = ast.create(Kind::TableAlias, [("this", crate::ast::Value::Node(name))]);
+        ast.set(wrapper, "alias", alias);
+    }
+}
+
+/// `STREAM t` and `STREAM(t)` read the columns of `t`, but the scopes do not look into them.
+fn unstream(ast: &mut Ast, query: NodeId) {
+    let streams: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| ast.is(n, Kind::Stream))
+        .collect();
+    for stream in streams {
+        let Some(mut source) = ast.child(stream, "this") else {
+            continue;
+        };
+        // The parentheses of `STREAM(t) AS a`, which would make it a derived table
+        if ast.is(source, Kind::Subquery)
+            && ["sample", "pivots", "joins"]
+                .iter()
+                .all(|key| !ast.get(source, key).truthy())
+            && let Some(table) = ast.child(source, "this")
+            && ast.is(table, Kind::Table)
+            && ast.alias(table).is_empty()
+            && !ast.get(table, "joins").truthy()
+        {
+            if let Some(alias) = ast.child(source, "alias") {
+                ast.set(table, "alias", alias);
+            }
+            source = table;
+        }
+        // In parentheses, a `Table` around the stream holds what follows it
+        let holder = ast[stream]
+            .parent
+            .filter(|&p| ast.is(p, Kind::Table) && ast.child(p, "this") == Some(stream));
+        for from in std::iter::once(stream).chain(holder) {
+            for key in ["alias", "joins", "laterals", "pivots", "sample"] {
+                let value = ast.get(from, key).clone();
+                if value.truthy() {
+                    ast.set(source, key, value);
+                }
+            }
+        }
+        ast.replace(holder.unwrap_or(stream), source);
+    }
 }
 
 /// The column of a query which is looked up by name.
@@ -743,6 +809,18 @@ impl<'a, 'l> Graph<'a, 'l> {
                     }
                 }
             }
+            Origin::Named => {
+                for operand in self.analysis.scopes[scope].set_operation_scopes.clone() {
+                    let outputs = self.analysis.outputs(operand);
+                    if !self.analysis.spend(1 + outputs.len() / SCAN) {
+                        break;
+                    }
+                    if let Some(at) = outputs.iter().position(|o| o.name == output.name) {
+                        let child = self.output(operand, at, fields);
+                        self.nodes[node].downstream.push(child);
+                    }
+                }
+            }
             Origin::Struct(column) => self.struct_star(node, scope, Some(column), column),
             Origin::Unsupported(what) => {
                 self.gap(node, output.name, Unresolved::Unsupported { what });
@@ -775,20 +853,17 @@ impl<'a, 'l> Graph<'a, 'l> {
     ) {
         let ast = &*self.analysis.ast;
         let found = walk_in_scope(ast, expression);
-        // `struct(*)`: every column of every source
-        let bare = found.iter().any(|&star| {
-            let parent = ast[star].parent;
-            ast.is(star, Kind::Star)
-                && parent.is_some_and(|parent| !ast.is_any(parent, &[Kind::Column, Kind::Count]))
-        });
-        let columns = found.iter().filter(|&&column| ast.is(column, Kind::Column));
+        let stars = found.iter().filter(|&&star| is_call_star(ast, star));
+        let stars: Vec<NodeId> = stars.copied().collect();
+        // What `* EXCEPT` names is not read
+        let columns = found
+            .iter()
+            .filter(|&&column| ast.is(column, Kind::Column) && !excludes(ast, column));
         for column in columns.copied().collect::<Vec<_>>() {
             self.reference(node, scope, site, hidden, column, fields);
         }
-        if bare {
-            for relation in self.analysis.relations(scope).unwrap_or_default() {
-                self.relation(node, scope, &relation, "*", &[]);
-            }
+        for star in stars {
+            self.call_star(node, scope, star);
         }
 
         let analysis = &self.analysis;
@@ -815,6 +890,66 @@ impl<'a, 'l> Graph<'a, 'l> {
         }
     }
 
+    /// `struct(*)`: every column of every source.
+    fn call_star(&mut self, node: usize, scope: ScopeId, star: NodeId) {
+        for relation in self.analysis.relations(scope).unwrap_or_default() {
+            self.relation_star(node, scope, &relation, star);
+        }
+    }
+
+    /// Links `node` to the columns of a relation which the `*` at `star` takes.
+    fn relation_star(&mut self, node: usize, scope: ScopeId, relation: &Relation, star: NodeId) {
+        let except = self.analysis.excluded(star);
+        if self.analysis.excludes_a_joined_column(scope, &except) {
+            let what = EXCEPT_JOINED.to_owned();
+            self.gap(node, "*".to_owned(), Unresolved::Unsupported { what });
+        }
+        let except: HashSet<&str> = except
+            .iter()
+            .filter(|(table, _)| table.is_empty() || *table == relation.name)
+            .map(|(_, name)| name.as_str())
+            .collect();
+        if except.is_empty() {
+            return self.relation(node, scope, relation, "*", &[]);
+        }
+        let columns = self.analysis.columns(relation);
+        // Names may repeat in a query, so its columns are taken by position
+        if let Source::Scope(child) = relation.source
+            && !columns.open
+            && self.analysis.scopes[child].scope_type != ScopeType::Udtf
+            && nodes(self.analysis.ast, relation.node, "pivots").is_empty()
+            && self.analysis.outputs(child).len() == columns.names.len()
+        {
+            for (i, name) in columns.names.iter().enumerate() {
+                if !except.contains(name.as_str()) && self.analysis.spend(1) {
+                    let found = self.output(child, i, &[]);
+                    self.nodes[node].downstream.push(found);
+                }
+            }
+            return;
+        }
+        for name in &columns.names {
+            if !except.contains(name.as_str()) && self.analysis.spend(1) {
+                self.relation(node, scope, relation, name, &[]);
+            }
+        }
+        if columns.open {
+            self.relation(node, scope, relation, "*", &[]);
+        }
+    }
+
+    /// The sources and gaps of a `*` in a call which stands outside the select list.
+    pub(crate) fn star_sources(
+        &mut self,
+        scope: ScopeId,
+        star: NodeId,
+    ) -> (Vec<SourceColumn>, Vec<Unresolved>) {
+        let query = self.analysis.scopes[scope].expression;
+        let node = self.push(String::new(), query, query);
+        self.call_star(node, scope, star);
+        self.reachable(node)
+    }
+
     /// Links `node` to every output of `scope`.
     fn all_outputs(&mut self, node: usize, scope: ScopeId) {
         for i in 0..self.analysis.outputs(scope).len() {
@@ -838,12 +973,12 @@ impl<'a, 'l> Graph<'a, 'l> {
         let ast = &*self.analysis.ast;
         let star = ast
             .child(column, "this")
-            .is_some_and(|this| ast.is(this, Kind::Star));
-        if star {
+            .filter(|&this| ast.is(this, Kind::Star));
+        if let Some(star) = star {
             let qualifier = ast.text(column, "table").to_owned();
             let relations = self.analysis.relations(scope).unwrap_or_default();
             match relations.into_iter().find(|r| r.name == qualifier) {
-                Some(relation) => self.relation(node, scope, &relation, "*", &[]),
+                Some(relation) => self.relation_star(node, scope, &relation, star),
                 None => self.struct_star(node, scope, site, column),
             }
             return;
@@ -1017,6 +1152,11 @@ impl<'a, 'l> Graph<'a, 'l> {
             self.gap(node, name, Unresolved::Unsupported { what });
             return;
         }
+        if self.analysis.rewraps(relation) {
+            let what = "joins or a PIVOT around parentheses".to_owned();
+            self.gap(node, name, Unresolved::Unsupported { what });
+            return;
+        }
         let child = match relation.source {
             Source::Table(table) => return self.table(node, relation, table, column, fields),
             Source::Scope(child) => child,
@@ -1109,15 +1249,34 @@ impl<'a, 'l> Graph<'a, 'l> {
         let generated = self.push(name.clone(), udtf, udtf);
         self.relations.insert(key, generated);
         self.nodes[node].downstream.push(generated);
+        let subqueries = self.analysis.scopes[child].subquery_scopes.clone();
         let ast = &*self.analysis.ast;
         let inputs = match ast.is(udtf, Kind::Lateral) {
             true => ast.child(udtf, "this").into_iter().collect(),
             false => nodes(ast, udtf, "expressions"),
         };
         if inputs.iter().any(|&input| ast.is(input, Kind::Subquery)) {
+            // Which column is which is not followed, but a `*` takes them all
+            if name.ends_with(".*") {
+                for &subquery in &subqueries {
+                    self.all_outputs(generated, subquery);
+                }
+            }
             let what = "a lateral subquery".to_owned();
             self.gap(generated, name, Unresolved::Unsupported { what });
-        } else if !ast.is(udtf, Kind::Values) {
+            self.finished.push(generated);
+            return;
+        }
+        // The subqueries of a generator are in its own scope
+        for subquery in subqueries {
+            let query = self.analysis.scopes[subquery].expression;
+            let ast = &*self.analysis.ast;
+            if !ast[query].parent.is_some_and(|p| ast.is(p, Kind::Exists)) {
+                self.all_outputs(generated, subquery);
+            }
+        }
+        let ast = &*self.analysis.ast;
+        if !ast.is(udtf, Kind::Values) {
             // It reads only what stands before it
             let query = self.analysis.scopes[scope].expression;
             let laterals = nodes(self.analysis.ast, query, "laterals");
@@ -1301,6 +1460,29 @@ impl<'a, 'l> Graph<'a, 'l> {
             }
         }
     }
+}
+
+/// Which columns are then left is not followed.
+const EXCEPT_JOINED: &str = "`* EXCEPT` of one side of a USING or NATURAL join";
+
+/// A `*` which an argument of a call is, as in `struct(*)`; `count(*)` reads rows.
+pub(crate) fn is_call_star(ast: &Ast, node: NodeId) -> bool {
+    let except = ["except_", "except"]
+        .iter()
+        .any(|key| ast.get(node, key).truthy());
+    ast.is(node, Kind::Star)
+        && ast[node].parent.is_some_and(|parent| {
+            !ast.is_any(parent, &[Kind::Column, Kind::Select])
+                && (except || !ast.is(parent, Kind::Count))
+        })
+}
+
+/// Whether `column` is named by the `EXCEPT` of a `*`.
+pub(crate) fn excludes(ast: &Ast, column: NodeId) -> bool {
+    ast.is(column, Kind::Column)
+        && ast[column]
+            .parent
+            .is_some_and(|parent| ast.is(parent, Kind::Star))
 }
 
 /// Dialects which are known not to see the names of the select list in `WHERE` and `ON`.

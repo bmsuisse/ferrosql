@@ -18,7 +18,7 @@ use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
     Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
-    check_size, inner_query, one_statement, position, size,
+    check_size, excludes, inner_query, is_call_star, one_statement, position, size,
 };
 
 /// The bytes of all names put into one expression.
@@ -164,7 +164,8 @@ pub struct Projection {
 pub enum NotPhysical {
     /// The node is not an expression of the block.
     NotInBlock,
-    /// A subquery, a comprehension or `IN name`, which name things that are not replaced.
+    /// A subquery, a comprehension, `IN name` or a `*` in a call, which name things that are not
+    /// replaced.
     Unsupported,
     /// A column, as written, which is not a plain rename of one physical column, or which the
     /// callback has no name for.
@@ -181,7 +182,7 @@ impl std::fmt::Display for NotPhysical {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotInBlock => f.write_str("not an expression of the block"),
-            Self::Unsupported => f.write_str("a subquery, comprehension or `IN name`"),
+            Self::Unsupported => f.write_str("a subquery, comprehension, `IN name` or `*`"),
             Self::Column(name) => write!(f, "column '{name}' is not one physical column"),
             Self::Unwritable => f.write_str("the expression cannot be written"),
             Self::TooLarge => f.write_str("the names of the columns are too long"),
@@ -235,6 +236,7 @@ pub fn render_physical(
         }
         if ast.is_any(at, &[Kind::Select, Kind::SetOperation, Kind::Comprehension])
             || ast.is(at, Kind::In) && ast.get(at, "field").truthy()
+            || is_call_star(ast, at)
         {
             return Err(NotPhysical::Unsupported);
         }
@@ -518,6 +520,39 @@ fn blocks_of(
     })
 }
 
+/// The joins of a `SELECT`, those in parentheses before the one around them.
+fn all_joins(ast: &Ast, select: NodeId) -> Vec<NodeId> {
+    fn add(ast: &Ast, source: NodeId, found: &mut Vec<NodeId>) {
+        // An aliased query in parentheses has a block of its own
+        if ast.is(source, Kind::Subquery)
+            && ast.alias(source).is_empty()
+            && let Some(this) = ast.child(source, "this")
+        {
+            add(ast, this, found);
+        }
+        if ast.is_any(source, &[Kind::Table, Kind::Subquery]) {
+            for join in nodes(ast, source, "joins") {
+                if let Some(this) = ast.child(join, "this") {
+                    add(ast, this, found);
+                }
+                found.push(join);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let from = ast.child(select, "from_");
+    if let Some(first) = from.and_then(|from| ast.child(from, "this")) {
+        add(ast, first, &mut found);
+    }
+    for join in nodes(ast, select, "joins") {
+        if let Some(this) = ast.child(join, "this") {
+            add(ast, this, &mut found);
+        }
+        found.push(join);
+    }
+    found
+}
+
 fn unsupported(what: impl Into<String>) -> Unresolved {
     Unresolved::Unsupported { what: what.into() }
 }
@@ -717,13 +752,20 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
     }
 
     fn joins(&mut self, scope: ScopeId, relations: &[Relation], block: &mut Block) {
-        let joins = nodes(self.ast(), block.node, "joins");
-        let positions = joins.iter().copied().zip(0..).collect();
+        let joins = all_joins(self.ast(), block.node);
+        let positions: HashMap<NodeId, usize> = joins.iter().copied().zip(0..).collect();
         // The relations of each position: 0 is `FROM`, `i + 1` is `joins[i]`
         let mut at_position = vec![Vec::new(); joins.len() + 2];
         let numbers: HashMap<NodeId, usize> = relations.iter().map(|r| r.node).zip(0..).collect();
         for (at, relation) in relations.iter().enumerate() {
-            if let Some(found) = position(self.ast(), block.node, &positions, relation.node) {
+            let ast = self.ast();
+            let above = std::iter::successors(Some(relation.node), |&at| ast[at].parent);
+            let joined = above
+                .take_while(|&at| at != block.node)
+                .find_map(|at| positions.get(&at))
+                .map(|i| i + 1);
+            let found = joined.or_else(|| position(ast, block.node, &positions, relation.node));
+            if let Some(found) = found {
                 at_position[found].push(at);
             }
         }
@@ -751,7 +793,15 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 block.unresolved.push(unsupported("a NATURAL join"));
             }
             let right = &at_position[i + 1];
-            if right.len() != 1 {
+            // `a JOIN (b JOIN c)`: the right side is more than the first relation of it
+            let ast = self.ast();
+            let this = ast.child(join, "this");
+            let nested = this.is_some_and(|this| {
+                ast.walk(this, true)
+                    .take_while(|&at| ast.is_any(at, &[Kind::Subquery, Kind::Table]))
+                    .any(|at| !nodes(ast, at, "joins").is_empty())
+            });
+            if right.len() != 1 || nested {
                 block
                     .unresolved
                     .push(unsupported("a join whose right side is not one relation"));
@@ -791,7 +841,8 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                     let ast = self.ast();
                     let mut nodes = 0;
                     let below = ast.walk(node, true).inspect(|_| nodes += 1);
-                    found.extend(below.filter(|&n| ast.is(n, Kind::Column)));
+                    let columns = below.filter(|&n| ast.is(n, Kind::Column) && !excludes(ast, n));
+                    found.extend(columns);
                     // Those of nested subqueries are walked at each level
                     self.spend(nodes / SCAN);
                 }
@@ -811,6 +862,17 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                         node: column,
                         column: found,
                         direct: self.direct.contains_key(&column),
+                    });
+                }
+                for (star, of, column) in self.reader.stars(node) {
+                    complete &= column.unresolved.is_empty();
+                    if of == scope {
+                        read.extend(relations.values());
+                    }
+                    columns.push(ConditionColumn {
+                        node: star,
+                        column,
+                        direct: false,
                     });
                 }
                 self.spend(read.len() / 8);
