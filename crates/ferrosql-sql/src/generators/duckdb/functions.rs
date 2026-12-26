@@ -170,27 +170,40 @@ fn quotient(i: u128, n: u128) -> String {
 
 // py: generators/duckdb.py::DuckDBGenerator.approxquantiles_sql
 fn approx_quantiles(g: &mut Generator, id: NodeId) -> Sql {
+    // Each bucket is written out; sqlglot takes any count and runs out of memory
+    const MAX_BUCKETS: u128 = 100_000;
     let this = required(&mut g.ast, id, "this")?;
-    let count = if g.ast.is(this, Kind::Distinct) {
+    let distinct = g.ast.is(this, Kind::Distinct);
+    let count = if distinct {
         let items = nodes(&g.ast, this, "expressions");
         let Some(&count) = items.get(1) else {
             g.unsupported("APPROX_QUANTILES requires a bucket count argument")?;
             return g.function_fallback_sql(id);
         };
-        g.ast.pop(count);
         Some(count)
     } else {
         g.ast.child(id, "expression")
     };
+    let distinct_count = count.filter(|_| distinct);
     let count = count
         .filter(|&c| g.ast.is(c, Kind::Literal))
         .and_then(|c| int_of(&g.ast, c))
         .and_then(|c| u128::try_from(c).ok())
         .filter(|&c| c > 0);
+    // A count over the limit stays in the call that is written instead
+    if let Some(distinct_count) = distinct_count
+        && count.is_none_or(|count| count <= MAX_BUCKETS)
+    {
+        g.ast.pop(distinct_count);
+    }
     let Some(count) = count else {
         g.unsupported("APPROX_QUANTILES bucket count must be a positive integer")?;
         return g.function_fallback_sql(id);
     };
+    if count > MAX_BUCKETS {
+        g.unsupported("APPROX_QUANTILES bucket count is too large")?;
+        return g.function_fallback_sql(id);
+    }
     let quantiles: Vec<NodeId> = (0..=count)
         .map(|i| g.ast.number(&quotient(i, count)))
         .collect();

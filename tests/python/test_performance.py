@@ -2,8 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 import ferrosql
-from ferrosql import parse_one
+from ferrosql import ErrorLevel, parse_one
+from ferrosql.errors import UnsupportedError
 from ferrosql.optimizer.simplify import simplify
 from ferrosql.tokens import Tokenizer
 
@@ -56,3 +59,11 @@ def test_a_shared_tokenizer_takes_turns_across_threads() -> None:
     with ThreadPoolExecutor(4) as pool:
         found = list(pool.map(lambda _: len(tokenizer.tokenize(sql)), range(32)))
     assert found == [expected] * 32
+
+
+def test_approx_quantiles_refuses_a_bucket_count_it_cannot_write_out() -> None:
+    sql = "SELECT APPROX_QUANTILES(DISTINCT x, 999999999999999999) FROM t"
+    tree = parse_one(sql, read="bigquery")
+    assert "999999999999999999" in tree.sql("duckdb")
+    with pytest.raises(UnsupportedError, match="too large"):
+        tree.sql("duckdb", unsupported_level=ErrorLevel.RAISE)

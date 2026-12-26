@@ -59,6 +59,8 @@ Input that sqlglot turns into something else without an error (no sqlglot issue 
 - Databricks has a `TIME` type: `TIME`, `TIME(0)` to `TIME(6)` and `TIME '..'` stay, also from other dialects. sqlglot writes `TIMESTAMP`.
 - `qualify` raises `Ambiguous column` for a column that two sources of a subquery have, checked against DuckDB.
   sqlglot binds it to a column of the same name in an outer query. A projection alias of that name keeps the old result.
+- `APPROX_QUANTILES` with more than 100000 buckets is unsupported towards DuckDB, the call staying as it is. sqlglot
+  writes every bucket out until memory is gone.
 - `NO CYCLE`, `NO MINVALUE` and the like keep their `NO` as the first option of a sequence.
 - DuckDB keeps its own `SECURE`, `PARTITIONED BY`, `WITH (..)`, `ON COMMIT` and `WITH [NO] DATA`. From other dialects they are dropped as in sqlglot, except `WITH NO DATA`.
 - `PERCENTILE_CONT(a, b) WITHIN GROUP (..)`, which no engine accepts, is written as it came. sqlglot drops `b` for some dialects; ferrosql wrote `WITHIN GROUP` twice for Databricks.

@@ -22,6 +22,8 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
 - Fixed, unlike sqlglot: `qualify` raises `Ambiguous column` where it bound a column, ambiguous in a subquery,
   to the outer query.
 - Fixed: the executor raises `ExecuteError`, not `ValueError`, for `LIMIT -1` or `LIMIT NULL`.
+- Fixed, unlike sqlglot: `APPROX_QUANTILES` with more than 100000 buckets is unsupported in DuckDB output, where
+  it took all memory.
 
 ## 0.2.1
 
