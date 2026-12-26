@@ -108,11 +108,21 @@ def test_9708_nested_bitwise_functions_stay_grouped():
     [
         "(a.k < 3 AND u.k > 1) OR (a.k = u.k AND a.k > 0)",
         "(a.k = u.k AND a.k > 0) OR (a.k < 3 AND u.k > 1) OR (a.k = u.k AND a.k < 9)",
+        "(NOT a.k = u.k) OR (a.k = u.k AND a.k > 0)",
+        "(a.k = u.k) IS NULL OR (a.k = u.k AND a.k > 0)",
+        "COALESCE(a.k = u.k, TRUE) OR (a.k = u.k AND a.k > 0)",
+        "(a.k = u.k) = FALSE OR (a.k = u.k AND a.k > 0)",
+        "(a.k = u.k) IS DISTINCT FROM TRUE OR (a.k = u.k AND a.k > 0)",
     ],
 )
 def test_9710_a_left_join_is_kept_unless_every_or_branch_equates_the_keys(condition):
     sql = f"SELECT a.k FROM a LEFT JOIN (SELECT DISTINCT b.k FROM b) AS u ON {condition}"
-    assert "LEFT JOIN" in eliminate_joins(ferrosql.parse_one(sql)).sql()
+    out = eliminate_joins(ferrosql.parse_one(sql)).sql("duckdb")
+    assert "LEFT JOIN" in out
+    db = duckdb.connect()
+    db.execute("CREATE TABLE a AS SELECT 1 AS k; CREATE TABLE b (k INT); INSERT INTO b VALUES (1), (2), (NULL)")
+    rows = db.execute(sql).fetchall()
+    assert len(rows) > 1 and db.execute(out).fetchall() == rows
 
 
 @pytest.mark.parametrize("dialect", ["spark", "databricks"])
