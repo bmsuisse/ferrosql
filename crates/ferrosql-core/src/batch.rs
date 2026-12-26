@@ -71,14 +71,17 @@ pub fn parallel<T: Sync, R: Send>(
         given => given,
     };
     let next = AtomicUsize::new(0);
+    // Threads take several items at a time: a cached answer costs less than sharing the counter
+    let size = (items.len() / (threads * 16)).clamp(1, 256);
     let work = || {
         let mut done = Vec::new();
         loop {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(at) else {
+            let at = next.fetch_add(size, Ordering::Relaxed);
+            let Some(rest) = items.get(at..) else {
                 return done;
             };
-            done.push((at, fun(item)));
+            let chunk = &rest[..size.min(rest.len())];
+            done.push((at, chunk.iter().map(&fun).collect::<Vec<_>>()));
         }
     };
     let mut done = thread::scope(|scope| {
@@ -99,7 +102,7 @@ pub fn parallel<T: Sync, R: Send>(
         done
     });
     done.sort_unstable_by_key(|(at, _)| *at);
-    done.into_iter().map(|(_, result)| result).collect()
+    done.into_iter().flat_map(|(_, results)| results).collect()
 }
 
 /// The least recently used of at most `capacity` entries goes first.
