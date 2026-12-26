@@ -34,3 +34,8 @@ They have no `FIXES` entry, so `tools/differential.py` reports them:
 - Adding an interval uses `+`: `DATEADD` takes a number.
 - `DATEDIFF` that counts boundaries (DuckDB `date_diff`, and Snowflake and others alike) truncates its operands first, except for weeks: Databricks counts whole units.
 - `arg_max` / `arg_min` keep their count: `max_by(x, y, n)`, Databricks Runtime 18.1 and later.
+
+Input that sqlglot turns into something else without an error (no sqlglot issue filed;
+`tests/python/test_silent_changes.py`). No `FIXES` entry either:
+
+- Joins without a condition parse in linear time. In sqlglot each one doubles time and memory. More than about 1000 in a row are a `ParseError`.

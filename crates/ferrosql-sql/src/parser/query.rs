@@ -57,6 +57,15 @@ pub struct TableArgs {
     pub consume_pipe: bool,
 }
 
+/// A join parsed while looking for the condition of an earlier one.
+pub(super) struct JoinAhead {
+    id: NodeId,
+    start: isize,
+    end: isize,
+    alias_tokens: Option<TokenSet>,
+    prev_comments: Vec<String>,
+}
+
 const JOIN_QUALIFIERS: [&str; 6] = ["on", "using", "side", "kind", "method", "nearest"];
 
 impl Parser {
@@ -536,8 +545,7 @@ impl Parser {
                 .is_some_and(|this| self.ast.is(this, Kind::Unnest))
             && !matches!(kind_type, Some(TokenType::CROSS | TokenType::ARRAY))
         {
-            let index = self.index;
-            let joins = self.parse_joins(alias_tokens)?;
+            let joins = self.nested(|parser| parser.parse_nested_joins(alias_tokens))?;
             let mut nested = false;
             if !joins.is_empty() && self.match_(TokenType::ON) {
                 let on = self.parse_disjunction()?;
@@ -547,8 +555,6 @@ impl Parser {
                 let using = self.parse_using_identifiers()?;
                 args.push(("using", using.into()));
                 nested = true;
-            } else {
-                self.retreat(index);
             }
             if nested && let Some(mut this) = args[0].1.as_node() {
                 for join in joins {
@@ -612,10 +618,57 @@ impl Parser {
     // py: parser.py::Parser._parse_joins
     pub fn parse_joins(&mut self, alias_tokens: Option<TokenSet>) -> Res<Vec<NodeId>> {
         let mut joins = Vec::new();
-        while let Some(join) = self.parse_join(false, false, alias_tokens)? {
+        while let Some(join) = self.next_join(alias_tokens)? {
             joins.push(join);
         }
         Ok(joins)
+    }
+
+    /// The joins before a condition that closes the join being parsed, else none and no progress.
+    ///
+    /// sqlglot parses the joins again after a failed attempt, which doubles the work with each join.
+    fn parse_nested_joins(&mut self, alias_tokens: Option<TokenSet>) -> Res<Vec<NodeId>> {
+        let first = self.index;
+        let mut joins = Vec::new();
+        loop {
+            let start = self.index;
+            let Some(id) = self.next_join(alias_tokens)? else {
+                break;
+            };
+            joins.push(JoinAhead {
+                id,
+                start,
+                end: self.index,
+                alias_tokens,
+                prev_comments: self.prev_comments.clone(),
+            });
+            // A later join found no condition behind the rest, so there is none for this one.
+            let next = self.joins_ahead.last();
+            if next.is_some_and(|join| join.start == self.index) {
+                break;
+            }
+        }
+        if matches!(self.curr_type(), TokenType::ON | TokenType::USING) {
+            return Ok(joins.into_iter().map(|join| join.id).collect());
+        }
+        self.joins_ahead.extend(joins.into_iter().rev());
+        self.retreat(first);
+        Ok(Vec::new())
+    }
+
+    /// `parse_join`, or its result if this join was parsed ahead.
+    fn next_join(&mut self, alias_tokens: Option<TokenSet>) -> Res {
+        match self.joins_ahead.pop() {
+            Some(join) if join.start == self.index && join.alias_tokens == alias_tokens => {
+                self.retreat(join.end);
+                self.prev_comments = join.prev_comments;
+                Ok(Some(join.id))
+            }
+            _ => {
+                self.joins_ahead.clear();
+                self.parse_join(false, false, alias_tokens)
+            }
+        }
     }
 
     // py: parser.py::Parser._append_table_join
@@ -651,7 +704,7 @@ impl Parser {
         alias_tokens: Option<TokenSet>,
     ) -> Res<NodeId> {
         let mut this = this;
-        while let Some(join) = self.parse_join(false, false, alias_tokens)? {
+        while let Some(join) = self.next_join(alias_tokens)? {
             this = self.append_table_join(this, join);
             if self.flags.match_recognize_applies_to_joins {
                 this = self.match_recognize_joins(this, join)?;
