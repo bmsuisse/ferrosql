@@ -19,11 +19,10 @@ use crate::athena::athena_tokenize;
 use crate::dialect_tokenizers::tokenizer_config;
 use crate::errors::{ParseError, SqlglotError as Error, merge_errors};
 use crate::helper::{BoolOrStr, to_bool};
-use crate::holes::{self, Span};
 use crate::optimizer::schema::MappingSchema;
 use crate::parser::{Parser, ParserOptions, class_repr};
 use crate::tokenizer_core::cached;
-use crate::tokens::{Text, Token, TokenType, TokenizerConfig};
+use crate::tokens::{Token, TokenType, TokenizerConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Entry<C> {
@@ -488,50 +487,6 @@ impl Dialect {
         options: ParserOptions,
     ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
         self.parse_with(Some(kind), sql, options, None)
-    }
-
-    /// `parse` with the literals at `spans` as holes. A span that is not exactly one literal
-    /// token counts as read.
-    pub fn parse_with_holes(
-        &self,
-        sql: &str,
-        options: ParserOptions,
-        spans: &[Span],
-    ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
-        let mut parser = Parser::new(self.clone(), options)?;
-        let mut tokens = self.tokenize(sql)?;
-        // Tokens count characters
-        let (mut bytes, mut chars) = (0, 0);
-        let mut at = 0;
-        for span in spans {
-            let text = &sql[span.start..span.end];
-            chars += sql[bytes..span.start].chars().count();
-            bytes = span.start;
-            let (start, end) = (chars, chars + text.len());
-            parser.holes.push(Span {
-                start,
-                end,
-                ..*span
-            });
-            let (first, last, kind) = match span.quoted {
-                true => (start - 1, end, TokenType::STRING),
-                false => (start, end - 1, TokenType::NUMBER),
-            };
-            at += tokens[at..]
-                .iter()
-                .take_while(|token| token.start < first)
-                .count();
-            match tokens.get_mut(at) {
-                Some(token)
-                    if (token.start, token.end, token.token_type) == (first, last, kind)
-                        && token.text == text =>
-                {
-                    token.text = Text::hole(span.hole, text);
-                }
-                _ => holes::read(span.hole),
-            }
-        }
-        parser.parse(tokens, sql)
     }
 
     /// `parse`, or `parse_into` a `kind`, with the `schema` that the DAX parser reads.

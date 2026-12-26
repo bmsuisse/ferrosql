@@ -45,7 +45,6 @@ use crate::errors::{
     ErrorDetail, ErrorLevel, Highlight, HighlightError, ParseError, SqlglotError, concat_messages,
     highlight_sql, merge_errors,
 };
-use crate::holes::{self, Span};
 use crate::optimizer::schema::MappingSchema;
 use crate::overrides::Overrides;
 use crate::parsers::{Key, ParseFn, Table, ported};
@@ -155,8 +154,6 @@ pub struct Parser {
     pub options: ParserOptions,
     pub ast: Ast,
     pub sql: String,
-    /// The holes of `sql`, at character positions.
-    pub(crate) holes: Vec<Span>,
     /// The byte offset of every [`STRIDE`]th character of `sql`, built on first use.
     char_offsets: OnceCell<Vec<usize>>,
     errors: Vec<ParseError>,
@@ -253,7 +250,6 @@ impl Parser {
             options,
             ast: Ast::new(),
             sql: String::new(),
-            holes: Vec::new(),
             char_offsets: OnceCell::new(),
             errors: Vec::new(),
             tokens: Vec::new(),
@@ -514,19 +510,8 @@ impl Parser {
             && prev.end + 1 == curr.start
     }
 
-    /// The text between two character positions.
+    /// The text between two character positions. Only the piece is measured, not what precedes it.
     pub(crate) fn sql_between(&self, start: usize, end: usize) -> &str {
-        for span in &self.holes {
-            if span.start < end && start < span.end {
-                holes::read(span.hole);
-            }
-        }
-        self.raw_between(start, end)
-    }
-
-    /// Only the piece is measured, not what precedes it. Does not count as reading holes, so its
-    /// text may only go into errors.
-    fn raw_between(&self, start: usize, end: usize) -> &str {
         let offsets = self.char_offsets.get_or_init(|| {
             let starts = self.sql.char_indices().map(|(at, _)| at);
             starts.step_by(STRIDE).collect()
@@ -558,7 +543,7 @@ impl Parser {
             Err(_) => (0, usize::MAX),
         };
         let positions = [((start - from) as i64, end as i64 - from as i64)];
-        highlight_sql(self.raw_between(from, to), &positions, context)
+        highlight_sql(self.sql_between(from, to), &positions, context)
     }
 
     // py: parser.py::Parser._make_error

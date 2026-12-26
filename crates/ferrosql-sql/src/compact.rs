@@ -193,7 +193,7 @@ const DECIMALS: usize = 5;
 const NAME: u8 = 0x80;
 const LONGEST: usize = u16::MAX as usize;
 const DEEPEST: usize = 100;
-/// Operators of a query: `a + b + c` is written by recursion too.
+/// Operators of a query: the normal way has a limit on their depth, somewhere above.
 const MOST_OPERATORS: usize = 2000;
 /// Bytes past the end of the source, so that any 16 from a token on can be read.
 const PADDING: [u8; 32] = [b' '; 32];
@@ -325,6 +325,7 @@ struct Space {
     nodes: Vec<Node>,
     selects: Vec<Select>,
     out: Vec<u8>,
+    chain: Vec<Id>,
 }
 
 #[derive(Clone, Copy)]
@@ -734,11 +735,12 @@ impl Compact {
             nodes: &space.nodes,
             selects: &space.selects,
             out: std::mem::take(&mut space.out),
+            chain: std::mem::take(&mut space.chain),
             at: 0,
         };
         writer.node(root);
         let end = writer.at;
-        space.out = writer.out;
+        (space.out, space.chain) = (writer.out, writer.chain);
         space.out.truncate(end);
     }
 }
@@ -1337,6 +1339,8 @@ struct Writer<'a> {
     selects: &'a [Select],
     out: Vec<u8>,
     at: usize,
+    /// Operators whose left side is being written.
+    chain: Vec<Id>,
 }
 
 impl Writer<'_> {
@@ -1441,9 +1445,18 @@ impl Writer<'_> {
                 self.node(node.a);
             }
             N::Binary => {
-                self.node(node.a);
-                self.short(OPERATORS[at]);
-                self.node(node.b);
+                // `a + b + c` leans to the left, as deep as it is long
+                let (start, mut first) = (self.chain.len(), id);
+                while self.nodes[first as usize].kind == N::Binary {
+                    self.chain.push(first);
+                    first = self.nodes[first as usize].a;
+                }
+                self.node(first);
+                while self.chain.len() > start {
+                    let next = self.chain.pop().map_or(node, |id| self.nodes[id as usize]);
+                    self.short(OPERATORS[usize::from(next.at)]);
+                    self.node(next.b);
+                }
             }
             N::IsNull => {
                 self.node(node.a);

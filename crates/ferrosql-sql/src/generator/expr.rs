@@ -159,15 +159,6 @@ impl Generator {
 
     // py: generator.py::Generator.literal_sql
     pub fn literal_sql(&mut self, id: NodeId) -> Sql {
-        if let Value::Str(text) = self.ast.this(id)
-            && let Some(mark) = text.mark()
-        {
-            // A hole has no character that any dialect escapes
-            return Ok(match self.ast.is_string(id) {
-                true => [self.dialect.quote_start, &mark, self.dialect.quote_end].concat(),
-                false => mark,
-            });
-        }
         let text = self.ast.this(id).as_str().unwrap_or("");
         if !self.ast.is_string(id) {
             return Ok(text.to_owned());

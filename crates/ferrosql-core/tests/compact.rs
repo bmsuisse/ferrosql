@@ -509,6 +509,32 @@ fn queries_of_the_grammar_are_written_as_the_normal_way_does() {
     assert!(answers > 40_000);
 }
 
+/// On half the stack that threads get by default, without optimisation.
+#[test]
+fn deep_queries_need_little_stack() {
+    let nested = |start: &str, end: &str| {
+        let (starts, ends) = (start.repeat(49), end.repeat(49));
+        format!("SELECT {starts}a{ends}{} FROM t", " + a".repeat(1_900))
+    };
+    let sqls = [
+        nested("(", ")"),
+        nested("NOT ", ""),
+        nested("ABS(", ")"),
+        nested("CASE WHEN ", " THEN a END"),
+        nested("(SELECT ", " FROM t)"),
+        format!("SELECT 1{}", " UNION ALL SELECT 2".repeat(98)),
+    ];
+    let work = move || {
+        let dialect = Dialect::get_or_raise("duckdb").unwrap();
+        sqls.map(|sql| {
+            let options = Default::default();
+            compact::transpile(&sql, &dialect, &dialect, &Default::default(), &options).is_some()
+        })
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 20);
+    assert_eq!(thread.spawn(work).unwrap().join().unwrap(), [true; 6]);
+}
+
 #[test]
 fn it_leaves_the_log_alone() {
     std::thread::spawn(|| {

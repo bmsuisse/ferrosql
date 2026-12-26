@@ -15,11 +15,10 @@ pub use ferrosql_sql::{
     ast, athena, compact, dialects, expressions, generator, generators, jsonpath, log, overrides,
     parser, parsers, transforms,
 };
-pub use ferrosql_tokenizer::{dialect_tokenizers, holes, tokenizer_core, tokens};
+pub use ferrosql_tokenizer::{dialect_tokenizers, tokenizer_core, tokens};
 
 pub mod batch;
 pub mod format;
-pub mod reuse;
 pub mod split;
 pub mod template;
 #[cfg(feature = "tokio")]
