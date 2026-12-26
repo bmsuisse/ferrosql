@@ -1,4 +1,5 @@
 use super::GeneratorPort;
+use super::func_of;
 use super::postgres;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat};
@@ -18,7 +19,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::AlterSet => alterset,
         Kind::ApproxQuantile => approxquantile,
         Kind::Array => array,
@@ -40,13 +41,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         },
         Kind::Unnest => unnest,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/redshift.py::RedshiftGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::ArrayConcat => |g, id| helpers::array_concat_sql(g, id, "ARRAY_CONCAT"),
         Kind::Concat => helpers::concat_to_dpipe_sql,
         Kind::ConcatWs => helpers::concat_ws_to_dpipe_sql,
@@ -63,10 +63,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::CurrentUserId => |_, _| Ok("CURRENT_USER_ID".to_owned()),
         Kind::DateAdd | Kind::TsOrDsAdd => |g, id| date_delta(g, id, "DATEADD"),
         Kind::DateDiff | Kind::TsOrDsDiff => |g, id| date_delta(g, id, "DATEDIFF"),
-        Kind::DistKeyProperty => |g, id| {
-            let this = g.ast.get(id, "this").clone();
-            g.func("DISTKEY", &[this])
-        },
+        Kind::DistKeyProperty => |g, id| func_of(g, id, "DISTKEY", &["this"]),
         Kind::DistStyleProperty => |g, id| g.naked_property(id),
         Kind::Explode => explode,
         Kind::GeneratedAsIdentityColumnConstraint => {
@@ -106,8 +103,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.func("SHA2", &[this, length.into()])
         },
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 // py: generators/redshift.py::RedshiftGenerator._date_delta_sql
@@ -255,8 +251,7 @@ fn arraysize(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
         return g.arraysize_sql(id);
     }
-    let this = g.ast.get(id, "this").clone();
-    g.func("GET_ARRAY_LENGTH", &[this])
+    func_of(g, id, "GET_ARRAY_LENGTH", &["this"])
 }
 
 // py: generators/redshift.py::RedshiftGenerator.array_sql

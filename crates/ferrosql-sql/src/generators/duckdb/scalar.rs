@@ -6,6 +6,7 @@ use super::*;
 use crate::ast::Ast;
 use crate::ast::nodes;
 use crate::generator::INTEGER_TYPES;
+use crate::generators::string_sql;
 use crate::optimizer::annotate_types::inferred_type;
 
 pub(crate) const WS_CONTROL_CHARS: &[(char, u8)] = &[
@@ -25,11 +26,6 @@ const REGEX_ESCAPES: &[(char, &str)] = &[
 ];
 
 const FLOAT_TYPES: &[DType] = &[DType::FLOAT, DType::DOUBLE];
-
-fn string_sql(g: &mut Generator, text: &str) -> Sql {
-    let node = g.ast.string(text);
-    g.sql(node)
-}
 
 // py: generators/duckdb.py::_literal_sql_with_ws_chr
 fn literal_sql_with_ws_chr(g: &mut Generator, literal: &str) -> Sql {

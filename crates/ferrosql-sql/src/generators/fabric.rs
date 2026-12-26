@@ -19,14 +19,13 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::AtTimeZone => attimezone,
         Kind::Cast => |g, id| g.cast_sql(id, None),
         Kind::DataType => datatype,
         Kind::UnixToTime => unixtotime,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/fabric.py::FabricGenerator.TRANSFORMS

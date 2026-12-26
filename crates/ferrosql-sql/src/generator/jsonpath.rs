@@ -1,6 +1,6 @@
-use super::{Generator, Sql};
+use super::{Generator, Sql, prefixed};
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::dialects::{Entry, GeneratorClass};
+use crate::dialects::{Entry, GeneratorClass, is_safe_identifier};
 
 impl Ast {
     // py: generator.py::Generator.jsonpath_sql
@@ -76,15 +76,6 @@ fn bracketed(this: &str) -> String {
     } else {
         format!("[{this}]")
     }
-}
-
-fn is_safe_identifier(text: &str) -> bool {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_alphanumeric())
 }
 
 impl Generator {
@@ -204,10 +195,7 @@ impl Generator {
         }
         let Value::Str(key) = &this else {
             let part = self.json_path_value(&this)?;
-            return Ok(match part.is_empty() {
-                true => part,
-                false => format!(".{part}"),
-            });
+            return Ok(prefixed(".", part));
         };
         let forced = self.flag(id, "quoted") && self.flags.json_path_key_quoted_forces_brackets;
         if !forced && self.is_safe_json_path_key(key) {

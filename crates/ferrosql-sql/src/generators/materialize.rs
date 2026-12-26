@@ -11,20 +11,19 @@ pub const PORT: GeneratorPort = GeneratorPort {
 };
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::ArraySize => arraysize,
         Kind::PropertyEQ => |g, id| g.binary(id, "=>"),
         Kind::DataType => datatype,
         Kind::List => list,
         Kind::ToMap => tomap,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/materialize.py::MaterializeGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::AutoIncrementColumnConstraint
         | Kind::GeneratedAsIdentityColumnConstraint
         | Kind::OnConflict
@@ -34,8 +33,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             preprocess(g, id, &chain, None)
         },
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 fn tmp_view(

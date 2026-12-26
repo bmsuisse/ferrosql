@@ -14,7 +14,7 @@ fn cast_call(g: &mut Generator, name: &str, args: &[Value], to: DType) -> Sql {
     g.sql(node)
 }
 
-fn format_value(g: &mut Generator, id: NodeId) -> Res<Value> {
+pub(super) fn format_value(g: &mut Generator, id: NodeId) -> Res<Value> {
     Ok(helpers::generator_format_time(g, id)?.map_or(Value::None, Value::from))
 }
 

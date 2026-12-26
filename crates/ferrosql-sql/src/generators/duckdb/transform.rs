@@ -106,7 +106,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             Ok(if table { "TABLE" } else { "" }.to_owned())
         },
         Kind::StrToUnix => |g, id| {
-            let format = format_time(g, id)?;
+            let format = temporal::format_value(g, id)?;
             let args = [arg(&g.ast, id, "this"), format];
             let parsed = g.func("STRPTIME", &args)?;
             g.func("EPOCH", &[parsed.into()])
@@ -121,7 +121,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             g.func("EPOCH", &[time.into()])
         },
         Kind::TimeToStr => |g, id| {
-            let format = format_time(g, id)?;
+            let format = temporal::format_value(g, id)?;
             let args = [arg(&g.ast, id, "this"), format];
             g.func("STRFTIME", &args)
         },
@@ -133,7 +133,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::UnixToStr => |g, id| {
             let time = call(g, id, "TO_TIMESTAMP", &["this"])?;
-            let format = format_time(g, id)?;
+            let format = temporal::format_value(g, id)?;
             g.func("STRFTIME", &[time.into(), format])
         },
         Kind::UnixToTime => unix_to_time,
@@ -153,10 +153,6 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         },
         _ => return more(kind),
     })
-}
-
-fn format_time(g: &mut Generator, id: NodeId) -> Res<Value> {
-    Ok(helpers::generator_format_time(g, id)?.map_or(Value::None, Value::from))
 }
 
 fn cast_this(g: &mut Generator, id: NodeId, to: DType) -> Sql {
@@ -625,7 +621,7 @@ fn seq_to_range(ast: &mut Ast, id: NodeId) -> Res {
     for (node, width) in found {
         let signed = ast.name(node) == "1";
         let base = ast.column(Name::Str("range"), [None, None, None], &[], None, false)?;
-        let built = super::more::seq_expression(ast, base, width, signed)?;
+        let built = super::functions::seq_expression(ast, base, width, signed)?;
         ast.replace(node, built);
     }
     Ok(id)

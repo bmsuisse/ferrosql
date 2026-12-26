@@ -1,5 +1,5 @@
-use super::spaced;
 use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
+use super::{prefixed, spaced};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
@@ -84,10 +84,7 @@ impl Generator {
     // py: generator.py::Generator.with_sql
     pub fn with_sql(&mut self, id: NodeId) -> Sql {
         let udfs = self.expressions(id, Expressions::flat("udfs"))?;
-        let udfs = match udfs.is_empty() {
-            true => udfs,
-            false => format!("WITH {udfs}"),
-        };
+        let udfs = prefixed("WITH ", udfs);
         let sql = self.expressions(id, Expressions::flat("expressions"))?;
         let recursive = if self.flags.cte_recursive_keyword_required && self.flag(id, "recursive") {
             "RECURSIVE "
@@ -632,10 +629,7 @@ impl Generator {
                 None => return Err(SqlglotError::Value("LATERAL VIEW without alias".to_owned())),
             };
             let table = spaced(name);
-            let columns = match columns.is_empty() {
-                true => columns,
-                false => format!(" AS {columns}"),
-            };
+            let columns = prefixed(" AS ", columns);
             let outer = if self.flag(id, "outer") { " OUTER" } else { "" };
             let op = self.seg(&format!("LATERAL VIEW{outer}"), " ");
             return Ok(format!("{op}{}{this}{table}{columns}", self.sep(" ")));
@@ -658,10 +652,7 @@ impl Generator {
             Some(alias) => self.sql(alias)?,
             None => String::new(),
         };
-        let mut alias = match alias.is_empty() {
-            true => alias,
-            false => format!(" AS {alias}"),
-        };
+        let mut alias = prefixed(" AS ", alias);
         let mut ordinality = String::new();
         if self.flag(id, "ordinality") {
             ordinality = format!(" WITH ORDINALITY{alias}");
@@ -1066,10 +1057,7 @@ impl Generator {
         }
         let by = self.expressions(id, Expressions::flat("expressions"))?;
         let options = self.sql_key(id, "limit_options")?;
-        let by = match by.is_empty() {
-            true => by,
-            false => format!(" BY {by}"),
-        };
+        let by = prefixed(" BY ", by);
         let keyword = self.seg(if top { "TOP" } else { "LIMIT" }, " ");
         Ok(format!("{this}{keyword} {args_sql}{options}{by}"))
     }
@@ -1093,10 +1081,7 @@ impl Generator {
             None => String::new(),
         };
         let by = self.expressions(id, Expressions::flat("expressions"))?;
-        let by = match by.is_empty() {
-            true => by,
-            false => format!(" BY {by}"),
-        };
+        let by = prefixed(" BY ", by);
         Ok(format!("{this}{} {value}{by}", self.seg("OFFSET", " ")))
     }
 
@@ -1147,10 +1132,7 @@ impl Generator {
             (false, false) => "FOR SHARE",
         };
         let expressions = self.expressions(id, Expressions::flat("expressions"))?;
-        let expressions = match expressions.is_empty() {
-            true => expressions,
-            false => format!(" OF {expressions}"),
-        };
+        let expressions = prefixed(" OF ", expressions);
         let wait = match self.ast.child(id, "wait") {
             Some(node) if self.ast.is(node, Kind::Literal) => {
                 format!(" WAIT {}", self.sql(node)?)
@@ -1388,10 +1370,7 @@ impl Generator {
             Some(alias) => self.sql(alias)?,
             None => String::new(),
         };
-        let alias = match alias.is_empty() {
-            true => alias,
-            false => format!(" AS {alias}"),
-        };
+        let alias = prefixed(" AS ", alias);
         let suffix = if self.flags.unnest_with_ordinality {
             match offset.truthy() {
                 true => format!(" WITH ORDINALITY{alias}"),
@@ -1527,14 +1506,6 @@ impl Generator {
         let pivots = self.expressions(id, pivots)?;
         let unions = self.query_modifiers(id, vec![unions.join(" UNION ALL ")])?;
         Ok(format!("({unions}){alias}{pivots}"))
-    }
-
-    fn prefixed_key(&mut self, id: NodeId, prefix: &str, key: &str) -> Sql {
-        let sql = self.sql_key(id, key)?;
-        Ok(match sql.is_empty() {
-            true => sql,
-            false => format!("{prefix}{sql}"),
-        })
     }
 
     // py: generator.py::Generator.hint_sql

@@ -1,4 +1,4 @@
-use super::{Expressions, Generator, Sql, csv, is_space};
+use super::{Expressions, Generator, Sql, csv, is_space, prefixed};
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
@@ -19,13 +19,6 @@ hooks! { expr;
     function_name => function_name_base(id: NodeId) -> String;
     extremum_coalesce_sql => extremum_coalesce_sql_base(args: &[Value]) -> Sql;
     in_unnest_op => in_unnest_op_base(id: NodeId) -> Sql;
-}
-
-fn prefixed(prefix: &str, sql: String) -> String {
-    match sql.is_empty() {
-        true => sql,
-        false => format!("{prefix}{sql}"),
-    }
 }
 
 const REAL_TYPES: [DType; 13] = [

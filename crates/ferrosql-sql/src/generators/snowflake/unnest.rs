@@ -5,6 +5,7 @@ use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
+use crate::generator::prefixed;
 use crate::generator::{Generator, Sql};
 use crate::optimizer::scope::{Dict, build_scope, find_all_in_scope, find_new_name, walk_in_scope};
 
@@ -386,10 +387,7 @@ pub(super) fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         false => format!("TABLE(FLATTEN({input}))"),
     };
     let alias = g.sql(alias)?;
-    let alias = match alias.is_empty() {
-        true => alias,
-        false => format!(" AS {alias}"),
-    };
+    let alias = prefixed(" AS ", alias);
     let in_source = [Kind::From, Kind::Join, Kind::Lateral]
         .into_iter()
         .any(|kind| parent_is(g, kind));

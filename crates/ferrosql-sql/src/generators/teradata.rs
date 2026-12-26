@@ -21,7 +21,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::Cast => |g, id| g.cast_sql(id, None),
         Kind::CurrentTime => |g, id| current(g, id, "CURRENT_TIME"),
         Kind::CurrentTimestamp => |g, id| current(g, id, "CURRENT_TIMESTAMP"),
@@ -66,13 +66,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Update => update,
         Kind::Window => window,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/teradata.py::TeradataGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::Max => helpers::max_or_greatest,
         Kind::Min => helpers::min_or_least,
         Kind::Pow => |g, id| g.binary(id, "**"),
@@ -113,8 +112,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.sql(extract)
         },
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 // py: generators/teradata.py::_date_add_sql

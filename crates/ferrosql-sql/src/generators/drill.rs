@@ -15,18 +15,17 @@ const DATE_FORMAT: &str = "'yyyy-MM-dd'";
 const DATEINT_FORMAT: &str = "'yyyyMMdd'";
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::ByteString => bytestring,
         Kind::ILike => ilike,
         Kind::Escape => escape,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/drill.py::DrillGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::CurrentTimestamp => |_, _| Ok("CURRENT_TIMESTAMP".to_owned()),
         Kind::Create => |g, id| {
             let steps =
@@ -91,8 +90,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             ))
         },
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 // py: generators/mysql.py::date_add_sql

@@ -1,4 +1,5 @@
 use super::GeneratorPort;
+use super::func_of;
 use super::value;
 use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
@@ -15,7 +16,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
 };
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::Collate => |g, id| g.sql_key(id, "this"),
         Kind::ConvertTimezone => |g, id| {
             let keys = ["timestamp", "source_tz", "target_tz", "options"];
@@ -49,13 +50,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
             Ok(format!("OPEN SCHEMA {}", g.sql_key(id, "this")?))
         },
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/exasol.py::ExasolGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::CurrentSchema => |_, _| Ok("CURRENT_SCHEMA".to_owned()),
         Kind::DateDiff | Kind::TsOrDsDiff => date_diff,
         Kind::DateAdd | Kind::TsOrDsAdd | Kind::DateSub => add_date,
@@ -73,10 +73,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.rename_func_sql("EDIT_DISTANCE", id)
         },
         Kind::Mod => helpers::mod_func_sql,
-        Kind::UnixToTime => |g, id| {
-            let this = value(g, id, "this");
-            g.func("FROM_POSIX_TIME", &[this])
-        },
+        Kind::UnixToTime => |g, id| func_of(g, id, "FROM_POSIX_TIME", &["this"]),
         Kind::Rank => |g, id| {
             helpers::unsupported_args(g, id, &["expressions"])?;
             Ok("RANK()".to_owned())
@@ -133,8 +130,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::LastDay => helpers::no_last_day_sql,
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {

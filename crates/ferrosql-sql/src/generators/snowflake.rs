@@ -37,7 +37,7 @@ fn hooks(hooks: &mut GeneratorHooks) {
 }
 
 fn method(kind: Kind) -> Option<SqlFn> {
-    let method: SqlFn = match kind {
+    Some(match kind {
         Kind::AlterColumn => altercolumn,
         Kind::AlterSet => alterset,
         Kind::ArrayAgg => arrayagg,
@@ -77,13 +77,12 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Window => window,
         Kind::WithinGroup => withingroup,
         _ => return None,
-    };
-    Some(method)
+    })
 }
 
 // py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
-    let entry: SqlFn = match kind {
+    Some(match kind {
         Kind::Array => |g, id| preprocess(g, id, &[transforms::inherit_struct_field_names], None),
         Kind::ArrayConcat => |g, id| helpers::array_concat_sql(g, id, "ARRAY_CAT"),
         Kind::ArrayAppend => |g, id| helpers::array_append_sql(g, id, "ARRAY_APPEND", false),
@@ -228,8 +227,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.func("SHA2_BINARY", &[this, length.into()])
         },
         _ => return None,
-    };
-    Some(entry)
+    })
 }
 
 fn call(g: &mut Generator, name: &str, id: NodeId, keys: &[&str]) -> Sql {
@@ -602,31 +600,23 @@ fn undrop(g: &mut Generator, id: NodeId) -> Sql {
     Ok(format!("UNDROP {kind} {this}{rename}"))
 }
 
-fn clause(g: &mut Generator, id: NodeId, key: &str, prefix: &str) -> Sql {
-    let sql = g.sql_key(id, key)?;
-    Ok(match sql.is_empty() {
-        true => sql,
-        false => format!("{prefix}{sql}"),
-    })
-}
-
 // py: generators/snowflake.py::SnowflakeGenerator.show_sql
 fn show(g: &mut Generator, id: NodeId) -> Sql {
     let word = |g: &Generator, key, word| if g.flag(id, key) { word } else { "" };
     let terse = word(g, "terse", "TERSE ");
     let iceberg = word(g, "iceberg", "ICEBERG ");
     let history = word(g, "history", " HISTORY");
-    let like = clause(g, id, "like", " LIKE ")?;
+    let like = g.prefixed_key(id, " LIKE ", "like")?;
     let scope_kind = g.sql_key(id, "scope_kind")?;
     let scope = g.sql_key(id, "scope")?;
     let mut scope = crate::generator::csv(&[scope_kind, scope], " ");
     if !scope.is_empty() {
         scope = format!(" IN {scope}");
     }
-    let for_metric = clause(g, id, "for_metric", " FOR METRIC ")?;
-    let starts_with = clause(g, id, "starts_with", " STARTS WITH ")?;
+    let for_metric = g.prefixed_key(id, " FOR METRIC ", "for_metric")?;
+    let starts_with = g.prefixed_key(id, " STARTS WITH ", "starts_with")?;
     let limit = g.sql_key(id, "limit")?;
-    let from = clause(g, id, "from_", " FROM ")?;
+    let from = g.prefixed_key(id, " FROM ", "from_")?;
     let mut privileges = g.expressions(id, Expressions::flat("privileges"))?;
     if !privileges.is_empty() {
         privileges = format!(" WITH PRIVILEGES {privileges}");

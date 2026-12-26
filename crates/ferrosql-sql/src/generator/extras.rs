@@ -7,14 +7,6 @@ use crate::generators::tsql::base_sql;
 use crate::optimizer::annotate_types::inferred_type;
 
 impl Generator {
-    fn optional(&mut self, id: NodeId, key: &str, prefix: &str) -> Sql {
-        let sql = self.sql_key(id, key)?;
-        Ok(match sql.is_empty() {
-            true => sql,
-            false => format!("{prefix}{sql}"),
-        })
-    }
-
     // py: generator.py::Generator.changes_sql
     pub fn changes_sql(&mut self, id: NodeId) -> Sql {
         let information = self.sql_key(id, "information")?;
@@ -31,8 +23,8 @@ impl Generator {
     // py: generator.py::Generator.includeproperty_sql
     pub fn includeproperty_sql(&mut self, id: NodeId) -> Sql {
         let include = format!("INCLUDE {}", self.sql_key(id, "this")?);
-        let column_def = self.optional(id, "column_def", " ")?;
-        let alias = self.optional(id, "alias", " AS ")?;
+        let column_def = self.prefixed_key(id, " ", "column_def")?;
+        let alias = self.prefixed_key(id, " AS ", "alias")?;
         Ok(format!("{include}{column_def}{alias}"))
     }
 
@@ -358,9 +350,9 @@ impl Generator {
         let kind = self.sql_key(id, "kind")?;
         let this = self.sql_key(id, "this")?;
         let set = self.sql_key(id, "expression")?;
-        let to = self.optional(id, "to", " TO ")?;
-        let default = self.optional(id, "default", " DEFAULT ")?;
-        let using = self.optional(id, "using", " USING ")?;
+        let to = self.prefixed_key(id, " TO ", "to")?;
+        let default = self.prefixed_key(id, " DEFAULT ", "default")?;
+        let using = self.prefixed_key(id, " USING ", "using")?;
         let kind = match kind == "CYCLE" {
             true => kind,
             false => format!("SEARCH {kind} FIRST BY"),

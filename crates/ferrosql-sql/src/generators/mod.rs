@@ -119,6 +119,16 @@ pub(super) fn func_of(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) 
     g.func(name, &args)
 }
 
+pub(super) fn unsupported_function(g: &mut Generator, id: NodeId, message: &str) -> Sql {
+    g.unsupported(message)?;
+    g.function_fallback_sql(id)
+}
+
+pub(super) fn string_sql(g: &mut Generator, text: &str) -> Sql {
+    let node = g.ast.string(text);
+    g.sql(node)
+}
+
 pub(super) fn required(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
     helpers::required(&g.ast, id, key)
 }

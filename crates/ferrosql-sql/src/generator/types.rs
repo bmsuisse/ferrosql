@@ -1,4 +1,4 @@
-use super::{Expressions, Generator, Sql};
+use super::{Expressions, Generator, Sql, prefixed};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 use crate::generators::tsql::base_sql;
@@ -193,10 +193,7 @@ impl Generator {
         if !kind.is_empty() {
             kind.insert_str(0, sep);
         }
-        let constraints = match constraints.is_empty() {
-            true => constraints,
-            false => format!(" {constraints}"),
-        };
+        let constraints = prefixed(" ", constraints);
         let mut position = self.sql_key(id, "position")?;
         if !position.is_empty() {
             position.insert(0, ' ');

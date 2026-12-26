@@ -1,5 +1,6 @@
 //! `CREATE`, `DROP`, `ALTER`, schemas and their constraints.
 
+use super::properties::found;
 use super::spaced;
 use super::{Expressions, Generator, Identify, Sql, SqlFn, is_space};
 use crate::ast::{Kind, NodeId, Value};
@@ -33,11 +34,6 @@ const CONSTANT: &[(Kind, &str)] = &[
     (Kind::UppercaseColumnConstraint, "UPPERCASE"),
     (Kind::ZeroFillColumnConstraint, "ZEROFILL"),
 ];
-
-fn found(table: &'static [(Kind, &str)], kind: Kind) -> Option<&'static str> {
-    let entry = table.iter().find(|(entry, _)| *entry == kind);
-    entry.map(|(_, text)| *text)
-}
 
 fn prefixed_entry(generator: &mut Generator, id: NodeId) -> Sql {
     let prefix = found(PREFIXED, generator.ast[id].kind).unwrap_or_default();

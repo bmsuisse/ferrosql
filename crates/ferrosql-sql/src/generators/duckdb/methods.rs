@@ -10,6 +10,7 @@ use super::{arrays, scalar, temporal};
 use crate::ast::nodes;
 use crate::errors::SqlglotError;
 use crate::generator::Expressions;
+use crate::generator::prefixed;
 use crate::optimizer::annotate_types::{annotate_types, inferred_type};
 use crate::optimizer::schema::MappingSchema;
 
@@ -26,7 +27,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::RegexpExtract | Kind::RegexpExtractAll => regexp_extract,
         Kind::Format => format_sql,
         Kind::HexString => hexstring,
-        Kind::JSONExtractScalar => super::more::json_extract_scalar,
+        Kind::JSONExtractScalar => super::functions::json_extract_scalar,
         Kind::BitwiseXor => bitwise_xor,
         Kind::BitwiseNot => bitwise_not,
         Kind::ByteLength => bytelength,
@@ -149,10 +150,7 @@ fn datatype(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.show_sql
 fn show(g: &mut Generator, id: NodeId) -> Sql {
     let from = g.sql_key(id, "from_")?;
-    let from = match from.is_empty() {
-        true => from,
-        false => format!(" FROM {from}"),
-    };
+    let from = prefixed(" FROM ", from);
     Ok(format!("SHOW {}{from}", g.ast.name(id)))
 }
 
@@ -311,7 +309,7 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
             )?;
             let empty = g.ast.string("");
             let body = make!(g.ast, Kind::Coalesce, this = x, expressions = vec![empty]);
-            result = super::extra::transform_of(&mut g.ast, result, body, "x")?;
+            result = super::templated::transform_of(&mut g.ast, result, body, "x")?;
         }
         let index = match repeated {
             Some(occurrence) => occurrence,
@@ -975,6 +973,6 @@ fn more(kind: Kind) -> Option<SqlFn> {
         Kind::Base64Encode => scalar::base64_encode,
         Kind::BitmapBucketNumber => scalar::bitmap_bucket_number,
         Kind::BitmapBitPosition => scalar::bitmap_bit_position,
-        _ => return super::extra::method(kind).or_else(|| super::more::method(kind)),
+        _ => return super::templated::method(kind).or_else(|| super::functions::method(kind)),
     })
 }
