@@ -4,12 +4,13 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+use ferrosql::blocks::{NotPhysical, QueryBlocks, query_blocks, render_physical};
 use ferrosql::check::check;
 use ferrosql::dialects::Dialect;
 use ferrosql::facts::query_facts;
 use ferrosql::join_lineage::join_lineage;
 use ferrosql::output_schema::output_schema;
-use ferrosql::partial_lineage::{TableSchema, partial_lineage};
+use ferrosql::partial_lineage::{SourceColumn, TableSchema, partial_lineage};
 
 struct Counting;
 
@@ -46,6 +47,29 @@ fn doubling(levels: usize, select: &str) -> String {
     let next = |i| format!("c{} AS (SELECT * FROM c{i} x JOIN c{i} y ON 1 = 1)", i + 1);
     let ctes = list(levels, next);
     format!("WITH c0 AS (SELECT a FROM s.t), {ctes} SELECT {select} FROM c{levels}")
+}
+
+/// `n` copies of `leaf`, a power of two, in a tree of little depth.
+fn balanced(n: usize, leaf: &str, operator: &str) -> String {
+    if n == 1 {
+        return leaf.to_owned();
+    }
+    let half = balanced(n / 2, leaf, operator);
+    format!("({half}) {operator} ({half})")
+}
+
+/// Every condition and projection over physical columns.
+fn render_all(found: &QueryBlocks) -> Vec<Result<String, NotPhysical>> {
+    let name = |c: &SourceColumn| Some(format!("{}.{}", c.table, c.column));
+    let blocks = found.blocks.iter().enumerate();
+    let nodes = blocks.flat_map(|(i, block)| {
+        let conditions = block.where_.iter().map(|c| c.node);
+        let nodes = conditions.chain(block.projections.iter().map(|p| p.node));
+        nodes.map(move |node| (i, node))
+    });
+    nodes
+        .map(|(i, node)| render_physical(found, i, node, name))
+        .collect()
 }
 
 fn joins(n: usize) -> String {
@@ -101,6 +125,34 @@ fn memory_and_work_are_bounded() {
             "struct types",
             format!("WITH c0 AS (SELECT struct(1 AS f) AS s), {structs} SELECT s FROM c100"),
         ),
+        ("long name of operands", {
+            let operands = balanced(4_096, "SELECT 1", "UNION ALL");
+            format!("SELECT * FROM ({operands}) AS {}", "n".repeat(400_000))
+        }),
+        ("readers", {
+            let readers = balanced(8_192, "SELECT 1 FROM c", "UNION ALL");
+            format!("WITH c AS (SELECT 1 FROM s.t{}) {readers}", joins(990))
+        }),
+        ("merged keys", {
+            let keys: String = (0..999).map(|i| format!(" JOIN t{i} USING (k)")).collect();
+            let condition = balanced(8_192, "k = 1", "AND");
+            format!("SELECT 1 FROM t{keys} WHERE {condition}")
+        }),
+        ("long table name", {
+            let columns = list(30_000, |_| "a.x".to_owned());
+            let table = "n".repeat(400_000);
+            format!("SELECT 1 FROM {table} AS a WHERE a.y IN ({columns})")
+        }),
+        ("nested conditions", {
+            let columns = list(20_000, |i| format!("x{i}"));
+            let open = "SELECT 1 FROM t WHERE y IN (".repeat(100);
+            format!("{open}SELECT f({columns}) FROM t{}", ")".repeat(100))
+        }),
+        ("group keys", {
+            let columns = list(20_000, |i| format!("1 AS a{i}"));
+            let keys = list(20_000, |i| format!("a{i}"));
+            format!("SELECT {columns} FROM t{} GROUP BY {keys}", joins(999))
+        }),
         ("tokens", format!("SELECT 1{}", "<1".repeat(520_000))),
     ];
     let dialect = Dialect::get_or_raise("databricks").unwrap();
@@ -132,6 +184,11 @@ fn memory_and_work_are_bounded() {
         run("output_schema", &|| {
             drop(output_schema(sql, &dialect, none))
         });
+        run("query_blocks", &|| {
+            if let Ok(found) = query_blocks(sql, &dialect, none) {
+                render_all(&found);
+            }
+        });
         let create = format!("CREATE TABLE s.z AS {sql}");
         run("join_lineage", &|| {
             drop(join_lineage(&[&create], &dialect, none))
@@ -150,7 +207,17 @@ fn what_is_cut_short_says_so() {
         assert!(!columns.is_empty() && columns.iter().all(|c| !c.complete));
         let found = check(&sql, &dialect, &[], none);
         assert!(found.iter().any(|d| d.message == "the query is too large"));
+        let found = query_blocks(&sql, &dialect, none).unwrap();
+        assert!(found.blocks.iter().all(|b| !b.unresolved.is_empty()));
+        assert!(found.blocks[0].relations.iter().all(|r| !r.complete));
     }
+    let columns = list(20, |_| "a.x".to_owned());
+    let table = "n".repeat(300_000);
+    let sql = format!("SELECT 1 FROM {table} AS a WHERE a.x IN (1) AND f({columns})");
+    let found = query_blocks(&sql, &dialect, none).unwrap();
+    let rendered = render_all(&found);
+    assert_eq!(rendered[0], Ok(format!("{table}.x IN (1)")));
+    assert_eq!(rendered[1], Err(NotPhysical::TooLarge));
 }
 
 /// 60 joined tables of 300 columns each, through two layers of CTEs: far below the limits.

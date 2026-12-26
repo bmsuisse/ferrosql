@@ -989,6 +989,15 @@ impl Read {
         self.complete &= other.complete;
     }
 
+    /// The work of keeping a copy of the tables.
+    pub(crate) fn size(&self) -> usize {
+        let parts = |t: &Rc<TableRef>| {
+            let parts = [&t.catalog, &t.db].into_iter().flatten();
+            1 + size(&t.name) + parts.map(|part| size(part)).sum::<usize>()
+        };
+        self.tables.iter().map(parts).sum()
+    }
+
     fn column(self, name: String) -> ColumnFacts {
         ColumnFacts {
             name,
@@ -1007,6 +1016,8 @@ pub(crate) struct Reader<'a, 'l, 't> {
     memo: HashMap<NodeId, Option<Rc<Read>>>,
     /// What each `UPDATE`, `DELETE` or `MERGE` can call by a name, by that name.
     dml: HashMap<NodeId, Rc<HashMap<String, Vec<NodeId>>>>,
+    /// The scopes which have columns, by their queries.
+    queries: HashMap<NodeId, ScopeId>,
     /// What resolving one column of a scope costs.
     costs: HashMap<ScopeId, usize>,
     work: usize,
@@ -1025,16 +1036,19 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         tables: &'t Tables,
     ) -> Self {
         let order = root.map(|root| scopes.traverse(root)).unwrap_or_default();
-        let mut owners = HashMap::new();
+        let (mut owners, mut queries) = (HashMap::new(), HashMap::new());
         for &scope in &order {
-            for column in find_all_in_scope(ast, scopes[scope].expression, Kind::Column) {
+            let query = scopes[scope].expression;
+            for column in find_all_in_scope(ast, query, Kind::Column) {
                 owners.entry(column).or_insert(scope);
+                queries.entry(query).or_insert(scope);
             }
         }
         Self {
             graph: Graph::new(Analysis::new(ast, scopes, schema, dialect)),
             tables,
             owners,
+            queries,
             memo: HashMap::new(),
             dml: HashMap::new(),
             costs: HashMap::new(),
@@ -1277,11 +1291,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .map(|(i, output)| {
                 let read = self.output(root, i);
                 // Many columns over many tables make a long list
-                let parts = |t: &Rc<TableRef>| {
-                    let parts = [&t.catalog, &t.db].into_iter().flatten();
-                    1 + size(&t.name) + parts.map(|part| size(part)).sum::<usize>()
-                };
-                self.work += read.tables.iter().map(parts).sum::<usize>();
+                self.work += read.size();
                 read.column(output.name.clone())
             })
             .collect()
@@ -1417,6 +1427,8 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         let ast = &*self.graph.analysis.ast;
         let parts: Vec<&str> = identifiers.iter().map(|&part| ast.name(part)).collect();
         let name = parts.join(".");
+        // Nested subqueries repeat one another
+        self.work += size(&name);
         let (mut sources, mut unresolved) = (Vec::new(), Vec::new());
         match self.owners.get(&column) {
             Some(&scope) => {
@@ -1495,11 +1507,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .map(|key| ast.name(key).to_owned())
             .collect();
         let query = ast[join].parent;
-        let scope = self
-            .owners
-            .values()
-            .copied()
-            .find(|&s| Some(self.graph.analysis.scopes[s].expression) == query);
+        let scope = query.and_then(|query| self.queries.get(&query).copied());
         keys.into_iter()
             .map(|key| {
                 let (sources, unresolved) = match scope {

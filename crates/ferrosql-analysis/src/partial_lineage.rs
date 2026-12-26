@@ -2255,6 +2255,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             column,
             fields: fields.to_vec(),
         };
+        self.analysis.work += source.size();
         self.sources.insert(leaf, source);
         if let Some(gap) = gap {
             self.unresolved.insert(leaf, gap);

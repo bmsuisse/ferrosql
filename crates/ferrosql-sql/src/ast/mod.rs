@@ -422,6 +422,11 @@ impl Ast {
         self.revision
     }
 
+    #[doc(hidden)]
+    pub fn holds(&self, id: NodeId) -> bool {
+        (id.0 as usize) < self.nodes.len()
+    }
+
     /// Makes [`Ast::copy`] return a node without content once the arena holds more than `nodes`.
     /// Copies are what makes a tree grow out of proportion. The trees are of no use after that:
     /// ask [`Ast::over_limit`] before you read them.

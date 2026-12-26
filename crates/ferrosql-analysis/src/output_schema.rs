@@ -209,15 +209,17 @@ fn types(
         let mut renamed: HashMap<TableName, String> = HashMap::new();
         for table in tables {
             let asked = table_name(ast, table);
-            let Some(Some(found)) = known.get(&asked) else {
-                continue;
-            };
+            // Also the unknown ones: each column looks its table up by a copy of the name
+            let found = known.get(&asked).and_then(Option::as_ref);
             let next = format!("__table_{}", renamed.len());
             let name = renamed.entry(asked).or_insert(next).clone();
             let identifier = ast.create(Kind::Identifier, [("this", Value::Str(name))]);
             ast.set(table, "this", identifier);
             ast.set(table, "db", Value::None);
             ast.set(table, "catalog", Value::None);
+            let Some(found) = found else {
+                continue;
+            };
             let columns = found.columns.iter().map(|(column, data_type)| {
                 let data_type = data_type
                     .as_deref()
