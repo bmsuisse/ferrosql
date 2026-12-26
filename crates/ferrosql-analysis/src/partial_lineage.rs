@@ -107,7 +107,8 @@ pub enum Unresolved {
         candidates: Vec<String>,
         /// The position of the aliased projection in the select list which reads the name.
         projection: usize,
-        /// The certain sources of that projection, which count only if the alias is meant.
+        /// The sources of that projection, which count only if the alias is meant, also those of
+        /// aliases it may mean itself. Its other gaps are listed next to this one.
         sources: Vec<SourceColumn>,
     },
     /// No source has the column.
@@ -550,8 +551,8 @@ pub(crate) struct SelectList {
     positions: HashMap<NodeId, usize>,
     /// The projections with an alias of that name.
     defined: HashMap<String, Vec<usize>>,
-    /// The first projection which reads a column of that name.
-    read: HashMap<String, usize>,
+    /// The first projection which reads a column of that name, by the name and its qualifier.
+    read: HashMap<String, HashMap<String, usize>>,
 }
 
 /// What a column reference means.
@@ -1053,8 +1054,16 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 for name in names {
                     found.defined.entry(name.to_owned()).or_default().push(at);
                 }
+                // A name in a lambda may be a parameter of it
+                let binds = |n| ast.is_any(n, &[Kind::Lambda, Kind::Comprehension]);
+                let unbound = ast.walk_pruned(projection, true, binds);
+                let unbound: HashSet<NodeId> = unbound.collect();
                 for column in find_all_in_scope(ast, projection, Kind::Column) {
-                    found.read.entry(ast.name(column).to_owned()).or_insert(at);
+                    if unbound.contains(&column) {
+                        let name = found.read.entry(ast.name(column).to_owned());
+                        let qualifier = ast.text(column, "table").to_owned();
+                        name.or_default().entry(qualifier).or_insert(at);
+                    }
                 }
             }
         }
@@ -1063,13 +1072,15 @@ impl<'a, 'l> Analysis<'a, 'l> {
         found
     }
 
-    /// The projection before `site` whose alias is `name`, and whether a source is proven to have
-    /// that name: something up to the first such alias reads it, where no alias could be meant.
+    /// The projection before `site` whose alias is `name`, and whether a source of `open` is proven
+    /// to have that name: something up to the first such alias reads it, where no alias could be
+    /// meant. It reads it bare or from one of `open`; `x.name` may also be a struct field.
     fn lateral_alias(
         &mut self,
         scope: ScopeId,
         site: Option<NodeId>,
         name: &str,
+        open: &[Relation],
     ) -> Option<(usize, bool)> {
         let site = site?;
         let list = self.select_list(scope);
@@ -1077,7 +1088,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let defined = list.defined.get(name)?;
         let defined = &defined[..defined.partition_point(|&at| at < before)];
         let (first, closest) = (*defined.first()?, *defined.last()?);
-        let proven = list.read.get(name).is_some_and(|&at| at <= first);
+        let proven = list.read.get(name).is_some_and(|read| {
+            let mut qualifiers = std::iter::once("").chain(open.iter().map(|r| r.name.as_str()));
+            qualifiers.any(|qualifier| read.get(qualifier).is_some_and(|&at| at <= first))
+        });
         Some((closest, proven))
     }
 
@@ -1175,6 +1189,17 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
     }
 
+    /// Whether `at`, in a subquery of the select list of `scope`, may mean an alias before it: no
+    /// source of `scope` is seen to have the name.
+    fn may_be_outer_alias(&mut self, scope: ScopeId, at: NodeId, name: &str) -> bool {
+        let query = self.scopes[scope].expression;
+        let ast = &*self.ast;
+        let mut above = std::iter::successors(Some(at), |&node| ast[node].parent);
+        let site = above.find(|&node| ast[node].parent == Some(query));
+        self.lateral_alias(scope, site, name, &[]).is_some()
+            && self.listed(scope, name) != Some(true)
+    }
+
     /// The scope a correlated reference of `scope` can reach.
     pub(crate) fn outer(&self, scope: ScopeId) -> Option<ScopeId> {
         let scope = &self.scopes[scope];
@@ -1228,7 +1253,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         // The join itself says both sides have the column
         let merged = (using && (open.is_empty() || hits.len() + open.len() == 2))
             || (natural && open.is_empty());
-        let alias = self.lateral_alias(scope, site, column);
+        let alias = self.lateral_alias(scope, site, column, &open);
         let candidates = |this: &mut Self, found: &[Relation]| -> Vec<String> {
             let mut names = Vec::new();
             for relation in found {
@@ -1294,7 +1319,15 @@ impl<'a, 'l> Analysis<'a, 'l> {
             outer = self.outer(of);
         }
         match (open.len(), outer) {
-            (0, Some(outer)) => self.unqualified(outer, at, None, &[], column, fields),
+            (0, Some(outer)) => {
+                if self.may_be_outer_alias(outer, at, column) {
+                    let relations = self.relations_at(outer, at).unwrap_or_default();
+                    let mut names = candidates(self, &relations);
+                    names.push("an alias of the query around".to_owned());
+                    return ambiguous(names);
+                }
+                self.unqualified(outer, at, None, &[], column, fields)
+            }
             (0, None) => Resolution::Unresolved(Unresolved::UnknownColumn {
                 column: column.to_owned(),
             }),
@@ -1600,6 +1633,11 @@ impl<'a, 'l> Analysis<'a, 'l> {
             }
         }
     }
+}
+
+fn not_followed() -> Unresolved {
+    let what = "an alias which is not followed".to_owned();
+    Unresolved::Unsupported { what }
 }
 
 fn within(ast: &Ast, node: NodeId, top: NodeId) -> bool {
@@ -2183,29 +2221,70 @@ impl<'a, 'l> Graph<'a, 'l> {
                 projection,
                 name,
                 fields,
-            } => {
-                if let Some(child) = self.alias(scope, projection, &name, &fields) {
-                    self.nodes[node].downstream.push(child);
-                }
-            }
+            } => match self.alias(scope, projection, &name, &fields) {
+                Some(child) => self.nodes[node].downstream.push(child),
+                None => self.gap(node, name, not_followed()),
+            },
             Resolution::Unresolved(mut gap) => {
+                let mut carried = Vec::new();
                 if let Unresolved::LateralAlias {
                     column,
+                    candidates,
                     projection,
                     sources,
-                    ..
                 } = &mut gap
                 {
                     let query = self.analysis.scopes[scope].expression;
                     let aliased = nodes(self.analysis.ast, query, "expressions")[*projection];
                     // Not linked under `node`: these are not its sources
-                    if let Some(found) = self.alias(scope, aliased, column, &parts[1..]) {
-                        *sources = self.reachable(found).0;
-                    }
+                    carried = match self.alias(scope, aliased, column, &parts[1..]) {
+                        Some(found) => self.possible(found, candidates, sources),
+                        None => vec![not_followed()],
+                    };
                 }
-                self.gap(node, name, gap);
+                for gap in std::iter::once(gap).chain(carried) {
+                    self.gap(node, name.clone(), gap);
+                }
             }
         }
+    }
+
+    /// Adds what an alias which may be meant reads to `candidates` and `sources`, also through the
+    /// aliases it may mean itself. Returns its other gaps, which hold for whoever may mean it.
+    fn possible(
+        &mut self,
+        alias: usize,
+        candidates: &mut Vec<String>,
+        sources: &mut Vec<SourceColumn>,
+    ) -> Vec<Unresolved> {
+        let (certain, gaps) = self.reachable(alias);
+        let mut listed: HashSet<String> = candidates.iter().cloned().collect();
+        let mut known = HashSet::new();
+        let mut carried = Vec::new();
+        let mut found = vec![certain];
+        for gap in gaps {
+            match gap {
+                Unresolved::LateralAlias {
+                    candidates: others,
+                    sources,
+                    ..
+                } => {
+                    for name in others {
+                        if self.analysis.spend(size(&name)) && listed.insert(name.clone()) {
+                            candidates.push(name);
+                        }
+                    }
+                    found.push(sources);
+                }
+                gap => carried.push(gap),
+            }
+        }
+        for source in found.into_iter().flatten() {
+            if self.analysis.spend(source.size()) && known.insert(source.clone()) {
+                sources.push(source);
+            }
+        }
+        carried
     }
 
     /// The node of the output `projection` names `name`.
