@@ -3,7 +3,7 @@
 //! [`preprocess`] chains them into a `TRANSFORMS` entry.
 
 use crate::ast::nodes;
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId, Value, Walk};
 use crate::dialects::helpers::{self, TEMPORAL_TYPES, maybe_parse};
 use crate::dialects::{Dialect, Entry, GeneratorClass};
 use crate::errors::SqlglotError;
@@ -1162,17 +1162,10 @@ pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
 // py: transforms.py::move_ctes_to_top_level
 pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
     let mut top = ast.child(expression, "with_");
-    // Walk lazily while editing: find the next WITH after each move
-    let mut seen = Vec::new();
-    loop {
-        let next = ast
-            .find_all(expression, &[Kind::With], true)
-            .find(|with| !seen.contains(with));
-        let Some(inner) = next else {
-            break;
-        };
-        seen.push(inner);
-        if ast[inner].parent == Some(expression) {
+    // As `find_all`, resumed after each move
+    let mut walk = Walk::new(expression, true);
+    while let Some(inner) = walk.next(ast) {
+        if !ast.is(inner, Kind::With) || ast[inner].parent == Some(expression) {
             continue;
         }
         let Some(top) = top else {

@@ -15,6 +15,7 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
 - Type stubs, in `ferrosql-stubs`, for every submodule, so that type checkers resolve them.
 - New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
 - Faster: generating long `AND` / `OR` chains takes linear time.
+- Faster: moving many nested `WITH`s to the top level (towards T-SQL) takes one pass.
 
 ## 0.2.1
 
