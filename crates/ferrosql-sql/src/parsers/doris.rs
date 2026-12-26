@@ -1,4 +1,5 @@
 use super::arg;
+use super::date_add;
 use super::mysql::{self, Partitioned};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -117,10 +118,6 @@ fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         ));
     }
     Ok(make!(p.ast, Kind::Struct, expressions = fields))
-}
-
-fn date_add(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
-    helpers::build_date_delta_with_interval(&mut p.ast, args, kind, Some("DAY"))
 }
 
 // py: parsers/doris.py::DorisParser.FUNCTIONS

@@ -1,3 +1,4 @@
+use super::date_add;
 use super::doris::{
     matched_word, parse_composite_key_property, partition_by_range, wrapped_string,
 };
@@ -124,10 +125,6 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         },
         _ => return None,
     })
-}
-
-fn date_add(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
-    helpers::build_date_delta_with_interval(&mut p.ast, args, kind, Some("DAY"))
 }
 
 // py: parsers/starrocks.py::_build_time_slice

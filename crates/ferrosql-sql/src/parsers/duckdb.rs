@@ -1,7 +1,7 @@
 //! DuckDB parser rules.
 
 use super::arg;
-use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
+use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, formatted_time, regexp_extract};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
 use crate::generator::{Generator, GeneratorOptions};
@@ -269,14 +269,6 @@ fn charset(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
 fn unix_to_time(p: &mut Parser, args: &[NodeId], scale: &str) -> NodeId {
     let scale = p.ast.number(scale);
     make!(p.ast, Kind::UnixToTime, this = arg(args, 0), scale)
-}
-
-fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
-    helpers::build_regexp_extract(&mut p.ast, args, kind, &p.dialect)
-}
-
-fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
-    helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None)
 }
 
 // py: parsers/duckdb.py::_build_list_sort

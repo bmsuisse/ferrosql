@@ -1,5 +1,5 @@
 use super::arg;
-use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use super::{FunctionFn, Key, ParseFn, ParserPort, Table, from_args};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers;
@@ -84,11 +84,6 @@ pub(super) fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind, defaul
     helpers::build_formatted_time(&mut p.ast, args, kind, dialect, format)
 }
 
-fn from_values(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
-    let args = args.into_iter().map(Value::Node).collect();
-    p.ast.from_arg_list(kind, args)
-}
-
 // py: parsers/hive.py::HiveParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
@@ -136,7 +131,7 @@ fn function(name: &str) -> Option<FunctionFn> {
         "LAST_VALUE" => |p, args| Ok(with_ignore_nulls(p, Kind::LastValue, &args)),
         "MAP" => var_map,
         "MONTH" => |p, args| {
-            let date = from_values(p, Kind::TsOrDsToDate, args);
+            let date = from_args(p, Kind::TsOrDsToDate, args);
             Ok(make!(p.ast, Kind::Month, this = date))
         },
         "NAMED_STRUCT" => build_named_struct,
@@ -181,7 +176,7 @@ fn function(name: &str) -> Option<FunctionFn> {
             Ok(formatted_time(p, &args, Kind::StrToUnix, true))
         },
         "YEAR" => |p, args| {
-            let date = from_values(p, Kind::TsOrDsToDate, args);
+            let date = from_args(p, Kind::TsOrDsToDate, args);
             Ok(make!(p.ast, Kind::Year, this = date))
         },
         _ => return None,
@@ -340,7 +335,7 @@ fn parse_transform(p: &mut Parser) -> Res {
         false => None,
     };
     if !p.match_(TokenType::USING) {
-        return Ok(Some(from_values(p, Kind::Transform, args)));
+        return Ok(Some(from_args(p, Kind::Transform, args)));
     }
     let command_script = p.parse_string()?;
     p.match_(TokenType::ALIAS);

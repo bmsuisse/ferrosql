@@ -1,6 +1,6 @@
-use super::arg;
 use super::hive::of_first;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use super::{arg, from_args};
 use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
@@ -251,11 +251,6 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         _ => return None,
     })
-}
-
-fn from_args(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
-    let args = args.into_iter().map(Value::Node).collect();
-    p.ast.from_arg_list(kind, args)
 }
 
 /// The key of `kind` which equals `name`.

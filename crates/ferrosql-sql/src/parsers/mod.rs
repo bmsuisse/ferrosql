@@ -2,7 +2,7 @@
 
 use crate::ast::Value;
 use crate::ast::{Kind, NodeId};
-use crate::dialects::{Entry, ParserClass};
+use crate::dialects::{Entry, ParserClass, helpers};
 use crate::errors::SqlglotError;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::{Token, TokenType};
@@ -231,6 +231,23 @@ classes! {
 /// The argument at `index`; absent when out of range.
 pub(super) fn arg(args: &[NodeId], index: usize) -> Value {
     args.get(index).copied().into()
+}
+
+pub(super) fn from_args(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
+    let args = args.into_iter().map(Value::Node).collect();
+    p.ast.from_arg_list(kind, args)
+}
+
+pub(super) fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
+    helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None)
+}
+
+pub(super) fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
+    helpers::build_regexp_extract(&mut p.ast, args, kind, &p.dialect)
+}
+
+pub(super) fn date_add(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
+    helpers::build_date_delta_with_interval(&mut p.ast, args, kind, Some("DAY"))
 }
 
 // py: parsers/spark.py::SparkParser._parse_substring

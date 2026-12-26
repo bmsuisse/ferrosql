@@ -1,5 +1,5 @@
 use super::arg;
-use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
+use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, formatted_time, from_args};
 use crate::ast::nodes;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -152,15 +152,6 @@ fn sha_digest(p: &mut Parser, args: Vec<NodeId>, length: &str) -> Res<NodeId> {
     Ok(make!(p.ast, Kind::SHA2Digest, this = arg(&args, 0), length))
 }
 
-fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
-    helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None)
-}
-
-fn from_values(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
-    let args = args.into_iter().map(Value::Node).collect();
-    p.ast.from_arg_list(kind, args)
-}
-
 fn json_extract_path(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
     helpers::build_json_extract_path(&mut p.ast, args, kind, true, false, None)
 }
@@ -193,7 +184,7 @@ fn function(name: &str) -> Option<FunctionFn> {
         "TO_TIMESTAMP" => |p, args| {
             // TO_TIMESTAMP accepts either a single double argument or (text, text)
             Ok(match args.len() {
-                1 => from_values(p, Kind::UnixToTime, args),
+                1 => from_args(p, Kind::UnixToTime, args),
                 _ => formatted_time(p, &args, Kind::StrToTime),
             })
         },
@@ -212,7 +203,7 @@ fn function(name: &str) -> Option<FunctionFn> {
                         threshold = arg(&args, 1)
                     )
                 }
-                _ => from_values(p, Kind::WidthBucket, args),
+                _ => from_args(p, Kind::WidthBucket, args),
             })
         },
         "UUID" => |p, args| match args.first() {
@@ -295,7 +286,7 @@ fn build_generate_series(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
             .set(interval, "fraction_in_string", fraction.then_some(true));
         *step = interval;
     }
-    Ok(from_values(p, Kind::ExplodingGenerateSeries, args))
+    Ok(from_args(p, Kind::ExplodingGenerateSeries, args))
 }
 
 // py: parsers/postgres.py::_build_regexp_replace
@@ -307,13 +298,13 @@ fn build_regexp_replace(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         && !is_int(p.ast.name(last))
         && helpers::TEXT_TYPES.contains(&inferred_type(&mut p.ast, last, &p.dialect)?)
     {
-        let node = from_values(p, Kind::RegexpReplace, rest.to_vec());
+        let node = from_args(p, Kind::RegexpReplace, rest.to_vec());
         p.ast.set(node, "modifiers", last);
         replace = Some(node);
     }
     let replace = match replace {
         Some(node) => node,
-        None => from_values(p, Kind::RegexpReplace, args),
+        None => from_args(p, Kind::RegexpReplace, args),
     };
     p.ast.set(replace, "single_replace", true);
     Ok(replace)
