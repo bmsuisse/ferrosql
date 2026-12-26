@@ -24,6 +24,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal -c rustfmt,clippy && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
         if: ${{ !cancelled() }}
@@ -38,6 +40,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       - run: cargo test --workspace
 
   packaging:
@@ -50,6 +54,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       # so that a packaging problem fails the pull request, not the release
       - run: cargo publish --workspace --dry-run --locked
       - name: Installed wheel and sdist
@@ -68,6 +74,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       - name: Tests of the checkers
         run: |
           python -m pytest tests/test_gates.py tests/test_corpus.py
@@ -96,6 +104,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       # Clones sqlglot at the commit in upstream.json.
       - name: sqlglot tests
         run: |
@@ -112,6 +122,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       # The comparisons read the recorded cases.
       - name: Record the cases
         run: python tools/upstream.py record
@@ -137,6 +149,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       - name: Build the package, optimised
         run: python -c 'import sys; sys.path.insert(0, "tools"); from build import build; build(release=True)'
       # test_deep_nesting again: the stack depth of the build that ships, as well as the debug one.
@@ -156,6 +170,8 @@ jobs:
       - uses: ./.github/actions/python
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # its cleanup leaves empty directories, which upstream.py and build.py take for finished ones
+      - run: rm -rf target/upstream target/venv-*
       # t-strings need 3.14, so the comparisons job skips those tests.
       - name: t-string templating on Python 3.14
         run: uv run --isolated --python 3.14 pytest tests/python/test_tstring.py tests/test_examples.py
