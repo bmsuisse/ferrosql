@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A user's or a plugin's dialect class is found by its name wherever a dialect string is accepted, as in sqlglot.
+
 ## 0.2.0
 
 - Arg keys that no expression class declares no longer leak: they are freed with their tree.

@@ -303,7 +303,7 @@ class Dialect(metaclass=_Dialect):
         name, kwargs = _split_spec(str.__str__(dialect))
         found = Dialect.get(name or "dialect")
         if found is None:
-            _settings(name, {}, set())  # raises
+            _unknown_dialect(name, sorted({*_BUILTIN, *_CLASSES} - {"", "dialect"}))  # raises
         return found(**kwargs)
 
     def parse(self, sql, **opts):
@@ -329,6 +329,14 @@ def _module(name, **members):
 
 
 _CLASSES[""] = _CLASSES["dialect"] = Dialect
+def _registered(spec):
+    """The instance a spec names, or `None` where the core knows the name itself."""
+    name = _split_spec(spec)[0]
+    if name in _BUILTIN and Dialect.get(name) is _BUILTIN[name]:
+        return None
+    return Dialect.get_or_raise(spec)
+
+
 _module("parsers")
 _module("parsers.base")
 for _name, _class_name in _dialects():

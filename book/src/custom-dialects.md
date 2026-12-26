@@ -1,11 +1,11 @@
 # Custom dialects
 
 Subclass a dialect and override its `Tokenizer`, `Parser` or `Generator`, as in sqlglot. Pass the class as `read`
-or `write`. In Rust there are no subclasses:
+or `write`, or its lowercased class name. In Rust there are no subclasses:
 implement the `Overrides` trait instead, see [below](#rust).
 
-Two limits: a `Tokenizer` override that would change how SQL is quoted or escaped is not ported
-(nor is `JSONPathTokenizer`), and the dialect is not found by its name.
+A `Tokenizer` override that would change how SQL is quoted or escaped is not ported
+(nor is `JSONPathTokenizer`).
 In Python, a custom dialect cannot be cached, and batches with one run serially.
 
 ```python
