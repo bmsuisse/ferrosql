@@ -1,5 +1,5 @@
 //! Sources behind `STREAM`, parentheses, generators, `*` and `UNION BY NAME`, over `s.a(id, x)` and
-//! `s.b(id, y)`.
+//! `s.b(id, y)`, and `s.c(id, x, z)`.
 
 use ferrosql::blocks::query_blocks;
 use ferrosql::dialects::Dialect;
@@ -10,7 +10,15 @@ fn tables(dialect: &Dialect) -> NamedTables {
         columns: columns.map(|c| (c.to_owned(), None)).to_vec(),
         complete: true,
     };
-    let tables = [("s.a", schema(["id", "x"])), ("s.b", schema(["id", "y"]))];
+    let third = TableSchema {
+        columns: ["id", "x", "z"].map(|c| (c.to_owned(), None)).to_vec(),
+        complete: true,
+    };
+    let tables = [
+        ("s.a", schema(["id", "x"])),
+        ("s.b", schema(["id", "y"])),
+        ("s.c", third),
+    ];
     NamedTables::new(tables, dialect)
 }
 
@@ -215,7 +223,29 @@ fn joins_beside_the_first_relation_in_parentheses_are_followed() {
 }
 
 #[test]
-fn a_using_key_is_merged_only_by_its_own_join() {
-    let sql = "SELECT * FROM s.a a JOIN s.b b USING (id) JOIN s.a c ON a.id = c.id";
-    assert_eq!(outputs(sql), "id=s.a.id x=s.a.x y=s.b.y id=s.a.id x=s.a.x");
+fn a_using_key_over_derived_and_bracketed_sources() {
+    for from in [
+        "s.a a JOIN (SELECT * FROM s.b) b USING (id)",
+        "s.a a JOIN (s.b) b USING (id)",
+    ] {
+        let sql = format!("SELECT * FROM {from}");
+        assert_eq!(outputs(&sql), "id=s.a.id x=s.a.x y=s.b.y", "{sql}");
+    }
+    let sql = "SELECT * FROM (s.a a JOIN s.b b USING (id)) JOIN s.c c USING (id)";
+    assert_eq!(outputs(sql), "id=s.a.id x=s.a.x y=s.b.y x=s.c.x z=s.c.z");
+    let joins = "FROM s.a a JOIN s.b b USING (id) JOIN s.c c USING (id)";
+    let dialect = Dialect::get_or_raise("duckdb").unwrap();
+    let tables = tables(&dialect);
+    let sql = format!("SELECT * EXCLUDE (a.id) {joins}");
+    let found = partial_lineage(&sql, &dialect, |c, d, n| tables.get(c, d, n)).unwrap();
+    let names: Vec<_> = found.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["x", "id", "y", "x", "z"]);
+}
+
+#[test]
+fn an_alias_used_again_inside_parentheses_is_not_that_relation() {
+    let inner = "((SELECT id FROM s.a) k JOIN s.b r2 ON 1 = 1) r6";
+    assert_eq!(outputs(&format!("SELECT * FROM ({inner}) k")), "*=?");
+    let pivot = "((SELECT id FROM s.a) k PIVOT (max(id) FOR id IN (1))) r6";
+    assert_eq!(outputs(&format!("SELECT * FROM ({pivot}) k")), "*=?");
 }
