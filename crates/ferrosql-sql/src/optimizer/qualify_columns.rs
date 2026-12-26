@@ -245,6 +245,10 @@ pub fn validate_qualify_columns(
 /// subqueries see fewer of them, and a false error is worse than sqlglot's answer.
 fn binds_past_ambiguity(c: &mut Context<'_>, resolver: &mut Resolver, column: NodeId) -> Res<bool> {
     let scope_expression = c.scopes[resolver.scope].expression;
+    // An UNNEST or LATERAL is a scope of its own, inside the query which merges the columns.
+    if !c.ast.is(scope_expression, Kind::Select) {
+        return Ok(false);
+    }
     let mut clause = column;
     while let Some(parent) = c.ast[clause].parent.filter(|&p| p != scope_expression) {
         if c.ast
@@ -276,10 +280,10 @@ fn binds_past_ambiguity(c: &mut Context<'_>, resolver: &mut Resolver, column: No
         return Ok(false);
     }
     // A projection alias of the same name is expanded later
-    let aliased = c.ast.is(scope_expression, Kind::Select)
-        && c.nodes(scope_expression, "expressions")
-            .iter()
-            .any(|&item| c.ast.is(item, Kind::Alias) && c.ast.alias(item) == name);
+    let aliased = c
+        .nodes(scope_expression, "expressions")
+        .iter()
+        .any(|&item| c.ast.is(item, Kind::Alias) && c.ast.alias(item) == name);
     if aliased {
         return Ok(false);
     }

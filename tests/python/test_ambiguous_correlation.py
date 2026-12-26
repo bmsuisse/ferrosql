@@ -36,6 +36,10 @@ def test_correlation_past_an_unambiguous_subquery_stays() -> None:
         "SELECT t.b FROM t WHERE EXISTS "
         "(SELECT 1 FROM u JOIN v USING (a) WHERE EXISTS (SELECT 1 FROM w WHERE w.b = a))",
         "SELECT t.a FROM t WHERE EXISTS (SELECT 1 FROM u NATURAL JOIN v WHERE a > 0)",
+        "SELECT z FROM u JOIN v USING (a), UNNEST([a]) AS l(z)",
+        "SELECT z FROM u NATURAL JOIN v, UNNEST([a]) AS l(z)",
+        "SELECT t.a, (SELECT MAX(z) FROM u JOIN v USING (a), UNNEST([a]) AS l(z)) FROM t",
+        "SELECT z FROM w SEMI JOIN v ON w.b = v.a, u, UNNEST([a]) AS l(z), x",
     ],
 )
 def test_sources_not_visible_to_a_column_do_not_make_it_ambiguous(sql: str) -> None:
