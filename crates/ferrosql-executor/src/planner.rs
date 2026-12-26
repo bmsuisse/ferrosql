@@ -505,7 +505,9 @@ impl Planner<'_> {
     fn int_arg(&self, node: NodeId) -> Result<i64, SqlglotError> {
         let text = self.ast.text(node, "expression");
         text.trim().replace('_', "").parse().map_err(|_| {
-            SqlglotError::Value(format!("invalid literal for int() with base 10: '{text}'"))
+            SqlglotError::Execute(format!(
+                "LIMIT and OFFSET must be a non-negative integer literal, got '{text}'"
+            ))
         })
     }
 

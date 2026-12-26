@@ -21,6 +21,7 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
 - Python: `Tokenizer.tokenize` and `anonymize` release the GIL while they work.
 - Fixed, unlike sqlglot: `qualify` raises `Ambiguous column` where it bound a column, ambiguous in a subquery,
   to the outer query.
+- Fixed: the executor raises `ExecuteError`, not `ValueError`, for `LIMIT -1` or `LIMIT NULL`.
 
 ## 0.2.1
 
