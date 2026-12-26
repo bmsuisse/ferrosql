@@ -1,9 +1,13 @@
 //! `query_blocks` and `render_physical`, on made-up queries.
 
+use ferrosql::ast::Kind;
 use ferrosql::blocks::{
-    Block, JoinKind, NotPhysical, QueryBlocks, RelationKind, query_blocks, render_physical,
+    Block, JoinKind, NotPhysical, QueryBlocks, RelationKind, query_blocks, query_blocks_of,
+    render_physical,
 };
 use ferrosql::dialects::Dialect;
+use ferrosql::facts::query_facts;
+use ferrosql::parser::ParserOptions;
 use ferrosql::partial_lineage::SourceColumn;
 
 fn blocks(sql: &str) -> QueryBlocks {
@@ -168,7 +172,12 @@ fn renders_renames_only() {
         ("SELECT explode(k) AS x FROM s.a", "x = 1"),
         ("SELECT (SELECT k FROM s.b) AS x FROM s.a", "x = 1"),
         ("SELECT k AS x FROM s.a UNION SELECT j FROM s.b", "x = 1"),
-        ("SELECT k AS x FROM s.a UNION SELECT k FROM s.a", "x = 1"),
+        ("SELECT k AS x FROM s.a UNION SELECT k FROM s.b", "x = 1"),
+        (
+            "SELECT k AS x FROM s.a UNION SELECT upper(k) FROM s.a",
+            "x = 1",
+        ),
+        ("SELECT k AS x FROM s.a UNION SELECT 'k'", "x = 1"),
         // Ambiguous, unknown, merged
         ("SELECT k AS x FROM s.a, s.b", "x = 1"),
         ("SELECT k AS x FROM s.a", "nope.x.y = 1 AND c.z = 1"),
@@ -181,7 +190,11 @@ fn renders_renames_only() {
     }
     let alias = blocks("SELECT upper(n) AS u FROM s.a WHERE u = 'x'");
     let node = alias.blocks[0].where_[0].node;
-    assert!(render_physical(&alias, 0, node, short).is_err());
+    // Databricks does not see the alias in `WHERE`
+    assert_eq!(
+        render_physical(&alias, 0, node, short).unwrap(),
+        "a.u = 'x'"
+    );
     assert_eq!(
         rendered("SELECT k AS x FROM s.a", "EXISTS (SELECT 1 FROM c)"),
         Err(NotPhysical::Unsupported)
@@ -224,4 +237,255 @@ fn takes_queries_only_and_never_panics() {
             }
         }
     }
+}
+
+#[test]
+fn set_operations_of_one_column_are_direct() {
+    for body in [
+        "SELECT k AS x FROM s.a UNION SELECT k FROM s.a",
+        "SELECT k AS x FROM s.a WHERE v = 1 UNION ALL SELECT k FROM s.a UNION ALL SELECT k FROM s.a",
+        "SELECT * FROM (SELECT k AS x FROM s.a UNION SELECT k AS x FROM s.a) d",
+        "SELECT * FROM s.a UNION SELECT * FROM s.a",
+    ] {
+        let column = if body.contains("* FROM s.a") {
+            "k"
+        } else {
+            "x"
+        };
+        let found = rendered(body, &format!("{column} = 1"));
+        assert_eq!(found.as_deref(), Ok("a.k = 1"), "{body}");
+    }
+}
+
+#[test]
+fn blocks_of_a_parsed_statement() {
+    let dialect = Dialect::get_or_raise("mysql").unwrap();
+    let parse = |sql: &str| dialect.parse(sql, ParserOptions::default()).unwrap();
+    let (ast, statements) = parse("SELECT 1; SELECT a FROM t; DELETE FROM t");
+    let statements: Vec<_> = statements.into_iter().flatten().collect();
+    let found = query_blocks_of(ast.clone(), statements[1], &dialect, |_, _, _| None).unwrap();
+    assert!(found.incomplete.is_empty());
+    assert_eq!(found.blocks[0].relations[0].alias, "t");
+    assert!(query_blocks_of(ast, statements[2], &dialect, |_, _, _| None).is_err());
+    let (ast, statements) = parse("SELECT a /*! FROM u */ FROM t");
+    let statement = statements[0].unwrap();
+    let found = query_blocks_of(ast, statement, &dialect, |_, _, _| None).unwrap();
+    assert!(!found.incomplete.is_empty());
+}
+
+#[test]
+fn completeness_is_per_relation() {
+    let complete = |sql: &str| {
+        let found = blocks(sql);
+        let relations = found.blocks[0].relations.iter();
+        let complete: Vec<(String, bool)> =
+            relations.map(|r| (r.alias.clone(), r.complete)).collect();
+        (complete, found.incomplete.len())
+    };
+    let pairs = |expected: &[(&str, bool)]| {
+        let expected = expected.iter();
+        expected
+            .map(|&(a, c)| (a.to_owned(), c))
+            .collect::<Vec<_>>()
+    };
+    // Outside of every relation
+    for sql in [
+        "SELECT udf_x(a) k, b FROM s.t",
+        "SELECT b FROM s.t WHERE udf_x(a) = 1",
+        "SELECT main.f.udf_x(a) FROM s.t",
+    ] {
+        assert_eq!(complete(sql), (pairs(&[("t", true)]), 1), "{sql}");
+    }
+    assert_eq!(complete("SELECT variant_get(a, '$') FROM s.t").1, 0);
+    // Inside of one, also behind a CTE
+    for sql in [
+        "WITH c AS (SELECT udf_x(a) k FROM s.u) SELECT k FROM s.t, c",
+        "WITH d AS (SELECT udf_x(a) k FROM s.u), c AS (SELECT k FROM d) SELECT k FROM s.t, c",
+        "SELECT k FROM s.t, (SELECT a k FROM s.u WHERE udf_x(a)) c",
+        "SELECT k FROM s.t, (SELECT (SELECT udf_x(1)) k FROM s.u) c",
+        "SELECT k FROM s.t, udf_x(1) c",
+        "SELECT k FROM s.t LATERAL VIEW udf_x(a) c AS k",
+    ] {
+        assert_eq!(
+            complete(sql).0,
+            pairs(&[("t", true), ("c", false)]),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn renders_without_comments() {
+    let found = blocks(
+        "SELECT upper(/* one */ a /* two */) = 'x' -- three\n FROM s.t \
+         WHERE /* four */ a /* five */ > 1 -- six\n AND nope.b = 2 /* seven */",
+    );
+    let block = &found.blocks[0];
+    let node = block.projections[0].node;
+    assert_eq!(
+        render_physical(&found, 0, node, short).unwrap(),
+        "UPPER(t.a) = 'x'"
+    );
+    let node = block.where_[0].node;
+    assert_eq!(render_physical(&found, 0, node, short).unwrap(), "t.a > 1");
+}
+
+#[test]
+fn says_which_selects_are_left_out() {
+    let found = blocks("SELECT a FROM t UNION SELECT a FROM u ORDER BY (SELECT max(b) FROM v)");
+    assert_eq!((found.blocks.len(), found.left_out.len()), (2, 1));
+    assert!(
+        blocks("SELECT a FROM t WHERE a IN (SELECT b FROM u)")
+            .left_out
+            .is_empty()
+    );
+}
+
+#[test]
+fn keeps_the_parameters_of_lambdas() {
+    let render = |condition: &str| rendered("SELECT k AS x, v AS arr FROM s.a", condition);
+    let found = render("exists(arr, y -> y = x AND y.f > 0)");
+    assert_eq!(
+        found.as_deref(),
+        Ok("EXISTS(a.v, y -> y = a.k AND y.f > 0)")
+    );
+    // A parameter hides a column of its name
+    let found = render("exists(arr, x -> x > 0)");
+    assert_eq!(found.as_deref(), Ok("EXISTS(a.v, x -> x > 0)"));
+    let found = render("aggregate(arr, 0, (s, y) -> s + y + x, s -> s + x) > 0");
+    assert_eq!(
+        found.as_deref(),
+        Ok("AGGREGATE(a.v, 0, (s, y) -> s + y + a.k, s -> s + a.k) > 0")
+    );
+    // `a.k` would read the parameter `a`
+    let found = render("exists(arr, a -> a = x)");
+    assert_eq!(found, Err(NotPhysical::Captured("x".to_owned())));
+    // `k` stands after the `.`, so it is the field, not the parameter
+    let found = render("exists(arr, k -> k = x)");
+    assert_eq!(found.as_deref(), Ok("EXISTS(a.v, k -> k = a.k)"));
+}
+
+#[test]
+fn using_keys_are_certain_through_renames() {
+    let keys = |sql: &str| {
+        let found = blocks(sql);
+        let dialect = Dialect::get_or_raise("databricks").unwrap();
+        let facts = query_facts(sql, &dialect, |_, _, _| None).unwrap();
+        let using = &found.blocks[0].joins[0].using[0];
+        let predicates = facts.statements[0].predicates.iter();
+        let same = predicates.flat_map(|p| &p.columns).any(|c| c == using);
+        assert!(same, "{sql}");
+        let sources = using.sources.iter().map(ToString::to_string);
+        (sources.collect::<Vec<_>>(), using.unresolved.is_empty())
+    };
+    let both = (
+        vec!["g.o.customer_id".to_owned(), "g.c.id".to_owned()],
+        true,
+    );
+    for sql in [
+        "WITH o AS (SELECT customer_id AS id FROM g.o) SELECT * FROM o JOIN g.c USING (id)",
+        "WITH o AS (SELECT customer_id AS id FROM g.o) SELECT 1 FROM o JOIN g.c USING (id)",
+        "SELECT * FROM (SELECT customer_id AS id FROM g.o) o JOIN g.c USING (id)",
+    ] {
+        assert_eq!(keys(sql), both, "{sql}");
+    }
+    let plain = (vec!["g.o.id".to_owned(), "g.c.id".to_owned()], true);
+    for select in ["*", "o.id"] {
+        let sql = format!("SELECT {select} FROM g.o JOIN g.c USING (id)");
+        assert_eq!(keys(&sql), plain, "{sql}");
+    }
+    for key in ["a + b", "upper(a)", "1"] {
+        let sql =
+            format!("WITH o AS (SELECT {key} AS id FROM g.o) SELECT * FROM o JOIN g.c USING (id)");
+        assert!(!keys(&sql).1, "{sql}");
+    }
+}
+
+/// The first key or condition of the root block over physical columns.
+fn clause(sql: &str, dialect: &str) -> (Option<String>, bool) {
+    let dialect = Dialect::get_or_raise(dialect).unwrap();
+    let found = query_blocks(sql, &dialect, |_, _, _| None).unwrap();
+    let block = &found.blocks[0];
+    let conditions = block.where_.iter().chain(&block.having);
+    let node = conditions
+        .map(|c| c.node)
+        .next()
+        .or_else(|| block.group_by.first().copied())
+        .unwrap();
+    let rendered = render_physical(&found, 0, node, short).ok();
+    (rendered, block.unresolved.is_empty())
+}
+
+#[test]
+fn takes_a_name_as_the_column_where_it_cannot_be_the_alias() {
+    let one = |sql: &str, expected: &str| {
+        let found = clause(sql, "databricks");
+        assert_eq!(found, (Some(expected.to_owned()), true), "{sql}");
+    };
+    one("SELECT k AS k, max(v) m FROM g.t GROUP BY k", "t.k");
+    one("SELECT t.k AS k, max(v) m FROM g.t GROUP BY k", "t.k");
+    one(
+        "SELECT k, sum(x) AS x FROM g.t GROUP BY k HAVING sum(x) > 0",
+        "SUM(t.x) > 0",
+    );
+    one(
+        "SELECT k, sum(q) AS q FROM g.t WHERE q > 0 GROUP BY k",
+        "t.q > 0",
+    );
+    let found = blocks("SELECT sum(x) AS x FROM g.t ORDER BY sum(x)");
+    let order = found
+        .ast
+        .walk(found.blocks[0].node, false)
+        .find(|&n| found.ast.is(n, Kind::Ordered))
+        .unwrap();
+    let key = found.ast.this(order).as_node().unwrap();
+    assert_eq!(render_physical(&found, 0, key, short).unwrap(), "SUM(t.x)");
+    let found = blocks("SELECT max(e) AS d, max_by(u, d) AS w FROM g.t");
+    let w = found.blocks[0].projections[1].node;
+    assert_eq!(
+        render_physical(&found, 0, w, short).unwrap(),
+        "MAX_BY(t.u, t.d)"
+    );
+}
+
+#[test]
+fn a_block_with_one_reading_is_complete() {
+    let found =
+        blocks("SELECT k AS k, sum(x) AS x FROM g.t WHERE x > 0 GROUP BY k HAVING sum(x) > 0");
+    let block = &found.blocks[0];
+    assert!(block.unresolved.is_empty(), "{:?}", block.unresolved);
+    assert!(block.where_[0].complete && block.having[0].complete);
+    let node = block.where_[0].node;
+    assert_eq!(render_physical(&found, 0, node, short).unwrap(), "t.x > 0");
+}
+
+#[test]
+fn does_not_guess_where_the_alias_is_possible() {
+    let having = "SELECT k, sum(x) AS y FROM g.t GROUP BY k HAVING y > 0";
+    assert_eq!(clause(having, "databricks").0, None);
+    let column = &blocks(having).blocks[0].having[0].columns[0];
+    assert!(column.column.sources.is_empty());
+    let said = column.column.unresolved[0].to_string();
+    assert_eq!(said, "'y' is a projection alias or a column of g.t");
+    // Snowflake reads aliases in `WHERE`, DuckDB too
+    for dialect in ["snowflake", "duckdb"] {
+        let sql = "SELECT k, sum(q) AS q FROM g.t WHERE q > 0 GROUP BY k";
+        assert_eq!(clause(sql, dialect).0, None, "{dialect}");
+    }
+    // A window over an aggregate may read its alias
+    for sql in [
+        "SELECT sum(x) AS x FROM g.t HAVING sum(x) OVER () > 0",
+        "SELECT upper(q) AS q FROM g.t GROUP BY q HAVING max(q) > 'a'",
+    ] {
+        assert_eq!(clause(sql, "databricks").0, None, "{sql}");
+    }
+    // `ORDER BY` takes the alias before the column
+    let found = blocks("SELECT upper(q) AS q FROM (SELECT q FROM g.t) ORDER BY q");
+    let order = found
+        .ast
+        .walk(found.blocks[0].node, false)
+        .find(|&n| found.ast.is(n, Kind::Ordered))
+        .unwrap();
+    let key = found.ast.this(order).as_node().unwrap();
+    assert!(render_physical(&found, 0, key, short).is_err());
 }
