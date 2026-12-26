@@ -463,21 +463,27 @@ impl IndexMut<NodeId> for Ast {
     }
 }
 
-/// Ancestors of each kind as one bit per kind, so walks test `is_subclass` in constant time.
-static ANCESTOR_BITS: [[u64; KIND_INFO.len().div_ceil(64)]; KIND_INFO.len()] = {
-    let mut bits = [[0; KIND_INFO.len().div_ceil(64)]; KIND_INFO.len()];
-    let mut kind = 0;
+/// Few kinds are anyone's ancestor, so each of those gets a bit and each kind one mask.
+static ANCESTRY: ([u8; KIND_INFO.len()], [u64; KIND_INFO.len()]) = {
+    let mut bit = [u8::MAX; KIND_INFO.len()];
+    let mut masks = [0; KIND_INFO.len()];
+    let (mut kind, mut used) = (0, 0);
     while kind < KIND_INFO.len() {
         let ancestors = KIND_INFO[kind].ancestors;
         let mut at = 0;
         while at < ancestors.len() {
             let ancestor = ancestors[at] as usize;
-            bits[kind][ancestor / 64] |= 1 << (ancestor % 64);
+            if bit[ancestor] == u8::MAX {
+                assert!(used < 64, "more than 64 ancestor kinds: widen the mask");
+                bit[ancestor] = used;
+                used += 1;
+            }
+            masks[kind] |= 1 << bit[ancestor];
             at += 1;
         }
         kind += 1;
     }
-    bits
+    (bit, masks)
 };
 
 impl Kind {
@@ -499,9 +505,8 @@ impl Kind {
     }
 
     pub fn is_subclass(self, other: Kind) -> bool {
-        let other = other as usize;
-        self as usize == other
-            || ANCESTOR_BITS[self as usize][other / 64] & (1 << (other % 64)) != 0
+        let bit = ANCESTRY.0[other as usize];
+        self == other || bit != u8::MAX && ANCESTRY.1[self as usize] & (1 << bit) != 0
     }
 
     pub fn from_function_name(name: &str) -> Option<Kind> {
@@ -541,4 +546,19 @@ fn is_space(c: char) -> bool {
 pub fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
     let items = ast.get(id, key).items();
     items.iter().filter_map(Value::as_node).collect()
+}
+
+#[cfg(test)]
+mod ancestry_tests {
+    use super::KIND_INFO;
+
+    #[test]
+    fn masks_match_the_ancestor_lists() {
+        for child in &KIND_INFO {
+            for parent in &KIND_INFO {
+                let expected = child.kind == parent.kind || child.ancestors.contains(&parent.kind);
+                assert_eq!(child.kind.is_subclass(parent.kind), expected);
+            }
+        }
+    }
 }
