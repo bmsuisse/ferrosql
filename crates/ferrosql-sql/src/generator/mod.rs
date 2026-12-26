@@ -27,6 +27,7 @@ mod dml;
 mod expr;
 mod extras;
 mod fixes;
+mod from_duckdb;
 pub(crate) use expr::INTEGER_TYPES;
 mod hive_base;
 mod jsonpath;

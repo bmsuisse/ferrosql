@@ -3,12 +3,41 @@
 ## Unreleased
 Fixed, unlike sqlglot (#9710): `eliminate_joins`, and so `optimize`, no longer drops a `LEFT JOIN` when only some
 `OR` branches of its condition equate the unique keys.
+Fixed in `partial_lineage`, `join_lineage` and `query_blocks`: columns behind `STREAM` and parentheses
+keep their sources, `struct(*)`, `hash(*)` and generators take what subqueries in a `LATERAL [VIEW]` or
+`VALUES` read, and `UNION [ALL] BY NAME` matches its columns by name. Joins in parentheses are listed
+in their block, `* EXCEPT (..)` in a call excludes what it names, `* EXCEPT (a.x)` no longer drops the `x`
+of other tables, and a star in a condition, as `hash(*)`, is a column of it. Joins or a `PIVOT`
+around parentheses inside others, and `* EXCEPT` of one side of a `USING` or `NATURAL` join which cannot
+be told, are unresolved. `* EXCEPT` in a call takes repeated names by position.
 
 Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
 
 Output that differs from sqlglot, where an engine run showed sqlglot's to be wrong (`docs/fixes.md`): `instr`
 occurrence and `TIME` in Spark and Databricks SQL; DuckDB `dayname`, `monthname`, `arg_max` and `arg_min` to
 Databricks; `reduce` with a final function and `percentile` to DuckDB.
+
+Fixed: in a `REGEXP_REPLACE` replacement from DuckDB, Postgres or the like, translated to Spark or Databricks, the
+character after a literal backslash was lost, and so was a group reference after `\\`.
+
+Fixed: DuckDB `arg_max(a OR b, k)` to Databricks, and `reduce` with a final function to DuckDB, tested
+`IS NULL` against the last operand of the value only.
+
+Fixed: DuckDB `date_diff` with a short or plural unit (`d`, `days`, `yr`, `mons`, ...) to Databricks counted
+whole units instead of boundaries.
+
+Fixed, DuckDB aggregates to Databricks that gave other results: `array_agg` / `list` dropped NULLs; `avg` /
+`mean` of a `DECIMAL` was rounded; `quantile` interpolated; `corr` and `regr_slope` without variance gave NULL.
+
+Fixed, DuckDB list functions to Databricks: `list_concat` of a NULL list was NULL, `list_distinct` kept NULL,
+`array_position` gave 0 for a missing element and a descending `generate_series` counted down.
+
+Fixed, DuckDB scalar functions to Databricks: `isnan(NULL)` was false and `json_array_length` / `json_keys` gave NULL for
+other JSON shapes.
+
+Fixed, DuckDB to Databricks: `epoch` and `to_timestamp` dropped the fraction of a second and `to_binary` of a number
+parsed it as hex. `hash`, and `to_binary` of a string literal, are reported as unsupported. `avg` and `epoch` in a
+statement with `//` are left as they were, and reported.
 
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
