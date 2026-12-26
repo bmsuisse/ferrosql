@@ -13,6 +13,21 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
 - Type stubs, in `ferrosql-stubs`, for every submodule, so that type checkers resolve them.
 - New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
 
+## 0.2.1
+
+- Fixed (also in 0.1.x and 0.2.0): about 20 joins without `ON` took gigabytes of memory and ended
+  the process. Parsing them now takes linear time; more than about 1000 in a row are a `ParseError`.
+- Fixed: `CREATE SCHEMA` and `DROP SCHEMA` with a three-part name lost a part.
+- Fixed: Databricks and Spark `TIME` became `TIMESTAMP`.
+- Fixed: `NO CYCLE`, `NO MINVALUE` and `NO MAXVALUE` in sequence options lost their `NO`.
+- Fixed: DuckDB output dropped `SECURE`, `PARTITIONED BY`, `WITH (..)`, `ON COMMIT` and
+  `WITH NO DATA`.
+- Fixed: Trino, Presto and Athena `DECIMAL '1.2345'` lost its digits in other dialects.
+- Fixed: in `a / b / c` every division is translated, not only the last, and a Postgres
+  `SUM(BIGINT)` divides with a fraction.
+- Fixed: Snowflake `ARRAY_POSITION` was off by one in Databricks, Trino and Postgres.
+- Fixed: a joined `MATCH_RECOGNIZE` is put in parentheses for Databricks.
+
 ## 0.2.0
 
 Lineage

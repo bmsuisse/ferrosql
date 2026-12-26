@@ -73,7 +73,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "ferrosql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql",
  "ferrosql-core",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-analysis"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-core",
  "ferrosql-sql",
@@ -91,14 +91,14 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-base"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-core",
 ]
 
 [[package]]
 name = "ferrosql-conformance"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-core",
  "serde_json",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-analysis",
  "ferrosql-base",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-executor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-core",
  "ferrosql-optimizer",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-optimizer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-core",
  "ferrosql-sql",
@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-python"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-core",
  "mimalloc",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-sql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-base",
  "ferrosql-core",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-tokenizer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ferrosql-base",
  "ferrosql-core",
