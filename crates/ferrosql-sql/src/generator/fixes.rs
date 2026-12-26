@@ -371,13 +371,24 @@ impl Generator {
         else {
             return Ok(None);
         };
-        let list = self.sql(list)?;
+        let list = self.null_tested(list)?;
         let reduced = ["this", "merge", "initial"].map(|key| self.ast.get(id, key).clone());
         let reduced = self.func("LIST_REDUCE", &reduced)?;
         let finish = self.sql(finish)?;
         Ok(Some(format!(
             "CASE WHEN NOT {list} IS NULL THEN LIST_TRANSFORM([{reduced}], {finish})[1] END"
         )))
+    }
+
+    /// The SQL of `id` before `IS NULL`, which would otherwise bind to its last operand.
+    fn null_tested(&mut self, id: NodeId) -> Result<String, super::SqlglotError> {
+        let loose = !self.ast.is(id, Kind::Paren)
+            && self.ast.is_any(
+                id,
+                &[Kind::Binary, Kind::Connector, Kind::Unary, Kind::Predicate],
+            );
+        let sql = self.sql(id)?;
+        Ok(if loose { format!("({sql})") } else { sql })
     }
 
     /// DuckDB's `dayname` and `monthname` are full words, Databricks' are three letters.
@@ -493,7 +504,7 @@ impl Generator {
         }
         let key = match skips_nulls {
             true => {
-                let value = self.sql(value)?;
+                let value = self.null_tested(value)?;
                 let key = self.sql(key)?;
                 Value::from(format!("CASE WHEN NOT {value} IS NULL THEN {key} END"))
             }

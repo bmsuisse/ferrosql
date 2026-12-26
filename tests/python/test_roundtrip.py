@@ -32,6 +32,8 @@ CASES = {
     "date_diff('year', a, b)": "DATEDIFF(YEAR, DATE_TRUNC('YEAR', a), DATE_TRUNC('YEAR', b))",
     "arg_max(s, x, 2)": "MAX_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
     "arg_min(s, x, 2)": "MIN_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
+    "arg_max(x > 2 OR s = 'ab', x)": "MAX_BY(x > 2 OR s = 'ab', CASE WHEN NOT (x > 2 OR s = 'ab') IS NULL THEN x END)",
+    "arg_min(s = 'ab', x)": "MIN_BY(s = 'ab', CASE WHEN NOT (s = 'ab') IS NULL THEN x END)",
 }
 # Not readable back: DuckDB's OCTET_LENGTH takes only a BLOB, and it has no DOW_ISO.
 ONE_WAY = {"strlen(s)", "date_part('isodow', a)"}
