@@ -1,8 +1,11 @@
 """Rewrites of paths that were quadratic keep their output. Sizes are small: timing is not asserted."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import ferrosql
 from ferrosql import parse_one
 from ferrosql.optimizer.simplify import simplify
+from ferrosql.tokens import Tokenizer
 
 
 def to_tsql(sql: str) -> str:
@@ -43,3 +46,13 @@ def test_concat_chain_merges_adjacent_strings_only() -> None:
 
     assert simplified("SELECT a || b || 'x' || 'y' || c || 'z' || d") == "SELECT a || b || 'xy' || c || 'z' || d"
     assert simplified("SELECT a || (b || c) || d") == "SELECT a || (b || c) || d"
+
+
+def test_a_shared_tokenizer_takes_turns_across_threads() -> None:
+    # `tokenize` releases the GIL, so two threads can now be inside one tokenizer at once
+    sql = "SELECT " + ", ".join(f"c{i}" for i in range(2000))
+    tokenizer = Tokenizer()
+    expected = len(tokenizer.tokenize(sql))
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(lambda _: len(tokenizer.tokenize(sql)), range(32)))
+    assert found == [expected] * 32
