@@ -89,3 +89,9 @@ def test_duckdb_clauses_from_other_dialects():
 def test_foreign_clauses_are_not_turned_into_duckdb_options():
     sql = "CREATE TABLE t (a INT) DATA_RETENTION_TIME_IN_DAYS=1"
     assert transpiled(sql, "duckdb") == "CREATE TABLE t (a INT)"
+
+
+@pytest.mark.parametrize("write", ["databricks", "postgres", "presto", "spark2", "snowflake"])
+def test_percentile_with_two_arguments_within_group_is_kept(write):
+    sql = "SELECT PERCENTILE_CONT(k, 0.5) WITHIN GROUP (ORDER BY v"
+    assert transpiled(f"{sql}) FROM t", "databricks", write).startswith(sql)

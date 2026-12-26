@@ -22,6 +22,9 @@ impl Generator {
             self.ast[id].kind,
             Kind::WithinGroup | Kind::PercentileCont | Kind::PercentileDisc
         );
+        if percentile && self.has_two_percentile_arguments(id) {
+            return Some(self.withingroup_sql(id));
+        }
         if percentile && self.dialect.data.name == "clickhouse" {
             return self.clickhouse_percentile_sql(id).transpose();
         }
@@ -173,6 +176,16 @@ impl Generator {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// `PERCENTILE_CONT(a, b) WITHIN GROUP (..)` is no valid call: it is written as it came.
+    fn has_two_percentile_arguments(&self, within: NodeId) -> bool {
+        self.ast.is(within, Kind::WithinGroup)
+            && self.ast.child(within, "this").is_some_and(|call| {
+                self.ast
+                    .is_any(call, &[Kind::PercentileCont, Kind::PercentileDisc])
+                    && self.ast.child(call, "expression").is_some()
+            })
     }
 
     /// Whether the infix form of a bitwise function must be parenthesized under its parent.
@@ -331,6 +344,10 @@ impl Generator {
             self.ast
                 .is_any(parent, &[Kind::IgnoreNulls, Kind::RespectNulls])
         });
+        let within = self.ast[id].parent;
+        if within.is_some_and(|parent| self.ast.is(parent, Kind::WithinGroup)) {
+            return Ok(None);
+        }
         if nulls_modified || self.ast.is_any(value, &[Kind::Order, Kind::Distinct]) {
             return Ok(None);
         }
