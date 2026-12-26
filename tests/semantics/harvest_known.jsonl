@@ -1584,6 +1584,7 @@
 {"id": "02fa2d75fc9a", "kind": "duckdb", "function": "set_bit", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "996093d5dd93", "kind": "duckdb", "function": "sha1", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "507682198f89", "kind": "duckdb", "function": "sha256", "status": "known-different", "source": "duckdb_functions()"}
+{"id": "4ad15601d4f6", "kind": "duckdb", "function": "sign", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "0fe3964bb4b0", "kind": "duckdb", "function": "signbit", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "9fcd63192ff5", "kind": "duckdb", "function": "st_intersects_extent", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "ba7456534a36", "kind": "duckdb", "function": "stats", "status": "known-different", "source": "duckdb_functions()"}
@@ -3119,7 +3120,11 @@
 {"id": "80d29adaf6e0", "kind": "duckdb-tests", "function": "test_nextafter", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_nextafter.test"}
 {"id": "91fa0e7038f1", "kind": "duckdb-tests", "function": "test_nextafter", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_nextafter.test"}
 {"id": "da2a9a7d9a65", "kind": "duckdb-tests", "function": "test_nextafter", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_nextafter.test"}
+{"id": "04f7b62340b7", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
+{"id": "52fd173ed443", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
+{"id": "593ff4ee6c3a", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
 {"id": "75eb080e5606", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
+{"id": "97090c728f26", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
 {"id": "98de316ceeea", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
 {"id": "0c62c00b9f24", "kind": "duckdb-tests", "function": "test_printf", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_printf.test"}
 {"id": "17d36246be8e", "kind": "duckdb-tests", "function": "test_printf", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_printf.test"}

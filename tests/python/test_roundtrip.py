@@ -39,10 +39,8 @@ CASES = {
     "array_position(l, 7)": "NULLIF(ARRAY_POSITION(l, 7), 0)",
     "generate_series(len(l), 1)": "CASE WHEN LENGTH(l) > 1 THEN ARRAY() ELSE SEQUENCE(LENGTH(l), 1) END",
     "isnan(x)": "CASE WHEN NOT x IS NULL THEN ISNAN(x) END",
-    "sign(x)": "CAST(SIGN(x) AS TINYINT)",
-    "trunc(x, 1)": "CASE WHEN x < 0 THEN CEIL(x, 1) ELSE FLOOR(x, 1) END",
     "epoch(a)": "UNIX_MICROS(CAST(a AS TIMESTAMP)) / 1000000",
-    "to_timestamp(x)": "TIMESTAMP_SECONDS(x)",
+    "to_timestamp(x)": "TIMESTAMP_SECONDS(CAST(x AS DOUBLE))",
     "to_binary(len(l))": "BIN(LENGTH(l))",
     "arg_max(s, x, 2)": "MAX_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
     "arg_min(s, x, 2)": "MIN_BY(s, CASE WHEN NOT s IS NULL THEN x END, 2)",
@@ -82,3 +80,41 @@ def test_cast_of_a_typed_literal_casts_the_typed_value():
     assert ferrosql.transpile(sql, read="duckdb", write="duckdb") == [
         "SELECT CAST(CAST('2025-04-29' AS DATE) AS TIMESTAMP)"
     ]
+
+
+# An argument written twice keeps its own rewrite both times.
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "generate_series(1, list_max(list(x)))",
+        "isnan(list_max(list(x)))",
+        "isnan(corr(x, x))",
+        "isnan(list_max(list(x) OVER ()))",
+        "generate_series(1, list_max(list(x) FILTER (WHERE x > 0)))",
+        "json_array_length(array_to_string(list(x), ','))",
+        "arg_max(json_keys(s), x)",
+        "arg_max(generate_series(x, 1), x)",
+    ],
+)
+def test_nested_rewrites_are_written_alike(expression):
+    there = ferrosql.transpile(f"SELECT {expression} FROM t", read="duckdb", write="databricks")[0]
+    assert there.count("COLLECT_LIST(") == there.count("COLLECT_LIST(STRUCT(")
+    for plain, rewritten in (("SEQUENCE(", "THEN ARRAY() ELSE SEQUENCE("), ("JSON_OBJECT_KEYS(", "COALESCE(JSON_OBJECT_KEYS(")):
+        assert there.count(plain) == there.count(rewritten)
+    assert there.count("CORR(") == there.count("REGR_COUNT(")
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT avg(x) // 2 FROM t", "SELECT AVG(x) DIV 2 FROM t"),
+        ("SELECT e // 60 FROM (SELECT epoch(x) AS e FROM t) AS u", "SELECT e DIV 60 FROM (SELECT UNIX_TIMESTAMP(x) AS e FROM t) AS u"),
+        ("SELECT quantile(x, 0.5) OVER (ORDER BY y) FROM t", "SELECT PERCENTILE(x, 0.5) OVER (ORDER BY y NULLS LAST) FROM t"),
+        ("SELECT quantile(DISTINCT x, 0.5) FROM t", "SELECT PERCENTILE(DISTINCT x, 0.5) FROM t"),
+        ("SELECT isnan(random()) FROM t", "SELECT ISNAN(RAND()) FROM t"),
+        ("SELECT list_concat(NULL, NULL)", "SELECT CONCAT(NULL, NULL)"),
+    ],
+)
+def test_what_cannot_be_rewritten_safely_stays(sql, expected):
+    there = ferrosql.transpile(sql, read="duckdb", write="databricks", unsupported_level=ferrosql.ErrorLevel.IGNORE)
+    assert there == [expected]

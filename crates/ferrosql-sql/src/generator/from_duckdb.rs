@@ -23,18 +23,38 @@ impl Generator {
         if !self.ast[call].meta.get(FROM_DUCKDB).truthy() {
             return Ok(None);
         }
-        match self.ast[call].kind {
+        let kind = self.ast[call].kind;
+        match kind {
             Kind::ArrayAgg if !wrapped => self.list_with_nulls(id, call),
-            Kind::Corr | Kind::RegrSlope if !wrapped => self.nan_without_variance(id, call),
+            Kind::Corr | Kind::RegrSlope if !wrapped && !self.volatile(call)? => {
+                self.nan_without_variance(id, call)
+            }
             _ if call != id => Ok(None),
             // DuckDB averages in DOUBLE, Databricks keeps a DECIMAL to four more places.
-            Kind::Avg => {
+            Kind::Avg if !self.divides(id)? => {
                 let value = self.ast.child(id, "this");
-                self.in_double(value)?;
-                self.written_as_usual(id)
+                self.in_double(value, |g| g.written_as_usual(id))
             }
-            Kind::Quantile => self.within_group(id, "PERCENTILE_DISC", "quantile"),
-            Kind::ArrayConcat => self.concat_lists(id).map(Some),
+            // `WITHIN GROUP` takes neither a `DISTINCT` value nor an ordered window.
+            Kind::Quantile => {
+                let distinct = self
+                    .ast
+                    .child(id, "this")
+                    .is_some_and(|value| self.ast.is(value, Kind::Distinct));
+                let ordered = self.ast.ancestors(id).any(|above| {
+                    self.ast.is(above, Kind::Window)
+                        && self.ast.child(above, "this").is_some()
+                        && (self.ast.child(above, "order").is_some()
+                            || self.ast.child(above, "spec").is_some())
+                });
+                if distinct || ordered {
+                    self.unsupported("Databricks interpolates this percentile, DuckDB does not")?;
+                    return Ok(None);
+                }
+                self.within_group(id, "PERCENTILE_DISC", "quantile")
+            }
+            // Of NULL literals alone DuckDB makes NULL.
+            Kind::ArrayConcat if !self.all_null_literals(id) => self.concat_lists(id).map(Some),
             // DuckDB drops the NULLs too.
             Kind::ArrayDistinct => {
                 let list = self.ast.get(id, "this").clone();
@@ -46,9 +66,9 @@ impl Generator {
                 let position = self.written_as_usual(id)?;
                 Ok(position.map(|position| format!("NULLIF({position}, 0)")))
             }
-            Kind::GenerateSeries => self.empty_when_descending(id),
+            Kind::GenerateSeries if !self.volatile(id)? => self.empty_when_descending(id),
             // NULL, not false.
-            Kind::IsNan => {
+            Kind::IsNan if !self.volatile(id)? => {
                 let Some(value) = self.ast.child(id, "this") else {
                     return Ok(None);
                 };
@@ -56,13 +76,10 @@ impl Generator {
                 let call = self.written_as_usual(id)?;
                 Ok(call.map(|call| format!("CASE WHEN NOT {value} IS NULL THEN {call} END")))
             }
-            // A TINYINT, not a DOUBLE.
-            Kind::Sign => {
-                let call = self.written_as_usual(id)?;
-                Ok(call.map(|call| format!("CAST({call} AS TINYINT)")))
-            }
             // A scalar, 0 or empty, for JSON of another shape, where Databricks gives NULL.
-            Kind::JSONKeys if self.ast.child(id, "expression").is_none() => {
+            Kind::JSONKeys
+                if self.ast.child(id, "expression").is_none() && !self.volatile(id)? =>
+            {
                 let Some(json) = self.ast.child(id, "this") else {
                     return Ok(None);
                 };
@@ -72,9 +89,8 @@ impl Generator {
                     format!("CASE WHEN NOT {json} IS NULL THEN COALESCE({keys}, ARRAY()) END")
                 }))
             }
-            Kind::Trunc if self.ast.child(id, "decimals").is_some() => self.toward_zero(id),
             // `UNIX_TIMESTAMP` drops the fraction, and DuckDB's `epoch` is a DOUBLE.
-            Kind::TimeToUnix => {
+            Kind::TimeToUnix if !self.divides(id)? => {
                 let Some(value) = self.ast.child(id, "this") else {
                     return Ok(None);
                 };
@@ -95,8 +111,13 @@ impl Generator {
                     .iter()
                     .all(|key| !self.ast.get(id, key).truthy()) =>
             {
-                let seconds = self.ast.get(id, "this").clone();
-                self.func("TIMESTAMP_SECONDS", &[seconds]).map(Some)
+                let Some(seconds) = self.ast.child(id, "this") else {
+                    return Ok(None);
+                };
+                let seconds = self.sql(seconds)?;
+                Ok(Some(format!(
+                    "TIMESTAMP_SECONDS(CAST({seconds} AS DOUBLE))"
+                )))
             }
             // The bits of a number, not its bytes.
             Kind::ToBinary if self.ast.get(id, "format") == &Value::None => {
@@ -137,28 +158,6 @@ impl Generator {
         Ok(read)
     }
 
-    /// DuckDB's `trunc(x, n)` keeps `n` decimals; the Spark generator drops them.
-    fn toward_zero(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
-        let (Some(value), Some(places)) =
-            (self.ast.child(id, "this"), self.ast.child(id, "decimals"))
-        else {
-            return Ok(None);
-        };
-        let constant = match self.ast[places].kind {
-            Kind::Neg => self.ast.child(places, "this"),
-            _ => Some(places),
-        };
-        if !constant.is_some_and(|node| self.ast.is(node, Kind::Literal)) {
-            self.unsupported("Databricks truncates to a constant number of decimals only")?;
-        }
-        let args = [value, places].map(Value::from);
-        let (value, up) = (self.operand(value)?, self.func("CEIL", &args)?);
-        let down = self.func("FLOOR", &args)?;
-        Ok(Some(format!(
-            "CASE WHEN {value} < 0 THEN {up} ELSE {down} END"
-        )))
-    }
-
     /// DuckDB's series from a higher to a lower number is empty, `SEQUENCE` counts down.
     fn empty_when_descending(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
         let (Some(start), Some(end)) = (self.ast.child(id, "start"), self.ast.child(id, "end"))
@@ -185,19 +184,57 @@ impl Generator {
         )))
     }
 
-    /// The node as it is written without this rewrite.
+    /// The node as it is written without this rewrite. The note is back for the next time.
     fn written_as_usual(&mut self, call: NodeId) -> Result<Option<String>, SqlglotError> {
         self.ast[call].meta.insert(FROM_DUCKDB.into(), false);
-        self.sql(call).map(Some)
+        let sql = self.sql(call);
+        self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
+        sql.map(Some)
     }
 
-    /// Makes `value`, or the one `DISTINCT` value, a DOUBLE; an interval stays one.
-    pub(super) fn in_double(&mut self, value: Option<NodeId>) -> Result<(), SqlglotError> {
-        let Some(value) = value else { return Ok(()) };
+    /// Whether the statement divides integers. Databricks' `DIV` rejects the DOUBLE that DuckDB's
+    /// `avg` and `epoch` give, through subqueries too, so those are then left as they are.
+    pub(super) fn divides(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        let root = self.ast.ancestors(id).last().unwrap_or(id);
+        let divides = self.ast.find(root, &[Kind::IntDiv], true).is_some();
+        if divides {
+            self.unsupported("Databricks cannot DIV the DOUBLE of DuckDB's avg or epoch")?;
+        }
+        Ok(divides)
+    }
+
+    /// Whether writing `id` twice would evaluate it to two values.
+    pub(super) fn volatile(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        let volatile = self.ast.find(id, &[Kind::Rand, Kind::Uuid], true).is_some();
+        if volatile {
+            self.unsupported("A volatile argument would be evaluated twice")?;
+        }
+        Ok(volatile)
+    }
+
+    fn all_null_literals(&self, concat: NodeId) -> bool {
+        let is_null = |node: NodeId| self.ast.is(node, Kind::Null);
+        self.ast.child(concat, "this").is_some_and(is_null)
+            && self
+                .ast
+                .expressions(concat)
+                .iter()
+                .filter_map(Value::as_node)
+                .all(is_null)
+    }
+
+    /// Writes with `value`, or the one `DISTINCT` value, as a DOUBLE; an interval stays one.
+    pub(super) fn in_double(
+        &mut self,
+        value: Option<NodeId>,
+        write: impl FnOnce(&mut Self) -> Result<Option<String>, SqlglotError>,
+    ) -> Result<Option<String>, SqlglotError> {
+        let Some(value) = value else {
+            return write(self);
+        };
         let value = self.distinct_value(value);
         let sql = self.operand(value)?;
-        self.put_text(value, format!("{sql} * 1.0D"));
-        Ok(())
+        self.with_text(value, format!("{sql} * 1.0D"), write)
     }
 
     fn distinct_value(&self, value: NodeId) -> NodeId {
@@ -207,10 +244,13 @@ impl Generator {
         }
     }
 
-    /// Puts SQL already written where `node` was.
-    fn put_text(&mut self, node: NodeId, sql: String) {
+    /// Writes with SQL already written in the place of `node`, then puts `node` back.
+    fn with_text<T>(&mut self, node: NodeId, sql: String, write: impl FnOnce(&mut Self) -> T) -> T {
         let text = self.ast.create(Kind::Var, [("this", sql.into())]);
         self.ast.replace(node, text);
+        let written = write(self);
+        self.ast.replace(text, node);
+        written
     }
 
     /// `COLLECT_LIST` drops NULLs, DuckDB's `list` keeps them: a struct is never NULL.
@@ -234,10 +274,11 @@ impl Generator {
         }
         let value = self.distinct_value(value);
         let sql = self.sql(value)?;
-        self.put_text(value, format!("STRUCT({sql} AS v)"));
+        // `id` may be the OVER or FILTER, while the note is on the aggregate.
         self.ast[call].meta.insert(FROM_DUCKDB.into(), false);
-        let list = self.sql(id)?;
-        Ok(Some(format!("TRANSFORM({list}, s -> s.v)")))
+        let list = self.with_text(value, format!("STRUCT({sql} AS v)"), |g| g.sql(id));
+        self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
+        Ok(Some(format!("TRANSFORM({}, s -> s.v)", list?)))
     }
 
     /// Without variance DuckDB's `corr` and `regr_slope` are NaN, Databricks' are NULL.
@@ -265,9 +306,9 @@ impl Generator {
         let pairs = if inner == count {
             pairs
         } else {
-            self.put_text(inner, pairs);
-            self.sql(count)?
+            self.with_text(inner, pairs, |g| g.sql(count))?
         };
+        self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
         Ok(Some(format!(
             "COALESCE({value}, CASE WHEN {pairs} > 0 THEN CAST('NaN' AS DOUBLE) END)"
         )))
