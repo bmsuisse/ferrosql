@@ -4,6 +4,9 @@
 
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
+- New: a formatter that keeps comments, names and functions as written, and leaves a statement it
+  cannot format safely as it was: `format::format_sql` in Rust, `ferrosql.format_sql` and
+  `python -m ferrosql format [--check]` in Python.
 - New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
 
 ## 0.2.0

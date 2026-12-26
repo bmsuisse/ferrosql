@@ -16,6 +16,7 @@ includes them. Run the commands from the repository root; Python needs the built
 | batch_async_cache | [`uv run python examples/python/batch_async_cache.py`](python/batch_async_cache.py) | [`cargo run -p ferrosql --example batch_async_cache`](../crates/ferrosql/examples/batch_async_cache.rs) |
 | differences | [`uv run python examples/python/differences.py`](python/differences.py) | [`cargo run -p ferrosql --example differences`](../crates/ferrosql/examples/differences.rs) |
 | redact | [`uv run python examples/python/redact.py`](python/redact.py) | [`cargo run -p ferrosql --example redact`](../crates/ferrosql/examples/redact.rs) |
+| format | [`uv run python examples/python/format.py`](python/format.py) | [`cargo run -p ferrosql --example format`](../crates/ferrosql/examples/format.rs) |
 | tstring | [`uv run --python 3.14 examples/python/tstring.py`](python/tstring.py) | [`cargo run -p ferrosql --example template`](../crates/ferrosql/examples/template.rs) |
 
 `batch_async_cache` needs the `tokio` feature in your own project; the `cargo run` above has it

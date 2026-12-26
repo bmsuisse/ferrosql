@@ -1,0 +1,59 @@
+# Format SQL
+
+A ferrosql extra: sqlglot has no formatter that keeps the SQL as it is written. `format_sql` changes
+line breaks, indentation and spaces, and on request the case of keywords. Names, functions, literals
+and comments stay as you wrote them: `nvl` does not become `COALESCE`, as it does with
+`transpile(..., pretty=True)`.
+
+```python
+{{#include ../../examples/python/format.py}}
+```
+
+## Files
+
+```sh
+python -m ferrosql format --dialect databricks models/*.sql
+python -m ferrosql format --dialect databricks --check models/*.sql
+```
+
+The first writes the files in place, the second writes nothing and exits with 1 if a file would
+change. An exit code of 2 means that a file could not be read or written. A statement which cannot
+be formatted is reported with its line on stderr, and does not change the exit code.
+
+## Style
+
+A statement, clause or parenthesis that fits on a line stays on one. Otherwise its clauses, list
+items or conditions each get their own line.
+
+| Option | Default | |
+| --- | --- | --- |
+| `indent` | 2 | Spaces per level, up to 120 columns in all |
+| `width` | 88 | Longest line, where there is a place to break it |
+| `keyword_case` | `preserve` | or `upper`, `lower`. Functions and types keep their case |
+| `comma` | `trailing` | or `leading` |
+
+A comment stays on its own line or at the end of its line. At the end of a list item it moves behind
+the comma, or before it with `leading`. One blank line is kept between statements and before comments.
+
+## Refuse rather than change
+
+Every formatted statement is parsed again. If its tree, its tokens, a literal or a comment differs
+from the source, or if formatting it again would change it, the statement stays exactly as it was and
+is listed in `unchanged`. The same happens to a statement that
+
+- does not parse. This includes most templated SQL, such as dbt models with Jinja;
+- is only kept as raw text by the parser (`exp.Command`), such as `VACUUM`;
+- is a block, such as `BEGIN ... END` with several statements, or a T-SQL script with `GO`.
+
+A script with an unclosed string or comment stays as it is as a whole. Notebook cells need a
+semicolon at their end: `-- COMMAND ----------` is a comment like any other. If changing the case of a
+keyword would change the tree, the statement is formatted with its keywords as they are.
+
+Databricks and DuckDB are the dialects this is made for. The others work with the same rules, except
+Athena and DAX, which are an error.
+
+## Rust
+
+```rust
+{{#include ../../crates/ferrosql/examples/format.rs:main}}
+```
