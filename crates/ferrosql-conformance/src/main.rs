@@ -8,6 +8,7 @@ use ferrosql_conformance::{
     Case, Error, Outcome, PORT_OPS, Report, Tally, load_passing, load_pinned, ranked, regressions,
     run_port, save_passing, score_with, updated,
 };
+use serde_json::Value;
 
 const CONFORMANCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/conformance");
 
@@ -58,6 +59,7 @@ fn cli() -> Result<bool, Error> {
 
     let mut cases = load_pinned(Path::new(CONFORMANCE))?;
     load_executor(&mut cases)?;
+    apply_deviations(&mut cases)?;
     // the outcome says so; the message and backtrace would drown the report
     std::panic::set_hook(Box::new(|_| {}));
     if let Some(name) = &dialect {
@@ -121,6 +123,22 @@ fn load_executor(cases: &mut Vec<Case>) -> Result<(), Error> {
         cases.extend(ferrosql_conformance::load(
             &Path::new(CONFORMANCE).join(name),
         )?);
+    }
+    Ok(())
+}
+
+/// The cases where ferrosql differs from sqlglot on purpose keep their id and expect our SQL.
+/// The same holds for the parse tree.
+fn apply_deviations(cases: &mut [Case]) -> Result<(), Error> {
+    let listed: Vec<Value> =
+        serde_json::from_str(include_str!("../../../tests/conformance/deviations.json"))
+            .map_err(|err| Error::Usage(format!("deviations.json: {err}")))?;
+    for case in cases {
+        let ours = listed.iter().find(|entry| entry["id"] == case.id.as_str());
+        if let (Some(ours), Some(expect)) = (ours, case.expect.as_object_mut()) {
+            expect.insert("sql".into(), ours["ferrosql"].clone());
+            expect.insert("tree".into(), ours["tree"].clone());
+        }
     }
     Ok(())
 }

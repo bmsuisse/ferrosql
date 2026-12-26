@@ -1,0 +1,10 @@
+[
+  {
+    "why": "The type of a typed literal belongs to the literal, so `::` casts the result. DuckDB returns a DATE here; sqlglot casts the string first and returns a TIMESTAMP.",
+    "id": "tests.dialects.test_databricks.TestDatabricks.test_databricks:e6e316cc7ab8",
+    "file": "tests/dialects/test_databricks.py",
+    "sqlglot": "SELECT CAST(CAST('2025-04-29 18.47.18' AS DATE) AS TIMESTAMP)",
+    "ferrosql": "SELECT CAST(CAST('2025-04-29 18.47.18' AS TIMESTAMP) AS DATE)",
+    "tree": "Select(\n  expressions=[\n    Cast(\n      this=Cast(\n        this=Literal(this='2025-04-29 18.47.18', is_string=True),\n        to=DataType(this=DType.TIMESTAMPTZ, nested=False),\n        _type=DataType(this=DType.TIMESTAMPTZ, nested=False)),\n      to=DataType(this=DType.DATE, nested=False),\n      _type=DataType(this=DType.DATE, nested=False))])"
+  }
+]

@@ -47,6 +47,10 @@ Databricks:
 - To DuckDB, the final function of `reduce` / `aggregate` written in Spark or Databricks is applied to the result of `LIST_REDUCE`.
 - To DuckDB, Spark's `percentile` becomes `QUANTILE_CONT` (it interpolates); a weight is reported as unsupported.
 
+Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
+
+- A typed literal keeps its own type under `::`: `TIMESTAMP '..'::DATE` is a `DATE`, checked against DuckDB.
+
 Input that sqlglot turns into something else without an error (no sqlglot issue filed;
 `tests/python/test_silent_changes.py`). No `FIXES` entry either:
 

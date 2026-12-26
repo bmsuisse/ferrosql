@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
+
 Output that differs from sqlglot, where an engine run showed sqlglot's to be wrong (`docs/fixes.md`): `instr`
 occurrence and `TIME` in Spark and Databricks SQL; DuckDB `dayname`, `monthname`, `arg_max` and `arg_min` to
 Databricks; `reduce` with a final function and `percentile` to DuckDB.

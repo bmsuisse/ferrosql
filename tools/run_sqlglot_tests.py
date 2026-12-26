@@ -31,6 +31,7 @@ ACCEPTED = {
     "tests.test_typing.TestTyping.test_no_redundant_expression_metadata",
 }
 TIMEOUT = 900
+DEVIATIONS = ROOT / "tests/conformance/deviations.json"
 
 
 class Result(unittest.TestResult):
@@ -108,6 +109,14 @@ def sqlglot_tests(checkout, python, env):
     with tempfile.TemporaryDirectory() as root:
         # Only tests/ is copied, so that `import sqlglot` cannot find the real one by accident.
         shutil.copytree(checkout / "tests", pathlib.Path(root) / "tests")
+        # Where ferrosql differs on purpose, the copy expects ferrosql's SQL, so that the rest of
+        # the test method still runs.
+        for entry in json.loads(DEVIATIONS.read_text()):
+            path = pathlib.Path(root, entry["file"])
+            text = path.read_text()
+            if text.count(entry["sqlglot"]) != 1:
+                sys.exit(f"deviations.json: {entry['sqlglot']!r} is not exactly once in {entry['file']}")
+            path.write_text(text.replace(entry["sqlglot"], entry["ferrosql"]))
         passed, total, over = 0, 0, []
         print(" passed/total  module")
         for path in sorted(pathlib.Path(root, "tests").rglob("test_*.py")):

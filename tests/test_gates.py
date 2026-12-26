@@ -160,8 +160,13 @@ class Strict(unittest.TestCase):
                 "class T(unittest.TestCase):\n"
                 "    def test_a(self):\n        sqlglot.f()\n"
             )
+            (root / "none.json").write_text("[]")
             with mock.patch.multiple(
-                run_sqlglot_tests, COMPAT=root / "port", ACCEPTED=set(accepted), TIMEOUT=5
+                run_sqlglot_tests,
+                COMPAT=root / "port",
+                ACCEPTED=set(accepted),
+                TIMEOUT=5,
+                DEVIATIONS=root / "none.json",
             ):
                 return run_sqlglot_tests.sqlglot_tests(root / "real", sys.executable, dict(os.environ))
 

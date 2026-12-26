@@ -58,3 +58,10 @@ def test_duckdb_to_databricks(expression):
         return
     back = ferrosql.transpile(there, read="databricks", write="duckdb")[0]
     assert rows(back) == rows(source)
+
+
+def test_cast_of_a_typed_literal_casts_the_typed_value():
+    sql = "SELECT DATE '2025-04-29'::TIMESTAMP"
+    assert ferrosql.transpile(sql, read="duckdb", write="duckdb") == [
+        "SELECT CAST(CAST('2025-04-29' AS DATE) AS TIMESTAMP)"
+    ]
