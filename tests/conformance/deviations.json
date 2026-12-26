@@ -6,5 +6,22 @@
     "sqlglot": "SELECT CAST(CAST('2025-04-29 18.47.18' AS DATE) AS TIMESTAMP)",
     "ferrosql": "SELECT CAST(CAST('2025-04-29 18.47.18' AS TIMESTAMP) AS DATE)",
     "tree": "Select(\n  expressions=[\n    Cast(\n      this=Cast(\n        this=Literal(this='2025-04-29 18.47.18', is_string=True),\n        to=DataType(this=DType.TIMESTAMPTZ, nested=False),\n        _type=DataType(this=DType.TIMESTAMPTZ, nested=False)),\n      to=DataType(this=DType.DATE, nested=False),\n      _type=DataType(this=DType.DATE, nested=False))])"
-  }
+  },
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:020356942311", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
+  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:0c5b9cf3c8bd", "expect": {"columns": ["x"], "rows": [[null], [-7], [null], [3], [0]]}},
+  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:17c7692b1407", "expect": {"columns": ["x"], "rows": [[null]]}},
+  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:242b07a2643c", "expect": {"columns": ["x"], "rows": [[-1], [7], [null], [-3], [0]]}},
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:249c8ca57fdd", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
+  {"why": "PostgreSQL's CONCAT skips NULL, as in DuckDB; sqlglot returns NULL.", "id": "extra.edge:38b6b1cbe93d", "expect": {"columns": ["x"], "rows": [["a1.5"], ["B_%-0.25"], [""], ["1e+20"], ["a0.1"]]}},
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:7b9fbdcbfc98", "expect": {"columns": ["x"], "rows": [[1.5], [-0.25], [null], [0.0], [0.1]]}},
+  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:7c18c3e8a9dc", "expect": {"columns": ["x"], "rows": [[null], [-7], [null], [3], [0]]}},
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:7ea836e0814c", "expect": {"columns": ["x"], "rows": [[1]]}},
+  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:8fd83bb54424", "expect": {"columns": ["x"], "rows": [[null]]}},
+  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:b220b4352b73", "expect": {"columns": ["x"], "rows": [[-2], [6], [null], [-4], [-1]]}},
+  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:c1046441e5cc", "expect": {"columns": ["x"], "rows": [[-2], [6], [null], [-4], [-1]]}},
+  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:cd5c5f0bc5cc", "expect": {"columns": ["x"], "rows": [[-1], [7], [null], [-3], [0]]}},
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:ea8b06eb78fa", "expect": {"columns": ["x"], "rows": [[1.5], [-0.25], [null], [0.0], [0.1]]}},
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:ecbc06d052b4", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:f2025842f736", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
+  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:f2e313368222", "expect": {"columns": ["x"], "rows": [[1]]}}
 ]

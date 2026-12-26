@@ -26,6 +26,8 @@ pub struct Plan {
 #[derive(Debug, Clone)]
 pub struct JoinStep {
     pub side: String,
+    /// `SEMI` and `ANTI` joins only filter the left rows.
+    pub kind: String,
     pub source_key: Vec<NodeId>,
     pub join_key: Vec<NodeId>,
     pub condition: NodeId,
@@ -55,6 +57,8 @@ pub enum StepKind {
         left: String,
         right: String,
         distinct: bool,
+        /// Set for `BY NAME`: `LEFT` or `INNER` narrow the columns, empty keeps all.
+        by_name: Option<String>,
     },
 }
 
@@ -701,6 +705,7 @@ impl Planner<'_> {
             let name = self.ast.alias_or_name(join).to_owned();
             let info = JoinStep {
                 side: self.ast.text(join, "side").to_uppercase(),
+                kind: self.ast.text(join, "kind").to_uppercase(),
                 source_key,
                 join_key,
                 condition,
@@ -747,11 +752,26 @@ impl Planner<'_> {
         };
         let (left, left_name) = side(self, this, "left")?;
         let (right, right_name) = side(self, other, "right")?;
+        let flag = |key| self.ast.get(expression, key).truthy();
+        if flag("by_name") && flag("on") {
+            return Err(SqlglotError::Execute(
+                "BY NAME ON is unsupported".to_owned(),
+            ));
+        }
+        let by_name = flag("by_name").then(|| {
+            let narrows = |key, value| self.ast.text(expression, key).eq_ignore_ascii_case(value);
+            match (narrows("side", "LEFT"), narrows("kind", "INNER")) {
+                (true, _) => "LEFT".to_owned(),
+                (_, true) => "INNER".to_owned(),
+                _ => String::new(),
+            }
+        });
         let step = self.push(Step::new(StepKind::SetOperation {
             op: self.ast[expression].kind,
             left: left_name,
             right: right_name,
             distinct: self.ast.get(expression, "distinct").truthy(),
+            by_name,
         }));
         self.add_dependency(step, left);
         self.add_dependency(step, right);

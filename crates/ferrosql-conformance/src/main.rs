@@ -128,14 +128,16 @@ fn load_executor(cases: &mut Vec<Case>) -> Result<(), Error> {
 }
 
 /// The cases where ferrosql differs from sqlglot on purpose keep their id and expect our SQL.
-/// The same holds for the parse tree.
+/// The same holds for the parse tree. An entry with `expect` replaces the whole expectation.
 fn apply_deviations(cases: &mut [Case]) -> Result<(), Error> {
     let listed: Vec<Value> =
         serde_json::from_str(include_str!("../../../tests/conformance/deviations.json"))
             .map_err(|err| Error::Usage(format!("deviations.json: {err}")))?;
     for case in cases {
         let ours = listed.iter().find(|entry| entry["id"] == case.id.as_str());
-        if let (Some(ours), Some(expect)) = (ours, case.expect.as_object_mut()) {
+        if let Some(expect) = ours.and_then(|ours| ours.get("expect")) {
+            case.expect = expect.clone();
+        } else if let (Some(ours), Some(expect)) = (ours, case.expect.as_object_mut()) {
             expect.insert("sql".into(), ours["ferrosql"].clone());
             expect.insert("tree".into(), ours["tree"].clone());
         }

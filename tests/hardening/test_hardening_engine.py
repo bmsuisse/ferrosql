@@ -15,9 +15,7 @@ from ferrosql.optimizer import optimize
 
 SEEDS = range(3000)
 NO_OPTIMIZE = ["SEMI JOIN", "ANTI JOIN"]
-NO_EXECUTOR = ["SEMI JOIN", "ANTI JOIN", "window", "NULLIF", "DISTINCT FROM", "grouped join", "negation", "quantified"]
-# Seeds where DuckDB and the executor disagree although none of the constructs above occurs.
-EXECUTOR_WRONG = [2866]
+NO_EXECUTOR = ["window", "quantified"]
 
 
 def transpiled(sql):
@@ -67,15 +65,8 @@ def executed(engine, number, sql):
 
 
 def test_executor(engine):
-    seeds = [seed for seed in SEEDS if seed not in EXECUTOR_WRONG]
-    wrong = differences(engine, seeds, NO_EXECUTOR, executed)
+    wrong = differences(engine, SEEDS, NO_EXECUTOR, executed)
     assert not wrong, "\n".join(wrong[:5])
-
-
-@pytest.mark.xfail(reason="executor: COUNT/SUM over a filtered FULL JOIN", strict=True)
-@pytest.mark.parametrize("seed", EXECUTOR_WRONG)
-def test_executor_wrong_seed(engine, seed):
-    assert not differences(engine, [seed], NO_EXECUTOR, executed)
 
 
 T = [(1, 1, "x"), (1, 2, None), (2, None, "y"), (None, 3, "xy"), (None, 4, "")]
@@ -152,25 +143,42 @@ def test_optimize_known(sql):
     assert run(optimized(sql)) == run(sql)
 
 
+EXECUTOR_QUERIES = [
+    "SELECT t.a FROM t SEMI JOIN u ON t.a = u.a",
+    "SELECT t.a FROM t ANTI JOIN u ON t.a = u.a",
+    "SELECT t.a FROM t SEMI JOIN u ON t.a < u.a",
+    "SELECT t.a, v.c FROM t ANTI JOIN u ON t.a < u.a JOIN v ON v.b = t.b",
+    "SELECT * FROM t ANTI JOIN (SELECT a FROM u WHERE a > 9) AS q ON t.a = q.a",
+    "SELECT t.a, COUNT(*) FROM t LEFT JOIN u ON t.a = u.a GROUP BY t.a",
+    "SELECT COUNT(*), SUM(c0) FROM (SELECT x.b AS c0 FROM v AS x FULL JOIN v AS y ON x.c = y.b) AS q WHERE c0 = 2",
+    "SELECT -a % 2, a % -2 FROM t WHERE a IS NOT NULL",
+    "SELECT a, b FROM t UNION BY NAME SELECT c AS b, a FROM u",
+    "SELECT a, b FROM t UNION ALL BY NAME SELECT c, a FROM u",
+    "SELECT s || 'z', CONCAT(s, NULL, 'z'), CONCAT(a, s) FROM t",
+    "SELECT -b, ~b, -(a + b) FROM t",
+    "SELECT NULLIF(a, 1), NULLIF(s, b::VARCHAR) FROM t",
+    "SELECT a FROM t WHERE a IS DISTINCT FROM b",
+    "SELECT a, a IS NOT DISTINCT FROM b FROM t",
+]
+
+
+@pytest.mark.parametrize("sql", EXECUTOR_QUERIES)
+def test_executor_query(sql):
+    assert plain(execute(sql, schema=SCHEMA, tables=TABLES, dialect="duckdb").rows) == run(sql)
+
+
+@pytest.mark.parametrize("dialect, concat", [("duckdb", "z"), ("postgres", "z"), ("spark", None), ("databricks", None)])
+def test_executor_concat_null(dialect, concat):
+    assert execute("SELECT CONCAT(NULL, 'z') FROM v LIMIT 1", tables=TABLES, dialect=dialect).rows == [(concat,)]
+
+
 @pytest.mark.parametrize(
     "sql",
     [
-        known("SELECT t.a FROM t SEMI JOIN u ON t.a = u.a", "executor: SEMI JOIN repeats left rows"),
-        known("SELECT t.a FROM t ANTI JOIN u ON t.a = u.a", "executor: ANTI JOIN returns the SEMI JOIN rows"),
-        known(
-            "SELECT t.a, COUNT(*) FROM t LEFT JOIN u ON t.a = u.a GROUP BY t.a",
-            "executor: GROUP BY t.a groups by the joined u.a",
-        ),
-        known("SELECT -a % 2 FROM t WHERE a IS NOT NULL", "executor: % takes the sign of the divisor"),
         known(
             "SELECT t.a FROM t LEFT JOIN u ON t.a = u.a AND u.a = ANY (SELECT c FROM u AS w)",
             "executor: ANY/ALL in a join condition fails",
         ),
-        known("SELECT a, b FROM t UNION BY NAME SELECT c AS b, a FROM u", "executor: UNION BY NAME is positional"),
-        known("SELECT s || 'z', CONCAT(s, NULL, 'z') FROM t", "executor: CONCAT with NULL is NULL"),
-        known("SELECT -b FROM t", "executor: unary minus of NULL raises"),
-        known("SELECT NULLIF(a, 1) FROM t", "executor: NULLIF is not defined"),
-        known("SELECT a FROM t WHERE a IS DISTINCT FROM b", "executor: IS DISTINCT FROM is not defined"),
         known("SELECT a, MAX(b) OVER (PARTITION BY a) FROM t", "executor: window functions fail"),
     ],
 )

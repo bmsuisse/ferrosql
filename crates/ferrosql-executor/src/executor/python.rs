@@ -243,7 +243,15 @@ impl<'a> PythonExecutor<'a> {
                 left,
                 right,
                 distinct,
-            } => self.set_operation(plan, id, context, (*op, left, right, *distinct))?,
+                by_name,
+            } => {
+                let sides = (context.table(Some(left))?, context.table(Some(right))?);
+                let (left, right) = match by_name {
+                    Some(mode) => align(&sides.0, &sides.1, mode),
+                    None => sides,
+                };
+                self.set_operation(plan, id, (left, right), (*op, *distinct))?
+            }
         };
         if node.offset != 0 {
             let table = result.table(node.name.as_deref())?;
@@ -501,7 +509,7 @@ impl<'a> PythonExecutor<'a> {
             matching.context.eval(self, &matching.condition)?,
             Value::Bool(true)
         );
-        if matches {
+        if matches && !matching.filters() {
             matching.table.rows.borrow_mut().push(row);
         }
         Ok(matches)
@@ -722,12 +730,10 @@ impl<'a> PythonExecutor<'a> {
         &mut self,
         plan: &Plan,
         id: StepId,
-        context: Context,
-        (op, left, right, distinct): (Kind, &str, &str, bool),
+        (left, right): (Table, Table),
+        (op, distinct): (Kind, bool),
     ) -> Res<Context> {
         let step = &plan.steps[id];
-        let left = context.table(Some(left))?;
-        let right = context.table(Some(right))?;
         let (left_rows, right_rows) = (left.rows(), right.rows());
         let intersect = op.is_subclass(Kind::Intersect) || op == Kind::Intersect;
         let except = op.is_subclass(Kind::Except) || op == Kind::Except;
@@ -1086,7 +1092,15 @@ impl<'a> PythonExecutor<'a> {
                     true => "SAFECONCAT",
                     false => "CONCAT",
                 };
-                self.call(name, &nodes(self.ast, id, "expressions"))?
+                let mut args = self.compile_all(&nodes(self.ast, id, "expressions"))?;
+                if self.ast.get(id, "coalesce").truthy() {
+                    let empty = || Code::Const(Value::from(""));
+                    args = args
+                        .into_iter()
+                        .map(|arg| Code::Call("COALESCE".to_owned(), vec![arg, empty()]))
+                        .collect();
+                }
+                Code::Call(name.to_owned(), args)
             }
             // py: generators/python.py::_distinct_sql
             Kind::Distinct => {
@@ -1435,6 +1449,49 @@ struct Matching<'a> {
     table: Table,
 }
 
+impl Matching<'_> {
+    /// Whether the join keeps or drops left rows instead of combining them.
+    fn filters(&self) -> bool {
+        matches!(self.join.kind.as_str(), "SEMI" | "ANTI")
+    }
+}
+
+/// The two sides of a set operation `BY NAME`, on the same columns.
+fn align(left: &Table, right: &Table, mode: &str) -> (Table, Table) {
+    let mut columns = left.columns().to_vec();
+    match mode {
+        "LEFT" => {}
+        "INNER" => columns.retain(|c| right.columns().contains(c)),
+        _ => columns.extend(
+            right
+                .columns()
+                .iter()
+                .filter(|c| !left.columns().contains(c))
+                .cloned(),
+        ),
+    }
+    let project = |table: &Table| {
+        let positions: Vec<_> = columns
+            .iter()
+            .map(|c| table.columns().iter().position(|other| other == c))
+            .collect();
+        let rows: Vec<Row> = table
+            .rows()
+            .iter()
+            .map(|row| {
+                positions
+                    .iter()
+                    .map(|p| p.and_then(|p| row.get(p).cloned()).unwrap_or_default())
+                    .collect()
+            })
+            .collect();
+        let mut projected = Table::new(columns.clone());
+        projected.rows = Rc::new(rows.into());
+        projected
+    };
+    (project(left), project(right))
+}
+
 /// Inserts a table, replacing one of the same name in place.
 fn insert(tables: &mut Vec<(Option<String>, Table)>, name: Option<String>, table: Table) {
     match tables.iter_mut().find(|(other, _)| *other == name) {
@@ -1454,6 +1511,27 @@ fn append_unmatched_join_rows(
     let table = matching.table.clone();
     let side = matching.join.side.as_str();
     let mut rows = table.rows.borrow_mut();
+    if matching.filters() {
+        // The joined columns stay in the layout, as NULLs no valid query reads.
+        let wanted = matching.join.kind == "SEMI";
+        let right = side == "RIGHT";
+        let (kept, matched) = match right {
+            true => (join_rows, matched_join),
+            false => (source_rows, matched_source),
+        };
+        for (row, &matched) in kept.iter().zip(matched) {
+            if matched == wanted {
+                let nulls = vec![Value::None; table.width().saturating_sub(row.len())];
+                let row = match right {
+                    true => nulls.iter().chain(row.iter()).cloned().collect(),
+                    false => row.iter().chain(&nulls).cloned().collect(),
+                };
+                rows.push(row);
+            }
+        }
+        drop(rows);
+        return Ok(table);
+    }
     let nulls = |matched: &[Row]| {
         let width = matched
             .first()
