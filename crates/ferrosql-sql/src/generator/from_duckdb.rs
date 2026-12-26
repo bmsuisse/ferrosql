@@ -34,8 +34,67 @@ impl Generator {
                 self.written_as_usual(id)
             }
             Kind::Quantile => self.within_group(id, "PERCENTILE_DISC", "quantile"),
+            Kind::ArrayConcat => self.concat_lists(id).map(Some),
+            // DuckDB drops the NULLs too.
+            Kind::ArrayDistinct => {
+                let list = self.ast.get(id, "this").clone();
+                let distinct = self.func("ARRAY_DISTINCT", &[list])?;
+                self.func("ARRAY_COMPACT", &[distinct.into()]).map(Some)
+            }
+            // NULL, not 0, for a missing element.
+            Kind::ArrayPosition if !self.ast.get(id, "zero_based").truthy() => {
+                let position = self.written_as_usual(id)?;
+                Ok(position.map(|position| format!("NULLIF({position}, 0)")))
+            }
+            Kind::GenerateSeries => self.empty_when_descending(id),
             _ => Ok(None),
         }
+    }
+
+    /// DuckDB reads a NULL list as empty here, `CONCAT` returns NULL.
+    fn concat_lists(&mut self, id: NodeId) -> Result<String, SqlglotError> {
+        let mut lists: Vec<Value> = vec![self.ast.get(id, "this").clone()];
+        lists.extend_from_slice(self.ast.expressions(id));
+        let lists = self.nulls_as_empty(&lists)?;
+        self.func("CONCAT", &lists)
+    }
+
+    pub(super) fn nulls_as_empty(&mut self, lists: &[Value]) -> Result<Vec<Value>, SqlglotError> {
+        let mut read = Vec::with_capacity(lists.len());
+        for list in lists.iter().filter_map(Value::as_node) {
+            let sql = self.sql(list)?;
+            read.push(Value::from(match self.ast.is(list, Kind::Array) {
+                true => sql,
+                false => format!("COALESCE({sql}, ARRAY())"),
+            }));
+        }
+        Ok(read)
+    }
+
+    /// DuckDB's series from a higher to a lower number is empty, `SEQUENCE` counts down.
+    fn empty_when_descending(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let (Some(start), Some(end)) = (self.ast.child(id, "start"), self.ast.child(id, "end"))
+        else {
+            return Ok(None);
+        };
+        // With a step, or without the end, the generator writes something else.
+        if self.ast.child(id, "step").is_some() || self.flag(id, "is_end_exclusive") {
+            return Ok(None);
+        }
+        let number = |node: NodeId| {
+            let literal = self.ast.is(node, Kind::Literal) && !self.ast.is_string(node);
+            literal.then(|| self.ast.name(node).parse::<i64>().ok())?
+        };
+        if number(start).zip(number(end)).is_some_and(|(a, b)| a <= b) {
+            return Ok(None);
+        }
+        let (low, high) = (self.operand(start)?, self.operand(end)?);
+        let Some(series) = self.written_as_usual(id)? else {
+            return Ok(None);
+        };
+        Ok(Some(format!(
+            "CASE WHEN {low} > {high} THEN ARRAY() ELSE {series} END"
+        )))
     }
 
     /// The node as it is written without this rewrite.

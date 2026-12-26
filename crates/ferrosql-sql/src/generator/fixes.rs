@@ -586,14 +586,7 @@ impl Generator {
             args.pop();
         }
         // LIST_ZIP reads a NULL list as empty, ARRAYS_ZIP returns NULL.
-        let mut lists = Vec::with_capacity(args.len());
-        for list in args.iter().filter_map(Value::as_node) {
-            let sql = self.sql(list)?;
-            lists.push(Value::from(match self.ast.is(list, Kind::Array) {
-                true => sql,
-                false => format!("COALESCE({sql}, ARRAY())"),
-            }));
-        }
+        let lists = self.nulls_as_empty(&args)?;
         self.func(renamed, &lists).map(Some)
     }
 }
