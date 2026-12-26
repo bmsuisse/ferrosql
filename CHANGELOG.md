@@ -10,6 +10,9 @@
   Spark and Databricks `TABLE t`; `IDENTIFIER(..)` in DDL; adjacent raw strings.
 - Fixed (`docs/fixes.md`): `LATERAL` `EXPLODE`/`POSEXPLODE`/`INLINE` and `range`/`generate_series` aliases to DuckDB,
   Trino and Databricks; outer explode keeps its empty rows; `optimize` of a correlated `EXISTS` without `FROM`.
+- Fixed: `a*` functions no longer hang in a forked process or when nested in one another; `parse_many(into=)` and
+  `optimize_many` of expressions work; a panic leaves no log records behind; Rust: dropping `Pool::run` also drops a
+  queued job.
 
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit

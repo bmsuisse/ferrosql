@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::{panic, thread};
 
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use ::tokio::task::{JoinError, JoinSet, spawn_blocking};
+use ::tokio::task::{JoinError, JoinSet};
 
 use crate::ast::{Ast, NodeId};
 use crate::batch::{Optimizer, Outcome, Transpiler};
@@ -54,11 +54,17 @@ impl Pool {
     /// Runs `fun` on a blocking thread. A panic in it goes on in the caller.
     pub async fn run<T: Send + 'static>(&self, fun: impl FnOnce() -> T + Send + 'static) -> T {
         let permit = self.permit().await;
-        let job = spawn_blocking(move || {
+        // Unlike a `JoinHandle`, a set aborts on drop the job that is still queued
+        let mut jobs = JoinSet::new();
+        jobs.spawn_blocking(move || {
             let _permit = permit;
             fun()
         });
-        job.await.unwrap_or_else(resume)
+        loop {
+            if let Some(job) = jobs.join_next().await {
+                return job.unwrap_or_else(resume);
+            }
+        }
     }
 
     /// `fun` of every item, in the order of the items.

@@ -29,10 +29,13 @@ pub struct Outcome<T> {
 impl<T> Outcome<T> {
     /// Runs `fun`, keeping apart what it logs.
     pub fn of(fun: impl FnOnce() -> Result<T, SqlglotError>) -> Self {
-        let earlier = log::take();
-        let result = fun();
-        let logs = log::take();
-        replay(&earlier);
+        let mut logs = Vec::new();
+        // Also on a panic, what was logged before is put back and what `fun` logged is dropped
+        let result = log::quietly(|| {
+            let result = fun();
+            logs = log::take();
+            result
+        });
         Self { result, logs }
     }
 
@@ -325,6 +328,18 @@ mod tests {
             .generate_in_place(&mut ast, root, options)?;
         assert_eq!(optimizer.optimize(sql).replay().as_ref(), Ok(&written));
         Ok(())
+    }
+
+    #[test]
+    fn a_panic_leaves_no_log_behind_on_its_thread() {
+        let caught = std::panic::catch_unwind(|| {
+            Outcome::<()>::of(|| {
+                log::log(Source::ParserWarning, "SELECT 'secret'");
+                panic!("partway");
+            })
+        });
+        assert!(caught.is_err());
+        assert_eq!(log::take(), []);
     }
 
     #[test]

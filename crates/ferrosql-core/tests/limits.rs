@@ -38,3 +38,37 @@ fn generation_keeps_no_nodes() -> Result<(), SqlglotError> {
 fn any_pool_limit_is_accepted() {
     ferrosql_core::tokio::Pool::new(usize::MAX);
 }
+
+#[cfg(feature = "tokio")]
+#[test]
+fn a_dropped_run_does_not_start_its_queued_job() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::task::Poll;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .expect("a runtime");
+    let ran = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&ran);
+    runtime.block_on(async {
+        let (release, blocked) = mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || blocked.recv());
+        let pool = ferrosql_core::tokio::Pool::new(2);
+        {
+            let job = pool.run(move || seen.store(true, Ordering::SeqCst));
+            let mut job = std::pin::pin!(job);
+            std::future::poll_fn(|cx| {
+                assert!(job.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        release.send(()).expect("the busy job waits");
+        busy.await.expect("no panic").expect("released");
+        // Queued behind the dropped job, had that been kept
+        tokio::task::spawn_blocking(|| {}).await.expect("no panic");
+    });
+    assert!(!ran.load(Ordering::SeqCst));
+}

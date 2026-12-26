@@ -216,8 +216,8 @@ fn _parse_many<'py>(
     opts: &Bound<'py, PyDict>,
 ) -> PyResult<Option<Bound<'py, PyList>>> {
     let dialect = resolve(read)?;
-    // `schema` types the trees through Python
-    if dialect.user.is_some() || opts.contains("schema")? {
+    // `schema` types the trees through Python, `into` is read by `parse_one` alone
+    if dialect.user.is_some() || opts.contains("schema")? || opts.contains("into")? {
         return Ok(None);
     }
     let options = parser_options(Some(opts))?;

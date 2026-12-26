@@ -8,7 +8,9 @@ The `a*` functions are awaitables of the tokio runtime. Cancelling one drops a j
 started; a running job finishes unobserved.
 """
 
-from contextvars import copy_context
+import os
+from asyncio import to_thread
+from contextvars import ContextVar, copy_context
 
 __all__ = [
     "transpile_many",
@@ -68,7 +70,7 @@ def optimize_many(sqls, schema=None, dialect=None, *, threads=0, return_errors=F
     `optimize`, `rules` among them, run serially."""
     sqls = list(sqls)
     found = None
-    if not kwargs:
+    if not kwargs and all(isinstance(sql, str) for sql in sqls):
         found = _optimize_many(sqls, schema, dialect, threads, return_errors)
     if found is None:
         from ferrosql.optimizer import optimize
@@ -95,9 +97,21 @@ def _execute(*args, **kwargs):
     return execute(*args, **kwargs)
 
 
+_PID = os.getpid()
+_IN_JOB = ContextVar("ferrosql_in_job", default=False)
+
+
+def _job(function, *args, **kwargs):
+    _IN_JOB.set(True)
+    return function(*args, **kwargs)
+
+
 def _async(name, function):
     async def run(*args, **kwargs):
-        return await _spawn(copy_context().run, function, *args, **kwargs)
+        # A forked child has no runtime threads, and a job that waits for another may wait for ever
+        if _IN_JOB.get() or os.getpid() != _PID:
+            return await to_thread(function, *args, **kwargs)
+        return await _spawn(copy_context().run, _job, function, *args, **kwargs)
 
     run.__name__ = run.__qualname__ = name
     run.__doc__ = f"`{name[1:]}` as an awaitable."
