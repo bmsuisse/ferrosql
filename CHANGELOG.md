@@ -19,6 +19,8 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
 - Faster: rewriting a `QUALIFY` with many window predicates.
 - Faster: simplifying long `||` chains.
 - Python: `Tokenizer.tokenize` and `anonymize` release the GIL while they work.
+- Fixed, unlike sqlglot: `qualify` raises `Ambiguous column` where it bound a column, ambiguous in a subquery,
+  to the outer query.
 
 ## 0.2.1
 

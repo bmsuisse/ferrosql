@@ -240,6 +240,33 @@ pub fn validate_qualify_columns(
     Ok(expression)
 }
 
+/// Whether an outer query would take a column that two sources of this subquery have. sqlglot lets
+/// it (`docs/fixes.md`).
+fn binds_past_ambiguity(c: &mut Context<'_>, resolver: &mut Resolver, column: NodeId) -> Res<bool> {
+    let name = c.ast.name(column).to_owned();
+    let columns = &resolver.all_source_columns(c)?.0;
+    let sources = columns.iter().filter(|(_, found)| found.contains(&name));
+    if sources.count() < 2 {
+        return Ok(false);
+    }
+    // A projection alias of the same name is expanded later
+    let scope_expression = c.scopes[resolver.scope].expression;
+    let aliased = c.ast.is(scope_expression, Kind::Select)
+        && c.nodes(scope_expression, "expressions")
+            .iter()
+            .any(|&item| c.ast.is(item, Kind::Alias) && c.ast.alias(item) == name);
+    if aliased {
+        return Ok(false);
+    }
+    for outer in resolver.outer_resolvers(c) {
+        let found = outer.all_columns(c)?;
+        if found.contains(&name) || found.contains("*") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn meta_int(ast: &Ast, column: NodeId, key: &str) -> Option<i64> {
     let this = ast.child(column, "this")?;
     ast[this].meta.get(key).as_int()
@@ -1996,6 +2023,9 @@ fn qualify_scope_columns(
 
         // The table can be "": BigQuery's UNNEST has no table alias
         let table = resolver.get_table(c, column, None)?;
+        if table.is_none() && binds_past_ambiguity(c, resolver, column)? {
+            return Err(SqlglotError::Optimize(format!("Ambiguous column '{name}'")));
+        }
         if let Some(table) = table
             && let Some(&Source::Scope(child)) = c.scopes[scope].sources.get(c.ast.name(table))
             && c.scopes

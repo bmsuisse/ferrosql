@@ -57,6 +57,8 @@ Input that sqlglot turns into something else without an error (no sqlglot issue 
 - Joins without a condition parse in linear time. In sqlglot each one doubles time and memory. More than about 1000 in a row are a `ParseError`.
 - `CREATE SCHEMA` and `DROP SCHEMA` keep all parts of `a.b.c`. sqlglot drops the first.
 - Databricks has a `TIME` type: `TIME`, `TIME(0)` to `TIME(6)` and `TIME '..'` stay, also from other dialects. sqlglot writes `TIMESTAMP`.
+- `qualify` raises `Ambiguous column` for a column that two sources of a subquery have, checked against DuckDB.
+  sqlglot binds it to a column of the same name in an outer query. A projection alias of that name keeps the old result.
 - `NO CYCLE`, `NO MINVALUE` and the like keep their `NO` as the first option of a sequence.
 - DuckDB keeps its own `SECURE`, `PARTITIONED BY`, `WITH (..)`, `ON COMMIT` and `WITH [NO] DATA`. From other dialects they are dropped as in sqlglot, except `WITH NO DATA`.
 - `PERCENTILE_CONT(a, b) WITHIN GROUP (..)`, which no engine accepts, is written as it came. sqlglot drops `b` for some dialects; ferrosql wrote `WITHIN GROUP` twice for Databricks.
