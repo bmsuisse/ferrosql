@@ -22,7 +22,7 @@ pub mod table;
 
 use std::fmt;
 
-use crate::ast::{Ast, DType, NodeId};
+use crate::ast::{Ast, DType, Kind, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::generator::GeneratorOptions;
@@ -117,6 +117,13 @@ pub fn execute_expression(
     }
 
     let copy = ast.copy(expression);
+    // Redshift is read like PostgreSQL, but its CONCAT returns NULL for a NULL argument
+    if dialect.data.name == "redshift" {
+        let concats: Vec<_> = ast.find_all(copy, &[Kind::Concat], true).collect();
+        for concat in concats {
+            ast.set(concat, "coalesce", false);
+        }
+    }
     let mut rules = Options::default();
     rules.leave_tables_isolated = true;
     let optimized = optimize(ast, copy, &dialect, &mut schema, rules)?;

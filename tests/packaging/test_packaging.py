@@ -14,6 +14,35 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
+# Run in the venv: a file which imports every public submodule, for pyright to resolve. The
+# submodules are made at run time, so each needs a stub, and no stub may be left over.
+WRITE_IMPORTS = """
+import importlib.metadata, pathlib, sys
+import ferrosql
+
+found = {m for m in sys.modules if m.startswith("ferrosql.") and m != "ferrosql.ferrosql"}
+found = sorted(m for m in found if "._" not in m)
+stubs = {".".join(f.with_suffix("").parts) for f in importlib.metadata.files("ferrosql") if f.suffix == ".pyi"}
+stubs = {s.removesuffix(".__init__").replace("ferrosql-stubs", "ferrosql") for s in stubs}
+assert stubs - {"ferrosql"} == set(found), stubs ^ set(found)
+
+lines = [f"import {m}" for m in found]
+for number, module in enumerate(found):
+    parent, name = module.rsplit(".", 1)
+    lines.append(f"from {parent} import {name} as _{number}")
+lines += [
+    "from ferrosql import diff, exp, parse_one",
+    "from ferrosql.dialects.dialect import Dialect",
+    "from ferrosql.expressions import Expression, array",
+    "from ferrosql.optimizer import optimize",
+    "class Mine(Dialect): pass",
+    "def walk(node: exp.Expression) -> Expression: return optimize(node)",
+    "diff(parse_one('a'), parse_one('b'))",
+    "array(1)",
+]
+pathlib.Path(sys.argv[1]).write_text(chr(10).join(lines))
+"""
+
 
 def test_installed_wheel_and_sdist():
     # Both builds of the sdist, and the wheel, share their dependencies' compiled artifacts.
@@ -36,3 +65,6 @@ def test_installed_wheel_and_sdist():
             # --no-cache: an sdist is otherwise not rebuilt while its version stays the same.
             run("uv", "pip", "install", "-q", "--no-cache", "--python", python, artifact, cwd=work)
             run(python, "-I", test, cwd=work)
+            imports = work / "imports.py"
+            run(python, "-I", "-c", WRITE_IMPORTS, imports, cwd=work)
+            run("uvx", "--from", "pyright[nodejs]", "pyright", "--pythonpath", python, imports, cwd=work)

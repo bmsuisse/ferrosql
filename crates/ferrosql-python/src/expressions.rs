@@ -37,7 +37,7 @@ mod builders;
 #[path = "executor.rs"]
 mod executor;
 #[path = "lineage.rs"]
-mod lineage;
+pub(crate) mod lineage;
 #[path = "modules.rs"]
 mod modules;
 #[path = "optimizer.rs"]
@@ -149,7 +149,7 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
 // ponytail: rings are only ever joined, so a popped or replaced node (and a tree that was
 // given a node of another) lives as long as the tree; splitting needs reachability tracking.
 #[pyclass(frozen, subclass, weakref, module = "ferrosql.expressions")]
-struct Node {
+pub(crate) struct Node {
     handle: OnceLock<Handle>,
     /// The next object of the ring; `None` if this one is alone.
     next: Mutex<Option<Py<Node>>>,

@@ -16,6 +16,7 @@ includes them. Run the commands from the repository root; Python needs the built
 | batch_async_cache | [`uv run python examples/python/batch_async_cache.py`](python/batch_async_cache.py) | [`cargo run -p ferrosql --example batch_async_cache`](../crates/ferrosql/examples/batch_async_cache.rs) |
 | differences | [`uv run python examples/python/differences.py`](python/differences.py) | [`cargo run -p ferrosql --example differences`](../crates/ferrosql/examples/differences.rs) |
 | redact | [`uv run python examples/python/redact.py`](python/redact.py) | [`cargo run -p ferrosql --example redact`](../crates/ferrosql/examples/redact.rs) |
+| format | [`uv run python examples/python/format.py`](python/format.py) | [`cargo run -p ferrosql --example format`](../crates/ferrosql/examples/format.rs) |
 | tstring | [`uv run --python 3.14 examples/python/tstring.py`](python/tstring.py) | [`cargo run -p ferrosql --example template`](../crates/ferrosql/examples/template.rs) |
 
 `batch_async_cache` needs the `tokio` feature in your own project; the `cargo run` above has it
@@ -24,3 +25,20 @@ already. Rust differs from Python in these places:
 - There is no subclassing: a custom dialect implements the `Overrides` trait, and `transpile` takes
   dialect names only, so parse and generate with the `Dialect` itself.
 - There is no `import ferrosql` in place of `import sqlglot`: the Rust API is not sqlglot's.
+
+## C#
+
+The package is not on NuGet yet, so the examples use the project in `dotnet/`. They need Rust and the
+.NET 10 SDK. Build the native library first, `cargo build --release -p ferrosql-c`, then run from the
+repository root:
+
+| Topic | C# |
+| --- | --- |
+| quickstart | [`dotnet run examples/csharp/quickstart.cs`](csharp/quickstart.cs) |
+| transpile | [`dotnet run examples/csharp/transpile.cs`](csharp/transpile.cs) |
+| walk_ast | [`dotnet run examples/csharp/walk_ast.cs`](csharp/walk_ast.cs) |
+| format | [`dotnet run examples/csharp/format.cs`](csharp/format.cs) |
+| column_lineage | [`dotnet run examples/csharp/column_lineage.cs`](csharp/column_lineage.cs) |
+| facts | [`dotnet run examples/csharp/facts.cs`](csharp/facts.cs) |
+
+The package has no optimizer, and its syntax tree can be read, not changed.

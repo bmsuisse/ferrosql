@@ -1,6 +1,6 @@
 //! `ferrosql.output_schema` over `ferrosql_core::output_schema`.
 
-use ferrosql_core::output_schema::output_schema_tables;
+use ferrosql_core::output_schema::{OutputSchema, output_schema_tables};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -19,11 +19,14 @@ fn schema_of_query<'py>(
     schema: &Bound<'py, PyDict>,
     dialect: Option<&Bound<'_, PyAny>>,
     incomplete: Vec<String>,
-) -> PyResult<Bound<'py, PyDict>> {
+) -> PyResult<Bound<'py, PyAny>> {
     let dialect = resolve(dialect)?;
     let tables = tables_of(schema, &incomplete, true)?;
     let found = py.detach(|| output_schema_tables(sql, &dialect, &tables));
-    let found = found.map_err(|error| to_py(py, &error))?;
+    schema_dict(py, found.map_err(|error| to_py(py, &error))?)
+}
+
+pub(crate) fn schema_dict(py: Python<'_>, found: OutputSchema) -> PyResult<Bound<'_, PyAny>> {
     let columns: Vec<_> = found
         .columns
         .into_iter()
@@ -32,7 +35,7 @@ fn schema_of_query<'py>(
     let result = PyDict::new(py);
     result.set_item("columns", columns)?;
     result.set_item("complete", found.complete)?;
-    Ok(result)
+    Ok(result.into_any())
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

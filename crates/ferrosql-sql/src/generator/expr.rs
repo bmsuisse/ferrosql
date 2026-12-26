@@ -1,4 +1,6 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed};
+use std::collections::HashSet;
+
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
@@ -737,7 +739,7 @@ impl Generator {
         }
         let mut stack = vec![Step::Node(id)];
         let mut sqls: Vec<String> = Vec::new();
-        let mut ops: Vec<String> = Vec::new();
+        let mut ops: HashSet<String> = HashSet::new();
         while let Some(step) = stack.pop() {
             let sql = match step {
                 Step::Op(op) => op,
@@ -746,11 +748,11 @@ impl Generator {
                     if let Some(right) = self.ast.child(node, "expression") {
                         stack.push(Step::Node(right));
                     }
-                    ops.push(op.clone());
+                    ops.insert(op.clone());
                     if !self.ast[node].comments.is_empty() && self.options.comments {
                         let comments = self.ast[node].comments.clone();
                         op = self.comment_with(op, None, &comments, false);
-                        ops.push(op.clone());
+                        ops.insert(op.clone());
                     }
                     stack.push(Step::Op(op));
                     if let Some(left) = self.ast.child(node, "this") {

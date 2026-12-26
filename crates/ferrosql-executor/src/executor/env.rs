@@ -641,18 +641,13 @@ pub(crate) fn div(a: &Value, b: &Value) -> Result {
     }
 }
 
-/// `a % b`, whose sign is the divisor's.
+/// `a % b`, whose sign is the dividend's, as in SQL; Python takes the divisor's.
 pub(crate) fn modulo(a: &Value, b: &Value) -> Result {
     if let (Some(x), Some(y)) = (a.int(), b.int()) {
         if y == 0 {
             return Err(zero_division());
         }
-        let rest = x.checked_rem(y).unwrap_or(0);
-        let rest = match rest != 0 && (rest < 0) != (y < 0) {
-            true => rest + y,
-            false => rest,
-        };
-        return Ok(Value::Int(rest));
+        return Ok(Value::Int(x.checked_rem(y).unwrap_or(0)));
     }
     match a {
         Value::Str(text) => return format_percent(text, b),
@@ -668,16 +663,7 @@ pub(crate) fn modulo(a: &Value, b: &Value) -> Result {
     }
     match (a.float(), b.float()) {
         (Some(_), Some(0.0)) => Err(zero_division()),
-        (Some(x), Some(y)) => {
-            let rest = x % y;
-            Ok(Value::Float(if rest == 0.0 {
-                0.0_f64.copysign(y)
-            } else if (rest < 0.0) != (y < 0.0) {
-                rest + y
-            } else {
-                rest
-            }))
-        }
+        (Some(x), Some(y)) => Ok(Value::Float(x % y)),
         _ => Err(unsupported("%", a, b)),
     }
 }
@@ -756,6 +742,7 @@ fn pow(a: &Value, b: &Value) -> Result {
 
 pub(crate) fn neg(a: &Value) -> Result {
     match a {
+        Value::None => Ok(Value::None),
         Value::Bool(_) | Value::Int(_) => a
             .int()
             .and_then(i128::checked_neg)
@@ -772,6 +759,9 @@ pub(crate) fn neg(a: &Value) -> Result {
 }
 
 pub(crate) fn invert(a: &Value) -> Result {
+    if a.is_none() {
+        return Ok(Value::None);
+    }
     match a.int() {
         Some(value) => Ok(Value::Int(!value)),
         None => Err(type_error(format!(
@@ -1217,6 +1207,9 @@ const FUNCTIONS: &[&str] = &[
     "MUL",
     "NEQ",
     "NOT",
+    "NULLIF",
+    "NULLSAFEEQ",
+    "NULLSAFENEQ",
     "ORD",
     "ORDERED",
     "POW",
@@ -1247,7 +1240,8 @@ pub(crate) fn is_function(name: &str) -> bool {
 fn required(name: &str, args: &[Value]) -> usize {
     match name {
         "ARRAYAGG" | "ARRAYUNIQUEAGG" | "AVG" | "COALESCE" | "COUNT" | "FIRST" | "IF" | "IN"
-        | "MAX" | "MIN" | "NOT" | "ORDERED" | "STRUCT" | "SUM" | "ZIPNOTNULL" => 0,
+        | "MAX" | "MIN" | "NOT" | "NULLIF" | "NULLSAFEEQ" | "NULLSAFENEQ" | "ORDERED"
+        | "STRUCT" | "SUM" | "ZIPNOTNULL" => 0,
         "SUBSTRING" => 1,
         "STRPOSITION" | "ARRAYTOSTRING" | "JSONEXTRACT" => 2,
         _ => args.len(),
@@ -2067,6 +2061,12 @@ pub(crate) fn call(name: &str, args: &[Value]) -> Result {
         "DOT" => index(at(0)?, at(1)?)?,
         "EQ" => Value::Bool(at(0)? == at(1)?),
         "NEQ" => Value::Bool(at(0)? != at(1)?),
+        "NULLSAFEEQ" => Value::Bool(at(0)? == at(1)?),
+        "NULLSAFENEQ" => Value::Bool(at(0)? != at(1)?),
+        "NULLIF" => match at(0)? == at(1)? {
+            true => Value::None,
+            false => at(0)?.clone(),
+        },
         "EXTRACT" => date_part(at(1)?, text(0)?)?,
         "YEAR" => date_part(at(0)?, "year")?,
         "MONTH" => date_part(at(0)?, "month")?,

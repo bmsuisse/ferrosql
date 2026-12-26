@@ -11,7 +11,7 @@ use ferrosql::dialects::{Dialect, Identify};
 use ferrosql::errors::{ErrorLevel, SqlglotError};
 use ferrosql::facts::{PredicateColumn, TableRef, function_matches, query_facts_with};
 use ferrosql::generator::GeneratorOptions;
-use ferrosql::partial_lineage::{TableSchema, table_lookup};
+use ferrosql::partial_lineage::{NamedTables, TableSchema};
 use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -329,8 +329,8 @@ fn texts<T: ToString>(items: &[T]) -> Vec<String> {
 
 fn partial_lineage(request: WithSchema) -> Reply {
     let dialect = dialect(request.dialect.as_deref())?;
-    let tables = schema(request.schema);
-    let lookup = table_lookup(&tables, &dialect);
+    let tables = NamedTables::new(schema(request.schema), &dialect);
+    let lookup = |c: Option<&str>, d: Option<&str>, n: &str| tables.get(c, d, n);
     let found = ferrosql::partial_lineage::partial_lineage(&request.sql, &dialect, lookup)
         .map_err(|error| thrown(&error))?;
     Ok(found

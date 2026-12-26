@@ -9,7 +9,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
-use crate::api::resolve;
+use crate::api::{resolve, unlocked};
 use crate::tokens::Token as PyToken;
 
 /// `(token_type name, text, line, col, start, end, comments)`
@@ -54,8 +54,13 @@ fn rows(tokens: Vec<Token>) -> Vec<Row> {
 
 /// `functions` holds the names in the dialect parser's `FUNCTIONS` and `FUNCTION_PARSERS`.
 #[pyfunction]
-pub fn _anonymize(sql: &str, dialect: &str, functions: HashSet<String>) -> PyResult<Vec<Row>> {
-    let tokens = anonymize::anonymize(sql, dialect, |name| functions.contains(name));
+pub fn _anonymize(
+    py: Python<'_>,
+    sql: &str,
+    dialect: &str,
+    functions: HashSet<String>,
+) -> PyResult<Vec<Row>> {
+    let tokens = py.detach(|| anonymize::anonymize(sql, dialect, |name| functions.contains(name)));
     tokens.map(rows).ok_or_else(|| unknown(dialect))
 }
 
@@ -105,13 +110,18 @@ pub fn public_anonymize<'py>(
     let name = dialect.data.name;
     let wrap = |tokens: Vec<Token>| PyList::new(py, tokens.into_iter().map(PyToken));
     if let Ok(sql) = sql_or_tokens.cast::<PyString>() {
-        let tokens = anonymize::anonymize(sql.to_str()?, name, functions(&dialect));
+        let sql = sql.to_str()?;
+        let tokens = unlocked(py, &dialect, || {
+            anonymize::anonymize(sql, name, functions(&dialect))
+        });
         return wrap(tokens.ok_or_else(|| unknown(name))?);
     }
     let list = sql_or_tokens.cast::<PyList>()?;
     let mut tokens = unwrap_tokens(list)?;
-    anonymize::anonymize_tokens(&mut tokens, name, functions(&dialect))
-        .ok_or_else(|| unknown(name))?;
+    unlocked(py, &dialect, || {
+        anonymize::anonymize_tokens(&mut tokens, name, functions(&dialect))
+    })
+    .ok_or_else(|| unknown(name))?;
     list.set_slice(0, list.len(), wrap(tokens)?.as_any())?;
     Ok(list.clone())
 }

@@ -95,3 +95,5 @@ jobs:
             -L target/release -lferrosql_c -o "$RUNNER_TEMP/smoke"
           LD_LIBRARY_PATH=target/release "$RUNNER_TEMP/smoke"
       - run: dotnet test dotnet/Bmsuisse.Ferrosql.Tests
+      - name: Examples
+        run: for f in examples/csharp/*.cs; do dotnet run "$f" || exit 1; done

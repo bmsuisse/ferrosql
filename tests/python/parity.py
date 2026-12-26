@@ -13,13 +13,36 @@ logging.disable(logging.CRITICAL)
 import ferrosql  # noqa: E402, F401
 import sqlglot  # noqa: E402, F401
 
-# Inputs of these tests whose outcome differs from sqlglot's on purpose, by issue (docs/fixes.md);
+# Inputs of these tests whose outcome differs from sqlglot's on purpose, by issue or fix (docs/fixes.md);
 # test_upstream_fixes.py asserts what ferrosql gives instead.
+KEPT = ("INSTR(a, b, 1, 2)", "CAST(b AS TIME WITHOUT TIME ZONE)")
 FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
+    "spark": ("spark", KEPT),
+    "databricks": ("databricks", ("INSTR(a, b, 1, 2)",)),
     # test_silent_changes.py
     "time": ("databricks", ("CAST(b AS TIME WITHOUT TIME ZONE)",)),
     "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),
+}
+
+# The executor's `%` takes the dividend's sign, as SQL's does: the rows ferrosql gives instead
+REMAINDER = {
+    "-0.0 % 5": ["(-0.0,)"],
+    "-4.0 % 2": ["(-0.0,)"],
+    "0 % -3.0": ["(0.0,)"],
+    "4.0 % -2": ["(0.0,)"],
+    "SELECT b % f AS x FROM t": ["(1.0,)", "(0.0,)", "(None,)"],
+    "SELECT f % 2 AS x FROM t": ["(1.5,)", "(-0.25,)", "(0.0,)"],
+    "SELECT f % 2.5 AS x FROM t": ["(1.5,)", "(-2.25,)", "(0.0,)"],
+    "SELECT f % TRUE AS x FROM t": ["(0.5,)", "(-0.25,)", "(0.0,)"],
+    "SELECT i % 2 AS x FROM t": ["(1,)", "(-1,)", "(0,)"],
+    "SELECT i % 2.5 AS x FROM t": ["(1.0,)", "(-2.0,)", "(0.0,)"],
+    "f % -f": ["(0.0,)"],
+    ("-0.0 % 5", 2): ["(-0.0,)", "(-0.0,)"],
+    ("-4.0 % 2", 2): ["(-0.0,)", "(-0.0,)"],
+    ("0 % -3.0", 2): ["(0.0,)", "(0.0,)"],
+    ("4.0 % -2", 2): ["(0.0,)", "(0.0,)"],
+    ("f % -f", 2): ["(0.0,)", "(nan,)"],
 }
 
 
@@ -49,5 +72,8 @@ class Differences:
         # where sqlglot crashes, the port may do anything but crash itself (a Rust panic still fails)
         if expected == ("error", "other") or (got != expected and fixed(case)):
             return
+        for remainder, rows in REMAINDER.items():  # a case may be unhashable
+            if case == remainder:
+                expected = ("ok", (["x"], rows))
         with self.subTest(case=case):
             self.assertEqual(got, expected)

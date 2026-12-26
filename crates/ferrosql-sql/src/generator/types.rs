@@ -47,7 +47,13 @@ impl Generator {
                 return Ok(format!("{char} CHARACTER SET {set}"));
             }
             // sqlglot writes TIMESTAMP, from before Databricks had a TIME type.
-            Some(DType::TIME) if self.dialect.data.name == "databricks" => "TIME".to_owned(),
+            Some(DType::TIME)
+                if self.dialect.data.name == "databricks"
+                    || self.dialect.data.name == "spark"
+                        && self.ast[id].meta.get(crate::ast::FROM_SPARK).truthy() =>
+            {
+                "TIME".to_owned()
+            }
             Some(dtype) => self
                 .flags
                 .type_mapping

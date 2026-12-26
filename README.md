@@ -5,9 +5,9 @@
   </picture>
 </p>
 
-ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python and
-Rust. It reads SQL, checks it, traces where each column comes from and translates it between
-databases. A TypeScript (Bun) package is in the works.
+ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python,
+C# (.NET) and Rust. It reads SQL, checks it, traces where each column comes from and translates it
+between databases. A TypeScript (Bun) package is in the works.
 
 > [!NOTE]
 > Early work: the API is not stable.
@@ -35,6 +35,8 @@ Rust:
 cargo add ferrosql
 ```
 
+C#: not on NuGet yet, so build it from a clone ([see below](#c)).
+
 There are wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64). Elsewhere
 pip builds from source, which needs a recent Rust toolchain (tested with 1.100.1).
 
@@ -61,6 +63,44 @@ print(optimize("SELECT a FROM t", schema={"t": {"a": "int"}}).sql())
 print(ferrosql.transpile_many(["SELECT 1", "SELECT 2"], write="duckdb"))
 # [['SELECT 1'], ['SELECT 2']]
 ```
+
+## C#
+
+All the logic is in Rust; the package calls it over P/Invoke. It is not published on NuGet yet, so
+build it from a clone, with Rust and the .NET 10 SDK (the library itself targets .NET 8 or later):
+
+```sh
+git clone https://github.com/bmsuisse/ferrosql
+cd ferrosql
+cargo build --release -p ferrosql-c
+```
+
+Saved as a file in the repository root, this runs with `dotnet run`:
+
+```csharp
+#:project dotnet/Bmsuisse.Ferrosql/Bmsuisse.Ferrosql.csproj
+#:property PublishAot=false
+
+using Bmsuisse.Ferrosql;
+
+Console.WriteLine(Sql.Transpile("SELECT TOP 5 name FROM users", new() { Read = "tsql", Write = "postgres" })[0]);
+// SELECT name FROM users LIMIT 5
+
+Console.WriteLine(Sql.Format("select a from t", new() { Dialect = "duckdb" })[0]);
+// SELECT
+//   a
+// FROM t
+
+Console.WriteLine(string.Join(", ", Sql.PartialLineage("SELECT SUM(total) AS s FROM orders")[0].Sources));
+// orders.total
+
+var schema = new Dictionary<string, string[]?> { ["users"] = ["id", "name"] };
+Console.WriteLine(string.Join(", ", Sql.Check("SELECT nmae FROM users", schema)[0].Suggestions));
+// name
+```
+
+It offers less than the Python package: see the [C# examples](examples/README.md#c) and the
+[.NET page](dotnet/README.md).
 
 ## Rust
 
@@ -142,6 +182,7 @@ Additions that leave the sqlglot-compatible API unchanged. Each has a page in th
 - **Check a query against a schema** before running it: all problems, with positions and suggestions.
 - **Query facts:** tables read and written, filters and joins.
 - **Redaction and fingerprints:** literals become `?`.
+- **A formatter** that keeps comments, names and functions as written, for Python, Rust and the shell.
 - **Large scripts** statement by statement, in bounded memory.
 - **Output schema** of a query, and lineage joined across statements.
 - **Each `SELECT` on its own** (Rust): its source tables, columns, filters and grouping, and the

@@ -5,6 +5,7 @@ import logging
 import sys
 import types
 from dataclasses import dataclass
+from importlib.machinery import ModuleSpec
 
 exp = _parent.expressions
 
@@ -31,6 +32,20 @@ def _export(**members):
     ferrosql.__all__ += [name for name in members if name not in ferrosql.__all__]
     vars(ferrosql).update(members)
 
+
+class _Main:
+    """Finds `ferrosql.__main__` for `python -m ferrosql`: the package has no Python files of its own."""
+
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        return ModuleSpec(name, cls) if name == "ferrosql.__main__" else None
+
+    @staticmethod
+    def get_code(name):
+        return compile(ferrosql._main, name, "exec")
+
+
+sys.meta_path.append(_Main)
 
 # The builders `sqlglot` re-exports from `sqlglot.expressions`
 _BUILDERS = (

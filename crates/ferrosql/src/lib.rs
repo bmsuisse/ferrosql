@@ -9,7 +9,7 @@
 //! ```
 
 pub use ferrosql_core::{
-    blocks, check, diff, errors, expressions, facts, join_lineage, jsonpath, lineage,
+    blocks, check, diff, errors, expressions, facts, format, join_lineage, jsonpath, lineage,
     output_schema, partial_lineage, planner, redact, split, sql, template, transforms, transpile,
 };
 
