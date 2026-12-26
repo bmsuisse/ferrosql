@@ -21,6 +21,7 @@ Open sqlglot pull requests, ported in whole or in part after checking them again
 - [#9595](https://github.com/tobymao/sqlglot/pull/9595), in part: Snowflake's 0-based `ARRAY_POSITION` becomes `NULLIF(ARRAY_POSITION(a, x), 0) - 1` (without `NULLIF` where a missing element already gives `NULL`), in parentheses under an operator; a scale-zero `DECIMAL` index of a known array is cast to `BIGINT`, for Spark and Databricks too. Not ported: `+ 1` towards Snowflake, because a pinned test expects the call unchanged.
 - [#9694](https://github.com/tobymao/sqlglot/pull/9694): `DECIMAL '1.23'` gets the precision and scale of its digits, in Presto and Athena as well as Trino. All digits count, as documented; the pull request drops leading zeros.
 - [#9540](https://github.com/tobymao/sqlglot/pull/9540), in part: a joined `t MATCH_RECOGNIZE (...)` is parenthesized for Databricks, whose parser here reads it as a match over the whole join. Not ported: qualifying its output columns.
+- [#9600](https://github.com/tobymao/sqlglot/pull/9600), in part: PostgreSQL (and Materialize, RisingWave) `SUM` of a `BIGINT` is typed `DECIMAL`, so dividing it is not integer division.
 
 Databricks SQL that sqlglot gets wrong, checked against the Databricks SQL reference (no sqlglot issue filed;
 `tests/python/test_roundtrip.py`).

@@ -777,6 +777,15 @@ impl<'a> TypeAnnotator<'a> {
 
     /// The `annotator` of the dialect's `EXPRESSION_METADATA` for this one node.
     pub fn apply(&mut self, expr: NodeId) -> Res<()> {
+        // PostgreSQL sums BIGINT as NUMERIC, so dividing the sum keeps the fraction.
+        let numeric_sum = ["postgres", "materialize", "risingwave"];
+        if self.ast.is(expr, Kind::Sum)
+            && numeric_sum.contains(&self.dialect.data.name)
+            && let Some(this) = self.ast.child(expr, "this")
+            && self.is_type(this, &[DType::BIGINT])
+        {
+            return self.set_type(expr, DType::DECIMAL);
+        }
         match (self.typing.metadata)(self.ast[expr].kind) {
             Some(Rule::Keep) => Ok(()),
             Some(Rule::Returns(dtype)) => self.set_type(expr, dtype),

@@ -4,6 +4,7 @@ import duckdb
 import ferrosql
 import pytest
 from ferrosql.optimizer import optimize
+from ferrosql.optimizer.annotate_types import annotate_types
 from ferrosql.optimizer.qualify import qualify
 
 
@@ -150,3 +151,14 @@ def test_9540_joined_match_recognize_is_wrapped():
     assert transpiled(sql, "snowflake", "databricks") == wrapped
     assert transpiled(wrapped, "databricks", "databricks") == wrapped
     assert transpiled(sql, "snowflake", "snowflake") == sql
+
+
+def test_9600_postgres_sum_of_bigint_is_numeric():
+    query = qualify(
+        ferrosql.parse_one("SELECT SUM(x) / 2 AS a, SUM(y) / 2 AS b FROM t", read="postgres"),
+        schema={"t": {"x": "BIGINT", "y": "INT"}},
+        dialect="postgres",
+    )
+    query = annotate_types(query, schema={"t": {"x": "BIGINT", "y": "INT"}}, dialect="postgres")
+    duckdb.sql("CREATE OR REPLACE TEMP TABLE t AS SELECT 7::BIGINT AS x, 7 AS y")
+    assert duckdb.sql(query.sql("duckdb")).fetchall() == [(3.5, 3)]
