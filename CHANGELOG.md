@@ -2,7 +2,8 @@
 
 ## Unreleased
 Fixed in the executor, unlike sqlglot (`docs/fixes.md`): `SEMI` and `ANTI` joins, grouping and aggregating over
-joins, the sign of `%`, `UNION BY NAME`, `CONCAT` with `NULL`, `-NULL`, `NULLIF` and `IS [NOT] DISTINCT FROM`.
+joins, set operations over the same table, `DISTINCT` over equal names, the sign of `%`, `UNION BY NAME`, `CONCAT` with `NULL`, `-NULL`, `NULLIF` and `IS [NOT] DISTINCT FROM`.
+`optimize_joins` no longer moves a `SEMI` join ahead of a table its condition reads.
 Fixed, unlike sqlglot (#9710): `eliminate_joins`, and so `optimize`, no longer drops a `LEFT JOIN` when only some
 `OR` branches of its condition equate the unique keys.
 Fixed in `partial_lineage`, `join_lineage` and `query_blocks`: columns behind `STREAM` and parentheses

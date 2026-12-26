@@ -193,7 +193,9 @@ class Query:
         names = ", ".join(f"c{i}" for i in range(width))
         if kind == "setop":
             op = r.choice(["UNION", "UNION ALL", "INTERSECT", "EXCEPT", "INTERSECT ALL", "EXCEPT ALL"])
-            sql = f"{self.select(width)} {op} {self.select(width)}"
+            left = self.select(width)
+            self.n = 0  # both sides use the same aliases
+            sql = f"{left} {op} {self.select(width)}"
             if r.random() < 0.3:
                 sql = f"SELECT * FROM ({sql}) AS q WHERE c0 > 0"
             return sql

@@ -98,6 +98,7 @@ QUERIES = [
     "SELECT a, s, SUM(b) FROM t GROUP BY GROUPING SETS ((a), (s), ())",
     "SELECT * FROM (VALUES (1, 'a'), (NULL, 'b')) AS q(x, y) LEFT JOIN t ON t.a = q.x",
     "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b, s",
+    "SELECT t.b FROM v CROSS JOIN t SEMI JOIN u ON t.a = u.a AND v.c > 0",
 ]
 
 
@@ -130,10 +131,6 @@ def known(sql, reason):
     "sql",
     [
         known(
-            "SELECT t.b FROM v CROSS JOIN t SEMI JOIN u ON t.a = u.a AND v.c > 0",
-            "optimize_joins moves a SEMI JOIN before a table its condition reads",
-        ),
-        known(
             "SELECT t.b FROM v CROSS JOIN t JOIN u ON v.b = t.a JOIN v AS w ON t.b <> u.a AND u.a = w.c",
             "optimize_joins raises a bare ValueError Cycle error",
         ),
@@ -147,6 +144,14 @@ EXECUTOR_QUERIES = [
     "SELECT t.a FROM t SEMI JOIN u ON t.a = u.a",
     "SELECT t.a FROM t ANTI JOIN u ON t.a = u.a",
     "SELECT t.a FROM t SEMI JOIN u ON t.a < u.a",
+    "SELECT t.a FROM v CROSS JOIN t SEMI JOIN u ON t.a = u.a AND v.c > 0",
+    "SELECT t.a, v.b FROM v CROSS JOIN t SEMI JOIN (SELECT a, c FROM u) AS q ON t.a = q.a AND v.c = q.c",
+    "SELECT t.a, v.b FROM v CROSS JOIN t ANTI JOIN (SELECT a, c FROM u) AS q ON t.a = q.a AND v.c = q.c",
+    "SELECT a, b FROM t UNION ALL BY NAME SELECT b, a FROM t",
+    "SELECT a FROM t UNION ALL SELECT b FROM t",
+    "SELECT a FROM t EXCEPT SELECT b FROM t",
+    "SELECT DISTINCT t.a, u.a FROM t JOIN u ON t.a <= u.a",
+    "SELECT DISTINCT t.a, u.a FROM t JOIN u ON t.a <= u.a ORDER BY 1, 2",
     "SELECT t.a, v.c FROM t ANTI JOIN u ON t.a < u.a JOIN v ON v.b = t.b",
     "SELECT * FROM t ANTI JOIN (SELECT a FROM u WHERE a > 9) AS q ON t.a = q.a",
     "SELECT t.a, COUNT(*) FROM t LEFT JOIN u ON t.a = u.a GROUP BY t.a",
@@ -167,7 +172,7 @@ def test_executor_query(sql):
     assert plain(execute(sql, schema=SCHEMA, tables=TABLES, dialect="duckdb").rows) == run(sql)
 
 
-@pytest.mark.parametrize("dialect, concat", [("duckdb", "z"), ("postgres", "z"), ("spark", None), ("databricks", None)])
+@pytest.mark.parametrize("dialect, concat", [("duckdb", "z"), ("postgres", "z"), ("redshift", None), ("spark", None), ("databricks", None)])
 def test_executor_concat_null(dialect, concat):
     assert execute("SELECT CONCAT(NULL, 'z') FROM v LIMIT 1", tables=TABLES, dialect=dialect).rows == [(concat,)]
 

@@ -245,7 +245,15 @@ impl<'a> PythonExecutor<'a> {
                 distinct,
                 by_name,
             } => {
-                let sides = (context.table(Some(left))?, context.table(Some(right))?);
+                // By dependency: both sides may have the same name, as in `.. t UNION .. t`
+                let side = |i: usize, name: &str| {
+                    let found = node
+                        .dependencies
+                        .get(i)
+                        .and_then(|&dep| contexts[dep].as_ref());
+                    found.unwrap_or(&context).table(Some(name))
+                };
+                let sides = (side(0, left)?, side(1, right)?);
                 let (left, right) = match by_name {
                     Some(mode) => align(&sides.0, &sides.1, mode),
                     None => sides,

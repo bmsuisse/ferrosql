@@ -453,17 +453,30 @@ impl Planner<'_> {
         if is_select && self.ast.get(expression, "distinct").truthy() {
             let name = self.steps[step].name.clone();
             let mut grouped: Vec<(String, NodeId)> = Vec::new();
-            for &e in &projections {
-                let key = self.ast.alias_or_name(e).to_owned();
+            let mut outputs = Vec::new();
+            for (i, &e) in projections.iter().enumerate() {
+                let output = self.ast.alias_or_name(e).to_owned();
                 let value = self.ast.unalias(e);
-                match grouped.iter_mut().find(|(other, _)| *other == key) {
-                    Some(entry) => entry.1 = value,
-                    None => grouped.push((key, value)),
+                // The same column twice stays one, as in sqlglot
+                let mut known = grouped.iter().zip(&outputs);
+                if known.any(|((_, other), name)| *name == output && self.ast.eq(*other, value)) {
+                    continue;
                 }
+                let mut key = output.clone();
+                // Unlike sqlglot, different columns of the same name stay apart
+                while grouped.iter().any(|(other, _)| *other == key) {
+                    key = format!("{key}_{i}");
+                }
+                grouped.push((key, value));
+                outputs.push(output);
             }
             projections = Vec::new();
-            for (key, _) in &grouped {
-                projections.push(self.column(key, name.as_deref(), Some(true))?);
+            for ((key, _), output) in grouped.iter().zip(&outputs) {
+                let mut column = self.column(key, name.as_deref(), Some(true))?;
+                if key != output {
+                    column = self.alias(column, output, Some(true))?;
+                }
+                projections.push(column);
             }
             let (operands, aggregations) =
                 self.order_distinct(&grouped, name.as_deref(), &order_keys)?;
