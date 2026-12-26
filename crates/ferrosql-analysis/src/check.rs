@@ -198,7 +198,7 @@ pub fn check_tables(
     dialect: &Dialect,
     tables: &[(String, TableSchema)],
 ) -> Vec<Diagnostic> {
-    let by_name = NamedTables::new(tables, dialect);
+    let by_name = NamedTables::new(tables.iter().map(|(n, s)| (n, s)), dialect);
     let names: Vec<String> = tables.iter().map(|(name, _)| name.clone()).collect();
     check(sql, dialect, &names, |catalog, db, name| {
         by_name.get(catalog, db, name)

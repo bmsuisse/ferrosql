@@ -133,7 +133,7 @@ pub fn output_schema_tables(
     dialect: &Dialect,
     tables: &[(String, TableSchema)],
 ) -> Result<OutputSchema, SqlglotError> {
-    let tables = NamedTables::new(tables, dialect);
+    let tables = NamedTables::new(tables.iter().map(|(n, s)| (n, s)), dialect);
     output_schema(sql, dialect, |catalog, db, name| {
         tables.get(catalog, db, name)
     })
