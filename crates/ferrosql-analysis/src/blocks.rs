@@ -8,7 +8,10 @@ use ferrosql_sql::ast::nodes;
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
-use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare, sql_of};
+use crate::facts::{
+    Incomplete, PredicateColumn, Read, Reader, TableRef, builtins, function_matches, prepare,
+    sql_of,
+};
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
@@ -88,7 +91,8 @@ pub struct BlockRelation {
     pub kind: RelationKind,
     /// The physical tables behind it, sorted.
     pub tables: Vec<TableRef>,
-    /// `false` if `tables` may lack one.
+    /// `false` if `tables` may lack one: by what this relation reads, or by the statement as a
+    /// whole. A function which only the rest of the statement calls does not count.
     pub complete: bool,
 }
 
@@ -354,7 +358,9 @@ fn blocks_of(
     executable: bool,
 ) -> Result<QueryBlocks, SqlglotError> {
     check_size(&ast, statement)?;
-    let mut prepared = prepare(&mut ast, statement, dialect, &mut |_| false);
+    let mut prepared = prepare(&mut ast, statement, dialect, &mut |name| {
+        function_matches(builtins(dialect), name)
+    });
     if executable {
         prepared.tables.flag(Incomplete::ExecutableComment);
     }
@@ -376,7 +382,7 @@ fn blocks_of(
         dialect,
         &prepared.tables,
     );
-    let complete = prepared.tables.incomplete.is_empty();
+    let complete = !prepared.tables.everywhere;
     let mut builder = Builder::new(&mut reader, query, complete);
     let blocks = builder.blocks(&by_select);
     let direct = builder.direct;
@@ -396,7 +402,7 @@ fn unsupported(what: impl Into<String>) -> Unresolved {
 struct Builder<'r, 'a, 'l, 't> {
     reader: &'r mut Reader<'a, 'l, 't>,
     query: NodeId,
-    /// The statement hides no table.
+    /// Nothing about the statement as a whole hides a table.
     complete: bool,
     direct: HashMap<NodeId, SourceColumn>,
     /// The operands of each set operation, with their positions.

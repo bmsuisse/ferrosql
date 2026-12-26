@@ -266,3 +266,44 @@ fn blocks_of_a_parsed_statement() {
     let found = query_blocks_of(ast, statement, &dialect, |_, _, _| None).unwrap();
     assert!(!found.incomplete.is_empty());
 }
+
+#[test]
+fn completeness_is_per_relation() {
+    let complete = |sql: &str| {
+        let found = blocks(sql);
+        let relations = found.blocks[0].relations.iter();
+        let complete: Vec<(String, bool)> =
+            relations.map(|r| (r.alias.clone(), r.complete)).collect();
+        (complete, found.incomplete.len())
+    };
+    let pairs = |expected: &[(&str, bool)]| {
+        let expected = expected.iter();
+        expected
+            .map(|&(a, c)| (a.to_owned(), c))
+            .collect::<Vec<_>>()
+    };
+    // Outside of every relation
+    for sql in [
+        "SELECT udf_x(a) k, b FROM s.t",
+        "SELECT b FROM s.t WHERE udf_x(a) = 1",
+        "SELECT main.f.udf_x(a) FROM s.t",
+    ] {
+        assert_eq!(complete(sql), (pairs(&[("t", true)]), 1), "{sql}");
+    }
+    assert_eq!(complete("SELECT variant_get(a, '$') FROM s.t").1, 0);
+    // Inside of one, also behind a CTE
+    for sql in [
+        "WITH c AS (SELECT udf_x(a) k FROM s.u) SELECT k FROM s.t, c",
+        "WITH d AS (SELECT udf_x(a) k FROM s.u), c AS (SELECT k FROM d) SELECT k FROM s.t, c",
+        "SELECT k FROM s.t, (SELECT a k FROM s.u WHERE udf_x(a)) c",
+        "SELECT k FROM s.t, (SELECT (SELECT udf_x(1)) k FROM s.u) c",
+        "SELECT k FROM s.t, udf_x(1) c",
+        "SELECT k FROM s.t LATERAL VIEW udf_x(a) c AS k",
+    ] {
+        assert_eq!(
+            complete(sql).0,
+            pairs(&[("t", true), ("c", false)]),
+            "{sql}"
+        );
+    }
+}
