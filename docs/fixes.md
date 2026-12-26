@@ -73,3 +73,16 @@ Input that sqlglot turns into something else without an error (no sqlglot issue 
 - `NO CYCLE`, `NO MINVALUE` and the like keep their `NO` as the first option of a sequence.
 - DuckDB keeps its own `SECURE`, `PARTITIONED BY`, `WITH (..)`, `ON COMMIT` and `WITH [NO] DATA`. From other dialects they are dropped as in sqlglot, except `WITH NO DATA`.
 - `PERCENTILE_CONT(a, b) WITHIN GROUP (..)`, which no engine accepts, is written as it came. sqlglot drops `b` for some dialects; ferrosql wrote `WITHIN GROUP` twice for Databricks.
+
+The executor returns other rows than sqlglot's where DuckDB shows its rows to be wrong
+(`tests/hardening/test_hardening_engine.py`; recorded outputs in `tests/conformance/deviations.json`):
+
+- `SEMI` and `ANTI` joins keep or drop the left rows (`RIGHT`: the right ones), each at most once.
+- A column is not read from the next joined table once aggregation adds its operands, so `GROUP BY t.a` groups by `t.a`.
+- `%` takes the sign of the dividend.
+- `BY NAME` set operations match columns by name; a column one side lacks is `NULL` (`LEFT`, `INNER` narrow them; `ON (..)` is an error).
+- `CONCAT` skips `NULL` in the dialects that do so (DuckDB, PostgreSQL); in Spark and Databricks it stays `NULL`, as `||` does everywhere.
+- `DISTINCT` keeps columns of the same name apart, as `t.a, u.a` (not yet aggregates which share an alias).
+- `optimize_joins` moves no condition out of a `SEMI` join (nor, as in sqlglot, an `ANTI` join), so it cannot reorder
+  the join ahead of a table its condition reads.
+- `-NULL` and `~NULL` are `NULL`; `NULLIF` and `IS [NOT] DISTINCT FROM` run.

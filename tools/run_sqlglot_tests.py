@@ -112,6 +112,8 @@ def sqlglot_tests(checkout, python, env):
         # Where ferrosql differs on purpose, the copy expects ferrosql's SQL, so that the rest of
         # the test method still runs.
         for entry in json.loads(DEVIATIONS.read_text()):
+            if "file" not in entry:  # a recorded case outside sqlglot's tests
+                continue
             path = pathlib.Path(root, entry["file"])
             text = path.read_text()
             if text.count(entry["sqlglot"]) != 1:

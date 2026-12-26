@@ -36,8 +36,12 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
         for (name, join) in cross_joins {
             let dependents = references.iter().find(|(table, _)| *table == name);
             for &dep in dependents.map_or(&[][..], |(_, dependents)| dependents) {
-                // An ANTI join's ON clause is negated, so its conjuncts can't be extracted
-                if ast.text(dep, "kind").to_uppercase() == "ANTI" {
+                // An ANTI join's ON clause is negated, so its conjuncts can't be extracted.
+                // Unlike sqlglot, nor a SEMI join's: its right side is not visible outside it.
+                if matches!(
+                    ast.text(dep, "kind").to_uppercase().as_str(),
+                    "SEMI" | "ANTI"
+                ) {
                     continue;
                 }
                 // Only conjuncts can be extracted
