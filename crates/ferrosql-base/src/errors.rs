@@ -320,145 +320,100 @@ mod tests {
         highlight_sql(sql, positions, context_length).unwrap()
     }
 
+    /// Checks `[start context, highlight, end context]` and the SQL, with `<` and `>` for underline on and off.
+    fn check(sql: &str, positions: &[(i64, i64)], context: i64, parts: [&str; 3], formatted: &str) {
+        let found = highlight_sql(sql, positions, context).unwrap();
+        let formatted = formatted
+            .replace('<', ANSI_UNDERLINE)
+            .replace('>', ANSI_RESET);
+        assert_eq!(
+            [&found.start_context, &found.highlight, &found.end_context],
+            parts
+        );
+        assert_eq!(found.formatted_sql, formatted);
+    }
+
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_single_character
     #[test]
     fn test_highlight_sql_single_character() {
-        let sql = "SELECT a FROM t";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 7)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "a");
-        assert_eq!(end_context, " FROM t");
-        assert_eq!(
-            formatted_sql,
-            format!("SELECT {ANSI_UNDERLINE}a{ANSI_RESET} FROM t")
+        check(
+            "SELECT a FROM t",
+            &[(7, 7)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "a", " FROM t"],
+            "SELECT <a> FROM t",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_multi_character
     #[test]
     fn test_highlight_sql_multi_character() {
-        let sql = "SELECT foo FROM table";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 9)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "foo");
-        assert_eq!(end_context, " FROM table");
-        assert_eq!(
-            formatted_sql,
-            format!("SELECT {ANSI_UNDERLINE}foo{ANSI_RESET} FROM table")
+        check(
+            "SELECT foo FROM table",
+            &[(7, 9)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "foo", " FROM table"],
+            "SELECT <foo> FROM table",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_multiple_highlights
     #[test]
     fn test_highlight_sql_multiple_highlights() {
-        let sql = "SELECT a, b, c FROM table";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 7), (10, 10)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "a, b");
-        assert_eq!(end_context, ", c FROM table");
-        assert_eq!(
-            formatted_sql,
-            format!(
-                "SELECT {ANSI_UNDERLINE}a{ANSI_RESET}, {ANSI_UNDERLINE}b{ANSI_RESET}, c FROM table"
-            )
+        check(
+            "SELECT a, b, c FROM table",
+            &[(7, 7), (10, 10)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "a, b", ", c FROM table"],
+            "SELECT <a>, <b>, c FROM table",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_at_end
     #[test]
     fn test_highlight_sql_at_end() {
-        let sql = "SELECT a FROM t";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(14, 14)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT a FROM ");
-        assert_eq!(highlight, "t");
-        assert_eq!(end_context, "");
-        assert_eq!(
-            formatted_sql,
-            format!("SELECT a FROM {ANSI_UNDERLINE}t{ANSI_RESET}")
+        check(
+            "SELECT a FROM t",
+            &[(14, 14)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT a FROM ", "t", ""],
+            "SELECT a FROM <t>",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_entire_string
     #[test]
     fn test_highlight_sql_entire_string() {
-        let sql = "SELECT a";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(0, 7)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "");
-        assert_eq!(highlight, "SELECT a");
-        assert_eq!(end_context, "");
-        assert_eq!(
-            formatted_sql,
-            format!("{ANSI_UNDERLINE}SELECT a{ANSI_RESET}")
+        check(
+            "SELECT a",
+            &[(0, 7)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["", "SELECT a", ""],
+            "<SELECT a>",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_adjacent_highlights
     #[test]
     fn test_highlight_sql_adjacent_highlights() {
-        let sql = "SELECT ab FROM t";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 7), (8, 8)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "ab");
-        assert_eq!(end_context, " FROM t");
-        assert_eq!(
-            formatted_sql,
-            format!("SELECT {ANSI_UNDERLINE}a{ANSI_RESET}{ANSI_UNDERLINE}b{ANSI_RESET} FROM t")
+        check(
+            "SELECT ab FROM t",
+            &[(7, 7), (8, 8)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "ab", " FROM t"],
+            "SELECT <a><b> FROM t",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_small_context_length
     #[test]
     fn test_highlight_sql_small_context_length() {
-        let sql = "SELECT a, b, c FROM table WHERE x = 1";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 7), (10, 10)], 5);
-
-        assert_eq!(start_context, "LECT ");
-        assert_eq!(highlight, "a, b");
-        assert_eq!(end_context, ", c F");
-        assert_eq!(
-            formatted_sql,
-            format!("LECT {ANSI_UNDERLINE}a{ANSI_RESET}, {ANSI_UNDERLINE}b{ANSI_RESET}, c F")
+        check(
+            "SELECT a, b, c FROM table WHERE x = 1",
+            &[(7, 7), (10, 10)],
+            5,
+            ["LECT ", "a, b", ", c F"],
+            "LECT <a>, <b>, c F",
         );
     }
 
@@ -475,122 +430,68 @@ mod tests {
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_partial_overlap
     #[test]
     fn test_highlight_sql_partial_overlap() {
-        let sql = "SELECT foo FROM table";
         // "foo" and "oo "
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 9), (8, 10)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "foo ");
-        assert_eq!(end_context, "FROM table");
-        assert_eq!(
-            formatted_sql,
-            format!(
-                "SELECT {ANSI_UNDERLINE}foo{ANSI_RESET}{ANSI_UNDERLINE} {ANSI_RESET}FROM table"
-            )
+        check(
+            "SELECT foo FROM table",
+            &[(7, 9), (8, 10)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "foo ", "FROM table"],
+            "SELECT <foo>< >FROM table",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_full_overlap
     #[test]
     fn test_highlight_sql_full_overlap() {
-        let sql = "SELECT foobar FROM table";
         // "foobar" and "oba"
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 12), (9, 11)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "foobar");
-        assert_eq!(end_context, " FROM table");
-        assert_eq!(
-            formatted_sql,
-            format!("SELECT {ANSI_UNDERLINE}foobar{ANSI_RESET} FROM table")
+        check(
+            "SELECT foobar FROM table",
+            &[(7, 12), (9, 11)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "foobar", " FROM table"],
+            "SELECT <foobar> FROM table",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_identical_positions
     #[test]
     fn test_highlight_sql_identical_positions() {
-        let sql = "SELECT a FROM t";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 7), (7, 7)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "a");
-        assert_eq!(end_context, " FROM t");
-        assert_eq!(
-            formatted_sql,
-            format!("SELECT {ANSI_UNDERLINE}a{ANSI_RESET} FROM t")
+        check(
+            "SELECT a FROM t",
+            &[(7, 7), (7, 7)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "a", " FROM t"],
+            "SELECT <a> FROM t",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_reversed_positions
     #[test]
     fn test_highlight_sql_reversed_positions() {
-        let sql = "SELECT a, b FROM table";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(10, 10), (7, 7)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-
-        assert_eq!(start_context, "SELECT ");
-        assert_eq!(highlight, "a, b");
-        assert_eq!(end_context, " FROM table");
-        assert_eq!(
-            formatted_sql,
-            format!(
-                "SELECT {ANSI_UNDERLINE}a{ANSI_RESET}, {ANSI_UNDERLINE}b{ANSI_RESET} FROM table"
-            )
+        check(
+            "SELECT a, b FROM table",
+            &[(10, 10), (7, 7)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT ", "a, b", " FROM table"],
+            "SELECT <a>, <b> FROM table",
         );
     }
 
     // py: tests/test_errors.py::TestErrors::test_highlight_sql_zero_context_length
     #[test]
     fn test_highlight_sql_zero_context_length() {
-        let sql = "SELECT a, b FROM table";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(7, 7)], 0);
-
-        assert_eq!(start_context, "");
-        assert_eq!(end_context, "");
-        assert_eq!(highlight, "a");
-        assert_eq!(formatted_sql, format!("{ANSI_UNDERLINE}a{ANSI_RESET}"));
+        check("SELECT a, b FROM table", &[(7, 7)], 0, ["", "a", ""], "<a>");
     }
 
     #[test]
     fn test_highlight_sql_offsets_are_characters() {
         // "é" and "日本" are one character each, so offsets count them once.
-        let sql = "SELECT 'é日本' FROM t";
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl(sql, &[(8, 9)], ERROR_MESSAGE_CONTEXT_DEFAULT);
-        assert_eq!(start_context, "SELECT '");
-        assert_eq!(highlight, "é日");
-        assert_eq!(end_context, "本' FROM t");
-        assert_eq!(
-            formatted_sql,
-            format!("SELECT '{ANSI_UNDERLINE}é日{ANSI_RESET}本' FROM t")
+        check(
+            "SELECT 'é日本' FROM t",
+            &[(8, 9)],
+            ERROR_MESSAGE_CONTEXT_DEFAULT,
+            ["SELECT '", "é日", "本' FROM t"],
+            "SELECT '<é日>本' FROM t",
         );
     }
 
@@ -624,16 +525,7 @@ mod tests {
     #[test]
     fn test_highlight_sql_negative_context_length() {
         // A negative stop counts from the end of the string.
-        let Highlight {
-            formatted_sql,
-            start_context,
-            highlight,
-            end_context,
-        } = hl("SELECT a FROM t", &[(7, 7)], -3);
-        assert_eq!(start_context, "");
-        assert_eq!(highlight, "a");
-        assert_eq!(end_context, "");
-        assert_eq!(formatted_sql, format!("{ANSI_UNDERLINE}a{ANSI_RESET}"));
+        check("SELECT a FROM t", &[(7, 7)], -3, ["", "a", ""], "<a>");
     }
 
     #[test]

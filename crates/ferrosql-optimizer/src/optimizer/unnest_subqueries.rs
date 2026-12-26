@@ -124,7 +124,7 @@ fn in_scope(ast: &Ast, expression: NodeId, kinds: &[Kind]) -> bool {
         .any(|node| ast.is_any(node, kinds))
 }
 
-fn truth(ast: &mut Ast) -> NodeId {
+pub(super) fn truth(ast: &mut Ast) -> NodeId {
     ast.create(Kind::Boolean, [("this", true.into())])
 }
 

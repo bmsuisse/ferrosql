@@ -7,6 +7,7 @@ use super::helpers::projection_has_aggregate;
 use super::normalize::normalized;
 use super::scope::{Dict, Scopes, Source, build_scope, expr_error, walk_in_scope};
 use super::simplify::simplify;
+use super::unnest_subqueries::truth;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::dialects::Dialect;
 use crate::dialects::GeneratorClass;
@@ -185,10 +186,6 @@ fn precedes(
         .column_table_names(predicate, name)
         .iter()
         .all(|table| positions.get(*table).is_some_and(|at| at < this)))
-}
-
-fn truth(ast: &mut Ast) -> NodeId {
-    ast.create(Kind::Boolean, [("this", true.into())])
 }
 
 /// `replace_aliases` of `predicate`, then `having` or `where` of `select`.
