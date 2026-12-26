@@ -17,6 +17,28 @@ Output that differs from sqlglot, where an engine run showed sqlglot's to be wro
 occurrence and `TIME` in Spark and Databricks SQL; DuckDB `dayname`, `monthname`, `arg_max` and `arg_min` to
 Databricks; `reduce` with a final function and `percentile` to DuckDB.
 
+Fixed: in a `REGEXP_REPLACE` replacement from DuckDB, Postgres or the like, translated to Spark or Databricks, the
+character after a literal backslash was lost, and so was a group reference after `\\`.
+
+Fixed: DuckDB `arg_max(a OR b, k)` to Databricks, and `reduce` with a final function to DuckDB, tested
+`IS NULL` against the last operand of the value only.
+
+Fixed: DuckDB `date_diff` with a short or plural unit (`d`, `days`, `yr`, `mons`, ...) to Databricks counted
+whole units instead of boundaries.
+
+Fixed, DuckDB aggregates to Databricks that gave other results: `array_agg` / `list` dropped NULLs; `avg` /
+`mean` of a `DECIMAL` was rounded; `quantile` interpolated; `corr` and `regr_slope` without variance gave NULL.
+
+Fixed, DuckDB list functions to Databricks: `list_concat` of a NULL list was NULL, `list_distinct` kept NULL,
+`array_position` gave 0 for a missing element and a descending `generate_series` counted down.
+
+Fixed, DuckDB scalar functions to Databricks: `isnan(NULL)` was false and `json_array_length` / `json_keys` gave NULL for
+other JSON shapes.
+
+Fixed, DuckDB to Databricks: `epoch` and `to_timestamp` dropped the fraction of a second and `to_binary` of a number
+parsed it as hex. `hash`, and `to_binary` of a string literal, are reported as unsupported. `avg` and `epoch` in a
+statement with `//` are left as they were, and reported.
+
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
 - New: a formatter that keeps comments, names and functions as written, and leaves a statement it

@@ -47,6 +47,12 @@ Databricks:
 - Spark SQL keeps `TIME`, which is in preview (Databricks: below).
 - To DuckDB, the final function of `reduce` / `aggregate` written in Spark or Databricks is applied to the result of `LIST_REDUCE`.
 - To DuckDB, Spark's `percentile` becomes `QUANTILE_CONT` (it interpolates); a weight is reported as unsupported.
+- A backslash in a replacement keeps the character after it, and `\\\1` keeps its group (extends #9709).
+- Such a `DATEDIFF` unit is written by its full name, so `d`, `days` or `yr` are truncated like `DAY` and `YEAR`.
+- DuckDB aggregates: `list` keeps NULLs (`TRANSFORM(COLLECT_LIST(STRUCT(x AS v)), s -> s.v)`; its `ORDER BY` is reported as unsupported), `avg` / `mean` average `x * 1.0D`, `quantile` is `PERCENTILE_DISC`, and `corr` / `regr_slope` are NaN without variance. Left as written and reported as unsupported: `avg` and `epoch` in a statement with `//`, `quantile` over `DISTINCT` or an ordered window, and a rewrite that would evaluate a volatile argument twice. `trunc(x, n)` and `sign` are not rewritten.
+- DuckDB lists: `list_concat` reads a NULL list as empty, `list_distinct` drops NULL (`ARRAY_COMPACT`; DuckDB promises no order), a missing `array_position` is NULL and a two argument `generate_series` from a higher number is empty.
+- DuckDB scalars: `isnan(NULL)` is NULL, `json_array_length` is 0 and `json_keys` empty for other JSON shapes.
+- DuckDB `epoch` is `UNIX_MICROS(..) / 1000000`, `to_timestamp` `TIMESTAMP_SECONDS(CAST(x AS DOUBLE))`, `to_binary` of a number `BIN`; `hash` and `to_binary` of a string literal are unsupported.
 
 Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
 

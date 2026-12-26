@@ -286,8 +286,8 @@ impl Generator {
     /// Where sqlglot writes SQL that Databricks rejects or reads differently (docs/fixes.md).
     fn databricks_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         match self.ast[id].kind {
-            Kind::PercentileCont => self.within_group(id, "PERCENTILE_CONT"),
-            Kind::PercentileDisc => self.within_group(id, "PERCENTILE_DISC"),
+            Kind::PercentileCont => self.within_group(id, "PERCENTILE_CONT", "expression"),
+            Kind::PercentileDisc => self.within_group(id, "PERCENTILE_DISC", "expression"),
             Kind::DateAdd => self.add_interval(id),
             Kind::DateDiff => {
                 self.truncate_to_unit(id)?;
@@ -299,7 +299,7 @@ impl Generator {
             Kind::Log => self.log10(id),
             Kind::Dayname => self.full_name(id, "EEEE"),
             Kind::Monthname => self.full_name(id, "MMMM"),
-            _ => Ok(None),
+            _ => self.duckdb_source_sql(id),
         }
     }
 
@@ -371,7 +371,7 @@ impl Generator {
         else {
             return Ok(None);
         };
-        let list = self.sql(list)?;
+        let list = self.operand(list)?;
         let reduced = ["this", "merge", "initial"].map(|key| self.ast.get(id, key).clone());
         let reduced = self.func("LIST_REDUCE", &reduced)?;
         let finish = self.sql(finish)?;
@@ -395,13 +395,13 @@ impl Generator {
     }
 
     /// Databricks has no two argument `percentile_cont` or `percentile_disc`.
-    fn within_group(
+    pub(super) fn within_group(
         &mut self,
         id: NodeId,
         name: &str,
+        level: &str,
     ) -> Result<Option<String>, super::SqlglotError> {
-        let (Some(value), Some(level)) =
-            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        let (Some(value), Some(level)) = (self.ast.child(id, "this"), self.ast.child(id, level))
         else {
             return Ok(None);
         };
@@ -445,15 +445,24 @@ impl Generator {
 
     /// `DATEDIFF` counts whole units, so counting boundaries needs truncated operands.
     fn truncate_to_unit(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
-        let Some(unit) = self.ast.child(id, "unit").filter(|&unit| {
-            self.flag(id, "date_part_boundary")
-                && matches!(
-                    self.ast.name(unit).to_ascii_uppercase().as_str(),
-                    "YEAR" | "QUARTER" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND"
-                )
-        }) else {
+        let Some(written) = self
+            .ast
+            .child(id, "unit")
+            .filter(|_| self.flag(id, "date_part_boundary"))
+        else {
             return Ok(());
         };
+        // `d`, `days` and `yr` are units too, under names Databricks does not know.
+        let name = self.ast.name(written).to_ascii_uppercase();
+        let name = self.dialect.date_part(&name).unwrap_or(&name).to_owned();
+        let name = match name.as_str() {
+            "DAYOFWEEK" | "DAYOFYEAR" => "DAY".to_owned(),
+            "YEAR" | "QUARTER" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND"
+            | "MICROSECOND" => name,
+            _ => return Ok(()),
+        };
+        let unit = self.ast.create(Kind::Var, [("this", name.into())]);
+        self.ast.set(id, "unit", unit);
         for key in ["this", "expression"] {
             let Some(operand) = self.ast.child(id, key) else {
                 continue;
@@ -493,7 +502,7 @@ impl Generator {
         }
         let key = match skips_nulls {
             true => {
-                let value = self.sql(value)?;
+                let value = self.operand(value)?;
                 let key = self.sql(key)?;
                 Value::from(format!("CASE WHEN NOT {value} IS NULL THEN {key} END"))
             }
@@ -546,6 +555,28 @@ impl Generator {
         }
         let mut args = self.ast.expressions(id).to_vec();
         let name = self.ast.name(id).to_ascii_uppercase();
+        // `mean` is DuckDB's `avg`, which is in DOUBLE.
+        if name == "MEAN" && args.len() == 1 && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            if self.divides(id)? {
+                return Ok(None);
+            }
+            return self.in_double(args[0].as_node(), |g| {
+                let args = g.ast.expressions(id).to_vec();
+                g.func("AVG", &args).map(Some)
+            });
+        }
+        if name == "JSON_ARRAY_LENGTH"
+            && args.len() == 1
+            && self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            && let Some(json) = args[0].as_node()
+            && !self.volatile(json)?
+        {
+            let json = self.operand(json)?;
+            let length = self.func(&name, &args)?;
+            return Ok(Some(format!(
+                "CASE WHEN NOT {json} IS NULL THEN COALESCE({length}, 0) END"
+            )));
+        }
         if name == "DATE_PART" {
             return self.weekday_part(id);
         }
@@ -571,14 +602,7 @@ impl Generator {
             args.pop();
         }
         // LIST_ZIP reads a NULL list as empty, ARRAYS_ZIP returns NULL.
-        let mut lists = Vec::with_capacity(args.len());
-        for list in args.iter().filter_map(Value::as_node) {
-            let sql = self.sql(list)?;
-            lists.push(Value::from(match self.ast.is(list, Kind::Array) {
-                true => sql,
-                false => format!("COALESCE({sql}, ARRAY())"),
-            }));
-        }
+        let lists = self.nulls_as_empty(&args)?;
         self.func(renamed, &lists).map(Some)
     }
 }
@@ -602,13 +626,11 @@ fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<Stri
                 _ => out.push(c),
             },
             GroupSyntax::Backslash => match c {
-                '\\' => match chars.next() {
+                // Before anything else the backslash is literal and what follows is kept.
+                '\\' => match chars.next_if(|&c| matches!(c, '0'..='9' | '&' | '\\')) {
                     Some('0' | '&') => out.push_str("$0"),
                     Some(digit @ '1'..='9') => out.extend(['$', digit]),
-                    _ => {
-                        out.push_str("\\\\");
-                        chars.next_if_eq(&'\\');
-                    }
+                    _ => out.push_str("\\\\"),
                 },
                 '$' => out.push_str("\\$"),
                 _ => out.push(c),

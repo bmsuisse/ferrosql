@@ -233,6 +233,10 @@ def case_errors(rng):
 # Operations. They run in a worker, where `sqlglot` is one of the two libraries.
 
 
+# What ferrosql's parser notes for its fixes (docs/fixes.md); sqlglot has none of it.
+MARKS = {"from_duckdb", "from_spark", "group_syntax", "grouped"}
+
+
 def show(value):
     """A value as JSON. Trees become their dump: structure, types, comments and meta."""
     from sqlglot import exp
@@ -240,6 +244,11 @@ def show(value):
     if isinstance(value, exp.Expr):
         return ["tree", show(value.dump())]
     if isinstance(value, dict):
+        marked = value.get("m")
+        if isinstance(marked, dict) and marked.keys() & MARKS:
+            value = value | {"m": {k: v for k, v in marked.items() if k not in MARKS}}
+            if not value["m"]:
+                del value["m"]
         return {str(k): show(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [show(v) for v in value]
