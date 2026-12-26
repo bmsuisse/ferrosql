@@ -1,9 +1,9 @@
 # ferrosql: rules for every porting agent
 
-ferrosql is a Rust port of sqlglot at commit `e43ff35`, with PyO3 bindings. See `docs/PLAN.md`.
+ferrosql is inspired by sqlglot and started as a Rust port of it (commit `e43ff35`), with PyO3 bindings. See `docs/PLAN.md`.
 
 ## Parity (wins over any style rule)
-- Behaviour matches sqlglot exactly, bugs and edge cases included. Keep the algorithm; do not substitute your own.
+- Stay in parity with sqlglot: behave like it unless it is shown wrong (below). Keep the algorithm.
 - Exception (2026-12-24): do not copy sqlglot's crashes (internal Python errors such as `AttributeError` or
   `KeyError`, or its recursion limit). Return SQL or a proper ferrosql error, and list the difference.
 - Since 2026-12-26 ferrosql moves past sqlglot: its tests are the floor and are never edited. Where an engine

@@ -1,6 +1,6 @@
 # ferrosql for Bun and Node
 
-A SQL parser and transpiler, a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust.
+A SQL parser and transpiler, built in Rust and inspired by [sqlglot](https://github.com/tobymao/sqlglot).
 Typed, and made for [Bun](https://bun.sh) first; Node 18 or later works too.
 
 Not on npm yet. To build it from a clone, with Bun and Rust installed:

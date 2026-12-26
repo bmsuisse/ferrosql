@@ -5,21 +5,20 @@
   </picture>
 </p>
 
-ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python,
-TypeScript (Bun and Node), C# (.NET) and Rust. It reads SQL, checks it, traces where each column comes from
-and translates it between databases.
+ferrosql is a SQL parser, transpiler and analyzer built in Rust, for Python, TypeScript (Bun and Node),
+C# (.NET) and Rust. It reads SQL, checks it, traces where each column comes from and translates it
+between databases. It is inspired by [sqlglot](https://github.com/tobymao/sqlglot) and started as a port
+of it.
 
 > [!NOTE]
 > Early work: the API is not stable.
 
-## Goal
+## ferrosql and sqlglot
 
-1. **Parity with sqlglot.** Its test suite passes unchanged and the output matches. Deliberate
-   differences are bugs fixed here, and are documented.
-2. **Then more than sqlglot**, above all what Rust makes possible: speed, real parallelism and async,
-   streaming large scripts with bounded memory, and analysis that other programs can embed.
-
-New features are additive: they never change what the sqlglot-compatible API does.
+ferrosql goes further, above all in what Rust makes possible: speed, real parallelism, streaming large
+scripts with bounded memory, and analysis that other programs can embed. We try to stay in parity with
+sqlglot: its test suite runs unchanged, and where ferrosql's output deliberately differs, the difference
+is [documented](docs/fixes.md).
 
 ## Install
 

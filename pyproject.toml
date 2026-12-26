@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "ferrosql"
 version = "0.3.0"
-description = "SQL parser and transpiler in Rust, a port of sqlglot"
+description = "SQL parser, transpiler and analyzer in Rust, inspired by sqlglot"
 readme = "README.md"
 keywords = ["sql", "parser", "transpiler", "sqlglot"]
 requires-python = ">=3.10"

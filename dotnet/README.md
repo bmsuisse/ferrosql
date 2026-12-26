@@ -1,6 +1,6 @@
 # ferrosql for .NET
 
-A SQL parser and transpiler, a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust
+A SQL parser and transpiler, built in Rust and inspired by [sqlglot](https://github.com/tobymao/sqlglot)
 and called over P/Invoke. .NET 8 or later.
 
 Not on NuGet yet. To build it from a clone, with Rust and the .NET 10 SDK (for the tests):

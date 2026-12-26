@@ -8,7 +8,7 @@
     <NoWarn>CS1591</NoWarn>
     <PackageId>Bmsuisse.Ferrosql</PackageId>
     <Version>0.3.0</Version>
-    <Description>SQL parser and transpiler, a port of sqlglot, built in Rust.</Description>
+    <Description>SQL parser, transpiler and analyzer in Rust, inspired by sqlglot.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/bmsuisse/ferrosql</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
