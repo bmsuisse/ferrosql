@@ -46,6 +46,7 @@ Databricks:
 - Spark SQL keeps `TIME`, which is in preview (Databricks: below).
 - To DuckDB, the final function of `reduce` / `aggregate` written in Spark or Databricks is applied to the result of `LIST_REDUCE`.
 - To DuckDB, Spark's `percentile` becomes `QUANTILE_CONT` (it interpolates); a weight is reported as unsupported.
+- A backslash in a replacement keeps the character after it, and `\\\1` keeps its group (extends #9709).
 
 Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
 

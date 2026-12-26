@@ -602,13 +602,11 @@ fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<Stri
                 _ => out.push(c),
             },
             GroupSyntax::Backslash => match c {
-                '\\' => match chars.next() {
+                // Before anything else the backslash is literal and what follows is kept.
+                '\\' => match chars.next_if(|&c| matches!(c, '0'..='9' | '&' | '\\')) {
                     Some('0' | '&') => out.push_str("$0"),
                     Some(digit @ '1'..='9') => out.extend(['$', digit]),
-                    _ => {
-                        out.push_str("\\\\");
-                        chars.next_if_eq(&'\\');
-                    }
+                    _ => out.push_str("\\\\"),
                 },
                 '$' => out.push_str("\\$"),
                 _ => out.push(c),

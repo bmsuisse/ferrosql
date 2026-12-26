@@ -7,6 +7,9 @@ Output that differs from sqlglot, where an engine run showed sqlglot's to be wro
 occurrence and `TIME` in Spark and Databricks SQL; DuckDB `dayname`, `monthname`, `arg_max` and `arg_min` to
 Databricks; `reduce` with a final function and `percentile` to DuckDB.
 
+Fixed: in a `REGEXP_REPLACE` replacement from DuckDB, Postgres or the like, translated to Spark or Databricks, the
+character after a literal backslash was lost, and so was a group reference after `\\`.
+
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
 - New: a formatter that keeps comments, names and functions as written, and leaves a statement it

@@ -90,6 +90,10 @@ def test_9709_replacement_group_references():
     assert transpiled(sql, "spark", "trino") == sql
     back = transpiled(r"SELECT REGEXP_REPLACE('ab', '(a)', '<\1> $')", "duckdb", "spark")
     assert r"'<$1> \\$'" in back, back
+    # A backslash before anything but a group keeps what follows: `\a` stays, `\\\1` ends in a group.
+    for replacement, spark in ((r"\a", r"\\\\a"), (r"\\\1", r"\\\\$1"), (r"x\\1", r"x\\\\1")):
+        out = transpiled(f"SELECT REGEXP_REPLACE(s, '(b)', '{replacement}')", "duckdb", "spark")
+        assert out.endswith(f"'{spark}')"), out
 
 
 def test_9708_nested_bitwise_functions_stay_grouped():
