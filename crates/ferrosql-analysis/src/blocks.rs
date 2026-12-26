@@ -13,13 +13,13 @@ use crate::facts::{
     sql_of,
 };
 use crate::generator::GeneratorOptions;
+use crate::log::quietly;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
     Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
     check_size, inner_query, one_statement, position, size,
 };
-use crate::redact::quietly;
 
 /// The bytes of all names put into one expression.
 const MAX_RENDERED: usize = 4 * MAX_BYTES;

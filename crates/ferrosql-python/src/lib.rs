@@ -8,6 +8,7 @@ mod check;
 mod errors;
 mod expressions;
 mod facts;
+mod format;
 mod output_schema;
 mod split;
 mod time;
@@ -45,6 +46,7 @@ mod ferrosql {
         super::expressions::redact::register(m)?;
         super::check::register(m)?;
         super::facts::register(m)?;
+        super::format::register(m)?;
         super::output_schema::register(m)?;
         super::batch::register(m)?;
         super::analysis::register(m)?;

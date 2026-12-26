@@ -142,6 +142,7 @@ Additions that leave the sqlglot-compatible API unchanged. Each has a page in th
 - **Check a query against a schema** before running it: all problems, with positions and suggestions.
 - **Query facts:** tables read and written, filters and joins.
 - **Redaction and fingerprints:** literals become `?`.
+- **A formatter** that keeps comments, names and functions as written, for Python, Rust and the shell.
 - **Large scripts** statement by statement, in bounded memory.
 - **Output schema** of a query, and lineage joined across statements.
 - **Each `SELECT` on its own** (Rust): its source tables, columns, filters and grouping, and the

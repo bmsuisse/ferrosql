@@ -3,6 +3,7 @@
 use ferrosql::check::{check, check_tables};
 use ferrosql::dialects::Dialect;
 use ferrosql::facts::{function_matches, query_facts, query_facts_with};
+use ferrosql::format::format_sql;
 use ferrosql::partial_lineage::{TableSchema, partial_lineage, partial_lineage_of};
 use ferrosql::redact::{fingerprint, redact};
 
@@ -20,6 +21,7 @@ fn the_entry_points_are_exported() {
     let _ = partial_lineage(sql, &dialect, none);
     let _ = partial_lineage_of(ast, root, &dialect, none);
     assert!(function_matches(&["count"], "COUNT"));
+    assert!(format_sql(sql, &dialect, &Default::default()).is_ok());
     assert!(redact(sql, &dialect).is_ok());
     assert!(fingerprint(sql, &dialect).is_ok());
 }

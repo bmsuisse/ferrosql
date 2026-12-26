@@ -12,6 +12,7 @@ use ferrosql_sql::ast::nodes;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
+use crate::log::quietly;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_scope};
@@ -21,7 +22,7 @@ use crate::partial_lineage::{
     Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, inner_query,
     size,
 };
-use crate::redact::{quietly, redact_node};
+use crate::redact::redact_node;
 
 /// Work budget for resolving columns.
 const MAX_RESOLVE_WORK: usize = 20_000_000;

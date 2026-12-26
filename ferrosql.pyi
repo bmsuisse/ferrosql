@@ -1,4 +1,4 @@
-# Types of the analysis API. Everything else is `Any`.
+# Types of the analysis API and the formatter. Everything else is `Any`.
 from collections.abc import Callable, Sequence
 from typing import Any, Literal, TypedDict, final, overload
 
@@ -245,3 +245,26 @@ def join_lineage(
     incomplete: Sequence[str] = (),
 ) -> list[JoinedColumn]:
     """The end to end sources of every column the statements of `scripts` write."""
+
+@final
+class Unchanged:
+    """A statement that `format_sql` left as it was."""
+
+    line: int
+    reason: str
+
+@final
+class Formatted:
+    sql: str
+    statements: int
+    unchanged: list[Unchanged]
+
+def format_sql(
+    sql: str,
+    dialect: Any = None,
+    *,
+    indent: int = 2,
+    width: int = 88,
+    keyword_case: Literal["preserve", "upper", "lower"] = "preserve",
+    comma: Literal["trailing", "leading"] = "trailing",
+) -> Formatted: ...

@@ -12,6 +12,7 @@
 - [Check a query](check.md)
 - [Analyze many queries against one schema](analysis.md)
 - [Tables a query reads and writes](facts.md)
+- [Format SQL](format.md)
 - [Redaction and fingerprints](redact.md)
 - [SQL templating](templating.md)
 - [Walk and edit the AST](ast.md)
