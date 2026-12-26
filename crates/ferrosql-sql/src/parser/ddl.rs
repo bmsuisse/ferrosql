@@ -1163,6 +1163,10 @@ impl Parser {
         self.reach("_parse_property_before");
         // only used for teradata currently
         self.match_(TokenType::COMMA);
+        // Dropping the word would turn `NO CYCLE` into `CYCLE`.
+        if self.curr_upper() == "NO" && self.negates_sequence_option(self.index + 1) {
+            return Ok(Vec::new());
+        }
 
         let mut args = PropertyArgs::default();
         let mut push = |name, matched: bool| {
@@ -1216,6 +1220,17 @@ impl Parser {
             return Ok(vec![self.parse_character_set(default)?]);
         }
         Ok(Vec::new())
+    }
+
+    /// Whether the token at `index` follows `NO` in a sequence option, like `NO CYCLE`.
+    fn negates_sequence_option(&self, index: isize) -> bool {
+        let token = usize::try_from(index).ok().and_then(|i| self.tokens.get(i));
+        token.is_some_and(|token| {
+            let options = ["CYCLE", "CACHE", "MAXVALUE", "MINVALUE"];
+            options
+                .iter()
+                .any(|option| token.text.eq_ignore_ascii_case(option))
+        })
     }
 
     // py: parser.py::Parser._parse_property
@@ -1501,6 +1516,9 @@ impl Parser {
             "NO" => {
                 if self.match_text_seq(&["PRIMARY", "INDEX"]) {
                     Some(make!(self.ast, Kind::NoPrimaryIndexProperty))
+                } else if self.negates_sequence_option(self.index) {
+                    self.retreat(self.index - 1);
+                    self.parse_sequence_properties()?
                 } else {
                     self.parse_sql_read_write(&["SQL"], "NO SQL")?
                 }

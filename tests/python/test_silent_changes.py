@@ -49,3 +49,10 @@ def test_time_from_other_dialects_to_databricks():
     assert transpiled("SELECT a::TIME", "duckdb", "databricks") == "SELECT CAST(a AS TIME)"
     # Databricks has at most TIME(6), its default
     assert transpiled("SELECT a::TIME(9)", "snowflake", "databricks") == "SELECT CAST(a AS TIME)"
+
+
+@pytest.mark.parametrize("option", ["NO CYCLE", "CYCLE", "NO MINVALUE", "NO MAXVALUE NO CYCLE"])
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+def test_sequence_options_keep_their_no(option, dialect):
+    sql = f"CREATE SEQUENCE s {option}"
+    assert transpiled(sql, dialect) == sql
