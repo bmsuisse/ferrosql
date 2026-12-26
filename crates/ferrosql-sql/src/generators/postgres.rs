@@ -1100,7 +1100,11 @@ fn regexpfullmatch(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/postgres.py::PostgresGenerator.bitwisenot_sql
 fn bitwisenot(g: &mut Generator, id: NodeId) -> Sql {
     let operand = g.sql_key(id, "this")?;
-    let space = if operand.starts_with('+') { " " } else { "" };
+    let space = if operand.starts_with(['+', '-', '~']) {
+        " "
+    } else {
+        ""
+    };
     Ok(format!("~{space}{operand}"))
 }
 

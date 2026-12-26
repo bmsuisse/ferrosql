@@ -3,7 +3,7 @@
 use ferrosql_sql::ast::nodes;
 use std::fmt::Write as _;
 
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, KIND_INFO, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::optimizer::eliminate_joins::join_condition;
@@ -328,6 +328,18 @@ impl Planner<'_> {
             }
         }
 
+        // Ignoring a clause returns other rows; sqlglot ignores these
+        let ignored = [Kind::Qualify, Kind::TableSample];
+        if let Some(clause) = ignored
+            .iter()
+            .find_map(|&kind| find_in_scope(self.ast, expression, kind))
+        {
+            return Err(SqlglotError::Execute(format!(
+                "The executor cannot run {}",
+                KIND_INFO[self.ast[clause].kind as usize].name
+            )));
+        }
+
         let from = self.ast.child(expression, "from_");
         let is_select = self.ast.is(expression, Kind::Select);
         let mut step = match from.and_then(|from| self.ast.child(from, "this")) {
@@ -375,10 +387,11 @@ impl Planner<'_> {
 
         let group = self.ast.child(expression, "group");
         let mut aggregated = false;
-        if group.is_some() || !aggs.aggregations.is_empty() {
+        let having = self.ast.child(expression, "having");
+        if group.is_some() || having.is_some() || !aggs.aggregations.is_empty() {
             let name = self.steps[step].name.clone();
             let mut condition = None;
-            if let Some(having) = self.ast.child(expression, "having")
+            if let Some(having) = having
                 && let Some(this) = self.ast.child(having, "this")
             {
                 let aliased = self.alias(this, "_h", Some(true))?;

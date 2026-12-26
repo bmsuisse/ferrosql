@@ -523,10 +523,11 @@ fn parenthesize_nested_connector(
     expression: NodeId,
     parent: Option<NodeId>,
 ) -> NodeId {
+    // Also under a comparison: `x = DATE_TRUNC(..) = y` becomes `x = a AND b`
+    let operators = [Kind::Not, Kind::Binary, Kind::Predicate];
     let needs_parens = ast.is(expression, Kind::Connector)
         && parent.is_some_and(|parent| {
-            ast.is(parent, Kind::Not)
-                || (ast.is(parent, Kind::Connector) && ast[parent].kind != ast[expression].kind)
+            ast.is_any(parent, &operators) && ast[parent].kind != ast[expression].kind
         });
     match needs_parens {
         true => ast.paren(expression, false),
@@ -1149,9 +1150,11 @@ impl<'a> Simplifier<'a> {
     }
 
     fn between(&self, ast: &mut Ast, expression: NodeId) -> Rule {
-        let negate = ast[expression]
-            .parent
-            .is_some_and(|parent| ast.is(parent, Kind::Not));
+        // `AND` binds looser than `NOT` and than a comparison around the `BETWEEN`
+        let operand = ast[expression].parent.is_some_and(|parent| {
+            ast.is_any(parent, &[Kind::Not, Kind::Binary, Kind::Predicate])
+                && !ast.is(parent, Kind::Connector)
+        });
         let symmetric = ast.get(expression, "symmetric").truthy();
         let this = node_arg(ast, expression, "this")?;
         let low = node_arg(ast, expression, "low")?;
@@ -1170,7 +1173,7 @@ impl<'a> Simplifier<'a> {
             let swapped = range(ast, high, low)?;
             new = ast.or_(&[new, swapped], false, true)?;
         }
-        if negate || symmetric {
+        if operand || symmetric {
             new = ast.paren(new, false);
         }
         Ok(new)
@@ -1192,6 +1195,8 @@ impl<'a> Simplifier<'a> {
         let null_and_true = |ast: &mut Ast| -> Rule {
             let operands = [null(ast), boolean_literal(ast, true)];
             let and = ast.and_(&operands, false, true)?;
+            // As sqlglot: none under `IS`
+            let parent = parent.filter(|&p| ast.is_any(p, &[Kind::Not, Kind::Connector]));
             Ok(parenthesize_nested_connector(ast, and, parent))
         };
         if is_null(ast, this) {
@@ -1667,6 +1672,13 @@ impl<'a> Simplifier<'a> {
         } else {
             return Ok(expression);
         };
+
+        // `f + 0.2 = 0.3` is not `f = 0.1` for a float `f`
+        if ast.iter_expressions(l).any(|operand| {
+            ast.is_type(operand, &[DType::FLOAT, DType::DOUBLE]) && !ast.is_number(operand)
+        }) {
+            return Ok(expression);
+        }
 
         let (mut a, mut b) = if is_inverse_date_op(op) {
             (node_arg(ast, l, "this")?, interval_of(ast, l))

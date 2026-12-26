@@ -10,6 +10,9 @@
   Spark and Databricks `TABLE t`; `IDENTIFIER(..)` in DDL; adjacent raw strings.
 - Fixed (`docs/fixes.md`): `LATERAL` `EXPLODE`/`POSEXPLODE`/`INLINE` and `range`/`generate_series` aliases to DuckDB,
   Trino and Databricks; outer explode keeps its empty rows; `optimize` of a correlated `EXISTS` without `FROM`.
+- Fixed, found by fuzzing and DuckDB comparison (`docs/fixes.md`): wrong rows from `optimize` (`BETWEEN` and
+  `DATE_TRUNC` under a comparison, float equality, `ASOF .. USING`) and the executor (`QUALIFY`, sampling, `HAVING`),
+  `-~x` / `~~x` in generated SQL, alias expansion without bound, and cubic `optimize` over many CTEs or named windows.
 
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit

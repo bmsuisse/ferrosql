@@ -81,7 +81,6 @@ def test_nested_in(opener):
     survive([["in", "duckdb", "SELECT " + nest(opener, "1", ")")]])
 
 
-@pytest.mark.skip(reason="optimize expands alias references exponentially: 16 take 15 s, 40 exhaust memory and abort")
 def test_doubling_aliases():
     aliases = ", ".join(f"a{i - 1} + a{i - 1} AS a{i}" for i in range(1, 40))
     survive([["aliases", "duckdb", f"SELECT x AS a0, {aliases} FROM t"]])

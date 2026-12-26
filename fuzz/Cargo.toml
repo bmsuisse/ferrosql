@@ -1,0 +1,36 @@
+[package]
+name = "ferrosql-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+ferrosql-core = { path = "../crates/ferrosql-core" }
+libfuzzer-sys = "0.4"
+
+# Not a member of the workspace: it needs nightly.
+[workspace]
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "optimize"
+path = "fuzz_targets/optimize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lineage"
+path = "fuzz_targets/lineage.rs"
+test = false
+doc = false
+bench = false

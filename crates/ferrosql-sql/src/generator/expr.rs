@@ -794,7 +794,12 @@ impl Generator {
     // py: generator.py::Generator.neg_sql
     pub fn neg_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
-        let sep = if this.starts_with('-') { " " } else { "" };
+        // `--` is a comment and `-~` one operator
+        let sep = if this.starts_with(['-', '~']) {
+            " "
+        } else {
+            ""
+        };
         Ok(format!("-{sep}{this}"))
     }
 
