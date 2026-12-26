@@ -1,0 +1,34 @@
+"""The semantic harness must fail on broken input."""
+
+import pathlib
+import sys
+
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
+
+import semantics  # noqa: E402
+
+GOOD = {"direction": "duckdb->databricks", "sql": "SELECT 1", "function": "x", "status": "refused", "reason": "r"}
+
+
+def test_ledger_names_the_bad_line(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    semantics.dump([GOOD], path)
+    assert len(semantics.load(path)) == 1
+    line = path.read_text()
+    for bad, message in (
+        (line, "duplicate of line 1"),
+        ("{", "Expecting"),
+        (line.replace("refused", "fine"), "status must be"),
+        (line.replace("SELECT 1", "SELECT 2"), "id must be"),
+    ):
+        path.write_text(line + bad)
+        with pytest.raises(semantics.Invalid, match=f":2: .*{message}"):
+            semantics.load(path)
+
+
+def test_committed_ledgers_are_valid():
+    for path in semantics.DATA.glob("*.jsonl"):
+        if not path.name.startswith("harvest"):
+            semantics.load(path)
