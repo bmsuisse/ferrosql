@@ -3,7 +3,7 @@
 //! Tables are matched by the names the statements give them, normalized by the dialect: `t` and
 //! `main.t` are two tables. `USE` is not applied, and neither is the order of the statements.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Ast, Kind, NodeId};
 use crate::dialects::Dialect;
@@ -12,7 +12,8 @@ use crate::facts::TableRef;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    MAX_BYTES, MAX_WORK, SourceColumn, TableSchema, Unresolved, partial_lineage_of, table_name,
+    Lookup, MAX_BYTES, MAX_TOTAL_WORK, MAX_WORK, SourceColumn, TableSchema, Unresolved, check_size,
+    check_tokens, lineage_within, size, table_name,
 };
 
 /// A column of a written table.
@@ -60,6 +61,9 @@ struct Table {
     /// In the order the statements first name them.
     columns: Vec<(String, Vec<SourceColumn>, Vec<Unresolved>)>,
     index: HashMap<String, usize>,
+    /// What `columns` has, by position.
+    sources: HashSet<(usize, SourceColumn)>,
+    gaps: HashSet<(usize, Unresolved)>,
 }
 
 impl Table {
@@ -72,12 +76,12 @@ impl Table {
         }
         let (_, known_sources, known_gaps) = &mut self.columns[at];
         for source in sources {
-            if !known_sources.contains(source) {
+            if self.sources.insert((at, source.clone())) {
                 known_sources.push(source.clone());
             }
         }
         for gap in gaps {
-            if !known_gaps.contains(gap) {
+            if self.gaps.insert((at, gap.clone())) {
                 known_gaps.push(gap.clone());
             }
         }
@@ -111,17 +115,34 @@ pub fn join_lineage(
     mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<Vec<JoinedColumn>, SqlglotError> {
     let mut writes = Vec::new();
+    // Limits are for each `MAX_BYTES` of SQL
+    let bytes: usize = scripts.iter().map(|script| script.len()).sum();
+    let share = 1 + bytes / MAX_BYTES;
+    let (mut total, mut kept) = (0, 0);
     for script in scripts {
         if script.len() > MAX_BYTES {
             return Err(too_large());
         }
+        check_tokens(script, dialect)?;
         let (mut ast, statements) = dialect.parse(script, ParserOptions::default())?;
         for statement in statements.into_iter().flatten() {
-            writes.extend(written(&mut ast, statement, dialect, &mut schema));
+            let write = written(&mut ast, statement, dialect, &mut schema, &mut total);
+            let outputs = write.iter().flat_map(|write| &write.outputs);
+            kept += outputs
+                .map(|(name, sources, gaps)| {
+                    let sources = sources.iter().map(SourceColumn::size);
+                    let gaps = gaps.iter().map(Unresolved::size);
+                    size(name) + sources.chain(gaps).sum::<usize>()
+                })
+                .sum::<usize>();
+            if total > MAX_TOTAL_WORK * share || kept > MAX_WORK * share {
+                return Err(too_large());
+            }
+            writes.extend(write);
         }
     }
     let (order, tables) = place(writes, &mut schema);
-    walk(&order, &tables)
+    walk(&order, &tables, MAX_WORK * share)
 }
 
 fn too_large() -> SqlglotError {
@@ -133,7 +154,8 @@ fn written(
     ast: &mut Ast,
     statement: NodeId,
     dialect: &Dialect,
-    schema: &mut impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    schema: &mut Lookup<'_>,
+    total: &mut usize,
 ) -> Option<Write> {
     let create = ast.is(statement, Kind::Create);
     let insert = ast.is(statement, Kind::Insert);
@@ -185,9 +207,12 @@ fn written(
     {
         return None;
     }
-    let mut tree = Ast::new();
-    let root = tree.copy_from(ast, statement);
-    let Ok(found) = partial_lineage_of(tree, root, dialect, schema) else {
+    let found = check_size(ast, statement).and_then(|_| {
+        let mut tree = Ast::new();
+        let root = tree.copy_from(ast, statement);
+        lineage_within(tree, root, dialect, schema, total)
+    });
+    let Ok(found) = found else {
         return Some(unread("a write which cannot be read"));
     };
     let outputs: Vec<_> = found
@@ -294,6 +319,7 @@ fn place(
 fn walk(
     order: &[TableRef],
     tables: &HashMap<TableRef, Table>,
+    max_work: usize,
 ) -> Result<Vec<JoinedColumn>, SqlglotError> {
     // One node per written column, with the columns it reads and those of them no statement writes
     let mut start = HashMap::new();
@@ -328,7 +354,7 @@ fn walk(
                 }
             }
             work += next.len();
-            if work > MAX_WORK {
+            if work > max_work {
                 return Err(too_large());
             }
         }
@@ -345,6 +371,7 @@ fn walk(
             cyclic: false,
         };
         // Depth first; a node is `false` while it is on the path, so that a cycle is seen
+        let (mut sources, mut gaps) = (HashSet::new(), HashSet::new());
         let mut done: HashMap<usize, bool> = HashMap::from([(root, false)]);
         let mut path = vec![(root, 0)];
         while let Some(&mut (node, ref mut at)) = path.last_mut() {
@@ -352,15 +379,21 @@ fn walk(
             let edge = next.get(*at).copied();
             *at += 1;
             work += 1;
-            if work > MAX_WORK {
+            if work > max_work {
                 return Err(too_large());
             }
             let Some(child) = edge else {
                 for &leaf in leaves {
-                    push_new(&mut found.sources, leaf);
+                    work += 1;
+                    if sources.insert(leaf.clone()) {
+                        found.sources.push(leaf.clone());
+                    }
                 }
                 for gap in &columns[node].1.2 {
-                    push_new(&mut found.unresolved, gap);
+                    if gaps.insert(gap) {
+                        work += gap.size();
+                        found.unresolved.push(gap.clone());
+                    }
                 }
                 done.insert(node, true);
                 path.pop();
@@ -376,7 +409,9 @@ fn walk(
                         column: column.clone(),
                         fields: Vec::new(),
                     };
-                    push_new(&mut found.sources, &source);
+                    if sources.insert(source.clone()) {
+                        found.sources.push(source);
+                    }
                     found.cyclic = true;
                 }
                 Some(true) => {}
@@ -389,10 +424,4 @@ fn walk(
         joined.push(found);
     }
     Ok(joined)
-}
-
-fn push_new<T: Clone + PartialEq>(list: &mut Vec<T>, item: &T) {
-    if !list.contains(item) {
-        list.push(item.clone());
-    }
 }

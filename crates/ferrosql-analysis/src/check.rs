@@ -13,8 +13,8 @@ use crate::helper::closest_match;
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    Analysis, Lookup, MAX_BYTES, MAX_WORK, NamedTables, Relation, Resolution, TableSchema,
-    Unresolved, check_size, inner_query, scopes_of, table_name,
+    Analysis, Lookup, MAX_BYTES, NamedTables, Relation, Resolution, TableSchema, Unresolved,
+    check_size, check_tokens, inner_query, scopes_of, table_name,
 };
 
 const MAX_DIAGNOSTICS: usize = 100;
@@ -308,6 +308,10 @@ fn parse(sql: &str, dialect: &Dialect, report: &mut Report) -> Option<(Ast, Node
         report.unchecked("the SQL text is too large");
         return None;
     }
+    if check_tokens(sql, dialect).is_err() {
+        report.unchecked("the SQL text is too large");
+        return None;
+    }
     let mut options = ParserOptions::default();
     options.error_level = ErrorLevel::Raise;
     match dialect.parse(sql, options) {
@@ -365,7 +369,7 @@ fn check_statement(
     report: &mut Report,
 ) {
     let built = check_size(ast, statement)
-        .and_then(|()| inner_query(ast, statement))
+        .and_then(|_| inner_query(ast, statement))
         .and_then(|(query, _)| scopes_of(ast, query, dialect));
     let (scopes, root) = match built {
         Ok(Some(built)) => built,
@@ -396,7 +400,7 @@ fn check_statement(
         checker.tables_of(scope);
         checker.columns_of(scope);
         // A `*` expanded in part would make its missing columns look unknown
-        if checker.analysis.work > MAX_WORK {
+        if checker.analysis.exhausted() {
             let found = &mut checker.report.found;
             found.retain(|d| d.kind == DiagnosticKind::UnknownTable);
             checker.report.hints.clear();
@@ -454,6 +458,10 @@ impl Checker<'_, '_, '_, '_> {
     fn table(&mut self, scope: ScopeId, table: NodeId, earlier: &[Relation]) {
         let this = self.analysis.ast.child(table, "this");
         if !this.is_some_and(|this| self.analysis.ast.is(this, Kind::Identifier)) {
+            return;
+        }
+        // Nothing more would be listed, so spare the suggestions
+        if self.report.omitted {
             return;
         }
         self.analysis.table_schema(table);
@@ -518,7 +526,7 @@ impl Checker<'_, '_, '_, '_> {
         }
         for column in find_all_in_scope(self.analysis.ast, query, Kind::Column) {
             self.work += self.cost(scope);
-            if self.work > MAX_CHECK_WORK || self.analysis.work > MAX_WORK {
+            if self.work > MAX_CHECK_WORK || self.analysis.exhausted() {
                 return;
             }
             self.column(scope, column);
@@ -535,7 +543,7 @@ impl Checker<'_, '_, '_, '_> {
             }
             for column in find_all_in_scope(self.analysis.ast, lateral, Kind::Column) {
                 self.work += self.cost(scope);
-                if self.work > MAX_CHECK_WORK || self.analysis.work > MAX_WORK {
+                if self.work > MAX_CHECK_WORK || self.analysis.exhausted() {
                     return;
                 }
                 let parts = self.analysis.column_parts(column);
@@ -668,10 +676,7 @@ impl Checker<'_, '_, '_, '_> {
                     continue;
                 }
                 let columns = self.analysis.columns(&relation);
-                if parts.contains(&relation.name)
-                    || columns.open
-                    || columns.names.contains(&parts[0])
-                {
+                if parts.contains(&relation.name) || columns.open || columns.has(&parts[0]) {
                     return true;
                 }
             }
@@ -724,7 +729,7 @@ impl Checker<'_, '_, '_, '_> {
                 let mut names = Vec::new();
                 for relation in &relations {
                     let columns = self.analysis.columns(relation);
-                    if columns.open || columns.names.contains(&column) {
+                    if columns.open || columns.has(&column) {
                         // Taken as a column and its field, though it was written `x.nope`
                         if fields.len() + 1 == parts.len() {
                             self.hint(scope, &identifiers, &parts);
@@ -816,7 +821,7 @@ impl Checker<'_, '_, '_, '_> {
         let mut names = Vec::new();
         for relation in &relations {
             let columns = self.analysis.columns(relation);
-            if columns.open || columns.names.contains(&column) {
+            if columns.open || columns.has(&column) {
                 return;
             }
             names.extend(columns.names.iter().cloned());
@@ -879,9 +884,7 @@ impl Checker<'_, '_, '_, '_> {
         {
             return Vec::new();
         }
-        relations.retain(|r| {
-            !later.contains(&r.node) && self.analysis.columns(r).names.iter().any(|n| n == column)
-        });
+        relations.retain(|r| !later.contains(&r.node) && self.analysis.columns(r).has(column));
         relations
     }
 

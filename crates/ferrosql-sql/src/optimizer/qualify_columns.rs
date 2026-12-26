@@ -111,6 +111,7 @@ pub fn qualify_columns(
     let mut unannotated: Vec<ScopeId> = Vec::new();
 
     for scope in order {
+        check_limit(c.ast)?;
         if c.dialect.prefer_cte_alias_column {
             let ctes = c.scopes.collected(c.ast, scope).ctes.clone();
             pushdown_cte_alias_columns(c.ast, &ctes)?;
@@ -471,6 +472,7 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
         }
 
         for identifier in identifiers {
+            check_limit(c.ast)?;
             let name = c.ast.name(identifier).to_owned();
             let table = columns.get(&name).filter(|t| !t.is_empty()).cloned();
             if (table.is_none() || !join_columns.contains(&name))
@@ -526,6 +528,7 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
 
     if !column_tables.0.is_empty() {
         for column in c.scopes.columns(c.ast, scope)? {
+            check_limit(c.ast)?;
             if !c.ast.text(column, "table").is_empty() {
                 continue;
             }
@@ -571,6 +574,14 @@ fn coalesce_columns(c: &mut Context<'_>, name: &str, tables: &[String]) -> Res<N
 fn alias(ast: &mut Ast, expression: NodeId, alias: Name, copy: bool) -> Res<NodeId> {
     ast.alias_(expression, Some(alias), None, None, copy)
         .map_err(super::scope::expr_error)
+}
+
+/// Fails if the tree has outgrown [`Ast::set_limit`], where nodes are made without a copy.
+fn check_limit(ast: &Ast) -> Res<()> {
+    match ast.over_limit() {
+        true => Err(SqlglotError::Optimize("the tree is too large".to_owned())),
+        false => Ok(()),
+    }
 }
 
 fn too_large(size: usize, max_nodes: usize) -> Res<()> {
@@ -2529,6 +2540,7 @@ fn expand_stars(
             }
 
             for name in &columns {
+                check_limit(c.ast)?;
                 if excluded.is_some_and(|excluded| excluded.contains(name))
                     || star
                         .ilike

@@ -17,8 +17,9 @@ use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_WORK, Origin, Relation, Resolution,
-    SourceColumn, TableSchema, Unresolved, check_size, inner_query,
+    Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, Origin, Relation,
+    Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, inner_query,
+    size,
 };
 use crate::redact::{quietly, redact_node};
 
@@ -361,12 +362,24 @@ pub fn query_facts_with(
     // The parser's warnings quote the SQL
     quietly(|| {
         let executable = sql.contains("/*!") || sql.contains("/*M!");
+        check_tokens(sql, dialect)?;
         let (mut ast, parsed) = dialect.parse(sql, ParserOptions::default())?;
         let mut statements = Vec::new();
+        let mut total = 0;
         for statement in parsed.into_iter().flatten() {
             if !ast.is(statement, Kind::Semicolon) {
-                check_size(&ast, statement)?;
-                let mut found = facts(&mut ast, statement, dialect, &mut schema, &mut known);
+                total += check_size(&ast, statement)?;
+                if total > MAX_TOTAL_WORK {
+                    return Err(SqlglotError::Other("the script is too large".to_owned()));
+                }
+                let mut found = facts(
+                    &mut ast,
+                    statement,
+                    dialect,
+                    &mut schema,
+                    &mut known,
+                    &mut total,
+                );
                 if executable {
                     found.incomplete.push(Incomplete::ExecutableComment);
                     found.columns.iter_mut().for_each(|c| c.complete = false);
@@ -386,7 +399,7 @@ pub fn query_facts_with(
 
 /// What a `Table` node stands for.
 enum Named {
-    Table(TableRef),
+    Table(Rc<TableRef>),
     /// A reference to the CTE with this body.
     Cte(NodeId),
 }
@@ -451,13 +464,14 @@ fn facts(
     dialect: &Dialect,
     schema: &mut Lookup<'_>,
     known: &mut dyn FnMut(&str) -> bool,
+    total: &mut usize,
 ) -> StatementFacts {
     let Prepared {
         statement,
         kind,
         tables,
     } = prepare(ast, statement, dialect, known);
-    let (columns, predicates) = columns(ast, statement, kind, dialect, schema, &tables);
+    let (columns, predicates) = columns(ast, statement, kind, dialect, schema, &tables, total);
     let complete = tables.incomplete.is_empty();
     StatementFacts {
         kind,
@@ -885,12 +899,12 @@ fn tables(
             if !only_written.contains(&node) {
                 found.reads.insert(table.clone());
             }
-            found.by_node.insert(node, Named::Table(table));
+            found.by_node.insert(node, Named::Table(Rc::new(table)));
         } else if let Some(body) = cte {
             found.by_node.insert(node, Named::Cte(body));
         } else {
             found.reads.insert(table.clone());
-            found.by_node.insert(node, Named::Table(table));
+            found.by_node.insert(node, Named::Table(Rc::new(table)));
         }
     }
     found
@@ -904,6 +918,7 @@ fn columns(
     dialect: &Dialect,
     schema: &mut Lookup<'_>,
     tables: &Tables,
+    total: &mut usize,
 ) -> (Vec<ColumnFacts>, Vec<Predicate>) {
     let is_query = matches!(
         kind,
@@ -949,12 +964,13 @@ fn columns(
         }
     }
     let predicates = reader.predicates(top);
+    *total += reader.work + reader.graph.analysis.work + reader.resolved / SCAN;
     (columns, predicates)
 }
 
 #[derive(Clone)]
 pub(crate) struct Read {
-    pub(crate) tables: BTreeSet<TableRef>,
+    pub(crate) tables: BTreeSet<Rc<TableRef>>,
     pub(crate) complete: bool,
 }
 
@@ -973,10 +989,19 @@ impl Read {
         self.complete &= other.complete;
     }
 
+    /// The work of keeping a copy of the tables.
+    pub(crate) fn size(&self) -> usize {
+        let parts = |t: &Rc<TableRef>| {
+            let parts = [&t.catalog, &t.db].into_iter().flatten();
+            1 + size(&t.name) + parts.map(|part| size(part)).sum::<usize>()
+        };
+        self.tables.iter().map(parts).sum()
+    }
+
     fn column(self, name: String) -> ColumnFacts {
         ColumnFacts {
             name,
-            reads: self.tables.into_iter().collect(),
+            reads: self.tables.iter().map(|t| TableRef::clone(t)).collect(),
             complete: self.complete,
         }
     }
@@ -991,6 +1016,8 @@ pub(crate) struct Reader<'a, 'l, 't> {
     memo: HashMap<NodeId, Option<Rc<Read>>>,
     /// What each `UPDATE`, `DELETE` or `MERGE` can call by a name, by that name.
     dml: HashMap<NodeId, Rc<HashMap<String, Vec<NodeId>>>>,
+    /// The scopes which have columns, by their queries.
+    queries: HashMap<NodeId, ScopeId>,
     /// What resolving one column of a scope costs.
     costs: HashMap<ScopeId, usize>,
     work: usize,
@@ -1009,16 +1036,19 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         tables: &'t Tables,
     ) -> Self {
         let order = root.map(|root| scopes.traverse(root)).unwrap_or_default();
-        let mut owners = HashMap::new();
+        let (mut owners, mut queries) = (HashMap::new(), HashMap::new());
         for &scope in &order {
-            for column in find_all_in_scope(ast, scopes[scope].expression, Kind::Column) {
+            let query = scopes[scope].expression;
+            for column in find_all_in_scope(ast, query, Kind::Column) {
                 owners.entry(column).or_insert(scope);
+                queries.entry(query).or_insert(scope);
             }
         }
         Self {
             graph: Graph::new(Analysis::new(ast, scopes, schema, dialect)),
             tables,
             owners,
+            queries,
             memo: HashMap::new(),
             dml: HashMap::new(),
             costs: HashMap::new(),
@@ -1090,10 +1120,13 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         self.graph.plain(scope, Some(site), column)
     }
 
+    fn add(&mut self, read: &mut Read, other: &Read) {
+        self.work += 1 + other.tables.len() / 8;
+        read.add(other);
+    }
+
     pub(crate) fn exhausted(&self) -> bool {
-        self.work > MAX_WORK
-            || self.resolved > MAX_RESOLVE_WORK
-            || self.graph.analysis.work > MAX_WORK
+        self.work > MAX_WORK || self.resolved > MAX_RESOLVE_WORK || self.graph.analysis.exhausted()
     }
 
     /// Counts what resolving a column of `scope` scans: its relations and select list.
@@ -1143,11 +1176,11 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             let tables = self.tables;
             match tables.by_node.get(&at) {
                 Some(Named::Table(table)) => {
-                    read.tables.insert(table.clone());
+                    read.tables.insert(Rc::clone(table));
                 }
                 Some(Named::Cte(body)) => {
                     let found = self.reads(*body);
-                    read.add(&found);
+                    self.add(&mut read, &found);
                 }
                 None => {}
             }
@@ -1155,6 +1188,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                 self.column(at, &mut read);
             }
         }
+        read.complete &= !self.exhausted();
         let read = Rc::new(read);
         self.memo.insert(node, Some(Rc::clone(&read)));
         read
@@ -1203,14 +1237,14 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             }
             Resolution::Alias { projection, .. } => {
                 let found = self.reads(projection);
-                read.add(&found);
+                self.add(read, &found);
             }
             Resolution::Unresolved(gap) => {
                 read.complete = false;
                 if let Unresolved::LateralAlias { projection, .. } = gap {
                     let aliased = nodes(self.graph.analysis.ast, query, "expressions")[projection];
                     let found = self.reads(aliased);
-                    read.add(&found);
+                    self.add(read, &found);
                 }
                 let mut at = Some(scope);
                 while let Some(scope) = at {
@@ -1234,22 +1268,30 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
 
     pub(crate) fn relation(&mut self, relation: &Relation, read: &mut Read) {
         let found = self.reads(relation.node);
-        read.add(&found);
+        self.add(read, &found);
         if let Source::Scope(child) = relation.source {
             let found = self.reads(self.graph.analysis.scopes[child].expression);
-            read.add(&found);
+            self.add(read, &found);
         }
     }
 
     fn outputs(&mut self, root: ScopeId) -> Vec<ColumnFacts> {
         let outputs = self.graph.analysis.outputs(root);
+        if self.exhausted() {
+            // The list is cut short
+            let read = Read {
+                complete: false,
+                ..Read::default()
+            };
+            return vec![read.column("*".to_owned())];
+        }
         outputs
             .iter()
             .enumerate()
             .map(|(i, output)| {
                 let read = self.output(root, i);
                 // Many columns over many tables make a long list
-                self.work += read.tables.len();
+                self.work += read.size();
                 read.column(output.name.clone())
             })
             .collect()
@@ -1267,7 +1309,8 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         }
         match output.origin {
             Origin::Projection(projection) => {
-                read.add(&self.reads(projection));
+                let found = self.reads(projection);
+                self.add(&mut read, &found);
                 if reads_rows(self.graph.analysis.ast, projection) {
                     self.all_relations(scope, &mut read);
                 }
@@ -1287,23 +1330,27 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                     .iter()
                     .map(|&operand| {
                         let outputs = self.graph.analysis.outputs(operand);
-                        (!outputs.iter().any(|o| o.is_open())).then_some(outputs.len())
+                        (!outputs.is_open()).then_some(outputs.len())
                     })
                     .collect();
                 if widths.iter().all(|w| w.is_some() && *w == widths[0]) {
                     for operand in operands {
-                        read.add(&self.output(operand, index));
+                        let found = self.output(operand, index);
+                        self.add(&mut read, &found);
                     }
                 } else {
-                    read.add(&self.reads(query));
+                    let found = self.reads(query);
+                    self.add(&mut read, &found);
                     read.complete = false;
                 }
             }
             Origin::Struct(_) | Origin::Unsupported(_) => {
-                read.add(&self.reads(query));
+                let found = self.reads(query);
+                self.add(&mut read, &found);
                 read.complete = false;
             }
         }
+        read.complete &= !self.exhausted();
         read
     }
 
@@ -1380,6 +1427,8 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         let ast = &*self.graph.analysis.ast;
         let parts: Vec<&str> = identifiers.iter().map(|&part| ast.name(part)).collect();
         let name = parts.join(".");
+        // Nested subqueries repeat one another
+        self.work += size(&name);
         let (mut sources, mut unresolved) = (Vec::new(), Vec::new());
         match self.owners.get(&column) {
             Some(&scope) => {
@@ -1458,11 +1507,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .map(|key| ast.name(key).to_owned())
             .collect();
         let query = ast[join].parent;
-        let scope = self
-            .owners
-            .values()
-            .copied()
-            .find(|&s| Some(self.graph.analysis.scopes[s].expression) == query);
+        let scope = query.and_then(|query| self.queries.get(&query).copied());
         keys.into_iter()
             .map(|key| {
                 let (sources, unresolved) = match scope {

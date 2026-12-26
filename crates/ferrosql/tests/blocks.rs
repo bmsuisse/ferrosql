@@ -118,6 +118,14 @@ fn groups_projections_and_set_operations() {
         .map(|b| (b.name.as_deref(), b.set_branch))
         .collect();
     assert_eq!(branches, [0, 1, 2].map(|i| (Some("d"), Some(i))));
+    // Double parentheses make a set operation of its own, and still count
+    let found = blocks("((SELECT 1 UNION SELECT 2)) UNION SELECT 3");
+    let branches: Vec<_> = found.blocks.iter().map(|b| b.set_branch).collect();
+    assert_eq!(branches, [Some(0), Some(1), Some(2)]);
+    let found = blocks("SELECT a, *, b FROM s.t GROUP BY 1, 2, 3");
+    let block = &found.blocks[0];
+    assert_eq!(block.group_by[0], block.projections[0].node);
+    assert_eq!(block.unresolved.len(), 2);
     let found = blocks("SELECT a FROM s.t UNION SELECT a FROM s.u");
     assert!(found.blocks.iter().all(|b| b.is_root));
 }

@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use ferrosql_sql::ast::nodes;
+
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
@@ -15,11 +17,14 @@ use crate::optimizer::qualify_columns::{self, qualify_columns};
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::schema::{Mapping, MappingSchema, data_type_from_str};
 use crate::optimizer::scope::expr_error;
-use crate::optimizer::scope::{Source, build_scope};
+use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope};
 use crate::partial_lineage::{
-    NamedTables, OutputColumn, TableName, TableSchema, inner_query, one_statement,
-    partial_lineage_of, table_name,
+    MAX_NODES, NamedTables, OutputColumn, PartialLineage, TableName, TableSchema, check_size,
+    inner_query, one_statement, partial_lineage_of, table_name,
 };
+
+/// Names compared while inferring types: that is quadratic in the columns of a query.
+const MAX_COMPARED: usize = 40_000_000;
 
 /// A column of a result.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +66,7 @@ pub fn output_schema(
     mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<OutputSchema, SqlglotError> {
     let (ast, statement) = one_statement(sql, dialect)?;
+    check_size(&ast, statement)?;
     let copy = || {
         let mut copy = Ast::new();
         let root = copy.copy_from(&ast, statement);
@@ -69,17 +75,18 @@ pub fn output_schema(
 
     let mut known = Known::new();
     let (tree, root) = copy();
-    let found = partial_lineage_of(tree, root, dialect, |catalog, db, name| {
-        let asked = (
-            catalog.map(str::to_owned),
-            db.map(str::to_owned),
-            name.to_owned(),
-        );
-        let table = known
-            .entry(asked)
-            .or_insert_with(|| schema(catalog, db, name));
-        table.clone()
-    })?;
+    let PartialLineage { columns, .. } =
+        partial_lineage_of(tree, root, dialect, |catalog, db, name| {
+            let asked = (
+                catalog.map(str::to_owned),
+                db.map(str::to_owned),
+                name.to_owned(),
+            );
+            let table = known
+                .entry(asked)
+                .or_insert_with(|| schema(catalog, db, name));
+            table.clone()
+        })?;
 
     // Below, the listed columns of an incomplete table are expanded like those of a complete one.
     // This pass bounds that: a `*` over self joins doubles at each level.
@@ -98,13 +105,12 @@ pub fn output_schema(
         })
         .is_ok()
     };
-    let (mut tree, root) = copy();
     // A query the annotator cannot take has names all the same
     let typed = bounded
-        .then(|| types(&mut tree, root, dialect, &known).ok())
+        .then(|| types(ast, statement, dialect, &known).ok())
         .flatten()
         .unwrap_or_default();
-    Ok(merge(&found.columns, &typed))
+    Ok(merge(&columns, &typed))
 }
 
 /// [`output_schema`] against `tables`, named as [`check_tables`](crate::check::check_tables) has
@@ -138,23 +144,33 @@ pub fn output_schema_tables(
 fn merge(columns: &[OutputColumn], typed: &[(String, Option<String>)]) -> OutputSchema {
     let complete = columns.iter().all(|column| column.name != "*");
     let aligned = complete && columns.len() == typed.len();
+    // How many columns have a name, and how many types with the last of them
+    let mut named: HashMap<&str, (usize, usize, &Option<String>)> = HashMap::new();
+    for column in columns {
+        named.entry(&column.name).or_insert((0, 0, &None)).0 += 1;
+    }
+    for (name, data_type) in typed {
+        if let Some((_, types, last)) = named.get_mut(name.as_str()) {
+            *types += 1;
+            *last = data_type;
+        }
+    }
     let columns = columns
         .iter()
         .enumerate()
         .map(|(i, column)| {
             let data_type = match aligned {
-                true => typed.get(i),
-                false => {
-                    let mut named = typed.iter().filter(|(name, _)| *name == column.name);
-                    let once = columns.iter().filter(|c| c.name == column.name).count() == 1;
-                    named.next().filter(|_| once && named.next().is_none())
-                }
+                true => typed.get(i).map(|(_, data_type)| data_type),
+                false => match named.get(column.name.as_str()) {
+                    Some(&(1, 1, data_type)) => Some(data_type),
+                    _ => None,
+                },
             };
             TypedColumn {
                 name: column.name.clone(),
                 data_type: data_type
                     .filter(|_| column.is_complete() && column.name != "*")
-                    .and_then(|(_, data_type)| data_type.clone()),
+                    .and_then(Clone::clone),
             }
         })
         .collect();
@@ -163,11 +179,14 @@ fn merge(columns: &[OutputColumn], typed: &[(String, Option<String>)]) -> Output
 
 /// The name and type of each projection of the statement's query.
 fn types(
-    ast: &mut Ast,
+    mut tree: Ast,
     statement: NodeId,
     dialect: &Dialect,
     known: &Known,
 ) -> Result<Vec<(String, Option<String>)>, SqlglotError> {
+    let ast = &mut tree;
+    // Aliases, `USING`, positions and struct types copy what they stand for, over and over
+    ast.set_limit(ast.walk(statement, true).count() + 2 * MAX_NODES);
     let (query, _) = inner_query(ast, statement)?;
     let query = normalize_identifiers(ast, query, dialect, false);
     expand_renamed_ctes(ast, query)?;
@@ -175,7 +194,10 @@ fn types(
 
     // Each table gets a one part name of its own: `MappingSchema` wants one depth for all
     let mut mapping = MappingSchema::empty(dialect.clone())?;
-    if let Some((scopes, root)) = build_scope(ast, query)? {
+    if let Some((mut scopes, root)) = build_scope(ast, query)? {
+        if names_compared(ast, &mut scopes, root, known) > MAX_COMPARED {
+            return Err(too_large());
+        }
         let mut tables = Vec::new();
         for scope in scopes.traverse(root) {
             for (_, source) in scopes[scope].sources.0.iter() {
@@ -187,15 +209,17 @@ fn types(
         let mut renamed: HashMap<TableName, String> = HashMap::new();
         for table in tables {
             let asked = table_name(ast, table);
-            let Some(Some(found)) = known.get(&asked) else {
-                continue;
-            };
+            // Also the unknown ones: each column looks its table up by a copy of the name
+            let found = known.get(&asked).and_then(Option::as_ref);
             let next = format!("__table_{}", renamed.len());
             let name = renamed.entry(asked).or_insert(next).clone();
             let identifier = ast.create(Kind::Identifier, [("this", Value::Str(name))]);
             ast.set(table, "this", identifier);
             ast.set(table, "db", Value::None);
             ast.set(table, "catalog", Value::None);
+            let Some(found) = found else {
+                continue;
+            };
             let columns = found.columns.iter().map(|(column, data_type)| {
                 let data_type = data_type
                     .as_deref()
@@ -231,10 +255,72 @@ fn types(
             .collect()
     };
     drop(annotator);
+    if ast.over_limit() {
+        return Err(too_large());
+    }
+    let mut left = MAX_NODES;
     Ok(found
         .into_iter()
-        .map(|(name, ty)| (name, ty.and_then(|ty| written(ast, dialect, ty))))
+        .map(|(name, ty)| (name, ty.and_then(|ty| written(ast, dialect, ty, &mut left))))
         .collect())
+}
+
+fn too_large() -> SqlglotError {
+    SqlglotError::Other("the query is too large to infer types".to_owned())
+}
+
+/// How many names the qualifier and the annotator look through: for each column of a query, those
+/// of its sources and all which its own source has. An estimate, in units of about 50 ns.
+fn names_compared(ast: &Ast, scopes: &mut Scopes, root: ScopeId, known: &Known) -> usize {
+    let mut widths: HashMap<ScopeId, usize> = HashMap::new();
+    let mut compared = 0_usize;
+    for scope in scopes.traverse(root) {
+        let query = scopes[scope].expression;
+        let columns = scopes.collected(ast, scope).raw_columns.len();
+        let relations = scopes.references(ast, scope);
+        // Of each relation, and of all by the name "": how many columns, and what a `*` compares
+        let mut stars: HashMap<&str, (usize, usize)> = HashMap::new();
+        let mut widest = 0;
+        for (name, _) in &relations {
+            let width = match scopes[scope].sources.get(name) {
+                Some(Source::Scope(child)) => widths.get(child).copied().unwrap_or(1),
+                Some(&Source::Table(table)) => {
+                    let part = |key| Some(ast.text(table, key).to_owned());
+                    let part = |key| part(key).filter(|p| !p.is_empty());
+                    let asked = (part("catalog"), part("db"), ast.name(table).to_owned());
+                    known
+                        .get(&asked)
+                        .and_then(|table| table.as_ref())
+                        .map_or(1, |t| t.columns.len())
+                }
+                None => 1,
+            };
+            widest = widest.max(width);
+            for name in [name.as_str(), ""] {
+                let (all, compared) = stars.entry(name).or_default();
+                *all = all.saturating_add(width);
+                let each = width.saturating_add(4 * relations.len());
+                *compared = compared.saturating_add(width.saturating_mul(each));
+            }
+        }
+        let mut width = 0_usize;
+        let projections = nodes(ast, query, "expressions");
+        for &projection in &projections {
+            let star = ast.is_star(projection);
+            let star = star.then(|| stars.get(ast.text(projection, "table")));
+            let (all, each) = star.flatten().copied().unwrap_or((1, 0));
+            width = width.saturating_add(all);
+            compared = compared.saturating_add(each);
+        }
+        if let Some(left) = scopes[scope].set_operation_scopes.first() {
+            width = widths.get(left).copied().unwrap_or(1);
+        }
+        widths.insert(scope, width);
+        // The select list is looked through too, which is quicker
+        let each = widest.saturating_add(4 * relations.len() + projections.len() / 16);
+        compared = compared.saturating_add(columns.saturating_mul(each));
+    }
+    compared
 }
 
 /// Makes `FROM cte AS r(b, a)` a `FROM (SELECT * FROM cte) AS r(b, a)`, since the annotator
@@ -268,8 +354,15 @@ fn expand_renamed_ctes(ast: &mut Ast, query: NodeId) -> Result<(), SqlglotError>
     Ok(())
 }
 
-/// The SQL of a data type, unless a part of it is not known.
-fn written(ast: &mut Ast, dialect: &Dialect, data_type: NodeId) -> Option<String> {
+/// The SQL of a data type, unless a part of it is not known or it has more than `left` nodes.
+fn written(
+    ast: &mut Ast,
+    dialect: &Dialect,
+    data_type: NodeId,
+    left: &mut usize,
+) -> Option<String> {
+    let size = ast.walk(data_type, true).take(*left + 1).count();
+    *left = left.checked_sub(size)?;
     let known = ast.walk(data_type, true).all(|node| {
         let unknown = |t| matches!(t, DType::UNKNOWN | DType::NULL);
         !(ast.is(node, Kind::DataType) && ast.this(node).as_dtype().is_some_and(unknown))

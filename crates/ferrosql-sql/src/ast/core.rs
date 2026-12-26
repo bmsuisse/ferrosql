@@ -450,10 +450,17 @@ impl Ast {
     /// Deep copy into the same arena; the result is detached.
     // py: expressions/core.py::Expression.__deepcopy__
     pub fn copy(&mut self, id: NodeId) -> NodeId {
+        if self.over_limit() {
+            return self.push(self[id].kind);
+        }
         let mut stack = Vec::new();
         let root = self.copy_later(id, &mut stack);
 
         while let Some((node, copy)) = stack.pop() {
+            // Types share nodes, so a small one may be a large tree
+            if self.over_limit() {
+                break;
+            }
             self[copy].comments = self[node].comments.clone();
             self[copy].empty_comments = self[node].empty_comments;
             self[copy].empty_meta = self[node].empty_meta;
