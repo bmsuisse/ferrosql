@@ -184,3 +184,38 @@ fn except_of_one_side_of_a_joined_column() {
     let sql = "SELECT * EXCEPT (a.id) FROM s.a a NATURAL JOIN s.b b";
     assert_eq!(outputs(sql), "*=?");
 }
+
+#[test]
+fn a_stream_with_joins_in_parentheses() {
+    let with = "WITH c AS (SELECT id AS w, x FROM s.a)";
+    let from = "FROM (STREAM(c) r JOIN s.a t ON 1 = 1)";
+    let sql = format!("{with} SELECT * EXCEPT (r.w) {from}");
+    assert_eq!(outputs(&sql), "x=s.a.x id=s.a.id x=s.a.x");
+    assert_eq!(outputs(&format!("{with} SELECT r.w {from}")), "w=s.a.id");
+    let sql = format!("{with} SELECT hash(* EXCEPT (r.w)) AS h {from}");
+    assert_eq!(outputs(&sql), "h=s.a.x+s.a.*");
+}
+
+#[test]
+fn except_in_a_call_takes_repeated_names_by_position() {
+    let union = "(SELECT x, x FROM s.a UNION ALL SELECT id, z FROM s.c) r";
+    let dialect = Dialect::get_or_raise("databricks").unwrap();
+    let sql = format!("SELECT struct(* EXCEPT (y)) AS v FROM {union} CROSS JOIN s.b");
+    let found = partial_lineage(&sql, &dialect, |_, _, _| None).unwrap();
+    let sources = found.columns[0].sources.iter().map(ToString::to_string);
+    assert!(sources.collect::<Vec<_>>().contains(&"s.c.z".to_owned()));
+}
+
+#[test]
+fn joins_beside_the_first_relation_in_parentheses_are_followed() {
+    let sql = "SELECT r1.id FROM ((SELECT id FROM s.a) r1 JOIN s.b r2 ON r1.id = r2.id)";
+    assert_eq!(outputs(sql), "id=s.a.id");
+    let sql = "SELECT r.id, t.y FROM ((s.a) r JOIN s.b t ON r.id = t.id)";
+    assert_eq!(outputs(sql), "id=s.a.id y=s.b.y");
+}
+
+#[test]
+fn a_using_key_is_merged_only_by_its_own_join() {
+    let sql = "SELECT * FROM s.a a JOIN s.b b USING (id) JOIN s.a c ON a.id = c.id";
+    assert_eq!(outputs(sql), "id=s.a.id x=s.a.x y=s.b.y id=s.a.id x=s.a.x");
+}

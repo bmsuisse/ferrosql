@@ -134,3 +134,10 @@ def test_a_bracketed_pivot_stays_valid():
     sql = "SELECT k.a FROM (((t) PIVOT(SUM(a) FOR b IN ('x'))) AS k)"
     found = qualify_tables(ferrosql.parse_one(sql, read="databricks"), dialect="databricks")
     assert "FROM SELECT" not in found.sql("databricks")
+
+
+def test_a_using_key_is_merged_only_by_its_own_join():
+    tables = {"s.a": ["id", "x"], "s.b": ["id", "y"], "s.c": ["id", "z"]}
+    sql = "SELECT * FROM s.a a JOIN s.b b USING (id) JOIN s.c c ON a.id = c.id"
+    found = ferrosql.partial_lineage(sql, tables, "databricks")
+    assert [c.name for c in found.columns] == ["id", "x", "y", "id", "z"]

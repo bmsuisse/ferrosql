@@ -486,14 +486,19 @@ fn unstream(ast: &mut Ast, query: NodeId) {
             }
             source = table;
         }
-        // What follows a stream inside parentheses is kept on it
-        for key in ["joins", "laterals", "pivots", "sample"] {
-            let value = ast.get(stream, key).clone();
-            if value.truthy() {
-                ast.set(source, key, value);
+        // In parentheses, a `Table` around the stream holds what follows it
+        let holder = ast[stream]
+            .parent
+            .filter(|&p| ast.is(p, Kind::Table) && ast.child(p, "this") == Some(stream));
+        for from in std::iter::once(stream).chain(holder) {
+            for key in ["alias", "joins", "laterals", "pivots", "sample"] {
+                let value = ast.get(from, key).clone();
+                if value.truthy() {
+                    ast.set(source, key, value);
+                }
             }
         }
-        ast.replace(stream, source);
+        ast.replace(holder.unwrap_or(stream), source);
     }
 }
 
@@ -908,6 +913,21 @@ impl<'a, 'l> Graph<'a, 'l> {
             return self.relation(node, scope, relation, "*", &[]);
         }
         let columns = self.analysis.columns(relation);
+        // Names may repeat in a query, so its columns are taken by position
+        if let Source::Scope(child) = relation.source
+            && !columns.open
+            && self.analysis.scopes[child].scope_type != ScopeType::Udtf
+            && nodes(self.analysis.ast, relation.node, "pivots").is_empty()
+            && self.analysis.outputs(child).len() == columns.names.len()
+        {
+            for (i, name) in columns.names.iter().enumerate() {
+                if !except.contains(name.as_str()) && self.analysis.spend(1) {
+                    let found = self.output(child, i, &[]);
+                    self.nodes[node].downstream.push(found);
+                }
+            }
+            return;
+        }
         for name in &columns.names {
             if !except.contains(name.as_str()) && self.analysis.spend(1) {
                 self.relation(node, scope, relation, name, &[]);

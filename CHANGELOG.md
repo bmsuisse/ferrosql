@@ -7,7 +7,8 @@ keep their sources, `struct(*)`, `hash(*)` and generators take what subqueries i
 in their block, `* EXCEPT (..)` in a call excludes what it names, `* EXCEPT (a.x)` no longer drops the `x`
 of other tables, and a star in a condition, as `hash(*)`, is a column of it. Joins or a `PIVOT`
 around parentheses inside others, and `* EXCEPT` of one side of a `USING` or `NATURAL` join which cannot
-be told, are unresolved.
+be told, are unresolved. A `USING` key is merged only by
+its own join, and `* EXCEPT` in a call takes repeated names by position.
 
 Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
 
