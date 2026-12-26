@@ -8,17 +8,48 @@ use ferrosql_sql::ast::nodes;
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
-use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare, sql_of};
+use crate::facts::{
+    Incomplete, MAX_WRITTEN, PredicateColumn, Read, Reader, TableRef, prepare, sql_of,
+};
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
     MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, check_size, inner_query,
     one_statement, position, size,
 };
-use crate::redact::quietly;
+use crate::redact::{quietly, redact_node};
 
 /// The bytes of all names put into one expression.
 const MAX_RENDERED: usize = 4 * MAX_BYTES;
+
+impl QueryBlocks {
+    /// The SQL of nodes of the blocks, its literals `?` if `redact`. `None` where the dialect cannot
+    /// write one, and once all that was written is too large: nested subqueries repeat one another.
+    ///
+    /// ```
+    /// use ferrosql_core::blocks::query_blocks;
+    /// use ferrosql_core::dialects::Dialect;
+    ///
+    /// let dialect = Dialect::get_or_raise("duckdb")?;
+    /// let found = query_blocks("SELECT a FROM t WHERE a = 1", &dialect, |_, _, _| None)?;
+    /// let mut sql = found.sql_writer(true);
+    /// assert_eq!(sql(found.blocks[0].where_[0].node).as_deref(), Some("a = ?"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn sql_writer(&self, redact: bool) -> impl FnMut(NodeId) -> Option<String> + '_ {
+        let mut budget = MAX_WRITTEN;
+        move |node| {
+            let size = self.ast.walk(node, true).take(budget + 1).count();
+            let fits = size <= budget;
+            budget = budget.saturating_sub(size);
+            match (fits, redact) {
+                (false, _) => None,
+                (true, true) => redact_node(&self.ast, node, &self.dialect).ok(),
+                (true, false) => sql_of(&self.ast, node, &self.dialect),
+            }
+        }
+    }
+}
 
 /// The blocks of one query and the tree their nodes are in.
 #[derive(Debug)]

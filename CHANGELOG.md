@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- TypeScript binding for Bun and Node, `@bmsuisse/ferrosql`.
+- Rust: `partial_lineage::table_lookup` and `blocks::QueryBlocks::sql_writer`.
+
 - `find`, `find_all`, `find_ancestor` and `find_all_in_scope` make Python objects only for the matches.
 
 ## 0.2.0

@@ -5,8 +5,8 @@
   </picture>
 </p>
 
-ferrosql is a SQL parser and transpiler in Rust with Python bindings, ported from
-[sqlglot](https://github.com/tobymao/sqlglot).
+ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python,
+TypeScript (Bun) and Rust. It reads SQL, checks it and translates it between databases.
 
 > [!NOTE]
 > Early work: the API is not stable.
@@ -34,6 +34,8 @@ Rust:
 cargo add ferrosql
 ```
 
+TypeScript: not on npm yet, so build it from a clone (see below).
+
 There are wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64). Elsewhere
 pip builds from source, which needs a recent Rust toolchain (tested with 1.100.1).
 
@@ -60,6 +62,32 @@ print(optimize("SELECT a FROM t", schema={"t": {"a": "int"}}).sql())
 print(ferrosql.transpile_many(["SELECT 1", "SELECT 2"], write="duckdb"))
 # [['SELECT 1'], ['SELECT 2']]
 ```
+
+## TypeScript
+
+The package will be `@bmsuisse/ferrosql`. Until it is on npm, build it yourself; you need
+[Bun](https://bun.sh) and Rust:
+
+```sh
+git clone https://github.com/bmsuisse/ferrosql
+cd ferrosql/crates/ferrosql-node
+bun install
+bun run build
+bun run demo.ts
+```
+
+```ts
+import { check, transpile } from './index.js'
+
+console.log(transpile('SELECT TOP 5 name FROM users', { read: 'tsql', write: 'postgres' }))
+// [ 'SELECT name FROM users LIMIT 5' ]
+
+console.log(check('SELECT nmae FROM users', { users: ['id', 'name'] })[0]?.suggestions)
+// [ 'name' ]
+```
+
+It offers less than the Python package; the [TypeScript page](crates/ferrosql-node/README.md) lists
+what it can do.
 
 ## Rust
 
@@ -216,8 +244,8 @@ The exceptions:
 | `ferrosql-executor` | planner and executor |
 | `ferrosql-analysis` | lineage, diff, anonymize, serde |
 
-Not published: `ferrosql-python` (the bindings, on PyPI as `ferrosql`) and `ferrosql-conformance`
-(the scorer). See [docs/ARCHITECTURE.md](https://github.com/bmsuisse/ferrosql/blob/main/docs/ARCHITECTURE.md).
+Not on crates.io: `ferrosql-python` (on PyPI as `ferrosql`), `ferrosql-node` (the Bun and Node
+binding) and `ferrosql-conformance` (the scorer). See [docs/ARCHITECTURE.md](https://github.com/bmsuisse/ferrosql/blob/main/docs/ARCHITECTURE.md).
 
 ## Development
 

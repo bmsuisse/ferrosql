@@ -584,6 +584,28 @@ pub(crate) fn table_name(ast: &Ast, table: NodeId) -> TableName {
     (part("catalog"), part("db"), ast.name(table).to_owned())
 }
 
+/// The `schema` of [`partial_lineage`] from a list of tables by their possibly dotted names,
+/// matched as by [`check_tables`](crate::check::check_tables).
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::partial_lineage::{TableSchema, partial_lineage, table_lookup};
+///
+/// let dialect = Dialect::get_or_raise("duckdb")?;
+/// let table = TableSchema { columns: vec![("a".to_owned(), None)], complete: true };
+/// let tables = [("s.t".to_owned(), table)];
+/// let found = partial_lineage("SELECT * FROM t", &dialect, table_lookup(&tables, &dialect))?;
+/// assert_eq!(found.columns[0].name, "a");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn table_lookup<'t>(
+    tables: &'t [(String, TableSchema)],
+    dialect: &Dialect,
+) -> impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema> + use<'t> {
+    let named = NamedTables::new(tables, dialect);
+    move |catalog, db, name| named.get(catalog, db, name)
+}
+
 /// Tables by their possibly dotted names, as [`check_tables`](crate::check::check_tables) and
 /// [`output_schema_tables`](crate::output_schema::output_schema_tables) take them.
 pub(crate) struct NamedTables<'t>(HashMap<String, Vec<NamedTable<'t>>>);

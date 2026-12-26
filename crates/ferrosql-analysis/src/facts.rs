@@ -26,7 +26,7 @@ use crate::redact::{quietly, redact_node};
 /// Work budget for resolving columns.
 const MAX_RESOLVE_WORK: usize = 20_000_000;
 /// Nodes of predicates written out, in all: nested subqueries repeat one another.
-const MAX_WRITTEN: usize = 1_000_000;
+pub(crate) const MAX_WRITTEN: usize = 1_000_000;
 
 /// Words which, unquoted and read as a table name, mean the parser misread the syntax: it takes
 /// `(TABLE t)` as a table `TABLE` aliased `t`.
