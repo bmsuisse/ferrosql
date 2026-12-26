@@ -6,6 +6,7 @@ Every expected value comes from sqlglot at run time. A `NotImplementedError` mar
 that has no port yet; anything else must be identical, errors included.
 """
 
+import abc
 import importlib
 import json
 import os
@@ -538,6 +539,71 @@ class Bindings(unittest.TestCase):
 
             query = module.parse_one("SELECT t.a + 1 FROM t", schema=Fixed())
             return query.selects[0].type.sql()
+
+        self.both(scenario)
+
+
+class Find(unittest.TestCase):
+    """Searches by class, which skip making objects for the nodes that do not match."""
+
+    both = Bindings.both
+
+    def test_find(self):
+        sql = (
+            "WITH c AS (SELECT x, MY(y) FROM t) SELECT a + 1, COUNT(*) FROM c JOIN (SELECT a FROM u) AS s"
+            " ON s.a = c.x WHERE a IN (SELECT b FROM v WHERE b = c.x) AND NOT d"
+        )
+
+        def scenario(module, load):
+            exp = module.exp
+
+            class MyColumn(exp.Column):
+                pass
+
+            class Named(abc.ABC):
+                @classmethod
+                def __subclasshook__(cls, other):
+                    return other.__name__.startswith("T")
+
+            def fresh():
+                tree = module.parse_one(sql)
+                column = tree.find(exp.Column)
+                column.replace(MyColumn(**column.args))
+                return tree
+
+            tree = fresh()
+            types = [
+                (exp.Column,), (MyColumn,), (exp.Condition,), (exp.Func, exp.Query), (exp.Expr,),
+                (Named,), (), ((exp.Table, exp.Join),), (exp.Column | exp.Table,),
+            ]
+            find_in_scope = load("optimizer.scope").find_all_in_scope
+            found = [
+                [list(map(repr, tree.find_all(*kinds, bfs=bfs))), repr(tree.find(*kinds, bfs=bfs))]
+                for kinds in types
+                for bfs in (True, False)
+            ]
+            found += [list(map(repr, find_in_scope(tree, *kinds))) for kinds in types[:-1]]
+            for node in list(tree.walk()):
+                found += [repr(node.find_ancestor(*kinds)) for kinds in types]
+            # The tree is edited while it is searched: pending nodes stay, children are read late
+            for edit in (
+                lambda node: node.pop(),
+                lambda node: node.replace(exp.column("z")),
+                lambda node: node.parent and node.parent.pop(),
+                lambda node: node.set("this", exp.column("z", table="w")),
+            ):
+                for bfs in (True, False):
+                    tree, seen = fresh(), []
+                    for node in tree.find_all(exp.Column, exp.Identifier, exp.Where, bfs=bfs):
+                        seen.append(repr(node))
+                        if len(seen) < 8:
+                            edit(node)
+                    found.append((seen, repr(tree)))
+            try:
+                found.append(tree.find(1))
+            except TypeError:
+                found.append("TypeError")
+            return found
 
         self.both(scenario)
 

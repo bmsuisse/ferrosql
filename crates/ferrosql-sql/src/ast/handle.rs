@@ -59,6 +59,20 @@ impl Session<'_> {
         self.handles.get(&id).and_then(Weak::upgrade).map(Handle)
     }
 
+    /// The current id of a node of this arena, without passing it to [`Handle::with`].
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Handle, Kind};
+    ///
+    /// let mut ast = Ast::new();
+    /// let id = ast.create(Kind::Var, []);
+    /// let node = Handle::new(ast, id);
+    /// node.with(&[], |tree, id, _| assert_eq!(tree.id_of(&node), id));
+    /// ```
+    pub fn id_of(&self, handle: &Handle) -> NodeId {
+        handle.id()
+    }
+
     /// Returns the existing handle while any clone of it is alive.
     pub fn handle(&mut self, id: NodeId) -> Handle {
         if let Some(found) = self.live_handle(id) {

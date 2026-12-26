@@ -1023,7 +1023,9 @@ def walk_in_scope(expression, prune=None, include_udtfs=False):
 
 
 def find_all_in_scope(expression, *expression_types, include_udtfs=False):
-    for node in walk_in_scope(expression, include_udtfs=include_udtfs):
+    if include_udtfs:
+        raise NotImplementedError("walk_in_scope(prune=, include_udtfs=)")
+    for node in exp._walk_in_scope(expression, expression_types):
         if isinstance(node, expression_types):
             yield node
 
