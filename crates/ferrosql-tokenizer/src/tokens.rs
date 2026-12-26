@@ -493,6 +493,8 @@ pub struct Text(Repr);
 enum Repr {
     Inline(u8, [u8; INLINE]),
     Heap(Box<str>),
+    /// See [`crate::holes`].
+    Hole(u8, Box<str>),
 }
 
 impl Text {
@@ -503,6 +505,30 @@ impl Text {
                 std::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or_default()
             }
             Repr::Heap(text) => text,
+            Repr::Hole(hole, text) => {
+                crate::holes::read(*hole);
+                text
+            }
+        }
+    }
+
+    /// `text` as a hole that records when it is read; it must not be empty.
+    pub fn hole(hole: u8, text: &str) -> Self {
+        Self(Repr::Hole(hole, text.into()))
+    }
+
+    /// What the generator writes in place of an unread hole.
+    pub fn mark(&self) -> Option<String> {
+        match &self.0 {
+            Repr::Hole(hole, text) => crate::holes::mark(*hole, text.len()),
+            _ => None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match &self.0 {
+            Repr::Inline(len, _) => *len == 0,
+            Repr::Heap(text) | Repr::Hole(_, text) => text.is_empty(),
         }
     }
 

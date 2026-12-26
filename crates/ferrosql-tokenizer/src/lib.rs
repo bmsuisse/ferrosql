@@ -6,5 +6,6 @@
 pub use ferrosql_base::{errors, helper, trie};
 
 pub mod dialect_tokenizers;
+pub mod holes;
 pub mod tokenizer_core;
 pub mod tokens;

@@ -229,7 +229,7 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
         p.finish_at(node, token, Vec::new()).map(Some)
     }
     fn literal(p: &mut Parser, token: &Token, is_string: bool) -> Res {
-        let node = make!(p.ast, Kind::Literal, this = token.text.as_str(), is_string);
+        let node = make!(p.ast, Kind::Literal, this = token.text.clone(), is_string);
         p.finish_at(node, token, Vec::new()).map(Some)
     }
     Some(match token_type {

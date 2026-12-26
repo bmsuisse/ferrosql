@@ -100,14 +100,15 @@ fn refused() -> PyErr {
     PyValueError::new_err("custom dialects and schemas cannot be cached")
 }
 
-/// `transpile` with settled settings, and a result cache if `cache` is above 0.
+/// `transpile` with settled settings, and a result cache if `cache` is above 0. `reuse` above 0
+/// also shares answers between queries that differ only in literals, for so many kinds of query.
 #[pyclass(frozen, module = "ferrosql")]
 struct Transpiler(batch::Transpiler);
 
 #[pymethods]
 impl Transpiler {
     #[new]
-    #[pyo3(signature = (read=None, write=None, identity=true, error_level=None, *, cache=0, **opts))]
+    #[pyo3(signature = (read=None, write=None, identity=true, error_level=None, *, cache=0, reuse=0, **opts))]
     fn new(
         py: Python<'_>,
         read: Option<&Bound<'_, PyAny>>,
@@ -115,10 +116,16 @@ impl Transpiler {
         identity: bool,
         error_level: Option<&Bound<'_, PyAny>>,
         cache: usize,
+        reuse: usize,
         opts: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let found = transpiler(py, read, write, identity, error_level, opts, cache)?;
-        found.map(Self).ok_or_else(refused)
+        let found = found.ok_or_else(refused)?;
+        Ok(Self(if reuse > 0 {
+            found.reusing(reuse)
+        } else {
+            found
+        }))
     }
 
     fn transpile<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyAny>> {

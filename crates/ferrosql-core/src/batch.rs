@@ -14,10 +14,12 @@ use crate::ast::{Ast, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::generator::GeneratorOptions;
+use crate::holes::{self, Span};
 use crate::log::{self, Source};
 use crate::optimizer::schema::MappingSchema;
 use crate::optimizer::{Options, optimize};
 use crate::parser::ParserOptions;
+use crate::reuse::Reuse;
 
 /// What one call returned and logged.
 #[derive(Debug)]
@@ -34,6 +36,16 @@ impl<T> Outcome<T> {
         let logs = log::take();
         replay(&earlier);
         Self { result, logs }
+    }
+
+    pub(crate) fn plain(result: T) -> Self {
+        let (result, logs) = (Ok(result), Vec::new());
+        Self { result, logs }
+    }
+
+    /// Whether it succeeded without logging.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.result.is_ok() && self.logs.is_empty()
     }
 
     /// Logs on this thread what the call logged, and returns what it returned.
@@ -192,6 +204,7 @@ pub struct Transpiler {
     parser: ParserOptions,
     generator: GeneratorOptions,
     cache: Cache<Outcome<Vec<String>>>,
+    reuse: Option<Reuse>,
 }
 
 impl Transpiler {
@@ -211,17 +224,41 @@ impl Transpiler {
             parser,
             generator,
             cache: Cache::new(capacity),
+            reuse: None,
+        })
+    }
+
+    /// Reuses answers across queries that differ only in literals that do not matter, for
+    /// `shapes` kinds of query; see [`crate::reuse`]. Replaces the cache.
+    pub fn reusing(mut self, shapes: usize) -> Self {
+        // Athena picks another parser per statement
+        let athena = self.read.data.name == "athena" || self.write.data.name == "athena";
+        self.reuse = (!athena).then(|| Reuse::new(shapes, self.generator.pretty));
+        self
+    }
+
+    fn run(&self, sql: &str, holes: &[Span]) -> Outcome<Vec<String>> {
+        Outcome::of(|| {
+            let (mut ast, statements) = match holes {
+                [] => self.read.parse(sql, self.parser)?,
+                _ => self.read.parse_with_holes(sql, self.parser, holes)?,
+            };
+            let mut write = || {
+                self.write
+                    .generate_all(&mut ast, &statements, &self.generator)
+            };
+            match holes {
+                [] => write(),
+                _ => holes::writing(write),
+            }
         })
     }
 
     pub fn transpile(&self, sql: &str) -> Arc<Outcome<Vec<String>>> {
-        self.cache.get(sql, || {
-            Outcome::of(|| {
-                let (mut ast, statements) = self.read.parse(sql, self.parser)?;
-                self.write
-                    .generate_all(&mut ast, &statements, &self.generator)
-            })
-        })
+        match &self.reuse {
+            Some(reuse) => reuse.get(sql, &|sql, holes| self.run(sql, holes)),
+            None => self.cache.get(sql, || self.run(sql, &[])),
+        }
     }
 
     pub fn transpile_many<S: AsRef<str> + Sync>(

@@ -4,7 +4,7 @@
 //! release.
 
 pub use ferrosql_base::{errors, helper, time, trie};
-pub use ferrosql_tokenizer::{dialect_tokenizers, tokenizer_core, tokens};
+pub use ferrosql_tokenizer::{dialect_tokenizers, holes, tokenizer_core, tokens};
 
 #[macro_use]
 mod macros;
