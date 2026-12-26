@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New, not published yet: a C interface (`crates/ferrosql-c`) and a .NET package over it, `Bmsuisse.Ferrosql`
+  (`dotnet/`). New in Rust: `partial_lineage::table_lookup`.
+
 ## 0.2.0
 
 Lineage

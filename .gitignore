@@ -8,3 +8,5 @@ tests/conformance/executor_tpch.json
 .pytest_cache/
 *.profraw
 book/book/
+dotnet/**/bin/
+dotnet/**/obj/

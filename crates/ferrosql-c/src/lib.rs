@@ -1,0 +1,496 @@
+//! C interface over the public `ferrosql` crate, described in `include/ferrosql.h`. Only types are
+//! converted here. `unsafe` is what a C ABI needs: reading the request and taking back the response.
+
+use std::any::Any;
+use std::ffi::{CStr, CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use ferrosql::ast::{Meta, Value};
+use ferrosql::check::check_tables;
+use ferrosql::dialects::{Dialect, Identify};
+use ferrosql::errors::{ErrorLevel, SqlglotError};
+use ferrosql::facts::{PredicateColumn, TableRef, function_matches, query_facts_with};
+use ferrosql::generator::GeneratorOptions;
+use ferrosql::partial_lineage::{TableSchema, table_lookup};
+use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value as Json, json};
+
+/// The `ok` of a response, or its `error`.
+type Reply = Result<Json, Json>;
+
+fn failure(kind: &str, message: impl Into<String>) -> Json {
+    json!({"kind": kind, "message": message.into()})
+}
+
+fn thrown(error: &SqlglotError) -> Json {
+    let message = error.to_string();
+    match error {
+        SqlglotError::Parse(parse) => {
+            let details: Vec<Json> = parse
+                .errors
+                .iter()
+                .map(|e| {
+                    json!({
+                        "description": e.description, "line": e.line, "col": e.col,
+                        "startContext": e.start_context, "highlight": e.highlight,
+                        "endContext": e.end_context,
+                    })
+                })
+                .collect();
+            let first = parse.errors.first();
+            json!({
+                "kind": "parse", "message": message, "errors": details,
+                "line": first.and_then(|e| e.line), "col": first.and_then(|e| e.col),
+            })
+        }
+        SqlglotError::Token(_) => failure("tokenize", message),
+        SqlglotError::Unsupported(_) => failure("unsupported", message),
+        SqlglotError::Value(_) => failure("value", message),
+        _ => failure("other", message),
+    }
+}
+
+/// No panic may cross into the caller.
+fn guard(fun: impl FnOnce() -> Reply) -> Reply {
+    catch_unwind(AssertUnwindSafe(fun)).unwrap_or_else(|panic: Box<dyn Any + Send>| {
+        let message = panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(failure("panic", message))
+    })
+}
+
+/// # Safety
+/// `request` is null or a NUL terminated string.
+unsafe fn call<R: DeserializeOwned>(
+    request: *const c_char,
+    fun: impl FnOnce(R) -> Reply,
+) -> *mut c_char {
+    let text = (!request.is_null()).then(|| unsafe { CStr::from_ptr(request) });
+    let reply = guard(|| {
+        let text = text.ok_or_else(|| failure("request", "the request is null"))?;
+        let request = serde_json::from_slice(text.to_bytes())
+            .map_err(|error| failure("request", error.to_string()))?;
+        fun(request)
+    });
+    let response = match reply {
+        Ok(ok) => json!({"ok": ok}),
+        Err(error) => json!({"error": error}),
+    };
+    // JSON escapes NUL, so there is none inside
+    CString::new(response.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+macro_rules! export {
+    ($($name:ident => $fun:ident),+) => {$(
+        /// See `include/ferrosql.h`.
+        ///
+        /// # Safety
+        /// `request` is null or a NUL terminated string.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(request: *const c_char) -> *mut c_char {
+            unsafe { call(request, $fun) }
+        }
+    )+};
+}
+
+export!(
+    ferrosql_transpile => transpile,
+    ferrosql_format => format,
+    ferrosql_parse => parse,
+    ferrosql_check => check,
+    ferrosql_partial_lineage => partial_lineage,
+    ferrosql_query_facts => query_facts
+);
+
+/// Frees a response. Null is ignored.
+///
+/// # Safety
+/// `response` is null or was returned by this library and not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferrosql_free(response: *mut c_char) {
+    if !response.is_null() {
+        drop(unsafe { CString::from_raw(response) });
+    }
+}
+
+fn dialect(name: Option<&str>) -> Result<Dialect, Json> {
+    Dialect::get_or_raise(name.unwrap_or_default()).map_err(|error| thrown(&error))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transpile {
+    sql: String,
+    read: Option<String>,
+    write: Option<String>,
+    pretty: Option<bool>,
+    identify: Option<bool>,
+    strict: Option<bool>,
+}
+
+fn transpile(request: Transpile) -> Reply {
+    let mut generator = GeneratorOptions::default();
+    generator.pretty = request.pretty.unwrap_or(false);
+    if request.identify == Some(true) {
+        generator.identify = Identify::Always;
+    }
+    if request.strict == Some(true) {
+        generator.unsupported_level = ErrorLevel::Raise;
+    }
+    let read = dialect(request.read.as_deref())?;
+    let write = dialect(request.write.as_deref())?;
+    let (mut ast, statements) = read
+        .parse(&request.sql, Default::default())
+        .map_err(|error| thrown(&error))?;
+    let sql = write
+        .generate_all(&mut ast, &statements, &generator)
+        .map_err(|error| thrown(&error))?;
+    Ok(json!(sql))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Format {
+    sql: String,
+    dialect: Option<String>,
+    pretty: Option<bool>,
+    identify: Option<bool>,
+    strict: Option<bool>,
+}
+
+/// `transpile` within one dialect, pretty by default.
+fn format(request: Format) -> Reply {
+    transpile(Transpile {
+        sql: request.sql,
+        read: request.dialect.clone(),
+        write: request.dialect,
+        pretty: request.pretty.or(Some(true)),
+        identify: request.identify,
+        strict: request.strict,
+    })
+}
+
+fn plain(value: &Value) -> Json {
+    match value {
+        Value::None | Value::Node(_) => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Int(n) => json!(n),
+        Value::BigInt(text) | Value::Str(text) => json!(text),
+        Value::DType(dtype) => json!(dtype.value()),
+        Value::List(values) => values.iter().map(plain).collect(),
+        Value::Host(host) => json!(host.text),
+    }
+}
+
+fn meta_json(meta: &Meta) -> Json {
+    meta.iter()
+        .map(|(key, value)| (key.to_string(), plain(value)))
+        .collect::<Map<_, _>>()
+        .into()
+}
+
+/// The keys of sqlglot's `Expression.dump()`.
+fn payload_json(payload: &Payload) -> Json {
+    let mut out = Map::new();
+    let mut put = |key: &str, value: Json| out.insert(key.to_owned(), value);
+    if let Some(index) = payload.index {
+        put("i", json!(index));
+    }
+    if let Some(arg_key) = &payload.arg_key {
+        put("k", json!(arg_key));
+    }
+    if payload.is_array {
+        put("a", json!(true));
+    }
+    match &payload.content {
+        Content::Expr {
+            kind,
+            subclass,
+            dtype,
+            comments,
+            meta,
+        } => {
+            put("c", json!(class_name(*kind, *subclass)));
+            if !dtype.is_empty() {
+                put("t", dtype.iter().map(payload_json).collect());
+            }
+            if !comments.is_empty() {
+                put("o", json!(comments));
+            }
+            if let Some(meta) = meta {
+                put("m", meta_json(meta));
+            }
+        }
+        Content::Value(Value::DType(dtype)) => {
+            put("c", json!(DATA_TYPE));
+            put("v", json!(dtype.value()));
+        }
+        Content::Value(value) => {
+            put("v", plain(value));
+        }
+    }
+    out.into()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parse {
+    sql: String,
+    dialect: Option<String>,
+}
+
+fn parse(request: Parse) -> Reply {
+    let dialect = dialect(request.dialect.as_deref())?;
+    let (ast, statements) = dialect
+        .parse(&request.sql, Default::default())
+        .map_err(|error| thrown(&error))?;
+    Ok(statements
+        .into_iter()
+        .map(|root| match root {
+            Some(root) => dump(&ast, root).iter().map(payload_json).collect(),
+            None => Json::Null,
+        })
+        .collect())
+}
+
+/// A list, not an object: the order of the columns is the order of `*`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Table {
+    name: String,
+    columns: Option<Vec<String>>,
+    #[serde(default)]
+    incomplete: bool,
+}
+
+fn schema(tables: Vec<Table>) -> Vec<(String, TableSchema)> {
+    tables
+        .into_iter()
+        .map(|table| {
+            let schema = TableSchema {
+                complete: table.columns.is_some() && !table.incomplete,
+                columns: table
+                    .columns
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|column| (column, None))
+                    .collect(),
+            };
+            (table.name, schema)
+        })
+        .collect()
+}
+
+/// The request of `check` and `partial_lineage`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithSchema {
+    sql: String,
+    dialect: Option<String>,
+    #[serde(default)]
+    schema: Vec<Table>,
+}
+
+/// The offset in UTF-16 code units, as .NET, Java and JavaScript count.
+fn utf16(sql: &str, byte: usize) -> usize {
+    sql.char_indices()
+        .take_while(|&(at, _)| at < byte)
+        .map(|(_, c)| c.len_utf16())
+        .sum()
+}
+
+fn check(request: WithSchema) -> Reply {
+    let dialect = dialect(request.dialect.as_deref())?;
+    let found = check_tables(&request.sql, &dialect, &schema(request.schema));
+    Ok(found
+        .into_iter()
+        .map(|d| {
+            json!({
+                "kind": d.kind.as_str(),
+                "start": d.span.start,
+                "end": d.span.end,
+                "utf16Start": utf16(&request.sql, d.span.start),
+                "utf16End": utf16(&request.sql, d.span.end),
+                "message": d.message,
+                "suggestions": d.suggestions,
+            })
+        })
+        .collect())
+}
+
+fn texts<T: ToString>(items: &[T]) -> Vec<String> {
+    items.iter().map(ToString::to_string).collect()
+}
+
+fn partial_lineage(request: WithSchema) -> Reply {
+    let dialect = dialect(request.dialect.as_deref())?;
+    let tables = schema(request.schema);
+    let lookup = table_lookup(&tables, &dialect);
+    let found = ferrosql::partial_lineage::partial_lineage(&request.sql, &dialect, lookup)
+        .map_err(|error| thrown(&error))?;
+    Ok(found
+        .columns
+        .into_iter()
+        .map(|c| {
+            json!({
+                "complete": c.is_complete(),
+                "sources": texts(&c.sources),
+                "unresolved": texts(&c.unresolved),
+                "name": c.name,
+            })
+        })
+        .collect())
+}
+
+fn names(tables: &[TableRef]) -> Json {
+    tables
+        .iter()
+        .map(|t| json!({"catalog": t.catalog, "db": t.db, "name": t.name}))
+        .collect()
+}
+
+fn read_column(column: &PredicateColumn) -> Json {
+    json!({
+        "name": column.name,
+        "sources": texts(&column.sources),
+        "complete": column.unresolved.is_empty(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Facts {
+    sql: String,
+    dialect: Option<String>,
+    redact: Option<bool>,
+    #[serde(default)]
+    known_functions: Vec<String>,
+}
+
+fn query_facts(request: Facts) -> Reply {
+    let dialect = dialect(request.dialect.as_deref())?;
+    let redact = request.redact.unwrap_or(true);
+    let known = request.known_functions;
+    let found = query_facts_with(
+        &request.sql,
+        &dialect,
+        |_, _, _| None,
+        |name| function_matches(&known, name),
+    )
+    // With `redact`, the message of an error must not quote the SQL
+    .map_err(|error| match redact {
+        true => failure(
+            "other",
+            "no query facts: the SQL does not parse or is too large",
+        ),
+        false => thrown(&error),
+    })?;
+    let mut written = found.predicate_sql(&dialect, redact);
+    Ok(found
+        .statements
+        .iter()
+        .map(|s| {
+            let columns: Vec<Json> = s
+                .columns
+                .iter()
+                .map(|c| json!({"name": c.name, "reads": names(&c.reads), "complete": c.complete}))
+                .collect();
+            let predicates: Vec<Json> = s
+                .predicates
+                .iter()
+                .map(|p| {
+                    json!({
+                        "clause": p.clause.as_str(),
+                        "sql": written.next().flatten(),
+                        "columns": p.columns.iter().map(read_column).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            json!({
+                "kind": s.kind.as_str(),
+                "reads": names(&s.reads),
+                "writes": names(&s.writes),
+                "columns": columns,
+                "predicates": predicates,
+                "complete": s.is_complete(),
+                "incomplete": texts(&s.incomplete),
+            })
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Export = unsafe extern "C" fn(*const c_char) -> *mut c_char;
+
+    fn send(export: Export, request: &str) -> Json {
+        let request = CString::new(request).unwrap();
+        unsafe {
+            let response = export(request.as_ptr());
+            let json = serde_json::from_slice(CStr::from_ptr(response).to_bytes()).unwrap();
+            ferrosql_free(response);
+            json
+        }
+    }
+
+    #[test]
+    fn every_function_answers() {
+        let sql = send(
+            ferrosql_transpile,
+            r#"{"sql":"SELECT TOP 1 a FROM t","read":"tsql","write":"postgres"}"#,
+        );
+        assert_eq!(sql, json!({"ok": ["SELECT a FROM t LIMIT 1"]}));
+        let sql = send(ferrosql_format, r#"{"sql":"select a from t"}"#);
+        assert_eq!(sql, json!({"ok": ["SELECT\n  a\nFROM t"]}));
+        let trees = send(ferrosql_parse, r#"{"sql":"SELECT 1;"}"#);
+        assert_eq!(trees["ok"][0][0]["c"], "sqlglot.expressions.query.Select");
+        let found = send(
+            ferrosql_check,
+            r#"{"sql":"SELECT 'é', nmae FROM u","schema":[{"name":"u","columns":["name"]}]}"#,
+        );
+        assert_eq!(found["ok"][0]["start"], 13);
+        assert_eq!(found["ok"][0]["utf16Start"], 12);
+        let columns = send(
+            ferrosql_partial_lineage,
+            r#"{"sql":"SELECT * FROM o","schema":[{"name":"o","columns":["z","a"]}]}"#,
+        );
+        assert_eq!(columns["ok"][0]["name"], "z");
+        assert_eq!(columns["ok"][1]["sources"], json!(["o.a"]));
+        let facts = send(
+            ferrosql_query_facts,
+            r#"{"sql":"DELETE FROM t WHERE k = 'secret'"}"#,
+        );
+        assert_eq!(facts["ok"][0]["writes"][0]["name"], "t");
+        assert_eq!(facts["ok"][0]["predicates"][0]["sql"], "k = ?");
+    }
+
+    #[test]
+    fn failures_are_answers() {
+        let kind = |export, request| send(export, request)["error"]["kind"].clone();
+        assert_eq!(kind(ferrosql_transpile, r#"{"sql":"SELECT ("}"#), "parse");
+        assert_eq!(kind(ferrosql_transpile, r#"{"sql":"'"}"#), "tokenize");
+        assert_eq!(kind(ferrosql_parse, "not json"), "request");
+        assert_eq!(kind(ferrosql_parse, r#"{"sql":"","x":1}"#), "request");
+        let hidden = send(ferrosql_query_facts, r#"{"sql":"SELECT ('secret'"}"#);
+        assert!(!hidden.to_string().contains("secret"));
+        unsafe {
+            let response = ferrosql_parse(std::ptr::null());
+            assert!(!response.is_null());
+            ferrosql_free(response);
+            ferrosql_free(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn a_panic_is_an_answer() {
+        let reply = guard(|| panic!("boom"));
+        assert_eq!(reply, Err(failure("panic", "boom")));
+    }
+}

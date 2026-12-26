@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>CS1591</NoWarn>
+    <PackageId>Bmsuisse.Ferrosql</PackageId>
+    <Version>0.2.0</Version>
+    <Description>SQL parser and transpiler, a port of sqlglot, built in Rust.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/bmsuisse/ferrosql</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../README.md;../../LICENSE;../../NOTICE" Pack="true" PackagePath="/" />
+    <!-- The library that cargo built in release mode, for the platform of this machine only. -->
+    <None Include="../../target/release/*ferrosql_c.so;../../target/release/*ferrosql_c.dylib;../../target/release/*ferrosql_c.dll"
+          Pack="true" PackagePath="runtimes/$(NETCoreSdkPortableRuntimeIdentifier)/native/"
+          CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
