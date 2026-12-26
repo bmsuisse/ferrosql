@@ -2,6 +2,7 @@
 
 import duckdb
 import ferrosql
+import pytest
 from ferrosql.optimizer import optimize
 from ferrosql.optimizer.qualify import qualify
 
@@ -109,3 +110,24 @@ def test_9600_every_division_of_a_chain_is_translated():
     assert transpiled(sql, "postgres", "databricks") == "SELECT CAST(7 AS INT) DIV CAST(2 AS INT) / 2.0"
     assert duckdb.sql(transpiled(sql, "postgres", "duckdb")).fetchall() == [(1.5,)]
     assert duckdb.sql(transpiled("SELECT 8 / 0 / 2", "mysql", "duckdb")).fetchall() == [(None,)]
+
+
+def test_9595_zero_based_array_position():
+    sql = "SELECT ARRAY_POSITION(2, a), 10 - ARRAY_POSITION(2, a)"
+    assert transpiled(sql, "snowflake", "snowflake") == sql
+    out = transpiled(sql, "snowflake", "databricks")
+    assert out == "SELECT NULLIF(ARRAY_POSITION(a, 2), 0) - 1, 10 - (NULLIF(ARRAY_POSITION(a, 2), 0) - 1)"
+    out = transpiled(sql.replace("a)", "[1, 2])"), "snowflake", "duckdb")
+    assert duckdb.sql(out).fetchall() == [(1, 9)]
+    # PostgreSQL's start position has no equivalent in DuckDB
+    with pytest.raises(ferrosql.UnsupportedError):
+        ferrosql.transpile("SELECT ARRAY_POSITION(a, 2, 3)", "postgres", "duckdb", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+def test_9595_decimal_array_index():
+    sql = "SELECT [5, 6][1::NUMBER(38, 0)]"
+    assert duckdb.sql(transpiled(sql, "snowflake", "duckdb")).fetchall() == [(6,)]
+    out = transpiled(sql, "snowflake", "databricks")
+    assert out == "SELECT ARRAY(5, 6)[CAST(CAST(1 AS DECIMAL(38, 0)) AS BIGINT)]"
+    # a column may be a map with DECIMAL keys
+    assert "BIGINT" not in transpiled("SELECT a[1::NUMBER(38, 0)]", "snowflake", "databricks")

@@ -315,6 +315,7 @@ impl Generator {
         positional: bool,
         dialect: Dialect,
     ) -> Result<Vec<NodeId>, SqlglotError> {
+        let items = self.integer_index(this, items)?;
         let &[item] = &items[..] else {
             return Ok(items);
         };
@@ -365,6 +366,10 @@ impl Generator {
                 return Ok(false);
             }
         }
+        self.shifts_container(this)
+    }
+
+    pub(super) fn shifts_container(&mut self, this: Option<NodeId>) -> Result<bool, SqlglotError> {
         let Some(this) = this else {
             return Ok(false);
         };
@@ -422,7 +427,7 @@ impl Generator {
         !self.ast.is(inner, Kind::ParseJSON)
     }
 
-    fn container_of(&self, mut this: NodeId) -> NodeId {
+    pub(super) fn container_of(&self, mut this: NodeId) -> NodeId {
         if self.ast.is(this, Kind::Paren) && self.ast[this].dtype.is_none() {
             this = self.ast.unnest(this);
         }

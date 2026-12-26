@@ -1,4 +1,4 @@
-use crate::ast::{FROM_DUCKDB, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value};
+use crate::ast::{DType, FROM_DUCKDB, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value};
 
 use super::{Generator, Sql};
 
@@ -8,6 +8,12 @@ impl Generator {
             && let Err(error) = self.rewrite_group_references(id)
         {
             return Some(Err(error));
+        }
+        if self.ast.is(id, Kind::ArrayPosition)
+            && *self.ast.get(id, "zero_based") == Value::Bool(true)
+            && self.dialect.data.name != "snowflake"
+        {
+            return Some(self.zero_based_position_sql(id));
         }
         let percentile = matches!(
             self.ast[id].kind,
@@ -20,6 +26,66 @@ impl Generator {
             return self.databricks_sql(id).transpose();
         }
         None
+    }
+
+    /// Snowflake counts from 0 and gives NULL for a missing element; the others count from 1.
+    fn zero_based_position_sql(&mut self, id: NodeId) -> Sql {
+        let args = ["this", "expression"].map(|key| self.ast.get(id, key).clone());
+        let mut position = self.func("ARRAY_POSITION", &args)?;
+        // Those that give NULL for a missing element too; Spark and Presto give 0.
+        if !matches!(
+            self.dialect.data.name,
+            "duckdb" | "postgres" | "materialize" | "risingwave"
+        ) {
+            position = format!("NULLIF({position}, 0)");
+        }
+        let operand = self.ast[id].parent.is_some_and(|parent| {
+            self.ast
+                .is_any(parent, &[Kind::Binary, Kind::Neg, Kind::BitwiseNot])
+        });
+        Ok(match operand {
+            true => format!("({position} - 1)"),
+            false => format!("{position} - 1"),
+        })
+    }
+
+    /// Engines that reject a DECIMAL array index get a scale-zero one as BIGINT.
+    pub(super) fn integer_index(
+        &mut self,
+        this: Option<NodeId>,
+        items: Vec<NodeId>,
+    ) -> Result<Vec<NodeId>, super::SqlglotError> {
+        let &[item] = &items[..] else {
+            return Ok(items);
+        };
+        let index = self.ast.unnest(item);
+        let strict = matches!(
+            self.dialect.data.name,
+            "duckdb"
+                | "presto"
+                | "trino"
+                | "athena"
+                | "clickhouse"
+                | "spark"
+                | "spark2"
+                | "databricks"
+        );
+        let this = this.map(|this| self.container_of(this));
+        let integral = strict
+            && self.ast.type_of(index).is_some_and(|dtype| {
+                let params = self.ast.expressions(dtype);
+                self.ast.is_type(dtype, &[DType::DECIMAL])
+                    && match params {
+                        [_] => true,
+                        [_, Value::Node(scale)] => self.ast.name(*scale) == "0",
+                        _ => false,
+                    }
+            });
+        if !integral || !self.shifts_container(this)? {
+            return Ok(items);
+        }
+        let index = self.ast.copy(index);
+        Ok(vec![self.cast_node(index, DType::BIGINT, false)?])
     }
 
     /// Whether the infix form of a bitwise function must be parenthesized under its parent.
