@@ -5,6 +5,7 @@ use ferrosql::blocks::{
     render_physical,
 };
 use ferrosql::dialects::Dialect;
+use ferrosql::facts::query_facts;
 use ferrosql::parser::ParserOptions;
 use ferrosql::partial_lineage::SourceColumn;
 
@@ -357,4 +358,40 @@ fn keeps_the_parameters_of_lambdas() {
     // `k` stands after the `.`, so it is the field, not the parameter
     let found = render("exists(arr, k -> k = x)");
     assert_eq!(found.as_deref(), Ok("EXISTS(a.v, k -> k = a.k)"));
+}
+
+#[test]
+fn using_keys_are_certain_through_renames() {
+    let keys = |sql: &str| {
+        let found = blocks(sql);
+        let dialect = Dialect::get_or_raise("databricks").unwrap();
+        let facts = query_facts(sql, &dialect, |_, _, _| None).unwrap();
+        let using = &found.blocks[0].joins[0].using[0];
+        let predicates = facts.statements[0].predicates.iter();
+        let same = predicates.flat_map(|p| &p.columns).any(|c| c == using);
+        assert!(same, "{sql}");
+        let sources = using.sources.iter().map(ToString::to_string);
+        (sources.collect::<Vec<_>>(), using.unresolved.is_empty())
+    };
+    let both = (
+        vec!["g.o.customer_id".to_owned(), "g.c.id".to_owned()],
+        true,
+    );
+    for sql in [
+        "WITH o AS (SELECT customer_id AS id FROM g.o) SELECT * FROM o JOIN g.c USING (id)",
+        "WITH o AS (SELECT customer_id AS id FROM g.o) SELECT 1 FROM o JOIN g.c USING (id)",
+        "SELECT * FROM (SELECT customer_id AS id FROM g.o) o JOIN g.c USING (id)",
+    ] {
+        assert_eq!(keys(sql), both, "{sql}");
+    }
+    let plain = (vec!["g.o.id".to_owned(), "g.c.id".to_owned()], true);
+    for select in ["*", "o.id"] {
+        let sql = format!("SELECT {select} FROM g.o JOIN g.c USING (id)");
+        assert_eq!(keys(&sql), plain, "{sql}");
+    }
+    for key in ["a + b", "upper(a)", "1"] {
+        let sql =
+            format!("WITH o AS (SELECT {key} AS id FROM g.o) SELECT * FROM o JOIN g.c USING (id)");
+        assert!(!keys(&sql).1, "{sql}");
+    }
 }

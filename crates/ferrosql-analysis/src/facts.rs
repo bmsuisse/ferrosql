@@ -1059,9 +1059,9 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         let (mut owners, mut queries) = (HashMap::new(), HashMap::new());
         for &scope in &order {
             let query = scopes[scope].expression;
+            queries.entry(query).or_insert(scope);
             for column in find_all_in_scope(ast, query, Kind::Column) {
                 owners.entry(column).or_insert(scope);
-                queries.entry(query).or_insert(scope);
             }
         }
         Self {

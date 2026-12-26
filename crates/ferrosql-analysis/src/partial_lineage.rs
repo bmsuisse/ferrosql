@@ -1821,7 +1821,39 @@ impl<'a, 'l> Graph<'a, 'l> {
         let query = self.analysis.scopes[scope].expression;
         let node = self.push(String::new(), query, query);
         self.named_parts(node, scope, join, None, &[], &[column.to_owned()]);
-        self.reachable(node)
+        let renamed = self.renamed_only(node);
+        let (sources, mut unresolved) = self.reachable(node);
+        if !renamed {
+            let what = "a computed USING key".to_owned();
+            unresolved.push(Unresolved::Unsupported { what });
+        }
+        (sources, unresolved)
+    }
+
+    /// Whether everything below `node` passes a column on, computing nothing.
+    fn renamed_only(&mut self, node: usize) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = self.nodes[node].downstream.clone();
+        while let Some(at) = stack.pop() {
+            if !self.analysis.spend(1 + self.nodes[at].downstream.len()) {
+                return false;
+            }
+            if !seen.insert(at) || self.sources.contains_key(&at) {
+                continue;
+            }
+            // A gap says so itself
+            if self.unresolved.contains_key(&at) {
+                continue;
+            }
+            let ast = &*self.analysis.ast;
+            let expression = ast.unalias(self.nodes[at].expression);
+            let passes = [Kind::Column, Kind::Select, Kind::SetOperation];
+            if !ast.is_any(expression, &passes) {
+                return false;
+            }
+            stack.extend(&self.nodes[at].downstream);
+        }
+        true
     }
 
     /// The one physical column which `column` passes on unchanged: columns down to a source,
