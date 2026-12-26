@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 
+import semantic_catalogue  # noqa: E402
 import semantics  # noqa: E402
 
 GOOD = {"direction": "duckdb->databricks", "sql": "SELECT 1", "function": "x", "status": "refused", "reason": "r"}
@@ -32,3 +33,8 @@ def test_committed_ledgers_are_valid():
     for path in semantics.DATA.glob("*.jsonl"):
         if not path.name.startswith("harvest"):
             semantics.load(path)
+
+
+def test_catalogues_know_what_databricks_lacks():
+    assert "databricks" in semantic_catalogue.missing("LIST_SUM")
+    assert "databricks" not in semantic_catalogue.missing("h3_kring")
