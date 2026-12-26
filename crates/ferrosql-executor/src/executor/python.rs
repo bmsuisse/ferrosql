@@ -988,7 +988,7 @@ impl<'a> PythonExecutor<'a> {
     fn compile_key(&mut self, id: NodeId, key: &str) -> Res<Code> {
         match self.ast.get(id, key).clone() {
             Arg::Node(node) => self.compile(node),
-            Arg::Str(name) => Ok(Code::Name(name)),
+            Arg::Str(name) => Ok(Code::Name(name.into())),
             _ => Ok(syntax_error(key)),
         }
     }
@@ -1031,7 +1031,7 @@ impl<'a> PythonExecutor<'a> {
                 args.push(match item {
                     Arg::None | Arg::Bool(_) => continue,
                     Arg::Node(node) => self.compile(node)?,
-                    Arg::Str(name) => Code::Name(name),
+                    Arg::Str(name) => Code::Name(name.into()),
                     Arg::DType(dtype) => Code::Name(dtype.name().to_owned()),
                     _ => syntax_error(&name),
                 });

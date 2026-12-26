@@ -21,6 +21,7 @@ use std::fmt;
 use std::ops::{Index, IndexMut};
 use std::sync::{Arc, LazyLock, OnceLock};
 
+use crate::tokens::Text;
 pub use handle::{Handle, Session};
 pub use kinds::{
     DTYPES, DType, FUNCTION_BY_NAME, KIND_INFO, Kind, KindInfo, UNABBREVIATED_UNIT_NAME,
@@ -93,7 +94,7 @@ pub enum Value {
     Int(i64),
     /// An `int` beyond `i64`, as its canonical decimal digits.
     BigInt(String),
-    Str(String),
+    Str(Text),
     DType(DType),
     Node(NodeId),
     List(Vec<Value>),
@@ -269,19 +270,19 @@ impl From<i64> for Value {
 
 impl From<&str> for Value {
     fn from(value: &str) -> Self {
-        Value::Str(value.to_owned())
+        Value::Str(value.into())
     }
 }
 
 impl From<String> for Value {
     fn from(value: String) -> Self {
-        Value::Str(value)
+        Value::Str(value.into())
     }
 }
 
-impl From<crate::tokens::Text> for Value {
-    fn from(value: crate::tokens::Text) -> Self {
-        Value::Str(value.into())
+impl From<Text> for Value {
+    fn from(value: Text) -> Self {
+        Value::Str(value)
     }
 }
 

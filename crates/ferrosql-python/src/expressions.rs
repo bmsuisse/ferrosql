@@ -449,7 +449,7 @@ fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> P
     if value.is_exact_instance_of::<PyString>()
         && let Ok(text) = value.extract::<String>()
     {
-        return scalar(Value::Str(text));
+        return scalar(Value::from(text));
     }
     if let Some(members) = DTYPE_MEMBERS.get(py)
         && let Some(at) = members.iter().position(|member| value.is(member))
@@ -510,7 +510,7 @@ fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
         Output::Value(value) => match value {
             Value::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
             Value::Int(value) => value.into_pyobject(py)?.into_any(),
-            Value::Str(value) => value.into_pyobject(py)?.into_any(),
+            Value::Str(value) => PyString::new(py, &value).into_any(),
             Value::BigInt(digits) => py.get_type::<PyInt>().call1((digits,))?,
             Value::DType(value) => DTYPE_MEMBERS
                 .get(py)

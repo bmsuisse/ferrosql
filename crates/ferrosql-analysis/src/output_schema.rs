@@ -213,7 +213,7 @@ fn types(
             let found = known.get(&asked).and_then(Option::as_ref);
             let next = format!("__table_{}", renamed.len());
             let name = renamed.entry(asked).or_insert(next).clone();
-            let identifier = ast.create(Kind::Identifier, [("this", Value::Str(name))]);
+            let identifier = ast.create(Kind::Identifier, [("this", Value::from(name))]);
             ast.set(table, "this", identifier);
             ast.set(table, "db", Value::None);
             ast.set(table, "catalog", Value::None);

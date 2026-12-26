@@ -416,7 +416,7 @@ impl Generator {
                 limit = Some(make!(
                     self.ast,
                     Kind::Fetch,
-                    direction = Value::Str("FIRST".to_owned()),
+                    direction = Value::from("FIRST"),
                     count
                 ));
             }

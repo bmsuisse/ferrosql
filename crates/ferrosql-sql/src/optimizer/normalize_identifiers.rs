@@ -53,7 +53,7 @@ pub fn normalize_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect) -> Nod
         (false, true) => text.to_ascii_lowercase(),
         (false, false) => text.to_lowercase(),
     };
-    ast.set(id, "this", Value::Str(normalized));
+    ast.set(id, "this", Value::from(normalized));
     id
 }
 
@@ -101,9 +101,7 @@ pub fn normalize_identifiers(
 fn part_names(ast: &mut Ast, column: NodeId) -> Vec<Value> {
     let parts = ["catalog", "db", "table", "this"];
     let parts = parts.iter().filter_map(|key| ast.child(column, key));
-    parts
-        .map(|part| Value::Str(ast.name(part).to_owned()))
-        .collect()
+    parts.map(|part| Value::from(ast.name(part))).collect()
 }
 
 fn store_dot_parts(ast: &mut Ast, node: NodeId) {
@@ -117,7 +115,7 @@ fn store_dot_parts(ast: &mut Ast, node: NodeId) {
         let mut dot_parts = Vec::new();
         while ast.is(root, Kind::Dot) {
             let name = ast.child(root, "expression").map_or("", |e| ast.name(e));
-            dot_parts.push(Value::Str(name.to_owned()));
+            dot_parts.push(Value::from(name.to_owned()));
             let Some(this) = ast.child(root, "this") else {
                 break;
             };

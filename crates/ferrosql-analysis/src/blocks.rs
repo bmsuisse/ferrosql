@@ -289,7 +289,7 @@ pub fn render_physical(
             let identifier = out.create(
                 Kind::Identifier,
                 [
-                    ("this", Value::Str(field.clone())),
+                    ("this", Value::from(field.clone())),
                     ("quoted", Value::Bool(!plain)),
                 ],
             );
@@ -316,7 +316,7 @@ pub fn render_physical(
         {
             target = dot;
         }
-        let var = out.create(Kind::Var, [("this", Value::Str(text))]);
+        let var = out.create(Kind::Var, [("this", Value::from(text))]);
         match target == root {
             true => root = var,
             false => {

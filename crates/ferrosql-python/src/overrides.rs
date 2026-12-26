@@ -794,7 +794,7 @@ impl PyGenerator {
             } else if let Ok(flag) = item.cast::<PyBool>() {
                 Value::Bool(flag.is_true())
             } else if let Ok(text) = item.extract::<String>() {
-                Value::Str(text)
+                Value::from(text)
             } else {
                 Value::Node(self.adopted(&item)?.1)
             });

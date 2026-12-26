@@ -136,7 +136,7 @@ pub(super) fn required(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, S
 pub(super) fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let this = g.ast.get(id, "this").clone();
     let format = helpers::generator_format_time(g, id)?;
-    g.func(name, &[this, format.map_or(Value::None, Value::Str)])
+    g.func(name, &[this, format.map_or(Value::None, Value::from)])
 }
 
 #[cfg(test)]

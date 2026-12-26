@@ -1237,7 +1237,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let path = self.ast.child(extract, "expression")?;
         let last = *nodes(self.ast, path, "expressions").last()?;
         match self.ast.get(last, "this") {
-            Value::Str(key) => Some(key.clone()),
+            Value::Str(key) => Some(key.to_string()),
             _ => None,
         }
     }

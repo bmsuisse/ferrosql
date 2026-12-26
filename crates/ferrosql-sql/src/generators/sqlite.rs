@@ -142,7 +142,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TimeToStr => |g, id| {
             let format = helpers::generator_format_time(g, id)?;
             let this = g.ast.get(id, "this").clone();
-            g.func("STRFTIME", &[format.map_or(Value::None, Value::Str), this])
+            g.func("STRFTIME", &[format.map_or(Value::None, Value::from), this])
         },
         Kind::TryCast => helpers::no_trycast_sql,
         _ => return None,

@@ -840,7 +840,7 @@ fn built_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<Option<(Ast, 
                 ast,
                 Kind::DataType,
                 this = DType::USERDEFINED,
-                kind = Value::Str(sql.to_owned())
+                kind = Value::from(sql)
             );
             Ok(Some((ast, root)))
         }

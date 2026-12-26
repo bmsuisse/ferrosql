@@ -621,9 +621,8 @@ fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
             _ => g.unsupported(&format!("Unsupported array offset: {}", host.text))?,
         },
         Value::Int(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
-        Value::Str(other) | Value::BigInt(other) => {
-            g.unsupported(&format!("Unsupported array offset: {other}"))?
-        }
+        Value::Str(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
+        Value::BigInt(other) => g.unsupported(&format!("Unsupported array offset: {other}"))?,
         Value::Node(other) => {
             let other = g.sql(other)?;
             g.unsupported(&format!("Unsupported array offset: {other}"))?;

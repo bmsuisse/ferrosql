@@ -234,7 +234,8 @@ fn plain(value: &Value) -> Json {
         // Beyond 2^53 a JavaScript number is wrong
         Value::Int(n) if n.unsigned_abs() < 1 << 53 => json!(n),
         Value::Int(n) => json!(n.to_string()),
-        Value::BigInt(text) | Value::Str(text) => json!(text),
+        Value::BigInt(text) => json!(text),
+        Value::Str(text) => json!(text.as_str()),
         Value::DType(dtype) => json!(dtype.value()),
         Value::List(values) => values.iter().map(plain).collect(),
         Value::Host(host) => json!(host.text),

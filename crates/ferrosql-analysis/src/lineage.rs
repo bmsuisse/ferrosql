@@ -1049,7 +1049,7 @@ pub fn html_node(
         }
         // A single var token holding the bold label.
         let tag = ast.push(Kind::Var);
-        ast.set(tag, "this", Value::Str(format!("<b>{label}</b>")));
+        ast.set(tag, "this", Value::from(format!("<b>{label}</b>")));
         tag.into()
     });
     let tagged = tagged.as_node().unwrap_or(source);
