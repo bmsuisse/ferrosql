@@ -28,6 +28,19 @@ impl Generator {
         None
     }
 
+    /// Whether a joined `MATCH_RECOGNIZE` needs parentheses: Databricks reads
+    /// `a JOIN b MATCH_RECOGNIZE (...)` as a match over the join.
+    pub(super) fn captures_join(&self, join: NodeId) -> bool {
+        self.dialect.data.name == "databricks"
+            && self
+                .ast
+                .child(join, "this")
+                .is_some_and(|this| self.ast.is(this, Kind::MatchRecognize))
+            && ["on", "using", "side", "kind", "method", "nearest"]
+                .iter()
+                .any(|key| self.flag(join, key))
+    }
+
     /// Snowflake counts from 0 and gives NULL for a missing element; the others count from 1.
     fn zero_based_position_sql(&mut self, id: NodeId) -> Sql {
         let args = ["this", "expression"].map(|key| self.ast.get(id, key).clone());

@@ -141,3 +141,12 @@ def test_9694_decimal_literals_keep_their_scale():
             assert transpiled(sql, read, write) == expected
     assert [str(value) for value in duckdb.sql(expected).fetchall()[0]] == ["1.2345", "-12.5", "7"]
     assert transpiled("SELECT DECIMAL 'x'", "trino", "trino") == "SELECT CAST('x' AS DECIMAL)"
+
+
+def test_9540_joined_match_recognize_is_wrapped():
+    match = "MATCH_RECOGNIZE (PARTITION BY k PATTERN (A+) DEFINE A AS v > 0) r"
+    sql = f"SELECT * FROM u JOIN t {match} ON u.k = r.k"
+    wrapped = f"SELECT * FROM u JOIN (t {match}) ON u.k = r.k"
+    assert transpiled(sql, "snowflake", "databricks") == wrapped
+    assert transpiled(wrapped, "databricks", "databricks") == wrapped
+    assert transpiled(sql, "snowflake", "snowflake") == sql
