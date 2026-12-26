@@ -6,12 +6,13 @@
 //! dialects write each construct, and leaves out those it changes in a way not described here.
 
 use std::cell::Cell;
+use std::sync::OnceLock;
 
 use crate::dialects::Dialect;
 use crate::generator::GeneratorOptions;
 use crate::parser::ParserOptions;
 
-/// Words the parser looks for by their text, though the tokenizer sees plain names.
+/// Words that are more than a name somewhere, which a test in `ferrosql-core` finds.
 const SPOKEN: &str = include_str!("compact_words.txt");
 
 #[repr(u8)]
@@ -50,6 +51,7 @@ enum T {
     Else,
     CaseEnd,
     Exists,
+    All,
     False,
     For,
     From,
@@ -65,6 +67,7 @@ enum T {
     Limit,
     Not,
     Null,
+    Nulls,
     Offset,
     On,
     Or,
@@ -75,10 +78,12 @@ enum T {
     Select,
     Then,
     True,
+    Union,
     When,
     Where,
     With,
-    // With an index in `Word::at`
+    // With an index in `Token::at`
+    Side,
     Type,
     Function,
     Unit,
@@ -86,8 +91,8 @@ enum T {
     Other,
 }
 
-const KNOWN: [&str; 2] = ["duckdb", "databricks"];
 const KEYWORDS: &[(&str, T)] = &[
+    ("ALL", T::All),
     ("AND", T::And),
     ("AS", T::As),
     ("ASC", T::Asc),
@@ -126,6 +131,7 @@ const KEYWORDS: &[(&str, T)] = &[
     ("SELECT", T::Select),
     ("THEN", T::Then),
     ("TRUE", T::True),
+    ("UNION", T::Union),
     ("WHEN", T::When),
     ("WHERE", T::Where),
     ("WITH", T::With),
@@ -145,6 +151,7 @@ const TYPES: &[&str] = &[
     "TIMESTAMP",
     "DECIMAL",
 ];
+const SIDES: &[&str] = &["FIRST", "LAST"];
 const UNITS: &[&str] = &["YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"];
 const FUNCTIONS: &[&str] = &[
     "COUNT",
@@ -186,6 +193,8 @@ const DECIMALS: usize = 5;
 const NAME: u8 = 0x80;
 const LONGEST: usize = u16::MAX as usize;
 const DEEPEST: usize = 100;
+/// Operators of a query: `a + b + c` is written by recursion too.
+const MOST_OPERATORS: usize = 2000;
 /// Bytes past the end of the source, so that any 16 from a token on can be read.
 const PADDING: [u8; 32] = [b' '; 32];
 
@@ -256,7 +265,8 @@ enum N {
     Select,
     /// `a` named by `tok`.
     Alias,
-    /// `op` 0, or 1 for `ASC`, 2 for `DESC`.
+    /// `op` indexes [`Compact::orders`]: 1 for `ASC`, 2 for `DESC`, and 3 more for `NULLS FIRST`,
+    /// 6 for `NULLS LAST`.
     Order,
     /// `a` is what is joined, `b` the condition, `op` how, `at` 1 if `OUTER` was written.
     Join,
@@ -287,6 +297,9 @@ struct Select {
     order: Id,
     limit: Id,
     offset: Id,
+    /// The next `SELECT` of a `UNION`, `ALL` or not.
+    union: Id,
+    all: bool,
 }
 
 const EMPTY: Select = Select {
@@ -300,6 +313,8 @@ const EMPTY: Select = Select {
     order: NONE,
     limit: NONE,
     offset: NONE,
+    union: NONE,
+    all: false,
 };
 
 /// Reused from one query to the next.
@@ -316,7 +331,10 @@ struct Space {
 struct Function {
     /// One bit for each number of arguments.
     arity: u8,
-    /// Written after the only argument, which then has to be a column.
+    /// Whether what is written depends on the type of an argument: only columns are taken then,
+    /// whose types are not known, and literals after the first one.
+    typed: bool,
+    /// Written after the only argument.
     after: Short,
 }
 
@@ -380,31 +398,56 @@ fn pack(start: [u8; 16], len: usize) -> u128 {
     }
 }
 
+/// `sql` as [`Dialect::transpile`] writes it, or `None` to take the normal way: with other options
+/// or dialects than those below, and for whatever this module does not know. The environment
+/// variable `FERROSQL_COMPACT=0` turns it off.
+pub fn transpile(
+    sql: &str,
+    read: &Dialect,
+    write: &Dialect,
+    parser: &ParserOptions,
+    generator: &GeneratorOptions,
+) -> Option<String> {
+    /// Others change whole statements, which asking for one construct at a time does not show.
+    const KNOWN: [&str; 2] = ["duckdb", "databricks"];
+    static WAYS: [[OnceLock<Option<Compact>>; 2]; 2] =
+        [const { [const { OnceLock::new() }; 2] }; 2];
+    let at = |dialect: &Dialect| KNOWN.iter().position(|name| *name == dialect.data.name);
+    let way = &WAYS[at(read)?][at(write)?];
+    let settled = read.is_stock()
+        && write.is_stock()
+        && *parser == ParserOptions::default()
+        && *generator == GeneratorOptions::default();
+    if !settled {
+        return None;
+    }
+    let off = || std::env::var_os("FERROSQL_COMPACT").is_some_and(|value| value == "0");
+    way.get_or_init(|| {
+        if off() {
+            None
+        } else {
+            crate::log::quietly(|| Compact::new(read, write))
+        }
+    })
+    .as_ref()?
+    .transpile(sql)
+}
+
 /// The compact way from one dialect to another.
-pub struct Compact {
+struct Compact {
     class: [T; 256],
     words: Words,
     quote: Short,
     types: Vec<Option<Short>>,
     functions: Vec<Function>,
     same: [bool; SAME.len()],
-    orders: [Short; 3],
+    orders: Vec<Option<Short>>,
     comma: Short,
 }
 
 impl Compact {
-    /// `None` for dialects not in [`KNOWN`], or with settings.
-    pub fn new(read: &Dialect, write: &Dialect) -> Option<Self> {
-        // Others change whole statements, which asking for one construct at a time does not show
-        let known = |dialect: &&Dialect| {
-            let plain = Dialect::get_or_raise(dialect.data.name);
-            // Every setting, whichever it is
-            KNOWN.contains(&dialect.data.name)
-                && plain.is_ok_and(|plain| format!("{plain:?}") == format!("{dialect:?}"))
-        };
-        if ![read, write].iter().all(known) {
-            return None;
-        }
+    /// `None` if the dialects write even plain queries in a way not described here.
+    fn new(read: &Dialect, write: &Dialect) -> Option<Self> {
         let config = read.tokenizer_config().ok()?;
         let ask = |sql: &str| {
             let (mut ast, roots) = read.parse(sql, ParserOptions::default()).ok()?;
@@ -432,49 +475,26 @@ impl Compact {
             slots: vec![0; 4096],
             keys: vec![(0, T::Name, NAME)],
         };
-        // Whether the normal way takes a word for a name wherever this one would
-        let name = |word: &str| {
-            let sql = |named: &str| {
-                format!(
-                    "WITH {word} AS (SELECT {word} FROM {word}) SELECT {word}, {word}.{word}, \
-                     a{named} {word}, -{word}, COUNT({word}), CASE WHEN {word} THEN {word} ELSE \
-                     {word} END{named} {word}, ({word}) FROM {word}{named} {word} JOIN a.{word} ON \
-                     {word} = {word} CROSS JOIN a{named} {word} WHERE {word} > {word} AND {word} \
-                     LIKE {word} AND {word} IN ({word}, {word}) OR {word} BETWEEN {word} AND \
-                     {word} AND {word} IS NULL GROUP BY {word}, {word} HAVING {word} < 1 ORDER BY \
-                     {word} DESC, {word}.{word} DESC LIMIT 1"
-                )
-            };
-            let written = sql(" AS");
-            let plain = ask(&written).is_some_and(|found| found == written)
-                && ask(&sql("")).is_some_and(|found| found == written);
-            if plain { NAME } else { 0 }
+        let name = |word: &str| match SPOKEN.lines().any(|spoken| spoken == word) {
+            true => 0,
+            false => NAME,
         };
         for (word, kind) in KEYWORDS {
             words.add(word, *kind, 0);
         }
-        for (list, kind) in [(TYPES, T::Type), (UNITS, T::Unit), (FUNCTIONS, T::Function)] {
+        for (list, kind) in [
+            (TYPES, T::Type),
+            (UNITS, T::Unit),
+            (FUNCTIONS, T::Function),
+            (&["NULLS"], T::Nulls),
+            (SIDES, T::Side),
+        ] {
             for (at, word) in list.iter().enumerate() {
                 words.add(word, kind, at as u8 | name(word));
             }
         }
-        let known = config.keywords.keys().map(String::as_str);
-        let reserved = write
-            .data
-            .generator
-            .flags()
-            .reserved_keywords
-            .iter()
-            .copied();
-        for phrase in known.chain(SPOKEN.split_whitespace()).chain(reserved) {
-            let end = phrase.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-            let word = &phrase[..end.unwrap_or(phrase.len())];
-            // With its next words it is more than a name
-            let kind = match end.is_none() && name(word) == NAME {
-                true => T::Name,
-                false => T::Other,
-            };
-            words.add(word, kind, if kind == T::Name { NAME } else { 0 });
+        for word in SPOKEN.lines() {
+            words.add(word, T::Other, 0);
         }
 
         let mut class = [T::Other; 256];
@@ -524,10 +544,26 @@ impl Compact {
             let after = between(&column, &format!("SELECT {name}(a"), ") FROM t");
             let after = after.unwrap_or(short(""));
             let arity = match after.1 {
-                0 => arity(1) | arity(2) | arity(3),
+                0 => arity(1) | arity(2) | if *name == "COALESCE" { arity(3) } else { 0 },
                 _ => 1 << 1,
             };
-            Function { arity, after }
+            let casts = TYPES.iter().map(|ty| format!("CAST(a AS {ty})"));
+            let others = [
+                "1", "2.5", "'x'", "NULL", "TRUE", "a = b", "a / b", "COUNT(a)", "a LIKE b",
+            ];
+            let mut args = casts.chain(others.map(str::to_owned));
+            let plain = |arg: String| {
+                let alone = ask(&format!("SELECT {arg} FROM t"))?;
+                let alone = alone.strip_prefix("SELECT ")?.strip_suffix(" FROM t")?;
+                let found = ask(&format!("SELECT {name}({arg}) FROM t"))?;
+                (found == format!("SELECT {name}({alone}) FROM t")).then_some(())
+            };
+            let typed = !args.all(|arg| plain(arg).is_some());
+            Function {
+                arity,
+                typed,
+                after,
+            }
         };
         let order = |written: &str| {
             let sql = format!("SELECT a FROM t ORDER BY a{written}");
@@ -541,12 +577,15 @@ impl Compact {
             functions: FUNCTIONS.iter().map(function).collect(),
             same: SAME.map(|sql| ask(sql).is_some_and(|found| found == sql)),
             comma: between("SELECT a FROM t, u", "SELECT a FROM t", "u")?,
-            orders: [order("")?, order(" ASC")?, order(" DESC")?],
+            orders: ["", " NULLS FIRST", " NULLS LAST"]
+                .iter()
+                .flat_map(|nulls| ["", " ASC", " DESC"].map(|way| order(&format!("{way}{nulls}"))))
+                .collect(),
         })
     }
 
     /// The one statement `sql` in the other dialect, or `None` to take the normal way.
-    pub fn transpile(&self, sql: &str) -> Option<String> {
+    fn transpile(&self, sql: &str) -> Option<String> {
         with_space(|space| {
             self.scan(sql, space)?;
             let root = self.parse(space)?;
@@ -601,8 +640,9 @@ impl Compact {
                     let quote = bytes[start];
                     text = at;
                     while bytes[at] != quote {
-                        // An escape or a line break is written in another way
-                        if bytes[at] == b'\\' || bytes[at] < b' ' || at == sql.len() {
+                        // An escape, a line break or the other dialect's quote is written another way
+                        let other = kind == T::Quoted && matches!(bytes[at], b'"' | b'`');
+                        if other || bytes[at] == b'\\' || bytes[at] < b' ' || at == sql.len() {
                             return None;
                         }
                         at += 1;
@@ -670,11 +710,13 @@ impl Compact {
         space.selects.clear();
         let mut parser = Parser {
             compact: self,
+            source: &space.source,
             tokens: &space.tokens,
             nodes: &mut space.nodes,
             selects: &mut space.selects,
             at: 0,
             depth: 0,
+            operators: 0,
         };
         let root = parser.select()?;
         (parser.kind() == T::End).then_some(root)
@@ -717,11 +759,13 @@ fn with_space<R>(fun: impl FnOnce(&mut Space) -> R) -> R {
 /// The sqlglot grammar for what [`T`] covers; `None` at anything else.
 struct Parser<'a> {
     compact: &'a Compact,
+    source: &'a [u8],
     tokens: &'a [Token],
     nodes: &'a mut Vec<Node>,
     selects: &'a mut Vec<Select>,
     at: usize,
     depth: usize,
+    operators: usize,
 }
 
 /// How tightly each binary operator binds.
@@ -805,10 +849,7 @@ impl Parser<'_> {
     }
 
     fn select(&mut self) -> Option<Id> {
-        self.depth += 1;
-        if self.depth > DEEPEST {
-            return None;
-        }
+        self.deeper()?;
         let mut select = EMPTY;
         // Some dialects move an inner one to the top
         if self.depth == 1 && self.eat(T::With) {
@@ -828,8 +869,9 @@ impl Parser<'_> {
             return None;
         }
         select.projections = self.list(Self::projection)?;
-        self.expect(T::From)?;
-        select.from = self.sources()?;
+        if self.eat(T::From) {
+            select.from = self.sources()?;
+        }
         if self.eat(T::Where) {
             select.filter = self.expression(0)?;
         }
@@ -840,7 +882,11 @@ impl Parser<'_> {
         if self.eat(T::Having) {
             select.having = self.expression(0)?;
         }
-        if self.eat(T::Order) {
+        if self.eat(T::Union) {
+            select.all = self.eat(T::All);
+            // What follows the last one belongs to all of them, and is written there as well
+            select.union = self.select()?;
+        } else if self.eat(T::Order) {
             self.expect(T::By)?;
             select.order = self.list(|p| {
                 let key = p.expression(0)?;
@@ -850,10 +896,23 @@ impl Parser<'_> {
                     _ => 0,
                 };
                 p.at += usize::from(op > 0);
+                let op = match p.eat(T::Nulls) {
+                    true => {
+                        let side = p.token().at & !NAME;
+                        p.expect(T::Side)?;
+                        op + 3 * (side + 1)
+                    }
+                    false => op,
+                };
+                p.compact.orders[usize::from(op)]?;
                 Some(p.push(N::Order, op, 0, key, NONE))
             })?;
         }
-        for (word, limit) in [(T::Limit, true), (T::Offset, false)] {
+        let ends = if select.union == NONE { 2 } else { 0 };
+        for (word, limit) in [(T::Limit, true), (T::Offset, false)]
+            .into_iter()
+            .take(ends)
+        {
             if self.eat(word) {
                 let found = self.push(N::Literal, 0, self.at, NONE, NONE);
                 self.expect(T::Number)?;
@@ -872,6 +931,10 @@ impl Parser<'_> {
 
     fn projection(&mut self) -> Option<Id> {
         let value = self.expression(0)?;
+        // `INTERVAL '1' DAY + 1 YEAR` adds two intervals
+        if self.kind() == T::Unit {
+            return None;
+        }
         if self.eat(T::As) || self.is_name() {
             let name = self.name()?;
             let star = self.nodes[value as usize].kind == N::Star;
@@ -967,36 +1030,44 @@ impl Parser<'_> {
                 return None;
             }
             self.at += 1;
+            self.deeper()?;
             let operand = self.expression(3)?;
+            self.depth -= 1;
             self.push(N::Not, 0, 0, operand, NONE)
         } else {
             self.primary()?
         };
-        let mut ranged = false;
+        let mut compared = false;
         loop {
             let kind = self.kind();
             let binds = power(kind);
             if binds <= least {
                 return Some(left);
             }
-            if matches!(self.nodes[left as usize].kind, N::Star)
-                || binds == 6 && (ranged || least > 3)
+            // Of one comparison within another some are errors and some get parentheses
+            let compares = (4..=6).contains(&binds);
+            if self.nodes[left as usize].kind == N::Star
+                || binds > 3 && compared
+                || compares && least > 3
             {
                 return None;
             }
+            compared |= compares;
+            self.operators += 1;
+            if self.operators > MOST_OPERATORS {
+                return None;
+            }
             self.at += 1;
-            if binds != 6 {
-                let right = self.expression(binds)?;
-                if kind == T::Slash && !self.compact.same[DIVIDE] {
-                    return None;
-                }
-                left = self.push(N::Binary, 0, 0, left, right);
-                self.nodes[left as usize].at = kind as u8;
-                ranged &= binds > 6;
+            if binds == 6 {
+                left = self.range(kind, left)?;
                 continue;
             }
-            ranged = true;
-            left = self.range(kind, left)?;
+            let right = self.expression(if compares { 6 } else { binds })?;
+            if kind == T::Slash && !self.compact.same[DIVIDE] {
+                return None;
+            }
+            left = self.push(N::Binary, 0, 0, left, right);
+            self.nodes[left as usize].at = kind as u8;
         }
     }
 
@@ -1047,11 +1118,13 @@ impl Parser<'_> {
         })
     }
 
-    fn primary(&mut self) -> Option<Id> {
+    fn deeper(&mut self) -> Option<()> {
         self.depth += 1;
-        if self.depth > DEEPEST {
-            return None;
-        }
+        (self.depth <= DEEPEST).then_some(())
+    }
+
+    fn primary(&mut self) -> Option<Id> {
+        self.deeper()?;
         let found = self.operand();
         self.depth -= 1;
         found
@@ -1145,7 +1218,10 @@ impl Parser<'_> {
                 self.at += 1;
                 let unit = self.token().at & !NAME;
                 self.expect(T::Unit)?;
-                if digits.kind != T::String || !self.compact.same[INTERVALS] {
+                let text = &self.source[digits.start as usize..][..usize::from(digits.len)];
+                // Other texts hold units of their own
+                let count = digits.kind == T::String && text.iter().all(u8::is_ascii_digit);
+                if !count || !self.compact.same[INTERVALS] {
                     return None;
                 }
                 let found = self.push(N::Interval, 0, start + 1, NONE, NONE);
@@ -1199,14 +1275,29 @@ impl Parser<'_> {
             let unit = self.token().at & !NAME;
             self.expect(T::Unit)?;
             self.expect(T::From)?;
-            let value = self.expression(0)?;
+            // No comparison, as with the words between arguments below
+            let value = self.expression(6)?;
+            let node = self.nodes[value as usize];
+            // Of other types some units are errors
+            let date =
+                matches!(node.kind, N::Cast | N::Typed) && TYPES[usize::from(node.at)] == "DATE";
+            if node.kind != N::Column && !date {
+                return None;
+            }
             self.expect(T::Close)?;
             let found = self.push(N::Extract, 0, 0, value, NONE);
             self.nodes[found as usize].at = unit;
             return self.compact.same[EXTRACT].then_some(found);
         }
         let distinct = self.eat(T::Distinct);
-        let args = self.expression(0)?;
+        let least = if matches!(name, "TRIM" | "SUBSTRING") {
+            6
+        } else {
+            0
+        };
+        let args = self.expression(least)?;
+        let kind = self.nodes[args as usize].kind;
+        let mut bare = !self.compact.functions[function].typed || kind == N::Column;
         let (mut last, mut count) = (args, 1);
         // `SUBSTRING(a FROM 1 FOR 2)` is `SUBSTRING(a, 1, 2)`
         let spoken = name == "SUBSTRING" && self.kind() == T::From;
@@ -1216,16 +1307,18 @@ impl Parser<'_> {
             [T::Comma; 2]
         };
         while count < 3 && self.eat(separators[count - 1]) {
-            let next = self.expression(0)?;
+            let next = self.expression(least)?;
+            let kind = self.nodes[next as usize].kind;
+            bare &=
+                !self.compact.functions[function].typed || matches!(kind, N::Column | N::Literal);
             self.nodes[last as usize].next = next;
             last = next;
             count += 1;
         }
         self.expect(T::Close)?;
-        let kind = self.nodes[args as usize].kind;
         let star = kind == N::Star;
-        let bare = kind == N::Column || self.compact.functions[function].after.1 == 0;
-        let single = name != "COUNT" && star || distinct && count > 1;
+        let aggregate = matches!(name, "COUNT" | "SUM" | "MIN" | "MAX" | "AVG");
+        let single = name != "COUNT" && star || distinct && (count > 1 || !aggregate);
         let known = match name {
             "SUBSTRING" => self.compact.same[SUBSTRING] && count == 3,
             _ => self.compact.functions[function].arity >> count & 1 == 1,
@@ -1462,7 +1555,7 @@ impl Writer<'_> {
             }
             N::Order => {
                 self.node(node.a);
-                self.short(self.compact.orders[usize::from(node.op)]);
+                self.short(self.compact.orders[usize::from(node.op)].unwrap_or(lit!("")));
             }
             N::Select => self.select(self.selects[node.a as usize]),
             N::When | N::Else | N::Join => {}
@@ -1507,6 +1600,12 @@ impl Writer<'_> {
         self.clause(lit!(" WHERE "), select.filter);
         self.clause(lit!(" GROUP BY "), select.group);
         self.clause(lit!(" HAVING "), select.having);
+        let union = if select.all {
+            lit!(" UNION ALL ")
+        } else {
+            lit!(" UNION ")
+        };
+        self.clause(union, select.union);
         self.clause(lit!(" ORDER BY "), select.order);
         self.clause(lit!(" LIMIT "), select.limit);
         self.clause(lit!(" OFFSET "), select.offset);

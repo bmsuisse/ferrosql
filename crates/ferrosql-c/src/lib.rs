@@ -144,11 +144,8 @@ fn transpile(request: Transpile) -> Reply {
     }
     let read = dialect(request.read.as_deref())?;
     let write = dialect(request.write.as_deref())?;
-    let (mut ast, statements) = read
-        .parse(&request.sql, Default::default())
-        .map_err(|error| thrown(&error))?;
-    let sql = write
-        .generate_all(&mut ast, &statements, &generator)
+    let sql = read
+        .transpile(&request.sql, &write, Default::default(), &generator)
         .map_err(|error| thrown(&error))?;
     Ok(json!(sql))
 }

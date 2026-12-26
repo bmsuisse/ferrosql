@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
+use ferrosql_core::compact;
 use ferrosql_core::dialects::{Dialect, Identify, Setting, single_statement, split_spec};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::GeneratorOptions;
@@ -369,9 +370,15 @@ fn transpile(
         opts.del_item("schema")?;
         schema = Some(found).filter(|schema| !schema.is_none());
     }
+    let options = generator_options(py, opts.as_ref());
+    if let (Ok(options), None) = (&options, &schema)
+        && let Some(found) = compact::transpile(sql, &read, &write, &parser, options)
+    {
+        return Ok(vec![found]);
+    }
     let target = Target::Statements;
     let (mut ast, statements) = typed(py, sql, &read, parser, target, schema.as_ref())?;
-    let options = generator_options(py, opts.as_ref())?;
+    let options = options?;
     let sqls = unlocked(py, &write, || {
         write.generate_all(&mut ast, &statements, &options)
     });

@@ -1,8 +1,11 @@
-//! Where `Compact` answers, it answers what the normal way does.
+//! Where `compact` answers, it answers what the normal way does.
+
+use std::collections::BTreeSet;
 
 use ferrosql_core::batch::parallel;
-use ferrosql_core::compact::Compact;
+use ferrosql_core::compact;
 use ferrosql_core::dialects::Dialect;
+use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::log;
 
 const PAIRS: [(&str, &str); 4] = [
@@ -62,6 +65,11 @@ const PIECES: &[&str] = &[
     "year",
     "INTERVAL '1' DAY",
     "INTERVAL 'a' MONTH",
+    "INTERVAL '1 day 2' day",
+    "INTERVAL '1'",
+    "INTERVAL 1 day",
+    "'1 month'",
+    "month",
     "count(*)",
     "avg(a)",
     "avg(t.a)",
@@ -92,8 +100,17 @@ const PIECES: &[&str] = &[
     "GROUP BY a",
     "GROUP BY 1, b",
     "HAVING",
+    "UNION SELECT 1",
+    "UNION ALL SELECT a FROM t",
+    "UNION",
+    "::int",
+    "escape",
+    "current_date",
     "ORDER BY a",
     "ORDER BY 1 DESC, b ASC",
+    "ORDER BY a NULLS FIRST, b DESC NULLS LAST",
+    "nulls",
+    "last",
     "LIMIT 1",
     "LIMIT 5 OFFSET 2",
     "DISTINCT",
@@ -111,39 +128,36 @@ const PIECES: &[&str] = &[
     "-- c\n",
 ];
 
-/// How many of `sqls` the compact way answers; panics where the answer differs.
-fn check(read: &str, write: &str, sqls: &[String]) -> usize {
+/// What the normal way writes, if without an error or a warning.
+fn normal(read: &Dialect, write: &Dialect, sql: &str) -> Option<Vec<String>> {
+    log::take();
+    let (mut ast, roots) = read.parse(sql, Default::default()).ok()?;
+    let found = write.generate_all(&mut ast, &roots, &Default::default());
+    log::take().is_empty().then_some(found.ok()?)
+}
+
+/// How many of `sqls` the compact way answers; and those it answers differently.
+fn check(read: &str, write: &str, sqls: &[String]) -> (usize, Vec<String>) {
     let (read, write) = (
         Dialect::get_or_raise(read).unwrap(),
         Dialect::get_or_raise(write).unwrap(),
     );
-    let compact = Compact::new(&read, &write).unwrap();
     let found = parallel(sqls, 0, |sql| {
-        let short = compact.transpile(sql)?;
-        log::take();
-        let normal = read
-            .parse(sql, Default::default())
-            .and_then(|(mut ast, roots)| write.generate_all(&mut ast, &roots, &Default::default()));
-        let quiet = log::take().is_empty();
-        let same = quiet
-            && normal
-                .as_ref()
-                .is_ok_and(|normal| *normal == [short.clone()]);
+        let short =
+            compact::transpile(sql, &read, &write, &Default::default(), &Default::default())?;
+        let normal = normal(&read, &write, sql);
+        let same = normal
+            .as_ref()
+            .is_some_and(|normal| *normal == [short.clone()]);
         Some(if same {
             None
         } else {
-            Some(format!("{sql}\n  {normal:?} {quiet}\n  {short}"))
+            Some(format!("{sql}\n  {normal:?}\n  {short}"))
         })
     });
     let answered = found.iter().flatten().count();
     let wrong: Vec<_> = found.into_iter().flatten().flatten().collect();
-    let shown = wrong[..wrong.len().min(25)].join("\n");
-    assert!(
-        wrong.is_empty(),
-        "{} of {answered} wrong\n{shown}",
-        wrong.len()
-    );
-    answered
+    (answered, wrong)
 }
 
 #[test]
@@ -164,9 +178,20 @@ fn random_queries_are_written_as_the_normal_way_does() {
         .chain(
             (0..100).map(|n| format!("SELECT a FROM t WHERE {}a{}", "(".repeat(n), ")".repeat(n))),
         )
+        .chain((1..2_100).step_by(150).flat_map(|n| {
+            [" + a", " AND a", " OR (a)"].map(|more| format!("SELECT a{} FROM t", more.repeat(n)))
+        }))
+        .chain((1..300).map(|n| format!("SELECT {}a FROM t", "NOT ".repeat(n))))
+        .chain((1..150).map(|n| format!("SELECT 1{}", " UNION ALL SELECT 2".repeat(n))))
         .collect();
     for (read, write) in PAIRS {
-        let answered = check(read, write, &sqls);
+        let (answered, wrong) = check(read, write, &sqls);
+        assert!(
+            wrong.is_empty(),
+            "{} {:#?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(20)]
+        );
         assert!(answered > 100, "{read} {write} {answered}");
     }
 }
@@ -174,31 +199,353 @@ fn random_queries_are_written_as_the_normal_way_does() {
 #[test]
 fn other_dialects_and_settings_take_the_normal_way() {
     let get = |name| Dialect::get_or_raise(name).unwrap();
+    let (sql, duckdb) = ("SELECT a FROM t", get("duckdb"));
+    let found = |read: &Dialect, write: &Dialect, pretty: bool| {
+        let mut options = GeneratorOptions::default();
+        options.pretty = pretty;
+        compact::transpile(sql, read, write, &Default::default(), &options)
+    };
+    assert_eq!(found(&duckdb, &duckdb, false).as_deref(), Some(sql));
+    assert_eq!(found(&duckdb, &duckdb, true), None);
     for name in [
         "bigquery",
         "",
         "duckdb, version=1.0",
         "databricks, normalization_strategy=uppercase",
     ] {
-        assert!(
-            Compact::new(&get(name), &get("databricks")).is_none(),
-            "{name}"
-        );
-        assert!(Compact::new(&get("duckdb"), &get(name)).is_none(), "{name}");
+        assert_eq!(found(&get(name), &duckdb, false), None, "{name}");
+        assert_eq!(found(&duckdb, &get(name), false), None, "{name}");
     }
+}
+
+/// A word at `@` wherever this grammar has names, with or without the `AS` at `~`. The orders are
+/// those both dialects write alike.
+const PROBE: &str = "WITH @ AS (SELECT @ FROM @) SELECT @, @.@, a.@.b, a ~@, -@ ~@, COUNT(@) ~@, \
+    CASE WHEN @ THEN @ ELSE @ END ~@, CASE @ WHEN @ THEN @ END, (@) ~@, 'a' ~@, 1 ~@, a + @ ~@, \
+    a LIKE 'b' ~@, a LIKE @ ~@, @ IN (@, @) ~@, a BETWEEN @ AND @ ~@, @ IS NULL ~@, NOT @ ~@, \
+    CAST(@ AS DATE) ~@, EXISTS(SELECT @ FROM @) ~@, NULL ~@, TRUE ~@, @ = @ ~@, a AND @ ~@, \
+    MIN(DISTINCT @), a / @ ~@, (SELECT @ FROM @) ~@ FROM @ ~@ JOIN a.@ ON @ = @ CROSS JOIN a.b ~@ \
+    LEFT JOIN (SELECT @ FROM b) ~@ ON @ LIKE @ WHERE @ > @ AND @ LIKE @ AND @ IN (@, @) OR @ \
+    BETWEEN @ AND @ AND @ IS NULL GROUP BY @, @ HAVING @ < 1 ORDER BY @ DESC, @.@ DESC LIMIT 1";
+/// The literals in capitals of the sources in `folder`.
+fn literals(folder: &std::path::Path, words: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            literals(&path, words);
+            continue;
+        }
+        for text in std::fs::read_to_string(path).unwrap().split('"') {
+            let capitals = |c| matches!(c, 'A'..='Z' | '0'..='9' | '_' | ' ');
+            if text.starts_with(|c: char| c.is_ascii_uppercase()) && text.chars().all(capitals) {
+                words.extend(text.split_whitespace().map(str::to_owned));
+            }
+        }
+    }
+}
+
+/// A word new to a dialect or the parser is no plain name until `compact_words.txt` has it.
+#[test]
+fn words_that_are_more_than_names_are_listed() {
+    let source = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ferrosql-sql/src"));
+    let listed = std::fs::read_to_string(source.join("compact_words.txt")).unwrap();
+    let (mut words, mut missing) = (BTreeSet::new(), BTreeSet::new());
+    literals(&source.join("parser"), &mut words);
+    literals(&source.join("parsers"), &mut words);
+    let dialects = ["duckdb", "databricks"].map(|name| Dialect::get_or_raise(name).unwrap());
+    for dialect in &dialects {
+        for phrase in dialect.tokenizer_config().unwrap().keywords.keys() {
+            let end = phrase.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            let word = phrase[..end.unwrap_or(phrase.len())].to_owned();
+            // With its next words it is more than a name
+            if end.is_some() {
+                &mut missing
+            } else {
+                &mut words
+            }
+            .insert(word);
+        }
+        let reserved = dialect.data.generator.flags().reserved_keywords;
+        words.extend(reserved.iter().map(|word| word.to_uppercase()));
+    }
+    let words: Vec<_> = words.into_iter().collect();
+    let more = parallel(&words, 0, |word| {
+        // Its case shows whether it is taken for more than a name
+        let word = word[..1].to_lowercase() + &word[1..];
+        dialects.iter().any(|read| {
+            dialects.iter().any(|write| {
+                let named = |sql: &str, named: &str| sql.replace('~', named).replace('@', &word);
+                let same = |sql: &str, expected: &str| {
+                    let found = normal(read, write, &named(sql, ""));
+                    found.is_some_and(|found| found == [named(expected, "AS ")])
+                };
+                let shorts = [
+                    "SELECT @",
+                    "SELECT 1 ~@",
+                    "SELECT @ FROM @",
+                    "SELECT 1, a.@",
+                ];
+                let written = PROBE.replace('~', "AS ");
+                !same(PROBE, PROBE)
+                    || !same(&written, PROBE)
+                    || !shorts.iter().all(|sql| same(sql, sql))
+            })
+        })
+    });
+    missing.extend(
+        words
+            .into_iter()
+            .zip(more)
+            .filter(|(_, more)| *more)
+            .map(|(word, _)| word),
+    );
+    missing.retain(|word| !word.is_empty() && !listed.lines().any(|listed| listed == word));
+    assert!(
+        missing.is_empty(),
+        "missing in compact_words.txt:\n{}",
+        Vec::from_iter(missing).join("\n")
+    );
+}
+
+/// Queries of the grammar of `compact` and a little more: every operator beside every other, and
+/// every function with every kind of argument.
+struct Grammar(u64);
+
+impl Grammar {
+    fn pick(&mut self, count: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) as usize % count
+    }
+
+    fn of<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.pick(items.len())]
+    }
+
+    fn list(&mut self, most: usize, item: impl Fn(&mut Self) -> String) -> String {
+        let count = 1 + self.pick(most);
+        (0..count)
+            .map(|_| item(self))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn name(&mut self) -> &'static str {
+        self.of(&[
+            "a", "b", "t", "Total", "year", "date", "first", "nulls", "count", "\"q r\"", "`q`",
+            "sum", "name",
+        ])
+    }
+
+    fn value(&mut self, depth: usize) -> String {
+        const FUNCTIONS: [&str; 18] = [
+            "COUNT",
+            "sum",
+            "MIN",
+            "MAX",
+            "AVG",
+            "COALESCE",
+            "ABS",
+            "UPPER",
+            "LOWER",
+            "SUBSTRING",
+            "NULLIF",
+            "ROUND",
+            "LENGTH",
+            "TRIM",
+            "FLOOR",
+            "CEIL",
+            "SQRT",
+            "EXTRACT",
+        ];
+        const TYPES: [&str; 14] = [
+            "DATE",
+            "INT",
+            "INTEGER",
+            "BIGINT",
+            "SMALLINT",
+            "DOUBLE",
+            "FLOAT",
+            "VARCHAR",
+            "TEXT",
+            "STRING",
+            "BOOLEAN",
+            "TIMESTAMP",
+            "DECIMAL",
+            "DECIMAL(10, 2)",
+        ];
+        const LEAVES: [&str; 14] = [
+            "1",
+            "0",
+            "2.50",
+            "'x'",
+            "'%é_'",
+            "'2020-01-01'",
+            "NULL",
+            "true",
+            "FALSE",
+            "*",
+            "t.*",
+            "DATE '2020-01-01'",
+            "INTERVAL '3' MONTH",
+            "interval '1' day",
+        ];
+        if depth == 0 || self.pick(4) == 0 {
+            return match self.pick(3) {
+                0 => self.of(&LEAVES).to_owned(),
+                1 => self.name().to_owned(),
+                _ => format!("{}.{}", self.name(), self.name()),
+            };
+        }
+        let deep = depth - 1;
+        let (a, b, c) = (self.value(deep), self.value(deep), self.value(deep));
+        let not = self.of(&["", "", "NOT "]);
+        match self.pick(20) {
+            0..7 => {
+                let operators = [
+                    "+", "-", "*", "/", "=", "<>", "!=", "<", "<=", ">", ">=", "AND", "OR",
+                ];
+                format!("{a} {} {b}", self.of(&operators))
+            }
+            7 => format!("{a} {not}LIKE {b}"),
+            8 => format!("{a} IS {not}NULL"),
+            9 => format!("{a} {not}BETWEEN {b} AND {c}"),
+            10 => format!("{a} {not}IN ({b}, {c})"),
+            11 => format!("NOT {a}"),
+            12 => format!("-{a}"),
+            13 => format!("({a})"),
+            14 => format!("CAST({a} AS {})", self.of(&TYPES)),
+            15 => format!("CASE WHEN {a} THEN {b} ELSE {c} END"),
+            16 => match self.pick(4) {
+                0 => format!(
+                    "EXTRACT({} FROM {a})",
+                    self.of(&["YEAR", "month", "DAY", "HOUR"])
+                ),
+                1 => format!("SUBSTRING({a} FROM {b} FOR {c})"),
+                2 => format!("{not}EXISTS({})", self.query(deep)),
+                _ => format!("({})", self.query(deep)),
+            },
+            _ => {
+                let distinct = self.of(&["", "", "", "DISTINCT "]);
+                format!(
+                    "{}({distinct}{})",
+                    self.of(&FUNCTIONS),
+                    self.list(3, |g| g.value(deep))
+                )
+            }
+        }
+    }
+
+    fn query(&mut self, depth: usize) -> String {
+        let deep = depth.saturating_sub(1);
+        let mut sql = self
+            .of(&["SELECT ", "SELECT ", "SELECT DISTINCT "])
+            .to_owned();
+        sql += &self.list(3, |g| {
+            let (value, name) = (g.value(depth), g.name());
+            match g.pick(4) {
+                0 => format!("{value} AS {name}"),
+                1 => format!("{value} {name}"),
+                _ => value,
+            }
+        });
+        for clause in 0..10 {
+            if self.pick(3) > 0 && clause != 0 {
+                continue;
+            }
+            let (value, name) = (self.value(deep), self.name());
+            sql += &match clause {
+                0 => format!(" FROM {name}"),
+                1 => format!(" {}", self.name()),
+                2 => format!(
+                    " {} {name} ON {value}",
+                    self.of(&[
+                        "JOIN",
+                        "INNER JOIN",
+                        "LEFT JOIN",
+                        "RIGHT OUTER JOIN",
+                        "FULL JOIN",
+                        "CROSS JOIN"
+                    ])
+                ),
+                3 => format!(", ({}) AS {name}", self.query(deep)),
+                4 => format!(" WHERE {value}"),
+                5 => format!(" GROUP BY {}", self.list(2, |g| g.value(deep))),
+                6 => format!(" HAVING {value}"),
+                7 if self.pick(3) == 0 => format!(" UNION ALL {}", self.query(deep)),
+                8 => {
+                    let way = self.of(&["", " ASC", " DESC", " NULLS LAST", " DESC NULLS FIRST"]);
+                    format!(" ORDER BY {value}{way}, {name}")
+                }
+                9 => " LIMIT 3".to_owned(),
+                _ => String::new(),
+            };
+        }
+        sql
+    }
+}
+
+#[test]
+fn queries_of_the_grammar_are_written_as_the_normal_way_does() {
+    let rounds = std::env::var("FERROSQL_FUZZ").map_or(1, |rounds| rounds.parse().unwrap());
+    let mut answers = 0;
+    for round in 0..rounds {
+        let mut grammar = Grammar(round * 977 + 5);
+        let sqls: Vec<_> = (0..100_000).map(|n| grammar.query(n % 4)).collect();
+        for (read, write) in PAIRS {
+            let (answered, wrong) = check(read, write, &sqls);
+            assert!(
+                wrong.is_empty(),
+                "{} {:#?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(20)]
+            );
+            answers += answered;
+        }
+    }
+    println!("{answers} answers of {}", rounds * 400_000);
+    assert!(answers > 40_000);
+}
+
+#[test]
+fn it_leaves_the_log_alone() {
+    std::thread::spawn(|| {
+        log::log(log::Source::ParserWarning, "earlier");
+        let base = Dialect::get_or_raise("databricks").unwrap();
+        let options = Default::default();
+        base.transpile("SELECT a FROM t", &base, Default::default(), &options)
+            .unwrap();
+        assert_eq!(
+            log::take(),
+            [(log::Source::ParserWarning, "earlier".to_owned())]
+        );
+    })
+    .join()
+    .unwrap();
 }
 
 /// `$FERROSQL_CORPUS`: a directory of files of statements ended by NUL.
 #[test]
 #[ignore = "needs a corpus"]
 fn a_corpus_is_written_as_the_normal_way_does() {
+    let (mut wrong, mut total) = (Vec::new(), 0);
     for file in std::fs::read_dir(std::env::var("FERROSQL_CORPUS").unwrap()).unwrap() {
         let path = file.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
         let sqls: Vec<String> = text.split_terminator('\0').map(str::to_owned).collect();
         for (read, write) in PAIRS {
-            let answered = check(read, write, &sqls);
-            println!("{path:?} {read}->{write}: {answered} of {}", sqls.len());
+            let (answered, found) = check(read, write, &sqls);
+            println!(
+                "{path:?} {read}->{write}: {answered} of {}, {} wrong",
+                sqls.len(),
+                found.len()
+            );
+            wrong.extend(found);
+            total += answered;
         }
     }
+    assert!(total > 0);
+    assert!(wrong.is_empty(), "{:#?}", &wrong[..wrong.len().min(40)]);
 }

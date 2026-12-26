@@ -574,6 +574,37 @@ impl Dialect {
         single_statement(sql, self.parse(sql, options)?)
     }
 
+    /// Whether it is as [`Dialect::get_or_raise`] makes it from its name alone.
+    pub(crate) fn is_stock(&self) -> bool {
+        let flags = self.data.flags;
+        self.user.is_none()
+            && self.custom_tokenizer.is_none()
+            && self.custom_flags.is_none()
+            && self.version == (i64::MAX, 0, 0)
+            && self.normalization_strategy == flags.normalization_strategy
+            && self.settings.is_empty()
+            && self.date_parts.is_none()
+            && self.supports_forward_alias_refs == flags.supports_forward_alias_refs
+            && self.prefer_projection_aliases_in_dot_paths
+                == flags.prefer_projection_aliases_in_dot_paths
+    }
+
+    /// One SQL string per statement of `sql`, written as `write`.
+    // py: __init__.py::transpile
+    pub fn transpile(
+        &self,
+        sql: &str,
+        write: &Dialect,
+        parser: ParserOptions,
+        generator: &GeneratorOptions,
+    ) -> Result<Vec<String>, Error> {
+        if let Some(found) = crate::compact::transpile(sql, self, write, &parser, generator) {
+            return Ok(vec![found]);
+        }
+        let (mut ast, statements) = self.parse(sql, parser)?;
+        write.generate_all(&mut ast, &statements, generator)
+    }
+
     /// One SQL string per statement, rewriting the trees in place.
     // py: __init__.py::transpile
     pub fn generate_all(

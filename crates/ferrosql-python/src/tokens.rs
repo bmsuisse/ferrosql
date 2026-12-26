@@ -1,6 +1,6 @@
 //! `Tokenizer`, `Token` and `TokenType` of `ferrosql-core`.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrosql_core::athena::athena_tokenize;
 use ferrosql_core::dialects::Dialect;
@@ -97,9 +97,31 @@ impl Token {
 /// `sqlglot.tokens.Tokenizer`; `ferrosql.dialects` has a subclass per dialect.
 #[pyclass(subclass)]
 pub struct Tokenizer {
-    core: Mutex<TokenizerCore>,
+    core: Arc<Mutex<TokenizerCore>>,
     /// Whether `tokenize` is Athena's, which routes between other tokenizers.
     athena: bool,
+    /// The dialect whose settings the core has unchanged, for [`SPARES`].
+    spare: Option<&'static str>,
+}
+
+/// The last core dropped of each dialect: `Dialect.tokenize` makes a tokenizer for every call, and
+/// building its tables takes longer than most queries.
+static SPARES: Mutex<BTreeMap<&str, Arc<Mutex<TokenizerCore>>>> = Mutex::new(BTreeMap::new());
+
+fn spares() -> MutexGuard<'static, BTreeMap<&'static str, Arc<Mutex<TokenizerCore>>>> {
+    SPARES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Drop for Tokenizer {
+    fn drop(&mut self) {
+        if let Some(name) = self.spare {
+            // Forgets the last query
+            let cleared = self.core().tokenize("").is_ok();
+            if cleared {
+                spares().insert(name, Arc::clone(&self.core));
+            }
+        }
+    }
 }
 
 impl Tokenizer {
@@ -109,7 +131,8 @@ impl Tokenizer {
 
     /// Holds the settings of one of Athena's runs, for a replaced `tokenize`.
     pub(crate) fn set_run(&mut self, core: &TokenizerCore) {
-        *self.core.get_mut().unwrap_or_else(PoisonError::into_inner) = core.clone();
+        self.core = Arc::new(Mutex::new(core.clone()));
+        self.spare = None;
         self.athena = false;
     }
 }
@@ -130,11 +153,21 @@ impl Tokenizer {
         if let Some(tables) = tables {
             class = customised(class, tables)?;
         }
-        let core = class.tokenizer_of(&dialect);
-        let core = core.map_err(|error| Python::attach(|py| to_py(py, &error)))?;
+        let raise = |error| to_py_attached(&error);
+        // One table of a built in dialect for both
+        let own = std::ptr::eq(
+            class.tokenizer_config().map_err(raise)?,
+            dialect.tokenizer_config().map_err(raise)?,
+        );
+        let spare = own.then_some(class.data.name);
+        let core = match spare.and_then(|name| spares().remove(name)) {
+            Some(core) => core,
+            None => Arc::new(Mutex::new(class.tokenizer_of(&dialect).map_err(raise)?)),
+        };
         Ok(Self {
-            core: Mutex::new(core),
+            core,
             athena: spec == "athena",
+            spare,
         })
     }
 

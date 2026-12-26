@@ -127,11 +127,7 @@ fn settings(options: TranspileOptions) -> Result<(Dialect, Dialect, GeneratorOpt
 #[napi(catch_unwind)]
 pub fn transpile(sql: String, options: Option<TranspileOptions>) -> Result<Vec<String>> {
     let (read, write, generator) = settings(options.unwrap_or_default())?;
-    let (mut ast, statements) = read
-        .parse(&sql, Default::default())
-        .map_err(|error| thrown(&error))?;
-    write
-        .generate_all(&mut ast, &statements, &generator)
+    read.transpile(&sql, &write, Default::default(), &generator)
         .map_err(|error| thrown(&error))
 }
 

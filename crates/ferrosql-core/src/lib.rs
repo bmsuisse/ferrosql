@@ -36,6 +36,5 @@ pub fn transpile(
     generator: generator::GeneratorOptions,
 ) -> Result<Vec<String>, errors::SqlglotError> {
     let write = dialects::Dialect::get_or_raise(write)?;
-    let (mut ast, statements) = dialects::Dialect::get_or_raise(read)?.parse(sql, parser)?;
-    write.generate_all(&mut ast, &statements, &generator)
+    dialects::Dialect::get_or_raise(read)?.transpile(sql, &write, parser, &generator)
 }
