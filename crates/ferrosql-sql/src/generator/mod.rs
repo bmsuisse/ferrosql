@@ -27,6 +27,7 @@ mod dml;
 mod expr;
 mod extras;
 mod fixes;
+mod from_duckdb;
 pub(crate) use expr::INTEGER_TYPES;
 mod hive_base;
 mod jsonpath;
@@ -100,12 +101,13 @@ impl Default for GeneratorOptions {
 
 const MAX_DEPTH: usize = 2000;
 
-/// Nodes a generation may add to the tree: this many, and unless the tree is deep, this many per
-/// node it has. Some functions are written with dozens of copies of their arguments, which a wide
+/// Nodes a generation may add to the tree: this many, and this many per node it has, fewer if the
+/// tree is deep. Some functions are written with dozens of copies of their arguments, which a wide
 /// statement multiplies; a rewrite which copies a subtree at every level of a deep tree is
 /// quadratic, and runs out of this before it runs out of memory.
 const COPY_BUDGET: usize = 4_000_000;
 const COPIES_PER_NODE: usize = 200;
+const COPIES_PER_DEEP_NODE: usize = 20;
 /// Below this many nodes the depth makes no difference worth a walk.
 const SMALL_TREE: usize = 5_000;
 
@@ -116,7 +118,12 @@ fn is_deep(ast: &Ast, root: NodeId) -> bool {
         if depth > MAX_DEPTH / 2 {
             return true;
         }
-        stack.extend(ast.iter_expressions(node).map(|child| (child, depth + 1)));
+        // A chain of set operations or of AND and OR is written in a loop, however long.
+        let step = usize::from(!ast.is_any(node, &[Kind::SetOperation, Kind::Connector]));
+        stack.extend(
+            ast.iter_expressions(node)
+                .map(|child| (child, depth + step)),
+        );
     }
     false
 }
@@ -236,7 +243,7 @@ impl Generator {
     pub(crate) fn generate_as(&mut self, root: NodeId, copy: bool) -> Sql {
         let nodes = self.ast.node_count();
         let per_node = match nodes > SMALL_TREE && is_deep(&self.ast, root) {
-            true => 0,
+            true => COPIES_PER_DEEP_NODE,
             false => COPIES_PER_NODE,
         };
         let budget = nodes

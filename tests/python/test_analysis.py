@@ -3,6 +3,7 @@ import threading
 import pytest
 
 import ferrosql
+from ferrosql.optimizer.qualify_tables import qualify_tables
 
 TABLES = {"s.a": {"k": "int", "n": "string"}, "s.b": ["a_id"], "s.open": None}
 
@@ -97,3 +98,39 @@ def test_shared_between_threads(schema):
     for thread in threads:
         thread.join()
     assert found == ["s.a.k"] * 8
+
+
+@pytest.mark.parametrize("source", ["STREAM(s.a) h", "STREAM s.a h", "(s.a) h"])
+def test_wrapped_tables_keep_their_sources(source):
+    tables = {"s.a": ["id", "x"], "s.b": ["id", "y"]}
+    sql = f"SELECT h.x FROM {source} JOIN s.b d ON h.id = d.id"
+    (column,) = ferrosql.partial_lineage(sql, tables, "databricks").columns
+    assert [str(s) for s in column.sources] == ["s.a.x"] and column.complete
+    block = ferrosql.query_blocks(sql, tables, "databricks").blocks[0]
+    assert block.relations[0].tables == ((None, "s", "a"),)
+
+
+def test_union_by_name():
+    sql = "SELECT x, id FROM s.a UNION ALL BY NAME SELECT id, y FROM s.b"
+    found = ferrosql.partial_lineage(sql, {"s.a": ["id", "x"], "s.b": ["id", "y"]}, "databricks")
+    assert {c.name: [str(s) for s in c.sources] for c in found.columns} == {
+        "x": ["s.a.x"],
+        "id": ["s.a.id", "s.b.id"],
+        "y": ["s.b.y"],
+    }
+
+
+def test_a_join_in_parentheses_and_a_star_in_a_condition():
+    sql = "SELECT a.x FROM s.c c JOIN (s.a a JOIN s.b b ON a.i = b.i) ON c.i = a.i WHERE hash(*) = 1"
+    block = ferrosql.query_blocks(sql, {}, "databricks").blocks[0]
+    assert [r.tables for r in block.relations] == [((None, "s", t),) for t in "cab"]
+    assert len(block.joins) == 2
+    assert [str(s) for s in block.where[0].columns[0].sources] == ["s.c.*", "s.a.*", "s.b.*"]
+    with pytest.raises(ferrosql.NotPhysical):
+        block.where[0].expression.render_physical(plain)
+
+
+def test_a_bracketed_pivot_stays_valid():
+    sql = "SELECT k.a FROM (((t) PIVOT(SUM(a) FOR b IN ('x'))) AS k)"
+    found = qualify_tables(ferrosql.parse_one(sql, read="databricks"), dialect="databricks")
+    assert "FROM SELECT" not in found.sql("databricks")

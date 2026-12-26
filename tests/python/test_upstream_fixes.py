@@ -5,6 +5,7 @@ import ferrosql
 import pytest
 from ferrosql.optimizer import optimize
 from ferrosql.optimizer.annotate_types import annotate_types
+from ferrosql.optimizer.eliminate_joins import eliminate_joins
 from ferrosql.optimizer.qualify import qualify
 
 
@@ -90,6 +91,10 @@ def test_9709_replacement_group_references():
     assert transpiled(sql, "spark", "trino") == sql
     back = transpiled(r"SELECT REGEXP_REPLACE('ab', '(a)', '<\1> $')", "duckdb", "spark")
     assert r"'<$1> \\$'" in back, back
+    # A backslash before anything but a group keeps what follows: `\a` stays, `\\\1` ends in a group.
+    for replacement, spark in ((r"\a", r"\\\\a"), (r"\\\1", r"\\\\$1"), (r"x\\1", r"x\\\\1")):
+        out = transpiled(f"SELECT REGEXP_REPLACE(s, '(b)', '{replacement}')", "duckdb", "spark")
+        assert out.endswith(f"'{spark}')"), out
 
 
 def test_9708_nested_bitwise_functions_stay_grouped():
@@ -100,6 +105,28 @@ def test_9708_nested_bitwise_functions_stay_grouped():
     ):
         assert transpiled(f"SELECT {sql}", "snowflake", "sqlite") == f"SELECT {expected}"
     assert transpiled("SELECT a & b | c", "sqlite", "sqlite") == "SELECT a & b | c"
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "(a.k < 3 AND u.k > 1) OR (a.k = u.k AND a.k > 0)",
+        "(a.k = u.k AND a.k > 0) OR (a.k < 3 AND u.k > 1) OR (a.k = u.k AND a.k < 9)",
+        "(NOT a.k = u.k) OR (a.k = u.k AND a.k > 0)",
+        "(a.k = u.k) IS NULL OR (a.k = u.k AND a.k > 0)",
+        "COALESCE(a.k = u.k, TRUE) OR (a.k = u.k AND a.k > 0)",
+        "(a.k = u.k) = FALSE OR (a.k = u.k AND a.k > 0)",
+        "(a.k = u.k) IS DISTINCT FROM TRUE OR (a.k = u.k AND a.k > 0)",
+    ],
+)
+def test_9710_a_left_join_is_kept_unless_every_or_branch_equates_the_keys(condition):
+    sql = f"SELECT a.k FROM a LEFT JOIN (SELECT DISTINCT b.k FROM b) AS u ON {condition}"
+    out = eliminate_joins(ferrosql.parse_one(sql)).sql("duckdb")
+    assert "LEFT JOIN" in out
+    db = duckdb.connect()
+    db.execute("CREATE TABLE a AS SELECT 1 AS k; CREATE TABLE b (k INT); INSERT INTO b VALUES (1), (2), (NULL)")
+    rows = db.execute(sql).fetchall()
+    assert len(rows) > 1 and db.execute(out).fetchall() == rows
 
 
 @pytest.mark.parametrize("dialect", ["spark", "databricks"])

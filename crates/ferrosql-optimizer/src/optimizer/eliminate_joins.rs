@@ -218,12 +218,19 @@ pub fn join_condition(ast: &mut Ast, join: NodeId) -> Res<(Vec<NodeId>, Vec<Node
         }
     } else if normalized(ast, on, true) {
         let mut conditions: Vec<NodeId> = Vec::new();
-        for arm in ast.flatten(on, true).collect::<Vec<_>>() {
+        for (index, arm) in ast
+            .flatten(on, true)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .enumerate()
+        {
+            // Only an AND makes its operands hold; flatten on `NOT`, `IS` and the like yields theirs (#9710).
             let parts: Vec<_> = ast
                 .flatten(arm, true)
-                .filter(|part| ast.is(*part, Kind::EQ))
+                .filter(|part| ast.is(arm, Kind::And) && ast.is(*part, Kind::EQ))
                 .collect();
-            if conditions.is_empty() {
+            // Not `conditions.is_empty()`: an emptied intersection must stay empty (sqlglot #9710).
+            if index == 0 {
                 conditions = parts;
                 continue;
             }

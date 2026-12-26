@@ -260,6 +260,12 @@ fn wide_statements_generate() {
             "bigquery",
             vec!["SELECT initcap(a)"; 22_300].join(" UNION ALL "),
         ),
+        // A long chain of unions is deep, and still only wide.
+        (
+            "databricks",
+            "duckdb",
+            vec!["SELECT months_between(a, b), months_between(c, d)"; 4_000].join(" UNION ALL "),
+        ),
     ];
     let targets = [
         "",
