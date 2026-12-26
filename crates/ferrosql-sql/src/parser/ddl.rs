@@ -1070,6 +1070,14 @@ impl Parser {
             if found.is_empty() {
                 break;
             }
+            self.note_properties(
+                &found,
+                &[
+                    Kind::OnCommitProperty,
+                    Kind::SecureProperty,
+                    Kind::WithDataProperty,
+                ],
+            );
             properties.extend(found);
             self.match_expr(TokenType::COMMA, properties.last().copied());
         }
@@ -1527,7 +1535,11 @@ impl Parser {
             "ORDER BY" => self.parse_order(None, true, false)?,
             "PARTITION" => self.parse_partitioned_of()?,
             "PARTITION BY" | "PARTITIONED BY" | "PARTITIONED_BY" => {
-                Some(self.parse_partitioned_by()?)
+                let property = self.parse_partitioned_by()?;
+                if name == "PARTITIONED BY" {
+                    self.note_properties(&[property], &[Kind::PartitionedByProperty]);
+                }
+                Some(property)
             }
             "PRIMARY KEY" => Some(self.parse_primary_key(false, true, false)?),
             "REMOTE" => {
@@ -2114,7 +2126,16 @@ impl Parser {
             return Ok(vec![prop]);
         }
         if self.peek(TokenType::L_PAREN) {
-            return self.parse_wrapped_properties();
+            let found = self.parse_wrapped_properties()?;
+            self.note_properties(
+                &found,
+                &[
+                    Kind::FileFormatProperty,
+                    Kind::LocationProperty,
+                    Kind::Property,
+                ],
+            );
+            return Ok(found);
         }
         if self.match_text_seq(&["JOURNAL"]) {
             self.match_(TokenType::TABLE);

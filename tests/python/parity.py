@@ -19,6 +19,7 @@ FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
     # test_silent_changes.py
     "time": ("databricks", ("CAST(b AS TIME WITHOUT TIME ZONE)",)),
+    "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),
 }
 
 

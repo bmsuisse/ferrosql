@@ -1,6 +1,9 @@
-use crate::ast::{DType, FROM_DUCKDB, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value};
+use crate::ast::{
+    DType, FROM_DUCKDB, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value, nodes,
+};
 
 use super::{Generator, Sql};
+use crate::dialects::PropertiesLocation;
 
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
@@ -24,6 +27,9 @@ impl Generator {
         }
         if self.dialect.data.name == "databricks" {
             return self.databricks_sql(id).transpose();
+        }
+        if self.dialect.data.name == "duckdb" {
+            return self.duckdb_sql(id).transpose();
         }
         None
     }
@@ -99,6 +105,74 @@ impl Generator {
         }
         let index = self.ast.copy(index);
         Ok(vec![self.cast_node(index, DType::BIGINT, false)?])
+    }
+
+    /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.
+    pub(super) fn fixed_location(&self, id: NodeId) -> Option<PropertiesLocation> {
+        let node = &self.ast[id];
+        if self.dialect.data.name != "duckdb" {
+            return None;
+        }
+        // Without this one the table gets rows, whatever the source.
+        if node.kind == Kind::WithDataProperty && self.flag(id, "no") {
+            return Some(PropertiesLocation::PostExpression);
+        }
+        if !node.meta.get(FROM_DUCKDB).truthy() {
+            return None;
+        }
+        match node.kind {
+            Kind::SecureProperty => Some(PropertiesLocation::PostCreate),
+            Kind::FileFormatProperty | Kind::LocationProperty | Kind::Property => {
+                Some(PropertiesLocation::PostWith)
+            }
+            Kind::OnCommitProperty | Kind::WithDataProperty => {
+                Some(PropertiesLocation::PostExpression)
+            }
+            // `USING ICEBERG PARTITIONED BY` is not DuckDB's: both go.
+            Kind::PartitionedByProperty => {
+                let format = |&item: &NodeId| {
+                    self.ast.is(item, Kind::FileFormatProperty)
+                        && !self.ast[item].meta.get(FROM_DUCKDB).truthy()
+                };
+                let all = node
+                    .parent
+                    .map(|parent| nodes(&self.ast, parent, "expressions"));
+                (!all.is_some_and(|all| all.iter().any(format)))
+                    .then_some(PropertiesLocation::PostSchema)
+            }
+            _ => None,
+        }
+    }
+
+    fn duckdb_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let marked = |node: NodeId| self.ast[node].meta.get(FROM_DUCKDB).truthy();
+        Ok(Some(match self.ast[id].kind {
+            Kind::PartitionedByProperty if marked(id) => {
+                format!("PARTITIONED BY {}", self.sql_key(id, "this")?)
+            }
+            Kind::Property if marked(id) => {
+                let name = self.sql_key(id, "this")?;
+                format!("{name}={}", self.sql_key(id, "value")?)
+            }
+            Kind::FileFormatProperty | Kind::LocationProperty if marked(id) => {
+                self.property_sql(id)?
+            }
+            // The number comes first: `bucket(8, a)`.
+            kind @ (Kind::PartitionedByBucket | Kind::PartitionByTruncate)
+                if self
+                    .ast
+                    .find_ancestor(id, &[Kind::PartitionedByProperty])
+                    .is_some_and(marked) =>
+            {
+                let name = match kind {
+                    Kind::PartitionedByBucket => "BUCKET",
+                    _ => "TRUNCATE",
+                };
+                let args = ["expression", "this"].map(|key| self.ast.get(id, key).clone());
+                self.func(name, &args)?
+            }
+            _ => return Ok(None),
+        }))
     }
 
     /// Whether the infix form of a bitwise function must be parenthesized under its parent.

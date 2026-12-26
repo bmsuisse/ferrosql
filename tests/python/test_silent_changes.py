@@ -56,3 +56,36 @@ def test_time_from_other_dialects_to_databricks():
 def test_sequence_options_keep_their_no(option, dialect):
     sql = f"CREATE SEQUENCE s {option}"
     assert transpiled(sql, dialect) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE SECURE VIEW v AS SELECT 1 AS a",
+        "CREATE OR REPLACE TEMPORARY SECURE VIEW v AS SELECT 1 AS a",
+        "CREATE TABLE t (a INT) PARTITIONED BY (YEAR(a), b)",
+        "CREATE TABLE t (a INT) PARTITIONED BY (BUCKET(8, a), TRUNCATE(4, b))",
+        "CREATE TABLE t PARTITIONED BY (a) WITH (x=1) AS SELECT 1 AS a",
+        "CREATE TABLE t (a INT) WITH (x=1, 'y.z'='q', \"A b\"=\"C d\")",
+        "CREATE TEMPORARY TABLE t (a INT) WITH (x=1) ON COMMIT PRESERVE ROWS",
+        "CREATE TEMPORARY TABLE t AS SELECT 1 AS a WITH NO DATA ON COMMIT PRESERVE ROWS",
+        "CREATE TABLE t AS SELECT 1 AS a WITH DATA",
+        "CREATE SCHEMA s WITH (LOCATION='s3://b/f', FORMAT='parquet')",
+        "CREATE TABLE t (a INT) PARTITIONED BY (a) WITH (FORMAT='parquet', x=1)",
+    ],
+)
+def test_duckdb_keeps_its_own_clauses(sql):
+    assert transpiled(sql, "duckdb") == sql
+
+
+def test_duckdb_clauses_from_other_dialects():
+    # WITH NO DATA changes the rows of the table; the others are dropped as in sqlglot.
+    sql = "CREATE TABLE t AS SELECT 1 AS a WITH NO DATA"
+    assert transpiled(sql, "postgres", "duckdb") == sql
+    secure = "CREATE SECURE VIEW v AS SELECT 1 AS a"
+    assert transpiled(secure, "snowflake", "duckdb") == secure.replace("SECURE ", "")
+
+
+def test_foreign_clauses_are_not_turned_into_duckdb_options():
+    sql = "CREATE TABLE t (a INT) DATA_RETENTION_TIME_IN_DAYS=1"
+    assert transpiled(sql, "duckdb") == "CREATE TABLE t (a INT)"
