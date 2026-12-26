@@ -105,6 +105,7 @@ class Engines:
 
     def __init__(self):
         self.duck, self._spark = duckdb_connection(), None
+        self.duck_version = duckdb.__version__
 
     @property
     def spark(self):

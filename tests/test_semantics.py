@@ -10,6 +10,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 import semantic_ablation  # noqa: E402
 import semantic_catalogue  # noqa: E402
 import semantic_compare  # noqa: E402
+import semantic_harvest  # noqa: E402
 import semantic_runner  # noqa: E402
 import semantics  # noqa: E402
 
@@ -53,3 +54,28 @@ def test_duckdb_structs_are_not_arrays_or_maps():
     assert status == "ok"
     assert semantic_compare.normal(rows[0][0])[1][0][0] == "struct"
     assert semantic_compare.normal(rows[0][1])[0] == "map"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DROP TABLE t",
+        "SELECT 1; SELECT 2",
+        "SELECT * FROM read_csv('/etc/passwd')",
+        "SELECT * FROM '/etc/passwd'",
+        "SELECT * FROM text.`/etc/passwd`",
+        "SELECT java_method('java.lang.System', 'getenv', 'HOME')",
+    ],
+)
+def test_harvest_runs_only_contained_selects(sql):
+    assert semantic_harvest.safe(sql, "databricks") is None
+    assert semantic_harvest.safe(sql, "duckdb") is None
+
+
+def test_harvest_reads_printed_results():
+    block = "> SELECT abs(-1);\n 1\n> SELECT array(1, 2);\n [1,2]\n"
+    found = list(semantic_harvest.printed(block))
+    assert [query for query, _ in found] == ["SELECT abs(-1)", "SELECT array(1, 2)"]
+    assert semantic_harvest.matches([(1,)], found[0][1])
+    assert semantic_harvest.matches([([1, 2],)], found[1][1])
+    assert not semantic_harvest.matches([([2, 1],)], found[1][1])

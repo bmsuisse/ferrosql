@@ -57,3 +57,5 @@ jobs:
           fi
       - run: uv run --no-sync python tools/semantic_sweep.py --check
         if: ${{ !cancelled() && steps.full.outputs.yes }}
+      - run: uv run --no-sync python tools/semantic_harvest.py
+        if: ${{ !cancelled() && steps.full.outputs.yes }}

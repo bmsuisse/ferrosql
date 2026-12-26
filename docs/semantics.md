@@ -9,9 +9,10 @@ Testing finds counterexamples and stops them returning; it does not prove that e
 | `python tools/semantic_runner.py` | a ledger case that no longer does what its status says | DuckDB, Spark |
 | `python tools/semantic_catalogue.py check` | functions the engines have gained or lost | DuckDB, Spark |
 | `python tools/semantic_sweep.py --check` | a DuckDB signature whose status changed | DuckDB, Spark |
+| `python tools/semantic_harvest.py` | a new failure among the engines' documented examples | DuckDB, Spark |
 
-Run them with `uv run --group semantics`; Spark needs Java 17 or newer. `--update` (runner) and a plain run (sweep)
-rewrite the recorded files: review the diff. `semantic_sweep.py report` lists the known
+Run them with `uv run --group semantics`; Spark needs Java 17 or newer. `--update` (runner), a plain run (sweep) and
+`--update` (harvest) rewrite the recorded files: review the diff. `semantic_sweep.py report` lists the known
 differences, silent ones first. The fields of a ledger line are in `tools/semantics.py`.
 
 Spark is not Databricks, so its evidence is `spark-verified`. Not checked: functions that only Databricks has,
