@@ -14,6 +14,7 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
   `python -m ferrosql format [--check]` in Python.
 - Type stubs, in `ferrosql-stubs`, for every submodule, so that type checkers resolve them.
 - New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
+- Faster: generating long `AND` / `OR` chains takes linear time.
 
 ## 0.2.1
 
