@@ -10,6 +10,7 @@
 - [Column lineage](lineage.md)
 - [Output columns and pipelines](schema.md)
 - [Check a query](check.md)
+- [Analyze many queries against one schema](analysis.md)
 - [Tables a query reads and writes](facts.md)
 - [Redaction and fingerprints](redact.md)
 - [SQL templating](templating.md)

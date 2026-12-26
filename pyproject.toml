@@ -52,7 +52,7 @@ semantics = ["pyspark==4.3.0; python_version >= '3.11'", "duckdb==2.0.1; python_
 
 [tool.uv]
 # Without this, `uv run pytest` keeps testing the build from before a Rust change.
-cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "crates/**/*.rs" }, { file = "crates/**/*.py" }, { file = "crates/*/Cargo.toml" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "crates/**/*.rs" }, { file = "crates/**/*.py" }, { file = "ferrosql.pyi" }, { file = "crates/*/Cargo.toml" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

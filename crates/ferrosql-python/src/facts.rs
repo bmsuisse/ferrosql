@@ -1,7 +1,9 @@
 //! `ferrosql.query_facts` over `ferrosql_core::facts`.
 
+use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::facts::{TableRef, function_matches, query_facts_with};
+use ferrosql_core::partial_lineage::NamedTables;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -31,6 +33,18 @@ fn facts_of_query<'py>(
     known_functions: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let dialect = resolve(dialect)?;
+    facts(py, sql, &dialect, None, redact, known_functions)
+}
+
+/// `query_facts` against the tables of an `AnalysisSchema`.
+pub(crate) fn facts<'py>(
+    py: Python<'py>,
+    sql: &str,
+    dialect: &Dialect,
+    tables_known: Option<&NamedTables>,
+    redact: bool,
+    known_functions: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Bound<'py, PyList>> {
     let predicate = known_functions
         .filter(|known| known.is_callable())
         .map(|known| known.clone().unbind());
@@ -51,7 +65,8 @@ fn facts_of_query<'py>(
             }),
             _ => function_matches(&names, name),
         };
-        query_facts_with(sql, &dialect, |_, _, _| None, known)
+        let schema = |c: Option<&str>, d: Option<&str>, n: &str| tables_known?.get(c, d, n);
+        query_facts_with(sql, dialect, schema, known)
     });
     if let Some(error) = raised {
         return Err(error);
@@ -67,7 +82,7 @@ fn facts_of_query<'py>(
         false => to_py(py, &error),
     })?;
 
-    let mut written = found.predicate_sql(&dialect, redact);
+    let mut written = found.predicate_sql(dialect, redact);
     let statements = PyList::empty(py);
     for statement in &found.statements {
         let columns = PyList::empty(py);

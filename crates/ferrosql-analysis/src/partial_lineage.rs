@@ -3,6 +3,7 @@
 //! [`Analysis`] resolves names over the scopes of the parsed query without rewriting it; the graph
 //! is built on top of it, so other questions about the query can ask it too.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -586,17 +587,31 @@ pub(crate) fn table_name(ast: &Ast, table: NodeId) -> TableName {
 }
 
 /// Tables by their possibly dotted names, as [`check_tables`](crate::check::check_tables) and
-/// [`output_schema_tables`](crate::output_schema::output_schema_tables) take them.
-pub(crate) struct NamedTables<'t>(HashMap<String, Vec<NamedTable<'t>>>);
+/// [`output_schema_tables`](crate::output_schema::output_schema_tables) take them. Built once, its
+/// [`get`](Self::get) serves the `schema` of any number of calls, from any thread.
+///
+/// ```
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::partial_lineage::{NamedTables, TableSchema, partial_lineage};
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let columns = vec![("ID".to_owned(), None)];
+/// let tables = NamedTables::new([("s.T", TableSchema { columns, complete: true })], &dialect);
+/// let found = partial_lineage("SELECT id FROM t", &dialect, |c, d, n| tables.get(c, d, n))?;
+/// assert_eq!(found.columns[0].sources[0].to_string(), "t.id");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct NamedTables<S = TableSchema>(HashMap<String, Vec<NamedTable<S>>>);
 
 /// Catalog, db and schema of a table of one name.
-type NamedTable<'t> = (Option<String>, Option<String>, &'t TableSchema);
+type NamedTable<S> = (Option<String>, Option<String>, S);
 
-impl<'t> NamedTables<'t> {
-    pub(crate) fn new(tables: &'t [(String, TableSchema)], dialect: &Dialect) -> Self {
+impl<S: Borrow<TableSchema>> NamedTables<S> {
+    /// The names are normalized by `dialect`, which is to be that of the queries.
+    pub fn new<N: AsRef<str>>(tables: impl IntoIterator<Item = (N, S)>, dialect: &Dialect) -> Self {
         let mut by_name: HashMap<_, Vec<_>> = HashMap::new();
         for (written, schema) in tables {
-            if let Some((catalog, db, name)) = written_name(written, dialect) {
+            if let Some((catalog, db, name)) = written_name(written.as_ref(), dialect) {
                 let found = by_name.entry(name).or_default();
                 found.push((catalog, db, schema));
             }
@@ -606,12 +621,7 @@ impl<'t> NamedTables<'t> {
 
     /// A name matches as far as both sides give it. Where several tables match and none exactly,
     /// the columns are not known.
-    pub(crate) fn get(
-        &self,
-        catalog: Option<&str>,
-        db: Option<&str>,
-        name: &str,
-    ) -> Option<TableSchema> {
+    pub fn get(&self, catalog: Option<&str>, db: Option<&str>, name: &str) -> Option<TableSchema> {
         let fits = |part: &Option<String>, asked: Option<&str>| {
             part.is_none() || asked.is_none() || part.as_deref() == asked
         };
@@ -623,7 +633,7 @@ impl<'t> NamedTables<'t> {
             .iter()
             .find(|(c, d, _)| c.as_deref() == catalog && d.as_deref() == db);
         match (exact, found.as_slice()) {
-            (Some((.., schema)), _) | (None, [(.., schema)]) => Some((*schema).clone()),
+            (Some((.., schema)), _) | (None, [(.., schema)]) => Some(schema.borrow().clone()),
             (None, []) => None,
             (None, _) => Some(TableSchema::default()),
         }
