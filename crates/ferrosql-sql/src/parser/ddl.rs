@@ -117,6 +117,15 @@ impl Parser {
         }
     }
 
+    /// A `Command` keeps plain text, so a destructive statement in it would go unseen.
+    pub(crate) fn reject_hidden_statement(&mut self, tokens: &[Token]) -> Res<()> {
+        // The first token names the command itself.
+        if (1..tokens.len()).any(|i| crate::parsers::tsql::is_destructive(tokens, i)) {
+            self.raise_error("Unparsed text holds a statement; separate statements with ';'")?;
+        }
+        Ok(())
+    }
+
     // py: parser.py::Parser._parse_as_command
     pub fn parse_as_command(&mut self, start: &Token) -> Res<NodeId> {
         self.reach("_parse_as_command");
@@ -130,6 +139,13 @@ impl Parser {
             .nth(size)
             .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
+        if self.is_tsql() {
+            let from = self
+                .tokens
+                .partition_point(|token| token.start < start.start);
+            let rest = self.tokens[from..].to_vec();
+            self.reject_hidden_statement(&rest)?;
+        }
         self.warn_unsupported();
         // The last token's comments are in `text`.
         Ok(make!(self.ast, Kind::Command, this, expression))
@@ -356,7 +372,7 @@ impl Parser {
                     let command = self.prev().clone();
                     expression = Some(self.parse_as_command(&command)?);
                 } else {
-                    begin = Value::Bool(self.match_(TokenType::BEGIN));
+                    begin = Value::Bool(self.match_block_begin());
                     let return_ = self.match_text_seq(&["RETURN"]);
 
                     if self.peek(TokenType::STRING) {
@@ -822,6 +838,10 @@ impl Parser {
     // py: parser.py::Parser._parse_block
     pub fn parse_block(&mut self) -> Res<NodeId> {
         self.reach("_parse_block");
+        // Inside a T-SQL block, an `IF` or `WHILE` body must not take the rest of the script.
+        if self.block_depth > 0 {
+            return crate::parsers::tsql::parse_nested_body(self);
+        }
         let statements = self.parse_batch_statements(|p| p.parse_statement(), true)?;
         let items = statements.into_iter().map(Value::from).collect();
         node!(self, Kind::Block, expressions = Value::List(items))

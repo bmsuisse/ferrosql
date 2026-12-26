@@ -20,6 +20,11 @@ FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
     "spark": ("spark", KEPT),
     "databricks": ("databricks", ("INSTR(a, b, 1, 2)",)),
+    # test_hardening_tsql_blocks.py
+    "continued": ("postgres", ("\n'b'", "\n 'b'")),
+    "continued-redshift": ("redshift", ("\n'b'", "\n 'b'")),
+    "blocks": ("tsql", ("BEGIN RETURN 1 END", "BEGIN SELECT 1 END", " DELETE x", "DELETE SYSTEM STATISTICS", "BEGIN /* b */;", "ON DELETE FOO")),
+    "blocks-fabric": ("fabric", (" DELETE x", "DELETE SYSTEM STATISTICS", "BEGIN /* b */;")),
     # test_silent_changes.py
     "time": ("databricks", ("CAST(b AS TIME WITHOUT TIME ZONE)",)),
     "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),

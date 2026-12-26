@@ -94,6 +94,23 @@ impl Parser {
             self.advance();
             return self.parse_command().map(Some);
         }
+        // `END` is no command to the T-SQL tokenizer, a block's `END` needs its own tokens
+        if self.is_tsql() && self.curr_type() == TokenType::END && !self.has_next() {
+            self.advance();
+            return self.parse_command().map(Some);
+        }
+        if self.is_tsql() && self.has_next() {
+            let throws = self.curr_upper() == "THROW";
+            let other = matches!(
+                self.next_type(),
+                TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
+            );
+            if (throws || self.curr_upper() == "DENY") && !other {
+                let start = self.curr().clone();
+                self.advance();
+                return self.parse_as_command(&start).map(Some);
+            }
+        }
         if self.match_text_seq(&["WHILE"]) {
             return self.nested(|p| p.parse_whileblock().map(Some));
         }
@@ -126,7 +143,17 @@ impl Parser {
         self.warn_unsupported();
         let comments = self.prev_comments.clone();
         let this = self.prev_upper();
-        let expression = self.parse_string()?;
+        let mut expression = self.parse_string()?;
+        // `GO 5` repeats the batch
+        if this == "GO" && expression.is_none() {
+            expression = self.parse_number()?;
+        }
+        if let Some(text) = expression.filter(|_| self.is_tsql() && this != "GO") {
+            // The `_` keeps the tokenizer from taking the text as a command's argument again.
+            let text = format!("_ {}", self.ast.name(text));
+            let rest = self.dialect.tokenize(&text)?;
+            self.reject_hidden_statement(&rest)?;
+        }
         let id = make!(self.ast, Kind::Command, this, expression);
         self.finish(id, comments)
     }

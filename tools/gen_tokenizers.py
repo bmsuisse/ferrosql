@@ -75,7 +75,8 @@ def scalar_fields(k, d):
             for c in k.COMMENTS
         ),
         "var_single_tokens": vec(map(ch, sorted(k.VAR_SINGLE_TOKENS))),
-        "commands": tokens(k.COMMANDS),
+        # T-SQL's `END` closes a block, so it takes no command string (docs/fixes.md).
+        "commands": tokens(t for t in k.COMMANDS if t.name != "END" or "TSQL" not in (c.__name__ for c in type(d).__mro__)),
         "command_prefix_tokens": tokens(k.COMMAND_PREFIX_TOKENS),
         "tokens_preceding_hint": tokens(k.TOKENS_PRECEDING_HINT),
         "heredoc_tag_pattern": pattern(k.HEREDOC_TAG_PATTERN),

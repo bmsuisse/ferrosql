@@ -276,7 +276,11 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
         TokenType::NATIONAL_STRING | TokenType::NATIONAL_RAW_STRING => {
             |p, token| leaf(p, Kind::National, token)
         }
-        TokenType::STRING => |p, token| literal(p, token, true),
+        TokenType::STRING => |p, token| {
+            let node = literal(p, token, true)?;
+            p.join_continued_strings(node);
+            Ok(node)
+        },
         TokenType::NUMBER => |p, token| literal(p, token, false),
         TokenType::UNICODE_STRING => |p, token| {
             let escape = match p.match_text_seq(&["UESCAPE"]) {
@@ -300,7 +304,9 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
                 this = token.text.as_str(),
                 is_bytes
             );
-            p.finish_at(node, token, Vec::new()).map(Some)
+            let node = p.finish_at(node, token, Vec::new())?;
+            p.join_continued_strings(Some(node));
+            Ok(Some(node))
         },
         TokenType::HEX_STRING => |p, token| p.parse_hex_string(token).map(Some),
         TokenType::NULL => |p, _| node!(p, Kind::Null).map(Some),

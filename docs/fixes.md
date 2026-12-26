@@ -128,3 +128,21 @@ Found by fuzzing and checked against DuckDB (`tests/hardening/test_hardening_fuz
 - The executor raises on `QUALIFY` and `TABLESAMPLE` instead of ignoring them, and applies a `HAVING` of a query
   without `GROUP BY` or a projected aggregate (an error if it reads a column outside an aggregate).
 - Alias expansion that multiplies the query (`a + a AS b, b + b AS c, ..`) stops with "the tree is too large".
+
+## T-SQL statements and PostgreSQL continued strings
+
+sqlglot keeps these as `Command` text or rejects them. A consumer looking for `Delete`, `Drop` or `TruncateTable`
+must not lose one.
+
+- T-SQL: `BEGIN .. END` is a `Block`; `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH` is a `Block` of two
+  `Block`s. An empty one holds a `Semicolon`. A missing `END` is an error.
+- T-SQL: `GO` on its own line, a block's `END`, `BEGIN TRY`, and `DELETE`, `DROP`, `TRUNCATE`, `ALTER TABLE`
+  and `MERGE` need no `;` before them.
+- T-SQL: text that would stay in a `Command` and holds such a statement is a `ParseError`, for example
+  `PRINT 'a'` followed by `DELETE`, or a trigger whose body deletes. Other statements swallowed by a `Command`
+  (`SELECT`, `UPDATE`, `EXEC`) and dynamic SQL in strings are still text.
+- T-SQL: `DENY` and `THROW` before more text are `Command`s; `IF` and `WHILE` conditions take no alias.
+- T-SQL: `END` closes a block and is no alias (`BEGIN SELECT 1 END` is `BEGIN SELECT 1; END`); a `BEGIN` without
+  `END` is an error. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.
+- T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.
+- PostgreSQL: `'a'`, a newline and `'b'` are one string `'ab'` (sqlglot writes `CONCAT`), also for `E'..'`.

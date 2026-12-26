@@ -418,8 +418,10 @@ fn parse(
             }
             (ast, statements)
         });
-    // Trino's routine parser fails, rather than stops, where its block is cut
-    open |= probe && begins && trees.is_err() && dialect.data.parser == ParserClass::Trino;
+    // Trino's routine parser and T-SQL's blocks fail, rather than stop, where a block is cut
+    let cuts =
+        dialect.data.parser == ParserClass::Trino || matches!(dialect.data.name, "tsql" | "fabric");
+    open |= probe && begins && trees.is_err() && cuts;
     (trees, open)
 }
 

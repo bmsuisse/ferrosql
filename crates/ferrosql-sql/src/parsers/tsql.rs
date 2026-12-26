@@ -9,7 +9,7 @@ use crate::parser::query::TableArgs;
 use crate::parser::query::count_sum;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::time::format_time;
-use crate::tokens::TokenType;
+use crate::tokens::{Token, TokenType};
 
 pub const PORT: ParserPort = ParserPort {
     ported: &[
@@ -424,8 +424,7 @@ fn parse_commit_or_rollback(p: &mut Parser) -> Res {
 // py: parsers/tsql.py::TSQLParser._parse_transaction
 fn parse_transaction(p: &mut Parser) -> Res {
     if !p.match_texts(&["TRAN", "TRANSACTION"]) {
-        let start = p.prev().clone();
-        return p.parse_as_command(&start).map(Some);
+        return parse_begin(p).map(Some);
     }
     let this = p.parse_id_var_default()?;
     let transaction = node!(p, Kind::Transaction, this)?;
@@ -434,6 +433,220 @@ fn parse_transaction(p: &mut Parser) -> Res {
         p.ast.set(transaction, "mark", mark);
     }
     Ok(Some(transaction))
+}
+
+/// Whether `tokens[i]` starts a statement which drops or deletes something, not a permission,
+/// a trigger event or a foreign key action.
+pub(crate) fn is_destructive(tokens: &[Token], i: usize) -> bool {
+    let word = |at: usize| match tokens.get(at) {
+        Some(token) if !matches!(token.token_type, TokenType::STRING | TokenType::IDENTIFIER) => {
+            token.text.to_ascii_uppercase()
+        }
+        _ => String::new(),
+    };
+    let next = word(i + 1);
+    let starts = match word(i).as_str() {
+        "DELETE" => !matches!(next.as_str(), "CASCADE" | "NO" | "SET" | "RESTRICT"),
+        "TRUNCATE" | "ALTER" => next == "TABLE",
+        "MERGE" => !matches!(next.as_str(), "JOIN" | "UNION" | "," | ")"),
+        "DROP" => matches!(
+            next.as_str(),
+            "TABLE"
+                | "VIEW"
+                | "PROCEDURE"
+                | "PROC"
+                | "FUNCTION"
+                | "INDEX"
+                | "SCHEMA"
+                | "DATABASE"
+                | "TRIGGER"
+                | "TYPE"
+                | "SEQUENCE"
+        ),
+        _ => false,
+    };
+    let previous = i.checked_sub(1).map(word).unwrap_or_default();
+    starts
+        && !matches!(
+            previous.as_str(),
+            "THEN"
+                | "AFTER"
+                | "FOR"
+                | "OF"
+                | ","
+                | "."
+                | "("
+                | "INNER"
+                | "LEFT"
+                | "RIGHT"
+                | "FULL"
+                | "OUTER"
+                | "GRANT"
+                | "DENY"
+                | "REVOKE"
+        )
+}
+
+/// The tokens which start a new statement although no `;` is before them: a block's `END`, what
+/// follows it, `GO` on its own line and destructive statements.
+// ponytail: other statements still need a `;`, and fail to parse without one.
+pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
+    let is = |at: usize, words: &[&str]| {
+        tokens
+            .get(at)
+            .is_some_and(|t| words.iter().any(|w| t.text.eq_ignore_ascii_case(w)))
+    };
+    let mut breaks = Vec::new();
+    // `true` for a `BEGIN` block, `false` for a `CASE`
+    let mut open = Vec::new();
+    // A trigger is a `Command`: no breaks before its first `;`
+    let mut trigger = false;
+    // Where the current statement starts: after `WITH ..)` a `DELETE` is the CTE's
+    let mut start = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        if i > 0 && tokens[i - 1].token_type == TokenType::SEMICOLON {
+            start = i;
+            trigger = false;
+        }
+        start = start.max(breaks.last().copied().filter(|&at| at <= i).unwrap_or(0));
+        if i > 0 && is(i, &["TRIGGER"]) && is(i - 1, &["CREATE", "ALTER"]) {
+            trigger = true;
+        }
+        if trigger && !is(i, &["GO"]) {
+            continue;
+        }
+        match token.token_type {
+            TokenType::CASE => open.push(false),
+            TokenType::BEGIN
+                if !is(
+                    i + 1,
+                    &[
+                        "TRAN",
+                        "TRANSACTION",
+                        "DISTRIBUTED",
+                        "DIALOG",
+                        "CONVERSATION",
+                    ],
+                ) =>
+            {
+                open.push(true);
+                // `SET NOCOUNT ON BEGIN TRY`
+                if i > 0 && is(i + 1, &["TRY"]) && !is(i - 1, &["AS", "BEGIN", "ELSE"]) {
+                    breaks.push(i);
+                }
+            }
+            TokenType::END if !is(i + 1, &["CONVERSATION"]) => {
+                // `GENERATED ALWAYS AS ROW END` closes nothing
+                if !(i > 0 && is(i - 1, &["ROW"])) && open.pop() == Some(true) {
+                    let after = i + 1 + usize::from(is(i + 1, &["TRY", "CATCH"]));
+                    breaks.push(i);
+                    if tokens
+                        .get(after)
+                        .is_some_and(|t| t.token_type != TokenType::SEMICOLON)
+                    {
+                        breaks.push(after);
+                    }
+                }
+            }
+            TokenType::COMMAND if is(i, &["GO"]) && (i == 0 || tokens[i - 1].line < token.line) => {
+                trigger = false;
+                // `GO 5` repeats the batch
+                let count =
+                    usize::from(tokens.get(i + 1).is_some_and(|t| {
+                        t.line == token.line && t.token_type == TokenType::NUMBER
+                    }));
+                breaks.extend([i, i + 1 + count]);
+            }
+            _ if i > 0
+                && is_destructive(tokens, i)
+                && !is(i - 1, &["AS", "(", "BEGIN", "ELSE", "TRY", "CATCH"])
+                && !(is(i - 1, &[")"]) && is(start, &["WITH"])) =>
+            {
+                breaks.push(i)
+            }
+            _ => {}
+        }
+    }
+    breaks
+}
+
+/// `BEGIN .. END` and `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH`, after the `BEGIN`.
+fn parse_begin(p: &mut Parser) -> Res<NodeId> {
+    let start = p.prev().clone();
+    if p.match_texts(&["DISTRIBUTED", "DIALOG", "CONVERSATION"])
+        || (!p.has_curr() && !p.has_next_chunk())
+    {
+        return p.parse_as_command(&start);
+    }
+    if !p.match_text_seq(&["TRY"]) {
+        if p.match_text_seq(&["CATCH"]) {
+            p.raise_error("BEGIN CATCH without BEGIN TRY")?;
+        }
+        let mut statements = parse_block_statements(p, None)?;
+        statements.push(make!(p.ast, Kind::EndStatement));
+        return node!(p, Kind::Block, expressions = statements, begin = true);
+    }
+    let tried = parse_block_statements(p, Some("TRY"))?;
+    let tried = node!(p, Kind::Block, expressions = tried, begin = "TRY")?;
+    next_statement(p);
+    if !(p.match_(TokenType::BEGIN) && p.match_text_seq(&["CATCH"])) {
+        p.raise_error("Expected BEGIN CATCH")?;
+    }
+    let caught = parse_block_statements(p, Some("CATCH"))?;
+    let caught = node!(p, Kind::Block, expressions = caught, begin = "CATCH")?;
+    node!(p, Kind::Block, expressions = vec![tried, caught])
+}
+
+/// Moves on to the next chunk which holds anything.
+fn next_statement(p: &mut Parser) {
+    while !p.has_curr() && p.has_next_chunk() {
+        p.advance_chunk();
+    }
+}
+
+/// The statements of a block up to and including its `END [suffix]`.
+fn parse_block_statements(p: &mut Parser, suffix: Option<&str>) -> Res<Vec<NodeId>> {
+    p.block_depth += 1;
+    let mut statements = Vec::new();
+    loop {
+        next_statement(p);
+        if p.match_(TokenType::END) {
+            if suffix.is_some_and(|suffix| !p.match_text_seq(&[suffix])) {
+                p.raise_error("Mismatched END")?;
+            }
+            // A block may be empty, the tree may not
+            if statements.is_empty() {
+                statements.push(make!(p.ast, Kind::Semicolon));
+            }
+            break;
+        }
+        let index = p.index;
+        let statement = match p.has_curr() {
+            true => p.parse_statement()?,
+            false => None,
+        };
+        // A comment's `;` leaves a chunk of its own.
+        match statement {
+            Some(statement) if index != p.index || !p.has_curr() => statements.push(statement),
+            _ => {
+                p.raise_error("Expected END")?;
+                break;
+            }
+        }
+    }
+    p.block_depth -= 1;
+    Ok(statements)
+}
+
+/// The body of an `IF` or `WHILE` inside a block: one statement, or up to its own `END`.
+pub(crate) fn parse_nested_body(p: &mut Parser) -> Res<NodeId> {
+    next_statement(p);
+    let mut statements = match p.match_block_begin() {
+        true => parse_block_statements(p, None)?,
+        false => p.parse_statement()?.into_iter().collect(),
+    };
+    statements.push(make!(p.ast, Kind::EndStatement));
+    node!(p, Kind::Block, expressions = statements)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_returns
@@ -648,6 +861,10 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
 fn parse_if(p: &mut Parser) -> Res {
     let this = p.parse_wrapped(true, |p| p.parse_expression())?;
     let on_true = p.parse_block()?;
+    // In a nested block the `ELSE` of a `BEGIN .. END` body starts its own chunk.
+    if p.block_depth > 0 && !p.has_curr() && p.next_chunk_starts(TokenType::ELSE) {
+        p.advance_chunk();
+    }
     let on_false = match p.match_(TokenType::ELSE) {
         true => Value::from(p.parse_block()?),
         false => Value::Bool(false),

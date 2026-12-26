@@ -228,7 +228,8 @@ impl Formatter<'_> {
         let mut heredocs = 0;
         for id in roots.iter().flatten().flat_map(|&root| ast.dfs(root)) {
             match ast[id].kind {
-                Kind::Command => return Err(Reason::Command),
+                // `GO` is reported as a batch, below
+                Kind::Command if ast.text(id, "this") != "GO" => return Err(Reason::Command),
                 Kind::Heredoc => heredocs += 1,
                 // With its text, as the positions within a hint count from the hint
                 Kind::Identifier => {

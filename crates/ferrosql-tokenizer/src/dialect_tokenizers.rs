@@ -561,7 +561,7 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
             c.identifiers = vec![("[".into(), "]".into()), ("\u{22}".into(), "\u{22}".into())];
             c.hex_strings = vec![("0x".into(), "".into()), ("0X".into(), "".into())];
             c.var_single_tokens = vec!['#', '$', '@'];
-            c.commands = vec![T::COMMAND, T::END, T::FETCH, T::RENAME, T::SHOW];
+            c.commands = vec![T::COMMAND, T::FETCH, T::RENAME, T::SHOW];
             c.keywords.remove("/*+");
             c.keywords.extend([
                 ("TINYINT".into(), T::UTINYINT),
@@ -2285,7 +2285,7 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
             c.identifiers = vec![("[".into(), "]".into()), ("\u{22}".into(), "\u{22}".into())];
             c.hex_strings = vec![("0x".into(), "".into()), ("0X".into(), "".into())];
             c.var_single_tokens = vec!['#', '$', '@'];
-            c.commands = vec![T::COMMAND, T::END, T::FETCH, T::RENAME, T::SHOW];
+            c.commands = vec![T::COMMAND, T::FETCH, T::RENAME, T::SHOW];
             c.keywords.remove("/*+");
             c.keywords.extend([
                 ("TINYINT".into(), T::UTINYINT),

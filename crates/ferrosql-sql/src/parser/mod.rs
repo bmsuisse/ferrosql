@@ -161,6 +161,8 @@ pub struct Parser {
     pub index: isize,
     pub prev_comments: Vec<String>,
     pub(crate) chunks: Vec<Vec<Token>>,
+    /// How many T-SQL `BEGIN` blocks are open.
+    pub(crate) block_depth: usize,
     pub(crate) chunk_index: usize,
     node_count: i64,
     /// Read at every position outside the tokens.
@@ -256,6 +258,7 @@ impl Parser {
             index: 0,
             prev_comments: Vec::new(),
             chunks: Vec::new(),
+            block_depth: 0,
             chunk_index: 0,
             node_count: 0,
             sentinel: sentinel(),
@@ -346,6 +349,13 @@ impl Parser {
 
     pub(crate) fn has_next_chunk(&self) -> bool {
         self.chunk_index < self.chunks.len()
+    }
+
+    pub(crate) fn next_chunk_starts(&self, token_type: TokenType) -> bool {
+        self.chunks
+            .get(self.chunk_index)
+            .and_then(|chunk| chunk.first())
+            .is_some_and(|token| token.token_type == token_type)
     }
 
     // py: parser.py::Parser._advance_chunk
@@ -755,6 +765,22 @@ impl Parser {
         Ok(())
     }
 
+    pub(crate) fn is_tsql(&self) -> bool {
+        matches!(self.dialect.data.name, "tsql" | "fabric")
+    }
+
+    /// The `BEGIN` of a plain block: T-SQL's `BEGIN TRY` and `BEGIN CATCH` are statements.
+    pub(crate) fn match_block_begin(&mut self) -> bool {
+        let tried = self.is_tsql()
+            && self
+                .tokens
+                .get((self.index + 1) as usize)
+                .is_some_and(|next| {
+                    next.text.eq_ignore_ascii_case("TRY") || next.text.eq_ignore_ascii_case("CATCH")
+                });
+        !tried && self.match_(TokenType::BEGIN)
+    }
+
     // py: parser.py::Parser._parse_batch_end
     pub(crate) fn parse_batch_end_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_batch_end");
@@ -770,8 +796,11 @@ impl Parser {
         self.reach("_parse_batch_statements");
         let mut expressions = Vec::new();
         if sep_first_statement {
-            self.match_(TokenType::BEGIN);
-            expressions.push(parse_method(self)?);
+            self.match_block_begin();
+            // In T-SQL the first statement may start the next chunk.
+            if self.has_curr() || !self.is_tsql() || !self.has_next_chunk() {
+                expressions.push(parse_method(self)?);
+            }
         }
         while self.chunk_index < self.chunks.len() {
             self.advance_chunk();
@@ -783,6 +812,10 @@ impl Parser {
                 continue;
             }
             expressions.push(parse_method(self)?);
+            // A T-SQL `IF` body may hold its own `ELSE`
+            if sep_first_statement && self.is_tsql() && self.peek(TokenType::ELSE) {
+                return Ok(expressions);
+            }
             if self.index < self.tokens.len() as isize {
                 self.raise_error("Invalid expression / Unexpected token")?;
             }
@@ -810,13 +843,21 @@ impl Parser {
             .set_limit(nodes.saturating_add(BASE_BUDGET + COPIED_NODES));
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
+        // T-SQL statements need no `;`.
+        let breaks = match self.is_tsql() {
+            true => crate::parsers::tsql::statement_breaks(&raw_tokens),
+            false => Vec::new(),
+        };
         // Most inputs are a single statement, so its tokens are the only chunk.
-        let (mut chunks, raw_tokens) = match raw_tokens.iter().any(splits) {
+        let (mut chunks, raw_tokens) = match !breaks.is_empty() || raw_tokens.iter().any(splits) {
             true => (vec![Vec::new()], raw_tokens),
             false => (vec![raw_tokens], Vec::new()),
         };
         let mut tokens = raw_tokens.into_iter().enumerate().peekable();
         while let Some((i, mut token)) = tokens.next() {
+            if breaks.binary_search(&i).is_ok() && !chunks[chunks.len() - 1].is_empty() {
+                chunks.push(Vec::new());
+            }
             let last = chunks.len() - 1;
             if token.token_type == TokenType::SEMICOLON {
                 if !token.comments.is_empty() {

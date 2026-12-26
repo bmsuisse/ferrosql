@@ -259,6 +259,23 @@ impl Parser {
         parse(self, &token)
     }
 
+    /// PostgreSQL: a literal goes on in a next one after a newline (docs/fixes.md).
+    pub(crate) fn join_continued_strings(&mut self, node: Option<NodeId>) {
+        let Some(node) = node.filter(|_| matches!(self.dialect.data.name, "postgres" | "redshift"))
+        else {
+            return;
+        };
+        while self.curr_type() == TokenType::STRING
+            && self
+                .sql_between(self.prev().end + 1, self.curr().start)
+                .contains('\n')
+        {
+            self.advance();
+            let text = [self.ast.text(node, "this"), &self.prev_text()].concat();
+            self.ast.set(node, "this", text);
+        }
+    }
+
     pub(crate) fn parse_primary_token(&mut self, token: &crate::tokens::Token) -> Res {
         let token_type = token.token_type;
         let entry = self.class.entry(|flags| flags.primary_parsers, &token_type);
