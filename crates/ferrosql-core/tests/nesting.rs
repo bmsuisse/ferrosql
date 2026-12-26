@@ -312,4 +312,15 @@ fn prefixed_bigquery_calls_and_copying_functions() {
         let error = parse("snowflake", open, ")", levels).expect_err(open);
         assert!(error.contains(BUDGET), "{error}");
     }
+    // Padding the statement must not raise the node limit past memory
+    let sql = format!(
+        "SELECT {}x{}{}",
+        "div0null(a, ".repeat(24),
+        ")".repeat(24),
+        ", 1".repeat(35_000)
+    );
+    let dialect = Dialect::get_or_raise("snowflake").expect("dialect");
+    let parsed = dialect.parse_one(&sql, ParserOptions::default());
+    let error = parsed.expect_err("too many copies").to_string();
+    assert!(error.contains(BUDGET), "{error}");
 }

@@ -61,7 +61,9 @@ const MAX_DEPTH: usize = 1000;
 /// backtracking that grows exponentially, in time and memory.
 const BASE_BUDGET: usize = 500_000;
 const BUDGET_PER_TOKEN: usize = 100;
-/// Nodes allowed on top of that: some functions copy their arguments, as `DIV0` does.
+/// Some functions copy their arguments, as `DIV0` does, so nodes have a limit of their own:
+/// this many per token, which stays low so that padding cannot raise it past memory.
+const NODES_PER_TOKEN: usize = 10;
 const COPIED_NODES: usize = 2_000_000;
 
 /// The `repr` of a node class.
@@ -803,7 +805,9 @@ impl Parser {
         self.ast.reserve(total);
         self.budget = BASE_BUDGET.saturating_add(total.saturating_mul(BUDGET_PER_TOKEN));
         // Past this, copies are empty and the parse fails.
-        self.ast.set_limit(self.budget.saturating_add(COPIED_NODES));
+        let nodes = total.saturating_mul(NODES_PER_TOKEN);
+        self.ast
+            .set_limit(nodes.saturating_add(BASE_BUDGET + COPIED_NODES));
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
         // Most inputs are a single statement, so its tokens are the only chunk.
