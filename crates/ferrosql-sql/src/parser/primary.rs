@@ -121,14 +121,60 @@ impl Parser {
 
     // py: parser.py::Parser._is_table_query
     pub fn is_table_query(&self) -> bool {
-        // Spark and Databricks read `TABLE t` too (docs/fixes.md). Only as a whole statement or in
-        // parentheses: sqlglot pins `INSERT .. TABLE t` as it is written.
-        (self.flags.supports_table_query
-            || (matches!(self.dialect.data.name, "spark" | "databricks")
-                && (self.index == 0 || self.prev_type() == TokenType::L_PAREN)))
+        (self.flags.supports_table_query || self.is_spark_table_query())
             && self.curr_type() == TokenType::TABLE
             && (self.flags.id_var_tokens.contains(self.next_type())
                 || self.next_type() == TokenType::ONLY)
+    }
+
+    /// Spark and Databricks read `TABLE t` too (docs/fixes.md). There `table` can name a column,
+    /// so only a whole statement or a parenthesized query counts.
+    fn is_spark_table_query(&self) -> bool {
+        if !matches!(self.dialect.data.name, "spark" | "databricks")
+            || self.curr_type() != TokenType::TABLE
+        {
+            return false;
+        }
+        // A query's `(` follows these; a column list's follows a name or `BY`.
+        let opens = |index: isize| {
+            index == 0
+                || matches!(
+                    self.token(index - 1).token_type,
+                    TokenType::FROM
+                        | TokenType::JOIN
+                        | TokenType::L_PAREN
+                        | TokenType::ALIAS
+                        | TokenType::UNION
+                        | TokenType::INTERSECT
+                        | TokenType::EXCEPT
+                        | TokenType::ALL
+                )
+        };
+        if self.index != 0 && !(self.prev_type() == TokenType::L_PAREN && opens(self.index - 1)) {
+            return false;
+        }
+        let kind = |index: isize| {
+            let token = usize::try_from(index).ok().and_then(|i| self.tokens.get(i));
+            token.map(|token| token.token_type)
+        };
+        let mut end = self.index + 2;
+        while kind(end) == Some(TokenType::DOT) {
+            end += 2;
+        }
+        matches!(
+            kind(end),
+            None | Some(
+                TokenType::SEMICOLON
+                    | TokenType::R_PAREN
+                    | TokenType::ORDER_BY
+                    | TokenType::LIMIT
+                    | TokenType::OFFSET
+                    | TokenType::PIPE_GT
+                    | TokenType::UNION
+                    | TokenType::INTERSECT
+                    | TokenType::EXCEPT
+            )
+        )
     }
 
     // py: parser.py::Parser._is_values_identifier

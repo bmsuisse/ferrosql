@@ -89,7 +89,6 @@ The executor returns other rows than sqlglot's where DuckDB shows its rows to be
 
 Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`). No `FIXES` entry:
 
-- `range(3) t(i)` and `generate_series(..) t(i)` keep `AS t(i)` as a table function. sqlglot writes `AS _u(t)`, which loses `i`.
 - A DuckDB `MAP {k: v}` is `MAP(k, v)` for Spark and Databricks. sqlglot writes `MAP STRUCT(..)`, or raises `ValueError` for a key that is not a name.
 - Databricks and Spark `UPDATE` and `MERGE` towards DuckDB drop the target table in front of `SET` and insert columns, which DuckDB rejects.
 - Databricks `v:a::STRING` is `v ->> '$.a'` in DuckDB: `->` keeps the JSON quotes.

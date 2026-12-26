@@ -392,7 +392,6 @@ impl Generator {
         )))
     }
 
-    /// DuckDB's `dayname` and `monthname` are full words, Databricks' are three letters.
     /// DuckDB rejects `t.v` on the left of `SET`, and in the column list of a `MERGE` insert.
     fn unqualify_set_columns(&mut self, id: NodeId) {
         let Some(table) = self.ast.child(id, "this") else {
@@ -450,7 +449,13 @@ impl Generator {
         }) else {
             return;
         };
-        if !self.ast.is_type(to, &text) {
+        // `[*]` gives a list, which `->>` would not write as JSON.
+        if !self.ast.is_type(to, &text)
+            || self
+                .ast
+                .find(extract, &[Kind::JSONPathWildcard], true)
+                .is_some()
+        {
             return;
         }
         let parts = ["this", "expression"].map(|key| (key, self.ast.get(extract, key).clone()));
@@ -502,6 +507,7 @@ impl Generator {
         self.func("MAP", &args).map(Some)
     }
 
+    /// DuckDB's `dayname` and `monthname` are full words, Databricks' are three letters.
     fn full_name(
         &mut self,
         id: NodeId,

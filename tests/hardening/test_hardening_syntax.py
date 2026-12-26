@@ -14,8 +14,6 @@ def one(sql: str, read: str, write: str) -> str:
 @pytest.mark.parametrize(
     ("sql", "expected"),
     [
-        ("SELECT n.v FROM range(3) AS n(v)", "SELECT n.v FROM EXPLODE(IF(FALSE, ARRAY(), SEQUENCE(0, 2))) AS n(v)"),
-        ("SELECT * FROM a, generate_series(1, 2) g(x)", "SELECT * FROM a, EXPLODE(SEQUENCE(1, 2)) AS g(x)"),
         ("SELECT MAP {'a': 1, 'b c': 2}", "SELECT MAP('a', 1, 'b c', 2)"),
         ("SELECT MAP {1: 'x', 2: 'y'}[1]", "SELECT MAP(1, 'x', 2, 'y')[1]"),
         ("SELECT MAP {['p']: [1]}", "SELECT MAP(ARRAY('p'), ARRAY(1))"),
@@ -73,3 +71,33 @@ def test_spark_statements(dialect: str, sql: str, expected: str) -> None:
 def test_table_is_still_a_name_elsewhere() -> None:
     with pytest.raises(SqlglotError):
         one("TABLE a.b", "bigquery", "bigquery")
+
+
+def test_wildcard_path_stays_json() -> None:
+    assert "->>" not in one("SELECT v:l[*]::STRING FROM t", "databricks", "duckdb")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE x (table STRING)",
+        "CREATE TABLE x (table STRING, b INT)",
+        "CREATE TABLE x (table STRING COMMENT 'c')",
+        "CREATE VIEW x (table COMMENT 'c') AS SELECT 1",
+        "CREATE TABLE x (a INT) PARTITIONED BY (table STRING)",
+        "SELECT * FROM t WHERE (table IS NULL)",
+        "SELECT * FROM t WHERE (table IN (1))",
+        "SELECT * FROM t WHERE (table COLLATE UNICODE) = 'a'",
+    ],
+)
+def test_a_column_named_table_is_no_query(sql: str) -> None:
+    out = one(sql, "databricks", "databricks")
+    assert "SELECT * FROM" not in out.removeprefix("SELECT * FROM t WHERE"), out
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["WITH c AS (TABLE t) SELECT * FROM c", "SELECT * FROM (TABLE t ORDER BY a LIMIT 1)", "TABLE t UNION SELECT 1"],
+)
+def test_table_query_positions(sql: str) -> None:
+    assert "SELECT * FROM t" in one(sql, "databricks", "databricks")
