@@ -316,6 +316,18 @@ fn unit_name(ast: &Ast, unit: Option<NodeId>) -> Option<String> {
 
 // py: parsers/duckdb.py::_build_date_trunc
 fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
+    // A column holds the unit: sqlglot turns its name into the unit, `DATE_TRUNC('U', d)` for `u`.
+    if let &[unit, value] = &args[..]
+        && p.ast.is(unit, Kind::Column)
+    {
+        let name = "DATE_TRUNC";
+        return Ok(make!(
+            p.ast,
+            Kind::Anonymous,
+            this = name,
+            expressions = vec![unit, value]
+        ));
+    }
     let trunc = helpers::date_trunc_to_time(&mut p.ast, &args);
     if let Some(unit) = p.ast.child(trunc, "unit")
         && p.ast.is_any(unit, &[Kind::Literal, Kind::Var])

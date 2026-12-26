@@ -47,6 +47,32 @@ impl Generator {
                 Ok(position.map(|position| format!("NULLIF({position}, 0)")))
             }
             Kind::GenerateSeries => self.empty_when_descending(id),
+            // NULL, not false.
+            Kind::IsNan => {
+                let Some(value) = self.ast.child(id, "this") else {
+                    return Ok(None);
+                };
+                let value = self.operand(value)?;
+                let call = self.written_as_usual(id)?;
+                Ok(call.map(|call| format!("CASE WHEN NOT {value} IS NULL THEN {call} END")))
+            }
+            // A TINYINT, not a DOUBLE.
+            Kind::Sign => {
+                let call = self.written_as_usual(id)?;
+                Ok(call.map(|call| format!("CAST({call} AS TINYINT)")))
+            }
+            // A scalar, 0 or empty, for JSON of another shape, where Databricks gives NULL.
+            Kind::JSONKeys if self.ast.child(id, "expression").is_none() => {
+                let Some(json) = self.ast.child(id, "this") else {
+                    return Ok(None);
+                };
+                let json = self.operand(json)?;
+                let keys = self.written_as_usual(id)?;
+                Ok(keys.map(|keys| {
+                    format!("CASE WHEN NOT {json} IS NULL THEN COALESCE({keys}, ARRAY()) END")
+                }))
+            }
+            Kind::Trunc if self.ast.child(id, "decimals").is_some() => self.toward_zero(id),
             _ => Ok(None),
         }
     }
@@ -69,6 +95,28 @@ impl Generator {
             }));
         }
         Ok(read)
+    }
+
+    /// DuckDB's `trunc(x, n)` keeps `n` decimals; the Spark generator drops them.
+    fn toward_zero(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let (Some(value), Some(places)) =
+            (self.ast.child(id, "this"), self.ast.child(id, "decimals"))
+        else {
+            return Ok(None);
+        };
+        let constant = match self.ast[places].kind {
+            Kind::Neg => self.ast.child(places, "this"),
+            _ => Some(places),
+        };
+        if !constant.is_some_and(|node| self.ast.is(node, Kind::Literal)) {
+            self.unsupported("Databricks truncates to a constant number of decimals only")?;
+        }
+        let args = [value, places].map(Value::from);
+        let (value, up) = (self.operand(value)?, self.func("CEIL", &args)?);
+        let down = self.func("FLOOR", &args)?;
+        Ok(Some(format!(
+            "CASE WHEN {value} < 0 THEN {up} ELSE {down} END"
+        )))
     }
 
     /// DuckDB's series from a higher to a lower number is empty, `SEQUENCE` counts down.

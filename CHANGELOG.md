@@ -22,6 +22,10 @@ Fixed, DuckDB aggregates to Databricks that gave other results: `array_agg` / `l
 Fixed, DuckDB list functions to Databricks: `list_concat` of a NULL list was NULL, `list_distinct` kept NULL,
 `array_position` gave 0 for a missing element and a descending `generate_series` counted down.
 
+Fixed, DuckDB scalar functions to Databricks: `trunc(x, n)` became a cast to `BIGINT`, `date_trunc` with the unit in a
+column took the column name as unit, `isnan(NULL)` was false, `json_array_length` / `json_keys` gave NULL for other
+JSON shapes, and `sign` returned a `DOUBLE`.
+
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
 - New: a formatter that keeps comments, names and functions as written, and leaves a statement it

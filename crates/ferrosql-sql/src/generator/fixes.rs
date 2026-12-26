@@ -561,6 +561,17 @@ impl Generator {
             let args = self.ast.expressions(id).to_vec();
             return self.func("AVG", &args).map(Some);
         }
+        if name == "JSON_ARRAY_LENGTH"
+            && args.len() == 1
+            && self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            && let Some(json) = args[0].as_node()
+        {
+            let json = self.operand(json)?;
+            let length = self.func(&name, &args)?;
+            return Ok(Some(format!(
+                "CASE WHEN NOT {json} IS NULL THEN COALESCE({length}, 0) END"
+            )));
+        }
         if name == "DATE_PART" {
             return self.weekday_part(id);
         }
