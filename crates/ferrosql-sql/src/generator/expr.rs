@@ -692,6 +692,13 @@ impl Generator {
                 sqls.push_str(&self.sql(node)?);
                 continue;
             }
+            if node != expression
+                && kind == Kind::Div
+                && let Some(sql) = self.prepare_division(node, self.flag(expression, "typed"))?
+            {
+                sqls.push_str(&sql);
+                continue;
+            }
             if self.flag(node, "operator") {
                 op = self.sql_key(node, "operator")?;
                 if !self.flags.bare_operators.contains(&op.as_str()) {
@@ -1332,6 +1339,19 @@ impl Generator {
     // py: generator.py::Generator.div_sql
     pub fn div_sql(&mut self, id: NodeId) -> Sql {
         self.reach("div_sql");
+        match self.prepare_division(id, true)? {
+            Some(sql) => Ok(sql),
+            None => self.binary(id, "/"),
+        }
+    }
+
+    /// Fits a division to the dialect, or writes it where `/` does not do. Without `truncate` an
+    /// integer quotient stays fractional: `truncated_div_sql` truncates the whole chain once.
+    fn prepare_division(
+        &mut self,
+        id: NodeId,
+        truncate: bool,
+    ) -> Result<Option<String>, SqlglotError> {
         let (left, right) = (self.ast.child(id, "this"), self.ast.child(id, "expression"));
         self.nullif_zero_divisor(id);
         let typed = self.flag(id, "typed");
@@ -1343,7 +1363,8 @@ impl Generator {
                     let cast = self.cast_node(copy, DType::DOUBLE, false)?;
                     self.ast.replace(left, cast);
                 }
-            } else if !self.dialect.typed_division
+            } else if truncate
+                && !self.dialect.typed_division
                 && typed
                 && self.ast.is_type(left, &INTEGER_TYPES)
                 && self.ast.is_type(right, &INTEGER_TYPES)
@@ -1354,12 +1375,12 @@ impl Generator {
                     && (self.flag(id, "safe") || !self.flags.safe_int_division)
                 {
                     let int_div = make!(self.ast, Kind::IntDiv, this = left, expression = divisor);
-                    return self.sql(int_div);
+                    return self.sql(int_div).map(Some);
                 }
-                return self.truncated_div_sql(left, divisor);
+                return self.truncated_div_sql(left, divisor).map(Some);
             }
         }
-        self.binary(id, "/")
+        Ok(None)
     }
 
     // py: generator.py::Generator._truncated_div_sql

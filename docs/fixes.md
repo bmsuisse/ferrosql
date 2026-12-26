@@ -14,6 +14,11 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 - [#9709](https://github.com/tobymao/sqlglot/issues/9709): `REGEXP_REPLACE` group references are rewritten between `$1` (Hive, Spark, Presto) and `\1` (DuckDB, Postgres, Snowflake, BigQuery) in literal replacements.
 - [#9708](https://github.com/tobymao/sqlglot/issues/9708): nested bitwise functions keep their grouping in infix output.
 
+Open sqlglot pull requests, ported in whole or in part after checking them against engine documentation or DuckDB
+(no `FIXES` entry, so `tools/differential.py` reports them):
+
+- [#9600](https://github.com/tobymao/sqlglot/pull/9600), in part: every division of a chain `a / b / c` is translated, not only the last: `NULLIF` for a zero divisor, the cast to a float and integer division.
+
 Databricks SQL that sqlglot gets wrong, checked against the Databricks SQL reference (no sqlglot issue filed;
 `tests/python/test_roundtrip.py`).
 They have no `FIXES` entry, so `tools/differential.py` reports them:

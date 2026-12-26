@@ -1,5 +1,6 @@
 """sqlglot's open issues fixed in ferrosql; see docs/fixes.md."""
 
+import duckdb
 import ferrosql
 from ferrosql.optimizer import optimize
 from ferrosql.optimizer.qualify import qualify
@@ -97,3 +98,14 @@ def test_9708_nested_bitwise_functions_stay_grouped():
     ):
         assert transpiled(f"SELECT {sql}", "snowflake", "sqlite") == f"SELECT {expected}"
     assert transpiled("SELECT a & b | c", "sqlite", "sqlite") == "SELECT a & b | c"
+
+
+def test_9600_every_division_of_a_chain_is_translated():
+    for write in ("databricks", "duckdb"):
+        assert transpiled("SELECT a / b / c", "mysql", write) == "SELECT a / NULLIF(b, 0) / NULLIF(c, 0)"
+    out = transpiled("SELECT 1 / 2 / CAST(3 AS DOUBLE)", "databricks", "postgres")
+    assert out == "SELECT CAST(1 AS DOUBLE PRECISION) / 2 / CAST(3 AS DOUBLE PRECISION)"
+    sql = "SELECT CAST(7 AS INT) / CAST(2 AS INT) / 2.0"
+    assert transpiled(sql, "postgres", "databricks") == "SELECT CAST(7 AS INT) DIV CAST(2 AS INT) / 2.0"
+    assert duckdb.sql(transpiled(sql, "postgres", "duckdb")).fetchall() == [(1.5,)]
+    assert duckdb.sql(transpiled("SELECT 8 / 0 / 2", "mysql", "duckdb")).fetchall() == [(None,)]
