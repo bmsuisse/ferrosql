@@ -1026,6 +1026,7 @@ impl Parser {
                     }
                 }
 
+                self.size_decimal_literal(literal, data_type);
                 if let Some(dtype) = self.ast.this(data_type).as_dtype()
                     && self
                         .class
