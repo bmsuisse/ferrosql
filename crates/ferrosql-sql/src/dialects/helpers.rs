@@ -1687,9 +1687,23 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     let alias = g.ast.child(id, "alias");
     let inner = g.ast.child(this, "this");
     let mut joined = None;
-    if let (true, Some(alias)) = (g.ast.is(this, Kind::Posexplode), alias) {
+    let view = g.flag(id, "view");
+    // `JOIN LATERAL EXPLODE(..)`: the join is already written (docs/fixes.md)
+    let in_join = !view
+        && g.ast[id]
+            .parent
+            .is_some_and(|parent| g.ast.is(parent, Kind::Join));
+    // Without an alias only for DuckDB: tests pin what Presto writes (docs/fixes.md)
+    let duckdb = g.dialect.data.class_name == "DuckDB";
+    if g.ast.is(this, Kind::Posexplode) && (alias.is_some() || duckdb) {
         // `pos` is 0-based in Spark and 1-based with ORDINALITY, which also swaps the columns
-        let columns = nodes(&g.ast, alias, "columns");
+        let mut columns = alias.map_or_else(Vec::new, |alias| nodes(&g.ast, alias, "columns"));
+        // `LATERAL VIEW` without column aliases stays an error
+        if columns.is_empty() && !view {
+            for name in ["pos", "col"] {
+                columns.push(g.ast.to_identifier(Name::Str(name), None, false)?);
+            }
+        }
         let Some((&pos, rest)) = columns.split_first() else {
             return Err(SqlglotError::Value("list index out of range".to_owned()));
         };
@@ -1701,7 +1715,8 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
         projections.extend_from_slice(rest);
         let mut names = rest.to_vec();
         names.push(pos);
-        let table = arg(&g.ast, alias, "this");
+        let name = alias.and_then(|alias| g.ast.child(alias, "this"));
+        let table = alias.map_or(Value::None, |alias| arg(&g.ast, alias, "this"));
         let table = make!(g.ast, Kind::TableAlias, this = table, columns = names);
         let args = [
             (
@@ -1716,7 +1731,16 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
         g.ast.query_select(select, &projections, true, false)?;
         g.ast.from_(select, unnest, false);
         let subquery = g.ast.subquery(select, None, true)?;
-        joined = Some(node(&mut g.ast, Kind::Lateral, subquery));
+        let lateral = node(&mut g.ast, Kind::Lateral, subquery);
+        // Name the subquery when the query reads `alias.column` (docs/fixes.md)
+        if let Some(name) = name
+            && (in_join || qualifies_column(g, id, name))
+        {
+            let name = g.ast.copy(name);
+            let alias = make!(g.ast, Kind::TableAlias, this = name);
+            g.ast.set(lateral, "alias", alias);
+        }
+        joined = Some(lateral);
     } else if g.ast.is(this, Kind::Explode) {
         let args = [
             (
@@ -1730,6 +1754,15 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     let Some(joined) = joined else {
         return g.lateral_sql(id);
     };
+    if in_join {
+        let kept = g.ast[id]
+            .parent
+            .is_some_and(|join| g.ast.text(join, "side") == "LEFT");
+        if g.ast.is(this, Kind::ExplodeOuter) && !kept {
+            g.unsupported("EXPLODE_OUTER in a join, NULL or empty arrays are dropped")?;
+        }
+        return g.sql(joined);
+    }
     if g.flag(id, "outer") || g.ast.is(this, Kind::ExplodeOuter) {
         if left_join_unnest {
             let on = boolean(&mut g.ast, true);
@@ -1740,6 +1773,16 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     }
     let join = make!(g.ast, Kind::Join, this = joined, kind = "cross");
     g.sql(join)
+}
+
+/// Whether the select around `lateral` reads a column as `name.column`.
+fn qualifies_column(g: &Generator, lateral: NodeId, name: NodeId) -> bool {
+    let name = g.ast.name(name);
+    g.ast[lateral].parent.is_some_and(|select| {
+        g.ast
+            .walk(select, true)
+            .any(|node| g.ast.is(node, Kind::Column) && g.ast.text(node, "table") == name)
+    })
 }
 
 // py: dialects/dialect.py::timestampdiff_sql

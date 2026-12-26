@@ -292,6 +292,13 @@ pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
         return Ok(expression);
     }
     let unnest = make!(ast, Kind::Unnest, expressions = vec![this]);
+    // `range(3) AS t(i)` names its column; sqlglot drops `i` (docs/fixes.md)
+    if let Some(alias) = ast.child(expression, "alias")
+        && !ast.get(alias, "columns").items().is_empty()
+    {
+        ast.set(unnest, "alias", alias);
+        return Ok(unnest);
+    }
     let name = ast.alias(expression).to_owned();
     if name.is_empty() {
         return Ok(unnest);

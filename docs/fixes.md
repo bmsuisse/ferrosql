@@ -86,3 +86,13 @@ The executor returns other rows than sqlglot's where DuckDB shows its rows to be
 - `optimize_joins` moves no condition out of a `SEMI` join (nor, as in sqlglot, an `ANTI` join), so it cannot reorder
   the join ahead of a table its condition reads.
 - `-NULL` and `~NULL` are `NULL`; `NULLIF` and `IS [NOT] DISTINCT FROM` run.
+
+LATERAL forms, checked against DuckDB and Spark 4.2 (`tests/hardening/test_hardening_lateral.py`):
+
+- `JOIN LATERAL EXPLODE(..)` writes one join for DuckDB and Presto. sqlglot writes `CROSS JOIN  CROSS JOIN UNNEST`.
+- `LATERAL POSEXPLODE(..)` without column aliases transpiles, as `pos` and `col`. sqlglot raises `IndexError` for
+  `AS p` and, without an alias, drops `pos` (still so towards Presto).
+- The `POSEXPLODE` subquery keeps its alias when the query reads `alias.column` or when it is joined, and
+  `FROM POSEXPLODE(..) AS p` keeps `p` for DuckDB, also next to other tables.
+- `range(3) AS t(i)` towards Spark and Databricks stays `AS t(i)`. sqlglot writes `AS _u(t)`, which loses `i`.
+- The optimizer leaves a correlated subquery in a `SELECT` without `FROM`. sqlglot writes `SELECT .. LEFT JOIN ..`.
