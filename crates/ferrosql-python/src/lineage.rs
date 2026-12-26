@@ -14,7 +14,10 @@ use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
 /// A tree of its own for a query given as SQL or as a node.
-fn tree(query: &Bound<'_, PyAny>, dialect: Option<&Bound<'_, PyAny>>) -> PyResult<(Ast, NodeId)> {
+pub(crate) fn tree(
+    query: &Bound<'_, PyAny>,
+    dialect: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(Ast, NodeId)> {
     if let Ok(node) = query.cast::<Node>() {
         return Ok(handle(node)?.with(&[], |tree, id, _| {
             let mut ast = Ast::new();

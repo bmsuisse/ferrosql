@@ -1,7 +1,8 @@
 //! `ferrosql.check` over `ferrosql_core::check`.
 
-use ferrosql_core::check::check_tables;
+use ferrosql_core::check::{Diagnostic as CoreDiagnostic, check_tables};
 use ferrosql_core::partial_lineage::TableSchema;
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
@@ -80,7 +81,19 @@ fn check_query(
     let dialect = resolve(dialect)?;
     let tables = tables_of(schema, &incomplete, false)?;
     let found = py.detach(|| check_tables(sql, &dialect, &tables));
-    Ok(found
+    Ok(into_py(found))
+}
+
+/// The findings as a list.
+pub(crate) fn diagnostics(
+    py: Python<'_>,
+    found: Vec<CoreDiagnostic>,
+) -> PyResult<Bound<'_, PyAny>> {
+    into_py(found).into_bound_py_any(py)
+}
+
+fn into_py(found: Vec<CoreDiagnostic>) -> Vec<Diagnostic> {
+    found
         .into_iter()
         .map(|d| Diagnostic {
             kind: d.kind.as_str(),
@@ -89,7 +102,7 @@ fn check_query(
             message: d.message,
             suggestions: d.suggestions,
         })
-        .collect())
+        .collect()
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

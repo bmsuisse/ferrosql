@@ -1,0 +1,247 @@
+# Types of the analysis API. Everything else is `Any`.
+from collections.abc import Callable, Sequence
+from typing import Any, Literal, TypedDict, final, overload
+
+_Tables = dict[str, list[str] | dict[str, str | None] | None]
+_TableName = tuple[str | None, str | None, str]
+"""`(catalog, db, name)`."""
+
+def __getattr__(name: str) -> Any: ...
+
+class NotPhysical(ValueError): ...
+
+@final
+class Diagnostic:
+    kind: str
+    start: int
+    end: int
+    message: str
+    suggestions: list[str]
+
+class OutputSchemaResult(TypedDict):
+    columns: list[tuple[str, str | None]]
+    complete: bool
+
+@final
+class SourceColumn:
+    """A column of a physical table. `column` is `*` for every column of the table."""
+
+    @property
+    def catalog(self) -> str | None: ...
+    @property
+    def db(self) -> str | None: ...
+    @property
+    def table(self) -> str: ...
+    @property
+    def column(self) -> str: ...
+    @property
+    def fields(self) -> tuple[str, ...]: ...
+
+@final
+class Unresolved:
+    """Why a source is not known."""
+
+    kind: Literal["ambiguous", "lateral_alias", "unknown_column", "all_columns", "unsupported", "other"]
+    message: str
+    column: str | None
+    table: str | None
+    candidates: tuple[str, ...]
+    sources: tuple[SourceColumn, ...]
+    projection: int | None
+
+@final
+class SqlPart:
+    """A part of the analyzed query, written only when asked for."""
+
+    @property
+    def sql(self) -> str: ...
+    def render_physical(self, name: Callable[[SourceColumn], str | None]) -> str:
+        """The expression over physical columns, for parts of `query_blocks`. Raises `NotPhysical`
+        unless every column is a plain rename of exactly one physical column."""
+
+@final
+class OutputColumn:
+    name: str
+    node: int
+    """Index into `PartialLineage.nodes`."""
+    sources: tuple[SourceColumn, ...]
+    unresolved: tuple[Unresolved, ...]
+    complete: bool
+
+@final
+class LineageNode:
+    name: str
+    expression: SqlPart
+    source: SqlPart
+    downstream: tuple[int, ...]
+    source_name: str
+    reference_node_name: str
+
+@final
+class PartialLineage:
+    columns: tuple[OutputColumn, ...]
+    nodes: tuple[LineageNode, ...]
+
+@final
+class JoinedColumn:
+    table: _TableName
+    column: str
+    sources: tuple[SourceColumn, ...]
+    unresolved: tuple[Unresolved, ...]
+    cyclic: bool
+    complete: bool
+
+@final
+class PredicateColumn:
+    name: str
+    sources: tuple[SourceColumn, ...]
+    unresolved: tuple[Unresolved, ...]
+    direct: bool | None
+    """`None` for a key of `USING`."""
+
+@final
+class Condition:
+    """One conjunct."""
+
+    expression: SqlPart
+    relations: tuple[int, ...]
+    columns: tuple[PredicateColumn, ...]
+    complete: bool
+
+@final
+class BlockRelation:
+    alias: str
+    expression: SqlPart
+    kind: Literal["table", "cte", "derived", "other"]
+    tables: tuple[_TableName, ...]
+    complete: bool
+
+@final
+class Join:
+    kind: Literal["inner", "left", "right", "full", "cross", "semi", "anti", "other"]
+    expression: SqlPart
+    relation: int | None
+    on: tuple[Condition, ...]
+    using: tuple[PredicateColumn, ...]
+
+@final
+class Projection:
+    name: str
+    expression: SqlPart
+    aggregate: bool
+    subquery: bool
+
+@final
+class Block:
+    """One `SELECT`."""
+
+    expression: SqlPart
+    name: str | None
+    is_root: bool
+    parent: int | None
+    set_branch: int | None
+    relations: tuple[BlockRelation, ...]
+    joins: tuple[Join, ...]
+    where: tuple[Condition, ...]
+    having: tuple[Condition, ...]
+    qualify: tuple[Condition, ...]
+    group_by: tuple[SqlPart, ...]
+    grouping_sets: bool
+    projections: tuple[Projection, ...]
+    distinct: bool
+    limit: SqlPart | None
+    has_windows: bool
+    lateral_views: bool
+    pivot: bool
+    unresolved: tuple[Unresolved, ...]
+
+@final
+class QueryBlocks:
+    blocks: tuple[Block, ...]
+    left_out: tuple[SqlPart, ...]
+    incomplete: tuple[str, ...]
+
+@final
+class AnalysisSchema:
+    """Tables loaded once, for any number of calls, also from several threads.
+
+    Every `*_many` runs on `threads` threads (0: one per CPU) without the GIL and returns one item
+    per input, in order. With `return_errors=True` a failed input gives its exception, otherwise the
+    first one is raised.
+    """
+
+    def __init__(
+        self, tables: _Tables | None = None, dialect: Any = None, *, incomplete: Sequence[str] = ()
+    ) -> None: ...
+    def __len__(self) -> int: ...
+    def check(self, sql: str) -> list[Diagnostic]: ...
+    def output_schema(self, sql: str) -> OutputSchemaResult: ...
+    def partial_lineage(self, sql: str | Any) -> PartialLineage: ...
+    def query_blocks(self, sql: str | Any) -> QueryBlocks: ...
+    def join_lineage(self, scripts: Sequence[str]) -> list[JoinedColumn]: ...
+    def query_facts(
+        self,
+        sql: str,
+        *,
+        redact: bool = True,
+        known_functions: Sequence[str] | Callable[[str], object] | None = None,
+    ) -> list[dict[str, Any]]: ...
+    @overload
+    def check_many(
+        self, sqls: Sequence[str], *, threads: int = 0, return_errors: Literal[False] = False
+    ) -> list[list[Diagnostic]]: ...
+    @overload
+    def check_many(
+        self, sqls: Sequence[str], *, threads: int = 0, return_errors: bool
+    ) -> list[list[Diagnostic] | Exception]: ...
+    @overload
+    def output_schema_many(
+        self, sqls: Sequence[str], *, threads: int = 0, return_errors: Literal[False] = False
+    ) -> list[OutputSchemaResult]: ...
+    @overload
+    def output_schema_many(
+        self, sqls: Sequence[str], *, threads: int = 0, return_errors: bool
+    ) -> list[OutputSchemaResult | Exception]: ...
+    @overload
+    def partial_lineage_many(
+        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: Literal[False] = False
+    ) -> list[PartialLineage]: ...
+    @overload
+    def partial_lineage_many(
+        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: bool
+    ) -> list[PartialLineage | Exception]: ...
+    @overload
+    def query_blocks_many(
+        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: Literal[False] = False
+    ) -> list[QueryBlocks]: ...
+    @overload
+    def query_blocks_many(
+        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: bool
+    ) -> list[QueryBlocks | Exception]: ...
+    @overload
+    def join_lineage_many(
+        self, pipelines: Sequence[Sequence[str]], *, threads: int = 0, return_errors: Literal[False] = False
+    ) -> list[list[JoinedColumn]]: ...
+    @overload
+    def join_lineage_many(
+        self, pipelines: Sequence[Sequence[str]], *, threads: int = 0, return_errors: bool
+    ) -> list[list[JoinedColumn] | Exception]: ...
+
+def partial_lineage(
+    sql: str | Any, schema: _Tables | None = None, dialect: Any = None, *, incomplete: Sequence[str] = ()
+) -> PartialLineage:
+    """What each output column of a query comes from; it never guesses a source."""
+
+def query_blocks(
+    sql: str | Any, schema: _Tables | None = None, dialect: Any = None, *, incomplete: Sequence[str] = ()
+) -> QueryBlocks:
+    """A query taken apart, one `Block` per `SELECT`."""
+
+def join_lineage(
+    scripts: Sequence[str],
+    schema: _Tables | None = None,
+    dialect: Any = None,
+    *,
+    incomplete: Sequence[str] = (),
+) -> list[JoinedColumn]:
+    """The end to end sources of every column the statements of `scripts` write."""
