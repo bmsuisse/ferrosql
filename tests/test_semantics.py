@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 
+import semantic_ablation  # noqa: E402
 import semantic_catalogue  # noqa: E402
 import semantics  # noqa: E402
 
@@ -38,3 +39,8 @@ def test_committed_ledgers_are_valid():
 def test_catalogues_know_what_databricks_lacks():
     assert "databricks" in semantic_catalogue.missing("LIST_SUM")
     assert "databricks" not in semantic_catalogue.missing("h3_kring")
+
+
+def test_ablation_finds_a_lost_order_by():
+    sql = "SELECT array_agg(x ORDER BY y) FROM t"
+    assert ("ArrayAgg.Order", "expressions", "delete") in semantic_ablation.losses("duckdb->databricks", [sql])
