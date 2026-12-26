@@ -1,7 +1,7 @@
 //! A query taken apart block by block, one per `SELECT`: what it reads, how it joins, filters,
 //! groups and projects, on the reader of [`crate::facts`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ferrosql_sql::ast::nodes;
 
@@ -31,6 +31,9 @@ pub struct QueryBlocks {
     pub ast: Ast,
     /// In source order; outer blocks come before those inside them.
     pub blocks: Vec<Block>,
+    /// The `SELECT`s of the statement which have no block, as the scope builder does not visit
+    /// them: what they read and how is missing from `blocks`.
+    pub left_out: Vec<NodeId>,
     /// As in [`crate::facts::StatementFacts::incomplete`]: empty when the tables are all the
     /// statement names.
     pub incomplete: Vec<Incomplete>,
@@ -400,10 +403,16 @@ fn blocks_of(
     let complete = !prepared.tables.everywhere;
     let mut builder = Builder::new(&mut reader, query, complete);
     let blocks = builder.blocks(&by_select);
+    let found: HashSet<NodeId> = blocks.iter().map(|block| block.node).collect();
     let direct = builder.direct;
+    let left_out = ast
+        .walk(prepared.statement, false)
+        .filter(|&n| ast.is(n, Kind::Select) && !found.contains(&n))
+        .collect();
     Ok(QueryBlocks {
         ast,
         blocks,
+        left_out,
         incomplete: prepared.tables.incomplete,
         direct,
         dialect: dialect.clone(),

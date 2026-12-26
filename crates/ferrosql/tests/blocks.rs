@@ -323,3 +323,14 @@ fn renders_without_comments() {
     let node = block.where_[0].node;
     assert_eq!(render_physical(&found, 0, node, short).unwrap(), "t.a > 1");
 }
+
+#[test]
+fn says_which_selects_are_left_out() {
+    let found = blocks("SELECT a FROM t UNION SELECT a FROM u ORDER BY (SELECT max(b) FROM v)");
+    assert_eq!((found.blocks.len(), found.left_out.len()), (2, 1));
+    assert!(
+        blocks("SELECT a FROM t WHERE a IN (SELECT b FROM u)")
+            .left_out
+            .is_empty()
+    );
+}
