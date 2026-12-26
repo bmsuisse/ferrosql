@@ -9,8 +9,8 @@ use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::facts::{
-    Incomplete, MAX_WRITTEN, PredicateColumn, Read, Reader, TableRef, builtins, function_matches, prepare,
-    sql_of,
+    Incomplete, MAX_WRITTEN, PredicateColumn, Read, Reader, TableRef, builtins, function_matches,
+    prepare, sql_of,
 };
 use crate::generator::GeneratorOptions;
 use crate::log::quietly;
