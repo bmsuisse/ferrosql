@@ -1824,8 +1824,8 @@ impl<'a, 'l> Graph<'a, 'l> {
         self.reachable(node)
     }
 
-    /// The one physical column which `column` passes on unchanged: a single chain of columns
-    /// down to a source, without a gap.
+    /// The one physical column which `column` passes on unchanged: columns down to a source,
+    /// without a gap. Only a set operation may have several ways down, which all end at it.
     pub(crate) fn plain(
         &mut self,
         scope: ScopeId,
@@ -1833,27 +1833,50 @@ impl<'a, 'l> Graph<'a, 'l> {
         column: NodeId,
     ) -> Option<SourceColumn> {
         let query = self.analysis.scopes[scope].expression;
-        let mut at = self.push(String::new(), query, query);
-        self.reference(at, scope, site, &[], column, &[]);
-        for _ in 0..MAX_DEPTH {
-            if self.unresolved.contains_key(&at) || self.analysis.work > MAX_WORK {
+        let root = self.push(String::new(), query, query);
+        self.reference(root, scope, site, &[], column, &[]);
+        let [first] = self.nodes[root].downstream[..] else {
+            return None;
+        };
+        let mut found: Option<SourceColumn> = None;
+        let mut seen = HashSet::new();
+        let mut stack = vec![first];
+        while let Some(at) = stack.pop() {
+            if !self.analysis.spend(1) {
                 return None;
             }
+            if !seen.insert(at) {
+                continue;
+            }
+            if self.unresolved.contains_key(&at) {
+                return None;
+            }
+            let downstream = &self.nodes[at].downstream;
             if let Some(source) = self.sources.get(&at) {
-                return self.nodes[at].downstream.is_empty().then(|| source.clone());
+                if !downstream.is_empty()
+                    || !self.analysis.spend(source.size())
+                    || found.as_ref().is_some_and(|found| found != source)
+                {
+                    return None;
+                }
+                if found.is_none() {
+                    found = Some(source.clone());
+                }
+                continue;
             }
-            let [next] = self.nodes[at].downstream[..] else {
-                return None;
-            };
-            at = next;
             let ast = &*self.analysis.ast;
-            let expression = ast.unalias(self.nodes[at].expression);
+            let expression = self.nodes[at].expression;
             let passes = [Kind::Column, Kind::Select, Kind::SetOperation];
-            if !self.sources.contains_key(&at) && !ast.is_any(expression, &passes) {
+            if !ast.is_any(ast.unalias(expression), &passes)
+                || downstream.is_empty()
+                || downstream.len() > 1 && !ast.is(expression, Kind::SetOperation)
+                || !self.analysis.spend(downstream.len())
+            {
                 return None;
             }
+            stack.extend(&self.nodes[at].downstream);
         }
-        None
+        found
     }
 
     /// The sources and gaps at and below `node`.

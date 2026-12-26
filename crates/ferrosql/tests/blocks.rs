@@ -168,7 +168,12 @@ fn renders_renames_only() {
         ("SELECT explode(k) AS x FROM s.a", "x = 1"),
         ("SELECT (SELECT k FROM s.b) AS x FROM s.a", "x = 1"),
         ("SELECT k AS x FROM s.a UNION SELECT j FROM s.b", "x = 1"),
-        ("SELECT k AS x FROM s.a UNION SELECT k FROM s.a", "x = 1"),
+        ("SELECT k AS x FROM s.a UNION SELECT k FROM s.b", "x = 1"),
+        (
+            "SELECT k AS x FROM s.a UNION SELECT upper(k) FROM s.a",
+            "x = 1",
+        ),
+        ("SELECT k AS x FROM s.a UNION SELECT 'k'", "x = 1"),
         // Ambiguous, unknown, merged
         ("SELECT k AS x FROM s.a, s.b", "x = 1"),
         ("SELECT k AS x FROM s.a", "nope.x.y = 1 AND c.z = 1"),
@@ -223,5 +228,23 @@ fn takes_queries_only_and_never_panics() {
                 let _ = render_physical(&found, i, condition.node, short);
             }
         }
+    }
+}
+
+#[test]
+fn set_operations_of_one_column_are_direct() {
+    for body in [
+        "SELECT k AS x FROM s.a UNION SELECT k FROM s.a",
+        "SELECT k AS x FROM s.a WHERE v = 1 UNION ALL SELECT k FROM s.a UNION ALL SELECT k FROM s.a",
+        "SELECT * FROM (SELECT k AS x FROM s.a UNION SELECT k AS x FROM s.a) d",
+        "SELECT * FROM s.a UNION SELECT * FROM s.a",
+    ] {
+        let column = if body.contains("* FROM s.a") {
+            "k"
+        } else {
+            "x"
+        };
+        let found = rendered(body, &format!("{column} = 1"));
+        assert_eq!(found.as_deref(), Ok("a.k = 1"), "{body}");
     }
 }
