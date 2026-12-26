@@ -1972,6 +1972,9 @@ impl<'a> Simplifier<'a> {
     }
 
     fn concat(&self, ast: &mut Ast, expression: NodeId) -> Rule {
+        if ast.is(expression, Kind::DPipe) && is_rebuilt_chain(ast, expression) {
+            return Ok(expression);
+        }
         let is_ws = ast.is(expression, Kind::ConcatWs);
         let mut expressions = nodes(ast, expression, "expressions");
         // We can't reduce a CONCAT_WS call if we don't statically know the separator
@@ -2349,6 +2352,58 @@ impl<'a> Simplifier<'a> {
             }
         }
         Ok(expression)
+    }
+}
+
+/// Whether rebuilding this `||` chain would give it back. Skipping that matters: every link of the
+/// chain is simplified in turn, and a rebuild each time copies the chain below it.
+fn is_rebuilt_chain(ast: &Ast, root: NodeId) -> bool {
+    // As a node made here: the rebuild drops everything else
+    let is_new = |id: NodeId, keys: &[&str]| {
+        let node = &ast[id];
+        node.comments.is_empty()
+            && !node.empty_comments
+            && node.dtype.is_none()
+            && node.meta.iter().next().is_none()
+            && !node.empty_meta
+            && node.subclass.is_none()
+            && node
+                .args
+                .iter()
+                .map(|(key, _)| key)
+                .eq(keys.iter().copied())
+    };
+    let safe = ast.get(root, "safe");
+    let keys: &[&str] = match safe.is_none() {
+        true => &["this", "expression"],
+        false => &["this", "expression", "safe"],
+    };
+    let mut node = root;
+    let mut string_after = false;
+    loop {
+        if !is_new(node, keys) || ast.get(node, "safe") != safe {
+            return false;
+        }
+        let (Some(this), Some(right)) = (ast.child(node, "this"), ast.child(node, "expression"))
+        else {
+            return false;
+        };
+        let link = ast.is(this, Kind::DPipe);
+        let leaves = [Some(right), (!link).then_some(this)];
+        for leaf in leaves.into_iter().flatten() {
+            let string = ast.is_string(leaf);
+            // adjacent strings merge, parentheses and nested chains are flattened away
+            if ast.is_any(leaf, &[Kind::Paren, Kind::DPipe])
+                || (string && (string_after || !is_new(leaf, &["this", "is_string"])))
+            {
+                return false;
+            }
+            string_after = string;
+        }
+        if !link {
+            return true;
+        }
+        node = this;
     }
 }
 

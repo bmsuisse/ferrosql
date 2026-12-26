@@ -35,3 +35,11 @@ def test_qualify_window_names_skip_taken_ones() -> None:
         "ROW_NUMBER() OVER (PARTITION BY a) AS _w_3, COUNT_BIG(*) OVER () AS _w_4, c AS c FROM t) AS _t "
         "WHERE _w_3 = 1 AND _w_4 > c AND _w_2 > 0"
     )
+
+
+def test_concat_chain_merges_adjacent_strings_only() -> None:
+    def simplified(sql: str) -> str:
+        return simplify(parse_one(sql)).sql()
+
+    assert simplified("SELECT a || b || 'x' || 'y' || c || 'z' || d") == "SELECT a || b || 'xy' || c || 'z' || d"
+    assert simplified("SELECT a || (b || c) || d") == "SELECT a || (b || c) || d"

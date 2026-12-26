@@ -17,6 +17,7 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
 - Faster: generating long `AND` / `OR` chains takes linear time.
 - Faster: moving many nested `WITH`s to the top level (towards T-SQL) takes one pass.
 - Faster: rewriting a `QUALIFY` with many window predicates.
+- Faster: simplifying long `||` chains.
 
 ## 0.2.1
 
