@@ -632,6 +632,13 @@ fn parse_types(
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_extract
 fn parse_extract(p: &mut Parser) -> Res {
+    // Parsing the part here, then again below, doubles the work at every level of nesting.
+    // Only for a part that is a call: others, as in `EXTRACT(X'a' FROM a)`, need the first try.
+    if p.next_type() == TokenType::L_PAREN
+        && p.ahead_in_argument(|token_type| token_type == TokenType::FROM)
+    {
+        return p.parse_extract_base();
+    }
     let index = p.index;
     let this = p.parse_bitwise()?;
     if p.match_(TokenType::FROM) {
@@ -651,9 +658,9 @@ fn parse_assignment(p: &mut Parser) -> Res {
     if !p.match_(TokenType::PLACEHOLDER) {
         return Ok(this);
     }
-    let then = p.parse_assignment()?;
+    let then = p.nested(Parser::parse_assignment)?;
     let other: Value = match p.match_(TokenType::COLON) {
-        true => p.parse_assignment()?.into(),
+        true => p.nested(Parser::parse_assignment)?.into(),
         false => false.into(),
     };
     node!(p, Kind::If, this, true = then, false = other).map(Some)
@@ -753,7 +760,7 @@ fn parse_global_in(p: &mut Parser, this: Option<NodeId>) -> Res {
         p.retreat(index);
         return Ok(None);
     }
-    let Some(in_expr) = p.parse_in(this, false)? else {
+    let Some(in_expr) = p.nested(|p| p.parse_in(this, false))? else {
         return Ok(None);
     };
     p.ast.set(in_expr, "is_global", true);

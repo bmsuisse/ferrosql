@@ -235,7 +235,7 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
     Some(match token_type {
         // py: parser.py::Parser._parse_introducer
         TokenType::INTRODUCER => |p, token| {
-            let Some(literal) = p.parse_primary()? else {
+            let Some(literal) = p.nested(Parser::parse_primary)? else {
                 let node = make!(
                     p.ast,
                     Kind::Identifier,
@@ -315,9 +315,9 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
 fn range(token: TokenType) -> Option<RangeFn> {
     Some(match token {
         TokenType::BETWEEN => |p, this| p.parse_between(this),
-        TokenType::IN => |p, this| p.parse_in(this, false),
+        TokenType::IN => |p, this| p.nested(|p| p.parse_in(this, false)),
         TokenType::IS => |p, this| p.parse_is(this),
-        TokenType::FOR => |p, this| p.parse_comprehension(this),
+        TokenType::FOR => |p, this| p.nested(|p| p.parse_comprehension(this)),
         TokenType::OPERATOR => |p, this| p.parse_operator(this),
         _ => return None,
     })

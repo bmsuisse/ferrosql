@@ -5,6 +5,10 @@ Fixed (also in earlier releases): a type name before `(` or `[`, nested as in `A
 doubled the parser's time and memory with every level, until the process aborted. A parse that still backtracks
 exponentially now ends in a `ParseError`.
 
+Fixed (also in earlier releases): thousands of nested `IN (`, `{`, `DESCRIBE`, `SET`, `WHILE`, `? :` or `[x for x in`
+overflowed the stack, and generating some long chains (`a div a div ..`) ran out of memory. Both are errors now.
+Materialize no longer parses the arguments of nested calls twice per level.
+
 Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
 
 Output that differs from sqlglot, where an engine run showed sqlglot's to be wrong (`docs/fixes.md`): `instr`

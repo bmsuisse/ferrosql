@@ -145,10 +145,11 @@ in trees.
 - Warnings are kept in `ferrosql_core::log` until taken. The `info` record of an applied array
   index offset is not written.
 - A property a dialect does not list raises `SqlglotError::Value` where Python raises `KeyError`.
-- A parse whose backtracking grows exponentially (cursor moves plus nodes over 500k and 100 per token) raises a
+- A parse whose backtracking grows exponentially (over 500k cursor moves and 100 per token, or 2M nodes more) raises a
   `ParseError`, where sqlglot runs on.
 - Recursion limits: parsing stops at 1000 nested levels, generating at 2000, Python data passed in
-  (lists, dicts) at 500, all with an error; Python's limit is its recursion limit. The native stack
+  (lists, dicts) at 500, all with an error, as does a rewrite whose copies of a deep tree add more than a million
+  nodes and eight per node of it; Python's limit is its recursion limit. The native stack
   grows on demand (`#[recursive]`), so a new recursive function needs that attribute.
 - `set`, `append` and `replace` raise `RecursionError` for a node that would contain itself.
 - With several missing required arguments, the messages follow declaration order. sqlglot follows

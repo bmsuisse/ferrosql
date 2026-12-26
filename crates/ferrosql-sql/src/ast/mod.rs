@@ -438,8 +438,8 @@ impl Ast {
     /// Copies are what makes a tree grow out of proportion. The trees are of no use after that:
     /// ask [`Ast::over_limit`] before you read them.
     #[doc(hidden)]
-    pub fn set_limit(&mut self, nodes: usize) {
-        self.limit = nodes;
+    pub fn set_limit(&mut self, nodes: usize) -> usize {
+        std::mem::replace(&mut self.limit, nodes)
     }
 
     #[doc(hidden)]

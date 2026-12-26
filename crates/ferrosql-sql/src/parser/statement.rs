@@ -79,7 +79,7 @@ impl Parser {
         if let Some(parse) = self.parser_entry(entry, Table::Statement, Key::Token(token_type))? {
             self.advance();
             let comments = self.prev_comments.clone();
-            let statement = parse(self)?;
+            let statement = self.nested(parse)?;
             if let Some(statement) = statement {
                 self.ast.add_comments(statement, &comments, true);
             }
@@ -95,7 +95,7 @@ impl Parser {
             return self.parse_command().map(Some);
         }
         if self.match_text_seq(&["WHILE"]) {
-            return self.parse_whileblock().map(Some);
+            return self.nested(|p| p.parse_whileblock().map(Some));
         }
         if self.is_table_query() {
             return self.parse_select(SelectArgs::default());

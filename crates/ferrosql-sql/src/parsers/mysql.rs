@@ -114,7 +114,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
         return None;
     }
     Some(|p, this| {
-        let expression = p.parse_wrapped(false, |p| p.parse_expression())?;
+        let expression = p.parse_wrapped(false, |p| p.nested(Parser::parse_expression))?;
         node!(p, Kind::JSONArrayContains, this, expression).map(Some)
     })
 }

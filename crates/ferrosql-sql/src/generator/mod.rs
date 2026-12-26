@@ -100,6 +100,14 @@ impl Default for GeneratorOptions {
 
 const MAX_DEPTH: usize = 2000;
 
+/// Nodes a generation may add to the tree: this many, and eight per node it has. Some rewrites
+/// copy a subtree at every level, which on a deep tree is quadratic and ran out of memory.
+const COPY_BUDGET: usize = 1_000_000;
+
+fn too_deep() -> SqlglotError {
+    SqlglotError::Value("maximum recursion depth exceeded".to_owned())
+}
+
 struct ClassTable {
     kinds: Vec<(Option<Entry<GeneratorClass>>, Option<GeneratorClass>)>,
     missing: Arc<[(&'static str, GeneratorClass)]>,
@@ -210,7 +218,14 @@ impl Generator {
 
     pub(crate) fn generate_as(&mut self, root: NodeId, copy: bool) -> Sql {
         let nodes = self.ast.node_count();
-        let sql = self.generate_any(root, copy);
+        let budget = nodes.saturating_mul(9).saturating_add(COPY_BUDGET);
+        let limit = self.ast.set_limit(budget);
+        let mut sql = self.generate_any(root, copy);
+        // Copies past the limit are empty
+        if self.ast.over_limit() {
+            sql = Err(too_deep());
+        }
+        self.ast.set_limit(limit);
         // What was made for a copied tree is garbage now: without this it piles up in the arena
         if copy {
             self.ast.truncate(nodes);
@@ -376,10 +391,8 @@ impl Generator {
 
     #[recursive::recursive]
     pub fn sql_comment(&mut self, id: NodeId, comment: bool) -> Sql {
-        if self.depth >= MAX_DEPTH {
-            return Err(SqlglotError::Value(
-                "maximum recursion depth exceeded".to_owned(),
-            ));
+        if self.depth >= MAX_DEPTH || self.ast.over_limit() {
+            return Err(too_deep());
         }
         self.depth += 1;
         let sql = self.dispatch(id);

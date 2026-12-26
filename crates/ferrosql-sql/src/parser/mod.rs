@@ -57,10 +57,12 @@ pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
 /// Recursion limit. The stack grows on demand, so this bounds memory rather than stack space.
 const MAX_DEPTH: usize = 1000;
 
-/// Work limit of a parse, in cursor moves plus nodes: this much, and as much again per token.
-/// It ends backtracking that grows exponentially, in time and memory.
+/// Work limit of a parse, in cursor moves: this much, and as much again per token. It ends
+/// backtracking that grows exponentially, in time and memory.
 const BASE_BUDGET: usize = 500_000;
 const BUDGET_PER_TOKEN: usize = 100;
+/// Nodes allowed on top of that: some functions copy their arguments, as `DIV0` does.
+const COPIED_NODES: usize = 2_000_000;
 
 /// The `repr` of a node class.
 pub fn class_repr(kind: Kind) -> String {
@@ -167,6 +169,8 @@ pub struct Parser {
     pub(crate) pipe_cte_counter: usize,
     /// Joins already parsed ahead of `index`, the next one last.
     joins_ahead: Vec<query::JoinAhead>,
+    /// The position of the statement's last `THEN`, or -1; found on first use.
+    last_then: OnceCell<isize>,
     /// Cursor moves so far.
     steps: usize,
     /// See [`BASE_BUDGET`].
@@ -257,6 +261,7 @@ impl Parser {
             prior_is_function: false,
             pipe_cte_counter: 0,
             joins_ahead: Vec::new(),
+            last_then: OnceCell::new(),
             steps: 0,
             budget: BASE_BUDGET,
             unported: unported(class),
@@ -345,6 +350,7 @@ impl Parser {
     pub(crate) fn advance_chunk(&mut self) {
         self.index = -1;
         self.joins_ahead.clear();
+        self.last_then.take();
         // Keep the previous chunk: the batch end may look back at it.
         if self.chunk_index > 0 {
             self.chunks[self.chunk_index - 1] = std::mem::take(&mut self.tokens);
@@ -359,6 +365,16 @@ impl Parser {
         if index != self.index {
             self.advance_by(index - self.index);
         }
+    }
+
+    /// Whether the statement has a `THEN` at `index` or later.
+    pub(crate) fn then_ahead(&self) -> bool {
+        let last = self.last_then.get_or_init(|| {
+            let mut tokens = self.tokens.iter();
+            let found = tokens.rposition(|token| token.token_type == TokenType::THEN);
+            found.map_or(-1, |at| at as isize)
+        });
+        *last >= self.index
     }
 
     // py: parser.py::Parser._add_comments
@@ -660,7 +676,7 @@ impl Parser {
             return Err(self.recursion_error());
         }
         // Every way the parser recurses passes here.
-        if self.steps + self.ast.node_count() > self.budget {
+        if self.steps > self.budget || self.ast.node_count() > self.budget + COPIED_NODES {
             return Err(self.make_error(crate::errors::BUDGET, None));
         }
         self.depth += 1;

@@ -324,6 +324,28 @@ impl Parser {
             .is_some()
     }
 
+    /// Whether a token that `wanted` accepts comes before the argument starting here ends.
+    pub(crate) fn ahead_in_argument(&self, wanted: impl Fn(TokenType) -> bool) -> bool {
+        let mut depth = 0usize;
+        for at in self.index.. {
+            let token_type = self.token(at).token_type;
+            match token_type {
+                TokenType::L_PAREN | TokenType::L_BRACKET | TokenType::L_BRACE => depth += 1,
+                TokenType::R_PAREN | TokenType::R_BRACKET | TokenType::R_BRACE => {
+                    let Some(outer) = depth.checked_sub(1) else {
+                        break;
+                    };
+                    depth = outer;
+                }
+                TokenType::COMMA if depth == 0 => break,
+                TokenType::SENTINEL => break,
+                _ if depth == 0 && wanted(token_type) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_lambda_body(&mut self, token_type: TokenType, expressions: Vec<NodeId>) -> Res {
         let entry = self.class.entry(|flags| flags.lambdas, &token_type);
         let key = Key::Token(token_type);
@@ -379,7 +401,11 @@ impl Parser {
 
         let index = self.index;
 
-        if self.match_(TokenType::L_PAREN) {
+        // Without an arrow after the argument, parsing it here only means parsing it twice, and
+        // doubles the work at every level where an argument can be any field (Materialize).
+        let arrow_ahead = self.ahead_in_argument(|token_type| self.is_lambda_arrow(token_type));
+
+        if arrow_ahead && self.match_(TokenType::L_PAREN) {
             let expressions = self.parse_csv(|parser| parser.parse_lambda_arg())?;
 
             if !self.match_(TokenType::R_PAREN) {
@@ -391,7 +417,7 @@ impl Parser {
             } else {
                 self.retreat(index);
             }
-        } else if self.flags.typed_lambda_args || self.is_lambda_arrow(next) {
+        } else if arrow_ahead && (self.flags.typed_lambda_args || self.is_lambda_arrow(next)) {
             let expressions: Vec<NodeId> = self.parse_lambda_arg()?.into_iter().collect();
 
             if self.is_lambda_arrow(self.curr_type()) {
@@ -544,9 +570,8 @@ impl Parser {
             let start = self.prev().clone();
             return self.parse_as_command(&start).map(Some);
         }
-        // Without a THEN ahead the condition is bound to be dropped, then parsed again.
-        let mut ahead = self.tokens.iter().skip(self.index.max(0) as usize);
-        if !ahead.any(|token| token.token_type == TokenType::THEN) {
+        // `IF[..]` without a THEN ahead: the condition is bound to be dropped, then parsed again.
+        if self.peek(TokenType::L_BRACKET) && !self.then_ahead() {
             self.retreat(index);
             return Ok(None);
         }

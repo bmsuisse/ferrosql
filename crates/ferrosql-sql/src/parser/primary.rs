@@ -894,7 +894,7 @@ impl Parser {
             .entry(|flags| flags.placeholder_parsers, &token_type);
         if let Some(parse) = self.parser_entry(entry, Table::Placeholder, Key::Token(token_type))? {
             self.advance();
-            if let Some(placeholder) = parse(self)? {
+            if let Some(placeholder) = self.nested(parse)? {
                 return Ok(Some(placeholder));
             }
             self.retreat(self.index - 1);

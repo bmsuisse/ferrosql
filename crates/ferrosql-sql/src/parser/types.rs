@@ -157,7 +157,9 @@ impl Parser {
         let mut maybe_func = false;
 
         if self.match_(TokenType::L_PAREN) {
-            if check_func && !is_aggregate && self.parens_are_a_call(type_token, nested)? {
+            // An empty aggregate type leaves the cursor where it is, so it takes the long way.
+            let empty_aggregate = is_aggregate && self.peek(TokenType::R_PAREN);
+            if check_func && !empty_aggregate && self.parens_are_a_call(type_token, nested)? {
                 self.retreat(index);
                 return Ok(None);
             }
@@ -378,11 +380,14 @@ impl Parser {
                 break;
             }
 
-            // As below, but before parsing values which are dropped and parsed again.
+            // As below, but before parsing values which are dropped and parsed again: where no
+            // array can have a size, or a slice or an alias shows that this is none.
+            let sized =
+                self.dialect.supports_fixed_size_arrays && datatype_token != TokenType::ARRAY;
             if matched_l_bracket
                 && !schema
-                && (!self.dialect.supports_fixed_size_arrays || datatype_token == TokenType::ARRAY)
                 && !self.peek(TokenType::R_BRACKET)
+                && (!sized || self.is_slice_or_alias())
             {
                 self.retreat(index);
                 break;
@@ -438,6 +443,12 @@ impl Parser {
         }
 
         Ok(Some(this))
+    }
+
+    /// Whether a `:` or `AS` follows the first expression in these brackets.
+    fn is_slice_or_alias(&self) -> bool {
+        let found = |token| matches!(token, TokenType::COLON | TokenType::ALIAS);
+        !found(self.curr_type()) && self.ahead_in_argument(found)
     }
 
     /// Whether the `check_func` test below is bound to fail for the `(` just matched. Parsing

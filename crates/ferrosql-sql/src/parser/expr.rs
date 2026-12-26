@@ -1009,7 +1009,11 @@ impl Parser {
 
         if let Some(data_type) = data_type {
             let index2 = self.index;
-            let this = self.parse_primary()?;
+            // A parenthesis is never a literal, and parsing it here would mean parsing it twice.
+            let this = match self.peek(TokenType::L_PAREN) {
+                true => None,
+                false => self.parse_primary()?,
+            };
 
             if let Some(literal) = this
                 && self.ast.is(literal, Kind::Literal)

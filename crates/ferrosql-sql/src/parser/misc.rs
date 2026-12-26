@@ -41,7 +41,7 @@ impl Parser {
     fn parse_pivot_on(&mut self) -> Res {
         let this = self.parse_bitwise()?;
         if self.match_(TokenType::IN) {
-            return self.parse_in(this, false);
+            return self.nested(|p| p.parse_in(this, false));
         }
         if self.peek(TokenType::ALIAS) {
             return self.parse_alias(this, false);
