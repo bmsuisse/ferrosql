@@ -237,6 +237,10 @@ class Dialect(metaclass=_Dialect):
     def _overrides(cls):
         """What the core dispatches to Python, or `None` if nothing is overridden."""
         parser, generator = cls.parser_class, cls.generator_class
+        # The bases of ferrosql's own classes are its own too, and hold nothing the rest looks for
+        own = "_builtin" in vars(generator) and "_builtin" in vars(cls.tokenizer_class)
+        if own and cls._spec != "athena" and not (parser.FUNCTIONS or generator.TRANSFORMS):
+            return None
         classes = [c for c in generator.__mro__ if issubclass(c, Generator)]
         methods = {
             name[:-4]: value
