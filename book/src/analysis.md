@@ -25,6 +25,6 @@ overrides runs on one thread.
 
 ## Results
 
-The classes are typed in `ferrosql.pyi`. SQL text is only written when `.sql` of a `SqlPart` is read,
+The classes are typed in `ferrosql-stubs`. SQL text is only written when `.sql` of a `SqlPart` is read,
 with the names as the analysis normalized them. Unlike `query_facts`, it keeps the literals.
 The limits on the size and depth of a query are those of the Rust functions.

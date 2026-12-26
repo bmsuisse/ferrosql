@@ -10,6 +10,7 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
 - New: a formatter that keeps comments, names and functions as written, and leaves a statement it
   cannot format safely as it was: `format::format_sql` in Rust, `ferrosql.format_sql` and
   `python -m ferrosql format [--check]` in Python.
+- Type stubs, in `ferrosql-stubs`, for every submodule, so that type checkers resolve them.
 - New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
 
 ## 0.2.0
