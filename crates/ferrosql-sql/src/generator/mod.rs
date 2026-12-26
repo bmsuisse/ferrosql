@@ -425,6 +425,10 @@ impl Generator {
         }
     }
 
+    pub(crate) fn prefixed_key(&mut self, id: NodeId, prefix: &str, key: &str) -> Sql {
+        Ok(prefixed(prefix, self.sql_key(id, key)?))
+    }
+
     // py: generator.py::Generator.unsupported
     pub fn unsupported(&mut self, message: &str) -> Result<(), SqlglotError> {
         if self.options.unsupported_level == ErrorLevel::Immediate {
@@ -776,5 +780,13 @@ pub(crate) fn spaced(sql: String) -> String {
     match sql.is_empty() {
         true => sql,
         false => format!(" {sql}"),
+    }
+}
+
+/// `prefix` and the SQL, or nothing when the SQL is empty.
+pub(crate) fn prefixed(prefix: &str, sql: String) -> String {
+    match sql.is_empty() {
+        true => sql,
+        false => format!("{prefix}{sql}"),
     }
 }

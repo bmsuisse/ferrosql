@@ -95,7 +95,7 @@ const PROPERTY_TO_NAME: &[(Kind, &str)] = &[
     (Kind::IncludeProperty, "INCLUDE"),
 ];
 
-fn found(table: &'static [(Kind, &str)], kind: Kind) -> Option<&'static str> {
+pub(super) fn found(table: &'static [(Kind, &str)], kind: Kind) -> Option<&'static str> {
     let entry = table.iter().find(|(entry, _)| *entry == kind);
     entry.map(|(_, text)| *text)
 }
