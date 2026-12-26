@@ -1,19 +1,23 @@
 //! A query taken apart block by block, one per `SELECT`: what it reads, how it joins, filters,
 //! groups and projects, on the reader of [`crate::facts`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ferrosql_sql::ast::nodes;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
-use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare, sql_of};
+use crate::facts::{
+    Incomplete, PredicateColumn, Read, Reader, TableRef, builtins, function_matches, prepare,
+    sql_of,
+};
+use crate::generator::GeneratorOptions;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
-    MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, check_size, inner_query,
-    one_statement, position, size,
+    Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
+    check_size, inner_query, one_statement, position, size,
 };
 use crate::redact::quietly;
 
@@ -27,6 +31,9 @@ pub struct QueryBlocks {
     pub ast: Ast,
     /// In source order; outer blocks come before those inside them.
     pub blocks: Vec<Block>,
+    /// The `SELECT`s of the statement which have no block, as the scope builder does not visit
+    /// them: what they read and how is missing from `blocks`.
+    pub left_out: Vec<NodeId>,
     /// As in [`crate::facts::StatementFacts::incomplete`]: empty when the tables are all the
     /// statement names.
     pub incomplete: Vec<Incomplete>,
@@ -88,7 +95,8 @@ pub struct BlockRelation {
     pub kind: RelationKind,
     /// The physical tables behind it, sorted.
     pub tables: Vec<TableRef>,
-    /// `false` if `tables` may lack one.
+    /// `false` if `tables` may lack one: by what this relation reads, or by the statement as a
+    /// whole. A function which only the rest of the statement calls does not count.
     pub complete: bool,
 }
 
@@ -156,7 +164,7 @@ pub struct Projection {
 pub enum NotPhysical {
     /// The node is not an expression of the block.
     NotInBlock,
-    /// A subquery, a lambda or `IN name`, which name things that are not replaced.
+    /// A subquery, a comprehension or `IN name`, which name things that are not replaced.
     Unsupported,
     /// A column, as written, which is not a plain rename of one physical column, or which the
     /// callback has no name for.
@@ -165,16 +173,19 @@ pub enum NotPhysical {
     Unwritable,
     /// The names of the columns are too long, all together.
     TooLarge,
+    /// The name of a column, as written, would mean the parameter of a lambda around it.
+    Captured(String),
 }
 
 impl std::fmt::Display for NotPhysical {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotInBlock => f.write_str("not an expression of the block"),
-            Self::Unsupported => f.write_str("a subquery, lambda or `IN name`"),
+            Self::Unsupported => f.write_str("a subquery, comprehension or `IN name`"),
             Self::Column(name) => write!(f, "column '{name}' is not one physical column"),
             Self::Unwritable => f.write_str("the expression cannot be written"),
             Self::TooLarge => f.write_str("the names of the columns are too long"),
+            Self::Captured(name) => write!(f, "column '{name}' would mean a lambda parameter"),
         }
     }
 }
@@ -182,7 +193,8 @@ impl std::fmt::Display for NotPhysical {
 impl std::error::Error for NotPhysical {}
 
 /// The SQL of the expression `node` of `found.blocks[block]` over physical columns: `name` gives
-/// the text for each column, which is written as it is; struct fields are appended to it.
+/// the text for each column, which is written as it is; struct fields are appended to it. The
+/// comments of the query are left out. The parameters of lambdas are kept.
 ///
 /// Fails, and never guesses, unless every column is a plain rename of exactly one physical column
 /// through CTEs and derived tables.
@@ -221,7 +233,7 @@ pub fn render_physical(
         if ast.is_any(at, &[Kind::Table, Kind::Join, Kind::From]) {
             return Err(NotPhysical::NotInBlock);
         }
-        if ast.is_any(at, &[Kind::Select, Kind::SetOperation, Kind::Lambda])
+        if ast.is_any(at, &[Kind::Select, Kind::SetOperation, Kind::Comprehension])
             || ast.is(at, Kind::In) && ast.get(at, "field").truthy()
         {
             return Err(NotPhysical::Unsupported);
@@ -231,11 +243,12 @@ pub fn render_physical(
     let mut root = out.copy_from(ast, node);
     let copied: Vec<NodeId> = out.walk(root, true).collect();
     let mut length = 0;
+    let mut lambdas = Lambdas::new(ast, &nodes);
     for (&old, new) in nodes.iter().zip(copied) {
-        if !ast.is(old, Kind::Column) {
+        if !ast.is(old, Kind::Column) || lambdas.is_parameter(old)? {
             continue;
         }
-        let written = || NotPhysical::Column(sql_of(ast, old, &found.dialect).unwrap_or_default());
+        let written = || NotPhysical::Column(written_without_comments(ast, old, &found.dialect));
         let source = found.direct.get(&old).ok_or_else(written)?;
         let mut text = name(source).ok_or_else(written)?;
         for field in &source.fields {
@@ -257,6 +270,13 @@ pub fn render_physical(
         if length > MAX_RENDERED {
             return Err(NotPhysical::TooLarge);
         }
+        if lambdas.captures(old, &text)? {
+            return Err(NotPhysical::Captured(written_without_comments(
+                ast,
+                old,
+                &found.dialect,
+            )));
+        }
         // Fields past the fourth part sit in `Dot`s around the column; replace the outermost one
         let mut target = new;
         while let Some(dot) = out[target].parent.filter(|&p| out.is(p, Kind::Dot))
@@ -274,8 +294,109 @@ pub fn render_physical(
     }
     found
         .dialect
-        .generate_in_place(&mut out, root, Default::default())
+        .generate_in_place(&mut out, root, no_comments())
         .map_err(|_| NotPhysical::Unwritable)
+}
+
+fn no_comments() -> GeneratorOptions {
+    let mut options = GeneratorOptions::default();
+    options.comments = false;
+    options
+}
+
+fn written_without_comments(ast: &Ast, node: NodeId, dialect: &Dialect) -> String {
+    let mut copy = Ast::new();
+    let root = copy.copy_from(ast, node);
+    let written = dialect.generate_in_place(&mut copy, root, no_comments());
+    written.unwrap_or_default()
+}
+
+/// Steps taken to look up the parameters around the columns of one expression.
+const MAX_LOOKUPS: usize = 1_000_000;
+
+/// The parameters of the lambdas in an expression.
+struct Lambdas<'a> {
+    ast: &'a Ast,
+    /// By lambda: the names as written, by their lowercase.
+    parameters: HashMap<NodeId, HashMap<String, &'a str>>,
+    steps: usize,
+}
+
+impl<'a> Lambdas<'a> {
+    fn new(ast: &'a Ast, expression: &[NodeId]) -> Self {
+        let lambdas = expression.iter().filter(|&&n| ast.is(n, Kind::Lambda));
+        let parameters = lambdas
+            .map(|&lambda| {
+                let names = nodes(ast, lambda, "expressions").into_iter();
+                let names = names.map(|p| (ast.name(p).to_lowercase(), ast.name(p)));
+                (lambda, names.collect())
+            })
+            .collect();
+        Self {
+            ast,
+            parameters,
+            steps: 0,
+        }
+    }
+
+    /// The parameter around `column` which `name` could mean, as it is written.
+    fn around(&mut self, column: NodeId, name: &str) -> Result<Option<&'a str>, NotPhysical> {
+        if self.parameters.is_empty() {
+            return Ok(None);
+        }
+        let name = name.to_lowercase();
+        let mut at = Some(column);
+        while let Some(node) = at {
+            self.steps += 1;
+            if self.steps > MAX_LOOKUPS {
+                return Err(NotPhysical::TooLarge);
+            }
+            if let Some(found) = self
+                .parameters
+                .get(&node)
+                .and_then(|names| names.get(&name))
+            {
+                return Ok(Some(found));
+            }
+            at = self.ast[node].parent;
+        }
+        Ok(None)
+    }
+
+    /// Whether `column` reads a parameter. One which differs in case only is not told apart.
+    fn is_parameter(&mut self, column: NodeId) -> Result<bool, NotPhysical> {
+        let parts = self.ast.parts(column).unwrap_or_default();
+        let Some(&first) = parts.first() else {
+            return Ok(false);
+        };
+        let first = self.ast.name(first);
+        match self.around(column, first)? {
+            Some(parameter) if parameter == first => Ok(true),
+            Some(_) => Err(NotPhysical::Captured(first.to_owned())),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether a name in `text`, not one after a `.`, is that of a parameter around `column`.
+    fn captures(&mut self, column: NodeId, text: &str) -> Result<bool, NotPhysical> {
+        if self.parameters.is_empty() {
+            return Ok(false);
+        }
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let mut rest = text;
+        while let Some(start) = rest.find(part) {
+            let (before, word) = rest.split_at(start);
+            let end = word.find(|c| !part(c)).unwrap_or(word.len());
+            let quoted = ['"', '`', '[', ']', ' '];
+            if !before.trim_end_matches(quoted).ends_with('.')
+                && self.around(column, &word[..end])?.is_some()
+            {
+                return Ok(true);
+            }
+            rest = &word[end..];
+        }
+        Ok(false)
+    }
 }
 
 /// The blocks of the one statement of `sql`, a query or a `CREATE ... AS` / `INSERT` of one.
@@ -303,41 +424,97 @@ pub fn query_blocks(
 ) -> Result<QueryBlocks, SqlglotError> {
     // The parser's warnings quote the SQL
     quietly(|| {
-        let (mut ast, statement) = one_statement(sql, dialect)?;
-        check_size(&ast, statement)?;
-        let mut prepared = prepare(&mut ast, statement, dialect, &mut |_| false);
-        if sql.contains("/*!") || sql.contains("/*M!") {
-            prepared.tables.flag(Incomplete::ExecutableComment);
-        }
-        let (query, _) = inner_query(&mut ast, prepared.statement)?;
-        let query = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())?;
-        let Some((scopes, root)) = build_scope(&mut ast, query)? else {
-            return Err(SqlglotError::Other("a query without a scope".to_owned()));
-        };
-        let by_select: HashMap<NodeId, ScopeId> = scopes
-            .traverse(root)
-            .into_iter()
-            .map(|scope| (scopes[scope].expression, scope))
-            .collect();
-        let mut reader = Reader::new(
-            &mut ast,
-            scopes,
-            Some(root),
-            &mut schema,
-            dialect,
-            &prepared.tables,
-        );
-        let complete = prepared.tables.incomplete.is_empty();
-        let mut builder = Builder::new(&mut reader, query, complete);
-        let blocks = builder.blocks(&by_select);
-        let direct = builder.direct;
-        Ok(QueryBlocks {
-            ast,
-            blocks,
-            incomplete: prepared.tables.incomplete,
-            direct,
-            dialect: dialect.clone(),
-        })
+        let (ast, statement) = one_statement(sql, dialect)?;
+        let executable = sql.contains("/*!") || sql.contains("/*M!");
+        blocks_of(ast, statement, dialect, &mut schema, executable)
+    })
+}
+
+/// [`query_blocks`] of a statement already parsed, as
+/// [`partial_lineage_of`](crate::partial_lineage::partial_lineage_of). The limit on the SQL text is
+/// the caller's.
+///
+/// ```
+/// use ferrosql_core::blocks::query_blocks_of;
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::parser::ParserOptions;
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let (ast, statements) = dialect.parse("USE s; SELECT a FROM t", ParserOptions::default())?;
+/// let last = statements.into_iter().flatten().last().ok_or("no statement")?;
+/// let found = query_blocks_of(ast, last, &dialect, |_, _, _| None)?;
+/// assert_eq!(found.blocks.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn query_blocks_of(
+    ast: Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+) -> Result<QueryBlocks, SqlglotError> {
+    if !ast.holds(statement) {
+        return Err(SqlglotError::Other(
+            "the statement is not of this tree".to_owned(),
+        ));
+    }
+    // Without the text, only the comments which the parser kept tell
+    let executable = ast.walk(statement, true).any(|node| {
+        let comments = &ast[node].comments;
+        comments
+            .iter()
+            .any(|c| c.starts_with('!') || c.starts_with("M!"))
+    });
+    quietly(|| blocks_of(ast, statement, dialect, &mut schema, executable))
+}
+
+fn blocks_of(
+    mut ast: Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    schema: &mut Lookup<'_>,
+    executable: bool,
+) -> Result<QueryBlocks, SqlglotError> {
+    check_size(&ast, statement)?;
+    let mut prepared = prepare(&mut ast, statement, dialect, &mut |name| {
+        function_matches(builtins(dialect), name)
+    });
+    if executable {
+        prepared.tables.flag(Incomplete::ExecutableComment);
+    }
+    let (query, _) = inner_query(&mut ast, prepared.statement)?;
+    let query = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())?;
+    let Some((scopes, root)) = build_scope(&mut ast, query)? else {
+        return Err(SqlglotError::Other("a query without a scope".to_owned()));
+    };
+    let by_select: HashMap<NodeId, ScopeId> = scopes
+        .traverse(root)
+        .into_iter()
+        .map(|scope| (scopes[scope].expression, scope))
+        .collect();
+    let mut reader = Reader::new(
+        &mut ast,
+        scopes,
+        Some(root),
+        schema,
+        dialect,
+        &prepared.tables,
+    );
+    let complete = !prepared.tables.everywhere;
+    let mut builder = Builder::new(&mut reader, query, complete);
+    let blocks = builder.blocks(&by_select);
+    let found: HashSet<NodeId> = blocks.iter().map(|block| block.node).collect();
+    let direct = builder.direct;
+    let left_out = ast
+        .walk(prepared.statement, false)
+        .filter(|&n| ast.is(n, Kind::Select) && !found.contains(&n))
+        .collect();
+    Ok(QueryBlocks {
+        ast,
+        blocks,
+        left_out,
+        incomplete: prepared.tables.incomplete,
+        direct,
+        dialect: dialect.clone(),
     })
 }
 
@@ -348,7 +525,7 @@ fn unsupported(what: impl Into<String>) -> Unresolved {
 struct Builder<'r, 'a, 'l, 't> {
     reader: &'r mut Reader<'a, 'l, 't>,
     query: NodeId,
-    /// The statement hides no table.
+    /// Nothing about the statement as a whole hides a table.
     complete: bool,
     direct: HashMap<NodeId, SourceColumn>,
     /// The operands of each set operation, with their positions.
@@ -750,6 +927,10 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             return key;
         };
         let name = name.to_owned();
+        // The alias is that column
+        if ast.is(aliased, Kind::Column) && ast.name(aliased) == name {
+            return aliased;
+        }
         match self.reader.graph.analysis.listed(scope, &name) {
             // A column of a source goes before an alias
             Some(true) => key,
@@ -809,35 +990,4 @@ fn operands(ast: &Ast, top: NodeId) -> HashMap<NodeId, usize> {
         }
     }
     found
-}
-
-/// Whether `node` has an aggregate, not counting those which are window calls or in a subquery.
-fn aggregates(ast: &Ast, node: NodeId) -> bool {
-    let query = |n| ast.is_any(n, &[Kind::Select, Kind::SetOperation]);
-    ast.walk_pruned(node, true, query).any(|at| {
-        if !ast.is(at, Kind::AggFunc) {
-            return false;
-        }
-        let mut call = at;
-        while let Some(parent) = ast[call].parent
-            && ast.child(parent, "this") == Some(call)
-        {
-            if ast.is(parent, Kind::Window) {
-                return false;
-            }
-            if !ast.is_any(
-                parent,
-                &[
-                    Kind::Filter,
-                    Kind::IgnoreNulls,
-                    Kind::RespectNulls,
-                    Kind::WithinGroup,
-                ],
-            ) {
-                break;
-            }
-            call = parent;
-        }
-        true
-    })
 }

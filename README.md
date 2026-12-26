@@ -5,8 +5,9 @@
   </picture>
 </p>
 
-ferrosql is a SQL parser and transpiler in Rust with Python bindings, ported from
-[sqlglot](https://github.com/tobymao/sqlglot).
+ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python and
+Rust. It reads SQL, checks it, traces where each column comes from and translates it between
+databases. A TypeScript (Bun) package is in the works.
 
 > [!NOTE]
 > Early work: the API is not stable.
@@ -122,7 +123,8 @@ Known differences:
   `sqlglot.expressions` is the one flat `expressions` module. `sqlglot.typing` is not ported.
 - **Not ported code** raises `NotImplementedError`, also from overridden dialect methods. So do hex
   and bit literals or data type parameters beyond 128 bits.
-- **Custom dialects** are passed as a class (`write=My`); the name (`write="my"`) is not found.
+- **Custom dialects** work as a class or by name. Settings ferrosql cannot apply raise
+  `NotImplementedError` instead of being ignored.
 - **A replaced `Tokenizer.tokenize`** is only called for Athena's inner tokenizers.
 - sqlglot's crashes are not copied: nesting is limited (parsing 1000 levels, generating 2000) and
   ends in an error, and so does `set`, `append` or `replace` of a node into itself.
@@ -142,6 +144,9 @@ Additions that leave the sqlglot-compatible API unchanged. Each has a page in th
 - **Redaction and fingerprints:** literals become `?`.
 - **Large scripts** statement by statement, in bounded memory.
 - **Output schema** of a query, and lineage joined across statements.
+- **Each `SELECT` on its own** (Rust): its source tables, columns, filters and grouping, and the
+  SQL rewritten to physical table names.
+- **Limits on hostile input:** the analysis functions cap the time and memory one statement takes.
 
 ## Performance
 

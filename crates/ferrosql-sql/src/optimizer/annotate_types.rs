@@ -470,7 +470,7 @@ impl<'a> TypeAnnotator<'a> {
         let null = Value::DType(DType::NULL);
         let is_null = |ast: &Ast, node| *ast.this(node) == null;
         let now = self.ty(expression).unwrap_or(dtype);
-        if !self.typing.supports_null_type && is_null(self.ast, now) {
+        if !self.dialect.supports_null_type && is_null(self.ast, now) {
             if !self.null_expressions.contains(&expression) {
                 self.null_expressions.push(expression);
             }
@@ -702,7 +702,7 @@ impl<'a> TypeAnnotator<'a> {
         let expression = self.scopes[scope].expression;
         self.annotate_expression(expression, Some(scope))?;
         self.fixup_order_by_aliases(scope)?;
-        if self.typing.query_results_are_structs && self.ast.is(expression, Kind::Query) {
+        if self.dialect.query_results_are_structs && self.ast.is(expression, Kind::Query) {
             self.pop_meta(expression, "query_type");
             let mut columns = Vec::new();
             let mut known = true;
@@ -777,6 +777,15 @@ impl<'a> TypeAnnotator<'a> {
 
     /// The `annotator` of the dialect's `EXPRESSION_METADATA` for this one node.
     pub fn apply(&mut self, expr: NodeId) -> Res<()> {
+        // PostgreSQL sums BIGINT as NUMERIC, so dividing the sum keeps the fraction.
+        let numeric_sum = ["postgres", "materialize", "risingwave"];
+        if self.ast.is(expr, Kind::Sum)
+            && numeric_sum.contains(&self.dialect.data.name)
+            && let Some(this) = self.ast.child(expr, "this")
+            && self.is_type(this, &[DType::BIGINT])
+        {
+            return self.set_type(expr, DType::DECIMAL);
+        }
         match (self.typing.metadata)(self.ast[expr].kind) {
             Some(Rule::Keep) => Ok(()),
             Some(Rule::Returns(dtype)) => self.set_type(expr, dtype),
@@ -1573,7 +1582,7 @@ impl<'a> TypeAnnotator<'a> {
             let same_family = pair.is_some_and(|(l, o)| {
                 (is_integer_type(l) && is_integer_type(o)) || (is_real_type(l) && is_real_type(o))
             });
-            match self.typing.prioritize_non_literal_types && same_family {
+            match self.dialect.prioritize_non_literal_types && same_family {
                 true => other,
                 false => self.maybe_coerce(other, literal),
             }
@@ -1725,7 +1734,7 @@ impl<'a> TypeAnnotator<'a> {
             };
             return self.set_type(expression, dtype);
         }
-        if self.typing.prioritize_non_literal_types
+        if self.dialect.prioritize_non_literal_types
             && both(is_real_type)
             && self.is_div_literal_operand(left) != self.is_div_literal_operand(right)
         {

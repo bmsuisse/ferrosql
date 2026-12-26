@@ -23,7 +23,7 @@ use pyo3::types::{
 };
 
 use super::{DTYPE_MEMBERS, Nesting, Node, handle, wrap};
-use crate::api::{emit_logs, resolve};
+use crate::api::{emit_logs, named, resolve};
 use crate::errors::{ExecuteError, to_py};
 
 /// Proleptic ordinal of 1970-01-01, as Python's `toordinal` counts days.
@@ -493,13 +493,19 @@ fn _execute<'py>(
     tables: Option<&Bound<'py, PyDict>>,
     env: &Bound<'py, PyDict>,
 ) -> PyResult<PyTable> {
-    let spec = match dialect.filter(|dialect| !dialect.is_none()) {
+    let dialect_named = dialect.map(named).transpose()?;
+    let spec = match dialect_named.as_ref().filter(|dialect| !dialect.is_none()) {
         None => String::new(),
         Some(found) => match found.cast::<PyString>() {
             Ok(name) => name.to_cow()?.into_owned(),
             Err(_) => found.getattr("_spec")?.extract()?,
         },
     };
+    // The core's executor takes a name, so what a subclass changes would be lost
+    if resolve(dialect)?.is_custom() {
+        let message = "not ported: execute with a custom dialect's overrides";
+        return Err(PyNotImplementedError::new_err(message));
+    }
     let mut options = ExecuteOptions::default();
     options.schema = mapping
         .map(|mapping| schema(mapping, dialect))

@@ -1,8 +1,10 @@
 """sqlglot's open issues fixed in ferrosql; see docs/fixes.md."""
 
+import duckdb
 import ferrosql
 import pytest
 from ferrosql.optimizer import optimize
+from ferrosql.optimizer.annotate_types import annotate_types
 from ferrosql.optimizer.qualify import qualify
 
 
@@ -104,3 +106,65 @@ def test_9708_nested_bitwise_functions_stay_grouped():
 def test_time_and_instr_occurrence_are_kept(dialect):
     sql = "SELECT INSTR(a, b, 1, 2), CAST(b AS TIME) FROM t"
     assert ferrosql.transpile(sql, read=dialect, write=dialect) == [sql]
+
+
+def test_9600_every_division_of_a_chain_is_translated():
+    for write in ("databricks", "duckdb"):
+        assert transpiled("SELECT a / b / c", "mysql", write) == "SELECT a / NULLIF(b, 0) / NULLIF(c, 0)"
+    out = transpiled("SELECT 1 / 2 / CAST(3 AS DOUBLE)", "databricks", "postgres")
+    assert out == "SELECT CAST(1 AS DOUBLE PRECISION) / 2 / CAST(3 AS DOUBLE PRECISION)"
+    sql = "SELECT CAST(7 AS INT) / CAST(2 AS INT) / 2.0"
+    assert transpiled(sql, "postgres", "databricks") == "SELECT CAST(7 AS INT) DIV CAST(2 AS INT) / 2.0"
+    assert duckdb.sql(transpiled(sql, "postgres", "duckdb")).fetchall() == [(1.5,)]
+    assert duckdb.sql(transpiled("SELECT 8 / 0 / 2", "mysql", "duckdb")).fetchall() == [(None,)]
+
+
+def test_9595_zero_based_array_position():
+    sql = "SELECT ARRAY_POSITION(2, a), 10 - ARRAY_POSITION(2, a)"
+    assert transpiled(sql, "snowflake", "snowflake") == sql
+    out = transpiled(sql, "snowflake", "databricks")
+    assert out == "SELECT NULLIF(ARRAY_POSITION(a, 2), 0) - 1, 10 - (NULLIF(ARRAY_POSITION(a, 2), 0) - 1)"
+    out = transpiled(sql.replace("a)", "[1, 2])"), "snowflake", "duckdb")
+    assert duckdb.sql(out).fetchall() == [(1, 9)]
+    # PostgreSQL's start position has no equivalent in DuckDB
+    with pytest.raises(ferrosql.UnsupportedError):
+        ferrosql.transpile("SELECT ARRAY_POSITION(a, 2, 3)", "postgres", "duckdb", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+def test_9595_decimal_array_index():
+    sql = "SELECT [5, 6][1::NUMBER(38, 0)]"
+    assert duckdb.sql(transpiled(sql, "snowflake", "duckdb")).fetchall() == [(6,)]
+    out = transpiled(sql, "snowflake", "databricks")
+    assert out == "SELECT ARRAY(5, 6)[CAST(CAST(1 AS DECIMAL(38, 0)) AS BIGINT)]"
+    # a column may be a map with DECIMAL keys
+    assert "BIGINT" not in transpiled("SELECT a[1::NUMBER(38, 0)]", "snowflake", "databricks")
+
+
+def test_9694_decimal_literals_keep_their_scale():
+    sql = "SELECT DECIMAL '1.2345', DECIMAL '-1_2.5', DECIMAL '7'"
+    expected = "SELECT CAST('1.2345' AS DECIMAL(5, 4)), CAST('-12.5' AS DECIMAL(3, 1)), CAST('7' AS DECIMAL(1, 0))"
+    for read in ("trino", "presto", "athena"):
+        for write in (read, "databricks", "duckdb"):
+            assert transpiled(sql, read, write) == expected
+    assert [str(value) for value in duckdb.sql(expected).fetchall()[0]] == ["1.2345", "-12.5", "7"]
+    assert transpiled("SELECT DECIMAL 'x'", "trino", "trino") == "SELECT CAST('x' AS DECIMAL)"
+
+
+def test_9540_joined_match_recognize_is_wrapped():
+    match = "MATCH_RECOGNIZE (PARTITION BY k PATTERN (A+) DEFINE A AS v > 0) r"
+    sql = f"SELECT * FROM u JOIN t {match} ON u.k = r.k"
+    wrapped = f"SELECT * FROM u JOIN (t {match}) ON u.k = r.k"
+    assert transpiled(sql, "snowflake", "databricks") == wrapped
+    assert transpiled(wrapped, "databricks", "databricks") == wrapped
+    assert transpiled(sql, "snowflake", "snowflake") == sql
+
+
+def test_9600_postgres_sum_of_bigint_is_numeric():
+    query = qualify(
+        ferrosql.parse_one("SELECT SUM(x) / 2 AS a, SUM(y) / 2 AS b FROM t", read="postgres"),
+        schema={"t": {"x": "BIGINT", "y": "INT"}},
+        dialect="postgres",
+    )
+    query = annotate_types(query, schema={"t": {"x": "BIGINT", "y": "INT"}}, dialect="postgres")
+    duckdb.sql("CREATE OR REPLACE TEMP TABLE t AS SELECT 7::BIGINT AS x, 7 AS y")
+    assert duckdb.sql(query.sql("duckdb")).fetchall() == [(3.5, 3)]

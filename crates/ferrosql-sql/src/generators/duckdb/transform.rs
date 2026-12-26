@@ -822,6 +822,8 @@ fn array_position(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "zero_based") {
         return call(g, id, "ARRAY_POSITION", &["this", "expression"]);
     }
+    // `fixed_sql` writes Snowflake's calls, so this is PostgreSQL's third argument.
+    g.unsupported("ARRAY_POSITION with a start position is not supported in DuckDB")?;
     let this = arg(&g.ast, id, "this");
     let value = arg(&g.ast, id, "expression");
     let found = make!(g.ast, Kind::ArrayPosition, this, expression = value);

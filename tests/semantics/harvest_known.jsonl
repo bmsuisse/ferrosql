@@ -4122,6 +4122,7 @@
 {"id": "3ffe475d89fb", "kind": "spark", "function": "std", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED std"}
 {"id": "0d0ce1dd4080", "kind": "spark", "function": "str_to_map", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED str_to_map"}
 {"id": "ad552e1fd4fa", "kind": "spark", "function": "str_to_map", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED str_to_map"}
+{"id": "d85eb3862c02", "kind": "spark", "function": "string_agg", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED string_agg"}
 {"id": "5535c42482b8", "kind": "spark", "function": "substr", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED substr"}
 {"id": "79546902b863", "kind": "spark", "function": "substring", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED substring"}
 {"id": "535f74aeba7c", "kind": "spark", "function": "substring_index", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED substring_index"}

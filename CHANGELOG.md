@@ -5,10 +5,31 @@ Output that differs from sqlglot, where an engine run showed sqlglot's to be wro
 occurrence and `TIME` in Spark and Databricks SQL; DuckDB `dayname`, `monthname`, `arg_max` and `arg_min` to
 Databricks; `reduce` with a final function and `percentile` to DuckDB.
 
-
-- `find`, `find_all`, `find_ancestor` and `find_all_in_scope` make Python objects only for the matches.
-
 ## 0.2.0
+
+Lineage
+
+- Fixed (also in 0.1.x): a column read through a lateral alias could be reported with a certain
+  source although the alias itself was unresolved. It is now reported as unresolved.
+- A name that can only be a column is no longer reported as "alias or column".
+- New in Rust: `query_blocks`, `query_blocks_of` and `render_physical` describe each `SELECT` of a
+  query on its own and rewrite it to physical table names, under the same limits as the other
+  analysis functions.
+- A column list on a CTE and `USING` behind `SELECT *` are followed.
+
+Translation and Python
+
+- DuckDB to Databricks: `log`, `percentile_cont` and `percentile_disc`, `list_zip`, the `dow` and
+  `isodow` date parts, `date_diff`, `date_add` with an interval, `prefix`, `suffix`, `strlen` and
+  `arg_max` with `n` keep their meaning.
+- A user's or a plugin's dialect class is found by its name wherever a dialect string is accepted.
+- A dialect class's flags, numbers, `NORMALIZATION_STRATEGY`, `NULL_ORDERING` and
+  `NORMALIZE_FUNCTIONS` take effect. Attributes that cannot, and `execute` with a dialect's own
+  overrides, raise `NotImplementedError` instead of being ignored.
+- `find`, `find_all`, `find_ancestor` and `find_all_in_scope` make Python objects only for the
+  matches.
+
+Other fixes
 
 - Arg keys that no expression class declares no longer leak: they are freed with their tree.
 - `sql("athena", copy=False)` rewrites the tree for statements that are written as Hive, as sqlglot does.
@@ -51,6 +72,18 @@ with or without `..Default::default()`, no longer compiles. Start from the defau
 let mut options = GeneratorOptions::default();
 options.pretty = true;
 ```
+
+## 0.1.1
+
+- Fixed: a few KB of SQL could make `partial_lineage`, `query_facts`, `check`, `output_schema` and
+  `join_lineage` take gigabytes of memory, which could end the process, or minutes. Such a query is
+  now an error, or marked as incomplete or unchecked. Wide select lists, chained lateral aliases and
+  wide CTEs are no longer quadratic.
+- Lower limits for these functions: SQL of more than 500,000 tokens is refused. Memory counts
+  towards the limit on work, so an ambiguous column over very many joins reaches it earlier.
+  `output_schema` leaves the types out for a query of about 25,000 columns or more.
+- Fixed: the column list of a CTE reference, `FROM c AS r(b, a)`, was ignored, which gave wrong
+  sources or an unknown column. `lineage` still ignores it, as sqlglot does.
 
 ## 0.1.0
 

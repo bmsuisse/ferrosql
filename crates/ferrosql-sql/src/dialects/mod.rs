@@ -1,6 +1,7 @@
 #[rustfmt::skip]
 mod data;
 mod attributes;
+mod class_flags;
 pub mod helpers;
 
 use crate::generator::{Generator, GeneratorOptions};
@@ -174,6 +175,8 @@ pub struct Dialect {
     pub data: &'static DialectData,
     pub user: Option<Arc<dyn Overrides>>,
     custom_tokenizer: Option<Arc<TokenizerConfig>>,
+    /// The class's flags, once [`Dialect::set_class_flag`] has changed one.
+    custom_flags: Option<Arc<DialectFlags>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
     /// Settings other than the two above, in the order given.
@@ -228,7 +231,7 @@ impl std::ops::Deref for Dialect {
     type Target = DialectFlags;
 
     fn deref(&self) -> &DialectFlags {
-        self.data.flags
+        self.custom_flags.as_deref().unwrap_or(self.data.flags)
     }
 }
 
@@ -287,6 +290,7 @@ impl Dialect {
             data,
             user: None,
             custom_tokenizer: None,
+            custom_flags: None,
             version: (i64::MAX, 0, 0),
             normalization_strategy: data.flags.normalization_strategy,
             settings: Vec::new(),

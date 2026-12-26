@@ -14,6 +14,15 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 - [#9709](https://github.com/tobymao/sqlglot/issues/9709): `REGEXP_REPLACE` group references are rewritten between `$1` (Hive, Spark, Presto) and `\1` (DuckDB, Postgres, Snowflake, BigQuery) in literal replacements.
 - [#9708](https://github.com/tobymao/sqlglot/issues/9708): nested bitwise functions keep their grouping in infix output.
 
+Open sqlglot pull requests, ported in whole or in part after checking them against engine documentation or DuckDB
+(no `FIXES` entry, so `tools/differential.py` reports them):
+
+- [#9600](https://github.com/tobymao/sqlglot/pull/9600), in part: every division of a chain `a / b / c` is translated, not only the last: `NULLIF` for a zero divisor, the cast to a float and integer division.
+- [#9595](https://github.com/tobymao/sqlglot/pull/9595), in part: Snowflake's 0-based `ARRAY_POSITION` becomes `NULLIF(ARRAY_POSITION(a, x), 0) - 1` (without `NULLIF` where a missing element already gives `NULL`), in parentheses under an operator; a scale-zero `DECIMAL` index of a known array is cast to `BIGINT`, for Spark and Databricks too. Not ported: `+ 1` towards Snowflake, because a pinned test expects the call unchanged.
+- [#9694](https://github.com/tobymao/sqlglot/pull/9694): `DECIMAL '1.23'` gets the precision and scale of its digits, in Presto and Athena as well as Trino. All digits count, as documented; the pull request drops leading zeros.
+- [#9540](https://github.com/tobymao/sqlglot/pull/9540), in part: a joined `t MATCH_RECOGNIZE (...)` is parenthesized for Databricks, whose parser here reads it as a match over the whole join. Not ported: qualifying its output columns.
+- [#9600](https://github.com/tobymao/sqlglot/pull/9600), in part: PostgreSQL (and Materialize, RisingWave) `SUM` of a `BIGINT` is typed `DECIMAL`, so dividing it is not integer division.
+
 Databricks SQL that sqlglot gets wrong, checked against the Databricks SQL reference (no sqlglot issue filed;
 `tests/python/test_roundtrip.py`).
 They have no `FIXES` entry, so `tools/differential.py` reports them:

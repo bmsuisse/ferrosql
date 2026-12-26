@@ -5,7 +5,7 @@ use std::mem;
 use std::sync::Arc;
 
 use ferrosql_core::ast::{Ast, Handle, Key, Kind, NodeId, Value};
-use ferrosql_core::dialects::{Attribute, Dialect, class_attribute};
+use ferrosql_core::dialects::{Attribute, Dialect, Setting, class_attribute};
 use ferrosql_core::errors::{SqlglotError, TokenError as CoreTokenError};
 use ferrosql_core::generator::{Expressions, Generator, GeneratorOptions, Sql};
 use ferrosql_core::overrides::Overrides;
@@ -17,7 +17,7 @@ use pyo3::exceptions::{
 };
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyInt, PyString, PyTuple};
 
 use super::{Node, class_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
@@ -86,10 +86,30 @@ fn set_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
             "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS" => {
                 dialect.prefer_projection_aliases_in_dot_paths = value.is_truthy()?;
             }
-            _ => {}
+            name => {
+                let value = setting(&value)?;
+                dialect
+                    .set_class_flag(name, value.as_ref())
+                    .map_err(|error| to_py(py, &error))?;
+            }
         }
     }
     Ok(())
+}
+
+/// A scalar class attribute; `None` for any other value.
+fn setting(value: &Bound<'_, PyAny>) -> PyResult<Option<Setting>> {
+    Ok(if value.is_none() {
+        Some(Setting::None)
+    } else if let Ok(value) = value.cast::<PyBool>() {
+        Some(Setting::Bool(value.is_true()))
+    } else if let Ok(value) = value.cast::<PyString>() {
+        Some(Setting::Str(value.to_cow()?.into_owned()))
+    } else if value.cast::<PyInt>().is_ok() {
+        Some(Setting::Str(value.str()?.to_cow()?.into_owned()))
+    } else {
+        None
+    })
 }
 
 /// The class that `ferrosql.dialects` holds for a dialect name.
