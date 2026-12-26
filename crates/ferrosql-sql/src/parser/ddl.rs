@@ -87,11 +87,6 @@ impl Parser {
         self.expression(kind, [("expressions", expressions.into())])
     }
 
-    fn node_list(&self, id: NodeId, key: &str) -> Vec<NodeId> {
-        let items = self.ast.get(id, key).items().iter();
-        items.filter_map(Value::as_node).collect()
-    }
-
     fn var_of(&mut self, name: &str) -> Res<NodeId> {
         Ok(self.ast.var(Name::Str(name))?)
     }
@@ -538,7 +533,7 @@ impl Parser {
     fn merge_sequence_properties(&mut self, props: NodeId) {
         let sequence = make!(self.ast, Kind::SequenceProperties);
         let mut options = Vec::new();
-        for item in self.node_list(props, "expressions") {
+        for item in crate::ast::nodes(&self.ast, props, "expressions") {
             if !self.ast.is(item, Kind::SequenceProperties) {
                 continue;
             }
@@ -2954,7 +2949,9 @@ impl Parser {
 
     fn try_parse_properties(&mut self) -> Res<Vec<NodeId>> {
         let found = self.try_parse(false, Option::is_some, |p| p.parse_properties(false))?;
-        Ok(found.map_or_else(Vec::new, |found| self.node_list(found, "expressions")))
+        Ok(found.map_or_else(Vec::new, |found| {
+            crate::ast::nodes(&self.ast, found, "expressions")
+        }))
     }
 
     fn alter_entry(&self, name: &str) -> Option<Entry<ParserClass>> {

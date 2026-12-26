@@ -1209,7 +1209,7 @@ impl Parser {
             && flags.procedure_options.iter().any(|(k, _)| *k == next);
 
         if !procedure_option_follows
-            && self.curr_type_matches_text()
+            && self.curr_matches_text()
             && self
                 .class
                 .entry(|flags| flags.constraint_parsers, self.curr_upper().as_str())
@@ -1233,13 +1233,6 @@ impl Parser {
         }
 
         Ok(this)
-    }
-
-    fn curr_type_matches_text(&self) -> bool {
-        !self
-            .flags
-            .text_match_excluded_tokens
-            .contains(self.curr_type())
     }
 
     // py: parser.py::Parser._parse_select_or_expression

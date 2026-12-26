@@ -1,6 +1,8 @@
 use super::arg;
 use super::hive::of_first;
-use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use super::{
+    FunctionFn, Key, ParseFn, ParserPort, Table, formatted_time, from_args, regexp_extract,
+};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
 use crate::parser::{Parser, ParserHooks, Res};
@@ -58,14 +60,6 @@ fn sha2(p: &mut Parser, args: &[NodeId], length: &str) -> NodeId {
     node
 }
 
-fn formatted(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
-    helpers::build_formatted_time(&mut p.ast, args, kind, &p.dialect, None)
-}
-
-fn regexp(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
-    helpers::build_regexp_extract(&mut p.ast, args, kind, &p.dialect)
-}
-
 // py: parsers/presto.py::PrestoParser.FUNCTIONS
 pub(super) fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
@@ -82,8 +76,8 @@ pub(super) fn function(name: &str) -> Option<FunctionFn> {
         "BITWISE_XOR" => |p, args| Ok(binary(p, Kind::BitwiseXor, &args)),
         "DATE_ADD" => |p, args| Ok(date_call(p, Kind::DateAdd, &args)),
         "DATE_DIFF" => |p, args| Ok(date_call(p, Kind::DateDiff, &args)),
-        "DATE_FORMAT" => |p, args| Ok(formatted(p, &args, Kind::TimeToStr)),
-        "DATE_PARSE" => |p, args| Ok(formatted(p, &args, Kind::StrToTime)),
+        "DATE_FORMAT" => |p, args| Ok(formatted_time(p, &args, Kind::TimeToStr)),
+        "DATE_PARSE" => |p, args| Ok(formatted_time(p, &args, Kind::StrToTime)),
         "DATE_TRUNC" => |p, args| Ok(build_date_trunc(p, &args)),
         "ELEMENT_AT" => |p, args| {
             let index = args.get(1).copied();
@@ -105,8 +99,8 @@ pub(super) fn function(name: &str) -> Option<FunctionFn> {
             p.ast.set(node, "is_json", true);
             Ok(node)
         },
-        "REGEXP_EXTRACT" => |p, args| Ok(regexp(p, &args, Kind::RegexpExtract)),
-        "REGEXP_EXTRACT_ALL" => |p, args| Ok(regexp(p, &args, Kind::RegexpExtractAll)),
+        "REGEXP_EXTRACT" => |p, args| Ok(regexp_extract(p, &args, Kind::RegexpExtract)),
+        "REGEXP_EXTRACT_ALL" => |p, args| Ok(regexp_extract(p, &args, Kind::RegexpExtractAll)),
         "REGEXP_REPLACE" => |p, args| {
             let replacement = match args.get(2) {
                 Some(&replacement) => replacement,
@@ -154,11 +148,6 @@ fn date_call(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
         expression = arg(args, 1),
         unit = arg(args, 0)
     )
-}
-
-fn from_args(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
-    let args = args.into_iter().map(Value::Node).collect();
-    p.ast.from_arg_list(kind, args)
 }
 
 // py: parser.py::build_array_sort_nulls_last

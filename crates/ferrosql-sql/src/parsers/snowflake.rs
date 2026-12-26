@@ -1,8 +1,8 @@
 use super::parse_substring;
-use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
+use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, formatted_time};
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::dialects::TokenSet;
 use crate::dialects::helpers::{self, Trunc};
-use crate::dialects::{Dialect, TokenSet};
 use crate::expressions::Name;
 use crate::parser::query::TableArgs;
 use crate::parser::statement::SelectArgs;
@@ -886,11 +886,6 @@ fn datetime(p: &mut Parser, args: Vec<NodeId>, name: &str, kind: DType, safe: bo
     }
 
     Ok(anonymous(p, name, args))
-}
-
-fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
-    let dialect: &Dialect = &p.dialect;
-    helpers::build_formatted_time(&mut p.ast, args, kind, dialect, None)
 }
 
 // py: parsers/snowflake.py::_build_bitwise
