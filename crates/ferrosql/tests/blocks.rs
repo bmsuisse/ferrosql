@@ -334,3 +334,27 @@ fn says_which_selects_are_left_out() {
             .is_empty()
     );
 }
+
+#[test]
+fn keeps_the_parameters_of_lambdas() {
+    let render = |condition: &str| rendered("SELECT k AS x, v AS arr FROM s.a", condition);
+    let found = render("exists(arr, y -> y = x AND y.f > 0)");
+    assert_eq!(
+        found.as_deref(),
+        Ok("EXISTS(a.v, y -> y = a.k AND y.f > 0)")
+    );
+    // A parameter hides a column of its name
+    let found = render("exists(arr, x -> x > 0)");
+    assert_eq!(found.as_deref(), Ok("EXISTS(a.v, x -> x > 0)"));
+    let found = render("aggregate(arr, 0, (s, y) -> s + y + x, s -> s + x) > 0");
+    assert_eq!(
+        found.as_deref(),
+        Ok("AGGREGATE(a.v, 0, (s, y) -> s + y + a.k, s -> s + a.k) > 0")
+    );
+    // `a.k` would read the parameter `a`
+    let found = render("exists(arr, a -> a = x)");
+    assert_eq!(found, Err(NotPhysical::Captured("x".to_owned())));
+    // `k` stands after the `.`, so it is the field, not the parameter
+    let found = render("exists(arr, k -> k = x)");
+    assert_eq!(found.as_deref(), Ok("EXISTS(a.v, k -> k = a.k)"));
+}

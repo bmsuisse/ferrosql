@@ -164,7 +164,7 @@ pub struct Projection {
 pub enum NotPhysical {
     /// The node is not an expression of the block.
     NotInBlock,
-    /// A subquery, a lambda or `IN name`, which name things that are not replaced.
+    /// A subquery, a comprehension or `IN name`, which name things that are not replaced.
     Unsupported,
     /// A column, as written, which is not a plain rename of one physical column, or which the
     /// callback has no name for.
@@ -173,16 +173,19 @@ pub enum NotPhysical {
     Unwritable,
     /// The names of the columns are too long, all together.
     TooLarge,
+    /// The name of a column, as written, would mean the parameter of a lambda around it.
+    Captured(String),
 }
 
 impl std::fmt::Display for NotPhysical {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotInBlock => f.write_str("not an expression of the block"),
-            Self::Unsupported => f.write_str("a subquery, lambda or `IN name`"),
+            Self::Unsupported => f.write_str("a subquery, comprehension or `IN name`"),
             Self::Column(name) => write!(f, "column '{name}' is not one physical column"),
             Self::Unwritable => f.write_str("the expression cannot be written"),
             Self::TooLarge => f.write_str("the names of the columns are too long"),
+            Self::Captured(name) => write!(f, "column '{name}' would mean a lambda parameter"),
         }
     }
 }
@@ -191,7 +194,7 @@ impl std::error::Error for NotPhysical {}
 
 /// The SQL of the expression `node` of `found.blocks[block]` over physical columns: `name` gives
 /// the text for each column, which is written as it is; struct fields are appended to it. The
-/// comments of the query are left out.
+/// comments of the query are left out. The parameters of lambdas are kept.
 ///
 /// Fails, and never guesses, unless every column is a plain rename of exactly one physical column
 /// through CTEs and derived tables.
@@ -230,7 +233,7 @@ pub fn render_physical(
         if ast.is_any(at, &[Kind::Table, Kind::Join, Kind::From]) {
             return Err(NotPhysical::NotInBlock);
         }
-        if ast.is_any(at, &[Kind::Select, Kind::SetOperation, Kind::Lambda])
+        if ast.is_any(at, &[Kind::Select, Kind::SetOperation, Kind::Comprehension])
             || ast.is(at, Kind::In) && ast.get(at, "field").truthy()
         {
             return Err(NotPhysical::Unsupported);
@@ -240,8 +243,9 @@ pub fn render_physical(
     let mut root = out.copy_from(ast, node);
     let copied: Vec<NodeId> = out.walk(root, true).collect();
     let mut length = 0;
+    let mut lambdas = Lambdas::new(ast, &nodes);
     for (&old, new) in nodes.iter().zip(copied) {
-        if !ast.is(old, Kind::Column) {
+        if !ast.is(old, Kind::Column) || lambdas.is_parameter(old)? {
             continue;
         }
         let written = || NotPhysical::Column(written_without_comments(ast, old, &found.dialect));
@@ -265,6 +269,13 @@ pub fn render_physical(
         length += text.len();
         if length > MAX_RENDERED {
             return Err(NotPhysical::TooLarge);
+        }
+        if lambdas.captures(old, &text)? {
+            return Err(NotPhysical::Captured(written_without_comments(
+                ast,
+                old,
+                &found.dialect,
+            )));
         }
         // Fields past the fourth part sit in `Dot`s around the column; replace the outermost one
         let mut target = new;
@@ -298,6 +309,94 @@ fn written_without_comments(ast: &Ast, node: NodeId, dialect: &Dialect) -> Strin
     let root = copy.copy_from(ast, node);
     let written = dialect.generate_in_place(&mut copy, root, no_comments());
     written.unwrap_or_default()
+}
+
+/// Steps taken to look up the parameters around the columns of one expression.
+const MAX_LOOKUPS: usize = 1_000_000;
+
+/// The parameters of the lambdas in an expression.
+struct Lambdas<'a> {
+    ast: &'a Ast,
+    /// By lambda: the names as written, by their lowercase.
+    parameters: HashMap<NodeId, HashMap<String, &'a str>>,
+    steps: usize,
+}
+
+impl<'a> Lambdas<'a> {
+    fn new(ast: &'a Ast, expression: &[NodeId]) -> Self {
+        let lambdas = expression.iter().filter(|&&n| ast.is(n, Kind::Lambda));
+        let parameters = lambdas
+            .map(|&lambda| {
+                let names = nodes(ast, lambda, "expressions").into_iter();
+                let names = names.map(|p| (ast.name(p).to_lowercase(), ast.name(p)));
+                (lambda, names.collect())
+            })
+            .collect();
+        Self {
+            ast,
+            parameters,
+            steps: 0,
+        }
+    }
+
+    /// The parameter around `column` which `name` could mean, as it is written.
+    fn around(&mut self, column: NodeId, name: &str) -> Result<Option<&'a str>, NotPhysical> {
+        if self.parameters.is_empty() {
+            return Ok(None);
+        }
+        let name = name.to_lowercase();
+        let mut at = Some(column);
+        while let Some(node) = at {
+            self.steps += 1;
+            if self.steps > MAX_LOOKUPS {
+                return Err(NotPhysical::TooLarge);
+            }
+            if let Some(found) = self
+                .parameters
+                .get(&node)
+                .and_then(|names| names.get(&name))
+            {
+                return Ok(Some(found));
+            }
+            at = self.ast[node].parent;
+        }
+        Ok(None)
+    }
+
+    /// Whether `column` reads a parameter. One which differs in case only is not told apart.
+    fn is_parameter(&mut self, column: NodeId) -> Result<bool, NotPhysical> {
+        let parts = self.ast.parts(column).unwrap_or_default();
+        let Some(&first) = parts.first() else {
+            return Ok(false);
+        };
+        let first = self.ast.name(first);
+        match self.around(column, first)? {
+            Some(parameter) if parameter == first => Ok(true),
+            Some(_) => Err(NotPhysical::Captured(first.to_owned())),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether a name in `text`, not one after a `.`, is that of a parameter around `column`.
+    fn captures(&mut self, column: NodeId, text: &str) -> Result<bool, NotPhysical> {
+        if self.parameters.is_empty() {
+            return Ok(false);
+        }
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let mut rest = text;
+        while let Some(start) = rest.find(part) {
+            let (before, word) = rest.split_at(start);
+            let end = word.find(|c| !part(c)).unwrap_or(word.len());
+            let quoted = ['"', '`', '[', ']', ' '];
+            if !before.trim_end_matches(quoted).ends_with('.')
+                && self.around(column, &word[..end])?.is_some()
+            {
+                return Ok(true);
+            }
+            rest = &word[end..];
+        }
+        Ok(false)
+    }
 }
 
 /// The blocks of the one statement of `sql`, a query or a `CREATE ... AS` / `INSERT` of one.
