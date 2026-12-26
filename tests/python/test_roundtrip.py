@@ -110,6 +110,10 @@ def test_nested_rewrites_are_written_alike(expression):
         ("SELECT avg(x) // 2 FROM t", "SELECT AVG(x) DIV 2 FROM t"),
         ("SELECT e // 60 FROM (SELECT epoch(x) AS e FROM t) AS u", "SELECT e DIV 60 FROM (SELECT UNIX_TIMESTAMP(x) AS e FROM t) AS u"),
         ("SELECT quantile(x, 0.5) OVER (ORDER BY y) FROM t", "SELECT PERCENTILE(x, 0.5) OVER (ORDER BY y NULLS LAST) FROM t"),
+        (
+            "SELECT quantile(x, 0.5) OVER w FROM t WINDOW w AS (ORDER BY y)",
+            "SELECT PERCENTILE(x, 0.5) OVER w FROM t WINDOW w AS (ORDER BY y NULLS LAST)",
+        ),
         ("SELECT quantile(DISTINCT x, 0.5) FROM t", "SELECT PERCENTILE(DISTINCT x, 0.5) FROM t"),
         ("SELECT isnan(random()) FROM t", "SELECT ISNAN(RAND()) FROM t"),
         ("SELECT list_concat(NULL, NULL)", "SELECT CONCAT(NULL, NULL)"),

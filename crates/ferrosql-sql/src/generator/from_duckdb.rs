@@ -44,8 +44,10 @@ impl Generator {
                 let ordered = self.ast.ancestors(id).any(|above| {
                     self.ast.is(above, Kind::Window)
                         && self.ast.child(above, "this").is_some()
-                        && (self.ast.child(above, "order").is_some()
-                            || self.ast.child(above, "spec").is_some())
+                        // A named window may be ordered
+                        && ["order", "spec", "alias"]
+                            .iter()
+                            .any(|key| self.ast.child(above, key).is_some())
                 });
                 if distinct || ordered {
                     self.unsupported("Databricks interpolates this percentile, DuckDB does not")?;
