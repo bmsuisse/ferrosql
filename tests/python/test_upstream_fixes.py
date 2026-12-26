@@ -131,3 +131,13 @@ def test_9595_decimal_array_index():
     assert out == "SELECT ARRAY(5, 6)[CAST(CAST(1 AS DECIMAL(38, 0)) AS BIGINT)]"
     # a column may be a map with DECIMAL keys
     assert "BIGINT" not in transpiled("SELECT a[1::NUMBER(38, 0)]", "snowflake", "databricks")
+
+
+def test_9694_decimal_literals_keep_their_scale():
+    sql = "SELECT DECIMAL '1.2345', DECIMAL '-1_2.5', DECIMAL '7'"
+    expected = "SELECT CAST('1.2345' AS DECIMAL(5, 4)), CAST('-12.5' AS DECIMAL(3, 1)), CAST('7' AS DECIMAL(1, 0))"
+    for read in ("trino", "presto", "athena"):
+        for write in (read, "databricks", "duckdb"):
+            assert transpiled(sql, read, write) == expected
+    assert [str(value) for value in duckdb.sql(expected).fetchall()[0]] == ["1.2345", "-12.5", "7"]
+    assert transpiled("SELECT DECIMAL 'x'", "trino", "trino") == "SELECT CAST('x' AS DECIMAL)"

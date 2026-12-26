@@ -19,6 +19,7 @@ Open sqlglot pull requests, ported in whole or in part after checking them again
 
 - [#9600](https://github.com/tobymao/sqlglot/pull/9600), in part: every division of a chain `a / b / c` is translated, not only the last: `NULLIF` for a zero divisor, the cast to a float and integer division.
 - [#9595](https://github.com/tobymao/sqlglot/pull/9595), in part: Snowflake's 0-based `ARRAY_POSITION` becomes `NULLIF(ARRAY_POSITION(a, x), 0) - 1` (without `NULLIF` where a missing element already gives `NULL`), in parentheses under an operator; a scale-zero `DECIMAL` index of a known array is cast to `BIGINT`, for Spark and Databricks too. Not ported: `+ 1` towards Snowflake, because a pinned test expects the call unchanged.
+- [#9694](https://github.com/tobymao/sqlglot/pull/9694): `DECIMAL '1.23'` gets the precision and scale of its digits, in Presto and Athena as well as Trino. All digits count, as documented; the pull request drops leading zeros.
 
 Databricks SQL that sqlglot gets wrong, checked against the Databricks SQL reference (no sqlglot issue filed;
 `tests/python/test_roundtrip.py`).
