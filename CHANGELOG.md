@@ -13,6 +13,9 @@ character after a literal backslash was lost, and so was a group reference after
 Fixed: DuckDB `arg_max(a OR b, k)` to Databricks, and `reduce` with a final function to DuckDB, tested
 `IS NULL` against the last operand of the value only.
 
+Fixed: DuckDB `date_diff` with a short or plural unit (`d`, `days`, `yr`, `mons`, ...) to Databricks counted
+whole units instead of boundaries.
+
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
 - New: a formatter that keeps comments, names and functions as written, and leaves a statement it

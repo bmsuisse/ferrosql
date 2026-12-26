@@ -456,15 +456,24 @@ impl Generator {
 
     /// `DATEDIFF` counts whole units, so counting boundaries needs truncated operands.
     fn truncate_to_unit(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
-        let Some(unit) = self.ast.child(id, "unit").filter(|&unit| {
-            self.flag(id, "date_part_boundary")
-                && matches!(
-                    self.ast.name(unit).to_ascii_uppercase().as_str(),
-                    "YEAR" | "QUARTER" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND"
-                )
-        }) else {
+        let Some(written) = self
+            .ast
+            .child(id, "unit")
+            .filter(|_| self.flag(id, "date_part_boundary"))
+        else {
             return Ok(());
         };
+        // `d`, `days` and `yr` are units too, under names Databricks does not know.
+        let name = self.ast.name(written).to_ascii_uppercase();
+        let name = self.dialect.date_part(&name).unwrap_or(&name).to_owned();
+        let name = match name.as_str() {
+            "DAYOFWEEK" | "DAYOFYEAR" => "DAY".to_owned(),
+            "YEAR" | "QUARTER" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND"
+            | "MICROSECOND" => name,
+            _ => return Ok(()),
+        };
+        let unit = self.ast.create(Kind::Var, [("this", name.into())]);
+        self.ast.set(id, "unit", unit);
         for key in ["this", "expression"] {
             let Some(operand) = self.ast.child(id, key) else {
                 continue;
