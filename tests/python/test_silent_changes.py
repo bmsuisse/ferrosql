@@ -31,3 +31,21 @@ def test_later_conditions_close_earlier_joins():
 def test_schema_names_keep_every_part(name, dialect):
     for sql in (f"CREATE SCHEMA IF NOT EXISTS {name}", f"DROP SCHEMA {name} CASCADE"):
         assert transpiled(sql, dialect) == sql
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        ("SELECT TIME '10:30:00'", "SELECT CAST('10:30:00' AS TIME)"),
+        ("SELECT a::TIME, CAST(b AS TIME(3))", "SELECT CAST(a AS TIME), CAST(b AS TIME(3))"),
+        ("CREATE TABLE t (a TIME, b ARRAY<TIME(6)>)", None),
+    ],
+)
+def test_databricks_time_type(sql, expected):
+    assert transpiled(sql, "databricks") == (expected or sql)
+
+
+def test_time_from_other_dialects_to_databricks():
+    assert transpiled("SELECT a::TIME", "duckdb", "databricks") == "SELECT CAST(a AS TIME)"
+    # Databricks has at most TIME(6), its default
+    assert transpiled("SELECT a::TIME(9)", "snowflake", "databricks") == "SELECT CAST(a AS TIME)"

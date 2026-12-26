@@ -46,6 +46,8 @@ impl Generator {
                 let set = self.sql_key(id, "kind")?;
                 return Ok(format!("{char} CHARACTER SET {set}"));
             }
+            // sqlglot writes TIMESTAMP, from before Databricks had a TIME type.
+            Some(DType::TIME) if self.dialect.data.name == "databricks" => "TIME".to_owned(),
             Some(dtype) => self
                 .flags
                 .type_mapping

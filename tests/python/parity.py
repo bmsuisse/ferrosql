@@ -17,6 +17,8 @@ import sqlglot  # noqa: E402, F401
 # test_upstream_fixes.py asserts what ferrosql gives instead.
 FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
+    # test_silent_changes.py
+    "time": ("databricks", ("CAST(b AS TIME WITHOUT TIME ZONE)",)),
 }
 
 

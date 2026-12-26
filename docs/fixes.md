@@ -40,3 +40,4 @@ Input that sqlglot turns into something else without an error (no sqlglot issue 
 
 - Joins without a condition parse in linear time. In sqlglot each one doubles time and memory. More than about 1000 in a row are a `ParseError`.
 - `CREATE SCHEMA` and `DROP SCHEMA` keep all parts of `a.b.c`. sqlglot drops the first.
+- Databricks has a `TIME` type: `TIME`, `TIME(0)` to `TIME(6)` and `TIME '..'` stay, also from other dialects. sqlglot writes `TIMESTAMP`.
