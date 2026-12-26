@@ -38,3 +38,38 @@ pub fn log(source: Source, message: impl Into<String>) {
 pub fn take() -> Vec<(Source, String)> {
     RECORDS.take()
 }
+
+/// Runs `work` without its log records: the parser's and generator's warnings quote the SQL.
+pub fn quietly<T>(work: impl FnOnce() -> T) -> T {
+    /// Drops what was logged since, also when `work` panics, and puts the earlier records back.
+    struct Restore(Vec<(Source, String)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            take();
+            for (source, message) in self.0.drain(..) {
+                log(source, message);
+            }
+        }
+    }
+    let _restore = Restore(take());
+    work()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Source, log, quietly, take};
+
+    #[test]
+    fn a_panic_leaves_no_quoted_sql_in_the_log() {
+        take();
+        log(Source::ParserError, "earlier");
+        let caught = std::panic::catch_unwind(|| {
+            quietly(|| {
+                log(Source::ParserWarning, "SELECT 'secret'");
+                panic!("partway");
+            })
+        });
+        assert!(caught.is_err());
+        assert_eq!(take(), [(Source::ParserError, "earlier".to_owned())]);
+    }
+}

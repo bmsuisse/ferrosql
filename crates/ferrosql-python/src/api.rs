@@ -7,6 +7,7 @@ use ferrosql_core::ast::{Ast, Kind, NodeId};
 use ferrosql_core::dialects::{Dialect, Identify, Setting, single_statement, split_spec};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::GeneratorOptions;
+use ferrosql_core::helper::suggest_closest_match_and_fail;
 use ferrosql_core::log::Source;
 use ferrosql_core::optimizer::schema::MappingSchema;
 use ferrosql_core::parser::ParserOptions;
@@ -21,8 +22,27 @@ use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
 use crate::expressions::{with_schema, wrap_roots};
 
+/// A name that Python's registry holds another class for, as that class's instance.
+// py: dialects/dialect.py::Dialect.get_or_raise
+pub fn named<'py>(dialect: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if dialect.cast::<PyString>().is_err() || !dialect.is_truthy()? {
+        return Ok(dialect.clone());
+    }
+    let py = dialect.py();
+    let found = py
+        .import(intern!(py, "ferrosql.dialects"))?
+        .call_method1(intern!(py, "_registered"), (dialect,))?;
+    Ok(if found.is_none() {
+        dialect.clone()
+    } else {
+        found
+    })
+}
+
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
     let dialect = dialect.filter(|dialect| dialect.is_truthy().unwrap_or(true));
+    let dialect = dialect.map(named).transpose()?;
+    let dialect = dialect.as_ref();
     let spec = match dialect {
         None => String::new(),
         Some(found) => match found.cast::<PyString>() {
@@ -430,6 +450,13 @@ fn _settings<'py>(
     Ok((spec, dialect.version, strategy, others))
 }
 
+#[pyfunction]
+fn _unknown_dialect(name: &str, names: Vec<String>) -> PyResult<()> {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let Err(error) = suggest_closest_match_and_fail("dialect", name, &names);
+    Err(PyValueError::new_err(error.to_string()))
+}
+
 /// Adds `ferrosql.dialects`, after the functions it calls.
 fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
@@ -439,6 +466,7 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "_dialects",
         "_settings",
         "_split_spec",
+        "_unknown_dialect",
         "_tokenizer_attribute",
         "expressions",
     ] {
@@ -465,6 +493,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_dialects, module)?)?;
     module.add_function(wrap_pyfunction!(_settings, module)?)?;
     module.add_function(wrap_pyfunction!(_split_spec, module)?)?;
+    module.add_function(wrap_pyfunction!(_unknown_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(
         crate::tokens::_tokenizer_attribute,
         module

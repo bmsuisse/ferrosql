@@ -6,7 +6,8 @@
 </p>
 
 ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python,
-TypeScript (Bun) and Rust. It reads SQL, checks it and translates it between databases.
+TypeScript (Bun and Node) and Rust. It reads SQL, checks it, traces where each column comes from
+and translates it between databases.
 
 > [!NOTE]
 > Early work: the API is not stable.
@@ -34,7 +35,7 @@ Rust:
 cargo add ferrosql
 ```
 
-TypeScript: not on npm yet, so build it from a clone (see below).
+TypeScript: not on npm yet, so build it from a clone ([see below](#typescript)).
 
 There are wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64). Elsewhere
 pip builds from source, which needs a recent Rust toolchain (tested with 1.100.1).
@@ -65,29 +66,38 @@ print(ferrosql.transpile_many(["SELECT 1", "SELECT 2"], write="duckdb"))
 
 ## TypeScript
 
-The package will be `@bmsuisse/ferrosql`. Until it is on npm, build it yourself; you need
-[Bun](https://bun.sh) and Rust:
+All the logic is in Rust; the package only converts types. It is not published on npm yet, so build it
+from a clone, with [Bun](https://bun.sh) 1.5 and Rust:
 
 ```sh
 git clone https://github.com/bmsuisse/ferrosql
 cd ferrosql/crates/ferrosql-node
 bun install
 bun run build
-bun run demo.ts
 ```
+
+Saved as a file in `crates/ferrosql-node`, this runs with `bun`:
 
 ```ts
-import { check, transpile } from './index.js'
+import { check, format, partialLineage, transpile } from './index.js'
 
 console.log(transpile('SELECT TOP 5 name FROM users', { read: 'tsql', write: 'postgres' }))
-// [ 'SELECT name FROM users LIMIT 5' ]
+// [ "SELECT name FROM users LIMIT 5" ]
+
+console.log(format('select a from t', { dialect: 'duckdb' })[0])
+// SELECT
+//   a
+// FROM t
+
+console.log(partialLineage('SELECT SUM(total) AS s FROM orders')[0]?.sources)
+// [ "orders.total" ]
 
 console.log(check('SELECT nmae FROM users', { users: ['id', 'name'] })[0]?.suggestions)
-// [ 'name' ]
+// [ "name" ]
 ```
 
-It offers less than the Python package; the [TypeScript page](crates/ferrosql-node/README.md) lists
-what it can do.
+It offers less than the Python package: see the [TypeScript examples](examples/README.md#typescript)
+and the [TypeScript page](crates/ferrosql-node/README.md).
 
 ## Rust
 
@@ -150,7 +160,8 @@ Known differences:
   `sqlglot.expressions` is the one flat `expressions` module. `sqlglot.typing` is not ported.
 - **Not ported code** raises `NotImplementedError`, also from overridden dialect methods. So do hex
   and bit literals or data type parameters beyond 128 bits.
-- **Custom dialects** are passed as a class (`write=My`); the name (`write="my"`) is not found.
+- **Custom dialects** work as a class or by name. Settings ferrosql cannot apply raise
+  `NotImplementedError` instead of being ignored.
 - **A replaced `Tokenizer.tokenize`** is only called for Athena's inner tokenizers.
 - sqlglot's crashes are not copied: nesting is limited (parsing 1000 levels, generating 2000) and
   ends in an error, and so does `set`, `append` or `replace` of a node into itself.
@@ -168,8 +179,12 @@ Additions that leave the sqlglot-compatible API unchanged. Each has a page in th
 - **Check a query against a schema** before running it: all problems, with positions and suggestions.
 - **Query facts:** tables read and written, filters and joins.
 - **Redaction and fingerprints:** literals become `?`.
+- **A formatter** that keeps comments, names and functions as written, for Python, Rust and the shell.
 - **Large scripts** statement by statement, in bounded memory.
 - **Output schema** of a query, and lineage joined across statements.
+- **Each `SELECT` on its own** (Rust): its source tables, columns, filters and grouping, and the
+  SQL rewritten to physical table names.
+- **Limits on hostile input:** the analysis functions cap the time and memory one statement takes.
 
 ## Performance
 
@@ -244,8 +259,8 @@ The exceptions:
 | `ferrosql-executor` | planner and executor |
 | `ferrosql-analysis` | lineage, diff, anonymize, serde |
 
-Not on crates.io: `ferrosql-python` (on PyPI as `ferrosql`), `ferrosql-node` (the Bun and Node
-binding) and `ferrosql-conformance` (the scorer). See [docs/ARCHITECTURE.md](https://github.com/bmsuisse/ferrosql/blob/main/docs/ARCHITECTURE.md).
+Not published: `ferrosql-python` (the bindings, on PyPI as `ferrosql`) and `ferrosql-conformance`
+(the scorer). See [docs/ARCHITECTURE.md](https://github.com/bmsuisse/ferrosql/blob/main/docs/ARCHITECTURE.md).
 
 ## Development
 

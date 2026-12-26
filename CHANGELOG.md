@@ -1,13 +1,109 @@
 # Changelog
 
 ## Unreleased
+Fixed in the executor, unlike sqlglot (`docs/fixes.md`): `SEMI` and `ANTI` joins, grouping and aggregating over
+joins, set operations over the same table, `DISTINCT` over equal names, the sign of `%`, `UNION BY NAME`, `CONCAT` with `NULL`, `-NULL`, `NULLIF` and `IS [NOT] DISTINCT FROM`.
+`optimize_joins` no longer moves a `SEMI` join ahead of a table its condition reads.
+Fixed, unlike sqlglot (#9710): `eliminate_joins`, and so `optimize`, no longer drops a `LEFT JOIN` when only some
+`OR` branches of its condition equate the unique keys.
+Fixed in `partial_lineage`, `join_lineage` and `query_blocks`: columns behind `STREAM` and parentheses
+keep their sources, `struct(*)`, `hash(*)` and generators take what subqueries in a `LATERAL [VIEW]` or
+`VALUES` read, and `UNION [ALL] BY NAME` matches its columns by name. Joins in parentheses are listed
+in their block, `* EXCEPT (..)` in a call excludes what it names, `* EXCEPT (a.x)` no longer drops the `x`
+of other tables, and a star in a condition, as `hash(*)`, is a column of it. Joins or a `PIVOT`
+around parentheses inside others, and `* EXCEPT` of one side of a `USING` or `NATURAL` join which cannot
+be told, are unresolved. `* EXCEPT` in a call takes repeated names by position.
 
 - TypeScript binding for Bun and Node, `@bmsuisse/ferrosql`.
-- Rust: `partial_lineage::table_lookup` and `blocks::QueryBlocks::sql_writer`.
+- Rust: new `blocks::QueryBlocks::sql_writer`.
 
 - `find`, `find_all`, `find_ancestor` and `find_all_in_scope` make Python objects only for the matches.
+Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
+
+Output that differs from sqlglot, where an engine run showed sqlglot's to be wrong (`docs/fixes.md`): `instr`
+occurrence and `TIME` in Spark and Databricks SQL; DuckDB `dayname`, `monthname`, `arg_max` and `arg_min` to
+Databricks; `reduce` with a final function and `percentile` to DuckDB.
+
+Fixed: in a `REGEXP_REPLACE` replacement from DuckDB, Postgres or the like, translated to Spark or Databricks, the
+character after a literal backslash was lost, and so was a group reference after `\\`.
+
+Fixed: DuckDB `arg_max(a OR b, k)` to Databricks, and `reduce` with a final function to DuckDB, tested
+`IS NULL` against the last operand of the value only.
+
+Fixed: DuckDB `date_diff` with a short or plural unit (`d`, `days`, `yr`, `mons`, ...) to Databricks counted
+whole units instead of boundaries.
+
+Fixed, DuckDB aggregates to Databricks that gave other results: `array_agg` / `list` dropped NULLs; `avg` /
+`mean` of a `DECIMAL` was rounded; `quantile` interpolated; `corr` and `regr_slope` without variance gave NULL.
+
+Fixed, DuckDB list functions to Databricks: `list_concat` of a NULL list was NULL, `list_distinct` kept NULL,
+`array_position` gave 0 for a missing element and a descending `generate_series` counted down.
+
+Fixed, DuckDB scalar functions to Databricks: `isnan(NULL)` was false and `json_array_length` / `json_keys` gave NULL for
+other JSON shapes.
+
+Fixed, DuckDB to Databricks: `epoch` and `to_timestamp` dropped the fraction of a second and `to_binary` of a number
+parsed it as hex. `hash`, and `to_binary` of a string literal, are reported as unsupported. `avg` and `epoch` in a
+statement with `//` are left as they were, and reported.
+
+- New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
+  `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
+- New: a formatter that keeps comments, names and functions as written, and leaves a statement it
+  cannot format safely as it was: `format::format_sql` in Rust, `ferrosql.format_sql` and
+  `python -m ferrosql format [--check]` in Python.
+- Type stubs, in `ferrosql-stubs`, for every submodule, so that type checkers resolve them.
+- New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
+- Faster: generating long `AND` / `OR` chains takes linear time.
+- Faster: moving many nested `WITH`s to the top level (towards T-SQL) takes one pass.
+- Faster: rewriting a `QUALIFY` with many window predicates.
+- Faster: simplifying long `||` chains.
+- Python: `Tokenizer.tokenize` and `anonymize` release the GIL while they work.
+- Fixed, unlike sqlglot: `qualify` raises `Ambiguous column` where it bound a column, ambiguous in a subquery,
+  to the outer query.
+- Fixed: the executor raises `ExecuteError`, not `ValueError`, for `LIMIT -1` or `LIMIT NULL`.
+- Fixed, unlike sqlglot: `APPROX_QUANTILES` with more than 100000 buckets is unsupported in DuckDB output, where
+  it took all memory.
+
+## 0.2.1
+
+- Fixed (also in 0.1.x and 0.2.0): about 20 joins without `ON` took gigabytes of memory and ended
+  the process. Parsing them now takes linear time; more than about 1000 in a row are a `ParseError`.
+- Fixed: `CREATE SCHEMA` and `DROP SCHEMA` with a three-part name lost a part.
+- Fixed: Databricks and Spark `TIME` became `TIMESTAMP`.
+- Fixed: `NO CYCLE`, `NO MINVALUE` and `NO MAXVALUE` in sequence options lost their `NO`.
+- Fixed: DuckDB output dropped `SECURE`, `PARTITIONED BY`, `WITH (..)`, `ON COMMIT` and
+  `WITH NO DATA`.
+- Fixed: Trino, Presto and Athena `DECIMAL '1.2345'` lost its digits in other dialects.
+- Fixed: in `a / b / c` every division is translated, not only the last, and a Postgres
+  `SUM(BIGINT)` divides with a fraction.
+- Fixed: Snowflake `ARRAY_POSITION` was off by one in Databricks, Trino and Postgres.
+- Fixed: a joined `MATCH_RECOGNIZE` is put in parentheses for Databricks.
 
 ## 0.2.0
+
+Lineage
+
+- Fixed (also in 0.1.x): a column read through a lateral alias could be reported with a certain
+  source although the alias itself was unresolved. It is now reported as unresolved.
+- A name that can only be a column is no longer reported as "alias or column".
+- New in Rust: `query_blocks`, `query_blocks_of` and `render_physical` describe each `SELECT` of a
+  query on its own and rewrite it to physical table names, under the same limits as the other
+  analysis functions.
+- A column list on a CTE and `USING` behind `SELECT *` are followed.
+
+Translation and Python
+
+- DuckDB to Databricks: `log`, `percentile_cont` and `percentile_disc`, `list_zip`, the `dow` and
+  `isodow` date parts, `date_diff`, `date_add` with an interval, `prefix`, `suffix`, `strlen` and
+  `arg_max` with `n` keep their meaning.
+- A user's or a plugin's dialect class is found by its name wherever a dialect string is accepted.
+- A dialect class's flags, numbers, `NORMALIZATION_STRATEGY`, `NULL_ORDERING` and
+  `NORMALIZE_FUNCTIONS` take effect. Attributes that cannot, and `execute` with a dialect's own
+  overrides, raise `NotImplementedError` instead of being ignored.
+- `find`, `find_all`, `find_ancestor` and `find_all_in_scope` make Python objects only for the
+  matches.
+
+Other fixes
 
 - Arg keys that no expression class declares no longer leak: they are freed with their tree.
 - `sql("athena", copy=False)` rewrites the tree for statements that are written as Hive, as sqlglot does.
@@ -50,6 +146,18 @@ with or without `..Default::default()`, no longer compiles. Start from the defau
 let mut options = GeneratorOptions::default();
 options.pretty = true;
 ```
+
+## 0.1.1
+
+- Fixed: a few KB of SQL could make `partial_lineage`, `query_facts`, `check`, `output_schema` and
+  `join_lineage` take gigabytes of memory, which could end the process, or minutes. Such a query is
+  now an error, or marked as incomplete or unchecked. Wide select lists, chained lateral aliases and
+  wide CTEs are no longer quadratic.
+- Lower limits for these functions: SQL of more than 500,000 tokens is refused. Memory counts
+  towards the limit on work, so an ambiguous column over very many joins reaches it earlier.
+  `output_schema` leaves the types out for a query of about 25,000 columns or more.
+- Fixed: the column list of a CTE reference, `FROM c AS r(b, a)`, was ignored, which gave wrong
+  sources or an unknown column. `lineage` still ignores it, as sqlglot does.
 
 ## 0.1.0
 

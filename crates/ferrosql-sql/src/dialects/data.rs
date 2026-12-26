@@ -6025,7 +6025,7 @@ const TERADATA_GENERATORFLAGS: GeneratorFlags = GeneratorFlags {
     ..ROOT_GENERATORFLAGS
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DialectFlags {
     pub alias_post_tablesample: bool,
     pub alias_post_version: bool,

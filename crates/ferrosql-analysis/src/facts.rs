@@ -12,16 +12,17 @@ use ferrosql_sql::ast::nodes;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
+use crate::log::quietly;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
     Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, Origin, Relation,
-    Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, inner_query,
-    size,
+    Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, excludes,
+    inner_query, is_call_star, size,
 };
-use crate::redact::{quietly, redact_node};
+use crate::redact::redact_node;
 
 /// Work budget for resolving columns.
 const MAX_RESOLVE_WORK: usize = 20_000_000;
@@ -351,10 +352,7 @@ pub fn query_facts_with(
     mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
     mut reads_no_tables: impl FnMut(&str) -> bool,
 ) -> Result<QueryFacts, SqlglotError> {
-    let builtins: &[&str] = match dialect.data.name.eq_ignore_ascii_case("databricks") {
-        true => DATABRICKS_BUILTINS,
-        false => &[],
-    };
+    let builtins = builtins(dialect);
     let mut known = |name: &str| function_matches(builtins, name) || reads_no_tables(name);
     if sql.len() > MAX_BYTES {
         return Err(SqlglotError::Other("the SQL text is too large".to_owned()));
@@ -411,11 +409,26 @@ pub(crate) struct Tables {
     reads: BTreeSet<TableRef>,
     writes: BTreeSet<TableRef>,
     pub(crate) incomplete: Vec<Incomplete>,
+    /// Where the reasons stand which only concern what reads that node.
+    sites: HashSet<NodeId>,
+    /// A reason concerns the statement as a whole.
+    pub(crate) everywhere: bool,
     flagged: HashSet<Incomplete>,
 }
 
 impl Tables {
     pub(crate) fn flag(&mut self, why: Incomplete) {
+        self.everywhere = true;
+        self.note(why);
+    }
+
+    /// A reason which hides tables only from what reads `node`.
+    fn flag_at(&mut self, node: NodeId, why: Incomplete) {
+        self.sites.insert(node);
+        self.note(why);
+    }
+
+    fn note(&mut self, why: Incomplete) {
         if self.flagged.insert(why.clone()) {
             self.incomplete.push(why);
         }
@@ -455,6 +468,14 @@ pub(crate) fn prepare(
         statement,
         kind,
         tables,
+    }
+}
+
+/// The functions of `dialect` which are known to read no tables.
+pub(crate) fn builtins(dialect: &Dialect) -> &'static [&'static str] {
+    match dialect.data.name.eq_ignore_ascii_case("databricks") {
+        true => DATABRICKS_BUILTINS,
+        false => &[],
     }
 }
 
@@ -817,7 +838,7 @@ fn tables(
             Kind::LocationProperty => found.flag(Incomplete::Files),
             Kind::Command => found.flag(Incomplete::Command),
             Kind::Anonymous | Kind::AnonymousAggFunc if !vouched(ast, node, known) => {
-                found.flag(Incomplete::Function(function_name(ast, node)));
+                found.flag_at(node, Incomplete::Function(function_name(ast, node)));
             }
             // `schema.upper(x)` is a user's function, whatever its name
             Kind::Dot => {
@@ -825,10 +846,10 @@ fn tables(
                     && ast.is(function, Kind::Func)
                     && !vouched(ast, function, known)
                 {
-                    found.flag(Incomplete::Function(function_name(ast, function)));
+                    found.flag_at(function, Incomplete::Function(function_name(ast, function)));
                 }
             }
-            Kind::In if ast.get(node, "field").truthy() => found.flag(Incomplete::InName),
+            Kind::In if ast.get(node, "field").truthy() => found.flag_at(node, Incomplete::InName),
             Kind::ReadCSV
             | Kind::ReadParquet
             | Kind::VectorSearch
@@ -840,7 +861,7 @@ fn tables(
             | Kind::TableArgument
             // Hive's `TRANSFORM ... USING` runs a script
             | Kind::QueryTransform => {
-                found.flag(Incomplete::TableFunction(function_name(ast, node)));
+                found.flag_at(node, Incomplete::TableFunction(function_name(ast, node)));
             }
             Kind::From | Kind::Join | Kind::Lateral => {
                 let sources = [
@@ -860,7 +881,7 @@ fn tables(
                     && !ast.is_any(source, &sources)
                     && !vouched(ast, source, known)
                 {
-                    found.flag(Incomplete::TableFunction(function_name(ast, source)));
+                    found.flag_at(source, Incomplete::TableFunction(function_name(ast, source)));
                 }
             }
             _ => {}
@@ -883,7 +904,7 @@ fn tables(
             Ok(Some(table)) => table,
             Ok(None) => continue,
             Err(why) => {
-                found.flag(why);
+                found.flag_at(node, why);
                 continue;
             }
         };
@@ -1039,9 +1060,9 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         let (mut owners, mut queries) = (HashMap::new(), HashMap::new());
         for &scope in &order {
             let query = scopes[scope].expression;
+            queries.entry(query).or_insert(scope);
             for column in find_all_in_scope(ast, query, Kind::Column) {
                 owners.entry(column).or_insert(scope);
-                queries.entry(query).or_insert(scope);
             }
         }
         Self {
@@ -1104,18 +1125,8 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             site = parent;
             self.resolved += 1;
         }
-        // In a clause, a bare name may be a projection's alias, unless a source is seen to have it
-        if ast[site].arg_key.as_deref() != Some("expressions")
-            && ast.text(column, "table").is_empty()
-        {
-            let name = ast.name(column).to_owned();
-            let aliased = nodes(ast, query, "expressions").into_iter().any(|p| {
-                let of = ast.unalias(p);
-                ast.alias(p) == name && !(ast.is(of, Kind::Column) && ast.name(of) == name)
-            });
-            if aliased && analysis.listed(scope, &name) != Some(true) {
-                return None;
-            }
+        if analysis.alias_in_clause(scope, column).is_some() {
+            return None;
         }
         self.graph.plain(scope, Some(site), column)
     }
@@ -1166,7 +1177,13 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             return Rc::new(read);
         }
         self.memo.insert(node, None);
-        let below: Vec<NodeId> = self.graph.analysis.ast.walk(node, true).collect();
+        let ast = &*self.graph.analysis.ast;
+        // What is joined to a relation in parentheses is not part of it
+        let relation = ast.is_any(node, &[Kind::Table, Kind::Subquery]);
+        let joined = |at: NodeId| {
+            relation && ast[at].parent == Some(node) && ast[at].arg_key.as_deref() == Some("joins")
+        };
+        let below: Vec<NodeId> = ast.walk_pruned(node, true, joined).collect();
         for at in below {
             self.work += 1 + read.tables.len() / 64;
             if self.exhausted() {
@@ -1174,6 +1191,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                 break;
             }
             let tables = self.tables;
+            read.complete &= !tables.sites.contains(&at);
             match tables.by_node.get(&at) {
                 Some(Named::Table(table)) => {
                     read.tables.insert(Rc::clone(table));
@@ -1344,6 +1362,16 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                     read.complete = false;
                 }
             }
+            Origin::Named => {
+                let operands = &self.graph.analysis.scopes[scope].set_operation_scopes;
+                for operand in operands.clone() {
+                    let outputs = self.graph.analysis.outputs(operand);
+                    if let Some(at) = outputs.iter().position(|o| o.name == output.name) {
+                        let found = self.output(operand, at);
+                        self.add(&mut read, &found);
+                    }
+                }
+            }
             Origin::Struct(_) | Origin::Unsupported(_) => {
                 let found = self.reads(query);
                 self.add(&mut read, &found);
@@ -1401,7 +1429,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         let left = MAX_NODES.saturating_sub(self.named);
         let mut columns: Vec<NodeId> = ast
             .walk(condition, true)
-            .filter(|&node| ast.is(node, Kind::Column))
+            .filter(|&node| ast.is(node, Kind::Column) && !excludes(ast, node))
             .take(left + 1)
             .collect();
         let cut = columns.len() > left;
@@ -1411,6 +1439,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .into_iter()
             .map(|column| self.predicate_column(column, holder))
             .collect();
+        found.extend(self.stars(condition).into_iter().map(|star| star.2));
         if cut {
             let what = "more columns than are listed".to_owned();
             found.push(PredicateColumn {
@@ -1420,6 +1449,33 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             });
         }
         found
+    }
+
+    /// Each `*` in a call of a condition, as `hash(*)`: where it stands and what it takes.
+    pub(crate) fn stars(&mut self, condition: NodeId) -> Vec<(NodeId, ScopeId, PredicateColumn)> {
+        let ast = &*self.graph.analysis.ast;
+        let found = ast.walk(condition, true).filter(|&n| is_call_star(ast, n));
+        let found: Vec<(NodeId, ScopeId)> = found
+            .filter_map(|star| {
+                let mut above = std::iter::successors(ast[star].parent, |&at| ast[at].parent);
+                let query = above.find(|&at| ast.is(at, Kind::Select))?;
+                Some((star, *self.queries.get(&query)?))
+            })
+            .collect();
+        found
+            .into_iter()
+            .map(|(star, scope)| {
+                self.charge(scope);
+                let (sources, unresolved) = self.graph.star_sources(scope, star);
+                let name = "*".to_owned();
+                let column = PredicateColumn {
+                    name,
+                    sources,
+                    unresolved,
+                };
+                (star, scope, column)
+            })
+            .collect()
     }
 
     pub(crate) fn predicate_column(&mut self, column: NodeId, holder: NodeId) -> PredicateColumn {
@@ -1450,6 +1506,28 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         {
             sources.push(source);
             unresolved.clear();
+        }
+        // Such as `HAVING y > 0` next to `sum(x) AS y`, over a table which may have a `y`
+        if !sources.is_empty()
+            && let Some(&scope) = self.owners.get(&column)
+            && let Some((projection, true)) = self.graph.analysis.alias_in_clause(scope, column)
+        {
+            let tables = sources.drain(..).map(|source| {
+                let parts = [source.catalog, source.db, Some(source.table)];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(".")
+            });
+            let mut candidates: Vec<String> = tables.collect();
+            let mut read = Vec::new();
+            let carried = self
+                .graph
+                .clause_alias(scope, projection, &mut candidates, &mut read);
+            unresolved.push(Unresolved::LateralAlias {
+                column: name.clone(),
+                candidates,
+                projection,
+                sources: read,
+            });
+            unresolved.extend(carried);
         }
         PredicateColumn {
             name,
@@ -1538,8 +1616,9 @@ fn reads_rows(ast: &Ast, projection: NodeId) -> bool {
             return false;
         }
         counts |= ast.is_any(node, &[Kind::AggFunc, Kind::Window]);
-        let bare =
-            ast.is(node, Kind::Star) && ast[node].parent.is_none_or(|p| !ast.is(p, Kind::Count));
+        let bare = ast.is(node, Kind::Star)
+            && (is_call_star(ast, node)
+                || ast[node].parent.is_none_or(|p| !ast.is(p, Kind::Count)));
         if bare && node != projection {
             return true;
         }

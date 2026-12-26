@@ -1,5 +1,7 @@
 //! `Tokenizer`, `Token` and `TokenType` of `ferrosql-core`.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use ferrosql_core::athena::athena_tokenize;
 use ferrosql_core::dialects::Dialect;
 use ferrosql_core::errors::SqlglotError;
@@ -95,15 +97,19 @@ impl Token {
 /// `sqlglot.tokens.Tokenizer`; `ferrosql.dialects` has a subclass per dialect.
 #[pyclass(subclass)]
 pub struct Tokenizer {
-    core: TokenizerCore,
+    core: Mutex<TokenizerCore>,
     /// Whether `tokenize` is Athena's, which routes between other tokenizers.
     athena: bool,
 }
 
 impl Tokenizer {
+    fn core(&self) -> MutexGuard<'_, TokenizerCore> {
+        self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Holds the settings of one of Athena's runs, for a replaced `tokenize`.
     pub(crate) fn set_run(&mut self, core: &TokenizerCore) {
-        self.core = core.clone();
+        *self.core.get_mut().unwrap_or_else(PoisonError::into_inner) = core.clone();
         self.athena = false;
     }
 }
@@ -127,16 +133,20 @@ impl Tokenizer {
         let core = class.tokenizer_of(&dialect);
         let core = core.map_err(|error| Python::attach(|py| to_py(py, &error)))?;
         Ok(Self {
-            core,
+            core: Mutex::new(core),
             athena: spec == "athena",
         })
     }
 
-    fn tokenize(&mut self, py: Python<'_>, sql: &str) -> PyResult<Vec<Token>> {
-        let found = match self.athena {
-            true => athena_tokenize(&mut self.core, sql, None),
-            false => self.core.tokenize(sql).map_err(SqlglotError::from),
-        };
+    fn tokenize(&self, py: Python<'_>, sql: &str) -> PyResult<Vec<Token>> {
+        // Core code only: nothing calls back into Python. Threads sharing a tokenizer take turns
+        let found = py.detach(|| {
+            let mut core = self.core();
+            match self.athena {
+                true => athena_tokenize(&mut core, sql, None),
+                false => core.tokenize(sql).map_err(SqlglotError::from),
+            }
+        });
         match found {
             Ok(found) => Ok(found.into_iter().map(Token).collect()),
             Err(SqlglotError::Token(error)) => {
@@ -151,8 +161,9 @@ impl Tokenizer {
 
     /// The tokens scanned so far, also after an error.
     #[getter]
-    fn tokens(&self) -> Vec<Token> {
-        self.core.tokens().iter().cloned().map(Token).collect()
+    fn tokens(&self, py: Python<'_>) -> Vec<Token> {
+        let tokens = py.detach(|| self.core().tokens().to_vec());
+        tokens.into_iter().map(Token).collect()
     }
 }
 

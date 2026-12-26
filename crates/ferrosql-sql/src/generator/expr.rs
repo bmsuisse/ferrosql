@@ -1,4 +1,6 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed};
+use std::collections::HashSet;
+
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
@@ -315,6 +317,7 @@ impl Generator {
         positional: bool,
         dialect: Dialect,
     ) -> Result<Vec<NodeId>, SqlglotError> {
+        let items = self.integer_index(this, items)?;
         let &[item] = &items[..] else {
             return Ok(items);
         };
@@ -365,6 +368,10 @@ impl Generator {
                 return Ok(false);
             }
         }
+        self.shifts_container(this)
+    }
+
+    pub(super) fn shifts_container(&mut self, this: Option<NodeId>) -> Result<bool, SqlglotError> {
         let Some(this) = this else {
             return Ok(false);
         };
@@ -422,7 +429,7 @@ impl Generator {
         !self.ast.is(inner, Kind::ParseJSON)
     }
 
-    fn container_of(&self, mut this: NodeId) -> NodeId {
+    pub(super) fn container_of(&self, mut this: NodeId) -> NodeId {
         if self.ast.is(this, Kind::Paren) && self.ast[this].dtype.is_none() {
             this = self.ast.unnest(this);
         }
@@ -692,6 +699,13 @@ impl Generator {
                 sqls.push_str(&self.sql(node)?);
                 continue;
             }
+            if node != expression
+                && kind == Kind::Div
+                && let Some(sql) = self.prepare_division(node, self.flag(expression, "typed"))?
+            {
+                sqls.push_str(&sql);
+                continue;
+            }
             if self.flag(node, "operator") {
                 op = self.sql_key(node, "operator")?;
                 if !self.flags.bare_operators.contains(&op.as_str()) {
@@ -725,7 +739,7 @@ impl Generator {
         }
         let mut stack = vec![Step::Node(id)];
         let mut sqls: Vec<String> = Vec::new();
-        let mut ops: Vec<String> = Vec::new();
+        let mut ops: HashSet<String> = HashSet::new();
         while let Some(step) = stack.pop() {
             let sql = match step {
                 Step::Op(op) => op,
@@ -734,11 +748,11 @@ impl Generator {
                     if let Some(right) = self.ast.child(node, "expression") {
                         stack.push(Step::Node(right));
                     }
-                    ops.push(op.clone());
+                    ops.insert(op.clone());
                     if !self.ast[node].comments.is_empty() && self.options.comments {
                         let comments = self.ast[node].comments.clone();
                         op = self.comment_with(op, None, &comments, false);
-                        ops.push(op.clone());
+                        ops.insert(op.clone());
                     }
                     stack.push(Step::Op(op));
                     if let Some(left) = self.ast.child(node, "this") {
@@ -1332,6 +1346,19 @@ impl Generator {
     // py: generator.py::Generator.div_sql
     pub fn div_sql(&mut self, id: NodeId) -> Sql {
         self.reach("div_sql");
+        match self.prepare_division(id, true)? {
+            Some(sql) => Ok(sql),
+            None => self.binary(id, "/"),
+        }
+    }
+
+    /// Fits a division to the dialect, or writes it where `/` does not do. Without `truncate` an
+    /// integer quotient stays fractional: `truncated_div_sql` truncates the whole chain once.
+    fn prepare_division(
+        &mut self,
+        id: NodeId,
+        truncate: bool,
+    ) -> Result<Option<String>, SqlglotError> {
         let (left, right) = (self.ast.child(id, "this"), self.ast.child(id, "expression"));
         self.nullif_zero_divisor(id);
         let typed = self.flag(id, "typed");
@@ -1343,7 +1370,8 @@ impl Generator {
                     let cast = self.cast_node(copy, DType::DOUBLE, false)?;
                     self.ast.replace(left, cast);
                 }
-            } else if !self.dialect.typed_division
+            } else if truncate
+                && !self.dialect.typed_division
                 && typed
                 && self.ast.is_type(left, &INTEGER_TYPES)
                 && self.ast.is_type(right, &INTEGER_TYPES)
@@ -1354,12 +1382,12 @@ impl Generator {
                     && (self.flag(id, "safe") || !self.flags.safe_int_division)
                 {
                     let int_div = make!(self.ast, Kind::IntDiv, this = left, expression = divisor);
-                    return self.sql(int_div);
+                    return self.sql(int_div).map(Some);
                 }
-                return self.truncated_div_sql(left, divisor);
+                return self.truncated_div_sql(left, divisor).map(Some);
             }
         }
-        self.binary(id, "/")
+        Ok(None)
     }
 
     // py: generator.py::Generator._truncated_div_sql

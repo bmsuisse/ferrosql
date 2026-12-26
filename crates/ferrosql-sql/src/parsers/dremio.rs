@@ -102,7 +102,7 @@ fn datetype_handler(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let first = p.ast.string("-");
     let second = p.ast.string("-");
     let parts = vec![year, first, month, second, day];
-    let coalesce = p.dialect.data.flags.concat_coalesce;
+    let coalesce = p.dialect.concat_coalesce;
     let concat = make!(p.ast, Kind::Concat, expressions = parts, coalesce);
     let to = p.ast.data_type(DType::DATE);
     Ok(make!(p.ast, Kind::Cast, this = concat, to))

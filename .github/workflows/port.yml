@@ -105,3 +105,5 @@ jobs:
       - run: bun test
       - run: node --test test/index.test.ts
       - run: bun run demo.ts
+      - name: Examples
+        run: for f in ../../examples/typescript/*.ts; do bun "$f" || exit 1; done

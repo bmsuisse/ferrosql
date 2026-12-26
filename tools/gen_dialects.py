@@ -359,7 +359,7 @@ def struct(name, classes, root, suffix, values_of):
             skipped.append(f"{attr} ({str(error)[:60]})")
 
     out = [f"/// Data attributes of sqlglot's `{root.__name__}` classes.",
-           "#[derive(Debug)]", f"pub struct {name} {{"]
+           "#[derive(Clone, Debug)]" if name == "DialectFlags" else "#[derive(Debug)]", f"pub struct {name} {{"]
     aliases = []
     for attr, kind in fields.items():
         spelled = rust_type(kind)

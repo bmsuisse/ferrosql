@@ -404,7 +404,26 @@ fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
         let node = p.parse_property_assignment(Kind::DeferBindingProperty, &Default::default())?;
         return Ok(vec![node]);
     }
-    p.parse_property_base()
+    let start = p.index;
+    let found = p.parse_property_base()?;
+    if let [property] = found[..]
+        && p.ast.is(property, Kind::Property)
+    {
+        // The base method reads a quoted name as a `Var`, which loses the quotes.
+        for (key, index) in [("this", start), ("value", p.index - 1)] {
+            let token = &p.tokens[index as usize];
+            let is_var = p
+                .ast
+                .child(property, key)
+                .is_some_and(|node| p.ast.is(node, Kind::Var));
+            if is_var && token.token_type == TokenType::IDENTIFIER {
+                let name = token.text.to_string();
+                let name = make!(p.ast, Kind::Identifier, this = name, quoted = true);
+                p.ast.set(property, key, name);
+            }
+        }
+    }
+    Ok(found)
 }
 
 // py: parsers/duckdb.py::DuckDBParser._parse_function_properties

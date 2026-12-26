@@ -212,6 +212,10 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
         .this(id)
         .as_dtype()
         .is_some_and(|dtype| TIMESTAMP_TYPES.contains(&dtype));
+    let precisions = match g.ast.is_type(id, &[DType::TIME]) {
+        true => 0..=6,
+        false => 6..=9,
+    };
     let param = g.ast.expressions(id).first().and_then(Value::as_node);
     if timestamp && let Some(mut param) = param {
         if g.ast.is(param, Kind::DataTypeParam)
@@ -224,7 +228,7 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
                 .ast
                 .name(param)
                 .parse::<i64>()
-                .is_ok_and(|precision| (6..=9).contains(&precision))
+                .is_ok_and(|precision| precisions.contains(&precision))
         {
             g.ast.set(id, "expressions", Value::None);
         }

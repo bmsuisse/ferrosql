@@ -1015,7 +1015,6 @@ impl Parser {
                 && self.ast.is(literal, Kind::Literal)
             {
                 let text = self.ast.name(literal).to_owned();
-                let this = self.parse_column_ops(Some(literal))?;
                 let mut data_type = data_type;
 
                 if self.flags.zone_aware_timestamp_constructor && has_time_zone(&text) {
@@ -1026,16 +1025,21 @@ impl Parser {
                     }
                 }
 
+                self.size_decimal_literal(literal, data_type);
                 if let Some(dtype) = self.ast.this(data_type).as_dtype()
                     && self
                         .class
                         .entry(|flags| flags.type_literal_parsers, &dtype)
                         .is_some()
                 {
-                    return self.parse_type_literal(dtype, this, data_type);
+                    let typed = self.parse_type_literal(dtype, Some(literal), data_type)?;
+                    return self.parse_column_ops(typed);
                 }
 
-                return node!(self, Kind::Cast, this, to = data_type).map(Some);
+                // The type belongs to the literal: a following `::` casts the result (sqlglot
+                // casts the string first).
+                let cast = node!(self, Kind::Cast, this = literal, to = data_type)?;
+                return self.parse_column_ops(Some(cast));
             }
 
             // A trailing `(...)` after a type makes it a type expression of its own.

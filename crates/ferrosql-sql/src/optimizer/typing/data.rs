@@ -1033,9 +1033,6 @@ fn databricks(kind: Kind) -> Option<Rule> {
 /// What `annotate_types` reads of one dialect class, beyond its `DialectFlags`.
 pub struct Typing {
     pub metadata: fn(Kind) -> Option<Rule>,
-    pub supports_null_type: bool,
-    pub prioritize_non_literal_types: bool,
-    pub query_results_are_structs: bool,
     /// `INT_LITERAL_TYPES`: the type of the first bound a value does not exceed.
     pub int_literal_types: &'static [(Option<i128>, DType)],
 }
@@ -1044,16 +1041,10 @@ pub fn typing(class_name: &str) -> Typing {
     match class_name {
         "BigQuery" => Typing {
             metadata: bigquery,
-            supports_null_type: false,
-            prioritize_non_literal_types: true,
-            query_results_are_structs: true,
             int_literal_types: &[(None, DType::INT)],
         },
         "ClickHouse" => Typing {
             metadata: clickhouse,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DOUBLE),
                 (Some(-2147483649), DType::BIGINT),
@@ -1069,9 +1060,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "DAX" => Typing {
             metadata: dax,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775808), DType::DOUBLE),
                 (Some(9223372036854775807), DType::BIGINT),
@@ -1080,9 +1068,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Dremio" => Typing {
             metadata: dremio,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-2147483649), DType::BIGINT),
                 (Some(2147483647), DType::INT),
@@ -1091,9 +1076,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Drill" => Typing {
             metadata: drill,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-2147483649), DType::BIGINT),
                 (Some(2147483647), DType::INT),
@@ -1102,9 +1084,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Druid" => Typing {
             metadata: druid,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DECIMAL),
                 (Some(-2147483649), DType::BIGINT),
@@ -1115,9 +1094,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "DuckDB" => Typing {
             metadata: duckdb,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: true,
             int_literal_types: &[
                 (
                     Some(-170141183460469231731687303715884105728),
@@ -1137,9 +1113,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Hive" => Typing {
             metadata: hive,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (
                     Some(-100000000000000000000000000000000000000),
@@ -1155,9 +1128,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "MySQL" => Typing {
             metadata: mysql,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DECIMAL),
                 (Some(9223372036854775807), DType::BIGINT),
@@ -1167,16 +1137,10 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Oracle" => Typing {
             metadata: dialect,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "Postgres" => Typing {
             metadata: postgres,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DECIMAL),
                 (Some(-2147483649), DType::BIGINT),
@@ -1187,9 +1151,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Presto" => Typing {
             metadata: presto,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
@@ -1198,30 +1159,18 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "PRQL" => Typing {
             metadata: dialect,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "Snowflake" => Typing {
             metadata: snowflake,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "Solr" => Typing {
             metadata: dialect,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "SQLite" => Typing {
             metadata: sqlite,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DOUBLE),
                 (Some(9223372036854775807), DType::INT),
@@ -1230,37 +1179,22 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Tableau" => Typing {
             metadata: dialect,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "Teradata" => Typing {
             metadata: dialect,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "TSQL" => Typing {
             metadata: tsql,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "Exasol" => Typing {
             metadata: dialect,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "Doris" => Typing {
             metadata: doris,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (
                     Some(-170141183460469231731687303715884105728),
@@ -1280,16 +1214,10 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Fabric" => Typing {
             metadata: tsql,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
         "Materialize" => Typing {
             metadata: materialize,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DECIMAL),
                 (Some(-2147483649), DType::BIGINT),
@@ -1300,9 +1228,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Redshift" => Typing {
             metadata: redshift,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (
                     Some(-100000000000000000000000000000000000000),
@@ -1318,9 +1243,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "RisingWave" => Typing {
             metadata: risingwave,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DECIMAL),
                 (Some(-2147483649), DType::BIGINT),
@@ -1331,9 +1253,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Spark2" => Typing {
             metadata: spark2,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::INT),
                 (Some(-2147483649), DType::BIGINT),
@@ -1344,9 +1263,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "StarRocks" => Typing {
             metadata: starrocks,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (
                     Some(-170141183460469231731687303715884105728),
@@ -1370,9 +1286,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Trino" => Typing {
             metadata: presto,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
@@ -1381,9 +1294,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "SingleStore" => Typing {
             metadata: singlestore,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::DECIMAL),
                 (Some(9223372036854775807), DType::BIGINT),
@@ -1393,9 +1303,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Athena" => Typing {
             metadata: presto,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
@@ -1404,9 +1311,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Dune" => Typing {
             metadata: presto,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(2147483647), DType::INT),
                 (Some(9223372036854775807), DType::BIGINT),
@@ -1415,9 +1319,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Spark" => Typing {
             metadata: spark,
-            supports_null_type: true,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::INT),
                 (Some(-2147483649), DType::BIGINT),
@@ -1428,9 +1329,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         "Databricks" => Typing {
             metadata: databricks,
-            supports_null_type: true,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[
                 (Some(-9223372036854775809), DType::INT),
                 (Some(-2147483649), DType::BIGINT),
@@ -1441,9 +1339,6 @@ pub fn typing(class_name: &str) -> Typing {
         },
         _ => Typing {
             metadata: dialect,
-            supports_null_type: false,
-            prioritize_non_literal_types: false,
-            query_results_are_structs: false,
             int_literal_types: &[(None, DType::INT)],
         },
     }

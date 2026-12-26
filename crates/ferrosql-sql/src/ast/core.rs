@@ -81,8 +81,11 @@ impl Ast {
     #[recursive::recursive]
     pub fn init<K: Into<Key>>(&mut self, id: NodeId, args: impl IntoIterator<Item = (K, Value)>) {
         let kind = self[id].kind;
+        let args = args.into_iter();
+        let own = &mut self[id].args;
+        own.0.reserve_exact(args.size_hint().0);
         for (key, value) in args {
-            self[id].args.insert(key.into(), value);
+            own.insert(key.into(), value);
         }
         if kind.is_subclass(Kind::DateTrunc) {
             self.init_date_trunc(id);

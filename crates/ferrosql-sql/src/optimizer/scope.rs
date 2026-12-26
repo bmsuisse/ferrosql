@@ -13,6 +13,9 @@ use crate::log::Source as LogSource;
 
 type Res<T> = Result<T, SqlglotError>;
 
+/// Up to this many keys a scan per key is cheaper than an index of them.
+const SCANNED: usize = 32;
+
 /// A string-keyed map whose insertion order is observable.
 #[derive(Debug, Clone)]
 pub struct Dict<V>(pub Vec<(String, V)>);
@@ -45,6 +48,12 @@ impl<V: Clone> Dict<V> {
     }
 
     pub fn update(&mut self, other: &Dict<V>) {
+        if self.0.len() + other.0.len() <= SCANNED {
+            for (key, value) in &other.0 {
+                self.set(key, value.clone());
+            }
+            return;
+        }
         // A scan per key adds up over the scopes of a long chain of CTEs
         let known = self.0.iter().map(|(key, _)| key.clone()).zip(0..);
         let known: HashMap<String, usize> = known.collect();

@@ -12,7 +12,7 @@ use ferrosql::dialects::{Dialect, Identify};
 use ferrosql::errors::{ErrorLevel, SqlglotError};
 use ferrosql::facts::{PredicateColumn, TableRef, function_matches, query_facts_with};
 use ferrosql::generator::GeneratorOptions;
-use ferrosql::partial_lineage::{TableSchema, partial_lineage, table_lookup};
+use ferrosql::partial_lineage::{NamedTables, TableSchema, partial_lineage};
 use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
 use napi::bindgen_prelude::{AsyncTask, Env, Task};
 use napi::{Error, Result};
@@ -388,8 +388,8 @@ pub fn lineage(
     options: Option<DialectOptions>,
 ) -> Result<Vec<OutputColumn>> {
     let dialect = dialect(options.unwrap_or_default().dialect.as_deref())?;
-    let tables = schema(tables);
-    let found = partial_lineage(&sql, &dialect, table_lookup(&tables, &dialect))
+    let tables = NamedTables::new(schema(tables), &dialect);
+    let found = partial_lineage(&sql, &dialect, |c, d, n| tables.get(c, d, n))
         .map_err(|error| thrown(&error))?;
     Ok(found
         .columns
@@ -686,8 +686,8 @@ pub fn blocks(
     let options = options.unwrap_or_default();
     let dialect = dialect(options.dialect.as_deref())?;
     let redact = options.redact.unwrap_or(true);
-    let tables = schema(tables);
-    let found = query_blocks(&sql, &dialect, table_lookup(&tables, &dialect))
+    let tables = NamedTables::new(schema(tables), &dialect);
+    let found = query_blocks(&sql, &dialect, |c, d, n| tables.get(c, d, n))
         .map_err(|error| hidden(error, redact, "query blocks"))?;
     let mut writer = found.sql_writer(redact);
     Ok(QueryBlocks {

@@ -153,6 +153,16 @@ fn memory_and_work_are_bounded() {
             let keys = list(20_000, |i| format!("a{i}"));
             format!("SELECT {columns} FROM t{} GROUP BY {keys}", joins(999))
         }),
+        ("lambdas", {
+            let parameters = list(20_000, |i| format!("p{i}"));
+            let columns = list(20_000, |i| format!("x{i}"));
+            format!("SELECT 1 FROM s.t WHERE exists(a, ({parameters}) -> f({columns}) > 0)")
+        }),
+        ("wide union of one column", {
+            let operands = balanced(4_096, "SELECT k FROM s.t", "UNION ALL");
+            let columns = list(20_000, |_| "k".to_owned());
+            format!("WITH c AS ({operands}) SELECT {columns} FROM c")
+        }),
         ("tokens", format!("SELECT 1{}", "<1".repeat(520_000))),
     ];
     let dialect = Dialect::get_or_raise("databricks").unwrap();

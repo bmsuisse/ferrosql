@@ -13,7 +13,7 @@ doc = false
 test = false
 
 [dependencies]
-ferrosql = { version = "0.1.0", path = "../ferrosql" }
+ferrosql = { path = "../ferrosql" }
 # the default features load the runtime's symbols when the addon is, so nothing links against Node
 napi = "3"
 napi-derive = "3"

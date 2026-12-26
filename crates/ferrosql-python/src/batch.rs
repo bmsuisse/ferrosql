@@ -18,7 +18,7 @@ use crate::errors::to_py;
 use crate::expressions::{with_schema, wrap_roots};
 
 /// What one item of a batch gives Python: the logs of its call, then its value or its exception.
-fn item<'py, T>(
+pub(crate) fn item<'py, T>(
     py: Python<'py>,
     result: Result<T, &SqlglotError>,
     return_errors: bool,

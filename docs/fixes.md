@@ -13,6 +13,16 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 - [#9698](https://github.com/tobymao/sqlglot/issues/9698): ClickHouse gets `quantileExactInclusive` / `quantileExactWeighted` for `PERCENTILE_CONT` / `PERCENTILE_DISC`. `MEDIAN` and Spark `percentile` map as in sqlglot.
 - [#9709](https://github.com/tobymao/sqlglot/issues/9709): `REGEXP_REPLACE` group references are rewritten between `$1` (Hive, Spark, Presto) and `\1` (DuckDB, Postgres, Snowflake, BigQuery) in literal replacements.
 - [#9708](https://github.com/tobymao/sqlglot/issues/9708): nested bitwise functions keep their grouping in infix output.
+- [#9710](https://github.com/tobymao/sqlglot/issues/9710): a join key under `OR` must be equated in every branch, so `eliminate_joins` keeps the `LEFT JOIN` and the executor does not filter on one branch's key.
+
+Open sqlglot pull requests, ported in whole or in part after checking them against engine documentation or DuckDB
+(no `FIXES` entry, so `tools/differential.py` reports them):
+
+- [#9600](https://github.com/tobymao/sqlglot/pull/9600), in part: every division of a chain `a / b / c` is translated, not only the last: `NULLIF` for a zero divisor, the cast to a float and integer division.
+- [#9595](https://github.com/tobymao/sqlglot/pull/9595), in part: Snowflake's 0-based `ARRAY_POSITION` becomes `NULLIF(ARRAY_POSITION(a, x), 0) - 1` (without `NULLIF` where a missing element already gives `NULL`), in parentheses under an operator; a scale-zero `DECIMAL` index of a known array is cast to `BIGINT`, for Spark and Databricks too. Not ported: `+ 1` towards Snowflake, because a pinned test expects the call unchanged.
+- [#9694](https://github.com/tobymao/sqlglot/pull/9694): `DECIMAL '1.23'` gets the precision and scale of its digits, in Presto and Athena as well as Trino. All digits count, as documented; the pull request drops leading zeros.
+- [#9540](https://github.com/tobymao/sqlglot/pull/9540), in part: a joined `t MATCH_RECOGNIZE (...)` is parenthesized for Databricks, whose parser here reads it as a match over the whole join. Not ported: qualifying its output columns.
+- [#9600](https://github.com/tobymao/sqlglot/pull/9600), in part: PostgreSQL (and Materialize, RisingWave) `SUM` of a `BIGINT` is typed `DECIMAL`, so dividing it is not integer division.
 
 Databricks SQL that sqlglot gets wrong, checked against the Databricks SQL reference (no sqlglot issue filed;
 `tests/python/test_roundtrip.py`).
@@ -25,3 +35,54 @@ They have no `FIXES` entry, so `tools/differential.py` reports them:
 - Adding an interval uses `+`: `DATEADD` takes a number.
 - `DATEDIFF` that counts boundaries (DuckDB `date_diff`, and Snowflake and others alike) truncates its operands first, except for weeks: Databricks counts whole units.
 - `arg_max` / `arg_min` keep their count: `max_by(x, y, n)`, Databricks Runtime 18.1 and later.
+
+Found by running both engines (`tests/semantics/ledger.jsonl`, `docs/semantics.md`), Spark 4.3 standing in for
+Databricks:
+
+- Spark and Databricks SQL keeps the
+  occurrence of a four argument `instr` (sqlglot writes `LOCATE` and drops it). The Databricks reference documents
+  only two arguments: this keeps what was written, and is verified on Spark only.
+- DuckDB `dayname` / `monthname` become `DATE_FORMAT(d, 'EEEE')` / `'MMMM'`: Databricks' own give three letters.
+- DuckDB `arg_max` / `arg_min` skip a `NULL` value: `MAX_BY(x, CASE WHEN NOT x IS NULL THEN y END)`.
+- Spark SQL keeps `TIME`, which is in preview (Databricks: below).
+- To DuckDB, the final function of `reduce` / `aggregate` written in Spark or Databricks is applied to the result of `LIST_REDUCE`.
+- To DuckDB, Spark's `percentile` becomes `QUANTILE_CONT` (it interpolates); a weight is reported as unsupported.
+- A backslash in a replacement keeps the character after it, and `\\\1` keeps its group (extends #9709).
+- Such a `DATEDIFF` unit is written by its full name, so `d`, `days` or `yr` are truncated like `DAY` and `YEAR`.
+- DuckDB aggregates: `list` keeps NULLs (`TRANSFORM(COLLECT_LIST(STRUCT(x AS v)), s -> s.v)`; its `ORDER BY` is reported as unsupported), `avg` / `mean` average `x * 1.0D`, `quantile` is `PERCENTILE_DISC`, and `corr` / `regr_slope` are NaN without variance. Left as written and reported as unsupported: `avg` and `epoch` in a statement with `//`, `quantile` over `DISTINCT` or an ordered window, and a rewrite that would evaluate a volatile argument twice. `trunc(x, n)` and `sign` are not rewritten.
+- DuckDB lists: `list_concat` reads a NULL list as empty, `list_distinct` drops NULL (`ARRAY_COMPACT`; DuckDB promises no order), a missing `array_position` is NULL and a two argument `generate_series` from a higher number is empty.
+- DuckDB scalars: `isnan(NULL)` is NULL, `json_array_length` is 0 and `json_keys` empty for other JSON shapes.
+- DuckDB `epoch` is `UNIX_MICROS(..) / 1000000`, `to_timestamp` `TIMESTAMP_SECONDS(CAST(x AS DOUBLE))`, `to_binary` of a number `BIN`; `hash` and `to_binary` of a string literal are unsupported.
+
+Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
+
+- A typed literal keeps its own type under `::`: `TIMESTAMP '..'::DATE` is a `DATE`, checked against DuckDB.
+
+Input that sqlglot turns into something else without an error (no sqlglot issue filed;
+`tests/python/test_silent_changes.py`). No `FIXES` entry either:
+
+- Joins without a condition parse in linear time. In sqlglot each one doubles time and memory. More than about 1000 in a row are a `ParseError`.
+- `CREATE SCHEMA` and `DROP SCHEMA` keep all parts of `a.b.c`. sqlglot drops the first.
+- Databricks has a `TIME` type: `TIME`, `TIME(0)` to `TIME(6)` and `TIME '..'` stay, also from other dialects. sqlglot writes `TIMESTAMP`.
+- `qualify` raises `Ambiguous column` for a column that two sources of a subquery have, checked against DuckDB.
+  Not in `ON`, `UNNEST`, `LATERAL` or a nested subquery, which keep sqlglot's binding.
+  sqlglot binds it to a column of the same name in an outer query. A projection alias of that name keeps the old result.
+- `APPROX_QUANTILES` with more than 100000 buckets is unsupported towards DuckDB: no bucket list is written and the count stays an
+  argument (with `DISTINCT`, inside the `CASE` that stands in for a multi-argument `DISTINCT`). sqlglot
+  writes every bucket out until memory is gone.
+- `NO CYCLE`, `NO MINVALUE` and the like keep their `NO` as the first option of a sequence.
+- DuckDB keeps its own `SECURE`, `PARTITIONED BY`, `WITH (..)`, `ON COMMIT` and `WITH [NO] DATA`. From other dialects they are dropped as in sqlglot, except `WITH NO DATA`.
+- `PERCENTILE_CONT(a, b) WITHIN GROUP (..)`, which no engine accepts, is written as it came. sqlglot drops `b` for some dialects; ferrosql wrote `WITHIN GROUP` twice for Databricks.
+
+The executor returns other rows than sqlglot's where DuckDB shows its rows to be wrong
+(`tests/hardening/test_hardening_engine.py`; recorded outputs in `tests/conformance/deviations.json`):
+
+- `SEMI` and `ANTI` joins keep or drop the left rows (`RIGHT`: the right ones), each at most once.
+- A column is not read from the next joined table once aggregation adds its operands, so `GROUP BY t.a` groups by `t.a`.
+- `%` takes the sign of the dividend.
+- `BY NAME` set operations match columns by name; a column one side lacks is `NULL` (`LEFT`, `INNER` narrow them; `ON (..)` is an error).
+- `CONCAT` skips `NULL` in the dialects that do so (DuckDB, PostgreSQL); in Spark and Databricks it stays `NULL`, as `||` does everywhere.
+- `DISTINCT` keeps columns of the same name apart, as `t.a, u.a` (not yet aggregates which share an alias).
+- `optimize_joins` moves no condition out of a `SEMI` join (nor, as in sqlglot, an `ANTI` join), so it cannot reorder
+  the join ahead of a table its condition reads.
+- `-NULL` and `~NULL` are `NULL`; `NULLIF` and `IS [NOT] DISTINCT FROM` run.

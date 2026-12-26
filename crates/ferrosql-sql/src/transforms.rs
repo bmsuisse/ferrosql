@@ -3,7 +3,7 @@
 //! [`preprocess`] chains them into a `TRANSFORMS` entry.
 
 use crate::ast::nodes;
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, Kind, NodeId, Value, Walk};
 use crate::dialects::helpers::{self, TEMPORAL_TYPES, maybe_parse};
 use crate::dialects::{Dialect, Entry, GeneratorClass};
 use crate::errors::SqlglotError;
@@ -14,7 +14,7 @@ use crate::optimizer::normalize::{MAX_DISTANCE, normalize, normalized};
 use crate::optimizer::scope::traverse_scope;
 pub use crate::optimizer::scope::{find_all_in_scope, find_in_scope, source_names, walk_in_scope};
 use crate::parser::ParserOptions;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
 
@@ -448,6 +448,8 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
         false => &[Kind::Window, Kind::Column],
     };
     let candidates: Vec<_> = ast.find_all(filters, kinds, true).collect();
+    let mut taken: HashSet<String> = ast.named_selects(expression)?.into_iter().collect();
+    let mut next_suffix = 1;
     for candidate in candidates {
         if ast.is(candidate, Kind::Window) {
             if !by_alias.is_empty() {
@@ -459,7 +461,13 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
                     }
                 }
             }
-            let name = find_new_name(&ast.named_selects(expression)?, "_w");
+            // As `find_new_name`; names are only added, so the search resumes where it stopped
+            let mut name = "_w".to_owned();
+            while taken.contains(&name) {
+                next_suffix += 1;
+                name = format!("_w_{next_suffix}");
+            }
+            taken.insert(name.clone());
             let aliased = alias(ast, candidate, &name)?;
             ast.query_select(expression, &[aliased], true, false)?;
             let replacement = column(ast, &name);
@@ -473,9 +481,8 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
             }
         } else {
             let name = ast.name(candidate).to_owned();
-            if !ast.named_selects(expression)?.contains(&name)
-                && ast.find_ancestor(candidate, &[Kind::Window]).is_none()
-            {
+            if !taken.contains(&name) && ast.find_ancestor(candidate, &[Kind::Window]).is_none() {
+                taken.insert(name);
                 let copy = ast.copy(candidate);
                 ast.query_select(expression, &[copy], true, false)?;
             }
@@ -1162,17 +1169,10 @@ pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
 // py: transforms.py::move_ctes_to_top_level
 pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
     let mut top = ast.child(expression, "with_");
-    // Walk lazily while editing: find the next WITH after each move
-    let mut seen = Vec::new();
-    loop {
-        let next = ast
-            .find_all(expression, &[Kind::With], true)
-            .find(|with| !seen.contains(with));
-        let Some(inner) = next else {
-            break;
-        };
-        seen.push(inner);
-        if ast[inner].parent == Some(expression) {
+    // As `find_all`, resumed after each move
+    let mut walk = Walk::new(expression, true);
+    while let Some(inner) = walk.next(ast) {
+        if !ast.is(inner, Kind::With) || ast[inner].parent == Some(expression) {
             continue;
         }
         let Some(top) = top else {

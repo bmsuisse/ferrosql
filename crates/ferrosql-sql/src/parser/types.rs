@@ -53,9 +53,16 @@ impl Parser {
         with_collation: bool,
     ) -> Res {
         self.reach("_parse_types");
-        self.nested(|parser| {
+        let found = self.nested(|parser| {
             parser.parse_data_type(check_func, schema, allow_identifiers, with_collation)
-        })
+        })?;
+        // Spark has a TIME type of its own, which sqlglot writes as TIMESTAMP.
+        if let Some(time) =
+            found.filter(|&node| self.ast.get(node, "this").as_dtype() == Some(DType::TIME))
+        {
+            self.note_spark(time);
+        }
+        Ok(found)
     }
 
     fn parse_data_type(

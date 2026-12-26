@@ -1,6 +1,9 @@
-use crate::ast::{FROM_DUCKDB, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value};
+use crate::ast::{
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value, nodes,
+};
 
 use super::{Generator, Sql};
+use crate::dialects::PropertiesLocation;
 
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
@@ -9,17 +12,152 @@ impl Generator {
         {
             return Some(Err(error));
         }
+        if self.ast.is(id, Kind::ArrayPosition)
+            && *self.ast.get(id, "zero_based") == Value::Bool(true)
+            && self.dialect.data.name != "snowflake"
+        {
+            return Some(self.zero_based_position_sql(id));
+        }
         let percentile = matches!(
             self.ast[id].kind,
             Kind::WithinGroup | Kind::PercentileCont | Kind::PercentileDisc
         );
+        if percentile && self.has_two_percentile_arguments(id) {
+            return Some(self.withingroup_sql(id));
+        }
         if percentile && self.dialect.data.name == "clickhouse" {
             return self.clickhouse_percentile_sql(id).transpose();
         }
-        if self.dialect.data.name == "databricks" {
-            return self.databricks_sql(id).transpose();
+        let written = match self.dialect.data.name {
+            "databricks" => self.databricks_sql(id).and_then(|sql| match sql {
+                None => self.spark_sql(id),
+                sql => Ok(sql),
+            }),
+            "spark" => self.spark_sql(id),
+            "duckdb" => self.duckdb_sql(id),
+            _ => return None,
+        };
+        written.transpose()
+    }
+
+    /// Whether a joined `MATCH_RECOGNIZE` needs parentheses: Databricks reads
+    /// `a JOIN b MATCH_RECOGNIZE (...)` as a match over the join.
+    pub(super) fn captures_join(&self, join: NodeId) -> bool {
+        self.dialect.data.name == "databricks"
+            && self
+                .ast
+                .child(join, "this")
+                .is_some_and(|this| self.ast.is(this, Kind::MatchRecognize))
+            && ["on", "using", "side", "kind", "method", "nearest"]
+                .iter()
+                .any(|key| self.flag(join, key))
+    }
+
+    /// Snowflake counts from 0 and gives NULL for a missing element; the others count from 1.
+    fn zero_based_position_sql(&mut self, id: NodeId) -> Sql {
+        let args = ["this", "expression"].map(|key| self.ast.get(id, key).clone());
+        let mut position = self.func("ARRAY_POSITION", &args)?;
+        // Those that give NULL for a missing element too; Spark and Presto give 0.
+        if !matches!(
+            self.dialect.data.name,
+            "duckdb" | "postgres" | "materialize" | "risingwave"
+        ) {
+            position = format!("NULLIF({position}, 0)");
         }
-        None
+        let operand = self.ast[id].parent.is_some_and(|parent| {
+            self.ast
+                .is_any(parent, &[Kind::Binary, Kind::Neg, Kind::BitwiseNot])
+        });
+        Ok(match operand {
+            true => format!("({position} - 1)"),
+            false => format!("{position} - 1"),
+        })
+    }
+
+    /// Engines that reject a DECIMAL array index get a scale-zero one as BIGINT.
+    pub(super) fn integer_index(
+        &mut self,
+        this: Option<NodeId>,
+        items: Vec<NodeId>,
+    ) -> Result<Vec<NodeId>, super::SqlglotError> {
+        let &[item] = &items[..] else {
+            return Ok(items);
+        };
+        let index = self.ast.unnest(item);
+        let strict = matches!(
+            self.dialect.data.name,
+            "duckdb"
+                | "presto"
+                | "trino"
+                | "athena"
+                | "clickhouse"
+                | "spark"
+                | "spark2"
+                | "databricks"
+        );
+        let this = this.map(|this| self.container_of(this));
+        let integral = strict
+            && self.ast.type_of(index).is_some_and(|dtype| {
+                let params = self.ast.expressions(dtype);
+                self.ast.is_type(dtype, &[DType::DECIMAL])
+                    && match params {
+                        [_] => true,
+                        [_, Value::Node(scale)] => self.ast.name(*scale) == "0",
+                        _ => false,
+                    }
+            });
+        if !integral || !self.shifts_container(this)? {
+            return Ok(items);
+        }
+        let index = self.ast.copy(index);
+        Ok(vec![self.cast_node(index, DType::BIGINT, false)?])
+    }
+
+    /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.
+    pub(super) fn fixed_location(&self, id: NodeId) -> Option<PropertiesLocation> {
+        let node = &self.ast[id];
+        if self.dialect.data.name != "duckdb" {
+            return None;
+        }
+        // Without this one the table gets rows, whatever the source.
+        if node.kind == Kind::WithDataProperty && self.flag(id, "no") {
+            return Some(PropertiesLocation::PostExpression);
+        }
+        if !node.meta.get(FROM_DUCKDB).truthy() {
+            return None;
+        }
+        match node.kind {
+            Kind::SecureProperty => Some(PropertiesLocation::PostCreate),
+            Kind::FileFormatProperty | Kind::LocationProperty | Kind::Property => {
+                Some(PropertiesLocation::PostWith)
+            }
+            Kind::OnCommitProperty | Kind::WithDataProperty => {
+                Some(PropertiesLocation::PostExpression)
+            }
+            // `USING ICEBERG PARTITIONED BY` is not DuckDB's: both go.
+            Kind::PartitionedByProperty => {
+                let format = |&item: &NodeId| {
+                    self.ast.is(item, Kind::FileFormatProperty)
+                        && !self.ast[item].meta.get(FROM_DUCKDB).truthy()
+                };
+                let all = node
+                    .parent
+                    .map(|parent| nodes(&self.ast, parent, "expressions"));
+                (!all.is_some_and(|all| all.iter().any(format)))
+                    .then_some(PropertiesLocation::PostSchema)
+            }
+            _ => None,
+        }
+    }
+
+    /// `PERCENTILE_CONT(a, b) WITHIN GROUP (..)` is no valid call: it is written as it came.
+    fn has_two_percentile_arguments(&self, within: NodeId) -> bool {
+        self.ast.is(within, Kind::WithinGroup)
+            && self.ast.child(within, "this").is_some_and(|call| {
+                self.ast
+                    .is_any(call, &[Kind::PercentileCont, Kind::PercentileDisc])
+                    && self.ast.child(call, "expression").is_some()
+            })
     }
 
     /// Whether the infix form of a bitwise function must be parenthesized under its parent.
@@ -148,8 +286,8 @@ impl Generator {
     /// Where sqlglot writes SQL that Databricks rejects or reads differently (docs/fixes.md).
     fn databricks_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         match self.ast[id].kind {
-            Kind::PercentileCont => self.within_group(id, "PERCENTILE_CONT"),
-            Kind::PercentileDisc => self.within_group(id, "PERCENTILE_DISC"),
+            Kind::PercentileCont => self.within_group(id, "PERCENTILE_CONT", "expression"),
+            Kind::PercentileDisc => self.within_group(id, "PERCENTILE_DISC", "expression"),
             Kind::DateAdd => self.add_interval(id),
             Kind::DateDiff => {
                 self.truncate_to_unit(id)?;
@@ -159,18 +297,111 @@ impl Generator {
             Kind::ArgMin => self.with_count(id, "MIN_BY"),
             Kind::Anonymous => self.renamed_function(id),
             Kind::Log => self.log10(id),
+            Kind::Dayname => self.full_name(id, "EEEE"),
+            Kind::Monthname => self.full_name(id, "MMMM"),
+            _ => self.duckdb_source_sql(id),
+        }
+    }
+
+    /// What Spark and Databricks wrote and can read back, where sqlglot loses part of it.
+    fn spark_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        if !self.ast[id].meta.get(FROM_SPARK).truthy() {
+            return Ok(None);
+        }
+        match self.ast[id].kind {
+            // LOCATE has no occurrence.
+            Kind::StrPosition if self.ast.child(id, "occurrence").is_some() => {
+                let one = self.ast.number("1");
+                let position = self.ast.child(id, "position").unwrap_or(one);
+                let mut args: Vec<Value> = ["this", "substr", "position", "occurrence"]
+                    .map(|key| self.ast.get(id, key).clone())
+                    .into();
+                args[2] = position.into();
+                self.func("INSTR", &args).map(Some)
+            }
             _ => Ok(None),
         }
     }
 
+    fn duckdb_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let marked = |node: NodeId| self.ast[node].meta.get(FROM_DUCKDB).truthy();
+        match self.ast[id].kind {
+            Kind::PartitionedByProperty if marked(id) => Ok(Some(format!(
+                "PARTITIONED BY {}",
+                self.sql_key(id, "this")?
+            ))),
+            Kind::Property if marked(id) => {
+                let name = self.sql_key(id, "this")?;
+                Ok(Some(format!("{name}={}", self.sql_key(id, "value")?)))
+            }
+            Kind::FileFormatProperty | Kind::LocationProperty if marked(id) => {
+                self.property_sql(id).map(Some)
+            }
+            // The number comes first: `bucket(8, a)`.
+            kind @ (Kind::PartitionedByBucket | Kind::PartitionByTruncate)
+                if self
+                    .ast
+                    .find_ancestor(id, &[Kind::PartitionedByProperty])
+                    .is_some_and(marked) =>
+            {
+                let name = match kind {
+                    Kind::PartitionedByBucket => "BUCKET",
+                    _ => "TRUNCATE",
+                };
+                let args = ["expression", "this"].map(|key| self.ast.get(id, key).clone());
+                self.func(name, &args).map(Some)
+            }
+            Kind::Reduce if self.ast[id].meta.get(FROM_SPARK).truthy() => self.reduce_finish(id),
+            // Spark's `percentile` interpolates, DuckDB's `quantile` picks a value.
+            Kind::Quantile if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                if self.ast.child(id, "weight").is_some() {
+                    self.unsupported("DuckDB has no weighted percentile")?;
+                }
+                let args = ["this", "quantile"].map(|key| self.ast.get(id, key).clone());
+                self.func("QUANTILE_CONT", &args).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `list_reduce` has no final function: it is applied to a list of the one result. A NULL list
+    /// stays NULL, whatever the function makes of a NULL.
+    fn reduce_finish(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let (Some(list), Some(finish)) = (self.ast.child(id, "this"), self.ast.child(id, "finish"))
+        else {
+            return Ok(None);
+        };
+        let list = self.operand(list)?;
+        let reduced = ["this", "merge", "initial"].map(|key| self.ast.get(id, key).clone());
+        let reduced = self.func("LIST_REDUCE", &reduced)?;
+        let finish = self.sql(finish)?;
+        Ok(Some(format!(
+            "CASE WHEN NOT {list} IS NULL THEN LIST_TRANSFORM([{reduced}], {finish})[1] END"
+        )))
+    }
+
+    /// DuckDB's `dayname` and `monthname` are full words, Databricks' are three letters.
+    fn full_name(
+        &mut self,
+        id: NodeId,
+        format: &str,
+    ) -> Result<Option<String>, super::SqlglotError> {
+        if !self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            return Ok(None);
+        }
+        let format = self.ast.string(format);
+        let value = self.ast.get(id, "this").clone();
+        self.func("DATE_FORMAT", &[value, format.into()]).map(Some)
+    }
+
     /// Databricks has no two argument `percentile_cont` or `percentile_disc`.
-    fn within_group(
+    pub(super) fn within_group(
         &mut self,
         id: NodeId,
         name: &str,
+        level: &str,
     ) -> Result<Option<String>, super::SqlglotError> {
-        let (Some(value), Some(level)) =
-            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        let (Some(value), Some(level)) = (self.ast.child(id, "this"), self.ast.child(id, level))
         else {
             return Ok(None);
         };
@@ -178,6 +409,10 @@ impl Generator {
             self.ast
                 .is_any(parent, &[Kind::IgnoreNulls, Kind::RespectNulls])
         });
+        let within = self.ast[id].parent;
+        if within.is_some_and(|parent| self.ast.is(parent, Kind::WithinGroup)) {
+            return Ok(None);
+        }
         if nulls_modified || self.ast.is_any(value, &[Kind::Order, Kind::Distinct]) {
             return Ok(None);
         }
@@ -210,15 +445,24 @@ impl Generator {
 
     /// `DATEDIFF` counts whole units, so counting boundaries needs truncated operands.
     fn truncate_to_unit(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
-        let Some(unit) = self.ast.child(id, "unit").filter(|&unit| {
-            self.flag(id, "date_part_boundary")
-                && matches!(
-                    self.ast.name(unit).to_ascii_uppercase().as_str(),
-                    "YEAR" | "QUARTER" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND"
-                )
-        }) else {
+        let Some(written) = self
+            .ast
+            .child(id, "unit")
+            .filter(|_| self.flag(id, "date_part_boundary"))
+        else {
             return Ok(());
         };
+        // `d`, `days` and `yr` are units too, under names Databricks does not know.
+        let name = self.ast.name(written).to_ascii_uppercase();
+        let name = self.dialect.date_part(&name).unwrap_or(&name).to_owned();
+        let name = match name.as_str() {
+            "DAYOFWEEK" | "DAYOFYEAR" => "DAY".to_owned(),
+            "YEAR" | "QUARTER" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND"
+            | "MICROSECOND" => name,
+            _ => return Ok(()),
+        };
+        let unit = self.ast.create(Kind::Var, [("this", name.into())]);
+        self.ast.set(id, "unit", unit);
         for key in ["this", "expression"] {
             let Some(operand) = self.ast.child(id, key) else {
                 continue;
@@ -235,16 +479,37 @@ impl Generator {
         Ok(())
     }
 
-    /// `max_by` and `min_by` take the count as a third argument.
+    /// `max_by` and `min_by` take the count as a third argument. DuckDB's `arg_max` also skips a
+    /// NULL value, which a NULL ordering key does here.
     fn with_count(
         &mut self,
         id: NodeId,
         name: &str,
     ) -> Result<Option<String>, super::SqlglotError> {
-        if self.ast.child(id, "count").is_none() || self.ast.child(id, "expression").is_none() {
+        let (Some(value), Some(key)) =
+            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        else {
+            return Ok(None);
+        };
+        let skips_nulls = self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            && !self.flag(id, "include_nulls")
+            && !self
+                .ast
+                .is_any(value, &[Kind::Order, Kind::Distinct, Kind::Literal]);
+        let count = self.ast.child(id, "count");
+        if count.is_none() && !skips_nulls {
             return Ok(None);
         }
-        let args = ["this", "expression", "count"].map(|key| self.ast.get(id, key).clone());
+        let key = match skips_nulls {
+            true => {
+                let value = self.operand(value)?;
+                let key = self.sql(key)?;
+                Value::from(format!("CASE WHEN NOT {value} IS NULL THEN {key} END"))
+            }
+            false => key.into(),
+        };
+        let mut args = vec![value.into(), key];
+        args.extend(count.map(Value::from));
         self.func(name, &args).map(Some)
     }
 
@@ -290,6 +555,28 @@ impl Generator {
         }
         let mut args = self.ast.expressions(id).to_vec();
         let name = self.ast.name(id).to_ascii_uppercase();
+        // `mean` is DuckDB's `avg`, which is in DOUBLE.
+        if name == "MEAN" && args.len() == 1 && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            if self.divides(id)? {
+                return Ok(None);
+            }
+            return self.in_double(args[0].as_node(), |g| {
+                let args = g.ast.expressions(id).to_vec();
+                g.func("AVG", &args).map(Some)
+            });
+        }
+        if name == "JSON_ARRAY_LENGTH"
+            && args.len() == 1
+            && self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            && let Some(json) = args[0].as_node()
+            && !self.volatile(json)?
+        {
+            let json = self.operand(json)?;
+            let length = self.func(&name, &args)?;
+            return Ok(Some(format!(
+                "CASE WHEN NOT {json} IS NULL THEN COALESCE({length}, 0) END"
+            )));
+        }
         if name == "DATE_PART" {
             return self.weekday_part(id);
         }
@@ -315,14 +602,7 @@ impl Generator {
             args.pop();
         }
         // LIST_ZIP reads a NULL list as empty, ARRAYS_ZIP returns NULL.
-        let mut lists = Vec::with_capacity(args.len());
-        for list in args.iter().filter_map(Value::as_node) {
-            let sql = self.sql(list)?;
-            lists.push(Value::from(match self.ast.is(list, Kind::Array) {
-                true => sql,
-                false => format!("COALESCE({sql}, ARRAY())"),
-            }));
-        }
+        let lists = self.nulls_as_empty(&args)?;
         self.func(renamed, &lists).map(Some)
     }
 }
@@ -346,13 +626,11 @@ fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<Stri
                 _ => out.push(c),
             },
             GroupSyntax::Backslash => match c {
-                '\\' => match chars.next() {
+                // Before anything else the backslash is literal and what follows is kept.
+                '\\' => match chars.next_if(|&c| matches!(c, '0'..='9' | '&' | '\\')) {
                     Some('0' | '&') => out.push_str("$0"),
                     Some(digit @ '1'..='9') => out.extend(['$', digit]),
-                    _ => {
-                        out.push_str("\\\\");
-                        chars.next_if_eq(&'\\');
-                    }
+                    _ => out.push_str("\\\\"),
                 },
                 '$' => out.push_str("\\$"),
                 _ => out.push(c),

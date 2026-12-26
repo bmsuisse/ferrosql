@@ -1,5 +1,6 @@
 //! Python module `ferrosql` over `ferrosql-core`.
 
+mod analysis;
 mod anonymize;
 mod api;
 mod batch;
@@ -7,6 +8,7 @@ mod check;
 mod errors;
 mod expressions;
 mod facts;
+mod format;
 mod output_schema;
 mod split;
 mod time;
@@ -44,8 +46,10 @@ mod ferrosql {
         super::expressions::redact::register(m)?;
         super::check::register(m)?;
         super::facts::register(m)?;
+        super::format::register(m)?;
         super::output_schema::register(m)?;
         super::batch::register(m)?;
+        super::analysis::register(m)?;
         super::split::register(m)?;
         let optimizer = m.py().import("ferrosql._wrappers_optimizer")?;
         optimizer.call_method1("_install_alias_flags", (m.getattr("Dialect")?,))?;

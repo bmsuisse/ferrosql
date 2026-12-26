@@ -23,6 +23,8 @@ class NormalizationStrategy(str, Enum):
 # The core prints a strategy as its Rust variant name
 _STRATEGIES = {s.value.replace("_", ""): s for s in NormalizationStrategy}
 _CLASSES = {}
+# Whether a class attribute was assigned after its class was made: until then built in classes set none
+_assigned = False
 
 
 def _value(kind, value):
@@ -37,19 +39,27 @@ def _value(kind, value):
     return value
 
 
-_OVERRIDABLE = (
-    "DATE_PART_MAPPING",
-    "SUPPORTS_FORWARD_ALIAS_REFS",
-    "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS",
-)
-
-
 def _flags(dialect):
-    """The `_OVERRIDABLE` attributes set on a dialect instance or on one of its classes."""
-    classes = dialect.__mro__ if isinstance(dialect, type) else (dialect, *type(dialect).__mro__)
-    found = {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
+    """The class attributes set on a dialect instance or on one of its classes."""
+    cls = dialect if isinstance(dialect, type) else type(dialect)
+    if not _assigned and _BUILTIN.get(cls._spec) is cls:
+        if dialect is cls or not any(map(str.isupper, vars(dialect))):
+            return {}
+    classes = cls.__mro__ if dialect is cls else (dialect, *cls.__mro__)
+    found = {name: value for c in reversed(classes) for name, value in vars(c).items() if name.isupper()}
     # `_AliasFlag` on the base class only reads the core's value back: it overrides nothing
-    return {name: value for name, value in found.items() if not hasattr(value, "__get__")}
+    found = {name: value for name, value in found.items() if not hasattr(value, "__get__")}
+    if "NORMALIZATION_STRATEGY" in found and dialect is not cls:
+        found["NORMALIZATION_STRATEGY"] = dialect.normalization_strategy
+    # As `_Dialect.__new__`, which looks at the class's own name
+    if cls not in _BUILTIN.values() and cls.__name__.lower() not in ("dialect", "bigquery", "snowflake"):
+        found["INITCAP_SUPPORTS_CUSTOM_DELIMITERS"] = False
+    # A value the core already has changes nothing
+    return {
+        name: value
+        for name, value in found.items()
+        if (core := expressions._class_attribute(cls._spec, name)) is None or _value(*core) != value
+    }
 
 
 def _attribute(cls, spec, name):
@@ -195,6 +205,13 @@ class _Dialect(type):
     def __getattr__(cls, name):
         return _attribute(cls, cls._spec, name)
 
+    def __setattr__(cls, name, value):
+        global _assigned
+        # `_flags` ignores descriptors
+        if name.isupper() and not hasattr(value, "__get__"):
+            _assigned = True
+        super().__setattr__(name, value)
+
     def get(cls, key, default=None):
         _try_load(key)
         return _CLASSES.get(key, default)
@@ -267,7 +284,13 @@ class Dialect(metaclass=_Dialect):
         self._spec, self.version, strategy, self.settings = _settings(
             cls._spec, kwargs, cls.SUPPORTED_SETTINGS
         )
-        self.normalization_strategy = _STRATEGIES[strategy.upper()]
+        # The class's own strategy, unless the settings give one
+        if kwargs.get("normalization_strategy") is None:
+            strategy = next(
+                (vars(c)["NORMALIZATION_STRATEGY"] for c in cls.__mro__ if "NORMALIZATION_STRATEGY" in vars(c)),
+                strategy,
+            )
+        self.normalization_strategy = _STRATEGIES[str.upper(strategy).replace("_", "")]
 
     def __eq__(self, other):
         return type(self) == other
@@ -303,7 +326,7 @@ class Dialect(metaclass=_Dialect):
         name, kwargs = _split_spec(str.__str__(dialect))
         found = Dialect.get(name or "dialect")
         if found is None:
-            _settings(name, {}, set())  # raises
+            _unknown_dialect(name, sorted({*_BUILTIN, *_CLASSES} - {"", "dialect"}))  # raises
         return found(**kwargs)
 
     def parse(self, sql, **opts):
@@ -329,6 +352,17 @@ def _module(name, **members):
 
 
 _CLASSES[""] = _CLASSES["dialect"] = Dialect
+def _registered(spec):
+    """The instance a spec names, or `None` where the core knows the name itself."""
+    # A plain name needs no parsing
+    if (found := _CLASSES.get(spec)) is not None and found is _BUILTIN.get(spec):
+        return None
+    name = _split_spec(spec)[0]
+    if name in _BUILTIN and Dialect.get(name) is _BUILTIN[name]:
+        return None
+    return Dialect.get_or_raise(spec)
+
+
 _module("parsers")
 _module("parsers.base")
 for _name, _class_name in _dialects():

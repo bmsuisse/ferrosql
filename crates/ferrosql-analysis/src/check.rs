@@ -198,7 +198,7 @@ pub fn check_tables(
     dialect: &Dialect,
     tables: &[(String, TableSchema)],
 ) -> Vec<Diagnostic> {
-    let by_name = NamedTables::new(tables, dialect);
+    let by_name = NamedTables::new(tables.iter().map(|(n, s)| (n, s)), dialect);
     let names: Vec<String> = tables.iter().map(|(name, _)| name.clone()).collect();
     check(sql, dialect, &names, |catalog, db, name| {
         by_name.get(catalog, db, name)
@@ -601,9 +601,11 @@ impl Checker<'_, '_, '_, '_> {
                 let parameters = ["expressions", "expression", "this"];
                 site.skip |= parameters.iter().any(|key| {
                     let found = ast.child(parent, key).into_iter();
-                    let found = found.chain(nodes(ast, parent, key));
+                    let listed = nodes(ast, parent, key);
+                    // They are listed again for every column
+                    self.work += listed.len();
                     found
-                        .into_iter()
+                        .chain(listed)
                         .any(|p| !ast.is(p, Kind::Column) && ast.name(p) == name)
                 });
                 site.skip |= ast.is(parent, Kind::Comprehension);

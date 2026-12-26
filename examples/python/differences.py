@@ -17,12 +17,3 @@ except NotImplementedError as error:
     assert "Tokenizer.QUOTES" in str(error)
 else:
     raise AssertionError("no error")
-
-
-# A custom dialect is not found by its name
-try:
-    ferrosql.transpile("SELECT 1", write="mytokenizer")
-except ValueError as error:
-    assert "Unknown dialect" in str(error)
-else:
-    raise AssertionError("no error")

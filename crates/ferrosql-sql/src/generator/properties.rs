@@ -255,7 +255,11 @@ impl Generator {
         )
     }
 
-    pub(super) fn location(&self, kind: Kind) -> Result<PropertiesLocation, SqlglotError> {
+    pub(super) fn location(&self, id: NodeId) -> Result<PropertiesLocation, SqlglotError> {
+        if let Some(location) = self.fixed_location(id) {
+            return Ok(location);
+        }
+        let kind = self.ast[id].kind;
         let mut table = self.flags.properties_location.iter();
         match table.find(|(entry, _)| *entry == kind) {
             Some((_, location)) => Ok(*location),
@@ -293,7 +297,7 @@ impl Generator {
         let mut root = Vec::new();
         let mut with = Vec::new();
         for item in self.nodes(id, "expressions") {
-            match self.location(self.ast[item].kind)? {
+            match self.location(item)? {
                 PropertiesLocation::PostWith => with.push(item),
                 PropertiesLocation::PostSchema => root.push(item),
                 _ => {}
@@ -365,7 +369,7 @@ impl Generator {
         self.reach("locate_properties");
         let mut located = Vec::new();
         for item in self.nodes(id, "expressions") {
-            let location = self.location(self.ast[item].kind)?;
+            let location = self.location(item)?;
             if location == PropertiesLocation::Unsupported {
                 let message = format!("Unsupported property {}", self.ast[item].kind.info().key);
                 self.unsupported(&message)?;

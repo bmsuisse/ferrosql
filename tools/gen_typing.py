@@ -186,9 +186,6 @@ out.append("""
 /// What `annotate_types` reads of one dialect class, beyond its `DialectFlags`.
 pub struct Typing {
     pub metadata: fn(Kind) -> Option<Rule>,
-    pub supports_null_type: bool,
-    pub prioritize_non_literal_types: bool,
-    pub query_results_are_structs: bool,
     /// `INT_LITERAL_TYPES`: the type of the first bound a value does not exceed.
     pub int_literal_types: &'static [(Option<i128>, DType)],
 }
@@ -228,9 +225,6 @@ def bounds(cls):
 def entry(pattern, cls):
     return f"""        {pattern} => Typing {{
             metadata: {emitted[cls]},
-            supports_null_type: {flag(cls.SUPPORTS_NULL_TYPE)},
-            prioritize_non_literal_types: {flag(cls.PRIORITIZE_NON_LITERAL_TYPES)},
-            query_results_are_structs: {flag(cls.QUERY_RESULTS_ARE_STRUCTS)},
             int_literal_types: &[{bounds(cls)}],
         }},"""
 

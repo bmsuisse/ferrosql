@@ -16,6 +16,7 @@ includes them. Run the commands from the repository root; Python needs the built
 | batch_async_cache | [`uv run python examples/python/batch_async_cache.py`](python/batch_async_cache.py) | [`cargo run -p ferrosql --example batch_async_cache`](../crates/ferrosql/examples/batch_async_cache.rs) |
 | differences | [`uv run python examples/python/differences.py`](python/differences.py) | [`cargo run -p ferrosql --example differences`](../crates/ferrosql/examples/differences.rs) |
 | redact | [`uv run python examples/python/redact.py`](python/redact.py) | [`cargo run -p ferrosql --example redact`](../crates/ferrosql/examples/redact.rs) |
+| format | [`uv run python examples/python/format.py`](python/format.py) | [`cargo run -p ferrosql --example format`](../crates/ferrosql/examples/format.rs) |
 | tstring | [`uv run --python 3.14 examples/python/tstring.py`](python/tstring.py) | [`cargo run -p ferrosql --example template`](../crates/ferrosql/examples/template.rs) |
 
 `batch_async_cache` needs the `tokio` feature in your own project; the `cargo run` above has it
@@ -24,3 +25,19 @@ already. Rust differs from Python in these places:
 - There is no subclassing: a custom dialect implements the `Overrides` trait, and `transpile` takes
   dialect names only, so parse and generate with the `Dialect` itself.
 - There is no `import ferrosql` in place of `import sqlglot`: the Rust API is not sqlglot's.
+
+## TypeScript
+
+The package is not on npm yet, so build it first, with [Bun](https://bun.sh) 1.5 and Rust:
+`cd crates/ferrosql-node && bun install && bun run build`. Then, from the repository root:
+
+| Topic | TypeScript |
+| --- | --- |
+| quickstart | [`bun examples/typescript/quickstart.ts`](typescript/quickstart.ts) |
+| transpile | [`bun examples/typescript/transpile.ts`](typescript/transpile.ts) |
+| walk_ast | [`bun examples/typescript/walk_ast.ts`](typescript/walk_ast.ts) |
+| format | [`bun examples/typescript/format.ts`](typescript/format.ts) |
+| column_lineage | [`bun examples/typescript/column_lineage.ts`](typescript/column_lineage.ts) |
+| facts | [`bun examples/typescript/facts.ts`](typescript/facts.ts) |
+
+The binding has no optimizer, and its syntax tree can be read, not changed.

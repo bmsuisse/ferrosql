@@ -160,6 +160,8 @@ pub struct Parser {
     /// `PRIOR` is a no paren function inside `CONNECT BY`.
     pub(crate) prior_is_function: bool,
     pub(crate) pipe_cte_counter: usize,
+    /// Joins already parsed ahead of `index`, the next one last.
+    joins_ahead: Vec<query::JoinAhead>,
     pub schema: Option<MappingSchema>,
     pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
@@ -245,6 +247,7 @@ impl Parser {
             depth: 0,
             prior_is_function: false,
             pipe_cte_counter: 0,
+            joins_ahead: Vec::new(),
             unported: unported(class),
         })
     }
@@ -329,6 +332,7 @@ impl Parser {
     // py: parser.py::Parser._advance_chunk
     pub(crate) fn advance_chunk(&mut self) {
         self.index = -1;
+        self.joins_ahead.clear();
         // Keep the previous chunk: the batch end may look back at it.
         if self.chunk_index > 0 {
             self.chunks[self.chunk_index - 1] = std::mem::take(&mut self.tokens);

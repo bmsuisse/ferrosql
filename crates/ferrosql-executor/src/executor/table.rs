@@ -53,10 +53,8 @@ impl Table {
 
     // py: executor/table.py::Table.add_columns
     pub(crate) fn add_columns(&mut self, columns: &[String]) {
+        // Unlike sqlglot, a range stays: growing it reaches into the next joined table.
         self.columns.extend_from_slice(columns);
-        if let Some((_, stop)) = &mut self.column_range {
-            *stop += columns.len();
-        }
     }
 
     // py: executor/table.py::Table.append

@@ -567,6 +567,9 @@ impl Generator {
 
         let this = self.ast.child(id, "this");
         let mut this_sql = self.sql_key(id, "this")?;
+        if self.captures_join(id) {
+            this_sql = self.wrap_sql(&this_sql);
+        }
         let expressions = self.expressions(id, Expressions::default())?;
         if !expressions.is_empty() {
             this_sql = format!("{this_sql},{}", self.seg(&expressions, " "));
