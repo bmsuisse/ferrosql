@@ -19,8 +19,8 @@ use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
     Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, Origin, Relation,
-    Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, inner_query,
-    size,
+    Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, excludes,
+    inner_query, is_call_star, size,
 };
 use crate::redact::redact_node;
 
@@ -1177,7 +1177,13 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             return Rc::new(read);
         }
         self.memo.insert(node, None);
-        let below: Vec<NodeId> = self.graph.analysis.ast.walk(node, true).collect();
+        let ast = &*self.graph.analysis.ast;
+        // What is joined to a relation in parentheses is not part of it
+        let relation = ast.is_any(node, &[Kind::Table, Kind::Subquery]);
+        let joined = |at: NodeId| {
+            relation && ast[at].parent == Some(node) && ast[at].arg_key.as_deref() == Some("joins")
+        };
+        let below: Vec<NodeId> = ast.walk_pruned(node, true, joined).collect();
         for at in below {
             self.work += 1 + read.tables.len() / 64;
             if self.exhausted() {
@@ -1356,6 +1362,16 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                     read.complete = false;
                 }
             }
+            Origin::Named => {
+                let operands = &self.graph.analysis.scopes[scope].set_operation_scopes;
+                for operand in operands.clone() {
+                    let outputs = self.graph.analysis.outputs(operand);
+                    if let Some(at) = outputs.iter().position(|o| o.name == output.name) {
+                        let found = self.output(operand, at);
+                        self.add(&mut read, &found);
+                    }
+                }
+            }
             Origin::Struct(_) | Origin::Unsupported(_) => {
                 let found = self.reads(query);
                 self.add(&mut read, &found);
@@ -1413,7 +1429,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         let left = MAX_NODES.saturating_sub(self.named);
         let mut columns: Vec<NodeId> = ast
             .walk(condition, true)
-            .filter(|&node| ast.is(node, Kind::Column))
+            .filter(|&node| ast.is(node, Kind::Column) && !excludes(ast, node))
             .take(left + 1)
             .collect();
         let cut = columns.len() > left;
@@ -1423,6 +1439,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .into_iter()
             .map(|column| self.predicate_column(column, holder))
             .collect();
+        found.extend(self.stars(condition).into_iter().map(|star| star.2));
         if cut {
             let what = "more columns than are listed".to_owned();
             found.push(PredicateColumn {
@@ -1432,6 +1449,33 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             });
         }
         found
+    }
+
+    /// Each `*` in a call of a condition, as `hash(*)`: where it stands and what it takes.
+    pub(crate) fn stars(&mut self, condition: NodeId) -> Vec<(NodeId, ScopeId, PredicateColumn)> {
+        let ast = &*self.graph.analysis.ast;
+        let found = ast.walk(condition, true).filter(|&n| is_call_star(ast, n));
+        let found: Vec<(NodeId, ScopeId)> = found
+            .filter_map(|star| {
+                let mut above = std::iter::successors(ast[star].parent, |&at| ast[at].parent);
+                let query = above.find(|&at| ast.is(at, Kind::Select))?;
+                Some((star, *self.queries.get(&query)?))
+            })
+            .collect();
+        found
+            .into_iter()
+            .map(|(star, scope)| {
+                self.charge(scope);
+                let (sources, unresolved) = self.graph.star_sources(scope, star);
+                let name = "*".to_owned();
+                let column = PredicateColumn {
+                    name,
+                    sources,
+                    unresolved,
+                };
+                (star, scope, column)
+            })
+            .collect()
     }
 
     pub(crate) fn predicate_column(&mut self, column: NodeId, holder: NodeId) -> PredicateColumn {
@@ -1572,8 +1616,9 @@ fn reads_rows(ast: &Ast, projection: NodeId) -> bool {
             return false;
         }
         counts |= ast.is_any(node, &[Kind::AggFunc, Kind::Window]);
-        let bare =
-            ast.is(node, Kind::Star) && ast[node].parent.is_none_or(|p| !ast.is(p, Kind::Count));
+        let bare = ast.is(node, Kind::Star)
+            && (is_call_star(ast, node)
+                || ast[node].parent.is_none_or(|p| !ast.is(p, Kind::Count)));
         if bare && node != projection {
             return true;
         }

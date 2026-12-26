@@ -38,6 +38,8 @@ pub(crate) enum Origin {
         index: usize,
         open: bool,
     },
+    /// The outputs of one name of both operands of a `UNION BY NAME`.
+    Named,
     /// `struct_column.*`, whose field names the types would tell.
     Struct(NodeId),
     Unsupported(String),
@@ -1100,6 +1102,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let query = self.scopes[scope].expression;
         let operands = self.scopes[scope].set_operation_scopes.clone();
         let by_name = self.ast.get(query, "by_name").truthy();
+        if by_name && let Some(outputs) = self.outputs_by_name(query, &operands) {
+            return outputs;
+        }
         let Some(&left) = operands.first().filter(|_| !by_name) else {
             return vec![Output {
                 name: "*".to_owned(),
@@ -1121,6 +1126,41 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 name: output.name.clone(),
             })
             .collect()
+    }
+
+    /// The columns of a plain `UNION BY NAME`: those of the left operand, then the others of the
+    /// right one. `None` where the names of an operand are not all known and different.
+    fn outputs_by_name(&mut self, query: NodeId, operands: &[ScopeId]) -> Option<Vec<Output>> {
+        let plain = ["side", "kind", "on"]
+            .iter()
+            .all(|key| !self.ast.get(query, key).truthy());
+        if !plain || !self.ast.is(query, Kind::Union) {
+            return None;
+        }
+        let mut found = Vec::new();
+        let mut known = HashSet::new();
+        for &operand in operands {
+            let outputs = self.outputs(operand);
+            if outputs.is_open()
+                || self.names_expressions(operand)
+                || !self.spend(outputs.iter().map(Output::size).sum())
+            {
+                return None;
+            }
+            let mut own = HashSet::new();
+            for output in outputs.iter() {
+                if !own.insert(output.name.as_str()) {
+                    return None;
+                }
+                if known.insert(output.name.clone()) {
+                    found.push(Output {
+                        name: output.name.clone(),
+                        origin: Origin::Named,
+                    });
+                }
+            }
+        }
+        Some(found)
     }
 
     /// The [`Shape`] of a query, with its number. Operands of a set operation with the same shape
@@ -1178,6 +1218,18 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
     }
 
+    /// The qualifiers and names of `* EXCEPT (..)`.
+    pub(super) fn excluded(&self, star: NodeId) -> HashSet<(String, String)> {
+        ["except_", "except"]
+            .iter()
+            .flat_map(|key| nodes(self.ast, star, key))
+            .map(|column| {
+                let table = self.ast.text(column, "table").to_owned();
+                (table, self.ast.name(column).to_owned())
+            })
+            .collect()
+    }
+
     fn projection_outputs(
         &mut self,
         scope: ScopeId,
@@ -1232,11 +1284,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             outputs.push(unsupported("`*` with REPLACE, RENAME or ILIKE"));
             return;
         }
-        let except: HashSet<String> = ["except_", "except"]
-            .iter()
-            .flat_map(|key| nodes(self.ast, star, key))
-            .map(|column| self.ast.name(column).to_owned())
-            .collect();
+        let except = self.excluded(star);
         let mut relations = match self.relations(scope) {
             Ok(relations) => relations,
             Err(error) => {
@@ -1275,7 +1323,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
             // The positions of an incomplete table are not known
             let listed = !(columns.open && matches!(relation.source, Source::Table(_)));
             for name in columns.names.iter().filter(|_| listed) {
-                if except.contains(name) || (merged.contains(name) && !seen.insert(name.clone())) {
+                let excluded = except
+                    .iter()
+                    .any(|(of, n)| n == name && (of.is_empty() || *of == relation.name));
+                if excluded || (merged.contains(name) && !seen.insert(name.clone())) {
                     continue;
                 }
                 let output = star(Some(name.clone()));

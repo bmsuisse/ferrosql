@@ -561,9 +561,9 @@ fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
     };
     let star = make!(ast, Kind::Star);
     let select = make!(ast, Kind::Select, expressions = vec![star]);
-    let copy = ast.copy(source);
-    let select = ast.from_(select, copy, false);
+    // Moved, not copied: what was noted about a table by its node stays true
     ast.replace(this, select);
+    ast.from_(select, source, false);
     if !joins.is_empty() {
         ast.set(select, "joins", Value::from(joins));
     }
