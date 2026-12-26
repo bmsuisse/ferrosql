@@ -241,8 +241,34 @@ pub fn validate_qualify_columns(
 }
 
 /// Whether an outer query would take a column that two sources of this subquery have. sqlglot lets
-/// it (`docs/fixes.md`).
+/// it (`docs/fixes.md`). Only where every source is visible: ON, UNNEST, LATERAL and nested
+/// subqueries see fewer of them, and a false error is worse than sqlglot's answer.
 fn binds_past_ambiguity(c: &mut Context<'_>, resolver: &mut Resolver, column: NodeId) -> Res<bool> {
+    let scope_expression = c.scopes[resolver.scope].expression;
+    let mut clause = column;
+    while let Some(parent) = c.ast[clause].parent.filter(|&p| p != scope_expression) {
+        if c.ast
+            .is_any(parent, &[Kind::Query, Kind::Unnest, Kind::Lateral])
+        {
+            return Ok(false);
+        }
+        clause = parent;
+    }
+    let after_from = [
+        "expressions",
+        "where",
+        "group",
+        "having",
+        "qualify",
+        "order",
+    ];
+    if !c.ast[clause]
+        .arg_key
+        .as_deref()
+        .is_some_and(|key| after_from.contains(&key))
+    {
+        return Ok(false);
+    }
     let name = c.ast.name(column).to_owned();
     let columns = &resolver.all_source_columns(c)?.0;
     let sources = columns.iter().filter(|(_, found)| found.contains(&name));
@@ -250,7 +276,6 @@ fn binds_past_ambiguity(c: &mut Context<'_>, resolver: &mut Resolver, column: No
         return Ok(false);
     }
     // A projection alias of the same name is expanded later
-    let scope_expression = c.scopes[resolver.scope].expression;
     let aliased = c.ast.is(scope_expression, Kind::Select)
         && c.nodes(scope_expression, "expressions")
             .iter()

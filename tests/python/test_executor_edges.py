@@ -6,7 +6,7 @@ from ferrosql.errors import ExecuteError
 from ferrosql.executor import execute
 
 
-@pytest.mark.parametrize("tail", ["LIMIT -1", "LIMIT NULL", "LIMIT 1 OFFSET -1"])
-def test_limit_that_is_no_count_is_an_execute_error(tail: str) -> None:
-    with pytest.raises(ExecuteError, match="non-negative integer"):
+@pytest.mark.parametrize(("tail", "got"), [("LIMIT -1", "-1"), ("LIMIT NULL", "NULL"), ("LIMIT 1 OFFSET -1", "-1")])
+def test_limit_that_is_no_count_is_an_execute_error(tail: str, got: str) -> None:
+    with pytest.raises(ExecuteError, match=f"non-negative integer literal, got {got}"):
         execute(f"SELECT a FROM t {tail}", tables={"t": [{"a": 1}]})

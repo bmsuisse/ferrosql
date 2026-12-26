@@ -502,13 +502,18 @@ impl Planner<'_> {
         Ok(step)
     }
 
-    fn int_arg(&self, node: NodeId) -> Result<i64, SqlglotError> {
+    fn int_arg(&mut self, node: NodeId) -> Result<i64, SqlglotError> {
         let text = self.ast.text(node, "expression");
-        text.trim().replace('_', "").parse().map_err(|_| {
-            SqlglotError::Execute(format!(
-                "LIMIT and OFFSET must be a non-negative integer literal, got '{text}'"
-            ))
-        })
+        if let Ok(count) = text.trim().replace('_', "").parse() {
+            return Ok(count);
+        }
+        // `-1` is no literal, so has no text: show the SQL
+        let value = self.ast.child(node, "expression").unwrap_or(node);
+        let dialect = crate::dialects::Dialect::get_or_raise("")?;
+        let got = dialect.generate(self.ast, value, Default::default())?;
+        Err(SqlglotError::Execute(format!(
+            "LIMIT and OFFSET must be a non-negative integer literal, got {got}"
+        )))
     }
 
     /// Plans the `ORDER BY` keys after a `DISTINCT`.
