@@ -23,3 +23,15 @@ def test_nested_ctes_move_to_the_top_in_order() -> None:
         "WITH a AS (SELECT 1 AS x), b AS (SELECT x AS x FROM a), c AS (SELECT 2 AS x) "
         "SELECT * FROM (SELECT x AS x FROM b) AS s UNION ALL SELECT * FROM (SELECT x AS x FROM c) AS t"
     )
+
+
+def test_qualify_window_names_skip_taken_ones() -> None:
+    sql = (
+        "SELECT a AS _w, b FROM t "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY a) = 1 AND COUNT(*) OVER () > c AND SUM(b) OVER () > 0"
+    )
+    assert to_tsql(sql) == (
+        "SELECT _w, b FROM (SELECT a AS _w, b AS b, SUM(b) OVER () AS _w_2, "
+        "ROW_NUMBER() OVER (PARTITION BY a) AS _w_3, COUNT_BIG(*) OVER () AS _w_4, c AS c FROM t) AS _t "
+        "WHERE _w_3 = 1 AND _w_4 > c AND _w_2 > 0"
+    )
