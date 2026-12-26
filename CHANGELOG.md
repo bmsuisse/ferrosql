@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- TypeScript binding for Bun and Node, `@bmsuisse/ferrosql`.
+- Rust: new `blocks::QueryBlocks::sql_writer`.
+- New, not published yet: a C interface (`crates/ferrosql-c`) and a .NET package over it, `Bmsuisse.Ferrosql`
+  (`dotnet/`).
+
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit
 such input before optimizing untrusted SQL.
@@ -30,10 +37,6 @@ of other tables, and a star in a condition, as `hash(*)`, is a column of it. Joi
 around parentheses inside others, and `* EXCEPT` of one side of a `USING` or `NATURAL` join which cannot
 be told, are unresolved. `* EXCEPT` in a call takes repeated names by position.
 
-- TypeScript binding for Bun and Node, `@bmsuisse/ferrosql`.
-- Rust: new `blocks::QueryBlocks::sql_writer`.
-
-- `find`, `find_all`, `find_ancestor` and `find_all_in_scope` make Python objects only for the matches.
 Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
 
 Output that differs from sqlglot, where an engine run showed sqlglot's to be wrong (`docs/fixes.md`): `instr`

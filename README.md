@@ -6,7 +6,7 @@
 </p>
 
 ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python,
-TypeScript (Bun and Node) and Rust. It reads SQL, checks it, traces where each column comes from
+TypeScript (Bun and Node), C# (.NET) and Rust. It reads SQL, checks it, traces where each column comes from
 and translates it between databases.
 
 > [!NOTE]
@@ -36,6 +36,8 @@ cargo add ferrosql
 ```
 
 TypeScript: not on npm yet, so build it from a clone ([see below](#typescript)).
+
+C#: not on NuGet yet, so build it from a clone ([see below](#c)).
 
 There are wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64). Elsewhere
 pip builds from source, which needs a recent Rust toolchain (tested with 1.100.1).
@@ -98,6 +100,44 @@ console.log(check('SELECT nmae FROM users', { users: ['id', 'name'] })[0]?.sugge
 
 It offers less than the Python package: see the [TypeScript examples](examples/README.md#typescript)
 and the [TypeScript page](crates/ferrosql-node/README.md).
+
+## C#
+
+All the logic is in Rust; the package calls it over P/Invoke. It is not published on NuGet yet, so
+build it from a clone, with Rust and the .NET 10 SDK (the library itself targets .NET 8 or later):
+
+```sh
+git clone https://github.com/bmsuisse/ferrosql
+cd ferrosql
+cargo build --release -p ferrosql-c
+```
+
+Saved as a file in the repository root, this runs with `dotnet run`:
+
+```csharp
+#:project dotnet/Bmsuisse.Ferrosql/Bmsuisse.Ferrosql.csproj
+#:property PublishAot=false
+
+using Bmsuisse.Ferrosql;
+
+Console.WriteLine(Sql.Transpile("SELECT TOP 5 name FROM users", new() { Read = "tsql", Write = "postgres" })[0]);
+// SELECT name FROM users LIMIT 5
+
+Console.WriteLine(Sql.Format("select a from t", new() { Dialect = "duckdb" })[0]);
+// SELECT
+//   a
+// FROM t
+
+Console.WriteLine(string.Join(", ", Sql.PartialLineage("SELECT SUM(total) AS s FROM orders")[0].Sources));
+// orders.total
+
+var schema = new Dictionary<string, string[]?> { ["users"] = ["id", "name"] };
+Console.WriteLine(string.Join(", ", Sql.Check("SELECT nmae FROM users", schema)[0].Suggestions));
+// name
+```
+
+It offers less than the Python package: see the [C# examples](examples/README.md#c) and the
+[.NET page](dotnet/README.md).
 
 ## Rust
 

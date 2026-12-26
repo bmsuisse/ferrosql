@@ -107,3 +107,24 @@ jobs:
       - run: bun run demo.ts
       - name: Examples
         run: for f in ../../examples/typescript/*.ts; do bun "$f" || exit 1; done
+
+  dotnet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --release -p ferrosql-c
+      - name: C smoke test
+        run: |
+          cc -Wall -Werror -I crates/ferrosql-c/include crates/ferrosql-c/examples/smoke.c \
+            -L target/release -lferrosql_c -o "$RUNNER_TEMP/smoke"
+          LD_LIBRARY_PATH=target/release "$RUNNER_TEMP/smoke"
+      - run: dotnet test dotnet/Bmsuisse.Ferrosql.Tests
+      - name: Examples
+        run: for f in examples/csharp/*.cs; do dotnet run "$f" || exit 1; done

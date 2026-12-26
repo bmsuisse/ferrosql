@@ -1,0 +1,16 @@
+[package]
+name = "ferrosql-c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C interface of ferrosql: JSON in, JSON out"
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ferrosql = { path = "../ferrosql" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

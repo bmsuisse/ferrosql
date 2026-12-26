@@ -1,0 +1,130 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+namespace Bmsuisse.Ferrosql;
+
+/// <summary>SQL parser and transpiler. Thread safe. All the logic is in the native library.</summary>
+public static class Sql
+{
+    /// <summary>One SQL string per statement.</summary>
+    public static IReadOnlyList<string> Transpile(string sql, TranspileOptions? options = null)
+    {
+        options ??= new();
+        return Call<string[]>(Native.ferrosql_transpile, new
+        {
+            sql,
+            options.Read,
+            options.Write,
+            options.Pretty,
+            options.Identify,
+            options.Strict,
+        });
+    }
+
+    /// <summary><see cref="Transpile"/> within one dialect, pretty by default.</summary>
+    public static IReadOnlyList<string> Format(string sql, FormatOptions? options = null)
+    {
+        options ??= new();
+        return Call<string[]>(Native.ferrosql_format, new
+        {
+            sql,
+            options.Dialect,
+            options.Pretty,
+            options.Identify,
+            options.Strict,
+        });
+    }
+
+    /// <summary>The syntax tree of every statement; null for an empty one.</summary>
+    public static IReadOnlyList<IReadOnlyList<Payload>?> Parse(string sql, DialectOptions? options = null) =>
+        Call<Payload[]?[]>(Native.ferrosql_parse, new { sql, options?.Dialect });
+
+    /// <summary>
+    /// Problems of a query against the schema: table name, possibly dotted, to its columns, or null
+    /// if they are not known.
+    /// </summary>
+    public static IReadOnlyList<Diagnostic> Check(
+        string sql, IEnumerable<KeyValuePair<string, string[]?>> schema, CheckOptions? options = null) =>
+        Call<Found[]>(Native.ferrosql_check, new
+        {
+            sql,
+            options?.Dialect,
+            schema = Tables(schema, options?.Incomplete),
+        }).Select(f => new Diagnostic(f.Kind, f.Utf16Start, f.Utf16End, f.Message, f.Suggestions)).ToArray();
+
+    /// <summary>What each output column of one query comes from.</summary>
+    public static IReadOnlyList<OutputColumn> PartialLineage(string sql, PartialLineageOptions? options = null) =>
+        Call<OutputColumn[]>(Native.ferrosql_partial_lineage, new
+        {
+            sql,
+            options?.Dialect,
+            schema = Tables(options?.Schema ?? [], null),
+        });
+
+    /// <summary>What each statement of a script reads and writes.</summary>
+    public static IReadOnlyList<StatementFacts> QueryFacts(string sql, FactsOptions? options = null)
+    {
+        options ??= new();
+        return Call<StatementFacts[]>(Native.ferrosql_query_facts, new
+        {
+            sql,
+            options.Dialect,
+            options.Redact,
+            knownFunctions = options.KnownFunctions ?? [],
+        });
+    }
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        // The data type of a parsed node nests
+        MaxDepth = 1024,
+    };
+
+    private static IEnumerable<object> Tables(
+        IEnumerable<KeyValuePair<string, string[]?>> schema, IEnumerable<string>? incomplete)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        var open = incomplete?.ToHashSet() ?? [];
+        return schema.Select(t => new { name = t.Key, columns = t.Value, incomplete = open.Contains(t.Key) });
+    }
+
+    private static T Call<T>(Func<byte[], IntPtr> function, object request)
+    {
+        // The last byte stays 0 and ends the string
+        var json = JsonSerializer.SerializeToUtf8Bytes(request, Json);
+        Array.Resize(ref json, json.Length + 1);
+        var response = function(json);
+        try
+        {
+            var text = Marshal.PtrToStringUTF8(response)
+                ?? throw new FerrosqlException(new Failure("other", "no response", null, null, null));
+            var reply = JsonSerializer.Deserialize<Reply<T>>(text, Json)!;
+            return reply.Error is null ? reply.Ok! : throw new FerrosqlException(reply.Error);
+        }
+        finally
+        {
+            Native.ferrosql_free(response);
+        }
+    }
+
+    private sealed record Reply<T>(T? Ok, Failure? Error);
+
+    private sealed record Found(
+        string Kind, int Utf16Start, int Utf16End, string Message, IReadOnlyList<string> Suggestions);
+}
+
+internal sealed record Failure(
+    string Kind, string Message, int? Line, int? Col, IReadOnlyList<ErrorDetail>? Errors);
+
+internal static class Native
+{
+    private const string Library = "ferrosql_c";
+
+    [DllImport(Library)] internal static extern IntPtr ferrosql_transpile(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_format(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_parse(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_check(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_partial_lineage(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_query_facts(byte[] request);
+    [DllImport(Library)] internal static extern void ferrosql_free(IntPtr response);
+}

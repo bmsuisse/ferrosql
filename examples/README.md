@@ -41,3 +41,20 @@ The package is not on npm yet, so build it first, with [Bun](https://bun.sh) 1.5
 | facts | [`bun examples/typescript/facts.ts`](typescript/facts.ts) |
 
 The binding has no optimizer, and its syntax tree can be read, not changed.
+
+## C#
+
+The package is not on NuGet yet, so the examples use the project in `dotnet/`. They need Rust and the
+.NET 10 SDK. Build the native library first, `cargo build --release -p ferrosql-c`, then run from the
+repository root:
+
+| Topic | C# |
+| --- | --- |
+| quickstart | [`dotnet run examples/csharp/quickstart.cs`](csharp/quickstart.cs) |
+| transpile | [`dotnet run examples/csharp/transpile.cs`](csharp/transpile.cs) |
+| walk_ast | [`dotnet run examples/csharp/walk_ast.cs`](csharp/walk_ast.cs) |
+| format | [`dotnet run examples/csharp/format.cs`](csharp/format.cs) |
+| column_lineage | [`dotnet run examples/csharp/column_lineage.cs`](csharp/column_lineage.cs) |
+| facts | [`dotnet run examples/csharp/facts.cs`](csharp/facts.cs) |
+
+The package has no optimizer, and its syntax tree can be read, not changed.
