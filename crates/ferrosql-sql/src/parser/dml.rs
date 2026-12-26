@@ -437,6 +437,7 @@ impl Parser {
             }
         }
         let update = self.ast.create(Kind::Update, args);
+        self.note_spark(update);
         self.finish(update, Vec::new()).map(Some)
     }
 
@@ -469,7 +470,7 @@ impl Parser {
         };
         let whens = self.parse_when_matched()?;
         let returning = self.parse_returning()?;
-        node!(
+        let merge = node!(
             self,
             Kind::Merge,
             this = target,
@@ -479,8 +480,9 @@ impl Parser {
             whens,
             returning,
             schema_evolution = evolution
-        )
-        .map(Some)
+        )?;
+        self.note_spark(merge);
+        Ok(Some(merge))
     }
 
     // py: parser.py::Parser._parse_when_matched

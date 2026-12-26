@@ -27,6 +27,27 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.primary.parse_field_def = parse_field_def;
     hooks.ddl.parse_generated_as_identity = parse_generated_as_identity;
     hooks.query.parse_pivot_aggregation = parse_pivot_aggregation;
+    hooks.query.parse_table_part = parse_table_part;
+}
+
+/// `IDENTIFIER(..)` names a table in DDL too (docs/fixes.md). A column list of a table
+/// called `identifier` is told apart by its second token, a type.
+fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
+    if schema
+        && p.peek(TokenType::VAR)
+        && p.curr_upper() == "IDENTIFIER"
+        && p.next_type() == TokenType::L_PAREN
+        && (matches!(
+            p.token(p.index + 2).token_type,
+            TokenType::STRING | TokenType::COLON | TokenType::PLACEHOLDER
+        ) || matches!(
+            p.token(p.index + 3).token_type,
+            TokenType::R_PAREN | TokenType::DPIPE
+        ))
+    {
+        return p.parse_function(false, false, false);
+    }
+    p.parse_table_part_base(schema)
 }
 
 // py: parsers/spark.py::SparkParser.PLACEHOLDER_PARSERS

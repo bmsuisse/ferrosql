@@ -2,7 +2,7 @@
 
 use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, formatted_time, regexp_extract};
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, FROM_DUCKDB, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
 use crate::generator::{Generator, GeneratorOptions};
 use crate::helper::is_int;
@@ -604,7 +604,9 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
 fn parse_map(p: &mut Parser) -> Res {
     if p.peek(TokenType::L_BRACE) {
         let this = p.parse_bracket(None)?;
-        return node!(p, Kind::ToMap, this).map(Some);
+        let map = node!(p, Kind::ToMap, this)?;
+        p.ast[map].meta.insert(FROM_DUCKDB.into(), true);
+        return Ok(Some(map));
     }
     let args = p.parse_wrapped_csv(false, |p| p.parse_assignment())?;
     node!(p, Kind::Map, keys = arg(&args, 0), values = arg(&args, 1)).map(Some)

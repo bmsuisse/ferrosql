@@ -391,7 +391,8 @@ impl Parser {
             .entry(|flags| flags.column_operators, &next)
             .is_some()
             || self.flags.column_postfix_tokens.contains(next)
-            || (token_type == TokenType::STRING && next == TokenType::STRING)
+            || (matches!(token_type, TokenType::STRING | TokenType::RAW_STRING)
+                && matches!(next, TokenType::STRING | TokenType::RAW_STRING))
         {
             return Ok(None);
         }

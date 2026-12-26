@@ -121,10 +121,66 @@ impl Parser {
 
     // py: parser.py::Parser._is_table_query
     pub fn is_table_query(&self) -> bool {
-        self.flags.supports_table_query
+        (self.flags.supports_table_query || self.is_spark_table_query())
             && self.curr_type() == TokenType::TABLE
             && (self.flags.id_var_tokens.contains(self.next_type())
                 || self.next_type() == TokenType::ONLY)
+    }
+
+    /// Spark and Databricks read `TABLE t` too (docs/fixes.md). There `table` can name a column,
+    /// so only a whole statement or a parenthesized query counts.
+    fn is_spark_table_query(&self) -> bool {
+        if !matches!(self.dialect.data.name, "spark" | "databricks")
+            || self.curr_type() != TokenType::TABLE
+        {
+            return false;
+        }
+        // A query's `(` follows these; a column list's follows a name or `BY`.
+        let opens = |index: isize| {
+            index == 0
+                || matches!(
+                    self.token(index - 1).token_type,
+                    TokenType::FROM
+                        | TokenType::JOIN
+                        | TokenType::L_PAREN
+                        | TokenType::ALIAS
+                        | TokenType::UNION
+                        | TokenType::INTERSECT
+                        | TokenType::EXCEPT
+                        | TokenType::ALL
+                )
+        };
+        if self.index != 0 && !(self.prev_type() == TokenType::L_PAREN && opens(self.index - 1)) {
+            return false;
+        }
+        let kind = |index: isize| {
+            let token = usize::try_from(index).ok().and_then(|i| self.tokens.get(i));
+            token.map(|token| token.token_type)
+        };
+        // `USING 'cmd' AS (table STRING)` is a column list.
+        if kind(self.index - 2) == Some(TokenType::ALIAS)
+            && kind(self.index - 4) == Some(TokenType::USING)
+        {
+            return false;
+        }
+        let mut end = self.index + 2;
+        while kind(end) == Some(TokenType::DOT) {
+            end += 2;
+        }
+        matches!(
+            kind(end),
+            None | Some(
+                TokenType::SEMICOLON
+                    | TokenType::R_PAREN
+                    | TokenType::ORDER_BY
+                    | TokenType::LIMIT
+                    | TokenType::OFFSET
+                    | TokenType::PIPE_GT
+                    | TokenType::UNION
+                    | TokenType::INTERSECT
+                    | TokenType::EXCEPT
+            )
+        )
     }
 
     // py: parser.py::Parser._is_values_identifier
@@ -227,9 +283,11 @@ impl Parser {
             self.advance();
             let primary = self.parse_token_entry(Table::Primary, token_type)?;
 
-            if token_type == TokenType::STRING {
+            // `'a' r'b'` is one more adjacent literal (docs/fixes.md).
+            let string = |t| matches!(t, TokenType::STRING | TokenType::RAW_STRING);
+            if string(token_type) {
                 let mut expressions: Vec<NodeId> = primary.into_iter().collect();
-                while self.peek(TokenType::STRING) {
+                while string(self.curr_type()) {
                     if self.is_connected() && self.flags.adjacent_strings_cannot_be_connected {
                         self.raise_error(
                             "Adjacent string literals need to be separated by whitespace or \
@@ -362,6 +420,7 @@ impl Parser {
             variant_extract = true,
             requires_json
         )?;
+        self.note_spark(extract);
         path.push(make!(self.ast, Kind::JSONPathRoot));
         Ok(Some(extract))
     }

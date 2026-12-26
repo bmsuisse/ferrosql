@@ -211,6 +211,8 @@ fn dialect_statements() {
             "a real",
             "a real",
         ),
+        ("databricks", "TABLE secret", "secret", ""),
+        ("databricks", "SELECT * FROM (TABLE secret)", "secret", ""),
         (
             "mysql",
             "DELETE a FROM t AS a JOIN u ON a.k = u.k",
@@ -247,8 +249,6 @@ fn dialect_statements() {
 #[test]
 fn incomplete_statements() {
     for (dialect, sql) in [
-        ("databricks", "SELECT * FROM (TABLE secret)"),
-        ("databricks", "TABLE secret"),
         ("databricks", "SELECT a FROM t WHERE a IN secret"),
         ("databricks", "SELECT * FROM IDENTIFIER('secret')"),
         ("databricks", "SELECT * FROM IDENTIFIER(:name)"),

@@ -86,3 +86,12 @@ The executor returns other rows than sqlglot's where DuckDB shows its rows to be
 - `optimize_joins` moves no condition out of a `SEMI` join (nor, as in sqlglot, an `ANTI` join), so it cannot reorder
   the join ahead of a table its condition reads.
 - `-NULL` and `~NULL` are `NULL`; `NULLIF` and `IS [NOT] DISTINCT FROM` run.
+
+Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`). No `FIXES` entry:
+
+- A DuckDB `MAP {k: v}` is `MAP(k, v)` for Spark and Databricks. sqlglot writes `MAP STRUCT(..)`, or raises `ValueError` for a key that is not a name.
+- Databricks and Spark `UPDATE` and `MERGE` towards DuckDB drop the target table in front of `SET` and insert columns, which DuckDB rejects.
+- Databricks `v:a::STRING` is `v ->> '$.a'` in DuckDB: `->` keeps the JSON quotes.
+- Spark and Databricks read `TABLE t`, alone or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
+- `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
+- A raw string is one more adjacent string literal: `'a' r'b'`.

@@ -305,6 +305,10 @@ impl Generator {
 
     /// What Spark and Databricks wrote and can read back, where sqlglot loses part of it.
     fn spark_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        // DuckDB's map literal: Spark writes none.
+        if self.ast.is(id, Kind::ToMap) && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            return self.map_literal(id);
+        }
         if !self.ast[id].meta.get(FROM_SPARK).truthy() {
             return Ok(None);
         }
@@ -352,6 +356,14 @@ impl Generator {
                 self.func(name, &args).map(Some)
             }
             Kind::Reduce if self.ast[id].meta.get(FROM_SPARK).truthy() => self.reduce_finish(id),
+            Kind::Update | Kind::Merge if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                self.unqualify_set_columns(id);
+                Ok(None)
+            }
+            Kind::Cast | Kind::TryCast => {
+                self.unquote_variant_string(id);
+                Ok(None)
+            }
             // Spark's `percentile` interpolates, DuckDB's `quantile` picks a value.
             Kind::Quantile if self.ast[id].meta.get(FROM_SPARK).truthy() => {
                 if self.ast.child(id, "weight").is_some() {
@@ -378,6 +390,121 @@ impl Generator {
         Ok(Some(format!(
             "CASE WHEN NOT {list} IS NULL THEN LIST_TRANSFORM([{reduced}], {finish})[1] END"
         )))
+    }
+
+    /// DuckDB rejects `t.v` on the left of `SET`, and in the column list of a `MERGE` insert.
+    fn unqualify_set_columns(&mut self, id: NodeId) {
+        let Some(table) = self.ast.child(id, "this") else {
+            return;
+        };
+        let alias = self.ast.child(table, "alias");
+        let targets: Vec<String> = [Some(table), alias]
+            .into_iter()
+            .flatten()
+            .filter_map(|node| self.ast.child(node, "this"))
+            .map(|name| self.ast.name(name).to_lowercase())
+            .collect();
+        let updates = match self.ast.child(id, "whens") {
+            Some(whens) => nodes(&self.ast, whens, "expressions")
+                .into_iter()
+                .filter_map(|when| self.ast.child(when, "then"))
+                .collect(),
+            None => vec![id],
+        };
+        let mut columns = Vec::new();
+        for then in updates {
+            if self.ast.is(then, Kind::Update) {
+                let sets = nodes(&self.ast, then, "expressions");
+                columns.extend(sets.into_iter().filter_map(|eq| self.ast.child(eq, "this")));
+            } else if self.ast.is(then, Kind::Insert)
+                && let Some(list) = self.ast.child(then, "this")
+                && self.ast.is(list, Kind::Tuple)
+            {
+                columns.extend(nodes(&self.ast, list, "expressions"));
+            }
+        }
+        for column in columns {
+            // With a schema in front, `table` may be a struct column: those stay.
+            if self.ast.is(column, Kind::Column)
+                && self.ast.child(column, "db").is_none()
+                && targets.contains(&self.ast.text(column, "table").to_lowercase())
+                && let Some(this) = self.ast.child(column, "this")
+            {
+                let bare = self.ast.create(Kind::Column, [("this", this.into())]);
+                self.ast.replace(column, bare);
+            }
+        }
+    }
+
+    /// Spark's `v:a::STRING` is the string itself, while DuckDB's `->` keeps the JSON quotes.
+    fn unquote_variant_string(&mut self, id: NodeId) {
+        let text = [DType::TEXT, DType::VARCHAR, DType::CHAR];
+        let Some(to) = self.ast.child(id, "to") else {
+            return;
+        };
+        let Some(extract) = self.ast.child(id, "this").filter(|&this| {
+            self.ast.is(this, Kind::JSONExtract)
+                && self.flag(this, "variant_extract")
+                && self.ast[this].meta.get(FROM_SPARK).truthy()
+        }) else {
+            return;
+        };
+        // `[*]` gives a list, which `->>` would not write as JSON.
+        if !self.ast.is_type(to, &text)
+            || self
+                .ast
+                .find(extract, &[Kind::JSONPathWildcard], true)
+                .is_some()
+        {
+            return;
+        }
+        let parts = ["this", "expression"].map(|key| (key, self.ast.get(extract, key).clone()));
+        let scalar = self.ast.create(Kind::JSONExtractScalar, parts);
+        self.ast.replace(extract, scalar);
+    }
+
+    /// Spark has no `MAP {k: v}`: the entries become the arguments of `MAP`.
+    fn map_literal(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let Some(mut entries) = self.ast.child(id, "this") else {
+            return Ok(None);
+        };
+        // The parser puts `[key]` under the map: `MAP {..}[k]` is a lookup in the finished one.
+        let outer = entries;
+        while self.ast.is(entries, Kind::Bracket)
+            && let Some(inner) = self.ast.child(entries, "this")
+        {
+            entries = inner;
+        }
+        if !self.ast.is(entries, Kind::Struct) {
+            return Ok(None);
+        }
+        if outer != entries {
+            let copy = self.ast.copy(entries);
+            let map = self.ast.create(Kind::ToMap, [("this", copy.into())]);
+            self.ast[map].meta.insert(FROM_DUCKDB.into(), true);
+            self.ast.replace(entries, map);
+            return self.sql(outer).map(Some);
+        }
+        let entries = nodes(&self.ast, entries, "expressions");
+        if !entries.iter().all(|&e| self.ast.is(e, Kind::PropertyEQ)) {
+            return Ok(None);
+        }
+        let mut args = Vec::with_capacity(entries.len() * 2);
+        for entry in entries {
+            let (Some(mut key), Some(value)) = (
+                self.ast.child(entry, "this"),
+                self.ast.child(entry, "expression"),
+            ) else {
+                return Ok(None);
+            };
+            if self.ast.is(key, Kind::Identifier) {
+                // `{a: 1}` and `{'a': 1}` are the same key.
+                let name = self.ast.name(key).to_owned();
+                key = self.ast.string(&name);
+            }
+            args.extend([Value::from(key), Value::from(value)]);
+        }
+        self.func("MAP", &args).map(Some)
     }
 
     /// DuckDB's `dayname` and `monthname` are full words, Databricks' are three letters.
