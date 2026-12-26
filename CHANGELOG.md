@@ -6,6 +6,8 @@
 - Rust: new `blocks::QueryBlocks::sql_writer`.
 - New, not published yet: a C interface (`crates/ferrosql-c`) and a .NET package over it, `Bmsuisse.Ferrosql`
   (`dotnet/`).
+- Fixed (`docs/fixes.md`): DuckDB `MAP {..}`, `UPDATE`/`MERGE` qualified columns and `v:a::STRING` to other dialects;
+  Spark and Databricks `TABLE t`; `IDENTIFIER(..)` in DDL; adjacent raw strings.
 
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit
