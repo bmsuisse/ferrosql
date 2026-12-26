@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1
+Fixed in `query_blocks` and `partial_lineage`, which could leave out a table and still call the answer complete:
+- joins in named or pivoted parentheses, `((a JOIN h ON ..) c) b`, listed only the first table (since 0.3.0);
+- the key of a `USING` or `NATURAL` join in parentheses, behind a `*` or beside a third table named one side only;
+- a `LATERAL` which reads the one before it, and other relations which read each other;
+- a block with two `PIVOT`s in parentheses listed no relations;
+- two tables of one name, `s1.x` and `s2.x`, were taken for the first.
+
+`USING` joins in parentheses list their keys. A block says so when joins inside a relation are not listed. The keys of a
+Spark or Databricks `SELECT *` over `USING` or `NATURAL` come first, as Spark puts them. Such an answer may now be
+incomplete where it was complete by chance.
+
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit
 such input before optimizing untrusted SQL.

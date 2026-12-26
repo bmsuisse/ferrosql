@@ -520,7 +520,7 @@ fn blocks_of(
 }
 
 /// The joins of a `SELECT`, those in parentheses before the one around them.
-fn all_joins(ast: &Ast, select: NodeId) -> Vec<NodeId> {
+pub(crate) fn all_joins(ast: &Ast, select: NodeId) -> Vec<NodeId> {
     fn add(ast: &Ast, source: NodeId, found: &mut Vec<NodeId>) {
         // An aliased query in parentheses has a block of its own
         if ast.is(source, Kind::Subquery)
@@ -550,6 +550,17 @@ fn all_joins(ast: &Ast, select: NodeId) -> Vec<NodeId> {
         found.push(join);
     }
     found
+}
+
+/// Whether a relation has joins inside its parentheses which are in no block.
+fn hides_joins(ast: &Ast, relation: NodeId) -> bool {
+    ast.is(relation, Kind::Subquery)
+        && ast.child(relation, "this").is_some_and(|this| {
+            ast.walk_pruned(this, true, |n| {
+                ast.is(n, Kind::Query) && !ast.is(n, Kind::Subquery)
+            })
+            .any(|n| ast.is(n, Kind::Join))
+        })
 }
 
 fn unsupported(what: impl Into<String>) -> Unresolved {
@@ -729,7 +740,7 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 {
                     RelationKind::Table
                 }
-                Source::Scope(_) if ast.is(relation.node, Kind::Table) => RelationKind::Cte,
+                Source::Scope(_) if ast.is(relation.whole, Kind::Table) => RelationKind::Cte,
                 Source::Scope(child)
                     if self.reader.graph.analysis.scopes[child].scope_type
                         == ScopeType::DerivedTable =>
@@ -739,6 +750,10 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 _ => RelationKind::Other,
             };
             block.pivot |= !nodes(self.ast(), relation.node, "pivots").is_empty();
+            if hides_joins(self.ast(), relation.whole) {
+                let what = "joins in the parentheses of a relation, which are not listed";
+                block.unresolved.push(unsupported(what));
+            }
             block.relations.push(BlockRelation {
                 alias: relation.name.clone(),
                 node: relation.node,

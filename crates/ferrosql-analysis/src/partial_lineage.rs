@@ -479,8 +479,13 @@ fn keep_pivots(ast: &mut Ast, query: NodeId) {
                     .is_some_and(|this| ast.is_any(this, &[Kind::Table, Kind::Subquery]))
         })
         .collect();
-    for wrapper in wrappers {
-        let name = ("this", crate::ast::Value::Str("_pivot".to_owned()));
+    for (i, wrapper) in wrappers.into_iter().enumerate() {
+        let pivot = nodes(ast, wrapper, "pivots").last().copied();
+        let name = match pivot.map(|pivot| ast.alias(pivot)) {
+            Some(name) if !name.is_empty() => name.to_owned(),
+            _ => format!("_pivot{i}"),
+        };
+        let name = ("this", crate::ast::Value::Str(name));
         let name = ast.create(Kind::Identifier, [name]);
         let alias = ast.create(Kind::TableAlias, [("this", crate::ast::Value::Node(name))]);
         ast.set(wrapper, "alias", alias);
@@ -1080,9 +1085,14 @@ impl<'a, 'l> Graph<'a, 'l> {
                 relations,
                 column,
                 fields,
+                unsure,
             } => {
                 for relation in relations {
                     self.relation(node, scope, &relation, &column, &fields);
+                }
+                if !unsure.is_empty() {
+                    let candidates = unsure;
+                    self.gap(node, name, Unresolved::Ambiguous { column, candidates });
                 }
             }
             Resolution::Alias {
@@ -1213,7 +1223,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             Source::Scope(child) => child,
         };
         // A generated column or one behind a `*` gets one node, however often it is read
-        let key = (relation.node, column.to_owned(), fields.to_vec());
+        let key = (relation.whole, column.to_owned(), fields.to_vec());
         self.analysis.work += fields.iter().map(|field| size(field)).sum::<usize>();
         if let Some(&found) = self.relations.get(&key) {
             self.nodes[node].downstream.push(found);
@@ -1366,7 +1376,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         if column == "*" {
             return self.all_outputs(node, child);
         }
-        let renamed = self.analysis.ast.alias_column_names(relation.node).len();
+        let renamed = self.analysis.ast.alias_column_names(relation.whole).len();
         self.analysis.work += renamed / SCAN;
         let listed = !self.analysis.scopes[child].outer_columns.is_empty() || renamed > 0;
         if listed && self.analysis.outputs(child).is_open() {

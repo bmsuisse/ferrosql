@@ -1,0 +1,238 @@
+"""Databricks queries of nested brackets, `PIVOT`, `USING`, `NATURAL` and `LATERAL`, with their true sources.
+
+Every table is written once and every alias is unique, so what a relation reads is known by its alias.
+The same seed gives the same query in another spelling: with more brackets, other aliases, or its derived tables
+as CTEs.
+"""
+
+import random
+from dataclasses import dataclass, field
+
+NONE = frozenset()
+# The columns tables share
+KEYS = ("id", "k")
+
+
+@dataclass(frozen=True)
+class Column:
+    name: str
+    # What it comes from, as `table.column`
+    sources: frozenset
+
+
+@dataclass
+class From:
+    """What a `FROM` clause, or a part of one, shows. A merged key is one column without an alias."""
+
+    sql: str
+    relations: dict  # alias: columns
+    columns: list  # those of a `*`
+    tables: frozenset
+
+    def once(self, name):
+        found = [c for c in self.columns if c.name == name]
+        return found[0] if len(found) == 1 else None
+
+    def refs(self):
+        """`(text, column)` of all that can be named."""
+        found = [(f"{alias}.{c.name}", c) for alias, columns in self.relations.items() for c in columns]
+        return found + [(c.name, c) for c in self.columns if self.once(c.name)]
+
+
+@dataclass
+class Query:
+    sql: str = ""
+    columns: list = field(default_factory=list)
+    tables: frozenset = NONE
+    # The tables behind each alias
+    reads: dict = field(default_factory=dict)
+    # The sources of the key of each `USING`
+    keys: list = field(default_factory=list)
+    schema: dict = field(default_factory=dict)
+
+
+def unique(columns):
+    """The columns a query can take from a relation: those of one name are ambiguous."""
+    names = [c.name for c in columns]
+    return [c for c in columns if names.count(c.name) == 1]
+
+
+class Brackets:
+    def __init__(self, seed, brackets=False, prefix="a", as_ctes=False):
+        self.r = random.Random(seed)
+        self.brackets, self.prefix, self.as_ctes = brackets, prefix, as_ctes
+        self.with_ = []
+        self.n = 0
+        self.found = Query()
+        self.ctes = {}
+
+    def fresh(self, prefix):
+        self.n += 1
+        return f"{prefix}{self.n}"
+
+    def named(self, alias, columns, sql, tables):
+        self.found.reads[alias] = tables
+        return From(sql, {alias: unique(columns)}, columns, tables)
+
+    def table(self):
+        name = self.fresh("t")
+        names = ["id", *["k"] * self.r.randint(0, 1), f"p{self.n}", f"q{self.n}"]
+        self.found.schema[f"s.{name}"] = names
+        columns = [Column(c, frozenset({f"{name}.{c}"})) for c in names]
+        alias = self.fresh(self.prefix)
+        sql = self.r.choice([f"s.{name}"] * 8 + [f"STREAM s.{name}", f"STREAM(s.{name})"])
+        return self.named(alias, columns, self.wrap(f"{sql} {alias}"), frozenset({name}))
+
+    def wrap(self, sql):
+        return f"({sql})" if self.brackets else sql
+
+    def item(self, depth):
+        """One relation, or several in brackets without a name."""
+        r = self.r
+        kinds = ["table"] * 6 + ["values"] + ["cte"] * 2 * bool(self.ctes)
+        if depth < 3:
+            kinds += ["bracket"] * 4 + ["named"] * 4 + ["pivot", "unpivot"] * 2 + ["derived"] * 4
+        kind = r.choice(kinds)
+        if kind == "table":
+            return self.table()
+        alias = self.fresh(self.prefix)
+        if kind == "values":
+            columns = [Column("id", NONE), Column(self.fresh("p"), NONE)]
+            sql = f"(VALUES (1, 'u')) {alias}({', '.join(c.name for c in columns)})"
+            return self.named(alias, columns, sql, NONE)
+        if kind == "cte":
+            name = r.choice(list(self.ctes))
+            columns, tables = self.ctes[name]
+            return self.named(alias, columns, f"{name} {alias}", tables)
+        if kind == "derived":
+            sql, columns, tables = self.query(depth + 1)
+            if self.as_ctes:
+                self.with_.append(f"d{alias} AS ({sql})")
+                return self.named(alias, columns, f"d{alias} {alias}", tables)
+            return self.named(alias, columns, f"({self.wrap(sql)}) {alias}", tables)
+        inner = self.sources(depth + 1)
+        inner.sql = self.wrap(inner.sql)
+        if kind == "bracket":
+            return From(f"({inner.sql})", inner.relations, inner.columns, inner.tables)
+        usable = [c for c in unique(inner.columns) if c.name not in KEYS]
+        if kind == "named" or len(usable) < 2:
+            return self.named(alias, inner.columns, f"({inner.sql}) {alias}", inner.tables)
+        one, two = r.sample(usable, 2)
+        left = [c for c in inner.columns if c not in (one, two)]
+        both = one.sources | two.sources
+        if kind == "pivot":
+            new = [Column(self.fresh("x"), both)]
+            clause = f"PIVOT (sum({one.name}) FOR {two.name} IN ('u' AS {new[0].name}))"
+        else:
+            new = [Column(self.fresh("n"), NONE), Column(self.fresh("v"), both)]
+            clause = f"UNPIVOT ({new[1].name} FOR {new[0].name} IN ({one.name}, {two.name}))"
+        return self.named(alias, left + new, f"({inner.sql}) {clause} {alias}", inner.tables)
+
+    def lateral(self, before):
+        """A subquery which reads a column of what stands before it."""
+        text, outer = self.r.choice([ref for ref in before.refs() if "." in ref[0]])
+        own = self.table()
+        name, column = self.r.choice(own.refs())
+        of = text.split(".")[0]
+        alias = self.fresh(self.prefix)
+        out = Column(self.fresh("w"), outer.sources | column.sources)
+        sql = f"LATERAL (SELECT concat({text}, {name}) AS {out.name} FROM {own.sql}) {alias}"
+        return self.named(alias, [out], sql, own.tables | self.found.reads[of])
+
+    def sources(self, depth):
+        r = self.r
+        left = self.item(depth)
+        for _ in range(r.choice([0, 1, 1, 1, 2, 2])):
+            lateral = r.random() < 0.15 and any("." in text for text, _ in left.refs())
+            right = self.lateral(left) if lateral else self.item(depth)
+            left = self.join(left, right, lateral)
+        return left
+
+    def join(self, left, right, lateral):
+        r = self.r
+        tables = left.tables | right.tables
+        relations = left.relations | right.relations
+        columns = left.columns + right.columns
+        if lateral or r.random() < 0.15:
+            sql = f"{left.sql}{r.choice([', ', ' CROSS JOIN '])}{right.sql}"
+            return From(sql, relations, columns, tables)
+        side = r.choice(["", "LEFT ", "RIGHT ", "FULL "])
+        common = {c.name for c in left.columns} & {c.name for c in right.columns}
+        merges = common and all(left.once(name) and right.once(name) for name in common)
+        kind = r.choice(["ON", "SEMI", "USING", "USING", "NATURAL"])
+        names = [name for name in KEYS if left.once(name) and right.once(name)]
+        if kind == "USING" and names:
+            names = r.sample(names, r.randint(1, len(names)))
+            self.found.keys += [left.once(name).sources | right.once(name).sources for name in names]
+            if r.random() < 0.15:
+                columns = [left.once(name) for name in names] + [c for c in left.columns if c.name not in names]
+                sql = f"{left.sql} LEFT {r.choice(['SEMI', 'ANTI'])} JOIN {right.sql} USING ({', '.join(names)})"
+                return From(sql, left.relations, columns, tables)
+            sql = f"{left.sql} {side}JOIN {right.sql} USING ({', '.join(names)})"
+        elif kind == "NATURAL" and merges:
+            names = [c.name for c in left.columns if c.name in common]
+            sql = f"{left.sql} NATURAL {side}JOIN {right.sql}"
+        else:
+            sides = [[text for text, _ in side.refs() if "." in text] for side in (left, right)]
+            on = f"ON {' = '.join(map(r.choice, sides))}" if all(sides) else "ON true"
+            if kind == "SEMI":
+                sql = f"{left.sql} LEFT {r.choice(['SEMI', 'ANTI'])} JOIN {right.sql} {on}"
+                return From(sql, left.relations, left.columns, tables)
+            return From(f"{left.sql} {side}JOIN {right.sql} {on}", relations, columns, tables)
+        merged = [Column(n, left.once(n).sources | right.once(n).sources) for n in names]
+        return From(sql, relations, merged + [c for c in columns if c.name not in names], tables)
+
+    def select(self, depth, names=None):
+        r = self.r
+        found = self.sources(depth)
+        refs = found.refs() or [("1", Column("1", NONE))]
+        if names is None and r.random() < 0.35:
+            plain = [ref for ref in refs if "." in ref[0] and found.once(ref[1].name) == ref[1]]
+            if plain and len(found.columns) > 1 and r.random() < 0.3:
+                text, column = r.choice(plain)
+                columns = [c for c in found.columns if c != column]
+                name = r.choice([text, column.name])
+                return f"SELECT * EXCEPT ({name}) FROM {found.sql}", columns, found.tables
+            return f"SELECT * FROM {found.sql}", found.columns, found.tables
+        items, out, tables = [], [], found.tables
+        keys = [ref for ref in refs if ref[0] in KEYS]
+        names = names or [r.choice(["id", self.fresh("c")]), self.fresh("c")][: r.randint(1, 2)]
+        for name in names:
+            text, column = r.choice(keys * len(refs) + refs)
+            sources = column.sources
+            if r.random() < 0.2:
+                other, column = r.choice(refs)
+                text, sources = f"concat({text}, {other})", sources | column.sources
+            kind = r.choice(["plain"] * 6 + ["path"] * 2 + ["call"] * 2 + ["scalar"])
+            if kind == "path" and "(" not in text and text != "1":
+                text += r.choice([".f", "[0]", "[0].f", "['f']"])
+            elif kind == "call":
+                call = r.choice(["max({})", "count({}) OVER ()", "sum({}) FILTER (WHERE {} > 1)"])
+                other, column = r.choice(refs)
+                text, sources = call.format(text, other), sources | (column.sources if "FILTER" in call else NONE)
+            elif kind == "scalar":
+                inner = self.table()
+                key = inner.columns[-1]
+                text = f"coalesce({text}, (SELECT max({key.name}) FROM {inner.sql}))"
+                sources, tables = sources | key.sources, tables | inner.tables
+            items.append(f"{text} AS {name}")
+            out.append(Column(name, sources))
+        return f"SELECT {', '.join(items)} FROM {found.sql}", out, tables
+
+    def query(self, depth):
+        if self.r.random() < 0.15:
+            names = [self.fresh("c")]
+            (one, first, left), (two, second, right) = self.select(depth, names), self.select(depth, names)
+            columns = [Column(names[0], first[0].sources | second[0].sources)]
+            return f"{one} UNION ALL {two}", columns, left | right
+        return self.select(depth)
+
+    def build(self):
+        for _ in range(self.r.choice([0, 1, 1, 2])):
+            sql, columns, tables = self.query(2)
+            name = self.fresh("w")
+            self.with_.append(f"{name} AS ({sql})")
+            self.ctes[name] = (columns, tables)
+        sql, self.found.columns, self.found.tables = self.query(0)
+        self.found.sql = f"WITH {', '.join(self.with_)} {sql}" if self.with_ else sql
+        return self.found

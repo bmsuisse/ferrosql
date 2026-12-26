@@ -234,7 +234,10 @@ fn a_using_key_over_derived_and_bracketed_sources() {
         assert_eq!(outputs(&sql), "id=s.a.id+s.b.id x=s.a.x y=s.b.y", "{sql}");
     }
     let sql = "SELECT * FROM (s.a a JOIN s.b b USING (id)) JOIN s.c c USING (id)";
-    assert_eq!(outputs(sql), "id=s.a.id+s.b.id+s.c.id x=s.a.x y=s.b.y x=s.c.x z=s.c.z");
+    assert_eq!(
+        outputs(sql),
+        "id=s.a.id+s.b.id+s.c.id x=s.a.x y=s.b.y x=s.c.x z=s.c.z"
+    );
     let joins = "FROM s.a a JOIN s.b b USING (id) JOIN s.c c USING (id)";
     let dialect = Dialect::get_or_raise("duckdb").unwrap();
     let tables = tables(&dialect);
