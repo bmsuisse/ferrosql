@@ -6,7 +6,7 @@ use super::{Generator, SqlglotError};
 
 impl Generator {
     /// `id` is what the parser marked as DuckDB's, or the `OVER` or `FILTER` around it.
-    pub(super) fn from_duckdb_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+    pub(super) fn duckdb_source_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
         const WRAPPERS: [Kind; 2] = [Kind::Window, Kind::Filter];
         // An aggregate is rewritten as a whole, outside its OVER and FILTER.
         let wrapped = self.ast[id].parent.is_some_and(|parent| {

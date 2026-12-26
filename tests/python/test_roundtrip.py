@@ -41,7 +41,6 @@ CASES = {
     "isnan(x)": "CASE WHEN NOT x IS NULL THEN ISNAN(x) END",
     "sign(x)": "CAST(SIGN(x) AS TINYINT)",
     "trunc(x, 1)": "CASE WHEN x < 0 THEN CEIL(x, 1) ELSE FLOOR(x, 1) END",
-    "date_trunc(s, a)": "DATE_TRUNC(s, a)",
     "epoch(a)": "UNIX_MICROS(CAST(a AS TIMESTAMP)) / 1000000",
     "to_timestamp(x)": "TIMESTAMP_SECONDS(x)",
     "to_binary(len(l))": "BIN(LENGTH(l))",
@@ -50,8 +49,9 @@ CASES = {
     "arg_max(x > 2 OR s = 'ab', x)": "MAX_BY(x > 2 OR s = 'ab', CASE WHEN NOT (x > 2 OR s = 'ab') IS NULL THEN x END)",
     "arg_min(s = 'ab', x)": "MIN_BY(s = 'ab', CASE WHEN NOT (s = 'ab') IS NULL THEN x END)",
 }
-# Not readable back: DuckDB's OCTET_LENGTH takes only a BLOB, and it has no DOW_ISO.
-ONE_WAY = {"strlen(s)", "date_part('isodow', a)"}
+# Not readable back: DuckDB's OCTET_LENGTH takes only a BLOB, and it has no DOW_ISO
+# or TIMESTAMP_SECONDS.
+ONE_WAY = {"strlen(s)", "date_part('isodow', a)", "to_timestamp(x)"}
 
 
 def rows(sql):

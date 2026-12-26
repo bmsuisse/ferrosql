@@ -443,6 +443,10 @@ def run_serde(sql, dialect, how):
             if i % 3 == 0:
                 node.meta["m"] = [i, {"x": None}, 2**70, 0.1]
                 node.comments = [f"c{i}"]
+    # What ferrosql's parser notes for its fixes (docs/fixes.md); sqlglot has none of it.
+    for node in tree.walk():
+        for key in ("from_duckdb", "from_spark", "group_syntax", "grouped"):
+            node.meta.pop(key, None)
     payload = dump(tree)
     back = load(json.loads(json.dumps(payload)))
     pickled = pickle.loads(pickle.dumps(tree))

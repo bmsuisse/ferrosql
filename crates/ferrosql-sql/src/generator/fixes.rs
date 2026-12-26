@@ -299,7 +299,7 @@ impl Generator {
             Kind::Log => self.log10(id),
             Kind::Dayname => self.full_name(id, "EEEE"),
             Kind::Monthname => self.full_name(id, "MMMM"),
-            _ => self.from_duckdb_sql(id),
+            _ => self.duckdb_source_sql(id),
         }
     }
 
