@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit
 such input before optimizing untrusted SQL.
 
