@@ -1124,18 +1124,8 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             site = parent;
             self.resolved += 1;
         }
-        // In a clause, a bare name may be a projection's alias, unless a source is seen to have it
-        if ast[site].arg_key.as_deref() != Some("expressions")
-            && ast.text(column, "table").is_empty()
-        {
-            let name = ast.name(column).to_owned();
-            let aliased = nodes(ast, query, "expressions").into_iter().any(|p| {
-                let of = ast.unalias(p);
-                ast.alias(p) == name && !(ast.is(of, Kind::Column) && ast.name(of) == name)
-            });
-            if aliased && analysis.listed(scope, &name) != Some(true) {
-                return None;
-            }
+        if analysis.alias_in_clause(scope, column).is_some() {
+            return None;
         }
         self.graph.plain(scope, Some(site), column)
     }
@@ -1471,6 +1461,28 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         {
             sources.push(source);
             unresolved.clear();
+        }
+        // Such as `HAVING y > 0` next to `sum(x) AS y`, over a table which may have a `y`
+        if !sources.is_empty()
+            && let Some(&scope) = self.owners.get(&column)
+            && let Some((projection, true)) = self.graph.analysis.alias_in_clause(scope, column)
+        {
+            let tables = sources.drain(..).map(|source| {
+                let parts = [source.catalog, source.db, Some(source.table)];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(".")
+            });
+            let mut candidates: Vec<String> = tables.collect();
+            let mut read = Vec::new();
+            let carried = self
+                .graph
+                .clause_alias(scope, projection, &mut candidates, &mut read);
+            unresolved.push(Unresolved::LateralAlias {
+                column: name.clone(),
+                candidates,
+                projection,
+                sources: read,
+            });
+            unresolved.extend(carried);
         }
         PredicateColumn {
             name,

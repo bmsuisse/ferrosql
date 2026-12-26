@@ -1072,6 +1072,66 @@ impl<'a, 'l> Analysis<'a, 'l> {
         found
     }
 
+    /// Whether `column` cannot mean the alias of `projection`: it stands in an aggregate call, and
+    /// aggregates do not nest.
+    fn not_the_alias(&mut self, column: NodeId, projection: NodeId) -> bool {
+        let ast = &*self.ast;
+        let mut above = std::iter::successors(ast[column].parent, |&at| ast[at].parent)
+            .take_while(|&at| !ast.is(at, Kind::Select));
+        if !above.any(|at| ast.is(at, Kind::AggFunc) && !over_window(ast, at)) {
+            return false;
+        }
+        let found = aggregates(ast, projection);
+        let size = ast.walk(projection, true).count();
+        self.spend(size / SCAN) && found
+    }
+
+    /// The projection whose alias the bare `column` of a clause could mean instead of a column of
+    /// a source, and whether it is open which of both: no source is seen to have the name, but one
+    /// may.
+    pub(crate) fn alias_in_clause(
+        &mut self,
+        scope: ScopeId,
+        column: NodeId,
+    ) -> Option<(usize, bool)> {
+        let query = self.scopes[scope].expression;
+        if !self.ast.is(query, Kind::Select) || !self.ast.text(column, "table").is_empty() {
+            return None;
+        }
+        let ast = &*self.ast;
+        let mut site = column;
+        while let Some(parent) = ast[site].parent
+            && parent != query
+        {
+            site = parent;
+        }
+        let clause = ast[site].arg_key.as_deref().unwrap_or_default().to_owned();
+        let dialect = self.dialect.data.name;
+        let hidden = matches!(clause.as_str(), "where" | "joins")
+            && NO_ALIAS_IN_WHERE
+                .iter()
+                .any(|name| dialect.eq_ignore_ascii_case(name));
+        if clause == "expressions" || hidden {
+            return None;
+        }
+        let name = ast.name(column).to_owned();
+        let named: Vec<(usize, NodeId)> = nodes(ast, query, "expressions")
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, p)| {
+                let of = ast.unalias(p);
+                ast.alias(p) == name && !(ast.is(of, Kind::Column) && ast.name(of) == name)
+            })
+            .collect();
+        self.spend(named.len());
+        let (index, _) = named
+            .into_iter()
+            .find(|&(_, p)| !self.not_the_alias(column, p))?;
+        let listed = self.listed(scope, &name);
+        // `ORDER BY` takes the alias before the column
+        (clause == "order" || listed != Some(true)).then_some((index, listed.is_none()))
+    }
+
     /// The projection before `site` whose alias is `name`, and whether a source of `open` is proven
     /// to have that name: something up to the first such alias reads it, where no alias could be
     /// meant. It reads it bare or from one of `open`; `x.name` may also be a struct field.
@@ -1253,7 +1313,13 @@ impl<'a, 'l> Analysis<'a, 'l> {
         // The join itself says both sides have the column
         let merged = (using && (open.is_empty() || hits.len() + open.len() == 2))
             || (natural && open.is_empty());
-        let alias = self.lateral_alias(scope, site, column, &open);
+        let alias = self
+            .lateral_alias(scope, site, column, &open)
+            .filter(|&(index, _)| {
+                let query = self.scopes[scope].expression;
+                let projection = self.ast.expressions(query)[index].as_node();
+                !projection.is_some_and(|projection| self.not_the_alias(at, projection))
+            });
         let candidates = |this: &mut Self, found: &[Relation]| -> Vec<String> {
             let mut names = Vec::new();
             for relation in found {
@@ -2287,6 +2353,23 @@ impl<'a, 'l> Graph<'a, 'l> {
         carried
     }
 
+    /// [`Graph::possible`] of the projection at `projection`, which a clause of `scope` may mean.
+    pub(crate) fn clause_alias(
+        &mut self,
+        scope: ScopeId,
+        projection: usize,
+        candidates: &mut Vec<String>,
+        sources: &mut Vec<SourceColumn>,
+    ) -> Vec<Unresolved> {
+        let query = self.analysis.scopes[scope].expression;
+        let aliased = nodes(self.analysis.ast, query, "expressions")[projection];
+        let name = self.analysis.ast.alias(aliased).to_owned();
+        match self.alias(scope, aliased, &name, &[]) {
+            Some(found) => self.possible(found, candidates, sources),
+            None => vec![not_followed()],
+        }
+    }
+
     /// The node of the output `projection` names `name`.
     fn alias(
         &mut self,
@@ -2602,4 +2685,46 @@ impl<'a, 'l> Graph<'a, 'l> {
             }
         }
     }
+}
+
+/// Dialects which are known not to see the names of the select list in `WHERE` and `ON`.
+const NO_ALIAS_IN_WHERE: &[&str] = &[
+    "bigquery",
+    "databricks",
+    "hive",
+    "mysql",
+    "postgres",
+    "spark",
+    "spark2",
+    "tsql",
+];
+
+/// Whether an aggregate call is one over a window.
+fn over_window(ast: &Ast, aggregate: NodeId) -> bool {
+    let wrappers = [
+        Kind::Filter,
+        Kind::IgnoreNulls,
+        Kind::RespectNulls,
+        Kind::WithinGroup,
+    ];
+    let mut call = aggregate;
+    while let Some(parent) = ast[call].parent
+        && ast.child(parent, "this") == Some(call)
+    {
+        if ast.is(parent, Kind::Window) {
+            return true;
+        }
+        if !ast.is_any(parent, &wrappers) {
+            break;
+        }
+        call = parent;
+    }
+    false
+}
+
+/// Whether `node` has an aggregate, not counting those which are window calls or in a subquery.
+pub(crate) fn aggregates(ast: &Ast, node: NodeId) -> bool {
+    let query = |n| ast.is_any(n, &[Kind::Select, Kind::SetOperation]);
+    ast.walk_pruned(node, true, query)
+        .any(|at| ast.is(at, Kind::AggFunc) && !over_window(ast, at))
 }

@@ -1,5 +1,6 @@
 //! `query_blocks` and `render_physical`, on made-up queries.
 
+use ferrosql::ast::Kind;
 use ferrosql::blocks::{
     Block, JoinKind, NotPhysical, QueryBlocks, RelationKind, query_blocks, query_blocks_of,
     render_physical,
@@ -189,7 +190,11 @@ fn renders_renames_only() {
     }
     let alias = blocks("SELECT upper(n) AS u FROM s.a WHERE u = 'x'");
     let node = alias.blocks[0].where_[0].node;
-    assert!(render_physical(&alias, 0, node, short).is_err());
+    // Databricks does not see the alias in `WHERE`
+    assert_eq!(
+        render_physical(&alias, 0, node, short).unwrap(),
+        "a.u = 'x'"
+    );
     assert_eq!(
         rendered("SELECT k AS x FROM s.a", "EXISTS (SELECT 1 FROM c)"),
         Err(NotPhysical::Unsupported)
@@ -394,4 +399,93 @@ fn using_keys_are_certain_through_renames() {
             format!("WITH o AS (SELECT {key} AS id FROM g.o) SELECT * FROM o JOIN g.c USING (id)");
         assert!(!keys(&sql).1, "{sql}");
     }
+}
+
+/// The first key or condition of the root block over physical columns.
+fn clause(sql: &str, dialect: &str) -> (Option<String>, bool) {
+    let dialect = Dialect::get_or_raise(dialect).unwrap();
+    let found = query_blocks(sql, &dialect, |_, _, _| None).unwrap();
+    let block = &found.blocks[0];
+    let conditions = block.where_.iter().chain(&block.having);
+    let node = conditions
+        .map(|c| c.node)
+        .next()
+        .or_else(|| block.group_by.first().copied())
+        .unwrap();
+    let rendered = render_physical(&found, 0, node, short).ok();
+    (rendered, block.unresolved.is_empty())
+}
+
+#[test]
+fn takes_a_name_as_the_column_where_it_cannot_be_the_alias() {
+    let one = |sql: &str, expected: &str| {
+        let found = clause(sql, "databricks");
+        assert_eq!(found, (Some(expected.to_owned()), true), "{sql}");
+    };
+    one("SELECT k AS k, max(v) m FROM g.t GROUP BY k", "t.k");
+    one("SELECT t.k AS k, max(v) m FROM g.t GROUP BY k", "t.k");
+    one(
+        "SELECT k, sum(x) AS x FROM g.t GROUP BY k HAVING sum(x) > 0",
+        "SUM(t.x) > 0",
+    );
+    one(
+        "SELECT k, sum(q) AS q FROM g.t WHERE q > 0 GROUP BY k",
+        "t.q > 0",
+    );
+    let found = blocks("SELECT sum(x) AS x FROM g.t ORDER BY sum(x)");
+    let order = found
+        .ast
+        .walk(found.blocks[0].node, false)
+        .find(|&n| found.ast.is(n, Kind::Ordered))
+        .unwrap();
+    let key = found.ast.this(order).as_node().unwrap();
+    assert_eq!(render_physical(&found, 0, key, short).unwrap(), "SUM(t.x)");
+    let found = blocks("SELECT max(e) AS d, max_by(u, d) AS w FROM g.t");
+    let w = found.blocks[0].projections[1].node;
+    assert_eq!(
+        render_physical(&found, 0, w, short).unwrap(),
+        "MAX_BY(t.u, t.d)"
+    );
+}
+
+#[test]
+fn a_block_with_one_reading_is_complete() {
+    let found =
+        blocks("SELECT k AS k, sum(x) AS x FROM g.t WHERE x > 0 GROUP BY k HAVING sum(x) > 0");
+    let block = &found.blocks[0];
+    assert!(block.unresolved.is_empty(), "{:?}", block.unresolved);
+    assert!(block.where_[0].complete && block.having[0].complete);
+    let node = block.where_[0].node;
+    assert_eq!(render_physical(&found, 0, node, short).unwrap(), "t.x > 0");
+}
+
+#[test]
+fn does_not_guess_where_the_alias_is_possible() {
+    let having = "SELECT k, sum(x) AS y FROM g.t GROUP BY k HAVING y > 0";
+    assert_eq!(clause(having, "databricks").0, None);
+    let column = &blocks(having).blocks[0].having[0].columns[0];
+    assert!(column.column.sources.is_empty());
+    let said = column.column.unresolved[0].to_string();
+    assert_eq!(said, "'y' is a projection alias or a column of g.t");
+    // Snowflake reads aliases in `WHERE`, DuckDB too
+    for dialect in ["snowflake", "duckdb"] {
+        let sql = "SELECT k, sum(q) AS q FROM g.t WHERE q > 0 GROUP BY k";
+        assert_eq!(clause(sql, dialect).0, None, "{dialect}");
+    }
+    // A window over an aggregate may read its alias
+    for sql in [
+        "SELECT sum(x) AS x FROM g.t HAVING sum(x) OVER () > 0",
+        "SELECT upper(q) AS q FROM g.t GROUP BY q HAVING max(q) > 'a'",
+    ] {
+        assert_eq!(clause(sql, "databricks").0, None, "{sql}");
+    }
+    // `ORDER BY` takes the alias before the column
+    let found = blocks("SELECT upper(q) AS q FROM (SELECT q FROM g.t) ORDER BY q");
+    let order = found
+        .ast
+        .walk(found.blocks[0].node, false)
+        .find(|&n| found.ast.is(n, Kind::Ordered))
+        .unwrap();
+    let key = found.ast.this(order).as_node().unwrap();
+    assert!(render_physical(&found, 0, key, short).is_err());
 }

@@ -16,8 +16,8 @@ use crate::generator::GeneratorOptions;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
-    Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, check_size,
-    inner_query, one_statement, position, size,
+    Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
+    check_size, inner_query, one_statement, position, size,
 };
 use crate::redact::quietly;
 
@@ -927,6 +927,10 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             return key;
         };
         let name = name.to_owned();
+        // The alias is that column
+        if ast.is(aliased, Kind::Column) && ast.name(aliased) == name {
+            return aliased;
+        }
         match self.reader.graph.analysis.listed(scope, &name) {
             // A column of a source goes before an alias
             Some(true) => key,
@@ -986,35 +990,4 @@ fn operands(ast: &Ast, top: NodeId) -> HashMap<NodeId, usize> {
         }
     }
     found
-}
-
-/// Whether `node` has an aggregate, not counting those which are window calls or in a subquery.
-fn aggregates(ast: &Ast, node: NodeId) -> bool {
-    let query = |n| ast.is_any(n, &[Kind::Select, Kind::SetOperation]);
-    ast.walk_pruned(node, true, query).any(|at| {
-        if !ast.is(at, Kind::AggFunc) {
-            return false;
-        }
-        let mut call = at;
-        while let Some(parent) = ast[call].parent
-            && ast.child(parent, "this") == Some(call)
-        {
-            if ast.is(parent, Kind::Window) {
-                return false;
-            }
-            if !ast.is_any(
-                parent,
-                &[
-                    Kind::Filter,
-                    Kind::IgnoreNulls,
-                    Kind::RespectNulls,
-                    Kind::WithinGroup,
-                ],
-            ) {
-                break;
-            }
-            call = parent;
-        }
-        true
-    })
 }
