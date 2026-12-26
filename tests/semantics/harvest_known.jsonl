@@ -1472,7 +1472,6 @@
 {"id": "4eb87ea2cbc3", "kind": "duckdb", "function": "decode", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "ede2313cd5eb", "kind": "duckdb", "function": "decode", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "8483b9baeaae", "kind": "duckdb", "function": "element_at", "status": "known-different", "source": "duckdb_functions()"}
-{"id": "823a98ad2dd8", "kind": "duckdb", "function": "epoch", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "11769f149f94", "kind": "duckdb", "function": "epoch_ms", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "55018486c15b", "kind": "duckdb", "function": "epoch_ns", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "6076c751f60b", "kind": "duckdb", "function": "epoch_us", "status": "known-different", "source": "duckdb_functions()"}
@@ -1585,7 +1584,6 @@
 {"id": "02fa2d75fc9a", "kind": "duckdb", "function": "set_bit", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "996093d5dd93", "kind": "duckdb", "function": "sha1", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "507682198f89", "kind": "duckdb", "function": "sha256", "status": "known-different", "source": "duckdb_functions()"}
-{"id": "4ad15601d4f6", "kind": "duckdb", "function": "sign", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "0fe3964bb4b0", "kind": "duckdb", "function": "signbit", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "9fcd63192ff5", "kind": "duckdb", "function": "st_intersects_extent", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "ba7456534a36", "kind": "duckdb", "function": "stats", "status": "known-different", "source": "duckdb_functions()"}
@@ -1611,7 +1609,6 @@
 {"id": "488caeb0c575", "kind": "duckdb", "function": "timezone_minute", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "2c6a459a8e40", "kind": "duckdb", "function": "to_aggregate_state", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "c6fbb1366d0e", "kind": "duckdb", "function": "to_base", "status": "known-different", "source": "duckdb_functions()"}
-{"id": "6bb86e9b5377", "kind": "duckdb", "function": "to_binary", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "c641f9df7c8c", "kind": "duckdb", "function": "to_binary", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "74d28f3e7fc5", "kind": "duckdb", "function": "to_centuries", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "14e3f7a4cbd0", "kind": "duckdb", "function": "to_days", "status": "known-different", "source": "duckdb_functions()"}
@@ -1625,7 +1622,6 @@
 {"id": "4497c3aa798a", "kind": "duckdb", "function": "to_months", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "de46efe227c6", "kind": "duckdb", "function": "to_quarters", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "92caa8d1ea1a", "kind": "duckdb", "function": "to_seconds", "status": "known-different", "source": "duckdb_functions()"}
-{"id": "5e2a6826fae7", "kind": "duckdb", "function": "to_timestamp", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "576f77d485c1", "kind": "duckdb", "function": "to_weeks", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "dca4e351f95a", "kind": "duckdb", "function": "to_years", "status": "known-different", "source": "duckdb_functions()"}
 {"id": "d0d6b759a166", "kind": "duckdb", "function": "try_strptime", "status": "known-different", "source": "duckdb_functions()"}
@@ -1751,7 +1747,6 @@
 {"id": "1f47fd35ff71", "kind": "duckdb-tests", "function": "epoch", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/time/epoch.test"}
 {"id": "45111e23dff0", "kind": "duckdb-tests", "function": "epoch", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/time/epoch.test"}
 {"id": "b5c71339214f", "kind": "duckdb-tests", "function": "epoch", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/epoch.test"}
-{"id": "f21e7f88fc86", "kind": "duckdb-tests", "function": "epoch", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/epoch.test"}
 {"id": "31bb4918f504", "kind": "duckdb-tests", "function": "expression_iterator_cases", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/expression_iterator_cases.test"}
 {"id": "f144fe1c63b3", "kind": "duckdb-tests", "function": "expression_iterator_cases", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/expression_iterator_cases.test"}
 {"id": "0f7ab03c6431", "kind": "duckdb-tests", "function": "filter", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/filter.test"}
@@ -1934,15 +1929,11 @@
 {"id": "032a3e7189c7", "kind": "duckdb-tests", "function": "list_comprehension_deprecated", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/arrow/list_comprehension_deprecated.test"}
 {"id": "a18ec1f647c0", "kind": "duckdb-tests", "function": "list_comprehension_deprecated", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/arrow/list_comprehension_deprecated.test"}
 {"id": "bca4eaed32cd", "kind": "duckdb-tests", "function": "list_comprehension_deprecated", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/arrow/list_comprehension_deprecated.test"}
-{"id": "0d270a283eec", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
 {"id": "0dbd2f2ee8c3", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
-{"id": "2ae8cbbed8a3", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
 {"id": "34a0f1e6d378", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
-{"id": "39fc73245290", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
 {"id": "50ae70be1393", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
 {"id": "778333a76977", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
 {"id": "8022a435685d", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
-{"id": "99707f9f98a4", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
 {"id": "c0968e0d146f", "kind": "duckdb-tests", "function": "list_concat", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_concat.test"}
 {"id": "009c7e67e10a", "kind": "duckdb-tests", "function": "list_contains", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_contains.test"}
 {"id": "2372c70bf90a", "kind": "duckdb-tests", "function": "list_contains", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_contains.test"}
@@ -1977,15 +1968,8 @@
 {"id": "f3c5a321378a", "kind": "duckdb-tests", "function": "list_distance", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distance.test"}
 {"id": "fe7b06f74bea", "kind": "duckdb-tests", "function": "list_distance", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distance.test"}
 {"id": "0d116b9e082e", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
-{"id": "369d55d26ffb", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
-{"id": "3d7764dbef15", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
-{"id": "63d33bf07343", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
 {"id": "6a55651f0877", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
 {"id": "7db3d5366805", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
-{"id": "9cccc65ebe78", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
-{"id": "9f90d0c16079", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
-{"id": "a30b82ec11e9", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
-{"id": "ba82f41d0605", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
 {"id": "be707502ad3d", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
 {"id": "e3e7319c8fde", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
 {"id": "fb53dde4ccd9", "kind": "duckdb-tests", "function": "list_distinct", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/list_distinct.test"}
@@ -2749,7 +2733,6 @@
 {"id": "ca1a8effaf18", "kind": "duckdb-tests", "function": "test_complex_unicode", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_complex_unicode.test"}
 {"id": "cf74e04da61c", "kind": "duckdb-tests", "function": "test_complex_unicode", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_complex_unicode.test"}
 {"id": "ee01a2e3b90b", "kind": "duckdb-tests", "function": "test_complex_unicode", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_complex_unicode.test"}
-{"id": "55683aeb0111", "kind": "duckdb-tests", "function": "test_concat_binding", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_concat_binding.test"}
 {"id": "602bcadf6477", "kind": "duckdb-tests", "function": "test_concat_binding", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_concat_binding.test"}
 {"id": "4a4caf46403f", "kind": "duckdb-tests", "function": "test_concat_blob", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/blob/test_concat_blob.test"}
 {"id": "5b914333da9d", "kind": "duckdb-tests", "function": "test_concat_blob", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/blob/test_concat_blob.test"}
@@ -3136,11 +3119,7 @@
 {"id": "80d29adaf6e0", "kind": "duckdb-tests", "function": "test_nextafter", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_nextafter.test"}
 {"id": "91fa0e7038f1", "kind": "duckdb-tests", "function": "test_nextafter", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_nextafter.test"}
 {"id": "da2a9a7d9a65", "kind": "duckdb-tests", "function": "test_nextafter", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_nextafter.test"}
-{"id": "04f7b62340b7", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
-{"id": "52fd173ed443", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
-{"id": "593ff4ee6c3a", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
 {"id": "75eb080e5606", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
-{"id": "97090c728f26", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
 {"id": "98de316ceeea", "kind": "duckdb-tests", "function": "test_pg_math", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/numeric/test_pg_math.test"}
 {"id": "0c62c00b9f24", "kind": "duckdb-tests", "function": "test_printf", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_printf.test"}
 {"id": "17d36246be8e", "kind": "duckdb-tests", "function": "test_printf", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/string/test_printf.test"}
@@ -3548,7 +3527,6 @@
 {"id": "037245b52658", "kind": "duckdb-tests", "function": "transform", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/transform.test"}
 {"id": "089216bebcf8", "kind": "duckdb-tests", "function": "transform", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/transform.test"}
 {"id": "27a4f52f637b", "kind": "duckdb-tests", "function": "transform", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/transform.test"}
-{"id": "2b1e324e5382", "kind": "duckdb-tests", "function": "transform", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/transform.test"}
 {"id": "2c7cee3db519", "kind": "duckdb-tests", "function": "transform", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/transform.test"}
 {"id": "4abf22b12f9d", "kind": "duckdb-tests", "function": "transform", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/transform.test"}
 {"id": "8f5b8bcd2e28", "kind": "duckdb-tests", "function": "transform", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/list/lambdas/transform.test"}
