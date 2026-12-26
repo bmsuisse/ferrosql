@@ -57,6 +57,11 @@ pub type Res<T = Option<NodeId>> = Result<T, SqlglotError>;
 /// Recursion limit. The stack grows on demand, so this bounds memory rather than stack space.
 const MAX_DEPTH: usize = 1000;
 
+/// Work limit of a parse, in cursor moves plus nodes: this much, and as much again per token.
+/// It ends backtracking that grows exponentially, in time and memory.
+const BASE_BUDGET: usize = 500_000;
+const BUDGET_PER_TOKEN: usize = 100;
+
 /// The `repr` of a node class.
 pub fn class_repr(kind: Kind) -> String {
     let info = kind.info();
@@ -162,6 +167,10 @@ pub struct Parser {
     pub(crate) pipe_cte_counter: usize,
     /// Joins already parsed ahead of `index`, the next one last.
     joins_ahead: Vec<query::JoinAhead>,
+    /// Cursor moves so far.
+    steps: usize,
+    /// See [`BASE_BUDGET`].
+    budget: usize,
     pub schema: Option<MappingSchema>,
     pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
@@ -248,6 +257,8 @@ impl Parser {
             prior_is_function: false,
             pipe_cte_counter: 0,
             joins_ahead: Vec::new(),
+            steps: 0,
+            budget: BASE_BUDGET,
             unported: unported(class),
         })
     }
@@ -311,6 +322,7 @@ impl Parser {
     // py: parser.py::Parser._advance
     pub fn advance_by(&mut self, times: isize) {
         self.index += times;
+        self.steps += 1;
         let index = usize::try_from(self.index - 1).ok();
         let prev = index.and_then(|index| self.tokens.get(index));
         match prev {
@@ -647,6 +659,10 @@ impl Parser {
         if self.depth >= MAX_DEPTH {
             return Err(self.recursion_error());
         }
+        // Every way the parser recurses passes here.
+        if self.steps + self.ast.node_count() > self.budget {
+            return Err(self.make_error(crate::errors::BUDGET, None));
+        }
         self.depth += 1;
         let result = parse(self);
         self.depth -= 1;
@@ -765,6 +781,7 @@ impl Parser {
         let total = raw_tokens.len();
         // Nearly every token becomes at most one node
         self.ast.reserve(total);
+        self.budget = BASE_BUDGET.saturating_add(total.saturating_mul(BUDGET_PER_TOKEN));
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
         // Most inputs are a single statement, so its tokens are the only chunk.

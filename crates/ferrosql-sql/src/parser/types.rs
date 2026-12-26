@@ -157,6 +157,10 @@ impl Parser {
         let mut maybe_func = false;
 
         if self.match_(TokenType::L_PAREN) {
+            if check_func && !is_aggregate && self.parens_are_a_call(type_token, nested)? {
+                self.retreat(index);
+                return Ok(None);
+            }
             expressions = Some(if is_struct {
                 self.parse_csv(|parser| parser.parse_struct_types(true))?
             } else if nested {
@@ -374,6 +378,16 @@ impl Parser {
                 break;
             }
 
+            // As below, but before parsing values which are dropped and parsed again.
+            if matched_l_bracket
+                && !schema
+                && (!self.dialect.supports_fixed_size_arrays || datatype_token == TokenType::ARRAY)
+                && !self.peek(TokenType::R_BRACKET)
+            {
+                self.retreat(index);
+                break;
+            }
+
             matched_array = false;
             let parsed = self.parse_csv(|parser| parser.parse_disjunction())?;
             let values = (!parsed.is_empty()).then_some(parsed);
@@ -424,6 +438,43 @@ impl Parser {
         }
 
         Ok(Some(this))
+    }
+
+    /// Whether the `check_func` test below is bound to fail for the `(` just matched. Parsing
+    /// the inside first, then again as a call, doubles the work with every level of nesting.
+    fn parens_are_a_call(&mut self, type_token: TokenType, nested: bool) -> Res<bool> {
+        // These may go on after the `)` and still be a type.
+        if matches!(type_token, TokenType::INTERVAL | TokenType::NULLABLE) {
+            return Ok(false);
+        }
+        let Some(close) = self.closing(self.index - 1) else {
+            return Ok(true);
+        };
+        let inside = self.index;
+        self.retreat(close + 1);
+        let goes_on = nested && self.peek(TokenType::LT)
+            || self.flags.timestamps.contains(type_token) && self.peek_texts(&["WITH", "WITHOUT"]);
+        let is_call = !goes_on && self.parse_string()?.is_none();
+        self.retreat(inside);
+        Ok(is_call)
+    }
+
+    /// The position of the `)` closing the `(` at `open`.
+    fn closing(&self, open: isize) -> Option<isize> {
+        let mut depth = 0usize;
+        let mut at = open;
+        loop {
+            match self.token(at).token_type {
+                TokenType::L_PAREN => depth += 1,
+                TokenType::R_PAREN => depth = depth.checked_sub(1)?,
+                TokenType::SENTINEL => return None,
+                _ => {}
+            }
+            if depth == 0 {
+                return Some(at);
+            }
+            at += 1;
+        }
     }
 
     // py: parser.py::Parser._parse_json_type_arg

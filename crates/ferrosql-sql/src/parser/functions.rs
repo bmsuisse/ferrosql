@@ -544,6 +544,12 @@ impl Parser {
             let start = self.prev().clone();
             return self.parse_as_command(&start).map(Some);
         }
+        // Without a THEN ahead the condition is bound to be dropped, then parsed again.
+        let mut ahead = self.tokens.iter().skip(self.index.max(0) as usize);
+        if !ahead.any(|token| token.token_type == TokenType::THEN) {
+            self.retreat(index);
+            return Ok(None);
+        }
         let condition = self.parse_disjunction()?;
 
         if condition.is_none() || !self.match_(TokenType::THEN) {

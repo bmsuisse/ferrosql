@@ -70,18 +70,21 @@ impl ParseError {
         Self::with_errors(message, vec![detail])
     }
 
-    /// Whether this error came from hitting the parser's recursion limit.
+    /// Whether this error came from hitting the parser's recursion or work limit.
     pub fn is_recursion(&self) -> bool {
         let first = self
             .errors
             .first()
             .and_then(|error| error.description.as_deref());
-        first == Some(RECURSION)
+        first == Some(RECURSION) || first == Some(BUDGET)
     }
 }
 
 /// The description of the parser's recursion limit error.
 pub const RECURSION: &str = "Maximum recursion depth exceeded while parsing";
+
+/// The description of the parser's work limit error.
+pub const BUDGET: &str = "Too much backtracking: the parser's work limit was exceeded";
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
