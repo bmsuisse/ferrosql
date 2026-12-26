@@ -307,3 +307,19 @@ fn completeness_is_per_relation() {
         );
     }
 }
+
+#[test]
+fn renders_without_comments() {
+    let found = blocks(
+        "SELECT upper(/* one */ a /* two */) = 'x' -- three\n FROM s.t \
+         WHERE /* four */ a /* five */ > 1 -- six\n AND nope.b = 2 /* seven */",
+    );
+    let block = &found.blocks[0];
+    let node = block.projections[0].node;
+    assert_eq!(
+        render_physical(&found, 0, node, short).unwrap(),
+        "UPPER(t.a) = 'x'"
+    );
+    let node = block.where_[0].node;
+    assert_eq!(render_physical(&found, 0, node, short).unwrap(), "t.a > 1");
+}

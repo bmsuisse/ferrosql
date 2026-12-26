@@ -12,6 +12,7 @@ use crate::facts::{
     Incomplete, PredicateColumn, Read, Reader, TableRef, builtins, function_matches, prepare,
     sql_of,
 };
+use crate::generator::GeneratorOptions;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
@@ -186,7 +187,8 @@ impl std::fmt::Display for NotPhysical {
 impl std::error::Error for NotPhysical {}
 
 /// The SQL of the expression `node` of `found.blocks[block]` over physical columns: `name` gives
-/// the text for each column, which is written as it is; struct fields are appended to it.
+/// the text for each column, which is written as it is; struct fields are appended to it. The
+/// comments of the query are left out.
 ///
 /// Fails, and never guesses, unless every column is a plain rename of exactly one physical column
 /// through CTEs and derived tables.
@@ -239,7 +241,7 @@ pub fn render_physical(
         if !ast.is(old, Kind::Column) {
             continue;
         }
-        let written = || NotPhysical::Column(sql_of(ast, old, &found.dialect).unwrap_or_default());
+        let written = || NotPhysical::Column(written_without_comments(ast, old, &found.dialect));
         let source = found.direct.get(&old).ok_or_else(written)?;
         let mut text = name(source).ok_or_else(written)?;
         for field in &source.fields {
@@ -278,8 +280,21 @@ pub fn render_physical(
     }
     found
         .dialect
-        .generate_in_place(&mut out, root, Default::default())
+        .generate_in_place(&mut out, root, no_comments())
         .map_err(|_| NotPhysical::Unwritable)
+}
+
+fn no_comments() -> GeneratorOptions {
+    let mut options = GeneratorOptions::default();
+    options.comments = false;
+    options
+}
+
+fn written_without_comments(ast: &Ast, node: NodeId, dialect: &Dialect) -> String {
+    let mut copy = Ast::new();
+    let root = copy.copy_from(ast, node);
+    let written = dialect.generate_in_place(&mut copy, root, no_comments());
+    written.unwrap_or_default()
 }
 
 /// The blocks of the one statement of `sql`, a query or a `CREATE ... AS` / `INSERT` of one.
