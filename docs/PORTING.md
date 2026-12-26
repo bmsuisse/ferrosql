@@ -41,7 +41,7 @@ method of the most derived class that has one, the `Func` or `Property` fallback
 
 | Python | Rust |
 |---|---|
-| `parser.py` | `parser/mod.rs` (navigation, errors, `_parse`), `statement.rs`, `query.rs`, `expr.rs`, `primary.rs`, `functions.rs`, `types.rs`; `port.rs` holds the root tables |
+| `parser.py` | `parser/mod.rs` (navigation, errors, `_parse`), `statement.rs`, `query.rs`, `expr.rs`, `primary.rs`, `functions.rs`, `types.rs`, `ddl.rs` with `ddl/`; `port.rs` holds the root tables |
 | `generator.py` | `generator/mod.rs` (`sql` dispatch, layout helpers), `query.rs`, `expr.rs`, `types.rs`; `port.rs` holds the root tables |
 | `parsers/x.py` | `parsers/x.rs` |
 | `generators/x.py` | `generators/x.rs` |
@@ -57,7 +57,7 @@ only declare classes and convert. `crates/ferrosql` re-exports `ferrosql-core` u
 1. Find the stub or add the function to the topic file, with `// py: parser.py::Parser._parse_x`.
    Return `Res` (`Ok(None)` is Python's `None`).
 2. If any dialect overrides it, name it `parse_x_base` and add to the file's `hooks!` list:
-   `parse_x => parse_x_base() -> Res;`. Callers keep calling `parse_x`.
+   `parse_x => parse_x_base() -> Res;`. Callers keep calling `parse_x`. For a file in `parser/ddl/`, the list is in `parser/ddl.rs`.
 3. If it is a table value (`FUNCTIONS`, `STATEMENT_PARSERS`, ...), add the arm to `parser/port.rs`.
    Nothing else: the generated table already names it.
 
