@@ -1001,6 +1001,9 @@ fn parse_export_data(p: &mut Parser) -> Res {
 
 // py: parsers/bigquery.py::BigQueryParser._parse_column_ops
 fn parse_column_ops(p: &mut Parser, this: Option<NodeId>) -> Res {
+    if let Some(prefix) = this.filter(|&node| is_call_of_prefixed(p, node)) {
+        return parse_prefixed_call(p, prefix);
+    }
     let func_index = p.index + 1;
     let this = p.parse_column_ops_base(this)?;
     let Some(dot) = this.filter(|&node| p.ast.is(node, Kind::Dot)) else {
@@ -1030,4 +1033,51 @@ fn parse_column_ops(p: &mut Parser, this: Option<NodeId>) -> Res {
             None => Ok(this),
         },
     }
+}
+
+/// Whether `.name(..)` follows a `NET`, `SAFE`, `AI` or `ML` column, with nothing after the call
+/// that would go on with it. [`parse_column_ops`] would parse such a call twice, which doubles the
+/// work at every level of nesting.
+fn is_call_of_prefixed(p: &Parser, this: NodeId) -> bool {
+    let at = p.index;
+    if !p.ast.is(this, Kind::Column)
+        || !matches!(
+            p.ast.name(this).to_uppercase().as_str(),
+            "NET" | "SAFE" | "AI" | "ML"
+        )
+        || p.token(at).token_type != TokenType::DOT
+        || p.token(at + 2).token_type != TokenType::L_PAREN
+    {
+        return false;
+    }
+    let Some(close) = p.closing(at + 2) else {
+        return false;
+    };
+    let next = p.token(close + 1);
+    let next_type = next.token_type;
+    let goes_on = p.flags.brackets.contains(next_type)
+        || p.class
+            .entry(|flags| flags.column_operators, &next_type)
+            .is_some()
+        || ["OVER", "FILTER", "WITHIN", "IGNORE", "RESPECT", "KEEP"]
+            .iter()
+            .any(|word| next.text.eq_ignore_ascii_case(word));
+    !goes_on
+}
+
+/// The result of [`parse_column_ops`] for such a call, parsed once.
+fn parse_prefixed_call(p: &mut Parser, prefix: NodeId) -> Res {
+    let name = p.ast.name(prefix).to_uppercase();
+    p.advance();
+    let function = p.parse_function(false, true, true)?;
+    let kind = match name.as_str() {
+        "NET" => Kind::NetFunc,
+        "SAFE" => Kind::SafeFunc,
+        _ => {
+            let prefix = p.ast.to_dot(prefix, false)?;
+            let dot = node!(p, Kind::Dot, this = prefix, expression = function)?;
+            return Ok(Some(dot));
+        }
+    };
+    Ok(Some(make!(p.ast, kind, this = function)))
 }

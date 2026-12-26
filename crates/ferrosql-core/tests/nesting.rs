@@ -223,3 +223,87 @@ fn nested_slices_and_copying_calls_are_valid() {
         assert!(parsed.is_ok(), "{open}: {:?}", parsed.err());
     }
 }
+
+/// Functions written with many copies of their arguments, many times over in one flat statement.
+#[test]
+fn wide_statements_generate() {
+    let list = |item: &str, count: usize| vec![item; count].join(", ");
+    let terms: Vec<String> = (0..900).map(|at| format!("a{at}")).collect();
+    let cases = [
+        (
+            "databricks",
+            "duckdb",
+            format!("SELECT {}", list("months_between(a, b)", 3_000)),
+        ),
+        (
+            "sqlite",
+            "sqlite",
+            format!("SELECT * FROM (VALUES {})", list("(random())", 6_500)),
+        ),
+        (
+            "snowflake",
+            "duckdb",
+            format!("SELECT {}", list("uuid_string()", 3_000)),
+        ),
+        (
+            "snowflake",
+            "duckdb",
+            format!("SELECT {}", list("next_day(a, 'mon')", 3_000)),
+        ),
+        (
+            "snowflake",
+            "postgres",
+            format!("SELECT {}", list("last_day(a)", 60_000)),
+        ),
+        (
+            "snowflake",
+            "bigquery",
+            vec!["SELECT initcap(a)"; 22_300].join(" UNION ALL "),
+        ),
+    ];
+    let targets = [
+        "",
+        "bigquery",
+        "clickhouse",
+        "databricks",
+        "duckdb",
+        "mysql",
+        "postgres",
+        "redshift",
+        "snowflake",
+        "spark",
+        "sqlite",
+        "tsql",
+    ];
+    let chain = format!("SELECT {} FROM t", terms.join(" / "));
+    let chains = targets.map(|to| ("snowflake", to, chain.clone()));
+    for (from, to, sql) in cases.into_iter().chain(chains) {
+        let from = Dialect::get_or_raise(from).expect("dialect");
+        let to_dialect = Dialect::get_or_raise(to).expect("dialect");
+        let (mut ast, root) = from
+            .parse_one(&sql, ParserOptions::default())
+            .expect("valid");
+        let generated = to_dialect.generate(&mut ast, root, Default::default());
+        assert!(generated.is_ok(), "{to}: {:?} {sql:.60}", generated.err());
+    }
+}
+
+#[test]
+fn prefixed_bigquery_calls_and_copying_functions() {
+    let parse = |dialect: &str, open: &str, close: &str, levels: usize| {
+        let sql = format!("SELECT {}x{}", open.repeat(levels), close.repeat(levels));
+        let dialect = Dialect::get_or_raise(dialect).expect("dialect");
+        let parsed = dialect.parse_one(&sql, ParserOptions::default());
+        parsed.map(|_| ()).map_err(|error| error.to_string())
+    };
+    for (open, close) in [("SAFE.SUBSTR(", ", 1)"), ("NET.HOST(", ")"), ("AI.F(", ")")] {
+        assert_eq!(parse("bigquery", open, close, 300), Ok(()), "{open}");
+    }
+    let arrow = parse("snowflake", "f(y map<int, int> -> y, ", ")", 1);
+    assert_eq!(arrow, Ok(()));
+    // Each level copies its arguments, so these grow exponentially, as in sqlglot
+    for (open, levels) in [("div0(a, ", 100), ("div0null(a, ", 100)] {
+        let error = parse("snowflake", open, ")", levels).expect_err(open);
+        assert!(error.contains(BUDGET), "{error}");
+    }
+}

@@ -595,6 +595,10 @@ impl Parser {
 
     // py: parser.py::Parser.validate_expression
     pub fn validate_expression(&mut self, id: NodeId, args_len: Option<usize>) -> Res<NodeId> {
+        // Some functions copy their arguments while the parser returns from them.
+        if self.ast.over_limit() {
+            return Err(self.make_error(crate::errors::BUDGET, None));
+        }
         if self.options.max_nodes > -1 {
             self.node_count += 1;
             if self.node_count > self.options.max_nodes {
@@ -676,7 +680,7 @@ impl Parser {
             return Err(self.recursion_error());
         }
         // Every way the parser recurses passes here.
-        if self.steps > self.budget || self.ast.node_count() > self.budget + COPIED_NODES {
+        if self.steps > self.budget || self.ast.over_limit() {
             return Err(self.make_error(crate::errors::BUDGET, None));
         }
         self.depth += 1;
@@ -798,6 +802,8 @@ impl Parser {
         // Nearly every token becomes at most one node
         self.ast.reserve(total);
         self.budget = BASE_BUDGET.saturating_add(total.saturating_mul(BUDGET_PER_TOKEN));
+        // Past this, copies are empty and the parse fails.
+        self.ast.set_limit(self.budget.saturating_add(COPIED_NODES));
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
         // Most inputs are a single statement, so its tokens are the only chunk.
@@ -841,6 +847,7 @@ impl Parser {
         self.chunks = chunks;
         let statements = self.parse_batch_statements(parse_method, false);
         let statements = self.unported.finish("Parser", statements)?;
+        self.ast.set_limit(0);
         Ok((self.ast, statements))
     }
 }

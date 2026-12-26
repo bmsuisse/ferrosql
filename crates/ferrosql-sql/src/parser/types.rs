@@ -471,7 +471,7 @@ impl Parser {
     }
 
     /// The position of the `)` closing the `(` at `open`.
-    fn closing(&self, open: isize) -> Option<isize> {
+    pub(crate) fn closing(&self, open: isize) -> Option<isize> {
         let mut depth = 0usize;
         let mut at = open;
         loop {

@@ -327,6 +327,9 @@ impl Parser {
     /// Whether a token that `wanted` accepts comes before the argument starting here ends.
     pub(crate) fn ahead_in_argument(&self, wanted: impl Fn(TokenType) -> bool) -> bool {
         let mut depth = 0usize;
+        // The commas of `map<int, int>` do not end the argument. Taking a `<` for a type's where
+        // it is none only means looking further.
+        let mut angles = 0usize;
         for at in self.index.. {
             let token_type = self.token(at).token_type;
             match token_type {
@@ -337,7 +340,16 @@ impl Parser {
                     };
                     depth = outer;
                 }
-                TokenType::COMMA if depth == 0 => break,
+                TokenType::LT
+                    if self
+                        .flags
+                        .nested_type_tokens
+                        .contains(self.token(at - 1).token_type) =>
+                {
+                    angles += 1;
+                }
+                TokenType::GT => angles = angles.saturating_sub(1),
+                TokenType::COMMA if depth == 0 && angles == 0 => break,
                 TokenType::SENTINEL => break,
                 _ if depth == 0 && wanted(token_type) => return true,
                 _ => {}

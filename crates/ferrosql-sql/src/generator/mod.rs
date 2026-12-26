@@ -100,9 +100,26 @@ impl Default for GeneratorOptions {
 
 const MAX_DEPTH: usize = 2000;
 
-/// Nodes a generation may add to the tree: this many, and eight per node it has. Some rewrites
-/// copy a subtree at every level, which on a deep tree is quadratic and ran out of memory.
-const COPY_BUDGET: usize = 1_000_000;
+/// Nodes a generation may add to the tree: this many, and unless the tree is deep, this many per
+/// node it has. Some functions are written with dozens of copies of their arguments, which a wide
+/// statement multiplies; a rewrite which copies a subtree at every level of a deep tree is
+/// quadratic, and runs out of this before it runs out of memory.
+const COPY_BUDGET: usize = 4_000_000;
+const COPIES_PER_NODE: usize = 200;
+/// Below this many nodes the depth makes no difference worth a walk.
+const SMALL_TREE: usize = 5_000;
+
+/// Whether the tree is more than half as deep as SQL can be generated.
+fn is_deep(ast: &Ast, root: NodeId) -> bool {
+    let mut stack = vec![(root, 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_DEPTH / 2 {
+            return true;
+        }
+        stack.extend(ast.iter_expressions(node).map(|child| (child, depth + 1)));
+    }
+    false
+}
 
 fn too_deep() -> SqlglotError {
     SqlglotError::Value("maximum recursion depth exceeded".to_owned())
@@ -218,7 +235,13 @@ impl Generator {
 
     pub(crate) fn generate_as(&mut self, root: NodeId, copy: bool) -> Sql {
         let nodes = self.ast.node_count();
-        let budget = nodes.saturating_mul(9).saturating_add(COPY_BUDGET);
+        let per_node = match nodes > SMALL_TREE && is_deep(&self.ast, root) {
+            true => 0,
+            false => COPIES_PER_NODE,
+        };
+        let budget = nodes
+            .saturating_mul(per_node + 1)
+            .saturating_add(COPY_BUDGET);
         let limit = self.ast.set_limit(budget);
         let mut sql = self.generate_any(root, copy);
         // Copies past the limit are empty
