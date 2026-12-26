@@ -14,13 +14,12 @@ use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::log::quietly;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
-use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
     Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, Origin, Relation,
     Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, excludes,
-    inner_query, is_call_star, size,
+    inner_query, is_call_star, qualify, size,
 };
 use crate::redact::redact_node;
 
@@ -951,7 +950,7 @@ fn columns(
         Some((query, _)) => {
             let query = *query;
             let whole = query == statement;
-            let qualified = qualify_tables(ast, query, dialect, qualify_tables::Options::default());
+            let qualified = qualify(ast, query, dialect);
             let top = match (&qualified, whole) {
                 (Ok(qualified), true) => *qualified,
                 _ => statement,
@@ -1227,9 +1226,15 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         if star {
             let qualifier = ast.text(column, "table").to_owned();
             let relations = analysis.relations(scope).unwrap_or_default();
-            match relations.into_iter().find(|r| r.name == qualifier) {
-                Some(relation) => self.relation(&relation, read),
-                None => self.all_relations(scope, read),
+            let mut found = false;
+            for relation in relations {
+                if self.graph.analysis.named(&relation, &qualifier, column) {
+                    found = true;
+                    self.relation(&relation, read);
+                }
+            }
+            if !found {
+                self.all_relations(scope, read);
             }
             return;
         }
@@ -1333,11 +1338,25 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                     self.all_relations(scope, &mut read);
                 }
             }
-            Origin::Star { source, .. } => {
+            Origin::Star {
+                source,
+                column,
+                merged,
+            } => {
                 let relations = self.graph.analysis.relations(scope).unwrap_or_default();
                 match relations.iter().find(|r| r.name == source) {
                     Some(relation) => self.relation(relation, &mut read),
                     None => read.complete = false,
+                }
+                if let Some(column) = column.filter(|_| merged) {
+                    let (others, unsure) = self.graph.analysis.merged(scope, &source, &column);
+                    for other in &others {
+                        self.relation(other, &mut read);
+                    }
+                    if !unsure.is_empty() {
+                        read.complete = false;
+                        self.all_relations(scope, &mut read);
+                    }
                 }
             }
             Origin::Position { index, .. } => {

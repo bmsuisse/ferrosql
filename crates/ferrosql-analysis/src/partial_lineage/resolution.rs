@@ -34,6 +34,8 @@ pub(crate) enum Origin {
     Star {
         source: String,
         column: Option<String>,
+        /// The key of a join which a bare `*` takes once, for both sides.
+        merged: bool,
     },
     /// The same position of both operands of a set operation; `open` where that is a `*`.
     Position {
@@ -352,6 +354,76 @@ impl<'a, 'l> Analysis<'a, 'l> {
             open |= columns.open;
         }
         (!open).then_some(false)
+    }
+
+    /// Whether the qualifier `name` of the column at `at` may mean `relation`.
+    pub(crate) fn named(&self, relation: &Relation, name: &str, at: NodeId) -> bool {
+        let by_db = self.ast[at].meta.get("by_db").truthy() && self.ast.text(at, "db").is_empty();
+        relation.name == name
+            || !by_db
+                && self.ast.is(relation.node, Kind::Table)
+                && self.ast[relation.node].meta.get("unaliased").truthy()
+                && self.ast.name(relation.node) == name
+    }
+
+    /// The other sides of a `USING` or `NATURAL` join whose key `column` a `*` takes from
+    /// `source`: those which are certain, and the names of those which may be.
+    pub(crate) fn merged(
+        &mut self,
+        scope: ScopeId,
+        source: &str,
+        column: &str,
+    ) -> (Vec<Relation>, Vec<String>) {
+        let query = self.scopes[scope].expression;
+        let joins: Vec<NodeId> = nodes(self.ast, query, "joins")
+            .into_iter()
+            .filter(|&join| !self.ast.is_semi_or_anti_join(join))
+            .collect();
+        let positions: HashMap<NodeId, usize> = joins.iter().copied().zip(0..).collect();
+        let relations = self.relations(scope).unwrap_or_default();
+        let (mut certain, mut unsure) = (Vec::new(), Vec::new());
+        let mut taken = HashSet::new();
+        for (at, &join) in joins.iter().enumerate() {
+            let natural = self.ast.join_method(join) == "NATURAL";
+            let using = nodes(self.ast, join, "using")
+                .iter()
+                .any(|&key| self.ast.name(key) == column);
+            if column == "*" || !(using || natural) || !self.spend(1 + relations.len() / SCAN) {
+                continue;
+            }
+            // The right side, and what is left of it, which may have the column
+            let (mut left, mut right) = (Vec::new(), Vec::new());
+            for relation in &relations {
+                let Some(of) = position(self.ast, query, &positions, relation.node) else {
+                    continue;
+                };
+                if of > at + 1 {
+                    continue;
+                }
+                let columns = self.columns(relation);
+                let listed = columns.has(column);
+                if !listed && !columns.open {
+                    continue;
+                }
+                match of == at + 1 {
+                    true => right.push((relation, listed)),
+                    false => left.push((relation, listed)),
+                }
+            }
+            for side in [left, right] {
+                let only = side.len() == 1;
+                for (relation, listed) in side {
+                    if relation.name == source || !taken.insert(relation.node) {
+                        continue;
+                    }
+                    match listed || only && !natural {
+                        true => certain.push(relation.clone()),
+                        false => unsure.push(self.describe(relation)),
+                    }
+                }
+            }
+        }
+        (certain, unsure)
     }
 
     /// The relations the select list and the clauses of `scope` see.
@@ -788,7 +860,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             }
             for split in (1..parts.len()).rev() {
                 let mut matching = relations.iter().filter(|relation| {
-                    if relation.name != parts[split - 1] || hidden.contains(&relation.name) {
+                    if !self.named(relation, &parts[split - 1], at) || hidden.contains(&relation.name) {
                         return false;
                     }
                     let prefix = parts[..split - 1].iter().rev();
@@ -1041,6 +1113,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             Origin::Star {
                 source,
                 column: Some(column),
+                ..
             } => {
                 let relations = self.relations(scope).ok()?;
                 let relation = relations.into_iter().find(|r| r.name == source)?;
@@ -1346,9 +1419,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 return;
             }
         };
-        let qualifier = self.ast.text(projection, "table");
+        let qualifier = &self.ast.text(projection, "table").to_owned();
         if !qualifier.is_empty() {
-            relations.retain(|relation| relation.name == qualifier);
+            relations.retain(|relation| self.named(relation, qualifier, projection));
             if relations.is_empty() {
                 outputs.push(Output {
                     name: "*".to_owned(),
@@ -1365,6 +1438,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
             .map(|key| self.ast.name(key).to_owned())
             .collect();
         let mut seen = HashSet::new();
+        let bare = qualifier.is_empty();
+        let natural_join = nodes(self.ast, query, "joins")
+            .into_iter()
+            .any(|join| self.ast.join_method(join) == "NATURAL");
         if self.excludes_a_joined_column(scope, &except) {
             // Spark drops the merged column with its left side, DuckDB takes the right one's
             let natural = nodes(self.ast, query, "joins")
@@ -1399,6 +1476,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 name: column.clone().unwrap_or_else(|| "*".to_owned()),
                 origin: Origin::Star {
                     source: relation.name.clone(),
+                    merged: bare
+                        && column
+                            .as_ref()
+                            .is_some_and(|c| natural_join || merged.contains(c)),
                     column,
                 },
             };

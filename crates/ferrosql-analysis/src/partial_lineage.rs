@@ -389,8 +389,34 @@ pub(crate) fn scopes_of(
     dialect: &Dialect,
 ) -> Result<Option<(Scopes, ScopeId)>, SqlglotError> {
     let query = normalize_identifiers(ast, query, dialect, false);
-    let query = qualify_tables(ast, query, dialect, qualify_tables::Options::default())?;
+    let query = qualify(ast, query, dialect)?;
     build_scope(ast, query)
+}
+
+/// `qualify_tables` which keeps note of the tables without an alias: two of one name get aliases
+/// such as `x_2`, while the query still calls both `x`.
+pub(crate) fn qualify(
+    ast: &mut Ast,
+    query: NodeId,
+    dialect: &Dialect,
+) -> Result<NodeId, SqlglotError> {
+    let tables: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| ast.is(n, Kind::Table) && ast.alias(n).is_empty())
+        .collect();
+    // `db.x.col` is rewritten to the alias of `db.x`, which then is exact
+    let columns: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| ast.is(n, Kind::Column) && !ast.text(n, "db").is_empty())
+        .collect();
+    for (nodes, key) in [(tables, "unaliased"), (columns, "by_db")] {
+        for node in nodes {
+            ast[node]
+                .meta
+                .insert(key.into(), crate::ast::Value::Bool(true));
+        }
+    }
+    qualify_tables(ast, query, dialect, qualify_tables::Options::default())
 }
 
 /// The query of a statement, and the column names a view gives it.
@@ -778,11 +804,30 @@ impl<'a, 'l> Graph<'a, 'l> {
         }
         match output.origin {
             Origin::Projection(projection) => self.projection(node, scope, projection, fields),
-            Origin::Star { source, column } => {
+            Origin::Star {
+                source,
+                column,
+                merged,
+            } => {
                 let relations = self.analysis.relations(scope).unwrap_or_default();
                 if let Some(relation) = relations.into_iter().find(|r| r.name == source) {
                     let column = column.unwrap_or_else(|| "*".to_owned());
                     self.relation(node, scope, &relation, &column, fields);
+                    let (others, unsure) = match merged {
+                        true => self.analysis.merged(scope, &source, &column),
+                        false => Default::default(),
+                    };
+                    for other in others {
+                        self.relation(node, scope, &other, &column, fields);
+                    }
+                    if !unsure.is_empty() {
+                        let candidates = unsure;
+                        let gap = Unresolved::Ambiguous {
+                            column: column.clone(),
+                            candidates,
+                        };
+                        self.gap(node, format!("{source}.{column}"), gap);
+                    }
                 }
             }
             Origin::Position { index: at, .. } => {
@@ -977,9 +1022,15 @@ impl<'a, 'l> Graph<'a, 'l> {
         if let Some(star) = star {
             let qualifier = ast.text(column, "table").to_owned();
             let relations = self.analysis.relations(scope).unwrap_or_default();
-            match relations.into_iter().find(|r| r.name == qualifier) {
-                Some(relation) => self.relation_star(node, scope, &relation, star),
-                None => self.struct_star(node, scope, site, column),
+            let mut found = false;
+            for relation in relations {
+                if self.analysis.named(&relation, &qualifier, column) {
+                    found = true;
+                    self.relation_star(node, scope, &relation, star);
+                }
+            }
+            if !found {
+                self.struct_star(node, scope, site, column);
             }
             return;
         }

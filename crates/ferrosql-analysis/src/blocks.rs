@@ -14,11 +14,10 @@ use crate::facts::{
 };
 use crate::generator::GeneratorOptions;
 use crate::log::quietly;
-use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
     Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
-    check_size, excludes, inner_query, is_call_star, one_statement, position, size,
+    check_size, excludes, inner_query, is_call_star, one_statement, position, qualify, size,
 };
 
 /// The bytes of all names put into one expression.
@@ -484,7 +483,7 @@ fn blocks_of(
         prepared.tables.flag(Incomplete::ExecutableComment);
     }
     let (query, _) = inner_query(&mut ast, prepared.statement)?;
-    let query = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())?;
+    let query = qualify(&mut ast, query, dialect)?;
     let Some((scopes, root)) = build_scope(&mut ast, query)? else {
         return Err(SqlglotError::Other("a query without a scope".to_owned()));
     };
