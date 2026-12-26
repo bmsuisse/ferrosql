@@ -5,7 +5,9 @@ Fixed in `partial_lineage`, `join_lineage` and `query_blocks`: columns behind `S
 keep their sources, `struct(*)`, `hash(*)` and generators take what subqueries in a `LATERAL [VIEW]` or
 `VALUES` read, and `UNION [ALL] BY NAME` matches its columns by name. Joins in parentheses are listed
 in their block, `* EXCEPT (..)` in a call excludes what it names, `* EXCEPT (a.x)` no longer drops the `x`
-of other tables, and a star in a condition, as `hash(*)`, is a column of it.
+of other tables, and a star in a condition, as `hash(*)`, is a column of it. Joins or a `PIVOT`
+around parentheses inside others, and `* EXCEPT` of one side of a `USING` or `NATURAL` join which cannot
+be told, are unresolved.
 
 Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
 

@@ -3,6 +3,7 @@ import threading
 import pytest
 
 import ferrosql
+from ferrosql.optimizer.qualify_tables import qualify_tables
 
 TABLES = {"s.a": {"k": "int", "n": "string"}, "s.b": ["a_id"], "s.open": None}
 
@@ -127,3 +128,9 @@ def test_a_join_in_parentheses_and_a_star_in_a_condition():
     assert [str(s) for s in block.where[0].columns[0].sources] == ["s.c.*", "s.a.*", "s.b.*"]
     with pytest.raises(ferrosql.NotPhysical):
         block.where[0].expression.render_physical(plain)
+
+
+def test_a_bracketed_pivot_stays_valid():
+    sql = "SELECT k.a FROM (((t) PIVOT(SUM(a) FOR b IN ('x'))) AS k)"
+    found = qualify_tables(ferrosql.parse_one(sql, read="databricks"), dialect="databricks")
+    assert "FROM SELECT" not in found.sql("databricks")

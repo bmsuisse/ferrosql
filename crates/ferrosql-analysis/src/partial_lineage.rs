@@ -434,7 +434,31 @@ pub(crate) fn inner_query(
         ast.set(query, "with_", with);
     }
     unstream(ast, query);
+    keep_pivots(ast, query);
     Ok((query, names))
+}
+
+/// `qualify_tables` drops the `PIVOT` of parentheses inside others, as sqlglot does. An alias keeps
+/// them, and what selects through it is then not followed.
+fn keep_pivots(ast: &mut Ast, query: NodeId) {
+    let wrappers: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| {
+            ast.is(n, Kind::Subquery)
+                && ast.alias(n).is_empty()
+                && ast.get(n, "pivots").truthy()
+                && ast[n].parent.is_some_and(|p| ast.is(p, Kind::Subquery))
+                && ast
+                    .child(n, "this")
+                    .is_some_and(|this| ast.is_any(this, &[Kind::Table, Kind::Subquery]))
+        })
+        .collect();
+    for wrapper in wrappers {
+        let name = ("this", crate::ast::Value::Str("_pivot".to_owned()));
+        let name = ast.create(Kind::Identifier, [name]);
+        let alias = ast.create(Kind::TableAlias, [("this", crate::ast::Value::Node(name))]);
+        ast.set(wrapper, "alias", alias);
+    }
 }
 
 /// `STREAM t` and `STREAM(t)` read the columns of `t`, but the scopes do not look into them.
@@ -871,6 +895,10 @@ impl<'a, 'l> Graph<'a, 'l> {
     /// Links `node` to the columns of a relation which the `*` at `star` takes.
     fn relation_star(&mut self, node: usize, scope: ScopeId, relation: &Relation, star: NodeId) {
         let except = self.analysis.excluded(star);
+        if self.analysis.excludes_a_joined_column(scope, &except) {
+            let what = EXCEPT_JOINED.to_owned();
+            self.gap(node, "*".to_owned(), Unresolved::Unsupported { what });
+        }
         let except: HashSet<&str> = except
             .iter()
             .filter(|(table, _)| table.is_empty() || *table == relation.name)
@@ -1101,6 +1129,11 @@ impl<'a, 'l> Graph<'a, 'l> {
         let name = format!("{}.{column}", relation.name);
         if !nodes(self.analysis.ast, relation.node, "pivots").is_empty() {
             let what = "PIVOT and UNPIVOT".to_owned();
+            self.gap(node, name, Unresolved::Unsupported { what });
+            return;
+        }
+        if self.analysis.rewraps(relation) {
+            let what = "joins or a PIVOT around parentheses".to_owned();
             self.gap(node, name, Unresolved::Unsupported { what });
             return;
         }
@@ -1408,6 +1441,9 @@ impl<'a, 'l> Graph<'a, 'l> {
         }
     }
 }
+
+/// Which columns are then left is not followed.
+const EXCEPT_JOINED: &str = "`* EXCEPT` of one side of a USING or NATURAL join";
 
 /// A `*` which an argument of a call is, as in `struct(*)`; `count(*)` reads rows.
 pub(crate) fn is_call_star(ast: &Ast, node: NodeId) -> bool {

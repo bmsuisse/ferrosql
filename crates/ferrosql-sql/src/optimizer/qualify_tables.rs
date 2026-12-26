@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::normalize_identifiers::{normalize_identifier, normalize_identifiers};
 use super::scope::{Dict, ScopeId, ScopeType, Scopes, Source, expr_error, traverse_scope};
@@ -242,9 +242,24 @@ pub fn qualify_tables(
     let (mut scopes, mut order) = traverse_scope(ast, expression)?;
     loop {
         let mut expanded = false;
+        let mut moved = HashSet::new();
         for &scope in &order {
             for derived in scopes.collected(ast, scope).derived_tables.clone() {
-                expanded |= expand_join_construct(ast, derived)?;
+                // Python copies the source, so it expands neither what an outer expansion has
+                // dropped nor, before the scopes are rebuilt, what it has moved
+                let above = std::iter::successors(Some(derived), |&at| ast[at].parent);
+                let (mut attached, mut fresh) = (false, true);
+                for at in above {
+                    attached |= at == expression;
+                    fresh &= !moved.contains(&at);
+                }
+                if attached
+                    && fresh
+                    && let Some(source) = expand_join_construct(ast, derived)?
+                {
+                    moved.insert(source);
+                    expanded = true;
+                }
             }
         }
         if !expanded {
@@ -534,9 +549,9 @@ fn udtf_source(ast: &Ast, expression: NodeId) -> NodeId {
 /// Turns e.g. `((a JOIN b) JOIN c) AS j` into a `SELECT *` with the joins of every unaliased
 /// wrapper.
 // py: optimizer/qualify_tables.py::_expand_join_construct
-fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
+fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<Option<NodeId>> {
     let Some(mut source) = ast.child(derived, "this") else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut joins: Vec<NodeId> = Vec::new();
     while ast.is_any(source, &[Kind::Subquery, Kind::Table]) {
@@ -553,11 +568,11 @@ fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
         }
     }
     if !ast.is(source, Kind::Table) && joins.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     ast.set(source, "joins", Value::None);
     let Some(this) = ast.child(derived, "this") else {
-        return Ok(false);
+        return Ok(None);
     };
     let star = make!(ast, Kind::Star);
     let select = make!(ast, Kind::Select, expressions = vec![star]);
@@ -567,5 +582,5 @@ fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
     if !joins.is_empty() {
         ast.set(select, "joins", Value::from(joins));
     }
-    Ok(true)
+    Ok(Some(source))
 }

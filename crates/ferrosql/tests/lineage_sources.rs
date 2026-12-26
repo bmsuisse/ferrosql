@@ -153,3 +153,34 @@ fn a_star_in_a_condition_reads_every_table() {
     let found = blocks("SELECT 1 FROM s.a a JOIN s.b b ON a.i = b.i WHERE hash(*) = 1");
     assert!(found.ends_with("*=s.a.*+s.b.*"), "{found}");
 }
+
+#[test]
+fn a_pivot_in_parentheses_stays_valid_and_is_not_followed() {
+    for sql in [
+        "SELECT k.a FROM (((t) PIVOT(SUM(a) FOR b IN ('x'))) AS k)",
+        "SELECT * FROM ((s.a) PIVOT (max(x) FOR id IN (1))) AS k",
+    ] {
+        assert!(outputs(sql).ends_with("=?"), "{sql}: {}", outputs(sql));
+        let dialect = Dialect::get_or_raise("databricks").unwrap();
+        query_blocks(sql, &dialect, |_, _, _| None).unwrap();
+    }
+}
+
+#[test]
+fn joins_behind_aliased_parentheses_are_not_followed() {
+    let from = "FROM (((SELECT id FROM s.a) r1 JOIN s.b r2 ON 1 = 1) r6) r7";
+    assert_eq!(outputs(&format!("SELECT * {from}")), "*=?");
+    assert_eq!(outputs(&format!("SELECT hash(*) AS h {from}")), "h=?");
+}
+
+#[test]
+fn except_of_one_side_of_a_joined_column() {
+    let from = "FROM s.a a JOIN s.b b USING (id)";
+    let sql = format!("SELECT * EXCEPT (a.id) {from}");
+    assert_eq!(outputs(&sql), "x=s.a.x y=s.b.y");
+    assert_eq!(outputs(&format!("SELECT * EXCEPT (b.id) {from}")), "*=?");
+    let found = outputs(&format!("SELECT hash(* EXCEPT (a.id)) AS h {from}"));
+    assert!(found.ends_with('?'), "{found}");
+    let sql = "SELECT * EXCEPT (a.id) FROM s.a a NATURAL JOIN s.b b";
+    assert_eq!(outputs(sql), "*=?");
+}

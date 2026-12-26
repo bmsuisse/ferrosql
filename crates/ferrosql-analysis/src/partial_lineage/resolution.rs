@@ -555,6 +555,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 )
             }
         };
+        if self.rewraps(relation) {
+            (names, open, aliases) = (Vec::new(), true, Vec::new());
+        }
         names.retain(|name| name != "*");
         // A column list renames by position
         for (i, alias) in aliases.into_iter().enumerate() {
@@ -1098,6 +1101,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
         outputs
     }
 
+    /// Whether parentheses around the query of a relation add joins or a `PIVOT` to it. The scopes
+    /// go straight to that query, so its columns are not those of the relation.
+    pub(crate) fn rewraps(&self, relation: &Relation) -> bool {
+        let ast = &*self.ast;
+        let Source::Scope(child) = relation.source else {
+            return false;
+        };
+        let inner = self.scopes[child].expression;
+        let above = std::iter::successors(ast[inner].parent, |&at| ast[at].parent);
+        let mut parentheses = above.take_while(|&at| ast.is(at, Kind::Subquery));
+        parentheses.any(|at| ast.get(at, "joins").truthy() || ast.get(at, "pivots").truthy())
+    }
+
     fn set_outputs(&mut self, scope: ScopeId) -> Vec<Output> {
         let query = self.scopes[scope].expression;
         let operands = self.scopes[scope].set_operation_scopes.clone();
@@ -1230,6 +1246,24 @@ impl<'a, 'l> Analysis<'a, 'l> {
             .collect()
     }
 
+    /// Whether `except` names, with a qualifier, a column which a join of `scope` may merge.
+    pub(super) fn excludes_a_joined_column(
+        &self,
+        scope: ScopeId,
+        except: &HashSet<(String, String)>,
+    ) -> bool {
+        let joins = nodes(self.ast, self.scopes[scope].expression, "joins");
+        except.iter().any(|(of, name)| {
+            !of.is_empty()
+                && joins.iter().any(|&join| {
+                    self.ast.join_method(join) == "NATURAL"
+                        || nodes(self.ast, join, "using")
+                            .iter()
+                            .any(|&key| self.ast.name(key) == name)
+                })
+        })
+    }
+
     fn projection_outputs(
         &mut self,
         scope: ScopeId,
@@ -1311,6 +1345,25 @@ impl<'a, 'l> Analysis<'a, 'l> {
             .map(|key| self.ast.name(key).to_owned())
             .collect();
         let mut seen = HashSet::new();
+        if self.excludes_a_joined_column(scope, &except) {
+            // Spark drops the merged column with its left side, DuckDB takes the right one's
+            let natural = nodes(self.ast, query, "joins")
+                .iter()
+                .any(|&join| self.ast.join_method(join) == "NATURAL");
+            let dialect = self.dialect.data.name.to_ascii_lowercase();
+            let spark = matches!(dialect.as_str(), "databricks" | "spark" | "spark2");
+            for (of, name) in except.iter().filter(|(of, _)| !of.is_empty()) {
+                let left = relations.iter().find(|r| self.columns(r).has(name));
+                let left = left.is_some_and(|left| left.name == *of);
+                if natural || merged.contains(name) && !(left && (spark || dialect == "duckdb")) {
+                    outputs.push(unsupported(super::EXCEPT_JOINED));
+                    return;
+                }
+                if spark && merged.contains(name) {
+                    seen.insert(name.clone());
+                }
+            }
+        }
         for relation in relations {
             let columns = self.columns(&relation);
             let star = |column: Option<String>| Output {
