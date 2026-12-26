@@ -4,6 +4,7 @@
 
 - New in Python, typed: `partial_lineage`, `join_lineage`, `query_blocks` (with `render_physical`) and
   `AnalysisSchema`, which loads the tables once and has parallel `*_many` batches.
+- Type stubs, in `ferrosql-stubs`, for every submodule, so that type checkers resolve them.
 - New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
 
 ## 0.2.0

@@ -36,6 +36,8 @@ Changelog = "https://github.com/bmsuisse/ferrosql/releases"
 
 [tool.maturin]
 manifest-path = "crates/ferrosql-python/Cargo.toml"
+# The submodules are made at run time, so type checkers need a stub for each (PEP 561)
+include = [{ path = "ferrosql-stubs/**/*.pyi", format = ["sdist", "wheel"] }]
 # Used by `maturin build --release --pgo`, which needs rustup's llvm-tools
 pgo-command = "python tools/pgo_train.py"
 # The training needs only the wheel, not the default `dev` group
@@ -49,7 +51,7 @@ dev = ["maturin>=1.9,<2", { include-group = "test" }]
 
 [tool.uv]
 # Without this, `uv run pytest` keeps testing the build from before a Rust change.
-cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "crates/**/*.rs" }, { file = "crates/**/*.py" }, { file = "ferrosql.pyi" }, { file = "crates/*/Cargo.toml" }]
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "crates/**/*.rs" }, { file = "crates/**/*.py" }, { file = "ferrosql-stubs/**/*.pyi" }, { file = "crates/*/Cargo.toml" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

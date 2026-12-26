@@ -8,6 +8,9 @@ _TableName = tuple[str | None, str | None, str]
 
 def __getattr__(name: str) -> Any: ...
 
+diff: Any
+"""The submodule `ferrosql.diff`, which is also callable as its `diff`."""
+
 class NotPhysical(ValueError): ...
 
 @final

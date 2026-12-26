@@ -24,7 +24,7 @@ class Installed(unittest.TestCase):
     def test_no_sqlglot(self):
         self.assertIsNone(importlib.util.find_spec("sqlglot"))
         top = {path.parts[0] for path in importlib.metadata.files("ferrosql")}
-        self.assertEqual({name for name in top if "dist-info" not in name}, {"ferrosql"})
+        self.assertEqual({name for name in top if "dist-info" not in name}, {"ferrosql", "ferrosql-stubs"})
 
     def test_parse_and_transpile(self):
         self.assertEqual(
