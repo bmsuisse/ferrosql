@@ -14,8 +14,7 @@ impl Ast {
     pub fn interval(&mut self, id: NodeId) -> NodeId {
         let this = self.child(id, "expression").map(|e| self.copy(e));
         let unit = self.unit(id).map(|unit| self.copy(unit));
-        let args = [("this", this.into()), ("unit", unit.into())];
-        self.create(Kind::Interval, args)
+        make!(self, Kind::Interval, this, unit)
     }
 
     // py: expressions/temporal.py::TsOrDsAdd.return_type

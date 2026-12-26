@@ -1,12 +1,11 @@
-
+use super::GeneratorPort;
 use super::func_of;
 use super::value;
-use super::GeneratorPort;
-use crate::optimizer::schema::parse_data_type;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, GeneratorClass, helpers};
 use crate::errors::SqlglotError;
 use crate::generator::{Expressions, Generator, Sql, SqlFn};
+use crate::optimizer::schema::parse_data_type;
 use crate::time::format_time;
 
 pub const PORT: GeneratorPort = GeneratorPort {
@@ -87,10 +86,7 @@ fn truncate(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 fn binary_node(g: &mut Generator, kind: Kind, this: NodeId, expression: NodeId) -> NodeId {
-    g.ast.create(
-        kind,
-        [("this", this.into()), ("expression", expression.into())],
-    )
+    make!(g.ast, kind, this, expression)
 }
 
 fn binop(g: &mut Generator, kind: Kind, left: NodeId, right: NodeId) -> NodeId {
@@ -98,7 +94,7 @@ fn binop(g: &mut Generator, kind: Kind, left: NodeId, right: NodeId) -> NodeId {
     let [left, right] = [left, right].map(|side| {
         let copy = g.ast.copy(side);
         match wrap && g.ast.is(copy, Kind::Binary) {
-            true => g.ast.create(Kind::Paren, [("this", copy.into())]),
+            true => make!(g.ast, Kind::Paren, this = copy),
             false => copy,
         }
     });
@@ -181,19 +177,16 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TsOrDsDiff => diff,
         Kind::CurrentDatetime => |g, _| {
             let six = g.ast.number("6");
-            let now = g.ast.create(Kind::CurrentTimestamp, [("this", six.into())]);
+            let now = make!(g.ast, Kind::CurrentTimestamp, this = six);
             let size = g.ast.number("6");
-            let param = g.ast.create(Kind::DataTypeParam, [("this", size.into())]);
-            let to = g.ast.create(
+            let param = make!(g.ast, Kind::DataTypeParam, this = size);
+            let to = make!(
+                g.ast,
                 Kind::DataType,
-                [
-                    ("this", DType::DATETIME.into()),
-                    ("expressions", vec![Value::Node(param)].into()),
-                ],
+                this = DType::DATETIME,
+                expressions = vec![Value::Node(param)]
             );
-            let cast = g
-                .ast
-                .create(Kind::Cast, [("this", now.into()), ("to", to.into())]);
+            let cast = make!(g.ast, Kind::Cast, this = now, to);
             g.sql(cast)
         },
         Kind::JSONExtract => |g, id| {
@@ -219,9 +212,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let this = value(g, id, "this");
             Ok(g.ast.json_path_part(&this))
         },
-        Kind::JSONFormat => {
-            |g, id| renamed(g, id, "JSON_PRETTY", &["options", "is_json"])
-        }
+        Kind::JSONFormat => |g, id| renamed(g, id, "JSON_PRETTY", &["options", "is_json"]),
         Kind::JSONArrayAgg => |g, id| {
             without(g, id, &["null_handling", "return_type", "strict"])?;
             let args = g.format_args(&[value(g, id, "this")], ", ")?;
@@ -260,9 +251,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Cbrt => |g, id| {
             let [one, three] = ["1", "3"].map(|number| g.ast.number(number));
             let third = binary_node(g, Kind::Div, one, three);
-            let pow = g.ast.create(
+            let pow = make!(
+                g.ast,
                 Kind::Pow,
-                [("this", value(g, id, "this")), ("expression", third.into())],
+                this = value(g, id, "this"),
+                expression = third
             );
             g.sql(pow)
         },
@@ -270,10 +263,12 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::Repeat => |g, id| {
             let empty = g.ast.string("");
             let length = func_of(g, id, "LENGTH", &["this"])?;
-            let length = g.ast.create(Kind::Var, [("this", length.into())]);
-            let times = g.ast.create(
+            let length = make!(g.ast, Kind::Var, this = length);
+            let times = make!(
+                g.ast,
                 Kind::Mul,
-                [("this", length.into()), ("expression", value(g, id, "times"))],
+                this = length,
+                expression = value(g, id, "times")
             );
             let args = [empty.into(), times.into(), value(g, id, "this")];
             g.func("LPAD", &args)
@@ -305,7 +300,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::RegexpILike => |g, id| {
             let [this, expression] = ["this", "expression"].map(|key| {
                 let inner = value(g, id, key);
-                g.ast.create(Kind::Lower, [("this", inner)])
+                make!(g.ast, Kind::Lower, this = inner)
             });
             let like = binary_node(g, Kind::RegexpLike, this, expression);
             g.binary(like, "RLIKE")
@@ -350,7 +345,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 
 fn stuff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let (Some(start), Some(length)) = (g.ast.child(id, "start"), g.ast.child(id, "length")) else {
-        return Err(SqlglotError::Value("STUFF needs a start and a length".to_owned()));
+        return Err(SqlglotError::Value(
+            "STUFF needs a start and a length".to_owned(),
+        ));
     };
     let one = g.ast.number("1");
     let before = g.ast.number("1");
@@ -419,7 +416,13 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::CurrentDate => currentdate_sql,
         Kind::CurrentTime => |g, id| current_sql(g, id, "UTC_TIME", "CURRENT_TIME", "CurrentTime"),
         Kind::CurrentTimestamp => |g, id| {
-            current_sql(g, id, "UTC_TIMESTAMP", "CURRENT_TIMESTAMP", "CurrentTimestamp")
+            current_sql(
+                g,
+                id,
+                "UTC_TIMESTAMP",
+                "CURRENT_TIMESTAMP",
+                "CurrentTimestamp",
+            )
         },
         Kind::StandardHash => standardhash_sql,
         Kind::TruncateTable => truncatetable_sql,
@@ -456,7 +459,7 @@ fn isascii_sql(g: &mut Generator, id: NodeId) -> Sql {
     };
     let pattern = g.ast.string("^[\x00-\x7f]*$");
     let rlike = binop(g, Kind::RegexpLike, this, pattern);
-    let paren = g.ast.create(Kind::Paren, [("this", rlike.into())]);
+    let paren = make!(g.ast, Kind::Paren, this = rlike);
     g.sql(paren)
 }
 
@@ -476,19 +479,16 @@ fn jsonvalue_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "on_condition") {
         g.unsupported("JSON_VALUE does not support on_condition")?;
     }
-    let mut result = g.ast.create(
+    let mut result = make!(
+        g.ast,
         Kind::JSONExtractScalar,
-        [
-            ("this", value(g, id, "this")),
-            ("expression", value(g, id, "path")),
-            ("json_type", "STRING".into()),
-        ],
+        this = value(g, id, "this"),
+        expression = value(g, id, "path"),
+        json_type = "STRING"
     );
     let returning = value(g, id, "returning");
     if !returning.is_none() {
-        result = g
-            .ast
-            .create(Kind::Cast, [("this", result.into()), ("to", returning)]);
+        result = make!(g.ast, Kind::Cast, this = result, to = returning);
     }
     g.sql(result)
 }

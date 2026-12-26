@@ -46,19 +46,17 @@ impl Generator {
             return self.sql(arg);
         }
         let copy = self.ast.copy(arg);
-        let null = self.ast.create(Kind::Null, []);
-        let is_null = self.ast.create(
-            Kind::Is,
-            [("this", copy.into()), ("expression", null.into())],
-        );
-        let null = self.ast.create(Kind::Null, []);
+        let null = make!(self.ast, Kind::Null);
+        let is_null = make!(self.ast, Kind::Is, this = copy, expression = null);
+        let null = make!(self.ast, Kind::Null);
         let array = self.ast.array(Kind::Array, &[arg], false);
-        let args = [
-            ("this", is_null.into()),
-            ("true", null.into()),
-            ("false", array.into()),
-        ];
-        let node = self.ast.create(Kind::If, args);
+        let node = make!(
+            self.ast,
+            Kind::If,
+            this = is_null,
+            true = null,
+            false = array
+        );
         self.sql(node)
     }
 
@@ -67,12 +65,13 @@ impl Generator {
         let mut this = self.ast.child(id, "this");
         if self.flag(id, "zone") {
             let utc = self.ast.literal_string("UTC");
-            let args = [
-                ("source_tz", utc.into()),
-                ("target_tz", self.ast.get(id, "zone").clone()),
-                ("timestamp", this.into()),
-            ];
-            this = Some(self.ast.create(Kind::ConvertTimezone, args));
+            this = Some(make!(
+                self.ast,
+                Kind::ConvertTimezone,
+                source_tz = utc,
+                target_tz = self.ast.get(id, "zone").clone(),
+                timestamp = this
+            ));
         }
         let this = self.required(this)?;
         let cast = self.cast_of(this, DType::VARCHAR)?;
@@ -84,13 +83,14 @@ impl Generator {
         let epoch = self.ast.literal_string("1970-01-01");
         let epoch = self.cast_of(epoch, DType::DATE)?;
         let day = self.ast.identifier("day", None);
-        let day = self.ast.create(Kind::Column, [("this", day.into())]);
-        let args = [
-            ("this", self.required(self.ast.child(id, "this"))?.into()),
-            ("expression", epoch.into()),
-            ("unit", day.into()),
-        ];
-        let node = self.ast.create(Kind::DateDiff, args);
+        let day = make!(self.ast, Kind::Column, this = day);
+        let node = make!(
+            self.ast,
+            Kind::DateDiff,
+            this = self.required(self.ast.child(id, "this"))?,
+            expression = epoch,
+            unit = day
+        );
         self.sql(node)
     }
 

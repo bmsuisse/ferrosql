@@ -41,14 +41,12 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, Key::Str("JSON_AGG")) => |p| {
             let this = p.parse_term(true)?;
             let order = p.parse_order(None, false, true)?;
-            let pair = [("this", this.into()), ("order", order.into())];
-            Ok(Some(p.ast.create(Kind::JSONArrayAgg, pair)))
+            Ok(Some(make!(p.ast, Kind::JSONArrayAgg, this, order)))
         },
         (Table::Alter, Key::Str("CHANGE")) => |p| {
             let this = p.parse_column()?;
             let to = p.parse_column()?;
-            p.expression(Kind::RenameColumn, [("this", this.into()), ("to", to.into())])
-                .map(Some)
+            node!(p, Kind::RenameColumn, this, to).map(Some)
         },
         _ => return None,
     })
@@ -108,23 +106,20 @@ fn from_positions(
 // py: parsers/singlestore.py::cast_to_time6
 fn cast_to_time6(p: &mut Parser, expression: Value) -> NodeId {
     let six = p.ast.number("6");
-    let param = p.ast.create(Kind::DataTypeParam, [("this", six.into())]);
-    let to = p.ast.create(
+    let param = make!(p.ast, Kind::DataTypeParam, this = six);
+    let to = make!(
+        p.ast,
         Kind::DataType,
-        [
-            ("this", DType::TIME.into()),
-            ("expressions", vec![param].into()),
-        ],
+        this = DType::TIME,
+        expressions = vec![param]
     );
-    p.ast
-        .create(Kind::Cast, [("this", expression), ("to", to.into())])
+    make!(p.ast, Kind::Cast, this = expression, to)
 }
 
 fn time_to_str(p: &mut Parser, this: Value, format: &str) -> Res<NodeId> {
     let format = p.ast.string(format);
     let format = mysql::mysql_format_time(p, Some(format))?;
-    Ok(p.ast
-        .create(Kind::TimeToStr, [("this", this), ("format", format)]))
+    Ok(make!(p.ast, Kind::TimeToStr, this, format))
 }
 
 /// `HOUR` and its siblings: a part of the time as an integer.
@@ -144,23 +139,17 @@ fn formatted(p: &mut Parser, args: &[NodeId], kind: Kind, mysql: bool) -> Res<No
     ))
 }
 
-fn json_path(
-    p: &mut Parser,
-    args: &[NodeId],
-    kind: Kind,
-    json_type: Option<&str>,
-) -> Res<NodeId> {
+fn json_path(p: &mut Parser, args: &[NodeId], kind: Kind, json_type: Option<&str>) -> Res<NodeId> {
     helpers::build_json_extract_path(&mut p.ast, args, kind, true, false, json_type)
 }
 
 fn array_contains(p: &mut Parser, args: &[NodeId], json_type: &str) -> Res<NodeId> {
-    Ok(p.ast.create(
+    Ok(make!(
+        p.ast,
         Kind::JSONArrayContains,
-        [
-            ("this", arg(args, 1)),
-            ("expression", arg(args, 0)),
-            ("json_type", json_type.into()),
-        ],
+        this = arg(args, 1),
+        expression = arg(args, 0),
+        json_type
     ))
 }
 
@@ -176,8 +165,7 @@ fn function(name: &str) -> Option<FunctionFn> {
         "TIME_FORMAT" => |p, args| {
             let time = cast_to_time6(p, arg(&args, 0));
             let format = mysql::mysql_format_time(p, args.get(1).copied())?;
-            let pair = [("this", time.into()), ("format", format)];
-            Ok(p.ast.create(Kind::TimeToStr, pair))
+            Ok(make!(p.ast, Kind::TimeToStr, this = time, format))
         },
         "HOUR" => |p, args| time_part(p, &args, "%k"),
         "MICROSECOND" => |p, args| time_part(p, &args, "%f"),
@@ -188,12 +176,10 @@ fn function(name: &str) -> Option<FunctionFn> {
         "WEEKDAY" => |p, args| {
             let day = from_positions(p, Kind::DayOfWeek, &args, &[("this", 0)]);
             let five = p.ast.number("5");
-            let pair = [("this", day.into()), ("expression", five.into())];
-            let sum = p.ast.create(Kind::Add, pair);
-            let paren = p.ast.create(Kind::Paren, [("this", sum.into())]);
+            let sum = make!(p.ast, Kind::Add, this = day, expression = five);
+            let paren = make!(p.ast, Kind::Paren, this = sum);
             let seven = p.ast.number("7");
-            let pair = [("this", paren.into()), ("expression", seven.into())];
-            Ok(p.ast.create(Kind::Mod, pair))
+            Ok(make!(p.ast, Kind::Mod, this = paren, expression = seven))
         },
         "TIME_BUCKET" => |p, args| {
             let keys = [("this", 0), ("expression", 1), ("origin", 2)];
@@ -224,17 +210,15 @@ fn function(name: &str) -> Option<FunctionFn> {
         "JSON_ARRAY_CONTAINS_JSON" => |p, args| array_contains(p, &args, "JSON"),
         "JSON_KEYS" => |p, args| {
             let rest = args.get(1..).unwrap_or(&[]).to_vec();
-            let pair = [("this", arg(&args, 0)), ("expressions", rest.into())];
-            Ok(p.ast.create(Kind::JSONKeys, pair))
+            Ok(make!(
+                p.ast,
+                Kind::JSONKeys,
+                this = arg(&args, 0),
+                expressions = rest
+            ))
         },
-        "JSON_BUILD_ARRAY" => |p, args| {
-            Ok(p.ast
-                .create(Kind::JSONArray, [("expressions", args.into())]))
-        },
-        "JSON_BUILD_OBJECT" => |p, args| {
-            Ok(p.ast
-                .create(Kind::JSONObject, [("expressions", args.into())]))
-        },
+        "JSON_BUILD_ARRAY" => |p, args| Ok(make!(p.ast, Kind::JSONArray, expressions = args)),
+        "JSON_BUILD_OBJECT" => |p, args| Ok(make!(p.ast, Kind::JSONObject, expressions = args)),
         "TIMESTAMPDIFF" => |p, args| {
             let keys = [("this", 2), ("expression", 1), ("unit", 0)];
             Ok(from_positions(p, Kind::TimestampDiff, &args, &keys))
@@ -271,21 +255,20 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
         TokenType::COLON_GT => |p, this, to| cast_operator(p, Kind::Cast, this, to),
         TokenType::NCOLON_GT => |p, this, to| cast_operator(p, Kind::TryCast, this, to),
         TokenType::DCOLON => |p, this, path| path_operator(p, this, path, Kind::JSONExtract, None),
-        TokenType::DCOLONDOLLAR => |p, this, path| {
-            path_operator(p, this, path, Kind::JSONExtractScalar, Some("STRING"))
-        },
-        TokenType::DCOLONPERCENT => |p, this, path| {
-            path_operator(p, this, path, Kind::JSONExtractScalar, Some("DOUBLE"))
-        },
+        TokenType::DCOLONDOLLAR => {
+            |p, this, path| path_operator(p, this, path, Kind::JSONExtractScalar, Some("STRING"))
+        }
+        TokenType::DCOLONPERCENT => {
+            |p, this, path| path_operator(p, this, path, Kind::JSONExtractScalar, Some("DOUBLE"))
+        }
         TokenType::DCOLONQMARK => |p, this, path| {
             let name = path.map(|path| p.ast.name(path).to_owned());
-            p.expression(
+            node!(
+                p,
                 Kind::JSONExists,
-                [
-                    ("this", this.into()),
-                    ("path", name.into()),
-                    ("from_dcolonqmark", true.into()),
-                ],
+                this,
+                path = name,
+                from_dcolonqmark = true
             )
             .map(Some)
         },
@@ -294,8 +277,7 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
 }
 
 fn cast_operator(p: &mut Parser, kind: Kind, this: Option<NodeId>, to: Option<NodeId>) -> Res {
-    p.expression(kind, [("this", this.into()), ("to", to.into())])
-        .map(Some)
+    node!(p, kind, this, to).map(Some)
 }
 
 fn path_operator(

@@ -29,11 +29,13 @@ fn lambda(token: TokenType) -> Option<LambdaFn> {
     match token {
         TokenType::FARROW => Some(|p, expressions| {
             let value = p.parse_assignment()?;
-            let pairs = [
-                ("this", expressions.first().copied().into()),
-                ("expression", value.into()),
-            ];
-            p.expression(Kind::Kwarg, pairs).map(Some)
+            node!(
+                p,
+                Kind::Kwarg,
+                this = expressions.first().copied(),
+                expression = value
+            )
+            .map(Some)
         }),
         _ => None,
     }
@@ -48,7 +50,7 @@ fn parse_lambda_arg(parser: &mut Parser) -> Res {
 fn parse_map(p: &mut Parser) -> Res {
     if p.match_(TokenType::L_PAREN) {
         let query = p.parse_select(SelectArgs::default())?;
-        let to_map = p.expression(Kind::ToMap, [("this", query.into())])?;
+        let to_map = node!(p, Kind::ToMap, this = query)?;
         p.match_r_paren(None)?;
         return Ok(Some(to_map));
     }
@@ -59,13 +61,11 @@ fn parse_map(p: &mut Parser) -> Res {
     for entry in p.parse_csv(|p| p.parse_lambda(false))? {
         let this = p.ast.get(entry, "this").clone();
         let value = p.ast.get(entry, "expression").clone();
-        let pairs = [("this", this), ("expression", value)];
-        entries.push(p.ast.create(Kind::PropertyEQ, pairs));
+        entries.push(make!(p.ast, Kind::PropertyEQ, this, expression = value));
     }
     if !p.match_(TokenType::R_BRACKET) {
         p.raise_error("Expecting ]")?;
     }
-    let entries = p.expression(Kind::Struct, [("expressions", entries.into())])?;
-    p.expression(Kind::ToMap, [("this", entries.into())])
-        .map(Some)
+    let entries = node!(p, Kind::Struct, expressions = entries)?;
+    node!(p, Kind::ToMap, this = entries).map(Some)
 }

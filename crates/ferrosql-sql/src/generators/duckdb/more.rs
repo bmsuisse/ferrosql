@@ -1,10 +1,10 @@
 //! JSON, casts, unsupported functions and the remaining `DuckDBGenerator` methods.
 
-use crate::ast::nodes;
 use super::build::*;
 use super::transform::{arrow_json_extract, call, is_binary};
 use super::*;
 use crate::ast::Ast;
+use crate::ast::nodes;
 use crate::expressions::Convert;
 
 const TEXT_TO_DATE_SLASH: &str = "%m/%d/%Y";
@@ -19,7 +19,9 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::CheckJson => check_json,
         Kind::ParseJSON => parse_json,
         Kind::BitLength => bit_length,
-        Kind::Compress => |g, id| no_function(g, id, "DuckDB does not support the COMPRESS() function"),
+        Kind::Compress => {
+            |g, id| no_function(g, id, "DuckDB does not support the COMPRESS() function")
+        }
         Kind::Encrypt => |g, id| no_function(g, id, "ENCRYPT is not supported in DuckDB"),
         Kind::EncryptRaw => |g, id| no_function(g, id, "ENCRYPT_RAW is not supported in DuckDB"),
         Kind::ParseUrl => |g, id| no_function(g, id, "PARSE_URL is not supported in DuckDB"),
@@ -44,8 +46,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         },
         Kind::RtrimmedLength => |g, id| {
             let this = arg(&g.ast, id, "this");
-            let args = [("this", this), ("position", "TRAILING".into())];
-            let trim = g.ast.create(Kind::Trim, args);
+            let trim = make!(g.ast, Kind::Trim, this, position = "TRAILING");
             g.func("LENGTH", &[trim.into()])
         },
         Kind::Seq1 => |g, id| sequence(g, id, 1),
@@ -108,8 +109,7 @@ fn try_cast(g: &mut Generator, id: NodeId) -> Sql {
         let has_slash = template(&mut g.ast, "CONTAINS(:a, :b)", &args)?;
         let letters = g.ast.string("[A-Za-z]");
         let has_letters = node2(&mut g.ast, Kind::RegexpLike, source, letters);
-        let args = [("this", source.into()), ("to", to.into())];
-        let fallback = g.ast.create(Kind::TryCast, args);
+        let fallback = make!(g.ast, Kind::TryCast, this = source, to);
         let branches = [(has_slash, slash_date), (has_letters, month_date)];
         let node = case(&mut g.ast, None, &branches, Some(fallback))?;
         return g.sql(node);
@@ -130,8 +130,7 @@ fn try_cast(g: &mut Generator, id: NodeId) -> Sql {
             let suffix = g.ast.string(&suffix);
             node2(&mut g.ast, Kind::DPipe, source, suffix)
         };
-        let args = [("this", value.into()), ("to", target.into())];
-        let node = g.ast.create(Kind::TryCast, args);
+        let node = make!(g.ast, Kind::TryCast, this = value, to = target);
         return g.sql(node);
     }
     g.trycast_sql(id)
@@ -195,11 +194,8 @@ fn approx_quantiles(g: &mut Generator, id: NodeId) -> Sql {
     let quantiles: Vec<NodeId> = (0..=count)
         .map(|i| g.ast.number(&quotient(i, count)))
         .collect();
-    let array = g
-        .ast
-        .create(Kind::Array, [("expressions", quantiles.into())]);
-    let args = [("this", this.into()), ("quantile", array.into())];
-    let node = g.ast.create(Kind::ApproxQuantile, args);
+    let array = make!(g.ast, Kind::Array, expressions = quantiles);
+    let node = make!(g.ast, Kind::ApproxQuantile, this, quantile = array);
     g.sql(node)
 }
 
@@ -211,8 +207,7 @@ fn timestamp(g: &mut Generator, id: NodeId) -> Sql {
         let this = required(&mut g.ast, id, "this")?;
         let this = cast(&mut g.ast, this, DType::TIMESTAMP)?;
         let zone = super::temporal::normalize_timezone_offset(&mut g.ast, zone);
-        let args = [("this", this.into()), ("zone", zone.into())];
-        let node = g.ast.create(Kind::AtTimeZone, args);
+        let node = make!(g.ast, Kind::AtTimeZone, this, zone);
         return g.sql(node);
     }
     helpers::no_timestamp_sql(g, id)
@@ -290,12 +285,13 @@ fn datetime_array(g: &mut Generator, id: NodeId) -> Sql {
         let value = required(&mut g.ast, id, key)?;
         bounds.push(super::transform::implicit_cast_to(&mut g.ast, value, to)?);
     }
-    let args = [
-        ("start", bounds[0].into()),
-        ("end", bounds[1].into()),
-        ("step", arg(&g.ast, id, "step")),
-    ];
-    let mut series = g.ast.create(Kind::GenerateSeries, args);
+    let mut series = make!(
+        g.ast,
+        Kind::GenerateSeries,
+        start = bounds[0],
+        end = bounds[1],
+        step = arg(&g.ast, id, "step")
+    );
     if dates {
         series = template(&mut g.ast, "CAST(:x AS ARRAY<DATE>)", &[("x", series)])?;
     }
@@ -304,11 +300,12 @@ fn datetime_array(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_json_extract_value_array_sql
 fn json_value_array(g: &mut Generator, id: NodeId, to: &str) -> Sql {
-    let args = [
-        ("this", arg(&g.ast, id, "this")),
-        ("expression", arg(&g.ast, id, "expression")),
-    ];
-    let extract = g.ast.create(Kind::JSONExtract, args);
+    let extract = make!(
+        g.ast,
+        Kind::JSONExtract,
+        this = arg(&g.ast, id, "this"),
+        expression = arg(&g.ast, id, "expression")
+    );
     sql_of(g, &format!("CAST(:x AS {to})"), &[("x", extract)])
 }
 
@@ -320,8 +317,7 @@ fn entry_key(g: &mut Generator) -> (NodeId, NodeId) {
 }
 
 fn lambda_of_x(g: &mut Generator, body: NodeId, x: NodeId) -> NodeId {
-    let args = [("this", body.into()), ("expressions", vec![x].into())];
-    g.ast.create(Kind::Lambda, args)
+    make!(g.ast, Kind::Lambda, this = body, expressions = vec![x])
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.mapdelete_sql
@@ -329,8 +325,7 @@ fn map_delete(g: &mut Generator, id: NodeId) -> Sql {
     let map = required(&mut g.ast, id, "this")?;
     let keys = nodes(&g.ast, id, "expressions");
     let (dot, x) = entry_key(g);
-    let args = [("this", dot.into()), ("expressions", keys.into())];
-    let within = g.ast.create(Kind::In, args);
+    let within = make!(g.ast, Kind::In, this = dot, expressions = keys);
     let without = g.ast.not_(within, true);
     let lambda = lambda_of_x(g, without, x);
     let entries = template(&mut g.ast, "MAP_ENTRIES(:m)", &[("m", map)])?;
@@ -349,8 +344,7 @@ fn map_pick(g: &mut Generator, id: NodeId) -> Sql {
             template(&mut g.ast, "ARRAY_CONTAINS(:a, :b)", &args)?
         }
         _ => {
-            let args = [("this", dot.into()), ("expressions", keys.into())];
-            g.ast.create(Kind::In, args)
+            make!(g.ast, Kind::In, this = dot, expressions = keys)
         }
     };
     let lambda = lambda_of_x(g, body, x);
@@ -396,7 +390,11 @@ pub(super) fn seq_expression(ast: &mut Ast, base: NodeId, byte_width: u32, signe
         }
         false => ":base % :max_val",
     };
-    template(ast, text, &[("base", base), ("max_val", max), ("half", half)])
+    template(
+        ast,
+        text,
+        &[("base", base), ("max_val", max), ("half", half)],
+    )
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.generator_sql
@@ -422,8 +420,12 @@ pub(super) fn json_extract_scalar(g: &mut Generator, id: NodeId) -> Sql {
     let value = helpers::rename_func(g, id, "JSON_VALUE")?;
     let value = var(&mut g.ast, &value);
     let path = g.ast.string("$");
-    let args = [("this", value.into()), ("expression", path.into())];
-    let node = g.ast.create(Kind::JSONExtractScalar, args);
+    let node = make!(
+        g.ast,
+        Kind::JSONExtractScalar,
+        this = value,
+        expression = path
+    );
     // `->>` binds looser than most operators, so the wrap logic needs the parent
     g.ast[node].parent = g.ast[id].parent;
     arrow_json_extract(g, node)
@@ -490,9 +492,7 @@ fn to_boolean(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 fn hashed_random(g: &mut Generator, seed: NodeId) -> NodeId {
-    let hash = g
-        .ast
-        .create(Kind::Hash, [("expressions", vec![seed].into())]);
+    let hash = make!(g.ast, Kind::Hash, expressions = vec![seed]);
     let absolute = node1(&mut g.ast, Kind::Abs, hash);
     let million = num(&mut g.ast, 1_000_000);
     let rest = node2(&mut g.ast, Kind::Mod, absolute, million);
@@ -509,7 +509,7 @@ fn uniform(g: &mut Generator, id: NodeId) -> Sql {
     let whole = int_of(&g.ast, low).is_some() && int_of(&g.ast, high).is_some();
     let random = match seed.filter(|&s| !g.ast.is(s, Kind::Rand)) {
         Some(seed) => hashed_random(g, seed),
-        None => g.ast.create(Kind::Rand, []),
+        None => make!(g.ast, Kind::Rand),
     };
     let mut range = node2(&mut g.ast, Kind::Sub, high, low);
     if whole {
@@ -522,9 +522,7 @@ fn uniform(g: &mut Generator, id: NodeId) -> Sql {
     if whole {
         let floor = node1(&mut g.ast, Kind::Floor, result);
         let to = g.ast.data_type(DType::BIGINT);
-        result = g
-            .ast
-            .create(Kind::Cast, [("this", floor.into()), ("to", to.into())]);
+        result = make!(g.ast, Kind::Cast, this = floor, to);
     }
     g.sql(result)
 }
@@ -536,7 +534,7 @@ fn normal(g: &mut Generator, id: NodeId) -> Sql {
     let gen_node = required(&mut g.ast, id, "gen")?;
     let random = g.ast.is(gen_node, Kind::Rand);
     let [u1, u2] = if random && g.ast.child(gen_node, "this").is_none() {
-        [(); 2].map(|()| g.ast.create(Kind::Rand, []))
+        [(); 2].map(|()| make!(g.ast, Kind::Rand))
     } else {
         let seed = match random {
             true => required(&mut g.ast, gen_node, "this")?,
@@ -549,7 +547,12 @@ fn normal(g: &mut Generator, id: NodeId) -> Sql {
         let next = node2(&mut g.ast, Kind::Add, copy, one);
         [first, template(&mut g.ast, SEEDED, &[("seed", next)])?]
     };
-    let args = [("mean", mean), ("stddev", deviation), ("u1", u1), ("u2", u2)];
+    let args = [
+        ("mean", mean),
+        ("stddev", deviation),
+        ("u1", u1),
+        ("u2", u2),
+    ];
     sql_of(
         g,
         ":mean + (:stddev * SQRT(-2 * LN(GREATEST(:u1, 1e-10))) * COS(2 * PI() * :u2))",
@@ -583,7 +586,7 @@ fn zipf(g: &mut Generator, id: NodeId) -> Sql {
     let n = required(&mut g.ast, id, "elementcount")?;
     let gen_node = required(&mut g.ast, id, "gen")?;
     let random = match g.ast.is(gen_node, Kind::Rand) {
-        true => g.ast.create(Kind::Rand, []),
+        true => make!(g.ast, Kind::Rand),
         false => {
             let copy = g.ast.copy(gen_node);
             hashed_random(g, copy)
@@ -622,20 +625,24 @@ fn binary_position(g: &mut Generator, id: NodeId, this: NodeId, position: Option
         // The arithmetic is bounded too: DuckDB may fold unreachable CASE branches
         let length = node1(&mut g.ast, Kind::ByteLength, this);
         let zero = num(&mut g.ast, 0);
-        let args = [("this", length.into()), ("expressions", vec![zero].into())];
-        let length = g.ast.create(Kind::Coalesce, args);
+        let length = make!(
+            g.ast,
+            Kind::Coalesce,
+            this = length,
+            expressions = vec![zero]
+        );
         let limit = op_n(&mut g.ast, length, Kind::Add, 1);
-        let args = [
-            ("this", position.into()),
-            ("expressions", vec![limit].into()),
-            ("ignore_nulls", true.into()),
-        ];
-        let least = g.ast.create(Kind::Least, args);
+        let least = make!(
+            g.ast,
+            Kind::Least,
+            this = position,
+            expressions = vec![limit],
+            ignore_nulls = true
+        );
         offset = op_n(&mut g.ast, least, Kind::Sub, 1);
         let start = op_n(&mut g.ast, offset, Kind::Mul, 2);
         let start = op_n(&mut g.ast, start, Kind::Add, 1);
-        let args = [("this", haystack.into()), ("start", start.into())];
-        haystack = g.ast.create(Kind::Substring, args);
+        haystack = make!(g.ast, Kind::Substring, this = haystack, start);
     }
     // Whole bytes are matched, a two-character sentinel counting as the first byte
     let sentinel = g.ast.string("xx");
@@ -644,12 +651,13 @@ fn binary_position(g: &mut Generator, id: NodeId, this: NodeId, position: Option
     let hex = node1(&mut g.ast, Kind::Hex, substr);
     let pattern = node2(&mut g.ast, Kind::DPipe, start, hex);
     let group = num(&mut g.ast, 1);
-    let args = [
-        ("this", padded.into()),
-        ("expression", pattern.into()),
-        ("group", group.into()),
-    ];
-    let prefix = g.ast.create(Kind::RegexpExtract, args);
+    let prefix = make!(
+        g.ast,
+        Kind::RegexpExtract,
+        this = padded,
+        expression = pattern,
+        group
+    );
     let length = node1(&mut g.ast, Kind::Length, prefix);
     let half = op_n(&mut g.ast, length, Kind::IntDiv, 2);
     let mut result = g.ast.paren(half, false);

@@ -1,7 +1,7 @@
 use super::qualify_columns::is_table_pseudocolumn;
 use super::schema::MappingSchema;
 use super::scope::{Source, expr_error, traverse_scope};
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 
@@ -70,8 +70,8 @@ pub fn isolate_table_selects(
             let table = ast
                 .alias_(source, Some(Name::Str(&name)), Some(&[]), None, true)
                 .map_err(expr_error)?;
-            let star = ast.create(Kind::Star, []);
-            let select = ast.create(Kind::Select, [("expressions", Value::from(vec![star]))]);
+            let star = make!(ast, Kind::Star);
+            let select = make!(ast, Kind::Select, expressions = vec![star]);
             let select = ast.from_(select, table, false);
             let subquery = ast
                 .subquery(select, Some(Name::Str(&alias)), false)

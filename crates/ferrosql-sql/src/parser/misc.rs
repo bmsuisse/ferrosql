@@ -25,15 +25,17 @@ impl Parser {
         };
         let group = self.parse_group()?;
 
-        let args = [
-            ("this", this.into()),
-            ("expressions", expressions),
-            ("using", using),
-            ("group", group.into()),
-            ("unpivot", is_unpivot.into()),
-            ("into", into.into()),
-        ];
-        self.expression(Kind::Pivot, args).map(Some)
+        node!(
+            self,
+            Kind::Pivot,
+            this,
+            expressions,
+            using,
+            group,
+            unpivot = is_unpivot,
+            into
+        )
+        .map(Some)
     }
 
     fn parse_pivot_on(&mut self) -> Res {
@@ -62,7 +64,6 @@ impl Parser {
             true => self.parse_csv(Self::parse_column)?.into(),
             false => false.into(),
         };
-        let args = [("this", this), ("expressions", expressions)];
-        self.expression(Kind::UnpivotColumns, args).map(Some)
+        node!(self, Kind::UnpivotColumns, this, expressions).map(Some)
     }
 }

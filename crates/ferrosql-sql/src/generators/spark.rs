@@ -1,8 +1,7 @@
-
 use super::GeneratorPort;
 use super::func_of;
-use super::value;
 use super::spark2::{self, temporary_storage_provider, version_at_least};
+use super::value;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::errors::SqlglotError;
@@ -34,7 +33,11 @@ fn date_add_sql(g: &mut Generator, id: NodeId) -> Sql {
         return func_of(g, id, "DATE_ADD", &["this", "expression"]);
     }
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
-    let args = [unit.into(), value(g, id, "expression"), value(g, id, "this")];
+    let args = [
+        unit.into(),
+        value(g, id, "expression"),
+        value(g, id, "this"),
+    ];
     let mut this = g.func("DATE_ADD", &args)?;
     if is_ts_or_ds {
         // The 3 arg version of DATE_ADD produces a timestamp in Spark3/DB
@@ -78,9 +81,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         | Kind::DatetimeSub
         | Kind::TimeAdd
         | Kind::TimeSub
-        | Kind::TimestampSub => {
-            |g, id| helpers::date_delta_to_binary_interval_op(g, id, false)
-        }
+        | Kind::TimestampSub => |g, id| helpers::date_delta_to_binary_interval_op(g, id, false),
         Kind::PartitionedByProperty => |g, id| {
             let schema = helpers::required(&g.ast, id, "this")?;
             let mut sqls = Vec::new();
@@ -89,7 +90,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
                 sqls.push(g.sql_value(&item)?);
             }
             let list: Vec<Value> = sqls.into_iter().map(Value::Str).collect();
-            let holder = g.ast.create(Kind::Tuple, []);
+            let holder = make!(g.ast, Kind::Tuple);
             g.ast.set(holder, "expressions", Value::List(list));
             let args = Expressions {
                 skip_first: true,
@@ -120,12 +121,9 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::DateAdd => dateadd_sql,
         Kind::GroupConcat => groupconcat_sql,
         Kind::Bracket => bracket_sql,
-        Kind::ComputedColumnConstraint => |g, id| {
-            Ok(format!(
-                "GENERATED ALWAYS AS ({})",
-                g.sql_key(id, "this")?
-            ))
-        },
+        Kind::ComputedColumnConstraint => {
+            |g, id| Ok(format!("GENERATED ALWAYS AS ({})", g.sql_key(id, "this")?))
+        }
         Kind::AnyValue => Generator::function_fallback_sql,
         Kind::DateDiff => datediff_sql,
         Kind::Placeholder => |g, id| match g.flag(id, "widget") {
@@ -172,7 +170,8 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
     let this = g.ast.child(id, "this");
     let windowed = g.ast[id].parent.is_some_and(|parent| {
-        g.ast.is_any(parent, &[Kind::Filter, Kind::Window]) && g.ast[id].arg_key.as_deref() == Some("this")
+        g.ast.is_any(parent, &[Kind::Filter, Kind::Window])
+            && g.ast[id].arg_key.as_deref() == Some("this")
     });
     if windowed || this.is_some_and(|this| g.ast.is(this, Kind::Limit)) {
         g.unsupported("Cannot emulate LISTAGG with LIMIT, FILTER or OVER")?;
@@ -193,15 +192,12 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
             };
             sorted_values(g, item, key)?
         }
-        None => g.ast.create(Kind::ArrayAgg, [("this", this.into())]),
+        None => make!(g.ast, Kind::ArrayAgg, this),
     };
     let mut values = values;
     if !g.flag(id, "empty_string_on_empty") {
-        let empty = g.ast.create(Kind::Array, []);
-        values = g.ast.create(
-            Kind::Nullif,
-            [("this", values.into()), ("expression", empty.into())],
-        );
+        let empty = make!(g.ast, Kind::Array);
+        values = make!(g.ast, Kind::Nullif, this = values, expression = empty);
     }
     let mut separator = match g.ast.child(id, "separator") {
         Some(separator) => separator,
@@ -209,9 +205,11 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
     };
     if g.flag(id, "null_separator_is_empty") && !g.ast.is_string(separator) {
         let empty = g.ast.string("");
-        separator = g.ast.create(
+        separator = make!(
+            g.ast,
             Kind::Coalesce,
-            [("this", separator.into()), ("expressions", vec![empty].into())],
+            this = separator,
+            expressions = vec![empty]
         );
     }
     g.func("ARRAY_JOIN", &[values.into(), separator.into()])
@@ -235,34 +233,27 @@ fn sorted_values(g: &mut Generator, item: NodeId, key: NodeId) -> Result<NodeId,
     }
     let copy = g.ast.copy(item);
     let condition = g.ast.is_(copy, &Convert::Null);
-    let null = g.ast.create(Kind::Null, []);
-    let record = g
-        .ast
-        .create(Kind::Struct, [("expressions", fields.into())]);
-    let row = g.ast.create(
+    let null = make!(g.ast, Kind::Null);
+    let record = make!(g.ast, Kind::Struct, expressions = fields);
+    let row = make!(
+        g.ast,
         Kind::If,
-        [
-            ("this", condition.into()),
-            ("true", null.into()),
-            ("false", record.into()),
-        ],
+        this = condition,
+        true = null,
+        false = record
     );
-    let rows = g.ast.create(Kind::ArrayAgg, [("this", row.into())]);
-    let direction = g.ast.create(Kind::Boolean, [("this", asc.into())]);
-    let nulls_first = g.ast.create(Kind::Boolean, [("this", asc.into())]);
-    let sorted = g.ast.create(
+    let rows = make!(g.ast, Kind::ArrayAgg, this = row);
+    let direction = make!(g.ast, Kind::Boolean, this = asc);
+    let nulls_first = make!(g.ast, Kind::Boolean, this = asc);
+    let sorted = make!(
+        g.ast,
         Kind::ArraySort,
-        [
-            ("this", rows.into()),
-            ("asc", direction.into()),
-            ("nulls_first", nulls_first.into()),
-        ],
+        this = rows,
+        asc = direction,
+        nulls_first
     );
     let name = g.ast.to_identifier(Name::Str("value"), None, true)?;
-    Ok(g.ast.create(
-        Kind::Dot,
-        [("this", sorted.into()), ("expression", name.into())],
-    ))
+    Ok(make!(g.ast, Kind::Dot, this = sorted, expression = name))
 }
 
 // py: generators/spark.py::SparkGenerator.bracket_sql

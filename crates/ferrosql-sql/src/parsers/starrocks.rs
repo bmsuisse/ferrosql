@@ -1,11 +1,12 @@
-use super::arg;
-use super::doris::{matched_word, parse_composite_key_property, partition_by_range, wrapped_string};
+use super::doris::{
+    matched_word, parse_composite_key_property, partition_by_range, wrapped_string,
+};
 use super::mysql::{self, Partitioned};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Ast, Kind, NodeId, Value};
-use crate::generator::{Generator, GeneratorOptions};
 use crate::dialects::helpers;
 use crate::expressions::Name;
+use crate::generator::{Generator, GeneratorOptions};
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::TokenType;
 
@@ -44,7 +45,10 @@ fn parse_pivot(p: &mut Parser) -> Res {
     }
     let aggregations: Vec<NodeId> = nodes(p.ast.expressions(pivot));
     let names: Vec<String> = match aggregations.len() > 1 {
-        true => aggregations.iter().map(|&a| p.ast.alias(a).to_owned()).collect(),
+        true => aggregations
+            .iter()
+            .map(|&a| p.ast.alias(a).to_owned())
+            .collect(),
         false => vec![String::new()],
     };
     if names.len() > 1 && names.iter().any(String::is_empty) {
@@ -54,7 +58,12 @@ fn parse_pivot(p: &mut Parser) -> Res {
     }
 
     let mut columns = Vec::new();
-    let field = p.ast.get(pivot, "fields").items().first().and_then(Value::as_node);
+    let field = p
+        .ast
+        .get(pivot, "fields")
+        .items()
+        .first()
+        .and_then(Value::as_node);
     let values: Vec<NodeId> = field.map_or_else(Vec::new, |f| nodes(p.ast.expressions(f)));
     for value in values {
         let name = if p.ast.is(value, Kind::PivotAlias) {
@@ -125,7 +134,8 @@ fn date_add(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
 fn build_time_slice(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let interval = args.get(1).is_some_and(|&a| p.ast.is(a, Kind::Interval));
     let (slice, boundary) = if interval {
-        let slice = helpers::build_date_delta_with_interval(&mut p.ast, &args, Kind::TimeSlice, None)?;
+        let slice =
+            helpers::build_date_delta_with_interval(&mut p.ast, &args, Kind::TimeSlice, None)?;
         (slice, args.get(2).copied())
     } else {
         let values = args.iter().copied().map(Value::Node).collect();
@@ -157,22 +167,10 @@ fn function(name: &str) -> Option<FunctionFn> {
         "ADDDATE" | "DATE_ADD" => |p, args| date_add(p, &args, Kind::DateAdd),
         "DATE_SUB" | "SUBDATE" => |p, args| date_add(p, &args, Kind::DateSub),
         "DATE_TRUNC" => |p, args| Ok(helpers::build_timestamp_trunc(&mut p.ast, &args)),
-        "DATE_DIFF" => |p, args| {
-            Ok(p.ast.create(
-                Kind::DateDiff,
-                [
-                    ("this", arg(&args, 1)),
-                    ("expression", arg(&args, 2)),
-                    ("unit", arg(&args, 0)),
-                ],
-            ))
-        },
+        "DATE_DIFF" => positional!(DateDiff, ["this": 1, "expression": 2, "unit": 0], []),
         "LIKE" => |p, args| Ok(helpers::build_like(&mut p.ast, &args, Kind::Like, false)),
         "MAP" => crate::parser::port::var_map,
-        "TABLE" => |p, args| {
-            Ok(p.ast
-                .create(Kind::TableFromRows, [("this", arg(&args, 0))]))
-        },
+        "TABLE" => positional!(TableFromRows, ["this": 0], []),
         // `None` for fewer than two arguments is left to the validation of `TimeSlice`
         "TIME_SLICE" => build_time_slice,
         _ => return None,
@@ -191,24 +189,22 @@ fn parse_rollup_property(p: &mut Parser) -> Res {
         let properties = match p.match_text_seq(&["PROPERTIES"]) {
             true => {
                 let items = p.parse_wrapped_properties()?;
-                Some(p.expression(Kind::Properties, [("expressions", items.into())])?)
+                Some(node!(p, Kind::Properties, expressions = items)?)
             }
             false => None,
         };
-        p.expression(
+        node!(
+            p,
             Kind::RollupIndex,
-            [
-                ("this", this.into()),
-                ("expressions", expressions.into()),
-                ("from_index", from_index.into()),
-                ("properties", properties.into()),
-            ],
+            this,
+            expressions,
+            from_index,
+            properties
         )
         .map(Some)
     }
     let expressions = p.parse_wrapped_csv(false, rollup_index)?;
-    p.expression(Kind::RollupProperty, [("expressions", expressions.into())])
-        .map(Some)
+    node!(p, Kind::RollupProperty, expressions).map(Some)
 }
 
 // py: parsers/starrocks.py::StarRocksParser._parse_create
@@ -249,7 +245,7 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
         literal = inner;
     }
     let copy = p.ast.copy(literal);
-    let to_map = p.expression(Kind::ToMap, [("this", copy.into())])?;
+    let to_map = node!(p, Kind::ToMap, this = copy)?;
     if literal == bracket {
         return Ok(Some(to_map));
     }
@@ -266,7 +262,7 @@ fn parse_unnest(p: &mut Parser, with_alias: bool) -> Res {
             None => {
                 // Starrocks defaults to naming the table alias as "unnest"
                 let this = p.ast.to_identifier(Name::Str("unnest"), None, true)?;
-                let alias = p.ast.create(Kind::TableAlias, [("this", this.into())]);
+                let alias = make!(p.ast, Kind::TableAlias, this);
                 p.ast.set(unnest, "alias", alias);
                 alias
             }
@@ -284,10 +280,8 @@ fn parse_unnest(p: &mut Parser, with_alias: bool) -> Res {
 // py: parsers/starrocks.py::StarRocksParser._parse_partitioned_by
 fn parse_partitioned_by(p: &mut Parser) -> Res<NodeId> {
     let expressions = p.parse_wrapped_csv(true, |p| p.parse_assignment())?;
-    let schema = p
-        .ast
-        .create(Kind::Schema, [("expressions", expressions.into())]);
-    p.expression(Kind::PartitionedByProperty, [("this", schema.into())])
+    let schema = make!(p.ast, Kind::Schema, expressions);
+    node!(p, Kind::PartitionedByProperty, this = schema)
 }
 
 // py: parsers/starrocks.py::StarRocksParser._parse_partition_property
@@ -314,15 +308,7 @@ fn parse_partitioning_granularity_dynamic(p: &mut Parser) -> Res {
         Some(interval) => Ok(Some(interval)),
         None => p.parse_number(),
     })?;
-    p.expression(
-        Kind::PartitionByRangePropertyDynamic,
-        [
-            ("start", start.into()),
-            ("end", end.into()),
-            ("every", every.into()),
-        ],
-    )
-    .map(Some)
+    node!(p, Kind::PartitionByRangePropertyDynamic, start, end, every).map(Some)
 }
 
 // py: parsers/starrocks.py::StarRocksParser._parse_refresh_property
@@ -341,15 +327,14 @@ fn parse_refresh_property(p: &mut Parser) -> Res {
         unit = p.parse_var(true, None, false)?;
         p.match_r_paren(None)?;
     }
-    p.expression(
+    node!(
+        p,
         Kind::RefreshTriggerProperty,
-        [
-            ("method", method),
-            ("kind", kind),
-            ("starts", start),
-            ("every", every.into()),
-            ("unit", unit.into()),
-        ],
+        method,
+        kind,
+        starts = start,
+        every,
+        unit
     )
     .map(Some)
 }
@@ -375,16 +360,15 @@ fn parse_refresh(p: &mut Parser) -> Res {
     } else {
         None
     };
-    p.expression(
+    node!(
+        p,
         Kind::Refresh,
-        [
-            ("this", this.into()),
-            ("kind", "MATERIALIZED VIEW".into()),
-            ("partition_start", partition_start.into()),
-            ("partition_end", partition_end.into()),
-            ("force", force.into()),
-            ("mode", mode.into()),
-        ],
+        this,
+        kind = "MATERIALIZED VIEW",
+        partition_start,
+        partition_end,
+        force,
+        mode
     )
     .map(Some)
 }

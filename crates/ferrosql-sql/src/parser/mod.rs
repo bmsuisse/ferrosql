@@ -716,7 +716,7 @@ impl Parser {
     // py: parser.py::Parser._parse_batch_end
     pub(crate) fn parse_batch_end_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_batch_end");
-        Ok(self.ast.create(Kind::EndStatement, []))
+        Ok(make!(self.ast, Kind::EndStatement))
     }
 
     // py: parser.py::Parser._parse_batch_statements

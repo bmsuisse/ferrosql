@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use super::postgres;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -73,9 +72,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::GeneratedAsIdentityColumnConstraint => {
             helpers::generatedasidentitycolumnconstraint_sql
         }
-        Kind::JSONExtract | Kind::JSONExtractScalar => |g, id| {
-            helpers::json_extract_segments(g, id, "JSON_EXTRACT_PATH_TEXT", true, None)
-        },
+        Kind::JSONExtract | Kind::JSONExtractScalar => {
+            |g, id| helpers::json_extract_segments(g, id, "JSON_EXTRACT_PATH_TEXT", true, None)
+        }
         Kind::GroupConcat => |g, id| helpers::groupconcat_sql(g, id, GroupConcat::default()),
         Kind::Hex => |g, id| {
             let this = g.sql_key(id, "this")?;
@@ -165,15 +164,15 @@ fn approxquantile(g: &mut Generator, id: NodeId) -> Sql {
         return Err(SqlglotError::Value("'quantile'".to_owned()));
     };
     let this = g.ast.get(id, "this").clone();
-    let percentile = g
-        .ast
-        .create(Kind::PercentileDisc, [("this", quantile.into())]);
-    let ordered = g.ast.create(Kind::Ordered, [("this", this)]);
-    let order = g
-        .ast
-        .create(Kind::Order, [("expressions", vec![ordered].into())]);
-    let pair = [("this", percentile.into()), ("expression", order.into())];
-    let group = g.ast.create(Kind::WithinGroup, pair);
+    let percentile = make!(g.ast, Kind::PercentileDisc, this = quantile);
+    let ordered = make!(g.ast, Kind::Ordered, this);
+    let order = make!(g.ast, Kind::Order, expressions = vec![ordered]);
+    let group = make!(
+        g.ast,
+        Kind::WithinGroup,
+        this = percentile,
+        expression = order
+    );
     Ok(format!("APPROXIMATE {}", g.sql(group)?))
 }
 
@@ -182,7 +181,9 @@ fn unnest(g: &mut Generator, id: NodeId) -> Sql {
     let args = g.ast.expressions(id);
     let count = args.len();
     let [Value::Node(arg)] = *args else {
-        g.unsupported(&format!("Unsupported number of arguments in UNNEST: {count}"))?;
+        g.unsupported(&format!(
+            "Unsupported number of arguments in UNNEST: {count}"
+        ))?;
         return Ok(String::new());
     };
     let mut ancestor = g.ast[id].parent;
@@ -282,5 +283,7 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
         let scale = g.sql(scale)?;
         this = format!("({this} / POWER(10, {scale}))");
     }
-    Ok(format!("(TIMESTAMP 'epoch' + {this} * INTERVAL '1 SECOND')"))
+    Ok(format!(
+        "(TIMESTAMP 'epoch' + {this} * INTERVAL '1 SECOND')"
+    ))
 }

@@ -836,11 +836,12 @@ fn built_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<Option<(Ast, 
     match statements[..] {
         [Some(only)] => Ok(Some((parsed, only))),
         _ if udt => {
-            let args = [
-                ("this", DType::USERDEFINED.into()),
-                ("kind", Value::Str(sql.to_owned())),
-            ];
-            let root = ast.create(Kind::DataType, args);
+            let root = make!(
+                ast,
+                Kind::DataType,
+                this = DType::USERDEFINED,
+                kind = Value::Str(sql.to_owned())
+            );
             Ok(Some((ast, root)))
         }
         _ => Ok(None),

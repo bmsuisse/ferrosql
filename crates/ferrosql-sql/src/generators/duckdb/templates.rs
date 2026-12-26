@@ -1,4 +1,3 @@
-
 // py: generators/duckdb.py::DuckDBGenerator.BITMAP_CONSTRUCT_AGG_TEMPLATE
 pub(super) const BITMAP_CONSTRUCT_AGG_TEMPLATE: &str = r#"SELECT CASE
     WHEN l IS NULL OR LENGTH(l) = 0 THEN NULL

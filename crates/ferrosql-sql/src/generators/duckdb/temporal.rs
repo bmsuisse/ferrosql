@@ -1,11 +1,11 @@
 //! Date and time functions of `DuckDBGenerator`.
 
-use crate::errors::SqlglotError;
 use super::build::*;
 use super::transform::{call, date_diff};
 use super::*;
-use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::Ast;
+use crate::errors::SqlglotError;
+use crate::optimizer::annotate_types::inferred_type;
 
 fn cast_call(g: &mut Generator, name: &str, args: &[Value], to: DType) -> Sql {
     let call = g.func(name, args)?;
@@ -25,20 +25,16 @@ fn strptime_default_year(g: &mut Generator, id: NodeId) -> Res<[Value; 2]> {
     if let Some(year) = g.ast.child(id, "default_year") {
         let prefix = format!("{} ", g.ast.name(year));
         let prefix = g.ast.string(&prefix);
-        value = g
-            .ast
-            .create(Kind::DPipe, [("this", prefix.into()), ("expression", value)])
-            .into();
+        value = make!(g.ast, Kind::DPipe, this = prefix, expression = value).into();
         let year = g.ast.string("%Y ");
         let format_node: Value = match format.as_str() {
             Some(sql) => {
                 let sql = sql.to_owned();
-                g.ast.create(Kind::Var, [("this", sql.into())]).into()
+                make!(g.ast, Kind::Var, this = sql).into()
             }
             None => Value::None,
         };
-        let args = [("this", year.into()), ("expression", format_node)];
-        format = g.ast.create(Kind::DPipe, args).into();
+        format = make!(g.ast, Kind::DPipe, this = year, expression = format_node).into();
     }
     Ok([value, format])
 }
@@ -99,9 +95,7 @@ pub(super) fn ts_or_ds_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let safe = g.flag(id, "safe");
     let kind = if safe { Kind::TryCast } else { Kind::Cast };
     let formatted = format.truthy();
-    if !formatted
-        && (g.ast.is(this, Kind::TsOrDsToTime) || g.ast.is_type(this, &[DType::TIME]))
-    {
+    if !formatted && (g.ast.is(this, Kind::TsOrDsToTime) || g.ast.is_type(this, &[DType::TIME])) {
         return g.sql(this);
     }
     let value = match formatted {
@@ -113,13 +107,13 @@ pub(super) fn ts_or_ds_to_time(g: &mut Generator, id: NodeId) -> Sql {
         false => this,
     };
     let to = g.ast.data_type(DType::TIME);
-    let node = g.ast.create(kind, [("this", value.into()), ("to", to.into())]);
+    let node = make!(g.ast, kind, this = value, to);
     g.sql(node)
 }
 
 fn current_timestamp_at(ast: &mut Ast, zone: NodeId) -> NodeId {
-    let now = ast.create(Kind::CurrentTimestamp, []);
-    ast.create(Kind::AtTimeZone, [("this", now.into()), ("zone", zone.into())])
+    let now = make!(ast, Kind::CurrentTimestamp);
+    make!(ast, Kind::AtTimeZone, this = now, zone)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.currentdate_sql
@@ -129,9 +123,7 @@ pub(super) fn current_date(g: &mut Generator, id: NodeId) -> Sql {
     };
     let shifted = current_timestamp_at(&mut g.ast, zone);
     let to = g.ast.data_type(DType::DATE);
-    let node = g
-        .ast
-        .create(Kind::Cast, [("this", shifted.into()), ("to", to.into())]);
+    let node = make!(g.ast, Kind::Cast, this = shifted, to);
     g.sql(node)
 }
 
@@ -149,13 +141,14 @@ pub(super) fn normalize_timezone_offset(ast: &mut Ast, zone: NodeId) -> NodeId {
     }
     let pattern = ast.string(r"^(?:UTC)?([+-])");
     let replacement = ast.string(r"GMT\1");
-    let args = [
-        ("this", zone.into()),
-        ("expression", pattern.into()),
-        ("replacement", replacement.into()),
-        ("single_replace", true.into()),
-    ];
-    ast.create(Kind::RegexpReplace, args)
+    make!(
+        ast,
+        Kind::RegexpReplace,
+        this = zone,
+        expression = pattern,
+        replacement,
+        single_replace = true
+    )
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.currentdatetime_sql
@@ -253,12 +246,9 @@ pub(super) fn time_from_parts(g: &mut Generator, id: NodeId) -> Sql {
         let total = op(&mut g.ast, total, Kind::Add, sec);
         let start = g.ast.string("00:00:00");
         let to = g.ast.data_type(DType::TIME);
-        let start = g
-            .ast
-            .create(Kind::Cast, [("this", start.into()), ("to", to.into())]);
+        let start = make!(g.ast, Kind::Cast, this = start, to);
         let unit = var(&mut g.ast, "SECOND");
-        let args = [("this", total.into()), ("unit", unit.into())];
-        let interval = g.ast.create(Kind::Interval, args);
+        let interval = make!(g.ast, Kind::Interval, this = total, unit);
         let node = node2(&mut g.ast, Kind::Add, start, interval);
         return g.sql(node);
     }
@@ -278,15 +268,12 @@ pub(super) fn time_slice(g: &mut Generator, id: NodeId) -> Sql {
     given(&g.ast, [date])?;
     unit = helpers::map_date_part(&mut g.ast, unit, &g.dialect);
     let end = g.ast.text(id, "kind").eq_ignore_ascii_case("END");
-    let interval = g
-        .ast
-        .create(Kind::Interval, [("this", length.into()), ("unit", unit.into())]);
+    let interval = make!(g.ast, Kind::Interval, this = length, unit);
     let origin = match g.ast.child(id, "origin") {
         Some(origin) => origin,
         None => {
             let week = g.ast.name(unit).eq_ignore_ascii_case("WEEK");
-            g.ast
-                .string(if week { "1969-12-29" } else { "1970-01-01" })
+            g.ast.string(if week { "1969-12-29" } else { "1970-01-01" })
         }
     };
     let origin = cast(&mut g.ast, origin, DType::DATE)?;
@@ -319,7 +306,7 @@ pub(super) fn week_trunc(
     let day_interval = |ast: &mut Ast, days: i64| {
         let text = ast.string(&days.to_string());
         let unit = var(ast, "DAY");
-        ast.create(Kind::Interval, [("this", text.into()), ("unit", unit.into())])
+        make!(ast, Kind::Interval, this = text, unit)
     };
     let interval = day_interval(&mut g.ast, shift);
     let shifted = node2(&mut g.ast, Kind::DateAdd, date, interval);
@@ -362,9 +349,7 @@ fn type_in(g: &Generator, node: NodeId, types: &[DType]) -> Option<NodeId> {
 fn cast_to_type_of(g: &mut Generator, sql: String, to: NodeId) -> Sql {
     let value = var(&mut g.ast, &sql);
     let to = g.ast.copy(to);
-    let node = g
-        .ast
-        .create(Kind::Cast, [("this", value.into()), ("to", to.into())]);
+    let node = make!(g.ast, Kind::Cast, this = value, to);
     g.sql(node)
 }
 
@@ -417,26 +402,23 @@ pub(super) fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
     let trunc = |g: &mut Generator, this: NodeId| -> Res {
         match week {
             Some(start) => week_trunc(g, this, start, true, false),
-            None => Ok(g.ast.create(
+            None => Ok(make!(
+                g.ast,
                 Kind::DateTrunc,
-                [
-                    ("unit", unit.into()),
-                    ("this", this.into()),
-                    ("century_from_zero", century.clone()),
-                ],
+                unit,
+                this,
+                century_from_zero = century.clone()
             )),
         }
     };
     if date_unit && let Some(zone) = zone {
-        let args = [("this", timestamp.into()), ("zone", zone.into())];
-        timestamp = g.ast.create(Kind::AtTimeZone, args);
+        timestamp = make!(g.ast, Kind::AtTimeZone, this = timestamp, zone);
         let mut truncated = trunc(g, timestamp)?;
         if g.ast.is(truncated, Kind::DateAdd) {
             truncated = g.ast.paren(truncated, false);
         }
         let zone = g.ast.copy(zone);
-        let args = [("this", truncated.into()), ("zone", zone.into())];
-        let node = g.ast.create(Kind::AtTimeZone, args);
+        let node = make!(g.ast, Kind::AtTimeZone, this = truncated, zone);
         return g.sql(node);
     }
     let node = trunc(g, timestamp)?;
@@ -490,13 +472,14 @@ pub(super) fn timestamp_diff(g: &mut Generator, id: NodeId) -> Sql {
         && g.ast.is_type(this, &dated)
         && g.ast.is_type(other, &dated)
     {
-        let args = [
-            ("this", this.into()),
-            ("expression", other.into()),
-            ("unit", unit.into()),
-            ("date_part_boundary", true.into()),
-        ];
-        let node = g.ast.create(Kind::DateDiff, args);
+        let node = make!(
+            g.ast,
+            Kind::DateDiff,
+            this,
+            expression = other,
+            unit,
+            date_part_boundary = true
+        );
         return date_diff(g, node);
     }
     for side in [&mut this, &mut other] {
@@ -538,10 +521,8 @@ pub(super) fn date(g: &mut Generator, id: NodeId) -> Sql {
     {
         this = cast(&mut g.ast, this, DType::TIMESTAMP)?;
         let utc = g.ast.string("UTC");
-        let args = [("this", this.into()), ("zone", utc.into())];
-        this = g.ast.create(Kind::AtTimeZone, args);
-        let args = [("this", this.into()), ("zone", zone.into())];
-        this = g.ast.create(Kind::AtTimeZone, args);
+        this = make!(g.ast, Kind::AtTimeZone, this, zone = utc);
+        this = make!(g.ast, Kind::AtTimeZone, this, zone);
     }
     let node = cast(&mut g.ast, this, DType::DATE)?;
     g.sql(node)
@@ -563,8 +544,7 @@ pub(super) fn last_day(g: &mut Generator, id: NodeId) -> Sql {
         let seven = num(&mut g.ast, 7);
         let days = node2(&mut g.ast, Kind::Mod, difference, seven);
         let unit = var(&mut g.ast, "DAY");
-        let args = [("this", days.into()), ("unit", unit.into())];
-        let interval = g.ast.create(Kind::Interval, args);
+        let interval = make!(g.ast, Kind::Interval, this = days, unit);
         let sum = node2(&mut g.ast, Kind::Add, date, interval);
         let node = cast(&mut g.ast, sum, DType::DATE)?;
         return g.sql(node);
@@ -579,7 +559,9 @@ pub(super) fn last_day(g: &mut Generator, id: NodeId) -> Sql {
             &[("d", date)],
         ),
         _ => {
-            g.unsupported(&format!("Unsupported date part '{unit}' in LAST_DAY function"))?;
+            g.unsupported(&format!(
+                "Unsupported date part '{unit}' in LAST_DAY function"
+            ))?;
             g.function_fallback_sql(id)
         }
     }
@@ -608,11 +590,9 @@ pub(super) fn day_navigation(g: &mut Generator, id: NodeId) -> Sql {
             let args = [("a", upper), ("b", prefix)];
             let starts = template(&mut g.ast, "STARTS_WITH(:a, :b)", &args)?;
             let dow = num(&mut g.ast, dow);
-            let args = [("this", starts.into()), ("true", dow.into())];
-            branches.push(g.ast.create(Kind::If, args));
+            branches.push(make!(g.ast, Kind::If, this = starts, true = dow));
         }
-        g.ast
-            .create(Kind::Case, [("ifs", branches.into())])
+        make!(g.ast, Kind::Case, ifs = branches)
     };
     let next = g.ast.is(id, Kind::NextDay);
     let (from, to) = match next {
@@ -625,8 +605,7 @@ pub(super) fn day_navigation(g: &mut Generator, id: NodeId) -> Sql {
     let modulo = op_n(&mut g.ast, paren, Kind::Mod, 7);
     let days = op_n(&mut g.ast, modulo, Kind::Add, 1);
     let unit = var(&mut g.ast, "DAY");
-    let args = [("this", days.into()), ("unit", unit.into())];
-    let interval = g.ast.create(Kind::Interval, args);
+    let interval = make!(g.ast, Kind::Interval, this = days, unit);
     let kind = if next { Kind::Add } else { Kind::Sub };
     let moved = op(&mut g.ast, date, kind, interval);
     let node = cast(&mut g.ast, moved, DType::DATE)?;
@@ -649,8 +628,7 @@ pub(super) fn date_from_parts(g: &mut Generator, id: NodeId) -> Sql {
         if let Some(part) = part {
             let value = op_n(&mut g.ast, part, Kind::Sub, 1);
             let unit = var(&mut g.ast, unit);
-            let args = [("this", value.into()), ("unit", unit.into())];
-            let interval = g.ast.create(Kind::Interval, args);
+            let interval = make!(g.ast, Kind::Interval, this = value, unit);
             base = op(&mut g.ast, base, Kind::Add, interval);
         }
     }
@@ -672,11 +650,14 @@ pub(super) fn add_months(g: &mut Generator, id: NodeId) -> Sql {
         DType::FLOAT | DType::DOUBLE | DType::DECIMAL
     );
     let step = if real {
-        template(&mut g.ast, "TO_MONTHS(CAST(ROUND(:m) AS INT))", &[("m", months)])?
+        template(
+            &mut g.ast,
+            "TO_MONTHS(CAST(ROUND(:m) AS INT))",
+            &[("m", months)],
+        )?
     } else {
         let unit = var(&mut g.ast, "MONTH");
-        let args = [("this", months.into()), ("unit", unit.into())];
-        g.ast.create(Kind::Interval, args)
+        make!(g.ast, Kind::Interval, this = months, unit)
     };
     let mut result = node2(&mut g.ast, Kind::Add, this, step);
     if g.flag(id, "preserve_end_of_month") {
@@ -690,9 +671,7 @@ pub(super) fn add_months(g: &mut Generator, id: NodeId) -> Sql {
             Some(to) => g.ast.copy(to),
             None => g.ast.data_type(this_type),
         };
-        result = g
-            .ast
-            .create(Kind::Cast, [("this", result.into()), ("to", to.into())]);
+        result = make!(g.ast, Kind::Cast, this = result, to);
     }
     g.sql(result)
 }

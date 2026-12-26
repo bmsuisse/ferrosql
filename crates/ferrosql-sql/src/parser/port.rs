@@ -27,7 +27,7 @@ pub const PORT: ParserPort = ParserPort {
 fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::SEMICOLON)) => {
-            |p| Ok(Some(p.ast.create(Kind::Semicolon, [])))
+            |p| Ok(Some(make!(p.ast, Kind::Semicolon)))
         }
         (Table::Statement, Key::Token(token)) => statement(token)?,
         (Table::Unary, Key::Token(token)) => unary(token)?,
@@ -76,7 +76,7 @@ fn statement(token: TokenType) -> Option<ParseFn> {
 // py: parser.py::Parser.UNARY_PARSERS
 fn unary(token: TokenType) -> Option<ParseFn> {
     fn node(p: &mut Parser, kind: Kind, this: Option<NodeId>) -> Res {
-        p.expression(kind, [("this", this.into())]).map(Some)
+        node!(p, kind, this).map(Some)
     }
     Some(match token {
         // Unary plus does nothing.
@@ -108,15 +108,13 @@ fn unary(token: TokenType) -> Option<ParseFn> {
 // py: parser.py::Parser.PLACEHOLDER_PARSERS
 fn placeholder(token: TokenType) -> Option<ParseFn> {
     Some(match token {
-        TokenType::PLACEHOLDER => |p| p.expression(Kind::Placeholder, []).map(Some),
+        TokenType::PLACEHOLDER => |p| node!(p, Kind::Placeholder).map(Some),
         TokenType::PARAMETER => |p| p.parse_parameter(),
         TokenType::COLON => |p| {
             let tokens = p.flags.colon_placeholder_tokens;
             if p.match_set(&tokens) {
                 let name = p.prev_text();
-                return p
-                    .expression(Kind::Placeholder, [("this", name.into())])
-                    .map(Some);
+                return node!(p, Kind::Placeholder, this = name).map(Some);
             }
             Ok(None)
         },
@@ -129,13 +127,12 @@ fn no_paren_function(name: &str) -> Option<ParseFn> {
     Some(match name {
         "ANY" => |p| {
             let this = p.parse_bitwise()?;
-            p.expression(Kind::Any, [("this", this.into())]).map(Some)
+            node!(p, Kind::Any, this).map(Some)
         },
         "CASE" => |p| p.parse_case(),
         "CONNECT_BY_ROOT" => |p| {
             let this = p.parse_column()?;
-            p.expression(Kind::ConnectByRoot, [("this", this.into())])
-                .map(Some)
+            node!(p, Kind::ConnectByRoot, this).map(Some)
         },
         "IF" => |p| p.parse_if(),
         _ => return None,
@@ -228,35 +225,31 @@ fn expression(kind: Kind) -> Option<ParseFn> {
 // py: parser.py::Parser.PRIMARY_PARSERS
 fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
     fn leaf(p: &mut Parser, kind: Kind, token: &Token) -> Res {
-        let node = p.ast.create(kind, [("this", token.text.as_str().into())]);
+        let node = make!(p.ast, kind, this = token.text.as_str());
         p.finish_at(node, token, Vec::new()).map(Some)
     }
     fn literal(p: &mut Parser, token: &Token, is_string: bool) -> Res {
-        let node = p.ast.create(
-            Kind::Literal,
-            [
-                ("this", token.text.as_str().into()),
-                ("is_string", is_string.into()),
-            ],
-        );
+        let node = make!(p.ast, Kind::Literal, this = token.text.as_str(), is_string);
         p.finish_at(node, token, Vec::new()).map(Some)
     }
     Some(match token_type {
         // py: parser.py::Parser._parse_introducer
         TokenType::INTRODUCER => |p, token| {
             let Some(literal) = p.parse_primary()? else {
-                let args = [
-                    ("this", token.text.as_str().into()),
-                    ("quoted", Value::None),
-                ];
-                let node = p.ast.create(Kind::Identifier, args);
+                let node = make!(
+                    p.ast,
+                    Kind::Identifier,
+                    this = token.text.as_str(),
+                    quoted = Value::None
+                );
                 return p.finish_at(node, token, Vec::new()).map(Some);
             };
-            let args = [
-                ("this", token.text.as_str().into()),
-                ("expression", literal.into()),
-            ];
-            let node = p.ast.create(Kind::Introducer, args);
+            let node = make!(
+                p.ast,
+                Kind::Introducer,
+                this = token.text.as_str(),
+                expression = literal
+            );
             p.finish_at(node, token, Vec::new()).map(Some)
         },
         // py: parser.py::Parser._parse_session_parameter
@@ -275,11 +268,7 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
                     this = p.parse_primary()?;
                 }
             }
-            p.expression(
-                Kind::SessionParameter,
-                [("this", this.into()), ("kind", kind.into())],
-            )
-            .map(Some)
+            node!(p, Kind::SessionParameter, this, kind).map(Some)
         },
         TokenType::HEREDOC_STRING | TokenType::RAW_STRING => {
             |p, token| leaf(p, Kind::RawString, token)
@@ -294,34 +283,29 @@ fn token(_table: Table, token_type: TokenType) -> Option<TokenFn> {
                 true => Value::from(p.parse_string()?),
                 false => false.into(),
             };
-            let node = p.ast.create(
+            let node = make!(
+                p.ast,
                 Kind::UnicodeString,
-                [("this", token.text.as_str().into()), ("escape", escape)],
+                this = token.text.as_str(),
+                escape
             );
             p.finish_at(node, token, Vec::new()).map(Some)
         },
         TokenType::BIT_STRING => |p, token| leaf(p, Kind::BitString, token),
         TokenType::BYTE_STRING => |p, token| {
             let is_bytes = p.dialect.byte_string_is_bytes_type.then_some(true);
-            let node = p.ast.create(
+            let node = make!(
+                p.ast,
                 Kind::ByteString,
-                [
-                    ("this", token.text.as_str().into()),
-                    ("is_bytes", is_bytes.into()),
-                ],
+                this = token.text.as_str(),
+                is_bytes
             );
             p.finish_at(node, token, Vec::new()).map(Some)
         },
         TokenType::HEX_STRING => |p, token| p.parse_hex_string(token).map(Some),
-        TokenType::NULL => |p, _| p.expression(Kind::Null, []).map(Some),
-        TokenType::TRUE => |p, _| {
-            p.expression(Kind::Boolean, [("this", true.into())])
-                .map(Some)
-        },
-        TokenType::FALSE => |p, _| {
-            p.expression(Kind::Boolean, [("this", false.into())])
-                .map(Some)
-        },
+        TokenType::NULL => |p, _| node!(p, Kind::Null).map(Some),
+        TokenType::TRUE => |p, _| node!(p, Kind::Boolean, this = true).map(Some),
+        TokenType::FALSE => |p, _| node!(p, Kind::Boolean, this = false).map(Some),
         TokenType::STAR => |p, _| p.parse_star_ops(),
         _ => return None,
     })
@@ -378,20 +362,16 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
             let args = vec![("this", this.into()), ("to", to.into())];
             p.build_cast(p.flags.strict_cast, args).map(Some)
         },
-        TokenType::DOTCOLON => |p, this, to| {
-            p.expression(Kind::JSONCast, [("this", this.into()), ("to", to.into())])
-                .map(Some)
-        },
+        TokenType::DOTCOLON => |p, this, to| node!(p, Kind::JSONCast, this, to).map(Some),
         TokenType::ARROW => |p, this, path| {
             let only_json_types = p.flags.json_arrows_require_json_type;
             let path = p.to_json_path(path)?;
-            p.expression(
+            node!(
+                p,
                 Kind::JSONExtract,
-                [
-                    ("this", this.into()),
-                    ("expression", path.into()),
-                    ("only_json_types", only_json_types.into()),
-                ],
+                this,
+                expression = path,
+                only_json_types
             )
             .map(Some)
         },
@@ -399,29 +379,25 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
             let only_json_types = p.flags.json_arrows_require_json_type;
             let scalar_only = p.dialect.json_extract_scalar_scalar_only;
             let path = p.to_json_path(path)?;
-            p.expression(
+            node!(
+                p,
                 Kind::JSONExtractScalar,
-                [
-                    ("this", this.into()),
-                    ("expression", path.into()),
-                    ("only_json_types", only_json_types.into()),
-                    ("scalar_only", scalar_only.into()),
-                ],
+                this,
+                expression = path,
+                only_json_types,
+                scalar_only
             )
             .map(Some)
         },
-        TokenType::HASH_ARROW => |p, this, path| {
-            let args = [("this", this.into()), ("expression", path.into())];
-            p.expression(Kind::JSONBExtract, args).map(Some)
-        },
-        TokenType::DHASH_ARROW => |p, this, path| {
-            let args = [("this", this.into()), ("expression", path.into())];
-            p.expression(Kind::JSONBExtractScalar, args).map(Some)
-        },
-        TokenType::PLACEHOLDER => |p, this, key| {
-            let args = [("this", this.into()), ("expression", key.into())];
-            p.expression(Kind::JSONBContainsTopKey, args).map(Some)
-        },
+        TokenType::HASH_ARROW => {
+            |p, this, path| node!(p, Kind::JSONBExtract, this, expression = path).map(Some)
+        }
+        TokenType::DHASH_ARROW => {
+            |p, this, path| node!(p, Kind::JSONBExtractScalar, this, expression = path).map(Some)
+        }
+        TokenType::PLACEHOLDER => {
+            |p, this, key| node!(p, Kind::JSONBContainsTopKey, this, expression = key).map(Some)
+        }
         _ => return None,
     })
 }
@@ -432,11 +408,7 @@ fn lambda(token: TokenType) -> Option<LambdaFn> {
         TokenType::ARROW => |p, expressions| {
             let body = p.parse_disjunction()?;
             let body = p.replace_lambda(body, &expressions)?;
-            p.expression(
-                Kind::Lambda,
-                [("this", body.into()), ("expressions", expressions.into())],
-            )
-            .map(Some)
+            node!(p, Kind::Lambda, this = body, expressions).map(Some)
         },
         TokenType::FARROW => |p, expressions| {
             let name = expressions
@@ -448,11 +420,7 @@ fn lambda(token: TokenType) -> Option<LambdaFn> {
             if expression.is_none() {
                 expression = p.parse_select(SelectArgs::default())?;
             }
-            p.expression(
-                Kind::Kwarg,
-                [("this", this.into()), ("expression", expression.into())],
-            )
-            .map(Some)
+            node!(p, Kind::Kwarg, this, expression).map(Some)
         },
         _ => return None,
     })
@@ -472,16 +440,15 @@ fn function(name: &str) -> Option<FunctionFn> {
             p.ast.set(node, "big_int", true);
             Ok(node)
         },
-        "ARRAY" => |p, args| Ok(p.ast.create(Kind::Array, [("expressions", args.into())])),
+        "ARRAY" => |p, args| Ok(make!(p.ast, Kind::Array, expressions = args)),
         "SORT_ARRAY" => sort_array,
         "ARRAYAGG" | "ARRAY_AGG" => |p, args| {
             let excluded = p.dialect.array_agg_includes_nulls.is_none().then_some(true);
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::ArrayAgg,
-                [
-                    ("this", args.first().copied().into()),
-                    ("nulls_excluded", excluded.into()),
-                ],
+                this = args.first().copied(),
+                nulls_excluded = excluded
             ))
         },
         "ARRAY_APPEND" => |p, args| Ok(array_item(p, Kind::ArrayAppend, args)),
@@ -492,19 +459,17 @@ fn function(name: &str) -> Option<FunctionFn> {
             p.ast.set(node, "null_propagation", propagates);
             Ok(node)
         },
-        "ARRAY_INTERSECT" | "ARRAY_INTERSECTION" => |p, args| {
-            Ok(p.ast
-                .create(Kind::ArrayIntersect, [("expressions", args.into())]))
-        },
+        "ARRAY_INTERSECT" | "ARRAY_INTERSECTION" => {
+            |p, args| Ok(make!(p.ast, Kind::ArrayIntersect, expressions = args))
+        }
         "ARRAY_REMOVE" => |p, args| {
             let propagates = p.dialect.array_remove_propagates_nulls;
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::ArrayRemove,
-                [
-                    ("this", args.first().copied().into()),
-                    ("expression", args.get(1).copied().into()),
-                    ("null_propagation", propagates.into()),
-                ],
+                this = args.first().copied(),
+                expression = args.get(1).copied(),
+                null_propagation = propagates
             ))
         },
         "ARRAY_UNION" => |p, args| Ok(with_arity(p, Kind::ArrayUnion, 2, args)),
@@ -512,13 +477,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         "ZIP_WITH" => |p, args| Ok(with_arity(p, Kind::ZipWith, 3, args)),
         "CONVERT_TIMEZONE" => |p, args| {
             if args.len() == 2 {
-                return Ok(p.ast.create(
+                return Ok(make!(
+                    p.ast,
                     Kind::ConvertTimezone,
-                    [
-                        ("source_tz", Value::None),
-                        ("target_tz", args[0].into()),
-                        ("timestamp", args[1].into()),
-                    ],
+                    source_tz = Value::None,
+                    target_tz = args[0],
+                    timestamp = args[1]
                 ));
             }
             let args = args.into_iter().map(Value::Node).collect();
@@ -530,34 +494,29 @@ fn function(name: &str) -> Option<FunctionFn> {
                 None => {
                     let this = p.ast.string("1");
                     let unit = p.ast.var(Name::Str("DAY"))?;
-                    p.ast.create(
-                        Kind::Interval,
-                        [("this", this.into()), ("unit", unit.into())],
-                    )
+                    make!(p.ast, Kind::Interval, this, unit)
                 }
             };
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::GenerateDateArray,
-                [
-                    ("start", args.first().copied().into()),
-                    ("end", args.get(1).copied().into()),
-                    ("step", step.into()),
-                ],
+                start = args.first().copied(),
+                end = args.get(1).copied(),
+                step
             ))
         },
         "GENERATE_UUID" | "UUID" => |p, _| {
             let is_string = p.dialect.uuid_is_string_type.then_some(true);
-            Ok(p.ast.create(Kind::Uuid, [("is_string", is_string.into())]))
+            Ok(make!(p.ast, Kind::Uuid, is_string))
         },
         "UUID_STRING" => |p, args| {
             let is_string = p.dialect.uuid_is_string_type.then_some(true);
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::Uuid,
-                [
-                    ("this", args.first().copied().into()),
-                    ("name", args.get(1).copied().into()),
-                    ("is_string", is_string.into()),
-                ],
+                this = args.first().copied(),
+                name = args.get(1).copied(),
+                is_string
             ))
         },
         "JSON_EXTRACT" => |p, args| json_with_path(p, Kind::JSONExtract, args),
@@ -566,24 +525,23 @@ fn function(name: &str) -> Option<FunctionFn> {
         }
         "JSON_KEYS" => |p, args| {
             let path = p.to_json_path(args.get(1).copied())?;
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::JSONKeys,
-                [
-                    ("this", args.first().copied().into()),
-                    ("expression", path.into()),
-                ],
+                this = args.first().copied(),
+                expression = path
             ))
         },
         "SCOPE_RESOLUTION" => |p, args| {
             let arg = |i: usize| Value::from(args.get(i).copied());
             Ok(match args.len() {
-                2 => p.ast.create(
+                2 => make!(
+                    p.ast,
                     Kind::ScopeResolution,
-                    [("this", arg(0)), ("expression", arg(1))],
+                    this = arg(0),
+                    expression = arg(1)
                 ),
-                _ => p
-                    .ast
-                    .create(Kind::ScopeResolution, [("expression", arg(0))]),
+                _ => make!(p.ast, Kind::ScopeResolution, expression = arg(0)),
             })
         },
         "ST_GEOGFROMGEOJSON" => |p, args| {
@@ -594,19 +552,21 @@ fn function(name: &str) -> Option<FunctionFn> {
             {
                 make_valid = p.ast.child(kwarg, "expression");
             }
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::StGeogFromGeoJson,
-                [
-                    ("this", args.first().copied().into()),
-                    ("make_valid", make_valid.into()),
-                ],
+                this = args.first().copied(),
+                make_valid
             ))
         },
         "CHARINDEX" | "LOCATE" => |p, args| {
             let arg = |i: usize| Value::from(args.get(i).copied());
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::StrPosition,
-                [("this", arg(1)), ("substr", arg(0)), ("position", arg(2))],
+                this = arg(1),
+                substr = arg(0),
+                position = arg(2)
             ))
         },
         "STRPOS" | "INSTR" => |p, args| {
@@ -615,22 +575,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "TS_OR_DS_TO_DATE_STR" => |p, args| {
             let to = p.ast.data_type(DType::TEXT);
-            let cast = p.ast.create(
-                Kind::Cast,
-                [("this", args.first().copied().into()), ("to", to.into())],
-            );
+            let cast = make!(p.ast, Kind::Cast, this = args.first().copied(), to);
             let (start, length) = (p.ast.number("1"), p.ast.number("10"));
-            Ok(p.ast.create(
-                Kind::Substring,
-                [
-                    ("this", cast.into()),
-                    ("start", start.into()),
-                    ("length", length.into()),
-                ],
-            ))
+            Ok(make!(p.ast, Kind::Substring, this = cast, start, length))
         },
         "VAR_MAP" => var_map,
-        "UNNEST" => |p, args| Ok(p.ast.create(Kind::Unnest, [("expressions", args.into())])),
+        "UNNEST" => |p, args| Ok(make!(p.ast, Kind::Unnest, expressions = args)),
         "CONCAT" => |p, args| {
             let coalesce = p.dialect.concat_coalesce;
             Ok(concat(p, Kind::Concat, args, coalesce))
@@ -649,21 +599,14 @@ fn function(name: &str) -> Option<FunctionFn> {
                 let arg = args.get(i).copied();
                 match arg {
                     Some(node) if p.ast.is(node, Kind::Binary) => {
-                        Some(p.ast.create(Kind::Paren, [("this", node.into())]))
+                        Some(make!(p.ast, Kind::Paren, this = node))
                     }
                     arg => arg,
                 }
             };
             let (this, expression) = (side(0), side(1));
             let safe = p.dialect.safe_division;
-            Ok(p.ast.create(
-                Kind::Mod,
-                [
-                    ("this", this.into()),
-                    ("expression", expression.into()),
-                    ("safe", safe.into()),
-                ],
-            ))
+            Ok(make!(p.ast, Kind::Mod, this, expression, safe))
         },
         "LOWER" => |p, args| Ok(cased(p, Kind::Lower, Kind::LowerHex, args)),
         "UPPER" => |p, args| Ok(cased(p, Kind::Upper, Kind::Hex, args)),
@@ -672,25 +615,19 @@ fn function(name: &str) -> Option<FunctionFn> {
                 true => Kind::LowerHex,
                 false => Kind::Hex,
             };
-            Ok(p.ast.create(kind, [("this", args.first().copied().into())]))
+            Ok(make!(p.ast, kind, this = args.first().copied()))
         },
         "LIKE" => |p, args| {
             let arg = |i: usize| Value::from(args.get(i).copied());
-            let like = p
-                .ast
-                .create(Kind::Like, [("this", arg(1)), ("expression", arg(0))]);
+            let like = make!(p.ast, Kind::Like, this = arg(1), expression = arg(0));
             if args.len() > 2 {
-                return Ok(p.ast.create(
-                    Kind::Escape,
-                    [("this", like.into()), ("expression", arg(2))],
-                ));
+                return Ok(make!(p.ast, Kind::Escape, this = like, expression = arg(2)));
             }
             Ok(like)
         },
         "GLOB" => |p, args| {
             let arg = |i: usize| Value::from(args.get(i).copied());
-            Ok(p.ast
-                .create(Kind::Glob, [("this", arg(1)), ("expression", arg(0))]))
+            Ok(make!(p.ast, Kind::Glob, this = arg(1), expression = arg(0)))
         },
         "LPAD" | "LEFTPAD" => |p, args| Ok(pad(p, args, true)),
         "RPAD" | "RIGHTPAD" => |p, args| Ok(pad(p, args, false)),
@@ -698,15 +635,11 @@ fn function(name: &str) -> Option<FunctionFn> {
         "RTRIM" => |p, args| Ok(trim(p, args, "TRAILING")),
         "DATE_TO_DATE_STR" | "TIME_TO_TIME_STR" => |p, args| {
             let to = p.ast.data_type(DType::TEXT);
-            Ok(p.ast.create(
-                Kind::Cast,
-                [("this", args.first().copied().into()), ("to", to.into())],
-            ))
+            Ok(make!(p.ast, Kind::Cast, this = args.first().copied(), to))
         },
-        "DAYOFWEEK" | "DAY_OF_WEEK" => |p, args| {
-            Ok(p.ast
-                .create(Kind::DayOfWeek, [("this", args.first().copied().into())]))
-        },
+        "DAYOFWEEK" | "DAY_OF_WEEK" => {
+            |p, args| Ok(make!(p.ast, Kind::DayOfWeek, this = args.first().copied()))
+        }
         _ => return None,
     })
 }
@@ -715,13 +648,12 @@ fn function(name: &str) -> Option<FunctionFn> {
 // py: parser.py::build_array_prepend
 fn array_item(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
     let propagates = p.dialect.array_funcs_propagates_nulls;
-    p.ast.create(
+    make!(
+        p.ast,
         kind,
-        [
-            ("this", args.first().copied().into()),
-            ("expression", args.get(1).copied().into()),
-            ("null_propagation", propagates.into()),
-        ],
+        this = args.first().copied(),
+        expression = args.get(1).copied(),
+        null_propagation = propagates
     )
 }
 
@@ -733,10 +665,7 @@ fn with_arity(p: &mut Parser, kind: Kind, arity: usize, args: Vec<NodeId>) -> No
         return p.ast.from_arg_list(kind, args);
     }
     let name = kind.info().sql_names.first().copied().unwrap_or_default();
-    p.ast.create(
-        Kind::Anonymous,
-        [("this", name.into()), ("expressions", args.into())],
-    )
+    make!(p.ast, Kind::Anonymous, this = name, expressions = args)
 }
 
 // py: parser.py::build_sort_array
@@ -744,28 +673,21 @@ fn sort_array(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let asc = args.get(1).copied();
     let nulls_first = match asc {
         Some(asc) => p.ast.copy(asc),
-        None => p.ast.create(Kind::Boolean, [("this", true.into())]),
+        None => make!(p.ast, Kind::Boolean, this = true),
     };
-    Ok(p.ast.create(
+    Ok(make!(
+        p.ast,
         Kind::ArraySort,
-        [
-            ("this", args.first().copied().into()),
-            ("asc", asc.into()),
-            ("nulls_first", nulls_first.into()),
-        ],
+        this = args.first().copied(),
+        asc,
+        nulls_first
     ))
 }
 
 // py: parser.py::build_extract_json_with_path
 pub(crate) fn json_with_path(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> Res<NodeId> {
     let path = p.to_json_path(args.get(1).copied())?;
-    let node = p.ast.create(
-        kind,
-        [
-            ("this", args.first().copied().into()),
-            ("expression", path.into()),
-        ],
-    );
+    let node = make!(p.ast, kind, this = args.first().copied(), expression = path);
     if args.len() > 2 && kind == Kind::JSONExtract {
         p.ast.set(node, "expressions", args[2..].to_vec());
     }
@@ -782,7 +704,7 @@ pub(crate) fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         if let &[star] = args.as_slice()
             && p.ast.is_star(star)
         {
-            return Ok(p.ast.create(Kind::StarMap, [("this", star.into())]));
+            return Ok(make!(p.ast, Kind::StarMap, this = star));
         }
         return Err(SqlglotError::Parse(ParseError {
             message: "Map constructors require an even number of arguments".to_owned(),
@@ -793,29 +715,18 @@ pub(crate) fn var_map(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         |offset: usize| -> Vec<NodeId> { args.iter().skip(offset).step_by(2).copied().collect() };
     let keys = p.ast.array(Kind::Array, &side(0), false);
     let values = p.ast.array(Kind::Array, &side(1), false);
-    Ok(p.ast.create(
-        Kind::VarMap,
-        [("keys", keys.into()), ("values", values.into())],
-    ))
+    Ok(make!(p.ast, Kind::VarMap, keys, values))
 }
 
 /// `kind(this=first, expressions=rest)`, where `first` is the first argument.
 fn split_first(p: &mut Parser, kind: Kind, mut args: Vec<NodeId>) -> NodeId {
     let first = (!args.is_empty()).then(|| args.remove(0));
-    p.ast
-        .create(kind, [("this", first.into()), ("expressions", args.into())])
+    make!(p.ast, kind, this = first, expressions = args)
 }
 
 fn concat(p: &mut Parser, kind: Kind, args: Vec<NodeId>, coalesce: bool) -> NodeId {
     let safe = !p.dialect.strict_string_concat;
-    p.ast.create(
-        kind,
-        [
-            ("expressions", args.into()),
-            ("safe", safe.into()),
-            ("coalesce", coalesce.into()),
-        ],
-    )
+    make!(p.ast, kind, expressions = args, safe, coalesce)
 }
 
 fn extreme(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
@@ -827,12 +738,11 @@ fn extreme(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
 
 fn log_of(p: &mut Parser, base: &str, args: Vec<NodeId>) -> NodeId {
     let base = p.ast.number(base);
-    p.ast.create(
+    make!(
+        p.ast,
         Kind::Log,
-        [
-            ("this", base.into()),
-            ("expression", args.first().copied().into()),
-        ],
+        this = base,
+        expression = args.first().copied()
     )
 }
 
@@ -844,16 +754,13 @@ fn logarithm(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         if p.dialect.log_base_first != Some(true) {
             std::mem::swap(&mut this, &mut expression);
         }
-        return Ok(p.ast.create(
-            Kind::Log,
-            [("this", this.into()), ("expression", expression.into())],
-        ));
+        return Ok(make!(p.ast, Kind::Log, this, expression));
     }
     let kind = match p.flags.log_defaults_to_ln {
         true => Kind::Ln,
         false => Kind::Log,
     };
-    Ok(p.ast.create(kind, [("this", this.into())]))
+    Ok(make!(p.ast, kind, this))
 }
 
 /// `build_lower` and `build_upper`: a hex argument folds into the hex function.
@@ -865,32 +772,34 @@ fn cased(p: &mut Parser, kind: Kind, hex: Kind, args: Vec<NodeId>) -> NodeId {
         && p.ast.is(node, Kind::Hex)
     {
         let this = p.ast.get(node, "this").clone();
-        return p.ast.create(hex, [("this", this)]);
+        return make!(p.ast, hex, this);
     }
-    p.ast.create(kind, [("this", arg.into())])
+    make!(p.ast, kind, this = arg)
 }
 
 // py: parser.py::build_pad
 fn pad(p: &mut Parser, args: Vec<NodeId>, is_left: bool) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
-    let args = [
-        ("this", arg(0)),
-        ("expression", arg(1)),
-        ("fill_pattern", arg(2)),
-        ("is_left", is_left.into()),
-    ];
-    p.ast.create(Kind::Pad, args)
+    make!(
+        p.ast,
+        Kind::Pad,
+        this = arg(0),
+        expression = arg(1),
+        fill_pattern = arg(2),
+        is_left
+    )
 }
 
 // py: parser.py::build_trim
 pub(crate) fn trim(p: &mut Parser, args: Vec<NodeId>, position: &str) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
-    let args = [
-        ("this", arg(0)),
-        ("expression", arg(1)),
-        ("position", position.into()),
-    ];
-    p.ast.create(Kind::Trim, args)
+    make!(
+        p.ast,
+        Kind::Trim,
+        this = arg(0),
+        expression = arg(1),
+        position
+    )
 }
 
 impl Parser {
@@ -921,10 +830,7 @@ impl Parser {
                 && self.ast.is(typ, Kind::DataType)
             {
                 let to = self.ast.copy(typ);
-                replacement = self.expression(
-                    Kind::Cast,
-                    [("this", replacement.into()), ("to", to.into())],
-                )?;
+                replacement = node!(self, Kind::Cast, this = replacement, to)?;
             }
 
             let mut parent = self.ast[column].parent;
@@ -960,13 +866,12 @@ impl Parser {
             true => self.parse_var(false, None, false)?,
             false => None,
         };
-        self.expression(
+        node!(
+            self,
             kind,
-            [
-                ("this", args.first().copied().into()),
-                ("decimals", args.get(1).copied().into()),
-                ("to", to.into()),
-            ],
+            this = args.first().copied(),
+            decimals = args.get(1).copied(),
+            to
         )
         .map(Some)
     }
@@ -995,16 +900,7 @@ impl Parser {
             collation = self.parse_bitwise()?;
         }
 
-        self.expression(
-            Kind::Trim,
-            [
-                ("this", this.into()),
-                ("position", position.into()),
-                ("expression", expression.into()),
-                ("collation", collation.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Trim, this, position, expression, collation).map(Some)
     }
 
     // py: parser.py::Parser._parse_substring

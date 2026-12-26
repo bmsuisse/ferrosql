@@ -1,7 +1,6 @@
-
-use crate::ast::nodes;
 use super::GeneratorPort;
 use super::presto::{amend_exploded_column_table, jsonextract_sql};
+use crate::ast::nodes;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::generator::{Generator, GeneratorHooks, Sql, SqlFn};
@@ -23,7 +22,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::ArraySum => |g, id| {
             let this = g.sql_key(id, "this")?;
-            Ok(format!("REDUCE({this}, 0, (acc, x) -> acc + x, acc -> acc)"))
+            Ok(format!(
+                "REDUCE({this}, 0, (acc, x) -> acc + x, acc -> acc)"
+            ))
         },
         Kind::ArrayUniqueAgg => {
             |g, id| Ok(format!("ARRAY_AGG(DISTINCT {})", g.sql_key(id, "this")?))
@@ -128,7 +129,7 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         .parent
         .is_some_and(|parent| g.ast.is(parent, Kind::Join))
     {
-        let lateral = g.ast.create(Kind::Lateral, [("this", query.into())]);
+        let lateral = make!(g.ast, Kind::Lateral, this = query);
         return g.sql(lateral);
     }
     g.sql(query)
@@ -145,24 +146,32 @@ fn concatws_sql(g: &mut Generator, id: NodeId) -> Sql {
         let arg = if g.ast.is(arg, Kind::Array) || g.ast.is_type(arg, &[DType::ARRAY]) {
             has_array = true;
             let text = g.ast.data_type(DType::TEXT);
-            let parts = [
-                ("this", Value::DType(DType::ARRAY)),
-                ("expressions", vec![text].into()),
-                ("nested", true.into()),
-            ];
-            let array_of_text = g.ast.create(Kind::DataType, parts);
+            let array_of_text = make!(
+                g.ast,
+                Kind::DataType,
+                this = Value::DType(DType::ARRAY),
+                expressions = vec![text],
+                nested = true
+            );
             let cast = g.ast.cast(arg, &array_of_text.into(), &[], true)?;
-            let empty = g.ast.create(Kind::Array, []);
-            let parts = [("this", cast.into()), ("expressions", vec![empty].into())];
-            g.ast.create(Kind::Coalesce, parts)
+            let empty = make!(g.ast, Kind::Array);
+            make!(
+                g.ast,
+                Kind::Coalesce,
+                this = cast,
+                expressions = vec![empty]
+            )
         } else {
             let untyped = g.ast.type_of(arg).is_none() || g.ast.is_type(arg, &[DType::UNKNOWN]);
-            if untyped && !g.ast.is_any(arg, &[Kind::Literal, Kind::Boolean, Kind::Null]) {
+            if untyped
+                && !g
+                    .ast
+                    .is_any(arg, &[Kind::Literal, Kind::Boolean, Kind::Null])
+            {
                 has_unknown = true;
             }
             let text = helpers::cast(&mut g.ast, arg, DType::TEXT)?;
-            g.ast
-                .create(Kind::Array, [("expressions", vec![text].into())])
+            make!(g.ast, Kind::Array, expressions = vec![text])
         };
         arrays.push(arg);
     }
@@ -175,8 +184,12 @@ fn concatws_sql(g: &mut Generator, id: NodeId) -> Sql {
     let array = match rest {
         [] => first,
         rest => {
-            let parts = [("this", first.into()), ("expressions", rest.to_vec().into())];
-            g.ast.create(Kind::ArrayConcat, parts)
+            make!(
+                g.ast,
+                Kind::ArrayConcat,
+                this = first,
+                expressions = rest.to_vec()
+            )
         }
     };
     g.func("CONCAT_WS", &[items[0].into(), array.into()])
@@ -241,8 +254,7 @@ fn json_query_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
     let mut json_path = g.sql_key(id, "expression")?;
     // JSON_QUERY requires a mode specifier; a parsed JSONPath has none, so `lax` is added
-    if g
-        .ast
+    if g.ast
         .child(id, "expression")
         .is_some_and(|path| g.ast.is(path, Kind::JSONPath))
     {

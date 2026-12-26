@@ -101,8 +101,7 @@ impl Parser {
                                 if self.ast.get(node, "offset").truthy() {
                                     self.raise_at("Found multiple 'OFFSET' clauses", Some(&token))?;
                                 }
-                                let offset =
-                                    self.ast.create(Kind::Offset, [("expression", offset)]);
+                                let offset = make!(self.ast, Kind::Offset, expression = offset);
                                 self.ast.set(node, "offset", offset);
                                 let limit_by = self.ast.get(limit, "expressions").clone();
                                 self.ast.set(limit, "expressions", Value::None);
@@ -175,9 +174,7 @@ impl Parser {
                     && refs.iter().any(|name| name == self.ast.name(first))
                 {
                     let column = self.ast.table_to_column(table, true)?;
-                    let unnest = self
-                        .ast
-                        .create(Kind::Unnest, [("expressions", vec![column].into())]);
+                    let unnest = make!(self.ast, Kind::Unnest, expressions = vec![column]);
                     // `to_column` wraps an aliased column: its alias moves to the `Unnest`
                     if let Some(alias) = self.ast.child(table, "alias")
                         && self.ast.is(alias, Kind::TableAlias)
@@ -261,8 +258,7 @@ impl Parser {
             self.retreat(start);
             return self.parse_hint_fallback_to_string();
         }
-        self.expression(Kind::Hint, [("expressions", hints.into())])
-            .map(Some)
+        node!(self, Kind::Hint, expressions = hints).map(Some)
     }
 
     // py: parser.py::Parser._parse_hint_function_call
@@ -280,7 +276,7 @@ impl Parser {
         let end = self.token(self.index - 1).clone();
         let text = self.find_sql(&start, &end);
         let text = Value::from(vec![Value::from(text)]);
-        Ok(Some(self.ast.create(Kind::Hint, [("expressions", text)])))
+        Ok(Some(make!(self.ast, Kind::Hint, expressions = text)))
     }
 
     // py: parser.py::Parser._parse_into
@@ -296,15 +292,7 @@ impl Parser {
             schema: true,
             ..Default::default()
         })?;
-        self.expression(
-            Kind::Into,
-            [
-                ("this", this.into()),
-                ("temporary", temporary.into()),
-                ("unlogged", unlogged.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Into, this, temporary, unlogged).map(Some)
     }
 
     // py: parser.py::Parser._parse_from
@@ -324,7 +312,7 @@ impl Parser {
             consume_pipe,
             ..Default::default()
         })?;
-        let id = self.ast.create(Kind::From, [("this", this.into())]);
+        let id = make!(self.ast, Kind::From, this);
         self.finish(id, comments).map(Some)
     }
 
@@ -364,10 +352,7 @@ impl Parser {
                 if expression.is_none() {
                     expression = self.parse_id_var(false, None)?;
                 }
-                this = Some(self.ast.create(
-                    Kind::Dot,
-                    [("this", this.into()), ("expression", expression.into())],
-                ));
+                this = Some(make!(self.ast, Kind::Dot, this, expression));
             }
         }
 
@@ -383,10 +368,7 @@ impl Parser {
             } else {
                 Vec::new()
             };
-            Some(self.expression(
-                Kind::TableAlias,
-                [("this", table.into()), ("columns", columns.into())],
-            )?)
+            Some(node!(self, Kind::TableAlias, this = table, columns)?)
         } else if let Some(aliased) = aliased {
             let alias = self.ast.child(aliased, "alias");
             if let Some(alias) = alias {
@@ -398,16 +380,15 @@ impl Parser {
             self.parse_table_alias(None)?
         };
 
-        self.expression(
+        node!(
+            self,
             Kind::Lateral,
-            [
-                ("this", this.into()),
-                ("view", view.into()),
-                ("outer", outer.into()),
-                ("alias", alias.into()),
-                ("cross_apply", cross_apply.into()),
-                ("ordinality", ordinality.into()),
-            ],
+            this,
+            view,
+            outer,
+            alias,
+            cross_apply,
+            ordinality
         )
         .map(Some)
     }
@@ -469,7 +450,7 @@ impl Parser {
             let Some(table) = table else {
                 return Ok(None);
             };
-            let join = self.expression(Kind::Join, [("this", table.into())])?;
+            let join = node!(self, Kind::Join, this = table)?;
             if flags.joins_have_equal_precedence {
                 self.ast.set(join, "kind", "CROSS");
             }
@@ -599,7 +580,7 @@ impl Parser {
             && !given(&args, "method")
             && inner
         {
-            let true_ = self.ast.create(Kind::Boolean, [("this", true.into())]);
+            let true_ = make!(self.ast, Kind::Boolean, this = true);
             args.push(("on", true_.into()));
         }
         if directed {
@@ -624,9 +605,7 @@ impl Parser {
         };
         let name = self.ast.get(alias, "this").clone();
         let comments = self.ast[alias].comments.clone();
-        let id = self
-            .ast
-            .create(Kind::Alias, [("this", this.into()), ("alias", name)]);
+        let id = make!(self.ast, Kind::Alias, this, alias = name);
         self.finish(id, comments).map(Some)
     }
 
@@ -659,10 +638,7 @@ impl Parser {
             if let Some(alias) = alias {
                 self.ast.pop(alias);
             }
-            relation = self.ast.create(
-                Kind::Table,
-                [("this", relation.into()), ("alias", alias.into())],
-            );
+            relation = make!(self.ast, Kind::Table, this = relation, alias);
         }
         self.ast.append(relation, "joins", join);
         relation
@@ -808,21 +784,20 @@ impl Parser {
 
         let alias = self.parse_table_alias(None)?;
         let sample = self.parse_table_sample(false)?;
-        self.expression(
+        node!(
+            self,
             Kind::MatchRecognize,
-            [
-                ("this", this.into()),
-                ("partition_by", partition.into()),
-                ("order", order.into()),
-                ("measures", measures.into()),
-                ("rows", rows.into()),
-                ("after", after.into()),
-                ("pattern", pattern.into()),
-                ("subset", subset.into()),
-                ("define", define.into()),
-                ("alias", alias.into()),
-                ("sample", sample.into()),
-            ],
+            this,
+            partition_by = partition,
+            order,
+            measures,
+            rows,
+            after,
+            pattern,
+            subset,
+            define,
+            alias,
+            sample
         )
     }
 
@@ -885,9 +860,11 @@ impl Parser {
             false => false.into(),
         };
         let this = self.parse_expression()?;
-        self.expression(
+        node!(
+            self,
             Kind::MatchRecognizeMeasure,
-            [("window_frame", frame), ("this", this.into())],
+            window_frame = frame,
+            this
         )
         .map(Some)
     }
@@ -897,12 +874,8 @@ impl Parser {
         let this = self.parse_id_var_default()?;
         self.match_(TokenType::EQ);
         let columns = self.parse_wrapped_id_vars(false)?;
-        let tuple = self.expression(Kind::Tuple, [("expressions", columns.into())])?;
-        self.expression(
-            Kind::EQ,
-            [("this", this.into()), ("expression", tuple.into())],
-        )
-        .map(Some)
+        let tuple = node!(self, Kind::Tuple, expressions = columns)?;
+        node!(self, Kind::EQ, this, expression = tuple).map(Some)
     }
 
     // py: parser.py::Parser._parse_name_as_expression
@@ -913,11 +886,7 @@ impl Parser {
             return Ok(this);
         }
         let value = self.parse_disjunction()?;
-        self.expression(
-            Kind::Alias,
-            [("alias", this.into()), ("this", value.into())],
-        )
-        .map(Some)
+        node!(self, Kind::Alias, alias = this, this = value).map(Some)
     }
 
     // py: parser.py::Parser._parse_table_hints
@@ -932,16 +901,13 @@ impl Parser {
                     None => parser.parse_var(true, None, false),
                 }
             })?;
-            hints
-                .push(self.expression(Kind::WithTableHint, [("expressions", expressions.into())])?);
+            hints.push(node!(self, Kind::WithTableHint, expressions)?);
             self.match_r_paren(None)?;
         } else {
             let flags = self.flags;
             while self.match_set(&flags.table_index_hint_tokens) {
                 let name = self.prev_upper();
-                let hint = self
-                    .ast
-                    .create(Kind::IndexTableHint, [("this", name.into())]);
+                let hint = make!(self.ast, Kind::IndexTableHint, this = name);
                 self.match_any(&[TokenType::INDEX, TokenType::KEY]);
                 if self.match_(TokenType::FOR) {
                     let target = self.advance_any(false).then(|| self.prev_upper());
@@ -1010,12 +976,11 @@ impl Parser {
             }
 
             let quoted = token.token_type == TokenType::IDENTIFIER;
-            let part = self.ast.create(
+            let part = make!(
+                self.ast,
                 Kind::Identifier,
-                [
-                    ("this", token.text.as_str().into()),
-                    ("quoted", quoted.into()),
-                ],
+                this = token.text.as_str(),
+                quoted
             );
             parts.push(self.finish_at(part, &token, Vec::new())?);
             if !has_dot {
@@ -1035,25 +1000,19 @@ impl Parser {
             return Ok(None);
         }
         let table = match parts[..] {
-            [this] => self.ast.create(Kind::Table, [("this", this.into())]),
-            [db, this] => self
-                .ast
-                .create(Kind::Table, [("this", this.into()), ("db", db.into())]),
+            [this] => make!(self.ast, Kind::Table, this),
+            [db, this] => make!(self.ast, Kind::Table, this, db),
             _ => {
                 let mut this = parts[2];
                 for &part in &parts[3..] {
-                    this = self.ast.create(
-                        Kind::Dot,
-                        [("this", this.into()), ("expression", part.into())],
-                    );
+                    this = make!(self.ast, Kind::Dot, this, expression = part);
                 }
-                self.ast.create(
+                make!(
+                    self.ast,
                     Kind::Table,
-                    [
-                        ("this", this.into()),
-                        ("db", parts[1].into()),
-                        ("catalog", parts[0].into()),
-                    ],
+                    this,
+                    db = parts[1],
+                    catalog = parts[0]
                 )
             }
         };
@@ -1082,12 +1041,7 @@ impl Parser {
         while self.match_expr(TokenType::DOT, table.as_node()) {
             if catalog.truthy() {
                 let expression = self.parse_table_part(schema)?;
-                table = self
-                    .expression(
-                        Kind::Dot,
-                        [("this", table), ("expression", expression.into())],
-                    )?
-                    .into();
+                table = node!(self, Kind::Dot, this = table, expression)?.into();
             } else {
                 catalog = db;
                 db = table;
@@ -1109,10 +1063,7 @@ impl Parser {
                 let name = format!("{}*", self.ast.this(identifier).as_str().unwrap_or(""));
                 self.ast[identifier].args.insert("this".into(), name);
             } else {
-                table = self
-                    .ast
-                    .create(Kind::Identifier, [("this", "*".into())])
-                    .into();
+                table = make!(self.ast, Kind::Identifier, this = "*").into();
             }
         }
 
@@ -1131,10 +1082,7 @@ impl Parser {
             self.raise_error(&message)?;
         }
 
-        let table = self.expression(
-            Kind::Table,
-            [("this", table), ("db", db), ("catalog", catalog)],
-        )?;
+        let table = node!(self, Kind::Table, this = table, db, catalog)?;
 
         let mut comments = Vec::new();
         for part in self.ast.parts(table)? {
@@ -1248,7 +1196,7 @@ impl Parser {
         let source_token = self.prev_type();
         let mut bracket = None;
         if parse_bracket && let Some(this) = self.parse_bracket(None)? {
-            bracket = Some(self.expression(Kind::Table, [("this", this.into())])?);
+            bracket = Some(node!(self, Kind::Table, this)?);
         }
 
         let rows_from_tables = if self.match_text_seq(&["ROWS", "FROM"]) {
@@ -1259,7 +1207,7 @@ impl Parser {
         let rows_from = if rows_from_tables.is_empty() {
             None
         } else {
-            Some(self.expression(Kind::Table, [("rows_from", rows_from_tables.into())])?)
+            Some(node!(self, Kind::Table, rows_from = rows_from_tables)?)
         };
 
         let only = self.match_(TokenType::ONLY);
@@ -1327,12 +1275,7 @@ impl Parser {
         if self.ast.is(this, Kind::Table) && self.match_text_seq(&["AT"]) {
             let column = self.ast.table_to_column(this, false)?;
             let index = self.parse_id_var_default()?;
-            return self
-                .expression(
-                    Kind::AtIndex,
-                    [("this", column.into()), ("expression", index.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::AtIndex, this = column, expression = index).map(Some);
         }
 
         let hints = self.parse_table_hints()?;
@@ -1408,9 +1351,7 @@ impl Parser {
             if let Some(this) = self.try_parse(false, Option::is_some, |parser| {
                 parser.parse_table(TableArgs::default())
             })? {
-                return self
-                    .expression(Kind::Stream, [("this", this.into())])
-                    .map(Some);
+                return node!(self, Kind::Stream, this).map(Some);
             }
             self.retreat(index);
         }
@@ -1426,12 +1367,7 @@ impl Parser {
         self.match_r_paren(None)?;
         let at_before = self.parse_historical_data()?;
         let end = self.parse_historical_data()?;
-        let args = [
-            ("information", information.into()),
-            ("at_before", at_before.into()),
-            ("end", end.into()),
-        ];
-        self.expression(Kind::Changes, args).map(Some)
+        node!(self, Kind::Changes, information, at_before, end).map(Some)
     }
 
     // py: parser.py::Parser._parse_historical_data
@@ -1458,15 +1394,7 @@ impl Parser {
             return Ok(None);
         }
         self.match_r_paren(None)?;
-        self.expression(
-            Kind::HistoricalData,
-            [
-                ("this", this.into()),
-                ("kind", kind),
-                ("expression", expression.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::HistoricalData, this, kind, expression).map(Some)
     }
 
     // py: parser.py::Parser._parse_partition
@@ -1478,14 +1406,7 @@ impl Parser {
         }
         let subpartition = self.prev_upper() == "SUBPARTITION";
         let expressions = self.parse_wrapped_csv(false, |parser| parser.parse_disjunction())?;
-        self.expression(
-            Kind::Partition,
-            [
-                ("subpartition", subpartition.into()),
-                ("expressions", expressions.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Partition, subpartition, expressions).map(Some)
     }
 
     // py: parser.py::Parser._parse_version
@@ -1505,11 +1426,11 @@ impl Parser {
             self.match_texts(&["TO", "AND"]);
             let end = self.parse_bitwise()?;
             let expressions: Vec<Value> = vec![start.into(), end.into()];
-            let tuple = self.expression(Kind::Tuple, [("expressions", expressions.into())])?;
+            let tuple = node!(self, Kind::Tuple, expressions)?;
             (kind, Some(tuple))
         } else if self.match_text_seq(&["CONTAINED", "IN"]) {
             let expressions = self.parse_wrapped_csv(false, |parser| parser.parse_bitwise())?;
-            let tuple = self.expression(Kind::Tuple, [("expressions", expressions.into())])?;
+            let tuple = node!(self, Kind::Tuple, expressions)?;
             ("CONTAINED IN".to_owned(), Some(tuple))
         } else if self.match_(TokenType::ALL) {
             ("ALL".to_owned(), None)
@@ -1518,15 +1439,7 @@ impl Parser {
             ("AS OF".to_owned(), self.parse_bitwise()?)
         };
 
-        self.expression(
-            Kind::Version,
-            [
-                ("this", (*this).into()),
-                ("expression", expression.into()),
-                ("kind", kind.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Version, this = *this, expression, kind).map(Some)
     }
 
     // py: parser.py::Parser._parse_unnest
@@ -1574,16 +1487,7 @@ impl Parser {
             offset = name.into();
         }
 
-        self.expression(
-            Kind::Unnest,
-            [
-                ("expressions", expressions.into()),
-                ("alias", alias.into()),
-                ("offset", offset),
-                ("offset_base", offset_base.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Unnest, expressions, alias, offset, offset_base).map(Some)
     }
 
     // py: parser.py::Parser._parse_derived_table_values
@@ -1607,11 +1511,7 @@ impl Parser {
             Some(alias) => Some(alias),
             None => self.parse_table_alias(None)?,
         };
-        self.expression(
-            Kind::Values,
-            [("expressions", expressions.into()), ("alias", alias.into())],
-        )
-        .map(Some)
+        node!(self, Kind::Values, expressions, alias).map(Some)
     }
 
     // py: parser.py::Parser._parse_value
@@ -1626,16 +1526,13 @@ impl Parser {
                 parser.parse_expression()
             })?;
             self.match_r_paren(None)?;
-            return self
-                .expression(Kind::Tuple, [("expressions", expressions.into())])
-                .map(Some);
+            return node!(self, Kind::Tuple, expressions).map(Some);
         }
         // Presto also reads VALUES 1, 2 as one column.
         let Some(expression) = self.parse_expression()? else {
             return Ok(None);
         };
-        self.expression(Kind::Tuple, [("expressions", vec![expression].into())])
-            .map(Some)
+        node!(self, Kind::Tuple, expressions = vec![expression]).map(Some)
     }
 
     // py: parser.py::Parser._parse_table_sample
@@ -1711,18 +1608,17 @@ impl Parser {
             method = Some(self.ast.var(Name::Str(name))?);
         }
 
-        self.expression(
+        node!(
+            self,
             Kind::TableSample,
-            [
-                ("expressions", expressions.into()),
-                ("method", method.into()),
-                ("bucket_numerator", bucket_numerator.into()),
-                ("bucket_denominator", bucket_denominator.into()),
-                ("bucket_field", bucket_field.into()),
-                ("percent", percent.into()),
-                ("size", size.into()),
-                ("seed", seed),
-            ],
+            expressions,
+            method,
+            bucket_numerator,
+            bucket_denominator,
+            bucket_field,
+            percent,
+            size,
+            seed
         )
         .map(Some)
     }
@@ -1748,23 +1644,17 @@ impl Parser {
         }
         if !self.match_(TokenType::L_PAREN) {
             let field = self.parse_id_var_default()?;
-            return self
-                .expression(Kind::In, [("this", value.into()), ("field", field.into())])
-                .map(Some);
+            return node!(self, Kind::In, this = value, field).map(Some);
         }
         let expressions = if self.match_(TokenType::ANY) {
             let order = self.parse_order(None, false, true)?;
-            let any = self.expression(Kind::PivotAny, [("this", order.into())])?;
+            let any = node!(self, Kind::PivotAny, this = order)?;
             vec![any]
         } else {
             self.parse_csv(Self::parse_pivot_value)?
         };
         self.match_r_paren(None)?;
-        self.expression(
-            Kind::In,
-            [("this", value.into()), ("expressions", expressions.into())],
-        )
-        .map(Some)
+        node!(self, Kind::In, this = value, expressions).map(Some)
     }
 
     fn parse_pivot_value(&mut self) -> Res {
@@ -1779,11 +1669,7 @@ impl Parser {
         {
             alias = name;
         }
-        self.expression(
-            Kind::PivotAlias,
-            [("this", this.into()), ("alias", alias.into())],
-        )
-        .map(Some)
+        node!(self, Kind::PivotAlias, this, alias).map(Some)
     }
 
     // py: parser.py::Parser._parse_pivot_aggregation
@@ -1845,16 +1731,15 @@ impl Parser {
         let group = self.parse_group()?;
         self.match_r_paren(None)?;
 
-        let pivot = self.expression(
+        let pivot = node!(
+            self,
             Kind::Pivot,
-            [
-                ("expressions", expressions.clone().into()),
-                ("fields", fields.clone().into()),
-                ("unpivot", unpivot.into()),
-                ("include_nulls", include_nulls.into()),
-                ("default_on_null", default_on_null),
-                ("group", group.into()),
-            ],
+            expressions = expressions.clone(),
+            fields = fields.clone(),
+            unpivot,
+            include_nulls,
+            default_on_null,
+            group
         )?;
 
         if unpivot {
@@ -2012,7 +1897,7 @@ impl Parser {
     fn parse_condition(&mut self, kind: Kind) -> Res {
         let comments = self.prev_comments.clone();
         let this = self.parse_disjunction()?;
-        let id = self.ast.create(kind, [("this", this.into())]);
+        let id = make!(self.ast, kind, this);
         self.finish(id, comments).map(Some)
     }
 
@@ -2038,8 +1923,7 @@ impl Parser {
             return Ok(None);
         }
         let this = self.parse_disjunction()?;
-        self.expression(Kind::Qualify, [("this", this.into())])
-            .map(Some)
+        node!(self, Kind::Qualify, this).map(Some)
     }
 
     // py: parser.py::Parser._parse_group
@@ -2118,9 +2002,7 @@ impl Parser {
     // py: parser.py::Parser._parse_grouping_element
     pub fn parse_grouping_element(&mut self) -> Res {
         if self.flags.supports_group_by_auto && self.match_text_seq(&["AUTO"]) {
-            return self
-                .expression(Kind::Var, [("this", "AUTO".into())])
-                .map(Some);
+            return node!(self, Kind::Var, this = "AUTO").map(Some);
         }
         let mut element = self.parse_grouping_sets()?;
         if element.is_none() {
@@ -2145,8 +2027,7 @@ impl Parser {
             true => Vec::new(),
             false => self.parse_wrapped_csv(false, |parser| parser.parse_bitwise())?,
         };
-        self.expression(kind, [("expressions", expressions.into())])
-            .map(Some)
+        node!(self, kind, expressions).map(Some)
     }
 
     // py: parser.py::Parser._parse_grouping_sets
@@ -2156,8 +2037,7 @@ impl Parser {
             return Ok(None);
         }
         let expressions = self.parse_wrapped_csv(false, |parser| parser.parse_grouping_set())?;
-        self.expression(Kind::GroupingSets, [("expressions", expressions.into())])
-            .map(Some)
+        node!(self, Kind::GroupingSets, expressions).map(Some)
     }
 
     // py: parser.py::Parser._parse_grouping_set
@@ -2199,15 +2079,7 @@ impl Parser {
         if start.is_none() && self.match_text_seq(&["START", "WITH"]) {
             start = self.parse_disjunction()?;
         }
-        self.expression(
-            Kind::Connect,
-            [
-                ("start", start.into()),
-                ("connect", connect.into()),
-                ("nocycle", nocycle.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Connect, start, connect, nocycle).map(Some)
     }
 
     // py: parser.py::Parser._parse_order
@@ -2229,14 +2101,7 @@ impl Parser {
             true => parser.parse_ordered_with_all(),
             false => parser.parse_ordered(),
         })?;
-        let id = self.ast.create(
-            Kind::Order,
-            [
-                ("this", this.into()),
-                ("expressions", expressions.into()),
-                ("siblings", siblings.into()),
-            ],
-        );
+        let id = make!(self.ast, Kind::Order, this, expressions, siblings);
         self.finish(id, comments).map(Some)
     }
 
@@ -2244,8 +2109,7 @@ impl Parser {
     pub fn parse_cluster(&mut self) -> Res {
         self.match_(TokenType::CLUSTER_BY);
         let expressions = self.parse_csv(|parser| parser.parse_column())?;
-        self.expression(Kind::Cluster, [("expressions", expressions.into())])
-            .map(Some)
+        node!(self, Kind::Cluster, expressions).map(Some)
     }
 
     // py: parser.py::Parser._parse_comprehension
@@ -2265,15 +2129,14 @@ impl Parser {
             true => self.parse_disjunction()?,
             false => None,
         };
-        self.expression(
+        node!(
+            self,
             Kind::Comprehension,
-            [
-                ("this", this.into()),
-                ("expression", expression.into()),
-                ("position", position.into()),
-                ("iterator", iterator.into()),
-                ("condition", condition.into()),
-            ],
+            this,
+            expression,
+            position,
+            iterator,
+            condition
         )
         .map(Some)
     }
@@ -2284,8 +2147,7 @@ impl Parser {
             return Ok(None);
         }
         let expressions = self.parse_csv(|parser| parser.parse_ordered())?;
-        self.expression(kind, [("expressions", expressions.into())])
-            .map(Some)
+        node!(self, kind, expressions).map(Some)
     }
 
     // py: parser.py::Parser._parse_ordered
@@ -2324,16 +2186,7 @@ impl Parser {
         }
 
         let with_fill = self.parse_with_fill()?;
-        self.expression(
-            Kind::Ordered,
-            [
-                ("this", this.into()),
-                ("desc", desc.into()),
-                ("nulls_first", nulls_first.into()),
-                ("with_fill", with_fill.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Ordered, this, desc, nulls_first, with_fill).map(Some)
     }
 
     // py: parser.py::Parser._parse_with_fill
@@ -2358,16 +2211,7 @@ impl Parser {
             true => Some(self.parse_wrapped_csv(false, Self::parse_name_as_expression)?),
             false => None,
         };
-        self.expression(
-            Kind::WithFill,
-            [
-                ("from_", from),
-                ("to", to),
-                ("step", step),
-                ("interpolate", interpolate.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::WithFill, from_ = from, to, step, interpolate).map(Some)
     }
 
     // py: parser.py::Parser._parse_ordered_with_all
@@ -2401,15 +2245,7 @@ impl Parser {
         if !(percent || rows || with_ties) {
             return Ok(None);
         }
-        self.expression(
-            Kind::LimitOptions,
-            [
-                ("percent", percent.into()),
-                ("rows", rows.into()),
-                ("with_ties", with_ties.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::LimitOptions, percent, rows, with_ties).map(Some)
     }
 
     // py: parser.py::Parser._parse_limit
@@ -2460,15 +2296,14 @@ impl Parser {
             }
 
             let limit_by = self.parse_limit_by()?;
-            let id = self.ast.create(
+            let id = make!(
+                self.ast,
                 Kind::Limit,
-                [
-                    ("this", this.into()),
-                    ("expression", expression.into()),
-                    ("offset", offset.into()),
-                    ("limit_options", limit_options.into()),
-                    ("expressions", limit_by.into()),
-                ],
+                this,
+                expression,
+                offset,
+                limit_options,
+                expressions = limit_by
             );
             let limit = self.finish(id, comments)?;
             if top {
@@ -2490,16 +2325,7 @@ impl Parser {
                 self.parse_field(false, Some(tokens), false)?
             };
             let limit_options = self.parse_limit_options()?;
-            return self
-                .expression(
-                    Kind::Fetch,
-                    [
-                        ("direction", direction.into()),
-                        ("count", count.into()),
-                        ("limit_options", limit_options.into()),
-                    ],
-                )
-                .map(Some);
+            return node!(self, Kind::Fetch, direction, count, limit_options).map(Some);
         }
         Ok(this)
     }
@@ -2520,13 +2346,12 @@ impl Parser {
         let count = self.parse_term(true)?;
         self.match_texts(&["ROW", "ROWS"]);
         let limit_by = self.parse_limit_by()?;
-        self.expression(
+        node!(
+            self,
             Kind::Offset,
-            [
-                ("this", this.into()),
-                ("expression", count.into()),
-                ("expressions", limit_by.into()),
-            ],
+            this,
+            expression = count,
+            expressions = limit_by
         )
         .map(Some)
     }
@@ -2614,15 +2439,7 @@ impl Parser {
                 Value::None
             };
 
-            locks.push(self.expression(
-                Kind::Lock,
-                [
-                    ("update", update.into()),
-                    ("expressions", expressions.into()),
-                    ("wait", wait),
-                    ("key", key.into()),
-                ],
-            )?);
+            locks.push(node!(self, Kind::Lock, update, expressions, wait, key)?);
         }
         Ok(locks)
     }
@@ -2653,9 +2470,9 @@ impl Parser {
                 self.pipe_cte_counter += 1;
                 let name = format!("__tmp{}", self.pipe_cte_counter);
                 let this = self.ast.identifier(&name, None);
-                let alias = self.ast.create(Kind::TableAlias, [("this", this.into())]);
+                let alias = make!(self.ast, Kind::TableAlias, this);
                 let this = self.ast.identifier(&name, None);
-                (alias, self.ast.create(Kind::Table, [("this", this.into())]))
+                (alias, make!(self.ast, Kind::Table, this))
             }
         };
         let ctes = self.ast.child(query, "with_");
@@ -2673,7 +2490,7 @@ impl Parser {
     }
 
     fn pipe_cte_of_all(&mut self, query: NodeId) -> Res<NodeId> {
-        let star = self.ast.create(Kind::Star, []);
+        let star = make!(self.ast, Kind::Star);
         self.build_pipe_cte(query, &[star], None)
     }
 
@@ -2904,7 +2721,7 @@ impl Parser {
     // py: parser.py::Parser._parse_pipe_syntax_extend
     fn parse_pipe_syntax_extend(&mut self, query: NodeId) -> Res<NodeId> {
         self.match_text_seq(&["EXTEND"]);
-        let mut projections = vec![self.ast.create(Kind::Star, [])];
+        let mut projections = vec![make!(self.ast, Kind::Star)];
         projections.extend(self.parse_expressions()?);
         self.ast.query_select(query, &projections, false, false)?;
         self.pipe_cte_of_all(query)
@@ -2942,7 +2759,7 @@ impl Parser {
             "AGGREGATE" => self.parse_pipe_syntax_aggregate(query)?,
             "AS" => {
                 let alias = self.parse_table_alias(None)?;
-                let star = self.ast.create(Kind::Star, []);
+                let star = make!(self.ast, Kind::Star);
                 self.build_pipe_cte(query, &[star], alias)?
             }
             "DISTINCT" => {
@@ -3003,10 +2820,8 @@ impl Parser {
     }
 
     fn select_star_from(&mut self, source: NodeId) -> NodeId {
-        let star = self.ast.create(Kind::Star, []);
-        let select = self
-            .ast
-            .create(Kind::Select, [("expressions", vec![star].into())]);
+        let star = make!(self.ast, Kind::Star);
+        let select = make!(self.ast, Kind::Select, expressions = vec![star]);
         self.ast.from_(select, source, false)
     }
 }

@@ -145,13 +145,12 @@ impl Generator {
         )?;
         let unit = self.ast.var(Name::Str("SECONDS"))?;
         let this = self.ast.get(id, "this").clone();
-        let diff = self.ast.create(
+        let diff = make!(
+            self.ast,
             Kind::TimestampDiff,
-            [
-                ("this", this),
-                ("expression", start.into()),
-                ("unit", unit.into()),
-            ],
+            this,
+            expression = start,
+            unit
         );
         self.sql(diff)
     }

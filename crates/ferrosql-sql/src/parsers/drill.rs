@@ -28,12 +28,10 @@ fn function(name: &str) -> Option<FunctionFn> {
 // py: parsers/drill.py::_build_ilike
 fn build_ilike(parser: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let arg = |i: usize| Value::from(args.get(i).copied());
-    let pairs = [("this", arg(0)), ("expression", arg(1))];
-    let ilike = parser.ast.create(Kind::ILike, pairs);
+    let ilike = make!(parser.ast, Kind::ILike, this = arg(0), expression = arg(1));
     Ok(match args.get(2) {
         Some(&escape) => {
-            let pairs = [("this", ilike.into()), ("expression", escape.into())];
-            parser.ast.create(Kind::Escape, pairs)
+            make!(parser.ast, Kind::Escape, this = ilike, expression = escape)
         }
         None => ilike,
     })

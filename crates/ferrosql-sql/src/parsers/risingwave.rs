@@ -32,9 +32,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
                 true => Value::from(p.parse_disjunction()?),
                 false => Value::Bool(false),
             };
-            let pairs = [("this", this), ("expression", expression)];
-            p.expression(Kind::WatermarkColumnConstraint, pairs)
-                .map(Some)
+            node!(p, Kind::WatermarkColumnConstraint, this, expression).map(Some)
         },
         _ => return None,
     })
@@ -54,19 +52,13 @@ fn parse_include_property(p: &mut Parser) -> Res {
         let header = p.parse_field(false, None, false)?;
         if let Some(header) = header {
             let kind = p.parse_types(false, false, true, false)?;
-            let pairs = [("this", header.into()), ("kind", kind.into())];
-            column_def = Some(p.expression(Kind::ColumnDef, pairs)?);
+            column_def = Some(node!(p, Kind::ColumnDef, this = header, kind)?);
         }
     }
     p.match_(TokenType::ALIAS);
     let alias_tokens = p.flags.alias_tokens;
     let alias = p.parse_id_var(true, Some(alias_tokens))?;
-    let pairs = [
-        ("this", this.into()),
-        ("alias", alias.into()),
-        ("column_def", column_def.into()),
-    ];
-    p.expression(Kind::IncludeProperty, pairs).map(Some)
+    node!(p, Kind::IncludeProperty, this, alias, column_def).map(Some)
 }
 
 // py: parsers/risingwave.py::RisingWaveParser._parse_encode_property
@@ -76,14 +68,9 @@ fn parse_encode_property(p: &mut Parser, key: Value) -> Res {
     let properties = match p.peek(TokenType::L_PAREN) {
         true => {
             let expressions = p.parse_wrapped_properties()?;
-            Some(p.expression(Kind::Properties, [("expressions", expressions.into())])?)
+            Some(node!(p, Kind::Properties, expressions)?)
         }
         false => None,
     };
-    let pairs = [
-        ("this", this.into()),
-        ("properties", properties.into()),
-        ("key", key),
-    ];
-    p.expression(Kind::EncodeProperty, pairs).map(Some)
+    node!(p, Kind::EncodeProperty, this, properties, key).map(Some)
 }

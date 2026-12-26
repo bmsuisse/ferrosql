@@ -1,7 +1,6 @@
-
+use super::GeneratorPort;
 use super::func_of;
 use super::value;
-use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
@@ -43,19 +42,15 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.func("DATE_TRUNC", &args)
         },
         Kind::DayOfWeekIso => |g, id| {
-            let weekday = g.ast.create(
+            let weekday = make!(
+                g.ast,
                 Kind::Anonymous,
-                [
-                    ("this", "WEEKDAY".into()),
-                    ("expressions", vec![value(g, id, "this")].into()),
-                ],
+                this = "WEEKDAY",
+                expressions = vec![value(g, id, "this")]
             );
             let one = g.ast.number("1");
-            let add = g.ast.create(
-                Kind::Add,
-                [("this", weekday.into()), ("expression", one.into())],
-            );
-            let paren = g.ast.create(Kind::Paren, [("this", add.into())]);
+            let add = make!(g.ast, Kind::Add, this = weekday, expression = one);
+            let paren = make!(g.ast, Kind::Paren, this = add);
             g.sql(paren)
         },
         Kind::GroupConcat => |g, id| {
@@ -121,7 +116,10 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::PartitionByRangePropertyDynamic => partitionbyrangepropertydynamic_sql,
         Kind::PartitionedByProperty => partitionedbyproperty_sql,
         Kind::TsOrDsToDatetime => |g, id| {
-            let literal = g.ast.child(id, "this").is_some_and(|this| g.ast.is_string(this));
+            let literal = g
+                .ast
+                .child(id, "this")
+                .is_some_and(|this| g.ast.is_string(this));
             match literal {
                 true => Ok(format!("TIMESTAMP {}", g.sql_key(id, "this")?)),
                 false => g.tsords_cast_sql(id),
@@ -152,7 +150,7 @@ fn lag_lead_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     };
     let default = match g.ast.child(id, "default") {
         Some(default) => default,
-        None => g.ast.create(Kind::Null, []),
+        None => make!(g.ast, Kind::Null),
     };
     let args = [value(g, id, "this"), offset.into(), default.into()];
     g.func(name, &args)
@@ -176,8 +174,7 @@ fn filter_sql(g: &mut Generator, id: NodeId) -> Sql {
         return g.filter_sql(id);
     };
     let mut arg = g.ast.child(agg, "this");
-    let count_star = g.ast.is(agg, Kind::Count)
-        && arg.is_none_or(|arg| g.ast.is(arg, Kind::Star));
+    let count_star = g.ast.is(agg, Kind::Count) && arg.is_none_or(|arg| g.ast.is(arg, Kind::Star));
     if let Some(distinct) = arg
         && g.ast.is(distinct, Kind::Distinct)
         && let [only] = g.ast.expressions(distinct)
@@ -210,9 +207,7 @@ fn filter_sql(g: &mut Generator, id: NodeId) -> Sql {
     // `find_in_scope`: a star outside any nested query
     let has_star = || {
         g.ast
-            .walk_pruned(agg, true, |node| {
-                node != agg && g.ast.is(node, Kind::Query)
-            })
+            .walk_pruned(agg, true, |node| node != agg && g.ast.is(node, Kind::Query))
             .any(|node| g.ast.is(node, Kind::Star))
     };
     if !g.ast.is_any(agg, &supported)
@@ -236,18 +231,14 @@ fn countif_sql(g: &mut Generator, id: NodeId) -> Sql {
         cond = g.ast.expressions(node).first().and_then(Value::as_node);
     }
     let one = g.ast.number("1");
-    let mut arg = g.ast.create(
+    let mut arg = make!(
+        g.ast,
         Kind::If,
-        [
-            ("this", cond.map_or(Value::None, Value::Node)),
-            ("true", one.into()),
-        ],
+        this = cond.map_or(Value::None, Value::Node),
+        true = one
     );
     if distinct {
-        arg = g.ast.create(
-            Kind::Distinct,
-            [("expressions", vec![Value::Node(arg)].into())],
-        );
+        arg = make!(g.ast, Kind::Distinct, expressions = vec![Value::Node(arg)]);
     }
     g.func("COUNT", &[arg.into()])
 }
@@ -268,57 +259,45 @@ fn jsonextractscalar_sql(g: &mut Generator, id: NodeId) -> Sql {
     if !g.flag(id, "scalar_only") {
         return Ok(sql);
     }
-    let json_type = g.ast.create(
+    let json_type = make!(
+        g.ast,
         Kind::JSONType,
-        [
-            ("this", value(g, id, "this")),
-            ("expression", value(g, id, "expression")),
-        ],
+        this = value(g, id, "this"),
+        expression = value(g, id, "expression")
     );
     let literals = ["array", "object"].map(|name| Value::Node(g.ast.string(name)));
-    let is_in = g.ast.create(
+    let is_in = make!(
+        g.ast,
         Kind::In,
-        [
-            ("this", json_type.into()),
-            ("expressions", literals.to_vec().into()),
-        ],
+        this = json_type,
+        expressions = literals.to_vec()
     );
-    let null = g.ast.create(Kind::Null, []);
+    let null = make!(g.ast, Kind::Null);
     g.func("IF", &[is_in.into(), null.into(), sql.into()])
 }
 
 // py: generators/doris.py::DorisGenerator.datediff_sql
 fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let unit = match g.ast.child(id, "unit") {
-        Some(unit) => {
-            Some(helpers::map_date_part(&mut g.ast, unit, &g.dialect))
-        }
+        Some(unit) => Some(helpers::map_date_part(&mut g.ast, unit, &g.dialect)),
         None => None,
     };
     let boundary = g.flag(id, "date_part_boundary");
-    let Some(mut unit) =
-        unit.filter(|&unit| !(boundary && g.ast.name(unit) == "DAY"))
-    else {
+    let Some(mut unit) = unit.filter(|&unit| !(boundary && g.ast.name(unit) == "DAY")) else {
         return func_of(g, id, "DATEDIFF", &["this", "expression"]);
     };
 
     let mut start = value(g, id, "expression");
     let mut end = value(g, id, "this");
     if let Some(dow) = helpers::week_unit_to_dow(&g.ast, unit) {
-        unit = g.ast.create(Kind::Var, [("this", "WEEK".into())]);
+        unit = make!(g.ast, Kind::Var, this = "WEEK");
         if boundary && dow != 1 {
             // Align the requested week start with the Monday used by DATE_TRUNC.
             for side in [&mut start, &mut end] {
                 let days = g.ast.number(&(8 - dow).to_string());
-                let day = g.ast.create(Kind::Var, [("this", "DAY".into())]);
-                let shift = g.ast.create(
-                    Kind::Interval,
-                    [("this", days.into()), ("unit", day.into())],
-                );
-                let add = g.ast.create(
-                    Kind::Add,
-                    [("this", side.clone()), ("expression", shift.into())],
-                );
+                let day = make!(g.ast, Kind::Var, this = "DAY");
+                let shift = make!(g.ast, Kind::Interval, this = days, unit = day);
+                let add = make!(g.ast, Kind::Add, this = side.clone(), expression = shift);
                 *side = add.into();
             }
         }
@@ -330,19 +309,15 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
             // Doris DATE_TRUNC stops at seconds. Count milliseconds from the earliest date.
             let origin = g.ast.string("0000-01-01");
             let [end_ms, start_ms] = [end, start].map(|side| {
-                g.ast.create(
+                make!(
+                    g.ast,
                     Kind::Anonymous,
-                    [
-                        ("this", "MILLISECONDS_DIFF".into()),
-                        ("expressions", vec![side, origin.into()].into()),
-                    ],
+                    this = "MILLISECONDS_DIFF",
+                    expressions = vec![side, origin.into()]
                 )
             });
-            let sub = g.ast.create(
-                Kind::Sub,
-                [("this", end_ms.into()), ("expression", start_ms.into())],
-            );
-            let paren = g.ast.create(Kind::Paren, [("this", sub.into())]);
+            let sub = make!(g.ast, Kind::Sub, this = end_ms, expression = start_ms);
+            let paren = make!(g.ast, Kind::Paren, this = sub);
             return g.sql(paren);
         }
         return g.func("MILLISECONDS_DIFF", &[end, start]);
@@ -356,10 +331,7 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
             // TIMESTAMPDIFF counts complete units. Truncating both operands counts boundaries.
             for side in [&mut start, &mut end] {
                 let unit = g.ast.copy(unit);
-                let trunc = g.ast.create(
-                    Kind::TimestampTrunc,
-                    [("this", side.clone()), ("unit", unit.into())],
-                );
+                let trunc = make!(g.ast, Kind::TimestampTrunc, this = side.clone(), unit);
                 *side = trunc.into();
             }
         }
@@ -397,17 +369,13 @@ fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
         for (i, field) in fields.into_iter().enumerate() {
             columns.push(match field.as_node() {
                 Some(kind) if g.ast.is(kind, Kind::DataType) => {
-                    let name = g.ast.create(
+                    let name = make!(
+                        g.ast,
                         Kind::Identifier,
-                        [
-                            ("this", format!("col{}", i + 1).into()),
-                            ("quoted", false.into()),
-                        ],
+                        this = format!("col{}", i + 1),
+                        quoted = false
                     );
-                    let column = g.ast.create(
-                        Kind::ColumnDef,
-                        [("this", name.into()), ("kind", kind.into())],
-                    );
+                    let column = make!(g.ast, Kind::ColumnDef, this = name, kind);
                     Value::Node(column)
                 }
                 _ => field,
@@ -453,7 +421,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 fn null_if_empty(g: &mut Generator, sql: String) -> Sql {
-    let empty = g.ast.create(Kind::Array, [("expressions", Vec::<Value>::new().into())]);
+    let empty = make!(g.ast, Kind::Array, expressions = Vec::<Value>::new());
     g.func("NULLIF", &[sql.into(), empty.into()])
 }
 
@@ -464,7 +432,10 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
         false => "ARRAY_AGG",
     };
     let sql = func_of(g, id, name, &["this"])?;
-    let ordered = g.ast.child(id, "this").is_some_and(|this| g.ast.is(this, Kind::Order));
+    let ordered = g
+        .ast
+        .child(id, "this")
+        .is_some_and(|this| g.ast.is(this, Kind::Order));
     let parent = g.ast[id].parent;
     if ordered
         || parent.is_some_and(|parent| g.ast.is_any(parent, &[Kind::Filter, Kind::WithinGroup]))
@@ -486,9 +457,10 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/doris.py::DorisGenerator.window_sql
 fn window_sql(g: &mut Generator, id: NodeId) -> Sql {
     let sql = g.window_sql(id)?;
-    let nullable = g.ast.child(id, "this").is_some_and(|agg| {
-        g.ast.is(agg, Kind::ArrayAgg) && g.flag(agg, "null_on_empty")
-    });
+    let nullable = g
+        .ast
+        .child(id, "this")
+        .is_some_and(|agg| g.ast.is(agg, Kind::ArrayAgg) && g.flag(agg, "null_on_empty"));
     match nullable {
         true => null_if_empty(g, sql),
         false => Ok(sql),
@@ -562,7 +534,11 @@ fn partitionedbyproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/doris.py::DorisGenerator.refresh_options
 fn refresh_options(g: &mut Generator, id: NodeId) -> Sql {
-    helpers::unsupported_args(g, id, &["partition_start", "partition_end", "force", "mode"])?;
+    helpers::unsupported_args(
+        g,
+        id,
+        &["partition_start", "partition_end", "force", "mode"],
+    )?;
     if g.ast.text(id, "kind") != "MATERIALIZED VIEW" {
         return Ok(String::new());
     }
@@ -599,7 +575,9 @@ fn comment_sql(g: &mut Generator, id: NodeId) -> Sql {
     let kind = g.ast.text(id, "kind").to_uppercase();
     let target = g.ast.child(id, "this");
     let qualified = target.filter(|&target| {
-        kind == "COLUMN" && g.ast.is(target, Kind::Column) && !g.ast.text(target, "table").is_empty()
+        kind == "COLUMN"
+            && g.ast.is(target, Kind::Column)
+            && !g.ast.text(target, "table").is_empty()
     });
     let (table, column) = match qualified {
         Some(target) => {
@@ -611,7 +589,10 @@ fn comment_sql(g: &mut Generator, id: NodeId) -> Sql {
             for &part in &parts[..parts.len().saturating_sub(1)] {
                 table.push(g.sql(part)?);
             }
-            (table.join("."), format!(" COLUMN {}", g.sql_key(target, "this")?))
+            (
+                table.join("."),
+                format!(" COLUMN {}", g.sql_key(target, "this")?),
+            )
         }
         None if kind == "TABLE" => (g.sql_key(id, "this")?, String::new()),
         None => return g.comment_sql(id),
@@ -619,12 +600,17 @@ fn comment_sql(g: &mut Generator, id: NodeId) -> Sql {
     let value = g.ast.child(id, "expression");
     let comment = comment_value_sql(g, value, kind == "COLUMN")?;
     let sep = g.sep(" ");
-    Ok(format!("ALTER TABLE {table}{sep}MODIFY{column} COMMENT {comment}"))
+    Ok(format!(
+        "ALTER TABLE {table}{sep}MODIFY{column} COMMENT {comment}"
+    ))
 }
 
 // py: generators/doris.py::DorisGenerator.schemacommentproperty_sql
 fn schemacommentproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
-    if g.ast[id].parent.is_some_and(|parent| g.ast.is(parent, Kind::Alter)) {
+    if g.ast[id]
+        .parent
+        .is_some_and(|parent| g.ast.is(parent, Kind::Alter))
+    {
         let value = g.ast.child(id, "this");
         let comment = comment_value_sql(g, value, false)?;
         return Ok(format!("MODIFY COMMENT {comment}"));
@@ -671,7 +657,11 @@ fn comment_value_sql(g: &mut Generator, value: Option<NodeId>, column: bool) -> 
             }
             None => text.contains('\''),
         };
-        let quotes = if double_quoted { ['"', '\''] } else { ['\'', '"'] };
+        let quotes = if double_quoted {
+            ['"', '\'']
+        } else {
+            ['\'', '"']
+        };
         for quote in quotes {
             if comment_text_fits(&text, quote) {
                 if column && text.contains(['\\', quote]) {

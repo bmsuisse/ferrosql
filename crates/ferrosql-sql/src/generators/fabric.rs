@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use super::hive;
 use super::tsql::base_sql;
@@ -55,7 +54,7 @@ fn cap_data_type_precision(
 ) -> Result<(NodeId, i64), SqlglotError> {
     let target = precision(ast, data_type)?.map_or(6, |current| current.min(6));
     let number = ast.number(&target.to_string());
-    let param = ast.create(Kind::DataTypeParam, [("this", number.into())]);
+    let param = make!(ast, Kind::DataTypeParam, this = number);
     let this = ast.this(data_type).clone();
     let args = [("this", this), ("expressions", vec![param].into())];
     Ok((ast.create(Kind::DataType, args), target))
@@ -164,7 +163,9 @@ fn unixtotime(g: &mut Generator, id: NodeId) -> Sql {
         && !g.ast.eq(scale, seconds)
     {
         let scale = base_sql(g, scale)?;
-        g.unsupported(&format!("UnixToTime scale {scale} is not supported by Fabric"))?;
+        g.unsupported(&format!(
+            "UnixToTime scale {scale} is not supported by Fabric"
+        ))?;
         return Ok(String::new());
     }
     // Convert the unix timestamp to microseconds and round to avoid decimals
@@ -177,24 +178,24 @@ fn unixtotime(g: &mut Generator, id: NodeId) -> Sql {
         None => g.ast.binop(million, Kind::Mul, &Convert::Null, true),
     };
     let zero = g.ast.number("0");
-    let args = [("this", microseconds.into()), ("decimals", zero.into())];
-    let rounded = g.ast.create(Kind::Round, args);
+    let rounded = make!(g.ast, Kind::Round, this = microseconds, decimals = zero);
     let big_int = g.ast.data_type(DType::BIGINT);
     let rounded = g.ast.cast(rounded, &Value::Node(big_int), &[], true)?;
 
     let epoch = g.ast.string("1970-01-01");
     let data_type = g.ast.data_type(DType::DATETIME2);
     let six = g.ast.number("6");
-    let param = g.ast.create(Kind::DataTypeParam, [("this", six.into())]);
+    let param = make!(g.ast, Kind::DataTypeParam, this = six);
     g.ast.set(data_type, "expressions", vec![param]);
     let epoch = g.ast.cast(epoch, &Value::Node(data_type), &[], true)?;
 
     let unit = g.ast.string("MICROSECONDS");
-    let args = [
-        ("this", epoch.into()),
-        ("expression", rounded.into()),
-        ("unit", unit.into()),
-    ];
-    let date_add = g.ast.create(Kind::DateAdd, args);
+    let date_add = make!(
+        g.ast,
+        Kind::DateAdd,
+        this = epoch,
+        expression = rounded,
+        unit
+    );
     g.sql(date_add)
 }

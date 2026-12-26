@@ -593,16 +593,10 @@ impl Generator {
             };
             let negate = self.ast.get(id, "negate").clone();
             let pattern = self.ast.copy(pattern);
-            let args = [
-                ("this", this),
-                ("expression", pattern.into()),
-                ("negate", negate),
-            ];
-            let mut like = self.ast.create(kind, args);
+            let mut like = make!(self.ast, kind, this, expression = pattern, negate);
             if let Some(escape) = escape.and_then(|e| self.ast.child(e, "expression")) {
                 let escape = self.ast.copy(escape);
-                let args = [("this", like.into()), ("expression", escape.into())];
-                like = self.ast.create(Kind::Escape, args);
+                like = make!(self.ast, Kind::Escape, this = like, expression = escape);
             }
             likes.push(like);
         }
@@ -822,7 +816,7 @@ impl Generator {
             let case = self.ast.case(None, false);
             for &item in &items {
                 let condition = self.ast.is_(item, &Convert::Null);
-                let null = self.ast.create(Kind::Null, []);
+                let null = make!(self.ast, Kind::Null);
                 self.ast.when(case, condition, null, false);
             }
             let tuple = self.ast.array(Kind::Tuple, &items, true);
@@ -864,9 +858,7 @@ impl Generator {
     pub fn if_sql(&mut self, id: NodeId) -> Sql {
         self.reach("if_sql");
         let default = self.ast.get(id, "false").clone();
-        let case = self
-            .ast
-            .create(Kind::Case, [("ifs", vec![id].into()), ("default", default)]);
+        let case = make!(self.ast, Kind::Case, ifs = vec![id], default);
         self.case_sql(case)
     }
 
@@ -1062,9 +1054,11 @@ impl Generator {
                 continue;
             }
             let empty = self.ast.literal_string("");
-            *arg = self.ast.create(
+            *arg = make!(
+                self.ast,
                 Kind::Coalesce,
-                [("this", (*arg).into()), ("expressions", vec![empty].into())],
+                this = *arg,
+                expressions = vec![empty]
             );
         }
         Ok(args)
@@ -1084,17 +1078,14 @@ impl Generator {
         };
         let mut result = first;
         for &arg in rest {
-            result = self.ast.create(
-                Kind::DPipe,
-                [("this", result.into()), ("expression", arg.into())],
-            );
+            result = make!(self.ast, Kind::DPipe, this = result, expression = arg);
         }
         let subscripted = self.ast[id]
             .parent
             .is_some_and(|parent| self.ast.is(parent, Kind::Bracket))
             && self.ast[id].arg_key.as_deref() == Some("this");
         if self.ast.is(result, Kind::DPipe) && subscripted {
-            result = self.ast.create(Kind::Paren, [("this", result.into())]);
+            result = make!(self.ast, Kind::Paren, this = result);
         }
         self.sql(result)
     }
@@ -1192,9 +1183,9 @@ impl Generator {
                 let mut by: Vec<NodeId> = self.nodes(id, "partition_by");
                 by = by.iter().map(|&e| self.ast.copy(e)).collect();
                 if by.is_empty() {
-                    by.push(self.ast.create(Kind::Null, []));
+                    by.push(make!(self.ast, Kind::Null));
                 }
-                order = Some(self.ast.create(Kind::Order, [("expressions", by.into())]));
+                order = Some(make!(self.ast, Kind::Order, expressions = by));
             }
         }
         let order = match order {
@@ -1340,10 +1331,7 @@ impl Generator {
         {
             let copy = self.ast.copy(divisor);
             let zero = self.ast.number("0");
-            let nullif = self.ast.create(
-                Kind::Nullif,
-                [("this", copy.into()), ("expression", zero.into())],
-            );
+            let nullif = make!(self.ast, Kind::Nullif, this = copy, expression = zero);
             self.ast.replace(divisor, nullif);
         }
     }
@@ -1372,10 +1360,7 @@ impl Generator {
                     && exact(right)
                     && (self.flag(id, "safe") || !self.flags.safe_int_division)
                 {
-                    let int_div = self.ast.create(
-                        Kind::IntDiv,
-                        [("this", left.into()), ("expression", divisor.into())],
-                    );
+                    let int_div = make!(self.ast, Kind::IntDiv, this = left, expression = divisor);
                     return self.sql(int_div);
                 }
                 return self.truncated_div_sql(left, divisor);
@@ -1390,12 +1375,10 @@ impl Generator {
             .ast
             .binop(this, Kind::Div, &Convert::Node(divisor), false);
         if self.flags.cast_to_int_rounds {
-            div = self.ast.create(Kind::Trunc, [("this", div.into())]);
+            div = make!(self.ast, Kind::Trunc, this = div);
         }
         let to = self.ast.data_type(DType::BIGINT);
-        let cast = self
-            .ast
-            .create(Kind::Cast, [("this", div.into()), ("to", to.into())]);
+        let cast = make!(self.ast, Kind::Cast, this = div, to);
         self.sql(cast)
     }
 
@@ -1456,7 +1439,7 @@ impl Generator {
 
     fn wrap_binary(&mut self, node: NodeId, key: &'static str, child: NodeId) {
         if self.ast.is(child, Kind::Binary) {
-            let paren = self.ast.create(Kind::Paren, [("this", child.into())]);
+            let paren = make!(self.ast, Kind::Paren, this = child);
             self.ast.set(node, key, paren);
         }
     }
@@ -1657,7 +1640,7 @@ impl Generator {
     fn child_or_null(&mut self, id: NodeId, key: &str) -> NodeId {
         match self.ast.child(id, key) {
             Some(child) => child,
-            None => self.ast.create(Kind::Null, []),
+            None => make!(self.ast, Kind::Null),
         }
     }
 
@@ -1855,7 +1838,7 @@ impl Generator {
                     let inner = self.required(self.ast.child(modifier, "this"))?;
                     let copy = self.ast.copy(inner);
                     let kind = self.ast[id].kind;
-                    let wrapper = self.ast.create(kind, [("this", copy.into())]);
+                    let wrapper = make!(self.ast, kind, this = copy);
                     self.ast[wrapper]
                         .meta
                         .insert("inline".into(), Value::Bool(true));
@@ -1885,7 +1868,7 @@ impl Generator {
         let zero = self.ast.number("0");
         let condition = self.ast.binop(d, Kind::NEQ, &Convert::Node(zero), false);
         let quotient = self.ast.binop(n, Kind::Div, &Convert::Node(d), false);
-        let null = self.ast.create(Kind::Null, []);
+        let null = make!(self.ast, Kind::Null);
         self.generated(
             Kind::If,
             [
@@ -1898,7 +1881,7 @@ impl Generator {
 
     fn wrapped_binary(&mut self, node: NodeId) -> NodeId {
         match self.ast.is(node, Kind::Binary) {
-            true => self.ast.create(Kind::Paren, [("this", node.into())]),
+            true => make!(self.ast, Kind::Paren, this = node),
             false => node,
         }
     }
@@ -1932,11 +1915,11 @@ impl Generator {
             self.ast.set(id, "coalesce", true);
             let mut checks = Vec::with_capacity(args.len());
             for arg in args {
-                let null = self.ast.create(Kind::Null, []);
+                let null = make!(self.ast, Kind::Null);
                 checks.push(self.ast.is_(arg, &Convert::Node(null)));
             }
             let condition = self.ast.or_(&checks, true, true)?;
-            let null = self.ast.create(Kind::Null, []);
+            let null = make!(self.ast, Kind::Null);
             let case = self.ast.case(None, true);
             let case = self.ast.when(case, condition, null, true);
             let case = self.ast.else_(case, id, true);
@@ -2294,16 +2277,13 @@ impl Generator {
         }
         let mut checks = Vec::new();
         for arg in repeated {
-            let null = self.ast.create(Kind::Null, []);
+            let null = make!(self.ast, Kind::Null);
             checks.push(self.ast.is_(arg, &Convert::Node(null)));
         }
         let condition = self.ast.or_(&checks, false, true)?;
-        let null = self.ast.create(Kind::Null, []);
-        let branch = self.ast.create(
-            Kind::If,
-            [("this", condition.into()), ("true", null.into())],
-        );
-        let case = self.ast.create(Kind::Case, [("ifs", vec![branch].into())]);
+        let null = make!(self.ast, Kind::Null);
+        let branch = make!(self.ast, Kind::If, this = condition, true = null);
+        let case = make!(self.ast, Kind::Case, ifs = vec![branch]);
         let default = self.func(name, &values)?;
         self.ast.set(case, "default", default);
         self.sql(case)
@@ -2360,13 +2340,11 @@ impl Generator {
             return self.function_fallback_sql(id);
         }
         let this = self.required(self.ast.child(id, "this"))?;
-        let null = self.ast.create(Kind::Null, []);
+        let null = make!(self.ast, Kind::Null);
         let is_null = self.ast.is_(this, &Convert::Node(null));
         let condition = self.ast.not_(is_null, false);
         let then = self.required(self.ast.child(id, "true"))?;
-        let case = self
-            .ast
-            .create(Kind::Case, [("ifs", Value::List(Vec::new()))]);
+        let case = make!(self.ast, Kind::Case, ifs = Value::List(Vec::new()));
         let case = self.ast.when(case, condition, then, false);
         if let Some(otherwise) = self.ast.child(id, "false") {
             self.ast.else_(case, otherwise, false);
@@ -2426,10 +2404,7 @@ impl Generator {
         }) {
             let [this, format] = ["this", "format"].map(|key| self.arg(id, key));
             let safe = if is_time { Value::None } else { safe };
-            let parsed = self.ast.create(
-                Kind::StrToTime,
-                [("this", this), ("format", format), ("safe", safe)],
-            );
+            let parsed = make!(self.ast, Kind::StrToTime, this, format, safe);
             return self.cast_to(Some(parsed), to, false);
         }
         let this = self.required(self.ast.child(id, "this"))?;
@@ -2462,15 +2437,10 @@ impl Generator {
         if self.flags.can_implement_array_any {
             let this = self.arg(id, "this");
             let expression = self.arg(id, "expression");
-            let original = self.ast.create(Kind::ArraySize, [("this", this.clone())]);
+            let original = make!(self.ast, Kind::ArraySize, this = this.clone());
             let this = this.as_node().map(|node| self.ast.copy(node));
-            let filtered = self.ast.create(
-                Kind::ArrayFilter,
-                [("this", this.into()), ("expression", expression)],
-            );
-            let size = self
-                .ast
-                .create(Kind::ArraySize, [("this", filtered.into())]);
+            let filtered = make!(self.ast, Kind::ArrayFilter, this, expression);
+            let size = make!(self.ast, Kind::ArraySize, this = filtered);
             let zero = self.ast.number("0");
             let not_empty = self.ast.binop(size, Kind::NEQ, &Convert::Node(zero), false);
             let zero = self.ast.number("0");
@@ -2526,16 +2496,14 @@ impl Generator {
         {
             parent = self.ast[node].parent;
         }
-        let series = self.ast.create(Kind::GenerateSeries, []);
+        let series = make!(self.ast, Kind::GenerateSeries);
         for (key, value) in pairs {
             self.ast.set(series, key, value);
         }
         let in_table =
             parent.is_some_and(|parent| self.ast.is_any(parent, &[Kind::Table, Kind::Unnest]));
         if self.flags.supports_exploding_projections && !in_table {
-            let unnest = self
-                .ast
-                .create(Kind::Unnest, [("expressions", vec![series].into())]);
+            let unnest = make!(self.ast, Kind::Unnest, expressions = vec![series]);
             return self.sql(unnest);
         }
         if parent.is_some_and(|parent| self.ast.is(parent, Kind::Select)) {
@@ -2614,9 +2582,11 @@ impl Generator {
         let mut timestamp = self.ast.child(id, "timestamp");
         if let (Some(source), Some(node)) = (source, timestamp) {
             let cast = self.cast_node(node, DType::TIMESTAMPNTZ, false)?;
-            timestamp = Some(self.ast.create(
+            timestamp = Some(make!(
+                self.ast,
                 Kind::AtTimeZone,
-                [("this", cast.into()), ("zone", source.into())],
+                this = cast,
+                zone = source
             ));
         }
         self.generated(
@@ -2708,7 +2678,7 @@ impl Generator {
         if let Some(filter) = parent.filter(|&parent| self.ast.is(parent, Kind::Filter)) {
             let condition = self.ast.child(filter, "expression");
             if let Some(condition) = condition.and_then(|w| self.ast.child(w, "this")) {
-                let null = self.ast.create(Kind::Null, []);
+                let null = make!(self.ast, Kind::Null);
                 let is_null = self.ast.is_(column, &Convert::Node(null));
                 let not_null = self.ast.not_(is_null, true);
                 let both = self.ast.and_(&[condition, not_null], true, true)?;
@@ -2813,13 +2783,12 @@ impl Generator {
         );
         if text && self.ast.expressions(to).is_empty() {
             let length = self.ast.literal_number("30");
-            to = self.ast.create(
+            to = make!(
+                self.ast,
                 Kind::DataType,
-                [
-                    ("this", self.ast.this(to).clone()),
-                    ("expressions", vec![length].into()),
-                    ("nested", false.into()),
-                ],
+                this = self.ast.this(to).clone(),
+                expressions = vec![length],
+                nested = false
             );
         }
 
@@ -2837,23 +2806,13 @@ impl Generator {
                 self.unsupported(&format!("Unsupported T-SQL 'style' value: {name}"))?;
             }
             let format = self.ast.literal_string(format.unwrap_or("None"));
-            let formatted = |g: &mut Generator, kind| {
-                g.ast
-                    .create(kind, [("this", value.into()), ("format", format.into())])
-            };
+            let formatted = |g: &mut Generator, kind| make!(g.ast, kind, this = value, format);
             transformed = match dtype {
                 Some(DType::DATE) => Some(formatted(self, Kind::StrToDate)),
                 Some(DType::DATETIME | DType::DATETIME2) => Some(formatted(self, Kind::StrToTime)),
                 _ if text => {
                     let this = formatted(self, Kind::TimeToStr);
-                    Some(self.ast.create(
-                        cast,
-                        [
-                            ("this", this.into()),
-                            ("to", to.into()),
-                            ("safe", safe.clone()),
-                        ],
-                    ))
+                    Some(make!(self.ast, cast, this, to, safe = safe.clone()))
                 }
                 Some(DType::TEXT) => Some(formatted(self, Kind::TimeToStr)),
                 _ => None,
@@ -2861,10 +2820,7 @@ impl Generator {
         }
         let transformed = match transformed {
             Some(node) => node,
-            None => self.ast.create(
-                cast,
-                [("this", value.into()), ("to", to.into()), ("safe", safe)],
-            ),
+            None => make!(self.ast, cast, this = value, to, safe),
         };
         self.sql(transformed)
     }
@@ -2923,7 +2879,7 @@ impl Generator {
                 self.ast
                     .binop(subject, Kind::EQ, &Convert::Node(search), false)
             } else if self.ast.is(search, Kind::Null) {
-                let null = self.ast.create(Kind::Null, []);
+                let null = make!(self.ast, Kind::Null);
                 self.ast.is_(subject, &Convert::Node(null))
             } else {
                 if self.ast.is(search, Kind::Binary) {
@@ -2932,17 +2888,14 @@ impl Generator {
                 let equal = self
                     .ast
                     .binop(subject, Kind::EQ, &Convert::Node(search), false);
-                let null = self.ast.create(Kind::Null, []);
+                let null = make!(self.ast, Kind::Null);
                 let left = self.ast.is_(subject, &Convert::Node(null));
-                let null = self.ast.create(Kind::Null, []);
+                let null = make!(self.ast, Kind::Null);
                 let right = self.ast.is_(search, &Convert::Node(null));
                 let both = self.ast.and_(&[left, right], false, true)?;
                 self.ast.or_(&[equal, both], false, true)?
             };
-            ifs.push(self.ast.create(
-                Kind::If,
-                [("this", condition.into()), ("true", result.into())],
-            ));
+            ifs.push(make!(self.ast, Kind::If, this = condition, true = result));
         }
         let default = (rest.len() % 2 == 1).then(|| rest[rest.len() - 1]);
         self.generated(
@@ -3084,14 +3037,9 @@ impl Generator {
             let mut chain: Option<NodeId> = None;
             for arg in args {
                 let arg = self.ast.copy(arg);
-                let chr = self
-                    .ast
-                    .create(Kind::Chr, [("expressions", vec![arg].into())]);
+                let chr = make!(self.ast, Kind::Chr, expressions = vec![arg]);
                 chain = Some(match chain {
-                    Some(left) => self.ast.create(
-                        Kind::DPipe,
-                        [("this", left.into()), ("expression", chr.into())],
-                    ),
+                    Some(left) => make!(self.ast, Kind::DPipe, this = left, expression = chr),
                     None => chr,
                 });
             }

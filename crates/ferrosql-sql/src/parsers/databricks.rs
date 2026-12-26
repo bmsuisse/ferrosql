@@ -1,7 +1,6 @@
-use super::arg;
 use super::hive::{formatted_time, parse_distinct_arg_function};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{Kind, NodeId};
 use crate::dialects::helpers;
 use crate::expressions::Name;
 use crate::parser::{Parser, ParserHooks, Res};
@@ -53,7 +52,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 }
 
 fn parse_bare_function(p: &mut Parser, kind: Kind) -> Res {
-    let node = p.parse_wrapped(true, |p| Ok(p.ast.create(kind, [])))?;
+    let node = p.parse_wrapped(true, |p| Ok(make!(p.ast, kind)))?;
     p.finish(node, Vec::new()).map(Some)
 }
 
@@ -72,16 +71,7 @@ fn function(name: &str) -> Option<FunctionFn> {
             ))
         },
         "TO_DATE" => |p, args| Ok(formatted_time(p, &args, Kind::TsOrDsToDate, false)),
-        "UNIFORM" => |p, args| {
-            Ok(p.ast.create(
-                Kind::Uniform,
-                [
-                    ("this", arg(&args, 0)),
-                    ("expression", arg(&args, 1)),
-                    ("seed", arg(&args, 2)),
-                ],
-            ))
-        },
+        "UNIFORM" => positional!(Uniform, ["this": 0, "expression": 1, "seed": 2], []),
         _ => return None,
     })
 }
@@ -104,7 +94,7 @@ fn parse_optimize(p: &mut Parser) -> Res {
         && p.ast.parts(table)?.len() <= 3
     {
         let this = p.validate_expression(table, None)?;
-        let optimize = p.ast.create(Kind::Optimize, [("this", this.into())]);
+        let optimize = make!(p.ast, Kind::Optimize, this);
         if p.match_expr(TokenType::FULL, Some(optimize)) {
             p.ast.set(optimize, "full", true);
         }
@@ -120,7 +110,8 @@ fn parse_optimize(p: &mut Parser) -> Res {
         }
     }
     let command = p.parse_as_command(&start)?;
-    p.ast.set(command, "this", start.text.to_uppercase().as_str());
+    p.ast
+        .set(command, "this", start.text.to_uppercase().as_str());
     p.finish(command, Vec::new()).map(Some)
 }
 
@@ -162,8 +153,7 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
     if let Some(column) = this
         && p.match_text_seq(&["TIMESERIES"])
     {
-        let pair = [("this", Value::from(column))];
-        return p.expression(Kind::TimeseriesKey, pair).map(Some);
+        return node!(p, Kind::TimeseriesKey, this = column).map(Some);
     }
     Ok(this)
 }
@@ -172,7 +162,7 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
 fn parse_cluster_property(p: &mut Parser) -> Res<NodeId> {
     if p.match_texts(&["AUTO", "NONE"]) {
         let name = p.prev_upper();
-        return p.expression(Kind::ClusterProperty, [("this", name.into())]);
+        return node!(p, Kind::ClusterProperty, this = name);
     }
     p.parse_cluster_property_base()
 }

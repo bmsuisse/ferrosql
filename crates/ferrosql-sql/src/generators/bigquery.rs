@@ -1,11 +1,10 @@
-
 mod array_agg;
 mod transforms;
 
-use super::required;
-use super::value;
 use super::GeneratorPort;
 use super::hive;
+use super::required;
+use super::value;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{self, TEXT_TYPES};
@@ -173,7 +172,7 @@ fn week_start_unit(g: &mut Generator, unit: NodeId) -> Result<NodeId, SqlglotErr
         && g.ast.name(unit).eq_ignore_ascii_case("WEEK")
     {
         let monday = g.ast.var(Name::Str("MONDAY"))?;
-        return Ok(g.ast.create(Kind::WeekStart, [("this", monday.into())]));
+        return Ok(make!(g.ast, Kind::WeekStart, this = monday));
     }
     Ok(unit)
 }
@@ -188,13 +187,12 @@ fn frombase_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = value(g, id, "this");
     let pattern = g.ast.string("^([+-]?)");
     let replacement = g.ast.string("\\10x");
-    let prefixed = g.ast.create(
+    let prefixed = make!(
+        g.ast,
         Kind::RegexpReplace,
-        [
-            ("this", this),
-            ("expression", pattern.into()),
-            ("replacement", replacement.into()),
-        ],
+        this,
+        expression = pattern,
+        replacement
     );
     let cast = helpers::cast(&mut g.ast, prefixed, DType::BIGINT)?;
     g.sql(cast)
@@ -271,17 +269,13 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     };
     let this = value(g, id, "this");
     let count = g.ast.number(&denominator.to_string());
-    let quantiles = g.ast.create(
-        Kind::ApproxQuantiles,
-        [("this", this), ("expression", count.into())],
-    );
+    let quantiles = make!(g.ast, Kind::ApproxQuantiles, this, expression = count);
     let index = g.ast.number(&numerator.to_string());
-    let bracket = g.ast.create(
+    let bracket = make!(
+        g.ast,
         Kind::Bracket,
-        [
-            ("this", quantiles.into()),
-            ("expressions", vec![index].into()),
-        ],
+        this = quantiles,
+        expressions = vec![index]
     );
     g.sql(bracket)
 }
@@ -290,9 +284,7 @@ fn approxquantile_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn native_dayofweek_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = value(g, id, "this");
     let part = g.ast.var(Name::Str("DAYOFWEEK"))?;
-    let extract = g
-        .ast
-        .create(Kind::Extract, [("this", part.into()), ("expression", this)]);
+    let extract = make!(g.ast, Kind::Extract, this = part, expression = this);
     g.sql(extract)
 }
 
@@ -319,23 +311,14 @@ fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
         && is_timestamp(g, this)
     {
         // TIMESTAMP arithmetic only takes units up to DAY, so use the UTC DATETIME instead
-        let datetime = g
-            .ast
-            .create(Kind::TsOrDsToDatetime, [("this", this.into())]);
+        let datetime = make!(g.ast, Kind::TsOrDsToDatetime, this);
         let shifted = match kind {
             "SUB" => Kind::DatetimeSub,
             _ => Kind::DatetimeAdd,
         };
         let expression = value(g, id, "expression");
         let unit = value(g, id, "unit");
-        let shifted = g.ast.create(
-            shifted,
-            [
-                ("this", datetime.into()),
-                ("expression", expression),
-                ("unit", unit),
-            ],
-        );
+        let shifted = make!(g.ast, shifted, this = datetime, expression, unit);
         return g.func("TIMESTAMP", &[shifted.into()]);
     }
     helpers::date_add_interval_sql(g, id, "DATE", kind)
@@ -343,10 +326,7 @@ fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 fn date_diff_call(g: &mut Generator, id: NodeId, this: NodeId, expression: NodeId) -> Sql {
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
-    g.func(
-        "DATE_DIFF",
-        &[this.into(), expression.into(), unit.into()],
-    )
+    g.func("DATE_DIFF", &[this.into(), expression.into(), unit.into()])
 }
 
 // py: generators/bigquery.py::BigQueryGenerator.datediff_sql
@@ -426,7 +406,9 @@ fn column_parts(g: &mut Generator, id: NodeId) -> Sql {
     // `dataset.table`.name has to keep its quoted table path, or the reference breaks
     if g.ast[id].meta.get("quoted_column").truthy() {
         let parts = g.ast.parts(id)?;
-        let table = parts.get(..parts.len().saturating_sub(1)).unwrap_or_default();
+        let table = parts
+            .get(..parts.len().saturating_sub(1))
+            .unwrap_or_default();
         let table = quoted_path(g, table)?;
         return Ok(format!("{table}.{}", g.sql_key(id, "this")?));
     }
@@ -526,8 +508,7 @@ fn escape_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
     let mut chars = escape.chars();
     let single = chars.next().filter(|_| chars.next().is_none());
-    let rewritable = g.ast.is(like, Kind::Like)
-        && g.ast.is_string(expression);
+    let rewritable = g.ast.is(like, Kind::Like) && g.ast.is_string(expression);
     let pattern = pattern.filter(|&pattern| rewritable && g.ast.is_string(pattern));
     let Some((escape, pattern)) = single
         .zip(pattern)
@@ -577,7 +558,11 @@ fn datetime_at_zone_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/bigquery.py::BigQueryGenerator.concat_sql
 fn concat_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is_type(id, &[DType::ARRAY]) && !g.ast.get(id, "coalesce").truthy() {
-        let args: Vec<Value> = g.nodes(id, "expressions").into_iter().map(Value::from).collect();
+        let args: Vec<Value> = g
+            .nodes(id, "expressions")
+            .into_iter()
+            .map(Value::from)
+            .collect();
         return g.func("ARRAY_CONCAT", &args);
     }
     g.concat_sql(id)
@@ -663,7 +648,10 @@ fn version_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut sides = [required(g, id, "this")?, required(g, id, "expression")?];
     if sides.iter().all(|&side| g.ast.is(side, Kind::Lower)) {
-        sides = [required(g, sides[0], "this")?, required(g, sides[1], "this")?];
+        sides = [
+            required(g, sides[0], "this")?,
+            required(g, sides[1], "this")?,
+        ];
     }
     let scope = value(g, id, "json_scope");
     g.func(
@@ -689,8 +677,7 @@ fn stgeogfromgeojson_sql(g: &mut Generator, id: NodeId) -> Sql {
             .is_some_and(|node| g.ast.is(node, Kind::Kwarg))
     {
         let name = g.ast.var(Name::Str("make_valid"))?;
-        let pair = [("this", name.into()), ("expression", make_valid)];
-        make_valid = g.ast.create(Kind::Kwarg, pair).into();
+        make_valid = make!(g.ast, Kind::Kwarg, this = name, expression = make_valid).into();
     }
     let name = g.ast[id].kind.info().sql_names.first().copied();
     let this = value(g, id, "this");
@@ -787,7 +774,7 @@ fn ordered_sql(g: &mut Generator, id: NodeId) -> Sql {
         true => g.ast.paren(key, true),
         false => key,
     };
-    let null = g.ast.create(Kind::Null, []);
+    let null = make!(g.ast, Kind::Null);
     let is_null = g.ast.is_(key, &crate::expressions::Convert::Node(null));
     let direction = if desc { " DESC" } else { "" };
     Ok(format!("{}{direction}, {sql}", g.sql(is_null)?))

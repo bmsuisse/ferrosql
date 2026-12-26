@@ -47,13 +47,9 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         }
         (Table::FunctionParser, Key::Str("MAPJOIN")) => |p| parse_join_hint(p, "MAPJOIN"),
         (Table::FunctionParser, Key::Str("MERGE")) => |p| parse_join_hint(p, "MERGE"),
-        (Table::FunctionParser, Key::Str("SHUFFLEMERGE")) => {
-            |p| parse_join_hint(p, "SHUFFLEMERGE")
-        }
+        (Table::FunctionParser, Key::Str("SHUFFLEMERGE")) => |p| parse_join_hint(p, "SHUFFLEMERGE"),
         (Table::FunctionParser, Key::Str("MERGEJOIN")) => |p| parse_join_hint(p, "MERGEJOIN"),
-        (Table::FunctionParser, Key::Str("SHUFFLE_HASH")) => {
-            |p| parse_join_hint(p, "SHUFFLE_HASH")
-        }
+        (Table::FunctionParser, Key::Str("SHUFFLE_HASH")) => |p| parse_join_hint(p, "SHUFFLE_HASH"),
         (Table::FunctionParser, Key::Str("SHUFFLE_REPLICATE_NL")) => {
             |p| parse_join_hint(p, "SHUFFLE_REPLICATE_NL")
         }
@@ -64,11 +60,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 // py: parser.py::Parser._parse_join_hint
 fn parse_join_hint(p: &mut Parser, name: &str) -> Res {
     let args = p.parse_csv(|p| p.parse_table(Default::default()))?;
-    p.expression(
-        Kind::JoinHint,
-        [("this", name.into()), ("expressions", args.into())],
-    )
-    .map(Some)
+    node!(p, Kind::JoinHint, this = name, expressions = args).map(Some)
 }
 
 // py: parser.py::Parser._parse_connector_function
@@ -82,8 +74,7 @@ fn parse_connector_function(p: &mut Parser, connector: Kind) -> Res {
         _ => p.ast.and_(&args, false, true)?,
     };
     // Wrapped so the connector keeps its precedence in the parent context
-    p.expression(Kind::Paren, [("this", condition.into())])
-        .map(Some)
+    node!(p, Kind::Paren, this = condition).map(Some)
 }
 
 // py: parsers/spark2.py::Spark2Parser._pivot_column_names
@@ -96,37 +87,32 @@ fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String
 
 // py: parsers/spark2.py::build_as_cast
 pub(super) fn build_as_cast(p: &mut Parser, to: DType, args: &[NodeId]) -> NodeId {
-    let pair = [("this", to.into()), ("nested", false.into())];
-    let to = p.ast.create(Kind::DataType, pair);
-    let pair = [("this", arg(args, 0)), ("to", to.into())];
-    p.ast.create(Kind::Cast, pair)
+    let to = make!(p.ast, Kind::DataType, this = to, nested = false);
+    make!(p.ast, Kind::Cast, this = arg(args, 0), to)
 }
 
 fn zoned(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
     let this = match args.first() {
         Some(&this) => this,
-        None => p.ast.create(Kind::Var, [("this", "".into())]),
+        None => make!(p.ast, Kind::Var, this = ""),
     };
     let mapping: TypeMapping = p.dialect.data.generator.flags().type_mapping;
     let this = p.ast.cast(this, &DType::TIMESTAMP.into(), mapping, true)?;
-    let pair = [("this", this.into()), ("zone", arg(args, 1))];
-    Ok(p.ast.create(kind, pair))
+    Ok(make!(p.ast, kind, this, zone = arg(args, 1)))
 }
 
 fn sized(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    p.ast.create(
+    make!(
+        p.ast,
         kind,
-        [
-            ("this", arg(args, 0)),
-            ("expression", arg(args, 1)),
-            ("negative_length_returns_empty", true.into()),
-        ],
+        this = arg(args, 0),
+        expression = arg(args, 1),
+        negative_length_returns_empty = true
     )
 }
 
 fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    let pair = [("this", arg(args, 0)), ("expression", arg(args, 1))];
-    p.ast.create(kind, pair)
+    make!(p.ast, kind, this = arg(args, 0), expression = arg(args, 1))
 }
 
 // py: parser.py::build_trim
@@ -136,13 +122,12 @@ fn build_trim(p: &mut Parser, args: &[NodeId], is_left: bool) -> NodeId {
         std::mem::swap(&mut this, &mut expression);
     }
     let position = if is_left { "LEADING" } else { "TRAILING" };
-    p.ast.create(
+    make!(
+        p.ast,
         Kind::Trim,
-        [
-            ("this", this.copied().into()),
-            ("expression", expression.copied().into()),
-            ("position", position.into()),
-        ],
+        this = this.copied(),
+        expression = expression.copied(),
+        position
     )
 }
 
@@ -153,14 +138,13 @@ fn function(name: &str) -> Option<FunctionFn> {
             let comparator = args.get(1).copied();
             let nulls_first = comparator
                 .is_none()
-                .then(|| p.ast.create(Kind::Boolean, [("this", false.into())]));
-            Ok(p.ast.create(
+                .then(|| make!(p.ast, Kind::Boolean, this = false));
+            Ok(make!(
+                p.ast,
                 Kind::ArraySort,
-                [
-                    ("this", arg(&args, 0)),
-                    ("expression", comparator.into()),
-                    ("nulls_first", nulls_first.into()),
-                ],
+                this = arg(&args, 0),
+                expression = comparator,
+                nulls_first
             ))
         },
         "BIGINT" => |p, args| Ok(build_as_cast(p, DType::BIGINT, &args)),
@@ -176,8 +160,12 @@ fn function(name: &str) -> Option<FunctionFn> {
                 Some(&unit) => Some(p.ast.var(Name::Node(unit))?),
                 None => Some(p.ast.var(Name::Str(""))?),
             };
-            let pair = [("this", arg(&args, 1)), ("unit", unit.into())];
-            Ok(p.ast.create(Kind::TimestampTrunc, pair))
+            Ok(make!(
+                p.ast,
+                Kind::TimestampTrunc,
+                this = arg(&args, 1),
+                unit
+            ))
         },
         "DAYOFMONTH" => |p, args| Ok(of_date(p, Kind::DayOfMonth, &args)),
         "DAYOFWEEK" => |p, args| Ok(of_date(p, Kind::DayOfWeek, &args)),
@@ -187,41 +175,25 @@ fn function(name: &str) -> Option<FunctionFn> {
         "FROM_UTC_TIMESTAMP" => |p, args| zoned(p, Kind::AtTimeZone, &args),
         "LEFT" => |p, args| Ok(sized(p, Kind::Left, &args)),
         "LTRIM" => |p, args| Ok(build_trim(p, &args, true)),
-        "MONTHS_BETWEEN" => |p, args| {
-            Ok(p.ast.create(
-                Kind::MonthsBetween,
-                [
-                    ("this", arg(&args, 0)),
-                    ("expression", arg(&args, 1)),
-                    ("roundoff", arg(&args, 2)),
-                    ("uses_string_timezones", true.into()),
-                ],
-            ))
-        },
+        "MONTHS_BETWEEN" => {
+            positional!(MonthsBetween, ["this": 0, "expression": 1, "roundoff": 2], ["uses_string_timezones"])
+        }
         "RIGHT" => |p, args| Ok(sized(p, Kind::Right, &args)),
         "RTRIM" => |p, args| Ok(build_trim(p, &args, false)),
         "SHIFTLEFT" => |p, args| Ok(binary(p, Kind::BitwiseLeftShift, &args)),
         "SHIFTRIGHT" => |p, args| Ok(binary(p, Kind::BitwiseRightShift, &args)),
-        "SLICE" => |p, args| {
-            Ok(p.ast.create(
-                Kind::ArraySlice,
-                [
-                    ("this", arg(&args, 0)),
-                    ("start", arg(&args, 1)),
-                    ("end", arg(&args, 2)),
-                    ("is_length", true.into()),
-                ],
-            ))
-        },
+        "SLICE" => positional!(ArraySlice, ["this": 0, "start": 1, "end": 2], ["is_length"]),
         "TO_TIMESTAMP" => |p, args| match args.len() {
             1 => Ok(build_as_cast(p, DType::TIMESTAMP, &args)),
-            _ => Ok(super::hive::formatted_time(p, &args, Kind::StrToTime, false)),
+            _ => Ok(super::hive::formatted_time(
+                p,
+                &args,
+                Kind::StrToTime,
+                false,
+            )),
         },
         "TO_UTC_TIMESTAMP" => |p, args| zoned(p, Kind::FromTimeZone, &args),
-        "TRUNC" => |p, args| {
-            let pair = [("unit", arg(&args, 1)), ("this", arg(&args, 0))];
-            Ok(p.ast.create(Kind::DateTrunc, pair))
-        },
+        "TRUNC" => positional!(DateTrunc, ["unit": 1, "this": 0], []),
         "WEEKOFYEAR" => |p, args| Ok(of_date(p, Kind::WeekOfYear, &args)),
         _ => return None,
     })
@@ -240,19 +212,24 @@ pub(super) fn build_element_at(p: &mut Parser, args: &[NodeId], safe: bool) -> N
 // py: parsers/spark2.py::build_int_div
 fn build_int_div(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let (Some(&this), Some(&expression)) = (args.first(), args.get(1)) else {
-        let pair = [("this", arg(&args, 0)), ("expression", arg(&args, 1))];
-        return Ok(p.ast.create(Kind::IntDiv, pair));
+        return Ok(make!(
+            p.ast,
+            Kind::IntDiv,
+            this = arg(&args, 0),
+            expression = arg(&args, 1)
+        ));
     };
     let mut operand = |node: NodeId| match p.ast.is(node, Kind::Binary) {
-        true => p.ast.create(Kind::Paren, [("this", node.into())]),
+        true => make!(p.ast, Kind::Paren, this = node),
         false => node,
     };
-    let pair = [
-        ("this", operand(this).into()),
-        ("expression", operand(expression).into()),
-    ];
-    let div = p.ast.create(Kind::IntDiv, pair);
-    Ok(p.ast.create(Kind::Paren, [("this", div.into())]))
+    let div = make!(
+        p.ast,
+        Kind::IntDiv,
+        this = operand(this),
+        expression = operand(expression)
+    );
+    Ok(make!(p.ast, Kind::Paren, this = div))
 }
 
 // py: parsers/spark2.py::Spark2Parser._wrap_predicate_operand
@@ -262,7 +239,7 @@ fn wrap_predicate_operand(p: &mut Parser, this: Option<NodeId>) -> Option<NodeId
             if p.ast.is(node, Kind::Binary)
                 && p.ast.is_any(node, &[Kind::Predicate, Kind::Escape]) =>
         {
-            Some(p.ast.create(Kind::Paren, [("this", node.into())]))
+            Some(make!(p.ast, Kind::Paren, this = node))
         }
         this => this,
     }
@@ -295,8 +272,7 @@ fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
         this = Some(p.build_predicate(kind, left, right, comments, false)?);
     }
     if parse_is
-        && (p.is_range_token(p.curr_type())
-            || p.flags.is_predicate_tokens.contains(p.curr_type()))
+        && (p.is_range_token(p.curr_type()) || p.flags.is_predicate_tokens.contains(p.curr_type()))
     {
         let this = wrap_predicate_operand(p, this);
         return p.parse_range(this, true);
@@ -320,7 +296,7 @@ fn parse_unary_plus(p: &mut Parser) -> Res {
         && !p.ast.name(node).is_empty()
         && p.ast.name(node).chars().all(char::is_numeric)
     {
-        return p.expression(Kind::Pos, [("this", node.into())]).map(Some);
+        return node!(p, Kind::Pos, this = node).map(Some);
     }
     Ok(operand)
 }
@@ -364,8 +340,7 @@ fn parse_optional_key_value(p: &mut Parser) -> Res {
         let name = p.ast.name(column).to_owned();
         value = Some(p.ast.var(Name::Str(&name))?);
     }
-    let pair = [("this", key.into()), ("value", value.into())];
-    p.expression(Kind::Property, pair).map(Some)
+    node!(p, Kind::Property, this = key, value).map(Some)
 }
 
 // py: parsers/spark2.py::Spark2Parser._parse_drop_column
@@ -375,16 +350,13 @@ fn parse_drop_column(p: &mut Parser) -> Res {
     }
     let exists = Value::Bool(p.parse_exists(false));
     let columns = p.parse_wrapped_csv(true, |p| p.parse_field_def())?;
-    let schema = p
-        .ast
-        .create(Kind::Schema, [("expressions", columns.into())]);
-    p.expression(
+    let schema = make!(p.ast, Kind::Schema, expressions = columns);
+    node!(
+        p,
         Kind::Drop,
-        [
-            ("kind", "COLUMNS".into()),
-            ("tables", vec![schema].into()),
-            ("exists", exists),
-        ],
+        kind = "COLUMNS",
+        tables = vec![schema],
+        exists
     )
     .map(Some)
 }

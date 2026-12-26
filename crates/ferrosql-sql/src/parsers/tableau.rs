@@ -17,14 +17,17 @@ fn function(name: &str) -> Option<FunctionFn> {
 }
 
 fn countd(parser: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    let distinct = parser
-        .ast
-        .create(Kind::Distinct, [("expressions", args.into())]);
-    Ok(parser.ast.create(Kind::Count, [("this", distinct.into())]))
+    let distinct = make!(parser.ast, Kind::Distinct, expressions = args);
+    Ok(make!(parser.ast, Kind::Count, this = distinct))
 }
 
 fn find_nth(parser: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let arg = |i: usize| Value::from(args.get(i).copied());
-    let args = [("this", arg(0)), ("substr", arg(1)), ("occurrence", arg(2))];
-    Ok(parser.ast.create(Kind::StrPosition, args))
+    Ok(make!(
+        parser.ast,
+        Kind::StrPosition,
+        this = arg(0),
+        substr = arg(1),
+        occurrence = arg(2)
+    ))
 }

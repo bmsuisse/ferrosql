@@ -151,7 +151,7 @@ fn utc(generator: &mut Generator, id: NodeId) -> Sql {
         _ => Kind::CurrentTimestamp,
     };
     let zone = generator.ast.literal_string("UTC");
-    let node = generator.ast.create(kind, [("this", zone.into())]);
+    let node = make!(generator.ast, kind, this = zone);
     generator.sql(node)
 }
 

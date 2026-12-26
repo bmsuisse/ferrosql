@@ -402,7 +402,7 @@ mod tests {
         let new = Py::paren("new");
         new.0.with(&[], |tree, _, _| {
             for _ in 0..50 {
-                tree.ast.create(Kind::Var, []);
+                make!(tree.ast, Kind::Var);
             }
         });
 

@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use super::hive;
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -110,8 +109,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::DateSub => |g, id| date_add(g, id, "-", "+"),
         Kind::Quarter => |g, id| {
             let this = g.ast.get(id, "this").clone();
-            let pairs = [("this", "QUARTER".into()), ("expression", this)];
-            let extract = g.ast.create(Kind::Extract, pairs);
+            let extract = make!(g.ast, Kind::Extract, this = "QUARTER", expression = this);
             g.sql(extract)
         },
         _ => return None,
@@ -141,9 +139,7 @@ fn date_add(g: &mut Generator, id: NodeId, op: &str, negated: &str) -> Sql {
         g.ast.set(value, "is_string", true);
     }
 
-    let interval = g
-        .ast
-        .create(Kind::Interval, [("this", value.into()), ("unit", unit)]);
+    let interval = make!(g.ast, Kind::Interval, this = value, unit);
     Ok(format!("{this} {op} {}", g.sql(interval)?))
 }
 
@@ -165,10 +161,7 @@ fn execute(g: &mut Generator, id: NodeId) -> Sql {
     let this = g.sql_key(id, "this")?;
     let arguments = match g.ast.expressions(id).is_empty() {
         true => String::new(),
-        false => format!(
-            "({})",
-            g.expressions(id, Expressions::flat("expressions"))?
-        ),
+        false => format!("({})", g.expressions(id, Expressions::flat("expressions"))?),
     };
     Ok(format!("EXECUTE {this}{arguments}"))
 }
@@ -217,11 +210,18 @@ fn hundredth(text: &str) -> Option<String> {
     }
     let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
+    if !whole
+        .chars()
+        .chain(fraction.chars())
+        .all(|c| c.is_ascii_digit())
+    {
         return None;
     }
     // ponytail: exponents beyond 1000 digits are rejected, Python prints them all
-    let exponent: i16 = exponent.parse().ok().filter(|e| (-1000..=1000).contains(e))?;
+    let exponent: i16 = exponent
+        .parse()
+        .ok()
+        .filter(|e| (-1000..=1000).contains(e))?;
     let point = i64::try_from(whole.len()).ok()? + i64::from(exponent) - 2;
     let zeros = usize::try_from(-point).unwrap_or(0);
     let point = usize::try_from(point).unwrap_or(0);
@@ -343,9 +343,7 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
     };
     let this = g.ast.get(id, "this").clone();
     let day = g.ast.var(Name::Str("DAY"))?;
-    let days = g
-        .ast
-        .create(Kind::Interval, [("this", this), ("unit", day.into())]);
+    let days = make!(g.ast, Kind::Interval, this, unit = day);
     Ok(format!("({multiplier} * {})", g.interval_sql(days)?))
 }
 

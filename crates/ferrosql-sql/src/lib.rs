@@ -6,6 +6,8 @@
 pub use ferrosql_base::{errors, helper, time, trie};
 pub use ferrosql_tokenizer::{dialect_tokenizers, tokenizer_core, tokens};
 
+#[macro_use]
+mod macros;
 pub mod ast;
 pub mod athena;
 pub mod dialects;

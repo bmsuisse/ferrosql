@@ -242,15 +242,7 @@ impl Parser {
                 }
                 if expressions.len() > 1 {
                     let coalesce = self.dialect.concat_coalesce;
-                    return self
-                        .expression(
-                            Kind::Concat,
-                            [
-                                ("expressions", expressions.into()),
-                                ("coalesce", coalesce.into()),
-                            ],
-                        )
-                        .map(Some);
+                    return node!(self, Kind::Concat, expressions, coalesce).map(Some);
                 }
             }
             return Ok(primary);
@@ -277,9 +269,9 @@ impl Parser {
 
         let first = expressions.first().copied();
         let this = if first.is_none() && self.peek(TokenType::R_PAREN) {
-            Some(self.expression(Kind::Tuple, [])?)
+            Some(node!(self, Kind::Tuple)?)
         } else if expressions.len() > 1 || self.prev_type() == TokenType::COMMA {
-            Some(self.expression(Kind::Tuple, [("expressions", expressions.into())])?)
+            Some(node!(self, Kind::Tuple, expressions)?)
         } else if let Some(query) = first
             && self.ast.is_any(query, &[Kind::Select, Kind::SetOperation])
         {
@@ -291,7 +283,7 @@ impl Parser {
             let query = self.parse_query_modifiers(query)?;
             self.parse_subquery(query, false)?
         } else {
-            Some(self.expression(Kind::Paren, [("this", first.into())])?)
+            Some(node!(self, Kind::Paren, this = first)?)
         };
 
         if let Some(this) = this {
@@ -346,10 +338,7 @@ impl Parser {
             if self.is_connected() && self.parse_var(true, None, false)?.is_some() {
                 name.push_str(&self.prev().text);
             }
-            let identifier = self.ast.create(
-                Kind::Identifier,
-                [("this", name.into()), ("quoted", true.into())],
-            );
+            let identifier = make!(self.ast, Kind::Identifier, this = name, quoted = true);
             self.ast.copy_positions(identifier, literal);
             field = Some(identifier);
         }
@@ -363,21 +352,17 @@ impl Parser {
         if path.len() <= 1 {
             return Ok(this);
         }
-        let json_path = self.expression(
-            Kind::JSONPath,
-            [("expressions", std::mem::take(path).into())],
-        )?;
+        let json_path = node!(self, Kind::JSONPath, expressions = std::mem::take(path))?;
         let requires_json = self.flags.json_extract_requires_json_expression;
-        let extract = self.expression(
+        let extract = node!(
+            self,
             Kind::JSONExtract,
-            [
-                ("this", this.into()),
-                ("expression", json_path.into()),
-                ("variant_extract", true.into()),
-                ("requires_json", requires_json.into()),
-            ],
+            this,
+            expression = json_path,
+            variant_extract = true,
+            requires_json
         )?;
-        path.push(self.ast.create(Kind::JSONPathRoot, []));
+        path.push(make!(self.ast, Kind::JSONPathRoot));
         Ok(Some(extract))
     }
 
@@ -389,9 +374,11 @@ impl Parser {
         };
         let quoted = self.ast.is(key, Kind::Identifier) && self.ast.get(key, "quoted").truthy();
         let name = self.ast.name(key).to_owned();
-        Ok(Some(self.ast.create(
+        Ok(Some(make!(
+            self.ast,
             Kind::JSONPathKey,
-            [("this", name.into()), ("quoted", quoted.into())],
+            this = name,
+            quoted
         )))
     }
 
@@ -399,7 +386,7 @@ impl Parser {
     pub fn parse_colon_as_variant_extract(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_colon_as_variant_extract");
         let mut this = this;
-        let mut path = vec![self.ast.create(Kind::JSONPathRoot, [])];
+        let mut path = vec![make!(self.ast, Kind::JSONPathRoot)];
 
         while self.match_(TokenType::COLON) {
             if !self.flags.colon_chain_is_single_extract {
@@ -418,16 +405,15 @@ impl Parser {
                     let Some(bracket) = bracket else { continue };
                     if self.ast.is_string(bracket) {
                         let name = self.ast.name(bracket).to_owned();
-                        path.push(self.ast.create(
+                        path.push(make!(
+                            self.ast,
                             Kind::JSONPathKey,
-                            [("this", name.into()), ("quoted", true.into())],
+                            this = name,
+                            quoted = true
                         ));
                     } else if self.ast.is_star(bracket) {
-                        let wildcard = self.ast.create(Kind::JSONPathWildcard, []);
-                        path.push(
-                            self.ast
-                                .create(Kind::JSONPathSubscript, [("this", wildcard.into())]),
-                        );
+                        let wildcard = make!(self.ast, Kind::JSONPathWildcard);
+                        path.push(make!(self.ast, Kind::JSONPathSubscript, this = wildcard));
                     } else if self.ast.is_number(bracket) {
                         let index = match self.ast.to_py(bracket)? {
                             PyScalar::Int(digits) => digits
@@ -439,16 +425,15 @@ impl Parser {
                                 ));
                             }
                         };
-                        path.push(self.ast.create(Kind::JSONPathSubscript, [("this", index)]));
+                        path.push(make!(self.ast, Kind::JSONPathSubscript, this = index));
                     } else {
                         this = self.build_json_extract(Ok(this), &mut path)?;
-                        let access = self.expression(
+                        let access = node!(
+                            self,
                             Kind::Bracket,
-                            [
-                                ("this", this.into()),
-                                ("expressions", vec![bracket].into()),
-                                ("json_access", true.into()),
-                            ],
+                            this,
+                            expressions = vec![bracket],
+                            json_access = true
                         )?;
                         this = Some(access);
                     }
@@ -456,10 +441,7 @@ impl Parser {
                     this = self.build_json_extract(Ok(this), &mut path)?;
                     match self.parse_types(false, false, true, false)? {
                         Some(to) => {
-                            let cast = self.expression(
-                                Kind::Cast,
-                                [("this", this.into()), ("to", to.into())],
-                            )?;
+                            let cast = node!(self, Kind::Cast, this, to)?;
                             this = Some(cast);
                         }
                         None => self.raise_error("Expected type after '::'")?,
@@ -541,12 +523,11 @@ impl Parser {
             }
 
             let quoted = token.token_type == TokenType::IDENTIFIER;
-            let part = self.ast.create(
+            let part = make!(
+                self.ast,
                 Kind::Identifier,
-                [
-                    ("this", token.text.as_str().into()),
-                    ("quoted", quoted.into()),
-                ],
+                this = token.text.as_str(),
+                quoted
             );
             parts.push(self.finish_at(part, &token, Vec::new())?);
 
@@ -572,10 +553,7 @@ impl Parser {
             .collect();
         let mut column = self.ast.create(Kind::Column, args);
         for &part in &parts[named..] {
-            column = self.ast.create(
-                Kind::Dot,
-                [("this", column.into()), ("expression", part.into())],
-            );
+            column = make!(self.ast, Kind::Dot, this = column, expression = part);
         }
 
         if !all_comments.is_empty() {
@@ -594,7 +572,7 @@ impl Parser {
             && self.ast.is(identifier, Kind::Identifier)
         {
             let comments = self.ast.pop_comments(identifier);
-            let id = self.ast.create(Kind::Column, [("this", identifier.into())]);
+            let id = make!(self.ast, Kind::Column, this = identifier);
             this = Some(self.finish(id, comments)?);
         }
         Ok(this)
@@ -650,7 +628,7 @@ impl Parser {
                 {
                     let name = self.prev_text();
                     let comments = self.ast[node].comments.clone();
-                    let id = self.ast.create(Kind::Identifier, [("this", name.into())]);
+                    let id = make!(self.ast, Kind::Identifier, this = name);
                     field = Some(self.finish(id, comments)?);
                 }
             }
@@ -687,29 +665,17 @@ impl Parser {
                 let db = self.ast.get(column, "table").clone();
                 let catalog = self.ast.get(column, "db").clone();
                 let comments = self.ast[column].comments.clone();
-                let id = self.ast.create(
-                    Kind::Column,
-                    [
-                        ("this", field.into()),
-                        ("table", table),
-                        ("db", db),
-                        ("catalog", catalog),
-                    ],
-                );
+                let id = make!(self.ast, Kind::Column, this = field, table, db, catalog);
                 this = Some(self.finish(id, comments)?);
             } else if let Some(window) = field
                 && self.ast.is(window, Kind::Window)
             {
                 let function = self.ast.get(window, "this").clone();
-                let dot =
-                    self.expression(Kind::Dot, [("this", this.into()), ("expression", function)])?;
+                let dot = node!(self, Kind::Dot, this, expression = function)?;
                 self.ast.set(window, "this", dot);
                 this = Some(window);
             } else {
-                this = Some(self.expression(
-                    Kind::Dot,
-                    [("this", this.into()), ("expression", field.into())],
-                )?);
+                this = Some(node!(self, Kind::Dot, this, expression = field)?);
             }
 
             if let (Some(node), Some(target)) = (field, this)
@@ -759,12 +725,11 @@ impl Parser {
     // py: parser.py::Parser._identifier_expression
     pub fn identifier_expression(&mut self, quoted: Option<bool>) -> Res<NodeId> {
         let token = self.prev().clone();
-        let id = self.ast.create(
+        let id = make!(
+            self.ast,
             Kind::Identifier,
-            [
-                ("this", token.text.as_str().into()),
-                ("quoted", quoted.into()),
-            ],
+            this = token.text.as_str(),
+            quoted
         );
         self.finish_at(id, &token, Vec::new())
     }
@@ -793,9 +758,7 @@ impl Parser {
             } else {
                 self.prev_text()
             };
-            return self
-                .expression(Kind::Var, [("this", name.into())])
-                .map(Some);
+            return node!(self, Kind::Var, this = name).map(Some);
         }
         self.parse_placeholder()
     }
@@ -903,15 +866,7 @@ impl Parser {
         let except = self.parse_star_op(&["EXCEPT", "EXCLUDE"])?;
         let replace = self.parse_star_op(&["REPLACE"])?;
         let rename = self.parse_star_op(&["RENAME"])?;
-        let star = self.expression(
-            Kind::Star,
-            [
-                ("ilike", ilike.into()),
-                ("except_", except.into()),
-                ("replace", replace.into()),
-                ("rename", rename.into()),
-            ],
-        )?;
+        let star = node!(self, Kind::Star, ilike, except_ = except, replace, rename)?;
         self.update_positions(star, &star_token);
         Ok(Some(star))
     }
@@ -954,8 +909,7 @@ impl Parser {
         if this.is_none() {
             this = self.parse_primary_or_var()?;
         }
-        self.expression(Kind::Parameter, [("this", this.into())])
-            .map(Some)
+        node!(self, Kind::Parameter, this).map(Some)
     }
 
     // py: parser.py::Parser._parse_bracket
@@ -1004,7 +958,7 @@ impl Parser {
 
         let result = if bracket_kind == TokenType::L_BRACE {
             let pairs = self.kv_to_prop_eq(expressions, parse_map)?;
-            self.expression(Kind::Struct, [("expressions", pairs.into())])?
+            node!(self, Kind::Struct, expressions = pairs)?
         } else if let Some(this) = this {
             if let Some(kind) = constructor {
                 return Ok(Some(self.build_array_constructor(
@@ -1013,10 +967,7 @@ impl Parser {
                     bracket_kind,
                 )));
             }
-            let bracket = self.ast.create(
-                Kind::Bracket,
-                [("this", this.into()), ("expressions", expressions.into())],
-            );
+            let bracket = make!(self.ast, Kind::Bracket, this, expressions);
             if self.dialect.index_offset != 0 {
                 let offset = self.dialect.index_offset;
                 self.ast.set(bracket, "source_offset", offset);
@@ -1039,7 +990,7 @@ impl Parser {
         bracket_kind: TokenType,
     ) -> NodeId {
         let single_query = args.len() == 1 && self.ast.is(args[0], Kind::Query);
-        let array = self.ast.create(kind, [("expressions", args.into())]);
+        let array = make!(self.ast, kind, expressions = args);
         if kind == Kind::Array {
             self.ast.set(array, "value_constructor", single_query);
             if self.dialect.has_distinct_array_constructors {
@@ -1074,15 +1025,7 @@ impl Parser {
         } else {
             None
         };
-        self.expression(
-            Kind::Slice,
-            [
-                ("this", this.into()),
-                ("expression", end.into()),
-                ("step", step.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Slice, this, expression = end, step).map(Some)
     }
 
     // py: parser.py::Parser._parse_odbc_datetime_literal
@@ -1100,7 +1043,7 @@ impl Parser {
             )));
         };
         let this = self.parse_string()?;
-        let expression = self.expression(*kind, [("this", this.into())])?;
+        let expression = node!(self, *kind, this)?;
         if !self.match_(TokenType::R_BRACE) {
             self.raise_error("Expected }")?;
         }
@@ -1124,12 +1067,11 @@ impl Parser {
     pub fn parse_hex_string_base(&mut self, token: &Token) -> Res<NodeId> {
         self.reach("_parse_hex_string");
         let is_integer = self.dialect.hex_string_is_integer_type.then_some(true);
-        let node = self.ast.create(
+        let node = make!(
+            self.ast,
             Kind::HexString,
-            [
-                ("this", token.text.as_str().into()),
-                ("is_integer", is_integer.into()),
-            ],
+            this = token.text.as_str(),
+            is_integer
         );
         self.finish_at(node, token, Vec::new())
     }
@@ -1157,11 +1099,7 @@ impl Parser {
             None => parser.parse_field_def(),
         })?;
         self.match_r_paren(None)?;
-        self.expression(
-            Kind::Schema,
-            [("this", this.into()), ("expressions", args.into())],
-        )
-        .map(Some)
+        node!(self, Kind::Schema, this, expressions = args).map(Some)
     }
 
     // py: parser.py::Parser._parse_column_def
@@ -1180,12 +1118,7 @@ impl Parser {
         let mut kind = self.parse_types(false, true, true, false)?;
 
         if self.match_text_seq(&["FOR", "ORDINALITY"]) {
-            return self
-                .expression(
-                    Kind::ColumnDef,
-                    [("this", this.into()), ("ordinality", true.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::ColumnDef, this, ordinality = true).map(Some);
         }
 
         let mut constraints = Vec::new();
@@ -1203,28 +1136,23 @@ impl Parser {
                 }
             }
             let data_type = match self.match_text_seq(&["AUTO"]) {
-                true => Some(self.ast.create(Kind::Var, [("this", "AUTO".into())])),
+                true => Some(make!(self.ast, Kind::Var, this = "AUTO")),
                 false => self.parse_types(false, false, true, false)?,
             };
             let not_null = self.match_pair(TokenType::NOT, TokenType::NULL);
-            let computed = self.ast.create(
+            let computed = make!(
+                self.ast,
                 Kind::ComputedColumnConstraint,
-                [
-                    ("this", expression.into()),
-                    ("persisted", persisted.into()),
-                    ("data_type", data_type.into()),
-                    ("not_null", not_null.into()),
-                ],
+                this = expression,
+                persisted,
+                data_type,
+                not_null
             );
-            let args = [("kind", computed.into())];
-            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
+            constraints.push(node!(self, Kind::ColumnConstraint, kind = computed)?);
         } else if kind.is_none() && (self.peek(TokenType::IN) || self.peek(TokenType::OUT)) {
             let input = self.match_(TokenType::IN);
             let output = self.match_(TokenType::OUT);
-            let in_out = self.expression(
-                Kind::InOutColumnConstraint,
-                [("input_", input.into()), ("output", output.into())],
-            )?;
+            let in_out = node!(self, Kind::InOutColumnConstraint, input_ = input, output)?;
             constraints.push(in_out);
             kind = self.parse_types(false, false, true, false)?;
         } else if kind.is_some()
@@ -1236,12 +1164,8 @@ impl Parser {
             let this = self.parse_disjunction()?;
             let persisted =
                 self.match_texts(&["STORED", "VIRTUAL"]) && self.prev_upper() == "STORED";
-            let computed = self.ast.create(
-                Kind::ComputedColumnConstraint,
-                [("this", this.into()), ("persisted", persisted.into())],
-            );
-            let args = [("kind", computed.into())];
-            constraints.push(self.expression(Kind::ColumnConstraint, args)?);
+            let computed = make!(self.ast, Kind::ComputedColumnConstraint, this, persisted);
+            constraints.push(node!(self, Kind::ColumnConstraint, kind = computed)?);
         }
 
         while let Some(constraint) = self.parse_column_constraint()? {
@@ -1256,22 +1180,15 @@ impl Parser {
         if self.match_texts(&["FIRST", "AFTER"]) {
             let pos = self.prev_text();
             let column = self.parse_column()?;
-            position = Some(self.expression(
+            position = Some(node!(
+                self,
                 Kind::ColumnPosition,
-                [("this", column.into()), ("position", pos.into())],
+                this = column,
+                position = pos
             )?);
         }
 
-        self.expression(
-            Kind::ColumnDef,
-            [
-                ("this", this.into()),
-                ("kind", kind.into()),
-                ("constraints", constraints.into()),
-                ("position", position.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::ColumnDef, this, kind, constraints, position).map(Some)
     }
 
     // py: parser.py::Parser._parse_column_constraint
@@ -1305,25 +1222,14 @@ impl Parser {
                 self.retreat(index);
                 return Ok(None);
             };
-            return self
-                .expression(
-                    Kind::ColumnConstraint,
-                    [("this", this.into()), ("kind", kind.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::ColumnConstraint, this, kind).map(Some);
         }
 
         if self.match_(TokenType::CHARACTER_SET) || self.match_pair(TokenType::CHAR, TokenType::SET)
         {
             let value = self.parse_var_or_string(false)?;
-            let kind =
-                self.expression(Kind::CharacterSetColumnConstraint, [("this", value.into())])?;
-            return self
-                .expression(
-                    Kind::ColumnConstraint,
-                    [("this", this.into()), ("kind", kind.into())],
-                )
-                .map(Some);
+            let kind = node!(self, Kind::CharacterSetColumnConstraint, this = value)?;
+            return node!(self, Kind::ColumnConstraint, this, kind).map(Some);
         }
 
         Ok(this)

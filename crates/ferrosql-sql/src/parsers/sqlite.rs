@@ -53,22 +53,22 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Unary, Key::Token(TokenType::PLUS)) => |p| {
             let this = p.parse_unary()?;
-            p.expression(Kind::Pos, [("this", this.into())]).map(Some)
+            node!(p, Kind::Pos, this).map(Some)
         },
         (Table::FunctionParser, Key::Str("GROUP_CONCAT")) => |p| p.parse_string_agg(),
         (Table::FunctionParser, Key::Str("IF" | "IIF")) => parse_iif,
         (Table::Constraint, Key::Str("NULL")) => |p| {
             let on_conflict = p.parse_ddl_on_conflict()?;
-            let args = [
-                ("allow_null", true.into()),
-                ("on_conflict", on_conflict.into()),
-            ];
-            p.expression(Kind::NotNullColumnConstraint, args).map(Some)
+            node!(
+                p,
+                Kind::NotNullColumnConstraint,
+                allow_null = true,
+                on_conflict
+            )
+            .map(Some)
         },
         (Table::Property, Key::Str("USING")) => parse_module_property,
-        (Table::Property, Key::Str("VIRTUAL")) => {
-            |p| p.expression(Kind::VirtualProperty, []).map(Some)
-        }
+        (Table::Property, Key::Str("VIRTUAL")) => |p| node!(p, Kind::VirtualProperty).map(Some),
         (Table::Property, Key::Str("WITHOUT")) => parse_without_rowid,
         (Table::Statement, Key::Token(TokenType::ATTACH)) => {
             |p| parse_attach_detach(p, Kind::Attach)
@@ -91,22 +91,17 @@ fn range(token: TokenType) -> Option<RangeFn> {
 
 // py: parsers/sqlite.py::SQLITE_NOW
 pub(crate) fn sqlite_now(ast: &mut Ast) -> NodeId {
-    let now = ast.create(Kind::CurrentTimestamp, []);
+    let now = make!(ast, Kind::CurrentTimestamp);
     let zone = ast.string("UTC");
-    let args = [("this", now.into()), ("zone", zone.into())];
-    ast.create(Kind::AtTimeZone, args)
+    make!(ast, Kind::AtTimeZone, this = now, zone)
 }
 
 // py: parsers/sqlite.py::_build_time_value
 fn build_time_value(p: &mut Parser, value: Option<NodeId>, as_timestamp: bool) -> NodeId {
     match value {
-        Some(value)
-            if !(p.ast.is_string(value) && p.ast.name(value).to_lowercase() == "now") =>
-        {
+        Some(value) if !(p.ast.is_string(value) && p.ast.name(value).to_lowercase() == "now") => {
             match as_timestamp {
-                true => p
-                    .ast
-                    .create(Kind::TsOrDsToTimestamp, [("this", value.into())]),
+                true => make!(p.ast, Kind::TsOrDsToTimestamp, this = value),
                 false => value,
             }
         }
@@ -116,12 +111,13 @@ fn build_time_value(p: &mut Parser, value: Option<NodeId>, as_timestamp: bool) -
 
 fn build_extremum(p: &mut Parser, args: Vec<NodeId>, many: Kind, one: Kind) -> Res<NodeId> {
     if args.len() > 1 {
-        let pairs = [
-            ("this", arg(&args, 0)),
-            ("expressions", args[1..].to_vec().into()),
-            ("ignore_nulls", false.into()),
-        ];
-        return Ok(p.ast.create(many, pairs));
+        return Ok(make!(
+            p.ast,
+            many,
+            this = arg(&args, 0),
+            expressions = args[1..].to_vec(),
+            ignore_nulls = false
+        ));
     }
     let args = args.into_iter().map(Value::Node).collect();
     Ok(p.ast.from_arg_list(one, args))
@@ -135,7 +131,7 @@ fn function(name: &str) -> Option<FunctionFn> {
                 let this = args
                     .first()
                     .map(|&value| build_time_value(p, Some(value), false));
-                return Ok(p.ast.create(Kind::Date, [("this", this.into())]));
+                return Ok(make!(p.ast, Kind::Date, this));
             }
             Ok(helpers::anonymous(&mut p.ast, "DATE", args.into()))
         },
@@ -150,44 +146,26 @@ fn function(name: &str) -> Option<FunctionFn> {
             }
             json_with_path(p, Kind::JSONExtract, args)
         },
-        "JSON_GROUP_OBJECT" => |p, args| {
-            Ok(p.ast
-                .create(Kind::JSONObjectAgg, [("expressions", args.into())]))
-        },
-        "LENGTH" => |p, args| {
-            let pairs = [("this", arg(&args, 0)), ("null_terminated", true.into())];
-            Ok(p.ast.create(Kind::Length, pairs))
-        },
+        "JSON_GROUP_OBJECT" => |p, args| Ok(make!(p.ast, Kind::JSONObjectAgg, expressions = args)),
+        "LENGTH" => positional!(Length, ["this": 0], ["null_terminated"]),
         "MAX" => |p, args| build_extremum(p, args, Kind::Greatest, Kind::Max),
         "MIN" => |p, args| build_extremum(p, args, Kind::Least, Kind::Min),
         "RANDOM" => |p, _| {
             let lower = p.ast.number("-9223372036854775807");
             let upper = p.ast.number("9223372036854775807");
-            let pairs = [("lower", lower.into()), ("upper", upper.into())];
-            Ok(p.ast.create(Kind::Rand, pairs))
+            Ok(make!(p.ast, Kind::Rand, lower, upper))
         },
-        "ROUND" => |p, args| {
-            let pairs = [
-                ("this", arg(&args, 0)),
-                ("decimals", arg(&args, 1)),
-                ("negative_decimals_are_zero", true.into()),
-            ];
-            Ok(p.ast.create(Kind::Round, pairs))
-        },
+        "ROUND" => positional!(Round, ["this": 0, "decimals": 1], ["negative_decimals_are_zero"]),
         // py: parsers/sqlite.py::_build_strftime
         "STRFTIME" => |p, args| {
             if let (1..=2, Some(&format)) = (args.len(), args.first()) {
                 let value = build_time_value(p, args.get(1).copied(), true);
                 let format = helpers::target_format_time(&mut p.ast, format, &p.dialect);
-                let pairs = [("this", value.into()), ("format", format.into())];
-                return Ok(p.ast.create(Kind::TimeToStr, pairs));
+                return Ok(make!(p.ast, Kind::TimeToStr, this = value, format));
             }
             Ok(helpers::anonymous(&mut p.ast, "STRFTIME", args.into()))
         },
-        "UNICODE" => |p, args| {
-            let pairs = [("this", arg(&args, 0)), ("empty_is_null", true.into())];
-            Ok(p.ast.create(Kind::Unicode, pairs))
-        },
+        "UNICODE" => positional!(Unicode, ["this": 0], ["empty_is_null"]),
         _ => return None,
     })
 }
@@ -197,7 +175,7 @@ fn parse_statement(p: &mut Parser) -> Res {
     if (!p.has_next() && p.match_(TokenType::END))
         || (p.tokens.len() as isize - p.index == 2 && p.match_text_seq(&["END", "TRANSACTION"]))
     {
-        return p.expression(Kind::Commit, []).map(Some);
+        return node!(p, Kind::Commit).map(Some);
     }
     p.parse_statement_base()
 }
@@ -230,8 +208,7 @@ fn parse_is(p: &mut Parser, this: Option<NodeId>) -> Res {
         false => Kind::NullSafeEQ,
     };
     let left = p.ast.child(is_node, "this");
-    let pairs = [("this", left.into()), ("expression", expression.into())];
-    Ok(Some(p.ast.create(kind, pairs)))
+    Ok(Some(make!(p.ast, kind, this = left, expression)))
 }
 
 // py: parsers/sqlite.py::SQLiteParser._parse_is_rhs
@@ -246,8 +223,7 @@ fn parse_is_rhs(p: &mut Parser, _distinct: bool) -> Res {
         p.advance();
         let comments = p.prev_comments.clone();
         let rhs = p.parse_bitwise()?;
-        let pairs = [("this", this.into()), ("expression", rhs.into())];
-        let node = p.ast.create(kind, pairs);
+        let node = make!(p.ast, kind, this, expression = rhs);
         this = Some(p.finish(node, comments)?);
     }
 }
@@ -275,7 +251,7 @@ fn parse_factor_operand(p: &mut Parser) -> Res {
         }
         if token_type != TokenType::DPIPE && this.is_some_and(|n| p.ast.is(n, Kind::DPipe)) {
             // Parens keep the same grouping where these arrows bind tighter than ||.
-            this = Some(p.expression(Kind::Paren, [("this", this.into())])?);
+            this = Some(node!(p, Kind::Paren, this)?);
         }
         p.advance();
         let rhs = parse_concat_operand(p)?;
@@ -284,12 +260,7 @@ fn parse_factor_operand(p: &mut Parser) -> Res {
             // py: parsers/sqlite.py::_build_dpipe
             _ => {
                 let safe = !p.dialect.strict_string_concat;
-                let pairs = [
-                    ("this", this.into()),
-                    ("expression", rhs.into()),
-                    ("safe", safe.into()),
-                ];
-                Some(p.expression(Kind::DPipe, pairs)?)
+                Some(node!(p, Kind::DPipe, this, expression = rhs, safe)?)
             }
         };
         parsed_op = true;
@@ -297,7 +268,7 @@ fn parse_factor_operand(p: &mut Parser) -> Res {
 
     if parsed_op && (in_arithmetic_operand || (p.has_curr() && is_arithmetic(p, p.curr_type()))) {
         // SQLite binds this tier tighter than arithmetic; parens keep the grouping elsewhere.
-        this = Some(p.expression(Kind::Paren, [("this", this.into())])?);
+        this = Some(node!(p, Kind::Paren, this)?);
     }
     Ok(this)
 }
@@ -308,8 +279,7 @@ fn parse_concat_operand(p: &mut Parser) -> Res {
     // COLLATE binds tighter than any binary operator, including this tier
     while p.match_(TokenType::COLLATE) {
         let rhs = p.parse_unary()?;
-        let pairs = [("this", this.into()), ("expression", rhs.into())];
-        let collate = p.expression(Kind::Collate, pairs)?;
+        let collate = node!(p, Kind::Collate, this, expression = rhs)?;
         p.normalize_collate(collate)?;
         this = Some(collate);
     }
@@ -324,8 +294,7 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
             Some(id) => Some(id),
             None => p.parse_string()?,
         };
-        let pairs = [("this", this.into()), ("expression", collation.into())];
-        this = Some(p.expression(Kind::Collate, pairs)?);
+        this = Some(node!(p, Kind::Collate, this, expression = collation)?);
     }
     if let Some(node) = this
         && matches!(p.curr_type(), TokenType::ASC | TokenType::DESC)
@@ -364,15 +333,18 @@ fn parse_iif(p: &mut Parser) -> Res {
     if marked {
         let name = match token.token_type == TokenType::IDENTIFIER {
             true => {
-                let pairs = [("this", token.text.clone().into()), ("quoted", true.into())];
-                let identifier = p.ast.create(Kind::Identifier, pairs);
+                let identifier = make!(
+                    p.ast,
+                    Kind::Identifier,
+                    this = token.text.clone(),
+                    quoted = true
+                );
                 p.update_positions(identifier, &token);
                 Value::Node(identifier)
             }
             false => token.text.clone().into(),
         };
-        let pairs = [("this", name), ("expressions", args.into())];
-        let node = p.ast.create(Kind::Anonymous, pairs);
+        let node = make!(p.ast, Kind::Anonymous, this = name, expressions = args);
         return p.finish_at(node, &token, Vec::new()).map(Some);
     }
 
@@ -389,14 +361,10 @@ fn parse_iif(p: &mut Parser) -> Res {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|pair| {
-            let pairs = [("this", pair[0].into()), ("true", pair[1].into())];
-            p.ast.create(Kind::If, pairs)
-        })
+        .map(|pair| make!(p.ast, Kind::If, this = pair[0], true = pair[1]))
         .collect();
     let default = args.last().copied().filter(|_| args.len() % 2 == 1);
-    let pairs = [("ifs", ifs.into()), ("default", default.into())];
-    let node = p.ast.create(Kind::Case, pairs);
+    let node = make!(p.ast, Kind::Case, ifs, default);
     p.finish_at(node, &token, Vec::new()).map(Some)
 }
 
@@ -426,7 +394,10 @@ fn parse_batch_end(p: &mut Parser) -> Res<NodeId> {
         {
             // The tokenizer keeps the rest of an EXPLAIN command in a single string.
             chunk = p.dialect.tokenize(&chunk[1].text)?;
-            if chunk.first().is_some_and(|t| t.text.to_uppercase() == "QUERY") {
+            if chunk
+                .first()
+                .is_some_and(|t| t.text.to_uppercase() == "QUERY")
+            {
                 chunk.drain(..2.min(chunk.len()));
             }
         }
@@ -440,7 +411,7 @@ fn parse_batch_end(p: &mut Parser) -> Res<NodeId> {
             }
         }
     }
-    p.expression(Kind::Commit, [])
+    node!(p, Kind::Commit)
 }
 
 fn less_two_to_64(digits: &str) -> Option<String> {
@@ -475,9 +446,7 @@ fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
         let number = p.ast.number(&text);
         return p.finish_at(number, token, Vec::new());
     }
-    let node = p
-        .ast
-        .create(Kind::HexString, [("this", token.text.clone().into())]);
+    let node = make!(p.ast, Kind::HexString, this = token.text.clone());
     p.finish_at(node, token, Vec::new())
 }
 
@@ -492,8 +461,7 @@ fn parse_ddl_on_conflict(p: &mut Parser) -> Res {
     }
     let name = p.prev_upper();
     let action = p.ast.var(Name::Str(&name))?;
-    p.expression(Kind::OnConflict, [("action", action.into())])
-        .map(Some)
+    node!(p, Kind::OnConflict, action).map(Some)
 }
 
 // py: parsers/sqlite.py::SQLiteParser._parse_limit
@@ -516,7 +484,7 @@ fn parse_limit(p: &mut Parser, this: Option<NodeId>, top: bool, skip_limit_token
 fn parse_without_rowid(p: &mut Parser) -> Res {
     let index = p.index;
     if p.match_text_seq(&["ROWID"]) {
-        return p.expression(Kind::WithoutRowidProperty, []).map(Some);
+        return node!(p, Kind::WithoutRowidProperty).map(Some);
     }
     p.retreat(index);
     Ok(None)
@@ -529,8 +497,7 @@ fn parse_module_property(p: &mut Parser) -> Res {
         true => Value::from(p.parse_wrapped_csv(false, Parser::parse_id_var_default)?),
         false => Value::None,
     };
-    let pairs = [("this", name.into()), ("expressions", expressions)];
-    p.expression(Kind::ModuleProperty, pairs).map(Some)
+    node!(p, Kind::ModuleProperty, this = name, expressions).map(Some)
 }
 
 // py: parsers/sqlite.py::SQLiteParser._parse_pragma
@@ -538,8 +505,7 @@ fn parse_pragma(p: &mut Parser) -> Res {
     let mut name = p.parse_id_var_default()?;
     if p.match_(TokenType::DOT) {
         let field = p.parse_id_var_default()?;
-        let pairs = [("this", name.into()), ("expression", field.into())];
-        name = Some(p.ast.create(Kind::Dot, pairs));
+        name = Some(make!(p.ast, Kind::Dot, this = name, expression = field));
     }
     p.match_(TokenType::EQ);
     let value = p.parse_wrapped(true, |p| match p.parse_unary()? {
@@ -547,21 +513,17 @@ fn parse_pragma(p: &mut Parser) -> Res {
         None => p.parse_var(true, None, false),
     })?;
     let this = match value {
-        Some(value) => {
-            let pairs = [("this", name.into()), ("expression", value.into())];
-            Some(p.ast.create(Kind::EQ, pairs))
-        }
+        Some(value) => Some(make!(p.ast, Kind::EQ, this = name, expression = value)),
         None => name,
     };
-    p.expression(Kind::Pragma, [("this", this.into())])
-        .map(Some)
+    node!(p, Kind::Pragma, this).map(Some)
 }
 
 // py: parsers/sqlite.py::SQLiteParser._parse_attach_detach
 fn parse_attach_detach(p: &mut Parser, kind: Kind) -> Res {
     p.match_(TokenType::DATABASE);
     let this = p.parse_expression()?;
-    p.expression(kind, [("this", this.into())]).map(Some)
+    node!(p, kind, this).map(Some)
 }
 
 // py: parsers/sqlite.py::SQLiteParser._parse_generated_as_identity
@@ -572,11 +534,12 @@ fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
         && let Some(expression) = p.ast.child(this, "expression")
     {
         let persisted = p.match_texts(&["STORED", "VIRTUAL"]) && p.prev_upper() == "STORED";
-        let pairs = [
-            ("this", expression.into()),
-            ("persisted", persisted.into()),
-        ];
-        return p.expression(Kind::ComputedColumnConstraint, pairs);
+        return node!(
+            p,
+            Kind::ComputedColumnConstraint,
+            this = expression,
+            persisted
+        );
     }
     Ok(this)
 }

@@ -1,11 +1,11 @@
 use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
-use crate::errors::SqlglotError;
-use crate::parser::port::var_map;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers;
+use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
+use crate::parser::port::var_map;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::TokenType;
 
@@ -47,11 +47,9 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         }
         (Table::NoParenFunction, "TRANSFORM") => parse_transform,
         (Table::Property, "SERDEPROPERTIES") => |p| {
-            let expressions = p.parse_wrapped_csv(false, |p| {
-                Ok(p.parse_property()?.into_iter().next())
-            })?;
-            p.expression(Kind::SerdeProperties, [("expressions", expressions.into())])
-                .map(Some)
+            let expressions =
+                p.parse_wrapped_csv(false, |p| Ok(p.parse_property()?.into_iter().next()))?;
+            node!(p, Kind::SerdeProperties, expressions).map(Some)
         },
         (Table::Property, "USING") => parse_using_property,
         (Table::Alter, "CHANGE") => parse_alter_table_change,
@@ -61,19 +59,23 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 }
 
 // py: parser.py::Parser._parse_distinct_arg_function
-pub(super) fn parse_distinct_arg_function(p: &mut Parser, kind: Kind, distinct_index: usize) -> Res {
+pub(super) fn parse_distinct_arg_function(
+    p: &mut Parser,
+    kind: Kind,
+    distinct_index: usize,
+) -> Res {
     let args = p.parse_distinct_args(distinct_index)?;
     let args = args.into_iter().map(Value::Node).collect();
     Ok(Some(p.ast.from_arg_list(kind, args)))
 }
 
 pub(super) fn of_first(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    p.ast.create(kind, [("this", arg(args, 0))])
+    make!(p.ast, kind, this = arg(args, 0))
 }
 
 pub(super) fn of_date(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let date = of_first(p, Kind::TsOrDsToDate, args);
-    p.ast.create(kind, [("this", date.into())])
+    make!(p.ast, kind, this = date)
 }
 
 pub(super) fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind, default: bool) -> NodeId {
@@ -90,21 +92,17 @@ fn from_values(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
 // py: parsers/hive.py::HiveParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
-        "COLLECT_LIST" => |p, args| {
-            let pair = [("this", arg(&args, 0)), ("nulls_excluded", true.into())];
-            Ok(p.ast.create(Kind::ArrayAgg, pair))
-        },
+        "COLLECT_LIST" => positional!(ArrayAgg, ["this": 0], ["nulls_excluded"]),
         "CONCAT_WS" => |p, args| {
             let safe = !p.dialect.strict_string_concat;
             let coalesce = p.dialect.concat_ws_coalesce;
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::ConcatWs,
-                [
-                    ("expressions", args.into()),
-                    ("safe", safe.into()),
-                    ("coalesce", coalesce.into()),
-                    ("flatten", true.into()),
-                ],
+                expressions = args,
+                safe,
+                coalesce,
+                flatten = true
             ))
         },
         "DATE_ADD" => |p, args| Ok(day_add(p, arg(&args, 0), arg(&args, 1))),
@@ -117,12 +115,8 @@ fn function(name: &str) -> Option<FunctionFn> {
         "DATE_SUB" => build_date_add,
         "DATEDIFF" => |p, args| {
             let this = of_first(p, Kind::TsOrDsToDate, &args);
-            let pair = [("this", arg(&args, 1))];
-            let expression = p.ast.create(Kind::TsOrDsToDate, pair);
-            Ok(p.ast.create(
-                Kind::DateDiff,
-                [("this", this.into()), ("expression", expression.into())],
-            ))
+            let expression = make!(p.ast, Kind::TsOrDsToDate, this = arg(&args, 1));
+            Ok(make!(p.ast, Kind::DateDiff, this, expression))
         },
         "DAY" => |p, args| Ok(of_date(p, Kind::Day, &args)),
         "FIRST" => |p, args| Ok(with_ignore_nulls(p, Kind::First, &args)),
@@ -130,8 +124,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         "FROM_UNIXTIME" => |p, args| Ok(formatted_time(p, &args, Kind::UnixToStr, true)),
         "GET_JSON_OBJECT" => |p, args| {
             let path = to_json_path(p, args.get(1).copied());
-            let pair = [("this", arg(&args, 0)), ("expression", path.into())];
-            Ok(p.ast.create(Kind::JSONExtractScalar, pair))
+            Ok(make!(
+                p.ast,
+                Kind::JSONExtractScalar,
+                this = arg(&args, 0),
+                expression = path
+            ))
         },
         "ISNOTNULL" => |p, args| Ok(helpers::isnull_to_is_null(&mut p.ast, &args, true)),
         "LAST" => |p, args| Ok(with_ignore_nulls(p, Kind::Last, &args)),
@@ -139,16 +137,20 @@ fn function(name: &str) -> Option<FunctionFn> {
         "MAP" => var_map,
         "MONTH" => |p, args| {
             let date = from_values(p, Kind::TsOrDsToDate, args);
-            Ok(p.ast.create(Kind::Month, [("this", date.into())]))
+            Ok(make!(p.ast, Kind::Month, this = date))
         },
         "NAMED_STRUCT" => build_named_struct,
         "REGEXP_EXTRACT" => |p, args| {
             let kind = Kind::RegexpExtract;
-            Ok(helpers::build_regexp_extract(&mut p.ast, &args, kind, &p.dialect))
+            Ok(helpers::build_regexp_extract(
+                &mut p.ast, &args, kind, &p.dialect,
+            ))
         },
         "REGEXP_EXTRACT_ALL" => |p, args| {
             let kind = Kind::RegexpExtractAll;
-            Ok(helpers::build_regexp_extract(&mut p.ast, &args, kind, &p.dialect))
+            Ok(helpers::build_regexp_extract(
+                &mut p.ast, &args, kind, &p.dialect,
+            ))
         },
         "STR_TO_MAP" => |p, args| {
             let pair_delim = match args.get(1) {
@@ -159,13 +161,12 @@ fn function(name: &str) -> Option<FunctionFn> {
                 Some(&delim) => delim,
                 None => p.ast.string(":"),
             };
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::StrToMap,
-                [
-                    ("this", arg(&args, 0)),
-                    ("pair_delim", pair_delim.into()),
-                    ("key_value_delim", key_value_delim.into()),
-                ],
+                this = arg(&args, 0),
+                pair_delim,
+                key_value_delim
             ))
         },
         "TO_DATE" => |p, args| {
@@ -175,13 +176,13 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "UNIX_TIMESTAMP" => |p, mut args| {
             if args.is_empty() {
-                args.push(p.ast.create(Kind::CurrentTimestamp, []));
+                args.push(make!(p.ast, Kind::CurrentTimestamp));
             }
             Ok(formatted_time(p, &args, Kind::StrToUnix, true))
         },
         "YEAR" => |p, args| {
             let date = from_values(p, Kind::TsOrDsToDate, args);
-            Ok(p.ast.create(Kind::Year, [("this", date.into())]))
+            Ok(make!(p.ast, Kind::Year, this = date))
         },
         _ => return None,
     })
@@ -189,14 +190,7 @@ fn function(name: &str) -> Option<FunctionFn> {
 
 pub(super) fn day_add(p: &mut Parser, this: Value, expression: Value) -> NodeId {
     let unit = p.ast.string("DAY");
-    p.ast.create(
-        Kind::TsOrDsAdd,
-        [
-            ("this", this),
-            ("expression", expression),
-            ("unit", unit.into()),
-        ],
-    )
+    make!(p.ast, Kind::TsOrDsAdd, this, expression, unit)
 }
 
 // py: parsers/hive.py::build_with_ignore_nulls
@@ -206,7 +200,7 @@ pub(super) fn with_ignore_nulls(p: &mut Parser, kind: Kind, args: &[NodeId]) -> 
         p.ast.is(flag, Kind::Boolean) && *p.ast.this(flag) == Value::Bool(true)
     });
     match ignore {
-        true => p.ast.create(Kind::IgnoreNulls, [("this", this.into())]),
+        true => make!(p.ast, Kind::IgnoreNulls, this),
         false => this,
     }
 }
@@ -233,13 +227,14 @@ fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     for pair in args.as_chunks::<2>().0 {
         let name = p.ast.name(pair[0]).to_owned();
         let key = p.ast.to_identifier(Name::Str(&name), None, true)?;
-        expressions.push(p.ast.create(
+        expressions.push(make!(
+            p.ast,
             Kind::PropertyEQ,
-            [("this", key.into()), ("expression", pair[1].into())],
+            this = key,
+            expression = pair[1]
         ));
     }
-    Ok(p.ast
-        .create(Kind::Struct, [("expressions", expressions.into())]))
+    Ok(make!(p.ast, Kind::Struct, expressions))
 }
 
 // py: parsers/hive.py::_build_date_add
@@ -260,7 +255,9 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
     {
         let text = p.ast.name(this).to_owned();
         let Some((mut digits, exponent)) = decimal_tuple(&text) else {
-            return Err(SqlglotError::Value(format!("invalid decimal literal: {text}")));
+            return Err(SqlglotError::Value(format!(
+                "invalid decimal literal: {text}"
+            )));
         };
         let (mut precision, mut scale) = (digits.len() as i64, -exponent);
         if p.flags.normalize_decimal_literals == Some(true) {
@@ -287,13 +284,14 @@ fn build_cast(p: &mut Parser, strict: bool, mut args: Vec<(&'static str, Value)>
             .into_iter()
             .map(|value| {
                 let number = p.ast.number(&value.to_string());
-                p.ast
-                    .create(Kind::DataTypeParam, [("this", number.into())])
+                make!(p.ast, Kind::DataTypeParam, this = number)
             })
             .collect();
-        let to = p.ast.create(
+        let to = make!(
+            p.ast,
             Kind::DataType,
-            [("this", DType::DECIMAL.into()), ("expressions", params.into())],
+            this = DType::DECIMAL,
+            expressions = params
         );
         for (key, value) in &mut args {
             match *key {
@@ -352,17 +350,16 @@ fn parse_transform(p: &mut Parser) -> Res {
         true => p.parse_string()?,
         false => None,
     };
-    p.expression(
+    node!(
+        p,
         Kind::QueryTransform,
-        [
-            ("expressions", args.into()),
-            ("command_script", command_script.into()),
-            ("schema", schema.into()),
-            ("row_format_before", row_format_before.into()),
-            ("record_writer", record_writer.into()),
-            ("row_format_after", row_format_after.into()),
-            ("record_reader", record_reader.into()),
-        ],
+        expressions = args,
+        command_script,
+        schema,
+        row_format_before,
+        record_writer,
+        row_format_after,
+        record_reader
     )
     .map(Some)
 }
@@ -405,12 +402,7 @@ fn parse_alter_table_change(p: &mut Parser) -> Res {
     let this = p.parse_field(true, None, false)?;
     if p.flags.change_column_alter_syntax == Some(true) && p.match_text_seq(&["TYPE"]) {
         let dtype = p.parse_types(false, true, true, false)?;
-        return p
-            .expression(
-                Kind::AlterColumn,
-                [("this", this.into()), ("dtype", dtype.into())],
-            )
-            .map(Some);
+        return node!(p, Kind::AlterColumn, this, dtype).map(Some);
     }
     let column_new = p.parse_field(true, None, false)?;
     let dtype = p.parse_types(false, true, true, false)?;
@@ -423,14 +415,13 @@ fn parse_alter_table_change(p: &mut Parser) -> Res {
             "Expected 'CHANGE COLUMN' to be followed by 'column_name' 'column_name' 'data_type'",
         )?;
     }
-    p.expression(
+    node!(
+        p,
         Kind::AlterColumn,
-        [
-            ("this", this.into()),
-            ("rename_to", column_new.into()),
-            ("dtype", dtype.into()),
-            ("comment", comment),
-        ],
+        this,
+        rename_to = column_new,
+        dtype,
+        comment
     )
     .map(Some)
 }
@@ -448,8 +439,7 @@ fn parse_alter_table_replace_columns(p: &mut Parser) -> Res {
     if expressions.is_empty() {
         return Ok(None);
     }
-    p.expression(Kind::ReplaceColumns, [("expressions", expressions.into())])
-        .map(Some)
+    node!(p, Kind::ReplaceColumns, expressions).map(Some)
 }
 
 // py: parsers/hive.py::HiveParser._parse_using_property
@@ -458,8 +448,7 @@ fn parse_using_property(p: &mut Parser) -> Res {
         let kind = p.prev_upper();
         let this = p.parse_string()?;
         // Built directly, so a missing path is not an error.
-        let parts = [("this", this.into()), ("kind", kind.into())];
-        return Ok(Some(p.ast.create(Kind::UsingProperty, parts)));
+        return Ok(Some(make!(p.ast, Kind::UsingProperty, this, kind)));
     }
     p.parse_property_assignment(Kind::FileFormatProperty, &Default::default())
         .map(Some)
@@ -491,11 +480,7 @@ fn parse_parameter(p: &mut Parser) -> Res {
         false => Value::Bool(false),
     };
     p.match_(TokenType::R_BRACE);
-    p.expression(
-        Kind::Parameter,
-        [("this", this.into()), ("expression", expression)],
-    )
-    .map(Some)
+    node!(p, Kind::Parameter, this, expression).map(Some)
 }
 
 // py: parsers/hive.py::HiveParser._to_prop_eq
@@ -510,8 +495,5 @@ fn to_prop_eq(p: &mut Parser, expression: NodeId, index: usize) -> Res<NodeId> {
             p.ast.to_identifier(Name::Str(&name), None, true)?.into()
         }
     };
-    p.expression(
-        Kind::PropertyEQ,
-        [("this", key), ("expression", expression.into())],
-    )
+    node!(p, Kind::PropertyEQ, this = key, expression)
 }

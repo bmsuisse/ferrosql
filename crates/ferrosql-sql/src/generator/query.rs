@@ -283,11 +283,15 @@ impl Generator {
             }
             let this = self.ast.get(projection, "alias").clone();
             let expression = self.ast.get(projection, "this").clone();
-            let args = [("this", this), ("expression", expression)];
-            fields.push(Value::Node(self.ast.create(Kind::PropertyEQ, args)));
+            fields.push(Value::Node(make!(
+                self.ast,
+                Kind::PropertyEQ,
+                this,
+                expression
+            )));
         }
         let fields = Value::List(fields);
-        let node = self.ast.create(Kind::Struct, [("expressions", fields)]);
+        let node = make!(self.ast, Kind::Struct, expressions = fields);
         let sql = Value::from(self.sql(node)?);
         self.join_expressions(&[sql], Expressions::default())
     }
@@ -374,7 +378,7 @@ impl Generator {
         if self.flags.star_exclude_requires_derived_table && !exclude.is_empty() {
             self.ast.set(id, "exclude", Value::None);
             let subquery = self.ast.subquery(id, None, false)?;
-            let star = self.ast.create(Kind::Star, [("except_", exclude.into())]);
+            let star = make!(self.ast, Kind::Star, except_ = exclude);
             let select = self.ast.select(&[star], true)?;
             self.ast.from_(select, subquery, false);
             sql = self.sql(select)?;
@@ -405,18 +409,17 @@ impl Generator {
                     Some(count) => self.ast.copy(count),
                     None => self.ast.number("1"),
                 };
-                limit = Some(self.ast.create(Kind::Limit, [("expression", count.into())]));
+                limit = Some(make!(self.ast, Kind::Limit, expression = count));
             } else if self.flags.limit_fetch == "FETCH"
                 && self.ast.is(node, Kind::Limit)
                 && !self.is_limit_all(node)
             {
                 let count = self.ast.child(node, "expression").map(|c| self.ast.copy(c));
-                limit = Some(self.ast.create(
+                limit = Some(make!(
+                    self.ast,
                     Kind::Fetch,
-                    [
-                        ("direction", Value::Str("FIRST".to_owned())),
-                        ("count", count.into()),
-                    ],
+                    direction = Value::Str("FIRST".to_owned()),
+                    count
                 ));
             }
         }
@@ -1168,7 +1171,7 @@ impl Generator {
         if !self.flags.set_op_modifiers && MODIFIERS.iter().any(|key| self.flag(id, key)) {
             let alias = Some(Name::Str("_l_0"));
             let select = self.ast.select_from_subquery(id, alias, false)?;
-            let star = self.ast.create(Kind::Star, []);
+            let star = make!(self.ast, Kind::Star);
             self.ast.append(select, "expressions", star);
             // py: generator.py::Generator._move_ctes_to_top_level
             let nested = self
@@ -1274,11 +1277,13 @@ impl Generator {
                     if !self.flags.set_op_parenthesized_operands
                         && self.ast.is(node, Kind::Subquery)
                     {
-                        let star = self.ast.create(Kind::Star, []);
-                        let from = self.ast.create(Kind::From, [("this", node.into())]);
-                        node = self.ast.create(
+                        let star = make!(self.ast, Kind::Star);
+                        let from = make!(self.ast, Kind::From, this = node);
+                        node = make!(
+                            self.ast,
                             Kind::Select,
-                            [("expressions", vec![star].into()), ("from_", from.into())],
+                            expressions = vec![star],
+                            from_ = from
                         );
                     }
                     let sql = self.sql(node)?;
@@ -1473,8 +1478,7 @@ impl Generator {
                 }
                 row = aliased;
             }
-            let args = [("expressions", row.into())];
-            selects.push(self.ast.create(Kind::Select, args));
+            selects.push(make!(self.ast, Kind::Select, expressions = row));
         }
         let pivots = Expressions {
             sep: "",
@@ -1489,12 +1493,13 @@ impl Generator {
                 ));
             };
             for select in selects {
-                let args = [
-                    ("this", query.into()),
-                    ("expression", select.into()),
-                    ("distinct", false.into()),
-                ];
-                query = self.ast.create(Kind::Union, args);
+                query = make!(
+                    self.ast,
+                    Kind::Union,
+                    this = query,
+                    expression = select,
+                    distinct = false
+                );
             }
             for key in ["order", "limit", "offset"] {
                 if let Some(value) = self.ast.child(id, key) {
@@ -1503,10 +1508,8 @@ impl Generator {
                 }
             }
             let name = alias.and_then(|alias| self.ast.child(alias, "this"));
-            let table_alias =
-                name.map(|name| self.ast.create(Kind::TableAlias, [("this", name.into())]));
-            let args = [("this", query.into()), ("alias", table_alias.into())];
-            let subquery = self.ast.create(Kind::Subquery, args);
+            let table_alias = name.map(|name| make!(self.ast, Kind::TableAlias, this = name));
+            let subquery = make!(self.ast, Kind::Subquery, this = query, alias = table_alias);
             let taken = self.ast.get(id, "pivots").clone();
             self.ast.set(id, "pivots", Value::None);
             self.ast.set(subquery, "pivots", taken);
@@ -1706,10 +1709,7 @@ impl Generator {
             match alias {
                 Some(alias) => {
                     let alias = self.ast.identifier(&alias, Some(true));
-                    rewritten.push(self.ast.create(
-                        Kind::PivotAlias,
-                        [("this", value.into()), ("alias", alias.into())],
-                    ));
+                    rewritten.push(make!(self.ast, Kind::PivotAlias, this = value, alias));
                     modified = true;
                 }
                 None => rewritten.push(value),

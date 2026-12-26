@@ -165,10 +165,13 @@ impl Parser<'_> {
                 }
                 _ => Kind::JSONPathSubscript,
             };
-            self.ast.create(kind, [("this", index)])
+            make!(self.ast, kind, this = index)
         } else {
-            let args = [("expressions", Value::List(indexes))];
-            self.ast.create(Kind::JSONPathUnion, args)
+            make!(
+                self.ast,
+                Kind::JSONPathUnion,
+                expressions = Value::List(indexes)
+            )
         };
         if !self.matches(TokenType::R_BRACKET) {
             return Err(self.error("Expected TokenType.R_BRACKET"));
@@ -273,8 +276,11 @@ pub fn parse(path: &str, dialect: &str) -> Result<(Ast, NodeId), JsonPathError> 
         }
     }
 
-    let args = [("expressions", Value::List(expressions))];
-    let root = p.ast.create(Kind::JSONPath, args);
+    let root = make!(
+        p.ast,
+        Kind::JSONPath,
+        expressions = Value::List(expressions)
+    );
     Ok((p.ast, root))
 }
 

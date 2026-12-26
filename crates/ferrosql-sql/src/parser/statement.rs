@@ -118,10 +118,7 @@ impl Parser {
     fn parse_whileblock(&mut self) -> Res<NodeId> {
         let condition = self.parse_wrapped(true, |p| p.parse_expression())?;
         let body = self.parse_block()?;
-        self.expression(
-            Kind::WhileBlock,
-            [("this", condition.into()), ("body", body.into())],
-        )
+        node!(self, Kind::WhileBlock, this = condition, body)
     }
 
     // py: parser.py::Parser._parse_command
@@ -130,10 +127,7 @@ impl Parser {
         let comments = self.prev_comments.clone();
         let this = self.prev_upper();
         let expression = self.parse_string()?;
-        let id = self.ast.create(
-            Kind::Command,
-            [("this", this.into()), ("expression", expression.into())],
-        );
+        let id = make!(self.ast, Kind::Command, this, expression);
         self.finish(id, comments)
     }
 
@@ -169,10 +163,7 @@ impl Parser {
             && let Some(alias) = self.ast.child(values, "alias")
         {
             self.ast.pop(alias);
-            this = Some(self.ast.create(
-                Kind::Table,
-                [("this", values.into()), ("alias", alias.into())],
-            ));
+            this = Some(make!(self.ast, Kind::Table, this = values, alias));
         }
         if let Some(relation) = this
             && table
@@ -271,9 +262,11 @@ impl Parser {
                 inserts.extend(self.parse_statement()?);
             }
             let comments = self.ast[from].comments.clone();
-            let id = self.ast.create(
+            let id = make!(
+                self.ast,
                 Kind::MultitableInserts,
-                [("expressions", inserts.into()), ("source", source.into())],
+                expressions = inserts,
+                source
             );
             return self.finish(id, comments).map(Some);
         }
@@ -319,22 +312,17 @@ impl Parser {
 
             let (projections, exclude) = self.parse_projections()?;
 
-            let this = self.expression(
+            let this = node!(
+                self,
                 Kind::Select,
-                [
-                    ("kind", kind.into()),
-                    ("hint", hint.into()),
-                    ("distinct", distinct.into()),
-                    ("expressions", projections.into()),
-                    ("limit", limit.into()),
-                    ("exclude", exclude.into()),
-                    (
-                        "operation_modifiers",
-                        (!operation_modifiers.is_empty())
-                            .then_some(operation_modifiers)
-                            .into(),
-                    ),
-                ],
+                kind,
+                hint,
+                distinct,
+                expressions = projections,
+                limit,
+                exclude,
+                operation_modifiers =
+                    (!operation_modifiers.is_empty()).then_some(operation_modifiers)
             )?;
             self.ast[this].comments = comments;
 
@@ -357,11 +345,13 @@ impl Parser {
                 self.ast.set(relation, "only", true);
             }
             self.match_(TokenType::STAR);
-            let star = self.ast.create(Kind::Star, []);
-            let from = self.ast.create(Kind::From, [("this", relation.into())]);
-            let id = self.ast.create(
+            let star = make!(self.ast, Kind::Star);
+            let from = make!(self.ast, Kind::From, this = relation);
+            let id = make!(
+                self.ast,
                 Kind::Select,
-                [("expressions", vec![star].into()), ("from_", from.into())],
+                expressions = vec![star],
+                from_ = from
             );
             let this = self.finish(id, comments)?;
             self.parse_query_modifiers(Some(this))?
@@ -376,12 +366,10 @@ impl Parser {
         } else if self.peek(TokenType::VALUES) {
             self.parse_derived_table_values(false)?
         } else if let Some(from) = from {
-            let star = self.ast.create(Kind::Star, []);
-            let select = self
-                .ast
-                .create(Kind::Select, [("expressions", vec![star].into())]);
+            let star = make!(self.ast, Kind::Star);
+            let select = make!(self.ast, Kind::Select, expressions = vec![star]);
             if let Some(source) = self.ast.child(from, "this") {
-                let from = self.ast.create(Kind::From, [("this", source.into())]);
+                let from = make!(self.ast, Kind::From, this = source);
                 self.ast.set(select, "from_", from);
             }
             self.parse_query_modifiers(Some(select))?
@@ -394,12 +382,7 @@ impl Parser {
             if this.is_none() {
                 this = self.parse_table(TableArgs::default())?;
             }
-            return self
-                .expression(
-                    Kind::Summarize,
-                    [("this", this.into()), ("table", table.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::Summarize, this, table).map(Some);
         } else if self.match_(TokenType::DESCRIBE) {
             return self.parse_describe().map(Some);
         } else {
@@ -431,8 +414,7 @@ impl Parser {
         } else {
             None
         };
-        self.expression(Kind::Distinct, [("on", on.into())])
-            .map(Some)
+        node!(self, Kind::Distinct, on).map(Some)
     }
 
     fn is_wrapper(&self, id: NodeId) -> bool {
@@ -480,15 +462,14 @@ impl Parser {
             }
             _ => None,
         };
-        let id = self.ast.create(
+        let id = make!(
+            self.ast,
             Kind::With,
-            [
-                ("expressions", expressions.into()),
-                ("recursive", recursive.then_some(true).into()),
-                ("search", search.into()),
-                ("cycle", cycle.into()),
-                ("udfs", (!udfs.is_empty()).then_some(udfs).into()),
-            ],
+            expressions,
+            recursive = recursive.then_some(true),
+            search,
+            cycle,
+            udfs = (!udfs.is_empty()).then_some(udfs)
         );
         self.finish(id, comments).map(Some)
     }
@@ -519,16 +500,15 @@ impl Parser {
             true => Value::from(self.parse_id_var_default()?),
             false => false.into(),
         };
-        self.expression(
+        node!(
+            self,
             Kind::RecursiveWithSearch,
-            [
-                ("kind", kind.into()),
-                ("this", this.into()),
-                ("expression", expression),
-                ("to", to),
-                ("default", default),
-                ("using", using),
-            ],
+            kind,
+            this,
+            expression,
+            to,
+            default,
+            using
         )
         .map(Some)
     }
@@ -558,14 +538,13 @@ impl Parser {
             self.match_text_seq(&["MATERIALIZED"]).then_some(true)
         };
         let this = self.parse_wrapped(false, |parser| parser.parse_statement())?;
-        let id = self.ast.create(
+        let id = make!(
+            self.ast,
             Kind::CTE,
-            [
-                ("this", this.into()),
-                ("alias", alias.into()),
-                ("materialized", materialized.into()),
-                ("key_expressions", key_expressions.into()),
-            ],
+            this,
+            alias,
+            materialized,
+            key_expressions
         );
         let cte = self.finish(id, comments)?;
         if let Some(values) = self.ast.child(cte, "this")
@@ -579,10 +558,8 @@ impl Parser {
 
     // py: parser.py::Parser._values_to_select
     pub(crate) fn values_to_select(&mut self, values: NodeId) -> NodeId {
-        let star = self.ast.create(Kind::Star, []);
-        let select = self
-            .ast
-            .create(Kind::Select, [("expressions", vec![star].into())]);
+        let star = make!(self.ast, Kind::Star);
+        let select = make!(self.ast, Kind::Select, expressions = vec![star]);
         for key in QUERY_MODIFIERS {
             let modifier = self.ast.get(values, key).clone();
             if modifier.truthy() {
@@ -593,11 +570,11 @@ impl Parser {
         let mut source = self.ast.copy(values);
         if self.ast.alias(values).is_empty() {
             let name = self.ast.identifier("_values", None);
-            let alias = self.ast.create(Kind::TableAlias, [("this", name.into())]);
+            let alias = make!(self.ast, Kind::TableAlias, this = name);
             self.ast.set(source, "alias", alias);
             source = self.ast.copy(source);
         }
-        let from = self.ast.create(Kind::From, [("this", source.into())]);
+        let from = make!(self.ast, Kind::From, this = source);
         self.ast.set(select, "from_", from);
         select
     }
@@ -639,10 +616,7 @@ impl Parser {
         if alias.is_none() && columns.as_ref().is_none_or(Vec::is_empty) {
             return Ok(None);
         }
-        let table_alias = self.expression(
-            Kind::TableAlias,
-            [("this", alias.into()), ("columns", columns.into())],
-        )?;
+        let table_alias = node!(self, Kind::TableAlias, this = alias, columns)?;
         if let Some(alias) = alias
             && self.ast.is(alias, Kind::Identifier)
         {
@@ -663,16 +637,7 @@ impl Parser {
             false => None,
         };
         let sample = self.parse_table_sample(false)?;
-        self.expression(
-            Kind::Subquery,
-            [
-                ("this", this.into()),
-                ("pivots", pivots.into()),
-                ("alias", alias.into()),
-                ("sample", sample.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Subquery, this, pivots, alias, sample).map(Some)
     }
 
     // py: parser.py::Parser.parse_set_operation
@@ -760,23 +725,14 @@ impl Parser {
             && self.ast.is(subquery, Kind::Subquery)
         {
             let name = self.ast.get(alias, "alias").clone();
-            let table_alias = self.ast.create(Kind::TableAlias, [("this", name)]);
+            let table_alias = make!(self.ast, Kind::TableAlias, this = name);
             self.ast.set(subquery, "alias", table_alias);
             let comments = self.ast.pop_comments(alias);
             self.ast.add_comments(subquery, &comments, false);
             this = Some(subquery);
         }
-        let id = self.ast.create(
-            operation,
-            [
-                ("this", this.into()),
-                ("distinct", distinct.into()),
-                ("by_name", by_name.into()),
-                ("expression", expression.into()),
-                ("side", side.into()),
-                ("kind", kind.into()),
-                ("on", on.into()),
-            ],
+        let id = make!(
+            self.ast, operation, this, distinct, by_name, expression, side, kind, on
         );
         self.finish(id, comments).map(Some)
     }
@@ -891,14 +847,7 @@ impl Parser {
         self.reach("_parse_set");
         let index = self.index;
         let items = self.parse_csv(|p| p.parse_set_item())?;
-        let set = self.expression(
-            Kind::Set,
-            [
-                ("expressions", items.into()),
-                ("unset", unset.into()),
-                ("tag", tag.into()),
-            ],
-        )?;
+        let set = node!(self, Kind::Set, expressions = items, unset, tag)?;
         if self.has_curr() {
             self.retreat(index);
             let start = self.prev().clone();
@@ -973,15 +922,8 @@ impl Parser {
             let name = self.ast.name(node).to_owned();
             right = Some(self.ast.var(Name::Str(&name))?);
         }
-        let this = self.expression(
-            Kind::EQ,
-            [("this", left.into()), ("expression", right.into())],
-        )?;
-        self.expression(
-            Kind::SetItem,
-            [("this", this.into()), ("kind", kind.into())],
-        )
-        .map(Some)
+        let this = node!(self, Kind::EQ, this = left, expression = right)?;
+        node!(self, Kind::SetItem, this, kind).map(Some)
     }
 
     // py: parser.py::Parser._parse_set_transaction
@@ -990,13 +932,12 @@ impl Parser {
         self.match_text_seq(&["TRANSACTION"]);
         let options = self.flags.transaction_characteristics;
         let characteristics = self.parse_csv(|p| p.parse_var_from_options(options, true))?;
-        self.expression(
+        node!(
+            self,
             Kind::SetItem,
-            [
-                ("expressions", characteristics.into()),
-                ("kind", "TRANSACTION".into()),
-                ("global_", global.into()),
-            ],
+            expressions = characteristics,
+            kind = "TRANSACTION",
+            global_ = global
         )
     }
 }

@@ -25,14 +25,13 @@ impl Ast {
     ) -> Result<NodeId, ExprError> {
         match dtype {
             Value::Str(text) if text.to_uppercase() == "UNKNOWN" => {
-                Ok(self.create(Kind::DataType, [("this", DType::UNKNOWN.into())]))
+                Ok(make!(self, Kind::DataType, this = DType::UNKNOWN))
             }
             Value::Str(_) => Err(ExprError::NeedsParser),
-            Value::DType(dtype) => Ok(self.create(Kind::DataType, [("this", (*dtype).into())])),
-            Value::Node(id) if udt && self.is_any(*id, &[Kind::Identifier, Kind::Dot]) => {
-                let args = [("this", DType::USERDEFINED.into()), ("kind", (*id).into())];
-                Ok(self.create(Kind::DataType, args))
-            }
+            Value::DType(dtype) => Ok(make!(self, Kind::DataType, this = *dtype)),
+            Value::Node(id) if udt && self.is_any(*id, &[Kind::Identifier, Kind::Dot]) => Ok(
+                make!(self, Kind::DataType, this = DType::USERDEFINED, kind = *id),
+            ),
             Value::Node(id) if self.is(*id, Kind::DataType) => Ok(self.maybe_copy(*id, copy)),
             _ => Err(invalid("Invalid data type. Expected str or DType")),
         }

@@ -1,18 +1,17 @@
 //! The `<key>_sql` methods of `DuckDBGenerator`.
 
-use crate::ast::nodes;
+use super::build::{int_of, node1, node2, num, op, op_n};
 use super::transform::{
-    REAL_TYPES,
-    call, cast_to_bit, cast_to_varchar, gen_with_cast_to_blob, is_binary,
+    REAL_TYPES, call, cast_to_bit, cast_to_varchar, gen_with_cast_to_blob, is_binary,
     prepare_binary_bitwise_args,
 };
 use super::*;
-use crate::optimizer::annotate_types::{annotate_types, inferred_type};
-use crate::optimizer::schema::MappingSchema;
 use super::{arrays, scalar, temporal};
-use super::build::{int_of, node1, node2, num, op, op_n};
+use crate::ast::nodes;
 use crate::errors::SqlglotError;
 use crate::generator::Expressions;
+use crate::optimizer::annotate_types::{annotate_types, inferred_type};
+use crate::optimizer::schema::MappingSchema;
 
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
@@ -55,7 +54,7 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Right => |g, id| scalar::left_right(g, id, "RIGHT"),
         Kind::AtTimeZone => at_time_zone,
         Kind::Extract => extract,
-                Kind::ArrayAgg => array_agg,
+        Kind::ArrayAgg => array_agg,
         Kind::Substring => substring,
         Kind::Stuff => stuff,
         Kind::Collate => collate,
@@ -65,15 +64,23 @@ pub(super) fn method(kind: Kind) -> Option<SqlFn> {
         },
         Kind::Chr => chr,
         Kind::Length => length,
-                        _ => return more(kind),
+        _ => return more(kind),
     })
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.stuff_sql
 fn stuff(g: &mut Generator, id: NodeId) -> Sql {
     let keys = ["this", "start", "length", "expression"].map(|key| g.ast.child(id, key));
-    let [Some(mut base), Some(start), Some(length), Some(mut insertion)] = keys else {
-        return Err(SqlglotError::Value("STUFF requires start and length".to_owned()));
+    let [
+        Some(mut base),
+        Some(start),
+        Some(length),
+        Some(mut insertion),
+    ] = keys
+    else {
+        return Err(SqlglotError::Value(
+            "STUFF requires start and length".to_owned(),
+        ));
     };
     let is_binary = is_binary(&g.ast, base);
     let ast = &mut g.ast;
@@ -88,11 +95,14 @@ fn stuff(g: &mut Generator, id: NodeId) -> Sql {
         let after = op_n(ast, after, Kind::Mul, 2);
         (previous, op_n(ast, after, Kind::Add, 1))
     } else {
-        (op_n(ast, start, Kind::Sub, 1), op(ast, start, Kind::Add, length))
+        (
+            op_n(ast, start, Kind::Sub, 1),
+            op(ast, start, Kind::Add, length),
+        )
     };
     let [head, tail] = [(num(ast, 1), Some(previous)), (after, None)].map(|(from, length)| {
         let this = ast.copy(base);
-        let node = ast.create(Kind::Substring, [("this", this.into()), ("start", from.into())]);
+        let node = make!(ast, Kind::Substring, this, start = from);
         if let Some(length) = length {
             ast.set(node, "length", length);
         }
@@ -192,7 +202,11 @@ fn soundex(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/duckdb.py::DuckDBGenerator._validate_regexp_flags
-pub(super) fn regexp_flags(g: &mut Generator, flags: Option<NodeId>, supported: &str) -> Res<Option<String>> {
+pub(super) fn regexp_flags(
+    g: &mut Generator,
+    flags: Option<NodeId>,
+    supported: &str,
+) -> Res<Option<String>> {
     let Some(flags) = flags else {
         return Ok(None);
     };
@@ -257,12 +271,10 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(position) = position
         && int_of(&g.ast, position).is_none_or(|n| n > 1)
     {
-        let parts = [("this", this.into()), ("start", position.into())];
-        this = g.ast.create(Kind::Substring, parts);
+        this = make!(g.ast, Kind::Substring, this, start = position);
         if g.flag(id, "null_if_pos_overflow") {
             let empty = g.ast.string("");
-            let parts = [("this", this.into()), ("expression", empty.into())];
-            this = g.ast.create(Kind::Nullif, parts);
+            this = make!(g.ast, Kind::Nullif, this, expression = empty);
         }
     }
 
@@ -273,28 +285,32 @@ fn regexp_extract(g: &mut Generator, id: NodeId) -> Sql {
         true => "REGEXP_EXTRACT_ALL",
         false => "REGEXP_EXTRACT",
     };
-    let args: Vec<NodeId> = [
-        Some(this),
-        g.ast.child(id, "expression"),
-        group,
-        flags,
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let args: Vec<NodeId> = [Some(this), g.ast.child(id, "expression"), group, flags]
+        .into_iter()
+        .flatten()
+        .collect();
     let mut result = helpers::anonymous(&mut g.ast, name, args.into());
 
     if all && let Some(occurrence) = repeated {
-        let slice = g.ast.create(Kind::Slice, [("this", occurrence.into())]);
-        let parts = [("this", result.into()), ("expressions", vec![slice].into())];
-        result = g.ast.create(Kind::Bracket, parts);
+        let slice = make!(g.ast, Kind::Slice, this = occurrence);
+        result = make!(
+            g.ast,
+            Kind::Bracket,
+            this = result,
+            expressions = vec![slice]
+        );
     } else if !all && (repeated.is_some() || no_match) {
         let missing = group.is_some_and(|group| int_of(&g.ast, group) != Some(0));
         if g.flag(id, "empty_if_group_missing") && missing {
-            let x = g.ast.column(crate::expressions::Name::Str("x"), [None, None, None], &[], None, false)?;
+            let x = g.ast.column(
+                crate::expressions::Name::Str("x"),
+                [None, None, None],
+                &[],
+                None,
+                false,
+            )?;
             let empty = g.ast.string("");
-            let args = [("this", x.into()), ("expressions", vec![empty].into())];
-            let body = g.ast.create(Kind::Coalesce, args);
+            let body = make!(g.ast, Kind::Coalesce, this = x, expressions = vec![empty]);
             result = super::extra::transform_of(&mut g.ast, result, body, "x")?;
         }
         let index = match repeated {
@@ -313,7 +329,11 @@ fn format_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "is_fmt") {
         return g.func("FORMAT", &args);
     }
-    let Some(this) = g.ast.child(id, "this").filter(|&this| g.ast.is_string(this)) else {
+    let Some(this) = g
+        .ast
+        .child(id, "this")
+        .filter(|&this| g.ast.is_string(this))
+    else {
         return g.func("PRINTF", &args);
     };
     let mut fmt = g.ast.name(this).to_owned();
@@ -447,7 +467,7 @@ pub(super) fn join(g: &mut Generator, id: NodeId, join_op: Option<&str>) -> Sql 
             .is_some_and(|this| g.ast.is(this, Kind::Unnest));
         if unnest {
             let copy = g.ast.copy(id);
-            let on = g.ast.create(Kind::Boolean, [("this", true.into())]);
+            let on = make!(g.ast, Kind::Boolean, this = true);
             g.ast.set(copy, "on", on);
             return g.join_sql_base(copy, None);
         }
@@ -557,9 +577,7 @@ pub(super) fn wrapped_aggregate(g: &mut Generator, id: NodeId) -> Res<Option<Str
     let Some(agg) = unwrap_aggregate(g, id) else {
         return Ok(None);
     };
-    if g.ast.is(agg, Kind::ApproxQuantile)
-        && g.ast.is_type(agg, &[DType::DOUBLE, DType::FLOAT])
-    {
+    if g.ast.is(agg, Kind::ApproxQuantile) && g.ast.is_type(agg, &[DType::DOUBLE, DType::FLOAT]) {
         // A DOUBLE result: cast around FILTER and OVER, with the copied aggregate's type
         // cleared so that the cast is not applied again
         let cast = helpers::cast(&mut g.ast, id, DType::DOUBLE)?;
@@ -713,11 +731,9 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
                 g.unsupported("Parameter NANOSECOND is not supported with TIME type in DuckDB")?;
                 let unit = g.ast.var(crate::expressions::Name::Str("MICROSECOND"))?;
                 let value = g.ast.copy(value);
-                let args = [("this", unit.into()), ("expression", value.into())];
-                let extract = g.ast.create(Kind::Extract, args);
+                let extract = make!(g.ast, Kind::Extract, this = unit, expression = value);
                 let thousand = g.ast.number("1000");
-                let args = [("this", extract.into()), ("expression", thousand.into())];
-                let product = g.ast.create(Kind::Mul, args);
+                let product = make!(g.ast, Kind::Mul, this = extract, expression = thousand);
                 let node = cast(&mut g.ast, product, to)?;
                 return g.sql(node);
             }
@@ -763,9 +779,12 @@ fn substring(g: &mut Generator, id: NodeId) -> Sql {
     let mut length = g.ast.child(id, "length");
     if let Some(value) = start {
         let zero = super::build::num(&mut g.ast, 0);
-        let condition = g
-            .ast
-            .binop(value, Kind::EQ, &crate::expressions::Convert::Node(zero), false);
+        let condition = g.ast.binop(
+            value,
+            Kind::EQ,
+            &crate::expressions::Convert::Node(zero),
+            false,
+        );
         let one = super::build::num(&mut g.ast, 1);
         start = Some(super::build::if_(&mut g.ast, condition, one, value));
     }
@@ -812,9 +831,7 @@ fn collate(g: &mut Generator, id: NodeId) -> Sql {
     let name = parts.join(".");
     let var = g.ast.var(crate::expressions::Name::Str(&name))?;
     let this = required(&mut g.ast, id, "this")?;
-    let node = g
-        .ast
-        .create(Kind::Collate, [("this", this.into()), ("expression", var.into())]);
+    let node = make!(g.ast, Kind::Collate, this, expression = var);
     g.collate_sql(node)
 }
 
@@ -845,16 +862,15 @@ fn length(g: &mut Generator, id: NodeId) -> Sql {
         }
         let copy = g.ast.copy(value);
         let zero = super::build::num(&mut g.ast, 0);
-        let nul = g
-            .ast
-            .create(Kind::Chr, [("expressions", vec![zero].into())]);
+        let nul = make!(g.ast, Kind::Chr, expressions = vec![zero]);
         let one = super::build::num(&mut g.ast, 1);
-        let args = [
-            ("this", copy.into()),
-            ("delimiter", nul.into()),
-            ("part_index", one.into()),
-        ];
-        g.ast.create(Kind::SplitPart, args)
+        make!(
+            g.ast,
+            Kind::SplitPart,
+            this = copy,
+            delimiter = nul,
+            part_index = one
+        )
     };
     let checked = g.flag(id, "binary") || terminated;
     if !checked

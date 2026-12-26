@@ -88,13 +88,13 @@ fn unknown_function(name: &str) -> SqlglotError {
 impl Ast {
     // py: expressions/builders.py::select
     pub fn select(&mut self, expressions: &[NodeId], copy: bool) -> Result<NodeId, ExprError> {
-        let select = self.create(Kind::Select, []);
+        let select = make!(self, Kind::Select);
         self.query_select(select, expressions, true, copy)
     }
 
     // py: expressions/builders.py::from_
     pub fn select_from(&mut self, expression: NodeId, copy: bool) -> NodeId {
-        let select = self.create(Kind::Select, []);
+        let select = make!(self, Kind::Select);
         self.from_(select, expression, copy)
     }
 
@@ -109,15 +109,14 @@ impl Ast {
         copy: bool,
     ) -> Result<NodeId, ExprError> {
         let table = self.maybe_copy(table, copy);
-        let update = self.create(Kind::Update, [("this", table.into())]);
+        let update = make!(self, Kind::Update, this = table);
         if !properties.is_empty() {
             let expressions: Vec<_> = properties
                 .iter()
                 .map(|(key, value)| {
                     let this = self.maybe_copy(*key, copy);
                     let value = self.convert(value, false);
-                    let args = [("this", this.into()), ("expression", value.into())];
-                    self.create(Kind::EQ, args)
+                    make!(self, Kind::EQ, this, expression = value)
                 })
                 .collect();
             self.set(update, "expressions", Ast::list(&expressions));
@@ -128,7 +127,7 @@ impl Ast {
         }
         if let Some(mut where_) = where_ {
             if self.is(where_, Kind::Condition) {
-                where_ = self.create(Kind::Where, [("this", where_.into())]);
+                where_ = make!(self, Kind::Where, this = where_);
             }
             let where_ = self.maybe_copy(where_, copy);
             self.set(update, "where", where_);
@@ -137,10 +136,10 @@ impl Ast {
             let mut ctes = Vec::new();
             for (alias, query) in with_ {
                 let query = self.maybe_copy(*query, copy);
-                let cte = self.create(Kind::CTE, [("this", query.into())]);
+                let cte = make!(self, Kind::CTE, this = query);
                 ctes.push(self.alias_(cte, Some(*alias), Some(&[]), None, true)?);
             }
-            let with = self.create(Kind::With, [("expressions", Ast::list(&ctes))]);
+            let with = make!(self, Kind::With, expressions = Ast::list(&ctes));
             self.set(update, "with_", with);
         }
         Ok(update)
@@ -154,7 +153,7 @@ impl Ast {
         where_: Option<NodeId>,
         returning: Option<NodeId>,
     ) -> Result<NodeId, ExprError> {
-        let delete = self.create(Kind::Delete, []);
+        let delete = make!(self, Kind::Delete);
         let into = Some((Kind::Table, "this"));
         let mut delete = self.apply_builder(table, delete, "this", false, into);
         if let Some(where_) = where_ {
@@ -183,15 +182,9 @@ impl Ast {
             for column in columns {
                 names.push(self.to_identifier(*column, None, copy)?);
             }
-            let args = [("this", this.into()), ("expressions", Ast::list(&names))];
-            this = self.create(Kind::Schema, args);
+            this = make!(self, Kind::Schema, this, expressions = Ast::list(&names));
         }
-        let args = [
-            ("this", this.into()),
-            ("expression", expression.into()),
-            ("overwrite", overwrite.into()),
-        ];
-        let mut insert = self.create(Kind::Insert, args);
+        let mut insert = make!(self, Kind::Insert, this, expression, overwrite);
         if let Some(returning) = returning {
             insert = self.returning(insert, returning, false);
         }
@@ -220,14 +213,8 @@ impl Ast {
         let this = self.maybe_copy(into, copy);
         let using = self.maybe_copy(using, copy);
         let on = self.maybe_copy(on, copy);
-        let whens = self.create(Kind::Whens, [("expressions", Ast::list(&expressions))]);
-        let args = [
-            ("this", this.into()),
-            ("using", using.into()),
-            ("on", on.into()),
-            ("whens", whens.into()),
-        ];
-        let mut merge = self.create(Kind::Merge, args);
+        let whens = make!(self, Kind::Whens, expressions = Ast::list(&expressions));
+        let mut merge = make!(self, Kind::Merge, this, using, on, whens);
         if let Some(returning) = returning {
             merge = self.returning(merge, returning, false);
         }
@@ -304,8 +291,7 @@ impl Ast {
                 return Ok(expr);
             }
         }
-        let args = [("this", expr.into()), ("to", data_type.into())];
-        let cast = self.create(Kind::Cast, args);
+        let cast = make!(self, Kind::Cast, this = expr, to = data_type);
         self[cast].dtype = Some(data_type);
         Ok(cast)
     }
@@ -326,14 +312,8 @@ impl Ast {
         let catalog = self.optional_identifier(catalog, quoted, true)?;
         let alias = self
             .optional_identifier(alias, None, true)?
-            .map(|this| self.create(Kind::TableAlias, [("this", this.into())]));
-        let args = [
-            ("this", this.into()),
-            ("db", db.into()),
-            ("catalog", catalog.into()),
-            ("alias", alias.into()),
-        ];
-        Ok(self.create(Kind::Table, args))
+            .map(|this| make!(self, Kind::TableAlias, this));
+        Ok(make!(self, Kind::Table, this, db, catalog, alias))
     }
 
     // py: expressions/builders.py::values
@@ -354,16 +334,21 @@ impl Ast {
                 for column in columns {
                     names.push(self.to_identifier(*column, None, true)?);
                 }
-                let args = [("this", this.into()), ("columns", Ast::list(&names))];
-                Some(self.create(Kind::TableAlias, args))
+                Some(make!(
+                    self,
+                    Kind::TableAlias,
+                    this,
+                    columns = Ast::list(&names)
+                ))
             }
-            this => this.map(|this| self.create(Kind::TableAlias, [("this", this.into())])),
+            this => this.map(|this| make!(self, Kind::TableAlias, this)),
         };
-        let args = [
-            ("expressions", Ast::list(&expressions)),
-            ("alias", table_alias.into()),
-        ];
-        Ok(self.create(Kind::Values, args))
+        Ok(make!(
+            self,
+            Kind::Values,
+            expressions = Ast::list(&expressions),
+            alias = table_alias
+        ))
     }
 
     // py: expressions/builders.py::var
@@ -375,14 +360,14 @@ impl Ast {
             Name::Str(name) => name.to_owned(),
             Name::Node(id) => self.name(id).to_owned(),
         };
-        Ok(self.create(Kind::Var, [("this", name.into())]))
+        Ok(make!(self, Kind::Var, this = name))
     }
 
     // py: expressions/builders.py::rename_table
     pub fn rename_table(&mut self, old_name: NodeId, new_name: NodeId) -> NodeId {
         let old = self.to_table(old_name, true);
         let new = self.to_table(new_name, true);
-        let rename = self.create(Kind::AlterRename, [("this", new.into())]);
+        let rename = make!(self, Kind::AlterRename, this = new);
         self.alter_table(old, rename)
     }
 
@@ -397,22 +382,18 @@ impl Ast {
         let table = self.to_table(table_name, true);
         let old = self.to_column(old_column_name, true);
         let new = self.to_column(new_column_name, true);
-        let args = [
-            ("this", old.into()),
-            ("to", new.into()),
-            ("exists", exists.into()),
-        ];
-        let rename = self.create(Kind::RenameColumn, args);
+        let rename = make!(self, Kind::RenameColumn, this = old, to = new, exists);
         self.alter_table(table, rename)
     }
 
     fn alter_table(&mut self, table: NodeId, action: NodeId) -> NodeId {
-        let args = [
-            ("this", table.into()),
-            ("kind", "TABLE".into()),
-            ("actions", Ast::list(&[action])),
-        ];
-        self.create(Kind::Alter, args)
+        make!(
+            self,
+            Kind::Alter,
+            this = table,
+            kind = "TABLE",
+            actions = Ast::list(&[action])
+        )
     }
 
     /// `fun` returns a node, a list, or [`Value::None`] to drop the child.
@@ -553,16 +534,13 @@ impl Ast {
             && !self.is(expression, Kind::Subquery)
             && !self.takes_query(placeholder)
         {
-            return self.create(
-                Kind::Subquery,
-                [("this", expression.into()), ("alias", Value::None)],
-            );
+            return make!(self, Kind::Subquery, this = expression, alias = Value::None);
         }
         if self.is_operand(placeholder)
             && self.is_operator(expression)
             && !self.is(expression, Kind::Dot)
         {
-            return self.create(Kind::Paren, [("this", expression.into())]);
+            return make!(self, Kind::Paren, this = expression);
         }
         expression
     }
@@ -602,8 +580,7 @@ impl Ast {
     // py: expressions/builders.py::case
     pub fn case(&mut self, expression: Option<NodeId>, copy: bool) -> NodeId {
         let this = expression.map(|e| self.maybe_copy(e, copy));
-        let args = [("this", this.into()), ("ifs", Value::List(Vec::new()))];
-        self.create(Kind::Case, args)
+        make!(self, Kind::Case, this, ifs = Value::List(Vec::new()))
     }
 
     // py: expressions/builders.py::array
@@ -614,7 +591,7 @@ impl Ast {
             .iter()
             .map(|e| self.maybe_copy(*e, copy))
             .collect();
-        self.create(kind, [("expressions", Ast::list(&items))])
+        make!(self, kind, expressions = Ast::list(&items))
     }
 
     // py: expressions/builders.py::unwrap_text_casts

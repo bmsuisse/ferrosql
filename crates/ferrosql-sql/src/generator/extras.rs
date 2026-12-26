@@ -63,12 +63,10 @@ impl Generator {
         let inferred = inferred_type(&mut self.ast, this, &self.dialect)?;
         let node = if matches!(inferred, DType::ARRAY | DType::MAP) {
             let expressions: Vec<_> = expression.into_iter().collect();
-            let args = [("this", this.into()), ("expressions", expressions.into())];
-            self.ast.create(Kind::Bracket, args)
+            make!(self.ast, Kind::Bracket, this, expressions)
         } else {
             let path = self.dialect.to_json_path(&mut self.ast, expression)?;
-            let args = [("this", this.into()), ("expression", path.into())];
-            self.ast.create(Kind::JSONExtract, args)
+            make!(self.ast, Kind::JSONExtract, this, expression = path)
         };
         self.sql(node)
     }
@@ -172,9 +170,7 @@ impl Generator {
         let kind = if zero_based { Kind::Add } else { Kind::Sub };
         let day = self.ast.copy(id);
         let one = self.ast.literal_number("1");
-        let adjusted = self
-            .ast
-            .create(kind, [("this", day.into()), ("expression", one.into())]);
+        let adjusted = make!(self.ast, kind, this = day, expression = one);
         self.ast.set(day, "zero_based", zero_based);
         // The outer DayOfWeek already emits the function's comments.
         self.ast.pop_comments(day);
@@ -201,18 +197,10 @@ impl Generator {
             return self.function_fallback_sql(id);
         }
         let [this, expression] = ["this", "expression"].map(|key| self.ast.get(id, key).clone());
-        let filtered = self.ast.create(
-            Kind::ArrayFilter,
-            [("this", this), ("expression", expression)],
-        );
-        let size = self
-            .ast
-            .create(Kind::ArraySize, [("this", filtered.into())]);
+        let filtered = make!(self.ast, Kind::ArrayFilter, this, expression);
+        let size = make!(self.ast, Kind::ArraySize, this = filtered);
         let zero = self.ast.literal_number("0");
-        let differs = self.ast.create(
-            Kind::NEQ,
-            [("this", size.into()), ("expression", zero.into())],
-        );
+        let differs = make!(self.ast, Kind::NEQ, this = size, expression = zero);
         let paren = self.ast.paren(differs, false);
         self.sql(paren)
     }
@@ -253,7 +241,7 @@ impl Generator {
                     Some(function) => self.ast.get(function, "this").clone(),
                     None => Value::None,
                 };
-                let counted = self.ast.create(Kind::Count, [("this", argument)]);
+                let counted = make!(self.ast, Kind::Count, this = argument);
                 self.ast.set(count, "this", counted);
                 (count, window)
             }
@@ -262,7 +250,7 @@ impl Generator {
                     Some(this) => self.ast.copy(this).into(),
                     None => this,
                 };
-                (self.ast.create(Kind::Count, [("this", argument)]), id)
+                (make!(self.ast, Kind::Count, this = argument), id)
             }
         };
         let case = self.ast.case(Some(count), false);
@@ -270,7 +258,7 @@ impl Generator {
             let when = self.ast.literal_number(when);
             let then = match then {
                 Some(number) => self.ast.literal_number(number),
-                None => self.ast.create(Kind::Null, []),
+                None => make!(self.ast, Kind::Null),
             };
             self.ast.when(case, when, then, false);
         }

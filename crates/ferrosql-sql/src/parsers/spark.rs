@@ -1,6 +1,6 @@
-use super::parse_substring;
 use super::arg;
 use super::hive::{day_add, of_date, with_ignore_nulls};
+use super::parse_substring;
 use super::spark2::{build_as_cast, build_element_at};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
@@ -47,14 +47,13 @@ fn function(name: &str) -> Option<FunctionFn> {
         "DAYOFWEEK" | "DOW" => |p, args| Ok(of_date(p, Kind::DayOfWeek, &args)),
         "ANY_VALUE" => |p, args| Ok(with_ignore_nulls(p, Kind::AnyValue, &args)),
         "ARRAY_INSERT" => |p, args| {
-            Ok(p.ast.create(
+            Ok(make!(
+                p.ast,
                 Kind::ArrayInsert,
-                [
-                    ("this", arg(&args, 0)),
-                    ("position", arg(&args, 1)),
-                    ("expression", arg(&args, 2)),
-                    ("offset", Value::Int(1)),
-                ],
+                this = arg(&args, 0),
+                position = arg(&args, 1),
+                expression = arg(&args, 2),
+                offset = Value::Int(1)
             ))
         },
         "DATE_ADD" | "DATEADD" | "TIMESTAMPADD" => build_dateadd,
@@ -89,19 +88,9 @@ fn build_datediff(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         unit = Some(p.ast.var(Name::Str(&name))?);
         this = Some(third);
     }
-    let mut date = |node: Option<NodeId>| {
-        p.ast
-            .create(Kind::TsOrDsToDate, [("this", node.into())])
-    };
+    let mut date = |node: Option<NodeId>| make!(p.ast, Kind::TsOrDsToDate, this = node);
     let (this, expression) = (date(this), date(expression));
-    Ok(p.ast.create(
-        Kind::DateDiff,
-        [
-            ("this", this.into()),
-            ("expression", expression.into()),
-            ("unit", unit.into()),
-        ],
-    ))
+    Ok(make!(p.ast, Kind::DateDiff, this, expression, unit))
 }
 
 // py: parsers/spark.py::_build_dateadd
@@ -109,13 +98,12 @@ fn build_dateadd(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     if args.len() == 2 {
         return Ok(day_add(p, arg(&args, 0), arg(&args, 1)));
     }
-    Ok(p.ast.create(
+    Ok(make!(
+        p.ast,
         Kind::TimestampAdd,
-        [
-            ("this", arg(&args, 2)),
-            ("expression", arg(&args, 1)),
-            ("unit", arg(&args, 0)),
-        ],
+        this = arg(&args, 2),
+        expression = arg(&args, 1),
+        unit = arg(&args, 0)
     ))
 }
 
@@ -123,11 +111,7 @@ fn build_dateadd(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 fn parse_query_parameter(p: &mut Parser) -> Res {
     let this = p.parse_id_var_default()?;
     p.match_(TokenType::R_BRACE);
-    p.expression(
-        Kind::Placeholder,
-        [("this", this.into()), ("widget", true.into())],
-    )
-    .map(Some)
+    node!(p, Kind::Placeholder, this, widget = true).map(Some)
 }
 
 // py: parsers/spark.py::SparkParser._parse_field_def
@@ -144,10 +128,7 @@ fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
     let Some(expression) = p.ast.child(this, "expression") else {
         return Ok(this);
     };
-    p.expression(
-        Kind::ComputedColumnConstraint,
-        [("this", expression.into())],
-    )
+    node!(p, Kind::ComputedColumnConstraint, this = expression)
 }
 
 // py: parsers/spark.py::SparkParser._parse_pivot_aggregation

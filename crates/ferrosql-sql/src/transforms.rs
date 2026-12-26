@@ -137,7 +137,7 @@ fn literal(ast: &mut Ast, number: i64) -> NodeId {
 
 fn column(ast: &mut Ast, name: &str) -> NodeId {
     let this = ast.identifier(name, None);
-    ast.create(Kind::Column, [("this", this.into())])
+    make!(ast, Kind::Column, this)
 }
 
 fn qualified(ast: &mut Ast, col: Name, table: Name) -> Res {
@@ -149,7 +149,7 @@ fn binop(ast: &mut Ast, left: NodeId, kind: Kind, right: NodeId) -> NodeId {
 }
 
 fn select(ast: &mut Ast, expressions: &[NodeId]) -> Res {
-    let select = ast.create(Kind::Select, []);
+    let select = make!(ast, Kind::Select);
     Ok(ast.query_select(select, expressions, true, false)?)
 }
 
@@ -186,7 +186,7 @@ fn add_source(ast: &mut Ast, query: NodeId, source: NodeId) -> Res<()> {
 
 fn named_table(ast: &mut Ast, name: &str) -> NodeId {
     let this = ast.identifier(name, None);
-    ast.create(Kind::Table, [("this", this.into())])
+    make!(ast, Kind::Table, this)
 }
 
 // py: transforms.py::unnest_generate_date_array_using_recursive_cte
@@ -238,14 +238,7 @@ pub fn unnest_generate_date_array_using_recursive_cte(ast: &mut Ast, expression:
             // an alias column stays the identifier it is
             Name::Node(id) => ast.copy(id),
         };
-        let date_add = ast.create(
-            Kind::DateAdd,
-            [
-                ("this", date.into()),
-                ("expression", amount.into()),
-                ("unit", unit),
-            ],
-        );
+        let date_add = make!(ast, Kind::DateAdd, this = date, expression = amount, unit);
         let cast_date_add = cast(ast, date_add, DType::DATE)?;
         let count = recursive_ctes.len();
         let cte_name = match count {
@@ -272,13 +265,13 @@ pub fn unnest_generate_date_array_using_recursive_cte(ast: &mut Ast, expression:
         ast.from_(generated, source, false);
         let subquery = ast.subquery(generated, Some(Name::Str(&cte_name)), true)?;
         ast.replace(unnest, subquery);
-        let cte = ast.create(Kind::CTE, [("this", cte_query.into())]);
+        let cte = make!(ast, Kind::CTE, this = cte_query);
         recursive_ctes.push(table_alias(ast, cte, &cte_name, &[column_name])?);
     }
     if !recursive_ctes.is_empty() {
         let with = match ast.child(expression, "with_") {
             Some(with) => with,
-            None => ast.create(Kind::With, []),
+            None => make!(ast, Kind::With),
         };
         ast.set(with, "recursive", true);
         recursive_ctes.extend(nodes(ast, with, "expressions"));
@@ -298,7 +291,7 @@ pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
     if !ast.is(expression, Kind::Table) {
         return Ok(expression);
     }
-    let unnest = ast.create(Kind::Unnest, [("expressions", vec![this].into())]);
+    let unnest = make!(ast, Kind::Unnest, expressions = vec![this]);
     let name = ast.alias(expression).to_owned();
     if name.is_empty() {
         return Ok(unnest);
@@ -321,13 +314,12 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
     let window_alias = find_new_name(&ast.named_selects(expression)?, "_row_number");
     ast.pop(distinct);
     let distinct_cols = nodes(ast, on, "expressions");
-    let row_number = ast.create(Kind::RowNumber, []);
-    let window = ast.create(
+    let row_number = make!(ast, Kind::RowNumber);
+    let window = make!(
+        ast,
         Kind::Window,
-        [
-            ("this", row_number.into()),
-            ("partition_by", distinct_cols.clone().into()),
-        ],
+        this = row_number,
+        partition_by = distinct_cols.clone()
     );
     match ast.child(expression, "order") {
         Some(order) => {
@@ -336,7 +328,7 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
         }
         None => {
             let copies: Vec<_> = distinct_cols.iter().map(|c| ast.copy(*c)).collect();
-            let order = ast.create(Kind::Order, [("expressions", copies.into())]);
+            let order = make!(ast, Kind::Order, expressions = copies);
             ast.set(window, "order", order);
         }
     }
@@ -349,7 +341,7 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
     let selects = nodes(ast, expression, "expressions");
     for &item in &selects[..selects.len().saturating_sub(1)] {
         if ast.is_star(item) {
-            new_selects = vec![ast.create(Kind::Star, [])];
+            new_selects = vec![make!(ast, Kind::Star)];
             break;
         }
         let mut item = item;
@@ -420,7 +412,7 @@ pub fn eliminate_qualify(ast: &mut Ast, expression: NodeId) -> Res {
             Some(identifier) => {
                 let quoted = ast.get(identifier, "quoted").truthy();
                 let this = ast.identifier(&name, Some(quoted));
-                ast.create(Kind::Column, [("this", this.into())])
+                make!(ast, Kind::Column, this)
             }
             None => {
                 let base = Dialect::get_or_raise("")?;
@@ -533,10 +525,7 @@ pub fn unnest_with_offset(
         return Ok(None);
     }
     let expressions = ast.get(expression, "expressions").clone();
-    let mut unnest = ast.create(
-        Kind::Unnest,
-        [("expressions", expressions), ("offset", true.into())],
-    );
+    let mut unnest = make!(ast, Kind::Unnest, expressions, offset = true);
     if let Some((value, ordinality)) = input_columns {
         let columns = [Name::Str(value), Name::Str(ordinality)];
         unnest = ast.alias_(unnest, Some(Name::Str("_u")), Some(&columns), None, false)?;
@@ -596,9 +585,11 @@ fn zip_exprs(ast: &mut Ast, unnest: NodeId, exprs: Vec<NodeId>, zip: bool) -> Re
             "Cannot transpile UNNEST with multiple input arrays".to_owned(),
         ));
     }
-    let zipped = ast.create(
+    let zipped = make!(
+        ast,
         Kind::Anonymous,
-        [("this", "ARRAYS_ZIP".into()), ("expressions", exprs.into())],
+        this = "ARRAYS_ZIP",
+        expressions = exprs
     );
     ast.set(unnest, "expressions", vec![zipped]);
     Ok(vec![zipped])
@@ -626,7 +617,7 @@ fn with_offset(ast: &mut Ast, unnest: NodeId, columns: &mut Vec<NodeId>) {
 fn lateral_alias(ast: &mut Ast, table: NodeId, columns: &[NodeId]) -> NodeId {
     let this = ast.get(table, "this").clone();
     let columns = Value::from(columns.to_vec());
-    ast.create(Kind::TableAlias, [("this", this), ("columns", columns)])
+    make!(ast, Kind::TableAlias, this, columns)
 }
 
 /// Converts cross join unnest into lateral view explode.
@@ -649,12 +640,9 @@ pub fn unnest_to_explode(ast: &mut Ast, expression: NodeId, using_arrays_zip: bo
         let mut columns = table.map_or_else(Vec::new, |table| nodes(ast, table, "columns"));
         with_offset(ast, unnest, &mut columns);
         let kind = udtf_type(ast, unnest, has_multi_expr);
-        let udtf = ast.create(kind, [("this", this.into())]);
+        let udtf = make!(ast, kind, this);
         let alias = table.map(|table| lateral_alias(ast, table, &columns));
-        let replacement = ast.create(
-            Kind::Table,
-            [("this", udtf.into()), ("alias", alias.into())],
-        );
+        let replacement = make!(ast, Kind::Table, this = udtf, alias);
         ast.replace(unnest, replacement);
     }
 
@@ -694,16 +682,9 @@ pub fn unnest_to_explode(ast: &mut Ast, expression: NodeId, using_arrays_zip: bo
         with_offset(ast, unnest, &mut columns);
         for (&e, _) in exprs.iter().zip(0..columns.len()) {
             let kind = udtf_type(ast, unnest, has_multi_expr);
-            let udtf = ast.create(kind, [("this", e.into())]);
+            let udtf = make!(ast, kind, this = e);
             let alias = lateral_alias(ast, table, &columns);
-            let lateral = ast.create(
-                Kind::Lateral,
-                [
-                    ("this", udtf.into()),
-                    ("view", true.into()),
-                    ("alias", alias.into()),
-                ],
-            );
+            let lateral = make!(ast, Kind::Lateral, this = udtf, view = true, alias);
             ast.append(expression, "laterals", lateral);
         }
     }
@@ -754,8 +735,8 @@ pub fn explode_projection_to_unnest(
     let mut arrays: Vec<NodeId> = Vec::new();
     let series_alias = new_name(&mut taken_select_names, "pos");
     let start = literal(ast, index_offset);
-    let generate = ast.create(Kind::GenerateSeries, [("start", start.into())]);
-    let unnest = ast.create(Kind::Unnest, [("expressions", vec![generate].into())]);
+    let generate = make!(ast, Kind::GenerateSeries, start);
+    let unnest = make!(ast, Kind::Unnest, expressions = vec![generate]);
     let source = new_name(&mut taken_source_names, "_u");
     let series = table_alias(ast, unnest, &source, &[Name::Str(&series_alias)])?;
 
@@ -796,7 +777,7 @@ pub fn explode_projection_to_unnest(
             }
             ast.set(expression, "expressions", expressions);
             let copy = ast.copy(array);
-            let unnest = ast.create(Kind::Unnest, [("expressions", vec![copy].into())]);
+            let unnest = make!(ast, Kind::Unnest, expressions = vec![copy]);
             let unnest = table_alias(ast, unnest, &map_source, &[key.name(), value.name()])?;
             add_source(ast, expression, unnest)?;
             continue;
@@ -833,24 +814,22 @@ pub fn explode_projection_to_unnest(
             let bracket = ast.getitem(explode_arg, &[Convert::Number("0")]);
             ast.set(bracket, "safe", true);
             ast.set(bracket, "offset", true);
-            let empty = ast.create(Kind::Array, []);
-            let coalesce = ast.create(
+            let empty = make!(ast, Kind::Array);
+            let coalesce = make!(
+                ast,
                 Kind::Coalesce,
-                [
-                    ("this", explode_arg.into()),
-                    ("expressions", vec![empty].into()),
-                ],
+                this = explode_arg,
+                expressions = vec![empty]
             );
-            let size = ast.create(Kind::ArraySize, [("this", coalesce.into())]);
+            let size = make!(ast, Kind::ArraySize, this = coalesce);
             let condition = ast.binop(size, Kind::EQ, &Convert::Number("0"), false);
-            let array = ast.create(Kind::Array, [("expressions", vec![bracket].into())]);
-            explode_arg = ast.create(
+            let array = make!(ast, Kind::Array, expressions = vec![bracket]);
+            explode_arg = make!(
+                ast,
                 Kind::If,
-                [
-                    ("this", condition.into()),
-                    ("true", array.into()),
-                    ("false", explode_arg.into()),
-                ],
+                this = condition,
+                true = array,
+                false = explode_arg
             );
         }
 
@@ -886,19 +865,13 @@ pub fn explode_projection_to_unnest(
         let series_column = (series_alias.as_str(), series_table);
         let condition = pos_matches(ast, series_column, &pos_alias, &unnest_source)?;
         let value = qualified(ast, explode_alias.name(), Name::Str(&unnest_source))?;
-        let replacement = ast.create(
-            Kind::If,
-            [("this", condition.into()), ("true", value.into())],
-        );
+        let replacement = make!(ast, Kind::If, this = condition, true = value);
         ast.replace(explode, replacement);
 
         if is_posexplode {
             let condition = pos_matches(ast, series_column, &pos_alias, &unnest_source)?;
             let position = qualified(ast, pos_alias.name(), Name::Str(&unnest_source))?;
-            let when = ast.create(
-                Kind::If,
-                [("this", condition.into()), ("true", position.into())],
-            );
+            let when = make!(ast, Kind::If, this = condition, true = position);
             let when = ast.alias_(when, Some(pos_alias.name()), None, None, true)?;
             let mut expressions = nodes(ast, expression, "expressions");
             if let Some(at) = expressions.iter().position(|e| *e == aliased) {
@@ -912,19 +885,13 @@ pub fn explode_projection_to_unnest(
         }
 
         let copy = ast.copy(explode_arg);
-        let mut size = ast.create(Kind::ArraySize, [("this", copy.into())]);
+        let mut size = make!(ast, Kind::ArraySize, this = copy);
         arrays.push(size);
 
         // trino doesn't support left join unnest with on conditions
         let copy = ast.copy(explode_arg);
         let offset = ast.to_identifier(pos_alias.name(), None, true)?;
-        let unnest = ast.create(
-            Kind::Unnest,
-            [
-                ("expressions", vec![copy].into()),
-                ("offset", offset.into()),
-            ],
-        );
+        let unnest = make!(ast, Kind::Unnest, expressions = vec![copy], offset);
         let unnest = table_alias(ast, unnest, &unnest_source, &[explode_alias.name()])?;
         cross_join(ast, expression, unnest)?;
 
@@ -943,13 +910,12 @@ pub fn explode_projection_to_unnest(
     }
 
     if let Some((&first, rest)) = arrays.split_first() {
-        let mut end = ast.create(
+        let mut end = make!(
+            ast,
             Kind::Greatest,
-            [
-                ("this", first.into()),
-                ("expressions", rest.to_vec().into()),
-                ("ignore_nulls", false.into()),
-            ],
+            this = first,
+            expressions = rest.to_vec(),
+            ignore_nulls = false
         );
         if index_offset != 1 {
             let difference = (1 - index_offset).to_string();
@@ -985,11 +951,13 @@ pub fn add_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) -> Re
     ast.pop(column);
     ast.pop(quantile);
     ast.set(expression, "this", quantile);
-    let ordered = ast.create(Kind::Ordered, [("this", column.into())]);
-    let order = ast.create(Kind::Order, [("expressions", vec![ordered].into())]);
-    Ok(ast.create(
+    let ordered = make!(ast, Kind::Ordered, this = column);
+    let order = make!(ast, Kind::Order, expressions = vec![ordered]);
+    Ok(make!(
+        ast,
         Kind::WithinGroup,
-        [("this", expression.into()), ("expression", order.into())],
+        this = expression,
+        expression = order
     ))
 }
 
@@ -1010,10 +978,7 @@ pub fn remove_within_group_for_percentiles(ast: &mut Ast, expression: NodeId) ->
     let quantile = ast.get(this, "this").clone();
     let ordered = ast.find(expression, &[Kind::Ordered], true);
     let input = ordered.map_or(Value::None, |ordered| ast.get(ordered, "this").clone());
-    let approx = ast.create(
-        Kind::ApproxQuantile,
-        [("this", input), ("quantile", quantile)],
-    );
+    let approx = make!(ast, Kind::ApproxQuantile, this = input, quantile);
     ast.replace(expression, approx);
     Ok(approx)
 }
@@ -1126,7 +1091,7 @@ pub fn eliminate_semi_and_anti_joins(ast: &mut Ast, expression: NodeId) -> Res {
         let source = ast.copy(this);
         ast.from_(subquery, source, false);
         ast.where_(subquery, &[on], true, false)?;
-        let mut exists = ast.create(Kind::Exists, [("this", subquery.into())]);
+        let mut exists = make!(ast, Kind::Exists, this = subquery);
         if kind == "ANTI" {
             exists = ast.not_(exists, false);
         }
@@ -1178,7 +1143,7 @@ pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
     if let Some(&join) = nodes(ast, copy, "joins").get(index) {
         ast.set(join, "side", "right");
     }
-    let exists = ast.create(Kind::Exists, [("this", anti.into())]);
+    let exists = make!(ast, Kind::Exists, this = anti);
     let not = ast.not_(exists, true);
     let copy = ast.where_(copy, &[not], true, true)?;
     let union = ast.set_operation(Kind::Union, &[expression, copy], false, false)?;
@@ -1348,13 +1313,12 @@ pub fn ctas_with_tmp_tables_to_create_tmp_view(
         return tmp_storage_provider(ast, expression);
     }
     let [this, query] = ["this", "expression"].map(|key| ast.get(expression, key).clone());
-    Ok(ast.create(
+    Ok(make!(
+        ast,
         Kind::Create,
-        [
-            ("kind", "TEMPORARY VIEW".into()),
-            ("this", this),
-            ("expression", query),
-        ],
+        kind = "TEMPORARY VIEW",
+        this,
+        expression = query
     ))
 }
 
@@ -1387,8 +1351,8 @@ pub fn move_schema_columns_to_partitioned_by(ast: &mut Ast, expression: NodeId) 
         .into_iter()
         .partition(|column| names.contains(&upper(ast, *column)));
     ast.set(schema, "expressions", others);
-    let partitions = ast.create(Kind::Schema, [("expressions", partitions.into())]);
-    let replacement = ast.create(Kind::PartitionedByProperty, [("this", partitions.into())]);
+    let partitions = make!(ast, Kind::Schema, expressions = partitions);
+    let replacement = make!(ast, Kind::PartitionedByProperty, this = partitions);
     ast.replace(property, replacement);
     ast.set(expression, "this", schema);
     Ok(expression)
@@ -1429,7 +1393,7 @@ pub fn move_partitioned_by_to_schema_columns(ast: &mut Ast, expression: NodeId) 
         };
         names.push(name);
     }
-    let tuple = ast.create(Kind::Tuple, [("expressions", names.into())]);
+    let tuple = make!(ast, Kind::Tuple, expressions = names);
     if let Some(schema) = ast.child(expression, "this") {
         for e in columns {
             ast.append(schema, "expressions", e);
@@ -1566,14 +1530,7 @@ fn eliminate_in_query(ast: &mut Ast, query: NodeId, clause: NodeId) -> Result<()
         let what = ast.copy(what);
         let name = ast.alias_or_name(what).to_owned();
         let on = ast.and_(&predicates, true, true)?;
-        let join = ast.create(
-            Kind::Join,
-            [
-                ("this", what.into()),
-                ("on", on.into()),
-                ("kind", "LEFT".into()),
-            ],
-        );
+        let join = make!(ast, Kind::Join, this = what, on, kind = "LEFT");
         set_named(&mut new_joins, name, join);
 
         for predicate in predicates {
@@ -1608,7 +1565,7 @@ fn eliminate_in_query(ast: &mut Ast, query: NodeId, clause: NodeId) -> Result<()
             .find(|(name, _)| !new_joins.iter().any(|(new, _)| new == name))
             .and_then(|&(_, join)| ast.child(join, "this"))
             .ok_or_else(|| fail("Cannot determine which table to use in the new FROM clause"))?;
-        let from = ast.create(Kind::From, [("this", kept.into())]);
+        let from = make!(ast, Kind::From, this = kept);
         ast.set(query, "from_", from);
     }
 
@@ -1660,19 +1617,12 @@ pub fn any_to_exists(ast: &mut Ast, expression: NodeId) -> Res {
         let argument = ast.identifier("x", None);
         ast.replace(any, argument);
         let body = ast.copy(binary);
-        let lambda = ast.create(
-            Kind::Lambda,
-            [
-                ("this", body.into()),
-                ("expressions", vec![argument].into()),
-            ],
-        );
-        let exists = ast.create(
+        let lambda = make!(ast, Kind::Lambda, this = body, expressions = vec![argument]);
+        let exists = make!(
+            ast,
             Kind::Exists,
-            [
-                ("this", ast.unnest(this).into()),
-                ("expression", lambda.into()),
-            ],
+            this = ast.unnest(this),
+            expression = lambda
         );
         ast.replace(binary, exists);
     }
@@ -1795,7 +1745,7 @@ pub fn inherit_struct_field_names(ast: &mut Ast, expression: NodeId) -> Res {
             for (&value, &name) in values.iter().zip(&names) {
                 named.push(property_eq(ast, name, value));
             }
-            let new_struct = ast.create(Kind::Struct, [("expressions", named.into())]);
+            let new_struct = make!(ast, Kind::Struct, expressions = named);
             ast[new_struct].dtype = ast.type_of(item);
             ast.replace(item, new_struct);
         } else if ast.is(item, Kind::Struct) {
@@ -1815,10 +1765,7 @@ pub fn inherit_struct_field_names(ast: &mut Ast, expression: NodeId) -> Res {
 fn property_eq(ast: &mut Ast, name: NodeId, value: NodeId) -> NodeId {
     let dtype = ast.type_of(value);
     let name = ast.copy(name);
-    let property = ast.create(
-        Kind::PropertyEQ,
-        [("this", name.into()), ("expression", value.into())],
-    );
+    let property = make!(ast, Kind::PropertyEQ, this = name, expression = value);
     ast[property].dtype = dtype;
     property
 }

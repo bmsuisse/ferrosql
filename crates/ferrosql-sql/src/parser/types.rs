@@ -37,11 +37,7 @@ impl Parser {
             this = self.ast.var(Name::Str(&name))?;
         }
         let expression = self.parse_var(true, None, false)?;
-        self.expression(
-            Kind::DataTypeParam,
-            [("this", this.into()), ("expression", expression.into())],
-        )
-        .map(Some)
+        node!(self, Kind::DataTypeParam, this, expression).map(Some)
     }
 
     fn new_data_type<const N: usize>(&mut self, args: [(&'static str, Value); N]) -> NodeId {
@@ -124,7 +120,7 @@ impl Parser {
                 _ => Kind::ObjectIdentifier,
             };
             let name = self.prev_upper();
-            return self.expression(kind, [("this", name.into())]).map(Some);
+            return node!(self, kind, this = name).map(Some);
         }
 
         // https://materialize.com/docs/sql/types/map/
@@ -271,15 +267,17 @@ impl Parser {
                 let mut unit = self.parse_var(false, None, true)?;
                 if self.match_text_seq(&["TO"]) {
                     let end = self.parse_var(false, None, true)?;
-                    unit = Some(self.ast.create(
+                    unit = Some(make!(
+                        self.ast,
                         Kind::IntervalSpan,
-                        [("this", unit.into()), ("expression", end.into())],
+                        this = unit,
+                        expression = end
                     ));
                 }
-                let interval = self.expression(Kind::Interval, [("unit", unit.into())])?;
-                this = Some(self.expression(Kind::DataType, [("this", interval.into())])?);
+                let interval = node!(self, Kind::Interval, unit)?;
+                this = Some(node!(self, Kind::DataType, this = interval)?);
             } else {
-                this = Some(self.expression(Kind::DataType, [("this", DType::INTERVAL.into())])?);
+                this = Some(node!(self, Kind::DataType, this = DType::INTERVAL)?);
             }
         } else if type_token == TokenType::VOID {
             this = Some(self.new_data_type([("this", DType::NULL.into())]));
@@ -327,11 +325,8 @@ impl Parser {
 
                 if let Some(values) = values {
                     let kind = if is_struct { Kind::Struct } else { Kind::Array };
-                    let constructor = self.ast.create(kind, [("expressions", values.into())]);
-                    let cast = self.ast.create(
-                        Kind::Cast,
-                        [("this", constructor.into()), ("to", this.into())],
-                    );
+                    let constructor = make!(self.ast, kind, expressions = values);
+                    let cast = make!(self.ast, Kind::Cast, this = constructor, to = this);
                     let dtype = self.ast.copy(this);
                     self.ast[cast].dtype = Some(dtype);
                     this = cast;
@@ -434,12 +429,7 @@ impl Parser {
             {
                 argument = Some(self.ast.to_dot(column, true)?);
             }
-            return self
-                .expression(
-                    Kind::SkipJSONColumn,
-                    [("regexp", regexp.into()), ("expression", argument.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::SkipJSONColumn, regexp, expression = argument).map(Some);
         }
 
         let Some(column) = self.parse_column()? else {
@@ -453,21 +443,12 @@ impl Parser {
             let param = self.ast.name(column).to_owned();
             let value = self.parse_primary()?;
             let param = self.ast.var(Name::Str(&param))?;
-            return self
-                .expression(
-                    Kind::EQ,
-                    [("this", param.into()), ("expression", value.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::EQ, this = param, expression = value).map(Some);
         }
 
         let column = self.ast.to_dot(column, true)?;
         let kind = self.parse_types(false, false, false, false)?;
-        self.expression(
-            Kind::ColumnDef,
-            [("this", column.into()), ("kind", kind.into())],
-        )
-        .map(Some)
+        node!(self, Kind::ColumnDef, this = column, kind).map(Some)
     }
 
     // py: parser.py::Parser._parse_struct_types
@@ -548,7 +529,7 @@ impl Parser {
             .collect();
         match copies.as_slice() {
             [Value::Node(only)] => Ok(*only),
-            _ => self.expression(Kind::Block, [("expressions", Value::List(copies))]),
+            _ => node!(self, Kind::Block, expressions = Value::List(copies)),
         }
     }
 }

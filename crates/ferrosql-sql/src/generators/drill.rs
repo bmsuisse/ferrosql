@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -30,7 +29,8 @@ fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
         Kind::CurrentTimestamp => |_, _| Ok("CURRENT_TIMESTAMP".to_owned()),
         Kind::Create => |g, id| {
-            let steps = [transforms::move_schema_columns_to_partitioned_by as transforms::Transform];
+            let steps =
+                [transforms::move_schema_columns_to_partitioned_by as transforms::Transform];
             transforms::preprocess(g, id, &steps, None)
         },
         Kind::DateAdd => |g, id| date_add(g, id, "DATE_ADD"),
@@ -42,7 +42,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::DiToDate => |g, id| {
             let this = g.sql_key(id, "this")?;
-            Ok(format!("TO_DATE(CAST({this} AS VARCHAR), {DATEINT_FORMAT})"))
+            Ok(format!(
+                "TO_DATE(CAST({this} AS VARCHAR), {DATEINT_FORMAT})"
+            ))
         },
         Kind::If => |g, id| {
             let args = ["this", "true", "false"].map(|key| g.ast.get(id, key).clone());
@@ -72,12 +74,13 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TryCast => helpers::no_trycast_sql,
         Kind::TsOrDsAdd => |g, id| {
             let this = g.sql_key(id, "this")?;
-            let unit = g.ast.create(Kind::Var, [("this", "DAY".into())]);
-            let pairs = [
-                ("this", g.ast.get(id, "expression").clone()),
-                ("unit", unit.into()),
-            ];
-            let interval = g.ast.create(Kind::Interval, pairs);
+            let unit = make!(g.ast, Kind::Var, this = "DAY");
+            let interval = make!(
+                g.ast,
+                Kind::Interval,
+                this = g.ast.get(id, "expression").clone(),
+                unit
+            );
             let interval = g.sql(interval)?;
             Ok(format!("DATE_ADD(CAST({this} AS DATE), {interval})"))
         },
@@ -95,11 +98,12 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 // py: generators/mysql.py::date_add_sql
 fn date_add(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
-    let pairs = [
-        ("this", g.ast.get(id, "expression").clone()),
-        ("unit", unit.into()),
-    ];
-    let interval = g.ast.create(Kind::Interval, pairs);
+    let interval = make!(
+        g.ast,
+        Kind::Interval,
+        this = g.ast.get(id, "expression").clone(),
+        unit
+    );
     let this = g.ast.get(id, "this").clone();
     g.func(name, &[this, interval.into()])
 }

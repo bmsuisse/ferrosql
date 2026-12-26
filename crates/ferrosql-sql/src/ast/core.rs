@@ -108,13 +108,13 @@ impl Ast {
         if matches!(kind, Kind::Column | Kind::Literal | Kind::Var) && !self.is_qualified(unit) {
             let name = self.name(unit);
             let name = unabbreviate(name).unwrap_or(name).to_uppercase();
-            let var = self.create(Kind::Var, [("this", name.into())]);
+            let var = make!(self, Kind::Var, this = name);
             self[id].args.insert("unit".into(), var);
             self.set_parent(id, &"unit".into(), &var.into(), None);
         } else if kind == Kind::Week {
             let name = self.child(unit, "this").map_or("", |this| self.name(this));
             let name = name.to_uppercase();
-            let var = self.create(Kind::Var, [("this", name.into())]);
+            let var = make!(self, Kind::Var, this = name);
             self.set(unit, "this", var);
         }
     }
@@ -133,8 +133,7 @@ impl Ast {
             if !keep && let Some(full) = unabbreviate(&name) {
                 name = full.to_owned();
             }
-            let args = [("this", name.into()), ("is_string", true.into())];
-            let literal = self.create(Kind::Literal, args);
+            let literal = make!(self, Kind::Literal, this = name, is_string = true);
             self[id].args.insert("unit".into(), literal);
         }
     }
@@ -1016,13 +1015,13 @@ mod tests {
     use super::*;
 
     fn var(ast: &mut Ast, name: &str) -> NodeId {
-        ast.create(Kind::Var, [("this", name.into())])
+        make!(ast, Kind::Var, this = name)
     }
 
     fn select(ast: &mut Ast, names: &[&str]) -> (NodeId, Vec<NodeId>) {
         let children: Vec<NodeId> = names.iter().map(|name| var(ast, name)).collect();
         let list = children.iter().map(|id| Value::Node(*id)).collect();
-        let parent = ast.create(Kind::Select, [("expressions", Value::List(list))]);
+        let parent = make!(ast, Kind::Select, expressions = Value::List(list));
         (parent, children)
     }
 

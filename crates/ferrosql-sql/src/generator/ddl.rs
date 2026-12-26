@@ -976,7 +976,7 @@ impl Generator {
                     .ast
                     .child(table, "this")
                     .map(|name| self.ast.copy(name));
-                let bare = self.ast.create(Kind::Table, [("this", name.into())]);
+                let bare = make!(self.ast, Kind::Table, this = name);
                 self.sql(bare)?
             }
             _ => self.sql_key(id, "this")?,

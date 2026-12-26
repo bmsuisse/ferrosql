@@ -194,14 +194,12 @@ impl Generator {
         if !nested.is_empty() {
             self.ast.set(table, "joins", Value::None);
         }
-        let on = self.ast.create(Kind::Boolean, [("this", true.into())]);
-        let join = self
-            .ast
-            .create(Kind::Join, [("this", table.into()), ("on", on.into())]);
+        let on = make!(self.ast, Kind::Boolean, this = true);
+        let join = make!(self.ast, Kind::Join, this = table, on);
         let mut sql = self.sql(join)?;
         for join in nested {
             if !self.ast.get(join, "on").truthy() && !self.ast.get(join, "using").truthy() {
-                let on = self.ast.create(Kind::Boolean, [("this", true.into())]);
+                let on = make!(self.ast, Kind::Boolean, this = true);
                 self.ast.set(join, "on", on);
             }
             sql.push_str(&self.sql(join)?);
