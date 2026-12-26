@@ -157,6 +157,12 @@ impl Parser {
             let token = usize::try_from(index).ok().and_then(|i| self.tokens.get(i));
             token.map(|token| token.token_type)
         };
+        // `USING 'cmd' AS (table STRING)` is a column list.
+        if kind(self.index - 2) == Some(TokenType::ALIAS)
+            && kind(self.index - 4) == Some(TokenType::USING)
+        {
+            return false;
+        }
         let mut end = self.index + 2;
         while kind(end) == Some(TokenType::DOT) {
             end += 2;

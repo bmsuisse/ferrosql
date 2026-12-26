@@ -101,3 +101,9 @@ def test_a_column_named_table_is_no_query(sql: str) -> None:
 )
 def test_table_query_positions(sql: str) -> None:
     assert "SELECT * FROM t" in one(sql, "databricks", "databricks")
+
+
+@pytest.mark.parametrize("dialect", ["spark", "databricks"])
+def test_transform_column_named_table(dialect):
+    sql = "SELECT TRANSFORM(b) USING 'cat' AS (table STRING) FROM x"
+    assert ferrosql.transpile(sql, read=dialect, write=dialect) == [sql]
