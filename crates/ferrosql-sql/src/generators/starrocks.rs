@@ -1,7 +1,6 @@
-
+use super::GeneratorPort;
 use super::func_of;
 use super::value;
-use super::GeneratorPort;
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
@@ -28,12 +27,8 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         }
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
         Kind::CurrentVersion => |_, _| Ok("CURRENT_VERSION()".to_owned()),
-        Kind::Delete => |g, id| {
-            transforms::preprocess(g, id, &[eliminate_between_in_delete], None)
-        },
-        Kind::JSONExtract => {
-            |g, id| helpers::arrow_json_extract_sql(g, id, None)
-        }
+        Kind::Delete => |g, id| transforms::preprocess(g, id, &[eliminate_between_in_delete], None),
+        Kind::JSONExtract => |g, id| helpers::arrow_json_extract_sql(g, id, None),
         Kind::Map | Kind::VarMap => |g, id| helpers::var_map_sql(g, id, "MAP"),
         Kind::Property => helpers::property_sql,
         Kind::Select => |g, id| {
@@ -44,9 +39,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             transforms::preprocess(g, id, steps, None)
         },
         Kind::SchemaCommentProperty => Generator::naked_property,
-        Kind::SqlSecurityProperty => {
-            |g, id| Ok(format!("SECURITY {}", g.sql_key(id, "this")?))
-        }
+        Kind::SqlSecurityProperty => |g, id| Ok(format!("SECURITY {}", g.sql_key(id, "this")?)),
         Kind::StDistance => st_distance_sphere,
         Kind::StrToUnix => |g, id| {
             let format = helpers::generator_format_time(g, id)?;
@@ -101,7 +94,7 @@ pub fn eliminate_between_in_delete(
         let comparisons = [(Kind::GTE, low), (Kind::LTE, high)].map(|(kind, bound)| {
             let this = ast.copy(this);
             let bound = ast.copy(bound);
-            ast.create(kind, [("this", this.into()), ("expression", bound.into())])
+            make!(ast, kind, this, expression = bound)
         });
         let and = ast.and_(&comparisons, false, true)?;
         ast.replace(between, and);
@@ -133,9 +126,13 @@ fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
     };
     let name = g.ast[func].kind.info().sql_names.first().copied();
     let this = value(g, func, "this");
-    let inner = g.ast.create(Kind::IgnoreNulls, [("this", this)]);
+    let inner = make!(g.ast, Kind::IgnoreNulls, this);
     let first = g.nulls_sql(inner)?;
-    let args = [first.into(), value(g, func, "offset"), value(g, func, "default")];
+    let args = [
+        first.into(),
+        value(g, func, "offset"),
+        value(g, func, "default"),
+    ];
     g.func(name.unwrap_or(""), &args)
 }
 
@@ -149,9 +146,7 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
         let props = match g.ast.child(id, "properties") {
             Some(props) => props,
             None => {
-                let props = g
-                    .ast
-                    .create(Kind::Properties, [("expressions", Vec::<Value>::new().into())]);
+                let props = make!(g.ast, Kind::Properties, expressions = Vec::<Value>::new());
                 g.ast.set(id, "properties", props);
                 props
             }
@@ -298,17 +293,16 @@ fn tomap_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/starrocks.py::StarRocksGenerator.timeslice_sql
 fn timeslice_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let interval = g.ast.create(
+    let interval = make!(
+        g.ast,
         Kind::Interval,
-        [
-            ("this", value(g, id, "expression")),
-            ("unit", value(g, id, "unit")),
-        ],
+        this = value(g, id, "expression"),
+        unit = value(g, id, "unit")
     );
     let kind = g.ast.text(id, "kind").to_uppercase();
     let boundary = (!kind.is_empty()).then(|| {
         let word = if kind == "END" { "CEIL" } else { "FLOOR" };
-        g.ast.create(Kind::Var, [("this", word.into())])
+        make!(g.ast, Kind::Var, this = word)
     });
     let args = [
         value(g, id, "this"),

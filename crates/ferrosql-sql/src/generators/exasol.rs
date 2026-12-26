@@ -1,7 +1,6 @@
-
-use crate::ast::nodes;
-use super::value;
 use super::GeneratorPort;
+use super::value;
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
@@ -144,7 +143,8 @@ fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     g.func(name, &[this, format.map_or(Value::None, Value::Str)])
 }
 
-pub(crate) const DATE_UNITS: [&str; 7] = ["DAY", "WEEK", "MONTH", "YEAR", "HOUR", "MINUTE", "SECOND"];
+pub(crate) const DATE_UNITS: [&str; 7] =
+    ["DAY", "WEEK", "MONTH", "YEAR", "HOUR", "MINUTE", "SECOND"];
 
 fn unit_of(g: &Generator, id: NodeId) -> String {
     match g.ast.text(id, "unit").to_uppercase() {
@@ -180,7 +180,7 @@ fn add_date(g: &mut Generator, id: NodeId) -> Sql {
         None => value(g, id, "expression"),
     };
     if g.ast.is(id, Kind::DateSub) {
-        offset = g.ast.create(Kind::Neg, [("this", offset)]).into();
+        offset = make!(g.ast, Kind::Neg, this = offset).into();
     }
     let this = value(g, id, "this");
     g.func(&format!("ADD_{unit}S"), &[this, offset])
@@ -190,10 +190,13 @@ fn add_date(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/exasol.py::_timestamp_trunc_sql
 fn trunc(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     let unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
-    let node = g.ast.child(id, "this").map(|this| match g.ast.is(this, Kind::Cast) {
-        true => g.ast.child(this, "this").unwrap_or(this),
-        false => this,
-    });
+    let node = g
+        .ast
+        .child(id, "this")
+        .map(|this| match g.ast.is(this, Kind::Cast) {
+            true => g.ast.child(this, "this").unwrap_or(this),
+            false => this,
+        });
     let mut expression = match node {
         Some(node) => g.sql(node)?,
         None => String::new(),
@@ -264,10 +267,7 @@ fn substring_index(g: &mut Generator, id: NodeId) -> Sql {
 
     let haystack = g.sql(this)?;
     if zero {
-        return g.func(
-            "SUBSTR",
-            &[haystack.into(), "1".into(), "0".into()],
-        );
+        return g.func("SUBSTR", &[haystack.into(), "1".into(), "0".into()]);
     }
 
     let direction = if negative { "-1" } else { "1" };
@@ -305,10 +305,7 @@ fn substring_index(g: &mut Generator, id: NodeId) -> Sql {
     }
 
     let total = g.func("LENGTH", &[haystack.clone().into()])?;
-    let length = g.func(
-        "NVL",
-        &[format!("{nullable} - 1").into(), total.into()],
-    )?;
+    let length = g.func("NVL", &[format!("{nullable} - 1").into(), total.into()])?;
     g.func(
         "SUBSTR",
         &[haystack.into(), direction.into(), length.into()],
@@ -339,8 +336,7 @@ fn prefix_local(g: &mut Generator, root: NodeId, aliases: &Aliases) -> NodeId {
         };
         let alias = g.ast.copy(alias);
         let local = identifier(&mut g.ast, "LOCAL", false);
-        let pairs = [("this", alias.into()), ("table", local.into())];
-        let replacement = g.ast.create(Kind::Column, pairs);
+        let replacement = make!(g.ast, Kind::Column, this = alias, table = local);
         match column == root {
             true => result = replacement,
             false => {
@@ -352,8 +348,7 @@ fn prefix_local(g: &mut Generator, root: NodeId, aliases: &Aliases) -> NodeId {
 }
 
 fn identifier(ast: &mut Ast, name: &str, quoted: bool) -> NodeId {
-    let pairs = [("this", name.into()), ("quoted", quoted.into())];
-    ast.create(Kind::Identifier, pairs)
+    make!(ast, Kind::Identifier, this = name, quoted)
 }
 
 // py: generators/exasol.py::_add_local_prefix_for_aliases
@@ -436,7 +431,9 @@ fn qualify_unscoped_star(g: &mut Generator, select: NodeId) -> Result<(), Sqlglo
             }
         };
         if names.iter().any(|(found, _)| *found == name) {
-            return Err(SqlglotError::Optimize(format!("Alias already used: {name}")));
+            return Err(SqlglotError::Optimize(format!(
+                "Alias already used: {name}"
+            )));
         }
         names.push((name, ident));
     }
@@ -453,8 +450,7 @@ fn qualify_unscoped_star(g: &mut Generator, select: NodeId) -> Result<(), Sqlglo
         for &(_, ident) in &names {
             let this = g.ast.copy(star);
             let ident = g.ast.copy(ident);
-            let pairs = [("this", this.into()), ("table", ident.into())];
-            expressions.push(g.ast.create(Kind::Column, pairs));
+            expressions.push(make!(g.ast, Kind::Column, this, table = ident));
         }
     }
     g.ast.set(select, "expressions", expressions);
@@ -485,7 +481,7 @@ fn group_by_all(g: &mut Generator, select: NodeId) -> Result<(), SqlglotError> {
                     .to_owned(),
             ));
         }
-        let distinct = g.ast.create(Kind::Distinct, []);
+        let distinct = make!(g.ast, Kind::Distinct);
         g.ast.set(select, "distinct", distinct);
         g.ast.set(select, "group", Value::None);
         return Ok(());
@@ -541,8 +537,8 @@ fn regexplike(g: &mut Generator, id: NodeId) -> Sql {
             let before = g.ast.string(".*");
             let after = g.ast.string(".*");
             let items = vec![before, pattern, after];
-            let concat = g.ast.create(Kind::Concat, [("expressions", items.into())]);
-            g.ast.create(Kind::Paren, [("this", concat.into())])
+            let concat = make!(g.ast, Kind::Concat, expressions = items);
+            make!(g.ast, Kind::Paren, this = concat)
         };
         g.ast.set(id, "expression", replacement);
     }
@@ -563,25 +559,23 @@ fn show(g: &mut Generator, id: NodeId) -> Sql {
     let column = column_of(g, column);
     let table_name = g.ast.identifier(table, None);
     let db = g.ast.identifier("SYS", None);
-    let table = g
-        .ast
-        .create(Kind::Table, [("this", table_name.into()), ("db", db.into())]);
-    let from = g.ast.create(Kind::From, [("this", table.into())]);
-    let select = g.ast.create(
+    let table = make!(g.ast, Kind::Table, this = table_name, db);
+    let from = make!(g.ast, Kind::From, this = table);
+    let select = make!(
+        g.ast,
         Kind::Select,
-        [("expressions", vec![column].into()), ("from_", from.into())],
+        expressions = vec![column],
+        from_ = from
     );
     if name == "TABLES" {
         let db_name = g.ast.text(id, "db").to_uppercase();
         let filter = match db_name.is_empty() {
-            true => g.ast.create(Kind::CurrentSchema, []),
+            true => make!(g.ast, Kind::CurrentSchema),
             false => g.ast.string(&db_name),
         };
         let schema = column_of(g, "TABLE_SCHEMA");
-        let condition = g
-            .ast
-            .create(Kind::EQ, [("this", schema.into()), ("expression", filter.into())]);
-        let filtered = g.ast.create(Kind::Where, [("this", condition.into())]);
+        let condition = make!(g.ast, Kind::EQ, this = schema, expression = filter);
+        let filtered = make!(g.ast, Kind::Where, this = condition);
         g.ast.set(select, "where", filtered);
     }
     g.sql(select)
@@ -589,5 +583,5 @@ fn show(g: &mut Generator, id: NodeId) -> Sql {
 
 fn column_of(g: &mut Generator, name: &str) -> NodeId {
     let identifier = g.ast.identifier(name, None);
-    g.ast.create(Kind::Column, [("this", identifier.into())])
+    make!(g.ast, Kind::Column, this = identifier)
 }

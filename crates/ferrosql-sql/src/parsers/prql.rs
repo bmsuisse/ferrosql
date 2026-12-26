@@ -45,7 +45,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "SUM" => |p, args| {
             let this = Value::from(args.first().copied());
-            let sum = p.ast.create(Kind::Sum, [("this", this)]);
+            let sum = make!(p.ast, Kind::Sum, this);
             let zero = p.ast.number("0");
             match p.build_function("COALESCE", vec![sum, zero])? {
                 Some(coalesce) => Ok(coalesce),
@@ -75,10 +75,9 @@ fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
         () => return Ok(Some(eq)),
     };
     let negate = !p.ast.is(eq, Kind::EQ);
-    let pairs = [("this", value.into()), ("expression", null.into())];
-    let is = p.ast.create(Kind::Is, pairs);
+    let is = make!(p.ast, Kind::Is, this = value, expression = null);
     Ok(Some(match negate {
-        true => p.ast.create(Kind::Not, [("this", is.into())]),
+        true => make!(p.ast, Kind::Not, this = is),
         false => is,
     }))
 }
@@ -110,7 +109,7 @@ fn parse_query(p: &mut Parser) -> Res {
 
 // py: parsers/prql.py::_select_all
 fn select_all(p: &mut Parser, from: NodeId) -> Res<NodeId> {
-    let star = p.ast.create(Kind::Star, []);
+    let star = make!(p.ast, Kind::Star);
     let select = p.ast.select(&[star], false)?;
     Ok(p.ast.from_(select, from, false))
 }
@@ -128,8 +127,7 @@ fn transform(p: &mut Parser, name: &str, query: NodeId) -> Res {
         }
         "FILTER" => {
             let condition = p.parse_disjunction()?;
-            p.ast
-                .where_(query, condition.as_slice(), true, false)?
+            p.ast.where_(query, condition.as_slice(), true, false)?
         }
         "SORT" => parse_order_by(p, query)?,
         _ => {
@@ -218,7 +216,7 @@ fn parse_order_by(p: &mut Parser, query: NodeId) -> Res<NodeId> {
     if brace && !p.match_(TokenType::R_BRACE) {
         p.raise_error("Expecting }")?;
     }
-    let order = p.expression(Kind::Order, [("expressions", expressions.into())])?;
+    let order = node!(p, Kind::Order, expressions)?;
     Ok(p.ast.order_by(query, &[order], true, false)?)
 }
 
@@ -239,10 +237,7 @@ fn parse_aggregate(p: &mut Parser) -> Res {
     let args = p.parse_column()?;
     let func = p.build_function(&name, args.into_iter().collect())?;
     match alias {
-        Some(alias) => {
-            let pairs = [("this", func.into()), ("alias", alias.into())];
-            p.expression(Kind::Alias, pairs).map(Some)
-        }
+        Some(alias) => node!(p, Kind::Alias, this = func, alias).map(Some),
         None => Ok(func),
     }
 }
@@ -253,8 +248,7 @@ fn parse_expression(p: &mut Parser) -> Res {
         let alias = p.parse_id_var(true, None)?;
         p.match_(TokenType::ALIAS);
         let this = p.parse_assignment()?;
-        let pairs = [("this", this.into()), ("alias", alias.into())];
-        return p.expression(Kind::Alias, pairs).map(Some);
+        return node!(p, Kind::Alias, this, alias).map(Some);
     }
     p.parse_assignment()
 }
@@ -274,6 +268,6 @@ fn parse_from(p: &mut Parser, joins: bool, skip_from_token: bool, _: bool) -> Re
         joins,
         ..Default::default()
     })?;
-    let from = p.ast.create(Kind::From, [("this", table.into())]);
+    let from = make!(p.ast, Kind::From, this = table);
     p.finish(from, comments).map(Some)
 }

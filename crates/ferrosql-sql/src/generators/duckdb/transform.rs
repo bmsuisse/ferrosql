@@ -1,8 +1,7 @@
-
-use crate::ast::nodes;
 use super::*;
 use super::{arrays, build, scalar, temporal};
 use crate::ast::Ast;
+use crate::ast::nodes;
 use crate::expressions::{Convert, JoinOptions, Name};
 use crate::helper::find_new_name;
 use crate::optimizer::scope::{find_all_in_scope, walk_scope};
@@ -17,9 +16,7 @@ pub(super) fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> 
 // py: generators/duckdb.py::DuckDBGenerator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
-        Kind::Pivot => {
-            |g, id| transforms::preprocess(g, id, &[unqualify_pivot_columns], None)
-        }
+        Kind::Pivot => |g, id| transforms::preprocess(g, id, &[unqualify_pivot_columns], None),
         Kind::DateDiff | Kind::DatetimeDiff => date_diff,
         Kind::Select => |g, id| {
             transforms::preprocess(g, id, &[connect_by_to_recursive_cte, seq_to_range], None)
@@ -146,8 +143,12 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::YearOfWeek | Kind::YearOfWeekIso => |g, id| {
             let part = g.ast.var(Name::Str("ISOYEAR"))?;
-            let parts = [("this", part.into()), ("expression", arg(&g.ast, id, "this"))];
-            let extract = g.ast.create(Kind::Extract, parts);
+            let extract = make!(
+                g.ast,
+                Kind::Extract,
+                this = part,
+                expression = arg(&g.ast, id, "this")
+            );
             g.sql(extract)
         },
         _ => return more(kind),
@@ -197,7 +198,11 @@ fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
         return call(g, id, "LIST_SORT", &["this"]);
     };
     if nulls_first != Some(true) {
-        let name = if asc { "LIST_SORT" } else { "ARRAY_REVERSE_SORT" };
+        let name = if asc {
+            "LIST_SORT"
+        } else {
+            "ARRAY_REVERSE_SORT"
+        };
         return call(g, id, name, &["this"]);
     }
     let order = g.ast.string(if asc { "ASC" } else { "DESC" });
@@ -226,7 +231,7 @@ pub(super) fn cast_to_bit(ast: &mut Ast, mut id: NodeId) -> Res {
     if ast.is(id, Kind::HexString) {
         let text = ast.this(id).as_str().unwrap_or("").to_owned();
         let text = ast.string(&text);
-        id = ast.create(Kind::Unhex, [("this", text.into())]);
+        id = make!(ast, Kind::Unhex, this = text);
     }
     cast(ast, id, DType::BIT)
 }
@@ -275,8 +280,7 @@ fn current_timestamp(g: &mut Generator, id: NodeId) -> Sql {
     }
     let this = g.ast.var(Name::Str("CURRENT_TIMESTAMP"))?;
     let zone = g.ast.string("UTC");
-    let parts = [("this", this.into()), ("zone", zone.into())];
-    let shifted = g.ast.create(Kind::AtTimeZone, parts);
+    let shifted = make!(g.ast, Kind::AtTimeZone, this, zone);
     g.sql(shifted)
 }
 
@@ -329,7 +333,7 @@ pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
         // Exasol builds the node with `expressions` alone
         let mut all: Vec<NodeId> = g.ast.child(id, "expression").into_iter().collect();
         all.extend(paths);
-        let list = g.ast.create(Kind::Array, [("expressions", all.into())]);
+        let list = make!(g.ast, Kind::Array, expressions = all);
         let args = [arg(&g.ast, id, "this"), list.into()];
         let extract = g.func("JSON_EXTRACT", &args)?;
         return g.func("TO_JSON", &[extract.into()]);
@@ -337,10 +341,8 @@ pub(super) fn arrow_json_extract(g: &mut Generator, id: NodeId) -> Sql {
     let sql = helpers::arrow_json_extract_sql(g, id, None)?;
     let wrap = !g.flag(id, "same_parent")
         && g.ast[id].parent.is_some_and(|parent| {
-            g.ast.is_any(
-                parent,
-                &[Kind::Binary, Kind::Bracket, Kind::In, Kind::Not],
-            )
+            g.ast
+                .is_any(parent, &[Kind::Binary, Kind::Bracket, Kind::In, Kind::Not])
         });
     Ok(match wrap {
         true => g.wrap_sql(&sql),
@@ -365,9 +367,9 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     // `STRUCT<a STRING>('x')` of BigQuery becomes `ROW('x') AS STRUCT(a TEXT)`
     let inline = g.ast.find(id, &[Kind::PropertyEQ], true).is_none()
         && ancestor.is_some_and(|cast| {
-            g.ast.walk(cast, true).any(|node| {
-                g.ast.is(node, Kind::DataType) && g.ast.is_type(node, &[DType::STRUCT])
-            })
+            g.ast
+                .walk(cast, true)
+                .any(|node| g.ast.is(node, Kind::DataType) && g.ast.is_type(node, &[DType::STRUCT]))
         });
     let mut args = Vec::with_capacity(items.len());
     for (i, item) in items.into_iter().enumerate() {
@@ -417,17 +419,14 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
         None | Some("0") => {}
         Some(_) => {
             let ten = g.ast.number("10");
-            let parts = [("this", ten.into()), ("expression", scale.into())];
-            let pow = g.ast.create(Kind::Pow, parts);
-            let parts = [("this", timestamp.into()), ("expression", pow.into())];
-            timestamp = g.ast.create(Kind::Div, parts);
+            let pow = make!(g.ast, Kind::Pow, this = ten, expression = scale);
+            timestamp = make!(g.ast, Kind::Div, this = timestamp, expression = pow);
         }
     }
     let mut result = helpers::anonymous(&mut g.ast, "TO_TIMESTAMP", vec![timestamp].into());
     if matches!(target, Some(DType::TIMESTAMP | DType::TIMESTAMPNTZ)) {
         let zone = g.ast.string("UTC");
-        let parts = [("this", result.into()), ("zone", zone.into())];
-        result = g.ast.create(Kind::AtTimeZone, parts);
+        result = make!(g.ast, Kind::AtTimeZone, this = result, zone);
     }
     g.sql(result)
 }
@@ -492,7 +491,7 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
         .unwrap_or_default();
     let cte_name = find_new_name(&taken, "_rootcte");
 
-    let star = ast.create(Kind::Star, []);
+    let star = make!(ast, Kind::Star);
     let one = ast.number("1");
     let level = ast.alias_(one, Some(Name::Str("level")), None, None, true)?;
     let anchor_select = [vec![star, level], anchor_roots].concat();
@@ -502,9 +501,9 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
         anchor = ast.where_(anchor, &[start], true, true)?;
     }
 
-    let star = ast.create(Kind::Star, []);
+    let star = make!(ast, Kind::Star);
     let child = ast.to_identifier(Name::Str("_child_row"), None, true)?;
-    let child_star = ast.create(Kind::Column, [("this", star.into()), ("table", child.into())]);
+    let child_star = make!(ast, Kind::Column, this = star, table = child);
     let parent_level = column(ast, "level", Some("_parent_row"))?;
     let next = ast.binop(parent_level, Kind::Add, &Convert::Number("1"), false);
     let next = ast.alias_(next, Some(Name::Str("level")), None, None, true)?;
@@ -560,16 +559,15 @@ fn connect_by_to_recursive_cte(ast: &mut Ast, id: NodeId) -> Res {
     if let Some(with) = with {
         ast.set(outer, "with_", with);
     }
-    let union = ast.create(
+    let union = make!(
+        ast,
         Kind::Union,
-        [
-            ("this", anchor.into()),
-            ("expression", inner.into()),
-            ("distinct", false.into()),
-        ],
+        this = anchor,
+        expression = inner,
+        distinct = false
     );
     let alias = ast.to_identifier(Name::Str(&cte_name), None, true)?;
-    let alias = ast.create(Kind::TableAlias, [("this", alias.into())]);
+    let alias = make!(ast, Kind::TableAlias, this = alias);
     let outer = ast.with_(outer, alias, union, [Some(true), None, None], true, false)?;
 
     let kept: Vec<_> = ast[id]
@@ -597,7 +595,7 @@ fn column(ast: &mut Ast, name: &str, table: Option<&str>) -> Res {
 
 fn table(ast: &mut Ast, name: &str) -> Res {
     let this = ast.to_identifier(Name::Str(name), None, true)?;
-    Ok(ast.create(Kind::Table, [("this", this.into())]))
+    Ok(make!(ast, Kind::Table, this))
 }
 
 // py: generators/duckdb.py::_seq_to_range_in_generator
@@ -671,7 +669,8 @@ pub(super) fn implicit_cast_to(ast: &mut Ast, id: NodeId, mut to: DType) -> Res 
 fn has_offset(text: &str) -> bool {
     let bytes = text.as_bytes();
     let digits = |at: usize| {
-        bytes.get(at..at + 2)
+        bytes
+            .get(at..at + 2)
             .is_some_and(|two| two.iter().all(u8::is_ascii_digit))
     };
     let Some(start) = (0..bytes.len()).find(|&i| bytes[i] == b':' && digits(i + 1)) else {
@@ -719,9 +718,7 @@ fn more(kind: Kind) -> Option<SqlFn> {
         Kind::ArrayOverlaps => arrays::array_overlaps,
         Kind::ArrayConstructCompact => |g, id| {
             let items = nodes(&g.ast, id, "expressions");
-            let array = g
-                .ast
-                .create(Kind::Array, [("expressions", items.into())]);
+            let array = make!(g.ast, Kind::Array, expressions = items);
             let node = build::node1(&mut g.ast, Kind::ArrayCompact, array);
             g.sql(node)
         },
@@ -831,8 +828,7 @@ fn array_position(g: &mut Generator, id: NodeId) -> Sql {
     }
     let this = arg(&g.ast, id, "this");
     let value = arg(&g.ast, id, "expression");
-    let args = [("this", this), ("expression", value)];
-    let found = g.ast.create(Kind::ArrayPosition, args);
+    let found = make!(g.ast, Kind::ArrayPosition, this, expression = value);
     let one = build::num(&mut g.ast, 1);
     let node = build::node2(&mut g.ast, Kind::Sub, found, one);
     g.sql(node)
@@ -848,33 +844,27 @@ fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     let depth = build::var(&mut g.ast, "max_depth");
     let two = build::num(&mut g.ast, 2);
     let option = build::node2(&mut g.ast, Kind::Kwarg, depth, two);
-    let args = [("expressions", vec![this, option].into())];
-    let unnest = g.ast.create(Kind::Unnest, args);
-    let select = g
-        .ast
-        .create(Kind::Select, [("expressions", vec![unnest].into())]);
+    let unnest = make!(g.ast, Kind::Unnest, expressions = vec![this, option]);
+    let select = make!(g.ast, Kind::Select, expressions = vec![unnest]);
     let subquery = build::node1(&mut g.ast, Kind::Subquery, select);
     let alias = g.ast.child(id, "alias");
     if let Some(alias) = alias
         && g.ast.child(alias, "this").is_none()
     {
-        let index = g.ast[id].index.map_or_else(|| "None".to_owned(), |index| index.to_string());
-        let name = g.ast.to_identifier(Name::Str(&format!("_u_{index}")), None, false)?;
+        let index = g.ast[id]
+            .index
+            .map_or_else(|| "None".to_owned(), |index| index.to_string());
+        let name = g
+            .ast
+            .to_identifier(Name::Str(&format!("_u_{index}")), None, false)?;
         g.ast.set(alias, "this", name);
     }
-    let args = [("this", subquery.into()), ("alias", alias.into())];
-    let joined = g.ast.create(Kind::Lateral, args);
+    let joined = make!(g.ast, Kind::Lateral, this = subquery, alias);
     let join = if g.flag(id, "outer") {
         let on = build::boolean(&mut g.ast, true);
-        let args = [
-            ("this", joined.into()),
-            ("side", "LEFT".into()),
-            ("on", on.into()),
-        ];
-        g.ast.create(Kind::Join, args)
+        make!(g.ast, Kind::Join, this = joined, side = "LEFT", on)
     } else {
-        let args = [("this", joined.into()), ("kind", "CROSS".into())];
-        g.ast.create(Kind::Join, args)
+        make!(g.ast, Kind::Join, this = joined, kind = "CROSS")
     };
     g.sql(join)
 }

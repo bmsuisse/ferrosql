@@ -1,9 +1,7 @@
 use crate::ast::nodes;
 use std::sync::Arc;
 
-use super::{
-    ColumnOperatorFn, FunctionFn, Key, ModifierFn, ParseFn, ParserPort, RangeFn, Table,
-};
+use super::{ColumnOperatorFn, FunctionFn, Key, ModifierFn, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{DType, Host, Kind, NodeId, Value};
 use crate::dialects::{TokenSet, helpers};
 use crate::errors::SqlglotError;
@@ -53,7 +51,7 @@ pub const PORT: ParserPort = ParserPort {
 };
 
 fn node(p: &mut Parser, kind: Kind, this: Option<NodeId>) -> Res {
-    p.expression(kind, [("this", this.into())]).map(Some)
+    node!(p, kind, this).map(Some)
 }
 
 fn hooks(hooks: &mut ParserHooks) {
@@ -66,7 +64,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_partitioned_by = |p| {
         // py: parsers/clickhouse.py::ClickHouseParser._parse_partitioned_by
         let this = p.parse_assignment()?;
-        p.expression(Kind::PartitionedByProperty, [("this", this.into())])
+        node!(p, Kind::PartitionedByProperty, this)
     };
     // py: parsers/clickhouse.py::ClickHouseParser._parse_primary_key
     hooks.ddl.parse_primary_key = |p, wrapped_optional, in_props, named| {
@@ -142,8 +140,13 @@ fn function_parser(name: &str) -> Option<ParseFn> {
         "XOR" => parse_xor,
         "VIEW" => |p| {
             let select = p.parse_select(SelectArgs::default())?;
-            let args = [("this", "view".into()), ("expressions", vec![Value::from(select)].into())];
-            p.expression(Kind::Anonymous, args).map(Some)
+            node!(
+                p,
+                Kind::Anonymous,
+                this = "view",
+                expressions = vec![Value::from(select)]
+            )
+            .map(Some)
         },
         _ => return None,
     })
@@ -156,10 +159,8 @@ fn range(token: TokenType) -> Option<RangeFn> {
 
 // py: parsers/clickhouse.py::ClickHouseParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
-    let nested_json: ColumnOperatorFn = |p, this, field| {
-        let args = [("this", this.into()), ("expression", field.into())];
-        p.expression(Kind::NestedJSONSelect, args).map(Some)
-    };
+    let nested_json: ColumnOperatorFn =
+        |p, this, field| node!(p, Kind::NestedJSONSelect, this, expression = field).map(Some);
     (token == TokenType::DOTCARET).then_some(nested_json)
 }
 
@@ -190,32 +191,46 @@ fn function(name: &str) -> Option<FunctionFn> {
             Ok(positional(p, Kind::RegexpExtract, keys, &args))
         },
         "ARRAYMAX" => |p, args| {
-            Ok(build_without_extra_args(p, &args, Kind::ArrayMax, "arrayMax", false))
+            Ok(build_without_extra_args(
+                p,
+                &args,
+                Kind::ArrayMax,
+                "arrayMax",
+                false,
+            ))
         },
         "ARRAYMIN" => |p, args| {
-            Ok(build_without_extra_args(p, &args, Kind::ArrayMin, "arrayMin", false))
+            Ok(build_without_extra_args(
+                p,
+                &args,
+                Kind::ArrayMin,
+                "arrayMin",
+                false,
+            ))
         },
-        "ARRAYREVERSESORT" => {
-            |p, args| Ok(build_array_sort(p, &args, "arrayReverseSort", false))
-        }
+        "ARRAYREVERSESORT" => |p, args| Ok(build_array_sort(p, &args, "arrayReverseSort", false)),
         "ARRAYSORT" => |p, args| Ok(build_array_sort(p, &args, "arraySort", true)),
         "ARRAYFILTER" => |p, args| {
             let kind = Kind::ArrayFilter;
-            Ok(helpers::build_array_lambda_func(&mut p.ast, &args, kind, "arrayFilter", false))
+            Ok(helpers::build_array_lambda_func(
+                &mut p.ast,
+                &args,
+                kind,
+                "arrayFilter",
+                false,
+            ))
         },
         "ARRAYMAP" => |p, args| {
             let kind = Kind::Transform;
-            Ok(helpers::build_array_lambda_func(&mut p.ast, &args, kind, "arrayMap", false))
+            Ok(helpers::build_array_lambda_func(
+                &mut p.ast, &args, kind, "arrayMap", false,
+            ))
         },
         "COUNTIF" => |p, args| Ok(build_count_if(p, args)),
         "DATE_ADD" | "DATEADD" => |p, args| Ok(date_delta(p, &args, Kind::DateAdd)),
         "DATE_SUB" | "DATESUB" => |p, args| Ok(date_delta(p, &args, Kind::DateSub)),
-        "TIMESTAMP_SUB" | "TIMESTAMPSUB" => {
-            |p, args| Ok(date_delta(p, &args, Kind::TimestampSub))
-        }
-        "TIMESTAMP_ADD" | "TIMESTAMPADD" => {
-            |p, args| Ok(date_delta(p, &args, Kind::TimestampAdd))
-        }
+        "TIMESTAMP_SUB" | "TIMESTAMPSUB" => |p, args| Ok(date_delta(p, &args, Kind::TimestampSub)),
+        "TIMESTAMP_ADD" | "TIMESTAMPADD" => |p, args| Ok(date_delta(p, &args, Kind::TimestampAdd)),
         "DATE_DIFF" | "DATEDIFF" | "TIMESTAMP_DIFF" | "TIMESTAMPDIFF" => build_date_diff,
         "DATE_FORMAT" | "FORMATDATETIME" => {
             |p, args| Ok(build_datetime_format(p, &args, Kind::TimeToStr))
@@ -228,20 +243,37 @@ fn function(name: &str) -> Option<FunctionFn> {
         "JSONEXTRACTSTRING" => |p, args| json_path(p, &args, Kind::JSONExtractScalar),
         "LENGTH" => |p, args| {
             let this = args.first().copied();
-            let args = [("this", this.into()), ("binary", true.into())];
-            Ok(p.ast.create(Kind::Length, args))
+            Ok(make!(p.ast, Kind::Length, this, binary = true))
         },
         "MAP" => var_map,
         "STR_TO_DATE" => build_str_to_date,
         "DAYOFWEEK" | "DAY_OF_WEEK" | "TODAYOFWEEK" => |p, args| {
             let kind = Kind::DayOfWeekIso;
-            Ok(build_without_extra_args(p, &args, kind, "toDayOfWeek", true))
+            Ok(build_without_extra_args(
+                p,
+                &args,
+                kind,
+                "toDayOfWeek",
+                true,
+            ))
         },
         "TOISOWEEK" => |p, args| {
-            Ok(build_without_extra_args(p, &args, Kind::WeekOfYear, "toISOWeek", true))
+            Ok(build_without_extra_args(
+                p,
+                &args,
+                Kind::WeekOfYear,
+                "toISOWeek",
+                true,
+            ))
         },
         "TOISOYEAR" => |p, args| {
-            Ok(build_without_extra_args(p, &args, Kind::YearOfWeekIso, "toISOYear", true))
+            Ok(build_without_extra_args(
+                p,
+                &args,
+                Kind::YearOfWeekIso,
+                "toISOYear",
+                true,
+            ))
         },
         "TOMONDAY" => |p, args| build_timestamp_trunc(p, &args, "WEEK"),
         "SHA256" => |p, args| Ok(sha2(p, &args, "256")),
@@ -388,10 +420,14 @@ fn build_datetime_format(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId 
 // py: parsers/clickhouse.py::_build_count_if
 fn build_count_if(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
     if let [this] = args[..] {
-        return p.ast.create(Kind::CountIf, [("this", this.into())]);
+        return make!(p.ast, Kind::CountIf, this);
     }
-    let args = [("this", "countIf".into()), ("expressions", args.into())];
-    p.ast.create(Kind::CombinedAggFunc, args)
+    make!(
+        p.ast,
+        Kind::CombinedAggFunc,
+        this = "countIf",
+        expressions = args
+    )
 }
 
 // py: parsers/clickhouse.py::_build_date_diff
@@ -414,14 +450,13 @@ fn build_date_diff(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     {
         unit = p.ast.var(Name::Str(mapped))?;
     }
-    let diff = p.ast.create(
+    let diff = make!(
+        p.ast,
         Kind::DateDiff,
-        [
-            ("this", args[2].into()),
-            ("expression", args[1].into()),
-            ("zone", args.get(3).copied().into()),
-            ("date_part_boundary", true.into()),
-        ],
+        this = args[2],
+        expression = args[1],
+        zone = args.get(3).copied(),
+        date_part_boundary = true
     );
     // TimeUnit would otherwise turn an unqualified column into a Var.
     p.ast.set(diff, "unit", unit);
@@ -440,13 +475,12 @@ fn build_str_to_date(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 // py: parsers/clickhouse.py::_build_timestamp_trunc
 fn build_timestamp_trunc(p: &mut Parser, args: &[NodeId], unit: &str) -> Res<NodeId> {
     let unit = p.ast.var(Name::Str(unit))?;
-    Ok(p.ast.create(
+    Ok(make!(
+        p.ast,
         Kind::TimestampTrunc,
-        [
-            ("this", args.first().copied().into()),
-            ("unit", unit.into()),
-            ("zone", args.get(1).copied().into()),
-        ],
+        this = args.first().copied(),
+        unit,
+        zone = args.get(1).copied()
     ))
 }
 
@@ -456,17 +490,10 @@ fn build_array_sort(p: &mut Parser, args: &[NodeId], name: &str, asc: bool) -> N
     let &[this] = args else {
         return anonymous(p, name, args.to_vec());
     };
-    let mut false_node = || p.ast.create(Kind::Boolean, [("this", false.into())]);
+    let mut false_node = || make!(p.ast, Kind::Boolean, this = false);
     let asc = (!asc).then(&mut false_node);
     let nulls_first = false_node();
-    p.ast.create(
-        Kind::ArraySort,
-        [
-            ("this", this.into()),
-            ("asc", asc.into()),
-            ("nulls_first", nulls_first.into()),
-        ],
-    )
+    make!(p.ast, Kind::ArraySort, this, asc, nulls_first)
 }
 
 // py: parsers/clickhouse.py::_build_without_extra_args
@@ -498,8 +525,13 @@ fn build_split_by_char(p: &mut Parser, args: Vec<NodeId>) -> NodeId {
 // py: parsers/clickhouse.py::_build_split
 fn build_split(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let arg = |i: usize| Value::from(args.get(i).copied());
-    let args = [("this", arg(1)), ("expression", arg(0)), ("limit", arg(2))];
-    p.ast.create(kind, args)
+    make!(
+        p.ast,
+        kind,
+        this = arg(1),
+        expression = arg(0),
+        limit = arg(2)
+    )
 }
 
 fn date_delta(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
@@ -513,8 +545,7 @@ fn json_path(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
 fn sha2(p: &mut Parser, args: &[NodeId], length: &str) -> NodeId {
     let length = p.ast.number(length);
     let this = args.first().copied();
-    let args = [("this", this.into()), ("length", length.into())];
-    p.ast.create(Kind::SHA2Digest, args)
+    make!(p.ast, Kind::SHA2Digest, this, length)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_unary_plus
@@ -611,8 +642,7 @@ fn parse_extract(p: &mut Parser) -> Res {
     p.match_(TokenType::COMMA);
     let second = p.parse_bitwise()?;
     let expressions = vec![Value::from(this), second.into()];
-    let args = [("this", "extract".into()), ("expressions", expressions.into())];
-    p.expression(Kind::Anonymous, args).map(Some)
+    node!(p, Kind::Anonymous, this = "extract", expressions).map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_assignment
@@ -626,8 +656,7 @@ fn parse_assignment(p: &mut Parser) -> Res {
         true => p.parse_assignment()?.into(),
         false => false.into(),
     };
-    let args = [("this", this.into()), ("true", then.into()), ("false", other)];
-    p.expression(Kind::If, args).map(Some)
+    node!(p, Kind::If, this, true = then, false = other).map(Some)
 }
 
 /// Parse a placeholder expression like SELECT {abc: UInt32} or FROM {table: Identifier}.
@@ -654,8 +683,7 @@ fn parse_query_parameter(p: &mut Parser) -> Res {
         let name = p.ast.name(identifier).to_owned();
         this = Some(p.ast.var(Name::Str(&name))?);
     }
-    let args = [("this", this.into()), ("kind", kind)];
-    p.expression(Kind::Placeholder, args).map(Some)
+    node!(p, Kind::Placeholder, this, kind).map(Some)
 }
 
 /// Stands in for the dialect object stored on JSON types; only its repr is shown.
@@ -683,18 +711,16 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
                     json
                 }
             };
-            json_type = Some(p.ast.create(
+            json_type = Some(make!(
+                p.ast,
                 Kind::DataType,
-                [
-                    ("this", DType::ARRAY.into()),
-                    ("expressions", vec![inner].into()),
-                    ("nested", true.into()),
-                ],
+                this = DType::ARRAY,
+                expressions = vec![inner],
+                nested = true
             ));
         }
         if let Some(to) = json_type {
-            let args = [("this", this.into()), ("to", to.into())];
-            return p.expression(Kind::JSONCast, args).map(Some);
+            return node!(p, Kind::JSONCast, this, to).map(Some);
         }
     }
 
@@ -703,12 +729,9 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
     let Some(found) = bracket.filter(|&node| l_brace && p.ast.is(node, Kind::Struct)) else {
         return Ok(bracket);
     };
-    let keys = p.ast.create(Kind::Array, []);
-    let values = p.ast.create(Kind::Array, []);
-    let varmap = p.ast.create(
-        Kind::VarMap,
-        [("keys", keys.into()), ("values", values.into())],
-    );
+    let keys = make!(p.ast, Kind::Array);
+    let values = make!(p.ast, Kind::Array);
+    let varmap = make!(p.ast, Kind::VarMap, keys, values);
     for expression in nodes(&p.ast, found, "expressions") {
         if !p.ast.is(expression, Kind::PropertyEQ) {
             break;
@@ -773,12 +796,7 @@ fn parse_cte(p: &mut Parser) -> Res {
     }
     let this = p.parse_assignment()?;
     let alias = p.parse_table_alias(None)?;
-    let args = [
-        ("this", this.into()),
-        ("alias", alias.into()),
-        ("scalar", true.into()),
-    ];
-    p.expression(Kind::CTE, args).map(Some)
+    node!(p, Kind::CTE, this, alias, scalar = true).map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_join_parts
@@ -792,7 +810,10 @@ fn parse_join_parts(p: &mut Parser) -> (Option<Token>, Option<Token>, Option<Tok
     let side = matched(p, &flags.join_sides);
     let kind = matched(p, &flags.join_kinds);
 
-    if kind.as_ref().is_some_and(|kind| kind.token_type == TokenType::ARRAY) {
+    if kind
+        .as_ref()
+        .is_some_and(|kind| kind.token_type == TokenType::ARRAY)
+    {
         return (method, side.or(kind_pre), kind);
     }
     (method, side.or_else(|| kind.clone()), kind_pre.or(kind))
@@ -819,7 +840,7 @@ fn parse_join(
 fn parse_xor(p: &mut Parser) -> Res {
     let args = p.parse_function_args(false)?;
     if args.is_empty() {
-        return p.expression(Kind::Xor, []).map(Some);
+        return node!(p, Kind::Xor).map(Some);
     }
     Ok(Some(p.ast.xor(&args, true, true)?))
 }
@@ -835,7 +856,7 @@ fn parse_connector_function(p: &mut Parser, connector: Kind) -> Res {
         Kind::And => p.ast.and_(&args, false, true)?,
         _ => p.ast.or_(&args, false, true)?,
     };
-    Ok(Some(p.ast.create(Kind::Paren, [("this", this.into())])))
+    Ok(Some(make!(p.ast, Kind::Paren, this)))
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_function
@@ -864,11 +885,12 @@ fn parse_function(p: &mut Parser, anonymous: bool, optional_parens: bool, any_to
         (false, true) => Kind::ParameterizedAgg,
         (false, false) => Kind::AnonymousAggFunc,
     };
-    let args = [
-        ("this", p.ast.this(func).clone()),
-        ("expressions", p.ast.get(func, "expressions").clone()),
-    ];
-    let instance = p.ast.create(kind, args);
+    let instance = make!(
+        p.ast,
+        kind,
+        this = p.ast.this(func).clone(),
+        expressions = p.ast.get(func, "expressions").clone()
+    );
     let has_params = params.is_some();
     if let Some(params) = params {
         p.ast.set(instance, "params", params);
@@ -912,8 +934,7 @@ fn parse_group_concat(p: &mut Parser) -> Res {
         Some(params) => {
             let mut this = params.first().copied();
             if let Some(limit) = second {
-                let args = [("this", this.into()), ("expression", limit.into())];
-                this = Some(p.ast.create(Kind::Limit, args));
+                this = Some(make!(p.ast, Kind::Limit, this, expression = limit));
             }
             (this, first)
         }
@@ -930,8 +951,7 @@ fn parse_group_concat(p: &mut Parser) -> Res {
             (first, separator)
         }
     };
-    let args = [("this", this.into()), ("separator", separator.into())];
-    p.expression(Kind::GroupConcat, args).map(Some)
+    node!(p, Kind::GroupConcat, this, separator).map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_quantile
@@ -946,16 +966,14 @@ fn parse_quantile(p: &mut Parser, kind: Kind) -> Res {
         Some(level) => level,
         None => p.ast.number("0.5"),
     };
-    let args = [("this", this.into()), ("quantile", level.into())];
-    p.expression(kind, args).map(Some)
+    node!(p, kind, this, quantile = level).map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_column_def
 fn parse_column_def(p: &mut Parser, this: Option<NodeId>, computed_column: bool) -> Res {
     if p.match_(TokenType::DOT) {
         let field = p.parse_id_var(true, None)?;
-        let args = [("this", this.into()), ("expression", field.into())];
-        return Ok(Some(p.ast.create(Kind::Dot, args)));
+        return Ok(Some(make!(p.ast, Kind::Dot, this, expression = field)));
     }
     p.parse_column_def_base(this, computed_column)
 }
@@ -983,9 +1001,7 @@ fn optional_interval(p: &mut Parser) -> Res {
 // py: parsers/clickhouse.py::ClickHouseParser._parse_auto_refresh_property
 fn parse_auto_refresh_property(p: &mut Parser) -> Res {
     let index = p.index - 1;
-    let cadence = p
-        .match_texts(&["EVERY", "AFTER"])
-        .then(|| p.prev_upper());
+    let cadence = p.match_texts(&["EVERY", "AFTER"]).then(|| p.prev_upper());
     let interval = match cadence {
         Some(_) => optional_interval(p)?,
         None => None,
@@ -1033,16 +1049,18 @@ fn parse_auto_refresh_property(p: &mut Parser) -> Res {
         false => None,
     };
     let append = p.match_text_seq(&["APPEND"]);
-    let args = [
-        ("this", interval.into()),
-        ("cadence", cadence.into()),
-        ("offset", offset.into()),
-        ("randomize", randomize.into()),
-        ("expressions", dependencies.into()),
-        ("settings", settings.into()),
-        ("append", append.into()),
-    ];
-    p.expression(Kind::AutoRefreshProperty, args).map(Some)
+    node!(
+        p,
+        Kind::AutoRefreshProperty,
+        this = interval,
+        cadence,
+        offset,
+        randomize,
+        expressions = dependencies,
+        settings,
+        append
+    )
+    .map(Some)
 }
 
 // INDEX name1 expr TYPE type1(args) GRANULARITY value
@@ -1062,13 +1080,15 @@ fn parse_index_constraint(p: &mut Parser) -> Res {
         true => p.parse_term(true)?.into(),
         false => false.into(),
     };
-    let args = [
-        ("this", this.into()),
-        ("expression", expression.into()),
-        ("index_type", index_type),
-        ("granularity", granularity),
-    ];
-    p.expression(Kind::IndexColumnConstraint, args).map(Some)
+    node!(
+        p,
+        Kind::IndexColumnConstraint,
+        this,
+        expression,
+        index_type,
+        granularity
+    )
+    .map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_partition
@@ -1079,12 +1099,11 @@ fn parse_partition(p: &mut Parser) -> Res {
     let expressions = match p.match_text_seq(&["ID"]) {
         true => {
             let id = p.parse_string()?;
-            vec![p.expression(Kind::PartitionId, [("this", id.into())])?]
+            vec![node!(p, Kind::PartitionId, this = id)?]
         }
         false => p.parse_expressions()?,
     };
-    let args = [("expressions", expressions.into())];
-    p.expression(Kind::Partition, args).map(Some)
+    node!(p, Kind::Partition, expressions).map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_alter_table_replace
@@ -1096,8 +1115,7 @@ fn parse_alter_table_replace(p: &mut Parser) -> Res {
         return Ok(None);
     }
     let source = p.parse_table_parts(false, false, false)?;
-    let args = [("expression", partition.into()), ("source", source.into())];
-    p.expression(Kind::ReplacePartition, args).map(Some)
+    node!(p, Kind::ReplacePartition, expression = partition, source).map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_alter_table_alter
@@ -1108,8 +1126,7 @@ fn parse_alter_table_alter(p: &mut Parser) -> Res {
             return Ok(None);
         };
         let expressions = p.ast.get(properties, "expressions").clone();
-        let args = [("expressions", expressions)];
-        return p.expression(Kind::AlterModifySqlSecurity, args).map(Some);
+        return node!(p, Kind::AlterModifySqlSecurity, expressions).map(Some);
     }
     // https://clickhouse.com/docs/sql-reference/statements/alter/column#modify-column
     let alter = p.parse_alter_table_alter_base()?;
@@ -1121,15 +1138,14 @@ fn parse_definer(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let this = if p.match_(TokenType::CURRENT_USER) {
         let name = p.prev_upper();
-        Some(p.ast.create(Kind::Var, [("this", name.into())]))
+        Some(make!(p.ast, Kind::Var, this = name))
     } else {
         match p.parse_string()? {
             Some(this) => Some(this),
             None => p.parse_id_var(true, None)?,
         }
     };
-    let args = [("this", this.into())];
-    Ok(Some(p.ast.create(Kind::DefinerProperty, args)))
+    Ok(Some(make!(p.ast, Kind::DefinerProperty, this)))
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_projection_def
@@ -1139,8 +1155,7 @@ fn parse_projection_def(p: &mut Parser) -> Res {
     }
     let this = p.parse_id_var(true, None)?;
     let expression = p.parse_wrapped(false, |p| p.parse_statement())?;
-    let args = [("this", this.into()), ("expression", expression.into())];
-    p.expression(Kind::ProjectionDef, args).map(Some)
+    node!(p, Kind::ProjectionDef, this, expression).map(Some)
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_constraint
@@ -1162,8 +1177,7 @@ fn parse_alias(p: &mut Parser, this: Option<NodeId>, explicit: bool) -> Res {
 
 fn apply(p: &mut Parser, this: Option<NodeId>) -> Res {
     let function = p.parse_var(true, None, false)?;
-    let args = [("this", this.into()), ("expression", function.into())];
-    Ok(Some(p.ast.create(Kind::Apply, args)))
+    Ok(Some(make!(p.ast, Kind::Apply, this, expression = function)))
 }
 
 // py: parsers/clickhouse.py::ClickHouseParser._parse_expression
@@ -1202,8 +1216,7 @@ fn parse_value(p: &mut Parser, values: bool) -> Res {
             let mut tuples = Vec::new();
             for expression in expressions {
                 let inner = p.ast.unnest(expression);
-                let args = [("expressions", vec![inner].into())];
-                tuples.push(p.expression(Kind::Tuple, args)?);
+                tuples.push(node!(p, Kind::Tuple, expressions = vec![inner])?);
             }
             p.ast.set(value, "expressions", tuples);
         }
@@ -1226,13 +1239,15 @@ fn parse_detach(p: &mut Parser) -> Res {
     };
     let permanent = p.match_text_seq(&["PERMANENTLY"]);
     let sync = p.match_text_seq(&["SYNC"]);
-    let args = [
-        ("this", this.into()),
-        ("kind", kind),
-        ("exists", exists.into()),
-        ("cluster", cluster.into()),
-        ("permanent", permanent.into()),
-        ("sync", sync.into()),
-    ];
-    p.expression(Kind::Detach, args).map(Some)
+    node!(
+        p,
+        Kind::Detach,
+        this,
+        kind,
+        exists,
+        cluster,
+        permanent,
+        sync
+    )
+    .map(Some)
 }

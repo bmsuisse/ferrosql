@@ -5,8 +5,8 @@ use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::{Name, PyScalar};
-use crate::parser::query::count_sum;
 use crate::parser::query::TableArgs;
+use crate::parser::query::count_sum;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::time::format_time;
 use crate::tokens::TokenType;
@@ -78,7 +78,9 @@ fn hooks(hooks: &mut ParserHooks) {
 /// The argument count, after the args a builder pops first.
 pub(crate) fn builder_arg_count(p: &Parser, name: &str, args: &[NodeId]) -> usize {
     let pops = name == "HASHBYTES"
-        && p.class.lineage().contains(&crate::dialects::ParserClass::TSQL)
+        && p.class
+            .lineage()
+            .contains(&crate::dialects::ParserClass::TSQL)
         && args.first().is_some_and(|&kind| {
             p.ast.is_string(kind)
                 && matches!(
@@ -94,7 +96,9 @@ pub(crate) fn builder_arg_count(p: &Parser, name: &str, args: &[NodeId]) -> usiz
     }
     // LEVENSHTEIN_LESS_EQUAL pops its last argument.
     let popped = name == "LEVENSHTEIN_LESS_EQUAL"
-        && p.class.lineage().contains(&crate::dialects::ParserClass::Postgres);
+        && p.class
+            .lineage()
+            .contains(&crate::dialects::ParserClass::Postgres);
     args.len().saturating_sub(usize::from(pops || popped))
 }
 
@@ -203,8 +207,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
                 Some(function) => Some(function),
                 None => p.parse_var(true, None, false)?,
             };
-            let args = [("this", this.into()), ("expression", expression.into())];
-            p.expression(Kind::ScopeResolution, args).map(Some)
+            node!(p, Kind::ScopeResolution, this, expression).map(Some)
         }),
         _ => None,
     }
@@ -246,17 +249,12 @@ fn parse_execute(p: &mut Parser) -> Res {
         ..Default::default()
     })?;
     let expressions = p.parse_csv(|p| p.parse_expression())?;
-    let args = [
-        ("this", this.into()),
-        ("expressions", expressions.into()),
-        ("return_status", return_status.into()),
-    ];
-    let execute = p.expression(Kind::Execute, args)?;
+    let execute = node!(p, Kind::Execute, this, expressions, return_status)?;
     if !p.ast.name(execute).eq_ignore_ascii_case("sp_executesql") {
         return Ok(Some(execute));
     }
-    let args = ["this", "expressions", "return_status"]
-        .map(|key| (key, p.ast.get(execute, key).clone()));
+    let args =
+        ["this", "expressions", "return_status"].map(|key| (key, p.ast.get(execute, key).clone()));
     p.expression(Kind::ExecuteSql, args).map(Some)
 }
 
@@ -269,8 +267,7 @@ fn parse_datepart(p: &mut Parser) -> Res {
         false => Value::Bool(false),
     };
     let name = this.map(|this| helpers::map_date_part(&mut p.ast, this, &p.dialect));
-    let args = [("this", name.into()), ("expression", expression)];
-    p.expression(Kind::Extract, args).map(Some)
+    node!(p, Kind::Extract, this = name, expression).map(Some)
 }
 
 // py: parsers/tsql.py::TSQLParser.FUNCTION_PARSERS
@@ -278,12 +275,7 @@ fn parse_json_arrayagg(p: &mut Parser) -> Res {
     let this = p.parse_bitwise()?;
     let order = p.parse_order(None, false, true)?;
     let null_handling = p.parse_on_handling("NULL", &["NULL", "ABSENT"])?;
-    let args = [
-        ("this", this.into()),
-        ("order", order.into()),
-        ("null_handling", null_handling),
-    ];
-    p.expression(Kind::JSONArrayAgg, args).map(Some)
+    node!(p, Kind::JSONArrayAgg, this, order, null_handling).map(Some)
 }
 
 // py: parser.py::Parser._parse_next_value_for
@@ -297,8 +289,7 @@ pub(crate) fn parse_next_value_for(p: &mut Parser) -> Res {
         true => Value::from(p.parse_wrapped(false, |p| p.parse_order(None, false, true))?),
         false => Value::Bool(false),
     };
-    let args = [("this", this.into()), ("order", order)];
-    p.expression(Kind::NextValueFor, args).map(Some)
+    node!(p, Kind::NextValueFor, this, order).map(Some)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_alter_table_set
@@ -341,8 +332,7 @@ fn parse_options(p: &mut Parser) -> Res<Value> {
         };
         p.match_(TokenType::EQ);
         let expression = p.parse_primary_or_var()?;
-        let args = [("this", option.into()), ("expression", expression.into())];
-        p.expression(Kind::QueryOption, args).map(Some)
+        node!(p, Kind::QueryOption, this = option, expression).map(Some)
     })?;
     Ok(options.into())
 }
@@ -354,8 +344,7 @@ fn parse_key_value_option(p: &mut Parser) -> Res<NodeId> {
         true => p.parse_wrapped(false, |p| p.parse_string())?,
         false => None,
     };
-    let args = [("this", this.into()), ("expression", expression.into())];
-    Ok(p.ast.create(Kind::XMLKeyValueOption, args))
+    Ok(make!(p.ast, Kind::XMLKeyValueOption, this, expression))
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_for_clause_option
@@ -364,8 +353,7 @@ fn parse_for_clause_option(p: &mut Parser, options: Options) -> Res {
         Some(this) => this,
         None => parse_key_value_option(p)?,
     };
-    p.expression(Kind::QueryOption, [("this", this.into())])
-        .map(Some)
+    node!(p, Kind::QueryOption, this).map(Some)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_for
@@ -376,14 +364,12 @@ fn parse_for(p: &mut Parser) -> Res {
     ] {
         if p.match_pair(TokenType::FOR, token) {
             let expressions = p.parse_csv(|p| parse_for_clause_option(p, options))?;
-            let args = [("kind", kind.into()), ("expressions", expressions.into())];
-            return p.expression(Kind::ForClause, args).map(Some);
+            return node!(p, Kind::ForClause, kind, expressions).map(Some);
         }
     }
     // FOR BROWSE is a bare keyword. BROWSE has no dedicated TokenType.
     if p.match_text_seq(&["FOR", "BROWSE"]) {
-        let args = [("kind", "BROWSE".into())];
-        return p.expression(Kind::ForClause, args).map(Some);
+        return node!(p, Kind::ForClause, kind = "BROWSE").map(Some);
     }
     Ok(None)
 }
@@ -418,9 +404,7 @@ fn parse_commit_or_rollback(p: &mut Parser) -> Res {
     p.match_texts(&["TRAN", "TRANSACTION"]);
     let this = p.parse_id_var_default()?;
     if rollback {
-        return p
-            .expression(Kind::Rollback, [("this", this.into())])
-            .map(Some);
+        return node!(p, Kind::Rollback, this).map(Some);
     }
     let mut durability = Value::None;
     if p.match_pair(TokenType::WITH, TokenType::L_PAREN) {
@@ -434,8 +418,7 @@ fn parse_commit_or_rollback(p: &mut Parser) -> Res {
         }
         p.match_r_paren(None)?;
     }
-    let args = [("this", this.into()), ("durability", durability)];
-    p.expression(Kind::Commit, args).map(Some)
+    node!(p, Kind::Commit, this, durability).map(Some)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_transaction
@@ -445,7 +428,7 @@ fn parse_transaction(p: &mut Parser) -> Res {
         return p.parse_as_command(&start).map(Some);
     }
     let this = p.parse_id_var_default()?;
-    let transaction = p.expression(Kind::Transaction, [("this", this.into())])?;
+    let transaction = node!(p, Kind::Transaction, this)?;
     if p.match_text_seq(&["WITH", "MARK"]) {
         let mark = p.parse_string()?;
         p.ast.set(transaction, "mark", mark);
@@ -511,15 +494,16 @@ fn parse_user_defined_function(p: &mut Parser, kind: Option<TokenType>) -> Res {
             false => p.ast.this(node).clone(),
         };
         let wrapped = p.ast.get(node, "wrapped").clone();
-        let args = [
-            ("this", name),
-            ("expressions", Value::List(expressions)),
-            ("wrapped", wrapped),
-        ];
-        return p.expression(Kind::StoredProcedure, args).map(Some);
+        return node!(
+            p,
+            Kind::StoredProcedure,
+            this = name,
+            expressions = Value::List(expressions),
+            wrapped
+        )
+        .map(Some);
     }
-    p.expression(Kind::UserDefinedFunction, [("this", this.into())])
-        .map(Some)
+    node!(p, Kind::UserDefinedFunction, this).map(Some)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_into
@@ -599,9 +583,7 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
             p.ast.set(node, "alias", table_alias);
         }
         let expressions = vec![Value::Node(var)];
-        let hint = p
-            .ast
-            .create(Kind::WithTableHint, [("expressions", expressions.into())]);
+        let hint = make!(p.ast, Kind::WithTableHint, expressions);
         p.ast.set(node, "hints", vec![hint]);
     }
     Ok(table)
@@ -648,12 +630,15 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
         .is_some_and(|this| p.ast.get(this, "temporary").truthy());
     if temporary {
         let properties = p.ast.child(node, "properties").unwrap_or_else(|| {
-            let empty = [("expressions", Value::List(Vec::new()))];
-            let properties = p.ast.create(Kind::Properties, empty);
+            let properties = make!(
+                p.ast,
+                Kind::Properties,
+                expressions = Value::List(Vec::new())
+            );
             p.ast.set(node, "properties", properties);
             properties
         });
-        let temporary = p.ast.create(Kind::TemporaryProperty, []);
+        let temporary = make!(p.ast, Kind::TemporaryProperty);
         p.ast.append(properties, "expressions", temporary);
     }
     Ok(create)
@@ -667,12 +652,7 @@ fn parse_if(p: &mut Parser) -> Res {
         true => Value::from(p.parse_block()?),
         false => Value::Bool(false),
     };
-    let args = [
-        ("this", this.into()),
-        ("true", on_true.into()),
-        ("false", on_false),
-    ];
-    p.expression(Kind::IfBlock, args).map(Some)
+    node!(p, Kind::IfBlock, this, true = on_true, false = on_false).map(Some)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_unique
@@ -684,7 +664,7 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
         let id = p.parse_id_var(false, None)?;
         p.parse_schema(id)?
     };
-    p.expression(Kind::UniqueColumnConstraint, [("this", this.into())])
+    node!(p, Kind::UniqueColumnConstraint, this)
 }
 
 // py: parsers/tsql.py::TSQLParser._parse_update
@@ -709,14 +689,11 @@ fn parse_partition(p: &mut Parser) -> Res {
             false => None,
         };
         match high {
-            Some(high) => {
-                let args = [("this", low.into()), ("expression", high.into())];
-                p.expression(Kind::PartitionRange, args).map(Some)
-            }
+            Some(high) => node!(p, Kind::PartitionRange, this = low, expression = high).map(Some),
             None => Ok(low),
         }
     })?;
-    let partition = p.expression(Kind::Partition, [("expressions", expressions.into())])?;
+    let partition = node!(p, Kind::Partition, expressions)?;
     p.match_r_paren(None)?;
     Ok(Some(partition))
 }
@@ -749,12 +726,13 @@ fn parse_alter_table_alter(p: &mut Parser) -> Res {
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "CHARINDEX" => |p, args| {
-            let pair = [
-                ("this", seq(&args, 1)),
-                ("substr", seq(&args, 0)),
-                ("position", seq(&args, 2)),
-            ];
-            Ok(p.ast.create(Kind::StrPosition, pair))
+            Ok(make!(
+                p.ast,
+                Kind::StrPosition,
+                this = seq(&args, 1),
+                substr = seq(&args, 0),
+                position = seq(&args, 2)
+            ))
         },
         "COUNT" => |p, args| Ok(count(p, &args, false)),
         "COUNT_BIG" => |p, args| Ok(count(p, &args, true)),
@@ -781,17 +759,18 @@ fn function(name: &str) -> Option<FunctionFn> {
         "FORMAT" => build_format,
         "HASHBYTES" => build_hashbytes,
         "ISNULL" => |p, args| {
-            let pair = [
-                ("this", seq(&args, 0)),
-                ("expressions", rest(&args, 1)),
-                ("is_null", true.into()),
-            ];
-            Ok(p.ast.create(Kind::Coalesce, pair))
+            Ok(make!(
+                p.ast,
+                Kind::Coalesce,
+                this = seq(&args, 0),
+                expressions = rest(&args, 1),
+                is_null = true
+            ))
         },
         "JSON_QUERY" => build_json_query,
-        "JSON_VALUE" => |p, args| {
-            crate::parser::port::json_with_path(p, Kind::JSONExtractScalar, args)
-        },
+        "JSON_VALUE" => {
+            |p, args| crate::parser::port::json_with_path(p, Kind::JSONExtractScalar, args)
+        }
         "LEN" => |p, args| build_with_arg_as_text(p, Kind::Length, &args),
         "LEFT" => |p, args| build_with_arg_as_text(p, Kind::Left, &args),
         "MONTH" => |p, args| Ok(date_part_of(p, Kind::Month, &args)),
@@ -799,8 +778,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         "PARSENAME" => build_parsename,
         "SQUARE" => |p, args| {
             let two = p.ast.number("2");
-            let pair = [("this", seq(&args, 0)), ("expression", two.into())];
-            Ok(p.ast.create(Kind::Pow, pair))
+            Ok(make!(
+                p.ast,
+                Kind::Pow,
+                this = seq(&args, 0),
+                expression = two
+            ))
         },
         "TIMEFROMPARTS" => |p, args| {
             let keys = ["hour", "min", "sec", "fractions", "precision"];
@@ -836,20 +819,25 @@ fn positional<const N: usize>(
 }
 
 fn count(p: &mut Parser, args: &[NodeId], big_int: bool) -> NodeId {
-    let pair = [
-        ("this", seq(args, 0)),
-        ("expressions", rest(args, 1)),
-        ("big_int", big_int.into()),
-    ];
-    p.ast.create(Kind::Count, pair)
+    make!(
+        p.ast,
+        Kind::Count,
+        this = seq(args, 0),
+        expressions = rest(args, 1),
+        big_int
+    )
 }
 
 /// A date-part node over the first arg, with default date 1900-01-01.
 fn date_part_of(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let default = p.ast.string("1900-01-01");
-    let pair = [("this", seq(args, 0)), ("default_date", default.into())];
-    let date = p.ast.create(Kind::TsOrDsToDate, pair);
-    p.ast.create(kind, [("this", date.into())])
+    let date = make!(
+        p.ast,
+        Kind::TsOrDsToDate,
+        this = seq(args, 0),
+        default_date = default
+    );
+    make!(p.ast, kind, this = date)
 }
 
 /// The time mapping of the TSQL family, with `extra` on top.
@@ -886,8 +874,7 @@ fn build_datename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         Some(&this) => Some(cast_to(p, this, DType::DATETIME2)?),
         None => None,
     };
-    let pair = [("this", this.into()), ("format", format.into())];
-    Ok(p.ast.create(Kind::TimeToStr, pair))
+    Ok(make!(p.ast, Kind::TimeToStr, this, format))
 }
 
 /// Whether `text` contains a date format letter.
@@ -921,30 +908,32 @@ fn build_format(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         }
         (false, None) => (Kind::TimeToStr, None),
     };
-    let pair = [
-        ("this", seq(&args, 0)),
-        ("format", format.into()),
-        ("culture", seq(&args, 2)),
-    ];
-    Ok(p.ast.create(kind, pair))
+    Ok(make!(
+        p.ast,
+        kind,
+        this = seq(&args, 0),
+        format,
+        culture = seq(&args, 2)
+    ))
 }
 
 // py: parsers/tsql.py::_build_eomonth
 fn build_eomonth(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    let date = p.ast.create(Kind::TsOrDsToDate, [("this", seq(&args, 0))]);
+    let date = make!(p.ast, Kind::TsOrDsToDate, this = seq(&args, 0));
     let this = match args.get(1) {
         None => date,
         Some(&month_lag) => {
             let unit = p.ast.var(Name::Str("month"))?;
-            let pair = [
-                ("this", date.into()),
-                ("expression", month_lag.into()),
-                ("unit", unit.into()),
-            ];
-            p.ast.create(Kind::DateAdd, pair)
+            make!(
+                p.ast,
+                Kind::DateAdd,
+                this = date,
+                expression = month_lag,
+                unit
+            )
         }
     };
-    Ok(p.ast.create(Kind::LastDay, [("this", this.into())]))
+    Ok(make!(p.ast, Kind::LastDay, this))
 }
 
 // py: parsers/tsql.py::_build_hashbytes
@@ -970,15 +959,16 @@ fn build_hashbytes(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         "SHA2_512" => (Kind::SHA2Digest, Some("512")),
         _ => {
             let copies = [kind, data].map(|arg| Value::Node(p.ast.copy(arg)));
-            let pair = [
-                ("this", "HASHBYTES".into()),
-                ("expressions", copies.to_vec().into()),
-            ];
-            return Ok(p.ast.create(Kind::Anonymous, pair));
+            return Ok(make!(
+                p.ast,
+                Kind::Anonymous,
+                this = "HASHBYTES",
+                expressions = copies.to_vec()
+            ));
         }
     };
     let length = length.map(|length| p.ast.number(length));
-    let node = p.ast.create(target, [("this", data.into())]);
+    let node = make!(p.ast, target, this = data);
     if let Some(length) = length {
         p.ast.set(node, "length", length);
     }
@@ -1038,27 +1028,27 @@ fn build_date_delta(p: &mut Parser, args: &[NodeId], big_int: bool) -> Res<NodeI
                 start = Some(p.ast.string(&adds));
             }
             _ => {
-                let pair = [
-                    ("this", this),
-                    ("expression", number.into()),
-                    ("unit", unit.into()),
-                    ("big_int", big_int.into()),
-                ];
-                return Ok(p.ast.create(Kind::DateDiff, pair));
+                return Ok(make!(
+                    p.ast,
+                    Kind::DateDiff,
+                    this,
+                    expression = number,
+                    unit,
+                    big_int
+                ));
             }
         }
     }
-    let this = p.ast.create(Kind::TimeStrToTime, [("this", this)]);
-    let expression = p
-        .ast
-        .create(Kind::TimeStrToTime, [("this", start.into())]);
-    let pair = [
-        ("this", this.into()),
-        ("expression", expression.into()),
-        ("unit", unit.into()),
-        ("big_int", big_int.into()),
-    ];
-    Ok(p.ast.create(Kind::DateDiff, pair))
+    let this = make!(p.ast, Kind::TimeStrToTime, this);
+    let expression = make!(p.ast, Kind::TimeStrToTime, this = start);
+    Ok(make!(
+        p.ast,
+        Kind::DateDiff,
+        this,
+        expression,
+        unit,
+        big_int
+    ))
 }
 
 // py: parsers/tsql.py::_build_with_arg_as_text
@@ -1067,7 +1057,7 @@ fn build_with_arg_as_text(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<No
         Some(&this) if !p.ast.is_string(this) => Some(cast_to(p, this, DType::TEXT)?),
         this => this.copied(),
     };
-    let node = p.ast.create(kind, [("this", this.into())]);
+    let node = make!(p.ast, kind, this);
     if let Some(&expression) = args.get(1) {
         p.ast.set(node, "expression", expression);
     }
@@ -1095,16 +1085,21 @@ fn build_parsename(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         if split_count <= 4 {
             let part = part_number(p, split_count + 1, part_index)?;
             let delimiter = p.ast.string(".");
-            let pair = [
-                ("this", this.into()),
-                ("delimiter", delimiter.into()),
-                ("part_index", part.into()),
-            ];
-            return Ok(p.ast.create(Kind::SplitPart, pair));
+            return Ok(make!(
+                p.ast,
+                Kind::SplitPart,
+                this,
+                delimiter,
+                part_index = part
+            ));
         }
     }
-    let pair = [("this", "PARSENAME".into()), ("expressions", args.into())];
-    Ok(p.ast.create(Kind::Anonymous, pair))
+    Ok(make!(
+        p.ast,
+        Kind::Anonymous,
+        this = "PARSENAME",
+        expressions = args
+    ))
 }
 
 // py: parsers/tsql.py::_build_json_query
@@ -1133,8 +1128,7 @@ fn build_datetrunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         )
     }) {
         let day = p.ast.var(Name::Str("SUNDAY"))?;
-        unit = Some(p.ast.create(Kind::WeekStart, [("this", day.into())]));
+        unit = Some(make!(p.ast, Kind::WeekStart, this = day));
     }
-    let pair = [("this", this.into()), ("unit", unit.into())];
-    Ok(p.ast.create(Kind::TimestampTrunc, pair))
+    Ok(make!(p.ast, Kind::TimestampTrunc, this, unit))
 }

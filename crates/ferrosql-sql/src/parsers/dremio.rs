@@ -29,13 +29,14 @@ fn function(name: &str) -> Option<FunctionFn> {
         "TO_DATE" => |p, args| Ok(formatted_time(p, &args, Kind::TsOrDsToDate)),
         "REGEXP_SPLIT" => |p, args| {
             let arg = |i: usize| Value::from(args.get(i).copied());
-            let pairs = [
-                ("this", arg(0)),
-                ("expression", arg(1)),
-                ("mode", arg(2)),
-                ("limit", arg(3)),
-            ];
-            Ok(p.ast.create(Kind::RegexpSplit, pairs))
+            Ok(make!(
+                p.ast,
+                Kind::RegexpSplit,
+                this = arg(0),
+                expression = arg(1),
+                mode = arg(2),
+                limit = arg(3)
+            ))
         },
         "TO_CHAR" => to_char_is_numeric_handler,
         _ => return None,
@@ -70,15 +71,15 @@ fn date_delta_with_cast_interval(p: &mut Parser, args: &[NodeId], kind: Kind) ->
         && let Some(span) = p.ast.this(to).as_node()
         && p.ast.is(span, Kind::Interval)
     {
-        let pairs = [
-            ("this", date.into()),
-            ("expression", p.ast.this(interval).clone()),
-            ("unit", p.ast.get(span, "unit").clone()),
-        ];
-        return p.ast.create(kind, pairs);
+        return make!(
+            p.ast,
+            kind,
+            this = date,
+            expression = p.ast.this(interval).clone(),
+            unit = p.ast.get(span, "unit").clone()
+        );
     }
-    let pairs = [("this", date.into()), ("expression", interval.into())];
-    p.ast.create(kind, pairs)
+    make!(p.ast, kind, this = date, expression = interval)
 }
 
 // py: parsers/dremio.py::datetype_handler
@@ -96,20 +97,15 @@ fn datetype_handler(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     };
     if let (Some(year), Some(month), Some(day)) = (number(year), number(month), number(day)) {
         let date = p.ast.string(&format!("{year:04}-{month:02}-{day:02}"));
-        return Ok(p.ast.create(Kind::Date, [("this", date.into())]));
+        return Ok(make!(p.ast, Kind::Date, this = date));
     }
     let first = p.ast.string("-");
     let second = p.ast.string("-");
     let parts = vec![year, first, month, second, day];
     let coalesce = p.dialect.data.flags.concat_coalesce;
-    let pairs = [
-        ("expressions", parts.into()),
-        ("coalesce", Value::Bool(coalesce)),
-    ];
-    let concat = p.ast.create(Kind::Concat, pairs);
+    let concat = make!(p.ast, Kind::Concat, expressions = parts, coalesce);
     let to = p.ast.data_type(DType::DATE);
-    let pairs = [("this", concat.into()), ("to", to.into())];
-    Ok(p.ast.create(Kind::Cast, pairs))
+    Ok(make!(p.ast, Kind::Cast, this = concat, to))
 }
 
 // py: parsers/dremio.py::DremioParser._parse_current_date_utc
@@ -117,11 +113,9 @@ fn parse_current_date_utc(p: &mut Parser) -> Res {
     if p.match_(TokenType::L_PAREN) {
         p.match_r_paren(None)?;
     }
-    let now = p.ast.create(Kind::CurrentTimestamp, []);
+    let now = make!(p.ast, Kind::CurrentTimestamp);
     let zone = p.ast.string("UTC");
-    let pairs = [("this", now.into()), ("zone", zone.into())];
-    let at = p.ast.create(Kind::AtTimeZone, pairs);
+    let at = make!(p.ast, Kind::AtTimeZone, this = now, zone);
     let to = p.ast.data_type(DType::DATE);
-    let pairs = [("this", at.into()), ("to", to.into())];
-    Ok(Some(p.ast.create(Kind::Cast, pairs)))
+    Ok(Some(make!(p.ast, Kind::Cast, this = at, to)))
 }

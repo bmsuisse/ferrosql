@@ -434,13 +434,12 @@ impl<'a> TypeAnnotator<'a> {
 
     pub fn nested(&mut self, dtype: DType, expressions: Vec<NodeId>) -> NodeId {
         let items = Value::from(expressions);
-        self.ast.create(
+        make!(
+            self.ast,
             Kind::DataType,
-            [
-                ("this", dtype.into()),
-                ("expressions", items),
-                ("nested", true.into()),
-            ],
+            this = dtype,
+            expressions = items,
+            nested = true
         )
     }
 
@@ -889,7 +888,7 @@ impl<'a> TypeAnnotator<'a> {
         let column = match physical {
             Some(physical) => {
                 let identifier = self.ast.identifier(&physical, Some(true));
-                self.ast.create(Kind::Column, [("this", identifier.into())])
+                make!(self.ast, Kind::Column, this = identifier)
             }
             None => expr,
         };
@@ -1003,8 +1002,7 @@ impl<'a> TypeAnnotator<'a> {
                 return self.set_type(expression, DType::UNKNOWN);
             }
             let identifier = self.ast.identifier(&name, None);
-            let args = [("this", identifier.into()), ("kind", kind.into())];
-            columns.push(self.ast.create(Kind::ColumnDef, args));
+            columns.push(make!(self.ast, Kind::ColumnDef, this = identifier, kind));
         }
         if columns.is_empty() {
             return self.set_type(expression, DType::UNKNOWN);

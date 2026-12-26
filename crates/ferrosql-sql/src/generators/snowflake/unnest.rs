@@ -53,34 +53,37 @@ fn unnest_generate_date_array(ast: &mut Ast, unnest: NodeId, array: NodeId) -> R
     };
     let int = ast.cast(value, &DType::INT.into(), &[], true)?;
     let date = ast.cast(start, &DType::DATE.into(), &[], true)?;
-    let args = [
-        ("this", date.into()),
-        ("expression", int.into()),
-        ("unit", step_unit.into()),
-    ];
-    let date_add = ast.create(Kind::DateAdd, args);
+    let date_add = make!(
+        ast,
+        Kind::DateAdd,
+        this = date,
+        expression = int,
+        unit = step_unit
+    );
 
     // `DATEDIFF` counts the values of the sequence
     let diff_unit = match unit {
         Some(unit) => Some(map_unit(ast, unit)?),
         None => None,
     };
-    let args = [
-        ("this", end.into()),
-        ("expression", start.into()),
-        ("unit", diff_unit.into()),
-        ("date_part_boundary", true.into()),
-    ];
-    let diff = ast.create(Kind::DateDiff, args);
+    let diff = make!(
+        ast,
+        Kind::DateDiff,
+        this = end,
+        expression = start,
+        unit = diff_unit,
+        date_part_boundary = true
+    );
     let one = ast.number("1");
     let count = ast.binop(diff, Kind::Add, &Convert::Node(one), false);
     let zero = ast.number("0");
-    let args = [
-        ("start", zero.into()),
-        ("end", count.into()),
-        ("is_end_exclusive", true.into()),
-    ];
-    let sequence = ast.create(Kind::GenerateSeries, args);
+    let sequence = make!(
+        ast,
+        Kind::GenerateSeries,
+        start = zero,
+        end = count,
+        is_end_exclusive = true
+    );
     ast.set(unnest, "expressions", vec![sequence]);
 
     let parent = ast[unnest].parent;
@@ -105,8 +108,8 @@ fn unnest_generate_date_array(ast: &mut Ast, unnest: NodeId, array: NodeId) -> R
         }
         if let Some(this) = ast.child(join, "this") {
             ast.pop(this);
-            let lateral = ast.create(Kind::Lateral, [("this", this.into())]);
-            let joined = ast.create(Kind::Join, [("this", lateral.into())]);
+            let lateral = make!(ast, Kind::Lateral, this);
+            let joined = make!(ast, Kind::Join, this = lateral);
             ast.replace(join, joined);
         }
     } else {
@@ -142,9 +145,9 @@ pub(super) fn generate_date_array(ast: &mut Ast, expression: NodeId) -> Res {
         };
         if !ast.is(parent, Kind::Unnest) {
             let copy = ast.copy(array);
-            let unnest = ast.create(Kind::Unnest, [("expressions", vec![copy].into())]);
-            let star = ast.create(Kind::Star, []);
-            let aggregate = ast.create(Kind::ArrayAgg, [("this", star.into())]);
+            let unnest = make!(ast, Kind::Unnest, expressions = vec![copy]);
+            let star = make!(ast, Kind::Star);
+            let aggregate = make!(ast, Kind::ArrayAgg, this = star);
             let select = ast.select(&[aggregate], false)?;
             let select = ast.from_(select, unnest, false);
             let subquery = ast.subquery(select, None, false)?;
@@ -364,8 +367,7 @@ pub(super) fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         }
         None => {
             let this = g.ast.to_identifier(Name::Str("_u"), None, false)?;
-            let args = [("this", this.into()), ("columns", names.into())];
-            g.ast.create(Kind::TableAlias, args)
+            make!(g.ast, Kind::TableAlias, this, columns = names)
         }
     };
 
@@ -419,13 +421,10 @@ mod tests {
     #[test]
     fn unnest_without_an_input_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
         let mut ast = Ast::new();
-        let unnest = ast.create(Kind::Unnest, []);
+        let unnest = make!(ast, Kind::Unnest);
         let dialect = Dialect::get_or_raise("snowflake")?;
         let mut generator = Generator::new(dialect, GeneratorOptions::default(), ast)?;
-        assert!(matches!(
-            generator.sql(unnest),
-            Err(SqlglotError::Value(_))
-        ));
+        assert!(matches!(generator.sql(unnest), Err(SqlglotError::Value(_))));
         Ok(())
     }
 }

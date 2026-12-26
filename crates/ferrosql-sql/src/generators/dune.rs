@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use crate::ast::{Kind, NodeId};
 use crate::generator::{Generator, Sql, SqlFn};

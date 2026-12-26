@@ -148,7 +148,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::DATABASE)) => |p| {
             let this = p.parse_table(TableArgs::default())?;
-            p.expression(Kind::Use, [("this", this.into())]).map(Some)
+            node!(p, Kind::Use, this).map(Some)
         },
         (Table::Statement, Key::Token(TokenType::EXECUTE)) => parse_execute,
         (Table::Statement, Key::Token(TokenType::REPLACE)) => |p| p.parse_create(),
@@ -169,14 +169,9 @@ fn function(name: &str) -> Option<FunctionFn> {
         "RANDOM" => |p, args| {
             let lower = args.first().copied();
             let upper = args.get(1).copied();
-            let pairs = [("lower", lower.into()), ("upper", upper.into())];
-            Ok(p.ast.create(Kind::Rand, pairs))
+            Ok(make!(p.ast, Kind::Rand, lower, upper))
         },
-        "TRUNC" => |p, args| {
-            helpers::build_formatted_trunc(
-                &mut p.ast, &args, &p.dialect,
-            )
-        },
+        "TRUNC" => |p, args| helpers::build_formatted_trunc(&mut p.ast, &args, &p.dialect),
         _ => return None,
     })
 }
@@ -214,11 +209,12 @@ fn parse_primary(p: &mut Parser) -> Res {
             p.raise_at("Invalid hexadecimal character literal", Some(&token))?;
         }
         p.advance();
-        let pairs = [
-            ("this", token.text.clone().into()),
-            ("is_character", true.into()),
-        ];
-        let node = p.ast.create(Kind::HexString, pairs);
+        let node = make!(
+            p.ast,
+            Kind::HexString,
+            this = token.text.clone(),
+            is_character = true
+        );
         let expression = p.finish_at(node, &token, Vec::new())?;
         let (end, col) = (p.curr().end, p.curr().col);
         let meta = &mut p.ast[expression].meta;
@@ -303,8 +299,7 @@ fn parse_execute(p: &mut Parser) -> Res {
         // Preserve other EXECUTE forms, such as EXECUTE IMMEDIATE.
         return p.parse_as_command(&start).map(Some);
     }
-    let pairs = [("this", this.into()), ("expressions", expressions.into())];
-    p.expression(Kind::Execute, pairs).map(Some)
+    node!(p, Kind::Execute, this, expressions).map(Some)
 }
 
 // py: parsers/teradata.py::TeradataParser._parse_locking_statement
@@ -315,8 +310,13 @@ fn parse_locking_statement(p: &mut Parser) -> Res {
     if query.is_none() {
         p.raise_error("Expected SELECT statement after LOCKING clause")?;
     }
-    let pairs = [("this", locking.into()), ("expression", query.into())];
-    p.expression(Kind::LockingStatement, pairs).map(Some)
+    node!(
+        p,
+        Kind::LockingStatement,
+        this = locking,
+        expression = query
+    )
+    .map(Some)
 }
 
 // py: parsers/teradata.py::TeradataParser._parse_translate
@@ -326,18 +326,19 @@ fn parse_translate(p: &mut Parser) -> Res {
     p.match_texts(&CHARSET_TRANSLATORS);
     let charset = p.prev_upper();
     let with_error = p.match_text_seq(&["WITH", "ERROR"]);
-    let pairs = [
-        ("this", this.into()),
-        ("expression", charset.into()),
-        ("with_error", with_error.into()),
-    ];
-    p.expression(Kind::TranslateCharacters, pairs).map(Some)
+    node!(
+        p,
+        Kind::TranslateCharacters,
+        this,
+        expression = charset,
+        with_error
+    )
+    .map(Some)
 }
 
 // py: parsers/teradata.py::TeradataParser._parse_delete
 fn parse_delete(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
-    let tokens = alias_tokens
-        .unwrap_or_else(|| p.flags.table_alias_tokens.without(TokenType::ALL));
+    let tokens = alias_tokens.unwrap_or_else(|| p.flags.table_alias_tokens.without(TokenType::ALL));
     let expression = p.parse_delete_base(Some(tokens))?;
     if let Some(node) = expression
         && !p.ast.get(node, "where").truthy()
@@ -374,12 +375,8 @@ fn parse_insert(p: &mut Parser) -> Res {
     }
     let this = p.ast.get(target, "this").clone();
     p.ast.set(node, "this", this);
-    let tuple = p
-        .ast
-        .create(Kind::Tuple, [("expressions", values.into())]);
-    let list = p
-        .ast
-        .create(Kind::Values, [("expressions", vec![tuple].into())]);
+    let tuple = make!(p.ast, Kind::Tuple, expressions = values);
+    let list = make!(p.ast, Kind::Values, expressions = vec![tuple]);
     let comments = p.ast.pop_comments(target);
     let list = p.finish(list, comments)?;
     p.ast.set(node, "expression", list);
@@ -412,11 +409,18 @@ fn parse_update(p: &mut Parser) -> Res {
 fn times_hundred(text: &str) -> Option<String> {
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
+    if !whole
+        .chars()
+        .chain(fraction.chars())
+        .all(|c| c.is_ascii_digit())
+    {
         return None;
     }
     // ponytail: exponents beyond 1000 are rejected rather than written out in full
-    let exponent: i64 = exponent.parse().ok().filter(|e: &i64| e.unsigned_abs() <= 1000)?;
+    let exponent: i64 = exponent
+        .parse()
+        .ok()
+        .filter(|e: &i64| e.unsigned_abs() <= 1000)?;
     let mut digits = format!("{whole}{fraction}")
         .trim_start_matches('0')
         .to_owned();
@@ -427,7 +431,11 @@ fn times_hundred(text: &str) -> Option<String> {
             Ordering::Equal => kept.parse::<u128>().ok()? % 2,
             Ordering::Less => 0,
         };
-        digits = format!("{}{}", kept.parse::<u128>().ok()? + up, "0".repeat(rest.len()));
+        digits = format!(
+            "{}{}",
+            kept.parse::<u128>().ok()? + up,
+            "0".repeat(rest.len())
+        );
     }
     let point = i64::try_from(digits.len()).ok()? - i64::try_from(fraction.len()).ok()?;
     let point = point + exponent + 2;
@@ -479,12 +487,7 @@ fn parse_rangen(p: &mut Parser) -> Res {
         true => Value::from(p.parse_assignment()?),
         false => false.into(),
     };
-    let pairs = [
-        ("this", this.into()),
-        ("expressions", expressions.into()),
-        ("each", each),
-    ];
-    p.expression(Kind::RangeN, pairs).map(Some)
+    node!(p, Kind::RangeN, this, expressions, each).map(Some)
 }
 
 // py: parsers/teradata.py::TeradataParser._parse_index_params
@@ -530,8 +533,7 @@ fn parse_table_function(p: &mut Parser) -> Res {
         parts.push(call);
         call = p.ast.dot_build(&parts)?;
     }
-    p.expression(Kind::TableFromRows, [("this", call.into())])
-        .map(Some)
+    node!(p, Kind::TableFromRows, this = call).map(Some)
 }
 
 // py: parsers/teradata.py::TeradataParser._parse_function
@@ -555,7 +557,7 @@ fn parse_function(p: &mut Parser, anonymous: bool, optional: bool, any_token: bo
             };
             if let Some(kind) = kind {
                 p.advance();
-                return p.expression(kind, []).map(Some);
+                return node!(p, kind).map(Some);
             }
             if name == "DATE" {
                 return Ok(None);
@@ -619,9 +621,7 @@ fn parse_conversion_type(p: &mut Parser) -> Res {
         p.advance_by(2);
         let mut closed = false;
         for _ in 0..max_params {
-            if !p.match_(TokenType::NUMBER)
-                || !p.prev_text().chars().all(|c| c.is_ascii_digit())
-            {
+            if !p.match_(TokenType::NUMBER) || !p.prev_text().chars().all(|c| c.is_ascii_digit()) {
                 return Ok(None);
             }
             if p.match_(TokenType::R_PAREN) {
@@ -694,27 +694,19 @@ fn parse_type(p: &mut Parser, parse_interval: bool, fallback_to_identifier: bool
         if let Some(to) = to {
             let numeric = p.ast.is_type(to, helpers::NUMERIC_TYPES);
             let node = if format.is_some() || !numeric {
-                let pairs = [
-                    ("this", this.into()),
-                    ("to", to.into()),
-                    ("format", format.into()),
-                ];
-                p.expression(Kind::TeradataConversion, pairs)?
+                node!(p, Kind::TeradataConversion, this, to, format)?
             } else {
-                p.expression(Kind::Cast, [("this", this.into()), ("to", to.into())])?
+                node!(p, Kind::Cast, this, to)?
             };
             this = Some(node);
         } else if let Some(format) = format {
-            let pairs = [("this", this.into()), ("format", format.into())];
-            this = Some(p.expression(Kind::FormatPhrase, pairs)?);
+            this = Some(node!(p, Kind::FormatPhrase, this, format)?);
         }
         if let Some(title) = get("TITLE") {
-            let pairs = [("this", this.into()), ("title", title.into())];
-            this = Some(p.expression(Kind::TeradataTitle, pairs)?);
+            this = Some(node!(p, Kind::TeradataTitle, this, title)?);
         }
         if let Some(alias) = get("NAMED") {
-            let pairs = [("this", this.into()), ("alias", alias.into())];
-            this = Some(p.expression(Kind::TeradataNamed, pairs)?);
+            this = Some(node!(p, Kind::TeradataNamed, this, alias)?);
         }
         this = p.parse_column_ops(this)?;
     }
@@ -725,9 +717,8 @@ fn parse_type(p: &mut Parser, parse_interval: bool, fallback_to_identifier: bool
 fn parse_projections(p: &mut Parser) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> {
     let (mut projections, exclude) = p.parse_projections_base()?;
     for projection in &mut projections {
-        let alias = Some(*projection).filter(|&n| {
-            p.ast.is(n, Kind::Alias) && !p.ast.is(n, Kind::TeradataNamed)
-        });
+        let alias = Some(*projection)
+            .filter(|&n| p.ast.is(n, Kind::Alias) && !p.ast.is(n, Kind::TeradataNamed));
         let Some(mut this) = (match alias {
             Some(alias) => p.ast.child(alias, "this"),
             None => Some(*projection),
@@ -738,11 +729,7 @@ fn parse_projections(p: &mut Parser) -> Res<(Vec<NodeId>, Option<Vec<NodeId>>)> 
         let mut named_alias = None;
         while p.ast.is_any(
             node,
-            &[
-                Kind::FormatPhrase,
-                Kind::TeradataTitle,
-                Kind::TeradataNamed,
-            ],
+            &[Kind::FormatPhrase, Kind::TeradataTitle, Kind::TeradataNamed],
         ) {
             let Some(child) = p.ast.child(node, "this") else {
                 break;
@@ -787,14 +774,15 @@ fn parse_window(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
         && !p.ast.get(node, "spec").truthy()
         && is_window_aggregate(&p.ast, node)
     {
-        let pairs = [
-            ("kind", "ROWS".into()),
-            ("start", "UNBOUNDED".into()),
-            ("start_side", "PRECEDING".into()),
-            ("end", "UNBOUNDED".into()),
-            ("end_side", "FOLLOWING".into()),
-        ];
-        let spec = p.ast.create(Kind::WindowSpec, pairs);
+        let spec = make!(
+            p.ast,
+            Kind::WindowSpec,
+            kind = "ROWS",
+            start = "UNBOUNDED",
+            start_side = "PRECEDING",
+            end = "UNBOUNDED",
+            end_side = "FOLLOWING"
+        );
         p.ast.set(node, "spec", spec);
     }
     Ok(window)
@@ -805,7 +793,7 @@ fn parse_window(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
 pub(crate) fn parse_query_band(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let band = match p.match_text_seq(&["NONE"]) {
-        true => Some(p.ast.create(Kind::Var, [("this", "NONE".into())])),
+        true => Some(make!(p.ast, Kind::Var, this = "NONE")),
         false => p.parse_string()?,
     };
     let update = p.match_text_seq(&["UPDATE"]);
@@ -817,10 +805,5 @@ pub(crate) fn parse_query_band(p: &mut Parser) -> Res {
     } else {
         Value::None
     };
-    let pairs = [
-        ("this", band.into()),
-        ("scope", scope),
-        ("update", update.into()),
-    ];
-    p.expression(Kind::QueryBand, pairs).map(Some)
+    node!(p, Kind::QueryBand, this = band, scope, update).map(Some)
 }

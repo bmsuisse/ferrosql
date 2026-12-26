@@ -1,13 +1,12 @@
-
+use super::GeneratorPort;
 use super::func_of;
 use super::value;
-use super::GeneratorPort;
-use crate::helper::is_int;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, TEMPORAL_TYPES};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, PyScalar};
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
+use crate::helper::is_int;
 use crate::not_ported;
 use crate::time::format_time;
 use crate::transforms;
@@ -83,10 +82,9 @@ fn lenient_parse_format(fmt: &str) -> String {
             continue;
         };
         let (left, right) = (&parts[i], &parts[i + 1]);
-        let left_adjacent =
-            (left.is_empty() && i > 0) || left.ends_with(|c: char| c.is_numeric());
-        let right_adjacent = (right.is_empty() && i + 1 < count)
-            || right.starts_with(|c: char| c.is_numeric());
+        let left_adjacent = (left.is_empty() && i > 0) || left.ends_with(|c: char| c.is_numeric());
+        let right_adjacent =
+            (right.is_empty() && i + 1 < count) || right.starts_with(|c: char| c.is_numeric());
         if !left_adjacent && !right_adjacent {
             *format = non_padded.to_owned();
         }
@@ -100,7 +98,10 @@ fn lenient_parse_format(fmt: &str) -> String {
 }
 
 // py: generators/hive.py::HiveGenerator.format_time
-pub(super) fn hive_format_time(g: &mut Generator, id: NodeId) -> Result<Option<String>, SqlglotError> {
+pub(super) fn hive_format_time(
+    g: &mut Generator,
+    id: NodeId,
+) -> Result<Option<String>, SqlglotError> {
     // Inferred property because this method is reused by other dialects under Hive
     let is_dialect_strict = g
         .dialect
@@ -165,7 +166,9 @@ fn scaled(number: &str, multiplier: i64) -> Result<String, SqlglotError> {
     let mut digits = times(&format!("{int}{fraction}"), multiplier.unsigned_abs());
     let places = i64::try_from(fraction.len()).map_err(|_| error())?;
     let exponent = exponent.parse::<i64>().ok();
-    let mut exponent = exponent.and_then(|e| e.checked_sub(places)).ok_or_else(error)?;
+    let mut exponent = exponent
+        .and_then(|e| e.checked_sub(places))
+        .ok_or_else(error)?;
     let is_int = !number.contains(['.', 'e', 'E']);
     let sign = if negative && (!is_int || digits != "0") {
         "-"
@@ -201,7 +204,9 @@ fn scaled(number: &str, multiplier: i64) -> Result<String, SqlglotError> {
 pub(super) fn py_text(ast: &Ast, id: NodeId) -> Result<String, SqlglotError> {
     match ast.to_py(id)? {
         PyScalar::Int(text) | PyScalar::Decimal(text) | PyScalar::Str(text) => Ok(text),
-        _ => Err(not_ported("expressions/core.py::Expression.to_py of this node")),
+        _ => Err(not_ported(
+            "expressions/core.py::Expression.to_py of this node",
+        )),
     }
 }
 
@@ -237,8 +242,7 @@ pub(super) fn add_date_sql(g: &mut Generator, id: NodeId) -> Sql {
                             "invalid literal for int() with base 10: '{text}'"
                         )));
                     }
-                    let args = [("this", text.into()), ("is_string", false.into())];
-                    let literal = g.ast.create(Kind::Literal, args);
+                    let literal = make!(g.ast, Kind::Literal, this = text, is_string = false);
                     py_text(&g.ast, literal)?
                 }
             };
@@ -317,9 +321,10 @@ fn str_to_unix_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/hive.py::_unix_to_time_sql
 fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = g.sql_key(id, "this")?;
-    let seconds = g.ast.child(id, "scale").is_none_or(|scale| {
-        g.ast.is_number(scale) && g.ast.name(scale) == "0"
-    });
+    let seconds = g
+        .ast
+        .child(id, "scale")
+        .is_none_or(|scale| g.ast.is_number(scale) && g.ast.name(scale) == "0");
     if seconds {
         return g.rename_func_sql("FROM_UNIXTIME", id);
     }
@@ -335,8 +340,9 @@ fn is_cast_time_format(g: &mut Generator, id: NodeId, format: &str) -> Result<bo
     if HIVE_NON_PADDED_TIME_FORMATS.contains(&format) {
         // The base render skips the lenient rewrite: a lax specifier pads back
         let padded = helpers::generator_format_time(g, id)?;
-        return Ok(padded
-            .is_some_and(|padded| [HIVE_TIME_FORMAT, HIVE_DATE_FORMAT].contains(&padded.as_str())));
+        return Ok(padded.is_some_and(|padded| {
+            [HIVE_TIME_FORMAT, HIVE_DATE_FORMAT].contains(&padded.as_str())
+        }));
     }
     Ok(false)
 }
@@ -388,9 +394,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
         Kind::ArgMax => |g, id| helpers::arg_max_or_min_no_count(g, id, "MAX_BY"),
         Kind::ArgMin => |g, id| helpers::arg_max_or_min_no_count(g, id, "MIN_BY"),
-        Kind::Array => |g, id| {
-            transforms::preprocess(g, id, &[transforms::inherit_struct_field_names], None)
-        },
+        Kind::Array => {
+            |g, id| transforms::preprocess(g, id, &[transforms::inherit_struct_field_names], None)
+        }
         Kind::ArrayToString => |g, id| func_of(g, id, "CONCAT_WS", &["expression", "this"]),
         Kind::ArraySort => array_sort_sql,
         Kind::With => helpers::no_recursive_cte_sql,
@@ -398,15 +404,17 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::DateStrToDate => helpers::datestrtodate_sql,
         Kind::DateToDi => |g, id| {
             let this = g.sql_key(id, "this")?;
-            Ok(format!("CAST(DATE_FORMAT({this}, {HIVE_DATEINT_FORMAT}) AS INT)"))
+            Ok(format!(
+                "CAST(DATE_FORMAT({this}, {HIVE_DATEINT_FORMAT}) AS INT)"
+            ))
         },
         Kind::DiToDate => |g, id| {
             let this = g.sql_key(id, "this")?;
-            Ok(format!("TO_DATE(CAST({this} AS STRING), {HIVE_DATEINT_FORMAT})"))
+            Ok(format!(
+                "TO_DATE(CAST({this} AS STRING), {HIVE_DATEINT_FORMAT})"
+            ))
         },
-        Kind::StorageHandlerProperty => {
-            |g, id| Ok(format!("STORED BY {}", g.sql_key(id, "this")?))
-        }
+        Kind::StorageHandlerProperty => |g, id| Ok(format!("STORED BY {}", g.sql_key(id, "this")?)),
         Kind::GenerateSeries | Kind::GenerateDateArray => helpers::sequence_sql,
         Kind::If => |g, id| helpers::if_sql(g, id, "IF", Value::None),
         Kind::ILike => helpers::no_ilike_sql,
@@ -422,9 +430,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.func("UNHEX", &[md5.into()])
         },
         Kind::Min => helpers::min_or_least,
-        Kind::MonthsBetween => {
-            |g, id| func_of(g, id, "MONTHS_BETWEEN", &["this", "expression"])
-        }
+        Kind::MonthsBetween => |g, id| func_of(g, id, "MONTHS_BETWEEN", &["this", "expression"]),
         Kind::NotNullColumnConstraint => |g, id| {
             Ok(match g.flag(id, "allow_null") {
                 true => String::new(),
@@ -509,12 +515,8 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             Ok(format!("({})", g.expressions(id, args)?))
         },
         Kind::NotForReplicationColumnConstraint | Kind::OnProperty => |_, _| Ok(String::new()),
-        Kind::PartitionedByBucket => {
-            |g, id| func_of(g, id, "BUCKET", &["expression", "this"])
-        }
-        Kind::PartitionByTruncate => {
-            |g, id| func_of(g, id, "TRUNCATE", &["expression", "this"])
-        }
+        Kind::PartitionedByBucket => |g, id| func_of(g, id, "BUCKET", &["expression", "this"]),
+        Kind::PartitionByTruncate => |g, id| func_of(g, id, "TRUNCATE", &["expression", "this"]),
         Kind::PrimaryKeyColumnConstraint => |_, _| Ok("PRIMARY KEY".to_owned()),
         Kind::Levenshtein => |g, id| {
             helpers::unsupported_args(g, id, &["ins_cost", "del_cost", "sub_cost", "max_dist"])?;
@@ -565,7 +567,12 @@ pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
         return add_date_sql(g, id);
     }
     let original = super::operand(g.ast.child(id, "this"))?;
-    let mut this = g.ast.cast(original, &DType::TIMESTAMP.into(), g.flags.type_mapping, true)?;
+    let mut this = g.ast.cast(
+        original,
+        &DType::TIMESTAMP.into(),
+        g.flags.type_mapping,
+        true,
+    )?;
     let Some(mut amount) = g.ast.child(id, "expression") else {
         return Err(SqlglotError::Value("'expression'".to_owned()));
     };
@@ -576,32 +583,23 @@ pub(super) fn dateadd_sql(g: &mut Generator, id: NodeId) -> Sql {
         // Hive's interval constructor does not accept NULL amounts.
         let copy = g.ast.copy(amount);
         let condition = g.ast.is_(copy, &Convert::Null);
-        let null = g.ast.create(Kind::Null, []);
-        this = g.ast.create(
-            Kind::If,
-            [
-                ("this", condition.into()),
-                ("true", null.into()),
-                ("false", this.into()),
-            ],
-        );
+        let null = make!(g.ast, Kind::Null);
+        this = make!(g.ast, Kind::If, this = condition, true = null, false = this);
         let zero = g.ast.number("0");
-        amount = g.ast.create(
+        amount = make!(
+            g.ast,
             Kind::Coalesce,
-            [("this", amount.into()), ("expressions", vec![zero].into())],
+            this = amount,
+            expressions = vec![zero]
         );
     }
     let unit = value(g, id, "unit");
-    let interval = g
-        .ast
-        .create(Kind::Interval, [("this", amount.into()), ("unit", unit)]);
+    let interval = make!(g.ast, Kind::Interval, this = amount, unit);
     let operator = match g.ast.is(id, Kind::DateSub) {
         true => Kind::Sub,
         false => Kind::Add,
     };
-    let binary = g
-        .ast
-        .binop(this, operator, &Convert::Node(interval), false);
+    let binary = g.ast.binop(this, operator, &Convert::Node(interval), false);
     helpers::date_delta_to_binary_sql(g, id, binary)
 }
 
@@ -694,7 +692,9 @@ fn arrayagg_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["decimals"])?;
     let this = super::operand(g.ast.child(id, "this"))?;
-    let cast = g.ast.cast(this, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
+    let cast = g
+        .ast
+        .cast(this, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
     g.sql(cast)
 }
 
@@ -742,7 +742,10 @@ pub(super) fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut values = Vec::new();
     for item in g.ast.expressions(id).to_vec() {
-        match item.as_node().filter(|&node| g.ast.is(node, Kind::PropertyEQ)) {
+        match item
+            .as_node()
+            .filter(|&node| g.ast.is(node, Kind::PropertyEQ))
+        {
             Some(named) => {
                 g.unsupported("Hive does not support named structs.")?;
                 values.push(value(g, named, "expression"));
@@ -877,7 +880,7 @@ fn ignorenulls_sql(g: &mut Generator, id: NodeId) -> Sql {
         .copied()
         .unwrap_or_default();
     let argument = value(g, this, "this");
-    let ignore = g.ast.create(Kind::Boolean, [("this", true.into())]);
+    let ignore = make!(g.ast, Kind::Boolean, this = true);
     g.func(name, &[argument, ignore.into()])
 }
 
@@ -898,7 +901,7 @@ mod tests {
     #[test]
     fn a_node_that_is_no_scalar_has_no_text() {
         let mut ast = Ast::new();
-        let node = ast.create(Kind::Null, []);
+        let node = make!(ast, Kind::Null);
         assert!(py_text(&ast, node).is_err());
     }
 }

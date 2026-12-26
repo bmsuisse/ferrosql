@@ -175,33 +175,33 @@ pub(crate) fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Res {
 }
 
 pub(crate) fn node(ast: &mut Ast, kind: Kind, this: NodeId) -> NodeId {
-    ast.create(kind, [("this", this.into())])
+    make!(ast, kind, this)
 }
 
 pub(crate) fn pair(ast: &mut Ast, kind: Kind, this: NodeId, expression: NodeId) -> NodeId {
-    let args = [("this", this.into()), ("expression", expression.into())];
-    ast.create(kind, args)
+    make!(ast, kind, this, expression)
 }
 
 fn when(ast: &mut Ast, condition: NodeId, then: NodeId, otherwise: Option<Value>) -> NodeId {
-    let args = [
-        ("this", condition.into()),
-        ("true", then.into()),
-        ("false", otherwise.unwrap_or_default()),
-    ];
-    ast.create(Kind::If, args)
+    make!(
+        ast,
+        Kind::If,
+        this = condition,
+        true = then,
+        false = otherwise.unwrap_or_default()
+    )
 }
 
 fn null(ast: &mut Ast) -> NodeId {
-    ast.create(Kind::Null, [])
+    make!(ast, Kind::Null)
 }
 
 fn boolean(ast: &mut Ast, value: bool) -> NodeId {
-    ast.create(Kind::Boolean, [("this", value.into())])
+    make!(ast, Kind::Boolean, this = value)
 }
 
 fn var(ast: &mut Ast, name: &str) -> NodeId {
-    ast.create(Kind::Var, [("this", name.into())])
+    make!(ast, Kind::Var, this = name)
 }
 
 fn column(ast: &mut Ast, name: &str) -> NodeId {
@@ -210,13 +210,12 @@ fn column(ast: &mut Ast, name: &str) -> NodeId {
 }
 
 pub(crate) fn anonymous(ast: &mut Ast, name: &str, expressions: Value) -> NodeId {
-    let args = [("this", name.into()), ("expressions", expressions)];
-    ast.create(Kind::Anonymous, args)
+    make!(ast, Kind::Anonymous, this = name, expressions)
 }
 
 fn array(ast: &mut Ast, items: &[NodeId]) -> NodeId {
     let items = Value::from(items.to_vec());
-    ast.create(Kind::Array, [("expressions", items)])
+    make!(ast, Kind::Array, expressions = items)
 }
 
 #[recursive::recursive]
@@ -380,7 +379,7 @@ pub fn inline_array_unless_query(g: &mut Generator, id: NodeId) -> Sql {
 pub fn no_ilike_sql(g: &mut Generator, id: NodeId) -> Sql {
     let [this, pattern] = ["this", "expression"].map(|key| {
         let value = arg(&g.ast, id, key);
-        g.ast.create(Kind::Lower, [("this", value)])
+        make!(g.ast, Kind::Lower, this = value)
     });
     let like = pair(&mut g.ast, Kind::Like, this, pattern);
     let negate = arg(&g.ast, id, "negate");
@@ -559,15 +558,16 @@ pub fn strposition_sql(g: &mut Generator, id: NodeId, options: StrPosition) -> S
     }
     let transpiled = position.filter(|_| !supports_position);
     if let Some(position) = transpiled {
-        let args = [("this", string.into()), ("start", position.into())];
-        string = Some(g.ast.create(Kind::Substring, args));
+        string = Some(make!(
+            g.ast,
+            Kind::Substring,
+            this = string,
+            start = position
+        ));
     }
 
     let func = if func_name == "POSITION" && use_ansi_position {
-        let found = g.ast.create(
-            Kind::In,
-            [("this", substr.into()), ("field", string.into())],
-        );
+        let found = make!(g.ast, Kind::In, this = substr, field = string);
         anonymous(&mut g.ast, func_name, vec![found].into())
     } else {
         let mut args: Vec<Value> = match func_name {
@@ -627,13 +627,12 @@ pub fn array_append_sql(g: &mut Generator, id: NodeId, name: &str, swap: bool) -
         let missing = null(&mut g.ast);
         let condition = pair(&mut g.ast, Kind::Is, this, missing);
         let then = null(&mut g.ast);
-        let call = g.ast.create(Kind::Var, [("this", call.into())]);
+        let call = make!(g.ast, Kind::Var, this = call);
         let wrapped = when(&mut g.ast, condition, then, Some(call.into()));
         return g.sql(wrapped);
     }
     let empty = array(&mut g.ast, &[]);
-    let args = [("this", this.into()), ("expressions", vec![empty].into())];
-    let safe = g.ast.create(Kind::Coalesce, args);
+    let safe = make!(g.ast, Kind::Coalesce, this, expressions = vec![empty]);
     g.func(name, &ordered(safe))
 }
 
@@ -656,10 +655,7 @@ pub fn generate_series_sql(
                 .is_some_and(|step| step < 0);
             let kind = if descending { Kind::Add } else { Kind::Sub };
             let one = g.ast.number("1");
-            end = g
-                .ast
-                .create(kind, [("this", end), ("expression", one.into())])
-                .into();
+            end = make!(g.ast, kind, this = end, expression = one).into();
         }
     }
     g.func(name, &[start, end, step])
@@ -715,8 +711,12 @@ pub fn array_concat_sql(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     for &item in &all {
         let item = g.ast.copy(item);
         let empty = array(&mut g.ast, &[]);
-        let args = [("this", item.into()), ("expressions", vec![empty].into())];
-        wrapped.push(g.ast.create(Kind::Coalesce, args));
+        wrapped.push(make!(
+            g.ast,
+            Kind::Coalesce,
+            this = item,
+            expressions = vec![empty]
+        ));
     }
     concat_call(g, name, &wrapped)
 }
@@ -764,12 +764,13 @@ pub fn months_between_sql(g: &mut Generator, id: NodeId) -> Sql {
     let date1_cast = cast(ast, date1, DType::DATE)?;
     let date2_cast = cast(ast, date2, DType::DATE)?;
     let month = var(ast, "month");
-    let args = [
-        ("this", date1_cast.into()),
-        ("expression", date2_cast.into()),
-        ("unit", month.into()),
-    ];
-    let whole_months = ast.create(Kind::DateDiff, args);
+    let whole_months = make!(
+        ast,
+        Kind::DateDiff,
+        this = date1_cast,
+        expression = date2_cast,
+        unit = month
+    );
 
     let day = |ast: &mut Ast, date| {
         let copy = ast.copy(date);
@@ -840,11 +841,12 @@ pub fn generator_format_time(g: &mut Generator, id: NodeId) -> Res<Option<String
 pub fn date_add_interval_sql(g: &mut Generator, id: NodeId, data_type: &str, kind: &str) -> Sql {
     let this = g.sql_key(id, "this")?;
     let unit = unit_to_var(&mut g.ast, id, "DAY");
-    let args = [
-        ("this", arg(&g.ast, id, "expression")),
-        ("unit", unit.into()),
-    ];
-    let interval = g.ast.create(Kind::Interval, args);
+    let interval = make!(
+        g.ast,
+        Kind::Interval,
+        this = arg(&g.ast, id, "expression"),
+        unit
+    );
     Ok(format!("{data_type}_{kind}({this}, {})", g.sql(interval)?))
 }
 
@@ -873,8 +875,7 @@ pub fn no_timestamp_sql(g: &mut Generator, id: NodeId) -> Sql {
     };
     if is_timezone(&g.ast.name(zone).to_lowercase()) {
         let time = cast(&mut g.ast, required()?, DType::TIMESTAMP)?;
-        let args = [("this", time.into()), ("zone", zone.into())];
-        let shifted = g.ast.create(Kind::AtTimeZone, args);
+        let shifted = make!(g.ast, Kind::AtTimeZone, this = time, zone);
         return g.sql(shifted);
     }
     g.func("TIMESTAMP", &[this.into(), zone.into()])
@@ -908,7 +909,7 @@ pub fn session_at_time_zone_sql(g: &mut Generator, id: NodeId) -> Res<Option<Str
 }
 
 fn at_time_zone(ast: &mut Ast, this: NodeId, zone: Value) -> NodeId {
-    ast.create(Kind::AtTimeZone, [("this", this.into()), ("zone", zone)])
+    make!(ast, Kind::AtTimeZone, this, zone)
 }
 
 // py: dialects/dialect.py::no_time_sql
@@ -941,12 +942,13 @@ pub fn no_datetime_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: dialects/dialect.py::left_to_substring_sql
 pub fn left_to_substring_sql(g: &mut Generator, id: NodeId) -> Sql {
     let start = g.ast.number("1");
-    let args = [
-        ("this", arg(&g.ast, id, "this")),
-        ("start", start.into()),
-        ("length", arg(&g.ast, id, "expression")),
-    ];
-    let substring = g.ast.create(Kind::Substring, args);
+    let substring = make!(
+        g.ast,
+        Kind::Substring,
+        this = arg(&g.ast, id, "this"),
+        start,
+        length = arg(&g.ast, id, "expression")
+    );
     g.sql(substring)
 }
 
@@ -954,14 +956,13 @@ pub fn left_to_substring_sql(g: &mut Generator, id: NodeId) -> Sql {
 pub fn right_to_substring_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = arg(&g.ast, id, "this");
     let count = required(&g.ast, id, "expression")?;
-    let length = g.ast.create(Kind::Length, [("this", this.clone())]);
+    let length = make!(g.ast, Kind::Length, this = this.clone());
     let less = g.ast.binop(count, Kind::Sub, &Convert::Number("1"), false);
     let offset = g.ast.paren(less, true);
     let start = g
         .ast
         .binop(length, Kind::Sub, &Convert::Node(offset), false);
-    let args = [("this", this), ("start", start.into())];
-    let substring = g.ast.create(Kind::Substring, args);
+    let substring = make!(g.ast, Kind::Substring, this, start);
     g.sql(substring)
 }
 
@@ -1296,8 +1297,7 @@ pub fn date_delta_to_binary_interval_op(g: &mut Generator, id: NodeId, to_cast: 
     let interval = match g.ast.is(expr, Kind::Interval) {
         true => expr,
         false => {
-            let args = [("this", expr.into()), ("unit", unit.into())];
-            g.ast.create(Kind::Interval, args)
+            make!(g.ast, Kind::Interval, this = expr, unit)
         }
     };
     // py: dialects/dialect.py::DATETIME_ADD
@@ -1423,17 +1423,11 @@ pub fn map_date_part(ast: &mut Ast, part: NodeId, dialect: &Dialect) -> NodeId {
 pub fn no_last_day_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = arg(&g.ast, id, "this");
     let month = g.ast.string("month");
-    let args = [("unit", month.into()), ("this", this)];
-    let truncated = g.ast.create(Kind::DateTrunc, args);
+    let truncated = make!(g.ast, Kind::DateTrunc, unit = month, this);
     let mut step = |kind, this: NodeId, unit: &str| {
         let one = g.ast.number("1");
         let unit = var(&mut g.ast, unit);
-        let args = [
-            ("this", this.into()),
-            ("expression", one.into()),
-            ("unit", unit.into()),
-        ];
-        g.ast.create(kind, args)
+        make!(g.ast, kind, this, expression = one, unit)
     };
     let next = step(Kind::DateAdd, truncated, "month");
     let last = step(Kind::DateSub, next, "day");
@@ -1510,7 +1504,7 @@ pub fn filter_array_using_unnest(g: &mut Generator, id: NodeId) -> Sql {
     };
     let this = arg(&g.ast, id, "this").as_node();
     let expressions = Value::from(this.into_iter().collect::<Vec<_>>());
-    let unnest = g.ast.create(Kind::Unnest, [("expressions", expressions)]);
+    let unnest = make!(g.ast, Kind::Unnest, expressions);
     let columns = [Name::Node(alias)];
     let source = g.ast.alias_(unnest, None, Some(&columns), None, true)?;
     let projection = match g.ast.is(alias, Kind::Identifier) {
@@ -1520,7 +1514,7 @@ pub fn filter_array_using_unnest(g: &mut Generator, id: NodeId) -> Sql {
         }
         false => alias,
     };
-    let select = g.ast.create(Kind::Select, []);
+    let select = make!(g.ast, Kind::Select);
     g.ast.query_select(select, &[projection], true, false)?;
     g.ast.from_(select, source, false);
     g.ast.where_(select, &[condition], true, false)?;
@@ -1529,15 +1523,13 @@ pub fn filter_array_using_unnest(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 fn array_filter(ast: &mut Ast, this: Value, condition: NodeId, variable: NodeId) -> NodeId {
-    let args = [
-        ("this", condition.into()),
-        ("expressions", vec![variable].into()),
-    ];
-    let lambda = ast.create(Kind::Lambda, args);
-    ast.create(
-        Kind::ArrayFilter,
-        [("this", this), ("expression", lambda.into())],
-    )
+    let lambda = make!(
+        ast,
+        Kind::Lambda,
+        this = condition,
+        expressions = vec![variable]
+    );
+    make!(ast, Kind::ArrayFilter, this, expression = lambda)
 }
 
 // py: dialects/dialect.py::array_compact_sql
@@ -1710,8 +1702,7 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
         let mut names = rest.to_vec();
         names.push(pos);
         let table = arg(&g.ast, alias, "this");
-        let args = [("this", table), ("columns", names.into())];
-        let table = g.ast.create(Kind::TableAlias, args);
+        let table = make!(g.ast, Kind::TableAlias, this = table, columns = names);
         let args = [
             (
                 "expressions",
@@ -1721,7 +1712,7 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
             ("alias", table.into()),
         ];
         let unnest = g.ast.create(Kind::Unnest, args);
-        let select = g.ast.create(Kind::Select, []);
+        let select = make!(g.ast, Kind::Select);
         g.ast.query_select(select, &projections, true, false)?;
         g.ast.from_(select, unnest, false);
         let subquery = g.ast.subquery(select, None, true)?;
@@ -1742,18 +1733,12 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     if g.flag(id, "outer") || g.ast.is(this, Kind::ExplodeOuter) {
         if left_join_unnest {
             let on = boolean(&mut g.ast, true);
-            let args = [
-                ("this", joined.into()),
-                ("side", "LEFT".into()),
-                ("on", on.into()),
-            ];
-            let join = g.ast.create(Kind::Join, args);
+            let join = make!(g.ast, Kind::Join, this = joined, side = "LEFT", on);
             return g.sql(join);
         }
         g.unsupported("LEFT JOIN UNNEST is not supported, NULL or empty arrays are dropped")?;
     }
-    let args = [("this", joined.into()), ("kind", "cross".into())];
-    let join = g.ast.create(Kind::Join, args);
+    let join = make!(g.ast, Kind::Join, this = joined, kind = "cross");
     g.sql(join)
 }
 
@@ -1928,7 +1913,7 @@ pub fn getbit_sql(g: &mut Generator, id: NodeId) -> Sql {
 pub fn jarowinkler_similarity(g: &mut Generator, id: NodeId, func: &str) -> Sql {
     let mut args = ["this", "expression"].map(|key| arg(&g.ast, id, key));
     if g.flag(id, "case_insensitive") {
-        args = args.map(|this| g.ast.create(Kind::Upper, [("this", this)]).into());
+        args = args.map(|this| make!(g.ast, Kind::Upper, this).into());
     }
     g.func(func, &args)
 }
@@ -1947,8 +1932,7 @@ pub fn build_array_lambda_func(
     if is_mask || args.len() > 2 {
         return anonymous(ast, name, args.to_vec().into());
     }
-    let pair = [("this", nth(args, 1)), ("expression", predicate.into())];
-    ast.create(kind, pair)
+    make!(ast, kind, this = nth(args, 1), expression = predicate)
 }
 
 // py: dialects/dialect.py::build_formatted_time
@@ -1964,8 +1948,7 @@ pub fn build_formatted_time(
         None => default.filter(|d| !d.is_empty()).map(|d| ast.string(d)),
     };
     let format = format.map(|format| target_format_time(ast, format, target));
-    let pair = [("this", nth(args, 0)), ("format", format.into())];
-    ast.create(kind, pair)
+    make!(ast, kind, this = nth(args, 0), format)
 }
 
 // py: dialects/dialect.py::Dialect.format_time
@@ -2014,12 +1997,7 @@ pub fn build_date_delta(
         }
         unit = Some(part);
     }
-    let pair = [
-        ("this", this),
-        ("expression", nth(args, 1)),
-        ("unit", unit.into()),
-    ];
-    let node = ast.create(kind, pair);
+    let node = make!(ast, kind, this, expression = nth(args, 1), unit);
     if supports_timezone && args.len() == 4 {
         ast.set(node, "zone", args[3]);
     }
@@ -2034,7 +2012,7 @@ pub fn build_date_delta_with_interval(
     default_unit: Option<&str>,
 ) -> Res {
     let [this, interval, ..] = *args else {
-        return Ok(ast.create(kind, [("this", nth(args, 0))]));
+        return Ok(make!(ast, kind, this = nth(args, 0)));
     };
     let (expression, unit) = if ast.is(interval, Kind::Interval) {
         let unit = unit_to_str(ast, interval, "DAY");
@@ -2049,12 +2027,7 @@ pub fn build_date_delta_with_interval(
         };
         (interval.into(), Some(ast.string(default)))
     };
-    let pair = [
-        ("this", this.into()),
-        ("expression", expression),
-        ("unit", unit.into()),
-    ];
-    Ok(ast.create(kind, pair))
+    Ok(make!(ast, kind, this, expression, unit))
 }
 
 // py: dialects/dialect.py::date_trunc_to_time
@@ -2071,18 +2044,18 @@ pub fn date_trunc_to_time(ast: &mut Ast, args: &[NodeId]) -> NodeId {
 
 // py: dialects/dialect.py::build_dayofweek_zero_based
 pub fn build_dayofweek_zero_based(ast: &mut Ast, args: &[NodeId]) -> NodeId {
-    let pair = [("this", nth(args, 0)), ("zero_based", true.into())];
-    ast.create(Kind::DayOfWeek, pair)
+    make!(ast, Kind::DayOfWeek, this = nth(args, 0), zero_based = true)
 }
 
 // py: dialects/dialect.py::build_timestamp_trunc
 pub fn build_timestamp_trunc(ast: &mut Ast, args: &[NodeId]) -> NodeId {
-    let parts = [
-        ("this", nth(args, 1)),
-        ("unit", nth(args, 0)),
-        ("zone", nth(args, 2)),
-    ];
-    ast.create(Kind::TimestampTrunc, parts)
+    make!(
+        ast,
+        Kind::TimestampTrunc,
+        this = nth(args, 1),
+        unit = nth(args, 0),
+        zone = nth(args, 2)
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2121,23 +2094,25 @@ pub fn build_trunc(ast: &mut Ast, args: &[NodeId], options: Trunc, dialect: &Dia
             Some(second) => second,
             None => ast.string(default.unwrap_or("")),
         };
-        let parts = [
-            ("this", this.into()),
-            ("unit", unit.into()),
-            ("unabbreviate", options.date_trunc_unabbreviate.into()),
-        ];
-        return Ok(ast.create(Kind::DateTrunc, parts));
+        return Ok(make!(
+            ast,
+            Kind::DateTrunc,
+            this,
+            unit,
+            unabbreviate = options.date_trunc_unabbreviate
+        ));
     }
     if is(first_type, NUMERIC_TYPES)
         || is(second_type, NUMERIC_TYPES)
         || (!options.date_trunc_requires_part && second.is_none())
     {
-        let parts = [
-            ("this", this.into()),
-            ("decimals", second.into()),
-            ("fractions_supported", options.fractions_supported.into()),
-        ];
-        return Ok(ast.create(Kind::Trunc, parts));
+        return Ok(make!(
+            ast,
+            Kind::Trunc,
+            this,
+            decimals = second,
+            fractions_supported = options.fractions_supported
+        ));
     }
     Ok(anonymous(ast, "TRUNC", args.to_vec().into()))
 }
@@ -2186,8 +2161,7 @@ pub fn isnull_to_is_null(ast: &mut Ast, args: &[NodeId], negate: bool) -> NodeId
         this = Some(node(ast, Kind::Paren, inner));
     }
     let missing = null(ast);
-    let pair = [("this", this.into()), ("expression", missing.into())];
-    let mut test = ast.create(Kind::Is, pair);
+    let mut test = make!(ast, Kind::Is, this, expression = missing);
     if negate {
         test = node(ast, Kind::Not, test);
     }
@@ -2203,7 +2177,7 @@ pub fn build_json_extract_path(
     arrow_req_json_type: bool,
     json_type: Option<&str>,
 ) -> Res {
-    let root = ast.create(Kind::JSONPathRoot, []);
+    let root = make!(ast, Kind::JSONPathRoot);
     let mut segments = vec![root];
     for &item in args.iter().skip(1) {
         if !ast.is(item, Kind::Literal) {
@@ -2212,12 +2186,13 @@ pub fn build_json_extract_path(
                 [] => Value::None,
                 rest => rest.to_vec().into(),
             };
-            let parts = [
-                ("this", nth(args, 0)),
-                ("expression", nth(args, 1)),
-                ("expressions", rest),
-            ];
-            return Ok(ast.create(kind, parts));
+            return Ok(make!(
+                ast,
+                kind,
+                this = nth(args, 0),
+                expression = nth(args, 1),
+                expressions = rest
+            ));
         }
         let text = ast.name(item).to_owned();
         let segment = if is_int(&text) && (!arrow_req_json_type || !ast.is_string(item)) {
@@ -2226,13 +2201,13 @@ pub fn build_json_extract_path(
                 .parse()
                 .map_err(|_| not_ported("a JSON subscript beyond 64 bits"))?;
             let index = if zero_based { index } else { index - 1 };
-            ast.create(Kind::JSONPathSubscript, [("this", index.into())])
+            make!(ast, Kind::JSONPathSubscript, this = index)
         } else {
-            ast.create(Kind::JSONPathKey, [("this", text.into())])
+            make!(ast, Kind::JSONPathKey, this = text)
         };
         segments.push(segment);
     }
-    let path = ast.create(Kind::JSONPath, [("expressions", segments.into())]);
+    let path = make!(ast, Kind::JSONPath, expressions = segments);
     let mut parts = vec![("this", nth(args, 0)), ("expression", path.into())];
     if !matches!(kind, Kind::JSONBExtract | Kind::JSONBExtractScalar) {
         parts.push(("only_json_types", arrow_req_json_type.into()));
@@ -2261,12 +2236,13 @@ pub fn build_default_decimal_type(
             node(ast, Kind::DataTypeParam, number)
         })
         .collect();
-    let parts = [
-        ("this", Value::DType(DType::DECIMAL)),
-        ("expressions", params.into()),
-        ("nested", false.into()),
-    ];
-    ast.create(Kind::DataType, parts)
+    make!(
+        ast,
+        Kind::DataType,
+        this = Value::DType(DType::DECIMAL),
+        expressions = params,
+        nested = false
+    )
 }
 
 // py: dialects/dialect.py::build_timestamp_from_parts
@@ -2280,11 +2256,9 @@ pub fn build_timestamp_from_parts(ast: &mut Ast, args: &[NodeId]) -> NodeId {
 
 // py: dialects/dialect.py::build_like
 pub fn build_like(ast: &mut Ast, args: &[NodeId], kind: Kind, not_like: bool) -> NodeId {
-    let pair = [("this", nth(args, 0)), ("expression", nth(args, 1))];
-    let mut like = ast.create(kind, pair);
+    let mut like = make!(ast, kind, this = nth(args, 0), expression = nth(args, 1));
     if let Some(&escape) = args.get(2) {
-        let pair = [("this", like.into()), ("expression", escape.into())];
-        like = ast.create(Kind::Escape, pair);
+        like = make!(ast, Kind::Escape, this = like, expression = escape);
     }
     if not_like {
         like = node(ast, Kind::Not, like);
@@ -2322,12 +2296,13 @@ pub fn build_replace_with_optional_replacement(ast: &mut Ast, args: &[NodeId]) -
         Some(&replacement) => replacement,
         None => ast.string(""),
     };
-    let parts = [
-        ("this", nth(args, 0)),
-        ("expression", nth(args, 1)),
-        ("replacement", replacement.into()),
-    ];
-    ast.create(Kind::Replace, parts)
+    make!(
+        ast,
+        Kind::Replace,
+        this = nth(args, 0),
+        expression = nth(args, 1),
+        replacement
+    )
 }
 
 // py: dialects/dialect.py::build_timetostr_or_tochar

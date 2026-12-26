@@ -86,12 +86,10 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, Key::Str("LISTAGG")) => parse_listagg,
         (Table::Property, Key::Str("CREDENTIALS")) => parse_credentials_property,
         (Table::Property, Key::Str("FILE_FORMAT")) => parse_file_format_property,
-        (Table::Property, Key::Str("HYBRID")) => {
-            |p| p.expression(Kind::HybridProperty, []).map(Some)
-        }
+        (Table::Property, Key::Str("HYBRID")) => |p| node!(p, Kind::HybridProperty).map(Some),
         (Table::Property, Key::Str("IGNORE")) => parse_ignore_property,
         (Table::Property, Key::Str("INTERACTIVE")) => {
-            |p| p.expression(Kind::InteractiveProperty, []).map(Some)
+            |p| node!(p, Kind::InteractiveProperty).map(Some)
         }
         (Table::Property, Key::Str("LOCATION")) => parse_location_property,
         (Table::Property, Key::Str("ROW")) => parse_row_property,
@@ -120,12 +118,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::RLIKE => Some(|p, this| {
             let expression = p.parse_bitwise()?;
-            let args = [
-                ("this", this.into()),
-                ("expression", expression.into()),
-                ("full_match", true.into()),
-            ];
-            p.expression(Kind::RegexpLike, args).map(Some)
+            node!(p, Kind::RegexpLike, this, expression, full_match = true).map(Some)
         }),
         _ => None,
     }
@@ -144,8 +137,7 @@ fn lambda(token: TokenType) -> Option<super::LambdaFn> {
                     false => e,
                 })
                 .collect();
-            let args = [("this", body.into()), ("expressions", params.into())];
-            p.expression(Kind::Lambda, args).map(Some)
+            node!(p, Kind::Lambda, this = body, expressions = params).map(Some)
         }),
         _ => None,
     }
@@ -154,10 +146,9 @@ fn lambda(token: TokenType) -> Option<super::LambdaFn> {
 // py: parsers/snowflake.py::SnowflakeParser.COLUMN_OPERATORS
 fn column_operator(token: TokenType) -> Option<super::ColumnOperatorFn> {
     match token {
-        TokenType::EXCLAMATION => Some(|p, this, attr| {
-            let args = [("this", this.into()), ("expression", attr.into())];
-            p.expression(Kind::ModelAttribute, args).map(Some)
-        }),
+        TokenType::EXCLAMATION => {
+            Some(|p, this, attr| node!(p, Kind::ModelAttribute, this, expression = attr).map(Some))
+        }
         _ => None,
     }
 }
@@ -202,8 +193,7 @@ fn parse_id_var(p: &mut Parser, any_token: bool, tokens: Option<TokenSet>) -> Re
             None => p.parse_string()?,
         };
         p.match_r_paren(None)?;
-        let args = [("this", identifier.into())];
-        return p.expression(Kind::DynamicIdentifier, args).map(Some);
+        return node!(p, Kind::DynamicIdentifier, this = identifier).map(Some);
     }
     p.parse_id_var_base(any_token, tokens)
 }
@@ -214,10 +204,7 @@ fn parse_lambda_arg(p: &mut Parser) -> Res {
         return Ok(None);
     };
     match p.parse_types(false, false, true, false)? {
-        Some(to) => {
-            let args = [("this", this.into()), ("to", to.into())];
-            p.expression(Kind::Cast, args).map(Some)
-        }
+        Some(to) => node!(p, Kind::Cast, this, to).map(Some),
         None => Ok(Some(this)),
     }
 }
@@ -234,11 +221,10 @@ fn negate_range(p: &mut Parser, this: Option<NodeId>) -> Res {
         // Snowflake's NOT IN (subquery) is <> ALL.
         let left = p.ast.this(node).clone();
         let query = p.ast.unnest(query);
-        let all = p.ast.create(Kind::All, [("this", query.into())]);
-        let args = [("this", left), ("expression", all.into())];
-        return p.expression(Kind::NEQ, args).map(Some);
+        let all = make!(p.ast, Kind::All, this = query);
+        return node!(p, Kind::NEQ, this = left, expression = all).map(Some);
     }
-    p.expression(Kind::Not, [("this", node.into())]).map(Some)
+    node!(p, Kind::Not, this = node).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_date_part
@@ -255,8 +241,7 @@ fn parse_date_part(p: &mut Parser) -> Res {
         false => Value::Bool(false),
     };
     let part = helpers::map_date_part(&mut p.ast, this, &p.dialect);
-    let args = [("this", part.into()), ("expression", expression)];
-    p.expression(Kind::Extract, args).map(Some)
+    node!(p, Kind::Extract, this = part, expression).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_directory
@@ -266,8 +251,7 @@ fn parse_directory(p: &mut Parser) -> Res {
         Some(table) if p.ast.is(table, Kind::Table) => p.ast.this(table).clone(),
         table => table.into(),
     };
-    p.expression(Kind::DirectoryStage, [("this", this)])
-        .map(Some)
+    node!(p, Kind::DirectoryStage, this).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_object_construct_keep_null
@@ -278,14 +262,10 @@ fn parse_object_construct_keep_null(p: &mut Parser) -> Res {
         VarMap::Star(star) => star.into_iter().collect(),
         VarMap::Pairs(pairs) => pairs
             .into_iter()
-            .map(|(key, value)| {
-                let args = [("this", key.into()), ("expression", value.into())];
-                p.ast.create(Kind::JSONKeyValue, args)
-            })
+            .map(|(key, value)| make!(p.ast, Kind::JSONKeyValue, this = key, expression = value))
             .collect(),
     };
-    let args = [("expressions", expressions.into())];
-    p.expression(Kind::JSONObject, args).map(Some)
+    node!(p, Kind::JSONObject, expressions).map(Some)
 }
 
 /// A star map, or the key/value pairs.
@@ -307,27 +287,24 @@ fn var_map(p: &mut Parser, args: &[NodeId]) -> Res<VarMap> {
         ));
     }
     Ok(VarMap::Pairs(
-        args.as_chunks::<2>().0.iter().map(|&[k, v]| (k, v)).collect(),
+        args.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[k, v]| (k, v))
+            .collect(),
     ))
 }
 
 // py: parsers/snowflake.py::build_object_construct
 fn object_construct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     Ok(match var_map(p, &args)? {
-        VarMap::Star(star) => {
-            p.ast
-                .create(Kind::StarMap, [("this", star.into())])
-        }
+        VarMap::Star(star) => make!(p.ast, Kind::StarMap, this = star),
         VarMap::Pairs(pairs) => {
             let expressions: Vec<NodeId> = pairs
                 .into_iter()
-                .map(|(key, value)| {
-                    let args = [("this", key.into()), ("expression", value.into())];
-                    p.ast.create(Kind::PropertyEQ, args)
-                })
+                .map(|(key, value)| make!(p.ast, Kind::PropertyEQ, this = key, expression = value))
                 .collect();
-            p.ast
-                .create(Kind::Struct, [("expressions", expressions.into())])
+            make!(p.ast, Kind::Struct, expressions)
         }
     })
 }
@@ -368,8 +345,7 @@ fn parse_lateral(p: &mut Parser) -> Res {
             None => {
                 let columns = FLATTEN_COLUMNS.map(Name::Str);
                 let name = Some(Name::Str("_flattened"));
-                p.ast
-                    .alias_(lateral, name, Some(&columns), None, false)?;
+                p.ast.alias_(lateral, name, Some(&columns), None, false)?;
             }
         }
     }
@@ -406,12 +382,7 @@ fn parse_table_parts(p: &mut Parser, schema: bool, is_db_reference: bool, _: boo
         }
         p.match_(TokenType::COMMA);
     }
-    let args = [
-        ("this", table.into()),
-        ("format", file_format.into()),
-        ("pattern", pattern.into()),
-    ];
-    p.expression(Kind::Table, args).map(Some)
+    node!(p, Kind::Table, this = table, format = file_format, pattern).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_location_path
@@ -445,8 +416,7 @@ fn parse_list_stage(p: &mut Parser) -> Res {
             p.raise_error("Expected string after PATTERN =")?;
         }
     }
-    let args = [("this", this.into()), ("pattern", pattern.into())];
-    p.expression(Kind::ListStage, args).map(Some)
+    node!(p, Kind::ListStage, this, pattern).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_undrop
@@ -478,12 +448,7 @@ fn parse_undrop(p: &mut Parser) -> Res {
         true => p.parse_table_parts_default()?,
         false => None,
     };
-    let args = [
-        ("this", this.into()),
-        ("kind", kind.into()),
-        ("rename", rename.into()),
-    ];
-    p.expression(Kind::Undrop, args).map(Some)
+    node!(p, Kind::Undrop, this, kind, rename).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_semantic_view
@@ -535,8 +500,7 @@ fn build_cast(p: &mut Parser, strict: bool, args: Vec<(&'static str, Value)>) ->
     let (this, to) = (find("this"), find("to"));
     let target = to.and_then(|to| p.ast.this(to).as_dtype());
     if !strict && target == Some(DType::BOOLEAN) {
-        let args = [("this", this.into()), ("safe", true.into())];
-        return p.expression(Kind::ToBoolean, args);
+        return node!(p, Kind::ToBoolean, this, safe = true);
     }
     let cast = p.build_cast_base(strict, args)?;
     if p.ast.is(cast, Kind::TryCast)
@@ -591,27 +555,31 @@ fn positional(
     p.ast.create(kind, parts)
 }
 
-macro_rules! positional {
-    ($kind:ident, [$($key:literal: $at:literal),*], [$($flag:literal),*]) => {
-        |p, args| Ok(positional(p, &args, Kind::$kind, &[$(($key, $at)),*], &[$($flag),*]))
-    };
-}
-
 const THIS_EXPR: [(&str, usize); 2] = [("this", 0), ("expression", 1)];
 
 // py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
-        "DATE_FROM_PARTS" | "DATEFROMPARTS" => positional!(DateFromParts, ["year": 0, "month": 1, "day": 2], ["allow_overflow"]),
-        "CHARINDEX" => positional!(StrPosition, ["this": 1, "substr": 0, "position": 2], ["clamp_position"]),
-        "ADD_MONTHS" => positional!(AddMonths, ["this": 0, "expression": 1], ["preserve_end_of_month"]),
+        "DATE_FROM_PARTS" | "DATEFROMPARTS" => {
+            positional!(DateFromParts, ["year": 0, "month": 1, "day": 2], ["allow_overflow"])
+        }
+        "CHARINDEX" => {
+            positional!(StrPosition, ["this": 1, "substr": 0, "position": 2], ["clamp_position"])
+        }
+        "ADD_MONTHS" => {
+            positional!(AddMonths, ["this": 0, "expression": 1], ["preserve_end_of_month"])
+        }
         "CURRENT_TIME" => positional!(Localtime, ["this": 0], []),
         "APPROX_TOP_K" => approx_top_k,
-        "ARRAY_CONSTRUCT" => |p, args| {
-            Ok(p.ast.create(Kind::Array, [("expressions", args.into())]))
-        },
+        "ARRAY_CONSTRUCT" => |p, args| Ok(make!(p.ast, Kind::Array, expressions = args)),
         "ARRAY_CONTAINS" => |p, args| {
-            let node = positional(p, &args, Kind::ArrayContains, &[("this", 1), ("expression", 0)], &[]);
+            let node = positional(
+                p,
+                &args,
+                Kind::ArrayContains,
+                &[("this", 1), ("expression", 0)],
+                &[],
+            );
             p.ast.set(node, "ensure_variant", false);
             p.ast.set(node, "check_null", true);
             Ok(node)
@@ -620,13 +588,21 @@ fn function(name: &str) -> Option<FunctionFn> {
         "ARRAY_GENERATE_RANGE" => array_generate_range,
         "ARRAY_EXCEPT" => positional!(ArrayExcept, ["this": 0, "expression": 1], ["is_multiset"]),
         "ARRAY_INTERSECTION" => |p, args| {
-            let parts = [("expressions", args.into()), ("is_multiset", true.into())];
-            Ok(p.ast.create(Kind::ArrayIntersect, parts))
+            Ok(make!(
+                p.ast,
+                Kind::ArrayIntersect,
+                expressions = args,
+                is_multiset = true
+            ))
         },
-        "ARRAY_POSITION" => positional!(ArrayPosition, ["this": 1, "expression": 0], ["zero_based"]),
+        "ARRAY_POSITION" => {
+            positional!(ArrayPosition, ["this": 1, "expression": 0], ["zero_based"])
+        }
         "ARRAY_SLICE" => positional!(ArraySlice, ["this": 0, "start": 1, "end": 2], ["zero_based"]),
         "ARRAY_SORT" => array_sort,
-        "ARRAY_TO_STRING" => positional!(ArrayToString, ["this": 0, "expression": 1], ["null_is_empty", "null_delim_is_null"]),
+        "ARRAY_TO_STRING" => {
+            positional!(ArrayToString, ["this": 0, "expression": 1], ["null_is_empty", "null_delim_is_null"])
+        }
         "ARRAYS_OVERLAP" => positional!(ArrayOverlaps, ["this": 0, "expression": 1], ["null_safe"]),
         "BITAND" | "BIT_AND" => |p, args| bitwise(p, args, Kind::BitwiseAnd, "BITAND"),
         "BITXOR" | "BIT_XOR" => |p, args| bitwise(p, args, Kind::BitwiseXor, "BITXOR"),
@@ -660,18 +636,28 @@ fn function(name: &str) -> Option<FunctionFn> {
         "GET_PATH" => get_path,
         "GREATEST_IGNORE_NULLS" => |p, args| Ok(ignore_nulls(p, &args, Kind::Greatest)),
         "LEAST_IGNORE_NULLS" => |p, args| Ok(ignore_nulls(p, &args, Kind::Least)),
-        "LEFT" => positional!(Left, ["this": 0, "expression": 1], ["negative_length_returns_empty"]),
-        "RIGHT" => positional!(Right, ["this": 0, "expression": 1], ["negative_length_returns_empty"]),
-        "JAROWINKLER_SIMILARITY" => positional!(JarowinklerSimilarity, ["this": 0, "expression": 1], ["case_insensitive", "integer_scale"]),
+        "LEFT" => {
+            positional!(Left, ["this": 0, "expression": 1], ["negative_length_returns_empty"])
+        }
+        "RIGHT" => {
+            positional!(Right, ["this": 0, "expression": 1], ["negative_length_returns_empty"])
+        }
+        "JAROWINKLER_SIMILARITY" => {
+            positional!(JarowinklerSimilarity, ["this": 0, "expression": 1], ["case_insensitive", "integer_scale"])
+        }
         "MAX_BY" => |p, args| arg_max_or_min(p, &args, Kind::ArgMax),
         "MIN_BY" => |p, args| arg_max_or_min(p, &args, Kind::ArgMin),
         "MONTHNAME" => positional!(Monthname, ["this": 0], ["abbreviated"]),
         "LAST_DAY" => |p, args| {
-            let unit = args.get(1).map(|&unit| {
-                helpers::map_date_part(&mut p.ast, unit, &p.dialect)
-            });
-            let parts = [("this", args.first().copied().into()), ("unit", unit.into())];
-            Ok(p.ast.create(Kind::LastDay, parts))
+            let unit = args
+                .get(1)
+                .map(|&unit| helpers::map_date_part(&mut p.ast, unit, &p.dialect));
+            Ok(make!(
+                p.ast,
+                Kind::LastDay,
+                this = args.first().copied(),
+                unit
+            ))
         },
         "LEN" | "LENGTH" => positional!(Length, ["this": 0], ["binary"]),
         "NULLIFZERO" => null_if_zero,
@@ -682,36 +668,55 @@ fn function(name: &str) -> Option<FunctionFn> {
             |p, args| Ok(regexp_extract(p, &args, Kind::RegexpExtractAll))
         }
         "REGEXP_SUBSTR" => |p, args| Ok(regexp_extract(p, &args, Kind::RegexpExtract)),
-        "REGEXP_LIKE" | "RLIKE" => positional!(RegexpLike, ["this": 0, "expression": 1, "flag": 2], ["full_match"]),
+        "REGEXP_LIKE" | "RLIKE" => {
+            positional!(RegexpLike, ["this": 0, "expression": 1, "flag": 2], ["full_match"])
+        }
         "REGEXP_REPLACE" => regexp_replace,
         "RANDOM" => |p, args| {
             let lower = p.ast.number("-9223372036854775808");
             let upper = p.ast.number("9223372036854775807");
-            let parts = [
-                ("this", args.first().copied().into()),
-                ("lower", lower.into()),
-                ("upper", upper.into()),
-            ];
-            Ok(p.ast.create(Kind::Rand, parts))
+            Ok(make!(
+                p.ast,
+                Kind::Rand,
+                this = args.first().copied(),
+                lower,
+                upper
+            ))
         },
         "REPLACE" => |p, args| {
-            Ok(helpers::build_replace_with_optional_replacement(&mut p.ast, &args))
+            Ok(helpers::build_replace_with_optional_replacement(
+                &mut p.ast, &args,
+            ))
         },
         "ROUND" => round,
-        "SPLIT" => positional!(Split, ["this": 0, "expression": 1], ["null_returns_null", "empty_delimiter_returns_whole"]),
+        "SPLIT" => {
+            positional!(Split, ["this": 0, "expression": 1], ["null_returns_null", "empty_delimiter_returns_whole"])
+        }
         "SQUARE" => |p, args| {
             let two = p.ast.number("2");
-            let parts = [("this", args.first().copied().into()), ("expression", two.into())];
-            Ok(p.ast.create(Kind::Pow, parts))
+            Ok(make!(
+                p.ast,
+                Kind::Pow,
+                this = args.first().copied(),
+                expression = two
+            ))
         },
         "SYSDATE" => positional!(CurrentTimestamp, ["this": 0], ["sysdate"]),
         "TABLE" => positional!(TableFromRows, ["this": 0], []),
-        "TIME_FROM_PARTS" => positional!(TimeFromParts, ["hour": 0, "min": 1, "sec": 2, "nano": 3], ["overflow"]),
-        "TIMESTAMPFROMPARTS" | "TIMESTAMP_FROM_PARTS" | "TIMESTAMPNTZFROMPARTS"
+        "TIME_FROM_PARTS" => {
+            positional!(TimeFromParts, ["hour": 0, "min": 1, "sec": 2, "nano": 3], ["overflow"])
+        }
+        "TIMESTAMPFROMPARTS"
+        | "TIMESTAMP_FROM_PARTS"
+        | "TIMESTAMPNTZFROMPARTS"
         | "TIMESTAMP_NTZ_FROM_PARTS" => timestamp_from_parts,
         "TRUNC" | "TRUNCATE" => trunc,
-        "TRY_DECRYPT" => positional!(Decrypt, ["this": 0, "passphrase": 1, "aad": 2, "encryption_method": 3], ["safe"]),
-        "TRY_DECRYPT_RAW" => positional!(DecryptRaw, ["this": 0, "key": 1, "iv": 2, "aad": 3, "encryption_method": 4, "aead": 5], ["safe"]),
+        "TRY_DECRYPT" => {
+            positional!(Decrypt, ["this": 0, "passphrase": 1, "aad": 2, "encryption_method": 3], ["safe"])
+        }
+        "TRY_DECRYPT_RAW" => {
+            positional!(DecryptRaw, ["this": 0, "key": 1, "iv": 2, "aad": 3, "encryption_method": 4, "aead": 5], ["safe"])
+        }
         "TRY_PARSE_JSON" => positional!(ParseJSON, ["this": 0], ["safe"]),
         "TRY_TO_BINARY" => positional!(ToBinary, ["this": 0, "format": 1], ["safe"]),
         "TRY_TO_BOOLEAN" => positional!(ToBoolean, ["this": 0], ["safe"]),
@@ -747,20 +752,26 @@ fn function(name: &str) -> Option<FunctionFn> {
         "TO_TIMESTAMP_TZ" => {
             |p, args| datetime(p, args, "TO_TIMESTAMP_TZ", DType::TIMESTAMPTZ, false)
         }
-        "TO_CHAR" | "TO_VARCHAR" => |p, args| {
-            helpers::build_timetostr_or_tochar(&mut p.ast, &args, &p.dialect)
-        },
+        "TO_CHAR" | "TO_VARCHAR" => {
+            |p, args| helpers::build_timetostr_or_tochar(&mut p.ast, &args, &p.dialect)
+        }
         "TO_GEOGRAPHY" => |p, args| geo(p, args, "TO_GEOGRAPHY", DType::GEOGRAPHY),
         "TO_GEOMETRY" => |p, args| geo(p, args, "TO_GEOMETRY", DType::GEOMETRY),
         "LIKE" => |p, args| Ok(helpers::build_like(&mut p.ast, &args, Kind::Like, false)),
         "ILIKE" => |p, args| Ok(helpers::build_like(&mut p.ast, &args, Kind::ILike, false)),
         "SEARCH" => search,
-        "SPLIT_PART" => positional!(SplitPart, ["this": 0, "delimiter": 1, "part_index": 2], ["part_index_zero_as_one", "empty_delimiter_returns_whole"]),
+        "SPLIT_PART" => {
+            positional!(SplitPart, ["this": 0, "delimiter": 1, "part_index": 2], ["part_index_zero_as_one", "empty_delimiter_returns_whole"])
+        }
         "STRTOK" => strtok,
         "STRTOK_TO_ARRAY" => |p, args| {
             let delimiter = args.get(1).copied().unwrap_or_else(|| p.ast.string(" "));
-            let parts = [("this", args.first().copied().into()), ("expression", delimiter.into())];
-            Ok(p.ast.create(Kind::StrtokToArray, parts))
+            Ok(make!(
+                p.ast,
+                Kind::StrtokToArray,
+                this = args.first().copied(),
+                expression = delimiter
+            ))
         },
         "UNICODE" => positional!(Unicode, ["this": 0], ["empty_is_zero"]),
         _ => return None,
@@ -768,8 +779,7 @@ fn function(name: &str) -> Option<FunctionFn> {
 }
 
 fn anonymous(p: &mut Parser, name: &str, args: Vec<NodeId>) -> NodeId {
-    let parts = [("this", name.into()), ("expressions", args.into())];
-    p.ast.create(Kind::Anonymous, parts)
+    make!(p.ast, Kind::Anonymous, this = name, expressions = args)
 }
 
 // py: parsers/snowflake.py::_build_approx_top_k
@@ -800,31 +810,23 @@ fn to_number(p: &mut Parser, args: &[NodeId], safe: bool) -> NodeId {
     let (format, precision, scale) = if is_number {
         (None, second, args.get(2).copied())
     } else {
-        let precision = args
-            .get(2)
-            .copied()
-            .unwrap_or_else(|| p.ast.number("38"));
+        let precision = args.get(2).copied().unwrap_or_else(|| p.ast.number("38"));
         (second, Some(precision), args.get(3).copied())
     };
     let scale = scale.unwrap_or_else(|| p.ast.number("0"));
-    let parts = [
-        ("this", args.first().copied().into()),
-        ("format", format.into()),
-        ("precision", precision.into()),
-        ("scale", scale.into()),
-        ("safe", safe.into()),
-    ];
-    p.ast.create(Kind::ToNumber, parts)
+    make!(
+        p.ast,
+        Kind::ToNumber,
+        this = args.first().copied(),
+        format,
+        precision,
+        scale,
+        safe
+    )
 }
 
 // py: parsers/snowflake.py::_build_datetime
-fn datetime(
-    p: &mut Parser,
-    args: Vec<NodeId>,
-    name: &str,
-    kind: DType,
-    safe: bool,
-) -> Res<NodeId> {
+fn datetime(p: &mut Parser, args: Vec<NodeId>, name: &str, kind: DType, safe: bool) -> Res<NodeId> {
     let value = args.first().copied();
     let scale_or_fmt = args.get(1).copied();
     let int_value = value.is_some_and(|v| crate::helper::is_int(p.ast.name(v)));
@@ -842,12 +844,13 @@ fn datetime(
                 return Ok(p.ast.cast(value, &Value::DType(kind), &[], true)?);
             }
             let to = p.ast.data_type(kind);
-            let parts = [
-                ("this", value.into()),
-                ("to", to.into()),
-                ("requires_string", true.into()),
-            ];
-            let cast = p.ast.create(Kind::TryCast, parts);
+            let cast = make!(
+                p.ast,
+                Kind::TryCast,
+                this = value,
+                to,
+                requires_string = true
+            );
             if kind == DType::DATE {
                 p.ast.set(cast, "probe_date_format", true);
             }
@@ -856,8 +859,7 @@ fn datetime(
         // `TO_TIMESTAMP(str, fmt)` and `TO_TIMESTAMP(num, scale)` are relatively common
         if is_timestamp {
             if !safe && (int_scale_or_fmt || (int_value && scale_or_fmt.is_none())) {
-                let parts = [("this", value.into()), ("scale", scale_or_fmt.into())];
-                let unix = p.ast.create(Kind::UnixToTime, parts);
+                let unix = make!(p.ast, Kind::UnixToTime, this = value, scale = scale_or_fmt);
                 let target = p.ast.data_type(kind);
                 p.ast.set(unix, "target_type", target);
                 return Ok(unix);
@@ -913,35 +915,27 @@ fn bitwise(p: &mut Parser, args: Vec<NodeId>, kind: Kind, name: &str) -> Res<Nod
 fn wrap_binary(p: &mut Parser, id: Option<NodeId>) -> Option<NodeId> {
     let id = id?;
     Some(match p.ast.is(id, Kind::Binary) {
-        true => p.ast.create(Kind::Paren, [("this", id.into())]),
+        true => make!(p.ast, Kind::Paren, this = id),
         false => id,
     })
 }
 
 fn is_null(p: &mut Parser, this: Option<NodeId>) -> NodeId {
-    let null = p.ast.create(Kind::Null, []);
-    p.ast
-        .create(Kind::Is, [("this", this.into()), ("expression", null.into())])
+    let null = make!(p.ast, Kind::Null);
+    make!(p.ast, Kind::Is, this, expression = null)
 }
 
 fn if_node(p: &mut Parser, cond: NodeId, truthy: NodeId, falsy: Option<NodeId>) -> NodeId {
-    let parts = [
-        ("this", cond.into()),
-        ("true", truthy.into()),
-        ("false", falsy.into()),
-    ];
-    p.ast.create(Kind::If, parts)
+    make!(p.ast, Kind::If, this = cond, true = truthy, false = falsy)
 }
 
 fn equals_zero(p: &mut Parser, this: Option<NodeId>) -> NodeId {
     let zero = p.ast.number("0");
-    p.ast
-        .create(Kind::EQ, [("this", this.into()), ("expression", zero.into())])
+    make!(p.ast, Kind::EQ, this, expression = zero)
 }
 
 fn divide(p: &mut Parser, lhs: Option<NodeId>, rhs: Option<NodeId>) -> NodeId {
-    p.ast
-        .create(Kind::Div, [("this", lhs.into()), ("expression", rhs.into())])
+    make!(p.ast, Kind::Div, this = lhs, expression = rhs)
 }
 
 // py: parsers/snowflake.py::_build_if_from_div0
@@ -967,7 +961,7 @@ fn div0null(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let cond = p.ast.or_(&[eq, missing], true, true)?;
     let copy = lhs.map(|lhs| p.ast.copy(lhs));
     let lhs_missing = is_null(p, copy);
-    let null = p.ast.create(Kind::Null, []);
+    let null = make!(p.ast, Kind::Null);
     let zero = p.ast.number("0");
     let truthy = if_node(p, lhs_missing, null, Some(zero));
     let div = divide(p, lhs, rhs);
@@ -987,7 +981,7 @@ fn zero_if_null(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 fn null_if_zero(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let first = args.first().copied();
     let cond = equals_zero(p, first);
-    let null = p.ast.create(Kind::Null, []);
+    let null = make!(p.ast, Kind::Null);
     let other = first.map(|first| p.ast.copy(first));
     Ok(if_node(p, cond, null, other))
 }
@@ -1082,14 +1076,15 @@ fn array_sort(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut nulls_first = args.get(2).copied();
     if nulls_first.is_none() && asc.is_none_or(|asc| p.ast.is(asc, Kind::Boolean)) {
         let this = asc.is_some_and(|asc| !p.ast.this(asc).truthy());
-        nulls_first = Some(p.ast.create(Kind::Boolean, [("this", this.into())]));
+        nulls_first = Some(make!(p.ast, Kind::Boolean, this));
     }
-    let parts = [
-        ("this", args.first().copied().into()),
-        ("asc", asc.into()),
-        ("nulls_first", nulls_first.into()),
-    ];
-    Ok(p.ast.create(Kind::ArraySort, parts))
+    Ok(make!(
+        p.ast,
+        Kind::ArraySort,
+        this = args.first().copied(),
+        asc,
+        nulls_first
+    ))
 }
 
 // py: parsers/snowflake.py::_date_trunc_to_time
@@ -1122,22 +1117,24 @@ fn date_part_call(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let unit = args
         .first()
         .map(|&unit| helpers::map_date_part(&mut p.ast, unit, &p.dialect));
-    let parts = [
-        ("this", args.get(2).copied().into()),
-        ("expression", args.get(1).copied().into()),
-        ("unit", unit.into()),
-    ];
-    p.ast.create(kind, parts)
+    make!(
+        p.ast,
+        kind,
+        this = args.get(2).copied(),
+        expression = args.get(1).copied(),
+        unit
+    )
 }
 
 fn ignore_nulls(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let rest = args.get(1..).unwrap_or(&[]).to_vec();
-    let parts = [
-        ("this", args.first().copied().into()),
-        ("expressions", rest.into()),
-        ("ignore_nulls", true.into()),
-    ];
-    p.ast.create(kind, parts)
+    make!(
+        p.ast,
+        kind,
+        this = args.first().copied(),
+        expressions = rest,
+        ignore_nulls = true
+    )
 }
 
 // py: parser.py::build_arg_max_or_min_with_nulls
@@ -1261,12 +1258,13 @@ fn geo(p: &mut Parser, args: Vec<NodeId>, name: &str, kind: DType) -> Res<NodeId
 fn strtok(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let delimiter = args.get(1).copied().unwrap_or_else(|| p.ast.string(" "));
     let part = args.get(2).copied().unwrap_or_else(|| p.ast.number("1"));
-    let parts = [
-        ("this", args.first().copied().into()),
-        ("delimiter", delimiter.into()),
-        ("part_index", part.into()),
-    ];
-    Ok(p.ast.create(Kind::Strtok, parts))
+    Ok(make!(
+        p.ast,
+        Kind::Strtok,
+        this = args.first().copied(),
+        delimiter,
+        part_index = part
+    ))
 }
 
 // py: parsers/snowflake.py::SnowflakeParser.FUNCTIONS
@@ -1285,12 +1283,13 @@ fn get_path(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
             path = Some(p.ast.copy_from(&other, root));
         }
     }
-    let parts = [
-        ("this", args.first().copied().into()),
-        ("expression", path.into()),
-        ("requires_json", true.into()),
-    ];
-    Ok(p.ast.create(Kind::JSONExtract, parts))
+    Ok(make!(
+        p.ast,
+        Kind::JSONExtract,
+        this = args.first().copied(),
+        expression = path,
+        requires_json = true
+    ))
 }
 
 // py: parsers/snowflake.py::SnowflakeParser.TYPE_CONVERTERS
@@ -1333,16 +1332,20 @@ fn parse_listagg(p: &mut Parser) -> Res {
 // py: parsers/snowflake.py::SnowflakeParser._parse_show
 fn parse_show(p: &mut Parser) -> Res {
     let start = p.prev().clone();
-    let show = p.try_parse(false, |show: &Option<NodeId>| show.is_some(), |p| {
-        // py: parser.py::Parser._parse_show
-        match p.find_parser(|flags| flags.show_parsers) {
-            Some((name, _)) => parse_show_snowflake(p, name).map(Some),
-            None => {
-                let start = p.prev().clone();
-                p.parse_as_command(&start).map(Some)
+    let show = p.try_parse(
+        false,
+        |show: &Option<NodeId>| show.is_some(),
+        |p| {
+            // py: parser.py::Parser._parse_show
+            match p.find_parser(|flags| flags.show_parsers) {
+                Some((name, _)) => parse_show_snowflake(p, name).map(Some),
+                None => {
+                    let start = p.prev().clone();
+                    p.parse_as_command(&start).map(Some)
+                }
             }
-        }
-    })?;
+        },
+    )?;
     match show {
         Some(show) if !p.has_curr() => Ok(Some(show)),
         _ => p.parse_as_command(&start).map(Some),
@@ -1365,7 +1368,9 @@ fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
     // TERSE does not apply to KEYS.
     let terse = name.starts_with("TERSE ") && !name.ends_with("KEYS");
     let iceberg = name.contains("ICEBERG ");
-    let this = name.trim_start_matches("TERSE ").trim_start_matches("ICEBERG ");
+    let this = name
+        .trim_start_matches("TERSE ")
+        .trim_start_matches("ICEBERG ");
 
     let mut scope = None;
     let mut scope_kind = None;
@@ -1428,22 +1433,21 @@ fn parse_show_snowflake(p: &mut Parser, name: &str) -> Res<NodeId> {
         true => Value::from(p.parse_csv(|p| p.parse_var(true, None, true))?),
         false => Value::Bool(false),
     };
-    p.expression(
+    node!(
+        p,
         Kind::Show,
-        [
-            ("terse", terse.into()),
-            ("iceberg", iceberg.into()),
-            ("this", this.to_owned().into()),
-            ("history", history.into()),
-            ("like", like.into()),
-            ("scope", scope.into()),
-            ("scope_kind", scope_kind.into()),
-            ("for_metric", for_metric),
-            ("starts_with", starts_with),
-            ("limit", limit.into()),
-            ("from_", from.into()),
-            ("privileges", privileges),
-        ],
+        terse,
+        iceberg,
+        this = this.to_owned(),
+        history,
+        like,
+        scope,
+        scope_kind,
+        for_metric,
+        starts_with,
+        limit,
+        from_ = from,
+        privileges
     )
 }
 
@@ -1475,7 +1479,7 @@ fn describe_qualifier(p: &mut Parser) -> Res {
         "SECURITY" if curr_is(p, "INTEGRATION") => Kind::SecurityIntegrationProperty,
         _ => return Ok(None),
     };
-    p.expression(kind, []).map(Some)
+    node!(p, kind).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_describe
@@ -1489,18 +1493,16 @@ fn parse_describe(p: &mut Parser) -> Res<NodeId> {
             schema: true,
             ..Default::default()
         })?;
-        let args = [("expressions", vec![qualifier].into())];
-        let properties = p.expression(Kind::Properties, args)?;
+        let properties = node!(p, Kind::Properties, expressions = vec![qualifier])?;
         let post = p.parse_properties(false)?;
         let expressions = post.map(|id| p.ast.expressions(id).to_vec());
-        return p.expression(
+        return node!(
+            p,
             Kind::Describe,
-            [
-                ("this", this.into()),
-                ("kind", kind.into()),
-                ("properties", properties.into()),
-                ("expressions", expressions.map(Value::List).into()),
-            ],
+            this,
+            kind,
+            properties,
+            expressions = expressions.map(Value::List)
         );
     }
     p.retreat(index);
@@ -1521,16 +1523,15 @@ fn parse_use(p: &mut Parser) -> Res<NodeId> {
     };
     let roles = match this {
         Some(_) => Value::None,
-        None => p
-            .parse_csv(|p| p.parse_table(TableArgs::default()))?
-            .into(),
+        None => p.parse_csv(|p| p.parse_table(TableArgs::default()))?.into(),
     };
-    let args = [
-        ("kind", "SECONDARY ROLES".into()),
-        ("this", this.map_or(Value::Bool(false), Value::from)),
-        ("expressions", roles),
-    ];
-    p.expression(Kind::Use, args)
+    node!(
+        p,
+        Kind::Use,
+        kind = "SECONDARY ROLES",
+        this = this.map_or(Value::Bool(false), Value::from),
+        expressions = roles
+    )
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_set
@@ -1567,7 +1568,7 @@ fn parse_position(p: &mut Parser, haystack_first: bool) -> Res {
 fn parse_foreign_key(p: &mut Parser) -> Res<NodeId> {
     // An inline FK implies the REFERENCES columns
     if p.peek(TokenType::REFERENCES) {
-        return p.expression(Kind::ForeignKey, []);
+        return node!(p, Kind::ForeignKey);
     }
     p.parse_foreign_key_base()
 }
@@ -1575,7 +1576,7 @@ fn parse_foreign_key(p: &mut Parser) -> Res<NodeId> {
 // py: parsers/snowflake.py::SnowflakeParser._parse_copy_property
 fn parse_copy_property(p: &mut Parser) -> Res {
     if p.match_text_seq(&["TAGS"]) {
-        return p.expression(Kind::CopyTagsProperty, []).map(Some);
+        return node!(p, Kind::CopyTagsProperty).map(Some);
     }
     p.parse_copy_property_base()
 }
@@ -1586,7 +1587,7 @@ fn parse_ignore_property(p: &mut Parser) -> Res {
         p.retreat(p.index - 1);
         return Ok(None);
     }
-    p.expression(Kind::IgnoreGrantsProperty, []).map(Some)
+    node!(p, Kind::IgnoreGrantsProperty).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_tag
@@ -1595,7 +1596,7 @@ fn parse_tag(p: &mut Parser) -> Res<NodeId> {
         let properties = p.parse_property()?;
         Ok(properties.first().copied())
     })?;
-    p.expression(Kind::Tags, [("expressions", expressions.into())])
+    node!(p, Kind::Tags, expressions)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
@@ -1603,8 +1604,7 @@ fn parse_scoped_property(p: &mut Parser) -> Res {
     if !p.match_texts(&["TEMP", "TEMPORARY"]) {
         return Ok(None);
     }
-    let args = [("scoped", true.into())];
-    p.expression(Kind::TemporaryProperty, args).map(Some)
+    node!(p, Kind::TemporaryProperty, scoped = true).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
@@ -1613,8 +1613,7 @@ fn parse_using_template(p: &mut Parser) -> Res {
         return Ok(None);
     }
     let this = p.parse_statement()?;
-    p.expression(Kind::UsingTemplateProperty, [("this", this.into())])
-        .map(Some)
+    node!(p, Kind::UsingTemplateProperty, this).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser.PROPERTY_PARSERS
@@ -1671,10 +1670,7 @@ fn parse_with_constraint(p: &mut Parser) -> Res {
     }
     if p.match_text_seq(&["PROJECTION", "POLICY"]) {
         let this = parse_policy(p)?;
-        let args = [("this", this.into())];
-        return p
-            .expression(Kind::ProjectionPolicyColumnConstraint, args)
-            .map(Some);
+        return node!(p, Kind::ProjectionPolicyColumnConstraint, this).map(Some);
     }
     if p.match_(TokenType::TAG) {
         return parse_tag(p).map(Some);
@@ -1701,7 +1697,7 @@ fn parse_row_access_policy(p: &mut Parser) -> Res<NodeId> {
         match p.parse_var(true, None, false)? {
             Some(var) => {
                 let name = format!("#{}", p.ast.name(var));
-                Some(p.ast.create(Kind::Var, [("this", name.into())]))
+                Some(make!(p.ast, Kind::Var, this = name))
             }
             None => None,
         }
@@ -1715,16 +1711,14 @@ fn parse_row_access_policy(p: &mut Parser) -> Res<NodeId> {
             .into();
         policy
     };
-    let args = [("this", policy.into()), ("expressions", expressions)];
-    p.expression(Kind::RowAccessProperty, args)
+    node!(p, Kind::RowAccessProperty, this = policy, expressions)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_location_property
 fn parse_location_property(p: &mut Parser) -> Res {
     p.match_(TokenType::EQ);
     let this = parse_location_path(p)?;
-    p.expression(Kind::LocationProperty, [("this", this.into())])
-        .map(Some)
+    node!(p, Kind::LocationProperty, this).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_file_location
@@ -1746,15 +1740,13 @@ fn parse_file_format_property(p: &mut Parser) -> Res {
         true => p.parse_wrapped_options()?,
         false => vec![p.parse_format_name()?],
     };
-    let args = [("expressions", expressions.into())];
-    p.expression(Kind::FileFormatProperty, args).map(Some)
+    node!(p, Kind::FileFormatProperty, expressions).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_credentials_property
 fn parse_credentials_property(p: &mut Parser) -> Res {
     let expressions = p.parse_wrapped_options()?;
-    let args = [("expressions", expressions.into())];
-    p.expression(Kind::CredentialsProperty, args).map(Some)
+    node!(p, Kind::CredentialsProperty, expressions).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_put
@@ -1773,12 +1765,7 @@ fn parse_put(p: &mut Parser) -> Res {
     };
     let target = parse_location_path(p)?;
     let properties = p.parse_properties(false)?;
-    let args = [
-        ("this", this.into()),
-        ("target", target.into()),
-        ("properties", properties.into()),
-    ];
-    p.expression(Kind::Put, args).map(Some)
+    node!(p, Kind::Put, this, target, properties).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser._parse_get
@@ -1796,12 +1783,7 @@ fn parse_get(p: &mut Parser) -> Res {
     }
     let this = p.parse_string()?;
     let properties = p.parse_properties(false)?;
-    let args = [
-        ("this", this.into()),
-        ("target", target.into()),
-        ("properties", properties.into()),
-    ];
-    p.expression(Kind::Get, args).map(Some)
+    node!(p, Kind::Get, this, target, properties).map(Some)
 }
 
 // py: parser.py::Parser._parse_alter_session
@@ -1819,13 +1801,11 @@ fn parse_alter_session(p: &mut Parser) -> Res {
             p.match_text_seq(&["UNSET"]);
             p.parse_csv(|p| {
                 let this = parameter(p)?;
-                p.expression(Kind::SetItem, [("this", this.into())])
-                    .map(Some)
+                node!(p, Kind::SetItem, this).map(Some)
             })?
         }
     };
-    let args = [("expressions", expressions.into()), ("unset", unset.into())];
-    p.expression(Kind::AlterSession, args).map(Some)
+    node!(p, Kind::AlterSession, expressions, unset).map(Some)
 }
 
 // py: parsers/snowflake.py::SnowflakeParser.ALTER_PARSERS

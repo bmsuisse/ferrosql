@@ -22,7 +22,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Statement, Key::Token(TokenType::EXECUTE)) => parse_execute,
         (Table::NoParenFunction, Key::Str("CURRENT_PATH")) => {
-            |p| p.expression(Kind::CurrentPath, []).map(Some)
+            |p| node!(p, Kind::CurrentPath).map(Some)
         }
         (Table::FunctionParser, Key::Str("TRIM")) => {
             return (crate::parser::port::PORT.parser)(table, key);
@@ -39,12 +39,7 @@ fn function(name: &str) -> Option<FunctionFn> {
     match name {
         "APPROX_PERCENTILE" => Some(|p, args| {
             if let [this, weight, quantile] = args[..] {
-                let parts = [
-                    ("this", this.into()),
-                    ("weight", weight.into()),
-                    ("quantile", quantile.into()),
-                ];
-                return Ok(p.ast.create(Kind::ApproxQuantile, parts));
+                return Ok(make!(p.ast, Kind::ApproxQuantile, this, weight, quantile));
             }
             Ok(super::presto::build_approx_percentile(p, args))
         }),
@@ -70,11 +65,10 @@ pub(crate) fn parse_temporal_literal(p: &mut Parser, this: NodeId, data_type: No
             (seconds > 0 && fraction > 0).then_some(fraction)
         });
         let number = p.ast.number(&precision.unwrap_or(0).to_string());
-        let param = p.ast.create(Kind::DataTypeParam, [("this", number.into())]);
+        let param = make!(p.ast, Kind::DataTypeParam, this = number);
         p.ast.set(data_type, "expressions", vec![param]);
     }
-    let parts = [("this", this.into()), ("to", data_type.into())];
-    p.expression(Kind::Cast, parts).map(Some)
+    node!(p, Kind::Cast, this, to = data_type).map(Some)
 }
 
 // py: parsers/trino.py::TrinoParser._parse_execute
@@ -87,12 +81,11 @@ fn parse_execute(p: &mut Parser) -> Res {
     let execute = match immediate {
         true => {
             let this = p.parse_string()?;
-            p.ast
-                .create(Kind::ExecuteImmediate, [("this", this.into())])
+            make!(p.ast, Kind::ExecuteImmediate, this)
         }
         false => {
             let this = p.parse_id_var(false, None)?;
-            p.ast.create(Kind::Execute, [("this", this.into())])
+            make!(p.ast, Kind::Execute, this)
         }
     };
     if p.match_(TokenType::USING) {
@@ -125,8 +118,7 @@ fn parse_json_query_quote(p: &mut Parser) -> Res {
     }
     let option = p.token(p.index - 2).text.to_uppercase();
     let scalar = p.match_text_seq(&["ON", "SCALAR", "STRING"]);
-    let parts = [("option", option.into()), ("scalar", scalar.into())];
-    p.expression(Kind::JSONExtractQuote, parts).map(Some)
+    node!(p, Kind::JSONExtractQuote, option, scalar).map(Some)
 }
 
 // py: parsers/trino.py::TrinoParser._parse_json_query
@@ -140,23 +132,23 @@ fn parse_json_query(p: &mut Parser) -> Res {
     let option = p.parse_var_from_options(&options, false)?;
     let quote = parse_json_query_quote(p)?;
     let on_condition = p.parse_on_condition()?;
-    let parts = [
-        ("this", this.into()),
-        ("expression", expression),
-        ("option", option.into()),
-        ("json_query", true.into()),
-        ("quote", quote.into()),
-        ("on_condition", on_condition.into()),
-    ];
-    p.expression(Kind::JSONExtract, parts).map(Some)
+    node!(
+        p,
+        Kind::JSONExtract,
+        this,
+        expression,
+        option,
+        json_query = true,
+        quote,
+        on_condition
+    )
+    .map(Some)
 }
 
 // py: parsers/trino.py::TrinoParser._parse_cte
 fn parse_cte(p: &mut Parser) -> Res {
     // `FUNCTION <name>` in a `WITH` clause is an inline SQL UDF, not a CTE named "function"
-    if p.peek(TokenType::FUNCTION)
-        && p.has_next()
-        && p.flags.id_var_tokens.contains(p.next_type())
+    if p.peek(TokenType::FUNCTION) && p.has_next() && p.flags.id_var_tokens.contains(p.next_type())
     {
         p.advance();
         return parse_function_specification(p).map(Some);
@@ -184,18 +176,18 @@ fn parse_function_specification(p: &mut Parser) -> Res<NodeId> {
         if items.is_empty() {
             return Ok(None);
         }
-        p.expression(Kind::Properties, [("expressions", items.into())])
-            .map(Some)
+        node!(p, Kind::Properties, expressions = items).map(Some)
     };
     let (characteristics, properties) = (wrap(characteristics)?, wrap(properties)?);
     let body = parse_routine_statement(p)?;
-    let parts = [
-        ("this", this.into()),
-        ("characteristics", characteristics.into()),
-        ("properties", properties.into()),
-        ("expression", body.into()),
-    ];
-    p.expression(Kind::FunctionSpecification, parts)
+    node!(
+        p,
+        Kind::FunctionSpecification,
+        this,
+        characteristics,
+        properties,
+        expression = body
+    )
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_statements
@@ -220,7 +212,7 @@ fn parse_routine_statements(p: &mut Parser, terminators: &[&str]) -> Res<Vec<Nod
 }
 
 fn block(p: &mut Parser, statements: Vec<NodeId>) -> Res<NodeId> {
-    p.expression(Kind::Block, [("expressions", statements.into())])
+    node!(p, Kind::Block, expressions = statements)
 }
 
 fn body(p: &mut Parser, terminators: &[&str]) -> Res<NodeId> {
@@ -232,9 +224,8 @@ fn body(p: &mut Parser, terminators: &[&str]) -> Res<NodeId> {
 fn parse_routine_block(p: &mut Parser) -> Res<NodeId> {
     p.match_(TokenType::BEGIN);
     let mut statements = parse_routine_statements(p, &["END"])?;
-    statements.push(p.ast.create(Kind::EndStatement, []));
-    let parts = [("expressions", statements.into()), ("begin", true.into())];
-    p.expression(Kind::Block, parts)
+    statements.push(make!(p.ast, Kind::EndStatement));
+    node!(p, Kind::Block, expressions = statements, begin = true)
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_if
@@ -244,8 +235,7 @@ fn parse_routine_if(p: &mut Parser) -> Res<NodeId> {
         let condition = p.parse_disjunction()?;
         p.match_text_seq(&["THEN"]);
         let then = body(p, &["ELSEIF", "ELSE", "END"])?;
-        let parts = [("this", condition.into()), ("true", then.into())];
-        p.expression(Kind::IfBlock, parts)
+        node!(p, Kind::IfBlock, this = condition, true = then)
     };
     let this = branch(p)?;
     let mut tail = this;
@@ -271,20 +261,14 @@ fn parse_routine_case(p: &mut Parser) -> Res<NodeId> {
         let condition = p.parse_disjunction()?;
         p.match_text_seq(&["THEN"]);
         let then = body(p, &["WHEN", "ELSE", "END"])?;
-        let parts = [("this", condition.into()), ("true", then.into())];
-        ifs.push(p.expression(Kind::If, parts)?);
+        ifs.push(node!(p, Kind::If, this = condition, true = then)?);
     }
     let default = match p.prev_upper() == "ELSE" {
         true => Some(body(p, &["END"])?),
         false => None,
     };
     p.match_text_seq(&["CASE"]);
-    let parts = [
-        ("this", this.into()),
-        ("ifs", ifs.into()),
-        ("default", default.into()),
-    ];
-    p.expression(Kind::CaseStatement, parts)
+    node!(p, Kind::CaseStatement, this, ifs, default)
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_while
@@ -293,20 +277,20 @@ fn parse_routine_while(p: &mut Parser, label: Option<NodeId>) -> Res<NodeId> {
     p.match_text_seq(&["DO"]);
     let statements = body(p, &["END"])?;
     p.match_text_seq(&["WHILE"]);
-    let parts = [
-        ("this", condition.into()),
-        ("body", statements.into()),
-        ("label", label.into()),
-    ];
-    p.expression(Kind::WhileBlock, parts)
+    node!(
+        p,
+        Kind::WhileBlock,
+        this = condition,
+        body = statements,
+        label
+    )
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_loop
 fn parse_routine_loop(p: &mut Parser, label: Option<NodeId>) -> Res<NodeId> {
     let statements = body(p, &["END"])?;
     p.match_text_seq(&["LOOP"]);
-    let parts = [("body", statements.into()), ("label", label.into())];
-    p.expression(Kind::LoopBlock, parts)
+    node!(p, Kind::LoopBlock, body = statements, label)
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_repeat
@@ -315,12 +299,7 @@ fn parse_routine_repeat(p: &mut Parser, label: Option<NodeId>) -> Res<NodeId> {
     let statements = body(p, &["UNTIL"])?;
     let until = p.parse_disjunction()?;
     p.match_text_seq(&["END", "REPEAT"]);
-    let parts = [
-        ("body", statements.into()),
-        ("until", until.into()),
-        ("label", label.into()),
-    ];
-    p.expression(Kind::RepeatBlock, parts)
+    node!(p, Kind::RepeatBlock, body = statements, until, label)
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_statement
@@ -337,9 +316,7 @@ fn parse_routine_statement(p: &mut Parser) -> Res {
     }
     if p.match_text_seq(&["RETURN"]) {
         let this = p.parse_disjunction()?;
-        return p
-            .expression(Kind::Return, [("this", this.into())])
-            .map(Some);
+        return node!(p, Kind::Return, this).map(Some);
     }
     if p.match_text_seq(&["IF"]) {
         return parse_routine_if(p).map(Some);
@@ -356,7 +333,7 @@ fn parse_routine_statement(p: &mut Parser) -> Res {
     for (keyword, kind) in [("ITERATE", Kind::Iterate), ("LEAVE", Kind::Leave)] {
         if p.match_text_seq(&[keyword]) {
             let this = p.parse_id_var(true, None)?;
-            return p.expression(kind, [("this", this.into())]).map(Some);
+            return node!(p, kind, this).map(Some);
         }
     }
     if p.match_text_seq(&["WHILE"]) {

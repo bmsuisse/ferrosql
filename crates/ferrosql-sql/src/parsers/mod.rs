@@ -130,7 +130,6 @@ impl ParserPort {
 
 macro_rules! classes {
     ($($module:ident: $($class:ident => $port:ident),+;)*) => {
-        $(pub mod $module;)*
 
         /// The entries of a class; `Root` is the base parser.
         pub fn port(class: ParserClass) -> &'static ParserPort {
@@ -141,6 +140,56 @@ macro_rules! classes {
         }
     };
 }
+
+/// A [`FunctionFn`] that places its arguments by position and sets the flags to true.
+macro_rules! positional {
+    ($kind:ident, [$($key:literal: $at:literal),*], [$($flag:literal),*]) => {
+        |p, args| {
+            Ok(p.ast.create(
+                $crate::ast::Kind::$kind,
+                [
+                    $(($key, $crate::parsers::arg(&args, $at)),)*
+                    $(($flag, $crate::ast::Value::Bool(true)),)*
+                ],
+            ))
+        }
+    };
+}
+
+pub mod athena;
+pub mod base;
+pub mod bigquery;
+pub mod clickhouse;
+pub mod databricks;
+pub mod dax;
+pub mod doris;
+pub mod dremio;
+pub mod drill;
+pub mod druid;
+pub mod duckdb;
+pub mod dune;
+pub mod exasol;
+pub mod fabric;
+pub mod hive;
+pub mod materialize;
+pub mod mysql;
+pub mod oracle;
+pub mod postgres;
+pub mod presto;
+pub mod prql;
+pub mod redshift;
+pub mod risingwave;
+pub mod singlestore;
+pub mod snowflake;
+pub mod solr;
+pub mod spark;
+pub mod spark2;
+pub mod sqlite;
+pub mod starrocks;
+pub mod tableau;
+pub mod teradata;
+pub mod trino;
+pub mod tsql;
 
 classes! {
     athena: AthenaTrino => ATHENA_TRINO, Athena => ATHENA;

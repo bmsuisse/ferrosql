@@ -32,14 +32,19 @@ fn hooks(hooks: &mut ParserHooks) {
 }
 
 // py: parsers/doris.py::DorisParser.TYPE_LITERAL_PARSERS
-fn parse_type_literal(p: &mut Parser, dtype: DType, this: Option<NodeId>, data_type: NodeId) -> Res {
+fn parse_type_literal(
+    p: &mut Parser,
+    dtype: DType,
+    this: Option<NodeId>,
+    data_type: NodeId,
+) -> Res {
     if dtype != DType::DATETIME {
         return p.parse_type_literal_base(dtype, this, data_type);
     }
     if p.ast.expressions(data_type).is_empty() {
-        p.expression(Kind::TsOrDsToDatetime, [("this", this.into())])
+        node!(p, Kind::TsOrDsToDatetime, this)
     } else {
-        p.expression(Kind::Cast, [("this", this.into()), ("to", data_type.into())])
+        node!(p, Kind::Cast, this, to = data_type)
     }
     .map(Some)
 }
@@ -62,45 +67,56 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 
 pub(super) fn parse_pos(p: &mut Parser) -> Res {
     let this = p.parse_unary()?;
-    p.expression(Kind::Pos, [("this", this.into())]).map(Some)
+    node!(p, Kind::Pos, this).map(Some)
 }
 
 // py: parser.py::Parser._parse_composite_key_property
 pub(super) fn parse_composite_key_property(p: &mut Parser, kind: Kind) -> Res {
     p.match_text_seq(&["KEY"]);
     let expressions = p.parse_wrapped_id_vars(false)?;
-    p.expression(kind, [("expressions", expressions.into())])
-        .map(Some)
+    node!(p, kind, expressions).map(Some)
 }
 
 // py: parsers/doris.py::_build_date_trunc
 fn build_date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    let is_unit_like = args.first().is_some_and(|&e| {
-        p.ast.is_string(e) && !p.ast.name(e).chars().any(char::is_numeric)
-    });
+    let is_unit_like = args
+        .first()
+        .is_some_and(|&e| p.ast.is_string(e) && !p.ast.name(e).chars().any(char::is_numeric));
     let (unit, this) = match is_unit_like {
         true => (0, 1),
         false => (1, 0),
     };
-    let pair = [("this", arg(&args, this)), ("unit", arg(&args, unit))];
-    Ok(p.ast.create(Kind::TimestampTrunc, pair))
+    Ok(make!(
+        p.ast,
+        Kind::TimestampTrunc,
+        this = arg(&args, this),
+        unit = arg(&args, unit)
+    ))
 }
 
 // py: parsers/doris.py::_build_named_struct
 fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let valid = args.len().is_multiple_of(2) && args.iter().step_by(2).all(|&k| p.ast.is_string(k));
     if !valid {
-        let pair = [("this", "NAMED_STRUCT".into()), ("expressions", args.into())];
-        return Ok(p.ast.create(Kind::Anonymous, pair));
+        return Ok(make!(
+            p.ast,
+            Kind::Anonymous,
+            this = "NAMED_STRUCT",
+            expressions = args
+        ));
     }
     let mut fields = Vec::new();
     for &[key, value] in args.as_chunks::<2>().0 {
         let name = p.ast.name(key).to_owned();
         let key = p.ast.to_identifier(Name::Str(&name), None, true)?;
-        let pair = [("this", key.into()), ("expression", value.into())];
-        fields.push(p.ast.create(Kind::PropertyEQ, pair));
+        fields.push(make!(
+            p.ast,
+            Kind::PropertyEQ,
+            this = key,
+            expression = value
+        ));
     }
-    Ok(p.ast.create(Kind::Struct, [("expressions", fields.into())]))
+    Ok(make!(p.ast, Kind::Struct, expressions = fields))
 }
 
 fn date_add(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
@@ -114,11 +130,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         "DATE_SUB" | "SUBDATE" => |p, args| date_add(p, &args, Kind::DateSub),
         "ARRAY" => |p, args| {
             let subquery = matches!(args[..], [only] if p.ast.is(only, Kind::Subquery));
-            let pair = [
-                ("expressions", args.into()),
-                ("value_constructor", subquery.into()),
-            ];
-            Ok(p.ast.create(Kind::Array, pair))
+            Ok(make!(
+                p.ast,
+                Kind::Array,
+                expressions = args,
+                value_constructor = subquery
+            ))
         },
         "ARRAY_FILTER" => |p, args| {
             let kind = Kind::ArrayFilter;
@@ -143,8 +160,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "COLLECT_SET" => |p, args| {
             if args.len() == 2 {
-                let pair = [("this", "COLLECT_SET".into()), ("expressions", args.into())];
-                return Ok(p.ast.create(Kind::AnonymousAggFunc, pair));
+                return Ok(make!(
+                    p.ast,
+                    Kind::AnonymousAggFunc,
+                    this = "COLLECT_SET",
+                    expressions = args
+                ));
             }
             let args = args.into_iter().map(Value::Node).collect();
             Ok(p.ast.from_arg_list(Kind::ArrayUniqueAgg, args))
@@ -167,7 +188,7 @@ fn function(name: &str) -> Option<FunctionFn> {
 pub(super) fn parse_alter_table_modify(p: &mut Parser) -> Res {
     let (action, value) = if p.match_(TokenType::COMMENT) {
         let this = p.parse_string()?;
-        let action = p.expression(Kind::SchemaCommentProperty, [("this", this.into())])?;
+        let action = node!(p, Kind::SchemaCommentProperty, this)?;
         (action, p.ast.child(action, "this"))
     } else {
         let Some(modify) = mysql::parse_alter_table_modify(p, false)? else {
@@ -180,9 +201,7 @@ pub(super) fn parse_alter_table_modify(p: &mut Parser) -> Res {
         let Some(column) = column.filter(|&column| p.ast.child(column, "kind").is_none()) else {
             return Ok(Some(modify));
         };
-        let comment = p
-            .ast
-            .find(column, &[Kind::CommentColumnConstraint], true);
+        let comment = p.ast.find(column, &[Kind::CommentColumnConstraint], true);
         let Some(comment) = comment else {
             return Ok(Some(modify));
         };
@@ -209,7 +228,9 @@ pub(super) fn parse_alter_table_modify(p: &mut Parser) -> Res {
             }
             let this = p.ast.get(value, "this").clone();
             let source = Value::List(vec![this, literal.into()]);
-            p.ast[value].meta.insert("doris_modify_comment".into(), source);
+            p.ast[value]
+                .meta
+                .insert("doris_modify_comment".into(), source);
         }
     }
     Ok(Some(action))
@@ -237,16 +258,14 @@ fn parse_types(
     };
     let params = size.map(|number| {
         let literal = p.ast.number(number);
-        p.ast
-            .create(Kind::DataTypeParam, [("this", literal.into())])
+        make!(p.ast, Kind::DataTypeParam, this = literal)
     });
-    let decimal = p.ast.create(
+    let decimal = make!(
+        p.ast,
         Kind::DataType,
-        [
-            ("this", DType::DECIMAL.into()),
-            ("expressions", params.to_vec().into()),
-            ("nested", false.into()),
-        ],
+        this = DType::DECIMAL,
+        expressions = params.to_vec(),
+        nested = false
     );
     Ok(Some(decimal))
 }
@@ -288,17 +307,9 @@ fn parse_range(p: &mut Parser, this: Option<NodeId>, parse_is: bool) -> Res {
                 p.raise_error("Expected an analyzer name after USING ANALYZER")?;
             }
         }
-        let matched = p.expression(
-            Kind::Match,
-            [
-                ("this", this.into()),
-                ("expression", expression.into()),
-                ("kind", kind.into()),
-                ("analyzer", analyzer.into()),
-            ],
-        )?;
+        let matched = node!(p, Kind::Match, this, expression, kind, analyzer)?;
         this = Some(match negate {
-            true => p.expression(Kind::Not, [("this", matched.into())])?,
+            true => node!(p, Kind::Not, this = matched)?,
             false => matched,
         });
     } else if negate {
@@ -318,11 +329,14 @@ pub(super) fn parse_partition_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     match mysql::partition_property(p, parse_partition_range_value)? {
         Partitioned::Nothing => Ok(vec![p.parse_partitioned_by()?]),
         Partitioned::Property(property) => Ok(vec![property]),
-        Partitioned::Expressions(expressions) => {
-            Ok(partition_by_range(p, expressions, "FROM", parse_partitioning_granularity_dynamic)?
-                .into_iter()
-                .collect())
-        }
+        Partitioned::Expressions(expressions) => Ok(partition_by_range(
+            p,
+            expressions,
+            "FROM",
+            parse_partitioning_granularity_dynamic,
+        )?
+        .into_iter()
+        .collect()),
     }
 }
 
@@ -339,12 +353,11 @@ pub(super) fn partition_by_range(
         false => Value::None,
     };
     p.match_r_paren(None)?;
-    p.expression(
+    node!(
+        p,
         Kind::PartitionByRangeProperty,
-        [
-            ("partition_expressions", expressions.into()),
-            ("create_expressions", create_expressions),
-        ],
+        partition_expressions = expressions,
+        create_expressions
     )
     .map(Some)
 }
@@ -362,19 +375,8 @@ fn parse_partitioning_granularity_dynamic(p: &mut Parser) -> Res {
     p.match_text_seq(&["INTERVAL"]);
     let number = p.parse_number()?;
     let unit = p.parse_var(true, None, false)?;
-    let every = p.expression(
-        Kind::Interval,
-        [("this", number.into()), ("unit", unit.into())],
-    )?;
-    p.expression(
-        Kind::PartitionByRangePropertyDynamic,
-        [
-            ("start", start.into()),
-            ("end", end.into()),
-            ("every", every.into()),
-        ],
-    )
-    .map(Some)
+    let every = node!(p, Kind::Interval, this = number, unit)?;
+    node!(p, Kind::PartitionByRangePropertyDynamic, start, end, every).map(Some)
 }
 
 // py: parsers/doris.py::DorisParser._parse_partition_range_value
@@ -391,22 +393,26 @@ fn parse_partition_range_value(p: &mut Parser) -> Res {
     let mut values = Vec::new();
     p.parse_csv(|p| {
         let items = p.parse_wrapped_csv(false, |p| p.parse_expression())?;
-        values.push(Value::List(items.iter().copied().map(Value::Node).collect()));
+        values.push(Value::List(
+            items.iter().copied().map(Value::Node).collect(),
+        ));
         Ok(items.first().copied())
     })?;
     p.match_(TokenType::R_BRACKET);
     p.match_(TokenType::R_PAREN);
-    let args = [("this", name.into()), ("expressions", Value::List(values))];
-    let range = p.expression(Kind::PartitionRange, args)?;
-    p.expression(Kind::Partition, [("expressions", vec![range].into())])
-        .map(Some)
+    let range = node!(
+        p,
+        Kind::PartitionRange,
+        this = name,
+        expressions = Value::List(values)
+    )?;
+    node!(p, Kind::Partition, expressions = vec![range]).map(Some)
 }
 
 // py: parsers/doris.py::DorisParser._parse_build_property
 fn parse_build_property(p: &mut Parser) -> Res {
     let this = p.parse_var(false, None, true)?;
-    p.expression(Kind::BuildProperty, [("this", this.into())])
-        .map(Some)
+    node!(p, Kind::BuildProperty, this).map(Some)
 }
 
 pub(super) fn matched_word(p: &mut Parser, texts: &[&str]) -> Value {
@@ -443,14 +449,13 @@ fn parse_refresh(p: &mut Parser) -> Res {
     } else {
         p.raise_error("Expected AUTO, COMPLETE, or a partition list")?;
     }
-    p.expression(
+    node!(
+        p,
         Kind::Refresh,
-        [
-            ("this", this.into()),
-            ("kind", "MATERIALIZED VIEW".into()),
-            ("method", method.into()),
-            ("partitions", partitions),
-        ],
+        this,
+        kind = "MATERIALIZED VIEW",
+        method,
+        partitions
     )
     .map(Some)
 }
@@ -468,15 +473,14 @@ fn parse_refresh_property(p: &mut Parser) -> Res {
         true => p.parse_string()?.into(),
         false => false.into(),
     };
-    p.expression(
+    node!(
+        p,
         Kind::RefreshTriggerProperty,
-        [
-            ("method", method.into()),
-            ("kind", kind),
-            ("every", every),
-            ("unit", unit.into()),
-            ("starts", starts),
-        ],
+        method,
+        kind,
+        every,
+        unit,
+        starts
     )
     .map(Some)
 }

@@ -370,12 +370,11 @@ impl Ast {
     }
 
     fn table_alias(&mut self, this: NodeId) -> NodeId {
-        self.create(Kind::TableAlias, [("this", this.into())])
+        make!(self, Kind::TableAlias, this)
     }
 
     fn aliased_subquery(&mut self, instance: NodeId, alias: Option<NodeId>) -> NodeId {
-        let args = [("this", instance.into()), ("alias", alias.into())];
-        self.create(Kind::Subquery, args)
+        make!(self, Kind::Subquery, this = instance, alias)
     }
 
     /// `query.subquery(name)` for a `str`, which cannot fail.
@@ -483,15 +482,16 @@ impl Ast {
     ) -> Result<NodeId, ExprError> {
         let mut as_expression = self.maybe_copy(as_, copy);
         if scalar == Some(true) && !self.is(as_expression, Kind::Subquery) {
-            as_expression = self.create(Kind::Subquery, [("this", as_expression.into())]);
+            as_expression = make!(self, Kind::Subquery, this = as_expression);
         }
-        let args = [
-            ("this", as_expression.into()),
-            ("alias", alias.into()),
-            ("materialized", materialized.into()),
-            ("scalar", scalar.into()),
-        ];
-        let cte = self.create(Kind::CTE, args);
+        let cte = make!(
+            self,
+            Kind::CTE,
+            this = as_expression,
+            alias,
+            materialized,
+            scalar
+        );
         let mut properties = Args::default();
         if recursive == Some(true) {
             properties.insert("recursive".into(), true);
@@ -527,12 +527,7 @@ impl Ast {
         let mut result = self.maybe_copy(expressions[0], copy);
         for &expression in &expressions[1..] {
             let expression = self.maybe_copy(expression, copy);
-            let args = [
-                ("this", result.into()),
-                ("expression", expression.into()),
-                ("distinct", distinct.into()),
-            ];
-            result = self.create(kind, args);
+            result = make!(self, kind, this = result, expression, distinct);
         }
         Ok(result)
     }
@@ -618,8 +613,7 @@ impl Ast {
         let mut join = if self.is(expression, Kind::Join) {
             expression
         } else {
-            let args = [("this", expression.into()), ("kind", "CROSS".into())];
-            self.create(Kind::Join, args)
+            make!(self, Kind::Join, this = expression, kind = "CROSS")
         };
         let has_condition = !on.is_empty() || !using.is_empty() || join_type.is_some();
         if self.text(join, "kind").to_uppercase() == "CROSS" && has_condition {
@@ -685,9 +679,9 @@ impl Ast {
         let instance = self.maybe_copy(id, copy);
         let on = (!ons.is_empty()).then(|| {
             let ons: Vec<_> = ons.iter().map(|on| self.maybe_copy(*on, copy)).collect();
-            self.create(Kind::Tuple, [("expressions", Ast::list(&ons))])
+            make!(self, Kind::Tuple, expressions = Ast::list(&ons))
         });
-        let node = distinct.then(|| self.create(Kind::Distinct, [("on", on.into())]));
+        let node = distinct.then(|| make!(self, Kind::Distinct, on));
         self.set(instance, "distinct", node);
         instance
     }
@@ -701,19 +695,20 @@ impl Ast {
         copy: bool,
     ) -> NodeId {
         let instance = self.maybe_copy(id, copy);
-        let args = [
-            ("this", table.into()),
-            ("kind", "TABLE".into()),
-            ("expression", instance.into()),
-            ("properties", properties.into()),
-        ];
-        self.create(Kind::Create, args)
+        make!(
+            self,
+            Kind::Create,
+            this = table,
+            kind = "TABLE",
+            expression = instance,
+            properties
+        )
     }
 
     // py: expressions/query.py::Select.lock
     pub fn lock(&mut self, id: NodeId, update: bool, copy: bool) -> NodeId {
         let instance = self.maybe_copy(id, copy);
-        let lock = self.create(Kind::Lock, [("update", update.into())]);
+        let lock = make!(self, Kind::Lock, update);
         self.set(instance, "locks", Ast::list(&[lock]));
         instance
     }
@@ -722,7 +717,7 @@ impl Ast {
     pub fn hint(&mut self, id: NodeId, hints: &[NodeId], copy: bool) -> NodeId {
         let instance = self.maybe_copy(id, copy);
         let hints: Vec<_> = hints.iter().map(|h| self.maybe_copy(*h, copy)).collect();
-        let hint = self.create(Kind::Hint, [("expressions", Ast::list(&hints))]);
+        let hint = make!(self, Kind::Hint, expressions = Ast::list(&hints));
         self.set(instance, "hint", hint);
         instance
     }

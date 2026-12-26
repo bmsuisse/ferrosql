@@ -1,13 +1,13 @@
-use crate::ast::nodes;
 use super::arg;
 use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table};
-use crate::optimizer::annotate_types::inferred_type;
+use crate::ast::nodes;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::helper::is_int;
 use crate::not_ported;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::{Token, TokenType};
 
@@ -52,24 +52,20 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     Some(match (table, key) {
         (Table::Property, Key::Str("TABLESPACE")) => |p| {
             let this = p.parse_id_var_default()?;
-            p.expression(Kind::TableSpaceProperty, [("this", this.into())])
-                .map(Some)
+            node!(p, Kind::TableSpaceProperty, this).map(Some)
         },
         (Table::Property, Key::Str("SET")) => |p| {
             let this = p.parse_set(false, false)?;
-            p.expression(Kind::SetConfigProperty, [("this", this.into())])
-                .map(Some)
+            node!(p, Kind::SetConfigProperty, this).map(Some)
         },
         (Table::Statement, Key::Token(TokenType::END)) => |p| p.parse_commit_or_rollback(),
-        (Table::Placeholder, Key::Token(TokenType::PLACEHOLDER)) => |p| {
-            p.expression(Kind::Placeholder, [("jdbc", true.into())])
-                .map(Some)
-        },
+        (Table::Placeholder, Key::Token(TokenType::PLACEHOLDER)) => {
+            |p| node!(p, Kind::Placeholder, jdbc = true).map(Some)
+        }
         (Table::Placeholder, Key::Token(TokenType::MOD)) => parse_query_parameter,
         (Table::NoParenFunction, Key::Str("VARIADIC")) => |p| {
             let this = p.parse_bitwise()?;
-            p.expression(Kind::Variadic, [("this", this.into())])
-                .map(Some)
+            node!(p, Kind::Variadic, this).map(Some)
         },
         (Table::FunctionParser, Key::Str("DATE_PART")) => |p| {
             let part = p.parse_assignment()?;
@@ -78,8 +74,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::FunctionParser, Key::Str("JSON_AGG")) => |p| {
             let this = p.parse_lambda(false)?;
             let order = p.parse_order(None, false, true)?;
-            let args = [("this", this.into()), ("order", order.into())];
-            p.expression(Kind::JSONArrayAgg, args).map(Some)
+            node!(p, Kind::JSONArrayAgg, this, order).map(Some)
         },
         (Table::FunctionParser, Key::Str("JSONB_EXISTS")) => parse_jsonb_exists,
         (Table::FunctionParser, Key::Str("JSON_VALUE")) => |p| p.parse_json_value(false),
@@ -92,17 +87,16 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         },
         (Table::Unary, Key::Token(TokenType::PLUS)) => |p| {
             let this = p.parse_unary()?;
-            p.expression(Kind::Pos, [("this", this.into())]).map(Some)
+            node!(p, Kind::Pos, this).map(Some)
         },
         (Table::Unary, Key::Token(TokenType::AT_SIGN)) => |p| {
             let this = p.parse_term(true)?;
-            p.expression(Kind::Abs, [("this", this.into())]).map(Some)
+            node!(p, Kind::Abs, this).map(Some)
         },
         // `~` is remapped to RLIKE, which is also the binary REGEXP LIKE operator.
         (Table::Unary, Key::Token(TokenType::RLIKE)) => |p| {
             let this = p.parse_unary()?;
-            p.expression(Kind::BitwiseNot, [("this", this.into())])
-                .map(Some)
+            node!(p, Kind::BitwiseNot, this).map(Some)
         },
         _ => return None,
     })
@@ -115,8 +109,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
             let target = p.parse_bitwise()?;
             // `[this]` even without a left operand: the list `[None]` passes validation
             let expressions = Value::List(vec![this.into()]);
-            let args = [("this", target.into()), ("expressions", expressions)];
-            p.expression(Kind::MatchAgainst, args).map(Some)
+            node!(p, Kind::MatchAgainst, this = target, expressions).map(Some)
         }),
         _ => None,
     }
@@ -131,12 +124,7 @@ fn parse_operator_entry(p: &mut Parser, this: Option<NodeId>) -> Res {
     let pair = [("this", this.into()), ("expression", rhs.into())];
     let kind = match operator {
         TokenType::LT_EQ_GT => {
-            let args = [
-                ("operator", "<=>".into()),
-                ("this", this.into()),
-                ("expression", rhs.into()),
-            ];
-            return p.expression(Kind::Operator, args).map(Some);
+            return node!(p, Kind::Operator, operator = "<=>", this, expression = rhs).map(Some);
         }
         TokenType::ARROW => return json_arrow(p, Kind::JSONExtract, this, rhs),
         TokenType::DARROW => return json_arrow(p, Kind::JSONExtractScalar, this, rhs),
@@ -154,15 +142,14 @@ fn json_arrow(p: &mut Parser, kind: Kind, this: Option<NodeId>, path: Option<Nod
         (Some(this), Some(path)) => {
             helpers::build_json_extract_path(&mut p.ast, &[this, path], kind, true, strict, None)?
         }
-        _ => p.ast.create(kind, [("this", this.into())]),
+        _ => make!(p.ast, kind, this),
     };
     p.validate_expression(node, None).map(Some)
 }
 
 fn sha_digest(p: &mut Parser, args: Vec<NodeId>, length: &str) -> Res<NodeId> {
     let length = p.ast.number(length);
-    let pair = [("this", arg(&args, 0)), ("length", length.into())];
-    Ok(p.ast.create(Kind::SHA2Digest, pair))
+    Ok(make!(p.ast, Kind::SHA2Digest, this = arg(&args, 0), length))
 }
 
 fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
@@ -181,37 +168,23 @@ fn json_extract_path(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId>
 // py: parsers/postgres.py::PostgresParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
-        "ARRAY_AGG" => |p, args| {
-            let pair = [("this", arg(&args, 0)), ("null_on_empty", true.into())];
-            Ok(p.ast.create(Kind::ArrayAgg, pair))
-        },
-        "ARRAY_PREPEND" => |p, args| {
-            let pair = [("this", arg(&args, 1)), ("expression", arg(&args, 0))];
-            Ok(p.ast.create(Kind::ArrayPrepend, pair))
-        },
+        "ARRAY_AGG" => positional!(ArrayAgg, ["this": 0], ["null_on_empty"]),
+        "ARRAY_PREPEND" => positional!(ArrayPrepend, ["this": 1, "expression": 0], []),
         "DATE_TRUNC" => |p, args| Ok(helpers::build_timestamp_trunc(&mut p.ast, &args)),
         "DIV" => |p, args| {
-            let pair = [("this", arg(&args, 0)), ("expression", arg(&args, 1))];
-            let div = p.ast.create(Kind::IntDiv, pair);
+            let div = make!(
+                p.ast,
+                Kind::IntDiv,
+                this = arg(&args, 0),
+                expression = arg(&args, 1)
+            );
             Ok(p.ast.cast(div, &Value::DType(DType::DECIMAL), &[], false)?)
         },
         "GENERATE_SERIES" => build_generate_series,
-        "GET_BIT" => |p, args| {
-            let pair = [
-                ("this", arg(&args, 0)),
-                ("expression", arg(&args, 1)),
-                ("zero_is_msb", true.into()),
-            ];
-            Ok(p.ast.create(Kind::Getbit, pair))
-        },
+        "GET_BIT" => positional!(Getbit, ["this": 0, "expression": 1], ["zero_is_msb"]),
         "JSON_EXTRACT_PATH" => |p, args| json_extract_path(p, Kind::JSONExtract, &args),
-        "JSON_EXTRACT_PATH_TEXT" => {
-            |p, args| json_extract_path(p, Kind::JSONExtractScalar, &args)
-        }
-        "LENGTH" => |p, args| {
-            let pair = [("this", arg(&args, 0)), ("encoding", arg(&args, 1))];
-            Ok(p.ast.create(Kind::Length, pair))
-        },
+        "JSON_EXTRACT_PATH_TEXT" => |p, args| json_extract_path(p, Kind::JSONExtractScalar, &args),
+        "LENGTH" => positional!(Length, ["this": 0, "encoding": 1], []),
         "LIKE" => |p, args| Ok(helpers::build_like(&mut p.ast, &args, Kind::Like, false)),
         "MAKE_INTERVAL" => build_make_interval,
         "REGEXP_REPLACE" => build_regexp_replace,
@@ -228,22 +201,23 @@ fn function(name: &str) -> Option<FunctionFn> {
         "SHA384" => |p, args| sha_digest(p, args, "384"),
         "SHA512" => |p, args| sha_digest(p, args, "512"),
         "LEVENSHTEIN_LESS_EQUAL" => build_levenshtein_less_equal,
-        "JSON_OBJECT_AGG" => |p, args| {
-            Ok(p.ast
-                .create(Kind::JSONObjectAgg, [("expressions", args.into())]))
-        },
+        "JSON_OBJECT_AGG" => |p, args| Ok(make!(p.ast, Kind::JSONObjectAgg, expressions = args)),
         "WIDTH_BUCKET" => |p, args| {
             Ok(match args.len() {
                 2 => {
-                    let pair = [("this", arg(&args, 0)), ("threshold", arg(&args, 1))];
-                    p.ast.create(Kind::WidthBucket, pair)
+                    make!(
+                        p.ast,
+                        Kind::WidthBucket,
+                        this = arg(&args, 0),
+                        threshold = arg(&args, 1)
+                    )
                 }
                 _ => from_values(p, Kind::WidthBucket, args),
             })
         },
         "UUID" => |p, args| match args.first() {
             Some(&this) => Ok(p.ast.cast(this, &Value::DType(DType::UUID), &[], true)?),
-            None => Ok(p.ast.create(Kind::Uuid, [])),
+            None => Ok(make!(p.ast, Kind::Uuid)),
         },
         _ => return None,
     })
@@ -261,7 +235,7 @@ const MAKE_INTERVAL_KWARGS: [(&str, &str); 7] = [
 
 // py: parsers/postgres.py::_build_make_interval
 fn build_make_interval(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
-    let node = p.ast.create(Kind::MakeInterval, []);
+    let node = make!(p.ast, Kind::MakeInterval);
     for (&(key, _), &value) in Kind::MakeInterval.info().arg_types.iter().zip(&args) {
         let mut name = key;
         if p.ast.is(value, Kind::Kwarg)
@@ -351,15 +325,16 @@ fn build_levenshtein_less_equal(p: &mut Parser, mut args: Vec<NodeId>) -> Res<No
     let Some(max_dist) = args.pop() else {
         return Err(SqlglotError::Value("pop from empty list".to_owned()));
     };
-    let pairs = [
-        ("this", arg(&args, 0)),
-        ("expression", arg(&args, 1)),
-        ("ins_cost", arg(&args, 2)),
-        ("del_cost", arg(&args, 3)),
-        ("sub_cost", arg(&args, 4)),
-        ("max_dist", max_dist.into()),
-    ];
-    Ok(p.ast.create(Kind::Levenshtein, pairs))
+    Ok(make!(
+        p.ast,
+        Kind::Levenshtein,
+        this = arg(&args, 0),
+        expression = arg(&args, 1),
+        ins_cost = arg(&args, 2),
+        del_cost = arg(&args, 3),
+        sub_cost = arg(&args, 4),
+        max_dist
+    ))
 }
 
 // py: parsers/postgres.py::PostgresParser._parse_hex_string
@@ -374,12 +349,11 @@ fn parse_hex_string(p: &mut Parser, token: &Token) -> Res<NodeId> {
                 return Err(SqlglotError::Value(message.to_owned()));
             }
         },
-        None => p.ast.create(
+        None => make!(
+            p.ast,
             Kind::HexString,
-            [
-                ("this", token.text.as_str().into()),
-                ("is_bit", true.into()),
-            ],
+            this = token.text.as_str(),
+            is_bit = true
         ),
     };
     p.finish_at(node, token, Vec::new())
@@ -434,12 +408,13 @@ fn parse_parameter_mode(p: &mut Parser) -> Res<Option<TokenType>> {
 fn create_mode_constraint(p: &mut Parser, mode: TokenType) -> Res<NodeId> {
     let input = matches!(mode, TokenType::IN | TokenType::INOUT);
     let output = matches!(mode, TokenType::OUT | TokenType::INOUT);
-    let args = [
-        ("input_", input.into()),
-        ("output", output.into()),
-        ("variadic", (mode == TokenType::VARIADIC).into()),
-    ];
-    p.expression(Kind::InOutColumnConstraint, args)
+    node!(
+        p,
+        Kind::InOutColumnConstraint,
+        input_ = input,
+        output,
+        variadic = mode == TokenType::VARIADIC
+    )
 }
 
 // py: parsers/postgres.py::PostgresParser._parse_function_parameter
@@ -466,8 +441,7 @@ fn parse_query_parameter(p: &mut Parser) -> Res {
         false => None,
     };
     p.match_text_seq(&["S"]);
-    p.expression(Kind::Placeholder, [("this", this.into())])
-        .map(Some)
+    node!(p, Kind::Placeholder, this).map(Some)
 }
 
 // py: parsers/postgres.py::ISO_INTERVAL_RE
@@ -525,12 +499,14 @@ fn parse_interval_span(p: &mut Parser, this: NodeId, parse_function_unit: bool) 
             };
             let literal = p.ast.string(&value);
             let unit = p.ast.var(Name::Str(&unit))?;
-            let args = [
-                ("this", literal.into()),
-                ("unit", unit.into()),
-                ("fraction_in_string", fraction.into()),
-            ];
-            return p.expression(Kind::Interval, args).map(Some);
+            return node!(
+                p,
+                Kind::Interval,
+                this = literal,
+                unit,
+                fraction_in_string = fraction
+            )
+            .map(Some);
         }
     }
     p.parse_interval_span_base(this, parse_function_unit)
@@ -575,12 +551,13 @@ fn build_extract(p: &mut Parser, part: Option<NodeId>, value: Option<NodeId>) ->
 // py: parsers/postgres.py::PostgresParser._parse_convert
 fn parse_convert(p: &mut Parser, _strict: bool, _safe: Option<bool>) -> Res {
     let args = p.parse_csv(|p| p.parse_assignment())?;
-    let pairs = [
-        ("this", arg(&args, 0)),
-        ("source", arg(&args, 1)),
-        ("dest", arg(&args, 2)),
-    ];
-    let node = p.ast.create(Kind::ConvertToCharset, pairs);
+    let node = make!(
+        p.ast,
+        Kind::ConvertToCharset,
+        this = arg(&args, 0),
+        source = arg(&args, 1),
+        dest = arg(&args, 2)
+    );
     p.validate_expression(node, Some(args.len())).map(Some)
 }
 
@@ -590,13 +567,14 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     let this = p.parse_schema(None)?;
     let include = p.parse_index_params()?;
     let options = p.parse_key_constraint_options()?;
-    let args = [
-        ("nulls", nulls),
-        ("this", this.into()),
-        ("include", include.into()),
-        ("options", options),
-    ];
-    p.expression(Kind::UniqueColumnConstraint, args)
+    node!(
+        p,
+        Kind::UniqueColumnConstraint,
+        nulls,
+        this,
+        include,
+        options
+    )
 }
 
 // py: parsers/postgres.py::PostgresParser._parse_primary_key
@@ -629,8 +607,7 @@ fn parse_jsonb_exists(p: &mut Parser) -> Res {
         }
         false => None,
     };
-    let args = [("this", this.into()), ("path", path.into())];
-    p.expression(Kind::JSONBExists, args).map(Some)
+    node!(p, Kind::JSONBExists, this, path).map(Some)
 }
 
 // py: parsers/postgres.py::PostgresParser._parse_generated_as_identity
@@ -640,7 +617,7 @@ fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
         return Ok(this);
     }
     let expression = p.ast.get(this, "expression").clone();
-    p.expression(Kind::ComputedColumnConstraint, [("this", expression)])
+    node!(p, Kind::ComputedColumnConstraint, this = expression)
 }
 
 // py: parsers/postgres.py::PostgresParser._parse_user_defined_type
@@ -648,10 +625,13 @@ fn parse_user_defined_type(p: &mut Parser, identifier: NodeId) -> Res<NodeId> {
     let mut udt = identifier;
     while p.match_(TokenType::DOT) {
         if let Some(part) = p.parse_id_var_default()? {
-            let args = [("this", udt.into()), ("expression", part.into())];
-            udt = p.ast.create(Kind::Dot, args);
+            udt = make!(p.ast, Kind::Dot, this = udt, expression = part);
         }
     }
-    let args = [("this", DType::USERDEFINED.into()), ("kind", udt.into())];
-    Ok(p.ast.create(Kind::DataType, args))
+    Ok(make!(
+        p.ast,
+        Kind::DataType,
+        this = DType::USERDEFINED,
+        kind = udt
+    ))
 }

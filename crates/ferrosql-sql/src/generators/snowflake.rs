@@ -1,12 +1,10 @@
-
+use super::GeneratorPort;
+use super::with_format;
 use crate::ast::nodes;
 use crate::generator::spaced;
-use super::with_format;
-use super::GeneratorPort;
 
 mod unnest;
 
-use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
@@ -14,6 +12,7 @@ use crate::errors::SqlglotError;
 use crate::expressions::Convert;
 use crate::expressions::Name;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
+use crate::optimizer::annotate_types::inferred_type;
 use crate::transforms::{self, preprocess};
 
 pub const PORT: GeneratorPort = GeneratorPort {
@@ -85,9 +84,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
 // py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     let entry: SqlFn = match kind {
-        Kind::Array => |g, id| {
-            preprocess(g, id, &[transforms::inherit_struct_field_names], None)
-        },
+        Kind::Array => |g, id| preprocess(g, id, &[transforms::inherit_struct_field_names], None),
         Kind::ArrayConcat => |g, id| helpers::array_concat_sql(g, id, "ARRAY_CAT"),
         Kind::ArrayAppend => |g, id| helpers::array_append_sql(g, id, "ARRAY_APPEND", false),
         Kind::ArrayPrepend => |g, id| helpers::array_append_sql(g, id, "ARRAY_PREPEND", false),
@@ -161,9 +158,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             g.rename_func_sql("EDITDISTANCE", id)
         },
         Kind::LocationProperty => |g, id| Ok(format!("LOCATION={}", g.sql_key(id, "this")?)),
-        Kind::Map | Kind::VarMap => {
-            |g, id| helpers::var_map_sql(g, id, "OBJECT_CONSTRUCT")
-        }
+        Kind::Map | Kind::VarMap => |g, id| helpers::var_map_sql(g, id, "OBJECT_CONSTRUCT"),
         Kind::MakeInterval => |g, id| helpers::no_make_interval_sql(g, id, ", "),
         Kind::Max => helpers::max_or_greatest,
         Kind::Min => helpers::min_or_least,
@@ -176,9 +171,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::PartitionedByProperty => {
             |g, id| Ok(format!("PARTITION BY {}", g.sql_key(id, "this")?))
         }
-        Kind::PercentileCont | Kind::PercentileDisc => |g, id| {
-            preprocess(g, id, &[transforms::add_within_group_for_percentiles], None)
-        },
+        Kind::PercentileCont | Kind::PercentileDisc => {
+            |g, id| preprocess(g, id, &[transforms::add_within_group_for_percentiles], None)
+        }
         Kind::Pivot => |g, id| preprocess(g, id, &[unqualify_pivot_columns], None),
         Kind::RegexpExtract | Kind::RegexpExtractAll => regexp_extract,
         Kind::RegexpILike => regexp_ilike,
@@ -221,7 +216,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::UnixToTime => |g, id| call(g, "TO_TIMESTAMP", id, &["this", "scale"]),
         Kind::ArrayConcatAgg => |g, id| {
             let this = g.ast.get(id, "this").clone();
-            let agg = g.ast.create(Kind::ArrayAgg, [("this", this)]);
+            let agg = make!(g.ast, Kind::ArrayAgg, this);
             g.func("ARRAY_FLATTEN", &[agg.into()])
         },
         Kind::SHA2Digest => |g, id| {
@@ -269,12 +264,11 @@ fn bare_or_call(g: &mut Generator, id: NodeId, name: &str) -> Sql {
 
 fn negated(g: &mut Generator, expression: NodeId) -> NodeId {
     let wrapped = match g.ast.is(expression, Kind::Binary) {
-        true => g.ast.create(Kind::Paren, [("this", expression.into())]),
+        true => make!(g.ast, Kind::Paren, this = expression),
         false => expression,
     };
     let minus_one = g.ast.number("-1");
-    let args = [("this", wrapped.into()), ("expression", minus_one.into())];
-    g.ast.create(Kind::Mul, args)
+    make!(g.ast, Kind::Mul, this = wrapped, expression = minus_one)
 }
 
 // py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
@@ -293,9 +287,7 @@ fn array_contains(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/snowflake.py::_array_sort_sql
 fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
-        g.unsupported(
-            "Snowflake's ARRAY_SORT does not support a comparator.",
-        )?;
+        g.unsupported("Snowflake's ARRAY_SORT does not support a comparator.")?;
     }
     let mut asc = g.ast.child(id, "asc");
     let mut nulls_first = g.ast.child(id, "nulls_first");
@@ -307,7 +299,7 @@ fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
     if asc.is_none() && boolean(g, nulls_first, false) {
         nulls_first = None;
     } else if asc.is_none() && nulls_first.is_some() {
-        asc = Some(g.ast.create(Kind::Boolean, [("this", true.into())]));
+        asc = Some(make!(g.ast, Kind::Boolean, this = true));
     } else if boolean(g, asc, false) && boolean(g, nulls_first, true) {
         nulls_first = None;
     }
@@ -345,8 +337,7 @@ fn json_array(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/snowflake.py::_json_extract_value_array_sql
 fn json_extract_value_array(g: &mut Generator, id: NodeId) -> Sql {
     let [this, path] = ["this", "expression"].map(|key| g.ast.get(id, key).clone());
-    let args = [("this", this), ("expression", path)];
-    let extract = g.ast.create(Kind::JSONExtract, args);
+    let extract = make!(g.ast, Kind::JSONExtract, this, expression = path);
     let ident = g.ast.identifier("x", None);
     let body = if g.ast.is(id, Kind::JSONValueArray) {
         let varchar = Value::DType(DType::VARCHAR);
@@ -354,10 +345,9 @@ fn json_extract_value_array(g: &mut Generator, id: NodeId) -> Sql {
     } else {
         let name = g.sql(ident)?;
         let call = format!("TO_JSON({name})");
-        g.ast.create(Kind::ParseJSON, [("this", call.into())])
+        make!(g.ast, Kind::ParseJSON, this = call)
     };
-    let args = [("expressions", vec![ident].into()), ("this", body.into())];
-    let lambda = g.ast.create(Kind::Lambda, args);
+    let lambda = make!(g.ast, Kind::Lambda, expressions = vec![ident], this = body);
     g.func("TRANSFORM", &[extract.into(), lambda.into()])
 }
 
@@ -461,7 +451,7 @@ fn select_statement(g: &mut Generator, id: NodeId) -> Sql {
                     .is_some_and(|all| g.ast.is(all, Kind::Var) && g.ast.name(all) == "ALL")
         });
         if unlimited {
-            let null = g.ast.create(Kind::Null, []);
+            let null = make!(g.ast, Kind::Null);
             g.ast.limit(id, null, false);
         }
     }
@@ -552,12 +542,11 @@ fn timestampfromparts(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(milli) = g.ast.child(id, "milli") {
         g.ast.pop(milli);
         let left = match g.ast.is(milli, Kind::Binary) {
-            true => g.ast.create(Kind::Paren, [("this", milli.into())]),
+            true => make!(g.ast, Kind::Paren, this = milli),
             false => milli,
         };
         let million = g.ast.number("1000000");
-        let args = [("this", left.into()), ("expression", million.into())];
-        let nano = g.ast.create(Kind::Mul, args);
+        let nano = make!(g.ast, Kind::Mul, this = left, expression = million);
         g.ast.set(id, "nano", nano);
     }
     g.rename_func_sql("TIMESTAMP_FROM_PARTS", id)
@@ -581,8 +570,12 @@ fn generator(g: &mut Generator, id: NodeId) -> Sql {
     for (name, key) in [("ROWCOUNT", "rowcount"), ("TIMELIMIT", "timelimit")] {
         if let Some(value) = g.ast.child(id, key) {
             let this = g.ast.var(Name::Str(name))?;
-            let pair = [("this", this.into()), ("expression", value.into())];
-            args.push(Value::Node(g.ast.create(Kind::Kwarg, pair)));
+            args.push(Value::Node(make!(
+                g.ast,
+                Kind::Kwarg,
+                this,
+                expression = value
+            )));
         }
     }
     g.func("GENERATOR", &args)
@@ -768,8 +761,7 @@ fn timestampsub(g: &mut Generator, id: NodeId) -> Sql {
     };
     let [this, unit] = ["this", "unit"].map(|key| g.ast.get(id, key).clone());
     let expression = negated(g, expression);
-    let args = [("this", this), ("expression", expression.into()), ("unit", unit)];
-    let add = g.ast.create(Kind::TimestampAdd, args);
+    let add = make!(g.ast, Kind::TimestampAdd, this, expression, unit);
     g.sql(add)
 }
 
@@ -780,7 +772,7 @@ fn jsonextract(g: &mut Generator, id: NodeId) -> Sql {
         .as_node()
         .is_some_and(|n| g.ast.is_any(n, &[Kind::ParseJSON, Kind::JSONExtract]));
     if !is_json && !g.flag(id, "requires_json") {
-        this = g.ast.create(Kind::ParseJSON, [("this", this)]).into();
+        this = make!(g.ast, Kind::ParseJSON, this).into();
     }
     let path = g.ast.get(id, "expression").clone();
     g.func("GET_PATH", &[this, path])
@@ -807,9 +799,7 @@ fn datesub(g: &mut Generator, id: NodeId) -> Sql {
             let product = negated(g, copy);
             g.ast.replace(value, product);
         }
-        None => g.unsupported(
-            "DateSub cannot be transpiled if the subtracted count is unknown",
-        )?,
+        None => g.unsupported("DateSub cannot be transpiled if the subtracted count is unknown")?,
     }
     helpers::date_delta_sql(g, id, "DATEADD", false)
 }
@@ -834,11 +824,15 @@ fn struct_array(g: &mut Generator, select: NodeId) -> Sql {
         };
         let name = g.ast.alias_or_name(expression).to_owned();
         let key = g.ast.string(&name);
-        let args = [("this", key.into()), ("expression", value.into())];
-        pairs.push(g.ast.create(Kind::PropertyEQ, args));
+        pairs.push(make!(
+            g.ast,
+            Kind::PropertyEQ,
+            this = key,
+            expression = value
+        ));
     }
-    let object = g.ast.create(Kind::Struct, [("expressions", pairs.into())]);
-    let aggregate = g.ast.create(Kind::ArrayAgg, [("this", object.into())]);
+    let object = make!(g.ast, Kind::Struct, expressions = pairs);
+    let aggregate = make!(g.ast, Kind::ArrayAgg, this = object);
     g.ast.set(select, "kind", Value::None);
     g.ast.set(select, "expressions", vec![aggregate]);
     let subquery = g.ast.subquery(select, None, false)?;
@@ -849,7 +843,7 @@ fn struct_array(g: &mut Generator, select: NodeId) -> Sql {
 fn array_distinct(g: &mut Generator, id: NodeId) -> Sql {
     let mut this = g.ast.get(id, "this").clone();
     if !g.flag(id, "check_null") {
-        this = g.ast.create(Kind::ArrayCompact, [("this", this)]).into();
+        this = make!(g.ast, Kind::ArrayCompact, this).into();
     }
     g.func("ARRAY_DISTINCT", &[this])
 }
@@ -860,12 +854,15 @@ fn currentdate(g: &mut Generator, id: NodeId) -> Sql {
     if zone.is_empty() {
         return g.currentdate_sql(id);
     }
-    let now = g.ast.create(Kind::CurrentTimestamp, []);
-    let args = [("target_tz", zone.into()), ("timestamp", now.into())];
-    let converted = g.ast.create(Kind::ConvertTimezone, args);
+    let now = make!(g.ast, Kind::CurrentTimestamp);
+    let converted = make!(
+        g.ast,
+        Kind::ConvertTimezone,
+        target_tz = zone,
+        timestamp = now
+    );
     let to = g.ast.data_type(DType::DATE);
-    let args = [("this", converted.into()), ("to", to.into())];
-    let cast = g.ast.create(Kind::Cast, args);
+    let cast = make!(g.ast, Kind::Cast, this = converted, to);
     g.sql(cast)
 }
 
@@ -892,11 +889,11 @@ fn splitpart(g: &mut Generator, id: NodeId) -> Sql {
 fn uniform(g: &mut Generator, id: NodeId) -> Sql {
     let mut gen_arg = g.ast.child(id, "gen");
     if let Some(seed) = g.ast.child(id, "seed") {
-        gen_arg = Some(g.ast.create(Kind::Rand, [("this", seed.into())]));
+        gen_arg = Some(make!(g.ast, Kind::Rand, this = seed));
     }
     let gen_arg = match gen_arg {
         Some(gen_arg) => gen_arg,
-        None => g.ast.create(Kind::Rand, []),
+        None => make!(g.ast, Kind::Rand),
     };
     let [this, expression] = ["this", "expression"].map(|key| g.ast.get(id, key).clone());
     g.func("UNIFORM", &[this, expression, gen_arg.into()])
@@ -915,7 +912,8 @@ fn window(g: &mut Generator, id: NodeId) -> Sql {
     let ranking = [Kind::FirstValue, Kind::LastValue, Kind::NthValue];
     let mut this = g.ast.child(id, "this");
     if let Some(wrapper) = this
-        && g.ast.is_any(wrapper, &[Kind::RespectNulls, Kind::IgnoreNulls])
+        && g.ast
+            .is_any(wrapper, &[Kind::RespectNulls, Kind::IgnoreNulls])
     {
         this = g.ast.child(wrapper, "this");
     }
@@ -950,7 +948,7 @@ fn withingroup(g: &mut Generator, id: NodeId) -> Sql {
         && let [ordered] = nodes(&g.ast, order, "expressions")[..]
     {
         let value = g.ast.get(ordered, "this").clone();
-        let mode = g.ast.create(Kind::Mode, [("this", value)]);
+        let mode = make!(g.ast, Kind::Mode, this = value);
         return g.sql(mode);
     }
     g.withingroup_sql(id)
@@ -1069,8 +1067,7 @@ fn arrayagg(g: &mut Generator, id: NodeId) -> Sql {
     let Some(order) = order else {
         return Ok(sql);
     };
-    let args = [("this", sql.into()), ("expression", order.into())];
-    let within = g.ast.create(Kind::WithinGroup, args);
+    let within = make!(g.ast, Kind::WithinGroup, this = sql, expression = order);
     g.sql(within)
 }
 

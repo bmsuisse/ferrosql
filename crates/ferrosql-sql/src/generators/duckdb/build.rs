@@ -3,17 +3,17 @@
 use super::*;
 use crate::ast::Ast;
 use crate::errors::SqlglotError;
-use crate::generator::is_missing;
 use crate::expressions::Convert;
+use crate::generator::is_missing;
 
 pub(super) type Res<T = NodeId> = Result<T, SqlglotError>;
 
 pub(super) fn node2(ast: &mut Ast, kind: Kind, this: NodeId, expression: NodeId) -> NodeId {
-    ast.create(kind, [("this", this.into()), ("expression", expression.into())])
+    make!(ast, kind, this, expression)
 }
 
 pub(super) fn node1(ast: &mut Ast, kind: Kind, this: NodeId) -> NodeId {
-    ast.create(kind, [("this", this.into())])
+    make!(ast, kind, this)
 }
 
 pub(super) fn op(ast: &mut Ast, a: NodeId, kind: Kind, b: NodeId) -> NodeId {
@@ -30,15 +30,15 @@ pub(super) fn num(ast: &mut Ast, n: i64) -> NodeId {
 }
 
 pub(super) fn null(ast: &mut Ast) -> NodeId {
-    ast.create(Kind::Null, [])
+    make!(ast, Kind::Null)
 }
 
 pub(super) fn boolean(ast: &mut Ast, value: bool) -> NodeId {
-    ast.create(Kind::Boolean, [("this", value.into())])
+    make!(ast, Kind::Boolean, this = value)
 }
 
 pub(super) fn var(ast: &mut Ast, name: &str) -> NodeId {
-    ast.create(Kind::Var, [("this", name.into())])
+    make!(ast, Kind::Var, this = name)
 }
 
 pub(super) fn is_null(ast: &mut Ast, a: NodeId) -> NodeId {
@@ -47,12 +47,7 @@ pub(super) fn is_null(ast: &mut Ast, a: NodeId) -> NodeId {
 }
 
 pub(super) fn if_(ast: &mut Ast, this: NodeId, then: NodeId, otherwise: NodeId) -> NodeId {
-    let args = [
-        ("this", this.into()),
-        ("true", then.into()),
-        ("false", otherwise.into()),
-    ];
-    ast.create(Kind::If, args)
+    make!(ast, Kind::If, this, true = then, false = otherwise)
 }
 
 pub(super) fn case(
@@ -61,7 +56,9 @@ pub(super) fn case(
     branches: &[(NodeId, NodeId)],
     default: Option<NodeId>,
 ) -> Res {
-    let parts = branches.iter().flat_map(|&(condition, then)| [condition, then]);
+    let parts = branches
+        .iter()
+        .flat_map(|&(condition, then)| [condition, then]);
     given(ast, parts.chain(default))?;
     let case = ast.case(operand, true);
     for &(condition, then) in branches {

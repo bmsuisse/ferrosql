@@ -629,9 +629,10 @@ pub fn single_statement(
         [Some(only)] => only,
         _ => {
             let items = statements.into_iter().map(Into::into).collect::<Vec<_>>();
-            ast.create(
+            make!(
+                ast,
                 Kind::Block,
-                [("expressions", crate::ast::Value::List(items))],
+                expressions = crate::ast::Value::List(items)
             )
         }
     };

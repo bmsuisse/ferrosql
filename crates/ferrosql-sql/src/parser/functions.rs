@@ -109,7 +109,7 @@ impl Parser {
         {
             self.advance();
             let this = self.parse_bitwise()?;
-            let prior = self.expression(Kind::Prior, [("this", this.into())])?;
+            let prior = node!(self, Kind::Prior, this)?;
             return self.parse_window(Some(prior), false);
         }
         let no_paren = self
@@ -134,7 +134,7 @@ impl Parser {
                 && let Some(kind) = token_get(flags.no_paren_functions, token_type)
             {
                 self.advance();
-                return self.expression(kind, []).map(Some);
+                return node!(self, kind).map(Some);
             }
             return Ok(None);
         }
@@ -174,7 +174,7 @@ impl Parser {
                 }
 
                 if let Some(expr) = expr {
-                    let id = self.ast.create(predicate, [("this", expr.into())]);
+                    let id = make!(self.ast, predicate, this = expr);
                     return self.finish(id, comments).map(Some);
                 }
             }
@@ -215,22 +215,18 @@ impl Parser {
                 func
             } else {
                 let this = if token_type == TokenType::IDENTIFIER {
-                    let identifier = self.ast.create(
+                    let identifier = make!(
+                        self.ast,
                         Kind::Identifier,
-                        [
-                            ("this", token.text.as_str().into()),
-                            ("quoted", true.into()),
-                        ],
+                        this = token.text.as_str(),
+                        quoted = true
                     );
                     self.update_positions(identifier, &token);
                     Value::from(identifier)
                 } else {
                     Value::from(token.text.as_str())
                 };
-                self.expression(
-                    Kind::Anonymous,
-                    [("this", this), ("expressions", args.into())],
-                )?
+                node!(self, Kind::Anonymous, this, expressions = args)?
             };
             self.update_positions(node, &token);
             Some(node)
@@ -284,10 +280,7 @@ impl Parser {
                 if self.ast.is(e, Kind::Alias) {
                     let this = self.ast.get(e, "alias").clone();
                     let expression = self.ast.get(e, "this").clone();
-                    e = self.expression(
-                        Kind::PropertyEQ,
-                        [("this", this), ("expression", expression)],
-                    )?;
+                    e = node!(self, Kind::PropertyEQ, this, expression)?;
                 }
 
                 if !self.ast.is(e, Kind::PropertyEQ) {
@@ -300,10 +293,7 @@ impl Parser {
                         }
                     };
                     let expression = self.ast.get(e, "expression").clone();
-                    e = self.expression(
-                        Kind::PropertyEQ,
-                        [("this", this), ("expression", expression)],
-                    )?;
+                    e = node!(self, Kind::PropertyEQ, this, expression)?;
                 }
 
                 if !parse_map
@@ -418,7 +408,7 @@ impl Parser {
                 let this = parser.parse_disjunction()?;
                 parser.parse_per(this)
             })?;
-            Some(self.expression(Kind::Distinct, [("expressions", expressions.into())])?)
+            Some(node!(self, Kind::Distinct, expressions)?)
         } else {
             self.match_(TokenType::ALL);
             let this = self.parse_select_or_expression(alias)?;
@@ -442,12 +432,7 @@ impl Parser {
     pub fn parse_per(&mut self, this: Option<NodeId>) -> Res {
         if self.next_type() == TokenType::L_PAREN && self.match_text_seq(&["PER"]) {
             let keys = self.parse_wrapped_csv(false, Self::parse_per_key)?;
-            return self
-                .expression(
-                    Kind::Per,
-                    [("this", this.into()), ("expressions", keys.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::Per, this, expressions = keys).map(Some);
         }
         Ok(this)
     }
@@ -462,29 +447,17 @@ impl Parser {
         let Some(with_fill) = with_fill else {
             return Ok(this);
         };
-        self.expression(
-            Kind::Ordered,
-            [
-                ("this", this.into()),
-                ("nulls_first", false.into()),
-                ("with_fill", with_fill.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Ordered, this, nulls_first = false, with_fill).map(Some)
     }
 
     // py: parser.py::Parser._parse_respect_or_ignore_nulls
     pub fn parse_respect_or_ignore_nulls(&mut self, this: Option<NodeId>) -> Res {
         if self.curr_type() == TokenType::VAR {
             if self.match_text_seq(&["IGNORE", "NULLS"]) {
-                return self
-                    .expression(Kind::IgnoreNulls, [("this", this.into())])
-                    .map(Some);
+                return node!(self, Kind::IgnoreNulls, this).map(Some);
             }
             if self.match_text_seq(&["RESPECT", "NULLS"]) {
-                return self
-                    .expression(Kind::RespectNulls, [("this", this.into())])
-                    .map(Some);
+                return node!(self, Kind::RespectNulls, this).map(Some);
             }
         }
         Ok(this)
@@ -498,15 +471,7 @@ impl Parser {
         self.match_texts(&["MAX", "MIN"]);
         let max = self.prev_upper() != "MIN";
         let column = self.parse_column()?;
-        self.expression(
-            Kind::HavingMax,
-            [
-                ("this", this.into()),
-                ("expression", column.into()),
-                ("max", max.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::HavingMax, this, expression = column, max).map(Some)
     }
 
     // py: parser.py::Parser._parse_case
@@ -526,7 +491,7 @@ impl Parser {
             let this = self.parse_disjunction()?;
             self.match_(TokenType::THEN);
             let then = self.parse_disjunction()?;
-            ifs.push(self.expression(Kind::If, [("this", this.into()), ("true", then.into())])?);
+            ifs.push(node!(self, Kind::If, this, true = then)?);
         }
 
         if self.match_(TokenType::ELSE) {
@@ -553,14 +518,7 @@ impl Parser {
             }
         }
 
-        let id = self.ast.create(
-            Kind::Case,
-            [
-                ("this", expression.into()),
-                ("ifs", ifs.into()),
-                ("default", default.into()),
-            ],
-        );
+        let id = make!(self.ast, Kind::Case, this = expression, ifs, default);
         self.finish(id, comments).map(Some)
     }
 
@@ -600,13 +558,12 @@ impl Parser {
             None
         };
         self.match_(TokenType::END);
-        self.expression(
+        node!(
+            self,
             Kind::If,
-            [
-                ("this", condition.into()),
-                ("true", true_.into()),
-                ("false", false_.into()),
-            ],
+            this = condition,
+            true = true_,
+            false = false_
         )
         .map(Some)
     }
@@ -647,14 +604,7 @@ impl Parser {
             true => Kind::StrToDate,
             false => Kind::StrToTime,
         };
-        let this = self.expression(
-            kind,
-            [
-                ("this", this.into()),
-                ("format", format.into()),
-                ("safe", safe.into()),
-            ],
-        )?;
+        let this = node!(self, kind, this, format, safe)?;
         if let Some(zoned) = fmt
             && !is_date
             && self.ast.is(zoned, Kind::AtTimeZone)
@@ -672,12 +622,7 @@ impl Parser {
         if !self.match_(TokenType::ALIAS) {
             if self.match_(TokenType::COMMA) {
                 let to = self.parse_string()?;
-                return self
-                    .expression(
-                        Kind::CastToStrType,
-                        [("this", this.into()), ("to", to.into())],
-                    )
-                    .map(Some);
+                return node!(self, Kind::CastToStrType, this, to).map(Some);
             }
             self.raise_error("Expected AS after CAST")?;
         }
@@ -800,8 +745,7 @@ impl Parser {
             ) && self.ast.is(part, Kind::Var)
                 && matches!(name.as_str(), "DOW" | "DAY_OF_WEEK")
             {
-                let args = [("this", expression.into())];
-                return self.expression(Kind::DayOfWeekIso, args).map(Some);
+                return node!(self, Kind::DayOfWeekIso, this = expression).map(Some);
             }
             if let Some(entry) = self
                 .class
@@ -827,10 +771,7 @@ impl Parser {
         value: Option<NodeId>,
     ) -> Res<NodeId> {
         self.reach("_build_extract");
-        self.expression(
-            Kind::Extract,
-            [("this", part.into()), ("expression", value.into())],
-        )
+        node!(self, Kind::Extract, this = part, expression = value)
     }
 
     // py: parser.py::Parser._parse_named_window
@@ -859,7 +800,7 @@ impl Parser {
                 let kind = self.ast[wrapper].kind;
                 let inner = self.ast.get(wrapper, "this").clone();
                 self.ast.replace(wrapper, inner);
-                self.expression(kind, [("this", this.into())])
+                node!(self, kind, this)
             }
             _ => Ok(this),
         }
@@ -887,20 +828,14 @@ impl Parser {
         if self.match_text_seq(&["WITHIN", "GROUP"]) {
             let order =
                 self.parse_wrapped(false, |parser| parser.parse_order(None, false, true))?;
-            this = Some(self.expression(
-                Kind::WithinGroup,
-                [("this", this.into()), ("expression", order.into())],
-            )?);
+            this = Some(node!(self, Kind::WithinGroup, this, expression = order)?);
         }
 
         // SQL spec defines an optional [ { IGNORE | RESPECT } NULLS ] OVER
         if self.match_pair(TokenType::FILTER, TokenType::L_PAREN) {
             self.match_(TokenType::WHERE);
             let where_ = self.parse_where(true)?;
-            this = Some(self.expression(
-                Kind::Filter,
-                [("this", this.into()), ("expression", where_.into())],
-            )?);
+            this = Some(node!(self, Kind::Filter, this, expression = where_)?);
             self.match_r_paren(None)?;
         }
 
@@ -931,14 +866,7 @@ impl Parser {
 
         if !self.match_(TokenType::L_PAREN) {
             let name = self.parse_id_var(false, None)?;
-            let id = self.ast.create(
-                Kind::Window,
-                [
-                    ("this", this.into()),
-                    ("alias", name.into()),
-                    ("over", over.into()),
-                ],
-            );
+            let id = make!(self.ast, Kind::Window, this, alias = name, over);
             return self.finish(id, comments).map(Some);
         }
 
@@ -972,16 +900,15 @@ impl Parser {
                 None
             };
 
-            Some(self.expression(
+            Some(node!(
+                self,
                 Kind::WindowSpec,
-                [
-                    ("kind", kind.into()),
-                    ("start", start),
-                    ("start_side", start_side.into()),
-                    ("end", end),
-                    ("end_side", end_side.into()),
-                    ("exclude", exclude.into()),
-                ],
+                kind,
+                start,
+                start_side,
+                end,
+                end_side,
+                exclude
             )?)
         } else {
             None
@@ -989,17 +916,16 @@ impl Parser {
 
         self.match_r_paren(None)?;
 
-        let id = self.ast.create(
+        let id = make!(
+            self.ast,
             Kind::Window,
-            [
-                ("this", this.into()),
-                ("partition_by", partition.into()),
-                ("order", order.into()),
-                ("spec", spec.into()),
-                ("alias", window_alias.into()),
-                ("over", over.into()),
-                ("first", first.into()),
-            ],
+            this,
+            partition_by = partition,
+            order,
+            spec,
+            alias = window_alias,
+            over,
+            first
         );
         let window = self.finish(id, comments)?;
 
@@ -1036,10 +962,7 @@ impl Parser {
             && self.match_text_seq(&["EXCLUDING"])
         {
             let expressions = self.parse_csv(|parser| parser.parse_disjunction())?;
-            let excluding = self.expression(
-                Kind::PartitionByExcluding,
-                [("expressions", expressions.into())],
-            )?;
+            let excluding = node!(self, Kind::PartitionByExcluding, expressions)?;
             return Ok(vec![excluding]);
         }
         let expressions = self.parse_csv(|parser| parser.parse_disjunction())?;
@@ -1104,8 +1027,7 @@ impl Parser {
             args.extend(self.parse_function_args(false)?);
         }
         if is_distinct && let Some(&target) = args.get(distinct_index) {
-            args[distinct_index] =
-                self.expression(Kind::Distinct, [("expressions", vec![target].into())])?;
+            args[distinct_index] = node!(self, Kind::Distinct, expressions = vec![target])?;
         }
         Ok(args)
     }
@@ -1118,11 +1040,7 @@ impl Parser {
             true => Value::from(self.parse_charset_name()?),
             false => false.into(),
         };
-        self.expression(
-            Kind::Chr,
-            [("expressions", expressions.into()), ("charset", charset)],
-        )
-        .map(Some)
+        node!(self, Kind::Chr, expressions, charset).map(Some)
     }
 
     // py: parser.py::Parser._parse_charset_name
@@ -1137,19 +1055,13 @@ impl Parser {
         let name = self.token(self.index - 2).text.clone();
         let args = self.parse_csv(Self::parse_assignment)?;
         let &[this] = args.as_slice() else {
-            return self
-                .expression(
-                    Kind::Anonymous,
-                    [("this", name.into()), ("expressions", args.into())],
-                )
-                .map(Some);
+            return node!(self, Kind::Anonymous, this = name, expressions = args).map(Some);
         };
         let to = match self.match_(TokenType::ALIAS) {
             true => Value::from(self.parse_types(false, false, true, false)?),
             false => false.into(),
         };
-        self.expression(Kind::WeightString, [("this", this.into()), ("to", to)])
-            .map(Some)
+        node!(self, Kind::WeightString, this, to).map(Some)
     }
 
     // py: parser.py::Parser._parse_convert
@@ -1183,18 +1095,15 @@ impl Parser {
         self.reach("_parse_decode");
         let args = self.parse_csv(Self::parse_disjunction)?;
         if args.len() < 3 {
-            return self
-                .expression(
-                    Kind::Decode,
-                    [
-                        ("this", args.first().copied().into()),
-                        ("charset", args.get(1).copied().into()),
-                    ],
-                )
-                .map(Some);
+            return node!(
+                self,
+                Kind::Decode,
+                this = args.first().copied(),
+                charset = args.get(1).copied()
+            )
+            .map(Some);
         }
-        self.expression(Kind::DecodeCase, [("expressions", args.into())])
-            .map(Some)
+        node!(self, Kind::DecodeCase, expressions = args).map(Some)
     }
 
     // py: parser.py::Parser._parse_gap_fill
@@ -1220,9 +1129,7 @@ impl Parser {
         let Some(table) = relation.filter(|&node| self.ast.is(node, Kind::Table)) else {
             return Ok(relation);
         };
-        let node = self
-            .ast
-            .create(Kind::TableArgument, [("this", table.into())]);
+        let node = make!(self.ast, Kind::TableArgument, this = table);
         let comments = token.as_ref().map_or_else(Vec::new, |t| t.comments.clone());
         match token {
             Some(token) => self.finish_at(node, &token, comments),
@@ -1252,8 +1159,7 @@ impl Parser {
             true => Value::from(self.parse_var(false, None, false)?),
             false => false.into(),
         };
-        self.expression(Kind::Normalize, [("this", this.into()), ("form", form)])
-            .map(Some)
+        node!(self, Kind::Normalize, this, form).map(Some)
     }
 
     // py: parser.py::Parser._parse_overlay
@@ -1262,16 +1168,7 @@ impl Parser {
         let expression = self.parse_overlay_arg("PLACING")?;
         let from = self.parse_overlay_arg("FROM")?;
         let for_ = self.parse_overlay_arg("FOR")?;
-        self.expression(
-            Kind::Overlay,
-            [
-                ("this", this.into()),
-                ("expression", expression.into()),
-                ("from_", from.into()),
-                ("for_", for_.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::Overlay, this, expression, from_ = from, for_).map(Some)
     }
 
     fn parse_overlay_arg(&mut self, text: &str) -> Res {
@@ -1288,21 +1185,15 @@ impl Parser {
         let arg = |i: usize| Value::from(args.get(i).copied());
         if self.match_(TokenType::IN) {
             let this = self.parse_bitwise()?;
-            return self
-                .expression(
-                    Kind::StrPosition,
-                    [("this", this.into()), ("substr", arg(0))],
-                )
-                .map(Some);
+            return node!(self, Kind::StrPosition, this, substr = arg(0)).map(Some);
         }
         let (haystack, needle) = if haystack_first { (0, 1) } else { (1, 0) };
-        self.expression(
+        node!(
+            self,
             Kind::StrPosition,
-            [
-                ("this", arg(haystack)),
-                ("substr", arg(needle)),
-                ("position", arg(2)),
-            ],
+            this = arg(haystack),
+            substr = arg(needle),
+            position = arg(2)
         )
         .map(Some)
     }
@@ -1313,7 +1204,7 @@ impl Parser {
         let mut args = if self.match_(TokenType::DISTINCT) {
             let first = self.parse_disjunction()?;
             let first: Vec<NodeId> = first.into_iter().collect();
-            let distinct = self.expression(Kind::Distinct, [("expressions", first.into())])?;
+            let distinct = node!(self, Kind::Distinct, expressions = first)?;
             let mut args = vec![distinct];
             if self.match_(TokenType::COMMA) {
                 args.extend(self.parse_csv(Self::parse_disjunction)?);
@@ -1339,9 +1230,11 @@ impl Parser {
                 let this = self.parse_string()?;
                 let with_count = self.match_text_seq(&["WITH", "COUNT"])
                     || !self.match_text_seq(&["WITHOUT", "COUNT"]);
-                on_overflow = Some(self.expression(
+                on_overflow = Some(node!(
+                    self,
                     Kind::OverflowTruncateBehavior,
-                    [("this", this.into()), ("with_count", with_count.into())],
+                    this,
+                    with_count
                 )?);
             }
         }
@@ -1351,12 +1244,13 @@ impl Parser {
         if !self.match_(TokenType::R_PAREN) && !args.is_empty() {
             let order = self.parse_order(Some(args[0]), false, true)?;
             let limit = self.parse_limit(order, false, false)?;
-            return self
-                .expression(
-                    Kind::GroupConcat,
-                    [("this", limit.into()), ("separator", arg(&args, 1))],
-                )
-                .map(Some);
+            return node!(
+                self,
+                Kind::GroupConcat,
+                this = limit,
+                separator = arg(&args, 1)
+            )
+            .map(Some);
         }
 
         let comments = self.prev_comments.clone();
@@ -1371,13 +1265,12 @@ impl Parser {
         // The caller consumes the matching R_PAREN.
         self.match_l_paren(None)?;
         let order = self.parse_order(args.first().copied(), false, true)?;
-        let node = self.ast.create(
+        let node = make!(
+            self.ast,
             Kind::GroupConcat,
-            [
-                ("this", order.into()),
-                ("separator", arg(&args, 1)),
-                ("on_overflow", on_overflow.into()),
-            ],
+            this = order,
+            separator = arg(&args, 1),
+            on_overflow
         );
         self.finish(node, comments).map(Some)
     }
@@ -1394,15 +1287,7 @@ impl Parser {
             true => Value::from(self.parse_csv(Self::parse_bitwise)?),
             false => false.into(),
         };
-        self.expression(
-            Kind::XMLElement,
-            [
-                ("this", this.into()),
-                ("expressions", expressions),
-                ("evalname", evalname.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::XMLElement, this, expressions, evalname).map(Some)
     }
 
     // py: parser.py::Parser._parse_xml_table
@@ -1423,15 +1308,14 @@ impl Parser {
         if self.match_text_seq(&["COLUMNS"]) {
             columns = self.parse_csv(Self::parse_field_def)?.into();
         }
-        self.expression(
+        node!(
+            self,
             Kind::XMLTable,
-            [
-                ("this", this.into()),
-                ("namespaces", namespaces),
-                ("passing", passing),
-                ("columns", columns),
-                ("by_ref", by_ref.into()),
-            ],
+            this,
+            namespaces,
+            passing,
+            columns,
+            by_ref
         )
         .map(Some)
     }
@@ -1446,7 +1330,7 @@ impl Parser {
                 let string = self.parse_string()?;
                 self.parse_alias(string, false)?
             };
-            namespaces.push(self.expression(Kind::XMLNamespace, [("this", uri.into())])?);
+            namespaces.push(node!(self, Kind::XMLNamespace, this = uri)?);
             if !self.match_(TokenType::COMMA) {
                 return Ok(namespaces);
             }
@@ -1465,11 +1349,7 @@ impl Parser {
         if key.is_none() && value.is_none() {
             return Ok(None);
         }
-        self.expression(
-            Kind::JSONKeyValue,
-            [("this", key.into()), ("expression", value.into())],
-        )
-        .map(Some)
+        node!(self, Kind::JSONKeyValue, this = key, expression = value).map(Some)
     }
 
     // py: parser.py::Parser._parse_format_json
@@ -1477,8 +1357,7 @@ impl Parser {
         if this.is_none() || !self.match_text_seq(&["FORMAT", "JSON"]) {
             return Ok(this);
         }
-        self.expression(Kind::FormatJson, [("this", this.into())])
-            .map(Some)
+        node!(self, Kind::FormatJson, this).map(Some)
     }
 
     // py: parser.py::Parser._parse_on_condition
@@ -1496,11 +1375,7 @@ impl Parser {
         if empty.is_none() && error.is_none() && null.is_none() {
             return Ok(None);
         }
-        self.expression(
-            Kind::OnCondition,
-            [("empty", empty), ("error", error), ("null", null)],
-        )
-        .map(Some)
+        node!(self, Kind::OnCondition, empty, error, null).map(Some)
     }
 
     // py: parser.py::Parser._parse_on_handling
@@ -1558,15 +1433,14 @@ impl Parser {
         } else {
             Kind::JSONObject
         };
-        self.expression(
+        node!(
+            self,
             kind,
-            [
-                ("expressions", expressions.into()),
-                ("null_handling", null_handling),
-                ("unique_keys", unique_keys.into()),
-                ("return_type", return_type),
-                ("encoding", encoding),
-            ],
+            expressions,
+            null_handling,
+            unique_keys,
+            return_type,
+            encoding
         )
         .map(Some)
     }
@@ -1593,16 +1467,15 @@ impl Parser {
             true => Value::from(self.parse_json_schema()?),
             false => Value::None,
         };
-        self.expression(
+        node!(
+            self,
             Kind::JSONColumnDef,
-            [
-                ("this", this.into()),
-                ("kind", kind.into()),
-                ("path", path),
-                ("nested_schema", nested_schema),
-                ("ordinality", ordinality),
-                ("format_json", format_json.into()),
-            ],
+            this,
+            kind,
+            path,
+            nested_schema,
+            ordinality,
+            format_json
         )
         .map(Some)
     }
@@ -1612,7 +1485,7 @@ impl Parser {
     pub fn parse_json_schema(&mut self) -> Res<NodeId> {
         self.match_text_seq(&["COLUMNS"]);
         let columns = self.parse_wrapped_csv(true, Self::parse_json_column_def)?;
-        self.expression(Kind::JSONSchema, [("expressions", columns.into())])
+        node!(self, Kind::JSONSchema, expressions = columns)
     }
 
     // py: parser.py::Parser._parse_json_table
@@ -1626,15 +1499,14 @@ impl Parser {
         let error_handling = self.parse_on_handling("ERROR", &["ERROR", "NULL"])?;
         let empty_handling = self.parse_on_handling("EMPTY", &["ERROR", "NULL"])?;
         let schema = self.parse_json_schema()?;
-        Ok(Some(self.ast.create(
+        Ok(Some(make!(
+            self.ast,
             Kind::JSONTable,
-            [
-                ("this", this.into()),
-                ("schema", schema.into()),
-                ("path", path),
-                ("error_handling", error_handling),
-                ("empty_handling", empty_handling),
-            ],
+            this,
+            schema,
+            path,
+            error_handling,
+            empty_handling
         )))
     }
 
@@ -1663,15 +1535,7 @@ impl Parser {
         } else {
             None
         };
-        self.expression(
-            Kind::MatchAgainst,
-            [
-                ("this", this.into()),
-                ("expressions", expressions.into()),
-                ("modifier", modifier.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::MatchAgainst, this, expressions, modifier).map(Some)
     }
 
     // py: parser.py::Parser._parse_open_json
@@ -1690,29 +1554,11 @@ impl Parser {
                     let kind = parser.parse_types(false, false, true, false)?;
                     let path = parser.parse_string()?;
                     let as_json = parser.match_pair(TokenType::ALIAS, TokenType::JSON);
-                    parser
-                        .expression(
-                            Kind::OpenJSONColumnDef,
-                            [
-                                ("this", this.into()),
-                                ("kind", kind.into()),
-                                ("path", path.into()),
-                                ("as_json", as_json.into()),
-                            ],
-                        )
-                        .map(Some)
+                    node!(parser, Kind::OpenJSONColumnDef, this, kind, path, as_json).map(Some)
                 })?
                 .into();
         }
-        self.expression(
-            Kind::OpenJSON,
-            [
-                ("this", this.into()),
-                ("path", path),
-                ("expressions", expressions),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::OpenJSON, this, path, expressions).map(Some)
     }
 
     // py: parser.py::Parser._parse_json_value
@@ -1728,16 +1574,7 @@ impl Parser {
             path = self.to_json_path(path)?;
         }
         let on_condition = self.parse_on_condition()?;
-        self.expression(
-            Kind::JSONValue,
-            [
-                ("this", this.into()),
-                ("path", path.into()),
-                ("returning", returning),
-                ("on_condition", on_condition.into()),
-            ],
-        )
-        .map(Some)
+        node!(self, Kind::JSONValue, this, path, returning, on_condition).map(Some)
     }
 
     // py: parser.py::Parser._parse_group_concat
@@ -1765,11 +1602,7 @@ impl Parser {
             true => self.parse_field(false, None, false)?,
             false => None,
         };
-        self.expression(
-            Kind::GroupConcat,
-            [("this", this.into()), ("separator", separator.into())],
-        )
-        .map(Some)
+        node!(self, Kind::GroupConcat, this, separator).map(Some)
     }
 
     fn concat_group_args(&mut self, node: NodeId, args: &[NodeId]) -> Res<NodeId> {
@@ -1790,13 +1623,12 @@ impl Parser {
         let merge = distinct.len() > 1;
         let parts = if merge { distinct } else { args.to_vec() };
         let coalesce = self.dialect.concat_coalesce;
-        let concat = self.expression(
+        let concat = node!(
+            self,
             Kind::Concat,
-            [
-                ("expressions", parts.into()),
-                ("safe", true.into()),
-                ("coalesce", coalesce.into()),
-            ],
+            expressions = parts,
+            safe = true,
+            coalesce
         )?;
         if merge {
             self.ast.set(node, "expressions", vec![concat]);

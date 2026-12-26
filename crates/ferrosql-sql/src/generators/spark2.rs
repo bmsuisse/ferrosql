@@ -1,8 +1,7 @@
-
 use super::GeneratorPort;
 use super::func_of;
-use super::value;
 use super::hive::{self};
+use super::value;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
@@ -49,7 +48,7 @@ fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
         return g.func("REVERSE", &[sorted.into()]);
     }
     let this = value(g, id, "this");
-    let descending = g.ast.create(Kind::Boolean, [("this", false.into())]);
+    let descending = make!(g.ast, Kind::Boolean, this = false);
     g.func("SORT_ARRAY", &[this, descending.into()])
 }
 
@@ -119,25 +118,27 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
         return g.func(function, &[timestamp]);
     }
     let ten = g.ast.number("10");
-    let power = g.ast.create(
-        Kind::Pow,
-        [("this", ten.into()), ("expression", scale.into())],
-    );
-    let seconds = g
-        .ast
-        .create(Kind::Div, [("this", timestamp), ("expression", power.into())]);
+    let power = make!(g.ast, Kind::Pow, this = ten, expression = scale);
+    let seconds = make!(g.ast, Kind::Div, this = timestamp, expression = power);
     g.func("TIMESTAMP_SECONDS", &[seconds.into()])
 }
 
 // py: generators/spark2.py::_unalias_pivot
-pub fn unalias_pivot(ast: &mut crate::ast::Ast, id: NodeId) -> Result<NodeId, crate::errors::SqlglotError> {
+pub fn unalias_pivot(
+    ast: &mut crate::ast::Ast,
+    id: NodeId,
+) -> Result<NodeId, crate::errors::SqlglotError> {
     if !ast.is(id, Kind::From) {
         return Ok(id);
     }
     let Some(table) = ast.child(id, "this") else {
         return Ok(id);
     };
-    let pivot = ast.get(table, "pivots").items().first().and_then(Value::as_node);
+    let pivot = ast
+        .get(table, "pivots")
+        .items()
+        .first()
+        .and_then(Value::as_node);
     let Some(pivot) = pivot else {
         return Ok(id);
     };
@@ -148,19 +149,13 @@ pub fn unalias_pivot(ast: &mut crate::ast::Ast, id: NodeId) -> Result<NodeId, cr
         return Ok(id);
     };
     ast.pop(alias);
-    let star = ast.create(Kind::Star, []);
+    let star = make!(ast, Kind::Star);
     let source = ast.copy(table);
-    let from = ast.create(Kind::From, [("this", source.into())]);
-    let select = ast.create(
-        Kind::Select,
-        [("expressions", vec![star].into()), ("from_", from.into())],
-    );
-    let subquery = ast.create(
-        Kind::Subquery,
-        [("this", select.into()), ("alias", alias.into())],
-    );
+    let from = make!(ast, Kind::From, this = source);
+    let select = make!(ast, Kind::Select, expressions = vec![star], from_ = from);
+    let subquery = make!(ast, Kind::Subquery, this = select, alias);
     ast.replace(table, subquery);
-    Ok(ast.create(Kind::From, [("this", subquery.into())]))
+    Ok(make!(ast, Kind::From, this = subquery))
 }
 
 // py: generators/spark2.py::temporary_storage_provider
@@ -170,7 +165,7 @@ pub(super) fn temporary_storage_provider(
 ) -> Result<NodeId, crate::errors::SqlglotError> {
     // spark2, spark, Databricks require a storage provider for temporary tables
     let parquet = ast.string("parquet");
-    let provider = ast.create(Kind::FileFormatProperty, [("this", parquet.into())]);
+    let provider = make!(ast, Kind::FileFormatProperty, this = parquet);
     let properties = helpers::required(ast, id, "properties")?;
     ast.append(properties, "expressions", provider);
     Ok(id)
@@ -264,9 +259,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let this = value(g, id, "this");
             g.func("TO_TIMESTAMP", &[this, format.into()])
         },
-        Kind::TimestampTrunc => {
-            |g, id| helpers::timestamptrunc_sql(g, id, "DATE_TRUNC", false)
-        }
+        Kind::TimestampTrunc => |g, id| helpers::timestamptrunc_sql(g, id, "DATE_TRUNC", false),
         Kind::UnixToTime => unix_to_time_sql,
         _ => return None,
     })

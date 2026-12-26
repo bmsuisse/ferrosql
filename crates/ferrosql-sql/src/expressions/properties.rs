@@ -38,17 +38,20 @@ impl Ast {
                 match NAME_TO_PROPERTY.iter().find(|(name, _)| *name == upper) {
                     Some((_, kind)) => {
                         let this = self.convert(value, false);
-                        self.create(*kind, [("this", this.into())])
+                        make!(self, *kind, this)
                     }
                     None => {
                         let this = self.literal_string(key);
                         let value = self.convert(value, false);
-                        let args = [("this", this.into()), ("value", value.into())];
-                        self.create(Kind::Property, args)
+                        make!(self, Kind::Property, this, value)
                     }
                 }
             })
             .collect();
-        self.create(Kind::Properties, [("expressions", Ast::list(&expressions))])
+        make!(
+            self,
+            Kind::Properties,
+            expressions = Ast::list(&expressions)
+        )
     }
 }

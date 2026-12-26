@@ -9,10 +9,7 @@ impl Ast {
 
     // py: expressions/core.py::Literal.string
     pub fn string(&mut self, text: &str) -> NodeId {
-        self.create(
-            Kind::Literal,
-            [("this", text.into()), ("is_string", true.into())],
-        )
+        make!(self, Kind::Literal, this = text, is_string = true)
     }
 
     // py: expressions/core.py::Literal.number
@@ -23,10 +20,7 @@ impl Ast {
             digits.parse::<f64>().is_ok() && digits.chars().any(|c| matches!(c, '1'..='9'))
         });
         let text = digits.filter(|_| is_negative).unwrap_or(text);
-        let literal = self.create(
-            Kind::Literal,
-            [("this", text.into()), ("is_string", false.into())],
-        );
+        let literal = make!(self, Kind::Literal, this = text, is_string = false);
         if is_negative {
             return self.leaf(Kind::Neg, literal);
         }

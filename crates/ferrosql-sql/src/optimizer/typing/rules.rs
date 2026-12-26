@@ -1002,8 +1002,7 @@ fn subquery_element(a: A, query: NodeId) -> Res<Option<Ty>> {
         for (name, kind) in fields {
             let identifier = a.ast.to_identifier(Name::Str(&name), None, true);
             let identifier = identifier.map_err(expr_error)?;
-            let args = [("this", identifier.into()), ("kind", kind.into())];
-            defs.push(a.ast.create(Kind::ColumnDef, args));
+            defs.push(make!(a.ast, Kind::ColumnDef, this = identifier, kind));
         }
         return Ok(Some(Ty::N(a.nested(DType::STRUCT, defs))));
     }

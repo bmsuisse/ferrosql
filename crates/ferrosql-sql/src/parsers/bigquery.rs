@@ -1,15 +1,15 @@
-use crate::ast::nodes;
 use super::arg;
-use super::hive::{of_first};
+use super::hive::of_first;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
+use crate::errors::SqlglotError;
+use crate::expressions::{Name, PyScalar};
+use crate::generator::{Generator, GeneratorOptions};
+use crate::helper::split_num_words;
 use crate::optimizer::annotate_types::annotate_types;
 use crate::optimizer::schema::MappingSchema;
-use crate::expressions::{Name, PyScalar};
-use crate::helper::split_num_words;
-use crate::errors::SqlglotError;
-use crate::generator::{Generator, GeneratorOptions};
 use crate::parser::port::json_with_path;
 use crate::parser::query::TableArgs;
 use crate::parser::statement::SelectArgs;
@@ -61,8 +61,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         (Table::Statement, Key::Token(TokenType::EXPORT)) => parse_export_data,
         (Table::Constraint, Key::Str("OPTIONS")) => |p| {
             let expressions = p.parse_with_property()?;
-            p.expression(Kind::Properties, [("expressions", expressions.into())])
-                .map(Some)
+            node!(p, Kind::Properties, expressions).map(Some)
         },
         (Table::FunctionParser, Key::Str(name)) => function_parser(name)?,
         _ => return None,
@@ -74,19 +73,11 @@ fn function_parser(name: &str) -> Option<ParseFn> {
         "ARRAY" => |p| {
             let statement = p.parse_statement()?;
             let expressions: Vec<NodeId> = statement.into_iter().collect();
-            p.expression(
-                Kind::Array,
-                [
-                    ("expressions", expressions.into()),
-                    ("struct_name_inheritance", true.into()),
-                ],
-            )
-            .map(Some)
+            node!(p, Kind::Array, expressions, struct_name_inheritance = true).map(Some)
         },
         "JSON_ARRAY" => |p| {
             let expressions = p.parse_csv(|p| p.parse_bitwise())?;
-            p.expression(Kind::JSONArray, [("expressions", expressions.into())])
-                .map(Some)
+            node!(p, Kind::JSONArray, expressions).map(Some)
         },
         "MAKE_INTERVAL" => parse_make_interval,
         "PREDICT" => |p| parse_ml(p, Kind::Predict, None),
@@ -132,13 +123,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         "DATE_DIFF" => |p, args| Ok(date_diff(p, &args, Kind::DateDiff)),
         "DATETIME_DIFF" => |p, args| Ok(date_diff(p, &args, Kind::DatetimeDiff)),
         "DATE_TRUNC" => |p, args| {
-            let node = p.ast.create(
+            let node = make!(
+                p.ast,
                 Kind::DateTrunc,
-                [
-                    ("unit", arg(&args, 1)),
-                    ("this", arg(&args, 0)),
-                    ("zone", arg(&args, 2)),
-                ],
+                unit = arg(&args, 1),
+                this = arg(&args, 0),
+                zone = arg(&args, 2)
             );
             normalize_bare_week(p, node)
         },
@@ -162,10 +152,7 @@ fn function(name: &str) -> Option<FunctionFn> {
             let node = from_args(p, Kind::LastDay, args);
             normalize_bare_week(p, node)
         },
-        "DIV" => |p, args| {
-            let pair = [("this", arg(&args, 0)), ("expression", arg(&args, 1))];
-            Ok(p.ast.create(Kind::IntDiv, pair))
-        },
+        "DIV" => positional!(IntDiv, ["this": 0, "expression": 1], []),
         "EDIT_DISTANCE" => build_levenshtein,
         "FORMAT_DATE" => |p, args| format_time(p, &args, Kind::TsOrDsToDate),
         "FORMAT_DATETIME" => |p, args| format_time(p, &args, Kind::TsOrDsToDatetime),
@@ -182,26 +169,14 @@ fn function(name: &str) -> Option<FunctionFn> {
         }
         "JSON_QUERY" => |p, args| json_with_path(p, Kind::JSONExtract, args),
         "JSON_STRIP_NULLS" => build_json_strip_nulls,
-        "LENGTH" => |p, args| {
-            let pair = [("this", arg(&args, 0)), ("binary", true.into())];
-            Ok(p.ast.create(Kind::Length, pair))
-        },
-        "NORMALIZE_AND_CASEFOLD" => |p, args| {
-            Ok(p.ast.create(
-                Kind::Normalize,
-                [
-                    ("this", arg(&args, 0)),
-                    ("form", arg(&args, 1)),
-                    ("is_casefold", true.into()),
-                ],
-            ))
-        },
+        "LENGTH" => positional!(Length, ["this": 0], ["binary"]),
+        "NORMALIZE_AND_CASEFOLD" => positional!(Normalize, ["this": 0, "form": 1], ["is_casefold"]),
         "TO_HEX" => |p, args| {
             let value = args.first().copied();
             Ok(match value {
                 Some(md5) if p.ast.is(md5, Kind::MD5Digest) => {
                     let this = p.ast.get(md5, "this").clone();
-                    p.ast.create(Kind::MD5, [("this", this)])
+                    make!(p.ast, Kind::MD5, this)
                 }
                 _ => of_first(p, Kind::LowerHex, &args),
             })
@@ -231,8 +206,12 @@ fn function(name: &str) -> Option<FunctionFn> {
                 Some(&delimiter) => delimiter,
                 None => p.ast.string(","),
             };
-            let pair = [("this", arg(&args, 0)), ("expression", delimiter.into())];
-            Ok(p.ast.create(Kind::Split, pair))
+            Ok(make!(
+                p.ast,
+                Kind::Split,
+                this = arg(&args, 0),
+                expression = delimiter
+            ))
         },
         "TIME" => |p, args| {
             let kind = match args.len() {
@@ -248,37 +227,27 @@ fn function(name: &str) -> Option<FunctionFn> {
             Ok(node)
         },
         "TIMESTAMP_DIFF" => |p, args| {
-            let node = p.ast.create(
+            let node = make!(
+                p.ast,
                 Kind::TimestampDiff,
-                [
-                    ("this", arg(&args, 0)),
-                    ("expression", arg(&args, 1)),
-                    ("unit", arg(&args, 2)),
-                    ("boundary_for_date", true.into()),
-                ],
+                this = arg(&args, 0),
+                expression = arg(&args, 1),
+                unit = arg(&args, 2),
+                boundary_for_date = true
             );
             normalize_bare_week(p, node)
         },
         "TIMESTAMP_MICROS" => |p, args| Ok(unix_to_time(p, &args, Some("6"))),
         "TIMESTAMP_MILLIS" => |p, args| Ok(unix_to_time(p, &args, Some("3"))),
         "TIMESTAMP_SECONDS" => |p, args| Ok(unix_to_time(p, &args, None)),
-        "TO_JSON" => |p, args| {
-            Ok(p.ast.create(
-                Kind::JSONFormat,
-                [
-                    ("this", arg(&args, 0)),
-                    ("options", arg(&args, 1)),
-                    ("to_json", true.into()),
-                ],
-            ))
-        },
+        "TO_JSON" => positional!(JSONFormat, ["this": 0, "options": 1], ["to_json"]),
         "WEEK" => |p, args| {
             let name = match args.first() {
                 Some(&node) => Name::Node(node),
                 None => Name::Str(""),
             };
             let var = p.ast.var(name)?;
-            Ok(p.ast.create(Kind::WeekStart, [("this", var.into())]))
+            Ok(make!(p.ast, Kind::WeekStart, this = var))
         },
         _ => return None,
     })
@@ -300,14 +269,13 @@ fn arg_key(kind: Kind, name: &str) -> Res<&'static str> {
 // py: parsers/bigquery.py::_build_contains_substring
 fn build_contains_substring(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let this = of_first(p, Kind::Lower, &args);
-    let expression = p.ast.create(Kind::Lower, [("this", arg(&args, 1))]);
-    Ok(p.ast.create(
+    let expression = make!(p.ast, Kind::Lower, this = arg(&args, 1));
+    Ok(make!(
+        p.ast,
         Kind::Contains,
-        [
-            ("this", this.into()),
-            ("expression", expression.into()),
-            ("json_scope", arg(&args, 2)),
-        ],
+        this,
+        expression,
+        json_scope = arg(&args, 2)
     ))
 }
 
@@ -319,7 +287,7 @@ fn normalize_bare_week(p: &mut Parser, node: NodeId) -> Res<NodeId> {
     });
     if bare_week {
         let sunday = p.ast.var(Name::Str("SUNDAY"))?;
-        let start = p.ast.create(Kind::WeekStart, [("this", sunday.into())]);
+        let start = make!(p.ast, Kind::WeekStart, this = sunday);
         p.ast.set(node, "unit", start);
     }
     Ok(node)
@@ -327,14 +295,13 @@ fn normalize_bare_week(p: &mut Parser, node: NodeId) -> Res<NodeId> {
 
 // py: parsers/bigquery.py::build_date_diff
 fn date_diff(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
-    let node = p.ast.create(
+    let node = make!(
+        p.ast,
         kind,
-        [
-            ("this", arg(args, 0)),
-            ("expression", arg(args, 1)),
-            ("unit", arg(args, 2)),
-            ("date_part_boundary", true.into()),
-        ],
+        this = arg(args, 0),
+        expression = arg(args, 1),
+        unit = arg(args, 2),
+        date_part_boundary = true
     );
     // the unit is only rewritten, which cannot fail for a fixed name
     normalize_bare_week(p, node).unwrap_or(node)
@@ -356,8 +323,7 @@ fn parsed(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
     let format = args
         .first()
         .map(|&format| helpers::target_format_time(&mut p.ast, format, &p.dialect));
-    let pair = [("this", arg(args, 1)), ("format", format.into())];
-    p.ast.create(kind, pair)
+    make!(p.ast, kind, this = arg(args, 1), format)
 }
 
 // py: parsers/bigquery.py::_build_parse_date
@@ -371,12 +337,11 @@ fn with_default_year(p: &mut Parser, node: NodeId) -> NodeId {
 
 // py: parsers/bigquery.py::_build_format_time
 fn format_time(p: &mut Parser, args: &[NodeId], kind: Kind) -> Res<NodeId> {
-    let value = p.ast.create(kind, [("this", arg(args, 1))]);
+    let value = make!(p.ast, kind, this = arg(args, 1));
     let format = args
         .first()
         .map(|&format| helpers::target_format_time(&mut p.ast, format, &p.dialect));
-    let pair = [("this", value.into()), ("format", format.into())];
-    let node = p.ast.create(Kind::TimeToStr, pair);
+    let node = make!(p.ast, Kind::TimeToStr, this = value, format);
     p.ast.set(node, "zone", arg(args, 2));
     Ok(node)
 }
@@ -403,13 +368,12 @@ fn build_levenshtein(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let max_dist = args
         .get(2)
         .map_or(Value::None, |&node| p.ast.get(node, "expression").clone());
-    Ok(p.ast.create(
+    Ok(make!(
+        p.ast,
         Kind::Levenshtein,
-        [
-            ("this", arg(&args, 0)),
-            ("expression", arg(&args, 1)),
-            ("max_dist", max_dist),
-        ],
+        this = arg(&args, 0),
+        expression = arg(&args, 1),
+        max_dist
     ))
 }
 
@@ -453,14 +417,12 @@ fn regexp_extract(p: &mut Parser, args: &[NodeId], kind: Kind) -> NodeId {
 
 fn sha2(p: &mut Parser, args: &[NodeId], length: &str) -> NodeId {
     let length = p.ast.number(length);
-    let pair = [("this", arg(args, 0)), ("length", length.into())];
-    p.ast.create(Kind::SHA2Digest, pair)
+    make!(p.ast, Kind::SHA2Digest, this = arg(args, 0), length)
 }
 
 fn unix_to_time(p: &mut Parser, args: &[NodeId], scale: Option<&str>) -> NodeId {
     let scale = scale.map(|scale| p.ast.number(scale));
-    let pair = [("this", arg(args, 0)), ("scale", scale.into())];
-    p.ast.create(Kind::UnixToTime, pair)
+    make!(p.ast, Kind::UnixToTime, this = arg(args, 0), scale)
 }
 
 // py: parsers/bigquery.py::_split_qualified_name
@@ -546,7 +508,11 @@ fn date_name(text: &str) -> Option<String> {
     if parts.next().is_some() {
         return None;
     }
-    let (year, month, day) = (number(year, 4..=4)?, number(month, 1..=2)?, number(day, 1..=2)?);
+    let (year, month, day) = (
+        number(year, 4..=4)?,
+        number(month, 1..=2)?,
+        number(day, 1..=2)?,
+    );
     Some(format!("{year}_{month:02}_{day:02}"))
 }
 
@@ -561,11 +527,7 @@ fn parse_for_in(p: &mut Parser) -> Res {
         return p.parse_as_command(&start).map(Some);
     }
     let expression = p.parse_statement()?;
-    p.expression(
-        Kind::ForIn,
-        [("this", this.into()), ("expression", expression.into())],
-    )
-    .map(Some)
+    node!(p, Kind::ForIn, this, expression).map(Some)
 }
 
 // py: parsers/bigquery.py::BigQueryParser._parse_table_part
@@ -607,9 +569,7 @@ fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
         return Ok(Some(this));
     };
 
-    let identifier = p
-        .ast
-        .create(Kind::Identifier, [("this", name.into()), ("quoted", quoted)]);
+    let identifier = make!(p.ast, Kind::Identifier, this = name, quoted);
     p.ast.copy_positions(identifier, this);
     Ok(Some(identifier))
 }
@@ -637,7 +597,7 @@ fn split_in_two(p: &mut Parser, previous: NodeId) -> Option<[NodeId; 2]> {
         return None;
     }
     Some([first, second].map(|part| {
-        let identifier = p.ast.create(Kind::Identifier, [("this", part.into())]);
+        let identifier = make!(p.ast, Kind::Identifier, this = part);
         p.ast.copy_positions(identifier, previous);
         identifier
     }))
@@ -680,14 +640,13 @@ fn requalify_table(p: &mut Parser, table: Option<NodeId>) -> Res {
             }
             let this = dotted(p, parts.get(2..).unwrap_or_default())?;
             let pivots = p.ast.get(table, "pivots").clone();
-            table = p.ast.create(
+            table = make!(
+                p.ast,
                 Kind::Table,
-                [
-                    ("this", this.into()),
-                    ("db", parts.get(1).copied().flatten().into()),
-                    ("catalog", parts.first().copied().flatten().into()),
-                    ("pivots", pivots),
-                ],
+                this,
+                db = parts.get(1).copied().flatten(),
+                catalog = parts.first().copied().flatten(),
+                pivots
             );
             p.ast[table].meta.insert("quoted_table".into(), true);
         }
@@ -696,15 +655,21 @@ fn requalify_table(p: &mut Parser, table: Option<NodeId>) -> Res {
     // `INFORMATION_SCHEMA.X` is a single quoted identifier, so that the table has three parts
     let parts = p.ast.parts(table)?;
     if let [.., schema, view] = parts[..]
-        && p.ast.name(schema).eq_ignore_ascii_case("INFORMATION_SCHEMA")
+        && p.ast
+            .name(schema)
+            .eq_ignore_ascii_case("INFORMATION_SCHEMA")
     {
         let alias = Name::Node(alias.unwrap_or(view));
-        p.ast
-            .alias_(table, Some(alias), Some(&[]), None, false)?;
+        p.ast.alias_(table, Some(alias), Some(&[]), None, false)?;
         let name = format!("{}.{}", p.ast.name(schema), p.ast.name(view));
         let new_this = p.ast.identifier(&name, Some(true));
-        let positions = [(schema, "line"), (view, "col"), (schema, "start"), (view, "end")]
-            .map(|(part, key)| p.ast[part].meta.get(key).clone());
+        let positions = [
+            (schema, "line"),
+            (view, "col"),
+            (schema, "start"),
+            (view, "end"),
+        ]
+        .map(|(part, key)| p.ast[part].meta.get(key).clone());
         p.ast.update_positions(new_this, positions);
         let before = |back: usize| {
             let at = parts.len().checked_sub(back)?;
@@ -733,14 +698,13 @@ fn parse_column(p: &mut Parser) -> Res {
     let parts = split_identifiers(p, &name, 4)?;
     let this = dotted(p, parts.get(3..).unwrap_or_default())?;
     let part = |at: usize| Value::from(parts.get(at).copied().flatten());
-    let column = p.ast.create(
+    let column = make!(
+        p.ast,
         Kind::Column,
-        [
-            ("this", this.into()),
-            ("table", part(2)),
-            ("db", part(1)),
-            ("catalog", part(0)),
-        ],
+        this,
+        table = part(2),
+        db = part(1),
+        catalog = part(0)
     );
     p.ast[column].meta.insert("quoted_column".into(), true);
     Ok(Some(column))
@@ -749,7 +713,7 @@ fn parse_column(p: &mut Parser) -> Res {
 // py: parsers/bigquery.py::BigQueryParser._parse_cluster_property
 fn parse_cluster_property(p: &mut Parser) -> Res<NodeId> {
     let expressions = p.parse_csv(|p| p.parse_column())?;
-    p.expression(Kind::ClusterProperty, [("expressions", expressions.into())])
+    node!(p, Kind::ClusterProperty, expressions)
 }
 
 /// Converts `JSON_OBJECT`'s "signature 2", two arrays, into key value pairs.
@@ -770,10 +734,7 @@ fn parse_json_object(p: &mut Parser, _agg: bool) -> Res {
         let pairs: Vec<NodeId> = keys
             .into_iter()
             .zip(values)
-            .map(|(key, value)| {
-                let pair = [("this", key.into()), ("expression", value.into())];
-                p.ast.create(Kind::JSONKeyValue, pair)
-            })
+            .map(|(key, value)| make!(p.ast, Kind::JSONKeyValue, this = key, expression = value))
             .collect();
         p.ast.set(object, "expressions", pairs);
     }
@@ -800,7 +761,11 @@ fn parse_bracket(p: &mut Parser, this: Option<NodeId>) -> Res {
             "SAFE_ORDINAL" => Some((1, true)),
             _ => None,
         };
-        let inner = p.ast.expressions(expression).first().and_then(Value::as_node);
+        let inner = p
+            .ast
+            .expressions(expression)
+            .first()
+            .and_then(Value::as_node);
         let (Some((offset, safe)), Some(inner)) = (found, inner) else {
             break;
         };
@@ -818,7 +783,10 @@ fn is_struct_array(p: &mut Parser, node: NodeId) -> Res<bool> {
     if !p.ast.is_type(node, &[DType::ARRAY]) {
         return Ok(false);
     }
-    let elements = p.ast.type_of(node).map_or(&[][..], |t| p.ast.expressions(t));
+    let elements = p
+        .ast
+        .type_of(node)
+        .map_or(&[][..], |t| p.ast.expressions(t));
     let mut elements = elements.iter().filter_map(Value::as_node);
     Ok(elements.any(|element| p.ast.is_type(element, &[DType::STRUCT])))
 }
@@ -840,7 +808,7 @@ fn parse_unnest(p: &mut Parser, with_alias: bool) -> Res {
 
 // py: parsers/bigquery.py::BigQueryParser._parse_make_interval
 fn parse_make_interval(p: &mut Parser) -> Res {
-    let interval = p.ast.create(Kind::MakeInterval, []);
+    let interval = make!(p.ast, Kind::MakeInterval);
     for positional in ["year", "month", "day", "hour", "minute", "second"] {
         let Some(value) = p.parse_lambda(false)? else {
             break;
@@ -886,16 +854,7 @@ fn parse_ml(p: &mut Parser, kind: Kind, is_text: Option<bool>) -> Res {
     };
     p.match_(TokenType::COMMA);
     let params = p.parse_bitwise()?;
-    p.expression(
-        kind,
-        [
-            ("this", this.into()),
-            ("expression", expression.into()),
-            ("params_struct", params.into()),
-            ("is_text", is_text.into()),
-        ],
-    )
-    .map(Some)
+    node!(p, kind, this, expression, params_struct = params, is_text).map(Some)
 }
 
 // py: parsers/bigquery.py::BigQueryParser._parse_generate
@@ -911,15 +870,7 @@ fn parse_generate(p: &mut Parser, kind: Kind) -> Res {
         true => p.parse_bitwise()?.into(),
         false => false.into(),
     };
-    p.expression(
-        kind,
-        [
-            ("this", this.into()),
-            ("expression", expression.into()),
-            ("params_struct", params),
-        ],
-    )
-    .map(Some)
+    node!(p, kind, this, expression, params_struct = params).map(Some)
 }
 
 /// Whether the token four back is `ML`.
@@ -951,7 +902,7 @@ fn parse_forecast(p: &mut Parser) -> Res {
     if this.is_none() {
         p.raise_error("Expected table or query statement")?;
     }
-    let forecast = p.expression(Kind::AIForecast, [("this", this.into())])?;
+    let forecast = node!(p, Kind::AIForecast, this)?;
     while p.match_(TokenType::COMMA) {
         match p.parse_lambda(false)? {
             Some(value) if p.ast.is(value, Kind::Kwarg) => {
@@ -985,7 +936,7 @@ pub(crate) fn base_sql(p: &Parser, id: NodeId) -> Res<String> {
 // py: parsers/bigquery.py::BigQueryParser._parse_features_at_time
 fn parse_features_at_time(p: &mut Parser) -> Res {
     let this = p.parse_table_argument()?;
-    let features = p.expression(Kind::FeaturesAtTime, [("this", this.into())])?;
+    let features = node!(p, Kind::FeaturesAtTime, this)?;
     while p.match_(TokenType::COMMA) {
         // "num_rows => 1" sets the `num_rows` arg
         if let Some(value) = p.parse_lambda(false)? {
@@ -1001,9 +952,11 @@ fn parse_vector_search(p: &mut Parser) -> Res {
     let base = p.parse_table_argument()?;
     p.match_(TokenType::COMMA);
     let column = p.parse_bitwise()?;
-    let search = p.ast.create(
+    let search = make!(
+        p.ast,
         Kind::VectorSearch,
-        [("this", base.into()), ("column_to_search", column.into())],
+        this = base,
+        column_to_search = column
     );
     while p.match_(TokenType::COMMA) {
         if matches!(p.curr_type(), TokenType::TABLE | TokenType::L_PAREN) {
@@ -1048,15 +1001,7 @@ fn parse_export_data(p: &mut Parser) -> Res {
             .into(),
         false => false.into(),
     };
-    p.expression(
-        Kind::Export,
-        [
-            ("connection", connection),
-            ("options", options.into()),
-            ("this", this),
-        ],
-    )
-    .map(Some)
+    node!(p, Kind::Export, connection, options, this).map(Some)
 }
 
 // py: parsers/bigquery.py::BigQueryParser._parse_column_ops
@@ -1071,7 +1016,10 @@ fn parse_column_ops(p: &mut Parser, this: Option<NodeId>) -> Res {
         return Ok(this);
     }
     let prefix = p.ast.child(dot, "this");
-    let kind = match prefix.map(|node| p.ast.name(node).to_uppercase()).as_deref() {
+    let kind = match prefix
+        .map(|node| p.ast.name(node).to_uppercase())
+        .as_deref()
+    {
         Some("NET") => Some(Kind::NetFunc),
         Some("SAFE") => Some(Kind::SafeFunc),
         Some("AI" | "ML") => None,
@@ -1081,12 +1029,9 @@ fn parse_column_ops(p: &mut Parser, this: Option<NodeId>) -> Res {
     p.retreat(func_index);
     let function = p.parse_function(false, true, true)?;
     match kind {
-        Some(kind) => Ok(Some(p.ast.create(kind, [("this", function.into())]))),
+        Some(kind) => Ok(Some(make!(p.ast, kind, this = function))),
         None => match function {
-            Some(function) => {
-                let pair = [("this", prefix.into()), ("expression", function.into())];
-                p.expression(Kind::Dot, pair).map(Some)
-            }
+            Some(function) => node!(p, Kind::Dot, this = prefix, expression = function).map(Some),
             None => Ok(this),
         },
     }

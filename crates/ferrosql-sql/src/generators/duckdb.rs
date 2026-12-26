@@ -1,7 +1,6 @@
-
 use super::GeneratorPort;
-use crate::ast::{DType, Kind, NodeId, Value};
 use crate::ast::Ast;
+use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, TEXT_TYPES, arg};
 use crate::errors::SqlglotError;
 use crate::generator::{Generator, Sql, SqlFn, is_missing};
@@ -14,14 +13,12 @@ mod methods;
 mod more;
 mod scalar;
 pub(crate) use scalar::WS_CONTROL_CHARS;
-mod temporal;
 mod templates;
+mod temporal;
 mod transform;
 
 fn required(ast: &mut Ast, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
-    Ok(ast
-        .child(id, key)
-        .unwrap_or_else(|| ast.create(Kind::Var, [])))
+    Ok(ast.child(id, key).unwrap_or_else(|| make!(ast, Kind::Var)))
 }
 
 fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Result<NodeId, SqlglotError> {

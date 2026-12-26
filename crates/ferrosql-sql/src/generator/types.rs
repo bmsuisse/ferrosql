@@ -113,8 +113,7 @@ impl Generator {
                     .iter()
                     .map(|default| {
                         let number = self.ast.number(&default.to_string());
-                        self.ast
-                            .create(Kind::DataTypeParam, [("this", Value::Node(number))])
+                        make!(self.ast, Kind::DataTypeParam, this = number)
                     })
                     .collect();
                 self.ast.set(id, "expressions", params);
@@ -145,9 +144,7 @@ impl Generator {
                 dtype.value()
             ))?;
             let number = self.ast.number(&bound.to_string());
-            let capped = self
-                .ast
-                .create(Kind::DataTypeParam, [("this", Value::Node(number))]);
+            let capped = make!(self.ast, Kind::DataTypeParam, this = number);
             let mut capped_params = self.ast.expressions(id).to_vec();
             capped_params[i] = Value::Node(capped);
             self.ast.set(id, "expressions", capped_params);

@@ -5,6 +5,40 @@ use crate::errors::SqlglotError;
 use crate::generator::{Generator, Sql};
 use crate::generator::{GeneratorHooks, SqlFn};
 
+pub mod athena;
+pub mod bigquery;
+pub mod clickhouse;
+pub mod databricks;
+pub mod dax;
+pub mod doris;
+pub mod dremio;
+pub mod drill;
+pub mod druid;
+pub mod duckdb;
+pub mod dune;
+pub mod exasol;
+pub mod fabric;
+pub mod hive;
+pub mod materialize;
+pub mod mysql;
+pub mod oracle;
+pub mod postgres;
+pub mod presto;
+pub mod prql;
+pub mod redshift;
+pub mod risingwave;
+pub mod singlestore;
+pub mod snowflake;
+pub mod solr;
+pub mod spark;
+pub mod spark2;
+pub mod sqlite;
+pub mod starrocks;
+pub mod tableau;
+pub mod teradata;
+pub mod trino;
+pub mod tsql;
+
 /// What the Rust file of one generator class provides.
 pub struct GeneratorPort {
     pub ported: &'static [&'static str],
@@ -30,7 +64,6 @@ pub(crate) fn operand(node: Option<NodeId>) -> Result<NodeId, SqlglotError> {
 
 macro_rules! classes {
     ($($module:ident: $($class:ident => $port:ident),+;)*) => {
-        $(pub mod $module;)*
 
         pub fn port(class: GeneratorClass) -> &'static GeneratorPort {
             match class {

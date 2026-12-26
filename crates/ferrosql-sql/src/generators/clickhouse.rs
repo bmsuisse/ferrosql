@@ -1,9 +1,8 @@
-
 mod transforms;
 
+use super::GeneratorPort;
 use super::required;
 use super::value;
-use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::dialects::helpers::{self, TEXT_TYPES};
@@ -135,8 +134,7 @@ fn arrayremove_sql(g: &mut Generator, id: NodeId) -> Sql {
         id,
         Some(|ast, element, target| {
             let array = ast.array(Kind::Array, &[target], true);
-            let args = [("this", array.into()), ("expression", element.into())];
-            let contains = ast.create(Kind::ArrayContains, args);
+            let contains = make!(ast, Kind::ArrayContains, this = array, expression = element);
             ast.not_(contains, true)
         }),
         false,
@@ -168,9 +166,15 @@ fn dot_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["json_scope"])?;
     // ClickHouse has no CONTAINS; keep the parentheses only where the parent needs them
-    let args = [("this", value(g, id, "this")), ("substr", value(g, id, "expression"))];
-    let position = g.ast.create(Kind::StrPosition, args);
-    let greater = g.ast.binop(position, Kind::GT, &Convert::Number("0"), false);
+    let position = make!(
+        g.ast,
+        Kind::StrPosition,
+        this = value(g, id, "this"),
+        substr = value(g, id, "expression")
+    );
+    let greater = g
+        .ast
+        .binop(position, Kind::GT, &Convert::Number("0"), false);
     let paren = g.ast.paren(greater, false);
     g.ast[paren].parent = g.ast[id].parent;
     let simplified = simplify_parens(g, paren, greater);
@@ -215,12 +219,13 @@ fn groupconcat_sql(g: &mut Generator, id: NodeId) -> Sql {
         None if separator.truthy() => vec![separator],
         None => return g.func("groupConcat", &[this]),
     };
-    let args = [
-        ("this", "groupConcat".into()),
-        ("params", vec![this].into()),
-        ("expressions", expressions.into()),
-    ];
-    let node = g.ast.create(Kind::ParameterizedAgg, args);
+    let node = make!(
+        g.ast,
+        Kind::ParameterizedAgg,
+        this = "groupConcat",
+        params = vec![this],
+        expressions
+    );
     g.sql(node)
 }
 
@@ -234,7 +239,7 @@ fn select_sql(g: &mut Generator, id: NodeId) -> Sql {
             Some(count) => count,
             None => g.ast.number("1"),
         };
-        let limit = g.ast.create(Kind::Limit, [("expression", count.into())]);
+        let limit = make!(g.ast, Kind::Limit, expression = count);
         g.ast.set(id, "limit", limit);
     }
     g.select_sql(id)
@@ -286,7 +291,9 @@ fn cast_sql(g: &mut Generator, id: NodeId, safe_prefix: Option<&str>) -> Sql {
     let this = g.ast.unnest(this);
     if g.ast.is(this, Kind::JSONExtract) && g.flag(this, "requires_json") {
         let text: Vec<Value> = TEXT_TYPES.iter().map(|&t| Value::DType(t)).collect();
-        if g.ast.data_type_is_type(required(g, id, "to")?, &text, false)? {
+        if g.ast
+            .data_type_is_type(required(g, id, "to")?, &text, false)?
+        {
             let kind = g.ast.literal_string("Nullable(String)");
             return g.func("JSONExtract", &[this.into(), kind.into()]);
         }
@@ -441,7 +448,9 @@ fn cte_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/clickhouse.py::ClickHouseGenerator.after_limit_modifiers
 fn after_limit_modifiers(g: &mut Generator, id: NodeId) -> Result<Vec<String>, SqlglotError> {
-    let mut modifiers = (crate::generator::GeneratorHooks::BASE.query.after_limit_modifiers)(g, id)?;
+    let mut modifiers = (crate::generator::GeneratorHooks::BASE
+        .query
+        .after_limit_modifiers)(g, id)?;
     let mut settings = String::new();
     if g.flag(id, "settings") {
         settings = g.seg("SETTINGS ", " ");
@@ -509,7 +518,11 @@ fn autorefreshproperty_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/clickhouse.py::ClickHouseGenerator.createable_sql
-fn createable_sql(g: &mut Generator, id: NodeId, located: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql {
+fn createable_sql(
+    g: &mut Generator,
+    id: NodeId,
+    located: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>,
+) -> Sql {
     let kind = g.ast.text(id, "kind").to_uppercase();
     // The base method is handed `create_sql`'s locations; they are located again here
     let post_name: Vec<NodeId> = match g.ast.child(id, "properties") {
@@ -668,10 +681,9 @@ fn values_sql(g: &mut Generator, id: NodeId) -> Sql {
     // An unparenthesized VALUES in FROM is the values() table function, which takes a single
     // argument list, so a multi-row VALUES relation must be parenthesized to parse
     let relation = alias.is_some()
-        || g.ast[id].parent.is_some_and(|parent| {
-            g.ast
-                .is_any(parent, &[Kind::From, Kind::Join, Kind::Table])
-        });
+        || g.ast[id]
+            .parent
+            .is_some_and(|parent| g.ast.is_any(parent, &[Kind::From, Kind::Join, Kind::Table]));
     if values_as_table && rows.len() > 1 && relation {
         let rows = g.expressions(id, Expressions::default())?;
         let values = format!("(VALUES{}{rows})", g.seg("", " "));

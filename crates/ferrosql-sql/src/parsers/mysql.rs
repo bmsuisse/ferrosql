@@ -64,15 +64,13 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         },
         (Table::Constraint, Key::Str(name)) => constraint_parser(name)?,
         (Table::Alter, Key::Str("CHANGE")) => |p| parse_alter_table_modify(p, true),
-        (Table::Alter, Key::Str("MODIFY")) => |p| {
-            match p.class.lineage().contains(&ParserClass::Doris) {
+        (Table::Alter, Key::Str("MODIFY")) => {
+            |p| match p.class.lineage().contains(&ParserClass::Doris) {
                 true => super::doris::parse_alter_table_modify(p),
                 false => parse_alter_table_modify(p, false),
             }
-        },
-        (Table::Alter, Key::Str("FORCE")) => {
-            |p| p.expression(Kind::ForceProperty, []).map(Some)
         }
+        (Table::Alter, Key::Str("FORCE")) => |p| node!(p, Kind::ForceProperty).map(Some),
         (Table::AlterAlter, Key::Str("INDEX")) => parse_alter_table_alter_index,
         _ => return None,
     })
@@ -83,11 +81,7 @@ fn function_parser(name: &str) -> Option<ParseFn> {
         "GROUP_CONCAT" => |p| p.parse_group_concat(),
         "VALUES" => |p| {
             let id: Vec<NodeId> = p.parse_id_var_default()?.into_iter().collect();
-            p.expression(
-                Kind::Anonymous,
-                [("this", "VALUES".into()), ("expressions", id.into())],
-            )
-            .map(Some)
+            node!(p, Kind::Anonymous, this = "VALUES", expressions = id).map(Some)
         },
         "JSON_VALUE" => |p| p.parse_json_value(true),
         "MID" | "SUBSTR" => |p| p.parse_substring(),
@@ -98,16 +92,15 @@ fn function_parser(name: &str) -> Option<ParseFn> {
 fn constraint_parser(name: &str) -> Option<ParseFn> {
     fn charset(p: &mut Parser, name: &str) -> Res {
         let this = p.ast.var(Name::Str(name))?;
-        p.expression(Kind::CharacterSetColumnConstraint, [("this", this.into())])
-            .map(Some)
+        node!(p, Kind::CharacterSetColumnConstraint, this).map(Some)
     }
     Some(match name {
-        "BINARY" => |p| p.expression(Kind::BinaryColumnConstraint, []).map(Some),
+        "BINARY" => |p| node!(p, Kind::BinaryColumnConstraint).map(Some),
         "FULLTEXT" => |p| parse_index_constraint(p, Some("FULLTEXT")),
         "INDEX" | "KEY" => |p| parse_index_constraint(p, None),
         "SPATIAL" => |p| parse_index_constraint(p, Some("SPATIAL")),
-        "ZEROFILL" => |p| p.expression(Kind::ZeroFillColumnConstraint, []).map(Some),
-        "INVISIBLE" => |p| p.expression(Kind::InvisibleColumnConstraint, []).map(Some),
+        "ZEROFILL" => |p| node!(p, Kind::ZeroFillColumnConstraint).map(Some),
+        "INVISIBLE" => |p| node!(p, Kind::InvisibleColumnConstraint).map(Some),
         // MySQL defines ASCII as latin1, not the ascii character set, and UNICODE as ucs2
         "ASCII" => |p| charset(p, "latin1"),
         "UNICODE" => |p| charset(p, "ucs2"),
@@ -122,11 +115,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
     }
     Some(|p, this| {
         let expression = p.parse_wrapped(false, |p| p.parse_expression())?;
-        p.expression(
-            Kind::JSONArrayContains,
-            [("this", this.into()), ("expression", expression.into())],
-        )
-        .map(Some)
+        node!(p, Kind::JSONArrayContains, this, expression).map(Some)
     })
 }
 
@@ -167,8 +156,12 @@ fn str_to_date(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         true => Kind::StrToTime,
         false => Kind::StrToDate,
     };
-    Ok(p.ast
-        .create(kind, [("this", arg(&args, 0)), ("format", date_format)]))
+    Ok(make!(
+        p.ast,
+        kind,
+        this = arg(&args, 0),
+        format = date_format
+    ))
 }
 
 // py: parsers/mysql.py::_build_timestampadd
@@ -188,35 +181,18 @@ fn build_timestampadd(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 // py: parsers/mysql.py::MySQLParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
-        "CONVERT_TZ" => |p, args| {
-            Ok(p.ast.create(
-                Kind::ConvertTimezone,
-                [
-                    ("source_tz", arg(&args, 1)),
-                    ("target_tz", arg(&args, 2)),
-                    ("timestamp", arg(&args, 0)),
-                ],
-            ))
-        },
+        "CONVERT_TZ" => {
+            positional!(ConvertTimezone, ["source_tz": 1, "target_tz": 2, "timestamp": 0], [])
+        }
         "DATE" => |p, args| Ok(node(p, Kind::TsOrDsToDate, arg(&args, 0))),
-        "DATEDIFF" => |p, args| {
-            Ok(p.ast.create(
-                Kind::DateDiff,
-                [
-                    ("this", arg(&args, 0)),
-                    ("expression", arg(&args, 1)),
-                    ("date_part_boundary", true.into()),
-                ],
-            ))
-        },
+        "DATEDIFF" => positional!(DateDiff, ["this": 0, "expression": 1], ["date_part_boundary"]),
         "DATE_ADD" => |p, args| {
             helpers::build_date_delta_with_interval(&mut p.ast, &args, Kind::DateAdd, None)
         },
         "DATE_FORMAT" => |p, args| {
             let this = node(p, Kind::TsOrDsToTimestamp, arg(&args, 0));
             let format = mysql_format_time(p, args.get(1).copied())?;
-            let pair = [("this", this.into()), ("format", format)];
-            Ok(p.ast.create(Kind::TimeToStr, pair))
+            Ok(make!(p.ast, Kind::TimeToStr, this, format))
         },
         "DATE_SUB" => |p, args| {
             helpers::build_date_delta_with_interval(&mut p.ast, &args, Kind::DateSub, None)
@@ -234,16 +210,12 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "ISNULL" => |p, args| Ok(helpers::isnull_to_is_null(&mut p.ast, &args, false)),
         "LEFT" => |p, args| Ok(substring_side(p, Kind::Left, &args)),
-        "LENGTH" => |p, args| {
-            let pair = [("this", arg(&args, 0)), ("binary", true.into())];
-            Ok(p.ast.create(Kind::Length, pair))
-        },
+        "LENGTH" => positional!(Length, ["this": 0], ["binary"]),
         "MONTH" => |p, args| Ok(of_date(p, Kind::Month, &args)),
         "MONTHNAME" => |p, args| {
             let this = node(p, Kind::TsOrDsToDate, arg(&args, 0));
             let format = p.ast.string("%B");
-            let pair = [("this", this.into()), ("format", format.into())];
-            Ok(p.ast.create(Kind::TimeToStr, pair))
+            Ok(make!(p.ast, Kind::TimeToStr, this, format))
         },
         "RIGHT" => |p, args| Ok(substring_side(p, Kind::Right, &args)),
         "STR_TO_DATE" => str_to_date,
@@ -265,23 +237,14 @@ fn function(name: &str) -> Option<FunctionFn> {
             let epoch = p.ast.string("0000-01-01");
             let expression = node(p, Kind::TsOrDsToDate, epoch);
             let unit = p.ast.var(Name::Str("DAY"))?;
-            let diff = p.ast.create(
-                Kind::DateDiff,
-                [
-                    ("this", this.into()),
-                    ("expression", expression.into()),
-                    ("unit", unit.into()),
-                ],
-            );
+            let diff = make!(p.ast, Kind::DateDiff, this, expression, unit);
             let one = p.ast.number("1");
-            let pair = [("this", diff.into()), ("expression", one.into())];
-            let sum = p.ast.create(Kind::Add, pair);
+            let sum = make!(p.ast, Kind::Add, this = diff, expression = one);
             Ok(node(p, Kind::Paren, sum))
         },
         "WEEK" => |p, args| {
             let this = node(p, Kind::TsOrDsToDate, arg(&args, 0));
-            let pair = [("this", this.into()), ("mode", arg(&args, 1))];
-            Ok(p.ast.create(Kind::Week, pair))
+            Ok(make!(p.ast, Kind::Week, this, mode = arg(&args, 1)))
         },
         "WEEKOFYEAR" => |p, args| Ok(of_date(p, Kind::WeekOfYear, &args)),
         "YEAR" => |p, args| Ok(of_date(p, Kind::Year, &args)),
@@ -291,13 +254,12 @@ fn function(name: &str) -> Option<FunctionFn> {
 
 /// `LEFT` and `RIGHT`.
 fn substring_side(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    p.ast.create(
+    make!(
+        p.ast,
         kind,
-        [
-            ("this", arg(args, 0)),
-            ("expression", arg(args, 1)),
-            ("negative_length_returns_empty", true.into()),
-        ],
+        this = arg(args, 0),
+        expression = arg(args, 1),
+        negative_length_returns_empty = true
     )
 }
 
@@ -308,8 +270,7 @@ fn binary(
     expression: Option<NodeId>,
     comments: Vec<String>,
 ) -> Res {
-    let pair = [("this", this.into()), ("expression", expression.into())];
-    let id = p.ast.create(kind, pair);
+    let id = make!(p.ast, kind, this, expression);
     p.finish(id, comments).map(Some)
 }
 
@@ -329,11 +290,11 @@ fn parse_not(p: &mut Parser) -> Res {
     if p.prev().text == "!" {
         // ! binds more tightly than NOT, so preserve its grouping when generating NOT.
         let this = p.parse_unary()?;
-        let not = p.expression(Kind::Not, [("this", this.into())])?;
-        return p.expression(Kind::Paren, [("this", not.into())]).map(Some);
+        let not = node!(p, Kind::Not, this)?;
+        return node!(p, Kind::Paren, this = not).map(Some);
     }
     let this = p.parse_equality(true)?;
-    p.expression(Kind::Not, [("this", this.into())]).map(Some)
+    node!(p, Kind::Not, this).map(Some)
 }
 
 // py: parsers/mysql.py::MySQLParser._parse_bitwise
@@ -381,9 +342,7 @@ fn parse_column_constraint(p: &mut Parser) -> Res {
     p.match_text_seq(&["SIGNED"]);
     if p.match_(TokenType::KEY) {
         let kind = p.parse_primary_key(false, false, false)?;
-        return p
-            .expression(Kind::ColumnConstraint, [("kind", kind.into())])
-            .map(Some);
+        return node!(p, Kind::ColumnConstraint, kind).map(Some);
     }
     p.parse_column_constraint_base()
 }
@@ -395,16 +354,13 @@ fn parse_range(p: &mut Parser, this: Option<NodeId>, parse_is: bool) -> Res {
         None => p.parse_bitwise()?,
     };
     if p.match_text_seq(&["SOUNDS", "LIKE"]) {
-        let left = p.expression(Kind::Soundex, [("this", this.into())])?;
+        let left = node!(p, Kind::Soundex, this)?;
         let right = p.parse_bitwise()?;
-        let right = p.expression(Kind::Soundex, [("this", right.into())])?;
-        let equal = p.expression(
-            Kind::EQ,
-            [("this", left.into()), ("expression", right.into())],
-        )?;
+        let right = node!(p, Kind::Soundex, this = right)?;
+        let equal = node!(p, Kind::EQ, this = left, expression = right)?;
         // MySQL evaluates = and IS left to right because they have the same precedence.
         this = Some(match p.peek(TokenType::IS) {
-            true => p.expression(Kind::Paren, [("this", equal.into())])?,
+            true => node!(p, Kind::Paren, this = equal)?,
             false => equal,
         });
     }
@@ -417,9 +373,7 @@ fn parse_alter_table_rename(p: &mut Parser) -> Res {
         let old = p.parse_id_var_default()?;
         p.match_text_seq(&["TO"]);
         let new = p.parse_id_var_default()?;
-        return p
-            .expression(Kind::RenameIndex, [("this", old.into()), ("to", new.into())])
-            .map(Some);
+        return node!(p, Kind::RenameIndex, this = old, to = new).map(Some);
     }
     p.parse_alter_table_rename_base()
 }
@@ -427,7 +381,7 @@ fn parse_alter_table_rename(p: &mut Parser) -> Res {
 // py: parsers/mysql.py::MySQLParser._parse_alter_drop_action
 fn parse_alter_drop_action(p: &mut Parser) -> Res {
     if p.match_pair(TokenType::DROP, TokenType::PRIMARY_KEY) {
-        return p.expression(Kind::DropPrimaryKey, []).map(Some);
+        return node!(p, Kind::DropPrimaryKey).map(Some);
     }
     if p.match_pair(TokenType::DROP, TokenType::KEY) {
         return p.parse_drop(false, Some("INDEX".to_owned()));
@@ -458,11 +412,7 @@ pub(super) fn parse_alter_table_modify(p: &mut Parser, rename: bool) -> Res {
     if !p.ast.is(column_def, Kind::ColumnDef) {
         return Ok(None);
     }
-    p.expression(
-        Kind::ModifyColumn,
-        [("this", column_def.into()), ("rename_from", rename_from.into())],
-    )
-    .map(Some)
+    node!(p, Kind::ModifyColumn, this = column_def, rename_from).map(Some)
 }
 
 // py: parsers/mysql.py::MySQLParser._parse_generated_as_identity
@@ -474,9 +424,11 @@ fn parse_generated_as_identity(p: &mut Parser) -> Res<NodeId> {
             p.ast.set(this, "persisted", persisted);
         } else if p.ast.is(this, Kind::GeneratedAsIdentityColumnConstraint) {
             let expression = p.ast.child(this, "expression");
-            this = p.expression(
+            this = node!(
+                p,
                 Kind::ComputedColumnConstraint,
-                [("this", expression.into()), ("persisted", persisted.into())],
+                this = expression,
+                persisted
             )?;
         }
     }
@@ -491,11 +443,7 @@ fn parse_primary_key_part(p: &mut Parser) -> Res {
     }
     let expression = p.parse_number()?;
     p.match_r_paren(None)?;
-    p.expression(
-        Kind::ColumnPrefix,
-        [("this", this.into()), ("expression", expression.into())],
-    )
-    .map(Some)
+    node!(p, Kind::ColumnPrefix, this, expression).map(Some)
 }
 
 // py: parsers/mysql.py::MySQLParser._parse_index_constraint_part
@@ -529,15 +477,14 @@ fn parse_index_constraint(p: &mut Parser, kind: Option<&str>) -> Res {
     };
     let expressions = p.parse_wrapped_csv(false, parse_index_key_part)?;
     let options = parse_index_constraint_options(p)?;
-    p.expression(
+    node!(
+        p,
         Kind::IndexColumnConstraint,
-        [
-            ("this", this.into()),
-            ("expressions", expressions.into()),
-            ("kind", kind.into()),
-            ("index_type", index_type),
-            ("options", options.into()),
-        ],
+        this,
+        expressions,
+        kind,
+        index_type,
+        options
     )
     .map(Some)
 }
@@ -579,25 +526,18 @@ fn parse_unique(p: &mut Parser) -> Res<NodeId> {
     let index_type = parse_index_type(p);
     // UNIQUE [INDEX | KEY] [index_name] [index_type] (key_part,...) [index_option] ...
     if !p.peek(TokenType::L_PAREN) {
-        return p.expression(
-            Kind::UniqueColumnConstraint,
-            [("this", this.into()), ("index_type", index_type.into())],
-        );
+        return node!(p, Kind::UniqueColumnConstraint, this, index_type);
     }
     let expressions = p.parse_wrapped_csv(false, parse_index_key_part)?;
-    let schema = p.expression(
-        Kind::Schema,
-        [("this", this.into()), ("expressions", expressions.into())],
-    )?;
+    let schema = node!(p, Kind::Schema, this, expressions)?;
     let index_type = index_type.or_else(|| parse_index_type(p));
     let options = parse_index_constraint_options(p)?;
-    p.expression(
+    node!(
+        p,
         Kind::UniqueColumnConstraint,
-        [
-            ("this", schema.into()),
-            ("index_type", index_type.into()),
-            ("options", options.into()),
-        ],
+        this = schema,
+        index_type,
+        options
     )
 }
 
@@ -826,11 +766,7 @@ fn string_or_field(p: &mut Parser) -> Res {
 // py: parsers/mysql.py::MySQLParser._parse_set_item_charset
 pub(crate) fn parse_set_item_charset(p: &mut Parser) -> Res {
     let this = string_or_field(p)?;
-    p.expression(
-        Kind::SetItem,
-        [("this", this.into()), ("kind", "CHARACTER SET".into())],
-    )
-    .map(Some)
+    node!(p, Kind::SetItem, this, kind = "CHARACTER SET").map(Some)
 }
 
 // py: parsers/mysql.py::MySQLParser._parse_set_item_names
@@ -840,15 +776,7 @@ pub(crate) fn parse_set_item_names(p: &mut Parser) -> Res {
         true => string_or_field(p)?,
         false => None,
     };
-    p.expression(
-        Kind::SetItem,
-        [
-            ("this", charset.into()),
-            ("collate", collate.into()),
-            ("kind", "NAMES".into()),
-        ],
-    )
-    .map(Some)
+    node!(p, Kind::SetItem, this = charset, collate, kind = "NAMES").map(Some)
 }
 
 // py: parsers/mysql.py::MySQLParser._parse_type
@@ -859,12 +787,7 @@ fn parse_type(p: &mut Parser, parse_interval: bool, fallback_to_identifier: bool
         && p.ast.is(data_type, Kind::DataType)
     {
         let column = p.parse_column()?;
-        return p
-            .expression(
-                Kind::Cast,
-                [("this", column.into()), ("to", data_type.into())],
-            )
-            .map(Some);
+        return node!(p, Kind::Cast, this = column, to = data_type).map(Some);
     }
     p.parse_type_base(parse_interval, fallback_to_identifier)
 }
@@ -879,11 +802,7 @@ fn parse_alter_table_alter_index(p: &mut Parser) -> Res {
     } else {
         None
     };
-    p.expression(
-        Kind::AlterIndex,
-        [("this", index.into()), ("visible", visible.into())],
-    )
-    .map(Some)
+    node!(p, Kind::AlterIndex, this = index, visible).map(Some)
 }
 
 /// A MySQL-family property parser that may return a list.
@@ -943,14 +862,7 @@ pub(super) fn partition_property(p: &mut Parser, range_value: ParseFn) -> Res<Pa
     }
 
     let create_expressions = p.parse_wrapped_csv(false, value)?;
-    p.expression(
-        kind,
-        [
-            ("partition_expressions", partition_expressions.into()),
-            ("create_expressions", create_expressions.into()),
-        ],
-    )
-    .map(Partitioned::Property)
+    node!(p, kind, partition_expressions, create_expressions).map(Partitioned::Property)
 }
 
 // py: parsers/mysql.py::MySQLParser._parse_partition_range_value
@@ -976,9 +888,8 @@ pub(super) fn partition(
     name: Option<NodeId>,
     values: Vec<NodeId>,
 ) -> Res {
-    let part = p.expression(kind, [("this", name.into()), ("expressions", values.into())])?;
-    p.expression(Kind::Partition, [("expressions", vec![part].into())])
-        .map(Some)
+    let part = node!(p, kind, this = name, expressions = values)?;
+    node!(p, Kind::Partition, expressions = vec![part]).map(Some)
 }
 
 // py: parsers/mysql.py::MySQLParser._parse_partition_list_value
@@ -1013,7 +924,11 @@ fn parse_primary_key(
     if p.ast.is(this, Kind::PrimaryKey) {
         // KEY_BLOCK_SIZE, COMMENT etc. after the key parts belong to the key, not the table
         let mut options = p.ast.get(this, "options").items().to_vec();
-        options.extend(parse_index_constraint_options(p)?.into_iter().map(Value::from));
+        options.extend(
+            parse_index_constraint_options(p)?
+                .into_iter()
+                .map(Value::from),
+        );
         p.ast.set(this, "options", Value::List(options));
     }
     Ok(this)
@@ -1026,7 +941,7 @@ fn parse_charset_name(p: &mut Parser) -> Res {
         if !is_safe_identifier(&name) {
             return Ok(Some(identifier));
         }
-        return p.expression(Kind::Var, [("this", name.into())]).map(Some);
+        return node!(p, Kind::Var, this = name).map(Some);
     }
     let tokens = TokenSet::new(&[TokenType::BINARY]);
     p.parse_var(false, Some(tokens), false)

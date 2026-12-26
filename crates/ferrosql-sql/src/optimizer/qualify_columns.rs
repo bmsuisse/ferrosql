@@ -541,11 +541,12 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
                 replacement = alias(c.ast, replacement, Name::Str(&name), false)?;
             } else if parent_is(c.ast, Kind::Struct) {
                 let identifier = c.ast.identifier(&name, None);
-                let args = [
-                    ("this", identifier.into()),
-                    ("expression", replacement.into()),
-                ];
-                replacement = c.ast.create(Kind::PropertyEQ, args);
+                replacement = make!(
+                    c.ast,
+                    Kind::PropertyEQ,
+                    this = identifier,
+                    expression = replacement
+                );
             }
             c.scopes.replace(c.ast, scope, column, replacement);
         }
@@ -1533,7 +1534,7 @@ fn convert_columns_to_dots(
                 path = parent;
                 fields.push(field);
             }
-            let root = c.ast.create(Kind::Column, [("this", alias_root.into())]);
+            let root = make!(c.ast, Kind::Column, this = alias_root);
             let count = fields.len();
             fields.insert(0, root);
             let dot = c.ast.dot_build(&fields).map_err(super::scope::expr_error)?;
@@ -1704,7 +1705,7 @@ fn convert_columns_to_dots(
         converted = true;
         // The column becomes the root of the Dots, so that other scopes' references to it stay
         // in the tree
-        let placeholder = c.ast.create(Kind::Null, []);
+        let placeholder = make!(c.ast, Kind::Null);
         let mut dots = vec![placeholder];
         dots.extend(rest);
         let dot = c.ast.dot_build(&dots).map_err(super::scope::expr_error)?;
@@ -2097,7 +2098,7 @@ fn output_columns(ast: &Ast, pivot: NodeId, columns: &[String]) -> Vec<String> {
 
 fn table_column(c: &mut Context<'_>, scope: ScopeId, column: NodeId) {
     let this = c.ast.get(column, "this").clone();
-    let replacement = c.ast.create(Kind::TableColumn, [("this", this)]);
+    let replacement = make!(c.ast, Kind::TableColumn, this);
     c.scopes.replace(c.ast, scope, column, replacement);
 }
 
@@ -2149,8 +2150,7 @@ fn expand_struct_stars(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<NodeI
         }
         let this = c.ast.copy(operand);
         let right = c.ast.copy(identifier);
-        let args = [("this", this.into()), ("expression", right.into())];
-        let dot = c.ast.create(Kind::Dot, args);
+        let dot = make!(c.ast, Kind::Dot, this, expression = right);
         let name = c.ast.copy(identifier);
         selections.push(alias(c.ast, dot, Name::Node(name), false)?);
     }
@@ -2660,8 +2660,7 @@ fn outputs(
             if ast.output_name(selection).is_empty() {
                 let identifier = ast.identifier(&format!("_col_{i}"), None);
                 super::normalize_identifiers::normalize_identifier(ast, identifier, dialect);
-                let args = [("this", selection.into()), ("alias", identifier.into())];
-                selection = ast.create(Kind::Alias, args);
+                selection = make!(ast, Kind::Alias, this = selection, alias = identifier);
             }
         } else if !ast.is_any(selection, &[Kind::Alias, Kind::Aliases]) && !ast.is_star(selection) {
             let unwrapped = ast.unnest(selection);

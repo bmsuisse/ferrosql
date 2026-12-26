@@ -1,6 +1,5 @@
-
-use crate::ast::nodes;
 use super::GeneratorPort;
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
@@ -55,7 +54,9 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Insert => insert,
         Kind::IsAscii => |g, id| {
             let this = g.sql_key(id, "this")?;
-            Ok(format!("(NOT {this} GLOB CAST(x'2a5b5e012d7f5d2a' AS TEXT))"))
+            Ok(format!(
+                "(NOT {this} GLOB CAST(x'2a5b5e012d7f5d2a' AS TEXT))"
+            ))
         },
         Kind::JSONExtract => |g, id| match g.ast.expressions(id).is_empty() {
             true => helpers::arrow_json_extract_sql(g, id, None),
@@ -135,17 +136,14 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             };
             helpers::strposition_sql(g, id, options)
         },
-        Kind::Subquery => |g, id| {
-            preprocess(g, id, &[transforms::pushdown_alias_column_names], None)
-        },
+        Kind::Subquery => {
+            |g, id| preprocess(g, id, &[transforms::pushdown_alias_column_names], None)
+        }
         Kind::TableSample => helpers::no_tablesample_sql,
         Kind::TimeToStr => |g, id| {
             let format = helpers::generator_format_time(g, id)?;
             let this = g.ast.get(id, "this").clone();
-            g.func(
-                "STRFTIME",
-                &[format.map_or(Value::None, Value::Str), this],
-            )
+            g.func("STRFTIME", &[format.map_or(Value::None, Value::Str), this])
         },
         Kind::TryCast => helpers::no_trycast_sql,
         _ => return None,
@@ -221,8 +219,8 @@ fn transform_create(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<Nod
             if desc.truthy() {
                 desc = Value::None;
             }
-            let inline_key = ast.create(Kind::PrimaryKeyColumnConstraint, [("desc", desc)]);
-            let constraint = ast.create(Kind::ColumnConstraint, [("kind", inline_key.into())]);
+            let inline_key = make!(ast, Kind::PrimaryKeyColumnConstraint, desc);
+            let constraint = make!(ast, Kind::ColumnConstraint, kind = inline_key);
             ast.append(column, "constraints", constraint);
             ast.pop(primary_key);
         }
@@ -252,11 +250,18 @@ fn transform_create(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<Nod
 }
 
 // py: generators/sqlite.py::_generated_to_auto_increment
-fn generated_to_auto_increment(ast: &mut crate::ast::Ast, expression: NodeId) -> Result<NodeId, SqlglotError> {
+fn generated_to_auto_increment(
+    ast: &mut crate::ast::Ast,
+    expression: NodeId,
+) -> Result<NodeId, SqlglotError> {
     if !ast.is(expression, Kind::ColumnDef) {
         return Ok(expression);
     }
-    let generated = ast.find(expression, &[Kind::GeneratedAsIdentityColumnConstraint], true);
+    let generated = ast.find(
+        expression,
+        &[Kind::GeneratedAsIdentityColumnConstraint],
+        true,
+    );
     // Only rewrite true identity columns.
     if let Some(generated) = generated
         && ast.get(generated, "expression").is_none()
@@ -269,8 +274,8 @@ fn generated_to_auto_increment(ast: &mut crate::ast::Ast, expression: NodeId) ->
         {
             ast.pop(parent);
         }
-        let kind = ast.create(Kind::AutoIncrementColumnConstraint, []);
-        let constraint = ast.create(Kind::ColumnConstraint, [("kind", kind.into())]);
+        let kind = make!(ast, Kind::AutoIncrementColumnConstraint);
+        let constraint = make!(ast, Kind::ColumnConstraint, kind);
         ast.append(expression, "constraints", constraint);
     }
     Ok(expression)
@@ -455,16 +460,13 @@ fn offset_limit_modifiers(
 ) -> Result<[String; 2], SqlglotError> {
     let limit_all = |limit: NodeId| {
         g.ast.is(limit, Kind::Limit)
-            && g.ast
-                .child(limit, "expression")
-                .is_some_and(|e| g.ast.is(e, Kind::Var) && g.ast.name(e).eq_ignore_ascii_case("ALL"))
+            && g.ast.child(limit, "expression").is_some_and(|e| {
+                g.ast.is(e, Kind::Var) && g.ast.name(e).eq_ignore_ascii_case("ALL")
+            })
     };
     if g.flag(id, "offset") && limit.is_none_or(limit_all) {
         let minus_one = g.ast.number("-1");
-        limit = Some(
-            g.ast
-                .create(Kind::Limit, [("expression", minus_one.into())]),
-        );
+        limit = Some(make!(g.ast, Kind::Limit, expression = minus_one));
     }
     g.offset_limit_modifiers_base(id, fetch, limit)
 }
@@ -478,8 +480,8 @@ fn subquery(g: &mut Generator, id: NodeId) -> Sql {
     let keys = ["order", "limit", "offset", "with_"];
     // Merge grouping modifiers unless doing so would overwrite an inner clause.
     if keys.iter().any(|k| g.flag(id, k) && g.flag(query, k)) {
-        let source = g.ast.create(Kind::Subquery, [("this", query.into())]);
-        let star = g.ast.create(Kind::Star, []);
+        let source = make!(g.ast, Kind::Subquery, this = query);
+        let star = make!(g.ast, Kind::Star);
         let outer = g.ast.select(&[star], false)?;
         query = g.ast.from_(outer, source, false);
     }
@@ -586,8 +588,7 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
     }
     let value = g.ast.copy(value);
     let format = g.ast.string(format);
-    let pairs = [("this", value.into()), ("format", format.into())];
-    let mut field = g.ast.create(Kind::TimeToStr, pairs);
+    let mut field = make!(g.ast, Kind::TimeToStr, this = value, format);
     if part == "QUARTER" {
         // Adding 2 to the two-digit month coerces it to an integer before division.
         let two = g.ast.number("2");
@@ -695,8 +696,7 @@ fn date_modifiers(
             let suffix = format!(" {}", g.ast.name(unit));
             let paren = g.ast.paren(modifier, true);
             let suffix = g.ast.string(&suffix);
-            let pairs = [("this", paren.into()), ("expression", suffix.into())];
-            g.ast.create(Kind::DPipe, pairs)
+            make!(g.ast, Kind::DPipe, this = paren, expression = suffix)
         }
         _ => {
             let value = match g.ast.is_string(modifier) {
@@ -742,7 +742,7 @@ fn negate_date_modifier(g: &mut Generator, amount: NodeId) -> Result<NodeId, Sql
         true => amount,
         false => g.ast.paren(amount, false),
     };
-    Ok(g.ast.create(Kind::Neg, [("this", this.into())]))
+    Ok(make!(g.ast, Kind::Neg, this))
 }
 
 // py: generators/sqlite.py::SQLiteGenerator.cast_sql
@@ -797,18 +797,14 @@ fn generateseries(g: &mut Generator, id: NodeId) -> Sql {
     };
     g.ast.set(alias, "columns", Value::None);
     let name = g.ast.var(Name::Str("value"))?;
-    let identifier = g.ast.create(
-        Kind::Identifier,
-        [("this", "value".into()), ("quoted", false.into())],
-    );
+    let identifier = make!(g.ast, Kind::Identifier, this = "value", quoted = false);
     g.ast.replace(name, Value::None);
-    let value = g.ast.create(Kind::Column, [("this", identifier.into())]);
-    let pairs = [("this", value.into()), ("alias", column.into())];
-    let projection = g.ast.create(Kind::Alias, pairs);
+    let value = make!(g.ast, Kind::Column, this = identifier);
+    let projection = make!(g.ast, Kind::Alias, this = value, alias = column);
     let select = g.ast.select(&[projection], false)?;
     let source = g.ast.copy(id);
     let select = g.ast.from_(select, source, false);
-    let subquery = g.ast.create(Kind::Subquery, [("this", select.into())]);
+    let subquery = make!(g.ast, Kind::Subquery, this = select);
     g.sql(subquery)
 }
 

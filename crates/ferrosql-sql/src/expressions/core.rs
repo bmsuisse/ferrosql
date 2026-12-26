@@ -95,26 +95,25 @@ impl Ast {
         match value {
             Convert::Node(id) => self.maybe_copy(*id, copy),
             Convert::Str(text) => self.literal_string(text),
-            Convert::Bool(value) => self.create(Kind::Boolean, [("this", (*value).into())]),
-            Convert::Null => self.create(Kind::Null, []),
+            Convert::Bool(value) => make!(self, Kind::Boolean, this = *value),
+            Convert::Null => make!(self, Kind::Null),
             Convert::Number(text) => self.literal_number(text),
             Convert::Bytes(bytes) => {
                 let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-                self.create(Kind::HexString, [("this", hex.into())])
+                make!(self, Kind::HexString, this = hex)
             }
             Convert::DateTime { iso, zone } => {
                 let this = self.literal_string(iso);
                 let zone = zone.map(|zone| self.literal_string(zone));
-                let args = [("this", this.into()), ("zone", zone.into())];
-                self.create(Kind::TimeStrToTime, args)
+                make!(self, Kind::TimeStrToTime, this, zone)
             }
             Convert::Date(text) => {
                 let this = self.literal_string(text);
-                self.create(Kind::DateStrToDate, [("this", this.into())])
+                make!(self, Kind::DateStrToDate, this)
             }
             Convert::Time(text) => {
                 let this = self.literal_string(text);
-                self.create(Kind::TsOrDsToTime, [("this", this.into())])
+                make!(self, Kind::TsOrDsToTime, this)
             }
             Convert::Tuple(values) => self.convert_all(Kind::Tuple, values, copy),
             Convert::List(values) => self.convert_all(Kind::Array, values, copy),
@@ -123,10 +122,7 @@ impl Ast {
                 let keys = self.convert_all(Kind::Array, &keys, copy);
                 let values: Vec<_> = entries.iter().map(|(_, value)| value.clone()).collect();
                 let values = self.convert_all(Kind::Array, &values, copy);
-                self.create(
-                    Kind::Map,
-                    [("keys", keys.into()), ("values", values.into())],
-                )
+                make!(self, Kind::Map, keys, values)
             }
             Convert::Struct(fields) => {
                 let fields: Vec<_> = fields
@@ -134,11 +130,10 @@ impl Ast {
                     .map(|(key, value)| {
                         let key = self.identifier(key, None);
                         let value = self.convert(value, copy);
-                        let args = [("this", key.into()), ("expression", value.into())];
-                        self.create(Kind::PropertyEQ, args)
+                        make!(self, Kind::PropertyEQ, this = key, expression = value)
                     })
                     .collect();
-                self.create(Kind::Struct, [("expressions", Ast::list(&fields))])
+                make!(self, Kind::Struct, expressions = Ast::list(&fields))
             }
         }
     }
@@ -146,13 +141,12 @@ impl Ast {
     #[recursive::recursive]
     fn convert_all(&mut self, kind: Kind, values: &[Convert], copy: bool) -> NodeId {
         let values: Vec<_> = values.iter().map(|v| self.convert(v, copy)).collect();
-        self.create(kind, [("expressions", Ast::list(&values))])
+        make!(self, kind, expressions = Ast::list(&values))
     }
 
     // py: expressions/core.py::Literal.string
     pub fn literal_string(&mut self, text: &str) -> NodeId {
-        let args = [("this", text.into()), ("is_string", true.into())];
-        self.create(Kind::Literal, args)
+        make!(self, Kind::Literal, this = text, is_string = true)
     }
 
     /// `number` is `str(number)`. A negative one becomes `Neg` of its absolute value.
@@ -166,8 +160,7 @@ impl Ast {
     /// ```
     // py: expressions/core.py::Literal.number
     pub fn literal_number(&mut self, number: &str) -> NodeId {
-        let args = [("this", number.into()), ("is_string", false.into())];
-        let literal = self.create(Kind::Literal, args);
+        let literal = make!(self, Kind::Literal, this = number, is_string = false);
         let absolute = match self.literal_to_py(number) {
             Some(PyScalar::Int(value)) => value.strip_prefix('-').map(str::to_owned),
             Some(PyScalar::Decimal(value)) if is_below_zero(&value) => {
@@ -178,7 +171,7 @@ impl Ast {
         match absolute {
             Some(absolute) => {
                 self.set(literal, "this", absolute);
-                self.create(Kind::Neg, [("this", literal.into())])
+                make!(self, Kind::Neg, this = literal)
             }
             None => literal,
         }
@@ -266,8 +259,7 @@ impl Ast {
 
     pub(crate) fn identifier(&mut self, name: &str, quoted: Option<bool>) -> NodeId {
         let quoted = quoted.unwrap_or_else(|| !is_safe_identifier(name));
-        let args = [("this", name.into()), ("quoted", quoted.into())];
-        self.create(Kind::Identifier, args)
+        make!(self, Kind::Identifier, this = name, quoted)
     }
 
     // py: expressions/core.py::to_identifier
@@ -302,7 +294,7 @@ impl Ast {
     // py: expressions/core.py::_wrap
     pub(super) fn wrap(&mut self, id: NodeId, kind: Kind) -> NodeId {
         if self.is(id, kind) {
-            self.create(Kind::Paren, [("this", id.into())])
+            make!(self, Kind::Paren, this = id)
         } else {
             id
         }
@@ -334,8 +326,7 @@ impl Ast {
                 true => self.wrap(expression, Kind::Connector),
                 false => expression,
             };
-            let args = [("this", this.into()), ("expression", expression.into())];
-            this = self.create(operator, args);
+            this = make!(self, operator, this, expression);
         }
         Ok(this)
     }
@@ -362,13 +353,13 @@ impl Ast {
     pub fn not_(&mut self, expression: NodeId, copy: bool) -> NodeId {
         let this = self.maybe_copy(expression, copy);
         let this = self.wrap(this, Kind::Connector);
-        self.create(Kind::Not, [("this", this.into())])
+        make!(self, Kind::Not, this)
     }
 
     // py: expressions/core.py::paren
     pub fn paren(&mut self, expression: NodeId, copy: bool) -> NodeId {
         let this = self.maybe_copy(expression, copy);
-        self.create(Kind::Paren, [("this", this.into())])
+        make!(self, Kind::Paren, this)
     }
 
     /// `table` is `Some` for a truthy `table` argument: empty for `True`, else the column names.
@@ -385,7 +376,7 @@ impl Ast {
         let exp = self.maybe_copy(expression, copy);
         let alias = self.optional_identifier(alias, quoted, true)?;
         if let Some(columns) = table {
-            let table_alias = self.create(Kind::TableAlias, [("this", alias.into())]);
+            let table_alias = make!(self, Kind::TableAlias, this = alias);
             self.set(exp, "alias", table_alias);
             for column in columns {
                 let column = self.to_identifier(*column, quoted, true)?;
@@ -399,8 +390,7 @@ impl Ast {
             self.set(exp, "alias", alias);
             return Ok(exp);
         }
-        let args = [("this", exp.into()), ("alias", alias.into())];
-        Ok(self.create(Kind::Alias, args))
+        Ok(make!(self, Kind::Alias, this = exp, alias))
     }
 
     // py: expressions/core.py::column
@@ -416,19 +406,14 @@ impl Ast {
             Name::Node(id) => self.maybe_copy(id, copy),
             Name::Str(name) => self.identifier(name, quoted),
         };
-        let args = [
-            ("this", this.into()),
-            (
-                "table",
-                self.optional_identifier(table, quoted, copy)?.into(),
-            ),
-            ("db", self.optional_identifier(db, quoted, copy)?.into()),
-            (
-                "catalog",
-                self.optional_identifier(catalog, quoted, copy)?.into(),
-            ),
-        ];
-        let column = self.create(Kind::Column, args);
+        let column = make!(
+            self,
+            Kind::Column,
+            this,
+            table = self.optional_identifier(table, quoted, copy)?,
+            db = self.optional_identifier(db, quoted, copy)?,
+            catalog = self.optional_identifier(catalog, quoted, copy)?
+        );
         if fields.is_empty() {
             return Ok(column);
         }
@@ -448,8 +433,7 @@ impl Ast {
             return Err(invalid("Dot requires >= 2 expressions."));
         }
         Ok(rest.iter().fold(*first, |this, &expression| {
-            let args = [("this", this.into()), ("expression", expression.into())];
-            self.create(Kind::Dot, args)
+            make!(self, Kind::Dot, this, expression)
         }))
     }
 
@@ -534,7 +518,7 @@ impl Ast {
             left = self.wrap(left, Kind::Binary);
         }
         let right = self.wrap(right, Kind::Binary);
-        self.create(kind, [("this", left.into()), ("expression", right.into())])
+        make!(self, kind, this = left, expression = right)
     }
 
     // py: expressions/core.py::Expression.is_
@@ -562,34 +546,27 @@ impl Ast {
     // py: expressions/core.py::Expression.asc
     pub fn asc(&mut self, id: NodeId, nulls_first: bool) -> NodeId {
         let this = self.copy(id);
-        let args = [("this", this.into()), ("nulls_first", nulls_first.into())];
-        self.create(Kind::Ordered, args)
+        make!(self, Kind::Ordered, this, nulls_first)
     }
 
     // py: expressions/core.py::Expression.desc
     pub fn desc(&mut self, id: NodeId, nulls_first: bool) -> NodeId {
         let this = self.copy(id);
-        let args = [
-            ("this", this.into()),
-            ("desc", true.into()),
-            ("nulls_first", nulls_first.into()),
-        ];
-        self.create(Kind::Ordered, args)
+        make!(self, Kind::Ordered, this, desc = true, nulls_first)
     }
 
     // py: expressions/core.py::Expression.__neg__
     pub fn neg(&mut self, id: NodeId) -> NodeId {
         let this = self.copy(id);
         let this = self.wrap(this, Kind::Binary);
-        self.create(Kind::Neg, [("this", this.into())])
+        make!(self, Kind::Neg, this)
     }
 
     // py: expressions/core.py::Expression.__getitem__
     pub fn getitem(&mut self, id: NodeId, others: &[Convert]) -> NodeId {
         let this = self.copy(id);
         let others: Vec<_> = others.iter().map(|e| self.convert(e, true)).collect();
-        let args = [("this", this.into()), ("expressions", Ast::list(&others))];
-        self.create(Kind::Bracket, args)
+        make!(self, Kind::Bracket, this, expressions = Ast::list(&others))
     }
 
     // py: expressions/core.py::Expression.isin
@@ -615,15 +592,16 @@ impl Ast {
         let expressions: Vec<_> = expressions.iter().map(|e| self.convert(e, copy)).collect();
         let unnest = (!unnest.is_empty()).then(|| {
             let unnest: Vec<_> = unnest.iter().map(|e| self.maybe_copy(*e, copy)).collect();
-            self.create(Kind::Unnest, [("expressions", Ast::list(&unnest))])
+            make!(self, Kind::Unnest, expressions = Ast::list(&unnest))
         });
-        let args = [
-            ("this", this.into()),
-            ("expressions", Ast::list(&expressions)),
-            ("query", subquery.into()),
-            ("unnest", unnest.into()),
-        ];
-        Ok(self.create(Kind::In, args))
+        Ok(make!(
+            self,
+            Kind::In,
+            this,
+            expressions = Ast::list(&expressions),
+            query = subquery,
+            unnest
+        ))
     }
 
     // py: expressions/core.py::Expression.between
@@ -638,12 +616,7 @@ impl Ast {
         let this = self.maybe_copy(id, copy);
         let low = self.convert(low, copy);
         let high = self.convert(high, copy);
-        let args = [
-            ("this", this.into()),
-            ("low", low.into()),
-            ("high", high.into()),
-        ];
-        let between = self.create(Kind::Between, args);
+        let between = make!(self, Kind::Between, this, low, high);
         if let Some(symmetric) = symmetric {
             self.set(between, "symmetric", symmetric);
         }
@@ -685,7 +658,7 @@ impl Ast {
             let expression = if self.is(expression, into) {
                 expression
             } else {
-                self.create(into, [("expressions", Ast::list(&[expression]))])
+                make!(self, into, expressions = Ast::list(&[expression]))
             };
             for (key, value) in self[expression].args.entries() {
                 if key == "expressions" {
@@ -699,7 +672,7 @@ impl Ast {
             let existing = self.require(instance, arg)?;
             parsed.splice(0..0, self.expressions(existing).to_vec());
         }
-        let child = self.create(into, [("expressions", Value::List(parsed))]);
+        let child = make!(self, into, expressions = Value::List(parsed));
         for (key, value) in properties.entries() {
             self.set(child, key.clone(), value.clone());
         }
@@ -752,7 +725,7 @@ impl Ast {
         }
         let mut node = self.and_(&filtered, copy, true)?;
         if let Some(into) = into {
-            node = self.create(into, [("this", node.into())]);
+            node = make!(self, into, this = node);
         }
         self.set(instance, arg, node);
         Ok(instance)

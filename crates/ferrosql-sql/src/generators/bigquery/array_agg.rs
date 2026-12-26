@@ -1,4 +1,3 @@
-
 use super::{required, value};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -14,7 +13,11 @@ fn null(g: &mut Generator) -> NodeId {
 }
 
 fn empty_array(g: &mut Generator) -> NodeId {
-    create(g, Kind::Array, vec![("expressions", Vec::<NodeId>::new().into())])
+    create(
+        g,
+        Kind::Array,
+        vec![("expressions", Vec::<NodeId>::new().into())],
+    )
 }
 
 fn if_node(g: &mut Generator, this: NodeId, then: NodeId, otherwise: NodeId) -> NodeId {

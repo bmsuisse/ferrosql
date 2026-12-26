@@ -1,9 +1,8 @@
-
-use crate::generators::value;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, StrPosition};
 use crate::errors::SqlglotError;
 use crate::generator::{Expressions, Generator, Sql, SqlFn};
+use crate::generators::value;
 use crate::optimizer::py_values::Temporal;
 
 // py: generators/clickhouse.py::ClickHouseGenerator.TRANSFORMS
@@ -159,8 +158,8 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
         let value = bigint(g, timestamp)?;
         return g.func("fromUnixTimestamp", &[value]);
     };
-    let number = (g.ast.is(scale, Kind::Literal) && !g.ast.is_string(scale))
-        .then(|| g.ast.name(scale));
+    let number =
+        (g.ast.is(scale, Kind::Literal) && !g.ast.is_string(scale)).then(|| g.ast.name(scale));
     let name = match number {
         Some("0") => Some("fromUnixTimestamp"),
         Some("3") => Some("fromUnixTimestamp64Milli"),
@@ -174,12 +173,9 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
     }
     let ten = g.ast.number("10");
     let scale = g.ast.copy(scale);
-    let power = g
-        .ast
-        .create(Kind::Pow, [("this", ten.into()), ("expression", scale.into())]);
+    let power = make!(g.ast, Kind::Pow, this = ten, expression = scale);
     let timestamp = g.ast.copy(timestamp);
-    let args = [("this", timestamp.into()), ("expression", power.into())];
-    let quotient = g.ast.create(Kind::Div, args);
+    let quotient = make!(g.ast, Kind::Div, this = timestamp, expression = power);
     let value = bigint(g, quotient)?;
     g.func("fromUnixTimestamp", &[value])
 }
@@ -190,7 +186,11 @@ fn quantile_sql(g: &mut Generator, id: NodeId) -> Sql {
     let approx = g.ast.is(id, Kind::ApproxQuantile);
     let args = format!("({})", g.sql_key(id, "this")?);
     let function = if g.ast.is(quantile, Kind::Array) {
-        let name = if approx { "quantiles" } else { "quantilesExact" };
+        let name = if approx {
+            "quantiles"
+        } else {
+            "quantilesExact"
+        };
         let levels = g.ast.expressions(quantile).to_vec();
         g.func(name, &levels)?
     } else {
@@ -235,9 +235,9 @@ fn timestrtotime_sql(g: &mut Generator, id: NodeId) -> Sql {
 
     // Non-nullable DateTime64 with microsecond precision
     let six = g.ast.number("6");
-    let mut params = vec![g.ast.create(Kind::DataTypeParam, [("this", six.into())])];
+    let mut params = vec![make!(g.ast, Kind::DataTypeParam, this = six)];
     if let Some(zone) = zone {
-        params.push(g.ast.create(Kind::DataTypeParam, [("this", zone.into())]));
+        params.push(make!(g.ast, Kind::DataTypeParam, this = zone));
     }
     let datatype = g.ast.data_type(DType::DATETIME64);
     g.ast.set(datatype, "expressions", params);
@@ -305,7 +305,11 @@ fn map_sql(g: &mut Generator, id: NodeId) -> Sql {
     };
 
     let mut args = Vec::new();
-    for (key, value) in g.nodes(keys, "expressions").into_iter().zip(g.nodes(values, "expressions")) {
+    for (key, value) in g
+        .nodes(keys, "expressions")
+        .into_iter()
+        .zip(g.nodes(values, "expressions"))
+    {
         args.push(format!("{}: {}", g.sql(key)?, g.sql(value)?));
     }
     Ok(format!("{{{}}}", args.join(", ")))

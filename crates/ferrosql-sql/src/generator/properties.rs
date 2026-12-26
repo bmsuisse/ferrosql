@@ -277,9 +277,7 @@ impl Generator {
             .iter()
             .map(|id| (*id, self.ast[*id].parent))
             .collect();
-        let properties = self
-            .ast
-            .create(Kind::Properties, [("expressions", expressions.into())]);
+        let properties = make!(self.ast, Kind::Properties, expressions);
         self.ast[properties].parent = parent;
         for (id, original) in parents {
             if original.is_some() {
@@ -454,17 +452,16 @@ impl Generator {
             return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
         };
         let table = self.ast.copy(table);
-        let star = self.ast.create(Kind::Star, []);
-        let from = self.ast.create(Kind::From, [("this", table.into())]);
+        let star = make!(self.ast, Kind::Star);
+        let from = make!(self.ast, Kind::From, this = table);
         let zero = self.ast.literal_number("0");
-        let limit = self.ast.create(Kind::Limit, [("expression", zero.into())]);
-        let select = self.ast.create(
+        let limit = make!(self.ast, Kind::Limit, expression = zero);
+        let select = make!(
+            self.ast,
             Kind::Select,
-            [
-                ("expressions", vec![star].into()),
-                ("from_", from.into()),
-                ("limit", limit.into()),
-            ],
+            expressions = vec![star],
+            from_ = from,
+            limit
         );
         Ok(format!("AS {}", self.sql(select)?))
     }

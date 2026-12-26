@@ -1,11 +1,11 @@
 //! `DuckDBGenerator` methods built from expression templates and builders.
 
-use crate::ast::nodes;
 use super::build::*;
 use super::templates::*;
 use super::transform::is_binary;
 use super::*;
 use crate::ast::Ast;
+use crate::ast::nodes;
 use crate::expressions::Name;
 use crate::generator::INTEGER_TYPES;
 use crate::helper::decode_unicode_escapes;
@@ -43,13 +43,17 @@ fn string(ast: &mut Ast, text: &str) -> NodeId {
 }
 
 fn with_expressions(ast: &mut Ast, kind: Kind, items: &[NodeId]) -> NodeId {
-    ast.create(kind, [("expressions", items.to_vec().into())])
+    make!(ast, kind, expressions = items.to_vec())
 }
 
 fn lambda_of(ast: &mut Ast, body: NodeId, parameter: &str) -> Res {
     let parameter = ast.to_identifier(Name::Str(parameter), None, false)?;
-    let args = [("this", body.into()), ("expressions", vec![parameter].into())];
-    Ok(ast.create(Kind::Lambda, args))
+    Ok(make!(
+        ast,
+        Kind::Lambda,
+        this = body,
+        expressions = vec![parameter]
+    ))
 }
 
 pub(super) fn transform_of(ast: &mut Ast, list: NodeId, body: NodeId, parameter: &str) -> Res {
@@ -63,17 +67,17 @@ fn column(ast: &mut Ast, name: &str) -> Res {
 
 fn item(ast: &mut Ast, value: NodeId, index: NodeId) -> NodeId {
     let (value, index) = (ast.copy(value), ast.copy(index));
-    let args = [("this", value.into()), ("expressions", vec![index].into())];
-    ast.create(Kind::Bracket, args)
+    make!(ast, Kind::Bracket, this = value, expressions = vec![index])
 }
 
 fn first_item(ast: &mut Ast, value: NodeId, index: NodeId) -> NodeId {
-    let args = [
-        ("this", value.into()),
-        ("expressions", vec![index].into()),
-        ("offset", 1.into()),
-    ];
-    ast.create(Kind::Bracket, args)
+    make!(
+        ast,
+        Kind::Bracket,
+        this = value,
+        expressions = vec![index],
+        offset = 1
+    )
 }
 
 fn wrapped(g: &mut Generator, id: NodeId, sql: &str) -> Sql {
@@ -135,22 +139,20 @@ fn pad(g: &mut Generator, id: NodeId) -> Sql {
 
     // ARRAY_SLICE on a BLOB uses one-based, inclusive byte offsets
     let zero = num(&mut g.ast, 0);
-    let args = [
-        ("this", length.into()),
-        ("expressions", vec![zero].into()),
-        ("ignore_nulls", true.into()),
-    ];
-    let end = g.ast.create(Kind::Greatest, args);
+    let end = make!(
+        g.ast,
+        Kind::Greatest,
+        this = length,
+        expressions = vec![zero],
+        ignore_nulls = true
+    );
     let start = num(&mut g.ast, 1);
-    let args = [("this", value.into()), ("start", start.into()), ("end", end.into())];
-    let truncated = g.ast.create(Kind::ArraySlice, args);
+    let truncated = make!(g.ast, Kind::ArraySlice, this = value, start, end);
     let times = op(&mut g.ast, missing, Kind::IntDiv, width);
-    let args = [("this", pattern.into()), ("times", times.into())];
-    let repeated = g.ast.create(Kind::Repeat, args);
+    let repeated = make!(g.ast, Kind::Repeat, this = pattern, times);
     let start = num(&mut g.ast, 1);
     let rest = op(&mut g.ast, missing, Kind::Mod, width);
-    let args = [("this", pattern.into()), ("start", start.into()), ("end", rest.into())];
-    let tail = g.ast.create(Kind::ArraySlice, args);
+    let tail = make!(g.ast, Kind::ArraySlice, this = pattern, start, end = rest);
     let padding = node2(&mut g.ast, Kind::DPipe, repeated, tail);
     let (left, right) = match g.flag(id, "is_left") {
         true => (padding, value),
@@ -202,14 +204,12 @@ fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
         }
     }
     // Spark's position is 0-indexed, `GENERATE_SUBSCRIPTS` is 1-indexed
-    let args = [("expressions", vec![this].into()), ("alias", col.into())];
-    let unnest = g.ast.create(Kind::Unnest, args);
+    let unnest = make!(g.ast, Kind::Unnest, expressions = vec![this], alias = col);
     let unnest = g.sql(unnest)?;
     let one = num(&mut g.ast, 1);
     let subscripts = helpers::anonymous(&mut g.ast, "GENERATE_SUBSCRIPTS", vec![this, one].into());
     let shifted = op_n(&mut g.ast, subscripts, Kind::Sub, 1);
-    let args = [("this", shifted.into()), ("alias", pos.into())];
-    let aliased = g.ast.create(Kind::Alias, args);
+    let aliased = make!(g.ast, Kind::Alias, this = shifted, alias = pos);
     let subscripts = g.sql(aliased)?;
     let sql = g.format_args(&[subscripts.into(), unnest.into()], ", ")?;
     let in_from = parent.is_some_and(|parent| {
@@ -219,8 +219,7 @@ fn posexplode(g: &mut Generator, id: NodeId) -> Sql {
                 .is_some_and(|outer| g.ast.is(outer, Kind::From))
     });
     if in_from {
-        let args = [("expressions", vec![Value::from(sql)].into())];
-        let select = g.ast.create(Kind::Select, args);
+        let select = make!(g.ast, Kind::Select, expressions = vec![Value::from(sql)]);
         let subquery = node1(&mut g.ast, Kind::Subquery, select);
         return g.sql(subquery);
     }
@@ -258,11 +257,14 @@ fn map_insert(g: &mut Generator, id: NodeId) -> Sql {
     {
         value = Some(g.ast.cast(node, &value_type.into(), &[], true)?);
     }
-    let args = [("this", key), ("expression", value.into())];
-    let entry = g.ast.create(Kind::PropertyEQ, args);
+    let entry = make!(g.ast, Kind::PropertyEQ, this = key, expression = value);
     let fields = with_expressions(&mut g.ast, Kind::Struct, &[entry]);
     let entry = node1(&mut g.ast, Kind::ToMap, fields);
-    sql_of(g, "MAP_CONCAT(:map, :entry)", &[("map", map), ("entry", entry)])
+    sql_of(
+        g,
+        "MAP_CONCAT(:map, :entry)",
+        &[("map", map), ("entry", entry)],
+    )
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.similarto_sql
@@ -312,8 +314,7 @@ fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
     if let Some(position) = position
         && int_of(&g.ast, position).is_none_or(|n| n > 1)
     {
-        let args = [("this", this.into()), ("start", position.into())];
-        this = g.ast.create(Kind::Substring, args);
+        this = make!(g.ast, Kind::Substring, this, start = position);
         offset = op_n(&mut g.ast, position, Kind::Sub, 1);
     }
 
@@ -326,12 +327,15 @@ fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
         let x = g.ast.to_identifier(Name::Str("x"), None, false)?;
         let length = node1(&mut g.ast, Kind::Length, x);
         let lambda = lambda_of(&mut g.ast, length, "x")?;
-        let mapped =
-            helpers::anonymous(&mut g.ast, "LIST_TRANSFORM", vec![list, lambda].into());
+        let mapped = helpers::anonymous(&mut g.ast, "LIST_TRANSFORM", vec![list, lambda].into());
         let sum = helpers::anonymous(&mut g.ast, "LIST_SUM", vec![mapped].into());
         let zero = num(&mut g.ast, 0);
-        let args = [("this", sum.into()), ("expressions", vec![zero].into())];
-        Ok(g.ast.create(Kind::Coalesce, args))
+        Ok(make!(
+            g.ast,
+            Kind::Coalesce,
+            this = sum,
+            expressions = vec![zero]
+        ))
     };
     let one = num(&mut g.ast, 1);
     let splits = sum_lengths(g, "STRING_SPLIT_REGEX", occurrence)?;
@@ -343,13 +347,16 @@ fn regexp_instr(g: &mut Generator, id: NodeId) -> Sql {
 
     // option=1 asks for the end of the match
     if option.and_then(|option| int_of(&g.ast, option)) == Some(1) {
-        let list =
-            helpers::anonymous(&mut g.ast, "REGEXP_EXTRACT_ALL", vec![this, pattern].into());
+        let list = helpers::anonymous(&mut g.ast, "REGEXP_EXTRACT_ALL", vec![this, pattern].into());
         let found = first_item(&mut g.ast, list, occurrence);
         let length = node1(&mut g.ast, Kind::Length, found);
         let zero = num(&mut g.ast, 0);
-        let args = [("this", length.into()), ("expressions", vec![zero].into())];
-        let length = g.ast.create(Kind::Coalesce, args);
+        let length = make!(
+            g.ast,
+            Kind::Coalesce,
+            this = length,
+            expressions = vec![zero]
+        );
         base = op(&mut g.ast, base, Kind::Add, length);
     }
 
@@ -389,8 +396,7 @@ fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
     if args.is_empty() {
         let keys = g.ast.array(Kind::Array, &[], false);
         let values = g.ast.array(Kind::Array, &[], false);
-        let parts = [("keys", keys.into()), ("values", values.into())];
-        let map = g.ast.create(Kind::Map, parts);
+        let map = make!(g.ast, Kind::Map, keys, values);
         let list = g.ast.array(Kind::Array, &[map], false);
         return g.sql(list);
     }
@@ -401,12 +407,13 @@ fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
     let longest = match lengths[..] {
         [only] => only,
         _ => {
-            let parts = [
-                ("this", lengths[0].into()),
-                ("expressions", lengths[1..].to_vec().into()),
-                ("ignore_nulls", false.into()),
-            ];
-            g.ast.create(Kind::Greatest, parts)
+            make!(
+                g.ast,
+                Kind::Greatest,
+                this = lengths[0],
+                expressions = lengths[1..].to_vec(),
+                ignore_nulls = false
+            )
         }
     };
     let index = column(&mut g.ast, "__i")?;
@@ -418,8 +425,12 @@ fn arrays_zip(g: &mut Generator, id: NodeId) -> Sql {
         let value = null(&mut g.ast);
         empty.push(node2(&mut g.ast, Kind::PropertyEQ, key, value));
         let list = g.ast.array(Kind::Array, &[], false);
-        let parts = [("this", argument.into()), ("expressions", vec![list].into())];
-        let list = g.ast.create(Kind::Coalesce, parts);
+        let list = make!(
+            g.ast,
+            Kind::Coalesce,
+            this = argument,
+            expressions = vec![list]
+        );
         let element = item(&mut g.ast, list, index);
         let key = g.ast.string(&name);
         filled.push(node2(&mut g.ast, Kind::PropertyEQ, key, element));
@@ -461,13 +472,14 @@ fn strtok_to_array(g: &mut Generator, id: NodeId) -> Sql {
     let special = g.ast.string(r"([\[\]^.\-*+?(){}|$\\])");
     let replacement = g.ast.string(r"\\\1");
     let global = g.ast.string("g");
-    let args = [
-        ("this", pattern.into()),
-        ("expression", special.into()),
-        ("replacement", replacement.into()),
-        ("modifiers", global.into()),
-    ];
-    let escaped = g.ast.create(Kind::RegexpReplace, args);
+    let escaped = make!(
+        g.ast,
+        Kind::RegexpReplace,
+        this = pattern,
+        expression = special,
+        replacement,
+        modifiers = global
+    );
     let holes = [
         ("string", text),
         ("delimiter", delimiter),
@@ -479,10 +491,9 @@ fn strtok_to_array(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.strtok_sql
 fn strtok(g: &mut Generator, id: NodeId) -> Sql {
     let text = required(&mut g.ast, id, "this")?;
-    let (Some(delimiter), Some(part)) = (
-        g.ast.child(id, "delimiter"),
-        g.ast.child(id, "part_index"),
-    ) else {
+    let (Some(delimiter), Some(part)) =
+        (g.ast.child(id, "delimiter"), g.ast.child(id, "part_index"))
+    else {
         return g.function_fallback_sql(id);
     };
     // Regex characters are escaped and put in a character class at run time
@@ -547,12 +558,13 @@ fn table_from_rows(g: &mut Generator, id: NodeId) -> Sql {
     else {
         return g.tablefromrows_sql(id);
     };
-    let args = [
-        ("this", this.into()),
-        ("alias", arg(&g.ast, id, "alias")),
-        ("joins", arg(&g.ast, id, "joins")),
-    ];
-    let table = g.ast.create(Kind::Table, args);
+    let table = make!(
+        g.ast,
+        Kind::Table,
+        this,
+        alias = arg(&g.ast, id, "alias"),
+        joins = arg(&g.ast, id, "joins")
+    );
     g.sql(table)
 }
 

@@ -1,12 +1,11 @@
-
 use super::GeneratorPort;
 use super::func_of;
-use super::value;
 use super::hive::{self};
-use crate::generator::INTEGER_TYPES;
+use super::value;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::expressions::{Convert, Name};
+use crate::generator::INTEGER_TYPES;
 use crate::generator::{Expressions, Generator, Sql, SqlFn};
 use crate::not_ported;
 
@@ -44,15 +43,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let unit = value(g, id, "unit");
             let minus = g.ast.number("-1");
             let amount = value(g, id, "expression");
-            let negated = g
-                .ast
-                .create(Kind::Mul, [("this", amount), ("expression", minus.into())]);
+            let negated = make!(g.ast, Kind::Mul, this = amount, expression = minus);
             let this = value(g, id, "this");
             g.func("TIMESTAMPADD", &[unit, negated.into(), this])
         },
-        Kind::DatetimeTrunc => {
-            |g, id| helpers::timestamptrunc_sql(g, id, "DATE_TRUNC", false)
-        }
+        Kind::DatetimeTrunc => |g, id| helpers::timestamptrunc_sql(g, id, "DATE_TRUNC", false),
         Kind::JSONExtract => |g, id| {
             let this = g.sql_key(id, "this")?;
             Ok(format!("{this}:{}", g.sql_key(id, "expression")?))
@@ -69,10 +64,8 @@ fn transform(kind: Kind) -> Option<SqlFn> {
                 return g.function_fallback_sql(id);
             }
             let this = value(g, id, "this");
-            let to = g.ast.create(Kind::DataType, [("this", "STRING".into())]);
-            let cast = g
-                .ast
-                .create(Kind::Cast, [("this", this), ("to", to.into())]);
+            let to = make!(g.ast, Kind::DataType, this = "STRING");
+            let cast = make!(g.ast, Kind::Cast, this, to);
             g.cast_sql(cast, None)
         },
         Kind::RegrAvgx | Kind::RegrSxx | Kind::RegrSyy => regr_sql,
@@ -87,9 +80,7 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::DataType => datatype_sql,
         Kind::Create => create_sql,
         Kind::ColumnDef => columndef_sql,
-        Kind::TimeseriesKey => {
-            |g, id| Ok(format!("{} TIMESERIES", g.sql_key(id, "this")?))
-        }
+        Kind::TimeseriesKey => |g, id| Ok(format!("{} TIMESERIES", g.sql_key(id, "this")?)),
         Kind::Uniform => uniform_sql,
         Kind::ClusterProperty => clusterproperty_sql,
         Kind::JSONPath => jsonpath_sql,
@@ -112,14 +103,12 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
     };
     let multiple = items.len() > 1;
     let mut this = match multiple {
-        true => g
-            .ast
-            .create(Kind::ArraysZip, [("expressions", items.into())]),
+        true => make!(g.ast, Kind::ArraysZip, expressions = items),
         false => first,
     };
     if g.ast.is(this, Kind::ExplodingGenerateSeries) {
-        let args = ["start", "end", "step", "is_end_exclusive"]
-            .map(|key| (key, value(g, this, key)));
+        let args =
+            ["start", "end", "step", "is_end_exclusive"].map(|key| (key, value(g, this, key)));
         this = g.ast.create(Kind::GenerateSeries, args);
     }
 
@@ -135,17 +124,16 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
             .ast
             .column(Name::Str("pos"), [None, None, None], &[], None, true)?;
         if *g.ast.get(id, "offset_base") != Value::Int(0) {
-            let cast = g.ast.cast(position, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
-            position = g
+            let cast = g
                 .ast
-                .binop(cast, Kind::Add, &Convert::Number("1"), false);
+                .cast(position, &DType::BIGINT.into(), g.flags.type_mapping, true)?;
+            position = g.ast.binop(cast, Kind::Add, &Convert::Number("1"), false);
         }
-        let star = g.ast.create(Kind::Star, []);
+        let star = make!(g.ast, Kind::Star);
         let projection = match multiple {
             true => {
                 let name = g.ast.to_identifier(Name::Str("col"), None, true)?;
-                g.ast
-                    .create(Kind::Column, [("this", star.into()), ("table", name.into())])
+                make!(g.ast, Kind::Column, this = star, table = name)
             }
             false => {
                 let pos = g
@@ -158,26 +146,29 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         let aliased = g
             .ast
             .alias_(position, Some(Name::Node(offset)), None, None, true)?;
-        let exploded = g.ast.create(Kind::Posexplode, [("this", this.into())]);
-        let source = g.ast.create(Kind::Table, [("this", exploded.into())]);
-        let from = g.ast.create(Kind::From, [("this", source.into())]);
-        let select = g.ast.create(
+        let exploded = make!(g.ast, Kind::Posexplode, this);
+        let source = make!(g.ast, Kind::Table, this = exploded);
+        let from = make!(g.ast, Kind::From, this = source);
+        let select = make!(
+            g.ast,
             Kind::Select,
-            [
-                ("expressions", vec![projection, aliased].into()),
-                ("from_", from.into()),
-            ],
+            expressions = vec![projection, aliased],
+            from_ = from
         );
         if let Some(alias) = alias
             && !g.ast.get(alias, "columns").items().is_empty()
         {
             g.ast.append(alias, "columns", offset);
         }
-        g.ast.create(Kind::Subquery, [("this", select.into())])
+        make!(g.ast, Kind::Subquery, this = select)
     } else {
-        let kind = if multiple { Kind::Inline } else { Kind::Explode };
-        let exploded = g.ast.create(kind, [("this", this.into())]);
-        g.ast.create(Kind::Table, [("this", exploded.into())])
+        let kind = if multiple {
+            Kind::Inline
+        } else {
+            Kind::Explode
+        };
+        let exploded = make!(g.ast, kind, this);
+        make!(g.ast, Kind::Table, this = exploded)
     };
     let mut table = table;
 
@@ -193,7 +184,7 @@ fn unnest_sql(g: &mut Generator, id: NodeId) -> Sql {
         .parent
         .is_some_and(|parent| g.ast.is(parent, Kind::Join))
     {
-        table = g.ast.create(Kind::Lateral, [("this", table.into())]);
+        table = make!(g.ast, Kind::Lateral, this = table);
     }
     g.sql(table)
 }
@@ -247,13 +238,10 @@ fn create_sql(g: &mut Generator, id: NodeId) -> Sql {
         && !g.ast.is(body, Kind::Return)
         && g.ast.kind_name(id).as_deref() == Some("FUNCTION")
     {
-        let returns: Vec<NodeId> = g
-            .ast
-            .find_all(id, &[Kind::ReturnsProperty], true)
-            .collect();
+        let returns: Vec<NodeId> = g.ast.find_all(id, &[Kind::ReturnsProperty], true).collect();
         if returns.iter().any(|&node| g.flag(node, "is_table")) {
             let body = g.ast.copy(body);
-            let wrapped = g.ast.create(Kind::Return, [("this", body.into())]);
+            let wrapped = make!(g.ast, Kind::Return, this = body);
             g.ast.set(id, "expression", wrapped);
         }
     }
@@ -266,7 +254,10 @@ fn columndef_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.find(id, identity, true).is_some()
         && let Some(kind) = g.ast.child(id, "kind")
         && g.ast.is(kind, Kind::DataType)
-        && g.ast.this(kind).as_dtype().is_some_and(|t| INTEGER_TYPES.contains(&t))
+        && g.ast
+            .this(kind)
+            .as_dtype()
+            .is_some_and(|t| INTEGER_TYPES.contains(&t))
     {
         // only BIGINT generated identity constraints are supported
         let bigint = g.ast.data_type(DType::BIGINT);
@@ -298,9 +289,7 @@ fn regr_sql(g: &mut Generator, id: NodeId) -> Sql {
     let (this, x) = (value(g, id, "this"), value(g, id, "expression"));
     if let Some(distinct) = x.as_node().filter(|&x| g.ast.is(x, Kind::Distinct)) {
         let rest = g.ast.expressions(distinct).to_vec();
-        let first = g
-            .ast
-            .create(Kind::Distinct, [("expressions", Value::List(vec![this]))]);
+        let first = make!(g.ast, Kind::Distinct, expressions = Value::List(vec![this]));
         let mut args = vec![Value::Node(first)];
         args.extend(rest);
         return g.func(name, &args);

@@ -1,12 +1,12 @@
 //! String, number, bit and hash functions of `DuckDBGenerator`.
 
-use crate::ast::nodes;
 use super::build::*;
 use super::transform::{call, cast_to_varchar, gen_with_cast_to_blob, is_binary};
 use super::*;
-use crate::optimizer::annotate_types::inferred_type;
 use crate::ast::Ast;
+use crate::ast::nodes;
 use crate::generator::INTEGER_TYPES;
+use crate::optimizer::annotate_types::inferred_type;
 
 pub(crate) const WS_CONTROL_CHARS: &[(char, u8)] = &[
     ('\u{000B}', 11),
@@ -202,12 +202,13 @@ pub(super) fn ceil_floor(g: &mut Generator, id: NodeId) -> Sql {
     let rounded = node1(&mut g.ast, kind, product);
     let copy = g.ast.copy(pow);
     let result = node2(&mut g.ast, Kind::Div, rounded, copy);
-    let args = [
-        ("this", result.into()),
-        ("decimals", decimals.into()),
-        ("casts_non_integer_decimals", true.into()),
-    ];
-    let node = g.ast.create(Kind::Round, args);
+    let node = make!(
+        g.ast,
+        Kind::Round,
+        this = result,
+        decimals,
+        casts_non_integer_decimals = true
+    );
     round(g, node)
 }
 
@@ -227,7 +228,7 @@ pub(super) fn trunc(g: &mut Generator, id: NodeId) -> Sql {
 fn flagged_pattern(g: &mut Generator, pattern: NodeId, flags: &str) -> NodeId {
     let prefix = g.ast.string(&format!("(?{flags})"));
     let items = vec![prefix, pattern];
-    g.ast.create(Kind::Concat, [("expressions", items.into())])
+    make!(g.ast, Kind::Concat, expressions = items)
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.regexpreplace_sql
@@ -249,9 +250,7 @@ pub(super) fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
     } else {
         let times = times.flatten().unwrap_or(0);
         if times > 1 {
-            g.unsupported(&format!(
-                "REGEXP_REPLACE occurrence={times} not supported"
-            ))?;
+            g.unsupported(&format!("REGEXP_REPLACE occurrence={times} not supported"))?;
         } else if times == 0 && !flags.contains('g') && !g.flag(id, "single_replace") {
             flags.push('g');
         }
@@ -264,15 +263,15 @@ pub(super) fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
             Some(pos) if pos > 1 => {
                 let one = num(&mut g.ast, 1);
                 let length = num(&mut g.ast, pos - 1);
-                let args = [
-                    ("this", subject.into()),
-                    ("start", one.into()),
-                    ("length", length.into()),
-                ];
-                prefix = Some(g.ast.create(Kind::Substring, args));
+                prefix = Some(make!(
+                    g.ast,
+                    Kind::Substring,
+                    this = subject,
+                    start = one,
+                    length
+                ));
                 let start = num(&mut g.ast, pos);
-                let args = [("this", subject.into()), ("start", start.into())];
-                subject = g.ast.create(Kind::Substring, args);
+                subject = make!(g.ast, Kind::Substring, this = subject, start);
             }
             Some(_) => {}
         }
@@ -284,7 +283,7 @@ pub(super) fn regexp_replace(g: &mut Generator, id: NodeId) -> Sql {
     let mut result = helpers::anonymous(&mut g.ast, "REGEXP_REPLACE", args.into());
     if let Some(prefix) = prefix {
         let items = vec![prefix, result];
-        result = g.ast.create(Kind::Concat, [("expressions", items.into())]);
+        result = make!(g.ast, Kind::Concat, expressions = items);
     }
     g.sql(result)
 }
@@ -297,8 +296,7 @@ pub(super) fn regexp_count(g: &mut Generator, id: NodeId) -> Sql {
     let parameters = g.ast.child(id, "parameters");
     let flags = super::methods::regexp_flags(g, parameters, "ims")?;
     if let Some(position) = position {
-        let args = [("this", this.into()), ("start", position.into())];
-        this = g.ast.create(Kind::Substring, args);
+        this = make!(g.ast, Kind::Substring, this, start = position);
     }
     let empty = g.ast.string("");
     let copy = g.ast.copy(pattern);
@@ -322,12 +320,13 @@ pub(super) fn levenshtein(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let other = required(&mut g.ast, id, "expression")?;
     let distance = node2(&mut g.ast, Kind::Levenshtein, this, other);
-    let args = [
-        ("this", distance.into()),
-        ("expressions", vec![max].into()),
-        ("ignore_nulls", false.into()),
-    ];
-    let node = g.ast.create(Kind::Least, args);
+    let node = make!(
+        g.ast,
+        Kind::Least,
+        this = distance,
+        expressions = vec![max],
+        ignore_nulls = false
+    );
     g.sql(node)
 }
 
@@ -374,8 +373,7 @@ pub(super) fn concat_ws(g: &mut Generator, id: NodeId) -> Sql {
         }
         return g.sql(result);
     }
-    let is_array =
-        |ast: &Ast, a| ast.is(a, Kind::Array) || ast.is_type(a, &[DType::ARRAY]);
+    let is_array = |ast: &Ast, a| ast.is(a, Kind::Array) || ast.is_type(a, &[DType::ARRAY]);
     if g.flag(id, "flatten") && args.iter().any(|&a| is_array(&g.ast, a)) {
         let mut arrays = Vec::new();
         for &item in args {
@@ -393,14 +391,17 @@ pub(super) fn concat_ws(g: &mut Generator, id: NodeId) -> Sql {
                     )?;
                 }
                 let text = cast(&mut g.ast, item, DType::TEXT)?;
-                g.ast
-                    .create(Kind::Array, [("expressions", vec![text].into())])
+                make!(g.ast, Kind::Array, expressions = vec![text])
             });
         }
         let array = match arrays.split_first() {
             Some((&first, rest)) if !rest.is_empty() => {
-                let args = [("this", first.into()), ("expressions", rest.to_vec().into())];
-                g.ast.create(Kind::ArrayConcat, args)
+                make!(
+                    g.ast,
+                    Kind::ArrayConcat,
+                    this = first,
+                    expressions = rest.to_vec()
+                )
             }
             _ => arrays[0],
         };
@@ -470,8 +471,7 @@ pub(super) fn space(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let times = cast(&mut g.ast, this, DType::BIGINT)?;
     let blank = g.ast.string(" ");
-    let args = [("this", blank.into()), ("times", times.into())];
-    let node = g.ast.create(Kind::Repeat, args);
+    let node = make!(g.ast, Kind::Repeat, this = blank, times);
     g.sql(node)
 }
 
@@ -564,8 +564,7 @@ pub(super) fn to_number(g: &mut Generator, id: NodeId) -> Sql {
         let node = template(&mut g.ast, &text, &[("x", this)])?;
         if g.flag(id, "safe") {
             let to = required(&mut g.ast, node, "to")?;
-            let args = [("this", this.into()), ("to", to.into())];
-            let node = g.ast.create(Kind::TryCast, args);
+            let node = make!(g.ast, Kind::TryCast, this, to);
             return g.sql(node);
         }
         return g.sql(node);
@@ -596,7 +595,7 @@ pub(super) fn rand(g: &mut Generator, id: NodeId) -> Sql {
         return Ok("RANDOM()".to_owned());
     };
     let range = 1_i64 << 32;
-    let random = g.ast.create(Kind::Rand, []);
+    let random = make!(g.ast, Kind::Rand);
     let scaled = op_n(&mut g.ast, random, Kind::Mul, range);
     let floor = node1(&mut g.ast, Kind::Floor, scaled);
     let bits = cast(&mut g.ast, floor, DType::INT128)?;
@@ -771,12 +770,13 @@ fn base64_alphabet(
     }
     let source = g.ast.string(&source);
     let target = g.ast.string(&target);
-    let args = [
-        ("this", result.into()),
-        ("from_", source.into()),
-        ("to", target.into()),
-    ];
-    g.ast.create(Kind::Translate, args)
+    make!(
+        g.ast,
+        Kind::Translate,
+        this = result,
+        from_ = source,
+        to = target
+    )
 }
 
 // py: generators/duckdb.py::_base64_decode_sql
@@ -808,27 +808,25 @@ pub(super) fn base64_encode(g: &mut Generator, id: NodeId) -> Sql {
     result = base64_alphabet(g, result, alphabet, false);
     if length > 0 {
         let newline = num(&mut g.ast, 10);
-        let newline = g
-            .ast
-            .create(Kind::Chr, [("expressions", vec![newline].into())]);
+        let newline = make!(g.ast, Kind::Chr, expressions = vec![newline]);
         let pattern = g.ast.string(&format!("(.{{{length}}})"));
         let group = g.ast.string("\\1");
         let copy = g.ast.copy(newline);
-        let replacement = g
-            .ast
-            .create(Kind::Concat, [("expressions", vec![group, copy].into())]);
-        let args = [
-            ("this", result.into()),
-            ("expression", pattern.into()),
-            ("replacement", replacement.into()),
-        ];
-        let replaced = g.ast.create(Kind::RegexpReplace, args);
-        let args = [
-            ("this", replaced.into()),
-            ("expression", newline.into()),
-            ("position", "TRAILING".into()),
-        ];
-        result = g.ast.create(Kind::Trim, args);
+        let replacement = make!(g.ast, Kind::Concat, expressions = vec![group, copy]);
+        let replaced = make!(
+            g.ast,
+            Kind::RegexpReplace,
+            this = result,
+            expression = pattern,
+            replacement
+        );
+        result = make!(
+            g.ast,
+            Kind::Trim,
+            this = replaced,
+            expression = newline,
+            position = "TRAILING"
+        );
     }
     g.sql(result)
 }

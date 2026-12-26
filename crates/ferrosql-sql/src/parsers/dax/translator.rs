@@ -50,11 +50,7 @@ fn expressions_of(ast: &Ast, id: NodeId) -> Vec<NodeId> {
 
 /// Rewrites the tree under `node` in place, with a `fun` that can fail.
 #[recursive::recursive]
-fn transform(
-    ast: &mut Ast,
-    id: NodeId,
-    mut fun: impl FnMut(&mut Ast, NodeId) -> Res,
-) -> Res {
+fn transform(ast: &mut Ast, id: NodeId, mut fun: impl FnMut(&mut Ast, NodeId) -> Res) -> Res {
     let mut failure = None;
     let root = ast.transform(id, |ast, node| {
         if failure.is_some() {
@@ -288,7 +284,9 @@ impl Table {
             true => ast.copy(expression),
             false => expression,
         };
-        transform(ast, expression, |ast, node| self.resolve(ast, node, measures))
+        transform(ast, expression, |ast, node| {
+            self.resolve(ast, node, measures)
+        })
     }
 
     /// A row's model columns filter it; without them, it's the total.
@@ -332,7 +330,7 @@ impl Table {
                 return Ok(node);
             }
             let this = ast.get(node, "this").clone();
-            return Ok(ast.create(Kind::Column, [("this", this)]));
+            return Ok(make!(ast, Kind::Column, this));
         };
         if let Some(name) = Self::resolve_name(ast, columns, node) {
             let column = require(get(columns, &name).copied(), &name)?;
@@ -351,7 +349,7 @@ impl Table {
         {
             return Ok(node);
         }
-        let agg = ast.create(Kind::Agg, [("this", node.into())]);
+        let agg = make!(ast, Kind::Agg, this = node);
         self.computed(ast, agg)
     }
 
@@ -393,10 +391,9 @@ impl Table {
         };
         if unfiltered {
             if self.model && self.plain(ast)? && ast.get(query, "distinct").truthy() {
-                let star = ast.create(Kind::Star, []);
+                let star = make!(ast, Kind::Star);
                 let selects = ast.selects(query)?;
-                if matches!(selects[..], [only] if ast.eq(only, star))
-                    && !self.entries().is_empty()
+                if matches!(selects[..], [only] if ast.eq(only, star)) && !self.entries().is_empty()
                 {
                     let columns: Vec<NodeId> =
                         self.entries().iter().map(|&(_, c)| ast.copy(c)).collect();
@@ -424,7 +421,9 @@ impl Table {
                 let same = keys
                     .iter()
                     .all(|k| k.as_ref().is_some_and(|k| get(&model, k).is_some()))
-                    && model.iter().all(|(k, _)| keys.iter().any(|g| g.as_ref() == Some(k)));
+                    && model
+                        .iter()
+                        .all(|(k, _)| keys.iter().any(|g| g.as_ref() == Some(k)));
                 if same {
                     return Ok((self.clone(), scoped));
                 }
@@ -459,8 +458,7 @@ impl Table {
         let groups: Vec<NodeId> = model.iter().map(|&c| ast.copy(c)).collect();
         ast.group_by(query, Kind::Group, &groups, true, false)?;
 
-        let mut columns: Vec<(NodeId, NodeId)> =
-            model.iter().map(|&c| (c, ast.copy(c))).collect();
+        let mut columns: Vec<(NodeId, NodeId)> = model.iter().map(|&c| (c, ast.copy(c))).collect();
         for (i, &m) in values.iter().enumerate() {
             columns.push(match ast.is(m, Kind::Agg) {
                 true => {
@@ -512,14 +510,14 @@ impl Table {
 }
 
 fn select_all(ast: &mut Ast, expression: NodeId) -> Res {
-    let star = ast.create(Kind::Star, []);
+    let star = make!(ast, Kind::Star);
     let select = ast.select(&[star], false)?;
     Ok(ast.from_(select, expression, false))
 }
 
 fn table_node(ast: &mut Ast, name: NodeId) -> NodeId {
     let this = ast.copy(name);
-    ast.create(Kind::Table, [("this", this.into())])
+    make!(ast, Kind::Table, this)
 }
 
 // py: parsers/dax.py::_named_columns
@@ -546,36 +544,32 @@ fn named_columns(ast: &mut Ast, columns: &[(NodeId, NodeId)]) -> Res<(Vec<NodeId
 }
 
 fn quoted(ast: &mut Ast, name: &str) -> NodeId {
-    ast.create(
-        Kind::Identifier,
-        [("this", name.into()), ("quoted", true.into())],
-    )
+    make!(ast, Kind::Identifier, this = name, quoted = true)
 }
 
 // py: parsers/dax.py::_alias
 fn alias(ast: &mut Ast, expression: NodeId, name: &str) -> NodeId {
     let name = quoted(ast, name);
-    let pairs = [("this", expression.into()), ("alias", name.into())];
-    ast.create(Kind::Alias, pairs)
+    make!(ast, Kind::Alias, this = expression, alias = name)
 }
 
 // py: parsers/dax.py::_qualified
 fn qualified(ast: &mut Ast, name: &str, table: Option<NodeId>) -> NodeId {
     let this = quoted(ast, name);
     let table = table.map(|table| ast.copy(table));
-    let pairs = [("this", this.into()), ("table", table.into())];
-    ast.create(Kind::Column, pairs)
+    make!(ast, Kind::Column, this, table)
 }
 
 // py: parsers/dax.py::_ordered
 fn ordered(ast: &mut Ast, this: NodeId, desc: bool) -> NodeId {
     // BLANK sorts first ascending, last descending.
-    let pairs = [
-        ("this", this.into()),
-        ("desc", desc.then_some(true).into()),
-        ("nulls_first", (!desc).into()),
-    ];
-    ast.create(Kind::Ordered, pairs)
+    make!(
+        ast,
+        Kind::Ordered,
+        this,
+        desc = desc.then_some(true),
+        nulls_first = !desc
+    )
 }
 
 // py: parsers/dax.py::_order_direction
@@ -633,17 +627,19 @@ fn sorted(ast: &mut Ast, mut table: Table, order: &[NodeId], count: Option<NodeI
         ast.order_by(query, &scoped, true, false)?;
     }
     if let Some(count) = count {
-        let pairs = [
-            ("rows", true.into()),
-            ("with_ties", (!order.is_empty()).into()),
-        ];
-        let options = ast.create(Kind::LimitOptions, pairs);
-        let pairs = [
-            ("direction", "FIRST".into()),
-            ("count", count.into()),
-            ("limit_options", options.into()),
-        ];
-        let fetch = ast.create(Kind::Fetch, pairs);
+        let options = make!(
+            ast,
+            Kind::LimitOptions,
+            rows = true,
+            with_ties = !order.is_empty()
+        );
+        let fetch = make!(
+            ast,
+            Kind::Fetch,
+            direction = "FIRST",
+            count,
+            limit_options = options
+        );
         ast.set(query, "limit", fetch);
     }
     Ok(table)
@@ -661,14 +657,14 @@ fn aggregated(ast: &mut Ast, measure: NodeId) -> Res {
             return aggregated(ast, first);
         }
         if ast.is(node, Kind::Column) && ast.find_ancestor(node, &[Kind::Anonymous]).is_none() {
-            return Ok(ast.create(Kind::Agg, [("this", node.into())]));
+            return Ok(make!(ast, Kind::Agg, this = node));
         }
         Ok(node)
     })
 }
 
 fn empty_select(ast: &mut Ast) -> NodeId {
-    ast.create(Kind::Select, [("expressions", Value::List(Vec::new()))])
+    make!(ast, Kind::Select, expressions = Value::List(Vec::new()))
 }
 
 // py: parsers/dax.py::_measures_query
@@ -731,7 +727,7 @@ fn expand_aliases(ast: &mut Ast, query: NodeId, expression: NodeId) -> Res {
             .any(|kind| ast.is(this, *kind));
         let copy = ast.copy(this);
         Ok(match wrap {
-            true => ast.create(Kind::Paren, [("this", copy.into())]),
+            true => make!(ast, Kind::Paren, this = copy),
             false => copy,
         })
     })
@@ -741,7 +737,7 @@ fn expand_aliases(ast: &mut Ast, query: NodeId, expression: NodeId) -> Res {
 fn target(ast: &mut Ast, columns: Vec<NodeId>) -> NodeId {
     match columns[..] {
         [column] => column,
-        _ => ast.create(Kind::Tuple, [("expressions", columns.into())]),
+        _ => make!(ast, Kind::Tuple, expressions = columns),
     }
 }
 
@@ -802,7 +798,7 @@ fn source(ast: &mut Ast, table: &Table, name: &str, taken: &str) -> Res {
     let query = table.query;
     let from = require(ast.child(query, "from_"), "from_")?;
     let source = require(ast.child(from, "this"), "this")?;
-    let star = ast.create(Kind::Star, []);
+    let star = make!(ast, Kind::Star);
     let whole = table.plain(ast)?
         && matches!(ast.selects(query)?[..], [only] if ast.eq(only, star))
         && !ast.get(query, "where").truthy()
@@ -825,15 +821,14 @@ fn matching(ast: &mut Ast, columns: &[NodeId], table: &Table, names: &[String]) 
     for (&c, n) in columns.iter().zip(names) {
         let this = ast.copy(c);
         let other = qualified(ast, n, Some(name));
-        let pairs = [("this", this.into()), ("expression", other.into())];
-        on.push(ast.create(Kind::NullSafeEQ, pairs));
+        on.push(make!(ast, Kind::NullSafeEQ, this, expression = other));
     }
     let one = ast.number("1");
     let query = ast.select(&[one], false)?;
     let query = ast.from_(query, source, false);
     let condition = ast.and_(&on, false, true)?;
     let query = ast.where_(query, &[condition], true, false)?;
-    Ok(ast.create(Kind::Exists, [("this", query.into())]))
+    Ok(make!(ast, Kind::Exists, this = query))
 }
 
 struct Joined {
@@ -872,15 +867,14 @@ fn joined(ast: &mut Ast, left: &Table, right: &Table, join_type: Option<&str>) -
     for (a, b) in &on {
         let this = qualified(ast, a, left_alias);
         let other = qualified(ast, b, right_alias);
-        let pairs = [("this", this.into()), ("expression", other.into())];
-        conditions.push(ast.create(Kind::NullSafeEQ, pairs));
+        conditions.push(make!(ast, Kind::NullSafeEQ, this, expression = other));
     }
     let mut condition = match conditions.is_empty() {
         true => None,
         false => Some(ast.and_(&conditions, false, true)?),
     };
     if !natural && condition.is_none() {
-        condition = Some(ast.create(Kind::Boolean, [("this", true.into())]));
+        condition = Some(make!(ast, Kind::Boolean, this = true));
     }
     let parsed = (natural || join_type.is_some()).then(|| {
         let mut pairs = Vec::new();
@@ -1048,7 +1042,7 @@ impl State<'_> {
             if !cte.is_filter(ast)? {
                 let (variable, _) = self.definition(name)?;
                 let this = ast.copy(variable);
-                let table_alias = ast.create(Kind::TableAlias, [("this", this.into())]);
+                let table_alias = make!(ast, Kind::TableAlias, this);
                 ast.with_(table.query, table_alias, cte.query, [None; 3], true, false)?;
             }
         }
@@ -1082,7 +1076,7 @@ impl State<'_> {
                 None => quoted(ast, &column_name),
             };
             let table = ast.copy(name);
-            let column = ast.create(Kind::Column, [("this", this.into()), ("table", table.into())]);
+            let column = make!(ast, Kind::Column, this, table);
             put(&mut columns, ast.name(column).to_owned(), column);
         }
         Ok(Table {
@@ -1118,12 +1112,7 @@ impl State<'_> {
     }
 
     // py: parsers/dax.py::_Translator.TABLE_FUNCTIONS
-    fn table_function(
-        &mut self,
-        ast: &mut Ast,
-        name: &str,
-        args: &[NodeId],
-    ) -> Res<Option<Table>> {
+    fn table_function(&mut self, ast: &mut Ast, name: &str, args: &[NodeId]) -> Res<Option<Table>> {
         let table = match name {
             "ADDCOLUMNS" | "SELECTCOLUMNS" => {
                 let table = self.table(ast, arguments(args, 1)?[0])?;
@@ -1209,7 +1198,7 @@ impl State<'_> {
                 && self.variable(ast, table).is_none()
             {
                 let value = self.scalar(ast, value, query_level)?;
-                return Ok(ast.create(aggregation, [("this", value.into())]));
+                return Ok(make!(ast, aggregation, this = value));
             }
         }
         if !(query_level && is_call(ast, node, "COUNTROWS")) {
@@ -1217,11 +1206,10 @@ impl State<'_> {
         }
         let arg = arguments(&expressions_of(ast, node), 1)?[0];
         // COUNTROWS is blank for an empty table.
-        let star = ast.create(Kind::Star, []);
-        let count = ast.create(Kind::Count, [("this", star.into())]);
+        let star = make!(ast, Kind::Star);
+        let count = make!(ast, Kind::Count, this = star);
         let zero = ast.number("0");
-        let pairs = [("this", count.into()), ("expression", zero.into())];
-        let count = ast.create(Kind::Nullif, pairs);
+        let count = make!(ast, Kind::Nullif, this = count, expression = zero);
         let query = self.table(ast, arg)?.projectable(ast)?.0.query;
         let query = ast.query_select(query, &[count], false, false)?;
         Ok(ast.subquery(query, None, false)?)
@@ -1326,7 +1314,7 @@ impl State<'_> {
             columns.push((column, select));
         }
         if star {
-            let mut selects = vec![ast.create(Kind::Star, [])];
+            let mut selects = vec![make!(ast, Kind::Star)];
             selects.extend(columns.iter().map(|&(_, s)| s));
             let query = ast.query_select(table.query, &selects, false, false)?;
             return Ok(Table {
@@ -1362,13 +1350,11 @@ impl State<'_> {
         for o in self.order(ast, &args[3..])? {
             order.push(index_table.scope(ast, o, false, false)?);
         }
-        let order = ast.create(Kind::Order, [("expressions", order.into())]);
-        let row_number = ast.create(Kind::RowNumber, []);
-        let pairs = [("this", row_number.into()), ("order", order.into())];
-        let window = ast.create(Kind::Window, pairs);
+        let order = make!(ast, Kind::Order, expressions = order);
+        let row_number = make!(ast, Kind::RowNumber);
+        let window = make!(ast, Kind::Window, this = row_number, order);
         let one = ast.number("1");
-        let pairs = [("this", window.into()), ("expression", one.into())];
-        let difference = ast.create(Kind::Sub, pairs);
+        let difference = make!(ast, Kind::Sub, this = window, expression = one);
         let index = alias(ast, difference, &name);
         let mut columns = index_table.columns.clone();
         if let Some(columns) = &mut columns {
@@ -1393,7 +1379,7 @@ impl State<'_> {
     ) -> Res<Table> {
         let joined = joined(ast, left, right, join_type)?;
         if left.columns.is_none() || right.columns.is_none() {
-            let star = ast.create(Kind::Star, []);
+            let star = make!(ast, Kind::Star);
             let query = ast.query_select(joined.query, &[star], true, false)?;
             return Ok(Table {
                 context: left.source(),
@@ -1455,8 +1441,7 @@ impl State<'_> {
                     matches.push(match ast.is(v, Kind::Null) {
                         true => is_null_node(ast, Some(column)),
                         false => {
-                            let pairs = [("this", column.into()), ("expression", v.into())];
-                            ast.create(Kind::EQ, pairs)
+                            make!(ast, Kind::EQ, this = column, expression = v)
                         }
                     });
                 }
@@ -1469,8 +1454,7 @@ impl State<'_> {
             if !values.is_empty() {
                 let copies = columns.iter().map(|&c| ast.copy(c)).collect();
                 let this = target(ast, copies);
-                let pairs = [("this", this.into()), ("expressions", values.into())];
-                conditions.push(ast.create(Kind::In, pairs));
+                conditions.push(make!(ast, Kind::In, this, expressions = values));
             }
             ast.or_(&conditions, false, true)?
         } else {
@@ -1522,11 +1506,9 @@ impl State<'_> {
                     };
                     let first = require(level_columns.first().copied(), "expressions")?;
                     let first = ast.copy(first);
-                    let pairs = [("expressions", vec![first].into())];
-                    let grouping = ast.create(Kind::Grouping, pairs);
+                    let grouping = make!(ast, Kind::Grouping, expressions = vec![first]);
                     let one = ast.number("1");
-                    let pairs = [("this", grouping.into()), ("expression", one.into())];
-                    let total = ast.create(Kind::EQ, pairs);
+                    let total = make!(ast, Kind::EQ, this = grouping, expression = one);
                     for &c in &level_columns {
                         columns.push((c, ast.copy(c)));
                     }
@@ -1535,7 +1517,7 @@ impl State<'_> {
                     let copies = level_columns.iter().map(|&c| ast.copy(c)).collect();
                     rollup.push(target(ast, copies));
                 }
-                groups.push(ast.create(Kind::Rollup, [("expressions", rollup.into())]));
+                groups.push(make!(ast, Kind::Rollup, expressions = rollup));
             } else if self.variable(ast, arg).is_some() || ast.is(arg, Kind::Anonymous) {
                 let table = self.table(ast, arg)?;
                 conditions.extend(Self::conditions(ast, &table)?);
@@ -1559,7 +1541,7 @@ impl State<'_> {
             if !(ignored || row) {
                 let copy = ast.copy(measure);
                 let is = is_null_node(ast, Some(copy));
-                nonblank.push(ast.create(Kind::Not, [("this", is.into())]));
+                nonblank.push(make!(ast, Kind::Not, this = is));
             }
             measures.push(measure);
             let column = qualified(ast, &name, None);

@@ -1,5 +1,5 @@
 use super::arg;
-use super::hive::{of_first};
+use super::hive::of_first;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Dialect, helpers};
@@ -29,13 +29,12 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
 
 // py: dialects/dialect.py::binary_from_function
 fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    let pair = [("this", arg(args, 0)), ("expression", arg(args, 1))];
-    p.ast.create(kind, pair)
+    make!(p.ast, kind, this = arg(args, 0), expression = arg(args, 1))
 }
 
 /// The node of `kind` whose arguments are the positional `args`, in the order of `names`.
 fn positional(p: &mut Parser, kind: Kind, names: &[&'static str], args: &[NodeId]) -> NodeId {
-    let node = p.ast.create(kind, []);
+    let node = make!(p.ast, kind);
     for (at, name) in names.iter().enumerate() {
         p.ast.set(node, *name, arg(args, at));
     }
@@ -89,13 +88,14 @@ pub(super) fn function(name: &str) -> Option<FunctionFn> {
         "ELEMENT_AT" => |p, args| {
             let index = args.get(1).copied();
             let index = index.map_or(Value::List(vec![Value::None]), |i| vec![i].into());
-            let parts = [
-                ("this", arg(&args, 0)),
-                ("expressions", index),
-                ("source_offset", Value::Int(1)),
-                ("safe", true.into()),
-            ];
-            Ok(p.ast.create(Kind::Bracket, parts))
+            Ok(make!(
+                p.ast,
+                Kind::Bracket,
+                this = arg(&args, 0),
+                expressions = index,
+                source_offset = Value::Int(1),
+                safe = true
+            ))
         },
         "FORMAT_DATETIME" => build_format_datetime,
         "FROM_UNIXTIME" => |p, args| Ok(build_from_unixtime(p, args)),
@@ -147,12 +147,13 @@ pub(super) fn function(name: &str) -> Option<FunctionFn> {
 
 /// `DATE_ADD(unit, value, this)` and `DATE_DIFF(unit, start, this)`.
 fn date_call(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    let parts = [
-        ("this", arg(args, 2)),
-        ("expression", arg(args, 1)),
-        ("unit", arg(args, 0)),
-    ];
-    p.ast.create(kind, parts)
+    make!(
+        p.ast,
+        kind,
+        this = arg(args, 2),
+        expression = arg(args, 1),
+        unit = arg(args, 0)
+    )
 }
 
 fn from_args(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
@@ -164,10 +165,7 @@ fn from_args(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId {
 fn array_sort_nulls_last(p: &mut Parser, args: &[NodeId]) -> NodeId {
     let nulls_first = match args.get(1) {
         Some(_) => None,
-        None => Some(
-            p.ast
-                .create(Kind::Boolean, [("this", false.into())]),
-        ),
+        None => Some(make!(p.ast, Kind::Boolean, this = false)),
     };
     let node = positional(p, Kind::ArraySort, &["this", "expression"], args);
     p.ast.set(node, "nulls_first", Value::from(nulls_first));
@@ -237,11 +235,12 @@ fn build_format_datetime(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         || format.contains('%')
         || !all_mapped(&format, mapping)
     {
-        let parts = [
-            ("this", "FORMAT_DATETIME".into()),
-            ("expressions", args.into()),
-        ];
-        return Ok(p.ast.create(Kind::Anonymous, parts));
+        return Ok(make!(
+            p.ast,
+            Kind::Anonymous,
+            this = "FORMAT_DATETIME",
+            expressions = args
+        ));
     }
     let mapping = mapping
         .iter()
@@ -249,12 +248,13 @@ fn build_format_datetime(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         .collect();
     let converted = format_time(&format, &mapping, None).unwrap_or_default();
     let converted = p.ast.string(&converted);
-    let parts = [
-        ("this", arg(&args, 0)),
-        ("format", converted.into()),
-        ("joda", true.into()),
-    ];
-    Ok(p.ast.create(Kind::TimeToStr, parts))
+    Ok(make!(
+        p.ast,
+        Kind::TimeToStr,
+        this = arg(&args, 0),
+        format = converted,
+        joda = true
+    ))
 }
 
 // py: parsers/presto.py::_build_to_char
@@ -330,7 +330,7 @@ fn delimiter(text: &str) -> usize {
 
 // py: parsers/presto.py::PrestoParser._parse_show_presto
 fn parse_show_presto(p: &mut Parser, this: &str) -> Res {
-    let show = p.expression(Kind::Show, [("this", this.into())])?;
+    let show = node!(p, Kind::Show, this)?;
     let max_parts = SHOW_NAME_PARTS
         .iter()
         .find(|(name, _)| *name == this)
@@ -380,8 +380,7 @@ fn parse_show_presto(p: &mut Parser, this: &str) -> Res {
             let Some(escape) = p.parse_string()? else {
                 return Ok(None);
             };
-            let pair = [("this", like.into()), ("expression", escape.into())];
-            like = p.expression(Kind::Escape, pair)?;
+            like = node!(p, Kind::Escape, this = like, expression = escape)?;
         }
         p.ast.set(show, "like", like);
     }

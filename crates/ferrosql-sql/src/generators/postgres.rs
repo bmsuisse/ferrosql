@@ -1,16 +1,15 @@
-
-use crate::ast::nodes;
-use super::with_format;
 use super::GeneratorPort;
 use super::hive;
-use crate::optimizer::annotate_types::inferred_type;
-use crate::optimizer::normalize_identifiers::normalize_identifier;
+use super::with_format;
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::dialects::{Dialect, Entry};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
+use crate::optimizer::annotate_types::inferred_type;
+use crate::optimizer::normalize_identifiers::normalize_identifier;
 use crate::parser::ParserOptions;
 use crate::transforms::{self, preprocess};
 
@@ -40,7 +39,10 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::Cast => |g, id| g.cast_sql(id, None),
         Kind::ColumnDef => columndef,
         Kind::CommentColumnConstraint => |g, _| {
-            unsupported(g, "Column comments are not supported in the CREATE statement")
+            unsupported(
+                g,
+                "Column comments are not supported in the CREATE statement",
+            )
         },
         Kind::ComputedColumnConstraint => computedcolumnconstraint,
         Kind::CurrentSchema => |g, id| {
@@ -83,7 +85,10 @@ fn method(kind: Kind) -> Option<SqlFn> {
         Kind::RegexpLike => regexplike,
         Kind::RespectNulls => |g, id| ignored_nulls(g, id, "RESPECT"),
         Kind::SchemaCommentProperty => |g, _| {
-            unsupported(g, "Table comments are not supported in the CREATE statement")
+            unsupported(
+                g,
+                "Table comments are not supported in the CREATE statement",
+            )
         },
         Kind::Star => star,
         Kind::Struct => struct_literal,
@@ -161,9 +166,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::PartitionedByProperty => {
             |g, id| Ok(format!("PARTITION BY {}", g.sql_key(id, "this")?))
         }
-        Kind::PercentileCont | Kind::PercentileDisc => |g, id| {
-            preprocess(g, id, &[transforms::add_within_group_for_percentiles], None)
-        },
+        Kind::PercentileCont | Kind::PercentileDisc => {
+            |g, id| preprocess(g, id, &[transforms::add_within_group_for_percentiles], None)
+        }
         Kind::Pivot => helpers::no_pivot_sql,
         Kind::RegexpILike => |g, id| g.binary(id, "~*"),
         Kind::RegexpReplace => regexp_replace,
@@ -209,9 +214,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::CountIf => helpers::count_if_to_sum,
         Kind::FileFormatProperty => |g, id| Ok(format!("USING {}", g.sql_key(id, "this")?)),
-        Kind::TableSpaceProperty => {
-            |g, id| Ok(format!("TABLESPACE {}", g.sql_key(id, "this")?))
-        }
+        Kind::TableSpaceProperty => |g, id| Ok(format!("TABLESPACE {}", g.sql_key(id, "this")?)),
         _ => return None,
     };
     Some(entry)
@@ -235,14 +238,13 @@ fn cast_of(g: &mut Generator, id: NodeId, to: DType) -> Sql {
 fn extract_of(g: &mut Generator, id: NodeId, part: &str) -> Sql {
     let value = g.ast.get(id, "this").clone();
     let part = g.ast.var(Name::Str(part))?;
-    let pair = [("this", part.into()), ("expression", value)];
-    let extract = g.ast.create(Kind::Extract, pair);
+    let extract = make!(g.ast, Kind::Extract, this = part, expression = value);
     g.sql(extract)
 }
 
 fn interval_of(ast: &mut Ast, text: &str, unit: Value) -> NodeId {
     let literal = ast.string(text);
-    ast.create(Kind::Interval, [("this", literal.into()), ("unit", unit)])
+    make!(ast, Kind::Interval, this = literal, unit)
 }
 
 // py: generators/postgres.py::_date_add_sql
@@ -267,12 +269,10 @@ fn date_add(g: &mut Generator, id: NodeId, operator: Kind) -> Sql {
         interval_of(&mut g.ast, &text, unit)
     } else {
         let one = g.ast.number("1");
-        let one = g.ast.create(Kind::Interval, [("this", one.into()), ("unit", unit)]);
+        let one = make!(g.ast, Kind::Interval, this = one, unit);
         g.ast.binop(one, Kind::Mul, &Convert::Node(e), false)
     };
-    let binary = g
-        .ast
-        .binop(this, operator, &Convert::Node(interval), false);
+    let binary = g.ast.binop(this, operator, &Convert::Node(interval), false);
     helpers::date_delta_to_binary_sql(g, expression, binary)
 }
 
@@ -293,10 +293,15 @@ fn day_month_year(g: &mut Generator, id: NodeId) -> Sql {
             .cast(default_date, &Value::DType(DType::DATE), &[], true)?;
         this = g.ast.binop(date, Kind::Add, &Convert::Node(value), false);
     }
-    let name = g.ast[id].kind.info().sql_names.first().copied().unwrap_or("");
+    let name = g.ast[id]
+        .kind
+        .info()
+        .sql_names
+        .first()
+        .copied()
+        .unwrap_or("");
     let part = g.ast.var(Name::Str(name))?;
-    let pair = [("this", part.into()), ("expression", this.into())];
-    let extract = g.ast.create(Kind::Extract, pair);
+    let extract = make!(g.ast, Kind::Extract, this = part, expression = this);
     g.sql(extract)
 }
 
@@ -364,8 +369,7 @@ fn date_diff(g: &mut Generator, id: NodeId) -> Sql {
                     .binop(value, Kind::Add, &Convert::Node(interval), false);
             }
             let literal = g.ast.string(&unit);
-            let pair = [("this", value.into()), ("unit", literal.into())];
-            value = g.ast.create(Kind::DateTrunc, pair);
+            value = make!(g.ast, Kind::DateTrunc, this = value, unit = literal);
         }
         g.sql(value)
     };
@@ -442,11 +446,10 @@ fn serial_to_generated(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlg
     let data_type = ast.data_type(data_type);
     ast.replace(kind, data_type);
 
-    let pair = [("this", false.into())];
-    let identity = ast.create(Kind::GeneratedAsIdentityColumnConstraint, pair);
-    let generated = ast.create(Kind::ColumnConstraint, [("kind", identity.into())]);
-    let not_null = ast.create(Kind::NotNullColumnConstraint, []);
-    let not_null = ast.create(Kind::ColumnConstraint, [("kind", not_null.into())]);
+    let identity = make!(ast, Kind::GeneratedAsIdentityColumnConstraint, this = false);
+    let generated = make!(ast, Kind::ColumnConstraint, kind = identity);
+    let not_null = make!(ast, Kind::NotNullColumnConstraint);
+    let not_null = make!(ast, Kind::ColumnConstraint, kind = not_null);
 
     let mut constraints = nodes(ast, expression, "constraints");
     for wanted in [not_null, generated] {
@@ -473,7 +476,7 @@ fn json_extract(g: &mut Generator, id: NodeId, name: &str, op: &str) -> Sql {
         && g.ast.is(*only, Kind::JSONPathRoot)
     {
         let empty = g.ast.string("{}");
-        let variadic = g.ast.create(Kind::Variadic, [("this", empty.into())]);
+        let variadic = make!(g.ast, Kind::Variadic, this = empty);
         g.ast.set(id, "expression", variadic);
     }
 
@@ -497,10 +500,8 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
         None => timestamp,
         Some(scale) => {
             let ten = g.ast.number("10");
-            let pair = [("this", ten.into()), ("expression", scale.into())];
-            let power = g.ast.create(Kind::Pow, pair);
-            let pair = [("this", timestamp.into()), ("expression", power.into())];
-            g.ast.create(Kind::Div, pair)
+            let power = make!(g.ast, Kind::Pow, this = ten, expression = scale);
+            make!(g.ast, Kind::Div, this = timestamp, expression = power)
         }
     };
     g.func("TO_TIMESTAMP", &[timestamp.into(), format])
@@ -543,17 +544,23 @@ fn left_right(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "negative_length_returns_empty") {
         let node = super::operand(length.as_node())?;
         let zero = g.ast.number("0");
-        let negative = g
-            .ast
-            .binop(node, Kind::LT, &Convert::Number("0"), false);
-        let pairs = [
-            ("this", negative.into()),
-            ("true", zero.into()),
-            ("false", length),
-        ];
-        length = g.ast.create(Kind::If, pairs).into();
+        let negative = g.ast.binop(node, Kind::LT, &Convert::Number("0"), false);
+        length = make!(
+            g.ast,
+            Kind::If,
+            this = negative,
+            true = zero,
+            false = length
+        )
+        .into();
     }
-    let name = g.ast[id].kind.info().sql_names.first().copied().unwrap_or("");
+    let name = g.ast[id]
+        .kind
+        .info()
+        .sql_names
+        .first()
+        .copied()
+        .unwrap_or("");
     let this = g.ast.get(id, "this").clone();
     g.func(name, &[this, length])
 }
@@ -623,7 +630,7 @@ pub(super) fn merge_without_target(g: &mut Generator, id: NodeId) -> Sql {
             let table = g.ast.child(column, "table");
             if targets.contains(&normalized(g, table)) {
                 let this = g.ast.get(column, "this").clone();
-                let bare = g.ast.create(Kind::Column, [("this", this)]);
+                let bare = make!(g.ast, Kind::Column, this);
                 g.ast.replace(column, bare);
             }
         }
@@ -690,9 +697,9 @@ fn with_properties(g: &mut Generator, id: NodeId) -> Sql {
         }
     }
     post.sort_by_key(|&property| g.ast.is(property, Kind::TableSpaceProperty));
-    let with = g.ast.create(Kind::Properties, [("expressions", with.into())]);
+    let with = make!(g.ast, Kind::Properties, expressions = with);
     let sql = g.with_properties_base(with)?;
-    let post = g.ast.create(Kind::Properties, [("expressions", post.into())]);
+    let post = make!(g.ast, Kind::Properties, expressions = post);
     let options = Expressions {
         sep: " ",
         indent: false,
@@ -726,10 +733,7 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
 fn native_dayofweek(g: &mut Generator, id: NodeId) -> Sql {
     let part = g.ast.var(Name::Str("DOW"))?;
     let expression = g.ast.get(id, "this").clone();
-    let extract = g.ast.create(
-        Kind::Extract,
-        [("this", part.into()), ("expression", expression)],
-    );
+    let extract = make!(g.ast, Kind::Extract, this = part, expression);
     g.sql(extract)
 }
 
@@ -870,9 +874,7 @@ fn unnest(g: &mut Generator, id: NodeId) -> Sql {
             && is_json_array(&mut g.ast, to)?
             && !g.ast.is_type(source, &[DType::ARRAY])
         {
-            let json = g
-                .ast
-                .cast(source, &Value::DType(DType::JSON), &[], true)?;
+            let json = g.ast.cast(source, &Value::DType(DType::JSON), &[], true)?;
             let json = g.sql(json)?;
             let mut alias = g.sql_key(id, "alias")?;
             if !alias.is_empty() {
@@ -890,7 +892,7 @@ fn unnest(g: &mut Generator, id: NodeId) -> Sql {
                 .parent
                 .is_some_and(|parent| g.ast.is(parent, Kind::Join));
             if joined {
-                let lateral = g.ast.create(Kind::Lateral, [("this", query.into())]);
+                let lateral = make!(g.ast, Kind::Lateral, this = query);
                 return g.sql(lateral);
             }
             return g.sql(query);
@@ -900,8 +902,7 @@ fn unnest(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 fn unnest_date_array(g: &mut Generator, id: NodeId, array: NodeId) -> Sql {
-    let pairs: Vec<(&'static str, Value)> = g
-        .ast[array]
+    let pairs: Vec<(&'static str, Value)> = g.ast[array]
         .kind
         .info()
         .arg_types
@@ -909,7 +910,7 @@ fn unnest_date_array(g: &mut Generator, id: NodeId, array: NodeId) -> Sql {
         .map(|&(key, _)| (key, g.ast.get(array, key).clone()))
         .filter(|(_, value)| !value.is_none())
         .collect();
-    let series = g.ast.create(Kind::GenerateSeries, []);
+    let series = make!(g.ast, Kind::GenerateSeries);
     for (key, value) in pairs {
         g.ast.set(series, key, value);
     }
@@ -919,7 +920,7 @@ fn unnest_date_array(g: &mut Generator, id: NodeId, array: NodeId) -> Sql {
     if !in_source {
         return g.sql(series);
     }
-    let table = g.ast.create(Kind::Table, [("this", series.into())]);
+    let table = make!(g.ast, Kind::Table, this = series);
     let columns = [Name::Str("value")];
     let table = g
         .ast
@@ -1085,8 +1086,7 @@ const REGEXP_FULL_MATCH_METACHARS: &str = r"\|*+?{}()[].^$%_";
 // py: generators/postgres.py::PostgresGenerator.regexpfullmatch_sql
 fn regexpfullmatch(g: &mut Generator, id: NodeId) -> Sql {
     helpers::unsupported_args(g, id, &["options"])?;
-    let (Some(this), Some(expression)) =
-        (g.ast.child(id, "this"), g.ast.child(id, "expression"))
+    let (Some(this), Some(expression)) = (g.ast.child(id, "this"), g.ast.child(id, "expression"))
     else {
         return Err(SqlglotError::Value("'expression'".to_owned()));
     };
@@ -1099,8 +1099,7 @@ fn regexpfullmatch(g: &mut Generator, id: NodeId) -> Sql {
     {
         g.unsupported("Only plain literal REGEXP_FULL_MATCH patterns translate to SIMILAR TO")?;
     }
-    let pair = [("this", this.into()), ("expression", expression.into())];
-    let predicate = g.ast.create(Kind::SimilarTo, pair);
+    let predicate = make!(g.ast, Kind::SimilarTo, this, expression);
     let paren = g.ast.paren(predicate, false);
     g.sql(paren)
 }
@@ -1190,17 +1189,15 @@ fn arraycontains(g: &mut Generator, id: NodeId) -> Sql {
         return Err(SqlglotError::Value("'expression'".to_owned()));
     };
     let paren = g.ast.paren(array, false);
-    let any = g.ast.create(Kind::Any, [("this", paren.into())]);
+    let any = make!(g.ast, Kind::Any, this = paren);
     let equals = g.ast.binop(value, Kind::EQ, &Convert::Node(any), false);
-    let no = g.ast.create(Kind::Boolean, [("this", false.into())]);
-    let pair = [("this", equals.into()), ("expressions", vec![no].into())];
-    let coalesce = g.ast.create(Kind::Coalesce, pair);
+    let no = make!(g.ast, Kind::Boolean, this = false);
+    let coalesce = make!(g.ast, Kind::Coalesce, this = equals, expressions = vec![no]);
 
-    let null = g.ast.create(Kind::Null, []);
-    let pair = [("this", value.into()), ("expression", null.into())];
-    let is_null = g.ast.create(Kind::Is, pair);
-    let case = g.ast.create(Kind::Case, [("ifs", Vec::<NodeId>::new().into())]);
-    let null = g.ast.create(Kind::Null, []);
+    let null = make!(g.ast, Kind::Null);
+    let is_null = make!(g.ast, Kind::Is, this = value, expression = null);
+    let case = make!(g.ast, Kind::Case, ifs = Vec::<NodeId>::new());
+    let null = make!(g.ast, Kind::Null);
     let case = g.ast.when(case, is_null, null, false);
     let case = g.ast.else_(case, coalesce, false);
     g.sql(case)

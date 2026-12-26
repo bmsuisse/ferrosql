@@ -1,20 +1,19 @@
-
-use crate::ast::nodes;
-use crate::dialects::helpers::cast;
-use crate::dialects::helpers::pair;
-use crate::dialects::helpers::node;
-use super::required;
-use super::func_of;
-use super::value;
 use super::GeneratorPort;
-use crate::optimizer::annotate_types::inferred_type;
+use super::func_of;
+use super::required;
+use super::value;
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId, Value};
-use crate::dialects::helpers::{self, TEXT_TYPES};
 use crate::dialects::Dialect;
+use crate::dialects::helpers::cast;
+use crate::dialects::helpers::node;
+use crate::dialects::helpers::pair;
+use crate::dialects::helpers::{self, TEXT_TYPES};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
 use crate::generator::{Expressions, Generator, GeneratorHooks, INTEGER_TYPES, Sql, SqlFn};
 use crate::helper::is_float;
+use crate::optimizer::annotate_types::inferred_type;
 use crate::optimizer::scope::walk_scope;
 use crate::time::format_time;
 use crate::transforms;
@@ -64,8 +63,7 @@ fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
         return func_of(g, id, "ARRAY_SORT", &["this", "expression"]);
     }
     // ARRAY_SORT puts NULLs last, so reversing it sorts descending with NULLs first
-    let (asc, nulls_first) =
-        helpers::array_sort_order(&g.ast, id).unwrap_or((true, Some(true)));
+    let (asc, nulls_first) = helpers::array_sort_order(&g.ast, id).unwrap_or((true, Some(true)));
     if nulls_first == Some(asc) {
         g.unsupported(
             "ARRAY_SORT can't sort ascending with NULLs first or descending with NULLs last",
@@ -83,10 +81,11 @@ fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
     let parent = g.ast[id].parent;
     if parent.is_some_and(|parent| g.ast.is(parent, Kind::PartitionedByProperty)) {
         // Any columns in the ARRAY[] string literals should not be quoted
-        g.ast.transform(id, |ast, n| match ast.is(n, Kind::Identifier) {
-            true => Value::Str(ast.name(n).to_owned()),
-            false => Value::Node(n),
-        });
+        g.ast
+            .transform(id, |ast, n| match ast.is(n, Kind::Identifier) {
+                true => Value::Str(ast.name(n).to_owned()),
+                false => Value::Node(n),
+            });
         let mut literals = Vec::new();
         for item in g.ast.expressions(id).to_vec() {
             let sql = match item.as_node() {
@@ -96,9 +95,7 @@ fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
             };
             literals.push(g.ast.string(&sql));
         }
-        let array = g
-            .ast
-            .create(Kind::Array, [("expressions", literals.into())]);
+        let array = make!(g.ast, Kind::Array, expressions = literals);
         return g.sql(array);
     }
 
@@ -138,7 +135,7 @@ fn ts_or_ds_to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     let defaults = [g.dialect.time_format, g.dialect.date_format];
     if format.is_some_and(|format| !format.is_empty() && !defaults.contains(&format.as_str())) {
         let parsed = str_to_time_sql(g, id)?;
-        let parsed = g.ast.create(Kind::Var, [("this", parsed.into())]);
+        let parsed = make!(g.ast, Kind::Var, this = parsed);
         let date = cast(&mut g.ast, parsed, DType::DATE)?;
         return g.sql(date);
     }
@@ -152,7 +149,11 @@ fn ts_or_ds_to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn ts_or_ds_add_sql(g: &mut Generator, id: NodeId) -> Sql {
     let id = helpers::ts_or_ds_add_cast(&mut g.ast, id)?;
     let unit = helpers::unit_to_str(&mut g.ast, id, "DAY");
-    let args = [unit.into(), value(g, id, "expression"), value(g, id, "this")];
+    let args = [
+        unit.into(),
+        value(g, id, "expression"),
+        value(g, id, "this"),
+    ];
     g.func("DATE_ADD", &args)
 }
 
@@ -231,13 +232,10 @@ fn date_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
             if shift != 0 {
                 let amount = g.ast.string(&shift.to_string());
                 let day = g.ast.var(Name::Str("DAY"))?;
-                let parts = [("this", amount.into()), ("unit", day.into())];
-                let delta = g.ast.create(Kind::Interval, parts);
-                let parts = [("this", this), ("expression", delta.into())];
-                this = g.ast.create(Kind::Add, parts).into();
+                let delta = make!(g.ast, Kind::Interval, this = amount, unit = day);
+                this = make!(g.ast, Kind::Add, this, expression = delta).into();
                 let copy = g.ast.copy(delta);
-                let parts = [("this", expr), ("expression", copy.into())];
-                expr = g.ast.create(Kind::Add, parts).into();
+                expr = make!(g.ast, Kind::Add, this = expr, expression = copy).into();
             }
         }
         let week_start = raw_unit.is_some_and(|raw| g.ast.is(raw, Kind::WeekStart));
@@ -362,9 +360,9 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::BitwiseNot => |g, id| func_of(g, id, "BITWISE_NOT", &["this"]),
         Kind::BitwiseOr => |g, id| func_of(g, id, "BITWISE_OR", &["this", "expression"]),
         Kind::BitwiseXor => |g, id| func_of(g, id, "BITWISE_XOR", &["this", "expression"]),
-        Kind::Cast | Kind::TryCast => |g, id| {
-            transforms::preprocess(g, id, &[transforms::epoch_cast_to_ts], None)
-        },
+        Kind::Cast | Kind::TryCast => {
+            |g, id| transforms::preprocess(g, id, &[transforms::epoch_cast_to_ts], None)
+        }
         Kind::CurrentTime => |_, _| Ok("CURRENT_TIME".to_owned()),
         Kind::CurrentTimestamp => |_, _| Ok("CURRENT_TIMESTAMP".to_owned()),
         Kind::CurrentUser => |_, _| Ok("CURRENT_USER".to_owned()),
@@ -437,12 +435,10 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::StrToDate => |g, id| Ok(format!("CAST({} AS DATE)", str_to_time_sql(g, id)?)),
         Kind::StrToTime => str_to_time_sql,
         Kind::StructExtract => helpers::struct_extract_sql,
-        Kind::Table => |g, id| {
-            transforms::preprocess(g, id, &[transforms::unnest_generate_series], None)
-        },
-        Kind::TimestampTrunc => {
-            |g, id| helpers::timestamptrunc_sql(g, id, "DATE_TRUNC", false)
+        Kind::Table => {
+            |g, id| transforms::preprocess(g, id, &[transforms::unnest_generate_series], None)
         }
+        Kind::TimestampTrunc => |g, id| helpers::timestamptrunc_sql(g, id, "DATE_TRUNC", false),
         Kind::TimeStrToDate | Kind::TimeStrToTime => {
             |g, id| helpers::timestrtotime_sql(g, id, false)
         }
@@ -478,8 +474,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             Ok(format!("CAST(FROM_UNIXTIME({this}) AS VARCHAR)"))
         },
         Kind::With => |g, id| {
-            let steps: [transforms::Transform; 1] =
-                [transforms::add_recursive_cte_column_names];
+            let steps: [transforms::Transform; 1] = [transforms::add_recursive_cte_column_names];
             transforms::preprocess(g, id, &steps, None)
         },
         Kind::WithinGroup => |g, id| {
@@ -615,12 +610,7 @@ fn addmonths_sql(g: &mut Generator, id: NodeId) -> Sql {
 
     let add = |ast: &mut Ast, this: NodeId, amount: NodeId, unit: &str| -> Res {
         let unit = ast.var(Name::Str(unit))?;
-        let parts = [
-            ("this", this.into()),
-            ("expression", amount.into()),
-            ("unit", unit.into()),
-        ];
-        Ok(ast.create(Kind::DateAdd, parts))
+        Ok(make!(ast, Kind::DateAdd, this, expression = amount, unit))
     };
     let amount = required(g, id, "expression")?;
     let added = add(&mut g.ast, this, amount, "MONTH")?;
@@ -633,12 +623,13 @@ fn addmonths_sql(g: &mut Generator, id: NodeId) -> Sql {
     let last = node(&mut g.ast, Kind::LastDay, copy);
     let date = cast(&mut g.ast, this, DType::DATE)?;
     let day = g.ast.var(Name::Str("DAY"))?;
-    let parts = [
-        ("this", last.into()),
-        ("expression", date.into()),
-        ("unit", day.into()),
-    ];
-    let shift = g.ast.create(Kind::DateDiff, parts);
+    let shift = make!(
+        g.ast,
+        Kind::DateDiff,
+        this = last,
+        expression = date,
+        unit = day
+    );
     let copy = g.ast.copy(this);
     let to_eom = add(&mut g.ast, copy, shift, "DAY")?;
     let copy = g.ast.copy(this);
@@ -683,8 +674,7 @@ fn hash_sql(g: &mut Generator, id: NodeId, name: &str, hex_output: bool) -> Sql 
     };
     if g.ast.is_string(source) {
         let utf8 = g.ast.string("utf-8");
-        let parts = [("this", this.into()), ("charset", utf8.into())];
-        this = g.ast.create(Kind::Encode, parts);
+        this = make!(g.ast, Kind::Encode, this, charset = utf8);
     } else {
         let untyped = g.ast.type_of(source).is_none() || g.ast.is_type(source, &[DType::UNKNOWN]);
         if g.ast.is_type(source, TEXT_TYPES) || (hex_output && untyped) {

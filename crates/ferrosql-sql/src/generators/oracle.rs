@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers::{self, StrPosition};
@@ -173,9 +172,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             ))
         },
         Kind::Systimestamp => |_, _| Ok("SYSTIMESTAMP".to_owned()),
-        Kind::TableSpaceProperty => {
-            |g, id| Ok(format!("TABLESPACE {}", g.sql_key(id, "this")?))
-        }
+        Kind::TableSpaceProperty => |g, id| Ok(format!("TABLESPACE {}", g.sql_key(id, "this")?)),
         _ => return None,
     };
     Some(entry)

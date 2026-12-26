@@ -897,11 +897,11 @@ fn date_ceil(d: Temporal, unit: &str, dialect: &Dialect) -> Result<Temporal, Rai
 
 // py: optimizer/simplify.py::boolean_literal
 fn boolean_literal(ast: &mut Ast, condition: bool) -> NodeId {
-    ast.create(Kind::Boolean, [("this", condition.into())])
+    make!(ast, Kind::Boolean, this = condition)
 }
 
 fn null(ast: &mut Ast) -> NodeId {
-    ast.create(Kind::Null, [])
+    make!(ast, Kind::Null)
 }
 
 /// A class that holds the dialect the rules depend on.
@@ -1159,15 +1159,9 @@ impl<'a> Simplifier<'a> {
 
         let range = |ast: &mut Ast, low: NodeId, high: NodeId| {
             let left = ast.copy(this);
-            let lower = ast.create(
-                Kind::GTE,
-                [("this", left.into()), ("expression", low.into())],
-            );
+            let lower = make!(ast, Kind::GTE, this = left, expression = low);
             let left = ast.copy(this);
-            let upper = ast.create(
-                Kind::LTE,
-                [("this", left.into()), ("expression", high.into())],
-            );
+            let upper = make!(ast, Kind::LTE, this = left, expression = high);
             ast.and_(&[lower, upper], false, true)
         };
         let mut new = range(ast, low, high)?;
@@ -1212,10 +1206,9 @@ impl<'a> Simplifier<'a> {
             };
             if let Some(other) = other {
                 let subquery = node_arg(ast, right, "this")?;
-                right = ast.create(other, [("this", subquery.into())]);
+                right = make!(ast, other, this = subquery);
             }
-            let args = [("this", left.into()), ("expression", right.into())];
-            let new = ast.create(complement, args);
+            let new = make!(ast, complement, this = left, expression = right);
             return Ok(ast.paren(new, false));
         }
         if ast.is(this, Kind::Paren) {
@@ -1684,10 +1677,13 @@ impl<'a> Simplifier<'a> {
         if !a_predicate(ast, a) && b_predicate(ast, b) {
         } else if !a_predicate(ast, b) && b_predicate(ast, a) {
             if op == Kind::Sub {
-                let args = [("this", a.into()), ("expression", r.into())];
-                let right = ast.create(Kind::Sub, args);
-                let args = [("this", b.into()), ("expression", right.into())];
-                return Ok(ast.create(inverse_comparison(ast[expression].kind), args));
+                let right = make!(ast, Kind::Sub, this = a, expression = r);
+                return Ok(make!(
+                    ast,
+                    inverse_comparison(ast[expression].kind),
+                    this = b,
+                    expression = right
+                ));
             }
             (a, b) = (b, a);
         } else {
@@ -1697,10 +1693,13 @@ impl<'a> Simplifier<'a> {
         if ast.is(b, Kind::Interval) && !is_exact_interval_move(ast, l, a, r, b, self.dialect)? {
             return Ok(expression);
         }
-        let args = [("this", r.into()), ("expression", b.into())];
-        let right = ast.create(inverse, args);
-        let args = [("this", a.into()), ("expression", right.into())];
-        Ok(ast.create(ast[expression].kind, args))
+        let right = make!(ast, inverse, this = r, expression = b);
+        Ok(make!(
+            ast,
+            ast[expression].kind,
+            this = a,
+            expression = right
+        ))
     }
 
     // py: optimizer/simplify.py::Simplifier.simplify_literals
@@ -2022,8 +2021,7 @@ impl<'a> Simplifier<'a> {
                 return Ok(expression);
             };
             for next in rest {
-                let args = [("this", new.into()), ("expression", next.into())];
-                new = ast.create(Kind::DPipe, args);
+                new = make!(ast, Kind::DPipe, this = new, expression = next);
                 if !safe.is_none() {
                     ast.set(new, "safe", safe.clone());
                 }
@@ -2032,7 +2030,7 @@ impl<'a> Simplifier<'a> {
         }
         let kind = if is_ws { Kind::ConcatWs } else { Kind::Concat };
         let items = new_args.into_iter().map(Value::Node).collect();
-        let new = ast.create(kind, [("expressions", Value::List(items))]);
+        let new = make!(ast, kind, expressions = Value::List(items));
         for (key, value) in [("safe", safe), ("coalesce", coalesce)] {
             if !value.is_none() {
                 ast.set(new, key, value);
@@ -2264,8 +2262,12 @@ impl<'a> Simplifier<'a> {
             || (l_const && !r_const)
             || generate(ast, l, false)? > generate(ast, r, false)?
         {
-            let args = [("this", r.into()), ("expression", l.into())];
-            let new = ast.create(inverse_comparison(ast[expression].kind), args);
+            let new = make!(
+                ast,
+                inverse_comparison(ast[expression].kind),
+                this = r,
+                expression = l
+            );
             return self.on_change(ast, expression, Ok(new));
         }
         Ok(expression)
@@ -2341,7 +2343,7 @@ impl<'a> Simplifier<'a> {
                     return Ok(expression);
                 };
                 for b in rest {
-                    new = ast.create(kind, [("this", new.into()), ("expression", b.into())]);
+                    new = make!(ast, kind, this = new, expression = b);
                 }
                 return Ok(new);
             }

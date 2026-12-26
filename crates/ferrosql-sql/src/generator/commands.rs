@@ -536,8 +536,12 @@ impl Generator {
                 .map(|index| {
                     let this = self.ast.copy(node);
                     let index = self.ast.number(&index.to_string());
-                    let args = [("this", this.into()), ("expressions", vec![index].into())];
-                    Value::Node(self.ast.create(Kind::Bracket, args))
+                    Value::Node(make!(
+                        self.ast,
+                        Kind::Bracket,
+                        this,
+                        expressions = vec![index]
+                    ))
                 })
                 .to_vec(),
             None => self.ast.get(id, "options").items().to_vec(),

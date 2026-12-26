@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId};
 use crate::dialects::helpers;
@@ -55,7 +54,9 @@ fn date_delta(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     }
     let this = g.sql_key(id, "this")?;
     let expression = g.sql_key(id, "expression")?;
-    Ok(format!("{name}({this}, CAST({expression} AS INTERVAL {unit}))"))
+    Ok(format!(
+        "{name}({this}, CAST({expression} AS INTERVAL {unit}))"
+    ))
 }
 
 // py: generators/dremio.py::DremioGenerator.version_sql
@@ -76,7 +77,9 @@ fn version(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/dremio.py::DremioGenerator.datatype_sql
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
-    if g.ast.is_type(id, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ]) {
+    if g.ast
+        .is_type(id, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ])
+    {
         g.unsupported("Dremio does not support time-zone-aware TIMESTAMP")?;
     }
     g.datatype_sql(id)

@@ -7,8 +7,7 @@ impl Ast {
         let instance = self.maybe_copy(id, copy);
         let condition = self.maybe_copy(condition, copy);
         let then = self.maybe_copy(then, copy);
-        let args = [("this", condition.into()), ("true", then.into())];
-        let branch = self.create(Kind::If, args);
+        let branch = make!(self, Kind::If, this = condition, true = then);
         self.append(instance, "ifs", branch);
         instance
     }

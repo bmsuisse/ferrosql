@@ -52,7 +52,7 @@ impl<F: FnMut() -> String> Aliases<'_, F> {
         columns: &[Column],
     ) -> Res<Option<String>> {
         let existing = ast.child(expression, "alias");
-        let alias = existing.unwrap_or_else(|| ast.create(Kind::TableAlias, []));
+        let alias = existing.unwrap_or_else(|| make!(ast, Kind::TableAlias));
         let target = target.filter(|target| !target.is_empty());
         let name = ast.name(alias).to_owned();
         let new_name = if self.canonicalize {
@@ -131,7 +131,7 @@ fn name_settings(ast: &mut Ast, expression: NodeId) {
         .collect();
     for column in names {
         let name = ast.name(column).to_owned();
-        let var = ast.create(Kind::Var, [("this", name.into())]);
+        let var = make!(ast, Kind::Var, this = name);
         ast.replace(column, var);
     }
 }
@@ -559,8 +559,8 @@ fn expand_join_construct(ast: &mut Ast, derived: NodeId) -> Res<bool> {
     let Some(this) = ast.child(derived, "this") else {
         return Ok(false);
     };
-    let star = ast.create(Kind::Star, []);
-    let select = ast.create(Kind::Select, [("expressions", Value::from(vec![star]))]);
+    let star = make!(ast, Kind::Star);
+    let select = make!(ast, Kind::Select, expressions = vec![star]);
     let copy = ast.copy(source);
     let select = ast.from_(select, copy, false);
     ast.replace(this, select);

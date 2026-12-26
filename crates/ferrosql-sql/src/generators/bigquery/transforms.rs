@@ -1,12 +1,11 @@
-
-use crate::ast::nodes;
-use crate::generators::func_of;
 use super::{cast_zoneless_operand, required, value, week_start_unit};
+use crate::ast::nodes;
 use crate::ast::{Ast, DType, Kind, NodeId};
 use crate::dialects::helpers::{self, GroupConcat, StrPosition};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name};
 use crate::generator::{Generator, Sql, SqlFn};
+use crate::generators::func_of;
 use crate::transforms::{self, preprocess};
 
 type Res<T = NodeId> = Result<T, SqlglotError>;
@@ -14,9 +13,7 @@ type Res<T = NodeId> = Result<T, SqlglotError>;
 fn extract_part(g: &mut Generator, id: NodeId, part: &str) -> Sql {
     let part = g.ast.var(Name::Str(part))?;
     let this = value(g, id, "this");
-    let extract = g
-        .ast
-        .create(Kind::Extract, [("this", part.into()), ("expression", this)]);
+    let extract = make!(g.ast, Kind::Extract, this = part, expression = this);
     g.sql(extract)
 }
 
@@ -33,7 +30,10 @@ fn cast_entry(g: &mut Generator, id: NodeId) -> Sql {
     preprocess(
         g,
         id,
-        &[widen_decimal, transforms::remove_precision_parameterized_types],
+        &[
+            widen_decimal,
+            transforms::remove_precision_parameterized_types,
+        ],
         None,
     )
 }
@@ -72,9 +72,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
             let timestamp = func_of(g, id, "TIMESTAMP", &["this", "zone"])?;
             g.func("DATETIME", &[timestamp.into(), "'UTC'".into()])
         },
-        Kind::GenerateSeries => {
-            |g, id| helpers::generate_series_sql(g, id, "GENERATE_ARRAY", None)
-        }
+        Kind::GenerateSeries => |g, id| helpers::generate_series_sql(g, id, "GENERATE_ARRAY", None),
         Kind::GroupConcat => |g, id| {
             let options = GroupConcat {
                 func_name: "STRING_AGG",
@@ -167,7 +165,11 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TimestampAdd => |g, id| interval(g, id, "TIMESTAMP", "ADD"),
         Kind::TimestampDiff => |g, id| {
             let unit = g.ast.unit(id);
-            let args = [value(g, id, "this"), value(g, id, "expression"), unit.into()];
+            let args = [
+                value(g, id, "this"),
+                value(g, id, "expression"),
+                unit.into(),
+            ];
             g.func("TIMESTAMP_DIFF", &args)
         },
         Kind::TimestampSub => |g, id| interval(g, id, "TIMESTAMP", "SUB"),
@@ -217,26 +219,28 @@ fn derived_table_values_to_unnest(g: &mut Generator, id: NodeId) -> Sql {
                 None if columns.is_empty() => g.ast.identifier(&format!("_c{i}"), None),
                 None => break,
             };
-            let pair = [("this", name.into()), ("expression", field.into())];
-            pairs.push(g.ast.create(Kind::PropertyEQ, pair));
+            pairs.push(make!(
+                g.ast,
+                Kind::PropertyEQ,
+                this = name,
+                expression = field
+            ));
         }
-        structs.push(g.ast.create(Kind::Struct, [("expressions", pairs.into())]));
+        structs.push(make!(g.ast, Kind::Struct, expressions = pairs));
     }
 
     // `UNNEST_COLUMN_ONLY` expects the table alias among the columns
     let alias_name = alias.map(|alias| {
         let name = g.ast.child(alias, "this");
         let columns: Vec<NodeId> = name.into_iter().collect();
-        g.ast
-            .create(Kind::TableAlias, [("columns", columns.into())])
+        make!(g.ast, Kind::TableAlias, columns)
     });
-    let array = g.ast.create(Kind::Array, [("expressions", structs.into())]);
-    let unnest = g.ast.create(
+    let array = make!(g.ast, Kind::Array, expressions = structs);
+    let unnest = make!(
+        g.ast,
         Kind::Unnest,
-        [
-            ("expressions", vec![array].into()),
-            ("alias", alias_name.into()),
-        ],
+        expressions = vec![array],
+        alias = alias_name
     );
     g.unnest_sql(unnest)
 }
@@ -293,10 +297,13 @@ fn alias_ordered_group(ast: &mut Ast, id: NodeId) -> Res {
         if ast.is_int(grouped) {
             continue;
         }
-        let alias = aliases.iter().rev().find(|(this, _)| ast.eq(*this, grouped));
+        let alias = aliases
+            .iter()
+            .rev()
+            .find(|(this, _)| ast.eq(*this, grouped));
         if let Some(&(_, alias)) = alias {
             let name = ast.to_identifier(Name::Node(alias), None, true)?;
-            let column = ast.create(Kind::Column, [("this", name.into())]);
+            let column = make!(ast, Kind::Column, this = name);
             ast.replace(grouped, column);
         }
     }
@@ -311,9 +318,8 @@ pub(super) fn is_value_window(ast: &Ast, window: NodeId) -> bool {
     {
         function = ast.child(node, "this");
     }
-    function.is_some_and(|node| {
-        ast.is_any(node, &[Kind::FirstValue, Kind::LastValue, Kind::NthValue])
-    })
+    function
+        .is_some_and(|node| ast.is_any(node, &[Kind::FirstValue, Kind::LastValue, Kind::NthValue]))
 }
 
 pub(super) fn nondefault_null_order(ast: &Ast, ordered: NodeId) -> bool {
@@ -353,19 +359,16 @@ fn unnest_explode_generate_series(ast: &mut Ast, id: NodeId) -> Res {
             "_gen_series_value".clone_into(&mut name);
         }
         let identifier = ast.identifier(&name, None);
-        let column = ast.create(Kind::Column, [("this", identifier.into())]);
+        let column = make!(ast, Kind::Column, this = identifier);
         ast.replace(projection, column);
         let identifier = ast.identifier(&name, None);
-        let alias = ast.create(Kind::TableAlias, [("this", identifier.into())]);
-        let table = ast.create(
-            Kind::Table,
-            [("this", series.into()), ("alias", alias.into())],
-        );
+        let alias = make!(ast, Kind::TableAlias, this = identifier);
+        let table = make!(ast, Kind::Table, this = series, alias);
         if ast.child(id, "from_").is_some() {
-            let join = ast.create(Kind::Join, [("this", table.into()), ("kind", "CROSS".into())]);
+            let join = make!(ast, Kind::Join, this = table, kind = "CROSS");
             ast.append(id, "joins", join);
         } else {
-            let from = ast.create(Kind::From, [("this", table.into())]);
+            let from = make!(ast, Kind::From, this = table);
             ast.set(id, "from_", from);
         }
     }
@@ -374,7 +377,7 @@ fn unnest_explode_generate_series(ast: &mut Ast, id: NodeId) -> Res {
 
 fn select_one(ast: &mut Ast) -> NodeId {
     let one = ast.number("1");
-    ast.create(Kind::Select, [("expressions", vec![one].into())])
+    make!(ast, Kind::Select, expressions = vec![one])
 }
 
 // py: generators/bigquery.py::_add_single_row_source
@@ -392,8 +395,8 @@ fn add_single_row_source(ast: &mut Ast, id: NodeId) -> Res {
         });
     if needed {
         let select = select_one(ast);
-        let subquery = ast.create(Kind::Subquery, [("this", select.into())]);
-        let from = ast.create(Kind::From, [("this", subquery.into())]);
+        let subquery = make!(ast, Kind::Subquery, this = select);
+        let from = make!(ast, Kind::From, this = subquery);
         ast.set(id, "from_", from);
     }
     Ok(id)
@@ -409,9 +412,7 @@ fn select_sql(g: &mut Generator, id: NodeId) -> Sql {
             transforms::unqualify_unnest,
             transforms::eliminate_distinct_on,
             alias_ordered_group,
-            |ast, id| {
-                transforms::eliminate_window_clause(ast, id, Some(inline_value_window_order))
-            },
+            |ast, id| transforms::eliminate_window_clause(ast, id, Some(inline_value_window_order)),
             transforms::eliminate_semi_and_anti_joins,
             add_single_row_source,
         ],
@@ -423,9 +424,7 @@ fn select_sql(g: &mut Generator, id: NodeId) -> Sql {
 fn array_contains_sql(g: &mut Generator, id: NodeId) -> Sql {
     let left = required(g, id, "this")?;
     let right = required(g, id, "expression")?;
-    let unnest = g
-        .ast
-        .create(Kind::Unnest, [("expressions", vec![left].into())]);
+    let unnest = make!(g.ast, Kind::Unnest, expressions = vec![left]);
     let source = g.ast.alias_(
         unnest,
         Some(Name::Str("_unnest")),
@@ -433,15 +432,15 @@ fn array_contains_sql(g: &mut Generator, id: NodeId) -> Sql {
         None,
         true,
     )?;
-    let from = g.ast.create(Kind::From, [("this", source.into())]);
+    let from = make!(g.ast, Kind::From, this = source);
     let name = g.ast.identifier("_col", None);
-    let column = g.ast.create(Kind::Column, [("this", name.into())]);
+    let column = make!(g.ast, Kind::Column, this = name);
     let equal = g.ast.binop(column, Kind::EQ, &Convert::Node(right), false);
-    let condition = g.ast.create(Kind::Where, [("this", equal.into())]);
+    let condition = make!(g.ast, Kind::Where, this = equal);
     let select = select_one(&mut g.ast);
     g.ast.set(select, "from_", from);
     g.ast.set(select, "where", condition);
-    let exists = g.ast.create(Kind::Exists, [("this", select.into())]);
+    let exists = make!(g.ast, Kind::Exists, this = select);
     g.sql(exists)
 }
 
@@ -496,7 +495,11 @@ fn ts_or_ds_diff_sql(g: &mut Generator, id: NodeId) -> Sql {
         g.ast.replace(side, cast);
     }
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
-    let args = [value(g, id, "this"), value(g, id, "expression"), unit.into()];
+    let args = [
+        value(g, id, "this"),
+        value(g, id, "expression"),
+        unit.into(),
+    ];
     g.func("DATE_DIFF", &args)
 }
 
@@ -517,12 +520,8 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
         return g.func(name, &[timestamp]);
     }
     let ten = g.ast.number("10");
-    let power = g
-        .ast
-        .create(Kind::Pow, [("this", ten.into()), ("expression", scale.into())]);
-    let quotient = g
-        .ast
-        .create(Kind::Div, [("this", timestamp), ("expression", power.into())]);
+    let power = make!(g.ast, Kind::Pow, this = ten, expression = scale);
+    let quotient = make!(g.ast, Kind::Div, this = timestamp, expression = power);
     let seconds = helpers::cast(&mut g.ast, quotient, DType::BIGINT)?;
     g.func("TIMESTAMP_SECONDS", &[seconds.into()])
 }
@@ -540,8 +539,8 @@ fn str_to_datetime_sql(g: &mut Generator, id: NodeId, dtype: &str) -> Sql {
             .iter()
             .map(|&(from, to)| (from.to_owned(), to.to_owned()))
             .collect();
-        let format = crate::time::format_time(&format, &mapping, None)
-            .unwrap_or_else(|| "None".to_owned());
+        let format =
+            crate::time::format_time(&format, &mapping, None).unwrap_or_else(|| "None".to_owned());
         return Ok(format!("SAFE_CAST({this} AS {dtype} FORMAT {format})"));
     }
     let format = helpers::generator_format_time(g, id)?;
@@ -561,12 +560,20 @@ fn levenshtein_sql(g: &mut Generator, id: NodeId) -> Sql {
     let distance = match g.ast.child(id, "max_dist") {
         Some(distance) => {
             let name = g.ast.var(Name::Str("max_distance"))?;
-            let pair = [("this", name.into()), ("expression", distance.into())];
-            Some(g.ast.create(Kind::Kwarg, pair))
+            Some(make!(
+                g.ast,
+                Kind::Kwarg,
+                this = name,
+                expression = distance
+            ))
         }
         None => None,
     };
-    let args = [value(g, id, "this"), value(g, id, "expression"), distance.into()];
+    let args = [
+        value(g, id, "this"),
+        value(g, id, "expression"),
+        distance.into(),
+    ];
     g.func("EDIT_DISTANCE", &args)
 }
 

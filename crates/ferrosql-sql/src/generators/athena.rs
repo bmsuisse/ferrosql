@@ -1,4 +1,3 @@
-
 use super::GeneratorPort;
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, GeneratorClass};
@@ -17,9 +16,9 @@ pub const ATHENA: GeneratorPort = GeneratorPort {
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         // py: generators/athena.py::_partitioned_by_property_sql
-        Kind::PartitionedByProperty => |g, id| {
-            table_property(g, id, "partitioned_by", "partitioning")
-        },
+        Kind::PartitionedByProperty => {
+            |g, id| table_property(g, id, "partitioned_by", "partitioning")
+        }
         // py: generators/athena.py::_location_property_sql
         Kind::LocationProperty => |g, id| table_property(g, id, "external_location", "location"),
         _ => return None,
@@ -28,7 +27,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 
 // py: generators/athena.py::_is_iceberg_table
 fn is_iceberg_table(ast: &Ast, properties: NodeId) -> bool {
-    for p in ast.expressions(properties).iter().filter_map(Value::as_node) {
+    for p in ast
+        .expressions(properties)
+        .iter()
+        .filter_map(Value::as_node)
+    {
         if ast.is(p, Kind::Property) && ast.name(p) == "table_type" {
             return ast.text(p, "value").to_lowercase() == "iceberg";
         }
@@ -88,7 +91,7 @@ fn wrap_added_columns(ast: &mut Ast, root: NodeId) {
         if ast.text(alter, "kind") == "TABLE"
             && actions.first().is_some_and(|&a| ast.is(a, Kind::ColumnDef))
         {
-            let schema = ast.create(Kind::Schema, [("expressions", actions.into())]);
+            let schema = make!(ast, Kind::Schema, expressions = actions);
             ast.set(alter, "actions", vec![schema]);
         }
     }

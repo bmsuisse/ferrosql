@@ -60,19 +60,17 @@ fn token(table: Table, token: TokenType) -> Option<TokenFn> {
 // py: parsers/dax.py::DAXParser._parse_truth_value
 fn parse_truth_value(p: &mut Parser, value: bool) -> Res {
     p.match_pair(TokenType::L_PAREN, TokenType::R_PAREN);
-    p.expression(Kind::Boolean, [("this", value.into())])
-        .map(Some)
+    node!(p, Kind::Boolean, this = value).map(Some)
 }
 
 // py: parsers/dax.py::DAXParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
-        "BLANK" => |p, _| Ok(p.ast.create(Kind::Null, [])),
+        "BLANK" => |p, _| Ok(make!(p.ast, Kind::Null)),
         "DATE" => build_date,
         "DISTINCTCOUNT" => |p, args| {
-            let pairs = [("expressions", args.into())];
-            let distinct = p.ast.create(Kind::Distinct, pairs);
-            Ok(p.ast.create(Kind::Count, [("this", distinct.into())]))
+            let distinct = make!(p.ast, Kind::Distinct, expressions = args);
+            Ok(make!(p.ast, Kind::Count, this = distinct))
         },
         "DIVIDE" => build_divide,
         "ISBLANK" => |p, args| Ok(is_null(p, args.first().copied())),
@@ -96,9 +94,8 @@ fn is_null_node(ast: &mut crate::ast::Ast, mut expression: Option<NodeId>) -> No
     {
         expression = Some(ast.paren(node, false));
     }
-    let null = ast.create(Kind::Null, []);
-    let pairs = [("this", expression.into()), ("expression", null.into())];
-    ast.create(Kind::Is, pairs)
+    let null = make!(ast, Kind::Null);
+    make!(ast, Kind::Is, this = expression, expression = null)
 }
 
 // py: parsers/dax.py::_build_date
@@ -113,46 +110,48 @@ fn build_date(p: &mut Parser, mut args: Vec<NodeId>) -> Res<NodeId> {
         *year = p.ast.number(&(number + 1900).to_string());
     }
     let arg = |i: usize| Value::from(args.get(i).copied());
-    let pairs = [
-        ("year", arg(0)),
-        ("month", arg(1)),
-        ("day", arg(2)),
-        ("allow_overflow", true.into()),
-    ];
-    Ok(p.ast.create(Kind::DateFromParts, pairs))
+    Ok(make!(
+        p.ast,
+        Kind::DateFromParts,
+        year = arg(0),
+        month = arg(1),
+        day = arg(2),
+        allow_overflow = true
+    ))
 }
 
 // py: parsers/dax.py::_build_extreme
 fn build_extreme(p: &mut Parser, args: &[NodeId], aggregation: Kind, scalar: Kind) -> NodeId {
     // MAX and MIN of a column aggregate it; of several values, they compare them, ignoring BLANK.
     let [first, rest @ ..] = args else {
-        return p.ast.create(aggregation, [("this", Value::None)]);
+        return make!(p.ast, aggregation, this = Value::None);
     };
     if rest.is_empty() {
-        return p.ast.create(aggregation, [("this", (*first).into())]);
+        return make!(p.ast, aggregation, this = *first);
     }
-    let pairs = [
-        ("this", (*first).into()),
-        ("expressions", rest.to_vec().into()),
-        ("ignore_nulls", true.into()),
-    ];
-    p.ast.create(scalar, pairs)
+    make!(
+        p.ast,
+        scalar,
+        this = *first,
+        expressions = rest.to_vec(),
+        ignore_nulls = true
+    )
 }
 
 // py: parsers/dax.py::_build_divide
 fn build_divide(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     // DIVIDE is blank, or its third argument, when the divisor is 0.
     let arg = |i: usize| Value::from(args.get(i).copied());
-    let pairs = [("this", arg(0)), ("expression", arg(1))];
-    let divide = p.ast.create(Kind::SafeDivide, pairs);
+    let divide = make!(p.ast, Kind::SafeDivide, this = arg(0), expression = arg(1));
     let Some(&other) = args.get(2) else {
         return Ok(divide);
     };
-    let pairs = [
-        ("this", divide.into()),
-        ("expressions", vec![other].into()),
-    ];
-    Ok(p.ast.create(Kind::Coalesce, pairs))
+    Ok(make!(
+        p.ast,
+        Kind::Coalesce,
+        this = divide,
+        expressions = vec![other]
+    ))
 }
 
 // py: parsers/dax.py::_concat
@@ -169,12 +168,14 @@ fn parse_concat(p: &mut Parser, this: Option<NodeId>) -> Res {
         _ => this.into_iter().collect(),
     };
     parts.extend(expression);
-    let pairs = [
-        ("expressions", parts.into()),
-        ("safe", true.into()),
-        ("coalesce", true.into()),
-    ];
-    p.expression(Kind::Concat, pairs).map(Some)
+    node!(
+        p,
+        Kind::Concat,
+        expressions = parts,
+        safe = true,
+        coalesce = true
+    )
+    .map(Some)
 }
 
 // py: parsers/dax.py::DAXParser._parse_batch_statements
@@ -278,8 +279,7 @@ fn parse_in(p: &mut Parser, this: Option<NodeId>, alias: bool) -> Res {
         if !p.match_(TokenType::R_BRACE) {
             p.raise_error("Expecting }")?;
         }
-        let pairs = [("this", this.into()), ("expressions", values.into())];
-        return p.expression(Kind::In, pairs).map(Some);
+        return node!(p, Kind::In, this, expressions = values).map(Some);
     }
     p.parse_in_base(this, alias)
 }
@@ -294,8 +294,7 @@ fn parse_column(p: &mut Parser) -> Res {
         && let Some(column) = p.parse_identifier()?
     {
         let table = p.ast.this(table).clone();
-        let pairs = [("this", column.into()), ("table", table)];
-        return p.expression(Kind::Column, pairs).map(Some);
+        return node!(p, Kind::Column, this = column, table).map(Some);
     }
 
     Ok(this)

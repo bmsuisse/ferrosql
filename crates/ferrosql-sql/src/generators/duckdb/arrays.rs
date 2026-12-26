@@ -1,9 +1,9 @@
 //! Array, map, struct and aggregate functions of `DuckDBGenerator`.
 
-use crate::ast::nodes;
 use super::build::*;
 use super::transform::call;
 use super::*;
+use crate::ast::nodes;
 use crate::expressions::Convert;
 
 const ARRAY_BAG_TEMPLATE: &str = "CASE WHEN :arr1 IS NULL OR :arr2 IS NULL THEN NULL ELSE \
@@ -20,14 +20,12 @@ const ARRAY_EXCEPT_SET_TEMPLATE: &str = "CASE WHEN :arr1 IS NULL OR :arr2 IS NUL
     e -> LEN(LIST_FILTER(:arr2, x -> x IS NOT DISTINCT FROM e)) = 0) END";
 
 fn slice(g: &mut Generator, from: Option<NodeId>, to: Option<NodeId>) -> NodeId {
-    let args = [("this", from.into()), ("expression", to.into())];
-    g.ast.create(Kind::Slice, args)
+    make!(g.ast, Kind::Slice, this = from, expression = to)
 }
 
 fn bracket(g: &mut Generator, this: NodeId, from: Option<NodeId>, to: Option<NodeId>) -> NodeId {
     let slice = slice(g, from, to);
-    let args = [("this", this.into()), ("expressions", vec![slice].into())];
-    g.ast.create(Kind::Bracket, args)
+    make!(g.ast, Kind::Bracket, this, expressions = vec![slice])
 }
 
 fn null_guard(g: &mut Generator, this: NodeId, result: NodeId) -> Sql {
@@ -90,7 +88,10 @@ pub(super) fn array_slice(g: &mut Generator, id: NodeId) -> Sql {
         });
     }
     let step = arg(&g.ast, id, "step");
-    g.func("ARRAY_SLICE", &[this.into(), start.into(), end.into(), step])
+    g.func(
+        "ARRAY_SLICE",
+        &[this.into(), start.into(), end.into(), step],
+    )
 }
 
 // py: generators/duckdb.py::_array_insert_sql
@@ -98,14 +99,15 @@ pub(super) fn array_insert(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let position = g.ast.child(id, "position");
     let element = required(&mut g.ast, id, "expression")?;
-    let elements = g
-        .ast
-        .create(Kind::Array, [("expressions", vec![element].into())]);
+    let elements = make!(g.ast, Kind::Array, expressions = vec![element]);
     let offset = g.ast.get(id, "offset").as_int().unwrap_or(0);
     let offset_node = g.ast.child(id, "offset");
     let Some(mut at) = position.and_then(|p| int_of(&g.ast, p)) else {
         g.unsupported("ARRAY_INSERT can only be transpiled with a literal position")?;
-        return g.func("ARRAY_INSERT", &[this.into(), position.into(), element.into()]);
+        return g.func(
+            "ARRAY_INSERT",
+            &[this.into(), position.into(), element.into()],
+        );
     };
     let append = offset == 1 && at == -1;
     if at > 0 {
@@ -303,9 +305,7 @@ fn where_not_null(g: &mut Generator, value: NodeId) -> NodeId {
 pub(super) fn array_unique_agg(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(&mut g.ast, id, "this")?;
     let condition = where_not_null(g, this);
-    let distinct = g
-        .ast
-        .create(Kind::Distinct, [("expressions", vec![this].into())]);
+    let distinct = make!(g.ast, Kind::Distinct, expressions = vec![this]);
     let list = template(&mut g.ast, "LIST(:x)", &[("x", distinct)])?;
     let node = node2(&mut g.ast, Kind::Filter, list, condition);
     g.sql(node)
@@ -335,10 +335,12 @@ pub(super) fn array_all(g: &mut Generator, id: NodeId) -> Sql {
     let transform = node2(&mut g.ast, Kind::Transform, this, predicate);
     let [a, b] = ["_a", "_b"].map(|name| g.ast.identifier(name, None));
     let both = g.ast.and_(&[a, b], true, true)?;
-    let args = [("this", both.into()), ("expressions", vec![a, b].into())];
-    let reduce = g.ast.create(Kind::Lambda, args);
+    let reduce = make!(g.ast, Kind::Lambda, this = both, expressions = vec![a, b]);
     let yes = boolean(&mut g.ast, true);
-    g.func("LIST_REDUCE", &[transform.into(), reduce.into(), yes.into()])
+    g.func(
+        "LIST_REDUCE",
+        &[transform.into(), reduce.into(), yes.into()],
+    )
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.arraytostring_sql
@@ -360,10 +362,13 @@ pub(super) fn array_to_string(g: &mut Generator, id: NodeId) -> Sql {
         Some(value) => value,
         None => g.ast.string(""),
     };
-    let args = [("this", text.into()), ("expressions", vec![fallback].into())];
-    let coalesce = g.ast.create(Kind::Coalesce, args);
-    let args = [("this", coalesce.into()), ("expressions", vec![x].into())];
-    let lambda = g.ast.create(Kind::Lambda, args);
+    let coalesce = make!(
+        g.ast,
+        Kind::Coalesce,
+        this = text,
+        expressions = vec![fallback]
+    );
+    let lambda = make!(g.ast, Kind::Lambda, this = coalesce, expressions = vec![x]);
     let transform = node2(&mut g.ast, Kind::Transform, source, lambda);
     let joined = node2(&mut g.ast, Kind::ArrayToString, transform, delimiter);
     if empty && g.flag(id, "null_delim_is_null") {
@@ -383,8 +388,12 @@ pub(super) fn group_concat(g: &mut Generator, id: NodeId) -> Sql {
         && !g.ast.is_string(separator)
     {
         let empty = g.ast.string("");
-        let args = [("this", separator.into()), ("expressions", vec![empty].into())];
-        let coalesce = g.ast.create(Kind::Coalesce, args);
+        let coalesce = make!(
+            g.ast,
+            Kind::Coalesce,
+            this = separator,
+            expressions = vec![empty]
+        );
         g.ast.set(id, "separator", coalesce);
     }
     let options = helpers::GroupConcat {
@@ -408,14 +417,14 @@ pub(super) fn within_group(g: &mut Generator, id: NodeId) -> Sql {
         let original = required(&mut g.ast, func, "this")?;
         let copy = g.ast.copy(original);
         let orders = nodes(&g.ast, order, "expressions");
-        let args = [("this", copy.into()), ("expressions", orders.into())];
-        let ordered = g.ast.create(Kind::Order, args);
+        let ordered = make!(g.ast, Kind::Order, this = copy, expressions = orders);
         g.ast.set(func, "this", ordered);
         let sql = g.function_fallback_sql(func)?;
         return g.add_arrayagg_null_filter(sql, func, Some(original));
     }
     let expression = g.sql_key(id, "expression")?;
-    if g.ast.is_any(func, &[Kind::PercentileCont, Kind::PercentileDisc])
+    if g.ast
+        .is_any(func, &[Kind::PercentileCont, Kind::PercentileDisc])
         && let Some(ordered) = g.ast.find(id, &[Kind::Ordered], true)
     {
         let fraction = arg(&g.ast, func, "this");
@@ -568,9 +577,7 @@ pub(super) fn split(g: &mut Generator, id: NodeId) -> Sql {
     }
     if g.flag(id, "empty_delimiter_returns_whole") {
         let copy = g.ast.copy(this);
-        let whole = g
-            .ast
-            .create(Kind::Array, [("expressions", vec![copy].into())]);
+        let whole = make!(g.ast, Kind::Array, expressions = vec![copy]);
         let empty = g.ast.string("");
         let condition = g
             .ast
@@ -587,10 +594,9 @@ pub(super) fn split(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::DuckDBGenerator.splitpart_sql
 pub(super) fn split_part(g: &mut Generator, id: NodeId) -> Sql {
     let text = required(&mut g.ast, id, "this")?;
-    let (Some(delimiter), Some(mut index)) = (
-        g.ast.child(id, "delimiter"),
-        g.ast.child(id, "part_index"),
-    ) else {
+    let (Some(delimiter), Some(mut index)) =
+        (g.ast.child(id, "delimiter"), g.ast.child(id, "part_index"))
+    else {
         return g.function_fallback_sql(id);
     };
     if g.flag(id, "part_index_zero_as_one") {
@@ -600,7 +606,11 @@ pub(super) fn split_part(g: &mut Generator, id: NodeId) -> Sql {
         let chosen = case(&mut g.ast, None, &[(condition, one)], Some(index))?;
         index = g.ast.paren(chosen, false);
     }
-    let base = helpers::anonymous(&mut g.ast, "SPLIT_PART", vec![text, delimiter, index].into());
+    let base = helpers::anonymous(
+        &mut g.ast,
+        "SPLIT_PART",
+        vec![text, delimiter, index].into(),
+    );
     if !g.flag(id, "empty_delimiter_returns_whole") {
         return g.sql(base);
     }
@@ -640,9 +650,8 @@ pub(super) fn unnest(g: &mut Generator, id: NodeId) -> Sql {
         }
         let sql = g.unnest_sql(id)?;
         let sql = var(&mut g.ast, &sql);
-        let select = g.ast.create(Kind::Select, [("expressions", vec![sql].into())]);
-        let args = [("this", select.into()), ("alias", alias.into())];
-        let subquery = g.ast.create(Kind::Subquery, args);
+        let select = make!(g.ast, Kind::Select, expressions = vec![sql]);
+        let subquery = make!(g.ast, Kind::Subquery, this = select, alias);
         return g.sql(subquery);
     }
     if let Some(query) = transforms::unnest_with_offset(&mut g.ast, id, false, None)? {

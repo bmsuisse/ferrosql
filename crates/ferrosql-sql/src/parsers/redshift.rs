@@ -1,7 +1,7 @@
-use crate::ast::nodes;
 use super::arg;
 use super::postgres::parse_date_part;
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
+use crate::ast::nodes;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::expressions::Name;
@@ -31,10 +31,9 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
     };
     Some(match (table, name) {
         (Table::NoParenFunction, "APPROXIMATE") => parse_approximate_count,
-        (Table::NoParenFunction, "SYSDATE") => |p| {
-            p.expression(Kind::CurrentTimestamp, [("sysdate", true.into())])
-                .map(Some)
-        },
+        (Table::NoParenFunction, "SYSDATE") => {
+            |p| node!(p, Kind::CurrentTimestamp, sysdate = true).map(Some)
+        }
         (Table::FunctionParser, "LISTAGG") => |p| p.parse_string_agg(),
         (Table::FunctionParser, "DATE_PART") => |p| {
             // Quoted "date_part" takes an expression, like PGDATE_PART.
@@ -58,12 +57,13 @@ fn build_date_delta(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
     let unit = args
         .first()
         .map(|&part| helpers::map_date_part(&mut p.ast, part, &p.dialect));
-    let pairs = [
-        ("this", arg(args, 2)),
-        ("expression", arg(args, 1)),
-        ("unit", unit.into()),
-    ];
-    let node = p.ast.create(kind, pairs);
+    let node = make!(
+        p.ast,
+        kind,
+        this = arg(args, 2),
+        expression = arg(args, 1),
+        unit
+    );
     if kind == Kind::TsOrDsAdd {
         let timestamp = p.ast.data_type(DType::TIMESTAMP);
         p.ast.set(node, "return_type", timestamp);
@@ -77,25 +77,27 @@ fn function(name: &str) -> Option<FunctionFn> {
         "ADD_MONTHS" => |p, args| {
             let unit = p.ast.var(Name::Str("month"))?;
             let timestamp = p.ast.data_type(DType::TIMESTAMP);
-            let pairs = [
-                ("this", arg(&args, 0)),
-                ("expression", arg(&args, 1)),
-                ("unit", unit.into()),
-                ("return_type", timestamp.into()),
-            ];
-            Ok(p.ast.create(Kind::TsOrDsAdd, pairs))
+            Ok(make!(
+                p.ast,
+                Kind::TsOrDsAdd,
+                this = arg(&args, 0),
+                expression = arg(&args, 1),
+                unit,
+                return_type = timestamp
+            ))
         },
         // py: parser.py::build_convert_timezone
         "CONVERT_TIMEZONE" => |p, args| {
             Ok(match args.len() {
                 2 => {
                     let source = p.ast.string("UTC");
-                    let pairs = [
-                        ("source_tz", source.into()),
-                        ("target_tz", arg(&args, 0)),
-                        ("timestamp", arg(&args, 1)),
-                    ];
-                    p.ast.create(Kind::ConvertTimezone, pairs)
+                    make!(
+                        p.ast,
+                        Kind::ConvertTimezone,
+                        source_tz = source,
+                        target_tz = arg(&args, 0),
+                        timestamp = arg(&args, 1)
+                    )
                 }
                 _ => {
                     let args = args.into_iter().map(Value::Node).collect();
@@ -105,32 +107,24 @@ fn function(name: &str) -> Option<FunctionFn> {
         },
         "DATEADD" | "DATE_ADD" => |p, args| Ok(build_date_delta(p, Kind::TsOrDsAdd, &args)),
         "DATEDIFF" | "DATE_DIFF" => |p, args| Ok(build_date_delta(p, Kind::TsOrDsDiff, &args)),
-        "REGEXP_SUBSTR" => |p, args| {
-            let pairs = [
-                ("this", arg(&args, 0)),
-                ("expression", arg(&args, 1)),
-                ("position", arg(&args, 2)),
-                ("occurrence", arg(&args, 3)),
-                ("parameters", arg(&args, 4)),
-            ];
-            Ok(p.ast.create(Kind::RegexpExtract, pairs))
-        },
+        "REGEXP_SUBSTR" => {
+            positional!(RegexpExtract, ["this": 0, "expression": 1, "position": 2, "occurrence": 3, "parameters": 4], [])
+        }
         "SPLIT_TO_ARRAY" => |p, args| {
             let separator = match args.get(1) {
                 Some(&separator) => separator,
                 None => p.ast.string(","),
             };
-            let pairs = [("this", arg(&args, 0)), ("expression", separator.into())];
-            Ok(p.ast.create(Kind::StringToArray, pairs))
+            Ok(make!(
+                p.ast,
+                Kind::StringToArray,
+                this = arg(&args, 0),
+                expression = separator
+            ))
         },
-        "ARRAY_CONTAINS" => |p, args| {
-            let pairs = [
-                ("this", arg(&args, 0)),
-                ("expression", arg(&args, 1)),
-                ("check_null", arg(&args, 2)),
-            ];
-            Ok(p.ast.create(Kind::ArrayContains, pairs))
-        },
+        "ARRAY_CONTAINS" => {
+            positional!(ArrayContains, ["this": 0, "expression": 1, "check_null": 2], [])
+        }
         _ => return None,
     })
 }
@@ -147,8 +141,7 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
     if !unpivot {
         return Ok(table);
     }
-    let pairs = [("this", table.into()), ("unpivot", true.into())];
-    p.expression(Kind::Pivot, pairs).map(Some)
+    node!(p, Kind::Pivot, this = table, unpivot = true).map(Some)
 }
 
 // py: parsers/redshift.py::RedshiftParser._parse_convert
@@ -156,8 +149,7 @@ fn parse_convert(p: &mut Parser, _strict: bool, safe: Option<bool>) -> Res {
     let to = p.parse_types(false, false, true, false)?;
     p.match_(TokenType::COMMA);
     let this = p.parse_bitwise()?;
-    let pairs = [("this", this.into()), ("to", to.into()), ("safe", safe.into())];
-    p.expression(Kind::Cast, pairs).map(Some)
+    node!(p, Kind::Cast, this, to, safe).map(Some)
 }
 
 // py: parsers/redshift.py::RedshiftParser._parse_object_transform
@@ -171,12 +163,7 @@ fn parse_object_transform(p: &mut Parser) -> Res {
         true => p.parse_csv(|p| p.parse_expression())?,
         false => Vec::new(),
     };
-    let pairs = [
-        ("this", this.into()),
-        ("keep", keep.into()),
-        ("set_", set.into()),
-    ];
-    p.expression(Kind::ObjectTransform, pairs).map(Some)
+    node!(p, Kind::ObjectTransform, this, keep, set_ = set).map(Some)
 }
 
 // py: parsers/redshift.py::RedshiftParser._parse_approximate_count
@@ -187,9 +174,7 @@ fn parse_approximate_count(p: &mut Parser) -> Res {
     {
         if p.ast.is(func, Kind::Count) && p.ast.is(this, Kind::Distinct) {
             let first = nodes(&p.ast, this, "expressions").first().copied();
-            return p
-                .expression(Kind::ApproxDistinct, [("this", first.into())])
-                .map(Some);
+            return node!(p, Kind::ApproxDistinct, this = first).map(Some);
         }
         if p.ast.is(func, Kind::WithinGroup)
             && p.ast.is(this, Kind::PercentileDisc)
@@ -198,8 +183,7 @@ fn parse_approximate_count(p: &mut Parser) -> Res {
             let ordered = nodes(&p.ast, order, "expressions").first().copied();
             let value = ordered.and_then(|ordered| p.ast.child(ordered, "this"));
             let quantile = p.ast.get(this, "this").clone();
-            let pairs = [("this", value.into()), ("quantile", quantile)];
-            return p.expression(Kind::ApproxQuantile, pairs).map(Some);
+            return node!(p, Kind::ApproxQuantile, this = value, quantile).map(Some);
         }
     }
     p.retreat(index);

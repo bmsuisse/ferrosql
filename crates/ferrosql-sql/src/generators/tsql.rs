@@ -1,15 +1,14 @@
-
 use std::collections::HashMap;
 
 use super::GeneratorPort;
 use crate::ast::{DType, Kind, NodeId, Value};
-use crate::dialects::helpers::{self, StrPosition};
 use crate::dialects::Dialect;
+use crate::dialects::helpers::{self, StrPosition};
 use crate::errors::SqlglotError;
-use crate::optimizer::qualify_columns::qualify_outputs;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::generator::{Expressions, Generator, GeneratorHooks, GeneratorOptions, Sql, SqlFn};
 use crate::not_ported;
+use crate::optimizer::qualify_columns::qualify_outputs;
 use crate::time::format_time;
 use crate::transforms::{self, preprocess};
 
@@ -323,8 +322,7 @@ fn timestrtotime(g: &mut Generator, id: NodeId) -> Sql {
     }
     // Without AT TIME ZONE 'UTC', casting back to DATETIME2 just drops the time zone
     let zone = g.ast.string("UTC");
-    let args = [("this", sql.into()), ("zone", zone.into())];
-    let node = g.ast.create(Kind::AtTimeZone, args);
+    let node = make!(g.ast, Kind::AtTimeZone, this = sql, zone);
     g.sql(node)
 }
 
@@ -370,7 +368,7 @@ fn select_star_from(g: &mut Generator, query: NodeId) -> Result<NodeId, SqlglotE
     let select = g
         .ast
         .select_from_subquery(query, Some(Name::Str("_l_0")), false)?;
-    let star = g.ast.create(Kind::Star, []);
+    let star = make!(g.ast, Kind::Star);
     g.ast.set(select, "expressions", vec![star]);
     Ok(select)
 }
@@ -472,7 +470,7 @@ fn prepare_limit_offset(g: &mut Generator, id: NodeId) -> Result<(), SqlglotErro
     if limit.is_some_and(|limit| g.ast.is(limit, Kind::Fetch)) && offset.is_none() {
         // T-SQL requires an ORDER BY + OFFSET clause in order to FETCH
         let zero = g.ast.number("0");
-        let node = g.ast.create(Kind::Offset, [("expression", zero.into())]);
+        let node = make!(g.ast, Kind::Offset, expression = zero);
         g.ast.set(id, "offset", node);
         offset = Some(node);
     }
@@ -480,7 +478,7 @@ fn prepare_limit_offset(g: &mut Generator, id: NodeId) -> Result<(), SqlglotErro
     if offset.is_some() {
         if g.ast.child(id, "order").is_none() {
             // ORDER BY is required in order to use OFFSET, so we use a noop order by
-            let null = g.ast.create(Kind::Null, []);
+            let null = make!(g.ast, Kind::Null);
             let select = g.ast.select(&[null], true)?;
             let subquery = g.ast.subquery(select, None, true)?;
             g.ast.order_by(id, &[subquery], true, false)?;
@@ -621,12 +619,7 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
         let date = g.cast_node(source, DType::DATE, true)?;
         let epoch = g.ast.string("00010101");
         let unit = g.ast.var(Name::Str("DAY"))?;
-        let args = [
-            ("this", date.into()),
-            ("expression", epoch.into()),
-            ("unit", unit.into()),
-        ];
-        let days = g.ast.create(Kind::DateDiff, args);
+        let days = make!(g.ast, Kind::DateDiff, this = date, expression = epoch, unit);
         let sum = g.ast.binop(days, Kind::Add, &Convert::Number("1"), false);
         g.ast.binop(sum, Kind::Mod, &Convert::Number("7"), false)
     } else {
@@ -652,7 +645,7 @@ fn extract(g: &mut Generator, id: NodeId) -> Sql {
             return Err(SqlglotError::Value("'expression'".to_owned()));
         };
         let this = g.ast.copy(source);
-        g.ast.create(Kind::DayOfYear, [("this", this.into())])
+        make!(g.ast, Kind::DayOfYear, this)
     };
 
     let data_type = g.ast.type_of(id);
@@ -765,7 +758,11 @@ fn is(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/tsql.py::TSQLGenerator.createable_sql
-fn createable(g: &mut Generator, id: NodeId, _: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>) -> Sql {
+fn createable(
+    g: &mut Generator,
+    id: NodeId,
+    _: &mut Vec<(crate::dialects::PropertiesLocation, NodeId)>,
+) -> Sql {
     let sql = g.sql_key(id, "this")?;
     let start = g.dialect.identifier_start;
     let temporary = g.ast.child(id, "properties").is_some_and(|properties| {
@@ -787,8 +784,7 @@ fn column_equals(g: &mut Generator, name: &str, value: &str) -> Result<NodeId, S
         .ast
         .column(Name::Str(name), [None, None, None], &[], None, true)?;
     let value = g.ast.string(value);
-    let args = [("this", column.into()), ("expression", value.into())];
-    Ok(g.ast.create(Kind::EQ, args))
+    Ok(make!(g.ast, Kind::EQ, this = column, expression = value))
 }
 
 // py: generators/tsql.py::TSQLGenerator.create_sql
@@ -845,11 +841,10 @@ fn create(g: &mut Generator, id: NodeId) -> Sql {
         let aliased = g
             .ast
             .alias_(query, Some(Name::Str("temp")), Some(&[]), None, true)?;
-        let star = g.ast.create(Kind::Star, []);
-        let select = g.ast.create(Kind::Select, [("expressions", vec![star].into())]);
+        let star = make!(g.ast, Kind::Star);
+        let select = make!(g.ast, Kind::Select, expressions = vec![star]);
         let select_into = g.ast.from_(select, aliased, false);
-        let into_args = [("this", table.into()), ("temporary", temporary.into())];
-        let into = g.ast.create(Kind::Into, into_args);
+        let into = make!(g.ast, Kind::Into, this = table, temporary);
         g.ast.set(select_into, "into", into);
         if like_property.is_some() {
             let zero = g.ast.number("0");
@@ -950,9 +945,8 @@ fn countif(g: &mut Generator, id: NodeId) -> Sql {
     // T-SQL has no COUNT_IF, so count the rows where the predicate holds
     let this = g.ast.get(id, "this").clone();
     let one = g.ast.number("1");
-    let null = g.ast.create(Kind::Null, []);
-    let args = [("this", this), ("true", one.into()), ("false", null.into())];
-    let node = g.ast.create(Kind::If, args);
+    let null = make!(g.ast, Kind::Null);
+    let node = make!(g.ast, Kind::If, this, true = one, false = null);
     g.func("COUNT", &[node.into()])
 }
 
@@ -1135,8 +1129,7 @@ fn dpipe(g: &mut Generator, id: NodeId) -> Sql {
         ));
     };
     let sum = rest.iter().fold(first, |left, &right| {
-        let args = [("this", left.into()), ("expression", right.into())];
-        g.ast.create(Kind::Add, args)
+        make!(g.ast, Kind::Add, this = left, expression = right)
     });
     g.sql(sum)
 }
@@ -1175,7 +1168,10 @@ fn storedprocedure(g: &mut Generator, id: NodeId) -> Sql {
         false => format!(" {expressions}"),
     };
     Ok(
-        match expressions.trim_matches(crate::generator::is_space).is_empty() {
+        match expressions
+            .trim_matches(crate::generator::is_space)
+            .is_empty()
+        {
             true => this,
             false => format!("{this}{expressions}"),
         },

@@ -33,8 +33,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
                 true => Value::from(p.parse_string()?),
                 false => false.into(),
             };
-            p.expression(Kind::CommentColumnConstraint, [("this", this)])
-                .map(Some)
+            node!(p, Kind::CommentColumnConstraint, this).map(Some)
         },
         _ => return None,
     })
@@ -45,12 +44,7 @@ fn range(token: TokenType) -> Option<RangeFn> {
     match token {
         TokenType::RLIKE => Some(|p, this| {
             let expression = p.parse_bitwise()?;
-            let pairs = [
-                ("this", this.into()),
-                ("expression", expression.into()),
-                ("full_match", true.into()),
-            ];
-            p.expression(Kind::RegexpLike, pairs).map(Some)
+            node!(p, Kind::RegexpLike, this, expression, full_match = true).map(Some)
         }),
         _ => None,
     }
@@ -62,14 +56,12 @@ fn delta(p: &mut Parser, args: &[NodeId], kind: Kind, unit: &str) -> NodeId {
 
 /// `binary_from_function(exp_class)`.
 fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {
-    let pairs = [("this", arg(args, 0)), ("expression", arg(args, 1))];
-    p.ast.create(kind, pairs)
+    make!(p.ast, kind, this = arg(args, 0), expression = arg(args, 1))
 }
 
 fn sha2(p: &mut Parser, args: &[NodeId], length: &str) -> NodeId {
     let length = p.ast.number(length);
-    let pairs = [("this", arg(args, 0)), ("length", length.into())];
-    p.ast.create(Kind::SHA2, pairs)
+    make!(p.ast, Kind::SHA2, this = arg(args, 0), length)
 }
 
 // py: parsers/exasol.py::_build_zeroifnull
@@ -77,19 +69,19 @@ fn sha2(p: &mut Parser, args: &[NodeId], length: &str) -> NodeId {
 fn zero_or_null(p: &mut Parser, args: &[NodeId], zero_if_null: bool) -> NodeId {
     let other = args.first().map(|&this| p.ast.copy(this));
     let zero = p.ast.number("0");
-    let null = p.ast.create(Kind::Null, []);
+    let null = make!(p.ast, Kind::Null);
     let (kind, right, then) = match zero_if_null {
         true => (Kind::Is, null, zero),
         false => (Kind::EQ, zero, null),
     };
-    let pairs = [("this", arg(args, 0)), ("expression", right.into())];
-    let condition = p.ast.create(kind, pairs);
-    let pairs = [
-        ("this", condition.into()),
-        ("true", then.into()),
-        ("false", other.into()),
-    ];
-    p.ast.create(Kind::If, pairs)
+    let condition = make!(p.ast, kind, this = arg(args, 0), expression = right);
+    make!(
+        p.ast,
+        Kind::If,
+        this = condition,
+        true = then,
+        false = other
+    )
 }
 
 // py: parsers/exasol.py::ExasolParser.FUNCTIONS
@@ -112,57 +104,56 @@ fn function(name: &str) -> Option<FunctionFn> {
         "BIT_AND" => |p, a| Ok(binary(p, Kind::BitwiseAnd, &a)),
         "BIT_OR" => |p, a| Ok(binary(p, Kind::BitwiseOr, &a)),
         "BIT_XOR" => |p, a| Ok(binary(p, Kind::BitwiseXor, &a)),
-        "BIT_NOT" => |p, a| Ok(p.ast.create(Kind::BitwiseNot, [("this", arg(&a, 0))])),
+        "BIT_NOT" => |p, a| Ok(make!(p.ast, Kind::BitwiseNot, this = arg(&a, 0))),
         "BIT_LSHIFT" => |p, a| Ok(binary(p, Kind::BitwiseLeftShift, &a)),
         "BIT_RSHIFT" => |p, a| Ok(binary(p, Kind::BitwiseRightShift, &a)),
         "CONVERT_TZ" => |p, a| {
-            let pairs = [
-                ("source_tz", arg(&a, 1)),
-                ("target_tz", arg(&a, 2)),
-                ("timestamp", arg(&a, 0)),
-                ("options", arg(&a, 3)),
-            ];
-            Ok(p.ast.create(Kind::ConvertTimezone, pairs))
+            Ok(make!(
+                p.ast,
+                Kind::ConvertTimezone,
+                source_tz = arg(&a, 1),
+                target_tz = arg(&a, 2),
+                timestamp = arg(&a, 0),
+                options = arg(&a, 3)
+            ))
         },
         "DATE_TRUNC" => |p, a| {
-            let pairs = [("this", arg(&a, 1)), ("unit", arg(&a, 0))];
-            Ok(p.ast.create(Kind::TimestampTrunc, pairs))
+            Ok(make!(
+                p.ast,
+                Kind::TimestampTrunc,
+                this = arg(&a, 1),
+                unit = arg(&a, 0)
+            ))
         },
         "DIV" => |p, a| Ok(binary(p, Kind::IntDiv, &a)),
-        "EVERY" => |p, a| Ok(p.ast.create(Kind::All, [("this", arg(&a, 0))])),
+        "EVERY" => |p, a| Ok(make!(p.ast, Kind::All, this = arg(&a, 0))),
         "HASH_SHA256" => |p, a| Ok(sha2(p, &a, "256")),
         "HASH_SHA512" => |p, a| Ok(sha2(p, &a, "512")),
         "NULLIFZERO" => |p, a| Ok(zero_or_null(p, &a, false)),
         "ZEROIFNULL" => |p, a| Ok(zero_or_null(p, &a, true)),
         "REGEXP_LIKE" => |p, a| {
-            let pairs = [
-                ("this", arg(&a, 0)),
-                ("expression", arg(&a, 1)),
-                ("flag", arg(&a, 2)),
-                ("full_match", true.into()),
-            ];
-            Ok(p.ast.create(Kind::RegexpLike, pairs))
+            Ok(make!(
+                p.ast,
+                Kind::RegexpLike,
+                this = arg(&a, 0),
+                expression = arg(&a, 1),
+                flag = arg(&a, 2),
+                full_match = true
+            ))
         },
         "REGEXP_REPLACE" => |p, a| {
-            let pairs = [
-                ("this", arg(&a, 0)),
-                ("expression", arg(&a, 1)),
-                ("replacement", arg(&a, 2)),
-                ("position", arg(&a, 3)),
-                ("occurrence", arg(&a, 4)),
-            ];
-            Ok(p.ast.create(Kind::RegexpReplace, pairs))
+            Ok(make!(
+                p.ast,
+                Kind::RegexpReplace,
+                this = arg(&a, 0),
+                expression = arg(&a, 1),
+                replacement = arg(&a, 2),
+                position = arg(&a, 3),
+                occurrence = arg(&a, 4)
+            ))
         },
-        "TRUNC" | "TRUNCATE" => |p, a| {
-            helpers::build_formatted_trunc(
-                &mut p.ast, &a, &p.dialect,
-            )
-        },
-        "TO_CHAR" => |p, a| {
-            helpers::build_timetostr_or_tochar(
-                &mut p.ast, &a, &p.dialect,
-            )
-        },
+        "TRUNC" | "TRUNCATE" => |p, a| helpers::build_formatted_trunc(&mut p.ast, &a, &p.dialect),
+        "TO_CHAR" => |p, a| helpers::build_timetostr_or_tochar(&mut p.ast, &a, &p.dialect),
         "TO_DATE" => |p, a| {
             let kind = Kind::TsOrDsToDate;
             Ok(helpers::build_formatted_time(
@@ -178,7 +169,7 @@ fn parse_statement(p: &mut Parser) -> Res {
     // https://docs.exasol.com/db/latest/sql/open_schema.htm
     if p.match_text_seq(&["OPEN", "SCHEMA"]) {
         let this = p.parse_table(TableArgs::default())?;
-        return p.expression(Kind::Use, [("this", this.into())]).map(Some);
+        return node!(p, Kind::Use, this).map(Some);
     }
     p.parse_statement_base()
 }
@@ -202,9 +193,7 @@ fn parse_column(p: &mut Parser) -> Res {
 fn parse_json_extract(p: &mut Parser) -> Res {
     let args = p.parse_expressions()?;
     p.match_r_paren(None)?;
-    let node = p
-        .ast
-        .create(Kind::JSONExtract, [("expressions", args.into())]);
+    let node = make!(p.ast, Kind::JSONExtract, expressions = args);
     if p.match_text_seq(&["EMITS"]) {
         let emits = p.parse_schema(None)?;
         p.ast.set(node, "emits", emits);

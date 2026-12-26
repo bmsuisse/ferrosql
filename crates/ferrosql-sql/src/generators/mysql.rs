@@ -1,6 +1,5 @@
-
-use super::value;
 use super::GeneratorPort;
+use super::value;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{GeneratorClass, PropertiesLocation, helpers};
 use crate::errors::SqlglotError;
@@ -85,7 +84,11 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TimestampAdd => |g, id| helpers::date_add_interval_sql(g, id, "DATE", "ADD"),
         Kind::TimestampDiff => |g, id| {
             let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
-            let args = [unit.into(), value(g, id, "expression"), value(g, id, "this")];
+            let args = [
+                unit.into(),
+                value(g, id, "expression"),
+                value(g, id, "this"),
+            ];
             g.func("TIMESTAMPDIFF", &args)
         },
         Kind::TimestampSub => |g, id| helpers::date_add_interval_sql(g, id, "DATE", "SUB"),
@@ -227,7 +230,10 @@ fn date_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
             return g.func("DATE", &[expr.into()]);
         }
     };
-    g.func("STR_TO_DATE", &[concat.into(), format!("'{format}'").into()])
+    g.func(
+        "STR_TO_DATE",
+        &[concat.into(), format!("'{format}'").into()],
+    )
 }
 
 // py: generators/mysql.py::_str_to_date_sql
@@ -244,14 +250,8 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
         && !(g.ast.is_number(scale) && g.ast.name(scale) == "0")
     {
         let ten = g.ast.number("10");
-        let pow = g.ast.create(
-            Kind::Pow,
-            [("this", ten.into()), ("expression", scale.into())],
-        );
-        let div = g.ast.create(
-            Kind::Div,
-            [("this", timestamp), ("expression", pow.into())],
-        );
+        let pow = make!(g.ast, Kind::Pow, this = ten, expression = scale);
+        let div = make!(g.ast, Kind::Div, this = timestamp, expression = pow);
         timestamp = div.into();
     }
     let format = helpers::generator_format_time(g, id)?;
@@ -262,10 +262,7 @@ fn unix_to_time_sql(g: &mut Generator, id: NodeId) -> Sql {
 pub(super) fn date_add_sql(g: &mut Generator, id: NodeId, kind: &str) -> Sql {
     let unit = helpers::unit_to_var(&mut g.ast, id, "DAY");
     let expression = value(g, id, "expression");
-    let interval = g.ast.create(
-        Kind::Interval,
-        [("this", expression), ("unit", unit.into())],
-    );
+    let interval = make!(g.ast, Kind::Interval, this = expression, unit);
     let args = [value(g, id, "this"), interval.into()];
     g.func(&format!("DATE_{kind}"), &args)
 }
@@ -304,10 +301,7 @@ fn make_interval_sql(g: &mut Generator, id: NodeId) -> Sql {
         }
         let this = g.ast.copy(node);
         let unit = g.ast.var(Name::Str(&unit.to_uppercase()))?;
-        intervals.push(
-            g.ast
-                .create(Kind::Interval, [("this", this.into()), ("unit", unit.into())]),
-        );
+        intervals.push(make!(g.ast, Kind::Interval, this, unit));
     }
     if intervals.is_empty() {
         return g.function_fallback_sql(id);
@@ -554,26 +548,22 @@ fn timestamptrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     let start = "'0000-01-01 00:00:00'";
 
     // Source: https://stackoverflow.com/a/32955740
-    let diff = g.ast.create(
+    let diff = make!(
+        g.ast,
         Kind::TimestampDiff,
-        [
-            ("this", value(g, id, "this")),
-            ("expression", start.into()),
-            ("unit", unit.clone()),
-        ],
+        this = value(g, id, "this"),
+        expression = start,
+        unit = unit.clone()
     );
-    let interval = g
-        .ast
-        .create(Kind::Interval, [("this", diff.into()), ("unit", unit)]);
+    let interval = make!(g.ast, Kind::Interval, this = diff, unit);
     let unit = helpers::unit_to_str(&mut g.ast, interval, "DAY");
     let amount = value(g, interval, "this");
-    let date_add = g.ast.create(
+    let date_add = make!(
+        g.ast,
         Kind::DateAdd,
-        [
-            ("this", start.into()),
-            ("expression", amount),
-            ("unit", unit.into()),
-        ],
+        this = start,
+        expression = amount,
+        unit
     );
     g.sql(date_add)
 }
@@ -583,7 +573,10 @@ fn partition_sql(g: &mut Generator, id: NodeId) -> Sql {
     let listed = g.ast[id].parent.is_some_and(|parent| {
         g.ast.is_any(
             parent,
-            &[Kind::PartitionByRangeProperty, Kind::PartitionByListProperty],
+            &[
+                Kind::PartitionByRangeProperty,
+                Kind::PartitionByListProperty,
+            ],
         )
     });
     match listed {

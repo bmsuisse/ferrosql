@@ -47,13 +47,12 @@ impl Parser {
         let mut this = if self.match_text_seq(&["DIRECTORY"]) {
             let path = self.parse_var_or_string(false)?;
             let row_format = self.parse_row_format(true)?;
-            Some(self.expression(
+            Some(node!(
+                self,
                 Kind::Directory,
-                [
-                    ("this", path.into()),
-                    ("local", local),
-                    ("row_format", row_format.into()),
-                ],
+                this = path,
+                local,
+                row_format
             )?)
         } else {
             // Oracle's ALL keyword is optional.
@@ -106,16 +105,15 @@ impl Parser {
                 p.raise_error("Expected column assignment in INSERT ... SET")?;
                 Ok(None)
             })?;
-            this = Some(self.expression(
+            this = Some(node!(
+                self,
                 Kind::Schema,
-                [("this", this.into()), ("expressions", Value::List(columns))],
+                this,
+                expressions = Value::List(columns)
             )?);
-            let tuple = self.expression(Kind::Tuple, [("expressions", Value::List(values))])?;
+            let tuple = node!(self, Kind::Tuple, expressions = Value::List(values))?;
             let alias = self.parse_table_alias(None)?;
-            set_values = Some(self.expression(
-                Kind::Values,
-                [("expressions", vec![tuple].into()), ("alias", alias.into())],
-            )?);
+            set_values = Some(node!(self, Kind::Values, expressions = vec![tuple], alias)?);
         }
 
         let returning = self.parse_returning()?; // TSQL allows RETURNING before source
@@ -203,7 +201,7 @@ impl Parser {
             // The column list belongs to INSERT.
             if let Some(alias) = self.parse_id_var_default()? {
                 let comments = self.ast.pop_comments(alias);
-                let node = self.ast.create(Kind::TableAlias, [("this", alias.into())]);
+                let node = make!(self.ast, Kind::TableAlias, this = alias);
                 let node = self.finish(node, comments)?;
                 self.ast.set(table, "alias", node);
             }
@@ -240,28 +238,17 @@ impl Parser {
                 ..Default::default()
             })?;
             let values = self.parse_derived_table_values(false)?;
-            let insert = self.expression(
-                Kind::Insert,
-                [("this", table.into()), ("expression", values.into())],
-            )?;
-            expressions.push(self.expression(
+            let insert = node!(self, Kind::Insert, this = table, expression = values)?;
+            expressions.push(node!(
+                self,
                 Kind::ConditionalInsert,
-                [
-                    ("this", insert.into()),
-                    ("expression", expression.into()),
-                    ("else_", else_),
-                ],
+                this = insert,
+                expression,
+                else_
             )?);
         }
         let source = self.parse_table_plain()?;
-        let node = self.ast.create(
-            Kind::MultitableInserts,
-            [
-                ("kind", kind.into()),
-                ("expressions", expressions.into()),
-                ("source", source.into()),
-            ],
-        );
+        let node = make!(self.ast, Kind::MultitableInserts, kind, expressions, source);
         self.finish(node, comments)
     }
 
@@ -320,11 +307,7 @@ impl Parser {
             true => self.parse_table_part(false)?.into(),
             false => Value::Bool(false),
         };
-        self.expression(
-            Kind::Returning,
-            [("expressions", expressions.into()), ("into", into)],
-        )
-        .map(Some)
+        node!(self, Kind::Returning, expressions, into).map(Some)
     }
 
     // py: parser.py::Parser._parse_delete
@@ -391,10 +374,7 @@ impl Parser {
         if self.match_(TokenType::EQ) {
             let comments = self.prev_comments.clone();
             let value = self.parse_disjunction()?;
-            let node = self.ast.create(
-                Kind::EQ,
-                [("this", this.into()), ("expression", value.into())],
-            );
+            let node = make!(self.ast, Kind::EQ, this, expression = value);
             return self.finish(node, comments).map(Some);
         }
         Ok(this)
@@ -489,17 +469,16 @@ impl Parser {
         };
         let whens = self.parse_when_matched()?;
         let returning = self.parse_returning()?;
-        self.expression(
+        node!(
+            self,
             Kind::Merge,
-            [
-                ("this", target.into()),
-                ("using", using.into()),
-                ("on", on),
-                ("using_cond", using_cond),
-                ("whens", whens.into()),
-                ("returning", returning.into()),
-                ("schema_evolution", evolution),
-            ],
+            this = target,
+            using,
+            on,
+            using_cond,
+            whens,
+            returning,
+            schema_evolution = evolution
         )
         .map(Some)
     }
@@ -524,11 +503,11 @@ impl Parser {
 
             let then = if self.match_(TokenType::INSERT) {
                 let star = match self.match_text_seq(&["ALL", "BY", "NAME"]) {
-                    true => Some(self.ast.create(Kind::Star, [])),
+                    true => Some(make!(self.ast, Kind::Star)),
                     false => self.parse_star()?,
                 };
                 Some(match star {
-                    Some(star) => self.expression(Kind::Insert, [("this", star.into())])?,
+                    Some(star) => node!(self, Kind::Insert, this = star)?,
                     None => {
                         let this = match self.match_text_seq(&["ROW"]) {
                             true => Some(self.ast.var(Name::Str("ROW"))?),
@@ -551,10 +530,10 @@ impl Parser {
                 })
             } else if self.match_(TokenType::UPDATE) {
                 Some(if let Some(star) = self.parse_star()? {
-                    self.expression(Kind::Update, [("expressions", star.into())])?
+                    node!(self, Kind::Update, expressions = star)?
                 } else if self.match_text_seq(&["ALL", "BY", "NAME"]) {
-                    let star = self.ast.create(Kind::Star, []);
-                    self.expression(Kind::Update, [("expressions", vec![star].into())])?
+                    let star = make!(self.ast, Kind::Star);
+                    node!(self, Kind::Update, expressions = vec![star])?
                 } else {
                     let items = match self.match_(TokenType::SET) {
                         true => self.parse_csv(|p| p.parse_update_assignment())?.into(),
@@ -568,21 +547,13 @@ impl Parser {
                 })
             } else if self.match_(TokenType::DELETE) {
                 let text = self.prev_text();
-                Some(self.expression(Kind::Var, [("this", text.into())])?)
+                Some(node!(self, Kind::Var, this = text)?)
             } else {
                 self.parse_var_from_options(flags.conflict_actions, true)?
             };
 
-            whens.push(self.expression(
-                Kind::When,
-                [
-                    ("matched", matched.into()),
-                    ("source", source),
-                    ("condition", condition.into()),
-                    ("then", then.into()),
-                ],
-            )?);
+            whens.push(node!(self, Kind::When, matched, source, condition, then)?);
         }
-        self.expression(Kind::Whens, [("expressions", whens.into())])
+        node!(self, Kind::Whens, expressions = whens)
     }
 }
