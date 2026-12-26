@@ -3,6 +3,9 @@
 ## Unreleased
 
 - A user's or a plugin's dialect class is found by its name wherever a dialect string is accepted, as in sqlglot.
+- A dialect class's flags, numbers, `NORMALIZATION_STRATEGY`, `NULL_ORDERING` and
+  `NORMALIZE_FUNCTIONS` take effect. Attributes that cannot, and `execute` with a dialect's own
+  overrides, raise `NotImplementedError` instead of being ignored.
 
 ## 0.2.0
 

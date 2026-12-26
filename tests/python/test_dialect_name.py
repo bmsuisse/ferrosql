@@ -72,3 +72,62 @@ def test_found_by_name_as_in_sqlglot():
         for registry, before in saved:
             registry.clear()
             registry.update(before)
+
+
+SETTINGS = (
+    ("NORMALIZATION_STRATEGY", "UPPERCASE", "SELECT Foo FROM Bar"),
+    ("NULL_ORDERING", "nulls_are_large", "SELECT a FROM t ORDER BY a"),
+    ("NORMALIZE_FUNCTIONS", False, "SELECT myFunc(a) FROM t"),
+    ("CONCAT_COALESCE", True, "SELECT CONCAT(a, b) FROM t"),
+    ("INDEX_OFFSET", 1, "SELECT x[1] FROM t"),
+    ("TYPED_DIVISION", True, "SELECT a / b FROM t"),
+    ("SUPPORTS_NULL_TYPE", True, "SELECT NULL AS n"),
+    ("IDENTIFIERS_CAN_START_WITH_DIGIT", True, "SELECT 1a FROM t"),
+    ("NUMBERS_CAN_BE_UNDERSCORE_SEPARATED", True, "SELECT 1_000"),
+)
+
+
+@pytest.mark.parametrize("name,value,sql", SETTINGS)
+def test_class_settings_as_in_sqlglot(name, value, sql):
+    found = []
+    for lib in (sqlglot, ferrosql):
+        module = lambda path: importlib.import_module(f"{lib.__name__}.{path}")
+        if name == "NORMALIZATION_STRATEGY":
+            value = module("dialects.dialect").NormalizationStrategy(value)
+        custom = type(f"Set_{name.lower()}", (lib.Dialect,), {name: value})
+        schema = {"t": {"a": "int", "b": "int", "x": "array<int>", "1a": "int"}, "bar": {"foo": "int"}, "BAR": {"FOO": "int"}}
+        results = []
+        for dialect in (custom, custom.__name__.lower()):
+            tree = lib.parse_one(sql, read=dialect)
+            typed = module("optimizer.annotate_types").annotate_types(tree.copy(), dialect=dialect)
+            results += [
+                tree.sql(dialect),
+                tree.sql("duckdb"),
+                lib.parse_one(sql).sql(dialect),
+                module("optimizer").optimize(tree, schema, dialect=dialect).sql(dialect),
+                [projection.type.sql() for projection in typed.selects],
+            ]
+        found.append(results)
+    assert found[1] == found[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"TIME_MAPPING": {"yyyy": "%Y"}}, {"PSEUDOCOLUMNS": {"ROWNUM"}}, {"NULL_ORDERING": "nulls_are_first"}],
+)
+def test_class_settings_the_core_cannot_change_are_refused(body):
+    custom = type("Refused", (ferrosql.Dialect,), body)
+    with pytest.raises(NotImplementedError, match=next(iter(body))):
+        ferrosql.parse_one("SELECT 1", read=custom)
+
+
+@pytest.mark.parametrize("body", [{"INDEX_OFFSET": 1}, {"Generator": None}])
+def test_execute_refuses_what_it_would_ignore(body):
+    if "Generator" in body:
+        column = {ferrosql.exp.Column: lambda self, e: e.name}
+        body = {"Generator": type("Generator", (ferrosql.Dialect.generator_class,), {"TRANSFORMS": column})}
+    custom = type("Executing", (ferrosql.Dialect,), body)
+    executor = importlib.import_module("ferrosql.executor")
+    for dialect in (custom, "executing"):
+        with pytest.raises(NotImplementedError, match="execute"):
+            executor.execute("SELECT a FROM t", tables={"t": [{"a": 1}]}, dialect=dialect)

@@ -37,19 +37,24 @@ def _value(kind, value):
     return value
 
 
-_OVERRIDABLE = (
-    "DATE_PART_MAPPING",
-    "SUPPORTS_FORWARD_ALIAS_REFS",
-    "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS",
-)
-
-
 def _flags(dialect):
-    """The `_OVERRIDABLE` attributes set on a dialect instance or on one of its classes."""
+    """The class attributes set on a dialect instance or on one of its classes."""
     classes = dialect.__mro__ if isinstance(dialect, type) else (dialect, *type(dialect).__mro__)
-    found = {name: vars(c)[name] for c in reversed(classes) for name in _OVERRIDABLE if name in vars(c)}
+    found = {name: value for c in reversed(classes) for name, value in vars(c).items() if name.isupper()}
     # `_AliasFlag` on the base class only reads the core's value back: it overrides nothing
-    return {name: value for name, value in found.items() if not hasattr(value, "__get__")}
+    found = {name: value for name, value in found.items() if not hasattr(value, "__get__")}
+    cls = dialect if isinstance(dialect, type) else type(dialect)
+    if "NORMALIZATION_STRATEGY" in found and dialect is not cls:
+        found["NORMALIZATION_STRATEGY"] = dialect.normalization_strategy
+    # As `_Dialect.__new__`, which looks at the class's own name
+    if cls not in _BUILTIN.values() and cls.__name__.lower() not in ("dialect", "bigquery", "snowflake"):
+        found["INITCAP_SUPPORTS_CUSTOM_DELIMITERS"] = False
+    # A value the core already has changes nothing
+    return {
+        name: value
+        for name, value in found.items()
+        if (core := expressions._class_attribute(cls._spec, name)) is None or _value(*core) != value
+    }
 
 
 def _attribute(cls, spec, name):
@@ -267,7 +272,13 @@ class Dialect(metaclass=_Dialect):
         self._spec, self.version, strategy, self.settings = _settings(
             cls._spec, kwargs, cls.SUPPORTED_SETTINGS
         )
-        self.normalization_strategy = _STRATEGIES[strategy.upper()]
+        # The class's own strategy, unless the settings give one
+        if kwargs.get("normalization_strategy") is None:
+            strategy = next(
+                (vars(c)["NORMALIZATION_STRATEGY"] for c in cls.__mro__ if "NORMALIZATION_STRATEGY" in vars(c)),
+                strategy,
+            )
+        self.normalization_strategy = _STRATEGIES[str.upper(strategy).replace("_", "")]
 
     def __eq__(self, other):
         return type(self) == other

@@ -6,6 +6,9 @@ implement the `Overrides` trait instead, see [below](#rust).
 
 A `Tokenizer` override that would change how SQL is quoted or escaped is not ported
 (nor is `JSONPathTokenizer`).
+Class attributes work when they are flags, numbers, `NORMALIZATION_STRATEGY`, `NULL_ORDERING` or
+`NORMALIZE_FUNCTIONS`; mappings, sets and the other ones raise `NotImplementedError`, as does `execute`
+with a dialect that overrides anything.
 In Python, a custom dialect cannot be cached, and batches with one run serially.
 
 ```python
