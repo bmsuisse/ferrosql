@@ -17,6 +17,16 @@ Databricks; `reduce` with a final function and `percentile` to DuckDB.
   `python -m ferrosql format [--check]` in Python.
 - Type stubs, in `ferrosql-stubs`, for every submodule, so that type checkers resolve them.
 - New in Rust: `partial_lineage::NamedTables`, the tables of `check_tables` loaded once.
+- Faster: generating long `AND` / `OR` chains takes linear time.
+- Faster: moving many nested `WITH`s to the top level (towards T-SQL) takes one pass.
+- Faster: rewriting a `QUALIFY` with many window predicates.
+- Faster: simplifying long `||` chains.
+- Python: `Tokenizer.tokenize` and `anonymize` release the GIL while they work.
+- Fixed, unlike sqlglot: `qualify` raises `Ambiguous column` where it bound a column, ambiguous in a subquery,
+  to the outer query.
+- Fixed: the executor raises `ExecuteError`, not `ValueError`, for `LIMIT -1` or `LIMIT NULL`.
+- Fixed, unlike sqlglot: `APPROX_QUANTILES` with more than 100000 buckets is unsupported in DuckDB output, where
+  it took all memory.
 
 ## 0.2.1
 
