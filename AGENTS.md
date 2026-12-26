@@ -9,6 +9,8 @@ ferrosql is inspired by sqlglot and started as a Rust port of it (commit `e43ff3
 - Since 2026-12-26 ferrosql moves past sqlglot: its tests are the floor and are never edited. Where an engine
   run proves sqlglot wrong, fix it, record it in `docs/fixes.md` (and `tests/conformance/deviations.json` if a
   pinned test expects the old output). New behaviour gets tests in `tests/hardening`.
+- Lean code (use the nanolize / simplify-code and ponytail skills): the smallest change that solves it, reuse what
+  exists, delete more than you add, comments only for a why the code cannot show. Size the diff before committing.
 - Keep the structure traceable: one Rust file per Python file, same function names, and a `// py: path::name` comment on each ported function. Upstream updates depend on this.
 - All logic is Rust. A thin Python layer for boilerplate (class declarations, glue, re-exports) is fine.
 - The Rust crate does everything sqlglot does, with no Python: parse, build and edit trees, transpile,
