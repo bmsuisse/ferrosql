@@ -1,9 +1,11 @@
 //! `query_blocks` and `render_physical`, on made-up queries.
 
 use ferrosql::blocks::{
-    Block, JoinKind, NotPhysical, QueryBlocks, RelationKind, query_blocks, render_physical,
+    Block, JoinKind, NotPhysical, QueryBlocks, RelationKind, query_blocks, query_blocks_of,
+    render_physical,
 };
 use ferrosql::dialects::Dialect;
+use ferrosql::parser::ParserOptions;
 use ferrosql::partial_lineage::SourceColumn;
 
 fn blocks(sql: &str) -> QueryBlocks {
@@ -247,4 +249,20 @@ fn set_operations_of_one_column_are_direct() {
         let found = rendered(body, &format!("{column} = 1"));
         assert_eq!(found.as_deref(), Ok("a.k = 1"), "{body}");
     }
+}
+
+#[test]
+fn blocks_of_a_parsed_statement() {
+    let dialect = Dialect::get_or_raise("mysql").unwrap();
+    let parse = |sql: &str| dialect.parse(sql, ParserOptions::default()).unwrap();
+    let (ast, statements) = parse("SELECT 1; SELECT a FROM t; DELETE FROM t");
+    let statements: Vec<_> = statements.into_iter().flatten().collect();
+    let found = query_blocks_of(ast.clone(), statements[1], &dialect, |_, _, _| None).unwrap();
+    assert!(found.incomplete.is_empty());
+    assert_eq!(found.blocks[0].relations[0].alias, "t");
+    assert!(query_blocks_of(ast, statements[2], &dialect, |_, _, _| None).is_err());
+    let (ast, statements) = parse("SELECT a /*! FROM u */ FROM t");
+    let statement = statements[0].unwrap();
+    let found = query_blocks_of(ast, statement, &dialect, |_, _, _| None).unwrap();
+    assert!(!found.incomplete.is_empty());
 }

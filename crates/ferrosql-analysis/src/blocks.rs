@@ -12,8 +12,8 @@ use crate::facts::{Incomplete, PredicateColumn, Read, Reader, TableRef, prepare,
 use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
-    MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, check_size, inner_query,
-    one_statement, position, size,
+    Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, check_size,
+    inner_query, one_statement, position, size,
 };
 use crate::redact::quietly;
 
@@ -303,41 +303,89 @@ pub fn query_blocks(
 ) -> Result<QueryBlocks, SqlglotError> {
     // The parser's warnings quote the SQL
     quietly(|| {
-        let (mut ast, statement) = one_statement(sql, dialect)?;
-        check_size(&ast, statement)?;
-        let mut prepared = prepare(&mut ast, statement, dialect, &mut |_| false);
-        if sql.contains("/*!") || sql.contains("/*M!") {
-            prepared.tables.flag(Incomplete::ExecutableComment);
-        }
-        let (query, _) = inner_query(&mut ast, prepared.statement)?;
-        let query = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())?;
-        let Some((scopes, root)) = build_scope(&mut ast, query)? else {
-            return Err(SqlglotError::Other("a query without a scope".to_owned()));
-        };
-        let by_select: HashMap<NodeId, ScopeId> = scopes
-            .traverse(root)
-            .into_iter()
-            .map(|scope| (scopes[scope].expression, scope))
-            .collect();
-        let mut reader = Reader::new(
-            &mut ast,
-            scopes,
-            Some(root),
-            &mut schema,
-            dialect,
-            &prepared.tables,
-        );
-        let complete = prepared.tables.incomplete.is_empty();
-        let mut builder = Builder::new(&mut reader, query, complete);
-        let blocks = builder.blocks(&by_select);
-        let direct = builder.direct;
-        Ok(QueryBlocks {
-            ast,
-            blocks,
-            incomplete: prepared.tables.incomplete,
-            direct,
-            dialect: dialect.clone(),
-        })
+        let (ast, statement) = one_statement(sql, dialect)?;
+        let executable = sql.contains("/*!") || sql.contains("/*M!");
+        blocks_of(ast, statement, dialect, &mut schema, executable)
+    })
+}
+
+/// [`query_blocks`] of a statement already parsed, as
+/// [`partial_lineage_of`](crate::partial_lineage::partial_lineage_of). The limit on the SQL text is
+/// the caller's.
+///
+/// ```
+/// use ferrosql_core::blocks::query_blocks_of;
+/// use ferrosql_core::dialects::Dialect;
+/// use ferrosql_core::parser::ParserOptions;
+///
+/// let dialect = Dialect::get_or_raise("databricks")?;
+/// let (ast, statements) = dialect.parse("USE s; SELECT a FROM t", ParserOptions::default())?;
+/// let last = statements.into_iter().flatten().last().ok_or("no statement")?;
+/// let found = query_blocks_of(ast, last, &dialect, |_, _, _| None)?;
+/// assert_eq!(found.blocks.len(), 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn query_blocks_of(
+    ast: Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+) -> Result<QueryBlocks, SqlglotError> {
+    if !ast.holds(statement) {
+        return Err(SqlglotError::Other(
+            "the statement is not of this tree".to_owned(),
+        ));
+    }
+    // Without the text, only the comments which the parser kept tell
+    let executable = ast.walk(statement, true).any(|node| {
+        let comments = &ast[node].comments;
+        comments
+            .iter()
+            .any(|c| c.starts_with('!') || c.starts_with("M!"))
+    });
+    quietly(|| blocks_of(ast, statement, dialect, &mut schema, executable))
+}
+
+fn blocks_of(
+    mut ast: Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    schema: &mut Lookup<'_>,
+    executable: bool,
+) -> Result<QueryBlocks, SqlglotError> {
+    check_size(&ast, statement)?;
+    let mut prepared = prepare(&mut ast, statement, dialect, &mut |_| false);
+    if executable {
+        prepared.tables.flag(Incomplete::ExecutableComment);
+    }
+    let (query, _) = inner_query(&mut ast, prepared.statement)?;
+    let query = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())?;
+    let Some((scopes, root)) = build_scope(&mut ast, query)? else {
+        return Err(SqlglotError::Other("a query without a scope".to_owned()));
+    };
+    let by_select: HashMap<NodeId, ScopeId> = scopes
+        .traverse(root)
+        .into_iter()
+        .map(|scope| (scopes[scope].expression, scope))
+        .collect();
+    let mut reader = Reader::new(
+        &mut ast,
+        scopes,
+        Some(root),
+        schema,
+        dialect,
+        &prepared.tables,
+    );
+    let complete = prepared.tables.incomplete.is_empty();
+    let mut builder = Builder::new(&mut reader, query, complete);
+    let blocks = builder.blocks(&by_select);
+    let direct = builder.direct;
+    Ok(QueryBlocks {
+        ast,
+        blocks,
+        incomplete: prepared.tables.incomplete,
+        direct,
+        dialect: dialect.clone(),
     })
 }
 
