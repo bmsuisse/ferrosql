@@ -13,3 +13,15 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 - [#9698](https://github.com/tobymao/sqlglot/issues/9698): ClickHouse gets `quantileExactInclusive` / `quantileExactWeighted` for `PERCENTILE_CONT` / `PERCENTILE_DISC`. `MEDIAN` and Spark `percentile` map as in sqlglot.
 - [#9709](https://github.com/tobymao/sqlglot/issues/9709): `REGEXP_REPLACE` group references are rewritten between `$1` (Hive, Spark, Presto) and `\1` (DuckDB, Postgres, Snowflake, BigQuery) in literal replacements.
 - [#9708](https://github.com/tobymao/sqlglot/issues/9708): nested bitwise functions keep their grouping in infix output.
+
+Databricks SQL that sqlglot gets wrong, checked against the Databricks SQL reference (no sqlglot issue filed;
+`tests/python/test_roundtrip.py`).
+They have no `FIXES` entry, so `tools/differential.py` reports them:
+
+- `quantile_cont` / `quantile_disc` become `PERCENTILE_CONT(q) WITHIN GROUP (ORDER BY x)`, the only form Databricks has.
+- `list_zip` becomes `ARRAYS_ZIP`, a `NULL` list read as empty; with `truncate` true it stays as written.
+- `prefix`, `suffix` and `strlen` become `STARTSWITH`, `ENDSWITH` and `OCTET_LENGTH`.
+- DuckDB `log(x)` is base 10 and becomes `LOG10(x)`; `date_part` weekdays become `(DAYOFWEEK(d) - 1)`, `isodow` `DOW_ISO`.
+- Adding an interval uses `+`: `DATEADD` takes a number.
+- `DATEDIFF` that counts boundaries (DuckDB `date_diff`, and Snowflake and others alike) truncates its operands first, except for weeks: Databricks counts whole units.
+- `arg_max` / `arg_min` keep their count: `max_by(x, y, n)`, Databricks Runtime 18.1 and later.

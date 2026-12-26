@@ -1,4 +1,4 @@
-use crate::ast::{GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId};
+use crate::ast::{FROM_DUCKDB, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value};
 
 use super::{Generator, Sql};
 
@@ -15,6 +15,9 @@ impl Generator {
         );
         if percentile && self.dialect.data.name == "clickhouse" {
             return self.clickhouse_percentile_sql(id).transpose();
+        }
+        if self.dialect.data.name == "databricks" {
+            return self.databricks_sql(id).transpose();
         }
         None
     }
@@ -140,6 +143,187 @@ impl Generator {
             true => format!("quantileExactWeighted({level})({value}, 1)"),
             false => format!("quantileExactInclusive({level})({value})"),
         }))
+    }
+
+    /// Where sqlglot writes SQL that Databricks rejects or reads differently (docs/fixes.md).
+    fn databricks_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        match self.ast[id].kind {
+            Kind::PercentileCont => self.within_group(id, "PERCENTILE_CONT"),
+            Kind::PercentileDisc => self.within_group(id, "PERCENTILE_DISC"),
+            Kind::DateAdd => self.add_interval(id),
+            Kind::DateDiff => {
+                self.truncate_to_unit(id)?;
+                Ok(None)
+            }
+            Kind::ArgMax => self.with_count(id, "MAX_BY"),
+            Kind::ArgMin => self.with_count(id, "MIN_BY"),
+            Kind::Anonymous => self.renamed_function(id),
+            Kind::Log => self.log10(id),
+            _ => Ok(None),
+        }
+    }
+
+    /// Databricks has no two argument `percentile_cont` or `percentile_disc`.
+    fn within_group(
+        &mut self,
+        id: NodeId,
+        name: &str,
+    ) -> Result<Option<String>, super::SqlglotError> {
+        let (Some(value), Some(level)) =
+            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        else {
+            return Ok(None);
+        };
+        let nulls_modified = self.ast[id].parent.is_some_and(|parent| {
+            self.ast
+                .is_any(parent, &[Kind::IgnoreNulls, Kind::RespectNulls])
+        });
+        if nulls_modified || self.ast.is_any(value, &[Kind::Order, Kind::Distinct]) {
+            return Ok(None);
+        }
+        let value = self.sql(value)?;
+        let level = self.sql(level)?;
+        Ok(Some(format!(
+            "{name}({level}) WITHIN GROUP (ORDER BY {value})"
+        )))
+    }
+
+    /// `DATEADD` takes a number, so an interval is added with `+`.
+    fn add_interval(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let Some(amount) = self
+            .ast
+            .child(id, "expression")
+            .filter(|&amount| self.ast.is(amount, Kind::Interval))
+        else {
+            return Ok(None);
+        };
+        if self.ast.child(id, "unit").is_some() {
+            return Ok(None);
+        }
+        let date = self.sql_key(id, "this")?;
+        let sum = format!("{date} + {}", self.sql(amount)?);
+        let operand = self.ast[id]
+            .parent
+            .is_some_and(|parent| self.ast.is(parent, Kind::Binary));
+        Ok(Some(if operand { format!("({sum})") } else { sum }))
+    }
+
+    /// `DATEDIFF` counts whole units, so counting boundaries needs truncated operands.
+    fn truncate_to_unit(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
+        let Some(unit) = self.ast.child(id, "unit").filter(|&unit| {
+            self.flag(id, "date_part_boundary")
+                && matches!(
+                    self.ast.name(unit).to_ascii_uppercase().as_str(),
+                    "YEAR" | "QUARTER" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND"
+                )
+        }) else {
+            return Ok(());
+        };
+        for key in ["this", "expression"] {
+            let Some(operand) = self.ast.child(id, key) else {
+                continue;
+            };
+            let unit = self.ast.copy(unit);
+            let operand = self.ast.copy(operand);
+            // TimestampTrunc, as TRUNC has no units below the week.
+            let parts = [("this", operand.into()), ("unit", unit.into())];
+            let truncated = self.ast.create(Kind::TimestampTrunc, parts);
+            self.ast.set(id, key, truncated);
+        }
+        // Once only, should the node be written again.
+        self.ast.set(id, "date_part_boundary", Value::None);
+        Ok(())
+    }
+
+    /// `max_by` and `min_by` take the count as a third argument.
+    fn with_count(
+        &mut self,
+        id: NodeId,
+        name: &str,
+    ) -> Result<Option<String>, super::SqlglotError> {
+        if self.ast.child(id, "count").is_none() || self.ast.child(id, "expression").is_none() {
+            return Ok(None);
+        }
+        let args = ["this", "expression", "count"].map(|key| self.ast.get(id, key).clone());
+        self.func(name, &args).map(Some)
+    }
+
+    /// DuckDB's one argument `log` is base 10, Databricks' is natural.
+    fn log10(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        if !self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            || self.ast.child(id, "expression").is_some()
+        {
+            return Ok(None);
+        }
+        let value = self.ast.get(id, "this").clone();
+        self.func("LOG10", &[value]).map(Some)
+    }
+
+    /// DuckDB counts weekdays from Sunday = 0, Databricks from 1, and names the ISO one `DOW_ISO`.
+    fn weekday_part(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let &[Value::Node(field), Value::Node(date)] = self.ast.expressions(id) else {
+            return Ok(None);
+        };
+        if !self.ast[id].meta.get(FROM_DUCKDB).truthy() || !self.ast.is(field, Kind::Literal) {
+            return Ok(None);
+        }
+        match self.ast.name(field).to_ascii_lowercase().as_str() {
+            "dow" | "dayofweek" | "weekday" => {
+                let date = self.sql(date)?;
+                Ok(Some(format!("(DAYOFWEEK({date}) - 1)")))
+            }
+            "isodow" => {
+                let iso = self.ast.string("DOW_ISO");
+                self.func("DATE_PART", &[iso.into(), date.into()]).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// DuckDB functions that pass through by name and that Databricks calls something else.
+    fn renamed_function(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        if self.ast[id]
+            .parent
+            .is_some_and(|parent| self.ast.is(parent, Kind::Dot))
+        {
+            return Ok(None);
+        }
+        let mut args = self.ast.expressions(id).to_vec();
+        let name = self.ast.name(id).to_ascii_uppercase();
+        if name == "DATE_PART" {
+            return self.weekday_part(id);
+        }
+        let renamed = match (name.as_str(), args.len()) {
+            ("PREFIX", 2) => "STARTSWITH",
+            ("SUFFIX", 2) => "ENDSWITH",
+            ("STRLEN", 1) => "OCTET_LENGTH",
+            ("LIST_ZIP", 1..) => "ARRAYS_ZIP",
+            _ => return Ok(None),
+        };
+        if renamed != "ARRAYS_ZIP" {
+            return self.func(renamed, &args).map(Some);
+        }
+        // LIST_ZIP's last argument may be its `truncate` flag, which ARRAYS_ZIP has no form for.
+        let flag = args
+            .last()
+            .and_then(Value::as_node)
+            .filter(|&last| self.ast.is(last, Kind::Boolean));
+        if let Some(flag) = flag {
+            if self.ast.get(flag, "this").truthy() {
+                return Ok(None);
+            }
+            args.pop();
+        }
+        // LIST_ZIP reads a NULL list as empty, ARRAYS_ZIP returns NULL.
+        let mut lists = Vec::with_capacity(args.len());
+        for list in args.iter().filter_map(Value::as_node) {
+            let sql = self.sql(list)?;
+            lists.push(Value::from(match self.ast.is(list, Kind::Array) {
+                true => sql,
+                false => format!("COALESCE({sql}, ARRAY())"),
+            }));
+        }
+        self.func(renamed, &lists).map(Some)
     }
 }
 
