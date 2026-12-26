@@ -82,7 +82,7 @@ The executor returns other rows than sqlglot's where DuckDB shows its rows to be
 - `%` takes the sign of the dividend.
 - `BY NAME` set operations match columns by name; a column one side lacks is `NULL` (`LEFT`, `INNER` narrow them; `ON (..)` is an error).
 - `CONCAT` skips `NULL` in the dialects that do so (DuckDB, PostgreSQL); in Spark and Databricks it stays `NULL`, as `||` does everywhere.
-- `DISTINCT` keeps columns (not yet aggregates sharing an alias) of different columns of the same name apart, as `t.a, u.a`.
+- `DISTINCT` keeps columns of the same name apart, as `t.a, u.a` (not yet aggregates which share an alias).
 - `optimize_joins` moves no condition out of a `SEMI` join (nor, as in sqlglot, an `ANTI` join), so it cannot reorder
   the join ahead of a table its condition reads.
 - `-NULL` and `~NULL` are `NULL`; `NULLIF` and `IS [NOT] DISTINCT FROM` run.
