@@ -296,6 +296,14 @@ pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
     if name.is_empty() {
         return Ok(unnest);
     }
+    // In `AS t(i)` the column is `i`, and `t` stays the table (docs/fixes.md).
+    let listed = ast
+        .child(expression, "alias")
+        .map_or_else(Vec::new, |table| nodes(ast, table, "columns"));
+    if !listed.is_empty() {
+        let columns: Vec<Name> = listed.into_iter().map(Name::Node).collect();
+        return Ok(ast.alias_(unnest, Some(Name::Str(&name)), Some(&columns), None, false)?);
+    }
     let columns = [Name::Str(&name)];
     Ok(ast.alias_(unnest, Some(Name::Str("_u")), Some(&columns), None, false)?)
 }

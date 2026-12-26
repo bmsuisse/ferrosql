@@ -121,7 +121,11 @@ impl Parser {
 
     // py: parser.py::Parser._is_table_query
     pub fn is_table_query(&self) -> bool {
-        self.flags.supports_table_query
+        // Spark and Databricks read `TABLE t` too (docs/fixes.md). Only as a whole statement or in
+        // parentheses: sqlglot pins `INSERT .. TABLE t` as it is written.
+        (self.flags.supports_table_query
+            || (matches!(self.dialect.data.name, "spark" | "databricks")
+                && (self.index == 0 || self.prev_type() == TokenType::L_PAREN)))
             && self.curr_type() == TokenType::TABLE
             && (self.flags.id_var_tokens.contains(self.next_type())
                 || self.next_type() == TokenType::ONLY)
@@ -227,9 +231,11 @@ impl Parser {
             self.advance();
             let primary = self.parse_token_entry(Table::Primary, token_type)?;
 
-            if token_type == TokenType::STRING {
+            // `'a' r'b'` is one more adjacent literal (docs/fixes.md).
+            let string = |t| matches!(t, TokenType::STRING | TokenType::RAW_STRING);
+            if string(token_type) {
                 let mut expressions: Vec<NodeId> = primary.into_iter().collect();
-                while self.peek(TokenType::STRING) {
+                while string(self.curr_type()) {
                     if self.is_connected() && self.flags.adjacent_strings_cannot_be_connected {
                         self.raise_error(
                             "Adjacent string literals need to be separated by whitespace or \
@@ -362,6 +368,7 @@ impl Parser {
             variant_extract = true,
             requires_json
         )?;
+        self.note_spark(extract);
         path.push(make!(self.ast, Kind::JSONPathRoot));
         Ok(Some(extract))
     }
