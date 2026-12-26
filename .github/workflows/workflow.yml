@@ -65,7 +65,9 @@ jobs:
           fi
           echo "version=$version release=$release" | tr ' ' '\n' | tee -a "$GITHUB_OUTPUT"
 
-  # Every runner is of the wheel's own platform, so each wheel is trained (PGO) and tested there.
+  # Every wheel is trained (PGO) and tested on its own architecture. The Intel Mac one is
+  # cross-compiled on the faster arm64 runner; its x86_64 Python, and so PGO and the test, run
+  # under Rosetta.
   # The sdist is not profile-guided: whoever installs it gets a plain release build.
   wheels:
     needs: plan
@@ -77,7 +79,7 @@ jobs:
           - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
-          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { name: macos-x86_64, os: macos-15, target: x86_64-apple-darwin, python-arch: x64 }
           - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -94,6 +96,8 @@ jobs:
           python-version: |
             3.14
             3.10
+          # empty: the runner's own
+          architecture: ${{ matrix.python-arch }}
       # Linux builds in the manylinux container. The action adds llvm-tools, which PGO needs.
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
