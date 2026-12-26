@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::errors::TokenError;
 use crate::helper::{decode_unicode_escapes, seq_get};
+use crate::plain::Plain;
 use crate::tokens::{
     HeredocTagPattern, HexStringWhitespace, Text, Token, TokenType, TokenizerConfig,
 };
@@ -48,7 +49,7 @@ pub fn cached<C: Borrow<TokenizerConfig>, R>(
 
 /// `SINGLE_TOKENS`, indexed directly for ASCII: every character of the input is looked up.
 #[derive(Clone)]
-struct SingleTokens {
+pub(crate) struct SingleTokens {
     ascii: [Option<TokenType>; 128],
     other: BTreeMap<char, TokenType>,
 }
@@ -68,7 +69,7 @@ impl SingleTokens {
         }
     }
 
-    fn get(&self, c: char) -> Option<TokenType> {
+    pub(crate) fn get(&self, c: char) -> Option<TokenType> {
         match self.ascii.get(c as usize) {
             Some(found) => *found,
             None => self.other.get(&c).copied(),
@@ -86,8 +87,9 @@ type Escapes = Arc<BTreeSet<String>>;
 // py: sqlglot.tokenizer_core::TokenizerCore
 #[derive(Clone)]
 pub struct TokenizerCore {
-    single_tokens: SingleTokens,
-    keywords: FastMap<String, TokenType>,
+    pub(crate) plain: Arc<Plain>,
+    pub(crate) single_tokens: SingleTokens,
+    pub(crate) keywords: FastMap<String, TokenType>,
     pub quotes: BTreeMap<String, String>,
     pub format_strings: BTreeMap<String, (String, TokenType)>,
     /// The closing delimiter of each identifier quote, and the escapes within it.
@@ -95,7 +97,7 @@ pub struct TokenizerCore {
     pub comments: BTreeMap<String, Option<String>>,
     string_escapes: Escapes,
     byte_string_escapes: Escapes,
-    commands: Vec<TokenType>,
+    pub(crate) commands: Vec<TokenType>,
     command_prefix_tokens: Vec<TokenType>,
     nested_comments: bool,
     dash_comment_requires_boundary: bool,
@@ -106,13 +108,13 @@ pub struct TokenizerCore {
     has_hex_strings: bool,
     hex_string_whitespace: Option<HexStringWhitespace>,
     numeric_literals: BTreeMap<String, String>,
-    var_single_tokens: Vec<char>,
+    pub(crate) var_single_tokens: Vec<char>,
     string_escapes_allowed_in_raw_strings: bool,
     heredoc_tag_pattern: Option<HeredocTagPattern>,
     heredoc_string_alternative: TokenType,
-    keyword_trie: Trie<char>,
+    pub(crate) keyword_trie: Trie<char>,
     numbers_can_be_underscore_separated: bool,
-    numbers_can_have_decimals: bool,
+    pub(crate) numbers_can_have_decimals: bool,
     identifiers_can_start_with_digit: bool,
     unescaped_sequences: BTreeMap<String, String>,
     numeric_escapes: BTreeMap<String, (i64, usize, usize, i64)>,
@@ -128,19 +130,19 @@ pub struct TokenizerCore {
 
     sql: Vec<char>,
     /// The input again if it is ASCII, so that a slice of it is a copy of bytes.
-    ascii: String,
-    size: usize,
-    tokens: Vec<Token>,
+    pub(crate) ascii: String,
+    pub(crate) size: usize,
+    pub(crate) tokens: Vec<Token>,
     _start: usize,
-    _current: usize,
-    _line: usize,
-    _col: usize,
-    _comments: Vec<String>,
-    _char: Option<char>,
-    _end: bool,
-    _peek: Option<char>,
-    _prev_token_line: Option<usize>,
-    _has_unicode_identifiers: bool,
+    pub(crate) _current: usize,
+    pub(crate) _line: usize,
+    pub(crate) _col: usize,
+    pub(crate) _comments: Vec<String>,
+    pub(crate) _char: Option<char>,
+    pub(crate) _end: bool,
+    pub(crate) _peek: Option<char>,
+    pub(crate) _prev_token_line: Option<usize>,
+    pub(crate) _has_unicode_identifiers: bool,
     /// Position where `_advance` would index past the input; reported as an error at the end.
     _index_error: Option<usize>,
 }
@@ -295,7 +297,8 @@ impl TokenizerCore {
                 .map(|key| key.to_uppercase()),
         );
 
-        Self {
+        let mut core = Self {
+            plain: Arc::default(),
             single_tokens: SingleTokens::new(&config.single_tokens),
             keywords: config
                 .keywords
@@ -360,7 +363,9 @@ impl TokenizerCore {
             _prev_token_line: None,
             _has_unicode_identifiers: false,
             _index_error: None,
-        }
+        };
+        core.plain = Arc::new(Plain::new(&core));
+        core
     }
 
     fn reset(&mut self) {
@@ -513,6 +518,12 @@ impl TokenizerCore {
     // py: sqlglot/tokenizer_core.py::TokenizerCore._scan
     fn _scan(&mut self, check_semicolon: bool) -> Result<(), TokenError> {
         while self.size != 0 && !self._end {
+            if !check_semicolon && !self.ascii.is_empty() {
+                self._scan_plain();
+                if self._end {
+                    break;
+                }
+            }
             let mut current = self._current;
 
             // Skip spaces here rather than iteratively calling advance() for performance reasons
