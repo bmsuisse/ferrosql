@@ -19,7 +19,10 @@ KEPT = ("INSTR(a, b, 1, 2)", "CAST(b AS TIME WITHOUT TIME ZONE)")
 FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
     "spark": ("spark", KEPT),
-    "databricks": ("databricks", KEPT),
+    "databricks": ("databricks", ("INSTR(a, b, 1, 2)",)),
+    # test_silent_changes.py
+    "time": ("databricks", ("CAST(b AS TIME WITHOUT TIME ZONE)",)),
+    "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),
 }
 
 

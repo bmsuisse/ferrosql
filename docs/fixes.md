@@ -38,10 +38,21 @@ They have no `FIXES` entry, so `tools/differential.py` reports them:
 Found by running both engines (`tests/semantics/ledger.jsonl`, `docs/semantics.md`), Spark 4.3 standing in for
 Databricks:
 
-- Spark and Databricks SQL keeps `TIME` (sqlglot writes `TIMESTAMP`; `TIME` is in preview on both) and the
+- Spark and Databricks SQL keeps the
   occurrence of a four argument `instr` (sqlglot writes `LOCATE` and drops it). The Databricks reference documents
   only two arguments: this keeps what was written, and is verified on Spark only.
 - DuckDB `dayname` / `monthname` become `DATE_FORMAT(d, 'EEEE')` / `'MMMM'`: Databricks' own give three letters.
 - DuckDB `arg_max` / `arg_min` skip a `NULL` value: `MAX_BY(x, CASE WHEN NOT x IS NULL THEN y END)`.
+- Spark SQL keeps `TIME`, which is in preview (Databricks: below).
 - To DuckDB, the final function of `reduce` / `aggregate` written in Spark or Databricks is applied to the result of `LIST_REDUCE`.
 - To DuckDB, Spark's `percentile` becomes `QUANTILE_CONT` (it interpolates); a weight is reported as unsupported.
+
+Input that sqlglot turns into something else without an error (no sqlglot issue filed;
+`tests/python/test_silent_changes.py`). No `FIXES` entry either:
+
+- Joins without a condition parse in linear time. In sqlglot each one doubles time and memory. More than about 1000 in a row are a `ParseError`.
+- `CREATE SCHEMA` and `DROP SCHEMA` keep all parts of `a.b.c`. sqlglot drops the first.
+- Databricks has a `TIME` type: `TIME`, `TIME(0)` to `TIME(6)` and `TIME '..'` stay, also from other dialects. sqlglot writes `TIMESTAMP`.
+- `NO CYCLE`, `NO MINVALUE` and the like keep their `NO` as the first option of a sequence.
+- DuckDB keeps its own `SECURE`, `PARTITIONED BY`, `WITH (..)`, `ON COMMIT` and `WITH [NO] DATA`. From other dialects they are dropped as in sqlglot, except `WITH NO DATA`.
+- `PERCENTILE_CONT(a, b) WITHIN GROUP (..)`, which no engine accepts, is written as it came. sqlglot drops `b` for some dialects; ferrosql wrote `WITHIN GROUP` twice for Databricks.

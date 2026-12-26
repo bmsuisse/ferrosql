@@ -12,7 +12,7 @@ Sources                                                      Expected result
   duckdb-tests  `test/sql/function` of DuckDB, at the pin       what DuckDB returns (its tests assert it)
 
 Downloads are data: only a single SELECT without tables or calls that reach outside runs, DuckDB
-with external access off. Nothing downloaded is committed: `harvest_known.jsonl` holds a hash, the
+with external access off. An order dependent aggregate without\n`ORDER BY` is left out: its result varies. Nothing downloaded is committed: `harvest_known.jsonl` holds a hash, the
 source and the function of each failure. Downloads are kept in target/semantics-docs; delete a
 page there, or the directory, to read it again.
 """
@@ -44,12 +44,18 @@ UNSAFE = re.compile(
     r"|version|user|session_user|setseed|sleep\w*|error|raise_error)\b",
     re.I,
 )
-SAFE_SOURCES = (exp.Values, exp.Subquery, exp.Unnest, exp.Explode, exp.Lateral)
+# Their result depends on the order the engine happens to read rows in.
+UNORDERED = re.compile(
+    r"\b(collect_list|collect_set|array_agg|list|string_agg|listagg|group_concat|first|first_value|last|last_value"
+    r"|any_value|arbitrary|mode|approx_top_k)\s*\(",
+    re.I,
+)
+ORDERED = re.compile(r"\bORDER\s+BY\b", re.I)
 
 
 def safe(sql, dialect):
     """The single read-only SELECT in `sql`, parsed, else None."""
-    if len(sql) > 2000 or UNSAFE.search(sql):
+    if len(sql) > 2000 or UNSAFE.search(sql) or UNORDERED.search(sql) and not ORDERED.search(sql):
         return None
     try:
         statements = ferrosql.parse(sql, read=dialect)

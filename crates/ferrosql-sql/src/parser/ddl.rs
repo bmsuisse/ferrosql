@@ -1070,6 +1070,14 @@ impl Parser {
             if found.is_empty() {
                 break;
             }
+            self.note_properties(
+                &found,
+                &[
+                    Kind::OnCommitProperty,
+                    Kind::SecureProperty,
+                    Kind::WithDataProperty,
+                ],
+            );
             properties.extend(found);
             self.match_expr(TokenType::COMMA, properties.last().copied());
         }
@@ -1163,6 +1171,10 @@ impl Parser {
         self.reach("_parse_property_before");
         // only used for teradata currently
         self.match_(TokenType::COMMA);
+        // Dropping the word would turn `NO CYCLE` into `CYCLE`.
+        if self.curr_upper() == "NO" && self.negates_sequence_option(self.index + 1) {
+            return Ok(Vec::new());
+        }
 
         let mut args = PropertyArgs::default();
         let mut push = |name, matched: bool| {
@@ -1216,6 +1228,17 @@ impl Parser {
             return Ok(vec![self.parse_character_set(default)?]);
         }
         Ok(Vec::new())
+    }
+
+    /// Whether the token at `index` follows `NO` in a sequence option, like `NO CYCLE`.
+    fn negates_sequence_option(&self, index: isize) -> bool {
+        let token = usize::try_from(index).ok().and_then(|i| self.tokens.get(i));
+        token.is_some_and(|token| {
+            let options = ["CYCLE", "CACHE", "MAXVALUE", "MINVALUE"];
+            options
+                .iter()
+                .any(|option| token.text.eq_ignore_ascii_case(option))
+        })
     }
 
     // py: parser.py::Parser._parse_property
@@ -1501,6 +1524,9 @@ impl Parser {
             "NO" => {
                 if self.match_text_seq(&["PRIMARY", "INDEX"]) {
                     Some(make!(self.ast, Kind::NoPrimaryIndexProperty))
+                } else if self.negates_sequence_option(self.index) {
+                    self.retreat(self.index - 1);
+                    self.parse_sequence_properties()?
                 } else {
                     self.parse_sql_read_write(&["SQL"], "NO SQL")?
                 }
@@ -1509,7 +1535,11 @@ impl Parser {
             "ORDER BY" => self.parse_order(None, true, false)?,
             "PARTITION" => self.parse_partitioned_of()?,
             "PARTITION BY" | "PARTITIONED BY" | "PARTITIONED_BY" => {
-                Some(self.parse_partitioned_by()?)
+                let property = self.parse_partitioned_by()?;
+                if name == "PARTITIONED BY" {
+                    self.note_properties(&[property], &[Kind::PartitionedByProperty]);
+                }
+                Some(property)
             }
             "PRIMARY KEY" => Some(self.parse_primary_key(false, true, false)?),
             "REMOTE" => {
@@ -2096,7 +2126,16 @@ impl Parser {
             return Ok(vec![prop]);
         }
         if self.peek(TokenType::L_PAREN) {
-            return self.parse_wrapped_properties();
+            let found = self.parse_wrapped_properties()?;
+            self.note_properties(
+                &found,
+                &[
+                    Kind::FileFormatProperty,
+                    Kind::LocationProperty,
+                    Kind::Property,
+                ],
+            );
+            return Ok(found);
         }
         if self.match_text_seq(&["JOURNAL"]) {
             self.match_(TokenType::TABLE);

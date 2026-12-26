@@ -79,3 +79,9 @@ def test_harvest_reads_printed_results():
     assert semantic_harvest.matches([(1,)], found[0][1])
     assert semantic_harvest.matches([([1, 2],)], found[1][1])
     assert not semantic_harvest.matches([([2, 1],)], found[1][1])
+
+
+def test_harvest_leaves_out_results_that_depend_on_row_order():
+    sql = "SELECT string_agg(x) FROM VALUES ('a'), ('b') AS t(x)"
+    assert semantic_harvest.safe(sql, "databricks") is None
+    assert semantic_harvest.safe(sql.replace("(x)", "(x ORDER BY x)", 1), "databricks") is not None

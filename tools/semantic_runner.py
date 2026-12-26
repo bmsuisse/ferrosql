@@ -49,7 +49,7 @@ def spark_session():
 
 def duckdb_connection():
     """A sandbox: no files, no network, no extension downloads, and the SQL cannot change that."""
-    connection = duckdb.connect(config={"memory_limit": "1GB", "threads": 2, "autoinstall_known_extensions": False})
+    connection = duckdb.connect(config={"memory_limit": "1GB", "threads": 1, "autoinstall_known_extensions": False})
     connection.execute("SET TimeZone = 'UTC'")
     connection.execute("SET enable_external_access = false")
     connection.execute("SET lock_configuration = true")

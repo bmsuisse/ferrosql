@@ -41,6 +41,18 @@ impl Parser {
         self.ast.set(literal, "this", text);
     }
 
+    /// Marks the clauses of a DuckDB statement which its generator drops for other sources.
+    pub(super) fn note_properties(&mut self, properties: &[NodeId], kinds: &[Kind]) {
+        if self.dialect.data.name != "duckdb" {
+            return;
+        }
+        for &property in properties {
+            if self.ast.is_any(property, kinds) {
+                self.ast[property].meta.insert(FROM_DUCKDB.into(), true);
+            }
+        }
+    }
+
     /// Records in `meta`, which trees do not compare, what a function call says about its source.
     pub(super) fn note_call(&mut self, mut call: NodeId) {
         // `f(x) OVER (...)` and `f(x) FILTER (...)` arrive as the outer node.

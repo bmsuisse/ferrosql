@@ -1,8 +1,9 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value, nodes,
 };
 
 use super::{Generator, Sql};
+use crate::dialects::PropertiesLocation;
 
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
@@ -21,6 +22,9 @@ impl Generator {
             self.ast[id].kind,
             Kind::WithinGroup | Kind::PercentileCont | Kind::PercentileDisc
         );
+        if percentile && self.has_two_percentile_arguments(id) {
+            return Some(self.withingroup_sql(id));
+        }
         if percentile && self.dialect.data.name == "clickhouse" {
             return self.clickhouse_percentile_sql(id).transpose();
         }
@@ -107,6 +111,53 @@ impl Generator {
         }
         let index = self.ast.copy(index);
         Ok(vec![self.cast_node(index, DType::BIGINT, false)?])
+    }
+
+    /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.
+    pub(super) fn fixed_location(&self, id: NodeId) -> Option<PropertiesLocation> {
+        let node = &self.ast[id];
+        if self.dialect.data.name != "duckdb" {
+            return None;
+        }
+        // Without this one the table gets rows, whatever the source.
+        if node.kind == Kind::WithDataProperty && self.flag(id, "no") {
+            return Some(PropertiesLocation::PostExpression);
+        }
+        if !node.meta.get(FROM_DUCKDB).truthy() {
+            return None;
+        }
+        match node.kind {
+            Kind::SecureProperty => Some(PropertiesLocation::PostCreate),
+            Kind::FileFormatProperty | Kind::LocationProperty | Kind::Property => {
+                Some(PropertiesLocation::PostWith)
+            }
+            Kind::OnCommitProperty | Kind::WithDataProperty => {
+                Some(PropertiesLocation::PostExpression)
+            }
+            // `USING ICEBERG PARTITIONED BY` is not DuckDB's: both go.
+            Kind::PartitionedByProperty => {
+                let format = |&item: &NodeId| {
+                    self.ast.is(item, Kind::FileFormatProperty)
+                        && !self.ast[item].meta.get(FROM_DUCKDB).truthy()
+                };
+                let all = node
+                    .parent
+                    .map(|parent| nodes(&self.ast, parent, "expressions"));
+                (!all.is_some_and(|all| all.iter().any(format)))
+                    .then_some(PropertiesLocation::PostSchema)
+            }
+            _ => None,
+        }
+    }
+
+    /// `PERCENTILE_CONT(a, b) WITHIN GROUP (..)` is no valid call: it is written as it came.
+    fn has_two_percentile_arguments(&self, within: NodeId) -> bool {
+        self.ast.is(within, Kind::WithinGroup)
+            && self.ast.child(within, "this").is_some_and(|call| {
+                self.ast
+                    .is_any(call, &[Kind::PercentileCont, Kind::PercentileDisc])
+                    && self.ast.child(call, "expression").is_some()
+            })
     }
 
     /// Whether the infix form of a bitwise function must be parenthesized under its parent.
@@ -258,7 +309,6 @@ impl Generator {
             return Ok(None);
         }
         match self.ast[id].kind {
-            Kind::DataType => Ok(Some("TIME".to_owned())),
             // LOCATE has no occurrence.
             Kind::StrPosition if self.ast.child(id, "occurrence").is_some() => {
                 let one = self.ast.number("1");
@@ -274,7 +324,33 @@ impl Generator {
     }
 
     fn duckdb_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let marked = |node: NodeId| self.ast[node].meta.get(FROM_DUCKDB).truthy();
         match self.ast[id].kind {
+            Kind::PartitionedByProperty if marked(id) => Ok(Some(format!(
+                "PARTITIONED BY {}",
+                self.sql_key(id, "this")?
+            ))),
+            Kind::Property if marked(id) => {
+                let name = self.sql_key(id, "this")?;
+                Ok(Some(format!("{name}={}", self.sql_key(id, "value")?)))
+            }
+            Kind::FileFormatProperty | Kind::LocationProperty if marked(id) => {
+                self.property_sql(id).map(Some)
+            }
+            // The number comes first: `bucket(8, a)`.
+            kind @ (Kind::PartitionedByBucket | Kind::PartitionByTruncate)
+                if self
+                    .ast
+                    .find_ancestor(id, &[Kind::PartitionedByProperty])
+                    .is_some_and(marked) =>
+            {
+                let name = match kind {
+                    Kind::PartitionedByBucket => "BUCKET",
+                    _ => "TRUNCATE",
+                };
+                let args = ["expression", "this"].map(|key| self.ast.get(id, key).clone());
+                self.func(name, &args).map(Some)
+            }
             Kind::Reduce if self.ast[id].meta.get(FROM_SPARK).truthy() => self.reduce_finish(id),
             // Spark's `percentile` interpolates, DuckDB's `quantile` picks a value.
             Kind::Quantile if self.ast[id].meta.get(FROM_SPARK).truthy() => {
@@ -333,6 +409,10 @@ impl Generator {
             self.ast
                 .is_any(parent, &[Kind::IgnoreNulls, Kind::RespectNulls])
         });
+        let within = self.ast[id].parent;
+        if within.is_some_and(|parent| self.ast.is(parent, Kind::WithinGroup)) {
+            return Ok(None);
+        }
         if nulls_modified || self.ast.is_any(value, &[Kind::Order, Kind::Distinct]) {
             return Ok(None);
         }
