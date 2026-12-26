@@ -12,6 +12,9 @@ Fixed (also in earlier releases): thousands of nested `IN (`, `{`, `DESCRIBE`, `
 overflowed the stack, and generating some long chains (`a div a div ..`) ran out of memory. Both are errors now.
 Materialize no longer parses the arguments of nested calls twice per level.
 
+Parser memory still grows with the input (over 2 GB for some hostile inputs of a few hundred KB): cap the
+size of untrusted SQL.
+
 Known: translating deeply nested calls to another dialect can grow exponentially.
 
 Fixed in the executor, unlike sqlglot (`docs/fixes.md`): `SEMI` and `ANTI` joins, grouping and aggregating over
