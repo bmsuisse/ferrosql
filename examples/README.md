@@ -25,3 +25,19 @@ already. Rust differs from Python in these places:
 - There is no subclassing: a custom dialect implements the `Overrides` trait, and `transpile` takes
   dialect names only, so parse and generate with the `Dialect` itself.
 - There is no `import ferrosql` in place of `import sqlglot`: the Rust API is not sqlglot's.
+
+## TypeScript
+
+The package is not on npm yet, so build it first, with [Bun](https://bun.sh) 1.5 and Rust:
+`cd crates/ferrosql-node && bun install && bun run build`. Then, from the repository root:
+
+| Topic | TypeScript |
+| --- | --- |
+| quickstart | [`bun examples/typescript/quickstart.ts`](typescript/quickstart.ts) |
+| transpile | [`bun examples/typescript/transpile.ts`](typescript/transpile.ts) |
+| walk_ast | [`bun examples/typescript/walk_ast.ts`](typescript/walk_ast.ts) |
+| format | [`bun examples/typescript/format.ts`](typescript/format.ts) |
+| column_lineage | [`bun examples/typescript/column_lineage.ts`](typescript/column_lineage.ts) |
+| facts | [`bun examples/typescript/facts.ts`](typescript/facts.ts) |
+
+The binding has no optimizer, and its syntax tree can be read, not changed.

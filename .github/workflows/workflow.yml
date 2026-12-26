@@ -1,6 +1,6 @@
-# Every push to main runs the tests, then publishes to PyPI and crates.io if the version has no
+# Every push to main runs the tests, then publishes to PyPI, crates.io and npm if the version has no
 # `vX.Y.Z` tag yet, and tags it. So a release is: bump the version and CHANGELOG.md, merge.
-# The file name and the `pypi` environment are what PyPI's trusted publisher is registered with.
+# The file name and the environment are what each registry's trusted publisher is registered with.
 # See docs/RELEASING.md.
 name: release
 
@@ -52,9 +52,10 @@ jobs:
           load = lambda name: tomllib.load(open(name, "rb"))
           cargo = load("Cargo.toml")["workspace"]
           internal = {d["version"] for d in cargo["dependencies"].values()}
-          print(load("pyproject.toml")["project"]["version"], ",".join(internal | {cargo["package"]["version"]}))')
+          npm = __import__("json").load(open("crates/ferrosql-node/package.json"))["version"]
+          print(load("pyproject.toml")["project"]["version"], ",".join(internal | {cargo["package"]["version"], npm}))')
           if [ -z "$version" ] || [ "$version" != "$crates" ]; then
-            echo "::error::pyproject.toml has $version, Cargo.toml has $crates"
+            echo "::error::pyproject.toml has $version, Cargo.toml and package.json have $crates"
             exit 1
           fi
           release=false
@@ -149,8 +150,58 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  # The Node-API addon of the npm package, one per platform of the wheels.
+  addons:
+    needs: plan
+    if: needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64-gnu, os: ubuntu-latest, lib: libferrosql_node.so }
+          - { name: linux-arm64-gnu, os: ubuntu-24.04-arm, lib: libferrosql_node.so }
+          - { name: darwin-arm64, os: macos-15, lib: libferrosql_node.dylib }
+          - { name: darwin-x64, os: macos-15-intel, lib: libferrosql_node.dylib }
+          - { name: win32-x64-msvc, os: windows-latest, lib: ferrosql_node.dll }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # In the manylinux container, so that the addon loads with an old glibc (2.28).
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io -e CARGO_PROFILE_RELEASE_STRIP "quay.io/pypa/manylinux_2_28_$(uname -m)" bash -ec '
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$0"
+            . "$HOME/.cargo/env"
+            cargo build --release --locked -p ferrosql-node' "$RUST"
+      - name: Build
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+          cargo build --release --locked -p ferrosql-node
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Test it
+        shell: bash
+        run: |
+          cp "target/release/${{ matrix.lib }}" crates/ferrosql-node/ferrosql.${{ matrix.name }}.node
+          cd crates/ferrosql-node
+          bun test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-${{ matrix.name }}
+          path: crates/ferrosql-node/*.node
+          if-no-files-found: error
+
   check:
-    needs: [wheels, sdist]
+    needs: [wheels, sdist, addons]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -159,6 +210,15 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-*
+          path: addons
+          merge-multiple: true
+      - name: Five addons
+        run: |
+          ls -l addons
+          test "$(ls addons/*.node | wc -l)" = 5
       - name: Five wheels, one sdist, metadata PyPI accepts
         run: |
           ls -l dist
@@ -228,8 +288,64 @@ jobs:
           CRATES: ${{ steps.missing.outputs.crates }}
         run: for crate in $CRATES; do cargo publish --locked -p "$crate"; done
 
+  # Platform packages first: the main one names them as its optional dependencies.
+  publish-npm:
+    needs: [plan, check]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@bmsuisse/ferrosql
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: crates/ferrosql-node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      # OIDC trusted publishing needs npm >= 11.5.1 (Node 22 ships 10.x); pinned, bumped by hand.
+      - run: npm install -g npm@11.21.3
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-*
+          path: crates/ferrosql-node/artifacts
+      - name: One package per platform
+        run: |
+          bunx napi create-npm-dirs
+          bunx napi artifacts --output-dir artifacts --npm-dir npm
+          bunx napi pre-publish -t npm --no-gh-release --skip-optional-publish
+          cp ../../LICENSE ../../NOTICE .
+          for dir in npm/*/; do
+            cp ../../LICENSE ../../NOTICE "$dir"
+            (cd "$dir" && npm pkg set 'files[1]=NOTICE')
+          done
+      - name: Publish what is not yet on npm (OIDC trusted publishing)
+        run: |
+          for dir in npm/*/ ./; do
+            read -r name version < <(node -p 'const p = require(require("path").resolve(process.argv[1], "package.json")); `${p.name} ${p.version}`' "$dir")
+            status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name/\//%2F}/$version")
+            case "$status" in
+              200) echo "$name $version is already published" ;;
+              404) (cd "$dir" && npm publish --access public --provenance) ;;
+              *) echo "::error::npm answered $status for $name"; exit 1 ;;
+            esac
+          done
+
   github-release:
-    needs: [plan, publish, publish-crate]
+    needs: [plan, publish, publish-crate, publish-npm]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5

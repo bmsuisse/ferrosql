@@ -5,9 +5,9 @@
   </picture>
 </p>
 
-ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python and
-Rust. It reads SQL, checks it, traces where each column comes from and translates it between
-databases. A TypeScript (Bun) package is in the works.
+ferrosql is a port of [sqlglot](https://github.com/tobymao/sqlglot), built in Rust, for Python,
+TypeScript (Bun and Node) and Rust. It reads SQL, checks it, traces where each column comes from
+and translates it between databases.
 
 > [!NOTE]
 > Early work: the API is not stable.
@@ -35,6 +35,8 @@ Rust:
 cargo add ferrosql
 ```
 
+TypeScript: not on npm yet, so build it from a clone ([see below](#typescript)).
+
 There are wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x64). Elsewhere
 pip builds from source, which needs a recent Rust toolchain (tested with 1.100.1).
 
@@ -61,6 +63,41 @@ print(optimize("SELECT a FROM t", schema={"t": {"a": "int"}}).sql())
 print(ferrosql.transpile_many(["SELECT 1", "SELECT 2"], write="duckdb"))
 # [['SELECT 1'], ['SELECT 2']]
 ```
+
+## TypeScript
+
+All the logic is in Rust; the package only converts types. It is not published on npm yet, so build it
+from a clone, with [Bun](https://bun.sh) 1.5 and Rust:
+
+```sh
+git clone https://github.com/bmsuisse/ferrosql
+cd ferrosql/crates/ferrosql-node
+bun install
+bun run build
+```
+
+Saved as a file in `crates/ferrosql-node`, this runs with `bun`:
+
+```ts
+import { check, format, partialLineage, transpile } from './index.js'
+
+console.log(transpile('SELECT TOP 5 name FROM users', { read: 'tsql', write: 'postgres' }))
+// [ "SELECT name FROM users LIMIT 5" ]
+
+console.log(format('select a from t', { dialect: 'duckdb' })[0])
+// SELECT
+//   a
+// FROM t
+
+console.log(partialLineage('SELECT SUM(total) AS s FROM orders')[0]?.sources)
+// [ "orders.total" ]
+
+console.log(check('SELECT nmae FROM users', { users: ['id', 'name'] })[0]?.suggestions)
+// [ "name" ]
+```
+
+It offers less than the Python package: see the [TypeScript examples](examples/README.md#typescript)
+and the [TypeScript page](crates/ferrosql-node/README.md).
 
 ## Rust
 

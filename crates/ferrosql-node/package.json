@@ -1,0 +1,49 @@
+{
+  "name": "@bmsuisse/ferrosql",
+  "version": "0.2.1",
+  "description": "SQL parser and transpiler, a port of sqlglot, for Bun and Node",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bmsuisse/ferrosql.git",
+    "directory": "crates/ferrosql-node"
+  },
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "native.js",
+    "native.d.ts",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "napi": {
+    "binaryName": "ferrosql",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "engines": {
+    "node": ">=18",
+    "bun": ">=1.5"
+  },
+  "scripts": {
+    "build": "napi build --platform --release --strip --js native.js --dts native.d.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3",
+    "@types/bun": "1.5.0",
+    "typescript": "^5"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

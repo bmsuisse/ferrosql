@@ -83,7 +83,9 @@ pub mod parser {
 
 /// A tree as a list of payloads, and back.
 pub mod serde {
-    pub use ferrosql_core::serde::{Content, Payload, SerdeError, dump, load};
+    pub use ferrosql_core::serde::{
+        Content, DATA_TYPE, Payload, SerdeError, class_name, dump, load,
+    };
 }
 
 /// The tokenizer a custom dialect's [`Overrides`](overrides::Overrides) may be given.

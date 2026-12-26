@@ -76,3 +76,34 @@ jobs:
       - name: Installed wheel and sdist
         if: ${{ !cancelled() }}
         run: python -m pytest tests/packaging
+
+  # The Bun/Node binding, crates/ferrosql-node.
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/ferrosql-node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 22.18 or later runs the TypeScript tests as they are
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: The committed loader and types are the generated ones
+        run: git diff --exit-code -- native.js native.d.ts
+      - run: bun run typecheck
+      - run: bun test
+      - run: node --test test/index.test.ts
+      - run: bun run demo.ts
+      - name: Examples
+        run: for f in ../../examples/typescript/*.ts; do bun "$f" || exit 1; done
