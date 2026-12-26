@@ -102,13 +102,14 @@ fn refused() -> PyErr {
 
 /// `transpile` with settled settings, and a result cache if `cache` is above 0. `reuse` above 0
 /// also shares answers between queries that differ only in literals, for so many kinds of query.
+/// `compact` sends ordinary queries a shorter way to the same answer.
 #[pyclass(frozen, module = "ferrosql")]
 struct Transpiler(batch::Transpiler);
 
 #[pymethods]
 impl Transpiler {
     #[new]
-    #[pyo3(signature = (read=None, write=None, identity=true, error_level=None, *, cache=0, reuse=0, **opts))]
+    #[pyo3(signature = (read=None, write=None, identity=true, error_level=None, *, cache=0, reuse=0, compact=false, **opts))]
     fn new(
         py: Python<'_>,
         read: Option<&Bound<'_, PyAny>>,
@@ -117,10 +118,14 @@ impl Transpiler {
         error_level: Option<&Bound<'_, PyAny>>,
         cache: usize,
         reuse: usize,
+        compact: bool,
         opts: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let found = transpiler(py, read, write, identity, error_level, opts, cache)?;
-        let found = found.ok_or_else(refused)?;
+        let mut found = found.ok_or_else(refused)?;
+        if compact {
+            found = found.compact();
+        }
         Ok(Self(if reuse > 0 {
             found.reusing(reuse)
         } else {

@@ -98,6 +98,8 @@ def test_transpile(queries, read, write):
         assert observed(lambda: one_by_one(cached.transpile, queries)) == expected
         warm = lambda: cached.transpile_many(queries, threads=4, return_errors=True)
         assert observed(warm) == expected
+    compact = ferrosql.Transpiler(read, write, compact=True)
+    assert observed(lambda: one_by_one(compact.transpile, queries)) == expected
     small = ferrosql.Transpiler(read, write, cache=3)
     assert observed(lambda: one_by_one(small.transpile, queries)) == expected
 

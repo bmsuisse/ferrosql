@@ -65,7 +65,7 @@ impl GeneratorHooks {
     };
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct GeneratorOptions {
     pub pretty: bool,

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use crate::ast::{Ast, NodeId};
+use crate::compact::Compact;
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::generator::GeneratorOptions;
@@ -84,7 +85,7 @@ pub fn parallel<T: Sync, R: Send>(
     };
     let next = AtomicUsize::new(0);
     // Threads take several items at a time: a cached answer costs less than sharing the counter
-    let size = (items.len() / (threads * 16)).clamp(1, 256);
+    let size = (items.len() / threads.saturating_mul(16)).clamp(1, 256);
     let work = || {
         let mut done = Vec::new();
         loop {
@@ -205,6 +206,7 @@ pub struct Transpiler {
     generator: GeneratorOptions,
     cache: Cache<Outcome<Vec<String>>>,
     reuse: Option<Reuse>,
+    compact: Option<Compact>,
 }
 
 impl Transpiler {
@@ -225,6 +227,7 @@ impl Transpiler {
             generator,
             cache: Cache::new(capacity),
             reuse: None,
+            compact: None,
         })
     }
 
@@ -237,7 +240,23 @@ impl Transpiler {
         self
     }
 
+    /// Answers ordinary queries through [`Compact`], which takes about 0.1 s to set up. Has no
+    /// effect with options or dialects it does not know.
+    pub fn compact(mut self) -> Self {
+        let settled = self.parser == ParserOptions::default()
+            && self.generator == GeneratorOptions::default();
+        self.compact = settled
+            .then(|| Compact::new(&self.read, &self.write))
+            .flatten();
+        self
+    }
+
     fn run(&self, sql: &str, holes: &[Span]) -> Outcome<Vec<String>> {
+        if let (Some(compact), []) = (&self.compact, holes)
+            && let Some(found) = compact.transpile(sql)
+        {
+            return Outcome::plain(vec![found]);
+        }
         Outcome::of(|| {
             let (mut ast, statements) = match holes {
                 [] => self.read.parse(sql, self.parser)?,

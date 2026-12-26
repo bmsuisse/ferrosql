@@ -10,6 +10,7 @@ pub use ferrosql_tokenizer::{dialect_tokenizers, holes, tokenizer_core, tokens};
 mod macros;
 pub mod ast;
 pub mod athena;
+pub mod compact;
 pub mod dialects;
 pub mod expressions;
 pub mod generator;

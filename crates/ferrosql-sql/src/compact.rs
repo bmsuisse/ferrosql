@@ -1,0 +1,1564 @@
+//! A second, much shorter way through parsing and writing for ordinary queries: borrowed tokens,
+//! a tree of 20-byte nodes and one output buffer.
+//!
+//! It knows a small grammar and answers `None` for everything else, which then takes the normal
+//! way. What it writes comes from [`Compact::new`], which asks the normal way how the two
+//! dialects write each construct, and leaves out those it changes in a way not described here.
+
+use std::cell::Cell;
+
+use crate::dialects::Dialect;
+use crate::generator::GeneratorOptions;
+use crate::parser::ParserOptions;
+
+/// Words the parser looks for by their text, though the tokenizer sees plain names.
+const SPOKEN: &str = include_str!("compact_words.txt");
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum T {
+    Name,
+    Quoted,
+    Number,
+    String,
+    Open,
+    Close,
+    Comma,
+    Dot,
+    Star,
+    Plus,
+    Minus,
+    Slash,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    End,
+    // Keywords
+    And,
+    As,
+    Asc,
+    Between,
+    By,
+    Case,
+    Cast,
+    Cross,
+    Desc,
+    Distinct,
+    Else,
+    CaseEnd,
+    Exists,
+    False,
+    For,
+    From,
+    Group,
+    Having,
+    In,
+    Inner,
+    Interval,
+    Is,
+    Join,
+    Left,
+    Like,
+    Limit,
+    Not,
+    Null,
+    Offset,
+    On,
+    Or,
+    Order,
+    Outer,
+    Right,
+    Full,
+    Select,
+    Then,
+    True,
+    When,
+    Where,
+    With,
+    // With an index in `Word::at`
+    Type,
+    Function,
+    Unit,
+    /// Not known here.
+    Other,
+}
+
+const KNOWN: [&str; 2] = ["duckdb", "databricks"];
+const KEYWORDS: &[(&str, T)] = &[
+    ("AND", T::And),
+    ("AS", T::As),
+    ("ASC", T::Asc),
+    ("BETWEEN", T::Between),
+    ("BY", T::By),
+    ("CASE", T::Case),
+    ("CAST", T::Cast),
+    ("CROSS", T::Cross),
+    ("DESC", T::Desc),
+    ("DISTINCT", T::Distinct),
+    ("ELSE", T::Else),
+    ("END", T::CaseEnd),
+    ("EXISTS", T::Exists),
+    ("FALSE", T::False),
+    ("FOR", T::For),
+    ("FROM", T::From),
+    ("GROUP", T::Group),
+    ("HAVING", T::Having),
+    ("IN", T::In),
+    ("INNER", T::Inner),
+    ("INTERVAL", T::Interval),
+    ("IS", T::Is),
+    ("JOIN", T::Join),
+    ("LEFT", T::Left),
+    ("LIKE", T::Like),
+    ("LIMIT", T::Limit),
+    ("NOT", T::Not),
+    ("NULL", T::Null),
+    ("OFFSET", T::Offset),
+    ("ON", T::On),
+    ("OR", T::Or),
+    ("ORDER", T::Order),
+    ("OUTER", T::Outer),
+    ("RIGHT", T::Right),
+    ("FULL", T::Full),
+    ("SELECT", T::Select),
+    ("THEN", T::Then),
+    ("TRUE", T::True),
+    ("WHEN", T::When),
+    ("WHERE", T::Where),
+    ("WITH", T::With),
+];
+const TYPES: &[&str] = &[
+    "DATE",
+    "INT",
+    "INTEGER",
+    "BIGINT",
+    "SMALLINT",
+    "DOUBLE",
+    "FLOAT",
+    "VARCHAR",
+    "TEXT",
+    "STRING",
+    "BOOLEAN",
+    "TIMESTAMP",
+    "DECIMAL",
+];
+const UNITS: &[&str] = &["YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"];
+const FUNCTIONS: &[&str] = &[
+    "COUNT",
+    "SUM",
+    "MIN",
+    "MAX",
+    "AVG",
+    "COALESCE",
+    "ABS",
+    "UPPER",
+    "LOWER",
+    "SUBSTRING",
+    "NULLIF",
+    "ROUND",
+    "LENGTH",
+    "TRIM",
+    "FLOOR",
+    "CEIL",
+    "SQRT",
+    "EXTRACT",
+];
+/// Constructs that both dialects write alike, or that are not known here.
+const SAME: [&str; 6] = [
+    "SELECT SUM(a) / SUM(b), a / 7.0, a / b FROM t",
+    "WITH x(y, z) AS (SELECT a, b FROM t) SELECT a FROM t AS x(y)",
+    "SELECT a - INTERVAL '1' DAY FROM t",
+    "SELECT EXTRACT(YEAR FROM a) FROM t",
+    "SELECT SUBSTRING(a, 1, 2) FROM t",
+    "SELECT CAST(a AS DECIMAL(1, 2)), CAST(a AS DECIMAL(1)) FROM t",
+];
+const DIVIDE: usize = 0;
+const ALIAS_COLUMNS: usize = 1;
+const INTERVALS: usize = 2;
+const EXTRACT: usize = 3;
+const SUBSTRING: usize = 4;
+const DECIMALS: usize = 5;
+
+/// Set in [`Token::at`] for a word that may also be a name.
+const NAME: u8 = 0x80;
+const LONGEST: usize = u16::MAX as usize;
+const DEEPEST: usize = 100;
+/// Bytes past the end of the source, so that any 16 from a token on can be read.
+const PADDING: [u8; 32] = [b' '; 32];
+
+/// Up to 16 bytes, so that writing them is one move of a register.
+#[derive(Clone, Copy, Debug)]
+struct Short([u8; 16], usize);
+
+const fn short(text: &str) -> Short {
+    let mut bytes = [0; 16];
+    let mut at = 0;
+    while at < text.len() {
+        bytes[at] = text.as_bytes()[at];
+        at += 1;
+    }
+    Short(bytes, at)
+}
+
+macro_rules! lit {
+    ($text:literal) => {{
+        const TEXT: Short = short($text);
+        TEXT
+    }};
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Token {
+    start: u32,
+    len: u16,
+    kind: T,
+    at: u8,
+}
+
+type Id = u32;
+const NONE: Id = u32::MAX;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum N {
+    /// `op` parts from `tok` on, as in `a.b.c`.
+    Column,
+    /// The same with a star for the last part.
+    Star,
+    /// A number or a string.
+    Literal,
+    /// `NULL`, `TRUE` or `FALSE`, whose kind of token is `at`.
+    Constant,
+    Paren,
+    Neg,
+    Not,
+    /// `a op b`; `at` is the kind of the operator.
+    Binary,
+    IsNull,
+    In,
+    Between,
+    /// Arguments from `a`; `op` 1 for `DISTINCT`.
+    Call,
+    Extract,
+    Exists,
+    /// `a` as a type, whose arguments are from `b`.
+    Cast,
+    /// A string as a type.
+    Typed,
+    Interval,
+    /// Branches from `a`, the operand in `b`.
+    Case,
+    When,
+    Else,
+    /// `a` indexes the selects.
+    Select,
+    /// `a` named by `tok`.
+    Alias,
+    /// `op` 0, or 1 for `ASC`, 2 for `DESC`.
+    Order,
+    /// `a` is what is joined, `b` the condition, `op` how, `at` 1 if `OUTER` was written.
+    Join,
+    /// `a` named by `tok`, with columns from `b`; `op` 0 in `WITH`.
+    Source,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    kind: N,
+    op: u8,
+    at: u8,
+    tok: u32,
+    a: Id,
+    b: Id,
+    next: Id,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Select {
+    distinct: bool,
+    with: Id,
+    projections: Id,
+    from: Id,
+    filter: Id,
+    group: Id,
+    having: Id,
+    order: Id,
+    limit: Id,
+    offset: Id,
+}
+
+const EMPTY: Select = Select {
+    distinct: false,
+    with: NONE,
+    projections: NONE,
+    from: NONE,
+    filter: NONE,
+    group: NONE,
+    having: NONE,
+    order: NONE,
+    limit: NONE,
+    offset: NONE,
+};
+
+/// Reused from one query to the next.
+#[derive(Default)]
+struct Space {
+    source: Vec<u8>,
+    tokens: Vec<Token>,
+    nodes: Vec<Node>,
+    selects: Vec<Select>,
+    out: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct Function {
+    /// One bit for each number of arguments.
+    arity: u8,
+    /// Written after the only argument, which then has to be a column.
+    after: Short,
+}
+
+/// Word kinds by [`pack`]; `slots` are places in `keys`.
+struct Words {
+    slots: Vec<u16>,
+    keys: Vec<(u128, T, u8)>,
+}
+
+impl Words {
+    fn slot(key: u128) -> usize {
+        let mixed = (key as u64 ^ (key >> 64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (mixed >> 52) as usize
+    }
+
+    fn add(&mut self, word: &str, kind: T, at: u8) {
+        let (known, _) = self.get(padded(word), word.len());
+        if known != T::Name || word.is_empty() {
+            return;
+        }
+        let key = pack(padded(word), word.len());
+        let mut slot = Self::slot(key);
+        while self.slots[slot] != 0 {
+            slot = (slot + 1) % self.slots.len();
+        }
+        self.slots[slot] = self.keys.len() as u16;
+        self.keys.push((key, kind, at));
+    }
+
+    #[inline]
+    fn get(&self, start: [u8; 16], len: usize) -> (T, u8) {
+        let key = pack(start, len);
+        let mut slot = Self::slot(key);
+        loop {
+            match self.keys[usize::from(self.slots[slot])] {
+                _ if self.slots[slot] == 0 => return (T::Name, NAME),
+                (found, kind, at) if found == key => return (kind, at),
+                _ => slot = (slot + 1) % self.slots.len(),
+            }
+        }
+    }
+}
+
+fn padded(word: &str) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    let len = word.len().min(16);
+    bytes[..len].copy_from_slice(&word.as_bytes()[..len]);
+    bytes
+}
+
+/// A word whatever its case. Longer words differ by length and start only, which is enough to
+/// leave one alone that might be known.
+#[inline]
+fn pack(start: [u8; 16], len: usize) -> u128 {
+    let word = u128::from_le_bytes(start) & u128::from_le_bytes([0xDF; 16]);
+    match len {
+        ..16 => word & ((1 << (8 * len)) - 1),
+        16 => word,
+        // No letter has the lowest value a byte of a word can take
+        _ => word ^ (len as u128) << 120 ^ 1,
+    }
+}
+
+/// The compact way from one dialect to another.
+pub struct Compact {
+    class: [T; 256],
+    words: Words,
+    quote: Short,
+    types: Vec<Option<Short>>,
+    functions: Vec<Function>,
+    same: [bool; SAME.len()],
+    orders: [Short; 3],
+    comma: Short,
+}
+
+impl Compact {
+    /// `None` for dialects not in [`KNOWN`], or with settings.
+    pub fn new(read: &Dialect, write: &Dialect) -> Option<Self> {
+        // Others change whole statements, which asking for one construct at a time does not show
+        let known = |dialect: &&Dialect| {
+            let plain = Dialect::get_or_raise(dialect.data.name);
+            // Every setting, whichever it is
+            KNOWN.contains(&dialect.data.name)
+                && plain.is_ok_and(|plain| format!("{plain:?}") == format!("{dialect:?}"))
+        };
+        if ![read, write].iter().all(known) {
+            return None;
+        }
+        let config = read.tokenizer_config().ok()?;
+        let ask = |sql: &str| {
+            let (mut ast, roots) = read.parse(sql, ParserOptions::default()).ok()?;
+            let options = GeneratorOptions::default();
+            let mut found = write.generate_all(&mut ast, &roots, &options).ok()?;
+            let quiet = crate::log::take().is_empty();
+            found.pop().filter(|_| quiet && found.is_empty())
+        };
+        let between = |sql: &str, before: &str, after: &str| {
+            let found = ask(sql)?;
+            let found = found.strip_prefix(before)?.strip_suffix(after)?;
+            (found.len() <= 16).then(|| short(found))
+        };
+        let plain = "SELECT a, 'x', t.b AS c FROM t WHERE a = 1 AND b LIKE 'y'";
+        if ask(plain)? != plain
+            || !config
+                .identifiers
+                .iter()
+                .any(|(_, end)| end == "\"" || end == "`")
+        {
+            return None;
+        }
+
+        let mut words = Words {
+            slots: vec![0; 4096],
+            keys: vec![(0, T::Name, NAME)],
+        };
+        // Whether the normal way takes a word for a name wherever this one would
+        let name = |word: &str| {
+            let sql = |named: &str| {
+                format!(
+                    "WITH {word} AS (SELECT {word} FROM {word}) SELECT {word}, {word}.{word}, \
+                     a{named} {word}, -{word}, COUNT({word}), CASE WHEN {word} THEN {word} ELSE \
+                     {word} END{named} {word}, ({word}) FROM {word}{named} {word} JOIN a.{word} ON \
+                     {word} = {word} CROSS JOIN a{named} {word} WHERE {word} > {word} AND {word} \
+                     LIKE {word} AND {word} IN ({word}, {word}) OR {word} BETWEEN {word} AND \
+                     {word} AND {word} IS NULL GROUP BY {word}, {word} HAVING {word} < 1 ORDER BY \
+                     {word} DESC, {word}.{word} DESC LIMIT 1"
+                )
+            };
+            let written = sql(" AS");
+            let plain = ask(&written).is_some_and(|found| found == written)
+                && ask(&sql("")).is_some_and(|found| found == written);
+            if plain { NAME } else { 0 }
+        };
+        for (word, kind) in KEYWORDS {
+            words.add(word, *kind, 0);
+        }
+        for (list, kind) in [(TYPES, T::Type), (UNITS, T::Unit), (FUNCTIONS, T::Function)] {
+            for (at, word) in list.iter().enumerate() {
+                words.add(word, kind, at as u8 | name(word));
+            }
+        }
+        let known = config.keywords.keys().map(String::as_str);
+        let reserved = write
+            .data
+            .generator
+            .flags()
+            .reserved_keywords
+            .iter()
+            .copied();
+        for phrase in known.chain(SPOKEN.split_whitespace()).chain(reserved) {
+            let end = phrase.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            let word = &phrase[..end.unwrap_or(phrase.len())];
+            // With its next words it is more than a name
+            let kind = match end.is_none() && name(word) == NAME {
+                true => T::Name,
+                false => T::Other,
+            };
+            words.add(word, kind, if kind == T::Name { NAME } else { 0 });
+        }
+
+        let mut class = [T::Other; 256];
+        for byte in b'a'..=b'z' {
+            class[usize::from(byte)] = T::Name;
+            class[usize::from(byte.to_ascii_uppercase())] = T::Name;
+        }
+        class[usize::from(b'_')] = T::Name;
+        class[usize::from(b'0')..=usize::from(b'9')].fill(T::Number);
+        for (byte, kind) in [
+            (b'\'', T::String),
+            (b'(', T::Open),
+            (b')', T::Close),
+            (b',', T::Comma),
+            (b'.', T::Dot),
+            (b'*', T::Star),
+            (b'+', T::Plus),
+            (b'-', T::Minus),
+            (b'/', T::Slash),
+            (b'=', T::Eq),
+            (b'<', T::Lt),
+            (b'>', T::Gt),
+            (b' ', T::End),
+            (b'\n', T::End),
+            (b'\t', T::End),
+        ] {
+            class[usize::from(byte)] = kind;
+        }
+        for (start, end) in &config.identifiers {
+            if let ([start], true) = (start.as_bytes(), start == end) {
+                class[usize::from(*start)] = T::Quoted;
+            }
+        }
+
+        let ty = |name: &&str| {
+            let sql = format!("SELECT CAST(a AS {name}) FROM t");
+            between(&sql, "SELECT CAST(a AS ", ") FROM t")
+        };
+        let function = |name: &&str| {
+            let same = |args: &str| {
+                let sql = format!("SELECT {name}({args}) FROM t");
+                ask(&sql).is_some_and(|found| found == sql)
+            };
+            let arity =
+                |count: usize| u8::from(same(&["a + 1", "b", "2"][..count].join(", "))) << count;
+            let column = format!("SELECT {name}(a) FROM t");
+            let after = between(&column, &format!("SELECT {name}(a"), ") FROM t");
+            let after = after.unwrap_or(short(""));
+            let arity = match after.1 {
+                0 => arity(1) | arity(2) | arity(3),
+                _ => 1 << 1,
+            };
+            Function { arity, after }
+        };
+        let order = |written: &str| {
+            let sql = format!("SELECT a FROM t ORDER BY a{written}");
+            between(&sql, "SELECT a FROM t ORDER BY a", "")
+        };
+        Some(Self {
+            class,
+            words,
+            quote: short(write.identifier_start),
+            types: TYPES.iter().map(ty).collect(),
+            functions: FUNCTIONS.iter().map(function).collect(),
+            same: SAME.map(|sql| ask(sql).is_some_and(|found| found == sql)),
+            comma: between("SELECT a FROM t, u", "SELECT a FROM t", "u")?,
+            orders: [order("")?, order(" ASC")?, order(" DESC")?],
+        })
+    }
+
+    /// The one statement `sql` in the other dialect, or `None` to take the normal way.
+    pub fn transpile(&self, sql: &str) -> Option<String> {
+        with_space(|space| {
+            self.scan(sql, space)?;
+            let root = self.parse(space)?;
+            self.write(space, root);
+            String::from_utf8(space.out.as_slice().into()).ok()
+        })
+    }
+
+    fn scan(&self, sql: &str, space: &mut Space) -> Option<()> {
+        let Space { source, tokens, .. } = space;
+        source.clear();
+        tokens.clear();
+        if sql.len() > 1 << 30 {
+            return None;
+        }
+        source.extend_from_slice(sql.as_bytes());
+        source.extend_from_slice(&PADDING);
+        let bytes = source.as_slice();
+        let class = |at: usize| self.class[usize::from(bytes[at])];
+        let mut at = 0;
+        while at < sql.len() {
+            let start = at;
+            let (mut kind, mut flag) = (class(at), 0);
+            at += 1;
+            let mut text = start;
+            match kind {
+                T::End => continue,
+                T::Name => {
+                    while matches!(class(at), T::Name | T::Number) {
+                        at += 1;
+                    }
+                    (kind, flag) = self.words.get(*bytes[start..].first_chunk()?, at - start);
+                }
+                T::Number => {
+                    while class(at) == T::Number {
+                        at += 1;
+                    }
+                    if class(at) == T::Dot {
+                        at += 1;
+                        if class(at) != T::Number {
+                            return None;
+                        }
+                        while class(at) == T::Number {
+                            at += 1;
+                        }
+                    }
+                    if matches!(class(at), T::Name | T::Dot | T::Other) {
+                        return None;
+                    }
+                }
+                T::String | T::Quoted => {
+                    let quote = bytes[start];
+                    text = at;
+                    while bytes[at] != quote {
+                        // An escape or a line break is written in another way
+                        if bytes[at] == b'\\' || bytes[at] < b' ' || at == sql.len() {
+                            return None;
+                        }
+                        at += 1;
+                    }
+                    if at == text || bytes[at + 1] == quote || at >= sql.len() {
+                        return None;
+                    }
+                    at += 1;
+                }
+                T::Lt | T::Gt | T::Eq | T::Star | T::Slash | T::Minus | T::Plus | T::Dot => {
+                    let longer = match (kind, bytes[at]) {
+                        (T::Lt, b'=') => T::Le,
+                        (T::Gt, b'=') => T::Ge,
+                        (T::Lt, b'>') => T::Ne,
+                        _ => kind,
+                    };
+                    at += usize::from(longer != kind);
+                    kind = longer;
+                    // Part of a longer operator, a comment or a number
+                    let next = class(at);
+                    let glued = matches!(
+                        next,
+                        T::Lt | T::Gt | T::Eq | T::Star | T::Slash | T::Minus | T::Plus | T::Other
+                    );
+                    if glued && !(kind == T::Dot && next == T::Star)
+                        || kind == T::Dot && next == T::Number
+                    {
+                        return None;
+                    }
+                }
+                T::Open | T::Close | T::Comma => {}
+                _ if bytes[start] == b'!' && bytes[at] == b'=' => {
+                    at += 1;
+                    kind = T::Ne;
+                }
+                _ => {}
+            }
+            if kind == T::Other {
+                return None;
+            }
+            let end = at - usize::from(text != start);
+            if end - text > LONGEST {
+                return None;
+            }
+            tokens.push(Token {
+                start: text as u32,
+                len: (end - text) as u16,
+                kind,
+                at: flag,
+            });
+        }
+        // Looking ahead stops here
+        let end = Token {
+            start: 0,
+            len: 0,
+            kind: T::End,
+            at: 0,
+        };
+        tokens.extend([end; 4]);
+        Some(())
+    }
+
+    fn parse(&self, space: &mut Space) -> Option<Id> {
+        space.nodes.clear();
+        space.selects.clear();
+        let mut parser = Parser {
+            compact: self,
+            tokens: &space.tokens,
+            nodes: &mut space.nodes,
+            selects: &mut space.selects,
+            at: 0,
+            depth: 0,
+        };
+        let root = parser.select()?;
+        (parser.kind() == T::End).then_some(root)
+    }
+
+    fn write(&self, space: &mut Space, root: Id) {
+        let size = space.source.len() * 2 + 256;
+        if space.out.len() < size {
+            space.out.resize(size, 0);
+        }
+        let mut writer = Writer {
+            compact: self,
+            source: &space.source,
+            tokens: &space.tokens,
+            nodes: &space.nodes,
+            selects: &space.selects,
+            out: std::mem::take(&mut space.out),
+            at: 0,
+        };
+        writer.node(root);
+        let end = writer.at;
+        space.out = writer.out;
+        space.out.truncate(end);
+    }
+}
+
+fn with_space<R>(fun: impl FnOnce(&mut Space) -> R) -> R {
+    thread_local! {
+        static SPACE: Cell<Space> = Cell::default();
+    }
+    let mut space = SPACE.take();
+    let found = fun(&mut space);
+    // One huge query must not hold its memory for ever
+    if space.source.len() < 1 << 20 {
+        SPACE.set(space);
+    }
+    found
+}
+
+/// The sqlglot grammar for what [`T`] covers; `None` at anything else.
+struct Parser<'a> {
+    compact: &'a Compact,
+    tokens: &'a [Token],
+    nodes: &'a mut Vec<Node>,
+    selects: &'a mut Vec<Select>,
+    at: usize,
+    depth: usize,
+}
+
+/// How tightly each binary operator binds.
+const fn power(kind: T) -> u8 {
+    match kind {
+        T::Or => 1,
+        T::And => 2,
+        T::Eq | T::Ne => 4,
+        T::Lt | T::Le | T::Gt | T::Ge => 5,
+        T::Like | T::In | T::Between | T::Is | T::Not => 6,
+        T::Plus | T::Minus => 7,
+        T::Star | T::Slash => 8,
+        _ => 0,
+    }
+}
+
+impl Parser<'_> {
+    #[inline]
+    fn token(&self) -> Token {
+        self.tokens[self.at]
+    }
+
+    #[inline]
+    fn kind(&self) -> T {
+        self.token().kind
+    }
+
+    #[inline]
+    fn peek(&self, ahead: usize) -> T {
+        self.tokens[self.at + ahead].kind
+    }
+
+    #[inline]
+    fn eat(&mut self, kind: T) -> bool {
+        let found = self.kind() == kind;
+        self.at += usize::from(found);
+        found
+    }
+
+    #[inline]
+    fn expect(&mut self, kind: T) -> Option<()> {
+        self.eat(kind).then_some(())
+    }
+
+    #[inline]
+    fn push(&mut self, kind: N, op: u8, tok: usize, a: Id, b: Id) -> Id {
+        self.nodes.push(Node {
+            kind,
+            op,
+            at: 0,
+            tok: tok as u32,
+            a,
+            b,
+            next: NONE,
+        });
+        self.nodes.len() as Id - 1
+    }
+
+    /// One or more items between commas, as a chain.
+    fn list(&mut self, item: impl Fn(&mut Self) -> Option<Id>) -> Option<Id> {
+        let first = item(self)?;
+        let mut last = first;
+        while self.eat(T::Comma) {
+            let next = item(self)?;
+            self.nodes[last as usize].next = next;
+            last = next;
+        }
+        Some(first)
+    }
+
+    #[inline]
+    fn is_name(&self) -> bool {
+        let token = self.token();
+        token.kind == T::Quoted || token.at & NAME != 0
+    }
+
+    fn name(&mut self) -> Option<usize> {
+        let found = self.is_name().then_some(self.at);
+        self.at += 1;
+        found
+    }
+
+    fn select(&mut self) -> Option<Id> {
+        self.depth += 1;
+        if self.depth > DEEPEST {
+            return None;
+        }
+        let mut select = EMPTY;
+        // Some dialects move an inner one to the top
+        if self.depth == 1 && self.eat(T::With) {
+            select.with = self.list(|p| {
+                let name = p.name()?;
+                let columns = p.columns()?;
+                p.expect(T::As)?;
+                p.expect(T::Open)?;
+                let query = p.select()?;
+                p.expect(T::Close)?;
+                Some(p.push(N::Source, 0, name, query, columns))
+            })?;
+        }
+        self.expect(T::Select)?;
+        select.distinct = self.eat(T::Distinct);
+        if select.distinct && self.kind() == T::Open {
+            return None;
+        }
+        select.projections = self.list(Self::projection)?;
+        self.expect(T::From)?;
+        select.from = self.sources()?;
+        if self.eat(T::Where) {
+            select.filter = self.expression(0)?;
+        }
+        if self.eat(T::Group) {
+            self.expect(T::By)?;
+            select.group = self.list(|p| p.expression(0))?;
+        }
+        if self.eat(T::Having) {
+            select.having = self.expression(0)?;
+        }
+        if self.eat(T::Order) {
+            self.expect(T::By)?;
+            select.order = self.list(|p| {
+                let key = p.expression(0)?;
+                let op = match p.kind() {
+                    T::Asc => 1,
+                    T::Desc => 2,
+                    _ => 0,
+                };
+                p.at += usize::from(op > 0);
+                Some(p.push(N::Order, op, 0, key, NONE))
+            })?;
+        }
+        for (word, limit) in [(T::Limit, true), (T::Offset, false)] {
+            if self.eat(word) {
+                let found = self.push(N::Literal, 0, self.at, NONE, NONE);
+                self.expect(T::Number)?;
+                *(if limit {
+                    &mut select.limit
+                } else {
+                    &mut select.offset
+                }) = found;
+            }
+        }
+        self.depth -= 1;
+        self.selects.push(select);
+        let at = self.selects.len() as Id - 1;
+        Some(self.push(N::Select, 0, 0, at, NONE))
+    }
+
+    fn projection(&mut self) -> Option<Id> {
+        let value = self.expression(0)?;
+        if self.eat(T::As) || self.is_name() {
+            let name = self.name()?;
+            let star = self.nodes[value as usize].kind == N::Star;
+            return (!star).then(|| self.push(N::Alias, 0, name, value, NONE));
+        }
+        Some(value)
+    }
+
+    fn sources(&mut self) -> Option<Id> {
+        let first = self.source()?;
+        let first = self.push(N::Join, 0, 0, first, NONE);
+        let mut last = first;
+        loop {
+            let kind = self.kind();
+            let mut outer = false;
+            match kind {
+                T::Comma => {
+                    self.at += 1;
+                }
+                T::Join => self.at += 1,
+                T::Left | T::Right | T::Full | T::Inner | T::Cross => {
+                    self.at += 1;
+                    outer = !matches!(kind, T::Inner | T::Cross) && self.eat(T::Outer);
+                    self.expect(T::Join)?;
+                }
+                _ => return Some(first),
+            }
+            let source = self.source()?;
+            let condition = match kind {
+                T::Comma | T::Cross => NONE,
+                _ => {
+                    self.expect(T::On)?;
+                    self.expression(0)?
+                }
+            };
+            let next = self.push(N::Join, kind as u8, 0, source, condition);
+            self.nodes[next as usize].at = outer.into();
+            self.nodes[last as usize].next = next;
+            last = next;
+        }
+    }
+
+    fn source(&mut self) -> Option<Id> {
+        let what = if self.eat(T::Open) {
+            let query = self.select()?;
+            self.expect(T::Close)?;
+            self.push(N::Paren, 0, 0, query, NONE)
+        } else {
+            self.path()?
+        };
+        if self.nodes[what as usize].kind == N::Star {
+            return None;
+        }
+        if !self.eat(T::As) && !self.is_name() {
+            return Some(what);
+        }
+        let name = self.name()?;
+        let columns = self.columns()?;
+        Some(self.push(N::Source, 1, name, what, columns))
+    }
+
+    /// `(a, b)` after a name, or none.
+    fn columns(&mut self) -> Option<Id> {
+        if !self.eat(T::Open) {
+            return Some(NONE);
+        }
+        let found = self.list(|p| {
+            let name = p.name()?;
+            Some(p.push(N::Column, 1, name, NONE, NONE))
+        })?;
+        self.expect(T::Close)?;
+        self.compact.same[ALIAS_COLUMNS].then_some(found)
+    }
+
+    /// `a.b.c`, or `a.*`.
+    fn path(&mut self) -> Option<Id> {
+        let start = self.name()?;
+        let mut parts = 1;
+        while self.eat(T::Dot) {
+            parts += 1;
+            if self.eat(T::Star) {
+                return (parts == 2).then(|| self.push(N::Star, parts, start, NONE, NONE));
+            }
+            self.name()?;
+        }
+        (parts <= 3 && self.kind() != T::Open)
+            .then(|| self.push(N::Column, parts, start, NONE, NONE))
+    }
+
+    fn expression(&mut self, least: u8) -> Option<Id> {
+        let mut left = if self.kind() == T::Not {
+            if least > 3 {
+                return None;
+            }
+            self.at += 1;
+            let operand = self.expression(3)?;
+            self.push(N::Not, 0, 0, operand, NONE)
+        } else {
+            self.primary()?
+        };
+        let mut ranged = false;
+        loop {
+            let kind = self.kind();
+            let binds = power(kind);
+            if binds <= least {
+                return Some(left);
+            }
+            if matches!(self.nodes[left as usize].kind, N::Star)
+                || binds == 6 && (ranged || least > 3)
+            {
+                return None;
+            }
+            self.at += 1;
+            if binds != 6 {
+                let right = self.expression(binds)?;
+                if kind == T::Slash && !self.compact.same[DIVIDE] {
+                    return None;
+                }
+                left = self.push(N::Binary, 0, 0, left, right);
+                self.nodes[left as usize].at = kind as u8;
+                ranged &= binds > 6;
+                continue;
+            }
+            ranged = true;
+            left = self.range(kind, left)?;
+        }
+    }
+
+    fn range(&mut self, kind: T, left: Id) -> Option<Id> {
+        if kind == T::Is {
+            let not = self.eat(T::Not);
+            self.expect(T::Null)?;
+            let found = self.push(N::IsNull, 0, 0, left, NONE);
+            return Some(if not {
+                self.push(N::Not, 0, 0, found, NONE)
+            } else {
+                found
+            });
+        }
+        let not = kind == T::Not;
+        let kind = if not { self.kind() } else { kind };
+        self.at += usize::from(not);
+        let found = match kind {
+            T::Like => {
+                let right = self.expression(6)?;
+                let found = self.push(N::Binary, 0, 0, left, right);
+                // Written as `NOT LIKE`, unlike the others
+                self.nodes[found as usize].at = if not { T::Not } else { T::Like } as u8;
+                return Some(found);
+            }
+            T::Between => {
+                let low = self.expression(6)?;
+                self.expect(T::And)?;
+                let high = self.expression(6)?;
+                self.nodes[low as usize].next = high;
+                self.push(N::Between, 0, 0, left, low)
+            }
+            T::In => {
+                self.expect(T::Open)?;
+                let items = match self.kind() {
+                    T::Select | T::With => self.select()?,
+                    _ => self.list(|p| p.expression(0))?,
+                };
+                self.expect(T::Close)?;
+                self.push(N::In, 0, 0, left, items)
+            }
+            _ => return None,
+        };
+        Some(if not {
+            self.push(N::Not, 0, 0, found, NONE)
+        } else {
+            found
+        })
+    }
+
+    fn primary(&mut self) -> Option<Id> {
+        self.depth += 1;
+        if self.depth > DEEPEST {
+            return None;
+        }
+        let found = self.operand();
+        self.depth -= 1;
+        found
+    }
+
+    fn operand(&mut self) -> Option<Id> {
+        let start = self.at;
+        let token = self.token();
+        // A function or type is a name where nothing makes it more
+        let called = self.tokens[start + 1].kind == T::Open;
+        match token.kind {
+            T::Function if called => return self.call(usize::from(token.at & !NAME)),
+            T::Type if self.peek(1) == T::String => {
+                // Other types write other literals
+                self.at += 2;
+                let ty = token.at & !NAME;
+                let known = TYPES[usize::from(ty)] == "DATE"
+                    && self.compact.types[usize::from(ty)].is_some();
+                let found = self.push(N::Typed, 0, start + 1, NONE, NONE);
+                self.nodes[found as usize].at = ty;
+                return known.then_some(found);
+            }
+            T::Name | T::Quoted => return self.path(),
+            _ if token.at & NAME != 0 => return self.path(),
+            _ => {}
+        }
+        self.at += 1;
+        Some(match token.kind {
+            T::Number | T::String => {
+                if matches!(self.kind(), T::String | T::Dot | T::Open) {
+                    return None;
+                }
+                self.push(N::Literal, 0, start, NONE, NONE)
+            }
+            T::Null | T::True | T::False => {
+                let found = self.push(N::Constant, 0, 0, NONE, NONE);
+                self.nodes[found as usize].at = token.kind as u8;
+                found
+            }
+            T::Star => self.push(N::Star, 1, start, NONE, NONE),
+            T::Minus => {
+                if !matches!(self.kind(), T::Number | T::Name | T::Quoted | T::Open) {
+                    return None;
+                }
+                let operand = self.primary()?;
+                self.push(N::Neg, 0, 0, operand, NONE)
+            }
+            T::Open => {
+                let inner = match self.kind() {
+                    T::Select | T::With => self.select()?,
+                    _ => self.list(|p| p.expression(0))?,
+                };
+                self.expect(T::Close)?;
+                if self.nodes[inner as usize].kind == N::Star {
+                    return None;
+                }
+                self.push(N::Paren, 0, 0, inner, NONE)
+            }
+            T::Exists => {
+                self.expect(T::Open)?;
+                let query = self.select()?;
+                self.expect(T::Close)?;
+                self.push(N::Exists, 0, 0, query, NONE)
+            }
+            T::Cast => {
+                self.expect(T::Open)?;
+                let value = self.expression(0)?;
+                self.expect(T::As)?;
+                let ty = self.token().at & !NAME;
+                self.expect(T::Type)?;
+                self.compact.types[usize::from(ty)]?;
+                let mut args = NONE;
+                if self.eat(T::Open) {
+                    if TYPES[usize::from(ty)] != "DECIMAL" || !self.compact.same[DECIMALS] {
+                        return None;
+                    }
+                    args = self.list(|p| {
+                        let found = p.push(N::Literal, 0, p.at, NONE, NONE);
+                        p.expect(T::Number)?;
+                        Some(found)
+                    })?;
+                    self.expect(T::Close)?;
+                }
+                self.expect(T::Close)?;
+                let found = self.push(N::Cast, 0, 0, value, args);
+                self.nodes[found as usize].at = ty;
+                found
+            }
+            T::Interval => {
+                let digits = self.token();
+                self.at += 1;
+                let unit = self.token().at & !NAME;
+                self.expect(T::Unit)?;
+                if digits.kind != T::String || !self.compact.same[INTERVALS] {
+                    return None;
+                }
+                let found = self.push(N::Interval, 0, start + 1, NONE, NONE);
+                self.nodes[found as usize].at = unit;
+                found
+            }
+            T::Case => {
+                let operand = match self.kind() {
+                    T::When => NONE,
+                    _ => self.expression(0)?,
+                };
+                let (mut first, mut last) = (NONE, NONE);
+                loop {
+                    let next = match self.kind() {
+                        T::When => {
+                            self.at += 1;
+                            let condition = self.expression(0)?;
+                            self.expect(T::Then)?;
+                            let value = self.expression(0)?;
+                            self.push(N::When, 0, 0, condition, value)
+                        }
+                        T::Else if first != NONE => {
+                            self.at += 1;
+                            let value = self.expression(0)?;
+                            self.push(N::Else, 0, 0, value, NONE)
+                        }
+                        _ => return None,
+                    };
+                    match last {
+                        NONE => first = next,
+                        _ => self.nodes[last as usize].next = next,
+                    }
+                    last = next;
+                    if self.eat(T::CaseEnd) {
+                        break;
+                    }
+                    if self.nodes[last as usize].kind == N::Else {
+                        return None;
+                    }
+                }
+                self.push(N::Case, 0, 0, first, operand)
+            }
+            _ => return None,
+        })
+    }
+
+    fn call(&mut self, function: usize) -> Option<Id> {
+        self.at += 2;
+        let name = FUNCTIONS[function];
+        if name == "EXTRACT" {
+            let unit = self.token().at & !NAME;
+            self.expect(T::Unit)?;
+            self.expect(T::From)?;
+            let value = self.expression(0)?;
+            self.expect(T::Close)?;
+            let found = self.push(N::Extract, 0, 0, value, NONE);
+            self.nodes[found as usize].at = unit;
+            return self.compact.same[EXTRACT].then_some(found);
+        }
+        let distinct = self.eat(T::Distinct);
+        let args = self.expression(0)?;
+        let (mut last, mut count) = (args, 1);
+        // `SUBSTRING(a FROM 1 FOR 2)` is `SUBSTRING(a, 1, 2)`
+        let spoken = name == "SUBSTRING" && self.kind() == T::From;
+        let separators = if spoken {
+            [T::From, T::For]
+        } else {
+            [T::Comma; 2]
+        };
+        while count < 3 && self.eat(separators[count - 1]) {
+            let next = self.expression(0)?;
+            self.nodes[last as usize].next = next;
+            last = next;
+            count += 1;
+        }
+        self.expect(T::Close)?;
+        let kind = self.nodes[args as usize].kind;
+        let star = kind == N::Star;
+        let bare = kind == N::Column || self.compact.functions[function].after.1 == 0;
+        let single = name != "COUNT" && star || distinct && count > 1;
+        let known = match name {
+            "SUBSTRING" => self.compact.same[SUBSTRING] && count == 3,
+            _ => self.compact.functions[function].arity >> count & 1 == 1,
+        };
+        let found = self.push(N::Call, distinct.into(), 0, args, NONE);
+        self.nodes[found as usize].at = function as u8;
+        (known && bare && !single).then_some(found)
+    }
+}
+
+struct Writer<'a> {
+    compact: &'a Compact,
+    source: &'a [u8],
+    tokens: &'a [Token],
+    nodes: &'a [Node],
+    selects: &'a [Select],
+    out: Vec<u8>,
+    at: usize,
+}
+
+impl Writer<'_> {
+    #[inline]
+    fn short(&mut self, Short(text, len): Short) {
+        if let Some(out) = self.out.get_mut(self.at..self.at + 16) {
+            out.copy_from_slice(&text);
+        } else {
+            self.long(&text[..len]);
+            return;
+        }
+        self.at += len;
+    }
+
+    #[cold]
+    fn long(&mut self, text: &[u8]) {
+        let end = self.at + text.len();
+        if self.out.len() < end + 16 {
+            self.out.resize(end * 2 + 64, 0);
+        }
+        self.out[self.at..end].copy_from_slice(text);
+        self.at = end;
+    }
+
+    #[inline]
+    fn text(&mut self, token: Token) {
+        let (start, len) = (token.start as usize, usize::from(token.len));
+        match self.source[start..].first_chunk() {
+            Some(text) if len <= 16 => self.short(Short(*text, len)),
+            _ => {
+                let source = self.source;
+                self.long(&source[start..start + len]);
+            }
+        }
+    }
+
+    #[inline]
+    fn name(&mut self, token: usize) {
+        let token = self.tokens[token];
+        if token.kind != T::Quoted {
+            return self.text(token);
+        }
+        self.short(self.compact.quote);
+        self.text(token);
+        self.short(self.compact.quote);
+    }
+
+    fn string(&mut self, token: usize) {
+        self.short(lit!("'"));
+        self.text(self.tokens[token]);
+        self.short(lit!("'"));
+    }
+
+    fn list(&mut self, mut id: Id) {
+        loop {
+            self.node(id);
+            id = self.nodes[id as usize].next;
+            if id == NONE {
+                return;
+            }
+            self.short(lit!(", "));
+        }
+    }
+
+    fn clause(&mut self, word: Short, id: Id) {
+        if id != NONE {
+            self.short(word);
+            self.list(id);
+        }
+    }
+
+    fn node(&mut self, id: Id) {
+        let node = self.nodes[id as usize];
+        let at = usize::from(node.at);
+        match node.kind {
+            N::Column | N::Star => {
+                let first = node.tok as usize;
+                for part in 0..usize::from(node.op) {
+                    if part > 0 {
+                        self.short(lit!("."));
+                    }
+                    // Dots are tokens too
+                    self.name(first + 2 * part);
+                }
+            }
+            N::Literal => match self.tokens[node.tok as usize].kind {
+                T::String => self.string(node.tok as usize),
+                _ => self.text(self.tokens[node.tok as usize]),
+            },
+            N::Constant => self.short(OPERATORS[at]),
+            N::Paren => {
+                self.short(lit!("("));
+                self.list(node.a);
+                self.short(lit!(")"));
+            }
+            N::Neg => {
+                self.short(lit!("-"));
+                self.node(node.a);
+            }
+            N::Not => {
+                self.short(lit!("NOT "));
+                self.node(node.a);
+            }
+            N::Binary => {
+                self.node(node.a);
+                self.short(OPERATORS[at]);
+                self.node(node.b);
+            }
+            N::IsNull => {
+                self.node(node.a);
+                self.short(lit!(" IS NULL"));
+            }
+            N::In => {
+                self.node(node.a);
+                self.short(lit!(" IN ("));
+                self.list(node.b);
+                self.short(lit!(")"));
+            }
+            N::Between => {
+                self.node(node.a);
+                self.short(lit!(" BETWEEN "));
+                self.node(node.b);
+                self.short(lit!(" AND "));
+                self.node(self.nodes[node.b as usize].next);
+            }
+            N::Call => {
+                self.short(NAMES[at]);
+                self.short(lit!("("));
+                if node.op == 1 {
+                    self.short(lit!("DISTINCT "));
+                }
+                self.list(node.a);
+                self.short(self.compact.functions[at].after);
+                self.short(lit!(")"));
+            }
+            N::Extract => {
+                self.short(lit!("EXTRACT("));
+                self.short(short(UNITS[at]));
+                self.short(lit!(" FROM "));
+                self.node(node.a);
+                self.short(lit!(")"));
+            }
+            N::Exists => {
+                self.short(lit!("EXISTS("));
+                self.node(node.a);
+                self.short(lit!(")"));
+            }
+            N::Cast | N::Typed => {
+                self.short(lit!("CAST("));
+                match node.kind {
+                    N::Cast => self.node(node.a),
+                    _ => self.string(node.tok as usize),
+                }
+                self.short(lit!(" AS "));
+                if node.b == NONE {
+                    self.short(self.compact.types[at].unwrap_or(lit!("")));
+                } else {
+                    self.short(lit!("DECIMAL("));
+                    self.list(node.b);
+                    self.short(lit!(")"));
+                }
+                self.short(lit!(")"));
+            }
+            N::Interval => {
+                self.short(lit!("INTERVAL "));
+                self.string(node.tok as usize);
+                self.short(lit!(" "));
+                self.short(short(UNITS[at]));
+            }
+            N::Case => {
+                self.short(lit!("CASE"));
+                if node.b != NONE {
+                    self.short(lit!(" "));
+                    self.node(node.b);
+                }
+                let mut branch = node.a;
+                while branch != NONE {
+                    let Node {
+                        kind, a, b, next, ..
+                    } = self.nodes[branch as usize];
+                    self.short(if kind == N::When {
+                        lit!(" WHEN ")
+                    } else {
+                        lit!(" ELSE ")
+                    });
+                    self.node(a);
+                    if kind == N::When {
+                        self.short(lit!(" THEN "));
+                        self.node(b);
+                    }
+                    branch = next;
+                }
+                self.short(lit!(" END"));
+            }
+            N::Alias => {
+                self.node(node.a);
+                self.short(lit!(" AS "));
+                self.name(node.tok as usize);
+            }
+            N::Source => {
+                if node.op == 1 {
+                    self.node(node.a);
+                    self.short(lit!(" AS "));
+                }
+                self.name(node.tok as usize);
+                if node.b != NONE {
+                    self.short(lit!("("));
+                    self.list(node.b);
+                    self.short(lit!(")"));
+                }
+                if node.op == 0 {
+                    self.short(lit!(" AS ("));
+                    self.node(node.a);
+                    self.short(lit!(")"));
+                }
+            }
+            N::Order => {
+                self.node(node.a);
+                self.short(self.compact.orders[usize::from(node.op)]);
+            }
+            N::Select => self.select(self.selects[node.a as usize]),
+            N::When | N::Else | N::Join => {}
+        }
+    }
+
+    fn select(&mut self, select: Select) {
+        if select.with != NONE {
+            self.short(lit!("WITH "));
+            self.list(select.with);
+            self.short(lit!(" "));
+        }
+        self.short(lit!("SELECT "));
+        if select.distinct {
+            self.short(lit!("DISTINCT "));
+        }
+        self.list(select.projections);
+        let mut source = select.from;
+        let mut before = lit!(" FROM ");
+        let mut outer = false;
+        while source != NONE {
+            let node = self.nodes[source as usize];
+            self.short(before);
+            if outer {
+                self.short(lit!(" JOIN "));
+            }
+            self.node(node.a);
+            if node.b != NONE {
+                self.short(lit!(" ON "));
+                self.node(node.b);
+            }
+            source = node.next;
+            if source != NONE {
+                let node = self.nodes[source as usize];
+                outer = node.at == 1;
+                before = match node.op == T::Comma as u8 {
+                    true => self.compact.comma,
+                    false => JOINS[usize::from(node.at)][usize::from(node.op)],
+                };
+            }
+        }
+        self.clause(lit!(" WHERE "), select.filter);
+        self.clause(lit!(" GROUP BY "), select.group);
+        self.clause(lit!(" HAVING "), select.having);
+        self.clause(lit!(" ORDER BY "), select.order);
+        self.clause(lit!(" LIMIT "), select.limit);
+        self.clause(lit!(" OFFSET "), select.offset);
+    }
+}
+
+const KINDS: usize = T::Other as usize + 1;
+
+/// By [`T`].
+const OPERATORS: [Short; KINDS] = {
+    let mut table = [short(""); KINDS];
+    table[T::Null as usize] = short("NULL");
+    table[T::True as usize] = short("TRUE");
+    table[T::False as usize] = short("FALSE");
+    table[T::Or as usize] = short(" OR ");
+    table[T::And as usize] = short(" AND ");
+    table[T::Eq as usize] = short(" = ");
+    table[T::Ne as usize] = short(" <> ");
+    table[T::Lt as usize] = short(" < ");
+    table[T::Le as usize] = short(" <= ");
+    table[T::Gt as usize] = short(" > ");
+    table[T::Ge as usize] = short(" >= ");
+    table[T::Like as usize] = short(" LIKE ");
+    table[T::Not as usize] = short(" NOT LIKE ");
+    table[T::Plus as usize] = short(" + ");
+    table[T::Minus as usize] = short(" - ");
+    table[T::Star as usize] = short(" * ");
+    table[T::Slash as usize] = short(" / ");
+    table
+};
+
+/// By whether `OUTER` was written, which leaves out ` JOIN `, then by [`T`].
+const JOINS: [[Short; KINDS]; 2] = {
+    let mut table = [[short(""); KINDS]; 2];
+    table[0][T::Join as usize] = short(" JOIN ");
+    table[0][T::Inner as usize] = short(" INNER JOIN ");
+    table[0][T::Cross as usize] = short(" CROSS JOIN ");
+    table[0][T::Left as usize] = short(" LEFT JOIN ");
+    table[0][T::Right as usize] = short(" RIGHT JOIN ");
+    table[0][T::Full as usize] = short(" FULL JOIN ");
+    table[1][T::Left as usize] = short(" LEFT OUTER");
+    table[1][T::Right as usize] = short(" RIGHT OUTER");
+    table[1][T::Full as usize] = short(" FULL OUTER");
+    table
+};
+
+const NAMES: [Short; FUNCTIONS.len()] = {
+    let mut table = [short(""); FUNCTIONS.len()];
+    let mut at = 0;
+    while at < table.len() {
+        table[at] = short(FUNCTIONS[at]);
+        at += 1;
+    }
+    table
+};
