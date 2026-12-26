@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+Fixed, unlike sqlglot (#9710): `eliminate_joins`, and so `optimize`, no longer drops a `LEFT JOIN` when only some
+`OR` branches of its condition equate the unique keys.
+
 Fixed, unlike sqlglot: `::` after a typed literal casts the typed value, so `TIMESTAMP '..'::DATE` is a `DATE`.
 
 Output that differs from sqlglot, where an engine run showed sqlglot's to be wrong (`docs/fixes.md`): `instr`

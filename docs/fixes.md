@@ -13,6 +13,7 @@ Open sqlglot issues that ferrosql fixes, so its output differs there on purpose.
 - [#9698](https://github.com/tobymao/sqlglot/issues/9698): ClickHouse gets `quantileExactInclusive` / `quantileExactWeighted` for `PERCENTILE_CONT` / `PERCENTILE_DISC`. `MEDIAN` and Spark `percentile` map as in sqlglot.
 - [#9709](https://github.com/tobymao/sqlglot/issues/9709): `REGEXP_REPLACE` group references are rewritten between `$1` (Hive, Spark, Presto) and `\1` (DuckDB, Postgres, Snowflake, BigQuery) in literal replacements.
 - [#9708](https://github.com/tobymao/sqlglot/issues/9708): nested bitwise functions keep their grouping in infix output.
+- [#9710](https://github.com/tobymao/sqlglot/issues/9710): a join key under `OR` must be equated in every branch, so `eliminate_joins` keeps the `LEFT JOIN` and the executor does not filter on one branch's key.
 
 Open sqlglot pull requests, ported in whole or in part after checking them against engine documentation or DuckDB
 (no `FIXES` entry, so `tools/differential.py` reports them):
