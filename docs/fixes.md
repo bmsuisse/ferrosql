@@ -89,10 +89,15 @@ The executor returns other rows than sqlglot's where DuckDB shows its rows to be
 
 LATERAL forms, checked against DuckDB and Spark 4.2 (`tests/hardening/test_hardening_lateral.py`):
 
-- `JOIN LATERAL EXPLODE(..)` writes one join for DuckDB and Presto. sqlglot writes `CROSS JOIN  CROSS JOIN UNNEST`.
+- `FROM` or `JOIN LATERAL EXPLODE(..)` (also `POSEXPLODE`, `INLINE`) writes one join for DuckDB and Presto. sqlglot
+  writes `CROSS JOIN  CROSS JOIN UNNEST`.
+- `LATERAL EXPLODE_OUTER` / `POSEXPLODE_OUTER` in a comma, `CROSS` or `ON TRUE` join become `LEFT JOIN .. ON TRUE`
+  for DuckDB and Trino. Presto has no such join and another condition stays inner: both are reported as unsupported.
 - `LATERAL POSEXPLODE(..)` without column aliases transpiles, as `pos` and `col`. sqlglot raises `IndexError` for
   `AS p` and, without an alias, drops `pos` (still so towards Presto).
 - The `POSEXPLODE` subquery keeps its alias when the query reads `alias.column` or when it is joined, and
   `FROM POSEXPLODE(..) AS p` keeps `p` for DuckDB, also next to other tables.
-- `range(3) AS t(i)` towards Spark and Databricks stays `AS t(i)`. sqlglot writes `AS _u(t)`, which loses `i`.
+- `range(3) AS t(i)` towards Databricks and Presto stays `AS t(i)`. sqlglot writes `AS _u(t)`, which loses `i`.
+  Where the statement reads `t` itself (PostgreSQL's whole row) sqlglot's form stays. Spark, Spark 2 and Hive still
+  write the alias inside the call, `EXPLODE(.., t(i))`, which no engine accepts (as sqlglot does).
 - The optimizer leaves a correlated subquery in a `SELECT` without `FROM`. sqlglot writes `SELECT .. LEFT JOIN ..`.

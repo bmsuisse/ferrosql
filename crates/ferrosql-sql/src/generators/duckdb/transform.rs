@@ -858,6 +858,9 @@ fn lateral(g: &mut Generator, id: NodeId) -> Sql {
         g.ast.set(alias, "this", name);
     }
     let joined = make!(g.ast, Kind::Lateral, this = subquery, alias);
+    if !g.flag(id, "view") && helpers::is_source(g, id) {
+        return g.sql(joined);
+    }
     let join = if g.flag(id, "outer") {
         let on = build::boolean(&mut g.ast, true);
         make!(g.ast, Kind::Join, this = joined, side = "LEFT", on)

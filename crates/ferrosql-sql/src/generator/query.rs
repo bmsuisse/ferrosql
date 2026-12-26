@@ -2,6 +2,7 @@ use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
 use super::{prefixed, spaced};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
+use crate::dialects::helpers::{boolean, is_outer_generator};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 
@@ -516,6 +517,7 @@ impl Generator {
             }
         }
 
+        self.keep_outer_rows(id)?;
         let kind = self.ast.text(id, "kind").to_uppercase();
         let side = match !self.flags.semi_anti_join_with_side && (kind == "SEMI" || kind == "ANTI")
         {
@@ -612,6 +614,39 @@ impl Generator {
             "{} {this_sql}{match_cond}{nearest}{on}{pivots}",
             self.seg(&op, " ")
         ))
+    }
+
+    /// `JOIN LATERAL EXPLODE_OUTER(..)` becomes a left join where the generator turns into
+    /// `UNNEST`, which drops NULL and empty arrays otherwise (docs/fixes.md).
+    fn keep_outer_rows(&mut self, id: NodeId) -> Result<(), SqlglotError> {
+        let unnests = self.dialect.data.class_name == "DuckDB"
+            || self.flags.supports_left_join_unnest == Some(true);
+        let outer = self.ast.child(id, "this").is_some_and(|lateral| {
+            self.ast.is(lateral, Kind::Lateral)
+                && !self.flag(lateral, "view")
+                && self
+                    .ast
+                    .child(lateral, "this")
+                    .is_some_and(|this| is_outer_generator(&self.ast, this))
+        });
+        let inner = matches!(
+            self.ast.text(id, "kind").to_uppercase().as_str(),
+            "" | "CROSS" | "INNER"
+        ) && ["side", "method", "using"]
+            .iter()
+            .all(|key| !self.flag(id, key));
+        // Another condition would have to filter the NULL row too
+        let on_true = self
+            .ast
+            .child(id, "on")
+            .is_none_or(|on| self.ast.is(on, Kind::Boolean) && self.ast.get(on, "this").truthy());
+        if unnests && outer && inner && on_true {
+            let on = boolean(&mut self.ast, true);
+            self.ast.set(id, "on", on);
+            self.ast.set(id, "kind", Value::None);
+            self.ast.set(id, "side", "LEFT");
+        }
+        Ok(())
     }
 
     pub(crate) fn join_entry(&mut self, id: NodeId) -> Sql {

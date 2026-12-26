@@ -75,3 +75,50 @@ def test_optimize_correlated_select_without_from(engine, sql):
     schema = {"t": {"id": "int"}, "u": {"k": "int", "v": "int"}}
     optimized = optimize(ferrosql.parse_one(sql, "duckdb"), schema=schema, dialect="duckdb").sql("duckdb")
     assert rows(engine, optimized) == rows(engine, sql)
+
+
+@pytest.mark.parametrize("write, alias", [("databricks", "_u(g)"), ("trino", "_u(g)"), ("bigquery", "g")])
+@pytest.mark.parametrize("select", ["g", "sum(g), count(g)"])
+def test_series_whole_row_keeps_table_name(select, write, alias):
+    sql = f"SELECT {select} FROM generate_series(1, 3) AS g(i)"
+    assert ferrosql.transpile(sql, "postgres", write)[0].endswith(f"AS {alias}")
+    optimized = optimize(ferrosql.parse_one(sql, "postgres"), dialect="postgres").sql(write)
+    assert optimized.replace("`", "").replace(chr(34), "").endswith(f"AS {alias}")
+
+
+def test_series_ordinality_alias():
+    sql = "SELECT * FROM generate_series(1, 3) WITH ORDINALITY AS g(i, n)"
+    assert ferrosql.transpile(sql, "postgres", "databricks")[0] == "SELECT * FROM EXPLODE(SEQUENCE(1, 3)) AS _u(g)"
+
+
+OUTER = [(1, 1), (1, 2), (2, None), (3, None)]
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        "t, LATERAL explode_outer(arr) AS z(x)",
+        "t CROSS JOIN LATERAL explode_outer(arr) AS z(x)",
+        "t JOIN LATERAL explode_outer(arr) AS z(x) ON TRUE",
+        "t, LATERAL posexplode_outer(arr) AS z(p, x)",
+        "t, LATERAL posexplode_outer(arr) AS z",
+    ],
+)
+def test_outer_generator_keeps_rows(engine, join):
+    column = "col" if join.endswith("AS z") else "x"
+    sql = ferrosql.transpile(f"SELECT id, {column} FROM {join}", "databricks", "duckdb")[0]
+    assert rows(engine, sql) == sorted(OUTER, key=repr)
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        ("SELECT * FROM LATERAL posexplode(array(7)) AS p", [(0, 7)]),
+        ("SELECT * FROM LATERAL explode(array(7)) AS p(c)", [(7,)]),
+        ("SELECT * FROM LATERAL inline(array(struct(1 AS a, 2 AS b))) AS s(f, g)", [(1, 2)]),
+        ("SELECT f FROM u, LATERAL inline(array(struct(k AS a))) AS s(f) WHERE k = 1", [(1,)]),
+        ("SELECT X.p FROM t LATERAL VIEW posexplode(arr) x AS p, v", [(0,), (1,)]),
+    ],
+)
+def test_lateral_as_source(engine, sql, want):
+    assert rows(engine, ferrosql.transpile(sql, "databricks", "duckdb")[0]) == sorted(want, key=repr)

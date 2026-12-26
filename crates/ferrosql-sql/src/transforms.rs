@@ -294,7 +294,8 @@ pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
     let unnest = make!(ast, Kind::Unnest, expressions = vec![this]);
     // `range(3) AS t(i)` names its column; sqlglot drops `i` (docs/fixes.md)
     if let Some(alias) = ast.child(expression, "alias")
-        && !ast.get(alias, "columns").items().is_empty()
+        && ast.get(alias, "columns").items().len() == 1
+        && !reads_column(ast, expression, ast.alias(expression))
     {
         ast.set(unnest, "alias", alias);
         return Ok(unnest);
@@ -305,6 +306,18 @@ pub fn unnest_generate_series(ast: &mut Ast, expression: NodeId) -> Res {
     }
     let columns = [Name::Str(&name)];
     Ok(ast.alias_(unnest, Some(Name::Str("_u")), Some(&columns), None, false)?)
+}
+
+/// Whether the statement around `id` reads a column `name`: PostgreSQL's `g` for `AS g(i)`.
+fn reads_column(ast: &Ast, mut id: NodeId, name: &str) -> bool {
+    while let Some(parent) = ast[id].parent {
+        id = parent;
+    }
+    // `optimize` turns a whole-row read into a `TableColumn`
+    ast.walk(id, true).any(|node| {
+        (ast.is(node, Kind::Column) || ast.is(node, Kind::TableColumn))
+            && ast.name(node).eq_ignore_ascii_case(name)
+    })
 }
 
 /// Converts SELECT DISTINCT ON into a subquery with a window function.

@@ -196,7 +196,7 @@ fn null(ast: &mut Ast) -> NodeId {
     make!(ast, Kind::Null)
 }
 
-fn boolean(ast: &mut Ast, value: bool) -> NodeId {
+pub(crate) fn boolean(ast: &mut Ast, value: bool) -> NodeId {
     make!(ast, Kind::Boolean, this = value)
 }
 
@@ -1688,11 +1688,8 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     let inner = g.ast.child(this, "this");
     let mut joined = None;
     let view = g.flag(id, "view");
-    // `JOIN LATERAL EXPLODE(..)`: the join is already written (docs/fixes.md)
-    let in_join = !view
-        && g.ast[id]
-            .parent
-            .is_some_and(|parent| g.ast.is(parent, Kind::Join));
+    // `FROM` or `JOIN LATERAL EXPLODE(..)`: the keyword is already written (docs/fixes.md)
+    let in_source = !view && is_source(g, id);
     // Without an alias only for DuckDB: tests pin what Presto writes (docs/fixes.md)
     let duckdb = g.dialect.data.class_name == "DuckDB";
     if g.ast.is(this, Kind::Posexplode) && (alias.is_some() || duckdb) {
@@ -1734,7 +1731,7 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
         let lateral = node(&mut g.ast, Kind::Lateral, subquery);
         // Name the subquery when the query reads `alias.column` (docs/fixes.md)
         if let Some(name) = name
-            && (in_join || qualifies_column(g, id, name))
+            && (in_source || qualifies_column(g, id, name))
         {
             let name = g.ast.copy(name);
             let alias = make!(g.ast, Kind::TableAlias, this = name);
@@ -1754,12 +1751,12 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     let Some(joined) = joined else {
         return g.lateral_sql(id);
     };
-    if in_join {
+    if in_source {
         let kept = g.ast[id]
             .parent
             .is_some_and(|join| g.ast.text(join, "side") == "LEFT");
-        if g.ast.is(this, Kind::ExplodeOuter) && !kept {
-            g.unsupported("EXPLODE_OUTER in a join, NULL or empty arrays are dropped")?;
+        if is_outer_generator(&g.ast, this) && !kept {
+            g.unsupported("An outer generator here drops NULL or empty arrays")?;
         }
         return g.sql(joined);
     }
@@ -1775,13 +1772,24 @@ pub fn explode_to_unnest_sql(g: &mut Generator, id: NodeId, left_join_unnest: bo
     g.sql(join)
 }
 
+/// Whether `lateral` is what a `FROM` or a join reads.
+pub(crate) fn is_source(g: &Generator, lateral: NodeId) -> bool {
+    g.ast[lateral]
+        .parent
+        .is_some_and(|parent| g.ast.is(parent, Kind::Join) || g.ast.is(parent, Kind::From))
+}
+
+pub(crate) fn is_outer_generator(ast: &Ast, id: NodeId) -> bool {
+    ast.is(id, Kind::ExplodeOuter) || ast.is(id, Kind::PosexplodeOuter)
+}
+
 /// Whether the select around `lateral` reads a column as `name.column`.
 fn qualifies_column(g: &Generator, lateral: NodeId, name: NodeId) -> bool {
     let name = g.ast.name(name);
     g.ast[lateral].parent.is_some_and(|select| {
-        g.ast
-            .walk(select, true)
-            .any(|node| g.ast.is(node, Kind::Column) && g.ast.text(node, "table") == name)
+        g.ast.walk(select, true).any(|node| {
+            g.ast.is(node, Kind::Column) && g.ast.text(node, "table").eq_ignore_ascii_case(name)
+        })
     })
 }
 
