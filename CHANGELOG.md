@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.3
+Fixed in `query_blocks` and `partial_lineage`, where names meet others of the same name:
+- the alias of a `PIVOT` or `UNPIVOT`, `t PIVOT (..) x`, is now the name of the relation: `x.p` was taken for a field of
+  a column `x` beside it. A block lists the relation by that alias, no longer by that of the table;
+- a relation such as `LATERAL VIEW explode(split(pay, ',')) t AS pay` listed no tables, as if it read its own column;
+- `t.pay` in a subquery, where the inner `t` has no known schema and an outer relation is called `t` too, was complete
+  with the inner table: Spark takes the outer one if the inner has no such column. It is now incomplete with both;
+- two relations of one alias left a block without relations;
+- in Spark and Databricks, a column of a subquery called like an outer relation comes first, and `t.id` of a key which a
+  join hides is incomplete beside a column `t`.
+
+Deeply nested brackets with `SEMI` joins are faster than in 0.3.0.
+
 ## 0.3.2
 Fixed in `query_blocks` and `partial_lineage`, for Spark and Databricks:
 - `r.*` over a `USING` or `NATURAL` join has the keys first, so a column list or `UNION` after it named the wrong column, also with a known schema;

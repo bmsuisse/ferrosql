@@ -2,7 +2,7 @@
 
 Every table is written once and every alias is unique, so what a relation reads is known by its alias.
 The same seed gives the same query in another spelling: with more brackets, other aliases, or its derived tables
-as CTEs.
+as CTEs. `collided` gives some of the names of a query to others, where Spark still reads the same.
 """
 
 import random
@@ -68,6 +68,10 @@ class Query:
     # The sources of the key of each `USING`
     keys: list = field(default_factory=list)
     schema: dict = field(default_factory=dict)
+    # Aliases one clause can name, and `(output, its alias, input, its alias)` of the generators
+    together: list = field(default_factory=list)
+    generated: list = field(default_factory=list)
+    ctes: list = field(default_factory=list)
 
 
 def unique(columns):
@@ -77,8 +81,9 @@ def unique(columns):
 
 
 class Brackets:
-    def __init__(self, seed, brackets=False, prefix="a", as_ctes=False):
+    def __init__(self, seed, brackets=False, prefix="a", as_ctes=False, generators=False):
         self.r = random.Random(seed)
+        self.generators = generators
         self.brackets, self.prefix, self.as_ctes = brackets, prefix, as_ctes
         self.with_ = []
         self.n = 0
@@ -183,9 +188,31 @@ class Brackets:
         name, column = self.r.choice(own.refs())
         of = text.split(".")[0]
         alias = self.fresh(self.prefix)
+        if self.generators and self.r.random() < 0.5:
+            out = Column(self.fresh("y"), outer.sources)
+            self.found.generated.append((out.name, alias, outer.name, of))
+            sql = f"LATERAL explode(split({text}, ',')) {alias}({out.name})"
+            return self.named(alias, [out], sql, self.found.reads[of])
+        if outer.name in {c.name for c in own.columns}:
+            self.found.together.append(own.aliases | {of})
         out = Column(self.fresh("w"), outer.sources | column.sources)
         sql = f"LATERAL (SELECT concat({text}, {name}) AS {out.name} FROM {own.sql}) {alias}"
         return self.named(alias, [out], sql, own.tables | self.found.reads[of])
+
+    def inputs(self, of):
+        """What of `of` can be named and is of one alias, which a merged key is not."""
+        merged = re.search("USING|NATURAL", of.sql)
+        return [(text, c) for text, c in of.refs() if c.of and ("." in text or not merged)]
+
+    def view(self, of):
+        """`of` with a `LATERAL VIEW` of one of its columns."""
+        text, column = self.r.choice(self.inputs(of))
+        alias, out = self.fresh(self.prefix), Column(self.fresh("y"), column.sources)
+        self.found.generated.append((out.name, alias, column.name, column.of))
+        view = self.named(alias, [out], "", self.found.reads[column.of])
+        self.found.together.append(of.aliases | view.aliases)
+        sql = f"{of.sql} LATERAL VIEW explode(split({text}, ',')) {alias} AS {out.name}"
+        return From(sql, of.aliases | view.aliases, of.columns + view.columns, of.tables, of.hidden)
 
     def sources(self, depth):
         r = self.r
@@ -202,15 +229,14 @@ class Brackets:
         r = self.r
         tables = left.tables | right.tables
         aliases = left.aliases | right.aliases
+        self.found.together.append(aliases)
         hidden = left.hidden + right.hidden
         columns = left.columns + right.columns
         # Without a condition the `PIVOT` is of both sides
         pivot = re.search(r"PIVOT \((?:[^()]|\([^()]*\))*\) (\w+)$", right.sql)
         if lateral or r.random() < 0.15:
             sql = f"{left.sql}{r.choice([', ', ' CROSS JOIN '])}{right.sql}"
-            if pivot:
-                self.found.reads[pivot[1]] |= left.tables
-            return From(sql, aliases, columns, tables, hidden)
+            return self.behind(pivot, From(sql, aliases, columns, tables, hidden))
         side = r.choice(["", "LEFT ", "RIGHT ", "FULL "])
         common = {c.name for c in left.columns} & {c.name for c in right.columns}
         kind = r.choice(["ON", "SEMI", "USING", "USING", "NATURAL"])
@@ -225,10 +251,10 @@ class Brackets:
                 return From(sql, left.aliases, columns, tables, left.hidden)
             sql = f"{left.sql} {side}JOIN {right.sql} USING ({', '.join(names)})"
         elif kind == "NATURAL" and common:
-            names = list(dict.fromkeys(c.name for c in left.columns if c.name in common))
+            # One which both sides have twice is a key twice
+            free = [c.name for c in right.columns]
+            names = [c.name for c in left.columns if c.name in free and not free.remove(c.name)]
             sql = f"{left.sql} NATURAL {side}JOIN {right.sql}"
-            if pivot:
-                self.found.reads[pivot[1]] |= left.tables
         else:
             sides = [[text for text, _ in side.refs() if "." in text] for side in (left, right)]
             on = f"ON {' = '.join(map(r.choice, sides))}" if all(sides) else "ON true"
@@ -246,11 +272,22 @@ class Brackets:
         hidden = [pair[at] for at in (0, 1) if at != shown for pair in keys] + hidden
         rest = [c for c in left.columns if c not in [one for one, _ in keys]]
         rest += [c for c in right.columns if c not in [two for _, two in keys]]
-        return From(sql, aliases, merged + rest, tables, hidden)
+        joined = From(sql, aliases, merged + rest, tables, hidden)
+        return self.behind(pivot if kind == "NATURAL" else None, joined)
+
+    def behind(self, pivot, joined):
+        """`joined`, which only has the name of the `PIVOT` at its end if that is of all of it."""
+        if not pivot:
+            return joined
+        self.found.reads[pivot[1]] = joined.tables
+        columns = [replace(c, of=pivot[1], own=c.sources) for c in joined.columns]
+        return replace(joined, aliases=frozenset({pivot[1]}), columns=columns, hidden=[])
 
     def select(self, depth, names=None):
         r = self.r
         found = self.sources(depth)
+        if self.generators and self.inputs(found) and r.random() < 0.3:
+            found = self.view(found)
         refs = found.refs() or [("1", Column("1", NONE))]
         if names is None and r.random() < 0.35:
             plain = [ref for ref in refs if "." in ref[0] and found.once(ref[1].name) == ref[1]]
@@ -315,4 +352,65 @@ class Brackets:
             self.ctes[name] = (columns, tables)
         sql, self.found.columns, self.found.tables = self.query(0)
         self.found.sql = f"WITH {', '.join(self.with_)} {sql}" if self.with_ else sql
+        self.found.ctes = list(self.ctes)
         return self.found
+
+
+def collided(query, seed):
+    """`query` with some aliases, columns and CTEs named like others. What each means stays the same."""
+    r, sql = random.Random(seed), query.sql
+    called = {}
+
+    def of(name):
+        return called.get(name, name)
+
+    def names(pattern):
+        return sorted(set(re.findall(rf"\b[{pattern}]\d+\b", sql)))
+
+    aliases, columns = names("ai"), names("xnvcyl")
+    def rename():
+        return re.sub(r"\b[a-z]\d+\b", lambda found: of(found[0]), sql)
+
+    def fields():
+        """Whether an alias is now read as a column of its name: one inside a `LATERAL`, or for a hidden key."""
+        now = rename()
+        inner = re.findall(r"LATERAL \(SELECT concat\((\w+)\.\w+, [\w.]+\) AS \w+ FROM [^()]*(?:\(s\.\w+\))?[^()]*\(([^()]*)", now)
+        targets = {of(name) for name in columns if name in called}
+        key = r"\w+" if "NATURAL" in now else "|".join(KEYS)
+        return any(alias in listed.split(", ") for alias, listed in inner) or any(
+            re.search(rf"\b{name}\.({key})\b", now) for name in targets
+        )
+
+    for _ in range(4 * r.randint(1, 4)):
+        kind = r.choice(["alias", "alias", "column", "generated", "cte"])
+        pool = {"alias": aliases, "column": columns, "generated": query.generated, "cte": query.ctes}[kind]
+        if not pool or not aliases:
+            continue
+        name, target = r.choice(pool), of(r.choice(aliases))
+        if kind == "generated":
+            name, its, target, of_input = name
+            # Both are only read by their alias, or by the generator itself
+            read = re.sub(rf"AS {name}\b|(?<=\d)\({name}\)|\({target}, ','\)", "", sql)
+            valid = "*" not in sql and not re.search(rf"(?<!\b{its}\.)\b{name}\b|(?<!\b{of_input}\.)\b{target}\b", read)
+            valid = valid and target not in called
+        elif kind == "alias":
+            same = [other for other in aliases if other != name and of(other) == target]
+            # Two of a name in one clause are fine as long as nothing calls them by it
+            valid = name not in called.values() and all(
+                not re.search(rf"\b({name}|{other})\.", sql)
+                for other in same
+                if any({name, other} <= together for together in query.together)
+            )
+        elif kind == "column":
+            valid = not re.search(rf"(?<![.\w]){name}\.", sql)
+            valid = valid and target not in [of(other) for other in columns if other != name]
+        else:
+            # Every use has an alias, and no table is called so
+            valid = f"s.{name}" not in query.schema and not re.search(rf"\b{name}\b(?! (a|AS )|\.)", sql)
+            valid = valid and target not in [of(other) for other in query.ctes if other != name]
+        if valid and name not in called:
+            called[name] = target
+            if fields():
+                del called[name]
+    outputs = [replace(c, name=of(c.name)) for c in query.columns]
+    return replace(query, sql=rename(), columns=outputs)

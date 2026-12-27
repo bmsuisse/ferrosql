@@ -1102,7 +1102,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .into_iter()
             .map(|part| analysis.ast.name(part).to_owned())
             .collect();
-        match analysis.resolve(scope, column, None, &[], &parts) {
+        match analysis.resolve(scope, column, None, &parts) {
             Resolution::Relations {
                 scope, relations, ..
             } => Some((scope, relations)),
@@ -1259,7 +1259,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .is_some_and(|this| ast.is(this, Kind::Star));
         if star {
             let qualifier = ast.text(column, "table").to_owned();
-            let relations = analysis.relations(scope).unwrap_or_default();
+            let relations = analysis.relations_at(scope, column).unwrap_or_default();
             let mut found = false;
             for relation in relations {
                 if self.graph.analysis.named(&relation, &qualifier, column) {
@@ -1286,7 +1286,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             site = analysis.ast[at].parent;
             self.resolved += 1;
         }
-        match analysis.resolve(scope, column, site, &[], &parts) {
+        match analysis.resolve(scope, column, site, &parts) {
             Resolution::Relations {
                 scope,
                 relations,

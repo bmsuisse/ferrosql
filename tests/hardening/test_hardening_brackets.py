@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 
 import pytest
-from bracketgen import Brackets
+from bracketgen import Brackets, collided
 
 import ferrosql
 
@@ -18,6 +18,8 @@ SPELLINGS = {
     "brackets": {"brackets": True},
     "aliases": {"prefix": "zz"},
     "ctes": {"as_ctes": True},
+    "generators": {"generators": True},
+    "collided": {"generators": True},
 }
 
 
@@ -31,21 +33,31 @@ def names(sources):
     return {f"{source.table}.{source.column}" for source in sources}
 
 
-def wrong_blocks(query, schema):
-    """What `query_blocks` gets wrong, and the tables of each relation, by the number in its alias."""
+def wrong_blocks(query, schema, plain):
+    """What `query_blocks` gets wrong, and the tables of each relation, by the number in its alias.
+
+    `plain` is the query in which each alias is unique."""
     found = ferrosql.query_blocks(query.sql, schema, "databricks")
+    called = [[relation.alias for relation in block.relations] for block in found.blocks]
+    if query is not plain:
+        blocks = ferrosql.query_blocks(plain.sql, schema, "databricks").blocks
+        lengths = [len(aliases) for aliases in called]
+        called = [[relation.alias for relation in block.relations] for block in blocks]
+        if lengths != [len(aliases) for aliases in called]:
+            yield f"{lengths} relations instead of {called}"
+            return None
     tables = {}
     everywhere = set()
-    for block in found.blocks:
-        for relation in block.relations:
+    for block, aliases in zip(found.blocks, called):
+        for relation, alias in zip(block.relations, aliases):
             got = {table[-1] for table in relation.tables}
             everywhere |= got
-            if relation.alias not in query.reads:
+            if alias not in query.reads:
                 continue
-            true = query.reads[relation.alias]
-            tables[relation.alias.lstrip("az")] = got if relation.complete else None
+            true = query.reads[alias]
+            tables[alias.lstrip("az")] = got if relation.complete else None
             if not true <= got or relation.complete and got != true:
-                yield f"{relation.alias} reads {sorted(got)} instead of {sorted(true)}"
+                yield f"{alias} reads {sorted(got)} instead of {sorted(true)}"
     unresolved = [str(gap) for block in found.blocks for gap in block.unresolved]
     if not query.tables <= everywhere:
         yield f"all blocks read {sorted(everywhere)} instead of {sorted(query.tables)}"
@@ -58,7 +70,7 @@ def wrong_blocks(query, schema):
     return tables
 
 
-def wrong_columns(query, schema):
+def wrong_columns(query, schema, _):
     """What `partial_lineage` gets wrong, and the sources of each complete column."""
     columns = ferrosql.partial_lineage(query.sql, schema, "databricks").columns
     if [c.name for c in columns] != [c.name for c in query.columns]:
@@ -77,11 +89,13 @@ def check(seed):
     wrong, complete = [], 0
     first = []
     for spelling, options in SPELLINGS.items():
-        query = Brackets(seed, **options).build()
+        query = plain = Brackets(seed, **options).build()
+        if spelling == "collided":
+            query = collided(plain, seed)
         for i, schema in enumerate(schemas(query)):
             results = []
             for part in (wrong_blocks, wrong_columns):
-                found = part(query, schema)
+                found = part(query, schema, plain)
                 while True:
                     try:
                         wrong.append(f"seed {seed}, {spelling}, schema {i}: {next(found)}: {query.sql}")
@@ -231,11 +245,57 @@ X = "WITH x AS (SELECT k AS id FROM s.a) "
         ("SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k))", [None]),
         ("SELECT k FROM (SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k)))", [None]),
         ("SELECT a.k FROM s.a a CROSS JOIN s.h h UNPIVOT (v FOR n IN (pay, y))", [None]),
+        # A column of the inner query comes before an outer relation
+        ("SELECT (SELECT max(h.pay) FROM (SELECT id AS h FROM s.b) i) FROM s.h h", [{"b.id"}]),
     ],
 )
 def test_the_table_behind_a_position_or_a_name(sql, sources):
     columns = ferrosql.partial_lineage(sql, KEYED, "databricks").columns
     assert [names(c.sources) if c.complete else None for c in columns] == sources
+
+
+K = "PIVOT (max(pay) FOR k IN ('K' AS p)) x"
+
+
+@pytest.mark.parametrize(
+    "sql, source, reads",
+    [
+        # The alias of a `PIVOT` is the name of the relation, not a column of another
+        (f"SELECT x.p FROM hr.sal {K} JOIN (SELECT a AS x FROM s.c) c ON true", None, {"x": {"sal"}, "c": {"c"}}),
+        (f"SELECT x.p FROM hr.sal NATURAL JOIN s.d {K} JOIN (SELECT a AS x FROM s.c) c ON true", None, {"x": {"sal", "d"}, "c": {"c"}}),
+        (f"SELECT h.pay FROM hr.sal h {K} JOIN s.p h ON true", {"p.pay"}, {"x": {"sal"}, "h": {"p"}}),
+        # A generator does not read its own columns, nor those after it
+        ("SELECT t.pay FROM s.c c JOIN hr.sal h ON true LATERAL VIEW explode(split(pay, ',')) t AS pay", None, {"c": {"c"}, "h": {"sal"}, "t": None}),
+        ("SELECT t.pay FROM hr.sal h, LATERAL explode(split(pay, ',')) t(pay)", {"sal.pay"}, {"h": {"sal"}, "t": {"sal"}}),
+        ("SELECT t.y FROM hr.sal h, LATERAL explode(split(pay, ',')) t(y), LATERAL explode(split(y, ',')) u(pay)", {"sal.pay"}, {"h": {"sal"}, "t": {"sal"}, "u": {"sal"}}),
+        # A table without a schema may lack what an outer one of its name has
+        ("SELECT l.v FROM hr.sal t JOIN LATERAL (SELECT t.pay AS v FROM s.t t) l ON true", None, {"t": {"sal"}, "l": None}),
+        ("SELECT (SELECT max(t.pay) FROM s.t t) FROM hr.sal t", None, {"t": {"sal"}}),
+        ("SELECT (SELECT max(t.pay) FROM hr.sal t) FROM hr.sal t", {"sal.pay"}, {"t": {"sal"}}),
+        # A column comes before a key which a join hides
+        ("SELECT t.id FROM (SELECT id, a AS t FROM s.c) c JOIN hr.sal t USING (id)", None, {"c": {"c"}, "t": {"sal"}}),
+    ],
+)
+def test_names_which_mean_two_things(sql, source, reads):
+    column = ferrosql.partial_lineage(sql, None, "databricks").columns[0]
+    assert (names(column.sources) if column.complete else None) == source
+    relations = ferrosql.query_blocks(sql, None, "databricks").blocks[0].relations
+    assert {r.alias: {t[-1] for t in r.tables} if r.complete else None for r in relations} == reads
+
+
+@pytest.mark.parametrize(
+    "sql, tables",
+    [
+        ("SELECT c.pay FROM (hr.sal c JOIN (SELECT id FROM pub.a) t ON true) JOIN s.t ON true", ["sal", "a", "t"]),
+        ("SELECT k2 AS pay FROM (SELECT pay AS k2 FROM hr.sal) t JOIN (SELECT a FROM s.t) t ON true", ["sal", "t"]),
+    ],
+)
+def test_two_relations_of_one_alias_are_listed(sql, tables):
+    sql += " UNION ALL SELECT v FROM s.c"
+    block = ferrosql.query_blocks(sql, None, "databricks").blocks[0]
+    assert [table[-1] for relation in block.relations for table in relation.tables] == tables
+    column = ferrosql.partial_lineage(sql, None, "databricks").columns[0]
+    assert column.complete and names(column.sources) == {"sal.pay", "c.v"}
 
 
 @pytest.mark.parametrize(
