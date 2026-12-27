@@ -19,6 +19,14 @@ Fixed in `query_blocks` and `partial_lineage`, which could leave out a table and
 `SELECT *` over `USING` or `NATURAL` come first in Spark, Databricks and Postgres, as these put them. Such an answer may
 now be incomplete where it was complete by chance.
 
+Known limits, also in 0.3.0:
+- without a schema, `partial_lineage` can name one side only of a `USING` key that a joined subquery has twice
+  (`SELECT b.id, x.* ..`), and call it complete;
+- the column order of a qualified star (`r.*`) over `USING` or `NATURAL` can differ from Spark's, which shifts a column
+  list over it.
+
+Known: `query_blocks` on hundreds of nested joins that include a `SEMI` join is slow.
+
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit
 such input before optimizing untrusted SQL.
