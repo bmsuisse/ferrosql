@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use ferrosql::partial_lineage::TableSchema;
-use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::analyze::{LineageGraph, TableInfo};
+use crate::analyze::{self, LineageGraph, TableInfo};
+use crate::mcp::truncate_utf8;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
 const MAX_SQL_CACHE_BYTES: u64 = 1024 * 1024;
@@ -129,23 +129,23 @@ pub(crate) fn load_sql_cache(graph: &LineageGraph) -> Vec<CachedSqlFile> {
         })
         .collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    files
-        .into_par_iter()
-        .filter_map(|(table, file, abs)| {
-            let meta = std::fs::metadata(&abs).ok()?;
-            if meta.len() > MAX_SQL_CACHE_BYTES {
-                return None;
-            }
-            let text = std::fs::read_to_string(&abs).ok()?;
-            let ascii_lower = text.is_ascii().then(|| text.to_ascii_lowercase());
-            Some(CachedSqlFile {
-                table,
-                file,
-                text,
-                ascii_lower,
-            })
+    analyze::par_map(&files, analyze::WORKER_STACK_BYTES, |(table, file, abs)| {
+        let meta = std::fs::metadata(abs).ok()?;
+        if meta.len() > MAX_SQL_CACHE_BYTES {
+            return None;
+        }
+        let text = std::fs::read_to_string(abs).ok()?;
+        let ascii_lower = text.is_ascii().then(|| text.to_ascii_lowercase());
+        Some(CachedSqlFile {
+            table: table.clone(),
+            file: file.clone(),
+            text,
+            ascii_lower,
         })
-        .collect()
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
@@ -261,7 +261,7 @@ pub(crate) fn search(graph: &LineageGraph, query: &str, limit: usize) -> SearchR
                     let raw_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
                     if sql.len() < per_bucket {
                         let trimmed_line = raw_line.trim();
-                        let snippet = truncate_utf8(trimmed_line, MAX_SNIPPET_BYTES);
+                        let snippet = truncate_utf8(trimmed_line, MAX_SNIPPET_BYTES).0;
                         sql.push(SearchSqlHit {
                             table: entry.table.clone(),
                             file: entry.file.clone(),
@@ -284,7 +284,7 @@ pub(crate) fn search(graph: &LineageGraph, query: &str, limit: usize) -> SearchR
                     if contains_ci(line, &needle) {
                         if sql.len() < per_bucket {
                             let trimmed_line = line.trim();
-                            let snippet = truncate_utf8(trimmed_line, MAX_SNIPPET_BYTES);
+                            let snippet = truncate_utf8(trimmed_line, MAX_SNIPPET_BYTES).0;
                             sql.push(SearchSqlHit {
                                 table: entry.table.clone(),
                                 file: entry.file.clone(),
@@ -450,7 +450,7 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
                 error_tables.push(ErrorTable {
                     id: info.id.clone(),
                     layer: info.layer.clone(),
-                    error: truncate_utf8(err, MAX_SNIPPET_BYTES).to_owned(),
+                    error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
                 });
             }
         }
@@ -543,15 +543,4 @@ fn find_column<'a>(table: &'a TableInfo, column: &str) -> Option<&'a crate::anal
         .columns
         .iter()
         .find(|c| c.name.eq_ignore_ascii_case(column))
-}
-
-fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }

@@ -2,7 +2,9 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
+use std::thread;
 use std::time::Instant;
 
 use ferrosql::ast::{Ast, Kind, NodeId, nodes};
@@ -10,7 +12,6 @@ use ferrosql::check::{Diagnostic, check as run_check};
 use ferrosql::dialects::Dialect;
 use ferrosql::parser::ParserOptions;
 use ferrosql::partial_lineage::{NamedTables, OutputColumn, TableSchema, partial_lineage_of};
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use serde::Serialize;
 
 use crate::meta::{self, MetaValue};
@@ -393,17 +394,7 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
         files.into_iter().partition(|f| is_hook(&f.rel_path));
     let file_count = files.len();
 
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(8)
-        .min(file_count.max(1));
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .stack_size(8 << 20)
-        .build()
-        .map_err(|e| format!("failed to create thread pool: {e}"))?;
-
-    let parsed = parse_all(&files, &dialect, &pool);
+    let parsed = parse_all(&files, &dialect);
 
     let base_names: Vec<String> = files
         .iter()
@@ -450,11 +441,7 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
     let n = files.len();
     let mut hook_words = Vec::new();
     let mut hook_writes = Vec::new();
-    for (i, (hook, parsed)) in hooks
-        .iter()
-        .zip(parse_all(&hooks, &dialect, &pool))
-        .enumerate()
-    {
+    for (i, (hook, parsed)) in hooks.iter().zip(parse_all(&hooks, &dialect)).enumerate() {
         hook_writes.extend(parsed.writes.into_iter().map(|(name, _)| (name, n + i)));
         if let Ok(Some(sql)) = meta::read_capped(&hook.abs_path, 1 << 20) {
             hook_words.push((hook.rel_path.clone(), writes::words(&sql)));
@@ -582,8 +569,69 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
     let guessed_ref = guessed.as_slice();
     let dialect_ref = &dialect;
 
-    // Run the coordinator on the caller thread so all pool threads stay free for tasks.
-    pool.in_place_scope(|s| {
+    let run_job =
+        |idx: usize, ast: Ast, stmt: NodeId, dep_schemas: Vec<(&str, Arc<TableSchema>)>| {
+            let file_id = &files_ref[idx].id;
+            analyze_one(ast, stmt, dialect_ref, &dep_schemas).map(|out_cols| {
+                build_analyzed_file(
+                    out_cols,
+                    file_id,
+                    file_ids_ref,
+                    &table_reads_ref[idx],
+                    notes_ref[idx].as_deref(),
+                    &guessed_ref[idx],
+                )
+            })
+        };
+
+    type DagJob<'a> = (usize, Ast, NodeId, Vec<(&'a str, Arc<TableSchema>)>);
+    let queue: Mutex<(VecDeque<DagJob<'_>>, bool)> = Mutex::new((VecDeque::new(), false));
+    let cvar = Condvar::new();
+    let queue_ref = &queue;
+    let cvar_ref = &cvar;
+    let workers = thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(left.max(1));
+
+    // Run the coordinator on the caller thread so all worker threads stay free for tasks.
+    thread::scope(|s| {
+        let mut spawned = 0_usize;
+        if left > 0 {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let res = thread::Builder::new()
+                    .stack_size(WORKER_STACK_BYTES)
+                    .spawn_scoped(s, move || {
+                        loop {
+                            let job = {
+                                let Ok(mut guard) = queue_ref.lock() else {
+                                    break;
+                                };
+                                loop {
+                                    if let Some(job) = guard.0.pop_front() {
+                                        break Some(job);
+                                    }
+                                    if guard.1 {
+                                        break None;
+                                    }
+                                    guard = match cvar_ref.wait(guard) {
+                                        Ok(g) => g,
+                                        Err(_) => return,
+                                    };
+                                }
+                            };
+                            let Some((idx, ast, stmt, dep_schemas)) = job else {
+                                break;
+                            };
+                            let _ = tx.send((idx, run_job(idx, ast, stmt, dep_schemas)));
+                        }
+                    });
+                if res.is_ok() {
+                    spawned += 1;
+                }
+            }
+        }
         while left > 0 {
             while let Some(idx) = ready.pop_front() {
                 let Some((ast, stmt)) = pending_ast[idx].take() else {
@@ -596,22 +644,16 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
                         Some((files_ref[d].id.as_str(), Arc::clone(schema)))
                     })
                     .collect();
-                let tx = tx.clone();
-                in_flight += 1;
-                s.spawn(move |_| {
-                    let file_id = &files_ref[idx].id;
-                    let res = analyze_one(ast, stmt, dialect_ref, &dep_schemas).map(|out_cols| {
-                        build_analyzed_file(
-                            out_cols,
-                            file_id,
-                            file_ids_ref,
-                            &table_reads_ref[idx],
-                            notes_ref[idx].as_deref(),
-                            &guessed_ref[idx],
-                        )
-                    });
-                    let _ = tx.send((idx, res));
-                });
+                if spawned > 0 {
+                    if let Ok(mut guard) = queue_ref.lock() {
+                        guard.0.push_back((idx, ast, stmt, dep_schemas));
+                        cvar_ref.notify_one();
+                        in_flight += 1;
+                    }
+                } else {
+                    let _ = tx.send((idx, run_job(idx, ast, stmt, dep_schemas)));
+                    in_flight += 1;
+                }
             }
             if in_flight == 0 {
                 let Some(min_left) = remaining
@@ -683,6 +725,10 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
                     ready.push_back(dep_of);
                 }
             }
+        }
+        if let Ok(mut guard) = queue_ref.lock() {
+            guard.1 = true;
+            cvar_ref.notify_all();
         }
     });
 
@@ -1108,13 +1154,60 @@ fn is_hook(path: &str) -> bool {
     path.ends_with(".pre_run.sql") || path.ends_with(".post_run.sql")
 }
 
-fn parse_all(files: &[SqlFile], dialect: &Dialect, pool: &rayon::ThreadPool) -> Vec<ParsedFile> {
-    pool.install(|| {
-        files
-            .par_iter()
-            .map(|file| parse_one(file, dialect))
-            .collect()
-    })
+pub(crate) const WORKER_STACK_BYTES: usize = 8 << 20;
+
+pub(crate) fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    stack_bytes: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let len = items.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let workers = thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(len);
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(len));
+    let f_ref = &f;
+    let next_ref = &next;
+    let results_ref = &results;
+    let drain = || {
+        loop {
+            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(idx) else {
+                break;
+            };
+            let val = f_ref(item);
+            if let Ok(mut out) = results_ref.lock() {
+                out.push((idx, val));
+            }
+        }
+    };
+    thread::scope(|s| {
+        let mut spawned = 0_usize;
+        for _ in 0..workers {
+            if thread::Builder::new()
+                .stack_size(stack_bytes)
+                .spawn_scoped(s, drain)
+                .is_ok()
+            {
+                spawned += 1;
+            }
+        }
+        if spawned == 0 {
+            drain();
+        }
+    });
+    let mut pairs = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    pairs.sort_unstable_by_key(|(idx, _)| *idx);
+    pairs.into_iter().map(|(_, val)| val).collect()
+}
+
+fn parse_all(files: &[SqlFile], dialect: &Dialect) -> Vec<ParsedFile> {
+    par_map(files, WORKER_STACK_BYTES, |file| parse_one(file, dialect))
 }
 
 fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {

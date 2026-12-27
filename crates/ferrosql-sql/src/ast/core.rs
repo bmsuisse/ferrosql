@@ -2,11 +2,10 @@
 
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::OnceLock;
 
 use super::{
-    Args, Ast, DType, Key, Kind, Meta, Node, NodeId, Signature, Slot, UNABBREVIATED_UNIT_NAME,
-    UnexpectedKeyword, Value, Walk, is_space,
+    Args, Ast, CachedHash, DType, Key, Kind, Meta, Node, NodeId, Signature, Slot,
+    UNABBREVIATED_UNIT_NAME, UnexpectedKeyword, Value, Walk, is_space,
 };
 
 const SQLGLOT_META: &str = "sqlglot.meta";
@@ -48,7 +47,7 @@ impl Ast {
 
     /// A detached node with no args.
     pub fn push(&mut self, kind: Kind) -> NodeId {
-        let id = NodeId(self.nodes.len() as u32);
+        let id = NodeId::from_idx(self.nodes.len());
         self.nodes.push(Node {
             kind,
             args: Args::default(),
@@ -61,7 +60,7 @@ impl Ast {
             subclass: None,
             dtype: None,
             meta: Meta::default(),
-            hash: OnceLock::new(),
+            hash: CachedHash::default(),
         });
         id
     }
@@ -557,7 +556,7 @@ impl Ast {
     }
 
     pub fn cached_hash(&self, id: NodeId) -> Option<u64> {
-        self[id].hash.get().copied()
+        self[id].hash.get()
     }
 
     /// Clears the cached hash of the node and of its hashed ancestors.
@@ -887,7 +886,7 @@ impl Ast {
     // py: expressions/core.py::Expression.__hash__
     /// Structural hash, stable across arenas of one build; the values differ from sqlglot's.
     pub fn hash(&self, id: NodeId) -> u64 {
-        if let Some(&hash) = self[id].hash.get() {
+        if let Some(hash) = self[id].hash.get() {
             return hash;
         }
         let mut nodes = Vec::new();
@@ -900,9 +899,9 @@ impl Ast {
         // Reversed, this is a post-order
         for id in nodes.iter().rev() {
             // Another thread may have set it, to the same value
-            let _ = self[*id].hash.set(self.hash_node(*id));
+            self[*id].hash.set(self.hash_node(*id));
         }
-        self[id].hash.get().copied().unwrap_or_default()
+        self[id].hash.get().unwrap_or_default()
     }
 
     fn hash_node(&self, id: NodeId) -> u64 {
@@ -954,7 +953,7 @@ impl Ast {
             Value::Str(value) => hash_str(value),
             Value::BigInt(value) => hash_str(value),
             Value::DType(value) => hash_str(value.name()),
-            Value::Node(id) => self[*id].hash.get().copied().unwrap_or_default(),
+            Value::Node(id) => self[*id].hash.get().unwrap_or_default(),
             Value::Host(host) => host.hash,
             Value::List(values) => {
                 let hashes: Vec<_> = values.iter().map(|value| self.hash_value(value)).collect();

@@ -226,7 +226,7 @@ impl Tree {
         let handles = mem::take(&mut self.handles).into_iter();
         self.handles = handles
             .filter_map(|(id, place)| {
-                let id = moved[id.0 as usize]?;
+                let id = moved[id.idx()]?;
                 lock(&*place.upgrade()?).id = id;
                 Some((id, place))
             })
@@ -243,13 +243,13 @@ impl Ast {
     /// Frees the nodes `root` no longer reaches and returns its new id; other ids are invalid afterwards.
     pub fn compact(&mut self, root: NodeId) -> NodeId {
         let moved = self.retain_reachable([root].into_iter());
-        moved[root.0 as usize].unwrap_or(root)
+        moved[root.idx()].unwrap_or(root)
     }
 
     /// Moves every node of `other` in; returns the map from its old ids to the new.
     pub fn absorb(&mut self, mut other: Ast) -> impl Fn(NodeId) -> NodeId + use<> {
-        let offset = self.nodes.len() as u32;
-        let moved = move |id: NodeId| NodeId(id.0 + offset);
+        let offset = self.nodes.len();
+        let moved = move |id: NodeId| NodeId::from_idx(id.idx() + offset);
         for node in &mut other.nodes {
             node.each_node_mut(&mut |id| *id = moved(*id));
         }
@@ -264,11 +264,11 @@ impl Ast {
         let mut is_live = vec![false; self.nodes.len()];
         let mut stack: Vec<_> = roots.collect();
         while let Some(id) = stack.pop() {
-            if !mem::replace(&mut is_live[id.0 as usize], true) {
+            if !mem::replace(&mut is_live[id.idx()], true) {
                 self[id].each_node_mut(&mut |id| stack.push(*id));
             }
         }
-        let mut ids = (0..).map(NodeId);
+        let mut ids = (0..).map(NodeId::from_idx);
         let moved: Vec<_> = is_live
             .iter()
             .map(|is_live| is_live.then(|| ids.next()).flatten())
@@ -277,7 +277,7 @@ impl Ast {
         self.nodes.retain(|_| is_live.next().unwrap_or(false));
         self.nodes.shrink_to_fit();
         for node in &mut self.nodes {
-            node.each_node_mut(&mut |id| *id = moved[id.0 as usize].unwrap_or(*id));
+            node.each_node_mut(&mut |id| *id = moved[id.idx()].unwrap_or(*id));
         }
         moved
     }

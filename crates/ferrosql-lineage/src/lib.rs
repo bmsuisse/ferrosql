@@ -49,33 +49,47 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     parse_serve_args(std::iter::once(first).chain(args)).map(Command::Serve)
 }
 
+fn flag_value(
+    arg: &str,
+    flag: &str,
+    args: &mut impl Iterator<Item = String>,
+    empty_err: Option<&str>,
+) -> Result<Option<String>, String> {
+    let val = if arg == flag {
+        args.next()
+            .ok_or_else(|| format!("missing value for {flag}"))?
+    } else if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+        rest.to_owned()
+    } else {
+        return Ok(None);
+    };
+    if val.is_empty()
+        && let Some(msg) = empty_err
+    {
+        return Err(msg.to_owned());
+    }
+    Ok(Some(val))
+}
+
 fn parse_meta_args(mut args: impl Iterator<Item = String>) -> Result<MetaConfig, String> {
     let mut folder = None;
     let mut database = None;
     let mut warehouse = None;
 
     while let Some(arg) = args.next() {
-        if let Some(val) = arg.strip_prefix("--database=") {
-            if val.is_empty() {
-                return Err("invalid --database: empty".to_owned());
-            }
-            database = Some(val.to_owned());
-        } else if arg == "--database" {
-            let val = args.next().ok_or("missing value for --database")?;
-            if val.is_empty() {
-                return Err("invalid --database: empty".to_owned());
-            }
+        if let Some(val) = flag_value(
+            &arg,
+            "--database",
+            &mut args,
+            Some("invalid --database: empty"),
+        )? {
             database = Some(val);
-        } else if let Some(val) = arg.strip_prefix("--warehouse=") {
-            if val.is_empty() {
-                return Err("invalid --warehouse: empty".to_owned());
-            }
-            warehouse = Some(val.to_owned());
-        } else if arg == "--warehouse" {
-            let val = args.next().ok_or("missing value for --warehouse")?;
-            if val.is_empty() {
-                return Err("invalid --warehouse: empty".to_owned());
-            }
+        } else if let Some(val) = flag_value(
+            &arg,
+            "--warehouse",
+            &mut args,
+            Some("invalid --warehouse: empty"),
+        )? {
             warehouse = Some(val);
         } else if arg == "-h" || arg == "--help" {
             return Err(USAGE.to_owned());
@@ -121,26 +135,13 @@ fn parse_serve_args(mut args: impl Iterator<Item = String>) -> Result<Config, St
     let mut agent = "claude".to_owned();
 
     while let Some(arg) = args.next() {
-        if let Some(val) = arg.strip_prefix("--port=") {
+        if let Some(val) = flag_value(&arg, "--port", &mut args, None)? {
             port = val.parse().map_err(|_| format!("invalid port: {val}"))?;
-        } else if arg == "--port" {
-            let val = args.next().ok_or("missing value for --port")?;
-            port = val.parse().map_err(|_| format!("invalid port: {val}"))?;
-        } else if let Some(val) = arg.strip_prefix("--web=") {
+        } else if let Some(val) = flag_value(&arg, "--web", &mut args, None)? {
             web = Some(PathBuf::from(val));
-        } else if arg == "--web" {
-            let val = args.next().ok_or("missing value for --web")?;
-            web = Some(PathBuf::from(val));
-        } else if let Some(val) = arg.strip_prefix("--agent=") {
-            if val.is_empty() {
-                return Err("invalid agent: empty".to_owned());
-            }
-            agent = val.to_owned();
-        } else if arg == "--agent" {
-            let val = args.next().ok_or("missing value for --agent")?;
-            if val.is_empty() {
-                return Err("invalid agent: empty".to_owned());
-            }
+        } else if let Some(val) =
+            flag_value(&arg, "--agent", &mut args, Some("invalid agent: empty"))?
+        {
             agent = val;
         } else if arg == "--terminal" {
             terminal = true;

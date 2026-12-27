@@ -11,7 +11,6 @@ use ferrosql::optimizer::schema::{Mapping, MappingSchema};
 use ferrosql::optimizer::{Options as OptimizerOptions, optimize as run_optimize};
 use ferrosql::parser::ParserOptions;
 use ferrosql::partial_lineage::TableSchema;
-use rayon::prelude::*;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -426,10 +425,10 @@ impl LineageMcp {
             .collect();
         files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
-        let per_file: Vec<Vec<(String, DuplicateOccurrence)>> = files
-            .par_iter()
-            .map(|(table, rel, abs)| extract_file_nodes(table, rel, abs, &dialect))
-            .collect();
+        let per_file: Vec<Vec<(String, DuplicateOccurrence)>> =
+            analyze::par_map(&files, analyze::WORKER_STACK_BYTES, |(table, rel, abs)| {
+                extract_file_nodes(table, rel, abs, &dialect)
+            });
 
         let mut grouped: BTreeMap<String, Vec<DuplicateOccurrence>> = BTreeMap::new();
         for items in per_file {

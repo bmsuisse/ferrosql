@@ -153,6 +153,17 @@ pub(crate) struct TokenTable<V> {
 }
 
 impl<V: Copy> TokenTable<V> {
+    fn from_entries(iter: impl ExactSizeIterator<Item = (TokenType, V)>) -> Self {
+        let mut set = TokenSet::new(&[]);
+        let mut entries = FastMap::default();
+        entries.reserve(iter.len());
+        for (key, val) in iter {
+            set.insert(key);
+            entries.insert(key, val);
+        }
+        Self { set, entries }
+    }
+
     fn from_diff(
         class: ParserClass,
         table: impl Fn(&'static ParserFlags) -> &'static [(TokenType, Option<Entry<ParserClass>>)],
@@ -171,25 +182,11 @@ impl<V: Copy> TokenTable<V> {
                 }
             }
         }
-        let mut set = TokenSet::new(&[]);
-        let mut entries = FastMap::default();
-        entries.reserve(raw.len());
-        for (key, entry) in raw {
-            set.insert(key);
-            entries.insert(key, map(key, entry));
-        }
-        Self { set, entries }
+        Self::from_entries(raw.into_iter().map(|(key, entry)| (key, map(key, entry))))
     }
 
     fn from_pairs(pairs: &[(TokenType, V)]) -> Self {
-        let mut set = TokenSet::new(&[]);
-        let mut entries = FastMap::default();
-        entries.reserve(pairs.len());
-        for &(key, val) in pairs {
-            set.insert(key);
-            entries.insert(key, val);
-        }
-        Self { set, entries }
+        Self::from_entries(pairs.iter().copied())
     }
 
     #[inline]

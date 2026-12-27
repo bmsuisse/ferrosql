@@ -18,8 +18,10 @@ use std::borrow::{Borrow, Cow};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use crate::tokens::Text;
 pub use handle::{Handle, Session};
@@ -30,7 +32,17 @@ pub use walk::{ArgsChanged, ChildCursor, Walk};
 
 /// Identity of a node inside its [`Ast`]. Using it with another arena is a logic error.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct NodeId(u32);
+pub struct NodeId(NonZeroU32);
+
+impl NodeId {
+    pub(crate) fn idx(self) -> usize {
+        (self.0.get() - 1) as usize
+    }
+
+    pub(crate) fn from_idx(i: usize) -> Self {
+        Self(NonZeroU32::MIN.saturating_add(i as u32))
+    }
+}
 
 /// The meta key of a `RegexpReplace` whose replacement refers to groups.
 pub const GROUP_SYNTAX: &str = "group_syntax";
@@ -395,6 +407,37 @@ impl<K: Borrow<str>> Dict<K> {
     }
 }
 
+/// Cached structural hash packed into 8 bytes; `0` means unset, computed `0` is stored as `1`.
+#[derive(Default)]
+struct CachedHash(AtomicU64);
+
+impl CachedHash {
+    fn get(&self) -> Option<u64> {
+        let value = self.0.load(Ordering::Acquire);
+        (value != 0).then_some(value)
+    }
+
+    fn set(&self, hash: u64) {
+        self.0.store(hash.max(1), Ordering::Release);
+    }
+
+    fn take(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
+
+impl Clone for CachedHash {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Acquire)))
+    }
+}
+
+impl fmt::Debug for CachedHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CachedHash").field(&self.get()).finish()
+    }
+}
+
 /// Writing `args` directly skips parent links and hash invalidation; use [`Ast::set`] and [`Ast::append`].
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -412,9 +455,12 @@ pub struct Node {
     pub meta: Meta,
     /// Distinguishes an empty `meta` from an absent one, which only `dump` can tell apart.
     pub empty_meta: bool,
-    /// Not a `Cell`: a tree is shared between threads.
-    hash: OnceLock<u64>,
+    /// Atomic so a tree can be shared between threads.
+    hash: CachedHash,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Node>() == 144);
 
 #[derive(Clone, Debug, Default)]
 pub struct Ast {
@@ -432,7 +478,7 @@ impl Ast {
 
     #[doc(hidden)]
     pub fn holds(&self, id: NodeId) -> bool {
-        (id.0 as usize) < self.nodes.len()
+        id.idx() < self.nodes.len()
     }
 
     /// Makes [`Ast::copy`] return a node without content once the arena holds more than `nodes`.
@@ -453,14 +499,14 @@ impl Index<NodeId> for Ast {
     type Output = Node;
 
     fn index(&self, id: NodeId) -> &Node {
-        &self.nodes[id.0 as usize]
+        &self.nodes[id.idx()]
     }
 }
 
 impl IndexMut<NodeId> for Ast {
     fn index_mut(&mut self, id: NodeId) -> &mut Node {
         self.revision += 1;
-        &mut self.nodes[id.0 as usize]
+        &mut self.nodes[id.idx()]
     }
 }
 

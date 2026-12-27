@@ -93,7 +93,7 @@ impl Ast {
             items.push(item("_comments", &comments));
         }
         if verbose {
-            items.push(format!("_id={}", id.0));
+            items.push(format!("_id={}", id.idx()));
         }
         let name = node
             .subclass

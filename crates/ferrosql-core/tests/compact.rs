@@ -642,6 +642,87 @@ fn double_literals_match_normal() {
 }
 
 #[test]
+fn wave3b_constructs_match_normal() {
+    let opts = Default::default();
+    let gen_opts = Default::default();
+    let must_answer = [
+        "SELECT a,\r\n  b\r\nFROM t\r\nWHERE a = 1",
+        "SELECT a FROM t;",
+        "SELECT a FROM t ; ",
+        "SELECT a\r\nFROM t\r\n;\r\n",
+        "SELECT 1 UNION ALL SELECT 2;",
+        "SELECT a % b FROM t",
+        "SELECT a % 2, (a + 1) % b, a * b % c, a % b * c, a % b = 0 FROM t",
+        "SELECT a % (b % c), a % -1 FROM t",
+        "SELECT a IS TRUE, a IS FALSE, a IS NOT TRUE, a IS NOT FALSE FROM t",
+        "SELECT a IS TRUE AND b IS NOT FALSE, NOT a IS TRUE, a + 1 IS FALSE FROM t",
+        "SELECT -SUM(a), -COALESCE(a, b), -ABS(-1), -CAST(a AS INT), -CAST(a AS DECIMAL(10, 2)) FROM t",
+        "SELECT -SUM(a) + 1 AS x, a + -SUM(b), -EXTRACT(YEAR FROM a) FROM t",
+        "SELECT STDDEV_SAMP(a), STDDEV_POP(a), STDDEV(a), VARIANCE(a) FROM t",
+        "SELECT EXP(a), LN(a), POWER(a, 2), SIGN(a) FROM t",
+        "SELECT GREATEST(a, b), GREATEST(a, b, c), LEAST(a, b), LEAST(a, b, c) FROM t",
+        "SELECT CONCAT(a, b), CONCAT(a, b, 'x') FROM t",
+        "SELECT CAST(a AS TINYINT), CAST(a AS BOOL), CAST(a AS REAL), CAST(a AS NUMERIC) FROM t",
+        "SELECT bool, real, numeric, tinyint, mod, sign FROM t",
+    ];
+    let maybe_answer = [
+        "SELECT VAR_SAMP(a), VAR_POP(a), CEILING(a), POW(a, 2), MOD(a, 2), IFNULL(a, b), NVL(a, b) FROM t",
+        "SELECT SUBSTRING(a, 1), SUBSTRING(a FROM 1), SUBSTRING(a, 1, 2) FROM t",
+        "SELECT a %% b FROM t",
+        "SELECT a%-1 FROM t",
+        "SELECT a%b FROM t",
+    ];
+    let must_reject = [
+        "SELECT a FROM t;;",
+        "SELECT a FROM t; SELECT 1",
+        "SELECT - -1 FROM t",
+    ];
+    for (read_name, write_name) in PAIRS {
+        let read = Dialect::get_or_raise(read_name).unwrap();
+        let write = Dialect::get_or_raise(write_name).unwrap();
+        for sql in must_answer {
+            let short = compact::transpile(sql, &read, &write, &opts, &gen_opts);
+            let expected = normal(&read, &write, sql);
+            if let Some(short) = short {
+                assert_eq!(
+                    expected.as_deref(),
+                    Some(std::slice::from_ref(&short)),
+                    "{read_name}->{write_name}: {sql}"
+                );
+            } else if read_name == write_name {
+                panic!("expected compact answer for {read_name}->{write_name}: {sql}");
+            }
+        }
+        for sql in maybe_answer {
+            if let Some(short) = compact::transpile(sql, &read, &write, &opts, &gen_opts) {
+                let expected = normal(&read, &write, sql);
+                assert_eq!(
+                    expected.as_deref(),
+                    Some(std::slice::from_ref(&short)),
+                    "{read_name}->{write_name}: {sql}"
+                );
+            }
+        }
+        for sql in must_reject {
+            assert_eq!(
+                compact::transpile(sql, &read, &write, &opts, &gen_opts),
+                None,
+                "{read_name}->{write_name}: {sql}"
+            );
+        }
+    }
+    let duckdb = Dialect::get_or_raise("duckdb").unwrap();
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    for write in [&duckdb, &databricks] {
+        let sql = "SELECT SUBSTRING(a, 1), SUBSTRING(a FROM 1), SUBSTRING(a, 1, 2) FROM t";
+        let short = compact::transpile(sql, &duckdb, write, &opts, &gen_opts)
+            .unwrap_or_else(|| panic!("expected compact answer for {sql}"));
+        let expected = normal(&duckdb, write, sql);
+        assert_eq!(expected.as_deref(), Some(std::slice::from_ref(&short)));
+    }
+}
+
+#[test]
 fn it_leaves_the_log_alone() {
     std::thread::spawn(|| {
         log::log(log::Source::ParserWarning, "earlier");

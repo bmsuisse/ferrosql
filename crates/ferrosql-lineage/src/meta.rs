@@ -186,31 +186,51 @@ pub fn parse_toml(input: &str) -> BTreeMap<String, BTreeMap<String, MetaValue>> 
     };
     let mut out = BTreeMap::new();
     let mut warn = None;
-    collect_toml_table("", &table, &mut out, &mut warn);
+    collect_meta_map(
+        "",
+        &table,
+        "table",
+        toml::Value::as_table,
+        toml_to_meta,
+        &mut out,
+        &mut warn,
+    );
     if let Some(msg) = warn {
         eprintln!("lineage.meta.toml: {}", printable(&msg));
     }
     out
 }
 
-fn collect_toml_table(
+fn collect_meta_map<'a, V: 'a, M>(
     prefix: &str,
-    table: &toml::Table,
+    map: &'a M,
+    kind: &str,
+    as_map: fn(&'a V) -> Option<&'a M>,
+    to_meta: fn(&'a V) -> Option<Option<MetaValue>>,
     out: &mut BTreeMap<String, BTreeMap<String, MetaValue>>,
     warn: &mut Option<String>,
-) {
-    let all_tables =
-        !table.is_empty() && table.values().all(|v| matches!(v, toml::Value::Table(_)));
-    if prefix.is_empty() || all_tables {
-        for (k, v) in table {
+) where
+    &'a M: IntoIterator<Item = (&'a String, &'a V)>,
+{
+    let mut has_entries = false;
+    let mut all_maps = true;
+    for (_, v) in map {
+        has_entries = true;
+        if as_map(v).is_none() {
+            all_maps = false;
+            break;
+        }
+    }
+    if prefix.is_empty() || (has_entries && all_maps) {
+        for (k, v) in map {
             if prefix.is_empty() && k == MANAGED_KEY {
                 continue;
             }
-            if let Some(sub) = v.as_table() {
+            if let Some(sub) = as_map(v) {
                 let next = join_prefix(prefix, k);
-                collect_toml_table(&next, sub, out, warn);
+                collect_meta_map(&next, sub, kind, as_map, to_meta, out, warn);
             } else if warn.is_none() {
-                *warn = Some(format!("expected table for '{k}'"));
+                *warn = Some(format!("expected {kind} for '{k}'"));
             }
         }
         return;
@@ -218,14 +238,14 @@ fn collect_toml_table(
 
     let table_id = prefix.to_lowercase();
     let entry = out.entry(table_id.clone()).or_default();
-    for (k, v) in table {
+    for (k, v) in map {
         if !is_valid_key(k) {
             if warn.is_none() {
                 *warn = Some(format!("ignoring invalid key '{k}' on '{prefix}'"));
             }
             continue;
         }
-        match toml_to_meta(v) {
+        match to_meta(v) {
             Some(Some(val)) => {
                 entry.insert(k.clone(), val);
             }
@@ -274,62 +294,19 @@ pub fn parse_json(input: &str) -> BTreeMap<String, BTreeMap<String, MetaValue>> 
     };
     let mut out = BTreeMap::new();
     let mut warn = None;
-    collect_json_object("", obj, &mut out, &mut warn);
+    collect_meta_map(
+        "",
+        obj,
+        "object",
+        serde_json::Value::as_object,
+        json_to_meta,
+        &mut out,
+        &mut warn,
+    );
     if let Some(msg) = warn {
         eprintln!("lineage.meta.json: {}", printable(&msg));
     }
     out
-}
-
-fn collect_json_object(
-    prefix: &str,
-    obj: &serde_json::Map<String, serde_json::Value>,
-    out: &mut BTreeMap<String, BTreeMap<String, MetaValue>>,
-    warn: &mut Option<String>,
-) {
-    let all_objects = !obj.is_empty()
-        && obj
-            .values()
-            .all(|v| matches!(v, serde_json::Value::Object(_)));
-    if prefix.is_empty() || all_objects {
-        for (k, v) in obj {
-            if prefix.is_empty() && k == MANAGED_KEY {
-                continue;
-            }
-            if let Some(sub) = v.as_object() {
-                let next = join_prefix(prefix, k);
-                collect_json_object(&next, sub, out, warn);
-            } else if warn.is_none() {
-                *warn = Some(format!("expected object for '{k}'"));
-            }
-        }
-        return;
-    }
-
-    let table_id = prefix.to_lowercase();
-    let entry = out.entry(table_id.clone()).or_default();
-    for (k, v) in obj {
-        if !is_valid_key(k) {
-            if warn.is_none() {
-                *warn = Some(format!("ignoring invalid key '{k}' on '{prefix}'"));
-            }
-            continue;
-        }
-        match json_to_meta(v) {
-            Some(Some(val)) => {
-                entry.insert(k.clone(), val);
-            }
-            Some(None) => {}
-            None => {
-                if warn.is_none() {
-                    *warn = Some(format!("invalid value for '{prefix}.{k}'"));
-                }
-            }
-        }
-    }
-    if entry.is_empty() {
-        out.remove(&table_id);
-    }
 }
 
 fn json_to_meta(v: &serde_json::Value) -> Option<Option<MetaValue>> {

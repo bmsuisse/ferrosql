@@ -24,6 +24,7 @@ ferrosql-core = { version = "0.4.0", path = "crates/ferrosql-core" }
 [profile.release]
 lto = "fat"
 codegen-units = 1
+strip = "symbols"
 
 # The scorer reads and hashes 48k recorded cases: unoptimised, that alone takes ten seconds.
 [profile.dev.package.sha2]

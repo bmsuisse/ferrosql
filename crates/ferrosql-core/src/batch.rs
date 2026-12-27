@@ -111,6 +111,29 @@ impl WorkPool {
         }
     }
 
+    fn finish_job(&self, generation: u64, wait: bool) {
+        let dropped_job = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut dropped_job = None;
+            if guard.generation == generation && guard.remaining > 0 {
+                guard.remaining -= 1;
+                if guard.remaining == 0 {
+                    dropped_job = guard.job.take();
+                    self.done.notify_all();
+                } else if wait {
+                    while guard.generation == generation && guard.remaining > 0 {
+                        guard = self
+                            .done
+                            .wait(guard)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                }
+            }
+            dropped_job
+        };
+        drop(dropped_job);
+    }
+
     fn run_on_pool(&self, count: usize, job: JobFn) {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // Serialize concurrent callers onto the pool so `remaining` tracks one wave.
@@ -133,26 +156,7 @@ impl WorkPool {
             job();
         }));
 
-        let dropped_job = {
-            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut dropped_job = None;
-            if guard.generation == generation && guard.remaining > 0 {
-                guard.remaining -= 1;
-                if guard.remaining == 0 {
-                    dropped_job = guard.job.take();
-                    self.done.notify_all();
-                } else {
-                    while guard.generation == generation && guard.remaining > 0 {
-                        guard = self
-                            .done
-                            .wait(guard)
-                            .unwrap_or_else(PoisonError::into_inner);
-                    }
-                }
-            }
-            dropped_job
-        };
-        drop(dropped_job);
+        self.finish_job(generation, true);
     }
 }
 
@@ -185,20 +189,7 @@ fn shared_pool(threads: usize) -> Option<&'static Arc<WorkPool>> {
                             let _in_pool = InPool::enter();
                             job();
                         }));
-                        let dropped_job = {
-                            let mut guard =
-                                worker.state.lock().unwrap_or_else(PoisonError::into_inner);
-                            let mut dropped_job = None;
-                            if guard.generation == seen && guard.remaining > 0 {
-                                guard.remaining -= 1;
-                                if guard.remaining == 0 {
-                                    dropped_job = guard.job.take();
-                                    worker.done.notify_all();
-                                }
-                            }
-                            dropped_job
-                        };
-                        drop(dropped_job);
+                        worker.finish_job(seen, false);
                     }
                 }
             });
@@ -225,6 +216,30 @@ fn default_threads(threads: usize) -> usize {
     }
 }
 
+type Chunks<R> = Vec<(usize, Vec<R>)>;
+
+fn run_chunks<T, R>(
+    items: &[T],
+    next: &AtomicUsize,
+    size: usize,
+    local: &mut Chunks<R>,
+    fun: &impl Fn(&T) -> R,
+) {
+    loop {
+        let at = next.fetch_add(size, Ordering::Relaxed);
+        let Some(rest) = items.get(at..) else {
+            return;
+        };
+        let chunk = &rest[..size.min(rest.len())];
+        local.push((at, chunk.iter().map(fun).collect()));
+    }
+}
+
+fn flatten_chunks<R>(mut done: Chunks<R>) -> Vec<R> {
+    done.sort_unstable_by_key(|(at, _)| *at);
+    done.into_iter().flat_map(|(_, chunk)| chunk).collect()
+}
+
 /// `fun` of every item on up to `threads` threads (0: one per CPU), in the order of the items.
 ///
 /// ```
@@ -245,16 +260,10 @@ pub fn parallel<T: Sync, R: Send>(
     let size = (items.len() / threads.saturating_mul(16)).clamp(1, 256);
     let work = || {
         let mut done = Vec::new();
-        loop {
-            let at = next.fetch_add(size, Ordering::Relaxed);
-            let Some(rest) = items.get(at..) else {
-                return done;
-            };
-            let chunk = &rest[..size.min(rest.len())];
-            done.push((at, chunk.iter().map(&fun).collect::<Vec<_>>()));
-        }
+        run_chunks(items, &next, size, &mut done, &fun);
+        done
     };
-    let mut done = thread::scope(|scope| {
+    let done = thread::scope(|scope| {
         // As deep a stack as a main thread has; a thread the system refuses is done without
         let spawned: Vec<_> = (1..threads.min(items.len()))
             .map_while(|_| {
@@ -271,8 +280,7 @@ pub fn parallel<T: Sync, R: Send>(
         }
         done
     });
-    done.sort_unstable_by_key(|(at, _)| *at);
-    done.into_iter().flat_map(|(_, results)| results).collect()
+    flatten_chunks(done)
 }
 
 /// As [`parallel`], using the shared persistent worker pool when `threads` fits on it.
@@ -309,7 +317,6 @@ where
     let size = (count / active.saturating_mul(4)).clamp(4, 256);
     let next = Arc::new(AtomicUsize::new(0));
     let claimed = Arc::new(AtomicUsize::new(0));
-    type Chunks<R> = Vec<(usize, Vec<R>)>;
     let results: Arc<Mutex<Chunks<R>>> = Arc::new(Mutex::new(Vec::new()));
     let panic_slot: Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>> = Arc::new(Mutex::new(None));
     let job: JobFn = {
@@ -325,14 +332,7 @@ where
             }
             let mut local = Vec::new();
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                loop {
-                    let at = next.fetch_add(size, Ordering::Relaxed);
-                    let Some(rest) = items.get(at..) else {
-                        break;
-                    };
-                    let chunk = &rest[..size.min(rest.len())];
-                    local.push((at, chunk.iter().map(&*fun).collect::<Vec<_>>()));
-                }
+                run_chunks(&items, &next, size, &mut local, &*fun);
             }));
             if let Err(panic) = caught {
                 let mut slot = panic_slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -358,9 +358,9 @@ where
     {
         std::panic::resume_unwind(panic);
     }
-    let mut done = std::mem::take(&mut *results.lock().unwrap_or_else(PoisonError::into_inner));
-    done.sort_unstable_by_key(|(at, _)| *at);
-    done.into_iter().flat_map(|(_, chunk)| chunk).collect()
+    flatten_chunks(std::mem::take(
+        &mut *results.lock().unwrap_or_else(PoisonError::into_inner),
+    ))
 }
 
 /// The least recently used of at most `capacity` entries goes first. O(1) hit and insert via an

@@ -93,6 +93,49 @@ jobs:
       - name: Recorded-case ratchet
         if: ${{ !cancelled() }}
         run: cargo run --release -p ferrosql-conformance
+      - name: Allocation snapshot (release)
+        if: ${{ !cancelled() }}
+        run: cargo test --release -p ferrosql-core --test alloc_snapshot
+      - name: Dependency count and binary size snapshot
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          with open("crates/ferrosql-core/tests/data/size_snapshot.json") as f:
+              limits = json.load(f)
+
+          tree = subprocess.check_output(
+              ["cargo", "tree", "-p", "ferrosql", "--edges", "normal", "--prefix", "none"],
+              text=True,
+          )
+          external = sorted({
+              name
+              for line in tree.splitlines()
+              if line.strip()
+              and (name := line.split()[0]) != "ferrosql"
+              and not name.startswith("ferrosql-")
+          })
+          ext_count = len(external)
+          bin_path = "target/release/ferrosql-conformance"
+          bin_bytes = os.path.getsize(bin_path)
+
+          print(f"external deps: {ext_count} (max {limits['external_deps_max']}): {external}")
+          print(f"conformance binary: {bin_bytes} bytes (max {limits['conformance_bin_bytes_max']})")
+
+          failed = False
+          if ext_count > limits["external_deps_max"]:
+              print(f"FAIL: external dep count {ext_count} > {limits['external_deps_max']}", file=sys.stderr)
+              failed = True
+          if bin_bytes > limits["conformance_bin_bytes_max"]:
+              print(f"FAIL: binary size {bin_bytes} > {limits['conformance_bin_bytes_max']}", file=sys.stderr)
+              failed = True
+          if failed:
+              sys.exit(1)
+          PY
 
   sqlglot:
     runs-on: ubuntu-latest

@@ -30,12 +30,14 @@ enum T {
     Plus,
     Minus,
     Slash,
+    Mod,
     Eq,
     Ne,
     Lt,
     Le,
     Gt,
     Ge,
+    Semi,
     End,
     // Keywords
     And,
@@ -150,6 +152,10 @@ const TYPES: &[&str] = &[
     "BOOLEAN",
     "TIMESTAMP",
     "DECIMAL",
+    "TINYINT",
+    "BOOL",
+    "REAL",
+    "NUMERIC",
 ];
 const SIDES: &[&str] = &["FIRST", "LAST"];
 const UNITS: &[&str] = &["YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"];
@@ -172,22 +178,44 @@ const FUNCTIONS: &[&str] = &[
     "CEIL",
     "SQRT",
     "EXTRACT",
+    "STDDEV_SAMP",
+    "STDDEV_POP",
+    "STDDEV",
+    "VARIANCE",
+    "VAR_SAMP",
+    "VAR_POP",
+    "CEILING",
+    "EXP",
+    "LN",
+    "POWER",
+    "POW",
+    "SIGN",
+    "MOD",
+    "GREATEST",
+    "LEAST",
+    "IFNULL",
+    "NVL",
+    "CONCAT",
 ];
 /// Constructs that both dialects write alike, or that are not known here.
-const SAME: [&str; 6] = [
+const SAME: [&str; 8] = [
     "SELECT SUM(a) / SUM(b), a / 7.0, a / b FROM t",
     "WITH x(y, z) AS (SELECT a, b FROM t) SELECT a FROM t AS x(y)",
     "SELECT a - INTERVAL '1' DAY FROM t",
     "SELECT EXTRACT(YEAR FROM a) FROM t",
     "SELECT SUBSTRING(a, 1, 2) FROM t",
+    "SELECT SUBSTRING(a, 1) FROM t",
     "SELECT CAST(a AS DECIMAL(1, 2)), CAST(a AS DECIMAL(1)) FROM t",
+    "SELECT a % b FROM t",
 ];
 const DIVIDE: usize = 0;
 const ALIAS_COLUMNS: usize = 1;
 const INTERVALS: usize = 2;
 const EXTRACT: usize = 3;
 const SUBSTRING: usize = 4;
-const DECIMALS: usize = 5;
+const SUBSTRING2: usize = 5;
+const DECIMALS: usize = 6;
+const MOD: usize = 7;
 
 /// Set in [`Token::at`] for a word that may also be a name.
 const NAME: u8 = 0x80;
@@ -247,6 +275,7 @@ enum N {
     Not,
     /// `a op b`; `at` is the kind of the operator.
     Binary,
+    /// `a IS NULL`, `a IS TRUE`, or `a IS FALSE`; `at` is the RHS token kind.
     IsNull,
     In,
     Between,
@@ -447,6 +476,7 @@ struct Compact {
     types: Vec<Option<Short>>,
     functions: Vec<Function>,
     same: [bool; SAME.len()],
+    is_bool: bool,
     double_literal: bool,
     double_type: u8,
     orders: Vec<Option<Short>>,
@@ -522,10 +552,13 @@ impl Compact {
             (b'+', T::Plus),
             (b'-', T::Minus),
             (b'/', T::Slash),
+            (b'%', T::Mod),
             (b'=', T::Eq),
             (b'<', T::Lt),
             (b'>', T::Gt),
+            (b';', T::Semi),
             (b' ', T::End),
+            (b'\r', T::End),
             (b'\n', T::End),
             (b'\t', T::End),
         ] {
@@ -562,7 +595,7 @@ impl Compact {
             let after = between(&column, &format!("SELECT {name}(a"), ") FROM t");
             let after = after.unwrap_or(short(""));
             let arity = match after.1 {
-                0 => arity(1) | arity(2) | if *name == "COALESCE" { arity(3) } else { 0 },
+                0 => arity(1) | arity(2) | arity(3),
                 _ => 1 << 1,
             };
             // One question for all: each takes as long as a query
@@ -588,6 +621,10 @@ impl Compact {
             && ask("SELECT 1.0D").is_some_and(|found| found == "SELECT CAST(1.0 AS DOUBLE)")
             && ask("SELECT 1.0d").is_some_and(|found| found == "SELECT CAST(1.0 AS DOUBLE)")
             && ask("SELECT 1D").is_some_and(|found| found == "SELECT CAST(1 AS DOUBLE)");
+        let is_bool = ask("SELECT a IS TRUE, a IS FALSE, a IS NOT TRUE, a IS NOT FALSE FROM t")
+            .is_some_and(|found| {
+                found == "SELECT a IS TRUE, a IS FALSE, NOT a IS TRUE, NOT a IS FALSE FROM t"
+            });
         Some(Self {
             class,
             words,
@@ -595,6 +632,7 @@ impl Compact {
             types,
             functions: FUNCTIONS.iter().map(function).collect(),
             same: SAME.map(|sql| ask(sql).is_some_and(|found| found == sql)),
+            is_bool,
             double_literal,
             double_type: double_type as u8,
             comma: between("SELECT a FROM t, u", "SELECT a FROM t", "u")?,
@@ -683,7 +721,15 @@ impl Compact {
                     }
                     at += 1;
                 }
-                T::Lt | T::Gt | T::Eq | T::Star | T::Slash | T::Minus | T::Plus | T::Dot => {
+                T::Lt
+                | T::Gt
+                | T::Eq
+                | T::Star
+                | T::Slash
+                | T::Mod
+                | T::Minus
+                | T::Plus
+                | T::Dot => {
                     let longer = match (kind, bytes[at]) {
                         (T::Lt, b'=') => T::Le,
                         (T::Gt, b'=') => T::Ge,
@@ -696,7 +742,15 @@ impl Compact {
                     let next = class(at);
                     let glued = matches!(
                         next,
-                        T::Lt | T::Gt | T::Eq | T::Star | T::Slash | T::Minus | T::Plus | T::Other
+                        T::Lt
+                            | T::Gt
+                            | T::Eq
+                            | T::Star
+                            | T::Slash
+                            | T::Mod
+                            | T::Minus
+                            | T::Plus
+                            | T::Other
                     );
                     if glued && !(kind == T::Dot && next == T::Star)
                         || kind == T::Dot && next == T::Number
@@ -704,7 +758,7 @@ impl Compact {
                         return None;
                     }
                 }
-                T::Open | T::Close | T::Comma => {}
+                T::Open | T::Close | T::Comma | T::Semi => {}
                 _ if bytes[start] == b'!' && bytes[at] == b'=' => {
                     at += 1;
                     kind = T::Ne;
@@ -750,6 +804,7 @@ impl Compact {
             operators: 0,
         };
         let root = parser.select()?;
+        parser.eat(T::Semi);
         (parser.kind() == T::End).then_some(root)
     }
 
@@ -809,7 +864,7 @@ const fn power(kind: T) -> u8 {
         T::Lt | T::Le | T::Gt | T::Ge => 5,
         T::Like | T::In | T::Between | T::Is | T::Not => 6,
         T::Plus | T::Minus => 7,
-        T::Star | T::Slash => 8,
+        T::Star | T::Slash | T::Mod => 8,
         _ => 0,
     }
 }
@@ -1103,7 +1158,9 @@ impl Parser<'_> {
                 continue;
             }
             let right = self.expression(if compares { 6 } else { binds })?;
-            if kind == T::Slash && !self.compact.same[DIVIDE] {
+            if kind == T::Slash && !self.compact.same[DIVIDE]
+                || kind == T::Mod && !self.compact.same[MOD]
+            {
                 return None;
             }
             left = self.push(N::Binary, 0, 0, left, right);
@@ -1114,8 +1171,14 @@ impl Parser<'_> {
     fn range(&mut self, kind: T, left: Id) -> Option<Id> {
         if kind == T::Is {
             let not = self.eat(T::Not);
-            self.expect(T::Null)?;
+            let rhs = match self.kind() {
+                T::Null => T::Null,
+                T::True | T::False if self.compact.is_bool => self.kind(),
+                _ => return None,
+            };
+            self.at += 1;
             let found = self.push(N::IsNull, 0, 0, left, NONE);
+            self.nodes[found as usize].at = rhs as u8;
             return Some(if not {
                 self.push(N::Not, 0, 0, found, NONE)
             } else {
@@ -1213,7 +1276,10 @@ impl Parser<'_> {
             }
             T::Star => self.push(N::Star, 1, start, NONE, NONE),
             T::Minus => {
-                if !matches!(self.kind(), T::Number | T::Name | T::Quoted | T::Open) {
+                if !matches!(
+                    self.kind(),
+                    T::Number | T::Name | T::Quoted | T::Open | T::Function | T::Cast
+                ) {
                     return None;
                 }
                 let operand = self.primary()?;
@@ -1373,7 +1439,10 @@ impl Parser<'_> {
         let aggregate = matches!(name, "COUNT" | "SUM" | "MIN" | "MAX" | "AVG");
         let single = name != "COUNT" && star || distinct && (count > 1 || !aggregate);
         let known = match name {
-            "SUBSTRING" => self.compact.same[SUBSTRING] && count == 3,
+            "SUBSTRING" => {
+                (count == 3 && self.compact.same[SUBSTRING])
+                    || (count == 2 && self.compact.same[SUBSTRING2])
+            }
             _ => self.compact.functions[function].arity >> count & 1 == 1,
         };
         let found = self.push(N::Call, distinct.into(), 0, args, NONE);
@@ -1511,7 +1580,8 @@ impl Writer<'_> {
             }
             N::IsNull => {
                 self.node(node.a);
-                self.short(lit!(" IS NULL"));
+                self.short(lit!(" IS "));
+                self.short(OPERATORS[at]);
             }
             N::In => {
                 self.node(node.a);
@@ -1698,6 +1768,7 @@ const OPERATORS: [Short; KINDS] = {
     table[T::Minus as usize] = short(" - ");
     table[T::Star as usize] = short(" * ");
     table[T::Slash as usize] = short(" / ");
+    table[T::Mod as usize] = short(" % ");
     table
 };
 

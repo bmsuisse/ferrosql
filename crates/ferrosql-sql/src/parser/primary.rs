@@ -247,25 +247,25 @@ impl Parser {
         Ok(Some(self.ast.var(Name::Str(&option))?))
     }
 
-    fn parse_token_entry(&mut self, table: Table, token_type: TokenType) -> Res<Option<NodeId>> {
+    fn dispatch_token_entry(&mut self, table: Table, token_type: TokenType, token: &Token) -> Res {
         let found = match table {
             Table::Primary => self.tables.primary_parsers.get(token_type),
             Table::String => self.tables.string_parsers.get(token_type),
             _ => self.tables.numeric_parsers.get(token_type),
         };
-        let parse = match found {
-            Some((_, Some(parse))) => parse,
-            _ => {
-                let entry = found.map(|(e, _)| e);
-                return Err(crate::parsers::not_ported(
-                    table,
-                    Key::Token(token_type),
-                    entry,
-                ));
-            }
-        };
+        match found {
+            Some((_, Some(parse))) => parse(self, token),
+            _ => Err(crate::parsers::not_ported(
+                table,
+                Key::Token(token_type),
+                found.map(|(e, _)| e),
+            )),
+        }
+    }
+
+    fn parse_token_entry(&mut self, table: Table, token_type: TokenType) -> Res {
         let token = self.prev().clone();
-        parse(self, &token)
+        self.dispatch_token_entry(table, token_type, &token)
     }
 
     /// PostgreSQL: a literal goes on in a next one after a newline (docs/fixes.md).
@@ -295,17 +295,8 @@ impl Parser {
         }
     }
 
-    pub(crate) fn parse_primary_token(&mut self, token: &crate::tokens::Token) -> Res {
-        let token_type = token.token_type;
-        let found = self.tables.primary_parsers.get(token_type);
-        match found {
-            Some((_, Some(parse))) => parse(self, token),
-            _ => Err(crate::parsers::not_ported(
-                Table::Primary,
-                Key::Token(token_type),
-                found.map(|(e, _)| e),
-            )),
-        }
+    pub(crate) fn parse_primary_token(&mut self, token: &Token) -> Res {
+        self.dispatch_token_entry(Table::Primary, token.token_type, token)
     }
 
     fn is_primary(&self, token_type: TokenType) -> bool {

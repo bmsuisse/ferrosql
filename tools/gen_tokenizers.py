@@ -29,7 +29,7 @@ def lit(x):
 
 
 def s(x):
-    return f'"{lit(x)}".into()'
+    return f'"{lit(x)}"'
 
 
 def ch(c):
@@ -40,20 +40,69 @@ def tt(t):
     return f"T::{t.name}"
 
 
-def vec(items):
-    return "vec![" + ", ".join(items) + "]"
+def slice_of(items):
+    return "&[" + ", ".join(items) + "]"
 
 
 def pairs(items):
     split = [(i, i) if isinstance(i, str) else i for i in items]
-    return vec(f"({s(a)}, {s(b)})" for a, b in split)
+    return slice_of(f"({s(a)}, {s(b)})" for a, b in split)
+
+
+SCALAR_FIELDS = (
+    ("quotes", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("identifiers", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("bit_strings", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("byte_strings", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("hex_strings", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("hex_string_whitespace", "Option<Option<HexStringWhitespace>>", "copy"),
+    ("national_raw_strings", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("raw_strings", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("heredoc_strings", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("unicode_strings", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("unicode_identifiers", "Option<&'static [(&'static str, &'static str)]>", "pairs"),
+    ("string_escapes", "Option<&'static [&'static str]>", "strs"),
+    ("byte_string_escapes", "Option<&'static [&'static str]>", "strs"),
+    ("identifier_escapes", "Option<&'static [&'static str]>", "strs"),
+    ("hint_start", "Option<&'static str>", "into"),
+    ("comments", "Option<&'static [(&'static str, Option<&'static str>)]>", "comments"),
+    ("var_single_tokens", "Option<&'static [char]>", "to_vec"),
+    ("commands", "Option<&'static [T]>", "to_vec"),
+    ("command_prefix_tokens", "Option<&'static [T]>", "to_vec"),
+    ("tokens_preceding_hint", "Option<&'static [T]>", "to_vec"),
+    ("heredoc_tag_pattern", "Option<Option<HeredocTagPattern>>", "copy"),
+    ("heredoc_tag_is_identifier", "Option<bool>", "copy"),
+    ("heredoc_string_alternative", "Option<T>", "copy"),
+    ("string_escapes_allowed_in_raw_strings", "Option<bool>", "copy"),
+    ("drop_unknown_escapes", "Option<bool>", "copy"),
+    ("numeric_escapes_are_bytes", "Option<bool>", "copy"),
+    ("lone_surrogate_replacement", "Option<&'static str>", "into"),
+    ("nested_comments", "Option<bool>", "copy"),
+    ("dash_comment_requires_boundary", "Option<bool>", "copy"),
+    ("comments_terminate_at_newline_only", "Option<bool>", "copy"),
+    ("unquoted_path_terminators", "Option<&'static [char]>", "to_vec"),
+    ("numbers_can_have_decimals", "Option<bool>", "copy"),
+    ("numbers_can_be_underscore_separated", "Option<bool>", "copy"),
+    ("identifiers_can_start_with_digit", "Option<bool>", "copy"),
+    ("byte_strings_are_bytes", "Option<bool>", "copy"),
+)
+
+MAP_FIELDS = (
+    ("single_tokens", "char", "T"),
+    ("keywords", "&'static str", "T"),
+    ("numeric_literals", "&'static str", "&'static str"),
+    ("numeric_escapes", "&'static str", "(i64, usize, usize, i64)"),
+    ("unescaped_sequences", "&'static str", "&'static str"),
+)
+
+TOTAL_PATCH_FIELDS = len(SCALAR_FIELDS) + len(MAP_FIELDS)
 
 
 def scalar_fields(k, d):
     """Every non-map field, as Rust text. `k` is a tokenizer class, `d` its dialect."""
     pattern = lambda p: PATTERNS[p.pattern if p is not None else None]  # noqa: E731
     flag = lambda v: str(bool(v)).lower()  # noqa: E731
-    tokens = lambda items: vec(tt(t) for t in sorted(items, key=lambda t: t.name))  # noqa: E731
+    tokens = lambda items: slice_of(tt(t) for t in sorted(items, key=lambda t: t.name))  # noqa: E731
     return {
         "quotes": pairs(k.QUOTES),
         "identifiers": pairs(k.IDENTIFIERS),
@@ -66,15 +115,15 @@ def scalar_fields(k, d):
         "heredoc_strings": pairs(k.HEREDOC_STRINGS),
         "unicode_strings": pairs(k.UNICODE_STRINGS),
         "unicode_identifiers": pairs(k.UNICODE_IDENTIFIERS),
-        "string_escapes": vec(map(s, k.STRING_ESCAPES)),
-        "byte_string_escapes": vec(map(s, k.BYTE_STRING_ESCAPES)),
-        "identifier_escapes": vec(map(s, k.IDENTIFIER_ESCAPES)),
+        "string_escapes": slice_of(map(s, k.STRING_ESCAPES)),
+        "byte_string_escapes": slice_of(map(s, k.BYTE_STRING_ESCAPES)),
+        "identifier_escapes": slice_of(map(s, k.IDENTIFIER_ESCAPES)),
         "hint_start": s(k.HINT_START),
-        "comments": vec(
+        "comments": slice_of(
             f"({s(c)}, None)" if isinstance(c, str) else f"({s(c[0])}, Some({s(c[1])}))"
             for c in k.COMMENTS
         ),
-        "var_single_tokens": vec(map(ch, sorted(k.VAR_SINGLE_TOKENS))),
+        "var_single_tokens": slice_of(map(ch, sorted(k.VAR_SINGLE_TOKENS))),
         # T-SQL's `END` closes a block, so it takes no command string (docs/fixes.md).
         "commands": tokens(t for t in k.COMMANDS if t.name != "END" or "TSQL" not in (c.__name__ for c in type(d).__mro__)),
         "command_prefix_tokens": tokens(k.COMMAND_PREFIX_TOKENS),
@@ -89,7 +138,7 @@ def scalar_fields(k, d):
         "nested_comments": flag(k.NESTED_COMMENTS),
         "dash_comment_requires_boundary": flag(k.DASH_COMMENT_REQUIRES_BOUNDARY),
         "comments_terminate_at_newline_only": flag(k.COMMENTS_TERMINATE_AT_NEWLINE_ONLY),
-        "unquoted_path_terminators": vec(map(ch, sorted(k.UNQUOTED_PATH_TERMINATORS))),
+        "unquoted_path_terminators": slice_of(map(ch, sorted(k.UNQUOTED_PATH_TERMINATORS))),
         "numbers_can_have_decimals": flag(k.NUMBERS_CAN_HAVE_DECIMALS),
         "numbers_can_be_underscore_separated": flag(d.NUMBERS_CAN_BE_UNDERSCORE_SEPARATED),
         "identifiers_can_start_with_digit": flag(d.IDENTIFIERS_CAN_START_WITH_DIGIT),
@@ -111,20 +160,27 @@ BASE = (scalar_fields(Tokenizer, Dialect()), map_fields(Tokenizer, Dialect()))
 
 
 def body(k, d):
-    """Statements turning the base settings into those of `k`."""
-    lines = [f"c.{f} = {v};" for f, v in scalar_fields(k, d).items() if v != BASE[0][f]]
+    """Patch field initializers turning the base settings into those of `k`."""
+    inits = [f"{f}: Some({v})" for f, v in scalar_fields(k, d).items() if v != BASE[0][f]]
     for field, new in map_fields(k, d).items():
         old = BASE[1][field]
         removed = [key for key in old if key not in new]
-        if len(removed) > len(old) // 2:
-            lines.append(f"c.{field}.clear();")
+        clear = len(removed) > len(old) // 2
+        if clear:
             removed, old = [], {}
-        borrow = "&" if field == "single_tokens" else ""
-        lines += [f"c.{field}.remove({borrow}{key.removesuffix('.into()')});" for key in removed]
         added = [f"({key}, {v})" for key, v in new.items() if old.get(key) != v]
+        mp = []
+        if clear:
+            mp.append("clear: true")
+        if removed:
+            mp.append(f"remove: {slice_of(removed)}")
         if added:
-            lines.append(f"c.{field}.extend([{', '.join(added)}]);")
-    return lines
+            mp.append(f"add: {slice_of(added)}")
+        if mp:
+            if len(mp) < 3:
+                mp.append("..MapPatch::EMPTY")
+            inits.append(f"{field}: MapPatch {{ {', '.join(mp)} }}")
+    return inits
 
 
 names = sorted(name.lower() for name in DIALECTS)
@@ -156,26 +212,114 @@ def pattern(items):
     return " | ".join(f'"{n}"' for n in items)
 
 
+def apply_line(name, kind):
+    if kind == "pairs":
+        return f"    if let Some(v) = p.{name} {{ c.{name} = pairs(v); }}"
+    if kind == "strs":
+        return f"    if let Some(v) = p.{name} {{ c.{name} = strs(v); }}"
+    if kind == "comments":
+        return (
+            f"    if let Some(v) = p.{name} {{"
+            f" c.{name} = v.iter().map(|&(a, b)| (a.into(), b.map(Into::into))).collect(); }}"
+        )
+    if kind == "to_vec":
+        return f"    if let Some(v) = p.{name} {{ c.{name} = v.to_vec(); }}"
+    if kind == "into":
+        return f"    if let Some(v) = p.{name} {{ c.{name} = v.into(); }}"
+    return f"    if let Some(v) = p.{name} {{ c.{name} = v; }}"
+
+
+def patch_expr(inits):
+    if not inits:
+        return "&Patch::EMPTY"
+    tail = ", ..Patch::EMPTY" if len(inits) < TOTAL_PATCH_FIELDS else ""
+    return f"&Patch {{ {', '.join(inits)}{tail} }}"
+
+
 src = [
     "//! Generated by `tools/gen_tokenizers.py` from sqlglot's classes. Do not edit.",
     "",
+    "use std::collections::BTreeMap;",
+    "",
     "use crate::tokens::{HeredocTagPattern, HexStringWhitespace, TokenType as T, TokenizerConfig};",
+    "",
+    "struct MapPatch<K: 'static, V: 'static> {",
+    "    clear: bool,",
+    "    remove: &'static [K],",
+    "    add: &'static [(K, V)],",
+    "}",
+    "",
+    "impl<K: 'static, V: 'static> MapPatch<K, V> {",
+    "    const EMPTY: Self = Self { clear: false, remove: &[], add: &[] };",
+    "}",
+    "",
+    "struct Patch {",
+    *[f"    {name}: {ty}," for name, ty, _ in SCALAR_FIELDS],
+    *[f"    {name}: MapPatch<{k}, {v}>," for name, k, v in MAP_FIELDS],
+    "}",
+    "",
+    "impl Patch {",
+    "    const EMPTY: Self = Self {",
+    *[f"        {name}: None," for name, _, _ in SCALAR_FIELDS],
+    *[f"        {name}: MapPatch::EMPTY," for name, _, _ in MAP_FIELDS],
+    "    };",
+    "}",
+    "",
+    "fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {",
+    "    items.iter().map(|&(a, b)| (a.into(), b.into())).collect()",
+    "}",
+    "",
+    "fn strs(items: &[&str]) -> Vec<String> {",
+    "    items.iter().map(|&s| s.into()).collect()",
+    "}",
+    "",
+    "fn apply_str_map<V: Copy, MV: From<V>>(",
+    "    map: &mut BTreeMap<String, MV>,",
+    "    p: &MapPatch<&'static str, V>,",
+    ") {",
+    "    if p.clear {",
+    "        map.clear();",
+    "    }",
+    "    for &k in p.remove {",
+    "        map.remove(k);",
+    "    }",
+    "    for &(k, v) in p.add {",
+    "        map.insert(k.into(), v.into());",
+    "    }",
+    "}",
+    "",
+    "fn apply(c: &mut TokenizerConfig, p: &Patch) {",
+    *[apply_line(name, kind) for name, _, kind in SCALAR_FIELDS],
+    "    if p.single_tokens.clear {",
+    "        c.single_tokens.clear();",
+    "    }",
+    "    for k in p.single_tokens.remove {",
+    "        c.single_tokens.remove(k);",
+    "    }",
+    "    for &(k, v) in p.single_tokens.add {",
+    "        c.single_tokens.insert(k, v);",
+    "    }",
+    "    apply_str_map(&mut c.keywords, &p.keywords);",
+    "    apply_str_map(&mut c.numeric_literals, &p.numeric_literals);",
+    "    apply_str_map(&mut c.numeric_escapes, &p.numeric_escapes);",
+    "    apply_str_map(&mut c.unescaped_sequences, &p.unescaped_sequences);",
+    "}",
     "",
 ]
 for table, groups in tables.items():
     src += [
         "/// The settings of a dialect by name (`\"\"` is the base dialect).",
         f"pub fn {table}(dialect: &str) -> Option<TokenizerConfig> {{",
-        # A function per arm: as one, their temporaries make a debug frame of over 200 KB.
-        "    let settings: fn(&mut TokenizerConfig) = match dialect {",
+        # Data tables rather than per-dialect closures to keep code size small.
+        "    let patch: &'static Patch = match dialect {",
     ]
-    for lines, group in groups.items():
-        src.append(f"        {pattern(group)} => |{'c' if lines else '_'}| {{{' '.join(lines)}}},")
+    for inits, group in groups.items():
+        src.append(f"        {pattern(group)} => {patch_expr(inits)},")
     src += [
         "        _ => return None,",
         "    };",
         "    let mut c = TokenizerConfig::default();",
-        "    settings(&mut c);",
+        "    apply(&mut c, patch);",
         "    Some(c)",
         "}",
         "",

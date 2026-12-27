@@ -465,7 +465,7 @@ fn find_table<'a>(graph: &'a LineageGraph, id: &str) -> Option<&'a TableInfo> {
     })
 }
 
-fn find_column<'a>(table: &'a TableInfo, column: &str) -> Option<&'a ColumnInfo> {
+pub(crate) fn find_column<'a>(table: &'a TableInfo, column: &str) -> Option<&'a ColumnInfo> {
     table.columns.iter().find(|c| c.name == column).or_else(|| {
         table
             .columns
