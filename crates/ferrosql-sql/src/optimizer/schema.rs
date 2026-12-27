@@ -1,13 +1,13 @@
 //! A schema owns the arena of its data types; a caller copies the type it looks up.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::normalize_identifiers::normalize_identifier;
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
-use crate::dialects::Dialect;
+use crate::dialects::{Dialect, NormalizationStrategy};
 use crate::errors::{ErrorLevel, ParseError, SqlglotError};
 use crate::parser::ParserOptions;
+use crate::trie::FastMap as HashMap;
 
 type Res<T> = Result<T, SqlglotError>;
 
@@ -264,11 +264,11 @@ impl MappingSchema {
             types,
             paths: Paths::default(),
             udf_paths: Paths::default(),
-            type_cache: HashMap::new(),
-            name_cache: HashMap::new(),
+            type_cache: HashMap::default(),
+            name_cache: HashMap::default(),
             depth: 0,
-            find_cache: HashMap::new(),
-            table_cache: HashMap::new(),
+            find_cache: HashMap::default(),
+            table_cache: HashMap::default(),
             host: None,
         };
         schema.mapping = match normalize {
@@ -483,6 +483,17 @@ impl MappingSchema {
         if let Some(found) = self.name_cache.get(&(name.to_owned(), is_table)) {
             return found.clone();
         }
+        // Plain ASCII identifiers parse to `Identifier(this=name, quoted=false)` without invoking
+        // the full tokenizer and parser.
+        if self.dialect.user.is_none() && is_plain_ascii_ident(name) {
+            let result = match self.normalize {
+                true => fold_identifier_name(name, false, is_table, &self.dialect),
+                false => name.to_owned(),
+            };
+            self.name_cache
+                .insert((name.to_owned(), is_table), result.clone());
+            return result;
+        }
         let options = ParserOptions {
             error_level: ErrorLevel::Immediate,
             ..Default::default()
@@ -498,7 +509,7 @@ impl MappingSchema {
         };
         let root = root.unwrap_or_else(|| ast.identifier(name, None));
         let result = match self.normalize {
-            true => self.normalize_node(&mut ast, root, is_table),
+            true => self.normalize_node(&ast, root, is_table),
             false => ast.name(root).to_owned(),
         };
         self.name_cache
@@ -507,11 +518,16 @@ impl MappingSchema {
     }
 
     // py: schema.py::normalize_name
-    fn normalize_node(&self, ast: &mut Ast, identifier: NodeId, is_table: bool) -> String {
-        let copy = ast.copy(identifier);
-        ast[copy].meta.insert("is_table".into(), is_table);
-        normalize_identifier(ast, copy, &self.dialect);
-        ast.name(copy).to_owned()
+    fn normalize_node(&self, ast: &Ast, identifier: NodeId, is_table: bool) -> String {
+        if !ast.is(identifier, Kind::Identifier) {
+            return ast.name(identifier).to_owned();
+        }
+        let quoted = ast.get(identifier, "quoted").truthy();
+        let is_table = is_table || ast[identifier].meta.get("is_table").truthy();
+        match ast.this(identifier).as_str() {
+            Some(text) => fold_identifier_name(text, quoted, is_table, &self.dialect),
+            None => ast.name(identifier).to_owned(),
+        }
     }
 
     /// The parts of a table of `ast`, table name first.
@@ -794,6 +810,41 @@ impl Ast {
             }
         }
         Ok(parts)
+    }
+}
+
+/// Plain ASCII identifier that `parse_into(Kind::Identifier)` always reads as unquoted text.
+fn is_plain_ascii_ident(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && rest.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Folds a standalone identifier name identically to `normalize_identifier`.
+fn fold_identifier_name(text: &str, quoted: bool, is_table: bool, dialect: &Dialect) -> String {
+    use NormalizationStrategy as Strategy;
+    let strategy = dialect.normalization_strategy;
+    match strategy {
+        Strategy::CaseSensitive => return text.to_owned(),
+        Strategy::CaseInsensitiveExceptTables if is_table => return text.to_owned(),
+        Strategy::CaseInsensitive
+        | Strategy::CaseInsensitiveUppercase
+        | Strategy::CaseInsensitiveExceptTables => {}
+        _ if quoted => return text.to_owned(),
+        _ => {}
+    }
+    let upper = matches!(
+        strategy,
+        Strategy::Uppercase | Strategy::CaseInsensitiveUppercase
+    );
+    match (upper, dialect.ascii_only_normalization) {
+        (true, true) => text.to_ascii_uppercase(),
+        (true, false) => text.to_uppercase(),
+        (false, true) => text.to_ascii_lowercase(),
+        (false, false) => text.to_lowercase(),
     }
 }
 

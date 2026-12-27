@@ -9,6 +9,7 @@ mod errors;
 mod expressions;
 mod facts;
 mod format;
+mod lineage_app;
 mod output_schema;
 mod split;
 mod time;
@@ -47,6 +48,7 @@ mod ferrosql {
         super::check::register(m)?;
         super::facts::register(m)?;
         super::format::register(m)?;
+        super::lineage_app::register(m)?;
         super::output_schema::register(m)?;
         super::batch::register(m)?;
         super::analysis::register(m)?;

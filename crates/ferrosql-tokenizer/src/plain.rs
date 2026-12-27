@@ -2,7 +2,7 @@
 //! one-character tokens. Whatever a dialect treats specially is left to `TokenizerCore::_scan`,
 //! which stays the only description of it; the tables here are derived from the same settings.
 
-use crate::tokenizer_core::TokenizerCore;
+use crate::tokenizer_core::{TokenizerCore, TokenizerTables};
 use crate::tokens::{Token, TokenType};
 use crate::trie::{FastMap, Trie};
 
@@ -27,15 +27,28 @@ struct Word {
     follow: u128,
 }
 
+/// A 2-byte ASCII operator/keyword and what characters after it make a longer trie entry.
+#[derive(Clone, Copy)]
+struct Pair {
+    token_type: TokenType,
+    follow: u128,
+}
+
 #[derive(Clone)]
 pub(crate) struct Plain {
     class: [Class; 256],
     /// By [`pack`].
     words: FastMap<u128, Word>,
+    /// 2-byte non-word ASCII keywords like `<=`, `>=`, `!=`, `<>`, `::`, `||`.
+    pairs: FastMap<u16, Pair>,
     longest: usize,
     follow: [u128; 128],
     /// Characters that end a word or a number.
     ends: [bool; 256],
+    /// Whether `--` starts a line comment with no longer trie entry.
+    dash_comment: bool,
+    dash_comment_requires_boundary: bool,
+    comments_terminate_at_newline_only: bool,
 }
 
 /// A word of up to 16 letters, digits and underscores, whatever the case of its letters.
@@ -66,15 +79,19 @@ impl Default for Plain {
         Self {
             class: [Class::Special; 256],
             words: FastMap::default(),
+            pairs: FastMap::default(),
             longest: 0,
             follow: [0; 128],
             ends: [false; 256],
+            dash_comment: false,
+            dash_comment_requires_boundary: false,
+            comments_terminate_at_newline_only: false,
         }
     }
 }
 
 impl Plain {
-    pub(crate) fn new(core: &TokenizerCore) -> Self {
+    pub(crate) fn new(core: &TokenizerTables) -> Self {
         let mut class = [Class::Special; 256];
         let mut follow = [0; 128];
         let mut ends = [false; 256];
@@ -117,12 +134,77 @@ impl Plain {
             ends[at] = matches!(class[at], Class::Space | Class::Newline)
                 || (single.is_some() && !core.var_single_tokens.contains(&c));
         }
+        let mut pairs = FastMap::default();
+        for (keyword, &token_type) in &core.keywords {
+            let [b0, b1] = keyword.as_bytes() else {
+                continue;
+            };
+            let is_sym = |b: u8| b < 128 && !b.is_ascii_alphanumeric() && b != b'_' && b != b' ';
+            if !is_sym(*b0)
+                || !is_sym(*b1)
+                || core.commands.contains(&token_type)
+                || matches!(token_type, TokenType::STAGE_PATH | TokenType::URI_START)
+                || core.comments.contains_key(keyword)
+                || core.quotes.contains_key(keyword)
+                || core.format_strings.contains_key(keyword)
+                || core.identifiers.contains_key(keyword)
+            {
+                continue;
+            }
+            let (c0, c1) = (char::from(*b0), char::from(*b1));
+            if !core.single_tokens.contains(c0) && !core.single_tokens.contains(c1) {
+                continue;
+            }
+            let mut buf0 = [0u8; 4];
+            let s0 = &*c0.encode_utf8(&mut buf0);
+            if core.quotes.contains_key(s0)
+                || core.identifiers.contains_key(s0)
+                || core.comments.contains_key(s0)
+                || core.format_strings.contains_key(s0)
+            {
+                continue;
+            }
+            let Some(t1) = core.keyword_trie.children.get(&c0) else {
+                continue;
+            };
+            let Some(t2) = t1.children.get(&c1) else {
+                continue;
+            };
+            if !t2.terminal || t2.children.keys().any(|c| !c.is_ascii()) {
+                continue;
+            }
+            pairs.insert(
+                u16::from_le_bytes([*b0, *b1]),
+                Pair {
+                    token_type,
+                    follow: next_bits(t2),
+                },
+            );
+        }
+
+        let dash_comment = core.comments.get("--") == Some(&None)
+            && core.hint_start != "--"
+            && !core.quotes.contains_key("-")
+            && !core.identifiers.contains_key("-")
+            && !core.comments.contains_key("-")
+            && !core.format_strings.contains_key("-")
+            && core
+                .keyword_trie
+                .children
+                .get(&'-')
+                .and_then(|t| t.children.get(&'-'))
+                .is_some_and(|t| t.terminal && t.children.is_empty());
+
         let mut found = Self {
             class,
             words: FastMap::default(),
+            pairs,
             longest: 0,
             follow,
             ends,
+            dash_comment,
+            dash_comment_requires_boundary: core.dash_comment_requires_boundary,
+            comments_terminate_at_newline_only: core.comments_terminate_at_newline_only,
         };
         for (keyword, &token_type) in &core.keywords {
             if found.is_word(keyword) && *keyword == keyword.to_uppercase() {
@@ -169,14 +251,12 @@ impl Plain {
 impl TokenizerCore {
     /// Adds the tokens up to the first one that is special, and stops at the end of a token.
     pub(crate) fn _scan_plain(&mut self) {
-        let last = self.tokens.last();
-        let commented = last.is_some_and(|token| !token.comments.is_empty());
-        if commented || !self._comments.is_empty() || self._has_unicode_identifiers {
+        if self._has_unicode_identifiers {
             return;
         }
         let sql = std::mem::take(&mut self.ascii);
         let bytes = sql.as_bytes();
-        let plain = &self.plain;
+        let plain = &self.tables.plain;
         let after_newline = |at: usize| match bytes.get(at.wrapping_sub(1)) {
             Some(b'\n') => true,
             Some(b'\r') => bytes.get(at) != Some(&b'\n'),
@@ -193,11 +273,22 @@ impl TokenizerCore {
         let mut line_start = self._current.wrapping_sub(self._col);
         let mut at = self._current;
         let mut done = None;
-        let mut parameter = last.is_some_and(|token| token.token_type == TokenType::PARAMETER);
+        let mut prev_token_line = self._prev_token_line;
+        let mut parameter = self
+            .tokens
+            .last()
+            .is_some_and(|token| token.token_type == TokenType::PARAMETER);
         if after_newline(at) {
             (line, line_start) = (line + 1, at);
         }
-        while let Some(found) = class(at) {
+        loop {
+            let Some(found) = class(at) else {
+                // Trailing spaces/newlines at EOF finish cleanly without widening to `Vec<char>`.
+                if at > self._current {
+                    done = Some((at, line, at.wrapping_sub(line_start)));
+                }
+                break;
+            };
             let start = at;
             let (token_type, text) = match found {
                 Class::Space => {
@@ -251,11 +342,52 @@ impl TokenizerCore {
                     (TokenType::NUMBER, &sql[start..at])
                 }
                 Class::Single(token_type) => {
+                    let b0 = bytes[start];
                     at += 1;
-                    if plain.follow[usize::from(bytes[start])] & bit(bytes, at) != 0 {
-                        break;
+                    if plain.follow[usize::from(b0)] & bit(bytes, at) != 0 {
+                        if b0 == b'-' && bytes.get(at) == Some(&b'-') && plain.dash_comment {
+                            if plain.dash_comment_requires_boundary
+                                && let Some(&b2) = bytes.get(start + 2)
+                                && !(matches!(
+                                    b2,
+                                    b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C | 0x1C..=0x1F
+                                ) || b2 < 32
+                                    || b2 == 127)
+                            {
+                                break;
+                            }
+                            let mut end = start + 2;
+                            let nl_only = plain.comments_terminate_at_newline_only;
+                            while let Some(&b) = bytes.get(end) {
+                                if b == b'\n' || (!nl_only && b == b'\r') {
+                                    break;
+                                }
+                                end += 1;
+                            }
+                            let comment = sql[start + 2..end].to_owned();
+                            if prev_token_line == Some(line) {
+                                if let Some(last) = self.tokens.last_mut() {
+                                    last.comments.push(comment);
+                                }
+                            } else {
+                                self._comments.push(comment);
+                            }
+                            at = end;
+                            done = Some((at, line, at.wrapping_sub(line_start)));
+                            continue;
+                        }
+                        if let Some(&b1) = bytes.get(at)
+                            && let Some(pair) = plain.pairs.get(&u16::from_le_bytes([b0, b1]))
+                            && pair.follow & bit(bytes, start + 2) == 0
+                        {
+                            at = start + 2;
+                            (pair.token_type, &sql[start..at])
+                        } else {
+                            break;
+                        }
+                    } else {
+                        (token_type, &sql[start..at])
                     }
-                    (token_type, &sql[start..at])
                 }
                 Class::Quoted(token_type, end) => {
                     let rest = &bytes[start + 1..];
@@ -271,19 +403,61 @@ impl TokenizerCore {
                     }
                     (token_type, &sql[start + 1..at - 1])
                 }
-                Class::Special => break,
+                Class::Special => {
+                    let b0 = bytes[start];
+                    if let Some(&b1) = bytes.get(start + 1)
+                        && let Some(pair) = plain.pairs.get(&u16::from_le_bytes([b0, b1]))
+                        && pair.follow & bit(bytes, start + 2) == 0
+                    {
+                        at = start + 2;
+                        (pair.token_type, &sql[start..at])
+                    } else {
+                        break;
+                    }
+                }
             };
+            let mut token_type = token_type;
+            let mut token_text: crate::tokens::Text = text.into();
+            let mut token_start = start;
+            if !self._comments.is_empty()
+                && token_type == TokenType::SEMICOLON
+                && let Some(last) = self.tokens.last_mut()
+            {
+                last.comments.extend(std::mem::take(&mut self._comments));
+            }
+            if let Some(prev) = self.tokens.last()
+                && (!self._comments.is_empty() || !prev.comments.is_empty())
+                && !self.tables.commands.contains(&prev.token_type)
+                && let Some(prev_text) = sql.get(prev.start..=prev.end)
+            {
+                let raw_curr = &sql[start..at];
+                let mut merged = String::with_capacity(prev_text.len() + 1 + raw_curr.len());
+                merged.push_str(prev_text);
+                merged.push(' ');
+                merged.push_str(raw_curr);
+                merged.make_ascii_uppercase();
+                if let Some(&kt) = self.tables.keywords.get(&merged)
+                    && let Some(mut prev) = self.tokens.pop()
+                {
+                    prev.comments.extend(std::mem::take(&mut self._comments));
+                    self._comments = prev.comments;
+                    token_start = prev.start;
+                    token_type = kt;
+                    token_text = merged.into();
+                }
+            }
             parameter = token_type == TokenType::PARAMETER;
             let col = at.wrapping_sub(line_start);
             self.tokens.push(Token {
                 token_type,
-                text: text.into(),
+                text: token_text,
                 line,
                 col,
-                start,
+                start: token_start,
                 end: at - 1,
-                comments: Vec::new(),
+                comments: std::mem::take(&mut self._comments),
             });
+            prev_token_line = Some(line);
             done = Some((at, line, col));
         }
         if let Some((at, line, col)) = done {
@@ -293,7 +467,7 @@ impl TokenizerCore {
             self._peek = bytes.get(at).copied().map(char::from);
             self._line = line;
             self._col = col;
-            self._prev_token_line = Some(line);
+            self._prev_token_line = prev_token_line;
         }
         self.ascii = sql;
     }
@@ -439,7 +613,7 @@ mod tests {
             };
             let mut core = TokenizerCore::_init_core(&config);
             let mut slow = core.clone();
-            slow.plain = Arc::new(Plain::default());
+            Arc::make_mut(&mut slow.tables).plain = Plain::default();
             for sql in sqls {
                 assert_eq!(core.tokenize(sql), slow.tokenize(sql), "{dialect}: {sql:?}");
                 assert_eq!(core.tokens(), slow.tokens(), "{dialect}: {sql:?}");
@@ -454,13 +628,17 @@ mod tests {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             (seed >> 33) as usize % count
         };
-        let sqls: Vec<String> = (0..4000)
+        let mut sqls: Vec<String> = (0..4000)
             .map(|_| {
                 let glue = if pick(2) == 0 { " " } else { "" };
                 let pieces: Vec<&str> = (0..pick(14)).map(|_| PIECES[pick(PIECES.len())]).collect();
                 pieces.join(glue)
             })
             .collect();
+        sqls.extend([
+            "END WHILE; -- t;\n/* only */; -- t\n;\n".to_owned(),
+            "SELECT a FROM t GROUP -- c\n BY a ORDER -- d\n BY a".to_owned(),
+        ]);
         check(&sqls);
     }
 

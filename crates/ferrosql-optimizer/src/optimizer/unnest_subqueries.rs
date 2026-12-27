@@ -1,7 +1,7 @@
 //! Rewrites subqueries in predicates and projections into joins.
 
 use ferrosql_sql::ast::nodes;
-use std::collections::{HashMap, HashSet};
+use ferrosql_sql::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::helpers::{
     is_auto_grouping_element, is_implicit_group_by_all, projection_has_aggregate,
@@ -966,8 +966,8 @@ fn outer_aggregate_scopes(
     scopes: &mut Scopes,
     order: &[ScopeId],
 ) -> HashSet<ScopeId> {
-    let mut owners = HashSet::new();
-    let mut names: HashMap<ScopeId, HashSet<String>> = HashMap::new();
+    let mut owners = HashSet::default();
+    let mut names: HashMap<ScopeId, HashSet<String>> = HashMap::default();
     for &other in order {
         let references = scopes.references(ast, other);
         names.insert(

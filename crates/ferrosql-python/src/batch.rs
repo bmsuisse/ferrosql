@@ -1,10 +1,11 @@
 //! Batch, cached and async entry points over `ferrosql_core::batch` and `ferrosql_core::tokio`.
 
+use std::borrow::Borrow;
 use std::ffi::CString;
 use std::sync::{Arc, LazyLock};
 
 use ferrosql_core::ast::{Ast, NodeId};
-use ferrosql_core::batch::{self, Outcome, parallel};
+use ferrosql_core::batch::{self, Outcome, parallel_arc};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::optimizer::schema::MappingSchema;
 use ferrosql_core::tokio::Pool;
@@ -37,15 +38,20 @@ pub(crate) fn item<'py, T>(
     }
 }
 
-fn list<'py, T>(
+fn list<'py, T, O: Borrow<Outcome<T>>>(
     py: Python<'py>,
-    outcomes: &[Arc<Outcome<T>>],
+    outcomes: &[O],
     return_errors: bool,
     convert: impl Fn(&T) -> PyResult<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
-    let items = outcomes
-        .iter()
-        .map(|outcome| item(py, outcome.replay().as_ref(), return_errors, &convert));
+    let items = outcomes.iter().map(|outcome| {
+        item(
+            py,
+            outcome.borrow().replay().as_ref(),
+            return_errors,
+            &convert,
+        )
+    });
     PyList::new(py, items.collect::<PyResult<Vec<_>>>()?)
 }
 
@@ -102,7 +108,7 @@ fn refused() -> PyErr {
 
 /// `transpile` with settled settings, and a result cache if `cache` is above 0.
 #[pyclass(frozen, module = "ferrosql")]
-struct Transpiler(batch::Transpiler);
+struct Transpiler(Arc<batch::Transpiler>);
 
 #[pymethods]
 impl Transpiler {
@@ -118,11 +124,15 @@ impl Transpiler {
         opts: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let found = transpiler(py, read, write, identity, error_level, opts, cache)?;
-        found.map(Self).ok_or_else(refused)
+        found.map(|t| Self(Arc::new(t))).ok_or_else(refused)
     }
 
     fn transpile<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyAny>> {
-        let outcome = py.detach(|| self.0.transpile(sql));
+        // Warm cache hits avoid releasing and re-acquiring the GIL.
+        let outcome = match self.0.get_cached(sql) {
+            Some(found) => found,
+            None => py.detach(|| self.0.transpile(sql)),
+        };
         item(py, outcome.replay().as_ref(), false, |found| {
             sqls_to_py(py, found)
         })
@@ -136,14 +146,17 @@ impl Transpiler {
         threads: usize,
         return_errors: bool,
     ) -> PyResult<Bound<'py, PyList>> {
-        let outcomes = py.detach(|| self.0.transpile_many(&sqls, threads));
+        let transpiler = Arc::clone(&self.0);
+        let sqls: Arc<[PyBackedStr]> = sqls.into();
+        let outcomes =
+            py.detach(|| parallel_arc(sqls, threads, move |sql| transpiler.transpile(sql)));
         list(py, &outcomes, return_errors, |found| sqls_to_py(py, found))
     }
 }
 
 /// `optimize(sql).sql(dialect)` against one schema, and a result cache if `cache` is above 0.
 #[pyclass(frozen, module = "ferrosql")]
-struct Optimizer(batch::Optimizer);
+struct Optimizer(Arc<batch::Optimizer>);
 
 #[pymethods]
 impl Optimizer {
@@ -156,11 +169,14 @@ impl Optimizer {
         cache: usize,
     ) -> PyResult<Self> {
         let found = optimizer(schema, dialect, py, cache)?;
-        found.map(Self).ok_or_else(refused)
+        found.map(|o| Self(Arc::new(o))).ok_or_else(refused)
     }
 
     fn optimize<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyAny>> {
-        let outcome = py.detach(|| self.0.optimize(sql));
+        let outcome = match self.0.get_cached(sql) {
+            Some(found) => found,
+            None => py.detach(|| self.0.optimize(sql)),
+        };
         item(py, outcome.replay().as_ref(), false, |found| {
             sql_to_py(py, found)
         })
@@ -174,7 +190,10 @@ impl Optimizer {
         threads: usize,
         return_errors: bool,
     ) -> PyResult<Bound<'py, PyList>> {
-        let outcomes = py.detach(|| self.0.optimize_many(&sqls, threads));
+        let optimizer = Arc::clone(&self.0);
+        let sqls: Arc<[PyBackedStr]> = sqls.into();
+        let outcomes =
+            py.detach(|| parallel_arc(sqls, threads, move |sql| optimizer.optimize(sql)));
         list(py, &outcomes, return_errors, |found| sql_to_py(py, found))
     }
 }
@@ -201,7 +220,10 @@ fn _transpile_many<'py>(
     let error_level = error_level.as_ref();
     let found = transpiler(py, read, write, identity, error_level, Some(opts), 0)?;
     let Some(found) = found else { return Ok(None) };
-    let outcomes = py.detach(|| found.transpile_many(&sqls, threads));
+    let found = Arc::new(found);
+    let sqls: Arc<[PyBackedStr]> = sqls.into();
+    let outcomes =
+        py.detach(|| parallel_arc(sqls, threads, move |sql| found.transpile_uncached(sql)));
     list(py, &outcomes, return_errors, |found| sqls_to_py(py, found)).map(Some)
 }
 
@@ -221,8 +243,10 @@ fn _parse_many<'py>(
         return Ok(None);
     }
     let options = parser_options(Some(opts))?;
+    let dialect = Arc::new(dialect);
+    let sqls: Arc<[PyBackedStr]> = sqls.into();
     let outcomes = py.detach(|| {
-        parallel(&sqls, threads, |sql| {
+        parallel_arc(sqls, threads, move |sql| {
             Outcome::of(|| dialect.parse_one(sql, options))
         })
     });
@@ -261,7 +285,10 @@ fn _optimize_many<'py>(
     let Some(found) = optimizer(schema, dialect, py, 0)? else {
         return Ok(None);
     };
-    let outcomes = py.detach(|| parallel(&sqls, threads, |sql| Outcome::of(|| found.tree(sql))));
+    let found = Arc::new(found);
+    let sqls: Arc<[PyBackedStr]> = sqls.into();
+    let outcomes =
+        py.detach(|| parallel_arc(sqls, threads, move |sql| Outcome::of(|| found.tree(sql))));
     trees(py, outcomes, return_errors).map(Some)
 }
 

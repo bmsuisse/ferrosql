@@ -105,6 +105,10 @@ impl TokenSet {
         Self(bits)
     }
 
+    pub fn insert(&mut self, token: TokenType) {
+        self.0[token as usize / 64] |= 1 << (token as usize % 64);
+    }
+
     pub fn without(mut self, token: TokenType) -> Self {
         self.0[token as usize / 64] &= !(1 << (token as usize % 64));
         self
@@ -279,14 +283,18 @@ impl Dialect {
 
     // py: dialects/dialect.py::Dialect.get_or_raise
     pub fn get_or_raise(dialect: &str) -> Result<Self, Error> {
-        let (name, settings) = split_spec(dialect);
+        let (name, settings) = if dialect.contains(',') {
+            split_spec(dialect)
+        } else {
+            (dialect.trim(), Vec::new())
+        };
         let Some(data) = DIALECTS.iter().find(|data| data.name == name) else {
             let names: Vec<_> = DIALECTS.iter().map(|data| data.name).skip(1).collect();
             let Err(error) = crate::helper::suggest_closest_match_and_fail("dialect", name, &names);
             let message = error.to_string();
             return Err(Error::Value(message));
         };
-        Self {
+        let found = Self {
             data,
             user: None,
             custom_tokenizer: None,
@@ -299,8 +307,11 @@ impl Dialect {
             prefer_projection_aliases_in_dot_paths: data
                 .flags
                 .prefer_projection_aliases_in_dot_paths,
+        };
+        if settings.is_empty() {
+            return Ok(found);
         }
-        .with_settings(settings, data.flags.supported_settings)
+        found.with_settings(settings, data.flags.supported_settings)
     }
 
     // py: dialects/dialect.py::Dialect.__init__
@@ -310,6 +321,9 @@ impl Dialect {
         settings: Vec<(String, Setting)>,
         supported: &[S],
     ) -> Result<Self, Error> {
+        if settings.is_empty() {
+            return Ok(self);
+        }
         let mut kept: Vec<(String, Setting)> = Vec::new();
         for (key, value) in settings {
             match kept.iter_mut().find(|(name, _)| *name == key) {

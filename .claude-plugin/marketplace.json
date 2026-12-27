@@ -1,0 +1,15 @@
+{
+  "name": "ferrosql",
+  "description": "Table and column lineage, duplicate SQL and transpiling for a folder of SQL files.",
+  "owner": {
+    "name": "ferrosql contributors"
+  },
+  "plugins": [
+    {
+      "name": "ferrosql",
+      "source": "./",
+      "description": "Table and column lineage, duplicate SQL and transpiling for a folder of SQL files.",
+      "category": "development"
+    }
+  ]
+}

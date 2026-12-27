@@ -2,6 +2,7 @@
 //! the methods that read it, so that a caller can rewrite it while it holds scopes.
 
 use crate::ast::nodes;
+use crate::trie::FastMap;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -61,7 +62,7 @@ impl<V: Clone> Dict<V> {
         }
         // A scan per key adds up over the scopes of a long chain of CTEs
         let known = self.0.iter().map(|(key, _)| key.clone()).zip(0..);
-        let known: HashMap<String, usize> = known.collect();
+        let known: FastMap<String, usize> = known.collect();
         for (key, value) in &other.0 {
             match known.get(key) {
                 Some(&at) => self.0[at].1 = value.clone(),

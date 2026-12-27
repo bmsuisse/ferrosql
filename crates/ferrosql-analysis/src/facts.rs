@@ -1160,8 +1160,8 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                     cost += 1 + nodes(analysis.ast, join, "using").len();
                 }
                 cost += nodes(analysis.ast, query, "expressions").len();
-                for relation in analysis.relations(scope).unwrap_or_default() {
-                    cost += 1 + analysis.columns(&relation).names.len();
+                for relation in analysis.relations(scope).unwrap_or_default().iter() {
+                    cost += 1 + analysis.columns(relation).names.len();
                 }
                 self.costs.insert(scope, cost);
                 cost
@@ -1261,10 +1261,10 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             let qualifier = ast.text(column, "table").to_owned();
             let relations = analysis.relations_at(scope, column).unwrap_or_default();
             let mut found = false;
-            for relation in relations {
-                if self.graph.analysis.named(&relation, &qualifier, column) {
+            for relation in relations.iter() {
+                if self.graph.analysis.named(relation, &qualifier, column) {
                     found = true;
-                    self.relation(&relation, read);
+                    self.relation(relation, read);
                 }
             }
             if !found {
@@ -1330,7 +1330,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     fn relations_at(&mut self, scope: ScopeId, at: NodeId, read: &mut Read) {
         match self.graph.analysis.relations_at(scope, at) {
             Ok(relations) => {
-                for relation in &relations {
+                for relation in relations.iter() {
                     self.relation(relation, read);
                 }
             }

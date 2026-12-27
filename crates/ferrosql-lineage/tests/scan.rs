@@ -1,0 +1,872 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use ferrosql_lineage::analyze::analyze;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let full = self.0.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("create parent dir");
+        }
+        fs::write(full, content).expect("write sql file");
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn scans_arbitrary_layout_and_keeps_duplicates() {
+    let dir = TempDir::new("ferrosql-lineage-scan");
+    dir.write(
+        "root_src.sql",
+        "CREATE TABLE raw.orders AS SELECT 1 AS id, 10 AS amount",
+    );
+    dir.write(
+        "silver/core/sales/orders.sql",
+        "SELECT id, amount FROM raw.orders",
+    );
+    dir.write("gold/report.sql", "SELECT id FROM core.sales_orders");
+    dir.write(
+        "views/v_totals.sql",
+        "CREATE VIEW gold.v_totals AS SELECT amount FROM raw.orders",
+    );
+    dir.write("dup_a/same.sql", "SELECT 1 AS a");
+    dir.write("dup_b/same.sql", "SELECT 2 AS b");
+    dir.write(".hidden/skip_hidden.sql", "SELECT 1 AS h");
+    dir.write("node_modules/skip_nm.sql", "SELECT 1 AS n");
+    dir.write("target/skip_target.sql", "SELECT 1 AS t");
+    dir.write("setup.pre_run.sql", "SELECT 1 AS p");
+    dir.write("teardown.post_run.sql", "SELECT 1 AS q");
+
+    let (graph, summary) = analyze(&dir.0).expect("analyze failed");
+    assert_eq!(summary.files, 6);
+    assert_eq!(summary.errors, 0);
+
+    let ids: BTreeSet<String> = graph.summaries().into_iter().map(|t| t.id).collect();
+    let expected: BTreeSet<String> = [
+        "core.sales_orders",
+        "gold.v_totals",
+        "raw.orders",
+        "report",
+        "same (dup_a/same)",
+        "same (dup_b/same)",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(ids, expected);
+    assert_eq!(
+        graph.sql_file("same (dup_a/same)").map(|(rel, _)| rel),
+        Some("dup_a/same.sql")
+    );
+    assert_eq!(
+        graph.sql_file("same (dup_b/same)").map(|(rel, _)| rel),
+        Some("dup_b/same.sql")
+    );
+
+    let hood = graph
+        .neighborhood("core.sales_orders", 1, 1)
+        .expect("missing core.sales_orders");
+    let edges: BTreeSet<(&str, &str)> = hood
+        .edges
+        .iter()
+        .map(|e| (e.from.as_str(), e.to.as_str()))
+        .collect();
+    assert!(edges.contains(&("raw.orders", "core.sales_orders")));
+    assert!(edges.contains(&("core.sales_orders", "report")));
+
+    let orders = hood
+        .tables
+        .iter()
+        .find(|t| t.id == "core.sales_orders")
+        .expect("missing table info");
+    let id_col = orders
+        .columns
+        .iter()
+        .find(|c| c.name == "id")
+        .expect("missing id column");
+    assert!(
+        id_col
+            .sources
+            .iter()
+            .any(|s| s.table == "raw.orders" && s.column == "id")
+    );
+}
+
+#[test]
+fn named_columns_pass_through_a_star_over_an_unknown_table() {
+    let dir = TempDir::new("ferrosql-lineage-star");
+    dir.write("a.sql", "CREATE TABLE s.a AS SELECT * FROM raw.unknown");
+    dir.write("b.sql", "CREATE TABLE s.b AS SELECT * FROM s.a");
+    dir.write("c.sql", "CREATE TABLE s.c AS SELECT zz FROM s.b");
+    dir.write(
+        "d.sql",
+        "CREATE TABLE s.d AS SELECT * FROM raw.one UNION ALL SELECT * FROM raw.two",
+    );
+    dir.write("e.sql", "CREATE TABLE s.e AS SELECT yy FROM s.d");
+
+    let (graph, _) = analyze(&dir.0).expect("analyze failed");
+    let column = |table: &str, name: &str| {
+        let hood = graph.neighborhood(table, 0, 0).expect("table");
+        let table = hood
+            .tables
+            .into_iter()
+            .find(|t| t.id == table)
+            .expect("in neighborhood");
+        let column = table.columns.into_iter().find(|c| c.name == name);
+        let column = column.expect("column");
+        let sources: Vec<String> = column
+            .sources
+            .iter()
+            .map(|s| format!("{}.{}", s.table, s.column))
+            .collect();
+        (sources, column.unresolved.len())
+    };
+    assert_eq!(column("s.b", "zz"), (vec!["s.a.zz".to_owned()], 0));
+    assert_eq!(column("s.a", "zz"), (vec!["raw.unknown.zz".to_owned()], 0));
+    assert!(column("raw.unknown", "zz").0.is_empty());
+    let both = vec!["raw.one.yy".to_owned(), "raw.two.yy".to_owned()];
+    assert_eq!(column("s.d", "yy"), (both, 1));
+}
+
+#[test]
+fn a_star_that_is_not_plain_is_unresolved_downstream() {
+    let cases = [
+        "SELECT s.* FROM raw.t",
+        "SELECT * EXCEPT (s), s.* FROM raw.t",
+        "SELECT * FROM raw.t CROSS JOIN read_files('x')",
+        "SELECT * EXCEPT (zz) FROM raw.t",
+        "SELECT a.* EXCEPT (zz), b.* FROM raw.t a, raw.u b",
+        "SELECT * REPLACE (1 AS zz) FROM raw.t",
+        "SELECT * RENAME (a AS zz) FROM raw.t",
+        "SELECT * FROM raw.t PIVOT (sum(v) FOR k IN ('zz'))",
+        "SELECT * FROM raw.t UNION ALL SELECT aa, bb FROM raw.u",
+        "WITH c(p, q) AS (SELECT * FROM raw.t) SELECT * FROM c",
+        "not sql at all (",
+    ];
+    let views = ["CREATE VIEW s.a(p, q) AS SELECT * FROM raw.t".to_owned()];
+    let tables = cases.map(|query| format!("CREATE TABLE s.a AS {query}"));
+    for (i, sql) in tables.iter().chain(&views).enumerate() {
+        let dir = TempDir::new(&format!("ferrosql-lineage-guess-{i}"));
+        // an unparsed file has no name of its own, so it takes the file's
+        let name = if sql.contains("not sql") {
+            "s.a.sql"
+        } else {
+            "a.sql"
+        };
+        dir.write(name, sql);
+        dir.write("b.sql", "CREATE TABLE s.b AS SELECT zz FROM s.a");
+        dir.write("c.sql", "CREATE TABLE s.c AS SELECT zz AS yy FROM s.b");
+        let (graph, _) = analyze(&dir.0).expect("analyze failed");
+        let hood = graph.neighborhood("s.c", 3, 0).expect("s.c");
+        for (table, column) in [("s.b", "zz"), ("s.c", "yy")] {
+            let table = hood.tables.iter().find(|t| t.id == table).expect("table");
+            let column = table.columns.iter().find(|c| c.name == column);
+            assert!(!column.expect("column").unresolved.is_empty(), "{sql}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_subfolder_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("ferrosql-lineage-unreadable");
+    dir.write("a.sql", "SELECT 1 AS a");
+    dir.write("closed/b.sql", "SELECT 1 AS b");
+    let closed = dir.0.join("closed");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o0)).expect("chmod");
+    let result = analyze(&dir.0);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(result.expect("analyze failed").1.files >= 1);
+}
+
+fn eval_shop() -> ferrosql_lineage::analyze::LineageGraph {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/lineage/eval_shop");
+    analyze(&dir).unwrap().0
+}
+
+#[test]
+fn used_by_lists_reads_outside_the_output() {
+    let graph = eval_shop();
+    let status = graph
+        .trace("silver.order_lines_enriched", "status")
+        .unwrap();
+    let files: std::collections::BTreeSet<&str> =
+        status.used_by.iter().map(|u| u.file.as_str()).collect();
+    assert_eq!(
+        files.into_iter().collect::<Vec<_>>(),
+        [
+            "gold/product_margin.sql",
+            "marts/return_rate.sql",
+            "silver/all_sales.sql"
+        ]
+    );
+    assert!(status.used_by.iter().all(|u| u.clause == "where"));
+    assert!(
+        status.used_by_unknown.is_empty(),
+        "{:?}",
+        status.used_by_unknown
+    );
+
+    let reason = graph.trace("bronze.returns", "reason_code").unwrap();
+    assert_eq!(reason.used_by.len(), 2, "{:?}", reason.used_by);
+    // read through a CTE
+    let line = graph.trace("bronze.returns", "line_no").unwrap();
+    assert!(
+        line.used_by.iter().any(|u| u.clause == "join"),
+        "{:?}",
+        line.used_by
+    );
+    assert!(line.used_by.iter().any(|u| u.clause == "group by"));
+
+    let order = graph.trace("silver.customer_sales", "order_date").unwrap();
+    assert!(
+        order.used_by.iter().any(|u| u.clause == "window"),
+        "{:?}",
+        order.used_by
+    );
+
+    for column in ["email", "signup_date"] {
+        let t = graph.trace("bronze.customers", column).unwrap();
+        assert!(t.used_by.is_empty() && t.consumers.is_empty(), "{column}");
+    }
+}
+
+#[test]
+fn trace_steps_carry_clauses_branches_and_counts() {
+    let graph = eval_shop();
+    let active = graph
+        .trace("marts.category_report", "active_products")
+        .unwrap();
+    assert_eq!(active.steps[0].counts_rows_of, ["bronze.products"]);
+    assert!(
+        active.steps[0]
+            .clauses
+            .iter()
+            .any(|c| c.contains("status = 'active'")),
+        "{:?}",
+        active.steps[0].clauses
+    );
+
+    let net = graph.trace("silver.all_sales", "net_amount").unwrap();
+    let branches = &net.steps[0].branches;
+    assert_eq!(branches.len(), 2, "{branches:?}");
+    assert_eq!(branches[0].from, ["silver.order_lines_enriched"]);
+    assert!(
+        branches[0]
+            .clauses
+            .iter()
+            .any(|c| c.contains("'cancelled'"))
+    );
+    assert_eq!(branches[1].from, ["bronze.web_sales"]);
+    assert!(branches[1].clauses.is_empty());
+    assert!(
+        net.steps[0].clauses.is_empty(),
+        "{:?}",
+        net.steps[0].clauses
+    );
+
+    let leaf = net.steps.last().unwrap();
+    assert_eq!(leaf.kind, ferrosql_lineage::trace::TransformKind::Source);
+}
+
+#[test]
+fn used_by_marks_what_cannot_be_determined() {
+    let dir = TempDir::new("used-by-unknown");
+    dir.write("a.sql", "SELECT x FROM raw.t JOIN raw.u ON k = 1");
+    dir.write(
+        "b.sql",
+        "SELECT x FROM raw.t WHERE EXISTS (SELECT 1 FROM raw.u WHERE u.id = t.id)",
+    );
+    dir.write(
+        "c.sql",
+        "SELECT x FROM raw.t WHERE y IN (SELECT y FROM raw.u)",
+    );
+    dir.write(
+        "d.sql",
+        "SELECT x AS y, COUNT(*) AS n FROM raw.t GROUP BY y",
+    );
+    dir.write("e.sql", "SELECT t.x FROM raw.t JOIN raw.u USING (z)");
+    dir.write("f.sql", "SELECT t.x FROM raw.t WHERE ((");
+    let (graph, _) = analyze(&dir.0).unwrap();
+    // read only in a filter, so not a column of the graph
+    let column = |table: &str, column: &str| graph.trace(table, column).unwrap();
+    // correlated subquery, resolved to the outer table
+    assert_eq!(column("raw.t", "id").used_by[0].file, "b.sql");
+    // nobody knows the columns of raw.u, so `y` may be of the outer raw.t
+    assert!(column("raw.u", "y").used_by.is_empty());
+    assert!(!column("raw.u", "y").used_by_unknown.is_empty());
+    assert!(
+        column("raw.u", "z")
+            .used_by
+            .iter()
+            .any(|u| u.clause == "join")
+    );
+    // `k` is of raw.t or raw.u, and `y` may be the alias: neither is guessed
+    assert!(column("raw.t", "k").used_by.is_empty());
+    assert!(!column("raw.t", "k").used_by_unknown.is_empty());
+    assert!(
+        column("raw.t", "y")
+            .used_by
+            .iter()
+            .all(|u| u.file != "d.sql")
+    );
+    assert!(
+        column("raw.t", "y")
+            .used_by_unknown
+            .iter()
+            .any(|u| u.file == "d.sql")
+    );
+    assert!(
+        column("raw.t", "x")
+            .used_by_unknown
+            .iter()
+            .any(|u| u.file == "f.sql")
+    );
+    assert!(graph.trace("raw.t", "nope").is_err());
+}
+
+const BASE: &str = "create view stg.s as select id, c, k, arr from raw.base";
+
+fn scan(tag: &str, files: &[(&str, &str)]) -> (TempDir, ferrosql_lineage::analyze::LineageGraph) {
+    let dir = TempDir::new(&format!("ferrosql-lineage-{tag}"));
+    for (path, sql) in files {
+        dir.write(path, sql);
+    }
+    let (graph, _) = analyze(&dir.0).expect("analyze failed");
+    (dir, graph)
+}
+
+#[test]
+fn columns_come_from_the_statement_which_defines_the_table() {
+    let create = "create table m.v as select a from raw.s;\n";
+    for (tag, rest, incomplete) in [
+        ("trailing", "select z as a from raw.u", false),
+        ("other", "insert into m.log select z as a from raw.u", false),
+        ("insert", "insert into m.v select z from raw.u", true),
+        (
+            "merge",
+            "merge into m.v t using raw.u u on t.id = u.id when matched then update set a = u.z",
+            true,
+        ),
+        ("update", "update v set a = 1", true),
+        ("delete", "delete from m.v where a = 1", true),
+    ] {
+        let (_dir, graph) = scan(
+            tag,
+            &[
+                ("m/v.sql", &format!("{create}{rest}")),
+                ("m/w.sql", "create view m.w as select a from m.v"),
+            ],
+        );
+        for (table, depth) in [("m.v", 0), ("m.w", 1)] {
+            let trace = graph.trace(table, "a").expect("trace");
+            assert_eq!(trace.steps[depth].sources[0].table, "raw.s", "{tag}");
+            assert_eq!(
+                trace.steps[0].unresolved.is_empty(),
+                !incomplete,
+                "{tag} {table}: {:?}",
+                trace.steps[0].unresolved
+            );
+        }
+    }
+    let (_dir, graph) = scan(
+        "temp-view",
+        &[(
+            "m/t.sql",
+            "create temporary view tv as select id from raw.s;\ncreate table m.t as select id from tv",
+        )],
+    );
+    let step = &graph.trace("m.t", "id").expect("trace").steps[0];
+    assert!(!step.unresolved.is_empty());
+}
+
+#[test]
+fn a_generator_without_column_names_under_a_star_is_not_certain() {
+    for generator in ["posexplode(arr)", "explode(arr)"] {
+        let (_dir, graph) = scan(
+            "generator",
+            &[
+                (
+                    "a/v.sql",
+                    &format!("create view a.v as select * from raw.s lateral view {generator}"),
+                ),
+                ("b/w.sql", "create view b.w as select col as out from a.v"),
+            ],
+        );
+        let step = &graph.trace("b.w", "out").expect("trace").steps[0];
+        assert!(!step.unresolved.is_empty(), "{generator}");
+    }
+}
+
+#[test]
+fn no_read_of_a_column_is_silent() {
+    for (tag, reader) in [
+        ("distribute", "select id from stg.s distribute by c"),
+        ("sort", "select id from stg.s sort by c"),
+        ("cluster", "select id from stg.s cluster by c"),
+        (
+            "unpivot",
+            "select id, n from stg.s unpivot (n for m in (c, k))",
+        ),
+        (
+            "pivot",
+            "select * from stg.s pivot (sum(k) for c in ('a', 'b'))",
+        ),
+        (
+            "lateral",
+            "select s.id from stg.s s, lateral explode(s.c) as t(e)",
+        ),
+        (
+            "correlated",
+            "select id from stg.s where exists (select 1 from raw.o o where o.v = c)",
+        ),
+        ("natural", "select s.id from stg.s s natural join raw.o o"),
+        (
+            "merge",
+            "create table m.t as select id from stg.s;\nmerge into m.t t using stg.s s on t.id = s.c when matched then delete",
+        ),
+        (
+            "temp",
+            "create temporary view tv as select id from stg.s where c = 1;\ncreate table m.t as select id from tv",
+        ),
+        (
+            "merge-star",
+            "create table m.t as select id from raw.o;\nmerge into m.t t using stg.s s on t.id = s.id when matched then update set *",
+        ),
+        (
+            "insert-star",
+            "create table m.t as select id from raw.o;\ninsert into m.log select * from stg.s",
+        ),
+        ("in-output", "select c from stg.s, raw.o"),
+    ] {
+        let (_dir, graph) = scan(tag, &[("stg/s.sql", BASE), ("m/r.sql", reader)]);
+        let trace = graph.trace("stg.s", "c").expect("trace");
+        assert!(
+            !(trace.used_by.is_empty()
+                && trace.used_by_unknown.is_empty()
+                && trace.consumers.is_empty()),
+            "{tag}"
+        );
+    }
+}
+
+#[test]
+fn a_correlated_column_is_not_credited_to_the_inner_table() {
+    let (_dir, graph) = scan(
+        "correlated-inner",
+        &[
+            ("stg/s.sql", BASE),
+            (
+                "m/r.sql",
+                "select id from stg.s where exists (select 1 from raw.o o where o.v = c)",
+            ),
+        ],
+    );
+    let inner = graph.trace("raw.o", "c").expect("trace");
+    assert!(inner.used_by.is_empty(), "{:?}", inner.used_by);
+    assert!(!inner.used_by_unknown.is_empty());
+}
+
+#[test]
+fn a_cut_used_by_says_so() {
+    let readers: Vec<(String, String)> = (0..100)
+        .map(|i| {
+            (
+                format!("r/f{i:03}.sql"),
+                format!("create view m.f{i:03} as select id from raw.s where c = {i}"),
+            )
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = readers
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    let (_dir, graph) = scan("cut", &files);
+    let trace = graph.trace("raw.s", "c").expect("trace");
+    assert_eq!(trace.used_by.len(), 64);
+    assert!(trace.truncated);
+}
+
+#[test]
+fn a_write_from_another_file_makes_the_table_incomplete() {
+    for (tag, target, table) in [
+        ("write-file", "m.log", "m.log"),
+        ("write-source", "raw.s", "raw.s"),
+    ] {
+        let (_dir, graph) = scan(
+            tag,
+            &[
+                ("m/log.sql", "create table m.log as select a from raw.s"),
+                (
+                    "m/w.sql",
+                    &format!("create table m.w as select a from {table};\n"),
+                ),
+                (
+                    "m/x.sql",
+                    &format!(
+                        "create table m.x as select 1 as one;\ninsert into {target} select z from raw.u"
+                    ),
+                ),
+            ],
+        );
+        for id in [table, "m.w"] {
+            let step = &graph.trace(id, "a").expect("trace").steps[0];
+            assert!(!step.unresolved.is_empty(), "{tag} {id}");
+        }
+    }
+}
+
+#[test]
+fn a_table_is_certain_only_with_one_writer_which_defines_it() {
+    const VIEW: &str = "create view m.v as select a from raw.s";
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+    let cases: &[Case] = &[
+        ("alone", &[("m/v.sql", VIEW)], true),
+        (
+            "reads-and-maintenance",
+            &[(
+                "m/v.sql",
+                "drop table if exists m.v; create table m.v as select a from raw.s; optimize m.v; select 1",
+            )],
+            true,
+        ),
+        (
+            "insert",
+            &[
+                ("m/v.sql", VIEW),
+                ("m/l.sql", "insert into m.v select z as a from raw.u"),
+            ],
+            false,
+        ),
+        (
+            "merge",
+            &[
+                ("m/v.sql", VIEW),
+                (
+                    "m/l.sql",
+                    "merge into m.v t using raw.u u on t.a = u.z when matched then delete",
+                ),
+            ],
+            false,
+        ),
+        (
+            "multi-insert",
+            &[
+                ("m/v.sql", VIEW),
+                (
+                    "m/l.sql",
+                    "from raw.u insert into m.v select z as a insert into m.w select y",
+                ),
+            ],
+            false,
+        ),
+        (
+            "alter",
+            &[
+                ("m/v.sql", VIEW),
+                ("m/l.sql", "alter view m.v as select z as a from raw.u"),
+            ],
+            false,
+        ),
+        (
+            "unparsable",
+            &[
+                ("m/v.sql", VIEW),
+                ("m/l.sql", "begin insert into m.v select z from raw.u; end"),
+            ],
+            false,
+        ),
+        (
+            "second-create",
+            &[(
+                "m/v.sql",
+                "create table m.v as select a from raw.s; create table if not exists m.v as select z as a from raw.u",
+            )],
+            false,
+        ),
+        (
+            "ddl-insert",
+            &[(
+                "m/v.sql",
+                "create table m.v (a int); insert into m.v select z as a from raw.u",
+            )],
+            true,
+        ),
+        (
+            "ddl-insert-list",
+            &[(
+                "m/v.sql",
+                "create table m.v (a int, b int); insert into m.v (b, a) select y as b, x as a from raw.u",
+            )],
+            true,
+        ),
+        (
+            "ddl-insert-swapped",
+            &[(
+                "m/v.sql",
+                "create table m.v (a int, b int); insert into m.v (b, a) select x as a, y as b from raw.u",
+            )],
+            false,
+        ),
+        (
+            "ddl-insert-by-position",
+            &[(
+                "m/v.sql",
+                "create table m.v (a int, b int); insert into m.v select b, a from raw.u",
+            )],
+            false,
+        ),
+        (
+            "column-list",
+            &[(
+                "m/v.sql",
+                "create view m.v (b, a) as select a, b from raw.s",
+            )],
+            false,
+        ),
+        (
+            "temp-view",
+            &[(
+                "m/v.sql",
+                "create temp view s as select z as a from raw.u; create table m.v as select a from s",
+            )],
+            false,
+        ),
+        (
+            "cache",
+            &[(
+                "m/v.sql",
+                "cache table s as select z as a from raw.u; create table m.v as select a from s",
+            )],
+            false,
+        ),
+    ];
+    for &(tag, files, certain) in cases {
+        let (_dir, graph) = scan(&format!("writer-{tag}"), files);
+        let step = &graph.trace("m.v", "a").expect(tag).steps[0];
+        assert_eq!(
+            step.unresolved.is_empty(),
+            certain,
+            "{tag}: {:?}",
+            step.unresolved
+        );
+    }
+}
+
+#[test]
+fn a_temporary_view_does_not_name_the_table_of_the_file() {
+    let (_dir, graph) = scan(
+        "temp-final",
+        &[(
+            "m/v.sql",
+            "create temp view s as select z as a from raw.u; select a as b from s",
+        )],
+    );
+    let step = &graph.trace("v", "b").expect("trace").steps[0];
+    assert!(!step.unresolved.is_empty());
+}
+
+#[test]
+fn a_whole_row_read_is_never_certainly_unused() {
+    for (tag, reader) in [
+        ("hash", "select id from stg.s where hash(*) = 1"),
+        ("count-distinct", "select count(distinct *) n from stg.s"),
+        (
+            "struct",
+            "select sha2(to_json(struct(s.*)), 256) h from stg.s s",
+        ),
+        ("row", "select to_json(s) h from stg.s s"),
+        ("qualified-row", "select to_json(stg.s) h from stg.s"),
+        (
+            "distinct",
+            "with q as (select distinct * from stg.s) select id from q",
+        ),
+        (
+            "except",
+            "select id from (select * from stg.s except select * from raw.o) x",
+        ),
+        ("order-all", "select id from stg.s order by all"),
+        ("insert-table", "insert into m.u table stg.s"),
+        ("command", "execute immediate 'select c from stg.s'"),
+    ] {
+        let (_dir, graph) = scan(
+            &format!("row-{tag}"),
+            &[("stg/s.sql", BASE), ("m/r.sql", reader)],
+        );
+        let trace = graph.trace("stg.s", "c").expect("trace");
+        assert!(!trace.used_by_unknown.is_empty(), "{tag}");
+    }
+    for clause in ["distribute by", "cluster by"] {
+        let (_dir, graph) = scan(
+            "row-alias",
+            &[
+                ("stg/s.sql", BASE),
+                ("m/r.sql", &format!("select id as c from stg.s {clause} c")),
+            ],
+        );
+        let trace = graph.trace("stg.s", "c").expect("trace");
+        assert!(trace.used_by.is_empty(), "{clause}: {:?}", trace.used_by);
+    }
+}
+
+#[test]
+fn names_and_scopes_are_not_guessed() {
+    const VIEW: &str = "create view stg.s as select id, c from raw.base";
+    // the column is either traced with a gap or not traced as certain
+    for (tag, reader) in [
+        ("catalog", "create view m.r as select c from dev.stg.s"),
+        ("use", "use schema stg; create view m.r as select c from s"),
+        (
+            "global-temp",
+            "create global temp view t as select c from stg.s; create view m.r as select c from global_temp.t",
+        ),
+        (
+            "cte-scope",
+            "create temp view t as select c from stg.s; create view m.r as select c from t where c in (with t as (select 1 as c) select c from t)",
+        ),
+    ] {
+        let (_dir, graph) = scan(
+            &format!("name-{tag}"),
+            &[("stg/s.sql", VIEW), ("m/r.sql", reader)],
+        );
+        let step = &graph.trace("m.r", "c").expect(tag).steps[0];
+        assert!(!step.unresolved.is_empty(), "{tag}");
+    }
+    // `c` of the table may be read: not certainly there, and not certainly unused
+    for (tag, table, reader) in [
+        (
+            "lateral",
+            "raw.i",
+            "select o.id from raw.o o cross join lateral (select v from raw.i i where i.k = o.id and c = 1) q",
+        ),
+        (
+            "exists-on",
+            "raw.u",
+            "select o.id from stg.s o join raw.p p on o.id = p.id and exists (select 1 from raw.u u where u.v > c)",
+        ),
+        (
+            "using",
+            "raw.p",
+            "select o.id from raw.o o join raw.p p using (id) join raw.q q using (c)",
+        ),
+        ("unqualified-name", "stg.s", "select c from s"),
+        (
+            "replace-using",
+            "stg.s",
+            "insert into stg.s replace using (c) select * from raw.z",
+        ),
+        (
+            "temp-shadow",
+            "stg.s",
+            "create temp table s as select 1 as c; select 1 as one from s where c = 1",
+        ),
+    ] {
+        let (_dir, graph) = scan(
+            &format!("read-{tag}"),
+            &[("stg/s.sql", VIEW), ("m/r.sql", reader)],
+        );
+        let trace = graph.trace(table, "c").expect(tag);
+        assert!(!trace.used_by_unknown.is_empty(), "{tag}");
+    }
+    // `o.c` in the CTE is a field of its own column `o`, not the `c` of the outer alias `o`
+    let (_dir, graph) = scan(
+        "read-struct",
+        &[
+            ("stg/s.sql", VIEW),
+            (
+                "m/r.sql",
+                "with q as (select id from raw.e where o.c > 0) select o.id from stg.s o join q on o.id = q.id",
+            ),
+        ],
+    );
+    let trace = graph.trace("stg.s", "c").expect("trace");
+    assert!(trace.used_by.is_empty(), "{:?}", trace.used_by);
+    // a read by another statement is listed even if the column is also passed on
+    let (_dir, graph) = scan(
+        "read-insert",
+        &[
+            ("stg/s.sql", VIEW),
+            (
+                "m/p.sql",
+                "insert into m.audit select max(c) from stg.s; create view m.p as select c from stg.s",
+            ),
+        ],
+    );
+    assert!(!graph.trace("stg.s", "c").expect("trace").used_by.is_empty());
+    // a column nobody listed is as uncertain as the listed ones
+    let (_dir, graph) = scan(
+        "unlisted",
+        &[(
+            "l.sql",
+            "insert into events select 1 as id, 2 as sev; create view alerts as select id from events where sev > 1",
+        )],
+    );
+    assert!(
+        !graph.trace("events", "sev").expect("trace").steps[0]
+            .unresolved
+            .is_empty()
+    );
+    // the alias may be meant in WHERE and is in HAVING
+    let (_dir, graph) = scan(
+        "alias-where",
+        &[("m/r.sql", "select id as c from raw.o where c > 1")],
+    );
+    let trace = graph.trace("raw.o", "c").expect("trace");
+    assert!(trace.used_by.is_empty() && !trace.used_by_unknown.is_empty());
+}
+
+#[test]
+fn pre_and_post_run_files_are_writers_and_readers() {
+    let (_dir, graph) = scan(
+        "hooks",
+        &[
+            ("m/v.sql", "create table m.v as select a from raw.s"),
+            (
+                "m/v.post_run.sql",
+                "insert into m.v select z as a from raw.u",
+            ),
+        ],
+    );
+    let trace = graph.trace("m.v", "a").expect("trace");
+    assert!(!trace.steps[0].unresolved.is_empty());
+    assert!(!trace.used_by_unknown.is_empty());
+    assert!(graph.sql_file("v.post_run").is_none());
+}
+
+#[test]
+fn a_recursive_cte_is_not_the_table_of_its_name() {
+    let (_dir, graph) = scan(
+        "recursive",
+        &[
+            (
+                "tree.sql",
+                "create view tree as select id, lvl from raw.other",
+            ),
+            (
+                "m/h.sql",
+                "create view m.h as with recursive tree as (select id, 0 as lvl from raw.nodes union all select n.id, t.lvl + 1 as lvl from raw.nodes n join tree t on n.parent = t.id where t.lvl < 5) select id from tree",
+            ),
+        ],
+    );
+    let trace = graph.trace("tree", "lvl").expect("trace");
+    assert!(trace.used_by.is_empty(), "{:?}", trace.used_by);
+}

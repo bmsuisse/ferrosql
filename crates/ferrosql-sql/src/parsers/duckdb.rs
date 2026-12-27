@@ -44,6 +44,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.functions.parse_lambda = parse_lambda;
     hooks.primary.parse_bracket = parse_bracket;
     hooks.primary.parse_bracket_key_value = parse_bracket_key_value;
+    hooks.primary.parse_function_parameter = parse_function_parameter;
     hooks.primary.parse_primary = parse_primary;
     hooks.query.parse_join = parse_join;
     hooks.query.parse_table = parse_table;
@@ -754,4 +755,14 @@ fn parse_operator_entry(p: &mut Parser, this: Option<NodeId>) -> Res {
     };
     let path = p.parse_term(true)?;
     p.parse_column_operator(op, token, this, path)
+}
+
+// py: parser.py::Parser._parse_function_parameter (DuckDB default macro parameter `name := expr`)
+fn parse_function_parameter(p: &mut Parser) -> Res {
+    let this = p.parse_function_parameter_base()?;
+    if p.match_(TokenType::COLON_EQ) {
+        let expression = p.parse_disjunction()?;
+        return node!(p, Kind::PropertyEQ, this, expression).map(Some);
+    }
+    Ok(this)
 }

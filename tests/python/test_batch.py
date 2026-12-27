@@ -215,3 +215,61 @@ def test_cancellation_and_a_free_event_loop():
         return ticks
 
     assert asyncio.run(run()) == 5
+
+
+@pytest.mark.parametrize("threads", [0, 1, 2, 4, 64])
+def test_batch_thread_counts(queries, threads):
+    sample = queries[:25] + BROKEN
+    expected_t = [plain(x) for x in one_by_one(lambda s: ferrosql.transpile(s, "duckdb", "databricks"), sample)]
+    got_t = ferrosql.transpile_many(sample, "duckdb", "databricks", threads=threads, return_errors=True)
+    assert [plain(x) for x in got_t] == expected_t
+
+    expected_p = [plain(x) for x in one_by_one(lambda s: ferrosql.parse_one(s, read="duckdb"), sample)]
+    got_p = ferrosql.parse_many(sample, "duckdb", threads=threads, return_errors=True)
+    assert [plain(x) for x in got_p] == expected_p
+
+    opt_sample = queries[:12] + BROKEN
+    expected_o = [
+        plain(x) for x in one_by_one(lambda s: optimize(s, schema=SCHEMA, dialect="duckdb"), opt_sample)
+    ]
+    got_o = ferrosql.optimize_many(opt_sample, SCHEMA, "duckdb", threads=threads, return_errors=True)
+    assert [plain(x) for x in got_o] == expected_o
+
+
+def test_concurrent_shared_pool_and_cache(queries):
+    from concurrent.futures import ThreadPoolExecutor
+
+    sqls = queries[:40] + BROKEN
+    transpiler = ferrosql.Transpiler("duckdb", "databricks", cache=len(sqls))
+    optimizer = ferrosql.Optimizer(SCHEMA, "duckdb", cache=len(sqls))
+    expected_t = [plain(x) for x in one_by_one(lambda s: ferrosql.transpile(s, "duckdb", "databricks"), sqls)]
+    expected_o = [
+        plain(x)
+        for x in one_by_one(lambda s: optimize(s, schema=SCHEMA, dialect="duckdb").sql("duckdb"), sqls)
+    ]
+
+    def run_t(_):
+        got = transpiler.transpile_many(sqls, threads=0, return_errors=True)
+        assert [plain(x) for x in got] == expected_t
+
+    def run_o(_):
+        got = optimizer.optimize_many(sqls, threads=0, return_errors=True)
+        assert [plain(x) for x in got] == expected_o
+
+    with ThreadPoolExecutor(4) as pool:
+        futs = [pool.submit(run_t, i) for i in range(4)] + [pool.submit(run_o, i) for i in range(4)]
+        for fut in futs:
+            fut.result()
+
+
+@pytest.mark.parametrize("capacity", [0, 1, 2])
+def test_transpiler_cache_sizes_and_errors(capacity):
+    transpiler = ferrosql.Transpiler("duckdb", "databricks", cache=capacity)
+    sqls = ["SELECT 1", "SELECT 2", "SELECT 1", "SELECT 3", "SELECT (", "SELECT 2", "SELECT ("]
+    expected = [plain(x) for x in one_by_one(lambda s: ferrosql.transpile(s, "duckdb", "databricks"), sqls)]
+    for _ in range(2):
+        got = transpiler.transpile_many(sqls, threads=2, return_errors=True)
+        assert [plain(x) for x in got] == expected
+        assert [plain(x) for x in one_by_one(transpiler.transpile, sqls)] == expected
+    with pytest.raises(ferrosql.ParseError):
+        transpiler.transpile_many(["SELECT 1", "SELECT ("], threads=2, return_errors=False)

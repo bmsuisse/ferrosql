@@ -1,6 +1,6 @@
 //! Removes CTEs that nothing references.
 
-use std::collections::HashMap;
+use ferrosql_sql::trie::FastMap as HashMap;
 
 use super::journal::{Journal, record};
 

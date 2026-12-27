@@ -1,7 +1,7 @@
 //! Pushes WHERE and JOIN predicates down into the sources they filter.
 
 use ferrosql_sql::ast::nodes;
-use std::collections::HashMap;
+use ferrosql_sql::trie::FastMap as HashMap;
 
 use super::helpers::projection_has_aggregate;
 use super::normalize::normalized;
@@ -19,7 +19,7 @@ type Sources = Dict<(NodeId, Source)>;
 /// What the pushdown reads beside the tree.
 struct Context<'a> {
     scopes: &'a Scopes,
-    ref_count: HashMap<Source, usize>,
+    ref_count: std::collections::HashMap<Source, usize>,
     dialect: &'a Dialect,
 }
 
@@ -63,7 +63,7 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
         }
         if let Some(where_) = where_ {
             let selected = scopes.selected_sources(ast, scope)?;
-            let mut positions: HashMap<String, isize> = HashMap::new();
+            let mut positions: HashMap<String, isize> = HashMap::default();
             // A RIGHT or FULL join can supply unmatched rows for everything to its left.
             let last_null_extending = joins
                 .iter()
@@ -420,7 +420,7 @@ fn is_scalar_aggregate(ast: &mut Ast, select: NodeId) -> Res<bool> {
 
 // py: optimizer/pushdown_predicates.py::replace_aliases
 fn replace_aliases(ast: &mut Ast, source: NodeId, predicate: NodeId) -> Res<NodeId> {
-    let mut aliases: HashMap<String, NodeId> = HashMap::new();
+    let mut aliases: HashMap<String, NodeId> = HashMap::default();
     for select in ast.selects(source).map_err(expr_error)? {
         if ast.is(select, Kind::Alias) {
             if let Some(this) = ast.child(select, "this") {

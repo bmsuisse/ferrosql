@@ -8,6 +8,7 @@
 - [Transpile between dialects](transpile.md)
 - [Optimizer and schemas](optimizer.md)
 - [Column lineage](lineage.md)
+- [Lineage app and MCP server](lineage-app.md)
 - [Output columns and pipelines](schema.md)
 - [Check a query](check.md)
 - [Analyze many queries against one schema](analysis.md)

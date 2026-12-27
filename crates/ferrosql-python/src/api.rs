@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
 use ferrosql_core::compact;
@@ -46,28 +47,47 @@ pub fn named<'py>(dialect: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     })
 }
 
+/// Set once Python registers a non-builtin dialect or assigns an uppercase class attribute.
+static CUSTOM_DIALECTS: AtomicBool = AtomicBool::new(false);
+
+#[pyfunction]
+fn _mark_custom_dialect() {
+    CUSTOM_DIALECTS.store(true, Ordering::Release);
+}
+
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
     let dialect = dialect.filter(|dialect| dialect.is_truthy().unwrap_or(true));
-    let dialect = dialect.map(named).transpose()?;
-    let dialect = dialect.as_ref();
-    let spec = match dialect {
-        None => String::new(),
-        Some(found) => match found.cast::<PyString>() {
-            Ok(name) => name.to_cow()?.into_owned(),
-            Err(_) => match found.getattr(intern!(found.py(), "_spec")) {
-                Ok(spec) => spec.extract()?,
-                Err(_) => {
-                    let message = format!(
-                        "Invalid dialect type for '{found}': '{}'.",
-                        found.get_type().repr()?
-                    );
-                    return Err(PyValueError::new_err(message));
-                }
-            },
+    let custom = CUSTOM_DIALECTS.load(Ordering::Acquire);
+    let Some(dialect) = dialect else {
+        let mut found = Dialect::get_or_raise("").map_err(|error| to_py_attached(&error))?;
+        if custom {
+            overrides::attach(&mut found, None)?;
+        }
+        return Ok(found);
+    };
+    // Skip the Python `_registered` call when only stock built-in dialects exist.
+    if !custom && let Ok(name) = dialect.cast::<PyString>() {
+        let spec = name.to_cow()?;
+        if let Ok(found) = Dialect::get_or_raise(&spec) {
+            return Ok(found);
+        }
+    }
+    let dialect = named(dialect)?;
+    let spec = match dialect.cast::<PyString>() {
+        Ok(name) => name.to_cow()?.into_owned(),
+        Err(_) => match dialect.getattr(intern!(dialect.py(), "_spec")) {
+            Ok(spec) => spec.extract()?,
+            Err(_) => {
+                let message = format!(
+                    "Invalid dialect type for '{dialect}': '{}'.",
+                    dialect.get_type().repr()?
+                );
+                return Err(PyValueError::new_err(message));
+            }
         },
     };
     let mut found = Dialect::get_or_raise(&spec).map_err(|error| to_py_attached(&error))?;
-    overrides::attach(&mut found, dialect)?;
+    overrides::attach(&mut found, Some(&dialect))?;
     Ok(found)
 }
 
@@ -370,15 +390,18 @@ fn transpile(
 ) -> PyResult<Vec<String>> {
     let (read, write, parser) = transpile_settings(read, write, identity, error_level)?;
     // `schema` is for the parser, the other options for the generator
-    let opts = opts.map(|opts| opts.copy()).transpose()?;
-    let mut schema = None;
-    if let Some(opts) = &opts
-        && let Some(found) = opts.get_item("schema")?
+    let (mut schema, mut copied) = (None, None);
+    if let Some(opts) = opts
+        && opts.contains(intern!(py, "schema"))?
     {
-        opts.del_item("schema")?;
-        schema = Some(found).filter(|schema| !schema.is_none());
+        let copy = opts.copy()?;
+        if let Some(found) = copy.get_item(intern!(py, "schema"))? {
+            copy.del_item(intern!(py, "schema"))?;
+            schema = Some(found).filter(|schema| !schema.is_none());
+        }
+        copied = Some(copy);
     }
-    let options = generator_options(py, opts.as_ref());
+    let options = generator_options(py, copied.as_ref().or(opts));
     if let (Ok(options), None) = (&options, &schema)
         && let Some(found) = compact::transpile(sql, &read, &write, &parser, options)
     {
@@ -479,6 +502,7 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     for name in [
         "_parse",
         "_dialects",
+        "_mark_custom_dialect",
         "_settings",
         "_split_spec",
         "_unknown_dialect",
@@ -506,6 +530,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_one, module)?)?;
     module.add_function(wrap_pyfunction!(transpile, module)?)?;
     module.add_function(wrap_pyfunction!(_dialects, module)?)?;
+    module.add_function(wrap_pyfunction!(_mark_custom_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(_settings, module)?)?;
     module.add_function(wrap_pyfunction!(_split_spec, module)?)?;
     module.add_function(wrap_pyfunction!(_unknown_dialect, module)?)?;

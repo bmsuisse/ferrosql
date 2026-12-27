@@ -47,6 +47,16 @@ pub fn normalize_identifier(ast: &mut Ast, id: NodeId, dialect: &Dialect) -> Nod
     let Some(text) = ast.this(id).as_str() else {
         return id;
     };
+    let already = if upper {
+        !text.bytes().any(|b| b.is_ascii_lowercase())
+            && (dialect.ascii_only_normalization || text.is_ascii())
+    } else {
+        !text.bytes().any(|b| b.is_ascii_uppercase())
+            && (dialect.ascii_only_normalization || text.is_ascii())
+    };
+    if already {
+        return id;
+    }
     let normalized = match (upper, dialect.ascii_only_normalization) {
         (true, true) => text.to_ascii_uppercase(),
         (true, false) => text.to_uppercase(),
@@ -77,6 +87,16 @@ pub fn normalize_identifiers(
     dialect: &Dialect,
     store_original_column_identifiers: bool,
 ) -> NodeId {
+    if !store_original_column_identifiers {
+        let ids: Vec<NodeId> = ast
+            .walk_pruned(expression, true, |node| is_case_sensitive(ast, node))
+            .filter(|&node| !is_case_sensitive(ast, node) && ast.is(node, Kind::Identifier))
+            .collect();
+        for id in ids {
+            normalize_identifier(ast, id, dialect);
+        }
+        return expression;
+    }
     let nodes: Vec<NodeId> = ast
         .walk_pruned(expression, true, |node| is_case_sensitive(ast, node))
         .collect();
@@ -85,10 +105,7 @@ pub fn normalize_identifiers(
             continue;
         }
         let parent_is_dot = ast[node].parent.is_some_and(|p| ast.is(p, Kind::Dot));
-        if store_original_column_identifiers
-            && ast.is_any(node, &[Kind::Column, Kind::Dot])
-            && !parent_is_dot
-        {
+        if ast.is_any(node, &[Kind::Column, Kind::Dot]) && !parent_is_dot {
             store_dot_parts(ast, node);
         }
         if ast.is(node, Kind::Identifier) {

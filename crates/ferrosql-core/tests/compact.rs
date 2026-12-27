@@ -25,6 +25,11 @@ const PIECES: &[&str] = &[
     "`q`",
     "1",
     "2.5",
+    "1.0D",
+    "1D",
+    "1.0d",
+    "1D2",
+    "-1.0D",
     "'s'",
     "''",
     "'it''s'",
@@ -584,6 +589,55 @@ fn every_character_is_written_as_the_normal_way_does() {
             &wrong[..wrong.len().min(9)]
         );
         assert!(answered > 100_000);
+    }
+}
+
+#[test]
+fn double_literals_match_normal() {
+    let duckdb = Dialect::get_or_raise("duckdb").unwrap();
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let opts = Default::default();
+    let gen_opts = Default::default();
+
+    let supported = [
+        "SELECT 1.0D",
+        "SELECT 1D",
+        "SELECT 1.0d",
+        "SELECT -1.0D",
+        "SELECT 1.0D + 2 AS x FROM t",
+        "SELECT SUM(a) total FROM t",
+        "SELECT a b FROM t",
+    ];
+    let edge_cases = [
+        "SELECT 1D2",
+        "SELECT a FROM t LIMIT 1D",
+        "SELECT CAST(a AS DECIMAL(10D, 2))",
+    ];
+    for (read, write) in [(&databricks, &duckdb), (&databricks, &databricks)] {
+        for sql in supported {
+            let short = compact::transpile(sql, read, write, &opts, &gen_opts)
+                .unwrap_or_else(|| panic!("expected compact answer for {sql}"));
+            let expected = normal(read, write, sql);
+            assert_eq!(
+                expected.as_deref(),
+                Some(std::slice::from_ref(&short)),
+                "{sql}"
+            );
+        }
+        for sql in edge_cases {
+            if let Some(short) = compact::transpile(sql, read, write, &opts, &gen_opts) {
+                let expected = normal(read, write, sql);
+                assert_eq!(
+                    expected.as_deref(),
+                    Some(std::slice::from_ref(&short)),
+                    "{sql}"
+                );
+            }
+        }
+    }
+    if let Some(short) = compact::transpile("SELECT 1.0D", &duckdb, &databricks, &opts, &gen_opts) {
+        let expected = normal(&duckdb, &databricks, "SELECT 1.0D");
+        assert_eq!(expected.as_deref(), Some(std::slice::from_ref(&short)));
     }
 }
 

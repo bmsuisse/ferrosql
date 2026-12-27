@@ -1,0 +1,33 @@
+[package]
+name = "ferrosql-lineage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Interactive table and column lineage web UI for a folder of SQL files"
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[lib]
+name = "ferrosql_lineage"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ferrosql-lineage"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+ferrosql = { version = "0.4.0", path = "../ferrosql" }
+getrandom = "0.3"
+mimalloc = "0.1"
+portable-pty = "0.9"
+rayon = "1.12.0"
+rmcp = { version = "3.17", features = ["server", "macros", "transport-io"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-std", "macros", "net", "rt-multi-thread", "signal", "sync"] }
+toml = "1.2.3"

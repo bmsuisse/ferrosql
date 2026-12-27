@@ -23,6 +23,7 @@ use pyo3::exceptions::{
     PyAssertionError, PyKeyError, PyNotImplementedError, PyRecursionError, PyRuntimeError,
     PyTypeError, PyValueError,
 };
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
@@ -320,27 +321,60 @@ fn is_any(types: &Bound<'_, PyTuple>, ast: &Ast, id: NodeId) -> PyResult<bool> {
     Ok(false)
 }
 
-/// The object of a node: the live one, else a new instance of its class.
-fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
+fn live_object<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Option<Bound<'py, Node>>> {
     let weak = registry()
         .objects
         .get(handle)
         .map(|(weak, _)| weak.clone_ref(py));
-    if let Some(found) = weak.and_then(|weak| weak.bind(py).upgrade()) {
-        return Ok(found.cast_into()?);
-    }
-    let (kind, subclass, above) = handle.with(&[], |tree, id, _| {
-        (tree.ast[id].kind, tree.ast[id].subclass, holder(tree, id))
-    });
+    weak.and_then(|weak| weak.bind(py).upgrade())
+        .map(|found| found.cast_into().map_err(Into::into))
+        .transpose()
+}
+
+fn wrap_new<'py>(
+    py: Python<'py>,
+    handle: &Handle,
+    kind: Kind,
+    subclass: Option<&'static Subclass>,
+    above: Option<Bound<'py, Node>>,
+) -> PyResult<Bound<'py, Node>> {
     let cls = registered(py, kind, subclass)?;
-    let node = py.get_type::<Node>().call_method1("__new__", (cls,))?;
+    let node = py
+        .get_type::<Node>()
+        .call_method1(intern!(py, "__new__"), (cls,))?;
     let node: Bound<'py, Node> = node.cast_into()?;
     node.get().handle.get_or_init(|| handle.clone());
     let node = remember(&node, handle.clone())?;
     if let Some(above) = above {
-        join(&node, &wrap(py, &above)?);
+        join(&node, &above);
     }
     Ok(node)
+}
+
+/// The object of a child node: the live one, else a new instance joined to `parent`'s ring.
+fn wrap_child<'py>(
+    py: Python<'py>,
+    handle: &Handle,
+    kind: Kind,
+    subclass: Option<&'static Subclass>,
+    parent: &Bound<'py, Node>,
+) -> PyResult<Bound<'py, Node>> {
+    if let Some(found) = live_object(py, handle)? {
+        return Ok(found);
+    }
+    wrap_new(py, handle, kind, subclass, Some(parent.clone()))
+}
+
+/// The object of a node: the live one, else a new instance of its class.
+fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
+    if let Some(found) = live_object(py, handle)? {
+        return Ok(found);
+    }
+    let (kind, subclass, above) = handle.with(&[], |tree, id, _| {
+        (tree.ast[id].kind, tree.ast[id].subclass, holder(tree, id))
+    });
+    let above = above.map(|above| wrap(py, &above)).transpose()?;
+    wrap_new(py, handle, kind, subclass, above)
 }
 
 /// The objects of the statements of one parse, which share its arena.
@@ -1592,13 +1626,24 @@ impl Children {
     }
 
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, Node>>> {
-        let node = handle(self.node.bind(py))?;
+        let parent = self.node.bind(py);
+        let node = handle(parent)?;
         let found = node.with(&[], |tree, id, _| {
             let child = tree.ast.next_expression(id, &mut self.cursor);
-            child.map(|child| child.map(|child| tree.handle(child)))
+            child.map(|child| {
+                child.map(|child| {
+                    (
+                        tree.handle(child),
+                        tree.ast[child].kind,
+                        tree.ast[child].subclass,
+                    )
+                })
+            })
         });
         let found = found.map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-        found.map(|child| wrap(py, &child)).transpose()
+        found
+            .map(|(child, kind, subclass)| wrap_child(py, &child, kind, subclass, parent))
+            .transpose()
     }
 }
 
@@ -1641,12 +1686,25 @@ impl Walker {
                     _ => false,
                 };
                 if !is_pruned {
-                    let mut children =
-                        related(&last, |ast, id| ast.iter_expressions(id).collect())?;
+                    let mut children = handle(&last)?.with(&[], |tree, id, _| {
+                        let ids: Vec<_> = tree.ast.iter_expressions(id).collect();
+                        ids.into_iter()
+                            .map(|child| {
+                                (
+                                    tree.handle(child),
+                                    tree.ast[child].kind,
+                                    tree.ast[child].subclass,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    });
                     if !self.bfs {
                         children.reverse();
                     }
-                    self.pending.extend(children.into_iter().map(Bound::unbind));
+                    for (child, kind, subclass) in children {
+                        self.pending
+                            .push_back(wrap_child(py, &child, kind, subclass, &last)?.unbind());
+                    }
                 }
             }
             let next = if self.bfs {

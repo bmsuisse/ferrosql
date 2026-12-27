@@ -1,4 +1,5 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed};
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
@@ -104,13 +105,29 @@ impl Generator {
         if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
             return self.sql_key(id, "this");
         }
-        let mut parts = Vec::new();
+        let mut out: Option<String> = None;
         for key in ["catalog", "db", "table", "this"] {
-            if self.flag(id, key) {
-                parts.push(self.sql_key(id, key)?);
+            let val = self.ast.get(id, key);
+            if !val.truthy() {
+                continue;
+            }
+            let part = match val {
+                Value::Node(child) => self.sql(*child)?,
+                Value::Str(text) => text.to_string(),
+                other => {
+                    let cloned = other.clone();
+                    self.sql_value(&cloned)?
+                }
+            };
+            match &mut out {
+                None => out = Some(part),
+                Some(buf) => {
+                    buf.push('.');
+                    buf.push_str(&part);
+                }
             }
         }
-        Ok(parts.join("."))
+        Ok(out.unwrap_or_default())
     }
 
     // py: generator.py::Generator.column_sql
@@ -133,26 +150,40 @@ impl Generator {
     pub fn identifier_sql(&mut self, id: NodeId) -> Sql {
         self.reach("identifier_sql");
         let name = self.ast.name(id);
-        let lower = name.to_lowercase();
+        let lower: Cow<'_, str> =
+            if name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase()) {
+                Cow::Borrowed(name)
+            } else {
+                Cow::Owned(name.to_lowercase())
+            };
         let quoted = self.flag(id, "quoted");
         let mut text = match self.options.normalize && !quoted {
-            true => lower.clone(),
+            true => lower.as_ref().to_owned(),
             false => name.to_owned(),
         };
         let (start, end) = (self.dialect.identifier_start, self.dialect.identifier_end);
         for (char, escaped) in self.identifier_escapes() {
-            text = text.replace(char, escaped);
+            if text.contains(char) {
+                text = text.replace(char, escaped);
+            }
         }
         if text.contains(end) {
             text = text.replace(end, &self.escaped_identifier_end);
         }
         if quoted
             || self.dialect.can_quote(&self.ast, id, self.options.identify)
-            || self.flags.reserved_keywords.contains(&lower.as_str())
+            || self.table.reserved_keywords.contains(lower.as_ref())
             || (!self.dialect.identifiers_can_start_with_digit
                 && text.chars().next().is_some_and(char::is_numeric))
         {
-            text = [start, &self.replace_line_breaks(&text), end].concat();
+            if self.options.pretty && text.contains('\n') {
+                text = self.replace_line_breaks(&text);
+            }
+            let mut wrapped = String::with_capacity(start.len() + text.len() + end.len());
+            wrapped.push_str(start);
+            wrapped.push_str(&text);
+            wrapped.push_str(end);
+            return Ok(wrapped);
         }
         Ok(text)
     }
@@ -164,7 +195,28 @@ impl Generator {
             return Ok(text.to_owned());
         }
         let (start, end) = (self.dialect.quote_start, self.dialect.quote_end);
-        Ok([start, &self.escape_str(text, true), end].concat())
+        // Fast path for plain printable strings without quotes or escapes.
+        let plain_str = !text.bytes().any(|b| b < 0x20 || b == b'\\')
+            && !text.contains(end)
+            && (!self.dialect.strings_support_escaped_sequences
+                || self
+                    .dialect
+                    .escaped_sequences
+                    .iter()
+                    .all(|(from, _)| !text.contains(from)));
+        if plain_str {
+            let mut out = String::with_capacity(start.len() + text.len() + end.len());
+            out.push_str(start);
+            out.push_str(text);
+            out.push_str(end);
+            return Ok(out);
+        }
+        let escaped = self.escape_str(text, true);
+        let mut out = String::with_capacity(start.len() + escaped.len() + end.len());
+        out.push_str(start);
+        out.push_str(&escaped);
+        out.push_str(end);
+        Ok(out)
     }
 
     // py: generator.py::Generator.escape_str

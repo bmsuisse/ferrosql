@@ -3,11 +3,11 @@
 //! [`Analysis`] resolves names over the scopes of the parsed query without rewriting it; the graph
 //! is built on top of it, so other questions about the query can ask it too.
 
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
 use ferrosql_sql::ast::nodes;
+use ferrosql_sql::trie::{FastMap, FastSet};
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, single_statement};
@@ -403,10 +403,20 @@ pub(crate) fn qualify(
     query: NodeId,
     dialect: &Dialect,
 ) -> Result<NodeId, SqlglotError> {
-    let pivoted: Vec<NodeId> = ast
-        .walk(query, true)
-        .filter(|&n| ast.get(n, "pivots").truthy())
-        .collect();
+    let mut pivoted = Vec::new();
+    let mut tables = Vec::new();
+    let mut columns = Vec::new();
+    for node in ast.walk(query, true) {
+        if ast.get(node, "pivots").truthy() {
+            pivoted.push(node);
+        }
+        if ast.is(node, Kind::Table) && ast.alias(node).is_empty() {
+            tables.push(node);
+        } else if ast.is(node, Kind::Column) && !ast.text(node, "db").is_empty() {
+            // `db.x.col` is rewritten to the alias of `db.x`, which then is exact
+            columns.push(node);
+        }
+    }
     for source in pivoted {
         let pivot = nodes(ast, source, "pivots").last().copied();
         if let Some(name) = pivot.map(|pivot| ast.alias(pivot).to_owned())
@@ -416,20 +426,13 @@ pub(crate) fn qualify(
             ast[source].meta.insert(PIVOT_ALIAS.into(), name);
         }
     }
-    let tables: Vec<NodeId> = ast
-        .walk(query, true)
-        .filter(|&n| ast.is(n, Kind::Table) && ast.alias(n).is_empty())
-        .filter(|&n| !ast[n].meta.get(PIVOT_ALIAS).truthy())
-        .collect();
-    // `db.x.col` is rewritten to the alias of `db.x`, which then is exact
-    let columns: Vec<NodeId> = ast
-        .walk(query, true)
-        .filter(|&n| ast.is(n, Kind::Column) && !ast.text(n, "db").is_empty())
-        .collect();
-    for (nodes, key) in [(tables, "unaliased"), (columns, "by_db")] {
-        for node in nodes {
-            ast[node].meta.insert(key.into(), Value::Bool(true));
+    for node in tables {
+        if !ast[node].meta.get(PIVOT_ALIAS).truthy() {
+            ast[node].meta.insert("unaliased".into(), Value::Bool(true));
         }
+    }
+    for node in columns {
+        ast[node].meta.insert("by_db".into(), Value::Bool(true));
     }
     qualify_tables(ast, query, dialect, qualify_tables::Options::default())
 }
@@ -475,10 +478,24 @@ pub(crate) fn inner_query(
     {
         ast.set(query, "with_", with);
     }
-    unstream(ast, query);
-    pivot_joins(ast, query, is_spark(dialect));
-    lift_column_lists(ast, query);
-    keep_pivots(ast, query);
+    let (mut has_stream, mut has_pivot, mut has_subquery) = (false, false, false);
+    for node in ast.walk(query, true) {
+        has_stream |= ast.is(node, Kind::Stream);
+        has_pivot |= ast.get(node, "pivots").truthy();
+        has_subquery |= ast.is(node, Kind::Subquery);
+    }
+    if has_stream {
+        unstream(ast, query);
+    }
+    if has_pivot {
+        pivot_joins(ast, query, is_spark(dialect));
+    }
+    if has_subquery {
+        lift_column_lists(ast, query);
+    }
+    if has_pivot {
+        keep_pivots(ast, query);
+    }
     Ok((query, names))
 }
 
@@ -665,13 +682,13 @@ pub(crate) struct Graph<'a, 'l> {
     pub(crate) analysis: Analysis<'a, 'l>,
     nodes: Vec<Node>,
     finished: Vec<usize>,
-    sources: HashMap<usize, SourceColumn>,
-    unresolved: HashMap<usize, Unresolved>,
-    cache: HashMap<(ScopeId, usize, Vec<String>), usize>,
+    sources: FastMap<usize, SourceColumn>,
+    unresolved: FastMap<usize, Unresolved>,
+    cache: FastMap<(ScopeId, usize, Vec<String>), usize>,
     /// Nodes of a column of a relation, by its node.
-    relations: HashMap<(NodeId, String, Vec<String>), usize>,
+    relations: FastMap<(NodeId, String, Vec<String>), usize>,
     /// The subqueries of each scope, by their queries.
-    subqueries: HashMap<ScopeId, Rc<HashMap<NodeId, ScopeId>>>,
+    subqueries: FastMap<ScopeId, Rc<FastMap<NodeId, ScopeId>>>,
 }
 
 impl<'a, 'l> Graph<'a, 'l> {
@@ -680,11 +697,11 @@ impl<'a, 'l> Graph<'a, 'l> {
             analysis,
             nodes: Vec::new(),
             finished: Vec::new(),
-            sources: HashMap::new(),
-            unresolved: HashMap::new(),
-            cache: HashMap::new(),
-            relations: HashMap::new(),
-            subqueries: HashMap::new(),
+            sources: FastMap::default(),
+            unresolved: FastMap::default(),
+            cache: FastMap::default(),
+            relations: FastMap::default(),
+            subqueries: FastMap::default(),
         }
     }
 
@@ -762,7 +779,7 @@ impl<'a, 'l> Graph<'a, 'l> {
 
     /// Whether everything below `node` passes a column on, computing nothing.
     fn renamed_only(&mut self, node: usize) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = FastSet::default();
         let mut stack = self.nodes[node].downstream.clone();
         while let Some(at) = stack.pop() {
             if !self.analysis.spend(1 + self.nodes[at].downstream.len()) {
@@ -801,7 +818,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             return None;
         };
         let mut found: Option<SourceColumn> = None;
-        let mut seen = HashSet::new();
+        let mut seen = FastSet::default();
         let mut stack = vec![first];
         while let Some(at) = stack.pop() {
             if !self.analysis.spend(1) {
@@ -844,8 +861,11 @@ impl<'a, 'l> Graph<'a, 'l> {
     /// The sources and gaps at and below `node`.
     fn reachable(&mut self, node: usize) -> (Vec<SourceColumn>, Vec<Unresolved>) {
         let (mut sources, mut unresolved) = (Vec::new(), Vec::new());
-        let (mut known, mut gaps) = (HashSet::new(), HashSet::new());
-        let mut seen = HashSet::new();
+        let mut known_small: Vec<&SourceColumn> = Vec::new();
+        let mut known_set: Option<FastSet<&SourceColumn>> = None;
+        let mut gaps_small: Vec<&Unresolved> = Vec::new();
+        let mut gaps_set: Option<FastSet<&Unresolved>> = None;
+        let mut seen = FastSet::default();
         let mut queue = vec![node];
         while let Some(at) = queue.pop() {
             if !self.analysis.spend(1) {
@@ -855,17 +875,43 @@ impl<'a, 'l> Graph<'a, 'l> {
                 continue;
             }
             queue.extend(self.nodes[at].downstream.iter().rev());
-            if let Some(source) = self.sources.get(&at)
-                && known.insert(source)
-            {
-                self.analysis.work += source.size();
-                sources.push(source.clone());
+            if let Some(source) = self.sources.get(&at) {
+                let is_new = if let Some(set) = &mut known_set {
+                    set.insert(source)
+                } else if known_small.contains(&source) {
+                    false
+                } else if known_small.len() < 8 {
+                    known_small.push(source);
+                    true
+                } else {
+                    let mut set: FastSet<&SourceColumn> = known_small.drain(..).collect();
+                    let inserted = set.insert(source);
+                    known_set = Some(set);
+                    inserted
+                };
+                if is_new {
+                    self.analysis.work += source.size();
+                    sources.push(source.clone());
+                }
             }
-            if let Some(gap) = self.unresolved.get(&at)
-                && gaps.insert(gap)
-            {
-                self.analysis.work += gap.size();
-                unresolved.push(gap.clone());
+            if let Some(gap) = self.unresolved.get(&at) {
+                let is_new = if let Some(set) = &mut gaps_set {
+                    set.insert(gap)
+                } else if gaps_small.contains(&gap) {
+                    false
+                } else if gaps_small.len() < 8 {
+                    gaps_small.push(gap);
+                    true
+                } else {
+                    let mut set: FastSet<&Unresolved> = gaps_small.drain(..).collect();
+                    let inserted = set.insert(gap);
+                    gaps_set = Some(set);
+                    inserted
+                };
+                if is_new {
+                    self.analysis.work += gap.size();
+                    unresolved.push(gap.clone());
+                }
             }
         }
         (sources, unresolved)
@@ -928,16 +974,16 @@ impl<'a, 'l> Graph<'a, 'l> {
                 merged,
             } => {
                 let relations = self.analysis.relations(scope).unwrap_or_default();
-                if let Some(relation) = relations.into_iter().find(|r| r.node == source) {
+                if let Some(relation) = relations.iter().find(|r| r.node == source) {
                     let column = column.unwrap_or_else(|| "*".to_owned());
-                    if self.analysis.is_another(scope, index, &relation) {
+                    if self.analysis.is_another(scope, index, relation) {
                         let candidates = vec![format!("{}.{column}", relation.name)];
                         let gap = Unresolved::Ambiguous { column, candidates };
                         self.gap(node, output.name, gap);
                         self.finished.push(node);
                         return node;
                     }
-                    self.relation(node, scope, &relation, &column, fields);
+                    self.relation(node, scope, relation, &column, fields);
                     let (others, unsure) = match merged {
                         true => self.analysis.merged(scope, source, &column),
                         false => Default::default(),
@@ -1022,54 +1068,62 @@ impl<'a, 'l> Graph<'a, 'l> {
     ) {
         let ast = &*self.analysis.ast;
         let mut found = walk_in_scope(ast, expression);
-        let (windows, defined) = named_windows(ast, found.iter().copied());
-        found.extend(windows.into_iter().flat_map(|w| walk_in_scope(ast, w)));
-        if !defined {
-            let what = NO_WINDOW.to_owned();
-            self.gap(node, String::new(), Unresolved::Unsupported { what });
+        if found.iter().any(|&n| ast.is(n, Kind::Window)) {
+            let (windows, defined) = named_windows(ast, found.iter().copied());
+            found.extend(windows.into_iter().flat_map(|w| walk_in_scope(ast, w)));
+            if !defined {
+                let what = NO_WINDOW.to_owned();
+                self.gap(node, String::new(), Unresolved::Unsupported { what });
+            }
         }
         let ast = &*self.analysis.ast;
-        let stars = found.iter().filter(|&&star| is_call_star(ast, star));
-        let stars: Vec<NodeId> = stars.copied().collect();
-        // What `* EXCEPT` names is not read
-        let columns = found
-            .iter()
-            .filter(|&&column| ast.is(column, Kind::Column) && !excludes(ast, column));
-        for column in columns.copied().collect::<Vec<_>>() {
+        let mut columns = Vec::new();
+        let mut stars = Vec::new();
+        for &item in &found {
+            if ast.is(item, Kind::Column) && !excludes(ast, item) {
+                columns.push(item);
+            } else if is_call_star(ast, item) {
+                stars.push(item);
+            }
+        }
+        for column in columns {
             self.reference(node, scope, site, column, fields);
         }
         for star in stars {
             self.call_star(node, scope, star);
         }
 
-        let analysis = &self.analysis;
-        let subqueries = self.subqueries.entry(scope).or_insert_with(|| {
-            let children = analysis.scopes[scope].subquery_scopes.iter();
-            Rc::new(
-                children
-                    .map(|&child| (analysis.scopes[child].expression, child))
-                    .collect(),
-            )
-        });
-        let subqueries = Rc::clone(subqueries);
-        for query in found {
-            // `EXISTS` reads rows, not columns
-            let ast = &*self.analysis.ast;
-            let exists = ast[query]
-                .parent
-                .is_some_and(|parent| ast.is(parent, Kind::Exists));
-            if let Some(&child) = subqueries.get(&query)
-                && !exists
-            {
-                self.all_outputs(node, child);
+        if !self.analysis.scopes[scope].subquery_scopes.is_empty() {
+            let analysis = &self.analysis;
+            let subqueries = self.subqueries.entry(scope).or_insert_with(|| {
+                let children = analysis.scopes[scope].subquery_scopes.iter();
+                Rc::new(
+                    children
+                        .map(|&child| (analysis.scopes[child].expression, child))
+                        .collect(),
+                )
+            });
+            let subqueries = Rc::clone(subqueries);
+            for query in found {
+                // `EXISTS` reads rows, not columns
+                let ast = &*self.analysis.ast;
+                let exists = ast[query]
+                    .parent
+                    .is_some_and(|parent| ast.is(parent, Kind::Exists));
+                if let Some(&child) = subqueries.get(&query)
+                    && !exists
+                {
+                    self.all_outputs(node, child);
+                }
             }
         }
     }
 
     /// `struct(*)`: every column of every source.
     fn call_star(&mut self, node: usize, scope: ScopeId, star: NodeId) {
-        for relation in self.analysis.relations(scope).unwrap_or_default() {
-            self.relation_star(node, scope, &relation, star);
+        let relations = self.analysis.relations(scope).unwrap_or_default();
+        for relation in relations.iter() {
+            self.relation_star(node, scope, relation, star);
         }
     }
 
@@ -1080,7 +1134,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             let what = EXCEPT_JOINED.to_owned();
             self.gap(node, "*".to_owned(), Unresolved::Unsupported { what });
         }
-        let except: HashSet<&str> = except
+        let except: FastSet<&str> = except
             .iter()
             .filter(|(table, _)| table.is_empty() || *table == relation.name)
             .map(|(_, name)| name.as_str())
@@ -1156,10 +1210,10 @@ impl<'a, 'l> Graph<'a, 'l> {
                 .relations_at(scope, column)
                 .unwrap_or_default();
             let mut found = false;
-            for relation in relations {
-                if self.analysis.named(&relation, &qualifier, column) {
+            for relation in relations.iter() {
+                if self.analysis.named(relation, &qualifier, column) {
                     found = true;
-                    self.relation_star(node, scope, &relation, star);
+                    self.relation_star(node, scope, relation, star);
                 }
             }
             if !found {
@@ -1205,7 +1259,6 @@ impl<'a, 'l> Graph<'a, 'l> {
         site: Option<NodeId>,
         parts: &[String],
     ) {
-        let name = parts.join(".");
         match self.analysis.resolve(scope, at, site, parts) {
             Resolution::Relations {
                 scope,
@@ -1219,7 +1272,11 @@ impl<'a, 'l> Graph<'a, 'l> {
                 }
                 if !unsure.is_empty() {
                     let candidates = unsure;
-                    self.gap(node, name, Unresolved::Ambiguous { column, candidates });
+                    self.gap(
+                        node,
+                        parts.join("."),
+                        Unresolved::Ambiguous { column, candidates },
+                    );
                 }
             }
             Resolution::Alias {
@@ -1228,9 +1285,10 @@ impl<'a, 'l> Graph<'a, 'l> {
                 fields,
             } => match self.alias(scope, projection, &name, &fields) {
                 Some(child) => self.nodes[node].downstream.push(child),
-                None => self.gap(node, name, not_followed()),
+                None => self.gap(node, parts.join("."), not_followed()),
             },
             Resolution::Unresolved(mut gap) => {
+                let name = parts.join(".");
                 let mut carried = Vec::new();
                 if let Unresolved::LateralAlias {
                     column,
@@ -1263,8 +1321,8 @@ impl<'a, 'l> Graph<'a, 'l> {
         sources: &mut Vec<SourceColumn>,
     ) -> Vec<Unresolved> {
         let (certain, gaps) = self.reachable(alias);
-        let mut listed: HashSet<String> = candidates.iter().cloned().collect();
-        let mut known = HashSet::new();
+        let mut listed: FastSet<String> = candidates.iter().cloned().collect();
+        let mut known = FastSet::default();
         let mut carried = Vec::new();
         let mut found = vec![certain];
         for gap in gaps {

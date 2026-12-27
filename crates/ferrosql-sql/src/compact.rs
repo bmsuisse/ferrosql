@@ -447,6 +447,8 @@ struct Compact {
     types: Vec<Option<Short>>,
     functions: Vec<Function>,
     same: [bool; SAME.len()],
+    double_literal: bool,
+    double_type: u8,
     orders: Vec<Option<Short>>,
     comma: Short,
 }
@@ -580,13 +582,21 @@ impl Compact {
             let sql = format!("SELECT a FROM t ORDER BY a{written}");
             between(&sql, "SELECT a FROM t ORDER BY a", "")
         };
+        let types: Vec<_> = TYPES.iter().map(ty).collect();
+        let double_type = TYPES.iter().position(|&t| t == "DOUBLE").unwrap_or(0);
+        let double_literal = types[double_type].is_some_and(|t| t.1 == 6 && &t.0[..6] == b"DOUBLE")
+            && ask("SELECT 1.0D").is_some_and(|found| found == "SELECT CAST(1.0 AS DOUBLE)")
+            && ask("SELECT 1.0d").is_some_and(|found| found == "SELECT CAST(1.0 AS DOUBLE)")
+            && ask("SELECT 1D").is_some_and(|found| found == "SELECT CAST(1 AS DOUBLE)");
         Some(Self {
             class,
             words,
             quote: short(write.identifier_start),
-            types: TYPES.iter().map(ty).collect(),
+            types,
             functions: FUNCTIONS.iter().map(function).collect(),
             same: SAME.map(|sql| ask(sql).is_some_and(|found| found == sql)),
+            double_literal,
+            double_type: double_type as u8,
             comma: between("SELECT a FROM t, u", "SELECT a FROM t", "u")?,
             orders: ["", " NULLS FIRST", " NULLS LAST"]
                 .iter()
@@ -622,6 +632,7 @@ impl Compact {
             let (mut kind, mut flag) = (class(at), 0);
             at += 1;
             let mut text = start;
+            let mut suffix = 0;
             match kind {
                 T::End => continue,
                 T::Name => {
@@ -643,7 +654,12 @@ impl Compact {
                             at += 1;
                         }
                     }
-                    if matches!(class(at), T::Name | T::Dot | T::Other) {
+                    if self.double_literal && matches!(bytes[at], b'd' | b'D') {
+                        at += 1;
+                        suffix = 1;
+                        flag = 1;
+                    }
+                    if matches!(class(at), T::Name | T::Number | T::Dot | T::Other) {
                         return None;
                     }
                 }
@@ -698,7 +714,7 @@ impl Compact {
             if kind == T::Other {
                 return None;
             }
-            let end = at - usize::from(text != start);
+            let end = at - usize::from(text != start) - suffix;
             if end - text > LONGEST {
                 return None;
             }
@@ -930,6 +946,9 @@ impl Parser<'_> {
             .take(ends)
         {
             if self.eat(word) {
+                if self.token().at != 0 {
+                    return None;
+                }
                 let found = self.push(N::Literal, 0, self.at, NONE, NONE);
                 self.expect(T::Number)?;
                 *(if limit {
@@ -947,9 +966,17 @@ impl Parser<'_> {
 
     fn projection(&mut self) -> Option<Id> {
         let value = self.expression(0)?;
-        // Without `AS`, a word such as `div` or `week` may go on with the value
-        if self.eat(T::As) {
-            let name = self.name()?;
+        // Without `AS`, only a plain name (not in `compact_words.txt`) or quoted name is an alias
+        let alias = if self.eat(T::As) {
+            Some(self.name()?)
+        } else if matches!(self.kind(), T::Name | T::Quoted) {
+            let at = self.at;
+            self.at += 1;
+            Some(at)
+        } else {
+            None
+        };
+        if let Some(name) = alias {
             let star = self.nodes[value as usize].kind == N::Star;
             return (!star).then(|| self.push(N::Alias, 0, name, value, NONE));
         }
@@ -1170,7 +1197,14 @@ impl Parser<'_> {
                 if matches!(self.kind(), T::String | T::Dot | T::Open) {
                     return None;
                 }
-                self.push(N::Literal, 0, start, NONE, NONE)
+                let lit = self.push(N::Literal, 0, start, NONE, NONE);
+                if token.kind == T::Number && token.at == 1 {
+                    let cast = self.push(N::Cast, 0, 0, lit, NONE);
+                    self.nodes[cast as usize].at = self.compact.double_type;
+                    cast
+                } else {
+                    lit
+                }
             }
             T::Null | T::True | T::False => {
                 let found = self.push(N::Constant, 0, 0, NONE, NONE);
@@ -1215,6 +1249,9 @@ impl Parser<'_> {
                         return None;
                     }
                     args = self.list(|p| {
+                        if p.token().at != 0 {
+                            return None;
+                        }
                         let found = p.push(N::Literal, 0, p.at, NONE, NONE);
                         p.expect(T::Number)?;
                         Some(found)
@@ -1232,9 +1269,12 @@ impl Parser<'_> {
                 let unit = self.token().at & !NAME;
                 self.expect(T::Unit)?;
                 let text = &self.source[digits.start as usize..][..usize::from(digits.len)];
-                // Other texts hold units of their own
+                // Other texts hold units of their own, and multi-part intervals take the normal parser
                 let count = digits.kind == T::String && text.iter().all(u8::is_ascii_digit);
-                if !count || !self.compact.same[INTERVALS] {
+                if !count
+                    || !self.compact.same[INTERVALS]
+                    || matches!(self.kind(), T::Plus | T::Number | T::String)
+                {
                     return None;
                 }
                 let found = self.push(N::Interval, 0, start + 1, NONE, NONE);

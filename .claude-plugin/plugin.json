@@ -1,0 +1,22 @@
+{
+  "name": "ferrosql",
+  "version": "0.4.0",
+  "description": "Table and column lineage, duplicate SQL and transpiling for a folder of SQL files.",
+  "author": {
+    "name": "ferrosql contributors"
+  },
+  "repository": "https://github.com/bmsuisse/ferrosql",
+  "license": "MIT",
+  "skills": "./plugin/skills",
+  "mcpServers": {
+    "ferrosql": {
+      "command": "uvx",
+      "args": [
+        "ferrosql@0.4.0",
+        "lineage",
+        "mcp",
+        "."
+      ]
+    }
+  }
+}

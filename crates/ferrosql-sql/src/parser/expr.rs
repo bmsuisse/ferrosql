@@ -248,9 +248,8 @@ impl Parser {
     pub fn parse_equality_base(&mut self, parse_is: bool) -> Res {
         self.reach("_parse_equality");
         let mut this = self.parse_comparison(None)?;
-        let flags = self.flags;
         loop {
-            if let Some(kind) = token_get(flags.equality, self.curr_type()) {
+            if let Some(kind) = self.tables.equality.get(self.curr_type()) {
                 self.advance();
                 let comments = self.prev_comments.clone();
                 let expression = self.parse_comparison(None)?;
@@ -349,8 +348,7 @@ impl Parser {
             Some(this) => Some(this),
             None => self.parse_range(None, false)?,
         };
-        let flags = self.flags;
-        while let Some(kind) = token_get(flags.comparison, self.curr_type()) {
+        while let Some(kind) = self.tables.comparison.get(self.curr_type()) {
             self.advance();
             let comments = self.prev_comments.clone();
             let expression = self.parse_range(None, false)?;
@@ -360,9 +358,7 @@ impl Parser {
     }
 
     pub(crate) fn is_range_token(&self, token_type: TokenType) -> bool {
-        self.class
-            .entry(|flags| flags.range_parsers, &token_type)
-            .is_some()
+        self.tables.range_parsers.contains(token_type)
     }
 
     // py: parser.py::Parser._parse_range
@@ -379,10 +375,9 @@ impl Parser {
             let negate = self.match_(TokenType::NOT);
 
             let token_type = self.curr_type();
-            if self.is_range_token(token_type) {
+            if let Some(entry) = self.tables.range_parsers.get(token_type) {
                 self.advance();
-                let entry = self.class.entry(|flags| flags.range_parsers, &token_type);
-                let expression = self.parse_range_operator(entry, token_type, this)?;
+                let expression = self.parse_range_operator(Some(entry), token_type, this)?;
                 let Some(expression) = expression else {
                     return Ok(this);
                 };
@@ -798,7 +793,7 @@ impl Parser {
         let mut this = self.parse_term(true)?;
         loop {
             let token_type = self.curr_type();
-            let bitwise = self.class.entry(|flags| flags.bitwise, &token_type);
+            let bitwise = self.tables.bitwise.get(token_type);
             if let Some(entry) = bitwise {
                 self.advance();
                 this = match entry {
@@ -821,11 +816,7 @@ impl Parser {
             } else if self.match_pair(TokenType::GT, TokenType::GT) {
                 let expression = self.parse_term(true)?;
                 this = self.binary(Kind::BitwiseRightShift, this, expression, Vec::new())?;
-            } else if self
-                .class
-                .entry(|flags| flags.json_operators, &token_type)
-                .is_some()
-            {
+            } else if self.tables.json_operators.contains(token_type) {
                 self.advance();
                 this = self.parse_operator_entry(this)?;
             } else {
@@ -844,8 +835,7 @@ impl Parser {
     // py: parser.py::Parser._parse_term
     pub fn parse_term_base(&mut self, parse_mod: bool) -> Res {
         let mut this = self.parse_factor(parse_mod)?;
-        let flags = self.flags;
-        while let Some(kind) = token_get(flags.term, self.curr_type()) {
+        while let Some(kind) = self.tables.term.get(self.curr_type()) {
             self.advance();
             let comments = self.prev_comments.clone();
             let expression = self.parse_factor(parse_mod)?;
@@ -893,8 +883,7 @@ impl Parser {
     pub fn parse_factor_base(&mut self, parse_mod: bool) -> Res {
         let operand = self.parse_factor_operand()?;
         let mut this = self.parse_at_time_zone(operand)?;
-        let flags = self.flags;
-        while let Some(kind) = token_get(flags.factor, self.curr_type()) {
+        while let Some(kind) = self.tables.factor.get(self.curr_type()) {
             if !parse_mod && self.curr_type() == TokenType::MOD {
                 break;
             }
@@ -945,10 +934,22 @@ impl Parser {
 
     fn parse_unary_body(&mut self) -> Res {
         let token_type = self.curr_type();
-        let entry = self.class.entry(|flags| flags.unary_parsers, &token_type);
-        if let Some(parse) = self.parser_entry(entry, Table::Unary, Key::Token(token_type))? {
-            self.advance();
-            return parse(self);
+        if let Some((entry, fun)) = self.tables.unary_parsers.get(token_type) {
+            let parse = match (entry, fun) {
+                (Entry::Null, _) => None,
+                (_, Some(parse)) => Some(parse),
+                (entry, None) => {
+                    return Err(crate::parsers::not_ported(
+                        Table::Unary,
+                        Key::Token(token_type),
+                        Some(entry),
+                    ));
+                }
+            };
+            if let Some(parse) = parse {
+                self.advance();
+                return parse(self);
+            }
         }
         self.parse_type(true, false)
     }

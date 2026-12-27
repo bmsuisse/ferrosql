@@ -1,7 +1,7 @@
 //! Merges derived tables and single-use CTEs into their outer query.
 
 use ferrosql_sql::ast::nodes;
-use std::collections::{HashMap, HashSet};
+use ferrosql_sql::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::helpers::{has_implicit_grouping, is_implicit_group_by_all, projection_has_aggregate};
 use super::scope::{
@@ -64,7 +64,7 @@ impl CopyBudget {
             }
         };
         self.remaining = Some(remaining);
-        let mut references: HashMap<String, usize> = HashMap::new();
+        let mut references: HashMap<String, usize> = HashMap::default();
         for column in scopes.columns(ast, outer)? {
             if ast.text(column, "table") == alias {
                 *references.entry(ast.name(column).to_owned()).or_default() += 1;
@@ -423,7 +423,7 @@ fn mergeable(
     }
 
     if !projections.volatile.is_empty() {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for column in scopes.source_columns(ast, outer_scope, &inner_name)? {
             let name = ast.name(column);
             if projections.volatile.contains(name) {
@@ -577,7 +577,7 @@ fn literal_group_unmergeable(
         .into_iter()
         .map(|key| ast.unnest(key))
         .collect();
-    let mut grouped = HashSet::new();
+    let mut grouped = HashSet::default();
     for column in ast.find_all(group, &[Kind::Column], true) {
         if !reads(ast, column, outer.inner_name, number_literal) {
             continue;
@@ -590,7 +590,7 @@ fn literal_group_unmergeable(
     if grouped.is_empty() {
         return Ok(false);
     }
-    let mut projected = HashSet::new();
+    let mut projected = HashSet::default();
     for select in ast.selects(outer.select).map_err(expr_error)? {
         let column = ast.unalias(select);
         if ast.is(column, Kind::Column) && ast.text(column, "table") == outer.inner_name {
@@ -765,8 +765,8 @@ fn nested_source_names(
     columns: &[NodeId],
     lookup: &HashMap<NodeId, ScopeId>,
 ) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut seen = HashSet::from([scopes[scope].expression]);
+    let mut names = HashSet::default();
+    let mut seen: HashSet<NodeId> = [scopes[scope].expression].into_iter().collect();
     for &column in columns {
         if scopes.collected(ast, scope).column_index.contains(&column) {
             continue;
@@ -984,7 +984,7 @@ fn merge_expressions(
     [outer, inner]: [ScopeId; 2],
     alias: &str,
 ) -> Res<()> {
-    let mut outer_columns: HashMap<String, Vec<NodeId>> = HashMap::new();
+    let mut outer_columns: HashMap<String, Vec<NodeId>> = HashMap::default();
     for column in scopes.columns(ast, outer)? {
         if ast.text(column, "table") == alias {
             let name = ast.name(column).to_owned();

@@ -4,7 +4,8 @@
 use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::errors::TokenError;
 use crate::helper::{decode_unicode_escapes, seq_get};
@@ -35,13 +36,31 @@ pub fn cached<C: Borrow<TokenizerConfig>, R>(
     config: impl FnOnce() -> C,
     fun: impl FnOnce(&mut TokenizerCore) -> R,
 ) -> R {
+    static SHARED: OnceLock<Mutex<FastMap<String, Arc<TokenizerTables>>>> = OnceLock::new();
     thread_local! {
         static CORES: RefCell<FastMap<String, TokenizerCore>> = RefCell::default();
     }
     // Taken out while it runs, so that `fun` may ask for another one
     let found = CORES.with_borrow_mut(|cores| cores.remove_entry(key));
-    let (key, mut core) =
-        found.unwrap_or_else(|| (key.to_owned(), TokenizerCore::_init_core(config().borrow())));
+    let (key, mut core) = match found {
+        Some(pair) => pair,
+        None => {
+            let shared = SHARED.get_or_init(Mutex::default);
+            let tables = {
+                let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.get(key).cloned()
+            };
+            let tables = match tables {
+                Some(tables) => tables,
+                None => {
+                    let built = Arc::new(TokenizerTables::new(config().borrow()));
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    Arc::clone(guard.entry(key.to_owned()).or_insert_with(|| built))
+                }
+            };
+            (key.to_owned(), TokenizerCore::from_tables(tables))
+        }
+    };
     let result = fun(&mut core);
     CORES.with_borrow_mut(|cores| cores.insert(key, core));
     result
@@ -76,7 +95,7 @@ impl SingleTokens {
         }
     }
 
-    fn contains(&self, c: char) -> bool {
+    pub(crate) fn contains(&self, c: char) -> bool {
         self.get(c).is_some()
     }
 }
@@ -84,10 +103,10 @@ impl SingleTokens {
 /// A set of escape strings, shared so that each literal can hold it while scanning.
 type Escapes = Arc<BTreeSet<String>>;
 
-// py: sqlglot.tokenizer_core::TokenizerCore
+/// Immutable dialect lookup tables shared across threads via `Arc`.
 #[derive(Clone)]
-pub struct TokenizerCore {
-    pub(crate) plain: Arc<Plain>,
+pub struct TokenizerTables {
+    pub(crate) plain: Plain,
     pub(crate) single_tokens: SingleTokens,
     pub(crate) keywords: FastMap<String, TokenType>,
     pub quotes: BTreeMap<String, String>,
@@ -100,9 +119,9 @@ pub struct TokenizerCore {
     pub(crate) commands: Vec<TokenType>,
     command_prefix_tokens: Vec<TokenType>,
     nested_comments: bool,
-    dash_comment_requires_boundary: bool,
-    comments_terminate_at_newline_only: bool,
-    hint_start: String,
+    pub(crate) dash_comment_requires_boundary: bool,
+    pub(crate) comments_terminate_at_newline_only: bool,
+    pub(crate) hint_start: String,
     tokens_preceding_hint: Vec<TokenType>,
     has_bit_strings: bool,
     has_hex_strings: bool,
@@ -123,6 +142,12 @@ pub struct TokenizerCore {
     byte_strings_are_bytes: bool,
     lone_surrogate_replacement: String,
     unquoted_path_terminators: Vec<char>,
+}
+
+// py: sqlglot.tokenizer_core::TokenizerCore
+#[derive(Clone)]
+pub struct TokenizerCore {
+    pub(crate) tables: Arc<TokenizerTables>,
 
     /// Scratch buffers, kept so that scanning a word allocates nothing.
     word: String,
@@ -145,6 +170,13 @@ pub struct TokenizerCore {
     pub(crate) _has_unicode_identifiers: bool,
     /// Position where `_advance` would index past the input; reported as an error at the end.
     _index_error: Option<usize>,
+}
+
+impl Deref for TokenizerCore {
+    type Target = TokenizerTables;
+    fn deref(&self) -> &Self::Target {
+        &self.tables
+    }
 }
 
 // py: sqlglot/tokenizer_core.py::_CHAR_UPPER
@@ -247,9 +279,8 @@ pub fn py_int_valid(text: &str, base: u32) -> bool {
     prev_digit
 }
 
-impl TokenizerCore {
-    // py: sqlglot/tokens.py::Tokenizer._init_core (with the __init_subclass__ derivations)
-    pub fn _init_core(config: &TokenizerConfig) -> Self {
+impl TokenizerTables {
+    fn new(config: &TokenizerConfig) -> Self {
         let quotes = pairs_to_map(&config.quotes);
         let identifiers = pairs_to_map(&config.identifiers);
 
@@ -297,8 +328,8 @@ impl TokenizerCore {
                 .map(|key| key.to_uppercase()),
         );
 
-        let mut core = Self {
-            plain: Arc::default(),
+        let mut tables = Self {
+            plain: Plain::default(),
             single_tokens: SingleTokens::new(&config.single_tokens),
             keywords: config
                 .keywords
@@ -346,6 +377,16 @@ impl TokenizerCore {
             byte_strings_are_bytes: config.byte_strings_are_bytes,
             lone_surrogate_replacement: config.lone_surrogate_replacement.clone(),
             unquoted_path_terminators: config.unquoted_path_terminators.clone(),
+        };
+        tables.plain = Plain::new(&tables);
+        tables
+    }
+}
+
+impl TokenizerCore {
+    fn from_tables(tables: Arc<TokenizerTables>) -> Self {
+        Self {
+            tables,
             word: String::new(),
             upper: String::new(),
             sql: Vec::new(),
@@ -363,9 +404,12 @@ impl TokenizerCore {
             _prev_token_line: None,
             _has_unicode_identifiers: false,
             _index_error: None,
-        };
-        core.plain = Arc::new(Plain::new(&core));
-        core
+        }
+    }
+
+    // py: sqlglot/tokens.py::Tokenizer._init_core (with the __init_subclass__ derivations)
+    pub fn _init_core(config: &TokenizerConfig) -> Self {
+        Self::from_tables(Arc::new(TokenizerTables::new(config)))
     }
 
     fn reset(&mut self) {
@@ -403,11 +447,11 @@ impl TokenizerCore {
         self.reset();
         if sql.is_ascii() {
             self.ascii.push_str(sql);
-            self.sql.extend(sql.bytes().map(char::from));
+            self.size = self.ascii.len();
         } else {
             self.sql.extend(sql.chars());
+            self.size = self.sql.len();
         }
-        self.size = self.sql.len();
         // About one token per four characters of typical SQL
         self.tokens.reserve(self.size / 4 + 1);
 
@@ -419,6 +463,9 @@ impl TokenizerCore {
         let scanned = match failed_at {
             None => Ok(()),
             Some(current) => {
+                if self.sql.is_empty() && !self.ascii.is_empty() {
+                    self.sql.extend(self.ascii.bytes().map(char::from));
+                }
                 let start = current.saturating_sub(50);
                 let end = (current + 50).min(self.size.saturating_sub(1));
                 let context = py_slice(&self.sql, start as isize, end as isize);
@@ -523,6 +570,10 @@ impl TokenizerCore {
                 if self._end {
                     break;
                 }
+            }
+            // Lazily widen ASCII input to `Vec<char>` only when the fallback scanner runs.
+            if self.sql.is_empty() && !self.ascii.is_empty() {
+                self.sql.extend(self.ascii.bytes().map(char::from));
             }
             let mut current = self._current;
 

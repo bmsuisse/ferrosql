@@ -30,7 +30,6 @@ use ferrosql_core::optimizer::pushdown_predicates::pushdown_predicates;
 use ferrosql_core::optimizer::pushdown_projections::{
     Bits, projection_reachability, prune_projections, pushdown_projections,
 };
-use ferrosql_core::optimizer::qualify;
 use ferrosql_core::optimizer::qualify_columns::{
     self, pushdown_cte_alias_columns, qualify_columns, qualify_outputs, quote_identifiers,
     validate_qualify_columns,
@@ -44,6 +43,7 @@ use ferrosql_core::optimizer::scope::{
 };
 use ferrosql_core::optimizer::simplify::{Simplifier, flatten, generate, simplify};
 use ferrosql_core::optimizer::unnest_subqueries::unnest_subqueries;
+use ferrosql_core::optimizer::{self, Options as OptimizeOptions, Rule, qualify};
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -1658,6 +1658,89 @@ fn _walk_in_scope<'py>(
     found.iter().map(|found| wrap(py, found)).collect()
 }
 
+#[pyfunction]
+fn _optimize<'py>(
+    py: Python<'py>,
+    expression: &Object<'py>,
+    schema: &Object<'py>,
+    dialect: Option<&Object<'py>>,
+    names: (Option<String>, Option<String>, Option<String>),
+    flags: (bool, bool, bool, bool, bool, bool),
+    rules: Option<Vec<String>>,
+) -> PyResult<Option<Bound<'py, Node>>> {
+    let dialect = resolve(dialect)?;
+    if dialect.user.is_some() {
+        return Ok(None);
+    }
+    let (db, catalog, sql) = names;
+    let (
+        isolate_tables,
+        quote_identifiers,
+        identify,
+        validate_qualify_columns,
+        leave_tables_isolated,
+        copy,
+    ) = flags;
+    let parsed_rules: Option<Vec<Rule>> = match rules {
+        Some(names) => {
+            let mut out = Vec::with_capacity(names.len());
+            for name in names {
+                let Some(rule) = Rule::from_name(&name) else {
+                    return Ok(None);
+                };
+                out.push(rule);
+            }
+            Some(out)
+        }
+        None => None,
+    };
+    let rule_slice = parsed_rules.as_deref().unwrap_or(&optimizer::RULES);
+    let mut opts = OptimizeOptions::default();
+    opts.db = db.as_deref();
+    opts.catalog = catalog.as_deref();
+    opts.rules = rule_slice;
+    opts.sql = sql.as_deref();
+    opts.isolate_tables = isolate_tables;
+    opts.quote_identifiers = quote_identifiers;
+    opts.identify = identify;
+    opts.validate_qualify_columns = validate_qualify_columns;
+    opts.leave_tables_isolated = leave_tables_isolated;
+
+    if let Ok(text) = expression.extract::<&str>() {
+        let result: Result<(Ast, NodeId), SqlglotError> = with_schema(schema, false, |schema| {
+            let parsed = (|| {
+                let (mut ast, root) = dialect.parse_one(text, ParserOptions::default())?;
+                let root = optimizer::optimize(&mut ast, root, &dialect, schema, opts)?;
+                Ok((ast, root))
+            })();
+            Ok(parsed)
+        })?;
+        emit_logs(py)?;
+        let (ast, root) = result.map_err(|error| to_py(py, &error))?;
+        return Ok(Some(owned(py, ast, root)?));
+    }
+
+    let expr_node = node(expression)?;
+    let found: Result<Handle, SqlglotError> = with_schema(schema, false, |schema| {
+        if copy {
+            let (mut ast, root) = handle(expr_node)?.with(&[], |tree, id, _| {
+                let mut ast = Ast::new();
+                let copied = ast.copy_from(tree.ast, id);
+                (ast, copied)
+            });
+            Ok(optimizer::optimize(&mut ast, root, &dialect, schema, opts)
+                .map(|root| Handle::new(ast, root)))
+        } else {
+            let res = handle(expr_node)?.with(&[], |tree, id, _| {
+                let root = optimizer::optimize(tree.ast, id, &dialect, schema, opts)?;
+                Ok(tree.handle(root))
+            });
+            Ok(res)
+        }
+    })?;
+    Ok(Some(finish(expression, found)?))
+}
+
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySchema>()?;
     module.add_function(wrap_pyfunction!(_annotate_types, module)?)?;
@@ -1701,7 +1784,12 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         _projection_reachability,
         _prune_projections
     );
-    add!(_merge_subqueries, _pushdown_predicates, _tree_rule);
+    add!(
+        _merge_subqueries,
+        _pushdown_predicates,
+        _tree_rule,
+        _optimize
+    );
     module.add_class::<PyAnnotator>()?;
     add!(
         _binary_coercion_pairs,

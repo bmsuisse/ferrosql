@@ -446,7 +446,7 @@ impl Checker<'_, '_, '_, '_> {
         // Also what only filters, which is not seen everywhere
         let relations = match self.analysis.filtering_joins(scope).is_empty() {
             true => relations,
-            false => self.analysis.all_relations(scope).unwrap_or_default(),
+            false => std::rc::Rc::new(self.analysis.all_relations(scope).unwrap_or_default()),
         };
         for (i, relation) in relations.iter().enumerate() {
             if let Source::Table(table) = relation.source {
@@ -574,8 +574,8 @@ impl Checker<'_, '_, '_, '_> {
         while let Some(current) = at {
             let query = self.analysis.scopes[current].expression;
             cost += nodes(self.analysis.ast, query, "joins").len();
-            for relation in self.analysis.relations(current).unwrap_or_default() {
-                cost += 1 + self.analysis.columns(&relation).names.len();
+            for relation in self.analysis.relations(current).unwrap_or_default().iter() {
+                cost += 1 + self.analysis.columns(relation).names.len();
             }
             if cost > MAX_CHECK_WORK {
                 break;
@@ -673,11 +673,11 @@ impl Checker<'_, '_, '_, '_> {
     fn seen_outside(&mut self, scope: ScopeId, parts: &[String]) -> bool {
         let mut at = scope;
         while let Some(outer) = self.analysis.scopes[at].parent {
-            for relation in self.analysis.relations(outer).unwrap_or_default() {
+            for relation in self.analysis.relations(outer).unwrap_or_default().iter() {
                 if relation.source == Source::Scope(at) {
                     continue;
                 }
-                let columns = self.analysis.columns(&relation);
+                let columns = self.analysis.columns(relation);
                 if parts.contains(&relation.name) || columns.open || columns.has(&parts[0]) {
                     return true;
                 }
@@ -876,7 +876,7 @@ impl Checker<'_, '_, '_, '_> {
             None => Vec::new(),
         };
         // An outer query's relations may not be visible here
-        let mut relations = self.analysis.relations_at(scope, at).unwrap_or_default();
+        let relations = self.analysis.relations_at(scope, at).unwrap_or_default();
         let ast = &*self.analysis.ast;
         if relations
             .iter()
@@ -884,8 +884,11 @@ impl Checker<'_, '_, '_, '_> {
         {
             return Vec::new();
         }
-        relations.retain(|r| !later.contains(&r.node) && self.analysis.columns(r).has(column));
         relations
+            .iter()
+            .filter(|r| !later.contains(&r.node) && self.analysis.columns(r).has(column))
+            .cloned()
+            .collect()
     }
 
     /// A relation's own name stands for its whole row.
@@ -900,10 +903,10 @@ impl Checker<'_, '_, '_, '_> {
         while let Some(current) = at
             && names.len() < MAX_COMPARISONS
         {
-            for relation in self.analysis.relations(current).unwrap_or_default() {
+            for relation in self.analysis.relations(current).unwrap_or_default().iter() {
                 match columns {
-                    true => names.extend(self.analysis.columns(&relation).names.iter().cloned()),
-                    false => names.push(relation.name),
+                    true => names.extend(self.analysis.columns(relation).names.iter().cloned()),
+                    false => names.push(relation.name.clone()),
                 }
             }
             at = self.analysis.outer(current);

@@ -1,7 +1,8 @@
 use crate::optimizer::helpers::is_implicit_group_by_all;
 use std::cell::RefCell;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::trie::{FastMap as HashMap, FastSet as HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::annotate_types::{Memory, TypeAnnotator};
 use super::resolver::{Context, Resolver, SourceColumns, node_sql};
@@ -860,8 +861,8 @@ fn expand_alias_refs(
     }
     let selects = c.selects(expression)?;
     let mut state = AliasRefs {
-        aliases: HashMap::new(),
-        grouped: HashSet::new(),
+        aliases: HashMap::default(),
+        grouped: HashSet::default(),
         group_by_all_has_star: false,
         projections: selects
             .iter()
@@ -1277,7 +1278,7 @@ fn expand_order_by_and_distinct_on(
     if !c.ast.is(expression, Kind::Selectable) {
         return Ok(());
     }
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut counts: HashMap<String, usize> = HashMap::default();
     for name in c.named_selects(expression)? {
         *counts.entry(name).or_default() += 1;
     }
@@ -1580,7 +1581,7 @@ fn convert_columns_to_dots(
         .collected(c.ast, scope)
         .semi_anti_join_tables
         .clone();
-    let mut alias_roots: HashSet<String> = HashSet::new();
+    let mut alias_roots: HashSet<String> = HashSet::default();
     if prefer_projection_aliases {
         alias_roots = resolver
             .select_aliases(c)?
@@ -1602,7 +1603,7 @@ fn convert_columns_to_dots(
         }
     }
 
-    let mut join_columns: HashMap<String, Vec<String>> = HashMap::new();
+    let mut join_columns: HashMap<String, Vec<String>> = HashMap::default();
     let mut columns = c.scopes.columns(c.ast, scope)?;
     columns.extend(c.scopes.collected(c.ast, scope).stars.clone());
     for column in columns {
@@ -2172,7 +2173,7 @@ fn qualify_scope_columns(
         Some(&last) if single => c.ast.alias(last).to_owned(),
         _ => String::new(),
     };
-    let mut produced: HashSet<String> = HashSet::new();
+    let mut produced: HashSet<String> = HashSet::default();
     let mut available = match c.scopes[scope].sources.contains(&pivoted) {
         true => resolver.get_source_columns(c, &pivoted, false)?,
         false => Vec::new(),
@@ -2246,7 +2247,7 @@ fn expand_struct_stars(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<NodeI
     let Some(struct_type) = c.ast.type_of(operand) else {
         return Ok(Vec::new());
     };
-    let mut taken = HashSet::new();
+    let mut taken = HashSet::default();
     let mut selections = Vec::new();
     for field in c.nodes(struct_type, "expressions") {
         let identifier = c
@@ -2321,8 +2322,8 @@ impl Star {
     // py: optimizer/qualify_columns.py::_add_replace_columns
     // py: optimizer/qualify_columns.py::_add_rename_columns
     fn add_modifiers(&mut self, c: &Context<'_>, star: NodeId) {
-        let mut columns = HashSet::new();
-        let mut qualified: HashMap<&str, HashSet<String>> = HashMap::new();
+        let mut columns = HashSet::default();
+        let mut qualified: HashMap<&str, HashSet<String>> = HashMap::default();
         for excluded in c.nodes(star, "except_") {
             // A qualified exclusion only applies to the source it names
             let table = c.ast.text(excluded, "table");
@@ -2430,7 +2431,7 @@ fn expand_stars(
     for projection in c.selects(expression)? {
         let mut star = Star::default();
         let unqualified = c.ast.is(projection, Kind::Star);
-        let mut coalesced = HashSet::new();
+        let mut coalesced = HashSet::default();
         // Only a string literal ILIKE pattern can filter the expansion here
         let opaque = |ast: &Ast, node: NodeId| {
             ast.child(node, "ilike")
@@ -2587,7 +2588,7 @@ fn expand_stars(
             let replaced = star.replace.get(table);
 
             // Quoted source columns keep their case
-            let mut quoted_columns: HashSet<String> = HashSet::new();
+            let mut quoted_columns: HashSet<String> = HashSet::default();
             if let Source::Scope(child) = source {
                 let query = c.scopes[child].expression;
                 if c.ast.is(query, Kind::Query) {

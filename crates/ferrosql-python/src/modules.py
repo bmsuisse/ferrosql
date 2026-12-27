@@ -44,6 +44,14 @@ class _Main:
     def get_code(name):
         return compile(ferrosql._main, name, "exec")
 
+    @staticmethod
+    def create_module(spec):
+        return None
+
+    @classmethod
+    def exec_module(cls, module):
+        exec(cls.get_code(module.__name__), module.__dict__)
+
 
 sys.meta_path.append(_Main)
 

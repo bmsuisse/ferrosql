@@ -209,10 +209,10 @@ impl Parser {
 
         let tables = if kind == "COLUMN" {
             // A dropped column named after a keyword, like `any` or `charset`, is only a name
-            let upper = self.curr_upper();
             let is_function = self
-                .class
-                .entry(|flags| flags.no_paren_function_parsers, upper.as_str())
+                .tables
+                .no_paren_function_parsers
+                .get_ci(&self.curr().text)
                 .is_some();
             let column = match is_function {
                 true => None,

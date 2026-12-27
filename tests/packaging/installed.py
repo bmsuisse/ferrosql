@@ -24,7 +24,9 @@ class Installed(unittest.TestCase):
     def test_no_sqlglot(self):
         self.assertIsNone(importlib.util.find_spec("sqlglot"))
         top = {path.parts[0] for path in importlib.metadata.files("ferrosql")}
-        self.assertEqual({name for name in top if "dist-info" not in name}, {"ferrosql", "ferrosql-stubs"})
+        # `..` is the `ferrosql` command, installed beside the interpreter
+        self.assertEqual({name for name in top if "dist-info" not in name}, {"..", "ferrosql", "ferrosql-stubs"})
+        self.assertTrue(list(pathlib.Path(sys.prefix).glob("*/ferrosql*")))
 
     def test_parse_and_transpile(self):
         self.assertEqual(
@@ -72,7 +74,9 @@ class Installed(unittest.TestCase):
         self.assertEqual(metadata["Name"], "ferrosql")
         self.assertEqual(metadata["Requires-Python"], ">=3.10")
         self.assertEqual(metadata["License-Expression"], "MIT")
-        self.assertEqual(metadata.get_all("License-File"), ["LICENSE", "NOTICE"])
+        web = "crates/ferrosql-lineage/web"
+        files = ["LICENSE", "NOTICE", f"{web}/LICENSE-APACHE-2.0", f"{web}/src/THIRD-PARTY.txt"]
+        self.assertEqual(metadata.get_all("License-File"), files)
         self.assertIsNone(importlib.metadata.requires("ferrosql"))
 
 

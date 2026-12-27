@@ -1,0 +1,1674 @@
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::Instant;
+
+use ferrosql::ast::{Ast, Kind, NodeId, nodes};
+use ferrosql::check::{Diagnostic, check as run_check};
+use ferrosql::dialects::Dialect;
+use ferrosql::parser::ParserOptions;
+use ferrosql::partial_lineage::{NamedTables, OutputColumn, TableSchema, partial_lineage_of};
+use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
+use serde::Serialize;
+
+use crate::meta::{self, MetaValue};
+use crate::usage::{FileUsage, cte_of};
+use crate::writes::{self, Effect, same_table, table_name};
+
+#[derive(Clone, Serialize)]
+pub struct ColumnSource {
+    pub table: String,
+    pub column: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ColumnInfo {
+    pub name: String,
+    pub sources: Vec<ColumnSource>,
+    pub unresolved: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TableInfo {
+    pub id: String,
+    pub layer: String,
+    pub file: Option<String>,
+    pub error: Option<String>,
+    pub columns: Vec<ColumnInfo>,
+    pub meta: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TableSummary {
+    pub id: String,
+    pub layer: String,
+    pub columns: usize,
+    pub unresolved: usize,
+    pub error: Option<String>,
+    pub meta: BTreeMap<String, MetaValue>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Serialize)]
+pub struct Neighborhood {
+    pub tables: Vec<TableInfo>,
+    pub edges: Vec<Edge>,
+}
+
+pub(crate) type TraceCacheEntry = Arc<Result<Option<crate::trace::FileTrace>, String>>;
+pub(crate) type RevColumns = HashMap<(String, String), Vec<(String, String)>>;
+
+struct CheckIndex {
+    names: Vec<String>,
+    by_name: NamedTables,
+}
+
+pub struct LineageGraph {
+    tables: BTreeMap<String, TableInfo>,
+    files: HashMap<String, (String, PathBuf)>,
+    upstream: HashMap<String, Vec<String>>,
+    downstream: HashMap<String, Vec<String>>,
+    mentions: HashMap<String, BTreeSet<String>>,
+    mentions_by_last: HashMap<String, Vec<String>>,
+    write_gaps: HashMap<String, String>,
+    /// The words of each pre and post run file.
+    hook_words: Vec<(String, Vec<String>)>,
+    hooks_by_last: HashMap<String, Vec<usize>>,
+    error_tables: Vec<(String, Option<String>)>,
+    pub(crate) usage: Mutex<HashMap<String, Arc<FileUsage>>>,
+    pub(crate) trace_cache: Mutex<HashMap<String, TraceCacheEntry>>,
+    sql_cache: OnceLock<Vec<crate::index::CachedSqlFile>>,
+    rev_columns: OnceLock<RevColumns>,
+    summary_cache: OnceLock<crate::index::CodebaseSummary>,
+    check_indices: Mutex<HashMap<String, Arc<CheckIndex>>>,
+}
+
+pub struct Summary {
+    pub files: usize,
+    pub tables: usize,
+    pub columns: usize,
+    pub unresolved: usize,
+    pub errors: usize,
+    pub seconds: f64,
+}
+
+struct SqlFile {
+    id: String,
+    layer: String,
+    rel_path: String,
+    abs_path: PathBuf,
+}
+
+struct RawRead {
+    catalog: Option<String>,
+    db: Option<String>,
+    table: String,
+}
+
+struct ParsedBody {
+    ast: Ast,
+    stmt: NodeId,
+    reads: Vec<RawRead>,
+    star_except: Option<BTreeSet<String>>,
+    /// The tables any statement of the file names, for `used_by`.
+    mentions: Vec<RawRead>,
+    /// Why the columns of `stmt` are not all the file says about the table.
+    note: Option<String>,
+}
+
+struct ParsedFile {
+    base_name: Option<String>,
+    meta: BTreeMap<String, MetaValue>,
+    /// The tables the statements write, and whether the statement is the defining one.
+    writes: Vec<(String, bool)>,
+    body: Result<ParsedBody, String>,
+}
+
+impl LineageGraph {
+    pub fn summaries(&self) -> Vec<TableSummary> {
+        self.tables
+            .values()
+            .map(|t| TableSummary {
+                id: t.id.clone(),
+                layer: t.layer.clone(),
+                columns: t.columns.len(),
+                unresolved: t
+                    .columns
+                    .iter()
+                    .filter(|c| !c.unresolved.is_empty())
+                    .count(),
+                error: t.error.clone(),
+                meta: t.meta.clone(),
+            })
+            .collect()
+    }
+
+    /// (source, consumer) table ids, sorted.
+    pub fn edges(&self) -> Vec<(&str, &str)> {
+        let mut edges: Vec<(&str, &str)> = self
+            .upstream
+            .iter()
+            .flat_map(|(to, from)| from.iter().map(move |f| (f.as_str(), to.as_str())))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    }
+
+    pub fn sql_file(&self, id: &str) -> Option<(&str, &Path)> {
+        self.files
+            .get(id)
+            .map(|(rel, abs)| (rel.as_str(), abs.as_path()))
+    }
+
+    pub(crate) fn table(&self, id: &str) -> Option<&TableInfo> {
+        self.tables.get(id)
+    }
+
+    pub(crate) fn tables(&self) -> &BTreeMap<String, TableInfo> {
+        &self.tables
+    }
+
+    pub(crate) fn has_file(&self, id: &str) -> bool {
+        self.files.contains_key(id)
+    }
+
+    pub(crate) fn direct_downstream(&self, id: &str) -> &[String] {
+        self.downstream.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn write_gap(&self, id: &str) -> Option<&String> {
+        self.write_gaps.get(id)
+    }
+
+    /// The pre and post run files which may name the table.
+    pub(crate) fn hooks_naming<'a>(&'a self, id: &'a str) -> Vec<&'a String> {
+        let last = id.rsplit('.').next().unwrap_or(id).to_ascii_lowercase();
+        let Some(indices) = self.hooks_by_last.get(&last) else {
+            return Vec::new();
+        };
+        indices
+            .iter()
+            .filter_map(|&idx| {
+                let (file, words) = &self.hook_words[idx];
+                words.iter().any(|w| same_table(w, id)).then_some(file)
+            })
+            .collect()
+    }
+
+    /// The files which name a table that may be `id` under another name.
+    pub(crate) fn mentioned_as_other(&self, id: &str) -> Vec<(&String, &String)> {
+        let last = id.rsplit('.').next().unwrap_or(id).to_ascii_lowercase();
+        let Some(candidates) = self.mentions_by_last.get(&last) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(&String, &String)> = candidates
+            .iter()
+            .filter(|name| name.as_str() != id && same_table(name, id))
+            .flat_map(|name| {
+                self.mentions
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .map(move |f| (f, name))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    pub(crate) fn error_tables(&self) -> &[(String, Option<String>)] {
+        &self.error_tables
+    }
+
+    /// The files with a statement which names the table.
+    pub(crate) fn mentioned_by(&self, id: &str) -> impl Iterator<Item = &String> {
+        self.mentions.get(id).into_iter().flatten()
+    }
+
+    pub(crate) fn rev_columns(&self) -> &RevColumns {
+        self.rev_columns.get_or_init(|| {
+            let mut rev: RevColumns = HashMap::with_capacity(self.tables.len().saturating_mul(16));
+            for t in self.tables.values() {
+                for c in &t.columns {
+                    for src in &c.sources {
+                        let col_key = if src.column.is_ascii()
+                            && !src.column.bytes().any(|b| b.is_ascii_uppercase())
+                        {
+                            src.column.clone()
+                        } else {
+                            src.column.to_lowercase()
+                        };
+                        let entry = rev.entry((src.table.clone(), col_key)).or_default();
+                        let item = (t.id.clone(), c.name.clone());
+                        if !entry.contains(&item) {
+                            entry.push(item);
+                        }
+                    }
+                }
+            }
+            for targets in rev.values_mut() {
+                if targets.len() > 1 {
+                    targets.sort_unstable();
+                }
+            }
+            rev
+        })
+    }
+
+    pub fn check_sql(&self, sql: &str, dialect: &Dialect, dialect_key: &str) -> Vec<Diagnostic> {
+        let index = {
+            let guard = self
+                .check_indices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.get(dialect_key).cloned()
+        };
+        let index = match index {
+            Some(found) => found,
+            None => {
+                let schemas = self.schemas();
+                let names = schemas.iter().map(|(n, _)| n.clone()).collect();
+                let by_name = NamedTables::new(schemas, dialect);
+                let built = Arc::new(CheckIndex { names, by_name });
+                let mut guard = self
+                    .check_indices
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Arc::clone(guard.entry(dialect_key.to_owned()).or_insert_with(|| built))
+            }
+        };
+        run_check(sql, dialect, &index.names, |catalog, db, name| {
+            index.by_name.get(catalog, db, name)
+        })
+    }
+
+    pub fn schemas(&self) -> Vec<(String, TableSchema)> {
+        crate::index::schemas(self)
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> crate::index::SearchResponse {
+        crate::index::search(self, query, limit)
+    }
+
+    pub fn impact(
+        &self,
+        table: &str,
+        column: Option<&str>,
+        max_depth: usize,
+    ) -> Option<crate::index::ImpactResponse> {
+        crate::index::impact(self, table, column, max_depth)
+    }
+
+    pub fn codebase_summary(&self) -> crate::index::CodebaseSummary {
+        self.summary_cache
+            .get_or_init(|| crate::index::codebase_summary(self))
+            .clone()
+    }
+
+    pub(crate) fn sql_cache(&self) -> &[crate::index::CachedSqlFile] {
+        self.sql_cache
+            .get_or_init(|| crate::index::load_sql_cache(self))
+    }
+
+    pub fn trace(
+        &self,
+        table: &str,
+        column: &str,
+    ) -> Result<crate::trace::TraceResponse, crate::trace::TraceError> {
+        crate::trace::trace(self, table, column)
+    }
+
+    pub fn neighborhood(&self, id: &str, up: usize, down: usize) -> Option<Neighborhood> {
+        if !self.tables.contains_key(id) {
+            return None;
+        }
+        let mut visited = BTreeSet::new();
+        visited.insert(id.to_owned());
+        walk_direction(&self.upstream, id, up, &mut visited);
+        walk_direction(&self.downstream, id, down, &mut visited);
+
+        let tables = visited
+            .iter()
+            .filter_map(|tid| self.tables.get(tid).cloned())
+            .collect();
+        let mut edges = Vec::new();
+        for from in &visited {
+            if let Some(nexts) = self.downstream.get(from) {
+                for to in nexts {
+                    if visited.contains(to) {
+                        edges.push(Edge {
+                            from: from.clone(),
+                            to: to.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        Some(Neighborhood { tables, edges })
+    }
+}
+
+fn walk_direction(
+    adj: &HashMap<String, Vec<String>>,
+    start: &str,
+    max_depth: usize,
+    visited: &mut BTreeSet<String>,
+) {
+    let mut seen = HashSet::new();
+    seen.insert(start.to_owned());
+    let mut queue = VecDeque::new();
+    queue.push_back((start.to_owned(), 0));
+    while let Some((cur, depth)) = queue.pop_front() {
+        if depth >= max_depth {
+            continue;
+        }
+        if let Some(neighbors) = adj.get(&cur) {
+            for next in neighbors {
+                if seen.insert(next.clone()) {
+                    visited.insert(next.clone());
+                    queue.push_back((next.clone(), depth + 1));
+                }
+            }
+        }
+    }
+}
+
+pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
+    let started = Instant::now();
+    let dialect = Dialect::get_or_raise("databricks").map_err(|e| e.to_string())?;
+
+    let mut files = Vec::new();
+    discover_files(root, &mut Vec::new(), &mut files)?;
+    files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    // pre and post run files define no table, but they can write and read any
+    let (hooks, mut files): (Vec<SqlFile>, Vec<SqlFile>) =
+        files.into_iter().partition(|f| is_hook(&f.rel_path));
+    let file_count = files.len();
+
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(file_count.max(1));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .stack_size(8 << 20)
+        .build()
+        .map_err(|e| format!("failed to create thread pool: {e}"))?;
+
+    let parsed = parse_all(&files, &dialect, &pool);
+
+    let base_names: Vec<String> = files
+        .iter()
+        .zip(&parsed)
+        .map(|(file, p)| p.base_name.clone().unwrap_or_else(|| file.id.clone()))
+        .collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for base in &base_names {
+        *counts.entry(base.as_str()).or_default() += 1;
+    }
+    let mut used: HashSet<String> = HashSet::new();
+    for (file, base) in files.iter_mut().zip(&base_names) {
+        let candidate = if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
+            let stem_path = file
+                .rel_path
+                .strip_suffix(".sql")
+                .or_else(|| {
+                    file.rel_path
+                        .len()
+                        .checked_sub(4)
+                        .and_then(|i| file.rel_path.get(..i))
+                })
+                .unwrap_or(&file.rel_path);
+            format!("{base} ({stem_path})")
+        } else {
+            base.clone()
+        };
+        let mut id = candidate.clone();
+        let mut n = 2_usize;
+        while !used.insert(id.clone()) {
+            id = format!("{candidate} #{n}");
+            n += 1;
+        }
+        file.id = id;
+    }
+
+    let file_ids: HashSet<String> = files.iter().map(|f| f.id.clone()).collect();
+    let id_to_idx: HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.id.clone(), i))
+        .collect();
+
+    let n = files.len();
+    let mut hook_words = Vec::new();
+    let mut hook_writes = Vec::new();
+    for (i, (hook, parsed)) in hooks
+        .iter()
+        .zip(parse_all(&hooks, &dialect, &pool))
+        .enumerate()
+    {
+        hook_writes.extend(parsed.writes.into_iter().map(|(name, _)| (name, n + i)));
+        if let Ok(Some(sql)) = meta::read_capped(&hook.abs_path, 1 << 20) {
+            hook_words.push((hook.rel_path.clone(), writes::words(&sql)));
+        }
+    }
+    let mut tables: BTreeMap<String, TableInfo> = BTreeMap::new();
+    let mut file_map: HashMap<String, (String, PathBuf)> = HashMap::new();
+    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut table_reads: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut pending_ast: Vec<Option<(Ast, NodeId)>> = (0..n).map(|_| None).collect();
+    let mut pending_meta: Vec<BTreeMap<String, MetaValue>> = vec![BTreeMap::new(); n];
+    let mut remaining: Vec<usize> = Vec::new();
+    let mut star_except: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut done = vec![false; n];
+    let mut mentions: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut notes: Vec<Option<String>> = vec![None; n];
+    // table name -> the files which write it, and whether with their defining statement
+    // the sources of a file which are named with a catalog the table does not have
+    let mut guessed: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut written: HashMap<String, Vec<(String, usize, bool)>> = HashMap::new();
+
+    for (name, idx) in hook_writes {
+        let last = name.rsplit('.').next().unwrap_or(&name).to_owned();
+        written.entry(last).or_default().push((name, idx, false));
+    }
+
+    for (idx, (file, result)) in files.iter().zip(parsed).enumerate() {
+        file_map.insert(
+            file.id.clone(),
+            (file.rel_path.clone(), file.abs_path.clone()),
+        );
+        for (name, defines) in result.writes {
+            let last = name.rsplit('.').next().unwrap_or(&name).to_owned();
+            written.entry(last).or_default().push((name, idx, defines));
+        }
+        match result.body {
+            Ok(body) => {
+                for read in body.mentions {
+                    let table = resolve_table_id(
+                        read.catalog.as_deref(),
+                        read.db.as_deref(),
+                        &read.table,
+                        |id| file_ids.contains(id),
+                    );
+                    mentions.entry(table).or_default().insert(file.id.clone());
+                }
+                notes[idx] = body.note;
+                let mut dep_set = BTreeSet::new();
+                let mut resolved_reads = BTreeSet::new();
+                for read in body.reads {
+                    let catalog = read.catalog.clone();
+                    let resolved = resolve_table_id(
+                        read.catalog.as_deref(),
+                        read.db.as_deref(),
+                        &read.table,
+                        |id| file_ids.contains(id),
+                    );
+                    if resolved == file.id {
+                        continue;
+                    }
+                    if let Some(&dep_idx) = id_to_idx.get(&resolved)
+                        && dep_idx != idx
+                    {
+                        dep_set.insert(dep_idx);
+                    }
+                    if catalog.is_some_and(|c| !resolved.starts_with(&format!("{c}."))) {
+                        guessed[idx].insert(resolved.clone());
+                    }
+                    resolved_reads.insert(resolved);
+                }
+                deps[idx] = dep_set.into_iter().collect();
+                deps[idx].sort_unstable_by(|&a, &b| files[a].id.cmp(&files[b].id));
+                table_reads[idx] = resolved_reads;
+                if let Some(except) = body.star_except {
+                    star_except.insert(file.id.clone(), except);
+                }
+                pending_ast[idx] = Some((body.ast, body.stmt));
+                pending_meta[idx] = result.meta;
+                remaining.push(idx);
+            }
+            Err(err) => {
+                done[idx] = true;
+                tables.insert(
+                    file.id.clone(),
+                    TableInfo {
+                        id: file.id.clone(),
+                        layer: file.layer.clone(),
+                        file: Some(file.rel_path.clone()),
+                        error: Some(err),
+                        columns: Vec::new(),
+                        meta: result.meta,
+                    },
+                );
+            }
+        }
+    }
+
+    let mut schemas: Vec<Option<Arc<TableSchema>>> = vec![None; n];
+    let mut source_cols: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut edge_set: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut remaining_deps = vec![0_usize; n];
+    let mut queued = vec![false; n];
+    let mut ready = VecDeque::new();
+    for &idx in &remaining {
+        for &d in &deps[idx] {
+            if !done[d] {
+                remaining_deps[idx] += 1;
+                dependents[d].push(idx);
+            }
+        }
+        if remaining_deps[idx] == 0 {
+            queued[idx] = true;
+            ready.push_back(idx);
+        }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let mut in_flight = 0_usize;
+    let mut left = remaining.len();
+    let files_ref = files.as_slice();
+    let file_ids_ref = &file_ids;
+    let table_reads_ref = table_reads.as_slice();
+    let notes_ref = notes.as_slice();
+    let guessed_ref = guessed.as_slice();
+    let dialect_ref = &dialect;
+
+    // Run the coordinator on the caller thread so all pool threads stay free for tasks.
+    pool.in_place_scope(|s| {
+        while left > 0 {
+            while let Some(idx) = ready.pop_front() {
+                let Some((ast, stmt)) = pending_ast[idx].take() else {
+                    continue;
+                };
+                let dep_schemas: Vec<(&str, Arc<TableSchema>)> = deps[idx]
+                    .iter()
+                    .filter_map(|&d| {
+                        let schema = schemas[d].as_ref()?;
+                        Some((files_ref[d].id.as_str(), Arc::clone(schema)))
+                    })
+                    .collect();
+                let tx = tx.clone();
+                in_flight += 1;
+                s.spawn(move |_| {
+                    let file_id = &files_ref[idx].id;
+                    let res = analyze_one(ast, stmt, dialect_ref, &dep_schemas).map(|out_cols| {
+                        build_analyzed_file(
+                            out_cols,
+                            file_id,
+                            file_ids_ref,
+                            &table_reads_ref[idx],
+                            notes_ref[idx].as_deref(),
+                            &guessed_ref[idx],
+                        )
+                    });
+                    let _ = tx.send((idx, res));
+                });
+            }
+            if in_flight == 0 {
+                let Some(min_left) = remaining
+                    .iter()
+                    .copied()
+                    .filter(|&i| !done[i])
+                    .map(|i| remaining_deps[i])
+                    .min()
+                else {
+                    break;
+                };
+                for &idx in &remaining {
+                    if !done[idx] && !queued[idx] && remaining_deps[idx] == min_left {
+                        queued[idx] = true;
+                        ready.push_back(idx);
+                    }
+                }
+                continue;
+            }
+            let Ok((idx, result)) = rx.recv() else {
+                break;
+            };
+            in_flight -= 1;
+            left -= 1;
+            done[idx] = true;
+            let file = &files_ref[idx];
+            match result {
+                Ok(analyzed) => {
+                    schemas[idx] = Some(analyzed.schema);
+                    for src_id in analyzed.edges {
+                        edge_set.insert((src_id, file.id.clone()));
+                    }
+                    for ext_id in analyzed.ext_tables {
+                        source_cols.entry(ext_id).or_default();
+                    }
+                    for (ext_table, ext_col) in analyzed.ext_source_cols {
+                        source_cols.entry(ext_table).or_default().insert(ext_col);
+                    }
+                    tables.insert(
+                        file.id.clone(),
+                        TableInfo {
+                            id: file.id.clone(),
+                            layer: file.layer.clone(),
+                            file: Some(file.rel_path.clone()),
+                            error: None,
+                            columns: analyzed.columns,
+                            meta: std::mem::take(&mut pending_meta[idx]),
+                        },
+                    );
+                }
+                Err(err) => {
+                    tables.insert(
+                        file.id.clone(),
+                        TableInfo {
+                            id: file.id.clone(),
+                            layer: file.layer.clone(),
+                            file: Some(file.rel_path.clone()),
+                            error: Some(err),
+                            columns: Vec::new(),
+                            meta: std::mem::take(&mut pending_meta[idx]),
+                        },
+                    );
+                }
+            }
+            for &dep_of in &dependents[idx] {
+                remaining_deps[dep_of] -= 1;
+                if !done[dep_of] && !queued[dep_of] && remaining_deps[dep_of] == 0 {
+                    queued[dep_of] = true;
+                    ready.push_back(dep_of);
+                }
+            }
+        }
+    });
+
+    pass_through_stars(&mut tables, &mut source_cols, &star_except);
+    for (src_id, cols) in source_cols {
+        if tables.contains_key(&src_id) {
+            continue;
+        }
+        let columns = cols
+            .into_iter()
+            .map(|name| ColumnInfo {
+                name,
+                sources: Vec::new(),
+                unresolved: Vec::new(),
+            })
+            .collect();
+        tables.insert(
+            src_id.clone(),
+            TableInfo {
+                id: src_id,
+                layer: "source".to_owned(),
+                file: None,
+                error: None,
+                columns,
+                meta: BTreeMap::new(),
+            },
+        );
+    }
+
+    let mut write_gaps = HashMap::new();
+    // certain only if nothing but the statement which defines a table writes it
+    for (id, table) in &mut tables {
+        let name = id.split(" (").next().unwrap_or(id);
+        let name = name.split(" #").next().unwrap_or(name);
+        let own = id_to_idx.get(id).copied();
+        let last = name.rsplit('.').next().unwrap_or(name);
+        let others: BTreeSet<usize> = written
+            .get(last)
+            .into_iter()
+            .flatten()
+            .filter(|(to, idx, defines)| same_table(to, name) && !(*defines && Some(*idx) == own))
+            .map(|&(_, idx, _)| idx)
+            .collect();
+        if others.is_empty() {
+            continue;
+        }
+        let gap = if others.iter().all(|&idx| Some(idx) == own) {
+            format!("other statements of the file also write to {name}")
+        } else {
+            let files: Vec<&str> = others
+                .iter()
+                .filter(|&&idx| Some(idx) != own)
+                .map(|&idx| {
+                    files
+                        .get(idx)
+                        .unwrap_or_else(|| &hooks[idx - n])
+                        .rel_path
+                        .as_str()
+                })
+                .collect();
+            let verb = if files.len() > 1 { "write" } else { "writes" };
+            format!("{} also {verb} to {name}", files.join(", "))
+        };
+        for column in &mut table.columns {
+            column.unresolved.push(gap.clone());
+        }
+        write_gaps.insert(id.clone(), gap);
+    }
+    carry_unresolved(&mut tables);
+
+    for (id, overrides) in meta::load(root) {
+        if let Some(table) = tables.get_mut(&id) {
+            table.meta.extend(overrides);
+        }
+    }
+
+    let mut upstream: HashMap<String, Vec<String>> = HashMap::new();
+    let mut downstream: HashMap<String, Vec<String>> = HashMap::new();
+    for (from, to) in edge_set {
+        if tables.contains_key(&from) && tables.contains_key(&to) {
+            downstream.entry(from.clone()).or_default().push(to.clone());
+            upstream.entry(to).or_default().push(from);
+        }
+    }
+
+    let summary = Summary {
+        files: file_count,
+        tables: tables.len(),
+        columns: tables.values().map(|t| t.columns.len()).sum(),
+        unresolved: tables
+            .values()
+            .flat_map(|t| &t.columns)
+            .filter(|c| !c.unresolved.is_empty())
+            .count(),
+        errors: tables.values().filter(|t| t.error.is_some()).count(),
+        seconds: started.elapsed().as_secs_f64(),
+    };
+
+    let mut mentions_by_last: HashMap<String, Vec<String>> = HashMap::new();
+    for name in mentions.keys() {
+        let last = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+        mentions_by_last.entry(last).or_default().push(name.clone());
+    }
+    let mut hooks_by_last: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, (_, words)) in hook_words.iter().enumerate() {
+        for word in words {
+            let last = word.rsplit('.').next().unwrap_or(word).to_ascii_lowercase();
+            let entry = hooks_by_last.entry(last).or_default();
+            if entry.last().copied() != Some(idx) {
+                entry.push(idx);
+            }
+        }
+    }
+    let error_tables: Vec<(String, Option<String>)> = tables
+        .values()
+        .filter(|t| t.error.is_some())
+        .map(|t| (t.id.clone(), t.file.clone()))
+        .collect();
+
+    Ok((
+        LineageGraph {
+            tables,
+            files: file_map,
+            upstream,
+            downstream,
+            mentions,
+            mentions_by_last,
+            write_gaps,
+            hook_words,
+            hooks_by_last,
+            error_tables,
+            usage: Mutex::default(),
+            trace_cache: Mutex::default(),
+            sql_cache: OnceLock::new(),
+            rev_columns: OnceLock::new(),
+            summary_cache: OnceLock::new(),
+            check_indices: Mutex::default(),
+        },
+        summary,
+    ))
+}
+
+pub(crate) fn is_star(column: &str) -> bool {
+    column == "*" || column.ends_with(".*")
+}
+
+/// A column read from a `SELECT *` over a table with unknown columns continues through the star.
+fn pass_through_stars(
+    tables: &mut BTreeMap<String, TableInfo>,
+    source_cols: &mut BTreeMap<String, BTreeSet<String>>,
+    star_except: &HashMap<String, BTreeSet<String>>,
+) {
+    let star_tables: HashSet<&str> = tables
+        .values()
+        .filter(|t| t.columns.iter().any(|c| is_star(&c.name)))
+        .map(|t| t.id.as_str())
+        .collect();
+    if star_tables.is_empty() {
+        return;
+    }
+    let mut wanted: BTreeSet<(String, String)> = tables
+        .values()
+        .flat_map(|t| &t.columns)
+        .flat_map(|c| &c.sources)
+        .filter(|s| star_tables.contains(s.table.as_str()))
+        .map(|s| (s.table.clone(), s.column.clone()))
+        .collect();
+    drop(star_tables);
+    let mut known_cols: HashMap<String, HashSet<String>> = HashMap::new();
+    while let Some((id, column)) = wanted.pop_first() {
+        let Some(table) = tables.get_mut(&id) else {
+            continue;
+        };
+        if is_star(&column) {
+            continue;
+        }
+        let col_lower = column.to_ascii_lowercase();
+        let seen = known_cols.entry(id.clone()).or_insert_with(|| {
+            table
+                .columns
+                .iter()
+                .map(|c| c.name.to_ascii_lowercase())
+                .collect()
+        });
+        if seen.contains(&col_lower) {
+            continue;
+        }
+        let mut stars = table.columns.iter().filter(|c| is_star(&c.name)).peekable();
+        if stars.peek().is_none() {
+            continue;
+        }
+        // any gap but "all columns of" means the star is more than a plain `*` or `table.*`
+        let plain = stars
+            .flat_map(|c| &c.unresolved)
+            .all(|gap| gap.starts_with("all columns of table "));
+        let kept = star_except
+            .get(&id)
+            .is_some_and(|except| !except.contains(&column.to_lowercase()));
+        if !plain || !kept {
+            seen.insert(col_lower);
+            table.columns.push(ColumnInfo {
+                unresolved: vec![format!("the `*` of {id} may not provide '{column}'")],
+                name: column,
+                sources: Vec::new(),
+            });
+            continue;
+        }
+        let through: BTreeSet<String> = table
+            .columns
+            .iter()
+            .filter(|c| is_star(&c.name))
+            .flat_map(|c| &c.sources)
+            .map(|s| s.table.clone())
+            .collect();
+        if through.is_empty() {
+            continue;
+        }
+        let unresolved = if through.len() > 1 {
+            let names: Vec<&str> = through.iter().map(String::as_str).collect();
+            vec![format!("may come from any of {}", names.join(", "))]
+        } else {
+            Vec::new()
+        };
+        // added before its sources are visited, so a cycle of stars ends
+        seen.insert(col_lower);
+        table.columns.push(ColumnInfo {
+            name: column.clone(),
+            sources: through
+                .iter()
+                .map(|source| ColumnSource {
+                    table: source.clone(),
+                    column: column.clone(),
+                })
+                .collect(),
+            unresolved,
+        });
+        for source in through {
+            if let Some(columns) = source_cols.get_mut(&source) {
+                columns.insert(column.clone());
+            }
+            wanted.insert((source, column.clone()));
+        }
+    }
+}
+
+/// A column is no more certain than the columns it is read from.
+fn carry_unresolved(tables: &mut BTreeMap<String, TableInfo>) {
+    // Borrowed column index (zero String allocations when names are already lowercase).
+    let mut col_exact: HashMap<&str, (bool, HashMap<&str, bool>)> =
+        HashMap::with_capacity(tables.len());
+    for table in tables.values() {
+        let mut cols = HashMap::with_capacity(table.columns.len());
+        for c in &table.columns {
+            cols.entry(c.name.as_str())
+                .or_insert_with(|| !is_star(&c.name) && !c.unresolved.is_empty());
+        }
+        col_exact.insert(table.id.as_str(), (table.error.is_some(), cols));
+    }
+
+    let mut queue = VecDeque::new();
+    for table in tables.values() {
+        for (i, column) in table.columns.iter().enumerate() {
+            for source in &column.sources {
+                let Some((has_error, cols)) = col_exact.get(source.table.as_str()) else {
+                    continue;
+                };
+                let unknown = *has_error
+                    || match cols.get(source.column.as_str()) {
+                        Some(&is_unk) => is_unk,
+                        None => match tables.get(&source.table).and_then(|from| {
+                            from.columns
+                                .iter()
+                                .find(|c| c.name.eq_ignore_ascii_case(&source.column))
+                        }) {
+                            Some(c) => !is_star(&c.name) && !c.unresolved.is_empty(),
+                            None => !is_star(&source.column),
+                        },
+                    };
+                if unknown {
+                    let key = (source.table.clone(), source.column.to_lowercase());
+                    queue.push_back((key, (table.id.clone(), i)));
+                }
+            }
+        }
+    }
+    drop(col_exact);
+    if queue.is_empty() {
+        return;
+    }
+
+    let mut readers: HashMap<(String, String), Vec<(String, usize)>> = HashMap::new();
+    for table in tables.values() {
+        for (i, column) in table.columns.iter().enumerate() {
+            for source in &column.sources {
+                if !tables.contains_key(&source.table) {
+                    continue;
+                }
+                let key = (source.table.clone(), source.column.to_lowercase());
+                readers.entry(key).or_default().push((table.id.clone(), i));
+            }
+        }
+    }
+    while let Some(((from, name), (id, i))) = queue.pop_front() {
+        let Some(column) = tables.get_mut(&id).and_then(|t| t.columns.get_mut(i)) else {
+            continue;
+        };
+        let gap = format!("upstream column {from}.{name} is unresolved");
+        if column.unresolved.contains(&gap) {
+            continue;
+        }
+        let first = column.unresolved.is_empty();
+        column.unresolved.push(gap);
+        let key = (id, column.name.to_lowercase());
+        if first && !is_star(&key.1) {
+            for reader in readers.get(&key).into_iter().flatten() {
+                queue.push_back((key.clone(), reader.clone()));
+            }
+        }
+    }
+}
+
+/// The names every `*` of the statement leaves out, or `None` if a `*` cannot be followed by name.
+fn star_except(ast: &Ast, stmt: NodeId) -> Option<BTreeSet<String>> {
+    let mut except = BTreeSet::new();
+    let (mut renamed, mut set_operation, mut star, mut named) = (false, false, false, false);
+    for node in ast.walk(stmt, true) {
+        renamed |= ast.is(node, Kind::Schema)
+            || (ast.is(node, Kind::TableAlias) && !nodes(ast, node, "columns").is_empty());
+        renamed |= ast.is(node, Kind::Lateral)
+            && ast
+                .child(node, "alias")
+                .is_none_or(|a| nodes(ast, a, "columns").is_empty());
+        set_operation |= ast.is(node, Kind::SetOperation);
+        if ast.is(node, Kind::Star) {
+            let listed = nodes(ast, node, "except_").into_iter();
+            except.extend(listed.map(|c| ast.name(c).to_lowercase()));
+        }
+        if ast.is(node, Kind::Select) {
+            for projection in nodes(ast, node, "expressions") {
+                let is_star = ast.is(projection, Kind::Star)
+                    || ast
+                        .child(projection, "this")
+                        .is_some_and(|c| ast.is(c, Kind::Star));
+                star |= is_star;
+                named |= !is_star;
+            }
+        }
+    }
+    // the branches of a set operation match by position, so named ones may sit under a star
+    (!(star && (renamed || set_operation && named))).then_some(except)
+}
+
+fn discover_files(
+    dir: &Path,
+    parts: &mut Vec<String>,
+    out: &mut Vec<SqlFile>,
+) -> Result<(), String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| format!("failed to read dir entry in {}: {e}", dir.display()))?;
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if file_type.is_dir() {
+            if name.starts_with('.') || name == "node_modules" || name == "target" {
+                continue;
+            }
+            parts.push(name);
+            if let Err(err) = discover_files(&path, parts, out) {
+                eprintln!("warning: skipped: {}", meta::printable(&err));
+            }
+            parts.pop();
+            continue;
+        }
+        if !file_type.is_file() || !is_sql_file(&name) {
+            continue;
+        }
+        let Some(item) = name
+            .len()
+            .checked_sub(4)
+            .and_then(|i| name.get(..i))
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let layer = parts.first().map_or("root", String::as_str).to_owned();
+        let fallback_id = if parts.len() == 3 {
+            format!("{}.{}_{}", parts[1], parts[2], item).to_lowercase()
+        } else {
+            item.to_lowercase()
+        };
+        let rel_path = if parts.is_empty() {
+            name
+        } else {
+            format!("{}/{name}", parts.join("/"))
+        };
+        out.push(SqlFile {
+            id: fallback_id,
+            layer,
+            rel_path,
+            abs_path: path,
+        });
+    }
+    Ok(())
+}
+
+fn is_sql_file(name: &str) -> bool {
+    let suffix_ci = |s: &str| {
+        name.len() >= s.len()
+            && name.is_char_boundary(name.len() - s.len())
+            && name[name.len() - s.len()..].eq_ignore_ascii_case(s)
+    };
+    suffix_ci(".sql")
+}
+
+fn is_hook(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.ends_with(".pre_run.sql") || path.ends_with(".post_run.sql")
+}
+
+fn parse_all(files: &[SqlFile], dialect: &Dialect, pool: &rayon::ThreadPool) -> Vec<ParsedFile> {
+    pool.install(|| {
+        files
+            .par_iter()
+            .map(|file| parse_one(file, dialect))
+            .collect()
+    })
+}
+
+fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let sql = match std::fs::read_to_string(&file.abs_path) {
+            Ok(sql) => sql,
+            Err(e) => {
+                return ParsedFile {
+                    base_name: None,
+                    meta: BTreeMap::new(),
+                    writes: Vec::new(),
+                    body: Err(e.to_string()),
+                };
+            }
+        };
+        let meta = meta::parse_sql_comments(&sql);
+        let (ast, statements) = match dialect.parse(&sql, ParserOptions::default()) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                return ParsedFile {
+                    base_name: None,
+                    meta,
+                    writes: writes::words_if_writing(&sql)
+                        .into_iter()
+                        .map(|name| (name, false))
+                        .collect(),
+                    body: Err(e.to_string()),
+                };
+            }
+        };
+        let base_name = create_target_name(&ast, &statements);
+        let fallback = file.id.clone();
+        let found = defining(&ast, &statements, &fallback);
+        let defines = found.as_ref().ok().map(|f| f.stmt);
+        let writes = statements
+            .iter()
+            .flatten()
+            .flat_map(|&s| {
+                let (names, defines) = match writes::effect(&ast, s) {
+                    Effect::None => (Vec::new(), false),
+                    Effect::Writes(names) => {
+                        // the CREATE TABLE (columns) of the INSERT which defines the table
+                        let ddl = defines.is_some_and(|d| {
+                            writes::is_ddl(&ast, s)
+                                && create_target_of(&ast, s)
+                                    .is_some_and(|t| inserts_into(&ast, d, &t))
+                        });
+                        (names, Some(s) == defines || ddl)
+                    }
+                    Effect::Unknown(names) => (names, false),
+                };
+                names.into_iter().map(move |name| (name, defines))
+            })
+            .collect();
+        let found = match found {
+            Ok(found) => found,
+            Err(err) => {
+                return ParsedFile {
+                    base_name,
+                    meta,
+                    writes,
+                    body: Err(err),
+                };
+            }
+        };
+        let Defining { stmt, reads, note } = found;
+        let star_except = star_except(&ast, stmt);
+        let mentions = mentioned_tables(&ast, &statements);
+        ParsedFile {
+            base_name,
+            meta,
+            writes,
+            body: Ok(ParsedBody {
+                ast,
+                stmt,
+                reads,
+                star_except,
+                mentions,
+                note,
+            }),
+        }
+    })) {
+        Ok(res) => res,
+        Err(payload) => ParsedFile {
+            base_name: None,
+            meta: BTreeMap::new(),
+            writes: Vec::new(),
+            body: Err(format!("panic: {}", panic_message(payload))),
+        },
+    }
+}
+
+/// The table the file creates: the last one which is not temporary.
+fn create_target_name(ast: &Ast, statements: &[Option<NodeId>]) -> Option<String> {
+    statements
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|&s| !writes::is_temporary(ast, s))
+        .filter_map(|s| create_target_of(ast, s))
+        .next_back()
+}
+
+/// Whether `stmt` is an INSERT into `target`.
+fn inserts_into(ast: &Ast, stmt: NodeId, target: &str) -> bool {
+    ast.is(stmt, Kind::Insert)
+        && ast
+            .child(stmt, "this")
+            .and_then(|t| table_name(ast, t))
+            .is_some_and(|name| same_table(&name, target))
+}
+
+/// The names the query gives its output, or `None` if not each column has one.
+fn output_names(ast: &Ast, mut query: NodeId) -> Option<Vec<String>> {
+    while ast.is_any(query, &[Kind::SetOperation, Kind::Subquery]) {
+        query = ast.child(query, "this")?;
+    }
+    nodes(ast, query, "expressions")
+        .into_iter()
+        .map(|p| {
+            let named = ast.is(p, Kind::Alias)
+                || (ast.is(p, Kind::Column)
+                    && !ast.child(p, "this").is_some_and(|c| ast.is(c, Kind::Star)));
+            let name = if ast.is(p, Kind::Alias) {
+                ast.alias(p)
+            } else {
+                ast.name(p)
+            };
+            named.then(|| name.to_lowercase())
+        })
+        .collect()
+}
+
+/// Why the columns of the table cannot be told from the names of the query: a column list, or an
+/// INSERT, assigns by position, which is safe only if the names agree in order.
+fn mapping_gap(
+    ast: &Ast,
+    statements: &[NodeId],
+    stmt: NodeId,
+    query: NodeId,
+    target: &str,
+) -> Option<String> {
+    let listed = |node: NodeId| -> Option<Vec<String>> {
+        let schema = ast
+            .child(node, "this")
+            .filter(|&t| ast.is(t, Kind::Schema))?;
+        let columns = nodes(ast, schema, "expressions").into_iter();
+        Some(columns.map(|c| ast.name(c).to_lowercase()).collect())
+    };
+    let columns = if ast.is(stmt, Kind::Create) {
+        listed(stmt)?
+    } else if ast.is(stmt, Kind::Insert) {
+        let before = statements.iter().copied().take_while(|&s| s != stmt);
+        let mut ddl = before.filter(|&s| {
+            writes::is_ddl(ast, s) && create_target_of(ast, s).is_some_and(|n| n == target)
+        });
+        match (ddl.next(), ddl.next()) {
+            (Some(ddl), None) if ast.child(stmt, "partition").is_none() => {
+                listed(stmt).or_else(|| listed(ddl)).unwrap_or_default()
+            }
+            _ => return Some(format!("an INSERT alone does not define {target}")),
+        }
+    } else {
+        return None;
+    };
+    (output_names(ast, query) != Some(columns))
+        .then(|| format!("the columns of {target} may not be those of the query by position"))
+}
+
+pub(crate) struct Defining {
+    pub(crate) stmt: NodeId,
+    reads: Vec<RawRead>,
+    /// Why the columns of `query` are not all the file says about the table.
+    pub(crate) note: Option<String>,
+}
+
+/// The statement which defines the table of a file; `id` names the table if no CREATE does.
+pub(crate) fn defining(
+    ast: &Ast,
+    statements: &[Option<NodeId>],
+    id: &str,
+) -> Result<Defining, String> {
+    let statements: Vec<NodeId> = statements
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|&s| !ast.is(s, Kind::Semicolon))
+        .collect();
+    let created = statements
+        .iter()
+        .copied()
+        .filter(|&s| !writes::is_temporary(ast, s))
+        .filter_map(|s| create_target_of(ast, s))
+        .next_back();
+    let target = created
+        .clone()
+        .unwrap_or_else(|| id.split(" (").next().unwrap_or(id).to_owned());
+    let queries = || {
+        statements
+            .iter()
+            .copied()
+            .filter_map(|s| query_root(ast, s).map(|q| (s, q)))
+    };
+    let temporary = |s| writes::is_temporary(ast, s);
+    let found = if created.is_some() {
+        queries()
+            .rfind(|&(s, _)| !temporary(s) && create_target_of(ast, s).as_ref() == Some(&target))
+            .or_else(|| queries().rfind(|&(s, _)| inserts_into(ast, s, &target)))
+    } else {
+        // a temporary view only if there is nothing else
+        queries()
+            .rfind(|&(s, _)| !temporary(s))
+            .or_else(|| queries().next_back())
+    };
+    let (stmt, query) = found.ok_or("no query statement found")?;
+
+    let local: HashSet<String> = statements
+        .iter()
+        .filter_map(|&s| {
+            if ast.is(s, Kind::Cache) {
+                ast.child(s, "this").and_then(|t| table_name(ast, t))
+            } else {
+                create_target_of(ast, s)
+            }
+        })
+        .filter(|name| *name != target)
+        .collect();
+    let reads = extract_reads(ast, stmt, query);
+    let reads_local = !local.is_empty()
+        && reads.iter().any(|r| {
+            let parts = [r.catalog.as_deref(), r.db.as_deref(), Some(&r.table)];
+            local.contains(&parts.into_iter().flatten().collect::<Vec<_>>().join("."))
+        });
+    let global_temp = reads.iter().any(|r| r.db.as_deref() == Some("global_temp"));
+    let note = if reads_local || global_temp {
+        Some("reads a table which the same file creates".to_owned())
+    } else if statements.iter().any(|&s| ast.is(s, Kind::Use)) {
+        Some("the file holds a USE, which changes what names mean".to_owned())
+    } else if temporary(stmt) {
+        Some("the file holds only a temporary view".to_owned())
+    } else if created.is_none() && queries().filter(|&(s, _)| !temporary(s)).count() > 1 {
+        Some("the file holds several queries and none creates the table".to_owned())
+    } else {
+        mapping_gap(ast, &statements, stmt, query, &target)
+    };
+    Ok(Defining { stmt, reads, note })
+}
+
+/// The tables named by any statement, except the ones a CREATE makes.
+fn mentioned_tables(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<RawRead> {
+    let mut out = Vec::new();
+    for &stmt in statements.iter().flatten() {
+        let mut created = ast
+            .is(stmt, Kind::Create)
+            .then(|| ast.child(stmt, "this"))
+            .flatten();
+        if let Some(schema) = created.filter(|&c| ast.is(c, Kind::Schema)) {
+            created = ast.child(schema, "this");
+        }
+        for node in ast.walk(stmt, true) {
+            if Some(node) != created && ast.is(node, Kind::Table) && !ast.name(node).is_empty() {
+                out.push(raw_read(ast, node));
+            }
+        }
+    }
+    out
+}
+
+fn create_target_of(ast: &Ast, stmt: NodeId) -> Option<String> {
+    if !ast.is(stmt, Kind::Create) {
+        return None;
+    }
+    let kind = ast.text(stmt, "kind").to_ascii_uppercase();
+    if !matches!(kind.as_str(), "TABLE" | "VIEW") {
+        return None;
+    }
+    let mut target = ast.child(stmt, "this")?;
+    if ast.is(target, Kind::Schema) {
+        target = ast.child(target, "this")?;
+    }
+    if !ast.is(target, Kind::Table) {
+        return None;
+    }
+    let name = ast.name(target);
+    if name.is_empty() {
+        return None;
+    }
+    let catalog = ast.text(target, "catalog");
+    let db = ast.text(target, "db");
+    let out = match (catalog, db) {
+        ("", "") => name.to_owned(),
+        ("", d) => format!("{d}.{name}"),
+        (c, "") => format!("{c}.{name}"),
+        (c, d) => format!("{c}.{d}.{name}"),
+    };
+    Some(out.to_lowercase())
+}
+
+pub(crate) fn query_root(ast: &Ast, stmt: NodeId) -> Option<NodeId> {
+    let mut q = stmt;
+    if ast.is_any(stmt, &[Kind::Create, Kind::Insert]) {
+        q = ast.child(stmt, "expression")?;
+    }
+    while ast.is(q, Kind::Subquery)
+        && ast.alias(q).is_empty()
+        && let Some(inner) = ast.child(q, "this")
+    {
+        q = inner;
+    }
+    ast.is_any(q, &[Kind::Select, Kind::SetOperation])
+        .then_some(q)
+}
+
+fn raw_read(ast: &Ast, table: NodeId) -> RawRead {
+    let part = |key| Some(ast.text(table, key).to_lowercase()).filter(|p| !p.is_empty());
+    RawRead {
+        catalog: part("catalog"),
+        db: part("db"),
+        table: ast.name(table).to_lowercase(),
+    }
+}
+
+fn extract_reads(ast: &Ast, stmt: NodeId, query: NodeId) -> Vec<RawRead> {
+    let mut roots = vec![query];
+    if query != stmt
+        && let Some(with) = ast.child(stmt, "with_")
+    {
+        roots.push(with);
+    }
+    let mut reads = Vec::new();
+    for root in roots {
+        for node in ast.walk(root, true) {
+            if !ast.is(node, Kind::Table) {
+                continue;
+            }
+            if !ast
+                .child(node, "this")
+                .is_some_and(|t| ast.is(t, Kind::Identifier))
+            {
+                continue;
+            }
+            let name = ast.name(node);
+            if name.is_empty() {
+                continue;
+            }
+            let catalog = match ast.text(node, "catalog") {
+                "" => None,
+                cat => Some(cat.to_lowercase()),
+            };
+            let db = match ast.text(node, "db") {
+                "" => None,
+                d => Some(d.to_lowercase()),
+            };
+            let table = name.to_lowercase();
+            if catalog.is_none() && cte_of(ast, node).is_some() {
+                continue;
+            }
+            reads.push(RawRead { catalog, db, table });
+        }
+    }
+    reads
+}
+
+struct AnalyzedFile {
+    schema: Arc<TableSchema>,
+    columns: Vec<ColumnInfo>,
+    edges: Vec<String>,
+    ext_tables: Vec<String>,
+    ext_source_cols: Vec<(String, String)>,
+}
+
+fn build_analyzed_file(
+    out_cols: Vec<OutputColumn>,
+    file_id: &str,
+    file_ids: &HashSet<String>,
+    table_reads: &BTreeSet<String>,
+    note: Option<&str>,
+    guessed: &BTreeSet<String>,
+) -> AnalyzedFile {
+    let has_star = out_cols
+        .iter()
+        .any(|c| c.name == "*" || c.name.ends_with(".*"));
+    let schema_cols = out_cols
+        .iter()
+        .filter(|c| c.name != "*" && !c.name.ends_with(".*"))
+        .map(|c| (c.name.clone(), None))
+        .collect();
+    let schema = Arc::new(TableSchema {
+        columns: schema_cols,
+        complete: !has_star,
+    });
+
+    let mut edges = Vec::with_capacity(table_reads.len() + 2);
+    let mut ext_tables = Vec::new();
+    for read_id in table_reads {
+        if read_id != file_id {
+            edges.push(read_id.clone());
+            if !file_ids.contains(read_id) {
+                ext_tables.push(read_id.clone());
+            }
+        }
+    }
+
+    let mut resolved_cache: HashMap<(Option<String>, Option<String>, String), String> =
+        HashMap::new();
+    let mut ext_source_cols = Vec::new();
+    let columns = out_cols
+        .into_iter()
+        .map(|col| {
+            let mut sources = Vec::with_capacity(col.sources.len());
+            let dedup_src = col.sources.len() > 1;
+            let mut seen_src = if dedup_src {
+                HashSet::with_capacity(col.sources.len())
+            } else {
+                HashSet::new()
+            };
+            for src in col.sources {
+                let key = (src.catalog, src.db, src.table);
+                let src_table = if let Some(cached) = resolved_cache.get(&key) {
+                    cached.clone()
+                } else {
+                    let resolved =
+                        resolve_table_id(key.0.as_deref(), key.1.as_deref(), &key.2, |id| {
+                            file_ids.contains(id)
+                        });
+                    if resolved != file_id {
+                        edges.push(resolved.clone());
+                    }
+                    resolved_cache.insert(key, resolved.clone());
+                    resolved
+                };
+                if !file_ids.contains(&src_table) {
+                    ext_source_cols.push((src_table.clone(), src.column.clone()));
+                }
+                if !dedup_src || seen_src.insert((src_table.clone(), src.column.clone())) {
+                    sources.push(ColumnSource {
+                        table: src_table,
+                        column: src.column,
+                    });
+                }
+            }
+            let mut unresolved = Vec::new();
+            if !col.unresolved.is_empty() {
+                let mut seen_gap = HashSet::with_capacity(col.unresolved.len());
+                for gap in col.unresolved {
+                    let msg = gap.to_string();
+                    if seen_gap.insert(msg.clone()) {
+                        unresolved.push(msg);
+                    }
+                }
+            }
+            if let Some(note) = note {
+                unresolved.push(note.to_owned());
+            }
+            if !guessed.is_empty()
+                && let Some(s) = sources.iter().find(|s| guessed.contains(&s.table))
+            {
+                unresolved.push(format!(
+                    "the catalog of {} is assumed to be the one of its file",
+                    s.table
+                ));
+            }
+            ColumnInfo {
+                name: col.name,
+                sources,
+                unresolved,
+            }
+        })
+        .collect();
+
+    AnalyzedFile {
+        schema,
+        columns,
+        edges,
+        ext_tables,
+        ext_source_cols,
+    }
+}
+
+fn analyze_one(
+    ast: Ast,
+    stmt: NodeId,
+    dialect: &Dialect,
+    schemas: &[(&str, Arc<TableSchema>)],
+) -> Result<Vec<OutputColumn>, String> {
+    match catch_unwind(AssertUnwindSafe(|| {
+        partial_lineage_of(ast, stmt, dialect, |catalog, db, table| {
+            lookup_schema(schemas, catalog, db, table)
+        })
+    })) {
+        Ok(Ok(found)) => Ok(found.columns),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(payload) => Err(format!("panic: {}", panic_message(payload))),
+    }
+}
+
+fn lookup_schema(
+    schemas: &[(&str, Arc<TableSchema>)],
+    catalog: Option<&str>,
+    db: Option<&str>,
+    table: &str,
+) -> Option<TableSchema> {
+    let get = |key: String| {
+        schemas
+            .binary_search_by(|entry| entry.0.cmp(key.as_str()))
+            .ok()
+            .map(|i| schemas[i].1.as_ref().clone())
+    };
+    if let (Some(cat), Some(d)) = (catalog, db)
+        && let Some(s) = get(format!("{cat}.{d}.{table}").to_lowercase())
+    {
+        return Some(s);
+    }
+    if let Some(d) = db
+        && let Some(s) = get(format!("{d}.{table}").to_lowercase())
+    {
+        return Some(s);
+    }
+    if catalog.is_none() && db.is_none() {
+        return get(table.to_lowercase());
+    }
+    None
+}
+
+pub(crate) fn resolve_table_id(
+    catalog: Option<&str>,
+    db: Option<&str>,
+    table: &str,
+    has_file: impl Fn(&str) -> bool,
+) -> String {
+    let full = match (catalog, db) {
+        (Some(cat), Some(d)) => format!("{cat}.{d}.{table}").to_lowercase(),
+        (Some(cat), None) => format!("{cat}.{table}").to_lowercase(),
+        (None, Some(d)) => format!("{d}.{table}").to_lowercase(),
+        (None, None) => table.to_lowercase(),
+    };
+    if has_file(&full) {
+        return full;
+    }
+    if let Some(d) = db {
+        let db_table = format!("{d}.{table}").to_lowercase();
+        if has_file(&db_table) {
+            return db_table;
+        }
+    }
+    full
+}
+
+pub(crate) fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown panic".to_owned()
+    }
+}

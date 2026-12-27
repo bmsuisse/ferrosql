@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "ferrosql": {
+      "command": "uvx",
+      "args": [
+        "ferrosql@0.4.0",
+        "lineage",
+        "mcp",
+        "."
+      ]
+    }
+  }
+}

@@ -412,11 +412,7 @@ impl Parser {
         };
 
         let curr = self.curr_type();
-        let statement = self.has_curr()
-            && self
-                .class
-                .entry(|flags| flags.statement_parsers, &curr)
-                .is_some();
+        let statement = self.has_curr() && self.tables.statement_parsers.contains(curr);
         let this = match statement {
             true => self.parse_statement()?,
             false => self.parse_table(TableArgs {

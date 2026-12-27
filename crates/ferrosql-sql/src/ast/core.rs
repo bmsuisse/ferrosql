@@ -90,10 +90,18 @@ impl Ast {
         if kind.is_subclass(Kind::DateTrunc) {
             self.init_date_trunc(id);
         }
-        if !kind.info().is_primitive {
+        if !kind.info().is_primitive
+            && self[id]
+                .args
+                .0
+                .iter()
+                .any(|(_, value)| matches!(value, Value::Node(_) | Value::List(_)))
+        {
             let args = std::mem::take(&mut self[id].args);
             for (key, value) in &args.0 {
-                self.set_parent(id, key, value, None);
+                if matches!(value, Value::Node(_) | Value::List(_)) {
+                    self.set_parent(id, key, value, None);
+                }
             }
             self[id].args = args;
         }
@@ -917,7 +925,7 @@ impl Ast {
                 continue;
             }
             let lowered = |value: &Value| match value {
-                Value::Str(text) => hash_str(&text.to_lowercase()),
+                Value::Str(text) => hash_str_lower(text),
                 value => self.hash_value(value),
             };
             match value {
@@ -987,6 +995,24 @@ fn hash_str(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
+}
+
+fn hash_str_lower(text: &str) -> u64 {
+    if text.is_empty() {
+        return 0;
+    }
+    if text.is_ascii() && text.len() <= 64 {
+        let mut buf = [0u8; 64];
+        for (dst, &src) in buf[..text.len()].iter_mut().zip(text.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(lower) = std::str::from_utf8(&buf[..text.len()]) {
+            let mut hasher = DefaultHasher::new();
+            lower.hash(&mut hasher);
+            return hasher.finish();
+        }
+    }
+    hash_str(&text.to_lowercase())
 }
 
 fn hash_arg(hash: u64, key: &str, value: Option<u64>) -> u64 {

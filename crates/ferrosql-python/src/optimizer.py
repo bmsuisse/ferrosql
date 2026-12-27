@@ -814,6 +814,38 @@ RULES = (
 _PARAMETERS = {rule: inspect.getfullargspec(rule).args for rule in RULES}
 
 
+_RULE_NAMES = {
+    qualify: "qualify",
+    pushdown_projections: "pushdown_projections",
+    normalize: "normalize",
+    unnest_subqueries: "unnest_subqueries",
+    pushdown_predicates: "pushdown_predicates",
+    optimize_joins: "optimize_joins",
+    eliminate_subqueries: "eliminate_subqueries",
+    merge_subqueries: "merge_subqueries",
+    eliminate_joins: "eliminate_joins",
+    eliminate_ctes: "eliminate_ctes",
+    quote_identifiers: "quote_identifiers",
+    annotate_types: "annotate_types",
+    canonicalize: "canonicalize",
+    simplify: "simplify",
+    qualify_tables: "qualify_tables",
+    qualify_columns: "qualify_columns",
+    isolate_table_selects: "isolate_table_selects",
+    normalize_identifiers: "normalize_identifiers",
+}
+
+_FAST_OPTIMIZE_KWARGS = frozenset(
+    (
+        "isolate_tables",
+        "quote_identifiers",
+        "identify",
+        "validate_qualify_columns",
+        "leave_tables_isolated",
+    )
+)
+
+
 def optimize(
     expression,
     schema=None,
@@ -825,10 +857,35 @@ def optimize(
     copy=True,
     **kwargs,
 ):
+    ensured_schema = ensure_schema(schema, dialect=dialect)
+    if (
+        not (kwargs.keys() - _FAST_OPTIMIZE_KWARGS)
+        and (rules is RULES or all(rule in _RULE_NAMES for rule in rules))
+        and isinstance(expression, (str, exp.Expr))
+    ):
+        rule_names = None if rules is RULES else [_RULE_NAMES[rule] for rule in rules]
+        fast = exp._optimize(
+            expression,
+            ensured_schema,
+            dialect,
+            (db, catalog, sql),
+            (
+                kwargs.get("isolate_tables", True),
+                kwargs.get("quote_identifiers", False),
+                kwargs.get("identify", True),
+                kwargs.get("validate_qualify_columns", True),
+                kwargs.get("leave_tables_isolated", False),
+                copy,
+            ),
+            rule_names,
+        )
+        if fast is not None:
+            return fast
+
     possible_kwargs = {
         "db": db,
         "catalog": catalog,
-        "schema": ensure_schema(schema, dialect=dialect),
+        "schema": ensured_schema,
         "dialect": dialect,
         "sql": sql,
         "isolate_tables": True,

@@ -73,17 +73,27 @@ impl Parser {
             return Ok(None);
         }
         let token_type = self.curr_type();
-        let entry = self
-            .class
-            .entry(|flags| flags.statement_parsers, &token_type);
-        if let Some(parse) = self.parser_entry(entry, Table::Statement, Key::Token(token_type))? {
-            self.advance();
-            let comments = self.prev_comments.clone();
-            let statement = self.nested(parse)?;
-            if let Some(statement) = statement {
-                self.ast.add_comments(statement, &comments, true);
+        if let Some((entry, fun)) = self.tables.statement_parsers.get(token_type) {
+            let parse = match (entry, fun) {
+                (Entry::Null, _) => None,
+                (_, Some(parse)) => Some(parse),
+                (entry, None) => {
+                    return Err(crate::parsers::not_ported(
+                        Table::Statement,
+                        Key::Token(token_type),
+                        Some(entry),
+                    ));
+                }
+            };
+            if let Some(parse) = parse {
+                self.advance();
+                let comments = self.prev_comments.clone();
+                let statement = self.nested(parse)?;
+                if let Some(statement) = statement {
+                    self.ast.add_comments(statement, &comments, true);
+                }
+                return Ok(statement);
             }
-            return Ok(statement);
         }
         if self
             .dialect
@@ -943,9 +953,9 @@ impl Parser {
     }
 
     pub(crate) fn peek_query_modifier(&self) -> bool {
-        self.class
-            .entry(|flags| flags.query_modifier_parsers, &self.curr_type())
-            .is_some()
+        self.tables
+            .query_modifier_parsers
+            .contains(self.curr_type())
     }
 }
 

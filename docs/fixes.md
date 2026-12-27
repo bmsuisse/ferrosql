@@ -95,6 +95,8 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
 - Spark and Databricks read `TABLE t`, alone or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.
+- DuckDB `PIVOT` / `UNPIVOT` queries accept trailing `ORDER BY`, `LIMIT`, `OFFSET`, and `FETCH` (wrapped in a `Subquery`, including parenthesized `(PIVOT ..)`), checked against DuckDB 2.0.1.
+- DuckDB `CREATE MACRO` parameters accept `name := expr` defaults (parsed as `PropertyEQ`), checked against DuckDB 2.0.1.
 
 LATERAL forms, checked against DuckDB and Spark 4.2 (`tests/hardening/test_hardening_lateral.py`):
 

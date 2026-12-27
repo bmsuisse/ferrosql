@@ -93,45 +93,35 @@ impl Parser {
             return Ok(None);
         }
 
-        let comments = self.curr().comments.clone();
         let prev_type = self.prev_type();
-        let token = self.curr().clone();
-        let token_type = token.token_type;
-        let upper = token.text.to_uppercase();
+        let token_type = self.curr_type();
         let flags = self.flags;
+        let tables = self.tables;
 
         let after_dot = prev_type == TokenType::DOT;
-        if self.prior_is_function
-            && optional_parens
-            && upper == "PRIOR"
-            && !flags.invalid_func_name_tokens.contains(token_type)
-            && !after_dot
-        {
-            self.advance();
-            let this = self.parse_bitwise()?;
-            let prior = node!(self, Kind::Prior, this)?;
-            return self.parse_window(Some(prior), false);
-        }
-        let no_paren = self
-            .class
-            .entry(|flags| flags.no_paren_function_parsers, upper.as_str());
-        if optional_parens
-            && no_paren.is_some_and(|entry| entry != Entry::Null)
-            && !flags.invalid_func_name_tokens.contains(token_type)
-            && !after_dot
-        {
-            let key = Key::Str(&upper);
-            if let Some(parse) = self.parser_entry(no_paren, Table::NoParenFunction, key)? {
+        if optional_parens && !after_dot && !flags.invalid_func_name_tokens.contains(token_type) {
+            if self.prior_is_function && self.curr().text.eq_ignore_ascii_case("PRIOR") {
                 self.advance();
-                let this = parse(self)?;
-                return self.parse_window(this, false);
+                let this = self.parse_bitwise()?;
+                let prior = node!(self, Kind::Prior, this)?;
+                return self.parse_window(Some(prior), false);
+            }
+            let no_paren = tables.no_paren_function_parsers.get_ci(&self.curr().text);
+            if no_paren.is_some_and(|entry| entry != Entry::Null) {
+                let upper = self.curr().text.to_uppercase();
+                let key = Key::Str(&upper);
+                if let Some(parse) = self.parser_entry(no_paren, Table::NoParenFunction, key)? {
+                    self.advance();
+                    let this = parse(self)?;
+                    return self.parse_window(this, false);
+                }
             }
         }
 
         if self.next_type() != TokenType::L_PAREN {
             if optional_parens
                 && !after_dot
-                && let Some(kind) = token_get(flags.no_paren_functions, token_type)
+                && let Some(kind) = tables.no_paren_functions.get(token_type)
             {
                 self.advance();
                 return node!(self, kind).map(Some);
@@ -147,11 +137,15 @@ impl Parser {
             return Ok(None);
         }
 
+        let token = self.curr().clone();
+        let comments = token.comments.clone();
+        let upper = token.text.to_uppercase();
+
         self.advance_by(2);
 
-        let parser_entry = self
-            .class
-            .entry(|flags| flags.function_parsers, upper.as_str())
+        let parser_entry = tables
+            .function_parsers
+            .get_upper(&upper)
             .filter(|entry| *entry != Entry::Null);
         let result = if parser_entry.is_some() && !anonymous {
             let key = Key::Str(&upper);
@@ -250,7 +244,7 @@ impl Parser {
         {
             return Ok(Some(Builder::User(user.clone(), name.to_owned())));
         }
-        let entry = self.class.entry(|flags| flags.functions, name);
+        let entry = self.tables.functions.get_upper(name);
         Ok(match entry {
             None | Some(Entry::Null) => None,
             Some(Entry::FromArgList(kind)) => Some(Builder::FromArgList(kind)),
@@ -319,9 +313,7 @@ impl Parser {
     }
 
     fn is_lambda_arrow(&self, token_type: TokenType) -> bool {
-        self.class
-            .entry(|flags| flags.lambdas, &token_type)
-            .is_some()
+        self.tables.lambdas.contains(token_type)
     }
 
     /// Whether a token that `wanted` accepts comes before the argument starting here ends.
@@ -359,7 +351,7 @@ impl Parser {
     }
 
     fn parse_lambda_body(&mut self, token_type: TokenType, expressions: Vec<NodeId>) -> Res {
-        let entry = self.class.entry(|flags| flags.lambdas, &token_type);
+        let entry = self.tables.lambdas.get(token_type);
         let key = Key::Token(token_type);
         let parse = ported(entry, Table::Lambda, key, |port| (port.lambda)(token_type))?;
         parse(self, expressions)
@@ -374,22 +366,13 @@ impl Parser {
             return Ok(Some(column));
         }
 
-        let token = self.curr().clone();
-        let token_type = token.token_type;
-
-        if self
-            .class
-            .entry(|flags| flags.primary_parsers, &token_type)
-            .is_none()
-        {
+        let token_type = self.curr_type();
+        if !self.tables.primary_parsers.contains(token_type) {
             return Ok(None);
         }
 
         let next = self.next_type();
-        if self
-            .class
-            .entry(|flags| flags.column_operators, &next)
-            .is_some()
+        if self.tables.column_operators.contains(next)
             || self.flags.column_postfix_tokens.contains(next)
             || (matches!(token_type, TokenType::STRING | TokenType::RAW_STRING)
                 && matches!(next, TokenType::STRING | TokenType::RAW_STRING))
@@ -397,6 +380,7 @@ impl Parser {
             return Ok(None);
         }
 
+        let token = self.curr().clone();
         self.advance();
         self.parse_primary_token(&token)
     }

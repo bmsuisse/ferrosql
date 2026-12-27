@@ -47,8 +47,9 @@ use crate::errors::{
 };
 use crate::optimizer::schema::MappingSchema;
 use crate::overrides::Overrides;
-use crate::parsers::{Key, ParseFn, Table, ported};
+use crate::parsers::{Key, ParseFn, Table, TokenFn, ported};
 use crate::tokens::{Token, TokenType};
+use crate::trie::FastMap;
 use crate::unported::Unported;
 
 /// A parsing step; `None` means nothing was parsed.
@@ -145,11 +146,251 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
 
 const STRIDE: usize = 64;
 
+/// O(1) lookup table for a `TokenType`-keyed parser table, pre-merged per `ParserClass`.
+pub(crate) struct TokenTable<V> {
+    set: TokenSet,
+    entries: FastMap<TokenType, V>,
+}
+
+impl<V: Copy> TokenTable<V> {
+    fn from_diff(
+        class: ParserClass,
+        table: impl Fn(&'static ParserFlags) -> &'static [(TokenType, Option<Entry<ParserClass>>)],
+        map: impl Fn(TokenType, Entry<ParserClass>) -> V,
+    ) -> Self {
+        let mut raw = FastMap::default();
+        for &c in class.lineage() {
+            for &(key, val) in table(c.flags()) {
+                match val {
+                    Some(entry) => {
+                        raw.insert(key, entry);
+                    }
+                    None => {
+                        raw.remove(&key);
+                    }
+                }
+            }
+        }
+        let mut set = TokenSet::new(&[]);
+        let mut entries = FastMap::default();
+        entries.reserve(raw.len());
+        for (key, entry) in raw {
+            set.insert(key);
+            entries.insert(key, map(key, entry));
+        }
+        Self { set, entries }
+    }
+
+    fn from_pairs(pairs: &[(TokenType, V)]) -> Self {
+        let mut set = TokenSet::new(&[]);
+        let mut entries = FastMap::default();
+        entries.reserve(pairs.len());
+        for &(key, val) in pairs {
+            set.insert(key);
+            entries.insert(key, val);
+        }
+        Self { set, entries }
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, token: TokenType) -> bool {
+        self.set.contains(token)
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, token: TokenType) -> Option<V> {
+        if !self.set.contains(token) {
+            return None;
+        }
+        self.entries.get(&token).copied()
+    }
+}
+
+/// O(1) case-insensitive lookup for string-keyed parser tables, pre-merged per `ParserClass`.
+pub(crate) struct StrTable {
+    entries: FastMap<&'static str, Entry<ParserClass>>,
+    max_len: usize,
+    first_byte: u128,
+}
+
+impl StrTable {
+    fn from_diff(
+        class: ParserClass,
+        table: impl Fn(&'static ParserFlags) -> &'static [(&'static str, Option<Entry<ParserClass>>)],
+    ) -> Self {
+        let mut entries = FastMap::default();
+        for &c in class.lineage() {
+            for &(key, val) in table(c.flags()) {
+                match val {
+                    Some(entry) => {
+                        entries.insert(key, entry);
+                    }
+                    None => {
+                        entries.remove(key);
+                    }
+                }
+            }
+        }
+        let mut max_len = 0;
+        let mut first_byte = 0u128;
+        for &key in entries.keys() {
+            max_len = max_len.max(key.len());
+            if let Some(&b) = key.as_bytes().first() {
+                if b < 128 {
+                    first_byte |= 1u128 << b.to_ascii_uppercase();
+                } else {
+                    first_byte = u128::MAX;
+                }
+            }
+        }
+        Self {
+            entries,
+            max_len,
+            first_byte,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get_upper(&self, upper: &str) -> Option<Entry<ParserClass>> {
+        if upper.len() > self.max_len {
+            return None;
+        }
+        self.entries.get(upper).copied()
+    }
+
+    /// Case-insensitive lookup without allocating a `String` for ASCII inputs up to 64 bytes.
+    #[inline]
+    pub(crate) fn get_ci(&self, text: &str) -> Option<Entry<ParserClass>> {
+        let len = text.len();
+        if len == 0 {
+            return None;
+        }
+        if text.is_ascii() {
+            if len > self.max_len {
+                return None;
+            }
+            let b0 = text.as_bytes()[0].to_ascii_uppercase();
+            if self.first_byte & (1u128 << b0) == 0 {
+                return None;
+            }
+            if len <= 64 {
+                let mut buf = [0u8; 64];
+                for (dst, &src) in buf[..len].iter_mut().zip(text.as_bytes()) {
+                    *dst = src.to_ascii_uppercase();
+                }
+                let upper = std::str::from_utf8(&buf[..len]).ok()?;
+                return self.entries.get(upper).copied();
+            }
+        }
+        self.entries.get(text.to_uppercase().as_str()).copied()
+    }
+}
+
+/// Pre-merged parser dispatch tables built once per [`ParserClass`].
+pub(crate) struct ParserTables {
+    pub(crate) primary_parsers: TokenTable<(Entry<ParserClass>, Option<TokenFn>)>,
+    pub(crate) string_parsers: TokenTable<(Entry<ParserClass>, Option<TokenFn>)>,
+    pub(crate) numeric_parsers: TokenTable<(Entry<ParserClass>, Option<TokenFn>)>,
+    pub(crate) statement_parsers: TokenTable<(Entry<ParserClass>, Option<ParseFn>)>,
+    pub(crate) unary_parsers: TokenTable<(Entry<ParserClass>, Option<ParseFn>)>,
+    pub(crate) placeholder_parsers: TokenTable<(Entry<ParserClass>, Option<ParseFn>)>,
+    pub(crate) query_modifier_parsers: TokenTable<Entry<ParserClass>>,
+    pub(crate) column_operators: TokenTable<Entry<ParserClass>>,
+    pub(crate) range_parsers: TokenTable<Entry<ParserClass>>,
+    pub(crate) bitwise: TokenTable<Entry<ParserClass>>,
+    pub(crate) json_operators: TokenTable<Entry<ParserClass>>,
+    pub(crate) lambdas: TokenTable<Entry<ParserClass>>,
+    pub(crate) no_paren_function_parsers: StrTable,
+    pub(crate) function_parsers: StrTable,
+    pub(crate) functions: StrTable,
+    pub(crate) equality: TokenTable<Kind>,
+    pub(crate) comparison: TokenTable<Kind>,
+    pub(crate) term: TokenTable<Kind>,
+    pub(crate) factor: TokenTable<Kind>,
+    pub(crate) no_paren_functions: TokenTable<Kind>,
+}
+
+fn parser_tables(class: ParserClass) -> &'static ParserTables {
+    static CACHE: [OnceLock<ParserTables>; 64] = [const { OnceLock::new() }; 64];
+    CACHE[class as usize].get_or_init(|| {
+        let flags = class.flags();
+        let resolve_token = |table: Table| {
+            move |tok: TokenType, entry: Entry<ParserClass>| {
+                let fun = match entry {
+                    Entry::Ported(c) => (crate::parsers::port(c).token)(table, tok),
+                    _ => None,
+                };
+                (entry, fun)
+            }
+        };
+        let resolve_parse = |table: Table| {
+            move |tok: TokenType, entry: Entry<ParserClass>| {
+                let fun = match entry {
+                    Entry::Ported(c) => (crate::parsers::port(c).parser)(table, Key::Token(tok)),
+                    _ => None,
+                };
+                (entry, fun)
+            }
+        };
+        ParserTables {
+            primary_parsers: TokenTable::from_diff(
+                class,
+                |f| f.primary_parsers,
+                resolve_token(Table::Primary),
+            ),
+            string_parsers: TokenTable::from_diff(
+                class,
+                |f| f.string_parsers,
+                resolve_token(Table::String),
+            ),
+            numeric_parsers: TokenTable::from_diff(
+                class,
+                |f| f.numeric_parsers,
+                resolve_token(Table::Numeric),
+            ),
+            statement_parsers: TokenTable::from_diff(
+                class,
+                |f| f.statement_parsers,
+                resolve_parse(Table::Statement),
+            ),
+            unary_parsers: TokenTable::from_diff(
+                class,
+                |f| f.unary_parsers,
+                resolve_parse(Table::Unary),
+            ),
+            placeholder_parsers: TokenTable::from_diff(
+                class,
+                |f| f.placeholder_parsers,
+                resolve_parse(Table::Placeholder),
+            ),
+            query_modifier_parsers: TokenTable::from_diff(
+                class,
+                |f| f.query_modifier_parsers,
+                |_, e| e,
+            ),
+            column_operators: TokenTable::from_diff(class, |f| f.column_operators, |_, e| e),
+            range_parsers: TokenTable::from_diff(class, |f| f.range_parsers, |_, e| e),
+            bitwise: TokenTable::from_diff(class, |f| f.bitwise, |_, e| e),
+            json_operators: TokenTable::from_diff(class, |f| f.json_operators, |_, e| e),
+            lambdas: TokenTable::from_diff(class, |f| f.lambdas, |_, e| e),
+            no_paren_function_parsers: StrTable::from_diff(class, |f| f.no_paren_function_parsers),
+            function_parsers: StrTable::from_diff(class, |f| f.function_parsers),
+            functions: StrTable::from_diff(class, |f| f.functions),
+            equality: TokenTable::from_pairs(flags.equality),
+            comparison: TokenTable::from_pairs(flags.comparison),
+            term: TokenTable::from_pairs(flags.term),
+            factor: TokenTable::from_pairs(flags.factor),
+            no_paren_functions: TokenTable::from_pairs(flags.no_paren_functions),
+        }
+    })
+}
+
 // py: parser.py::Parser
 pub struct Parser {
     pub dialect: Dialect,
     pub class: ParserClass,
     pub flags: &'static ParserFlags,
+    pub(crate) tables: &'static ParserTables,
     pub(crate) hooks: ParserHooks,
     pub options: ParserOptions,
     pub ast: Ast,
@@ -184,6 +425,22 @@ pub struct Parser {
     pub schema: Option<MappingSchema>,
     pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
+}
+
+/// The hook table of `class`, built once per class.
+fn parser_hooks(class: ParserClass) -> ParserHooks {
+    static CACHE: [OnceLock<ParserHooks>; 64] = [const { OnceLock::new() }; 64];
+    let build = || {
+        let mut hooks = ParserHooks::BASE;
+        for class in class.lineage() {
+            (crate::parsers::port(*class).hooks)(&mut hooks);
+        }
+        hooks
+    };
+    match CACHE.get(class as usize) {
+        Some(cached) => *cached.get_or_init(build),
+        None => build(),
+    }
 }
 
 /// The methods `class` lacks, worked out once per class.
@@ -240,12 +497,11 @@ impl Parser {
         class: ParserClass,
         options: ParserOptions,
     ) -> Res<Self> {
-        let mut hooks = ParserHooks::BASE;
-        for class in class.lineage() {
-            (crate::parsers::port(*class).hooks)(&mut hooks);
-        }
+        let hooks = parser_hooks(class);
+        let tables = parser_tables(class);
         Ok(Self {
             flags: class.flags(),
+            tables,
             user: dialect.user.clone(),
             schema: None,
             dialect,
@@ -691,7 +947,18 @@ impl Parser {
     }
 
     pub fn update_positions(&mut self, id: NodeId, token: &Token) {
-        let positions = [token.line, token.col, token.start, token.end];
+        self.update_positions_raw(id, token.line, token.col, token.start, token.end);
+    }
+
+    pub(crate) fn update_positions_raw(
+        &mut self,
+        id: NodeId,
+        line: usize,
+        col: usize,
+        start: usize,
+        end: usize,
+    ) {
+        let positions = [line, col, start, end];
         self.ast
             .update_positions(id, positions.map(|position| Some(position as i64)));
     }
@@ -896,7 +1163,7 @@ impl Parser {
     fn run(
         mut self,
         parse_method: ParseFn,
-        raw_tokens: Vec<Token>,
+        mut raw_tokens: Vec<Token>,
         sql: &str,
     ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
         self.sql = sql.to_owned();
@@ -917,10 +1184,19 @@ impl Parser {
             false => Vec::new(),
         };
         let expected = self.destructive_keywords(&raw_tokens);
-        // Most inputs are a single statement, so its tokens are the only chunk.
-        let (mut chunks, raw_tokens) = match !breaks.is_empty() || raw_tokens.iter().any(splits) {
+        // Most inputs are a single statement (optionally ending in a bare `;`), so reuse `raw_tokens` in place.
+        let trailing_bare_semi = raw_tokens
+            .last()
+            .is_some_and(|t| t.token_type == TokenType::SEMICOLON && t.comments.is_empty());
+        let prefix = &raw_tokens[..raw_tokens.len() - usize::from(trailing_bare_semi)];
+        let (mut chunks, raw_tokens) = match !breaks.is_empty() || prefix.iter().any(splits) {
             true => (vec![Vec::new()], raw_tokens),
-            false => (vec![raw_tokens], Vec::new()),
+            false => {
+                if trailing_bare_semi {
+                    raw_tokens.pop();
+                }
+                (vec![raw_tokens], Vec::new())
+            }
         };
         let mut tokens = raw_tokens.into_iter().enumerate().peekable();
         while let Some((i, mut token)) = tokens.next() {

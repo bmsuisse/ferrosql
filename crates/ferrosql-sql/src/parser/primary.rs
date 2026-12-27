@@ -248,13 +248,22 @@ impl Parser {
     }
 
     fn parse_token_entry(&mut self, table: Table, token_type: TokenType) -> Res<Option<NodeId>> {
-        let entry = match table {
-            Table::Primary => self.class.entry(|flags| flags.primary_parsers, &token_type),
-            Table::String => self.class.entry(|flags| flags.string_parsers, &token_type),
-            _ => self.class.entry(|flags| flags.numeric_parsers, &token_type),
+        let found = match table {
+            Table::Primary => self.tables.primary_parsers.get(token_type),
+            Table::String => self.tables.string_parsers.get(token_type),
+            _ => self.tables.numeric_parsers.get(token_type),
         };
-        let key = Key::Token(token_type);
-        let parse = ported(entry, table, key, |port| (port.token)(table, token_type))?;
+        let parse = match found {
+            Some((_, Some(parse))) => parse,
+            _ => {
+                let entry = found.map(|(e, _)| e);
+                return Err(crate::parsers::not_ported(
+                    table,
+                    Key::Token(token_type),
+                    entry,
+                ));
+            }
+        };
         let token = self.prev().clone();
         parse(self, &token)
     }
@@ -288,18 +297,19 @@ impl Parser {
 
     pub(crate) fn parse_primary_token(&mut self, token: &crate::tokens::Token) -> Res {
         let token_type = token.token_type;
-        let entry = self.class.entry(|flags| flags.primary_parsers, &token_type);
-        let key = Key::Token(token_type);
-        let parse = ported(entry, Table::Primary, key, |port| {
-            (port.token)(Table::Primary, token_type)
-        })?;
-        parse(self, token)
+        let found = self.tables.primary_parsers.get(token_type);
+        match found {
+            Some((_, Some(parse))) => parse(self, token),
+            _ => Err(crate::parsers::not_ported(
+                Table::Primary,
+                Key::Token(token_type),
+                found.map(|(e, _)| e),
+            )),
+        }
     }
 
     fn is_primary(&self, token_type: TokenType) -> bool {
-        self.class
-            .entry(|flags| flags.primary_parsers, &token_type)
-            .is_some()
+        self.tables.primary_parsers.contains(token_type)
     }
 
     // py: parser.py::Parser._parse_primary
@@ -347,9 +357,27 @@ impl Parser {
             return Ok(None);
         }
         let comments = self.prev_comments.clone();
-        let expressions = match self.parse_select(SelectArgs::default())? {
-            Some(query) => vec![query],
-            None => self.parse_expressions()?,
+        let is_simplified_pivot = matches!(self.curr_type(), TokenType::PIVOT | TokenType::UNPIVOT)
+            && matches!(
+                self.next_type(),
+                TokenType::VAR
+                    | TokenType::IDENTIFIER
+                    | TokenType::L_PAREN
+                    | TokenType::SELECT
+                    | TokenType::FROM
+                    | TokenType::VALUES
+            );
+        let expressions = if is_simplified_pivot {
+            let unpivot = self.curr_type() == TokenType::UNPIVOT;
+            self.advance();
+            self.parse_simplified_pivot(unpivot.then_some(true))?
+                .into_iter()
+                .collect()
+        } else {
+            match self.parse_select(SelectArgs::default())? {
+                Some(query) => vec![query],
+                None => self.parse_expressions()?,
+            }
         };
 
         let first = expressions.first().copied();
@@ -358,7 +386,9 @@ impl Parser {
         } else if expressions.len() > 1 || self.prev_type() == TokenType::COMMA {
             Some(node!(self, Kind::Tuple, expressions)?)
         } else if let Some(query) = first
-            && self.ast.is_any(query, &[Kind::Select, Kind::SetOperation])
+            && self
+                .ast
+                .is_any(query, &[Kind::Select, Kind::SetOperation, Kind::Pivot])
         {
             self.parse_subquery(Some(query), false)?
         } else if let Some(query) = first
@@ -571,30 +601,42 @@ impl Parser {
     fn parse_column_parts_fast(&mut self) -> Res {
         let index = self.index;
         let flags = self.flags;
-        let mut parts = Vec::new();
-        let mut all_comments = Vec::new();
+        let tables = self.tables;
+        let mut head = [None; 4];
+        let mut head_len = 0usize;
+        let mut tail: Vec<NodeId> = Vec::new();
+        let mut all_comments: Vec<String> = Vec::new();
 
         while self.match_set(&flags.identifier_tokens) {
-            let token = self.prev().clone();
-            let mut comments = self.prev_comments.clone();
-
-            let upper = token.text.to_uppercase();
+            let prev = self.prev();
             // CONNECT BY adds PRIOR to the no-paren functions.
-            if parts.is_empty()
-                && (self.prior_is_function && upper == "PRIOR"
-                    || self
-                        .class
-                        .entry(|flags| flags.no_paren_function_parsers, upper.as_str())
+            if head_len == 0
+                && (self.prior_is_function && prev.text.eq_ignore_ascii_case("PRIOR")
+                    || tables
+                        .no_paren_function_parsers
+                        .get_ci(&prev.text)
                         .is_some())
             {
                 self.retreat(index);
                 return Ok(None);
             }
 
+            let (line, col, start, end) = (prev.line, prev.col, prev.start, prev.end);
+            let quoted = prev.token_type == TokenType::IDENTIFIER;
+            let text = prev.text.clone();
+            let had_comments = !self.prev_comments.is_empty();
+            let mut comments = if had_comments {
+                std::mem::take(&mut self.prev_comments)
+            } else {
+                Vec::new()
+            };
+
             let has_dot = self.match_(TokenType::DOT);
             let next = self.curr_type();
             if !has_dot {
-                if self.is_column_operator(next) || flags.column_postfix_tokens.contains(next) {
+                if tables.column_operators.contains(next)
+                    || flags.column_postfix_tokens.contains(next)
+                {
                     self.retreat(index);
                     return Ok(None);
                 }
@@ -603,42 +645,48 @@ impl Parser {
                 return Ok(None);
             }
 
-            if !comments.is_empty() {
+            if had_comments {
                 all_comments.append(&mut comments);
                 self.prev_comments.clear();
             }
 
-            let quoted = token.token_type == TokenType::IDENTIFIER;
-            let part = make!(
-                self.ast,
-                Kind::Identifier,
-                this = token.text.as_str(),
-                quoted
-            );
-            parts.push(self.finish_at(part, &token, Vec::new())?);
+            let part = make!(self.ast, Kind::Identifier, this = text, quoted);
+            self.update_positions_raw(part, line, col, start, end);
+            let part = self.finish(part, Vec::new())?;
+            if head_len < 4 {
+                head[head_len] = Some(part);
+                head_len += 1;
+            } else {
+                tail.push(part);
+            }
 
             if !has_dot {
                 break;
             }
         }
 
-        let names: &[&str] = match parts.len() {
-            0 => return Ok(None),
-            1 => &["this"],
-            2 => &["this", "table"],
-            3 => &["this", "table", "db"],
-            _ => &["this", "table", "db", "catalog"],
-        };
         // The last parts name the column; more than four parts make a Dot chain.
-        let named = names.len();
-        let args: Vec<(&'static str, Value)> = ["this", "table", "db", "catalog"]
-            .into_iter()
-            .take(named)
-            .enumerate()
-            .map(|(i, key)| (key, parts[named - 1 - i].into()))
-            .collect();
-        let mut column = self.ast.create(Kind::Column, args);
-        for &part in &parts[named..] {
+        let mut column = match head {
+            [None, ..] => return Ok(None),
+            [Some(p0), None, ..] => self.ast.create(Kind::Column, [("this", p0.into())]),
+            [Some(p0), Some(p1), None, ..] => self
+                .ast
+                .create(Kind::Column, [("this", p1.into()), ("table", p0.into())]),
+            [Some(p0), Some(p1), Some(p2), None] => self.ast.create(
+                Kind::Column,
+                [("this", p2.into()), ("table", p1.into()), ("db", p0.into())],
+            ),
+            [Some(p0), Some(p1), Some(p2), Some(p3)] => self.ast.create(
+                Kind::Column,
+                [
+                    ("this", p3.into()),
+                    ("table", p2.into()),
+                    ("db", p1.into()),
+                    ("catalog", p0.into()),
+                ],
+            ),
+        };
+        for part in tail {
             column = make!(self.ast, Kind::Dot, this = column, expression = part);
         }
 
@@ -664,12 +712,6 @@ impl Parser {
         Ok(this)
     }
 
-    fn is_column_operator(&self, token_type: TokenType) -> bool {
-        self.class
-            .entry(|flags| flags.column_operators, &token_type)
-            .is_some()
-    }
-
     // py: parser.py::Parser._parse_column_ops
     pub fn parse_column_ops_base(&mut self, this: Option<NodeId>) -> Res {
         self.reach("_parse_column_ops");
@@ -681,7 +723,7 @@ impl Parser {
 
         while self.has_curr() {
             let op_token = self.curr_type();
-            let Some(op) = self.class.entry(|flags| flags.column_operators, &op_token) else {
+            let Some(op) = self.tables.column_operators.get(op_token) else {
                 break;
             };
             let has_op = op != Entry::Null;
@@ -810,14 +852,12 @@ impl Parser {
 
     // py: parser.py::Parser._identifier_expression
     pub fn identifier_expression(&mut self, quoted: Option<bool>) -> Res<NodeId> {
-        let token = self.prev().clone();
-        let id = make!(
-            self.ast,
-            Kind::Identifier,
-            this = token.text.as_str(),
-            quoted
-        );
-        self.finish_at(id, &token, Vec::new())
+        let prev = self.prev();
+        let (line, col, start, end) = (prev.line, prev.col, prev.start, prev.end);
+        let text = prev.text.clone();
+        let id = make!(self.ast, Kind::Identifier, this = text, quoted);
+        self.update_positions_raw(id, line, col, start, end);
+        self.finish(id, Vec::new())
     }
 
     // py: parser.py::Parser._parse_identifier
@@ -853,11 +893,7 @@ impl Parser {
     pub fn parse_string_base(&mut self) -> Res {
         self.reach("_parse_string");
         let token_type = self.curr_type();
-        if self
-            .class
-            .entry(|flags| flags.string_parsers, &token_type)
-            .is_some()
-        {
+        if self.tables.string_parsers.contains(token_type) {
             self.advance();
             return self.parse_token_entry(Table::String, token_type);
         }
@@ -867,11 +903,7 @@ impl Parser {
     // py: parser.py::Parser._parse_number
     pub fn parse_number(&mut self) -> Res {
         let token_type = self.curr_type();
-        if self
-            .class
-            .entry(|flags| flags.numeric_parsers, &token_type)
-            .is_some()
-        {
+        if self.tables.numeric_parsers.contains(token_type) {
             self.advance();
             return self.parse_token_entry(Table::Numeric, token_type);
         }
@@ -975,15 +1007,25 @@ impl Parser {
     // py: parser.py::Parser._parse_placeholder
     pub fn parse_placeholder_base(&mut self) -> Res {
         let token_type = self.curr_type();
-        let entry = self
-            .class
-            .entry(|flags| flags.placeholder_parsers, &token_type);
-        if let Some(parse) = self.parser_entry(entry, Table::Placeholder, Key::Token(token_type))? {
-            self.advance();
-            if let Some(placeholder) = self.nested(parse)? {
-                return Ok(Some(placeholder));
+        if let Some((entry, fun)) = self.tables.placeholder_parsers.get(token_type) {
+            let parse = match (entry, fun) {
+                (Entry::Null, _) => None,
+                (_, Some(parse)) => Some(parse),
+                (entry, None) => {
+                    return Err(crate::parsers::not_ported(
+                        Table::Placeholder,
+                        Key::Token(token_type),
+                        Some(entry),
+                    ));
+                }
+            };
+            if let Some(parse) = parse {
+                self.advance();
+                if let Some(placeholder) = self.nested(parse)? {
+                    return Ok(Some(placeholder));
+                }
+                self.retreat(self.index - 1);
             }
-            self.retreat(self.index - 1);
         }
         Ok(None)
     }

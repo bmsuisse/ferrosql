@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::normalize_identifiers::normalize_identifier;
 use super::schema::{MappingSchema, parse_data_type};
@@ -273,15 +273,15 @@ pub fn binary_coercion(
     right: NodeId,
     types: (DType, DType),
 ) -> Option<Ty> {
-    let numeric = numeric_types();
+    let is_numeric = |t| is_integer_type(t) || is_real_type(t);
     let text = |t| TEXT_TYPES.contains(&t);
     let literal =
         |literal, other| Ty::D(coerce_date_literal(ast, literal, ast.child(other, "unit")));
     Some(match types {
         (l, DType::INTERVAL) if text(l) => literal(left, right),
         (DType::INTERVAL, r) if text(r) => literal(right, left),
-        (l, r) if text(l) && numeric.contains(&r) => Ty::from(ast.type_of(right)),
-        (l, r) if numeric.contains(&l) && text(r) => Ty::from(ast.type_of(left)),
+        (l, r) if text(l) && is_numeric(r) => Ty::from(ast.type_of(right)),
+        (l, r) if is_numeric(l) && text(r) => Ty::from(ast.type_of(left)),
         _ => return None,
     })
 }
@@ -377,10 +377,10 @@ impl<'a> TypeAnnotator<'a> {
             scopes: Scopes::default(),
             visited: NodeSet::default(),
             null_expressions: Vec::new(),
-            setop_column_types: HashMap::new(),
-            table_column_aliases: HashMap::new(),
+            setop_column_types: HashMap::default(),
+            table_column_aliases: HashMap::default(),
             overwrite_types,
-            scope_source_selects: HashMap::new(),
+            scope_source_selects: HashMap::default(),
             binary_coercions: None,
         }
     }
@@ -878,7 +878,7 @@ impl<'a> TypeAnnotator<'a> {
         scope: ScopeId,
     ) -> Res<Ty> {
         if !self.table_column_aliases.contains_key(&source) {
-            let mut aliases = HashMap::new();
+            let mut aliases = HashMap::default();
             let alias_columns: Vec<String> = self
                 .ast
                 .alias_column_names(source)

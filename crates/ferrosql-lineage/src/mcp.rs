@@ -1,0 +1,1307 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use ferrosql::ast::{Ast, Kind, NodeId};
+use ferrosql::dialects::Dialect;
+use ferrosql::generator::GeneratorOptions;
+use ferrosql::optimizer::normalize_identifiers::normalize_identifiers;
+use ferrosql::optimizer::schema::{Mapping, MappingSchema};
+use ferrosql::optimizer::{Options as OptimizerOptions, optimize as run_optimize};
+use ferrosql::parser::ParserOptions;
+use ferrosql::partial_lineage::TableSchema;
+use rayon::prelude::*;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::analyze::{self, ColumnInfo, ColumnSource, LineageGraph, TableInfo, TableSummary};
+use crate::usage::{self, UsedBy, UsedByUnknown};
+
+const DEFAULT_TABLES_LIMIT: usize = 100;
+const MAX_TABLES_LIMIT: usize = 500;
+const DEFAULT_DUPLICATES_LIMIT: usize = 20;
+const MAX_DUPLICATES_LIMIT: usize = 100;
+const MAX_DUP_OCCURRENCES: usize = 20;
+const MAX_DUP_SQL_BYTES: usize = 2048;
+const MIN_DUP_SQL_BYTES: usize = 40;
+const MAX_SQL_BYTES: usize = 48 * 1024;
+const MAX_RESULT_BYTES: usize = 64 * 1024;
+const MAX_SNIPPET_BYTES: usize = 200;
+const MAX_PATH_DEPTH: usize = 32;
+const MAX_PATHS_COLUMN: usize = 50;
+const MAX_PATHS_TABLE: usize = 10;
+const MAX_DFS_STEPS: usize = 2000;
+
+#[derive(Deserialize, JsonSchema)]
+struct TablesParams {
+    /// Optional case-insensitive substring filter matched against table id or layer.
+    #[serde(default)]
+    filter: Option<String>,
+    /// Maximum number of tables to return (default 100, max 500).
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LineageParams {
+    /// Table ID as returned by `tables`.
+    table: String,
+    /// Optional column name to trace upstream and downstream column paths.
+    #[serde(default)]
+    column: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SqlParams {
+    /// Table ID as returned by `tables`.
+    table: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TraceParams {
+    /// Table ID as returned by `tables`.
+    table: String,
+    /// Column name to trace upstream with transformation SQL and direct consumers.
+    column: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DuplicatesParams {
+    /// Maximum number of duplicate groups to return (default 20, max 100).
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CheckParams {
+    /// SQL query to validate against the folder's known tables and columns.
+    sql: String,
+    /// Input SQL dialect name (default "databricks").
+    #[serde(default)]
+    read: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TranspileParams {
+    /// SQL text to transpile.
+    sql: String,
+    /// Source SQL dialect name (default "databricks").
+    #[serde(default)]
+    read: Option<String>,
+    /// Target SQL dialect name (e.g. "duckdb", "postgres", "snowflake", "bigquery", "tsql").
+    write: String,
+    /// Pretty-print generated SQL (default false).
+    #[serde(default)]
+    pretty: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ImpactParams {
+    /// Table ID as returned by `tables`.
+    table: String,
+    /// Optional column name to compute column-level downstream blast radius and `used_by`.
+    #[serde(default)]
+    column: Option<String>,
+    /// Maximum hop depth to traverse downstream (default 16, max 32).
+    #[serde(default)]
+    max_depth: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SearchParams {
+    /// Case-insensitive substring query searched across table ids, column names, and SQL files.
+    query: String,
+    /// Maximum matches per category (default 25, max 100).
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OptimizeParams {
+    /// SQL query to optimize against the folder's known table schemas.
+    sql: String,
+    /// SQL dialect name for parsing and generating (default "databricks").
+    #[serde(default)]
+    dialect: Option<String>,
+    /// Pretty-print the optimized SQL (default false).
+    #[serde(default)]
+    pretty: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct OptimizeResponse {
+    dialect: String,
+    sql: String,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct TablesResponse {
+    total: usize,
+    returned: usize,
+    truncated: bool,
+    tables: Vec<TableSummary>,
+}
+
+#[derive(Serialize)]
+struct ColumnLineageResponse {
+    table: String,
+    column: String,
+    unresolved: Vec<String>,
+    upstream_paths: Vec<Vec<ColumnSource>>,
+    downstream_paths: Vec<Vec<ColumnSource>>,
+    used_by: Vec<UsedBy>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    used_by_unknown: Vec<UsedByUnknown>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct ColumnSummaryLineage {
+    name: String,
+    unresolved: Vec<String>,
+    upstream_paths: Vec<Vec<ColumnSource>>,
+    downstream_paths: Vec<Vec<ColumnSource>>,
+    used_by: Vec<UsedBy>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    used_by_unknown: Vec<UsedByUnknown>,
+}
+
+#[derive(Serialize)]
+struct TableLineageResponse {
+    id: String,
+    layer: String,
+    file: Option<String>,
+    error: Option<String>,
+    upstream_tables: Vec<String>,
+    downstream_tables: Vec<String>,
+    columns: Vec<ColumnSummaryLineage>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct SqlResponse {
+    table: String,
+    file: String,
+    sql: String,
+    truncated: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct DuplicateOccurrence {
+    table: String,
+    file: String,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct DuplicateGroup {
+    files: usize,
+    sql: String,
+    occurrences: Vec<DuplicateOccurrence>,
+}
+
+#[derive(Serialize)]
+struct DuplicatesResponse {
+    total: usize,
+    returned: usize,
+    truncated: bool,
+    duplicates: Vec<DuplicateGroup>,
+}
+
+#[derive(Serialize)]
+struct CheckDiagnostic {
+    kind: &'static str,
+    is_error: bool,
+    start: usize,
+    end: usize,
+    snippet: String,
+    message: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    suggestions: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CheckResponse {
+    ok: bool,
+    diagnostics: Vec<CheckDiagnostic>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct TranspileResponse {
+    read: String,
+    write: String,
+    statements: Vec<String>,
+    truncated: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Upstream,
+    Downstream,
+}
+
+struct PathCollector {
+    paths: Vec<Vec<ColumnSource>>,
+    truncated: bool,
+    max_paths: usize,
+    steps: usize,
+}
+
+pub struct LineageMcp {
+    graph: LineageGraph,
+    schemas: OnceLock<Vec<(String, TableSchema)>>,
+    opt_schemas: Mutex<HashMap<String, MappingSchema>>,
+    duplicates: OnceLock<Vec<DuplicateGroup>>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl LineageMcp {
+    pub fn new(graph: LineageGraph) -> Self {
+        Self {
+            graph,
+            schemas: OnceLock::new(),
+            opt_schemas: Mutex::default(),
+            duplicates: OnceLock::new(),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    pub fn from_folder(folder: &Path) -> Result<Self, String> {
+        let (graph, _) = analyze::analyze(folder)?;
+        Ok(Self::new(graph))
+    }
+
+    fn neighbors(&self, table: &str, column: &str, dir: Direction) -> Vec<ColumnSource> {
+        match dir {
+            Direction::Upstream => self
+                .graph
+                .table(table)
+                .and_then(|t| find_column(t, column))
+                .map_or_else(Vec::new, |c| c.sources.clone()),
+            Direction::Downstream => self
+                .graph
+                .rev_columns()
+                .get(&(table.to_owned(), column.to_lowercase()))
+                .map_or_else(Vec::new, |targets| {
+                    targets
+                        .iter()
+                        .map(|(t, c)| ColumnSource {
+                            table: t.clone(),
+                            column: c.clone(),
+                        })
+                        .collect()
+                }),
+        }
+    }
+
+    fn collect_paths(
+        &self,
+        table: &str,
+        column: &str,
+        dir: Direction,
+        max_paths: usize,
+    ) -> (Vec<Vec<ColumnSource>>, bool) {
+        let first_hops = self.neighbors(table, column, dir);
+        if first_hops.is_empty() {
+            return (Vec::new(), false);
+        }
+        let mut out = PathCollector {
+            paths: Vec::new(),
+            truncated: false,
+            max_paths,
+            steps: 0,
+        };
+        let mut stack = vec![ColumnSource {
+            table: table.to_owned(),
+            column: column.to_owned(),
+        }];
+        let mut visited = HashSet::new();
+        visited.insert((table.to_owned(), column.to_lowercase()));
+        for hop in first_hops {
+            self.dfs_paths(hop, dir, &mut stack, &mut visited, &mut out);
+            if out.truncated {
+                break;
+            }
+        }
+        (out.paths, out.truncated)
+    }
+
+    fn dfs_paths(
+        &self,
+        node: ColumnSource,
+        dir: Direction,
+        stack: &mut Vec<ColumnSource>,
+        visited: &mut HashSet<(String, String)>,
+        out: &mut PathCollector,
+    ) {
+        if out.paths.len() >= out.max_paths || out.steps >= MAX_DFS_STEPS {
+            out.truncated = true;
+            return;
+        }
+        out.steps += 1;
+
+        let key = (node.table.clone(), node.column.to_lowercase());
+        if !visited.insert(key.clone()) {
+            if stack.len() >= 2 {
+                out.paths.push(stack.clone());
+            }
+            return;
+        }
+        stack.push(node.clone());
+
+        let nexts = if stack.len() >= MAX_PATH_DEPTH {
+            out.truncated = true;
+            Vec::new()
+        } else {
+            self.neighbors(&node.table, &node.column, dir)
+        };
+
+        if nexts.is_empty() {
+            out.paths.push(stack.clone());
+        } else {
+            let mut expanded = false;
+            for next in nexts {
+                let next_key = (next.table.clone(), next.column.to_lowercase());
+                if visited.contains(&next_key) {
+                    continue;
+                }
+                expanded = true;
+                self.dfs_paths(next, dir, stack, visited, out);
+                if out.truncated {
+                    break;
+                }
+            }
+            if !expanded {
+                out.paths.push(stack.clone());
+            }
+        }
+
+        stack.pop();
+        visited.remove(&key);
+    }
+
+    /// The message for an id which names no table, with ids it may mean.
+    fn unknown_table(&self, id: &str) -> String {
+        let name = id.to_lowercase();
+        let name = name.strip_suffix(".sql").unwrap_or(&name);
+        let name = name.rsplit(['.', '/', '\\']).next().unwrap_or(name);
+        let mut near: Vec<&str> = self
+            .graph
+            .tables()
+            .keys()
+            .filter(|k| !name.is_empty() && k.to_lowercase().contains(name))
+            .map(String::as_str)
+            .collect();
+        let label = if near.is_empty() {
+            near = self.graph.tables().keys().map(String::as_str).collect();
+            "valid ids include"
+        } else {
+            "did you mean"
+        };
+        near.truncate(10);
+        format!("unknown table: {id}; {label}: {}", near.join(", "))
+    }
+
+    fn compute_duplicates(&self) -> Vec<DuplicateGroup> {
+        let Ok(dialect) = Dialect::get_or_raise("databricks") else {
+            return Vec::new();
+        };
+        let mut files: Vec<(String, String, PathBuf)> = self
+            .graph
+            .tables()
+            .keys()
+            .filter_map(|id| {
+                let (rel, abs) = self.graph.sql_file(id)?;
+                Some((id.clone(), rel.to_owned(), abs.to_path_buf()))
+            })
+            .collect();
+        files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        let per_file: Vec<Vec<(String, DuplicateOccurrence)>> = files
+            .par_iter()
+            .map(|(table, rel, abs)| extract_file_nodes(table, rel, abs, &dialect))
+            .collect();
+
+        let mut grouped: BTreeMap<String, Vec<DuplicateOccurrence>> = BTreeMap::new();
+        for items in per_file {
+            for (sql, occ) in items {
+                grouped.entry(sql).or_default().push(occ);
+            }
+        }
+
+        let mut out: Vec<DuplicateGroup> = grouped
+            .into_iter()
+            .filter_map(|(sql, mut occs)| {
+                let file_count = occs
+                    .iter()
+                    .map(|o| o.file.as_str())
+                    .collect::<BTreeSet<_>>()
+                    .len();
+                if file_count < 2 {
+                    return None;
+                }
+                occs.truncate(MAX_DUP_OCCURRENCES);
+                let (capped, _) = truncate_utf8(&sql, MAX_DUP_SQL_BYTES);
+                Some(DuplicateGroup {
+                    files: file_count,
+                    sql: capped.to_owned(),
+                    occurrences: occs,
+                })
+            })
+            .collect();
+
+        out.sort_by(|a, b| {
+            b.files
+                .cmp(&a.files)
+                .then_with(|| b.sql.len().cmp(&a.sql.len()))
+                .then_with(|| a.sql.cmp(&b.sql))
+        });
+        out
+    }
+}
+
+#[tool_router]
+impl LineageMcp {
+    #[tool(
+        description = "List analyzed tables with their ids, layer, column counts, unresolved counts, errors, and metadata. Covers the SQL files of the folder and the source tables they read.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn tables(&self, Parameters(params): Parameters<TablesParams>) -> CallToolResult {
+        let limit = params
+            .limit
+            .unwrap_or(DEFAULT_TABLES_LIMIT)
+            .min(MAX_TABLES_LIMIT);
+        let needle = params
+            .filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+
+        let mut matched = Vec::new();
+        for t in self.graph.summaries() {
+            if let Some(q) = &needle
+                && !t.id.to_lowercase().contains(q)
+                && !t.layer.to_lowercase().contains(q)
+            {
+                continue;
+            }
+            matched.push(t);
+        }
+
+        let total = matched.len();
+        matched.truncate(limit);
+
+        let mut resp = TablesResponse {
+            total,
+            returned: matched.len(),
+            truncated: total > limit,
+            tables: matched,
+        };
+        let text = fit_json(&mut resp, |r| {
+            if r.tables.pop().is_some() {
+                r.returned = r.tables.len();
+                r.truncated = true;
+                true
+            } else {
+                false
+            }
+        });
+        ok_text(text)
+    }
+
+    #[tool(
+        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Only the folder's SQL files are covered. Experimental: do not drop or rename a column on this alone, check the SQL.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn lineage(&self, Parameters(params): Parameters<LineageParams>) -> CallToolResult {
+        let Some(table) = self.graph.table(&params.table) else {
+            return tool_error(self.unknown_table(&params.table));
+        };
+
+        if let Some(col_name) = params.column.as_deref() {
+            let Some(col) = find_column(table, col_name)
+                .cloned()
+                .or_else(|| usage::unlisted_column(&self.graph, &table.id, col_name))
+            else {
+                return tool_error(format!(
+                    "unknown column '{}' on table '{}'",
+                    col_name, table.id
+                ));
+            };
+            let max = MAX_PATHS_COLUMN;
+            let (upstream_paths, up_trunc) =
+                self.collect_paths(&table.id, &col.name, Direction::Upstream, max);
+            let (downstream_paths, down_trunc) =
+                self.collect_paths(&table.id, &col.name, Direction::Downstream, max);
+            let (used_by, used_by_unknown, cut) = usage::used_by(&self.graph, &table.id, &col.name);
+            let mut resp = ColumnLineageResponse {
+                used_by,
+                used_by_unknown,
+                table: table.id.clone(),
+                column: col.name.clone(),
+                unresolved: col.unresolved.clone(),
+                upstream_paths,
+                downstream_paths,
+                truncated: up_trunc || down_trunc || cut,
+            };
+            let text = fit_json(&mut resp, |r| {
+                let popped = if r.upstream_paths.len() >= r.downstream_paths.len() {
+                    r.upstream_paths.pop().is_some()
+                } else {
+                    r.downstream_paths.pop().is_some()
+                };
+                let popped = popped || r.used_by.pop().is_some();
+                if popped {
+                    r.truncated = true;
+                }
+                popped
+            });
+            return ok_text(text);
+        }
+
+        let mut upstream_tables = BTreeSet::new();
+        let mut downstream_tables = BTreeSet::new();
+        if let Some(hood) = self.graph.neighborhood(&table.id, 1, 1) {
+            for edge in hood.edges {
+                if edge.to == table.id {
+                    upstream_tables.insert(edge.from.clone());
+                }
+                if edge.from == table.id {
+                    downstream_tables.insert(edge.to);
+                }
+            }
+        }
+
+        let max = MAX_PATHS_TABLE;
+        let mut truncated = false;
+        let columns: Vec<ColumnSummaryLineage> = table
+            .columns
+            .iter()
+            .map(|col| {
+                let (upstream_paths, up_t) =
+                    self.collect_paths(&table.id, &col.name, Direction::Upstream, max);
+                let (downstream_paths, down_t) =
+                    self.collect_paths(&table.id, &col.name, Direction::Downstream, max);
+                truncated |= up_t || down_t;
+                let (used_by, used_by_unknown, cut) =
+                    usage::used_by(&self.graph, &table.id, &col.name);
+                truncated |= cut;
+                ColumnSummaryLineage {
+                    used_by,
+                    used_by_unknown,
+                    name: col.name.clone(),
+                    unresolved: col.unresolved.clone(),
+                    upstream_paths,
+                    downstream_paths,
+                }
+            })
+            .collect();
+
+        let mut resp = TableLineageResponse {
+            id: table.id.clone(),
+            layer: table.layer.clone(),
+            file: table.file.clone(),
+            error: table.error.clone(),
+            upstream_tables: upstream_tables.into_iter().collect(),
+            downstream_tables: downstream_tables.into_iter().collect(),
+            columns,
+            truncated,
+        };
+        let text = fit_json(&mut resp, |r| {
+            if r.columns.pop().is_some() {
+                r.truncated = true;
+                true
+            } else {
+                false
+            }
+        });
+        ok_text(text)
+    }
+
+    #[tool(
+        description = "Explain how a column is computed: each step has transformation SQL, kind (source, copy, rename, calculation, aggregation, unresolved), the JOIN/WHERE/GROUP BY which apply, UNION branches with their source tables, and the tables a COUNT(*) counts. Also direct consumers and `used_by` (reads in filters, joins and other non-output positions) of the start column. `steps` follow values only, not columns used to filter or join. Experimental: do not drop or rename a column on this alone, check the SQL.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn trace(&self, Parameters(params): Parameters<TraceParams>) -> CallToolResult {
+        match self.graph.trace(&params.table, &params.column) {
+            Ok(mut resp) => {
+                let text = fit_json(&mut resp, |r| {
+                    if r.steps.len() > 1 {
+                        r.steps.pop();
+                        r.truncated = true;
+                        true
+                    } else if r.consumers.pop().is_some() || r.used_by.pop().is_some() {
+                        r.truncated = true;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                ok_text(text)
+            }
+            Err(err) => tool_error(err.to_string()),
+        }
+    }
+
+    #[tool(
+        description = "Read the SQL file which writes a table, by table id (e.g. schema.name, not a file path). Source tables have none.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn sql(&self, Parameters(params): Parameters<SqlParams>) -> CallToolResult {
+        let Some((rel, abs)) = self.graph.sql_file(&params.table) else {
+            return if self.graph.table(&params.table).is_some() {
+                tool_error(format!(
+                    "table '{}' is an external source with no SQL file",
+                    params.table
+                ))
+            } else {
+                tool_error(self.unknown_table(&params.table))
+            };
+        };
+        let text = match tokio::fs::read_to_string(abs).await {
+            Ok(text) => text,
+            Err(err) => return tool_error(format!("failed to read {rel}: {err}")),
+        };
+        let (sql, truncated) = truncate_utf8(&text, MAX_SQL_BYTES);
+        ok_json(&SqlResponse {
+            table: params.table,
+            file: rel.to_owned(),
+            sql: sql.to_owned(),
+            truncated,
+        })
+    }
+
+    #[tool(
+        description = "Find non-trivial CTEs and subqueries repeated across SQL files. Covers only whole CTEs and subqueries, not repeated expressions or conditions.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn duplicates(&self, Parameters(params): Parameters<DuplicatesParams>) -> CallToolResult {
+        let limit = params
+            .limit
+            .unwrap_or(DEFAULT_DUPLICATES_LIMIT)
+            .min(MAX_DUPLICATES_LIMIT);
+        let all = self.duplicates.get_or_init(|| self.compute_duplicates());
+        let total = all.len();
+        let taken: Vec<DuplicateGroup> = all.iter().take(limit).cloned().collect();
+        let mut resp = DuplicatesResponse {
+            total,
+            returned: taken.len(),
+            truncated: total > taken.len(),
+            duplicates: taken,
+        };
+        let text = fit_json(&mut resp, |r| {
+            if r.duplicates.pop().is_some() {
+                r.returned = r.duplicates.len();
+                r.truncated = true;
+                true
+            } else {
+                false
+            }
+        });
+        ok_text(text)
+    }
+
+    #[tool(
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, and tables with parse errors.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn summary(&self) -> CallToolResult {
+        ok_json(&self.graph.codebase_summary())
+    }
+
+    #[tool(
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, and non-output `used_by` / `used_by_unknown` references. Experimental: check the SQL before dropping or renaming anything.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn impact(&self, Parameters(params): Parameters<ImpactParams>) -> CallToolResult {
+        let Some(table) = self.graph.table(&params.table) else {
+            return tool_error(self.unknown_table(&params.table));
+        };
+        let depth = params.max_depth.unwrap_or(16).clamp(1, 32);
+        let Some(mut resp) = self
+            .graph
+            .impact(&table.id, params.column.as_deref(), depth)
+        else {
+            return tool_error(format!(
+                "unknown column '{}' on table '{}'",
+                params.column.unwrap_or_default(),
+                table.id
+            ));
+        };
+        let text = fit_json(&mut resp, |r| {
+            let popped = if r.affected_columns.len() >= r.affected_tables.len() {
+                r.affected_columns.pop().is_some()
+            } else {
+                r.affected_tables.pop().is_some()
+            };
+            let popped = popped || r.used_by.pop().is_some();
+            if popped {
+                r.truncated = true;
+            }
+            popped
+        });
+        ok_text(text)
+    }
+
+    #[tool(
+        description = "Search across table ids/layers, column names, and SQL file contents (returning matching file paths and line numbers).",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn search(&self, Parameters(params): Parameters<SearchParams>) -> CallToolResult {
+        let limit = params.limit.unwrap_or(25).clamp(1, 100);
+        let mut resp = self.graph.search(&params.query, limit);
+        let text = fit_json(&mut resp, |r| {
+            let popped =
+                r.sql.pop().is_some() || r.columns.pop().is_some() || r.tables.pop().is_some();
+            if popped {
+                r.truncated = true;
+            }
+            popped
+        });
+        ok_text(text)
+    }
+
+    #[tool(
+        description = "Optimize a SQL query using ferrosql's optimizer and the folder's analyzed table schemas. Does not run the query.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn optimize(&self, Parameters(params): Parameters<OptimizeParams>) -> CallToolResult {
+        let dialect_name = params
+            .dialect
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("databricks")
+            .to_owned();
+        let pretty = params.pretty.unwrap_or(false);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let dialect = Dialect::get_or_raise(&dialect_name)?;
+            let mut schema = {
+                let guard = self
+                    .opt_schemas
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.get(&dialect_name).cloned()
+            };
+            let mut schema = match schema.take() {
+                Some(found) => found,
+                None => {
+                    let schemas = self.schemas.get_or_init(|| self.graph.schemas());
+                    let built = build_mapping_schema(schemas, dialect.clone())?;
+                    let mut guard = self
+                        .opt_schemas
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard
+                        .entry(dialect_name.clone())
+                        .or_insert_with(|| built)
+                        .clone()
+                }
+            };
+            let (mut ast, root) = dialect.parse_one(&params.sql, ParserOptions::default())?;
+            let root = run_optimize(
+                &mut ast,
+                root,
+                &dialect,
+                &mut schema,
+                OptimizerOptions::default(),
+            )?;
+            let mut gen_opts = GeneratorOptions::default();
+            gen_opts.pretty = pretty;
+            dialect.generate_in_place(&mut ast, root, gen_opts)
+        }));
+        let sql = match result {
+            Ok(Ok(sql)) => sql,
+            Ok(Err(err)) => return tool_error(err.to_string()),
+            Err(_) => return tool_error("internal error while optimizing SQL"),
+        };
+        let (capped, truncated) = truncate_utf8(&sql, MAX_SQL_BYTES);
+        ok_json(&OptimizeResponse {
+            dialect: dialect_name,
+            sql: capped.to_owned(),
+            truncated,
+        })
+    }
+
+    #[tool(
+        description = "Validate a SQL query against the folder's tables and schemas. Does not run it or check data.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn check(&self, Parameters(params): Parameters<CheckParams>) -> CallToolResult {
+        let read = params
+            .read
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("databricks");
+        let dialect = match Dialect::get_or_raise(read) {
+            Ok(d) => d,
+            Err(err) => return tool_error(err.to_string()),
+        };
+        let found = match catch_unwind(AssertUnwindSafe(|| {
+            self.graph.check_sql(&params.sql, &dialect, read)
+        })) {
+            Ok(found) => found,
+            Err(_) => return tool_error("internal error while checking SQL"),
+        };
+        let diagnostics: Vec<CheckDiagnostic> = found
+            .into_iter()
+            .map(|d| {
+                let raw = params.sql.get(d.span.clone()).unwrap_or("");
+                let (snippet, _) = truncate_utf8(raw, MAX_SNIPPET_BYTES);
+                CheckDiagnostic {
+                    kind: d.kind.as_str(),
+                    is_error: d.is_error(),
+                    start: d.span.start,
+                    end: d.span.end,
+                    snippet: snippet.to_owned(),
+                    message: d.message,
+                    suggestions: d.suggestions,
+                }
+            })
+            .collect();
+        let ok = diagnostics.iter().all(|d| !d.is_error);
+        let mut resp = CheckResponse {
+            ok,
+            diagnostics,
+            truncated: false,
+        };
+        let text = fit_json(&mut resp, |r| {
+            if r.diagnostics.pop().is_some() {
+                r.truncated = true;
+                true
+            } else {
+                false
+            }
+        });
+        ok_text(text)
+    }
+
+    #[tool(
+        description = "Transpile SQL text from one dialect (default databricks) into another SQL dialect. Does not read the folder.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn transpile(&self, Parameters(params): Parameters<TranspileParams>) -> CallToolResult {
+        let read = params
+            .read
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("databricks")
+            .to_owned();
+        let pretty = params.pretty.unwrap_or(false);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut gen_opts = GeneratorOptions::default();
+            gen_opts.pretty = pretty;
+            ferrosql::transpile(
+                &params.sql,
+                &read,
+                &params.write,
+                ParserOptions::default(),
+                gen_opts,
+            )
+        }));
+        let statements = match result {
+            Ok(Ok(stmts)) => stmts,
+            Ok(Err(err)) => return tool_error(err.to_string()),
+            Err(_) => return tool_error("internal error while transpiling SQL"),
+        };
+        let mut capped = Vec::with_capacity(statements.len());
+        let mut used = 0_usize;
+        let mut truncated = false;
+        for stmt in statements {
+            if used >= MAX_SQL_BYTES {
+                truncated = true;
+                break;
+            }
+            let remaining = MAX_SQL_BYTES - used;
+            let (part, cut) = truncate_utf8(&stmt, remaining);
+            used += part.len();
+            capped.push(part.to_owned());
+            if cut {
+                truncated = true;
+                break;
+            }
+        }
+        let mut resp = TranspileResponse {
+            read,
+            write: params.write,
+            statements: capped,
+            truncated,
+        };
+        let text = fit_json(&mut resp, |r| {
+            if r.statements.len() > 1 {
+                r.statements.pop();
+                r.truncated = true;
+                true
+            } else {
+                false
+            }
+        });
+        ok_text(text)
+    }
+}
+
+#[tool_handler(
+    router = self.tool_router,
+    name = "ferrosql-lineage",
+    instructions = "Experimental: do not drop or rename a column on the word of these tools alone, check the SQL."
+)]
+impl ServerHandler for LineageMcp {}
+
+pub async fn serve_stdio(folder: &Path) -> Result<(), String> {
+    let folder = std::fs::canonicalize(folder)
+        .map_err(|e| format!("invalid folder {}: {e}", folder.display()))?;
+    if !folder.is_dir() {
+        return Err(format!("folder is not a directory: {}", folder.display()));
+    }
+    let (graph, summary) = analyze::analyze(&folder)?;
+    eprintln!(
+        "ferrosql-lineage mcp: files={} tables={} columns={} unresolved={} errors={} seconds={:.2}",
+        summary.files,
+        summary.tables,
+        summary.columns,
+        summary.unresolved,
+        summary.errors,
+        summary.seconds
+    );
+    let server = LineageMcp::new(graph);
+    let running = server
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(|e| format!("mcp server failed to start: {e}"))?;
+    // Python's SIGINT handler only sets a flag, and the runtime would wait for the read of stdin
+    tokio::spawn(async {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            std::process::exit(130);
+        }
+    });
+    running
+        .waiting()
+        .await
+        .map_err(|e| format!("mcp server failed: {e}"))?;
+    Ok(())
+}
+
+fn find_column<'a>(table: &'a TableInfo, column: &str) -> Option<&'a ColumnInfo> {
+    if let Some(col) = table.columns.iter().find(|c| c.name == column) {
+        return Some(col);
+    }
+    table
+        .columns
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(column))
+}
+
+fn extract_file_nodes(
+    table: &str,
+    rel: &str,
+    abs: &Path,
+    dialect: &Dialect,
+) -> Vec<(String, DuplicateOccurrence)> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(sql) = std::fs::read_to_string(abs) else {
+            return Vec::new();
+        };
+        let Ok((mut ast, statements)) = dialect.parse(&sql, ParserOptions::default()) else {
+            return Vec::new();
+        };
+        let mut gen_opts = GeneratorOptions::default();
+        gen_opts.normalize = true;
+        gen_opts.comments = false;
+
+        let mut out = Vec::new();
+        for stmt in statements.into_iter().flatten() {
+            if ast.is(stmt, Kind::Semicolon) {
+                continue;
+            }
+            normalize_identifiers(&mut ast, stmt, dialect, false);
+
+            let mut candidates: Vec<(&'static str, Option<String>, NodeId)> = Vec::new();
+            for node in ast.walk(stmt, true) {
+                if ast.is(node, Kind::CTE) {
+                    let Some(this) = ast.child(node, "this") else {
+                        continue;
+                    };
+                    let body = ast.unnest(this);
+                    if !ast.is_any(body, &[Kind::Select, Kind::SetOperation]) {
+                        continue;
+                    }
+                    let alias = ast.alias(node);
+                    let name = (!alias.is_empty()).then(|| alias.to_owned());
+                    candidates.push(("cte", name, body));
+                } else if ast.is(node, Kind::Subquery) {
+                    if ast[node]
+                        .parent
+                        .is_some_and(|p| ast.is_any(p, &[Kind::CTE, Kind::Subquery]))
+                    {
+                        continue;
+                    }
+                    let body = ast.unnest(node);
+                    if !ast.is_any(body, &[Kind::Select, Kind::SetOperation]) {
+                        continue;
+                    }
+                    let alias = ast.alias(node);
+                    let name = (!alias.is_empty()).then(|| alias.to_owned());
+                    candidates.push(("subquery", name, body));
+                }
+            }
+
+            for (kind, name, body) in candidates {
+                let Ok(generated) = dialect.generate(&mut ast, body, gen_opts.clone()) else {
+                    continue;
+                };
+                if is_trivial_query(&ast, body, &generated) {
+                    continue;
+                }
+                out.push((
+                    generated,
+                    DuplicateOccurrence {
+                        table: table.to_owned(),
+                        file: rel.to_owned(),
+                        kind,
+                        name,
+                    },
+                ));
+            }
+        }
+        out
+    }))
+    .unwrap_or_default()
+}
+
+fn is_trivial_query(ast: &Ast, body: NodeId, sql: &str) -> bool {
+    if sql.len() < MIN_DUP_SQL_BYTES {
+        return true;
+    }
+    if ast.is(body, Kind::SetOperation) {
+        return false;
+    }
+    if !ast.is(body, Kind::Select) {
+        return true;
+    }
+    const CLAUSES: &[&str] = &[
+        "joins",
+        "where",
+        "group",
+        "having",
+        "qualify",
+        "windows",
+        "distinct",
+        "laterals",
+        "pivots",
+        "distribute",
+        "order",
+        "limit",
+    ];
+    if CLAUSES.iter().any(|k| ast.get(body, k).truthy()) {
+        return false;
+    }
+    if let Some(from) = ast.child(body, "from_")
+        && let Some(src) = ast.child(from, "this")
+        && !ast.is(src, Kind::Table)
+    {
+        return false;
+    }
+    ast.expressions(body).iter().all(|v| {
+        v.as_node().is_some_and(|expr| {
+            let inner = ast.unalias(expr);
+            ast.is_any(inner, &[Kind::Column, Kind::Star])
+        })
+    })
+}
+
+pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> (&str, bool) {
+    if s.len() <= max_bytes {
+        return (s, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&s[..end], true)
+}
+
+fn fit_json<T: Serialize>(
+    value: &mut T,
+    mut shrink: impl FnMut(&mut T) -> bool,
+) -> Result<String, String> {
+    loop {
+        let text = serde_json::to_string(value).map_err(|e| format!("serialize error: {e}"))?;
+        if text.len() <= MAX_RESULT_BYTES || !shrink(value) {
+            return Ok(text);
+        }
+    }
+}
+
+fn ok_text(res: Result<String, String>) -> CallToolResult {
+    match res {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(err) => tool_error(err),
+    }
+}
+
+fn ok_json<T: Serialize>(value: &T) -> CallToolResult {
+    ok_text(serde_json::to_string(value).map_err(|e| format!("serialize error: {e}")))
+}
+
+pub(crate) fn build_mapping_schema(
+    schemas: &[(String, TableSchema)],
+    dialect: Dialect,
+) -> Result<MappingSchema, ferrosql::errors::SqlglotError> {
+    type ColList = Vec<(String, Mapping)>;
+    type CatalogMap = BTreeMap<String, BTreeMap<String, BTreeMap<String, ColList>>>;
+    let mut tree: CatalogMap = BTreeMap::new();
+    let mut flat: BTreeMap<String, ColList> = BTreeMap::new();
+    let max_depth = schemas
+        .iter()
+        .map(|(id, _)| id.split('.').count())
+        .max()
+        .unwrap_or(1);
+    for (id, schema) in schemas {
+        let cols: Vec<(String, Mapping)> = schema
+            .columns
+            .iter()
+            .map(|(name, _)| (name.clone(), Mapping::Type("UNKNOWN".to_owned())))
+            .collect();
+        let parts: Vec<&str> = id.split('.').collect();
+        match parts.as_slice() {
+            [cat, db, table] => {
+                tree.entry((*cat).to_owned())
+                    .or_default()
+                    .entry((*db).to_owned())
+                    .or_default()
+                    .insert((*table).to_owned(), cols);
+            }
+            [db, table] if max_depth <= 2 => {
+                tree.entry(String::new())
+                    .or_default()
+                    .entry((*db).to_owned())
+                    .or_default()
+                    .insert((*table).to_owned(), cols);
+            }
+            _ => {
+                flat.insert(id.clone(), cols);
+            }
+        }
+    }
+    let mapping = if !tree.is_empty() && max_depth >= 3 {
+        Mapping::Dict(
+            tree.into_iter()
+                .map(|(cat, dbs)| {
+                    (
+                        cat,
+                        Mapping::Dict(
+                            dbs.into_iter()
+                                .map(|(db, tables)| {
+                                    (
+                                        db,
+                                        Mapping::Dict(
+                                            tables
+                                                .into_iter()
+                                                .map(|(t, cols)| (t, Mapping::Dict(cols)))
+                                                .collect(),
+                                        ),
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+    } else if !tree.is_empty() {
+        let dbs = tree.into_values().next().unwrap_or_default();
+        Mapping::Dict(
+            dbs.into_iter()
+                .map(|(db, tables)| {
+                    (
+                        db,
+                        Mapping::Dict(
+                            tables
+                                .into_iter()
+                                .map(|(t, cols)| (t, Mapping::Dict(cols)))
+                                .collect(),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+    } else {
+        Mapping::Dict(
+            flat.into_iter()
+                .map(|(t, cols)| (t, Mapping::Dict(cols)))
+                .collect(),
+        )
+    };
+    MappingSchema::from_mapping(mapping, dialect, true)
+}
+
+fn tool_error(msg: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(msg.into())])
+}

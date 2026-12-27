@@ -148,3 +148,82 @@ def test_execute_refuses_what_it_would_ignore(body):
     for dialect in (custom, "executing"):
         with pytest.raises(NotImplementedError, match="execute"):
             executor.execute("SELECT a FROM t", tables={"t": [{"a": 1}]}, dialect=dialect)
+
+
+FAST_PATH_SCRIPTS = (
+    pytest.param(
+        """
+import ferrosql
+from ferrosql import exp
+from ferrosql.dialects import Postgres
+Postgres.Parser.FUNCTIONS["MYFUNC"] = lambda args: exp.func("CUSTOM_MYFUNC", *args)
+assert ferrosql.parse_one("SELECT MYFUNC(a)", read="postgres").sql() == "SELECT CUSTOM_MYFUNC(a)"
+""",
+        id="mutate_parser_functions",
+    ),
+    pytest.param(
+        """
+import ferrosql
+from ferrosql import exp
+from ferrosql.dialects import Postgres
+Postgres.Generator.TRANSFORMS[exp.Column] = lambda self, e: f"<{e.name}>"
+assert ferrosql.transpile("SELECT a FROM t", write="postgres") == ["SELECT <a> FROM t"]
+""",
+        id="mutate_generator_transforms",
+    ),
+    pytest.param(
+        """
+import ferrosql
+from ferrosql.dialects import Postgres
+Postgres.Generator.select_sql = lambda self, e: "CUSTOM SELECT"
+assert ferrosql.transpile("SELECT a FROM t", write="postgres") == ["CUSTOM SELECT"]
+""",
+        id="replace_generator_method",
+    ),
+    pytest.param(
+        """
+import ferrosql
+from ferrosql.dialects import Dialect
+Dialect.INDEX_OFFSET = 5
+e1 = ferrosql.parse_one("SELECT x[9]")
+e2 = ferrosql.parse_one("SELECT x[9]", read="")
+assert e1.find(ferrosql.exp.Bracket).args.get("source_offset") == 5
+assert e2.find(ferrosql.exp.Bracket).args.get("source_offset") == 5
+assert e1.sql("duckdb") == "SELECT x[9]"
+assert e2.sql("duckdb") == "SELECT x[9]"
+""",
+        id="mutate_base_dialect_flag",
+    ),
+    pytest.param(
+        """
+import ferrosql
+from ferrosql.dialects import Dialect
+class Custom(Dialect):
+    class Generator(Dialect.generator_class):
+        def select_sql(self, e):
+            return "ALIASED"
+Dialect.classes["custom_alias"] = Custom
+assert ferrosql.transpile("SELECT 1", write="custom_alias") == ["ALIASED"]
+""",
+        id="assign_dialect_classes",
+    ),
+    pytest.param(
+        """
+import ferrosql
+from ferrosql.dialects import Dialect, DuckDB
+assert Dialect.get("duckdb") is DuckDB
+assert "duckdb" in Dialect.classes
+assert ferrosql.transpile("SELECT a FROM t", "duckdb", "databricks") == ["SELECT a FROM t"]
+""",
+        id="stock_builtin_lookup",
+    ),
+)
+
+
+@pytest.mark.parametrize("script", FAST_PATH_SCRIPTS)
+def test_fast_path_invalidation_in_fresh_process(script):
+    import subprocess
+    import sys
+
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr

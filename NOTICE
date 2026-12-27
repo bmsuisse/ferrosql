@@ -22,3 +22,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+----
+
+The lineage app (crates/ferrosql-lineage/web) adapts styles and canvas code from
+nanolize (https://github.com/NVlabs/nanolize), Copyright (c) 2026 NVIDIA
+CORPORATION & AFFILIATES, under the Apache License 2.0
+(crates/ferrosql-lineage/web/LICENSE-APACHE-2.0), and embeds fonts under the SIL
+Open Font License 1.1. The fonts' and the bundled npm packages' licences are in
+crates/ferrosql-lineage/web/src/THIRD-PARTY.txt. In a wheel both files are under
+ferrosql-<version>.dist-info/licenses/, at those paths.

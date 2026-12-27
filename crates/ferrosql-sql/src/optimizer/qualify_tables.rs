@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::normalize_identifiers::{normalize_identifier, normalize_identifiers};
 use super::scope::{Dict, ScopeId, ScopeType, Scopes, Source, expr_error, traverse_scope};
@@ -94,19 +94,36 @@ impl<F: FnMut() -> String> Aliases<'_, F> {
     }
 }
 
-/// DuckDB's `FROM a JOIN b SELECT` parses with the joins on the table, where the later rules,
-/// which expect them on the SELECT, lose them.
-fn hoist_from_first_joins(ast: &mut Ast, expression: NodeId) {
-    let selects: Vec<NodeId> = ast
-        .walk(expression, true)
-        .filter(|&node| ast.is(node, Kind::Select))
-        .collect();
-    for select in selects {
-        let table = ast
+/// DuckDB's `FROM a JOIN b SELECT` parses with the joins on the table, and a ClickHouse setting's
+/// name parses as a column; one walk finds both so ordinary queries scan the tree once.
+fn prepare_tree(ast: &mut Ast, expression: NodeId) {
+    let mut from_first = Vec::new();
+    let mut settings = Vec::new();
+    for node in ast.walk(expression, true) {
+        if ast.is(node, Kind::Select) {
+            if ast
+                .child(node, "from_")
+                .and_then(|from| ast.child(from, "this"))
+                .is_some_and(|table| ast.is(table, Kind::Table) && ast.get(table, "joins").truthy())
+            {
+                from_first.push(node);
+            }
+        } else if ast.is(node, Kind::Column)
+            && ast.text(node, "table").is_empty()
+            && ast[node].parent.is_some_and(|eq| {
+                ast.is(eq, Kind::EQ)
+                    && ast[eq].arg_key.as_deref() == Some("settings")
+                    && ast[node].arg_key.as_deref() == Some("this")
+            })
+        {
+            settings.push(node);
+        }
+    }
+    for select in from_first {
+        let Some(table) = ast
             .child(select, "from_")
             .and_then(|from| ast.child(from, "this"))
-            .filter(|&table| ast.is(table, Kind::Table) && ast.get(table, "joins").truthy());
-        let Some(table) = table else {
+        else {
             continue;
         };
         let mut joins = ast.get(table, "joins").items().to_vec();
@@ -114,31 +131,27 @@ fn hoist_from_first_joins(ast: &mut Ast, expression: NodeId) {
         ast.set(table, "joins", Value::None);
         ast.set(select, "joins", joins);
     }
-}
-
-/// A ClickHouse setting's name parses as a column, which `qualify_columns` cannot resolve.
-fn name_settings(ast: &mut Ast, expression: NodeId) {
-    let names: Vec<NodeId> = ast
-        .walk(expression, true)
-        .filter(|&node| ast.is(node, Kind::Column) && ast.text(node, "table").is_empty())
-        .filter(|&node| {
-            ast[node].parent.is_some_and(|eq| {
-                ast.is(eq, Kind::EQ)
-                    && ast[eq].arg_key.as_deref() == Some("settings")
-                    && ast[node].arg_key.as_deref() == Some("this")
-            })
-        })
-        .collect();
-    for column in names {
+    for column in settings {
         let name = ast.name(column).to_owned();
         let var = make!(ast, Kind::Var, this = name);
         ast.replace(column, var);
     }
 }
 
+fn is_plain_ascii_ident(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    matches!(bytes.first(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
 // py: expressions/builders.py::parse_identifier
 /// Parses `name` as an identifier, in `ast`.
 fn parse_identifier(ast: &mut Ast, name: &str, dialect: &Dialect) -> Res<NodeId> {
+    if is_plain_ascii_ident(name) {
+        return Ok(ast.identifier(name, None));
+    }
     let options = ParserOptions {
         error_level: ErrorLevel::Immediate,
         ..Default::default()
@@ -235,14 +248,13 @@ pub fn qualify_tables(
         }
     }
 
-    hoist_from_first_joins(ast, expression);
-    name_settings(ast, expression);
+    prepare_tree(ast, expression);
 
     // Expanding join constructs exposes new sources, so the scopes are rebuilt until done
     let (mut scopes, mut order) = traverse_scope(ast, expression)?;
     loop {
         let mut expanded = false;
-        let mut moved = HashSet::new();
+        let mut moved = HashSet::default();
         for &scope in &order {
             for derived in scopes.collected(ast, scope).derived_tables.clone() {
                 // Python copies the source, so it expands neither what an outer expansion has
@@ -273,7 +285,7 @@ pub fn qualify_tables(
         dialect,
         canonicalize: options.canonicalize_table_aliases,
         next,
-        canonical: HashMap::new(),
+        canonical: HashMap::default(),
     };
     for scope in order {
         let parent = scopes[scope].parent;

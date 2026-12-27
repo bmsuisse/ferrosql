@@ -214,9 +214,7 @@ impl Parser {
     /// The argument name and value of a query modifier.
     fn parse_query_modifier(&mut self, token_type: TokenType) -> Res<(&'static str, Value)> {
         let key = Key::Token(token_type);
-        let entry = self
-            .class
-            .entry(|flags| flags.query_modifier_parsers, &token_type);
+        let entry = self.tables.query_modifier_parsers.get(token_type);
         let parse = ported(entry, Table::QueryModifier, key, |port| {
             (port.modifier)(token_type)
         })?;

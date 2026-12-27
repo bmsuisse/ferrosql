@@ -8,8 +8,21 @@ import ferrosql
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="python -m ferrosql")
+    if len(sys.argv) >= 2 and sys.argv[1] == "lineage":
+        # without -P or -I, `-m` imports from the current folder, which is the scanned one
+        isolate = "-P" if sys.version_info >= (3, 11) else "-I"
+        try:
+            ferrosql._lineage_app(sys.argv[2:], [sys.executable, isolate, "-m", "ferrosql", "lineage"])
+        except KeyboardInterrupt:
+            sys.exit(130)
+        except RuntimeError as error:
+            print(error, file=sys.stderr)
+            sys.exit(2)
+        return
+
+    parser = argparse.ArgumentParser(prog="ferrosql")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("lineage", help="serve the lineage web UI for a folder of SQL files")
     command = commands.add_parser("format", help="format SQL files in place")
     command.add_argument("files", nargs="+", type=pathlib.Path)
     command.add_argument("--check", action="store_true", help="write nothing; exit with 1 if a file would change")
@@ -48,4 +61,5 @@ def main():
     sys.exit(status)
 
 
-main()
+if __name__ == "__main__":
+    main()

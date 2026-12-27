@@ -25,7 +25,7 @@ impl Parser {
         };
         let group = self.parse_group()?;
 
-        node!(
+        let pivot = node!(
             self,
             Kind::Pivot,
             this,
@@ -34,8 +34,15 @@ impl Parser {
             group,
             unpivot = is_unpivot,
             into
-        )
-        .map(Some)
+        )?;
+        if matches!(
+            self.curr_type(),
+            TokenType::ORDER_BY | TokenType::LIMIT | TokenType::OFFSET | TokenType::FETCH
+        ) {
+            let subquery = node!(self, Kind::Subquery, this = pivot)?;
+            return self.parse_query_modifiers(Some(subquery));
+        }
+        Ok(Some(pivot))
     }
 
     fn parse_pivot_on(&mut self) -> Res {

@@ -1,0 +1,245 @@
+# Lineage app
+
+**Experimental.** Do not drop or rename a column on the word of the app or the MCP server alone:
+check the SQL.
+
+A local web app and MCP server for a folder of Databricks SQL files: table and column lineage,
+read from the files alone.
+
+![column lineage of one column](https://raw.githubusercontent.com/bmsuisse/ferrosql/main/docs/lineage.png)
+
+## Starting it
+
+With [uv](https://docs.astral.sh/uv/), nothing to install first:
+
+```sh
+uvx ferrosql@0.4.0 lineage path/to/sql
+```
+
+From a checkout of the repository (needs Rust), on an included example:
+
+```sh
+cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
+```
+
+It prints `files=... tables=... columns=... unresolved=... errors=... seconds=...` and
+`listening on http://127.0.0.1:<port>/?token=...`. Open that URL. The token in it is new on every
+start and every `/api` route wants it. The page takes it out of the address bar and keeps it for the
+tab, so reload works. The folder is scanned once: restart after you change files. Stop with Ctrl-C.
+
+```text
+ferrosql lineage <folder> [--port N] [--web DIR] [--terminal] [--agent PROGRAM]
+ferrosql lineage mcp <folder>
+ferrosql lineage meta <folder> --database <databricks | path.duckdb> [--warehouse ID]
+```
+
+From a checkout, `ferrosql lineage` is `cargo run --release -p ferrosql-lineage --`.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--port N` | `7878` | Port on `127.0.0.1` |
+| `--web DIR` | built in | Serve the frontend from `DIR` |
+| `--terminal` | off | Add a **Terminal** button: an agent in the scanned folder, connected to the MCP server |
+| `--agent PROGRAM` | `claude` | Program started in the terminal |
+
+The terminal runs with your own permissions. With `--terminal`, treat the printed URL like a
+password.
+
+![sky view](https://raw.githubusercontent.com/bmsuisse/ferrosql/main/docs/lineage-sky.png)
+
+The start page, **Sky**, draws every table as a point and every dependency as a line, sources on the
+left. Search highlights tables; clicking one opens its column lineage.
+
+## Coding agents (MCP)
+
+`lineage mcp <folder>` is a read-only Model Context Protocol server over stdio. The repository is
+also a plugin which registers it, with an `optimize-sql` skill. The plugin runs
+`uvx ferrosql@0.4.0 lineage mcp .`, so it needs `uv`, and it scans the folder the agent is started
+in: start the agent in your SQL folder.
+
+### Claude Code
+
+```sh
+claude plugin marketplace add https://github.com/bmsuisse/ferrosql.git
+claude plugin install ferrosql@ferrosql
+cd path/to/sql && claude
+```
+
+Claude Code starts the server only in a folder you have trusted. `/mcp` shows whether it is
+connected.
+
+### Codex
+
+```sh
+codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git
+codex plugin add ferrosql@ferrosql
+cd path/to/sql && codex
+```
+
+### Antigravity (agy)
+
+```sh
+agy plugin install https://github.com/bmsuisse/ferrosql.git
+cd path/to/sql && agy
+```
+
+### Without the plugin
+
+To name the folder yourself, register only the server:
+
+```sh
+claude mcp add ferrosql -- uvx ferrosql@0.4.0 lineage mcp /path/to/sql
+codex mcp add ferrosql -- uvx ferrosql@0.4.0 lineage mcp /path/to/sql
+```
+
+Any other MCP client: run `uvx ferrosql@0.4.0 lineage mcp /path/to/sql` as a stdio server.
+
+### Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `tables(filter, limit)` | Tables with layer, column counts, unresolved counts, metadata and errors |
+| `lineage(table, column?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like |
+| `trace(table, column)` | Each step back to the sources, with its expression and clauses |
+| `sql(table)` | The SQL file of a table |
+| `duplicates(limit)` | CTEs and subqueries repeated across files |
+| `check(sql)` | Check Databricks SQL against the folder's tables and columns |
+| `transpile(sql, write)` | Translate Databricks SQL to another dialect |
+
+Questions to try on `examples/lineage/jaffle_shop`:
+
+- Where does `marts.customers.customer_lifetime_value` come from?
+- What reads `staging.stg_orders.customer_id`, and what would break if I renamed it?
+- Which tables are built from `raw.payments`?
+- Is `SELECT custmer_id FROM marts.orders` valid?
+
+## What it shows
+
+- **Tables pane:** searchable list filtered by table name or layer, with column counts, `!N`
+  unresolved counts, and `err` badges for files that failed to parse or analyze.
+- **Graph pane:** neighborhood around the selected table with `Up` / `Down` depth controls (0–8,
+  default 2 up / 1 down), `Center selected`, `Fit traced path`, zoom controls, minimap, and a
+  legend. Clicking a column traces it across the visible graph and opens the **Trace** panel: each
+  step with its expression and clauses. **All columns** draws every column edge.
+- **SQL pane:** toggleable syntax-highlighted view of the selected table's SQL file with wrap and
+  copy buttons.
+
+Selection state is stored in the URL (`table`, `column`, `colTable`, `sizeBy`). Theme defaults to
+`prefers-color-scheme` or `localStorage.getItem("lineage-ui-theme")`.
+
+## Table metadata
+
+Optional. It sizes and highlights the tables in the app and is listed by the `tables` tool. In a SQL
+file:
+
+```sql
+-- @rows: 1.4M
+-- @owner: analytics
+-- @hot
+CREATE OR REPLACE VIEW marts.orders AS ...
+```
+
+Or in `lineage.meta.toml` in the scanned folder, which also reaches source tables without a file:
+
+```toml
+["raw.orders"]
+rows = "1.4M"
+size = "210MB"
+hot = true
+```
+
+The rules:
+
+- **SQL comments:** `-- @key: value` or a bare flag `-- @hot` on its own comment line. Keys match
+  `[a-z][a-z0-9_]*`. Numbers may carry units `K`, `M`, `B`, `G` (counts), `KB`, `MB`, `GB`, `TB`
+  (bytes), or `ms`, `s`, `m`, `h` (durations), normalised to one base unit per kind (`m` is minutes,
+  `M` is millions). Anything else is kept as text.
+- **`lineage.meta.toml` / `lineage.meta.json`:** optional table metadata files in the scanned root
+  mapping table -> key -> value, using the same unit syntax (booleans become flags). Both flat
+  quoted keys (`["raw.orders"]`) and nested dotted tables (`[raw.orders]`) are supported. Files
+  override SQL comments and `lineage.meta.generated.toml` (`lineage.meta.toml` overrides
+  `lineage.meta.json`) and also apply to source tables with no SQL file. A bad file logs one error
+  to stderr and is ignored. Files over 10 MiB, symlinks and non-regular files are ignored.
+
+`ferrosql-lineage meta <folder> --database <databricks | path.duckdb> [--warehouse ID]` writes
+`<folder>/lineage.meta.generated.toml` for tables found in the scanned SQL only, using the installed CLI
+(`duckdb` or `databricks`, no client libraries). It reads catalog metadata only and never runs user
+queries or `COUNT`; views get `view = true` and nothing else.
+
+- **DuckDB:** one read-only query over `duckdb_tables()` and `duckdb_views()` for `estimated_size`
+  as `rows`.
+- **Databricks:** uses `--warehouse` or `DATABRICKS_WAREHOUSE_ID` via
+  `databricks api post /api/2.0/sql/statements` (and `get` for polling). Queries
+  `information_schema.tables` once per catalog for `table_name`, `table_type`, and `last_altered`,
+  then runs `DESCRIBE DETAIL` in parallel only for new or changed non-view tables to collect `size`
+  and `files`. Failing catalogs and tables are logged and keep their old entry; the rest is written
+  and the command exits with an error.
+
+Identifiers are validated (rejecting backticks and control characters) and quoted with backticks.
+Your `lineage.meta.toml` and `lineage.meta.json` are never written; their keys override the
+generated ones. The generated file belongs to the command, so do not edit it. The command refuses
+to run if it is a symlink.
+
+Metadata is exposed as `meta` on table summaries, `/api/graph`, `/api/neighborhood`, and the MCP
+`tables` tool. In the Sky view the **Size by** switch scales star radius on a log scale (leaving
+tables without the metric small and dim), flags highlight stars in warm amber, and the hover card
+lists metadata with units. In the Lineage view cards show compact badges and the same **Size by**
+choice scales the card's top accent bar without changing card dimensions.
+
+## File discovery and table names
+
+The scanner walks `<folder>` recursively for `.sql` files (case-insensitive), skipping symlinks,
+hidden directories (`.` prefix), `node_modules`, `target`, and files ending in `.pre_run.sql` or
+`.post_run.sql`. Each file is parsed with the Databricks dialect. The columns come from the
+statement which defines the table: its `CREATE ... AS`, for a `CREATE` without a query the last
+`INSERT` into it, and in a file without `CREATE` the last query. They are marked unresolved, and so
+is everything read from them, if other statements of the file also write to the table, if it reads a
+table the same file creates, if another file writes to the table, or if a file without `CREATE` holds several queries.
+
+- **Table ID:** if the file's last `CREATE TABLE` or `CREATE VIEW` statement names a target table,
+  that name (including any `catalog` and `db` qualifiers, lowercased) is used. Otherwise it falls
+  back to the lowercased file stem without `.sql` — or `b.c_name` when the file is nested exactly
+  three directories deep (`a/b/c/name.sql`). Colliding base names are disambiguated as
+  `<base> (<rel_path without .sql>)` (with `#2`, `#3`, ... if still needed).
+- **Layer:** the first subdirectory name relative to `<folder>`, or `root` for top-level files.
+- **References and sources:** table references in queries are lowercased and matched against file
+  IDs by full qualified name (`catalog.db.table`, `catalog.table`, `db.table`, or `table`), falling
+  back to `db.table` when a `db` is present. Referenced tables with no matching SQL file appear as
+  `source` nodes with the columns read from them.
+
+## What `unresolved` means
+
+Files are analyzed in dependency order (cycles are broken by picking nodes with the fewest
+remaining dependencies) using [`partial_lineage`](lineage.md#partial-lineage). Each analyzed table
+contributes its output columns as a schema for downstream queries (`complete: false` if any output
+column is `*` or ends with `.*`).
+
+A column that a later query reads from a `SELECT *` over a table with no known columns is followed
+through the `*` to that table. Where the `*` covers several such tables, all are listed and the column
+stays `unresolved`.
+
+When `partial_lineage` cannot prove a column's sources are complete, it records one or more
+reasons in `unresolved`:
+
+- `Ambiguous`: several sources could own the column
+- `LateralAlias`: the name matches both an earlier projection alias and a source column
+- `UnknownColumn`: no source has the column
+- `AllColumns`: `*` over a table without a complete column list
+- `Unsupported`: a construct `partial_lineage` does not follow
+
+Unresolved columns are marked with `!` in the graph and table list; selecting one displays a
+banner with its exact reasons. Tables whose files fail to parse or analyze show an `err` badge and
+the error message instead of columns.
+
+## What it does not see
+
+`unresolved` means unknown, not absent, and some things are not even marked:
+
+- statements the parser keeps as raw text (what they read is not seen),
+- files which cannot be read or parsed (they show `err`),
+- `.pre_run.sql` and `.post_run.sql` files, skipped folders and symlinks,
+- anything which is not SQL in this folder: notebooks, application code, BI reports, grants, other
+  repositories.
+
+So before you rename or drop a column or table, search the source for it. An empty `used_by` or
+downstream list is not proof that nobody reads it.

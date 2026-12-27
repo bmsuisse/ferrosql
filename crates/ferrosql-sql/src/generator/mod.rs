@@ -46,6 +46,7 @@ use crate::dialects::{Dialect, Entry, GeneratorClass, GeneratorFlags, Identify};
 use crate::errors::{ErrorLevel, SqlglotError, concat_messages};
 use crate::not_ported;
 use crate::overrides::Overrides;
+use crate::trie::FastSet;
 use crate::unported::Unported;
 
 /// The result of every generating method.
@@ -132,9 +133,28 @@ fn too_deep() -> SqlglotError {
     SqlglotError::Value("maximum recursion depth exceeded".to_owned())
 }
 
+#[derive(Clone, Copy)]
+enum DispatchTransform {
+    None,
+    Rename(&'static str),
+    Fn(SqlFn),
+    MissingPorted(GeneratorClass),
+    MissingEntry(Entry<GeneratorClass>),
+}
+
+#[derive(Clone, Copy)]
+enum DispatchMethod {
+    None,
+    Fn(SqlFn),
+    Missing(GeneratorClass),
+}
+
 struct ClassTable {
-    kinds: Vec<(Option<Entry<GeneratorClass>>, Option<GeneratorClass>)>,
+    kinds: Vec<(DispatchTransform, DispatchMethod)>,
     missing: Arc<[(&'static str, GeneratorClass)]>,
+    hooks: GeneratorHooks,
+    is_bigquery: bool,
+    reserved_keywords: FastSet<&'static str>,
 }
 
 fn class_table(class: GeneratorClass) -> &'static ClassTable {
@@ -148,12 +168,37 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
             })
         };
         let kinds = KIND_INFO.iter().map(|info| {
-            let transform = class.entry(|flags| flags.transforms, &info.kind);
-            (transform, owner(info.kind))
+            let kind = info.kind;
+            let transform = match class.entry(|flags| flags.transforms, &kind) {
+                Some(Entry::Rename(name)) => DispatchTransform::Rename(name),
+                Some(Entry::Ported(c)) => match (crate::generators::port(c).transform)(kind)
+                    .or_else(|| crate::transforms::composed(c, kind))
+                {
+                    Some(fun) => DispatchTransform::Fn(fun),
+                    None => DispatchTransform::MissingPorted(c),
+                },
+                Some(Entry::Null) | None => DispatchTransform::None,
+                Some(entry) => DispatchTransform::MissingEntry(entry),
+            };
+            let method = match owner(kind) {
+                Some(owner) => match (crate::generators::port(owner).method)(kind) {
+                    Some(fun) => DispatchMethod::Fn(fun),
+                    None => DispatchMethod::Missing(owner),
+                },
+                None => DispatchMethod::None,
+            };
+            (transform, method)
         });
+        let mut hooks = GeneratorHooks::BASE;
+        for c in class.lineage() {
+            (crate::generators::port(*c).hooks)(&mut hooks);
+        }
         ClassTable {
             kinds: kinds.collect(),
             missing: Unported::new(class.lineage(), GeneratorClass::overrides, is_ported).missing,
+            hooks,
+            is_bigquery: class.lineage().contains(&GeneratorClass::BigQuery),
+            reserved_keywords: class.flags().reserved_keywords.iter().copied().collect(),
         }
     })
 }
@@ -163,6 +208,7 @@ pub struct Generator {
     pub dialect: Dialect,
     pub class: GeneratorClass,
     pub flags: &'static GeneratorFlags,
+    table: &'static ClassTable,
     pub options: GeneratorOptions,
     pub ast: Ast,
     pub unsupported_messages: Vec<String>,
@@ -203,18 +249,16 @@ impl Generator {
         let escape = dialect.tokenizer_config()?.string_escapes.first();
         let escaped_quote_end =
             format!("{}{}", escape.map_or("", String::as_str), dialect.quote_end);
+        let table = class_table(class);
         // py: generators/bigquery.py::BigQueryGenerator.__init__
-        let escaped_identifier_end = match class.lineage().contains(&GeneratorClass::BigQuery) {
+        let escaped_identifier_end = match table.is_bigquery {
             true => r"\`".to_owned(),
             false => dialect.identifier_end.repeat(2),
         };
-        let mut hooks = GeneratorHooks::BASE;
-        for class in class.lineage() {
-            (crate::generators::port(*class).hooks)(&mut hooks);
-        }
         Ok(Self {
-            hooks,
+            hooks: table.hooks,
             flags: class.flags(),
+            table,
             user: dialect.user.clone(),
             dialect,
             class,
@@ -227,7 +271,7 @@ impl Generator {
             escaped_identifier_end,
             next_name: 0,
             depth: 0,
-            unported: Unported::of(class_table(class).missing.clone()),
+            unported: Unported::of(table.missing.clone()),
         })
     }
 
@@ -351,28 +395,25 @@ impl Generator {
 
     pub(crate) fn dispatch(&mut self, id: NodeId) -> Sql {
         let kind = self.ast[id].kind;
-        let user = self.user.clone();
-        if let Some(sql) = user.as_ref().and_then(|user| user.transform(self, id)) {
+        if let Some(user) = self.user.clone()
+            && let Some(sql) = user.transform(self, id)
+        {
             return sql;
         }
         if let Some(sql) = self.fixed_sql(id) {
             return sql;
         }
-        match class_table(self.class).kinds[kind as usize].0 {
-            Some(Entry::Rename(name)) => return self.rename_func_sql(name, id),
-            Some(Entry::Ported(class)) => {
-                let transform = (crate::generators::port(class).transform)(kind)
-                    .or_else(|| crate::transforms::composed(class, kind));
-                return match transform {
-                    Some(transform) => transform(self, id),
-                    None => Err(not_ported(&format!(
-                        "generator TRANSFORMS[{}] of {class:?}",
-                        kind.info().name
-                    ))),
-                };
+        match self.table.kinds[kind as usize].0 {
+            DispatchTransform::Fn(fun) => return fun(self, id),
+            DispatchTransform::Rename(name) => return self.rename_func_sql(name, id),
+            DispatchTransform::None => {}
+            DispatchTransform::MissingPorted(class) => {
+                return Err(not_ported(&format!(
+                    "generator TRANSFORMS[{}] of {class:?}",
+                    kind.info().name
+                )));
             }
-            Some(Entry::Null) | None => {}
-            Some(entry) => {
+            DispatchTransform::MissingEntry(entry) => {
                 return Err(not_ported(&format!("generator TRANSFORMS entry {entry:?}")));
             }
         }
@@ -396,22 +437,23 @@ impl Generator {
     /// The `<key>_sql` method of the node, if its class or one it derives from has one.
     pub(crate) fn method_sql(&mut self, id: NodeId) -> Option<Sql> {
         let kind = self.ast[id].kind;
-        let user = self.user.clone();
-        if let Some(sql) = user.as_ref().and_then(|user| user.method(self, id)) {
+        if let Some(user) = self.user.clone()
+            && let Some(sql) = user.method(self, id)
+        {
             return Some(sql);
         }
         self.class_method_sql(kind, id)
     }
 
     pub(crate) fn class_method_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
-        let owner = class_table(self.class).kinds[kind as usize].1?;
-        Some(match (crate::generators::port(owner).method)(kind) {
-            Some(method) => method(self, id),
-            None => Err(not_ported(&format!(
+        match self.table.kinds[kind as usize].1 {
+            DispatchMethod::Fn(method) => Some(method(self, id)),
+            DispatchMethod::None => None,
+            DispatchMethod::Missing(owner) => Some(Err(not_ported(&format!(
                 "{owner:?}Generator.{}_sql",
                 kind.info().key
-            ))),
-        })
+            )))),
+        }
     }
 
     // py: generator.py::Generator.sql
@@ -428,7 +470,7 @@ impl Generator {
         let sql = self.dispatch(id);
         self.depth -= 1;
         let sql = sql?;
-        if self.options.comments && comment {
+        if self.options.comments && comment && !self.ast[id].comments.is_empty() {
             return Ok(self.maybe_comment(sql, id));
         }
         Ok(sql)
@@ -459,10 +501,12 @@ impl Generator {
     }
 
     pub fn sql_key(&mut self, id: NodeId, key: &str) -> Sql {
-        match self.ast.child(id, key) {
-            Some(child) => self.sql(child),
-            None => {
-                let value = self.ast.get(id, key).clone();
+        match self.ast.get(id, key) {
+            Value::None => Ok(String::new()),
+            Value::Node(child) => self.sql(*child),
+            Value::Str(text) => Ok(text.to_string()),
+            other => {
+                let value = other.clone();
                 self.sql_value(&value)
             }
         }
@@ -491,6 +535,12 @@ impl Generator {
 
     // py: generator.py::Generator.seg
     pub fn seg(&self, sql: &str, sep: &str) -> String {
+        if !self.options.pretty {
+            let mut found = String::with_capacity(sep.len() + sql.len());
+            found.push_str(sep);
+            found.push_str(sql);
+            return found;
+        }
         let mut found = self.sep(sep);
         found.push_str(sql);
         found
@@ -563,6 +613,13 @@ impl Generator {
         if this_sql.is_empty() {
             return "()".to_owned();
         }
+        if !self.options.pretty {
+            let mut out = String::with_capacity(this_sql.len() + 2);
+            out.push('(');
+            out.push_str(this_sql);
+            out.push(')');
+            return out;
+        }
         let inner = self.indent(this_sql, 1, Some(0), false, false);
         format!("({}{inner}{}", self.sep(""), self.seg(")", ""))
     }
@@ -630,6 +687,21 @@ impl Generator {
 
     // py: generator.py::Generator.format_args
     pub fn format_args(&mut self, args: &[Value], sep: &str) -> Sql {
+        if !self.options.pretty {
+            let mut out = String::new();
+            let mut first = true;
+            for arg in args {
+                let missing = matches!(arg, Value::Node(id) if is_missing(&self.ast, *id));
+                if !missing && !matches!(arg, Value::None | Value::Bool(_)) {
+                    if !first {
+                        out.push_str(sep);
+                    }
+                    first = false;
+                    out.push_str(&self.sql_value(arg)?);
+                }
+            }
+            return Ok(out);
+        }
         let mut sqls = Vec::with_capacity(args.len());
         for arg in args {
             let missing = matches!(arg, Value::Node(id) if is_missing(&self.ast, *id));
@@ -649,7 +721,11 @@ impl Generator {
     }
 
     pub fn expressions(&mut self, id: NodeId, args: Expressions) -> Sql {
-        let items = self.ast.get(id, args.key).items().to_vec();
+        let items = self.ast.get(id, args.key).items();
+        if items.is_empty() {
+            return Ok(String::new());
+        }
+        let items = items.to_vec();
         self.join_expressions(&items, args)
     }
 
@@ -659,17 +735,46 @@ impl Generator {
             return Ok(String::new());
         }
         if args.flat {
-            let mut sqls = Vec::with_capacity(items.len());
+            let mut out = String::new();
             for item in items {
                 let sql = self.sql_value(item)?;
                 if !sql.is_empty() {
-                    sqls.push(sql);
+                    if !out.is_empty() {
+                        out.push_str(args.sep);
+                    }
+                    out.push_str(&sql);
                 }
             }
-            return Ok(sqls.join(args.sep));
+            return Ok(out);
         }
 
         let count = items.len();
+        if !self.options.pretty {
+            let mut out = String::with_capacity(count * 8);
+            for (i, item) in items.iter().enumerate() {
+                let node = item.as_node();
+                let sql = match node {
+                    Some(node) => self.sql_comment(node, false)?,
+                    None => self.sql_value(item)?,
+                };
+                if sql.is_empty() {
+                    continue;
+                }
+                out.push_str(args.prefix);
+                out.push_str(&sql);
+                if let Some(node) = node
+                    && self.options.comments
+                    && !self.ast[node].comments.is_empty()
+                {
+                    out.push_str(&self.maybe_comment(String::new(), node));
+                }
+                if i + 1 < count {
+                    out.push_str(args.sep);
+                }
+            }
+            return Ok(out);
+        }
+
         let mut result = Vec::with_capacity(count);
         for (i, item) in items.iter().enumerate() {
             let node = item.as_node();
@@ -683,25 +788,20 @@ impl Generator {
             let comments =
                 node.map_or_else(String::new, |node| self.maybe_comment(String::new(), node));
             let more = i + 1 < count;
-            result.push(if self.options.pretty {
-                if self.options.leading_comma {
-                    let sep = if i > 0 { args.sep } else { "" };
-                    [sep, args.prefix, &sql, &comments].concat()
-                } else {
-                    let sep = match (more, comments.is_empty()) {
-                        (false, _) => "",
-                        (true, false) => args.sep.trim_end_matches(is_space),
-                        (true, true) => args.sep,
-                    };
-                    [args.prefix, &sql, sep, &comments].concat()
-                }
+            result.push(if self.options.leading_comma {
+                let sep = if i > 0 { args.sep } else { "" };
+                [sep, args.prefix, &sql, &comments].concat()
             } else {
-                let sep = if more { args.sep } else { "" };
-                [args.prefix, &sql, &comments, sep].concat()
+                let sep = match (more, comments.is_empty()) {
+                    (false, _) => "",
+                    (true, false) => args.sep.trim_end_matches(is_space),
+                    (true, true) => args.sep,
+                };
+                [args.prefix, &sql, sep, &comments].concat()
             });
         }
 
-        let result = if self.options.pretty && (!args.dynamic || self.too_wide(&result)) {
+        let result = if !args.dynamic || self.too_wide(&result) {
             if args.new_line {
                 result.insert(0, String::new());
                 result.push(String::new());

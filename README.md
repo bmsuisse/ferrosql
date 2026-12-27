@@ -168,6 +168,64 @@ console.log(check('SELECT nmae FROM users', { users: ['id', 'name'] })[0]?.sugge
 // [ "name" ]
 ```
 
+## Lineage app
+
+The lineage app and its MCP server are experimental: do not drop or rename a column on their word
+alone, check the SQL.
+
+Point it at a folder of SQL files and it shows table and column lineage in the browser: the whole
+codebase as one network, a searchable/sortable **Catalog** table (TanStack Table + Virtual), a
+command palette (`Cmd/Ctrl+K`), and a column-level graph per table with the SQL beside it
+(including inline **Check** and **Transpile** to other dialects).
+
+```sh
+uvx ferrosql@0.4.0 lineage path/to/sql
+# from a checkout of this repository (needs Rust):
+cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
+```
+
+Open the URL it prints. It carries a token, without which the data is not served, and the server
+listens on `127.0.0.1` only (port 7878, `--port N`). A web terminal with a coding agent is **off**
+unless you start with `--terminal`. It runs with your permissions, so then treat the URL like a
+password.
+
+![the whole codebase as a network](https://raw.githubusercontent.com/bmsuisse/ferrosql/main/docs/lineage-sky.png)
+![column lineage of one column](https://raw.githubusercontent.com/bmsuisse/ferrosql/main/docs/lineage.png)
+
+### Use it from a coding agent
+
+The repository is a plugin with a read-only MCP server (`tables`, `lineage`, `trace`, `impact`,
+`search`, `summary`, `sql`, `duplicates`, `check`, `optimize`, `transpile`) and an `optimize-sql`
+skill. It needs [uv](https://docs.astral.sh/uv/). Start the agent in your SQL folder: the server
+scans the folder it is started in.
+
+```bash
+# Claude Code
+claude plugin marketplace add https://github.com/bmsuisse/ferrosql.git && claude plugin install ferrosql@ferrosql
+
+# Codex
+codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git && codex plugin add ferrosql@ferrosql
+
+# Antigravity (agy)
+agy plugin install https://github.com/bmsuisse/ferrosql.git
+
+# Any other MCP client: a stdio server
+uvx ferrosql@0.4.0 lineage mcp /path/to/sql
+```
+
+Then ask, for example: "Where does `marts.customers.customer_lifetime_value` come from?" or
+"What breaks if I rename `staging.stg_orders.customer_id`?"
+
+### What it does not see
+
+What cannot be traced is marked `unresolved`, not guessed. But statements the parser keeps as raw
+text, files it cannot parse, `.pre_run.sql` / `.post_run.sql` files and anything outside the folder's
+SQL (notebooks, application code, reports) are not read. Check the source before you rename or drop
+a column.
+
+The [guide](https://github.com/bmsuisse/ferrosql/blob/main/book/src/lineage-app.md) covers table
+metadata, how table names are derived and every option.
+
 It offers less than the Python package: see the [TypeScript examples](https://github.com/bmsuisse/ferrosql/blob/main/examples/README.md#typescript)
 and the [TypeScript page](https://github.com/bmsuisse/ferrosql/blob/main/crates/ferrosql-node/README.md).
 

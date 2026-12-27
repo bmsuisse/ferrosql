@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ferrosql_sql::ast::nodes;
+use ferrosql_sql::trie::FastMap;
 
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -798,10 +799,10 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
 
     fn joins(&mut self, scope: ScopeId, relations: &[Relation], block: &mut Block) {
         let joins = all_joins(self.ast(), block.node);
-        let positions: HashMap<NodeId, usize> = joins.iter().copied().zip(0..).collect();
+        let positions: FastMap<NodeId, usize> = joins.iter().copied().zip(0..).collect();
         // The relations of each position: 0 is `FROM`, `i + 1` is `joins[i]`
         let mut at_position = vec![Vec::new(); joins.len() + 2];
-        let numbers: HashMap<NodeId, usize> = relations.iter().map(|r| r.node).zip(0..).collect();
+        let numbers: FastMap<NodeId, usize> = relations.iter().map(|r| r.node).zip(0..).collect();
         for (at, relation) in relations.iter().enumerate() {
             let ast = self.ast();
             let above = std::iter::successors(Some(relation.node), |&at| ast[at].parent);
@@ -873,7 +874,7 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
         &mut self,
         condition: NodeId,
         scope: ScopeId,
-        relations: &HashMap<NodeId, usize>,
+        relations: &FastMap<NodeId, usize>,
     ) -> Vec<Condition> {
         conjuncts(self.ast(), condition)
             .into_iter()

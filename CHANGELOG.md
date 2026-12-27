@@ -1,8 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+The lineage app and its MCP server are experimental: do not drop or rename a column on their word
+alone, check the SQL.
+
+- New: the lineage app (`ferrosql lineage <folder>`) and read-only MCP server (`ferrosql lineage mcp <folder>`),
+  with plugin manifests for Claude Code, Codex and Antigravity. Terminal stays off unless `--terminal` is passed;
+  every `/api` route requires the session token in the printed URL.
+- Lineage app upgraded with TanStack Query, TanStack Table and TanStack Virtual: cached navigation with hover
+  prefetching, a **Catalog** data grid view, `Cmd/Ctrl+K` command palette backed by `/api/search` with jump-to-line
+  SQL hits, virtualized table list and SQL viewer with **Find**, **Format**, **Optimize** (`/api/optimize`), and
+  clickable **Check** diagnostics, a dedicated **Impact** inspector tab, **Copy Mermaid** graph export, `←`/`→`
+  navigation history, live **Rescan** (`/api/reload`), and a `?` keyboard shortcuts dialog.
+- MCP server adds `summary`, `impact`, `search` and `optimize` tools, plus optional `read` dialect on `check`
+  and `transpile` (and `pretty` on `transpile`).
+- Table metadata from `-- @key: value` SQL comments, `lineage.meta.toml` or `lineage.meta.json`, a **Size by**
+  switch, `lineage meta <folder> --database <databricks | path.duckdb>`, column trace (`trace`), `used_by`, and
+  **All columns** edge mode.
 - Breaking, Rust: `ast::Value::Str` holds a `Text`, which keeps short strings in place, instead of a `String`.
+- Faster: reusable worker pool for batch calls (`transpile_many`, `parse_many`, `optimize_many`), O(1) LRU cache with
+  GIL-free warm hits on `Transpiler`/`Optimizer`, fast path for stock built-in dialect resolution (invalidated on any
+  mutation), lock-free `Optimizer` batch schema, `compact` double-literal (`1.0D`, `1D`, `1.0d`) support, and faster
+  Python AST wrapping and `walk()`.
+- Faster: `Arc`-shared dialect tokenizer tables across threads, byte-level `_scan_plain` handling of `--` comments,
+  two-character operators, and trailing EOF whitespace without `Vec<char>` widening, O(1) per-class `ParserTables` and
+  pre-resolved `Generator` dispatch tables, single-FFI Rust `optimize()` fast path, `FastMap`/`FastSet` across
+  `partial_lineage` and optimizer passes, and cached parallel `ferrosql-lineage` scanning, impact, trace, search, and
+  SQL checking.
 - Faster: `transpile` between and within DuckDB and Databricks has a short way for plain queries, with the same output.
   Set `FERROSQL_COMPACT=0` before the first call to turn it off; later changes have no effect.
 - Fixed (`docs/fixes.md`): T-SQL `BEGIN .. END` and `BEGIN TRY .. BEGIN CATCH` are `Block` nodes, `GO` batches are split,
