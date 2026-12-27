@@ -33,7 +33,6 @@ def round_trips(sql, dialect="tsql"):
          ["Delete", "Drop", "TruncateTable"]),
         ("IF EXISTS (SELECT 1 FROM t) DELETE FROM t ELSE DROP TABLE u", ["Delete", "Drop"]),
         ("SELECT 1\nGO\nDELETE FROM t\nGO 2\nDROP TABLE x", ["Delete", "Drop"]),
-        ("DECLARE @a INT;\nSELECT f(x) DELETE FROM t", ["Delete"]),
         ("CREATE PROCEDURE p AS BEGIN SET NOCOUNT ON BEGIN TRY DELETE FROM t END TRY BEGIN CATCH THROW END CATCH END",
          ["Delete"]),
         ("SET NOCOUNT ON DELETE FROM t", ["Delete"]),
@@ -51,7 +50,15 @@ def test_statements_are_nodes(sql, found):
     "sql",
     [
         "PRINT 'a'\nDELETE FROM t",
-        "BEGIN PRINT 'x' END",
+        "DECLARE @a INT;\nSELECT f(x) DELETE FROM t",
+        "SELECT 1\nDELETE FROM t",
+        "SET RECOVERY FULL\nDELETE FROM t",
+        "PRINT 'a' DROP USER u",
+        "CREATE TRIGGER g ON t FOR INSERT AS BEGIN\nFETCH NEXT FROM c DELETE FROM t\nEND",
+        "CREATE TRIGGER g ON t FOR INSERT AS SELECT 1 AS after\nDELETE FROM t",
+        "SHOW x\nSELECT 1 AS after\nDELETE FROM t",
+        "PRINT 'a' DROP LOGIN u",
+        "PRINT 'a' DROP ROLE r",
         "CREATE TRIGGER tr ON t AFTER INSERT AS BEGIN DELETE FROM u END",
         "BEGIN TRY DELETE FROM t",
         "BEGIN DELETE FROM t",
@@ -90,3 +97,55 @@ def test_inline_primary_key(kind):
 def test_postgres_continued_strings(sql, expected):
     assert trees(sql, "postgres")[0].sql("postgres") == expected
     round_trips(sql, "postgres")
+
+
+@pytest.mark.parametrize(
+    "sql, found",
+    [
+        ("IF @a=1 PRINT 'x' ELSE BEGIN DELETE FROM t END", ["Delete"]),
+        ("IF @a=1 SELECT 1 ELSE BEGIN DROP TABLE t END", ["Drop"]),
+        ("IF @a=1 SELECT 1 ELSE DELETE FROM t; DROP TABLE x", ["Delete", "Drop"]),
+        ("WHILE @b=1 IF @a=1 PRINT 'x' ELSE DELETE FROM t", ["Delete"]),
+    ],
+)
+def test_else_branches_are_kept_or_an_error(sql, found):
+    try:
+        assert destructive(sql) == found
+    except ParseError:
+        return
+    round_trips(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DECLARE @delete INT, @merge INT; SET @delete = 1; SELECT @merge",
+        "SELECT 1;\nWITH c AS (SELECT 1 AS a) DELETE FROM c",
+        "BEGIN PRINT 'x' END",
+        "BEGIN\n PRINT 'x'\nEND",
+        "ALTER PARTITION FUNCTION f() MERGE RANGE (1)",
+        "CREATE SECURITY POLICY p ADD BLOCK PREDICATE s.f(a) ON t BEFORE DELETE",
+        "END CONVERSATION @h",
+        "CREATE PROCEDURE p AS BEGIN ATOMIC WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT) SELECT 1; END",
+        "PRINT 'x'\nGO",
+        "CREATE PROCEDURE p AS SET NOCOUNT ON;\nDELETE FROM t",
+        "IF @a = 1 PRINT 'x' ELSE BEGIN DELETE FROM t END",
+        "ALTER TABLE t DROP INDEX i",
+        "ALTER TABLE t ALTER COLUMN a DROP DEFAULT",
+        "SELECT TRUNCATE(a, 4) FROM t",
+        "CREATE OR ALTER VIEW v AS SELECT 1",
+        "IF @a = 1 BEGIN DELETE FROM t END ELSE BEGIN DROP TABLE u END",
+    ],
+)
+def test_valid_statements_parse(sql):
+    round_trips(sql)
+
+
+@pytest.mark.parametrize("sql", ["PRINT 'x'", "BEGIN PRINT 'x'; END"])
+def test_print_keeps_its_string(sql):
+    assert trees(sql)[0].sql("tsql") == sql
+
+
+def test_postgres_continued_escape_string():
+    [tree] = trees("SELECT E'a'\n'\\n'", "postgres")
+    assert tree.selects[0].this == "a\n"

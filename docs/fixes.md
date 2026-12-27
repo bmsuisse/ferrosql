@@ -136,12 +136,15 @@ must not lose one.
 
 - T-SQL: `BEGIN .. END` is a `Block`; `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH` is a `Block` of two
   `Block`s. An empty one holds a `Semicolon`. A missing `END` is an error.
-- T-SQL: `GO` on its own line, a block's `END`, `BEGIN TRY`, and `DELETE`, `DROP`, `TRUNCATE`, `ALTER TABLE`
-  and `MERGE` need no `;` before them.
-- T-SQL: text that would stay in a `Command` and holds such a statement is a `ParseError`, for example
-  `PRINT 'a'` followed by `DELETE`, or a trigger whose body deletes. Other statements swallowed by a `Command`
-  (`SELECT`, `UPDATE`, `EXEC`) and dynamic SQL in strings are still text.
-- T-SQL: `DENY` and `THROW` before more text are `Command`s; `IF` and `WHILE` conditions take no alias.
+- T-SQL: a `DELETE`, `DROP`, `TRUNCATE`, `ALTER TABLE` or `MERGE` keyword which ends up neither in its node nor as
+  the start of its own `Command` is a `ParseError`, as is such a keyword inside a `Command`'s text. A destructive
+  statement is parsed or refused, never dropped. Dynamic SQL in strings stays a string.
+- T-SQL: statements still need a `;`, except around `BEGIN`, `END` and `GO`, after `SET x ON|OFF`, and for the body
+  of `IF` and `WHILE`. A `Command` can still swallow other statements (`SELECT`, `UPDATE`, `EXEC`).
+- T-SQL: `DENY` and `THROW` before more text are `Command`s; `PRINT` takes an expression; `AS SET ..` starts a
+  procedure's body.
+- Still as sqlglot: `IF .. END; ELSE` is written with the `;`, and `DELETE FROM t` newline `COMMIT` reads `COMMIT`
+  as an alias.
 - T-SQL: `END` closes a block and is no alias (`BEGIN SELECT 1 END` is `BEGIN SELECT 1; END`); a `BEGIN` without
   `END` is an error. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.
 - T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.

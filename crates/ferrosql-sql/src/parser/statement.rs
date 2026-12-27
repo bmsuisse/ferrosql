@@ -99,6 +99,18 @@ impl Parser {
             self.advance();
             return self.parse_command().map(Some);
         }
+        // `END CONVERSATION` and a natively compiled `ATOMIC WITH` stay commands
+        let kept = match self.curr_type() {
+            TokenType::END => ["END", "CONVERSATION"],
+            _ => ["ATOMIC", "WITH"],
+        };
+        let index = self.index;
+        if self.is_tsql() && self.match_text_seq(&kept) {
+            self.retreat(index);
+            let start = self.curr().clone();
+            self.advance();
+            return self.parse_as_command(&start).map(Some);
+        }
         if self.is_tsql() && self.has_next() {
             let throws = self.curr_upper() == "THROW";
             let other = matches!(
@@ -143,12 +155,23 @@ impl Parser {
         self.warn_unsupported();
         let comments = self.prev_comments.clone();
         let this = self.prev_upper();
-        let mut expression = self.parse_string()?;
+        let mut expression = match this == "PRINT" && self.is_tsql() && self.has_curr() {
+            // Its argument as written: a block's `END` may follow.
+            true => {
+                let start = self.curr().clone();
+                self.parse_disjunction()?;
+                let text = self.find_sql(&start, self.prev()).to_owned();
+                Some(self.ast.string(&text))
+            }
+            false => self.parse_string()?,
+        };
         // `GO 5` repeats the batch
         if this == "GO" && expression.is_none() {
             expression = self.parse_number()?;
         }
-        if let Some(text) = expression.filter(|_| self.is_tsql() && this != "GO") {
+        if let Some(text) =
+            expression.filter(|_| self.is_tsql() && !matches!(&*this, "GO" | "PRINT"))
+        {
             // The `_` keeps the tokenizer from taking the text as a command's argument again.
             let text = format!("_ {}", self.ast.name(text));
             let rest = self.dialect.tokenize(&text)?;

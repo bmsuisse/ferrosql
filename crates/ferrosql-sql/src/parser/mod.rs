@@ -800,6 +800,16 @@ impl Parser {
             // In T-SQL the first statement may start the next chunk.
             if self.has_curr() || !self.is_tsql() || !self.has_next_chunk() {
                 expressions.push(parse_method(self)?);
+                // The next chunk must not swallow what is left of this one.
+                if self.is_tsql() && self.has_curr() {
+                    if self.peek(TokenType::ELSE) {
+                        return Ok(expressions);
+                    }
+                    if self.has_next_chunk() {
+                        self.raise_error("Invalid expression / Unexpected token")?;
+                        self.check_errors()?;
+                    }
+                }
             }
         }
         while self.chunk_index < self.chunks.len() {
@@ -822,6 +832,42 @@ impl Parser {
             self.check_errors()?;
         }
         Ok(expressions)
+    }
+
+    fn destructive_keywords(&self, tokens: &[Token]) -> Vec<&'static str> {
+        match self.is_tsql() {
+            true => (0..tokens.len())
+                .filter_map(|i| crate::parsers::tsql::destructive(tokens, i))
+                .collect(),
+            false => Vec::new(),
+        }
+    }
+
+    /// Each of these keywords must be in the trees, as its node or as the `Command` it names.
+    fn require_nodes(&mut self, mut expected: Vec<&str>, roots: &[Option<NodeId>]) -> Res<()> {
+        if expected.is_empty() {
+            return Ok(());
+        }
+        for id in roots.iter().flatten().flat_map(|&root| self.ast.dfs(root)) {
+            let found = match self.ast[id].kind {
+                Kind::Delete => "DELETE",
+                Kind::Drop | Kind::DropPartition => "DROP",
+                Kind::AlterColumn if self.ast.get(id, "drop").truthy() => "DROP",
+                Kind::TruncateTable => "TRUNCATE",
+                Kind::Alter => "ALTER",
+                Kind::Merge => "MERGE",
+                Kind::Command => self.ast.text(id, "this"),
+                _ => continue,
+            };
+            if let Some(at) = expected.iter().position(|&word| word == found) {
+                expected.swap_remove(at);
+            }
+        }
+        if let Some(word) = expected.first() {
+            self.raise_error(&format!("{word} was not parsed as a statement"))?;
+            self.check_errors()?;
+        }
+        Ok(())
     }
 
     // py: parser.py::Parser._parse
@@ -848,6 +894,7 @@ impl Parser {
             true => crate::parsers::tsql::statement_breaks(&raw_tokens),
             false => Vec::new(),
         };
+        let expected = self.destructive_keywords(&raw_tokens);
         // Most inputs are a single statement, so its tokens are the only chunk.
         let (mut chunks, raw_tokens) = match !breaks.is_empty() || raw_tokens.iter().any(splits) {
             true => (vec![Vec::new()], raw_tokens),
@@ -892,6 +939,7 @@ impl Parser {
         self.chunks = chunks;
         let statements = self.parse_batch_statements(parse_method, false);
         let statements = self.unported.finish("Parser", statements)?;
+        self.require_nodes(expected, &statements)?;
         self.ast.set_limit(0);
         Ok((self.ast, statements))
     }

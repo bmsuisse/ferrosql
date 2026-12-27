@@ -120,8 +120,23 @@ impl Parser {
     /// A `Command` keeps plain text, so a destructive statement in it would go unseen.
     pub(crate) fn reject_hidden_statement(&mut self, tokens: &[Token]) -> Res<()> {
         // The first token names the command itself.
-        if (1..tokens.len()).any(|i| crate::parsers::tsql::is_destructive(tokens, i)) {
-            self.raise_error("Unparsed text holds a statement; separate statements with ';'")?;
+        for i in 1..tokens.len() {
+            if crate::parsers::tsql::destructive(tokens, i).is_some() {
+                self.raise_error("Unparsed text holds a statement; separate statements with ';'")?;
+            }
+            // `FETCH`, `SHOW` and the like keep what follows them as one string.
+            let before = &tokens[i - 1];
+            if tokens[i].token_type == TokenType::STRING
+                && self
+                    .dialect
+                    .tokenizer_config()?
+                    .commands
+                    .contains(&before.token_type)
+                && !before.text.eq_ignore_ascii_case("PRINT")
+            {
+                let rest = self.dialect.tokenize(&format!("_ {}", tokens[i].text))?;
+                self.reject_hidden_statement(&rest)?;
+            }
         }
         Ok(())
     }

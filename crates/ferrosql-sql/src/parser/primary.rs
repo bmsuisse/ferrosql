@@ -271,7 +271,17 @@ impl Parser {
                 .contains('\n')
         {
             self.advance();
-            let text = [self.ast.text(node, "this"), &self.prev_text()].concat();
+            let mut part = self.prev_text();
+            // Every part of an `E'..'` reads its escapes.
+            if self.ast[node].kind == Kind::ByteString {
+                let written = self.sql_between(self.prev().start, self.prev().end + 1);
+                if let Ok(tokens) = self.dialect.tokenize(&format!("E{written}"))
+                    && let [token] = &tokens[..]
+                {
+                    part = token.text.to_string();
+                }
+            }
+            let text = [self.ast.text(node, "this"), &part].concat();
             self.ast.set(node, "this", text);
         }
     }

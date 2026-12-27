@@ -7,6 +7,8 @@
   Set `FERROSQL_COMPACT=0` before the first call to turn it off; later changes have no effect.
 - Fixed (`docs/fixes.md`): T-SQL `BEGIN .. END` and `BEGIN TRY .. BEGIN CATCH` are `Block` nodes, `GO` batches and
   destructive statements without `;` are statements of their own, inline `PRIMARY KEY [NON]CLUSTERED`, `DENY`;
+- Fixed (`docs/fixes.md`): T-SQL `BEGIN .. END` and `BEGIN TRY .. BEGIN CATCH` are `Block` nodes, `GO` batches are split,
+  a destructive statement is parsed or a `ParseError`, inline `PRIMARY KEY [NON]CLUSTERED`, `DENY`;
   PostgreSQL strings continued across a newline.
 - TypeScript binding for Bun and Node, `@bmsuisse/ferrosql`.
 - Rust: new `blocks::QueryBlocks::sql_writer`.

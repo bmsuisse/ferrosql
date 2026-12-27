@@ -721,12 +721,13 @@ impl TokenizerCore {
 
         // If we have either a semicolon or a begin token before the command's token, we'll parse
         // whatever follows the command's token as a string
-        // T-SQL's `GO` ends a batch, the next line is not its argument.
+        // T-SQL: `GO` ends a batch and `PRINT` takes an expression, neither the rest as a string.
         if self.commands.contains(&token_type)
-            && !self
-                .tokens
-                .last()
-                .is_some_and(|t| t.text.eq_ignore_ascii_case("GO"))
+            && !self.tokens.last().is_some_and(|t| {
+                ["GO", "PRINT"]
+                    .iter()
+                    .any(|w| t.text.eq_ignore_ascii_case(w))
+            })
             && self._peek != Some(';')
             && (self.tokens.len() == 1
                 || self

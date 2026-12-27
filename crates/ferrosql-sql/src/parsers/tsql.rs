@@ -435,9 +435,9 @@ fn parse_transaction(p: &mut Parser) -> Res {
     Ok(Some(transaction))
 }
 
-/// Whether `tokens[i]` starts a statement which drops or deletes something, not a permission,
-/// a trigger event or a foreign key action.
-pub(crate) fn is_destructive(tokens: &[Token], i: usize) -> bool {
+/// The keyword of a statement which drops or deletes, if `tokens[i]` starts one: not a variable,
+/// a permission, a trigger event or a foreign key action.
+pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
     let word = |at: usize| match tokens.get(at) {
         Some(token) if !matches!(token.token_type, TokenType::STRING | TokenType::IDENTIFIER) => {
             token.text.to_ascii_uppercase()
@@ -445,51 +445,47 @@ pub(crate) fn is_destructive(tokens: &[Token], i: usize) -> bool {
         _ => String::new(),
     };
     let next = word(i + 1);
-    let starts = match word(i).as_str() {
-        "DELETE" => !matches!(next.as_str(), "CASCADE" | "NO" | "SET" | "RESTRICT"),
-        "TRUNCATE" | "ALTER" => next == "TABLE",
-        "MERGE" => !matches!(next.as_str(), "JOIN" | "UNION" | "," | ")"),
-        "DROP" => matches!(
-            next.as_str(),
-            "TABLE"
-                | "VIEW"
-                | "PROCEDURE"
-                | "PROC"
-                | "FUNCTION"
-                | "INDEX"
-                | "SCHEMA"
-                | "DATABASE"
-                | "TRIGGER"
-                | "TYPE"
-                | "SEQUENCE"
-        ),
-        _ => false,
+    let keyword = match word(i).as_str() {
+        "DELETE" if !matches!(next.as_str(), "CASCADE" | "NO" | "SET" | "RESTRICT") => "DELETE",
+        "DROP" => "DROP",
+        // Not the function
+        "TRUNCATE" if next != "(" => "TRUNCATE",
+        "ALTER" if next == "TABLE" => "ALTER",
+        "MERGE" if !matches!(next.as_str(), "JOIN" | "UNION" | "RANGE" | "," | ")") => "MERGE",
+        _ => return None,
     };
     let previous = i.checked_sub(1).map(word).unwrap_or_default();
-    starts
+    // Not `FULL` and the like for `DELETE`: `SET RECOVERY FULL` ends before one.
+    let part = match keyword {
+        // The last four name a trigger's event only in a trigger or policy: `after` may be an alias
+        "DELETE" => match previous.as_str() {
+            "THEN" => true,
+            "AFTER" | "BEFORE" | "FOR" | "OF" if i < 2 || word(i - 2) != "AS" => tokens[..i]
+                .iter()
+                .rev()
+                .take_while(|token| token.token_type != TokenType::SEMICOLON)
+                .any(|token| {
+                    ["TRIGGER", "POLICY"]
+                        .iter()
+                        .any(|w| token.text.eq_ignore_ascii_case(w))
+                }),
+            _ => false,
+        },
+        "MERGE" => ["INNER", "LEFT", "RIGHT", "FULL", "OUTER"].contains(&previous.as_str()),
+        "ALTER" => previous == "OR",
+        _ => false,
+    };
+    (!part
         && !matches!(
             previous.as_str(),
-            "THEN"
-                | "AFTER"
-                | "FOR"
-                | "OF"
-                | ","
-                | "."
-                | "("
-                | "INNER"
-                | "LEFT"
-                | "RIGHT"
-                | "FULL"
-                | "OUTER"
-                | "GRANT"
-                | "DENY"
-                | "REVOKE"
-        )
+            "," | "." | "@" | "GRANT" | "DENY" | "REVOKE"
+        ))
+    .then_some(keyword)
 }
 
 /// The tokens which start a new statement although no `;` is before them: a block's `END`, what
-/// follows it, `GO` on its own line and destructive statements.
-// ponytail: other statements still need a `;`, and fail to parse without one.
+/// follows it, `GO` on its own line, what follows `SET x ON` and the body of `IF` or `WHILE`.
+// ponytail: other statements need a `;`, and are a parse error without one.
 pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
     let is = |at: usize, words: &[&str]| {
         tokens
@@ -501,14 +497,25 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
     let mut open = Vec::new();
     // A trigger is a `Command`: no breaks before its first `;`
     let mut trigger = false;
-    // Where the current statement starts: after `WITH ..)` a `DELETE` is the CTE's
-    let mut start = 0;
+    // An `IF` or `WHILE` whose condition would take a `DELETE` or `DROP` as its alias
+    let mut condition = false;
     for (i, token) in tokens.iter().enumerate() {
+        condition = match () {
+            _ if is(i, &["IF", "WHILE"]) => true,
+            _ => condition && token.token_type != TokenType::SEMICOLON && !is(i, &["BEGIN"]),
+        };
+        if condition
+            && !is(i - usize::from(i > 0), &["ELSE"])
+            && (is(i, &["PRINT"])
+                || matches!(destructive(tokens, i), Some("DELETE" | "DROP" | "TRUNCATE")))
+            && !is(i - usize::from(i > 0), &["TABLE", "VIEW"])
+        {
+            condition = false;
+            breaks.push(i);
+        }
         if i > 0 && tokens[i - 1].token_type == TokenType::SEMICOLON {
-            start = i;
             trigger = false;
         }
-        start = start.max(breaks.last().copied().filter(|&at| at <= i).unwrap_or(0));
         if i > 0 && is(i, &["TRIGGER"]) && is(i - 1, &["CREATE", "ALTER"]) {
             trigger = true;
         }
@@ -557,10 +564,10 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
                     }));
                 breaks.extend([i, i + 1 + count]);
             }
-            _ if i > 0
-                && is_destructive(tokens, i)
-                && !is(i - 1, &["AS", "(", "BEGIN", "ELSE", "TRY", "CATCH"])
-                && !(is(i - 1, &[")"]) && is(start, &["WITH"])) =>
+            _ if i > 2
+                && is(i - 3, &["SET"])
+                && is(i - 1, &["ON", "OFF"])
+                && (destructive(tokens, i).is_some() || is(i, &["SET", "BEGIN"])) =>
             {
                 breaks.push(i)
             }
@@ -573,7 +580,7 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
 /// `BEGIN .. END` and `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH`, after the `BEGIN`.
 fn parse_begin(p: &mut Parser) -> Res<NodeId> {
     let start = p.prev().clone();
-    if p.match_texts(&["DISTRIBUTED", "DIALOG", "CONVERSATION"])
+    if p.match_texts(&["DISTRIBUTED", "DIALOG", "CONVERSATION", "ATOMIC"])
         || (!p.has_curr() && !p.has_next_chunk())
     {
         return p.parse_as_command(&start);

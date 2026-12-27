@@ -108,6 +108,8 @@ impl Parser {
     pub(super) fn peek_property_name(&self) -> bool {
         let name = self.curr_upper();
         self.peek_texts(&[name.as_str()])
+            // In T-SQL `AS SET ..` starts a body, it is no Teradata `SET` property.
+            && !(name == "SET" && self.is_tsql())
             && !matches!(
                 self.class
                     .entry(|flags| flags.property_parsers, name.as_str()),
