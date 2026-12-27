@@ -14,11 +14,11 @@ use crate::facts::{
 };
 use crate::generator::GeneratorOptions;
 use crate::log::quietly;
-use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
     Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
-    check_size, excludes, inner_query, is_call_star, one_statement, position, size,
+    check_size, excludes, inner_query, is_call_star, named_windows, one_statement, position,
+    qualify, size,
 };
 use crate::redact::redact_node;
 
@@ -513,8 +513,8 @@ fn blocks_of(
     if executable {
         prepared.tables.flag(Incomplete::ExecutableComment);
     }
-    let (query, _) = inner_query(&mut ast, prepared.statement)?;
-    let query = qualify_tables(&mut ast, query, dialect, qualify_tables::Options::default())?;
+    let (query, _) = inner_query(&mut ast, prepared.statement, dialect)?;
+    let query = qualify(&mut ast, query, dialect)?;
     let Some((scopes, root)) = build_scope(&mut ast, query)? else {
         return Err(SqlglotError::Other("a query without a scope".to_owned()));
     };
@@ -551,7 +551,7 @@ fn blocks_of(
 }
 
 /// The joins of a `SELECT`, those in parentheses before the one around them.
-fn all_joins(ast: &Ast, select: NodeId) -> Vec<NodeId> {
+pub(crate) fn all_joins(ast: &Ast, select: NodeId) -> Vec<NodeId> {
     fn add(ast: &Ast, source: NodeId, found: &mut Vec<NodeId>) {
         // An aliased query in parentheses has a block of its own
         if ast.is(source, Kind::Subquery)
@@ -581,6 +581,17 @@ fn all_joins(ast: &Ast, select: NodeId) -> Vec<NodeId> {
         found.push(join);
     }
     found
+}
+
+/// Whether a relation has joins inside its parentheses which are in no block.
+fn hides_joins(ast: &Ast, relation: NodeId) -> bool {
+    ast.is(relation, Kind::Subquery)
+        && ast.child(relation, "this").is_some_and(|this| {
+            ast.walk_pruned(this, true, |n| {
+                ast.is(n, Kind::Query) && !ast.is(n, Kind::Subquery)
+            })
+            .any(|n| ast.is(n, Kind::Join))
+        })
 }
 
 fn unsupported(what: impl Into<String>) -> Unresolved {
@@ -760,7 +771,7 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 {
                     RelationKind::Table
                 }
-                Source::Scope(_) if ast.is(relation.node, Kind::Table) => RelationKind::Cte,
+                Source::Scope(_) if ast.is(relation.whole, Kind::Table) => RelationKind::Cte,
                 Source::Scope(child)
                     if self.reader.graph.analysis.scopes[child].scope_type
                         == ScopeType::DerivedTable =>
@@ -770,6 +781,10 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 _ => RelationKind::Other,
             };
             block.pivot |= !nodes(self.ast(), relation.node, "pivots").is_empty();
+            if hides_joins(self.ast(), relation.whole) {
+                let what = "joins in the parentheses of a relation, which are not listed";
+                block.unresolved.push(unsupported(what));
+            }
             block.relations.push(BlockRelation {
                 alias: relation.name.clone(),
                 node: relation.node,
@@ -870,7 +885,11 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 if complete {
                     let ast = self.ast();
                     let mut nodes = 0;
-                    let below = ast.walk(node, true).inspect(|_| nodes += 1);
+                    let (windows, defined) = named_windows(ast, ast.walk(node, true));
+                    complete &= defined;
+                    let parts = std::iter::once(node).chain(windows);
+                    let below = parts.flat_map(|part| ast.walk(part, true));
+                    let below = below.inspect(|_| nodes += 1);
                     let columns = below.filter(|&n| ast.is(n, Kind::Column) && !excludes(ast, n));
                     found.extend(columns);
                     // Those of nested subqueries are walked at each level

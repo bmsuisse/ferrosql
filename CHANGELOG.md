@@ -23,6 +23,73 @@
   `DATE_TRUNC` under a comparison, float casts, `ASOF .. USING`) and the executor (`QUALIFY`, sampling, `HAVING`),
   `-~x` / `~~x` in generated SQL, alias expansion without bound, and cubic `optimize` over many CTEs or named windows.
 
+## 0.3.3
+Fixed in `query_blocks` and `partial_lineage`, where names meet others of the same name:
+- the alias of a `PIVOT` or `UNPIVOT`, `t PIVOT (..) x`, is now the name of the relation: `x.p` was taken for a field of
+  a column `x` beside it. A block lists the relation by that alias, no longer by that of the table;
+- a relation such as `LATERAL VIEW explode(split(pay, ',')) t AS pay` listed no tables, as if it read its own column;
+- `t.pay` in a subquery, where the inner `t` has no known schema and an outer relation is called `t` too, was complete
+  with the inner table: Spark takes the outer one if the inner has no such column. It is now incomplete with both;
+- two relations of one alias left a block without relations;
+- in Spark and Databricks, a column of a subquery called like an outer relation comes first, and `t.id` of a key which a
+  join hides is incomplete beside a column `t`;
+- the second of two columns of one name behind a `*` was taken for the first if they are the same in the first query of a
+  `UNION`. They now have to be in every query of it, and the column is incomplete otherwise;
+- `r.id`, where a join hides the first `id` of `r` and `r` has another one, was complete with the first;
+- `r.*` over a `NATURAL` join whose key both sides have, or may have, twice has the key twice in Spark, not once. It is
+  now incomplete;
+- the key of a `USING` join in brackets was complete without the table which a join around them merges it with, if that
+  join finds the key twice on one side;
+- a column which a `PIVOT` or `UNPIVOT` uses up was still a column of the relation, and those it adds were missing:
+  `SELECT * FROM b PIVOT (min(txt) FOR id IN ('A' AS t_a))` now has the names Spark gives it. Their sources are
+  incomplete, as before. If a name is not sure, as that of an aggregate without an alias, there is a `*` too;
+- the column list of a query in brackets before a `PIVOT` was not used: `((SELECT ..) a(x, y)) PIVOT (..)`;
+- a `*` over a subquery whose own `*` has columns in an unknown order had lost their names;
+- `r.*` over a `NATURAL JOIN` with several shared columns is complete again when the left side's column order is known.
+
+Still open: without schemas `SELECT t.k FROM hr.t, s.c` is complete with `hr.t.k`. If `hr.t` has no column `k` and `s.c`
+has a struct column `t`, Spark reads the field `k` of that. In a subquery over `s.c`, such a `t` even comes before an
+outer relation `t` which has the column.
+
+Deeply nested brackets with `SEMI` joins are faster than in 0.3.0.
+
+## 0.3.2
+Fixed in `query_blocks` and `partial_lineage`, for Spark and Databricks:
+- `r.*` over a `USING` or `NATURAL` join has the keys first, so a column list or `UNION` after it named the wrong column, also with a known schema;
+- `y.id`, where a join hides the first `id` of `y` and a `*` in `y` may bring another, was complete with the first;
+- the key of a `USING` or `NATURAL` join behind a `*`, which one side has twice, was complete with one table only;
+- many nested `USING` joins with a `SEMI` or `ANTI` join were slow (400 took half a minute).
+
+Some answers are now incomplete where 0.3.1 had them right, such as `r.*` over a `NATURAL JOIN` on several shared
+columns.
+
+## 0.3.1
+Fixed in `query_blocks` and `partial_lineage`, which could leave out a table and still call the answer complete:
+- joins in named or pivoted parentheses, `((a JOIN h ON ..) c) b`, listed only the first table (since 0.3.0);
+- the key of a `USING` or `NATURAL` join in parentheses, behind a `*` or beside a third table named one side only;
+- a `LATERAL` which reads the one before it, and other relations which read each other;
+- a block with two `PIVOT`s in parentheses listed no relations;
+- a `PIVOT` or `UNPIVOT` took its columns from a relation beside it, and one behind a join, `a JOIN b ON .. PIVOT (..)`
+  or in Spark and Databricks `a, b PIVOT (..)`, was not taken to be of the whole join;
+- `OVER w` did not read the columns of `WINDOW w AS (..)`, nor of the window which that one names;
+- an alias used again inside the parentheses of a relation made its block list no relations;
+- the inner column list of `((SELECT ..) i(a, b)) o` was not read;
+- two relations of one name, `s1.x` and `s2.x` or a CTE `x`, were taken for the first;
+- a `USING` or `NATURAL` key which one side has twice, or may have in a table without a schema: Spark merges the first
+  and keeps the other. Such a key, and the order of a `*` over it, is now incomplete.
+
+`USING` joins in parentheses list their keys. A block says so when joins inside a relation are not listed. The keys of a
+`SELECT *` over `USING` or `NATURAL` come first in Spark, Databricks and Postgres, as these put them. Such an answer may
+now be incomplete where it was complete by chance.
+
+Known limits, also in 0.3.0:
+- without a schema, `partial_lineage` can name one side only of a `USING` key that a joined subquery has twice
+  (`SELECT b.id, x.* ..`), and call it complete;
+- the column order of a qualified star (`r.*`) over `USING` or `NATURAL` can differ from Spark's, which shifts a column
+  list over it.
+
+Known: `query_blocks` on hundreds of nested joins that include a `SEMI` join is slow.
+
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit
 such input before optimizing untrusted SQL.

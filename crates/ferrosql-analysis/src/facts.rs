@@ -14,13 +14,12 @@ use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::log::quietly;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
-use crate::optimizer::qualify_tables::{self, qualify_tables};
 use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, Origin, Relation,
-    Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, excludes,
-    inner_query, is_call_star, size,
+    Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, NO_WINDOW, Origin,
+    Relation, Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens,
+    excludes, inner_query, is_call_star, named_windows, qualify, size,
 };
 use crate::redact::redact_node;
 
@@ -945,13 +944,15 @@ fn columns(
         kind,
         StatementKind::Query | StatementKind::Insert | StatementKind::Create
     );
-    let query = is_query.then(|| inner_query(ast, statement).ok()).flatten();
+    let query = is_query
+        .then(|| inner_query(ast, statement, dialect).ok())
+        .flatten();
     // The tree the columns are resolved in, and where its predicates are looked for
     let (built, top) = match &query {
         Some((query, _)) => {
             let query = *query;
             let whole = query == statement;
-            let qualified = qualify_tables(ast, query, dialect, qualify_tables::Options::default());
+            let qualified = qualify(ast, query, dialect);
             let top = match (&qualified, whole) {
                 (Ok(qualified), true) => *qualified,
                 _ => statement,
@@ -1033,8 +1034,13 @@ pub(crate) struct Reader<'a, 'l, 't> {
     tables: &'t Tables,
     /// The scope each column stands in.
     owners: HashMap<NodeId, ScopeId>,
-    /// What the subtree of a node reads; `None` while it is being walked.
-    memo: HashMap<NodeId, Option<Rc<Read>>>,
+    /// What the subtree of a node reads; not all of it while the node is in `open`, where the
+    /// number is that of the first node there which it leads back to.
+    memo: HashMap<NodeId, (Rc<Read>, Option<usize>)>,
+    /// The nodes being walked, and those which lead back to one of them.
+    open: Vec<NodeId>,
+    /// The first node of `open` which the current walk came to.
+    back: usize,
     /// What each `UPDATE`, `DELETE` or `MERGE` can call by a name, by that name.
     dml: HashMap<NodeId, Rc<HashMap<String, Vec<NodeId>>>>,
     /// The scopes which have columns, by their queries.
@@ -1071,6 +1077,8 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             owners,
             queries,
             memo: HashMap::new(),
+            open: Vec::new(),
+            back: usize::MAX,
             dml: HashMap::new(),
             costs: HashMap::new(),
             work: 0,
@@ -1094,7 +1102,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .into_iter()
             .map(|part| analysis.ast.name(part).to_owned())
             .collect();
-        match analysis.resolve(scope, column, None, &[], &parts) {
+        match analysis.resolve(scope, column, None, &parts) {
             Resolution::Relations {
                 scope, relations, ..
             } => Some((scope, relations)),
@@ -1165,18 +1173,20 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     /// Every table the subtree of `node` reads, directly, through a CTE or through a column.
     #[recursive::recursive]
     fn reads(&mut self, node: NodeId) -> Rc<Read> {
-        match self.memo.get(&node) {
-            Some(Some(found)) => return Rc::clone(found),
-            // A recursive CTE: what it reads is being collected
-            Some(None) => return Rc::default(),
-            None => {}
+        if let Some((found, open)) = self.memo.get(&node) {
+            // In a cycle, such as a recursive CTE: the rest is being collected
+            self.back = self.back.min(open.unwrap_or(usize::MAX));
+            return Rc::clone(found);
         }
         let mut read = Read::default();
         if self.exhausted() {
             read.complete = false;
             return Rc::new(read);
         }
-        self.memo.insert(node, None);
+        let own = self.open.len();
+        self.open.push(node);
+        self.memo.insert(node, (Rc::default(), Some(own)));
+        let around = std::mem::replace(&mut self.back, own);
         let ast = &*self.graph.analysis.ast;
         // What is joined to a relation in parentheses is not part of it
         let relation = ast.is_any(node, &[Kind::Table, Kind::Subquery]);
@@ -1205,15 +1215,38 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             if self.graph.analysis.ast.is(at, Kind::Column) {
                 self.column(at, &mut read);
             }
+            let (windows, defined) = named_windows(self.graph.analysis.ast, [at]);
+            read.complete &= defined;
+            for window in windows {
+                let found = self.reads(window);
+                self.add(&mut read, &found);
+            }
         }
         read.complete &= !self.exhausted();
         let read = Rc::new(read);
-        self.memo.insert(node, Some(Rc::clone(&read)));
+        let back = self.back;
+        self.back = around.min(back);
+        if back < own {
+            self.memo.insert(node, (Rc::clone(&read), Some(back)));
+            return read;
+        }
+        // All of a cycle reads the same
+        for node in self.open.drain(own..) {
+            self.memo.insert(node, (Rc::clone(&read), None));
+        }
         read
     }
 
     /// Adds what the column reference `column` takes its value from.
     fn column(&mut self, column: NodeId, read: &mut Read) {
+        let ast = &*self.graph.analysis.ast;
+        let pivot = std::iter::successors(Some(column), |&at| ast[at].parent)
+            .take_while(|&at| !ast.is(at, Kind::Query))
+            .find(|&at| ast[at].arg_key.as_deref() == Some("pivots"));
+        if let Some(source) = pivot.and_then(|pivot| ast[pivot].parent) {
+            let found = self.reads(source);
+            return self.add(read, &found);
+        }
         let Some(&scope) = self.owners.get(&column) else {
             read.complete = false;
             return;
@@ -1226,10 +1259,16 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .is_some_and(|this| ast.is(this, Kind::Star));
         if star {
             let qualifier = ast.text(column, "table").to_owned();
-            let relations = analysis.relations(scope).unwrap_or_default();
-            match relations.into_iter().find(|r| r.name == qualifier) {
-                Some(relation) => self.relation(&relation, read),
-                None => self.all_relations(scope, read),
+            let relations = analysis.relations_at(scope, column).unwrap_or_default();
+            let mut found = false;
+            for relation in relations {
+                if self.graph.analysis.named(&relation, &qualifier, column) {
+                    found = true;
+                    self.relation(&relation, read);
+                }
+            }
+            if !found {
+                self.all_relations(scope, read);
             }
             return;
         }
@@ -1247,10 +1286,19 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             site = analysis.ast[at].parent;
             self.resolved += 1;
         }
-        match analysis.resolve(scope, column, site, &[], &parts) {
-            Resolution::Relations { relations, .. } => {
+        match analysis.resolve(scope, column, site, &parts) {
+            Resolution::Relations {
+                scope,
+                relations,
+                unsure,
+                ..
+            } => {
                 for relation in &relations {
                     self.relation(relation, read);
+                }
+                if !unsure.is_empty() {
+                    read.complete = false;
+                    self.relations_at(scope, column, read);
                 }
             }
             Resolution::Alias { projection, .. } => {
@@ -1266,7 +1314,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                 }
                 let mut at = Some(scope);
                 while let Some(scope) = at {
-                    self.all_relations(scope, read);
+                    self.relations_at(scope, column, read);
                     at = self.graph.analysis.outer(scope);
                 }
             }
@@ -1274,7 +1322,13 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     }
 
     fn all_relations(&mut self, scope: ScopeId, read: &mut Read) {
-        match self.graph.analysis.relations(scope) {
+        let query = self.graph.analysis.scopes[scope].expression;
+        self.relations_at(scope, query, read);
+    }
+
+    /// Adds every relation of `scope` which `at` sees.
+    fn relations_at(&mut self, scope: ScopeId, at: NodeId, read: &mut Read) {
+        match self.graph.analysis.relations_at(scope, at) {
             Ok(relations) => {
                 for relation in &relations {
                     self.relation(relation, read);
@@ -1285,7 +1339,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     }
 
     pub(crate) fn relation(&mut self, relation: &Relation, read: &mut Read) {
-        let found = self.reads(relation.node);
+        let found = self.reads(relation.whole);
         self.add(read, &found);
         if let Source::Scope(child) = relation.source {
             let found = self.reads(self.graph.analysis.scopes[child].expression);
@@ -1333,11 +1387,25 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                     self.all_relations(scope, &mut read);
                 }
             }
-            Origin::Star { source, .. } => {
+            Origin::Star {
+                source,
+                column,
+                merged,
+            } => {
                 let relations = self.graph.analysis.relations(scope).unwrap_or_default();
-                match relations.iter().find(|r| r.name == source) {
+                match relations.iter().find(|r| r.node == source) {
                     Some(relation) => self.relation(relation, &mut read),
                     None => read.complete = false,
+                }
+                if let Some(column) = column.filter(|_| merged) {
+                    let (others, unsure) = self.graph.analysis.merged(scope, source, &column);
+                    for other in &others {
+                        self.relation(other, &mut read);
+                    }
+                    if !unsure.is_empty() {
+                        read.complete = false;
+                        self.all_relations(scope, &mut read);
+                    }
                 }
             }
             Origin::Position { index, .. } => {
@@ -1427,8 +1495,10 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     fn predicate_columns(&mut self, condition: NodeId, holder: NodeId) -> Vec<PredicateColumn> {
         let ast = &*self.graph.analysis.ast;
         let left = MAX_NODES.saturating_sub(self.named);
-        let mut columns: Vec<NodeId> = ast
-            .walk(condition, true)
+        let (windows, defined) = named_windows(ast, ast.walk(condition, true));
+        let mut columns: Vec<NodeId> = std::iter::once(condition)
+            .chain(windows)
+            .flat_map(|part| ast.walk(part, true))
             .filter(|&node| ast.is(node, Kind::Column) && !excludes(ast, node))
             .take(left + 1)
             .collect();
@@ -1440,8 +1510,12 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .map(|column| self.predicate_column(column, holder))
             .collect();
         found.extend(self.stars(condition).into_iter().map(|star| star.2));
-        if cut {
-            let what = "more columns than are listed".to_owned();
+        if cut || !defined {
+            let what = match cut {
+                true => "more columns than are listed",
+                false => NO_WINDOW,
+            };
+            let what = what.to_owned();
             found.push(PredicateColumn {
                 name: "*".to_owned(),
                 sources: Vec::new(),
@@ -1454,7 +1528,10 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     /// Each `*` in a call of a condition, as `hash(*)`: where it stands and what it takes.
     pub(crate) fn stars(&mut self, condition: NodeId) -> Vec<(NodeId, ScopeId, PredicateColumn)> {
         let ast = &*self.graph.analysis.ast;
-        let found = ast.walk(condition, true).filter(|&n| is_call_star(ast, n));
+        let (windows, _) = named_windows(ast, ast.walk(condition, true));
+        let parts = std::iter::once(condition).chain(windows);
+        let found = parts.flat_map(|part| ast.walk(part, true));
+        let found = found.filter(|&n| is_call_star(ast, n));
         let found: Vec<(NodeId, ScopeId)> = found
             .filter_map(|star| {
                 let mut above = std::iter::successors(ast[star].parent, |&at| ast[at].parent);
@@ -1584,8 +1661,9 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .into_iter()
             .map(|key| ast.name(key).to_owned())
             .collect();
-        let query = ast[join].parent;
-        let scope = query.and_then(|query| self.queries.get(&query).copied());
+        // Parentheses may stand between
+        let mut above = std::iter::successors(ast[join].parent, |&at| ast[at].parent);
+        let scope = above.find_map(|query| self.queries.get(&query).copied());
         keys.into_iter()
             .map(|key| {
                 let (sources, unresolved) = match scope {

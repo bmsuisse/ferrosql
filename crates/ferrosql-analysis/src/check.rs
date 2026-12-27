@@ -369,7 +369,7 @@ fn check_statement(
     report: &mut Report,
 ) {
     let built = check_size(ast, statement)
-        .and_then(|_| inner_query(ast, statement))
+        .and_then(|_| inner_query(ast, statement, dialect))
         .and_then(|(query, _)| scopes_of(ast, query, dialect));
     let (scopes, root) = match built {
         Ok(Some(built)) => built,
@@ -721,7 +721,7 @@ impl Checker<'_, '_, '_, '_> {
         {
             return;
         }
-        match self.analysis.resolve(scope, column, None, &[], &parts) {
+        match self.analysis.resolve(scope, column, None, &parts) {
             Resolution::Relations {
                 relations,
                 column,
@@ -807,9 +807,7 @@ impl Checker<'_, '_, '_, '_> {
             return;
         }
         self.analysis.closed_only = true;
-        let resolution = self
-            .analysis
-            .resolve(scope, identifiers[0], None, &[], parts);
+        let resolution = self.analysis.resolve(scope, identifiers[0], None, parts);
         self.analysis.closed_only = false;
         let Resolution::Relations {
             relations,

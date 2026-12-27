@@ -1,7 +1,7 @@
 //! What names mean in the scopes of a query.
 
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use ferrosql_sql::ast::nodes;
@@ -11,6 +11,7 @@ use super::{
     over_window, size,
 };
 use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::blocks::all_joins;
 use crate::dialects::Dialect;
 use crate::expressions::Name;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
@@ -32,8 +33,11 @@ pub(crate) enum Origin {
     Projection(NodeId),
     /// What a `*` takes from a source: a column, or all of them when they are not known.
     Star {
-        source: String,
+        /// The [`Relation::node`] it is over.
+        source: NodeId,
         column: Option<String>,
+        /// The key of a join which a bare `*` takes once, for both sides.
+        merged: bool,
     },
     /// The same position of both operands of a set operation; `open` where that is a `*`.
     Position {
@@ -51,7 +55,7 @@ impl Output {
     /// The work of keeping a copy.
     fn size(&self) -> usize {
         let source = match &self.origin {
-            Origin::Star { source, .. } => size(source) + size(&self.name),
+            Origin::Star { .. } => 1 + size(&self.name),
             _ => 0,
         };
         2 + size(&self.name) + source
@@ -66,6 +70,11 @@ impl Output {
                 | Origin::Struct(_)
                 | Origin::Unsupported(_)
         )
+    }
+
+    /// Whether it has a name, though where it stands may not be known.
+    pub(crate) fn is_named(&self) -> bool {
+        !self.is_open() || self.name != "*"
     }
 }
 
@@ -102,23 +111,42 @@ pub(crate) struct Relation {
     pub(crate) name: String,
     pub(crate) node: NodeId,
     pub(crate) source: Source,
+    /// The outermost parentheses which are this relation, where `node` is what stands in them.
+    pub(crate) whole: NodeId,
+}
+
+/// What each [`Filter`] of a scope does at a place, which is all that places differ by.
+type View = Rc<Vec<[bool; 3]>>;
+
+type KeysOf = (ScopeId, View, Option<NodeId>, String);
+
+/// What `USING` and `NATURAL` joins merge into one column.
+pub(crate) struct JoinKey {
+    certain: Vec<Relation>,
+    /// Those which may have the column.
+    unsure: Vec<Relation>,
+    /// What Spark would take the key from instead, should it have it.
+    before: Vec<Relation>,
 }
 
 /// The columns a relation is known to have, and whether it may have more.
 pub(crate) struct Columns {
     pub(crate) names: Vec<String>,
     pub(crate) open: bool,
+    /// How many of `names` stand before any `*`, so before all which is not known.
+    placed: usize,
     /// The positions of `names`, sorted by name.
     sorted: Vec<usize>,
 }
 
 impl Columns {
-    fn new(names: Vec<String>, open: bool) -> Self {
+    fn new(names: Vec<String>, open: bool, placed: usize) -> Self {
         let mut sorted: Vec<usize> = (0..names.len()).collect();
         sorted.sort_by(|&a, &b| names[a].cmp(&names[b]));
         Self {
             names,
             open,
+            placed,
             sorted,
         }
     }
@@ -154,6 +182,8 @@ pub(crate) enum Resolution {
         relations: Vec<Relation>,
         column: String,
         fields: Vec<String>,
+        /// The names of others which the column may come from too.
+        unsure: Vec<String>,
     },
     /// An earlier projection of the same select.
     Alias {
@@ -262,11 +292,17 @@ pub(crate) struct Analysis<'a, 'l> {
     /// The `SEMI` and `ANTI` joins of each scope.
     pub(crate) filtering: HashMap<ScopeId, Rc<Vec<NodeId>>>,
     /// What [`Analysis::relations_at`] found, by scope and the join around the place.
-    pub(crate) seen: HashMap<(ScopeId, Option<NodeId>), Result<Vec<Relation>, Unresolved>>,
+    pub(crate) seen: HashMap<(ScopeId, View), Result<Vec<Relation>, Unresolved>>,
     pub(crate) select_lists: HashMap<ScopeId, Rc<SelectList>>,
+    pub(crate) joins: HashMap<ScopeId, Rc<Vec<NodeId>>>,
+    pub(crate) views: HashMap<(ScopeId, NodeId), View>,
+    /// By scope, view, the join whose key it is, and column.
+    pub(crate) join_keys: HashMap<KeysOf, Rc<Vec<JoinKey>>>,
     /// [`Analysis::shape`] of each scope, and a number for each shape.
     pub(crate) shapes: HashMap<ScopeId, (usize, Rc<Shape>)>,
     pub(crate) shape_ids: HashMap<Rc<Shape>, usize>,
+    /// [`Analysis::alike`] of each scope and set of outputs.
+    pub(crate) alike: HashMap<(ScopeId, Vec<usize>), bool>,
     /// Take a query with an expression in its select list as having columns of unknown names, which
     /// each engine gives its own.
     pub(crate) opaque: bool,
@@ -292,9 +328,13 @@ impl<'a, 'l> Analysis<'a, 'l> {
             unknown: HashSet::new(),
             filtering: HashMap::new(),
             seen: HashMap::new(),
+            views: HashMap::new(),
             select_lists: HashMap::new(),
+            joins: HashMap::new(),
+            join_keys: HashMap::new(),
             shapes: HashMap::new(),
             shape_ids: HashMap::new(),
+            alike: HashMap::new(),
             opaque: false,
             closed_only: false,
             work: 0,
@@ -354,6 +394,214 @@ impl<'a, 'l> Analysis<'a, 'l> {
         (!open).then_some(false)
     }
 
+    /// Whether the qualifier `name` of the column at `at` may mean `relation`.
+    pub(crate) fn named(&self, relation: &Relation, name: &str, at: NodeId) -> bool {
+        let by_db = self.ast[at].meta.get("by_db").truthy() && self.ast.text(at, "db").is_empty();
+        relation.name == name
+            || !by_db
+                && self.ast.is(relation.whole, Kind::Table)
+                && self.ast[relation.node].meta.get("unaliased").truthy()
+                && self.ast.name(relation.node) == name
+    }
+
+    /// The other sides of the `USING` and `NATURAL` joins whose key `column` a `*` takes from
+    /// `source`: those which are certain, and the names of those which may be.
+    pub(crate) fn merged(
+        &mut self,
+        scope: ScopeId,
+        source: NodeId,
+        column: &str,
+    ) -> (Vec<Relation>, Vec<String>) {
+        let query = self.scopes[scope].expression;
+        let keys = self.join_keys(scope, query, column);
+        let holds = |key: &&JoinKey| {
+            let mut all = key.certain.iter().chain(&key.unsure);
+            all.any(|r| r.node == source)
+        };
+        let mut keys = keys.iter().filter(holds);
+        let Some(key) = keys.next() else {
+            return Default::default();
+        };
+        let others = key.certain.iter().filter(|r| r.node != source);
+        // A join around it which finds the column twice may merge this one
+        let around = keys.flat_map(|key| &key.certain);
+        let unsure = key.unsure.iter().chain(&key.before).chain(around);
+        let unsure = unsure.map(|r| self.describe(r)).collect();
+        (others.cloned().collect(), unsure)
+    }
+
+    /// The joins of `scope`, those in parentheses before the one around them.
+    fn joins(&mut self, scope: ScopeId) -> Rc<Vec<NodeId>> {
+        let query = self.scopes[scope].expression;
+        let found = self.joins.entry(scope);
+        Rc::clone(found.or_insert_with(|| Rc::new(all_joins(self.ast, query))))
+    }
+
+    /// What the `USING` and `NATURAL` joins which `at` sees merge into one `column`, those in
+    /// parentheses too. Joins which share a side make one key. For a join itself, its own key.
+    fn join_keys(&mut self, scope: ScopeId, at: NodeId, column: &str) -> Rc<Vec<JoinKey>> {
+        let joins = self.joins(scope);
+        let around = joins_around(self.ast, at);
+        let own = self.ast.is(at, Kind::Join);
+        let view = self.view(scope, at);
+        let cached = |at: Option<NodeId>| (scope, Rc::clone(&view), at, column.to_owned());
+        if let Some(found) = self.join_keys.get(&cached(own.then_some(at))) {
+            return Rc::clone(found);
+        }
+        let ast = &*self.ast;
+        let merges = |&join: &NodeId| {
+            let using = nodes(ast, join, "using");
+            (!ast.is_semi_or_anti_join(join) || around.contains(&join))
+                && (ast.join_method(join) == "NATURAL"
+                    || using.iter().any(|&key| ast.name(key) == column))
+        };
+        let joins: Vec<NodeId> = joins.iter().copied().filter(merges).collect();
+        // The relations which may have the column, by what the joins are of and their position there
+        let mut holders: HashMap<NodeId, (Positions, Vec<(usize, usize)>)> = HashMap::new();
+        for &join in &joins {
+            if let Some(holder) = ast[join].parent {
+                holders.entry(holder).or_insert_with(|| {
+                    let joins = nodes(ast, holder, "joins").into_iter().zip(0..);
+                    (Rc::new(joins.collect()), Vec::new())
+                });
+            }
+        }
+        let spark = super::is_spark(self.dialect);
+        let mut behind_star = HashSet::new();
+        let mut relations = Vec::new();
+        for relation in self.joined_at(scope, at).unwrap_or_default() {
+            let columns = self.columns(&relation);
+            let listed = columns.has(column);
+            if !listed && !columns.open {
+                continue;
+            }
+            let above = std::iter::successors(Some(relation.node), |&at| self.ast[at].parent);
+            let (mut steps, mut below) = (0, None);
+            for holder in above {
+                steps += 1;
+                if let Some((positions, found)) = holders.get_mut(&holder) {
+                    let of = below.map_or(0, |below| slot(self.ast, positions, below));
+                    found.push((of, relations.len()));
+                }
+                below = Some(holder);
+            }
+            self.work += steps / SCAN;
+            // The `*` before it may have one too
+            if spark && columns.find(column).first() >= Some(&columns.placed) {
+                behind_star.insert(relations.len());
+            }
+            relations.push((relation, listed));
+        }
+        for (_, found) in holders.values_mut() {
+            found.sort_unstable();
+        }
+        if !self.spend(1 + (joins.len() + relations.len()) / SCAN) {
+            return Rc::default();
+        }
+        // By the positions in `relations`, with the key each of them is in
+        let mut keys: Vec<[BTreeSet<usize>; 3]> = Vec::new();
+        let mut key_of: Vec<Option<usize>> = vec![None; relations.len()];
+        let of = |found: &BTreeSet<usize>| found.iter().map(|&i| relations[i].0.clone()).collect();
+        let named = |[certain, unsure, before]: &[BTreeSet<usize>; 3]| JoinKey {
+            certain: of(certain),
+            unsure: of(unsure),
+            before: of(before),
+        };
+        for &join in &joins {
+            let ast = &*self.ast;
+            let place = ast[join].parent.and_then(|holder| holders.get(&holder));
+            let Some((positions, found)) = place else {
+                continue;
+            };
+            let Some(&at_join) = positions.get(&join) else {
+                continue;
+            };
+            let end = |to: usize| found.partition_point(|&(of, _)| of <= to);
+            let sides = [
+                &found[..end(at_join)],
+                &found[end(at_join)..end(at_join + 1)],
+            ];
+            let natural = ast.join_method(join) == "NATURAL";
+            // Nothing to merge
+            if natural && sides.iter().any(|side| side.is_empty()) {
+                continue;
+            }
+            let mut merged: Option<usize> = None;
+            for side in sides {
+                let group = |&(_, i): &(usize, usize)| key_of[i].ok_or(i);
+                let mut listed = side.iter().filter(|&&(_, i)| relations[i].1);
+                let first = listed.next();
+                // Of a column which a side has twice, Spark merges the first and keeps the other
+                let twice = first.is_some_and(|first| listed.any(|at| group(at) != group(first)));
+                // What an earlier join merged is all of it
+                let first = first.or_else(|| side.iter().find(|at| key_of[at.1].is_some()));
+                let earlier = first.and_then(|at| key_of[at.1]);
+                let before = side.iter().filter(|at| {
+                    behind_star.contains(&at.1)
+                        || first.is_some_and(|first| {
+                            spark
+                                && at.0 <= first.0
+                                && !relations[at.1].1
+                                && group(at) != group(first)
+                        })
+                });
+                let before: Vec<usize> = before.map(|&(_, i)| i).collect();
+                let mut found = match earlier {
+                    _ if twice => [
+                        BTreeSet::new(),
+                        side.iter().map(|&(_, i)| i).collect(),
+                        BTreeSet::new(),
+                    ],
+                    Some(earlier) if merged.is_none() => {
+                        merged = Some(earlier);
+                        Default::default()
+                    }
+                    Some(earlier) => std::mem::take(&mut keys[earlier]),
+                    None => {
+                        let all = || side.iter().map(|&(_, i)| i);
+                        let listed: BTreeSet<usize> = all().filter(|&i| relations[i].1).collect();
+                        let none = BTreeSet::new();
+                        match listed.is_empty() {
+                            true if !natural && side.len() == 1 => [all().collect(), none, listed],
+                            true => [none, all().collect(), listed],
+                            false => [listed, none, BTreeSet::new()],
+                        }
+                    }
+                };
+                found[2].extend(before);
+                let key = *merged.get_or_insert_with(|| {
+                    keys.push(Default::default());
+                    keys.len() - 1
+                });
+                if !twice {
+                    for &i in found[0].iter().chain(&found[1]) {
+                        key_of[i] = Some(key);
+                    }
+                }
+                for (all, found) in keys[key].iter_mut().zip(found) {
+                    all.extend(found);
+                }
+            }
+            // All joins are asked for their keys, one after the other
+            if let Some(key) = merged.filter(|_| own && self.view(scope, join) == view) {
+                self.work += keys[key].iter().map(BTreeSet::len).sum::<usize>() / 8;
+                let key = Rc::new(vec![named(&keys[key])]);
+                self.join_keys.insert(cached(Some(join)), key);
+            }
+        }
+        let keys = keys
+            .iter()
+            .filter(|[certain, unsure, _]| !certain.is_empty() || !unsure.is_empty());
+        let keys = Rc::new(keys.map(named).collect());
+        match own {
+            true => Rc::clone(self.join_keys.entry(cached(Some(at))).or_default()),
+            false => {
+                self.join_keys.insert(cached(None), Rc::clone(&keys));
+                keys
+            }
+        }
+    }
+
     /// The relations the select list and the clauses of `scope` see.
     pub(crate) fn relations(&mut self, scope: ScopeId) -> Result<Vec<Relation>, Unresolved> {
         let query = self.scopes[scope].expression;
@@ -389,30 +637,70 @@ impl<'a, 'l> Analysis<'a, 'l> {
     pub(crate) fn all_relations(&mut self, scope: ScopeId) -> Result<Vec<Relation>, Unresolved> {
         let references = self.scopes.references(self.ast, scope);
         let mut found = Vec::new();
-        // Whether all of a name are tables
-        let mut names = HashMap::new();
+        let mut wholes = HashSet::new();
+        let own = &self.scopes[scope];
+        let queries: HashMap<NodeId, ScopeId> = (own.derived_table_scopes.iter())
+            .chain(&own.udtf_scopes)
+            .map(|&child| (self.scopes[child].expression, child))
+            .collect();
         for (name, node) in references {
-            let table =
-                self.ast.is(node, Kind::Table) && nodes(self.ast, node, "pivots").is_empty();
-            // Sources are kept by name, so one of two of a name is lost there: a table is taken
-            // by its node, and which of two queries is which is not known
-            if let Some(tables) = names.insert(name.clone(), table)
-                && !(tables && table)
-            {
-                return Err(used_twice(&name));
+            let whole = self.whole(scope, node);
+            // A name inside the parentheses of a relation, whose own name comes first
+            if !wholes.insert(whole) {
+                continue;
             }
-            let source = if table {
-                let cte = self.scopes[scope].cte_sources.get(self.ast.name(node));
-                let cte = cte.filter(|_| self.ast.text(node, "db").is_empty());
+            // Sources are kept by name, so one of two of a name is lost there
+            let ast = &*self.ast;
+            let source = if ast.is(whole, Kind::Table) {
+                let cte = self.scopes[scope].cte_sources.get(ast.name(node));
+                let cte = cte.filter(|_| ast.text(node, "db").is_empty());
                 Some(cte.copied().unwrap_or(Source::Table(node)))
             } else {
-                self.scopes[scope].sources.get(&name).copied()
+                let child = queries.get(&ast.unnest(node)).copied();
+                let named = || self.scopes[scope].sources.get(&name).copied();
+                child.map(Source::Scope).or_else(named)
+            };
+            let name = match ast[whole].meta.get(super::PIVOT_ALIAS) {
+                Value::Str(alias) => alias.to_string(),
+                _ => name,
             };
             if let Some(source) = source {
-                found.push(Relation { name, node, source });
+                found.push(Relation {
+                    name,
+                    node,
+                    source,
+                    whole,
+                });
             }
         }
         Ok(found)
+    }
+
+    /// Only the innermost join around `at` matters, and whether `at` is in what it joins.
+    fn view(&mut self, scope: ScopeId, at: NodeId) -> View {
+        let joins = self.filtering_joins(scope);
+        if joins.is_empty() {
+            return View::default();
+        }
+        let ast = &*self.ast;
+        let mut site = at;
+        while !ast.is(site, Kind::Join)
+            && let Some(above) = ast[site].parent
+        {
+            if ast.is(above, Kind::Join) && ast.child(above, "this") == Some(site) {
+                break;
+            }
+            site = above;
+        }
+        let views = self.views.entry((scope, site));
+        Rc::clone(views.or_insert_with(|| {
+            self.work += joins.len() / 8;
+            let filters = filters(ast, &joins, site);
+            let view = filters
+                .iter()
+                .map(|f| [f.here, f.sees_filtered, f.condition]);
+            Rc::new(view.collect())
+        }))
     }
 
     /// The relations which `at`, a node of `scope` or of a query inside it, sees. The side a
@@ -422,18 +710,63 @@ impl<'a, 'l> Analysis<'a, 'l> {
         scope: ScopeId,
         at: NodeId,
     ) -> Result<Vec<Relation>, Unresolved> {
+        let mut found = self.joined_at(scope, at)?;
+        let query = self.scopes[scope].expression;
+        let later = self.later(scope, at);
+        if !later.is_empty() {
+            self.work += 1 + (found.len() + later.len()) / 8;
+            let ast = &*self.ast;
+            found.retain(|relation| {
+                let mut above = std::iter::successors(Some(relation.node), |&at| ast[at].parent)
+                    .take_while(|&at| at != query);
+                let held = ast.child(relation.node, "this");
+                !above.any(|at| later.contains(&at)) && !held.is_some_and(|at| later.contains(&at))
+            });
+        }
+        Ok(found)
+    }
+
+    /// The generator of `scope` which holds `at`, and what stands after it: it sees neither.
+    fn later(&mut self, scope: ScopeId, at: NodeId) -> HashSet<NodeId> {
+        let mut found = HashSet::new();
+        if self.scopes[scope].udtf_scopes.is_empty() {
+            return found;
+        }
+        let ast = &*self.ast;
+        let query = self.scopes[scope].expression;
+        let above = std::iter::successors(Some(at), |&at| ast[at].parent);
+        let path: Vec<NodeId> = above.take_while(|&at| at != query).collect();
+        self.work += path.len() / SCAN;
+        let key = |at: NodeId| ast[at].arg_key.as_deref();
+        let source = |&at: &NodeId| matches!(key(at), Some("from_" | "joins" | "laterals"));
+        let generator = path.iter().rposition(|&at| ast.is(at, Kind::UDTF));
+        let Some(generator) = generator.filter(|_| path.last().is_some_and(source)) else {
+            return found;
+        };
+        found.insert(path[generator]);
+        for &below in &path[generator..] {
+            let Some(holder) = ast[below].parent else {
+                break;
+            };
+            for list in ["joins", "laterals"] {
+                let all = nodes(ast, holder, list);
+                let from = all.iter().position(|&n| n == below).map_or(0, |i| i + 1);
+                if key(below) != Some("laterals") || list == "laterals" {
+                    found.extend(&all[from..]);
+                }
+            }
+        }
+        found
+    }
+
+    /// [`Self::relations_at`] with what stands after a generator, for a column in one too.
+    fn joined_at(&mut self, scope: ScopeId, at: NodeId) -> Result<Vec<Relation>, Unresolved> {
         if self.exhausted() {
             return Err(too_much());
         }
         let joins = self.filtering_joins(scope);
-        if joins.is_empty() {
-            return self.selected_relations(scope);
-        }
-        // Only the join conditions around `at` change what it sees
-        let ast = &*self.ast;
-        let join = std::iter::successors(Some(at), |&node| ast[node].parent)
-            .find(|&node| ast.is(node, Kind::Join));
-        if let Some(found) = self.seen.get(&(scope, join)) {
+        let view = self.view(scope, at);
+        if let Some(found) = self.seen.get(&(scope, Rc::clone(&view))) {
             let found = found.clone();
             self.work += copied(found.iter().flatten().map(|r| r.name.as_str()));
             return found;
@@ -447,33 +780,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
             let ast = &*self.ast;
             let filters = filters(ast, &joins, at);
             relations.retain(|relation| sees(ast, &filters, relation.node));
-            let mut names = HashSet::new();
-            let twice = relations.iter().find(|relation| {
-                let db = ["catalog", "db"].map(|key| ast.text(relation.node, key));
-                !names.insert((relation.name.as_str(), db))
-            });
-            if let Some(twice) = twice {
-                found = Err(used_twice(&twice.name));
-            }
         }
-        self.seen.insert((scope, join), found.clone());
+        self.seen.insert((scope, view), found.clone());
         found
     }
 
-    fn selected_relations(&mut self, scope: ScopeId) -> Result<Vec<Relation>, Unresolved> {
-        let selected = self.scopes.selected_sources(self.ast, scope);
-        let names = selected.iter().flat_map(|selected| &selected.0);
-        self.work += copied(names.map(|(name, _)| name.as_str()));
-        match selected {
-            Ok(selected) => Ok(selected
-                .0
-                .into_iter()
-                .map(|(name, (node, source))| Relation { name, node, source })
-                .collect()),
-            Err(error) => Err(Unresolved::Unsupported {
-                what: error.to_string(),
-            }),
-        }
+    /// The [`Relation::whole`] of the reference `node` of `scope`.
+    fn whole(&self, scope: ScopeId, node: NodeId) -> NodeId {
+        let ast = &*self.ast;
+        let query = self.scopes[scope].expression;
+        let above = std::iter::successors(ast[node].parent, |&at| ast[at].parent)
+            .take_while(|&at| at != query && ast.is(at, Kind::Subquery));
+        let derived = above.filter(|&at| is_derived_table(ast, at));
+        derived.last().unwrap_or(node)
     }
 
     /// The physical name of a table relation, its alias otherwise.
@@ -491,11 +810,11 @@ impl<'a, 'l> Analysis<'a, 'l> {
 
     #[recursive::recursive]
     pub(crate) fn columns(&mut self, relation: &Relation) -> Rc<Columns> {
-        if let Some(found) = self.columns.get(&relation.node) {
+        if let Some(found) = self.columns.get(&relation.whole) {
             return Rc::clone(found);
         }
         if self.exhausted() {
-            return Rc::new(Columns::new(Vec::new(), true));
+            return Rc::new(Columns::new(Vec::new(), true, 0));
         }
         let mut aliases: Vec<String> = match relation.source {
             Source::Table(_) => self.ast.alias_column_names(relation.node),
@@ -508,7 +827,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         .map(str::to_owned)
         .collect();
         // `FROM cte AS r(b, a)` renames on top of the CTE's own list, by position too
-        if matches!(relation.source, Source::Scope(_)) && self.ast.is(relation.node, Kind::Table) {
+        if matches!(relation.source, Source::Scope(_)) && self.ast.is(relation.whole, Kind::Table) {
             let renamed = self.ast.alias_column_names(relation.node);
             for (i, name) in renamed.into_iter().enumerate() {
                 match aliases.get_mut(i) {
@@ -550,7 +869,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             Source::Scope(child) => {
                 let outputs = self.outputs(child);
                 let open = outputs.is_open() || self.opaque && self.names_expressions(child);
-                let names = outputs.iter().filter(|output| !output.is_open());
+                let names = outputs.iter().filter(|output| output.is_named());
                 (
                     names.map(|output| output.name.clone()).collect::<Vec<_>>(),
                     open,
@@ -562,6 +881,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
         names.retain(|name| name != "*");
         // A column list renames by position
+        let listed = aliases.len();
         for (i, alias) in aliases.into_iter().enumerate() {
             match names.get_mut(i) {
                 Some(name) => *name = alias,
@@ -570,19 +890,119 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
         // Engines differ in whether `names` hold after a column list on a reference to a CTE
         if unnamed_values
-            || !nodes(self.ast, relation.node, "pivots").is_empty()
             || self.opaque && self.refers_to_itself(relation.node)
             || self.opaque
                 && matches!(relation.source, Source::Scope(_))
-                && self.ast.is(relation.node, Kind::Table)
+                && self.ast.is(relation.whole, Kind::Table)
                 && !self.ast.alias_column_names(relation.node).is_empty()
         {
             open = true;
         }
-        self.work += names.iter().map(|name| size(name)).sum::<usize>();
-        let columns = Rc::new(Columns::new(names, open));
-        self.columns.insert(relation.node, Rc::clone(&columns));
+        let pivots = nodes(self.ast, relation.node, "pivots");
+        let placed = match relation.source {
+            Source::Scope(child) if open => {
+                let outputs = self.outputs(child);
+                outputs.iter().take_while(|o| !o.is_open()).count()
+            }
+            // The positions of an incomplete table are not known
+            Source::Table(_) if open && !pivots.is_empty() => listed,
+            _ => names.len(),
+        };
+        let placed = placed.min(names.len());
+        let mut columns = Columns::new(names, open, placed);
+        for &pivot in &pivots {
+            columns = self.pivoted(relation, pivot, columns);
+        }
+        // `check` must not rely on them
+        columns.open |= self.opaque && !pivots.is_empty();
+        self.work += columns.names.iter().map(|name| size(name)).sum::<usize>();
+        let columns = Rc::new(columns);
+        self.columns.insert(relation.whole, Rc::clone(&columns));
         columns
+    }
+
+    /// The columns of `relation` after its `pivot`, by those before it.
+    fn pivoted(&self, relation: &Relation, pivot: NodeId, before: Columns) -> Columns {
+        let ast = &*self.ast;
+        let (mut names, mut open, mut placed) = (before.names, before.open, before.placed);
+        if ast.get(pivot, "group").truthy() {
+            return Columns::new(Vec::new(), true, 0);
+        }
+        let mut used = HashSet::new();
+        for column in ast.find_all(pivot, &[Kind::Column], true) {
+            let parts = self.column_parts(column);
+            let mut parts: Vec<&str> = parts.into_iter().map(|part| ast.name(part)).collect();
+            if parts.len() == 2 && parts[0] == ast.alias_or_name(relation.node) {
+                parts.remove(0);
+            }
+            // Which part is the column is not known
+            if parts.len() > 1 {
+                (open, placed) = (true, 0);
+            }
+            used.extend(parts);
+        }
+        // Which of two of a name it uses up is not known
+        let mut seen = HashSet::new();
+        if (names.iter()).any(|name| used.contains(name.as_str()) && !seen.insert(name)) {
+            (open, placed) = (true, 0);
+        }
+        placed -= names[..placed]
+            .iter()
+            .filter(|n| used.contains(n.as_str()))
+            .count();
+        names.retain(|name| !used.contains(name.as_str()));
+        if !open {
+            placed = names.len();
+        }
+        let aggregates = nodes(ast, pivot, "expressions");
+        let fields = nodes(ast, pivot, "fields").into_iter();
+        let values: Vec<NodeId> = fields
+            .flat_map(|field| nodes(ast, field, "expressions"))
+            .collect();
+        // Engines have their own names for other values and for aggregates without an alias
+        let named = |of: &NodeId| !ast.alias(*of).is_empty();
+        let minus = |of: NodeId| {
+            ast.is(of, Kind::Neg)
+                && (ast.child(of, "this")).is_some_and(|of| ast.is(of, Kind::Literal))
+        };
+        let (_, added) = ast.pivot_columns(pivot);
+        let one = added.len() == values.len();
+        let sure = |v: &NodeId| ast.is(*v, Kind::Literal) || named(v) || one && minus(*v);
+        if ast.unpivot(pivot) {
+            names.extend(added.into_iter().map(str::to_owned));
+        } else {
+            open |= nodes(ast, pivot, "columns").is_empty()
+                || !values.iter().all(sure)
+                || aggregates.len() > 1 && !aggregates.iter().all(named);
+            if !nodes(ast, pivot, "columns").is_empty() {
+                names.extend(added.iter().enumerate().map(|(i, name)| {
+                    let stripped = one
+                        && minus(values[i])
+                        && ast
+                            .child(values[i], "this")
+                            .is_some_and(|n| ast.name(n) == *name);
+                    match stripped {
+                        true => format!("-{name}"),
+                        false => (*name).to_owned(),
+                    }
+                }));
+            }
+        }
+        let renamed = ast.alias_column_names(pivot);
+        // Past a `*`, which ones it renames is not known
+        if open && renamed.len() > placed {
+            names.truncate(placed);
+        }
+        for (i, new) in renamed.into_iter().enumerate() {
+            match names.get_mut(i) {
+                Some(name) => new.clone_into(name),
+                None => names.push(new.to_owned()),
+            }
+        }
+        if !open {
+            placed = names.len();
+        }
+        Columns::new(names, open, placed)
     }
 
     /// Whether the reference stands inside the recursive CTE it names, which the scopes do not
@@ -757,14 +1177,22 @@ impl<'a, 'l> Analysis<'a, 'l> {
         Some((closest, proven))
     }
 
+    fn same_table(&self, one: &Relation, other: &Relation) -> bool {
+        match (one.source, other.source) {
+            (Source::Table(one), Source::Table(other)) => {
+                table_name(self.ast, one) == table_name(self.ast, other)
+            }
+            _ => false,
+        }
+    }
+
     /// What the column `parts` means in `scope`. `at` is where it stands, `site` the projection
-    /// which holds it, `hidden` relations it cannot see.
+    /// which holds it.
     pub(crate) fn resolve(
         &mut self,
         scope: ScopeId,
         at: NodeId,
         site: Option<NodeId>,
-        hidden: &[String],
         parts: &[String],
     ) -> Resolution {
         if !self.spend(1) {
@@ -772,6 +1200,8 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
         // A qualifier names a relation of this scope, or of an outer one
         let mut missing = None;
+        // One without a schema may lack the column, which then is of an outer one of that name
+        let mut open: Option<(Relation, Resolution)> = None;
         let mut filtered = false;
         let mut current = Some(scope);
         while let Some(of) = current {
@@ -788,7 +1218,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             }
             for split in (1..parts.len()).rev() {
                 let mut matching = relations.iter().filter(|relation| {
-                    if relation.name != parts[split - 1] || hidden.contains(&relation.name) {
+                    if !self.named(relation, &parts[split - 1], at) {
                         return false;
                     }
                     let prefix = parts[..split - 1].iter().rev();
@@ -800,9 +1230,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     }
                 });
                 let found = matching.next();
-                // Two tables of one name, which only a `SEMI` or `ANTI` join allows
-                if let Some(second) = matching.next()
-                    && let Some(first) = found
+                // Two tables of one name; which of two uses of one table is meant is all the same
+                if let Some(first) = found
+                    && let Some(second) = matching.find(|r| !self.same_table(r, first))
                 {
                     return Resolution::Unresolved(Unresolved::Ambiguous {
                         column: parts[split].clone(),
@@ -812,26 +1242,68 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 if let Some(relation) = found {
                     let columns = self.columns(relation);
                     let listed = columns.open || columns.has(&parts[split]);
+                    // Of two, a join hides the first, and the name means the other
+                    let same = columns.find(&parts[split]);
+                    let two = !same.is_empty()
+                        && (columns.open || same.len() > 1)
+                        && self.hides(of, relation.node, &parts[split])
+                        && matches!(relation.source, Source::Scope(child)
+                            if columns.open || !self.alike(child, same));
                     let resolution = Resolution::Relations {
                         scope: of,
                         relations: vec![relation.clone()],
                         column: parts[split].clone(),
                         fields: parts[split + 1..].to_vec(),
+                        unsure: two.then(|| self.describe(relation)).into_iter().collect(),
                     };
-                    if listed {
+                    // A field of a column comes before a key which a join hides
+                    let prefix = &parts[split - 1];
+                    let field = relations.iter().find(|r| self.columns(r).has(prefix));
+                    if let Some(field) = field
+                        && self.hides(of, relation.node, &parts[split])
+                    {
+                        return Resolution::Unresolved(Unresolved::Ambiguous {
+                            column: parts[split].clone(),
+                            candidates: vec![self.describe(relation), self.describe(field)],
+                        });
+                    }
+                    if let Some((inner, _)) = &open
+                        && listed
+                        && !self.same_table(inner, relation)
+                    {
+                        return Resolution::Unresolved(Unresolved::Ambiguous {
+                            column: parts[split].clone(),
+                            candidates: vec![self.describe(inner), self.describe(relation)],
+                        });
+                    }
+                    if columns.has(&parts[split]) {
                         return resolution;
+                    }
+                    if columns.open {
+                        open.get_or_insert((relation.clone(), resolution));
+                        break;
                     }
                     missing.get_or_insert(resolution);
                 }
             }
+            // A field of a column of this scope comes before an outer relation
+            if parts.len() > 1
+                && super::is_spark(self.dialect)
+                && relations.iter().any(|r| self.columns(r).has(&parts[0]))
+            {
+                break;
+            }
             current = self.outer(of);
+        }
+        if let Some((_, resolution)) = open {
+            return resolution;
         }
         let Some((column, fields)) = parts.split_first() else {
             return Resolution::Unresolved(Unresolved::Unsupported {
                 what: "a column without a name".to_owned(),
             });
         };
-        let found = self.unqualified(scope, at, site, hidden, column, fields);
+        let found = self.unqualified(scope, at, site, column, fields);
         // The name of a relation which is not seen here is a column only if one is listed
         if filtered
             && missing.is_none()
@@ -849,6 +1321,21 @@ impl<'a, 'l> Analysis<'a, 'l> {
             (Resolution::Unresolved(Unresolved::UnknownColumn { .. }), Some(missing)) => missing,
             (found, _) => found,
         }
+    }
+
+    /// Whether Spark may hide the `column` of a relation, as the key of a join which takes the
+    /// other side's.
+    fn hides(&mut self, scope: ScopeId, relation: NodeId, column: &str) -> bool {
+        let joins = self.joins(scope);
+        let ast = &*self.ast;
+        self.work += joins.len() / 8;
+        super::is_spark(self.dialect)
+            && joins.iter().any(|&join| {
+                let mut using = nodes(ast, join, "using").into_iter();
+                (ast.join_method(join) == "NATURAL" || using.any(|key| ast.name(key) == column))
+                    && (matches!(ast.side(join).as_str(), "RIGHT" | "FULL")
+                        || within(ast, relation, join))
+            })
     }
 
     /// Whether `at`, in a subquery of the select list of `scope`, may mean an alias before it: no
@@ -874,7 +1361,6 @@ impl<'a, 'l> Analysis<'a, 'l> {
         scope: ScopeId,
         at: NodeId,
         site: Option<NodeId>,
-        hidden: &[String],
         column: &str,
         fields: &[String],
     ) -> Resolution {
@@ -882,10 +1368,8 @@ impl<'a, 'l> Analysis<'a, 'l> {
             Ok(relations) => relations,
             Err(error) => return Resolution::Unresolved(error),
         };
-        self.work += relations.len() * (SCAN / 4 + hidden.len()) / SCAN;
-        relations.retain(|relation| {
-            !hidden.contains(&relation.name) && !(self.closed_only && self.columns(relation).open)
-        });
+        self.work += relations.len() / 4;
+        relations.retain(|relation| !(self.closed_only && self.columns(relation).open));
         let mut hits = Vec::new();
         let mut open = Vec::new();
         for relation in relations {
@@ -898,7 +1382,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
 
         let query = self.scopes[scope].expression;
-        let mut joins = nodes(self.ast, query, "joins");
+        let mut joins = self.joins(scope).to_vec();
         self.work += joins.len() / 8;
         // What a `SEMI` or `ANTI` join merges, it merges in its own condition
         let ast = &*self.ast;
@@ -912,9 +1396,21 @@ impl<'a, 'l> Analysis<'a, 'l> {
             self.work += 1 + keys.len() / SCAN;
             keys.iter().any(|&key| self.ast.name(key) == column)
         });
-        // The join itself says both sides have the column
-        let merged = (using && (open.is_empty() || hits.len() + open.len() == 2))
-            || (natural && open.is_empty());
+        // The joins themselves say which sides have the column
+        let (mut certain, mut unsure) = (Vec::new(), Vec::new());
+        // The key of a join, which is only looked up for it
+        let own = self.ast.is(at, Kind::Join);
+        if (using || natural) && (own || !open.is_empty()) {
+            let seen: HashSet<NodeId> = hits.iter().chain(&open).map(|r| r.node).collect();
+            let seen = |r: &&Relation| seen.contains(&r.node);
+            for key in self.join_keys(scope, at, column).iter() {
+                certain.extend(key.certain.iter().filter(seen).cloned());
+                unsure.extend(key.unsure.iter().filter(seen).cloned());
+                // A name would be ambiguous then
+                let before = key.before.iter().filter(|_| own);
+                unsure.extend(before.filter(seen).cloned());
+            }
+        }
         let alias = self
             .lateral_alias(scope, site, column, &open)
             .filter(|&(index, _)| {
@@ -933,11 +1429,12 @@ impl<'a, 'l> Analysis<'a, 'l> {
             }
             names
         };
-        let found = |relations| Resolution::Relations {
+        let found = |relations, unsure| Resolution::Relations {
             scope,
             relations,
             column: column.to_owned(),
             fields: fields.to_vec(),
+            unsure,
         };
         let ambiguous = |candidates| {
             Resolution::Unresolved(Unresolved::Ambiguous {
@@ -946,16 +1443,18 @@ impl<'a, 'l> Analysis<'a, 'l> {
             })
         };
 
-        if merged && !hits.is_empty() {
-            hits.append(&mut open);
-            return found(hits);
-        }
-        if natural && !open.is_empty() {
-            hits.append(&mut open);
-            return ambiguous(candidates(self, &hits));
+        if (using || natural) && !hits.is_empty() {
+            if own && !certain.is_empty() {
+                hits.clear();
+            }
+            let known: HashSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
+            certain.retain(|r| !known.contains(&r.node));
+            hits.append(&mut certain);
+            let unsure = candidates(self, &unsure);
+            return found(hits, unsure);
         }
         match hits.len() {
-            1 => return found(hits),
+            1 => return found(hits, Vec::new()),
             0 => {}
             _ => return ambiguous(candidates(self, &hits)),
         }
@@ -977,8 +1476,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 }),
             };
         }
-        if merged && !open.is_empty() {
-            return found(open);
+        if !certain.is_empty() {
+            let unsure = candidates(self, &unsure);
+            return found(certain, unsure);
         }
         let mut outer = self.outer(scope);
         while let Some(of) = outer
@@ -994,12 +1494,12 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     names.push("an alias of the query around".to_owned());
                     return ambiguous(names);
                 }
-                self.unqualified(outer, at, None, &[], column, fields)
+                self.unqualified(outer, at, None, column, fields)
             }
             (0, None) => Resolution::Unresolved(Unresolved::UnknownColumn {
                 column: column.to_owned(),
             }),
-            (1, None) => found(open),
+            (1, None) => found(open, Vec::new()),
             // The column may be one of an outer query
             (_, outer) => {
                 let mut names = candidates(self, &open);
@@ -1026,13 +1526,14 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     .into_iter()
                     .map(|part| self.ast.name(part).to_owned())
                     .collect();
-                match self.resolve(scope, projection, Some(projection), &[], &parts) {
+                match self.resolve(scope, projection, Some(projection), &parts) {
                     Resolution::Relations {
                         relations,
                         column,
                         fields,
+                        unsure,
                         ..
-                    } if fields.is_empty() => {
+                    } if fields.is_empty() && unsure.is_empty() => {
                         Some((relations.iter().map(|r| r.node).collect(), column))
                     }
                     _ => None,
@@ -1041,9 +1542,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
             Origin::Star {
                 source,
                 column: Some(column),
+                ..
             } => {
                 let relations = self.relations(scope).ok()?;
-                let relation = relations.into_iter().find(|r| r.name == source)?;
+                let relation = relations.into_iter().find(|r| r.node == source)?;
                 Some((vec![relation.node], column))
             }
             Origin::Position { index, .. } => {
@@ -1062,6 +1564,65 @@ impl<'a, 'l> Analysis<'a, 'l> {
         };
         let first = self.passed_on(scope, first);
         first.is_some() && rest.iter().all(|&i| self.passed_on(scope, i) == first)
+    }
+
+    /// Whether output `index`, from a `*`, is another of the relation's columns than its name says:
+    /// a name means the first of two, but a `*` has both.
+    pub(super) fn is_another(&mut self, scope: ScopeId, index: usize, relation: &Relation) -> bool {
+        let outputs = self.outputs(scope);
+        let name = &outputs[index].name;
+        let columns = self.columns(relation);
+        let same = columns.find(name);
+        self.work += index / SCAN;
+        let origin = &outputs[index].origin;
+        let source = |o: &Output| match o.origin {
+            Origin::Star { source, .. } => Some(source),
+            _ => None,
+        };
+        let first = |o: &&Output| o.name == *name && source(o) == Some(relation.node);
+        let again = matches!(origin, Origin::Star { .. })
+            && same.len() > 1
+            && outputs.iter().take(index).any(|o| first(&o));
+        again
+            && match relation.source {
+                Source::Scope(child) if self.scopes[child].scope_type == ScopeType::Udtf => false,
+                Source::Scope(child) => columns.open || !self.alike(child, same),
+                Source::Table(_) => true,
+            }
+    }
+
+    /// Whether the outputs have the same sources, in each query of a set operation.
+    #[recursive::recursive]
+    fn alike(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
+        let key = (scope, indexes.to_vec());
+        self.work += indexes.len() / SCAN;
+        if let Some(&found) = self.alike.get(&key) {
+            return found;
+        }
+        let found = self.are_alike(scope, indexes);
+        self.alike.insert(key, found);
+        found
+    }
+
+    fn are_alike(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
+        let outputs = self.outputs(scope);
+        if !self.spend(1) || outputs.is_open() || indexes.iter().any(|&i| i >= outputs.len()) {
+            return false;
+        }
+        let operands = self.scopes[scope].set_operation_scopes.clone();
+        if !operands.is_empty() {
+            return operands.iter().all(|&operand| self.alike(operand, indexes));
+        }
+        if !self.one_column(scope, indexes) {
+            return false;
+        }
+        let relations = self.relations(scope).unwrap_or_default();
+        let last = indexes.iter().rev().find_map(|&i| match outputs[i].origin {
+            Origin::Star { source, .. } => Some((i, source)),
+            _ => None,
+        });
+        let last = last.and_then(|(i, of)| Some((i, relations.iter().find(|r| r.node == of)?)));
+        last.is_none_or(|(i, relation)| !self.is_another(scope, i, relation))
     }
 
     #[recursive::recursive]
@@ -1205,7 +1766,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 continue;
             };
             self.work += relations.len() / SCAN;
-            let Some(relation) = relations.iter().find(|r| r.name == *source) else {
+            let Some(relation) = relations.iter().find(|r| r.node == *source) else {
                 continue;
             };
             let token = match relation.source {
@@ -1346,9 +1907,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 return;
             }
         };
-        let qualifier = self.ast.text(projection, "table");
+        let qualifier = &self.ast.text(projection, "table").to_owned();
         if !qualifier.is_empty() {
-            relations.retain(|relation| relation.name == qualifier);
+            relations.retain(|relation| self.named(relation, qualifier, projection));
             if relations.is_empty() {
                 outputs.push(Output {
                     name: "*".to_owned(),
@@ -1364,17 +1925,25 @@ impl<'a, 'l> Analysis<'a, 'l> {
             .flat_map(|join| nodes(self.ast, join, "using"))
             .map(|key| self.ast.name(key).to_owned())
             .collect();
-        let mut seen = HashSet::new();
+        // The columns which one before them stands for, by the relation
+        let mut taken: HashSet<(NodeId, String)> = HashSet::new();
+        let bare = qualifier.is_empty();
+        let joins = self.joins(scope);
+        let natural_join = joins
+            .iter()
+            .any(|&join| self.ast.join_method(join) == "NATURAL");
+        let using = joins.iter().flat_map(|&j| nodes(self.ast, j, "using"));
+        let using: HashSet<String> = using.map(|k| self.ast.name(k).to_owned()).collect();
         if self.excludes_a_joined_column(scope, &except) {
             // Spark drops the merged column with its left side, DuckDB takes the right one's
             let natural = nodes(self.ast, query, "joins")
                 .iter()
                 .any(|&join| self.ast.join_method(join) == "NATURAL");
             let dialect = self.dialect.data.name.to_ascii_lowercase();
-            let spark = matches!(dialect.as_str(), "databricks" | "spark" | "spark2");
+            let spark = super::is_spark(self.dialect);
             for (of, name) in except.iter().filter(|(of, _)| !of.is_empty()) {
                 let left = relations.iter().find(|r| self.columns(r).has(name));
-                let left = left.is_some_and(|left| left.name == *of);
+                let left = left.filter(|left| left.name == *of).map(|left| left.node);
                 // A join inside parentheses merges the column out of reach of `merged`
                 let nested = !merged.contains(name)
                     && self.excludes_a_joined_column(
@@ -1383,33 +1952,60 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     );
                 if natural
                     || nested
-                    || merged.contains(name) && !(left && (spark || dialect == "duckdb"))
+                    || merged.contains(name) && !(left.is_some() && (spark || dialect == "duckdb"))
                 {
                     outputs.push(unsupported(super::EXCEPT_JOINED));
                     return;
                 }
-                if spark && merged.contains(name) {
-                    seen.insert(name.clone());
+                if spark
+                    && merged.contains(name)
+                    && let Some(left) = left
+                {
+                    let (others, _) = self.merged(scope, left, name);
+                    taken.extend(others.iter().map(|r| (r.node, name.clone())));
                 }
             }
         }
+        let start = outputs.len();
         for relation in relations {
             let columns = self.columns(&relation);
             let star = |column: Option<String>| Output {
                 name: column.clone().unwrap_or_else(|| "*".to_owned()),
                 origin: Origin::Star {
-                    source: relation.name.clone(),
+                    source: relation.node,
+                    merged: bare
+                        && column
+                            .as_ref()
+                            .is_some_and(|c| natural_join || using.contains(c)),
                     column,
                 },
             };
             // The positions of an incomplete table are not known
-            let listed = !(columns.open && matches!(relation.source, Source::Table(_)));
-            for name in columns.names.iter().filter(|_| listed) {
+            let listed = !(columns.open && matches!(relation.source, Source::Table(_)))
+                || !nodes(self.ast, relation.node, "pivots").is_empty();
+            let names = columns.names.iter().filter(|_| listed).map(Some);
+            let mut names: Vec<Option<&String>> = names.collect();
+            if columns.open {
+                names.insert(columns.placed.min(names.len()), None);
+            }
+            for name in names {
+                let Some(name) = name else {
+                    let output = star(None);
+                    if !self.spend(output.size()) {
+                        return;
+                    }
+                    outputs.push(output);
+                    continue;
+                };
                 let excluded = except
                     .iter()
                     .any(|(of, n)| n == name && (of.is_empty() || *of == relation.name));
-                if excluded || (merged.contains(name) && !seen.insert(name.clone())) {
+                if excluded || bare && taken.contains(&(relation.node, name.clone())) {
                     continue;
+                }
+                if bare && (natural_join || using.contains(name)) {
+                    let (others, _) = self.merged(scope, relation.node, name);
+                    taken.extend(others.iter().map(|r| (r.node, name.clone())));
                 }
                 let output = star(Some(name.clone()));
                 // A `*` over self joins of CTEs doubles at each level
@@ -1418,14 +2014,226 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 }
                 outputs.push(output);
             }
-            if columns.open {
-                let output = star(None);
-                if !self.spend(output.size()) {
-                    return;
-                }
-                outputs.push(output);
+        }
+        if !bare && super::is_spark(self.dialect) && outputs.len() > start {
+            self.hidden_first(scope, &mut outputs[start..]);
+        }
+        let postgres = self.dialect.data.name.eq_ignore_ascii_case("postgres");
+        if bare && (postgres || super::is_spark(self.dialect)) {
+            self.keys_first(scope, &mut outputs[start..]);
+        }
+    }
+
+    /// Orders the columns of `r.*` as Spark does: first the keys which joins hide, those of the
+    /// outermost first, then the others as they stand in a bare `*`.
+    fn hidden_first(&mut self, scope: ScopeId, outputs: &mut [Output]) {
+        let source = |o: &Output| match o.origin {
+            Origin::Star { source, .. } => Some(source),
+            _ => None,
+        };
+        let Some(relation) = source(&outputs[0]) else {
+            return;
+        };
+        let one = outputs.iter().all(|o| source(o) == Some(relation));
+        // What no other relation has is no key
+        let mut others = Vec::new();
+        for other in self.all_relations(scope).unwrap_or_default() {
+            if other.node != relation {
+                others.push(self.columns(&other));
             }
         }
+        let shared: Vec<bool> = outputs
+            .iter()
+            .map(|o| others.iter().any(|c| c.open || c.has(&o.name)))
+            .collect();
+        self.work += outputs.len() * others.len() / SCAN;
+        let mut hidden: Vec<usize> = Vec::new();
+        let mut shown: Vec<usize> = (0..outputs.len()).collect();
+        let mut holders = HashMap::new();
+        let mut seen_key_join = false;
+        for &join in self.joins(scope).iter() {
+            let natural = self.ast.join_method(join) == "NATURAL";
+            let using = nodes(self.ast, join, "using");
+            if !natural && using.is_empty() {
+                continue;
+            }
+            let prior_key_join = seen_key_join;
+            seen_key_join = true;
+            if !self.spend(1 + outputs.len() / SCAN) || !one {
+                return unordered(outputs);
+            }
+            let Some((holder, positions, own)) = place(self.ast, join, &mut holders) else {
+                continue;
+            };
+            let left = match position(self.ast, holder, &positions, relation) {
+                Some(at) if at <= own + 1 => at <= own,
+                _ => continue,
+            };
+            // Which are keys is not known then: the positions after a `*` are not relied on
+            if outputs.iter().any(Output::is_open) {
+                return outputs.sort_by_key(|o| !o.is_open());
+            }
+            let using = using.iter().map(|&key| self.ast.name(key).to_owned());
+            let names: Vec<String> = match natural {
+                true => {
+                    let shared = shown.iter().filter(|&&i| shared[i]);
+                    shared.map(|&i| outputs[i].name.clone()).collect()
+                }
+                false => using.collect(),
+            };
+            // A key which both sides may have twice is twice in `r.*`
+            let mut sides = [Vec::new(), Vec::new()];
+            for other in self.relations_at(scope, join).unwrap_or_default() {
+                let at = position(self.ast, holder, &positions, other.node);
+                if natural && at <= Some(own + 1) {
+                    let query = matches!(other.source, Source::Scope(_));
+                    sides[usize::from(at <= Some(own))].push((self.columns(&other), query));
+                }
+            }
+            self.work += names.len() * (sides[0].len() + sides[1].len()) / 8;
+            let twice = |name: &str| {
+                let of = |(columns, query): &(Rc<Columns>, bool)| match columns.open {
+                    true => 1 + usize::from(*query),
+                    false => columns.find(name).len(),
+                };
+                (sides.iter()).all(|side| side.iter().map(of).sum::<usize>() > 1)
+            };
+            if names.iter().any(|name| twice(name)) {
+                return unordered(outputs);
+            }
+            let mut keys = Vec::new();
+            for name in names {
+                let found: Vec<usize> = shown
+                    .iter()
+                    .copied()
+                    .filter(|&i| outputs[i].name == name)
+                    .collect();
+                let key = self.join_keys(scope, join, &name);
+                let (Some(key), Some(&at)) = (key.first(), found.first()) else {
+                    continue;
+                };
+                if found.len() > 1 || !key.unsure.is_empty() || !key.before.is_empty() {
+                    return unordered(outputs);
+                }
+                if key.certain.iter().any(|r| r.node == relation) {
+                    keys.push(at);
+                }
+            }
+            // They are in the order of the left side
+            if natural && !left && keys.len() > 1 {
+                let left_closed = sides[1].iter().all(|(c, _)| !c.open);
+                if !left_closed || (sides[1].len() > 1 && prior_key_join) {
+                    return unordered(outputs);
+                }
+                let left_names: Vec<&str> = sides[1]
+                    .iter()
+                    .flat_map(|(c, _)| c.names.iter().map(String::as_str))
+                    .collect();
+                let mut ordered_keys: Vec<(usize, usize)> = Vec::with_capacity(keys.len());
+                for at in keys {
+                    let name = outputs[at].name.as_str();
+                    let mut matches = left_names.iter().enumerate().filter(|&(_, &n)| n == name);
+                    let (Some((pos, _)), None) = (matches.next(), matches.next()) else {
+                        return unordered(outputs);
+                    };
+                    ordered_keys.push((pos, at));
+                }
+                ordered_keys.sort_by_key(|&(pos, _)| pos);
+                keys = ordered_keys.into_iter().map(|(_, at)| at).collect();
+            }
+            shown.retain(|at| !keys.contains(at));
+            let kept = match self.ast.side(join).as_str() {
+                "RIGHT" => !left,
+                "FULL" => false,
+                _ => left,
+            };
+            let before = if kept { &mut shown } else { &mut hidden };
+            before.splice(0..0, keys);
+        }
+        hidden.append(&mut shown);
+        let ordered: Vec<Output> = hidden.into_iter().map(|at| outputs[at].clone()).collect();
+        outputs.clone_from_slice(&ordered);
+    }
+
+    /// Orders the columns of a bare `*` as Spark and Postgres do: each `USING` or `NATURAL` join
+    /// puts its keys before all others of its sides.
+    fn keys_first(&mut self, scope: ScopeId, outputs: &mut [Output]) {
+        let mut holders = HashMap::new();
+        for &join in self.joins(scope).iter() {
+            let natural = self.ast.join_method(join) == "NATURAL";
+            let using = nodes(self.ast, join, "using").into_iter();
+            let using: HashMap<String, usize> = using
+                .map(|k| self.ast.name(k).to_owned())
+                .zip(0..)
+                .collect();
+            if !natural && using.is_empty() {
+                continue;
+            }
+            // With what it only filters by, whose keys go first too
+            let Ok(relations) = self.relations_at(scope, join) else {
+                return unordered(outputs);
+            };
+            if !self.spend(1 + (outputs.len() + relations.len()) / SCAN) {
+                return;
+            }
+            let Some((holder, positions, own)) = place(self.ast, join, &mut holders) else {
+                continue;
+            };
+            let mut right = HashSet::new();
+            let mut twice = false;
+            for relation in &relations {
+                let at = position(self.ast, holder, &positions, relation.node);
+                let columns = self.columns(relation);
+                if natural && at == Some(own + 1) {
+                    right.extend(columns.names.iter().cloned());
+                }
+                let mut keys = using.keys().chain(&right);
+                twice |= at <= Some(own + 1) && keys.any(|key| columns.find(key).len() > 1);
+            }
+            let of = |ast: &Ast, output: &Output| match &output.origin {
+                Origin::Star { source, .. } => position(ast, holder, &positions, *source),
+                _ => None,
+            };
+            let inside = |output: &Output| of(self.ast, output).is_some_and(|at| at <= own + 1);
+            let Some(first) = outputs.iter().position(inside) else {
+                continue;
+            };
+            let last = outputs.iter().rposition(inside).unwrap_or(first);
+            let sides = &mut outputs[first..=last];
+            let left = |o: &Output| of(self.ast, o).is_some_and(|at| at <= own);
+            let mut seen = HashSet::new();
+            let again = |o: &Output| {
+                (using.contains_key(&o.name) || right.contains(&o.name))
+                    && inside(o)
+                    && !seen.insert((left(o), o.name.clone()))
+            };
+            if twice || sides.iter().any(again) {
+                return unordered(outputs);
+            }
+            // A `*` before a key on its side may have it too, and that one would be merged
+            let mut stars = [false; 2];
+            let behind = sides.iter().filter(|o| inside(o)).any(|o| {
+                let star = &mut stars[usize::from(left(o))];
+                *star |= o.is_open();
+                *star && using.contains_key(&o.name)
+            });
+            if !natural && !behind {
+                sides.sort_by_key(|o| *using.get(&o.name).unwrap_or(&using.len()));
+                continue;
+            }
+            // Which are keys is not known then: the positions after a `*` are not relied on
+            if sides.iter().any(Output::is_open) {
+                sides.sort_by_key(|o| !o.is_open());
+                continue;
+            }
+            sides.sort_by_cached_key(|o| !(right.contains(&o.name) && left(o)));
+        }
+    }
+}
+
+fn unordered(outputs: &mut [Output]) {
+    for output in outputs {
+        output.origin = Origin::Unsupported("the order of the columns of a `*`".to_owned());
     }
 }
 
@@ -1449,12 +2257,6 @@ fn copied<'n>(names: impl Iterator<Item = &'n str>) -> usize {
     1 + names.map(size).sum::<usize>() / 8
 }
 
-fn used_twice(name: &str) -> Unresolved {
-    Unresolved::Unsupported {
-        what: format!("Alias already used: {name}"),
-    }
-}
-
 /// The joins whose conditions or sources hold `node`.
 fn joins_around(ast: &Ast, node: NodeId) -> HashSet<NodeId> {
     let above = std::iter::successors(Some(node), |&at| ast[at].parent);
@@ -1473,17 +2275,37 @@ pub(crate) fn position(
     while below != holder {
         let parent = ast[below].parent?;
         if parent == holder {
-            if ast.is(below, Kind::Lateral) {
-                return Some(joins.len() + 1);
-            }
-            return Some(joins.get(&below).map_or(0, |i| i + 1));
+            return Some(slot(ast, joins, below));
         }
         below = parent;
     }
     Some(0)
 }
 
+/// The [`position`] of `below`, a child of the holder.
+fn slot(ast: &Ast, joins: &HashMap<NodeId, usize>, below: NodeId) -> usize {
+    match ast.is(below, Kind::Lateral) {
+        true => joins.len() + 1,
+        false => joins.get(&below).map_or(0, |i| i + 1),
+    }
+}
+
 type Positions = Rc<HashMap<NodeId, usize>>;
+
+/// What `join` is of, with the positions of all its joins and that of `join`.
+fn place(
+    ast: &Ast,
+    join: NodeId,
+    holders: &mut HashMap<NodeId, Positions>,
+) -> Option<(NodeId, Positions, usize)> {
+    let holder = ast[join].parent?;
+    let positions = holders.entry(holder).or_insert_with(|| {
+        let joins = nodes(ast, holder, "joins");
+        Rc::new(joins.into_iter().zip(0..).collect())
+    });
+    let own = *positions.get(&join)?;
+    Some((holder, Rc::clone(positions), own))
+}
 
 /// What a `SEMI` or `ANTI` join hides from a place.
 struct Filter {
@@ -1493,6 +2315,8 @@ struct Filter {
     /// The position of the join itself.
     own: usize,
     right: bool,
+    /// The place is in the join.
+    here: bool,
     /// The place sees the side which only filters.
     sees_filtered: bool,
     /// The place is in the condition, which sees nothing that is joined later.
@@ -1517,6 +2341,7 @@ fn filters(ast: &Ast, filtering: &[NodeId], at: NodeId) -> Vec<Filter> {
             joins: Rc::clone(joins),
             own,
             right,
+            here,
             // What is left of a `RIGHT` join sees its own side in its conditions
             sees_filtered: here || right && first.is_some_and(|first| first < own),
             condition: here
@@ -1530,15 +2355,14 @@ fn filters(ast: &Ast, filtering: &[NodeId], at: NodeId) -> Vec<Filter> {
 
 /// Whether the place the `filters` are for sees the relation at `relation`.
 fn sees(ast: &Ast, filters: &[Filter], relation: NodeId) -> bool {
-    let mut found: Option<(NodeId, Option<usize>)> = None;
+    let above = std::iter::successors(Some(relation), |&at| ast[at].parent);
+    let below: HashMap<NodeId, NodeId> =
+        above.filter_map(|at| Some((ast[at].parent?, at))).collect();
     filters.iter().all(|filter| {
-        let of = match found {
-            Some((holder, of)) if holder == filter.holder => of,
-            _ => position(ast, filter.holder, &filter.joins, relation),
-        };
-        found = Some((filter.holder, of));
-        let Some(of) = of else {
-            return true;
+        let of = match below.get(&filter.holder) {
+            Some(&below) => slot(ast, &filter.joins, below),
+            None if relation == filter.holder => 0,
+            None => return true,
         };
         let filters = match filter.right {
             true => of <= filter.own,

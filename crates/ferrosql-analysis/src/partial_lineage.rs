@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use ferrosql_sql::ast::nodes;
 
-use crate::ast::{Ast, Kind, NodeId};
+use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, single_statement};
 use crate::errors::SqlglotError;
 use crate::lineage::{Lineage, Node};
@@ -331,7 +331,7 @@ pub(crate) fn lineage_within(
     total: &mut usize,
 ) -> Result<PartialLineage, SqlglotError> {
     *total += check_size(&ast, statement)?;
-    let (query, view_columns) = inner_query(&mut ast, statement)?;
+    let (query, view_columns) = inner_query(&mut ast, statement, dialect)?;
     let (mut columns, graph) = match scopes_of(&mut ast, query, dialect) {
         Ok(Some((scopes, root))) => {
             let analysis = Analysis::new(&mut ast, scopes, schema, dialect);
@@ -389,14 +389,56 @@ pub(crate) fn scopes_of(
     dialect: &Dialect,
 ) -> Result<Option<(Scopes, ScopeId)>, SqlglotError> {
     let query = normalize_identifiers(ast, query, dialect, false);
-    let query = qualify_tables(ast, query, dialect, qualify_tables::Options::default())?;
+    let query = qualify(ast, query, dialect)?;
     build_scope(ast, query)
+}
+
+pub(crate) const PIVOT_ALIAS: &str = "pivot_alias";
+
+/// `qualify_tables` which keeps note of the tables without an alias: two of one name get aliases
+/// such as `x_2`, while the query still calls both `x`. And of the alias of a `PIVOT`, which is
+/// then the only name of what it pivots.
+pub(crate) fn qualify(
+    ast: &mut Ast,
+    query: NodeId,
+    dialect: &Dialect,
+) -> Result<NodeId, SqlglotError> {
+    let pivoted: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| ast.get(n, "pivots").truthy())
+        .collect();
+    for source in pivoted {
+        let pivot = nodes(ast, source, "pivots").last().copied();
+        if let Some(name) = pivot.map(|pivot| ast.alias(pivot).to_owned())
+            && !name.is_empty()
+        {
+            let name = Value::from(name);
+            ast[source].meta.insert(PIVOT_ALIAS.into(), name);
+        }
+    }
+    let tables: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| ast.is(n, Kind::Table) && ast.alias(n).is_empty())
+        .filter(|&n| !ast[n].meta.get(PIVOT_ALIAS).truthy())
+        .collect();
+    // `db.x.col` is rewritten to the alias of `db.x`, which then is exact
+    let columns: Vec<NodeId> = ast
+        .walk(query, true)
+        .filter(|&n| ast.is(n, Kind::Column) && !ast.text(n, "db").is_empty())
+        .collect();
+    for (nodes, key) in [(tables, "unaliased"), (columns, "by_db")] {
+        for node in nodes {
+            ast[node].meta.insert(key.into(), Value::Bool(true));
+        }
+    }
+    qualify_tables(ast, query, dialect, qualify_tables::Options::default())
 }
 
 /// The query of a statement, and the column names a view gives it.
 pub(crate) fn inner_query(
     ast: &mut Ast,
     statement: NodeId,
+    dialect: &Dialect,
 ) -> Result<(NodeId, Vec<String>), SqlglotError> {
     let mut query = statement;
     let mut names = Vec::new();
@@ -434,8 +476,105 @@ pub(crate) fn inner_query(
         ast.set(query, "with_", with);
     }
     unstream(ast, query);
+    pivot_joins(ast, query, is_spark(dialect));
+    lift_column_lists(ast, query);
     keep_pivots(ast, query);
     Ok((query, names))
+}
+
+pub(crate) fn is_spark(dialect: &Dialect) -> bool {
+    let name = dialect.data.name.to_ascii_lowercase();
+    matches!(name.as_str(), "databricks" | "spark" | "spark2")
+}
+
+/// `a JOIN b ON .. PIVOT (..)` is `(a JOIN b ON ..) PIVOT (..)`, and so is `a, b PIVOT (..)` in
+/// Spark. This writes the parentheses.
+fn pivot_joins(ast: &mut Ast, query: NodeId, spark: bool) {
+    let joins = ast.walk(query, true).filter(|&n| ast.is(n, Kind::Join));
+    for join in joins.collect::<Vec<_>>() {
+        let source = ast.child(join, "this");
+        let bare = ["on", "using"]
+            .iter()
+            .all(|key| !ast.get(join, key).truthy());
+        let of = [Some(join), source.filter(|_| spark && bare)]
+            .into_iter()
+            .flatten();
+        let Some(pivoted) = of.into_iter().find(|&at| ast.get(at, "pivots").truthy()) else {
+            continue;
+        };
+        let Some(holder) = ast[join].parent else {
+            continue;
+        };
+        let from = ast
+            .child(holder, "from_")
+            .and_then(|from| ast.child(from, "this"));
+        if from.is_none() && !ast.is_any(holder, &[Kind::Table, Kind::Subquery]) {
+            continue;
+        }
+        let mut first = from.unwrap_or(holder);
+        let mut inner = nodes(ast, holder, "joins");
+        let outer = inner.split_off(inner.iter().position(|&at| at == join).map_or(0, |i| i + 1));
+        let pivots = ast.get(pivoted, "pivots").clone();
+        ast.set(pivoted, "pivots", Value::None);
+        let whole = ast.create(Kind::Subquery, []);
+        ast.replace(first, whole);
+        // `VALUES` and `LATERAL` hold no joins; the parser puts them in a table for that too
+        if !ast.is_any(first, &[Kind::Table, Kind::Subquery]) {
+            let alias = ast.get(first, "alias").clone();
+            ast.set(first, "alias", Value::None);
+            first = ast.create(
+                Kind::Table,
+                [("this", Value::Node(first)), ("alias", alias)],
+            );
+        }
+        ast.set(whole, "this", first);
+        ast.set(whole, "pivots", pivots);
+        let list = |joins: Vec<NodeId>| Value::List(joins.into_iter().map(Value::Node).collect());
+        if from.is_some() {
+            inner.splice(0..0, nodes(ast, first, "joins"));
+        }
+        ast.set(first, "joins", list(inner));
+        ast.set(
+            if from.is_some() { holder } else { whole },
+            "joins",
+            list(outer),
+        );
+    }
+}
+
+/// `((..) i(a, b)) o` has the columns of `i`, which the scopes do not look at.
+fn lift_column_lists(ast: &mut Ast, query: NodeId) {
+    let sources = ast.walk(query, true).filter(|&n| ast.is(n, Kind::Subquery));
+    // The innermost first
+    for source in sources.collect::<Vec<_>>().into_iter().rev() {
+        let plain = |&at: &NodeId| {
+            ast.is(at, Kind::Subquery)
+                && ["joins", "pivots"]
+                    .iter()
+                    .all(|key| !ast.get(at, key).truthy())
+        };
+        let below = std::iter::successors(ast.child(source, "this"), |&at| ast.child(at, "this"));
+        let mut below = below.take_while(plain);
+        let inner = below.find(|&at| !ast.alias(at).is_empty());
+        let Some(listed) = inner.and_then(|inner| ast.child(inner, "alias")) else {
+            continue;
+        };
+        let columns = ast.get(listed, "columns").clone();
+        if !columns.truthy() {
+            continue;
+        }
+        match ast.child(source, "alias") {
+            Some(alias) if !ast.get(alias, "columns").truthy() => {
+                ast.set(alias, "columns", columns);
+            }
+            // The name after a `PIVOT` is not one of what it pivots
+            None if ast.get(source, "pivots").truthy() => {
+                let alias = ast.copy(listed);
+                ast.set(source, "alias", alias);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `qualify_tables` drops the `PIVOT` of parentheses inside others, as sqlglot does. An alias keeps
@@ -453,10 +592,15 @@ fn keep_pivots(ast: &mut Ast, query: NodeId) {
                     .is_some_and(|this| ast.is_any(this, &[Kind::Table, Kind::Subquery]))
         })
         .collect();
-    for wrapper in wrappers {
-        let name = ("this", crate::ast::Value::from("_pivot"));
+    for (i, wrapper) in wrappers.into_iter().enumerate() {
+        let pivot = nodes(ast, wrapper, "pivots").last().copied();
+        let name = match pivot.map(|pivot| ast.alias(pivot)) {
+            Some(name) if !name.is_empty() => name.to_owned(),
+            _ => format!("_pivot{i}"),
+        };
+        let name = ("this", Value::from(name));
         let name = ast.create(Kind::Identifier, [name]);
-        let alias = ast.create(Kind::TableAlias, [("this", crate::ast::Value::Node(name))]);
+        let alias = ast.create(Kind::TableAlias, [("this", Value::Node(name))]);
         ast.set(wrapper, "alias", alias);
     }
 }
@@ -572,7 +716,7 @@ impl<'a, 'l> Graph<'a, 'l> {
     ) -> (Vec<SourceColumn>, Vec<Unresolved>) {
         let query = self.analysis.scopes[scope].expression;
         let node = self.push(String::new(), query, query);
-        self.reference(node, scope, None, &[], column, &[]);
+        self.reference(node, scope, None, column, &[]);
         let (sources, unresolved) = self.reachable(node);
         let unknown = |gap: &Unresolved| matches!(gap, Unresolved::UnknownColumn { .. });
         if !sources.is_empty()
@@ -606,7 +750,7 @@ impl<'a, 'l> Graph<'a, 'l> {
     ) -> (Vec<SourceColumn>, Vec<Unresolved>) {
         let query = self.analysis.scopes[scope].expression;
         let node = self.push(String::new(), query, query);
-        self.named_parts(node, scope, join, None, &[], &[column.to_owned()]);
+        self.named_parts(node, scope, join, None, &[column.to_owned()]);
         let renamed = self.renamed_only(node);
         let (sources, mut unresolved) = self.reachable(node);
         if !renamed {
@@ -652,7 +796,7 @@ impl<'a, 'l> Graph<'a, 'l> {
     ) -> Option<SourceColumn> {
         let query = self.analysis.scopes[scope].expression;
         let root = self.push(String::new(), query, query);
-        self.reference(root, scope, site, &[], column, &[]);
+        self.reference(root, scope, site, column, &[]);
         let [first] = self.nodes[root].downstream[..] else {
             return None;
         };
@@ -778,11 +922,37 @@ impl<'a, 'l> Graph<'a, 'l> {
         }
         match output.origin {
             Origin::Projection(projection) => self.projection(node, scope, projection, fields),
-            Origin::Star { source, column } => {
+            Origin::Star {
+                source,
+                column,
+                merged,
+            } => {
                 let relations = self.analysis.relations(scope).unwrap_or_default();
-                if let Some(relation) = relations.into_iter().find(|r| r.name == source) {
+                if let Some(relation) = relations.into_iter().find(|r| r.node == source) {
                     let column = column.unwrap_or_else(|| "*".to_owned());
+                    if self.analysis.is_another(scope, index, &relation) {
+                        let candidates = vec![format!("{}.{column}", relation.name)];
+                        let gap = Unresolved::Ambiguous { column, candidates };
+                        self.gap(node, output.name, gap);
+                        self.finished.push(node);
+                        return node;
+                    }
                     self.relation(node, scope, &relation, &column, fields);
+                    let (others, unsure) = match merged {
+                        true => self.analysis.merged(scope, source, &column),
+                        false => Default::default(),
+                    };
+                    for other in others {
+                        self.relation(node, scope, &other, &column, fields);
+                    }
+                    if !unsure.is_empty() {
+                        let candidates = unsure;
+                        let gap = Unresolved::Ambiguous {
+                            column: column.clone(),
+                            candidates,
+                        };
+                        self.gap(node, format!("{}.{column}", relation.name), gap);
+                    }
                 }
             }
             Origin::Position { index: at, .. } => {
@@ -838,7 +1008,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             true => fields,
             false => &[],
         };
-        self.expression(node, scope, Some(projection), &[], projection, fields);
+        self.expression(node, scope, Some(projection), projection, fields);
     }
 
     /// Links `node` to the columns, stars and subqueries of `expression`.
@@ -847,12 +1017,18 @@ impl<'a, 'l> Graph<'a, 'l> {
         node: usize,
         scope: ScopeId,
         site: Option<NodeId>,
-        hidden: &[String],
         expression: NodeId,
         fields: &[String],
     ) {
         let ast = &*self.analysis.ast;
-        let found = walk_in_scope(ast, expression);
+        let mut found = walk_in_scope(ast, expression);
+        let (windows, defined) = named_windows(ast, found.iter().copied());
+        found.extend(windows.into_iter().flat_map(|w| walk_in_scope(ast, w)));
+        if !defined {
+            let what = NO_WINDOW.to_owned();
+            self.gap(node, String::new(), Unresolved::Unsupported { what });
+        }
+        let ast = &*self.analysis.ast;
         let stars = found.iter().filter(|&&star| is_call_star(ast, star));
         let stars: Vec<NodeId> = stars.copied().collect();
         // What `* EXCEPT` names is not read
@@ -860,7 +1036,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             .iter()
             .filter(|&&column| ast.is(column, Kind::Column) && !excludes(ast, column));
         for column in columns.copied().collect::<Vec<_>>() {
-            self.reference(node, scope, site, hidden, column, fields);
+            self.reference(node, scope, site, column, fields);
         }
         for star in stars {
             self.call_star(node, scope, star);
@@ -966,7 +1142,6 @@ impl<'a, 'l> Graph<'a, 'l> {
         node: usize,
         scope: ScopeId,
         site: Option<NodeId>,
-        hidden: &[String],
         column: NodeId,
         fields: &[String],
     ) {
@@ -976,10 +1151,19 @@ impl<'a, 'l> Graph<'a, 'l> {
             .filter(|&this| ast.is(this, Kind::Star));
         if let Some(star) = star {
             let qualifier = ast.text(column, "table").to_owned();
-            let relations = self.analysis.relations(scope).unwrap_or_default();
-            match relations.into_iter().find(|r| r.name == qualifier) {
-                Some(relation) => self.relation_star(node, scope, &relation, star),
-                None => self.struct_star(node, scope, site, column),
+            let relations = self
+                .analysis
+                .relations_at(scope, column)
+                .unwrap_or_default();
+            let mut found = false;
+            for relation in relations {
+                if self.analysis.named(&relation, &qualifier, column) {
+                    found = true;
+                    self.relation_star(node, scope, &relation, star);
+                }
+            }
+            if !found {
+                self.struct_star(node, scope, site, column);
             }
             return;
         }
@@ -990,7 +1174,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             .map(|part| ast.name(part).to_owned())
             .collect();
         parts.extend_from_slice(fields);
-        self.named_parts(node, scope, column, site, hidden, &parts);
+        self.named_parts(node, scope, column, site, &parts);
     }
 
     /// The names of the struct column of `column.*`.
@@ -1007,7 +1191,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         let mut parts = self.struct_path(column);
         parts.push("*".to_owned());
         let name = parts.join(".");
-        self.named_parts(node, scope, column, site, &[], &parts);
+        self.named_parts(node, scope, column, site, &parts);
         let what = "the fields of a struct".to_owned();
         self.gap(node, name, Unresolved::Unsupported { what });
     }
@@ -1019,19 +1203,23 @@ impl<'a, 'l> Graph<'a, 'l> {
         scope: ScopeId,
         at: NodeId,
         site: Option<NodeId>,
-        hidden: &[String],
         parts: &[String],
     ) {
         let name = parts.join(".");
-        match self.analysis.resolve(scope, at, site, hidden, parts) {
+        match self.analysis.resolve(scope, at, site, parts) {
             Resolution::Relations {
                 scope,
                 relations,
                 column,
                 fields,
+                unsure,
             } => {
                 for relation in relations {
                     self.relation(node, scope, &relation, &column, &fields);
+                }
+                if !unsure.is_empty() {
+                    let candidates = unsure;
+                    self.gap(node, name, Unresolved::Ambiguous { column, candidates });
                 }
             }
             Resolution::Alias {
@@ -1162,7 +1350,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             Source::Scope(child) => child,
         };
         // A generated column or one behind a `*` gets one node, however often it is read
-        let key = (relation.node, column.to_owned(), fields.to_vec());
+        let key = (relation.whole, column.to_owned(), fields.to_vec());
         self.analysis.work += fields.iter().map(|field| size(field)).sum::<usize>();
         if let Some(&found) = self.relations.get(&key) {
             self.nodes[node].downstream.push(found);
@@ -1277,27 +1465,8 @@ impl<'a, 'l> Graph<'a, 'l> {
         }
         let ast = &*self.analysis.ast;
         if !ast.is(udtf, Kind::Values) {
-            // It reads only what stands before it
-            let query = self.analysis.scopes[scope].expression;
-            let laterals = nodes(self.analysis.ast, query, "laterals");
-            let joins = nodes(self.analysis.ast, query, "joins");
-            let ast = &*self.analysis.ast;
-            let joined: Vec<NodeId> = joins
-                .iter()
-                .filter_map(|&join| ast.child(join, "this"))
-                .collect();
-            let order: Vec<NodeId> = joined.into_iter().chain(laterals).collect();
-            let from = order.iter().position(|&n| n == relation.node);
-            let later: Vec<NodeId> = from.map_or(Vec::new(), |from| order[from..].to_vec());
-            let relations = self.analysis.relations(scope).unwrap_or_default();
-            self.analysis.work += relations.len() * later.len() / SCAN;
-            let hidden: Vec<String> = relations
-                .into_iter()
-                .filter(|r| r.node == relation.node || later.contains(&r.node))
-                .map(|r| r.name)
-                .collect();
             for input in inputs {
-                self.expression(generated, scope, None, &hidden, input, &[]);
+                self.expression(generated, scope, None, input, &[]);
             }
         }
         self.finished.push(generated);
@@ -1315,7 +1484,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         if column == "*" {
             return self.all_outputs(node, child);
         }
-        let renamed = self.analysis.ast.alias_column_names(relation.node).len();
+        let renamed = self.analysis.ast.alias_column_names(relation.whole).len();
         self.analysis.work += renamed / SCAN;
         let listed = !self.analysis.scopes[child].outer_columns.is_empty() || renamed > 0;
         if listed && self.analysis.outputs(child).is_open() {
@@ -1359,7 +1528,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             true if found.is_empty() => Vec::new(),
             true => {
                 self.analysis.work += outputs.len() / SCAN;
-                let closed = (0..outputs.len()).filter(|&i| !outputs[i].is_open());
+                let closed = (0..outputs.len()).filter(|&i| outputs[i].is_named());
                 let closed: Vec<usize> = closed.collect();
                 let listed = found.iter().filter_map(|&i| closed.get(i).copied());
                 listed.take(MAX_SAME + 1).collect()
@@ -1410,7 +1579,7 @@ impl<'a, 'l> Graph<'a, 'l> {
                 if self.analysis.shape(operand).0 == shape {
                     let outputs = self.analysis.outputs(operand);
                     self.analysis.work += outputs.len() / SCAN;
-                    let closed = outputs.iter().filter(|output| !output.is_open());
+                    let closed = outputs.iter().filter(|output| output.is_named());
                     let named = closed
                         .enumerate()
                         .filter(|(_, output)| output.name == column);
@@ -1436,7 +1605,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         let stars: Vec<&Relation> = open
             .iter()
             .filter_map(|output| match &output.origin {
-                Origin::Star { source, .. } => relations.iter().find(|r| r.name == *source),
+                Origin::Star { source, .. } => relations.iter().find(|r| r.node == *source),
                 _ => None,
             })
             .collect();
@@ -1447,7 +1616,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             let mut parts = self.struct_path(*star);
             parts.push(owned);
             parts.extend_from_slice(fields);
-            self.named_parts(through, scope, *star, Some(*star), &[], &parts);
+            self.named_parts(through, scope, *star, Some(*star), &parts);
             return;
         }
         match stars[..] {
@@ -1496,6 +1665,38 @@ const NO_ALIAS_IN_WHERE: &[&str] = &[
     "spark2",
     "tsql",
 ];
+
+pub(crate) const NO_WINDOW: &str = "a window which is not defined, or by too many others";
+
+/// The definitions in `WINDOW` clauses which the windows among `nodes` name, with those which
+/// these name, and whether that is all. Each is looked up among all others, so not without end.
+pub(crate) fn named_windows(
+    ast: &Ast,
+    found: impl IntoIterator<Item = NodeId>,
+) -> (Vec<NodeId>, bool) {
+    let (mut definitions, mut complete) = (Vec::new(), true);
+    for node in found {
+        let mut at = node;
+        while ast.is(at, Kind::Window) && !ast.text(at, "alias").is_empty() {
+            let name = ast.text(at, "alias");
+            let mut above = std::iter::successors(ast[at].parent, |&at| ast[at].parent);
+            let query = above.find(|&at| ast.is(at, Kind::Select));
+            let windows = query.map_or(&[][..], |query| ast.get(query, "windows").items());
+            let mut windows = windows.iter().filter_map(|window| window.as_node());
+            let definition = windows.find(|&window| ast.name(window) == name);
+            if definition.is_some_and(|definition| definitions.contains(&definition)) {
+                break;
+            }
+            let Some(definition) = definition.filter(|_| definitions.len() < 16) else {
+                complete = false;
+                break;
+            };
+            definitions.push(definition);
+            at = definition;
+        }
+    }
+    (definitions, complete)
+}
 
 /// Whether an aggregate call is one over a window.
 fn over_window(ast: &Ast, aggregate: NodeId) -> bool {

@@ -234,9 +234,8 @@ impl Ast {
         self.get(id, "unpivot").truthy()
     }
 
-    /// `output name -> pre-rename name`, in order.
-    // py: expressions/query.py::Pivot.output_columns
-    pub fn output_columns(&self, id: NodeId, pre_pivot_columns: &[&str]) -> Vec<(String, String)> {
+    /// The columns which a `PIVOT` or `UNPIVOT` uses up, and those it adds.
+    pub fn pivot_columns(&self, id: NodeId) -> (Vec<&str>, Vec<&str>) {
         let columns_below = |node| {
             self.find_all(node, &[Kind::Column], true)
                 .map(|column| self.output_name(column))
@@ -284,6 +283,13 @@ impl Ast {
             }
             outputs
         };
+        (excluded, outputs)
+    }
+
+    /// `output name -> pre-rename name`, in order.
+    // py: expressions/query.py::Pivot.output_columns
+    pub fn output_columns(&self, id: NodeId, pre_pivot_columns: &[&str]) -> Vec<(String, String)> {
+        let (excluded, outputs) = self.pivot_columns(id);
         if excluded.is_empty() || outputs.is_empty() {
             return Vec::new();
         }

@@ -187,7 +187,7 @@ fn types(
     let ast = &mut tree;
     // Aliases, `USING`, positions and struct types copy what they stand for, over and over
     ast.set_limit(ast.walk(statement, true).count() + 2 * MAX_NODES);
-    let (query, _) = inner_query(ast, statement)?;
+    let (query, _) = inner_query(ast, statement, dialect)?;
     let query = normalize_identifiers(ast, query, dialect, false);
     expand_renamed_ctes(ast, query)?;
     let query = qualify_tables(ast, query, dialect, qualify_tables::Options::default())?;
