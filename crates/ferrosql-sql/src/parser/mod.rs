@@ -822,12 +822,17 @@ impl Parser {
         while self.chunk_index < self.chunks.len() {
             self.advance_chunk();
             if self.peek(TokenType::ELSE) {
-                // A BigQuery script keeps it as written
-                if !sep_first_statement && self.dialect.data.name == "bigquery" {
-                    let start = self.curr().clone();
-                    self.advance();
-                    expressions.push(Some(self.parse_as_command(&start)?));
-                    continue;
+                // At the top level the rest of the script would be dropped. A BigQuery script keeps
+                // it as written.
+                if !sep_first_statement {
+                    if self.dialect.data.name == "bigquery" {
+                        let start = self.curr().clone();
+                        self.advance();
+                        expressions.push(Some(self.parse_as_command(&start)?));
+                        continue;
+                    }
+                    self.raise_error("Invalid expression / Unexpected token")?;
+                    self.check_errors()?;
                 }
                 return Ok(expressions);
             }
@@ -954,11 +959,6 @@ impl Parser {
         let statements = self.parse_batch_statements(parse_method, false);
         let statements = self.unported.finish("Parser", statements)?;
         self.require_nodes(expected, &statements)?;
-        // A batch may stop early, as at a stray `ELSE`: what it left is not dropped.
-        if self.chunk_index < self.chunks.len() || self.index < self.tokens.len() as isize {
-            self.raise_error("Invalid expression / Unexpected token")?;
-            self.check_errors()?;
-        }
         self.ast.set_limit(0);
         Ok((self.ast, statements))
     }
