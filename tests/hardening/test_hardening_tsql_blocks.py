@@ -306,6 +306,7 @@ def test_without_a_destructive_statement_nothing_new_is_an_error(sql):
 AS_BEFORE = [
     ('ALTER PROCEDURE p AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH', [('Command', 'ALTER PROCEDURE p AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW'), ('Command', 'END CATCH')]),
     ('CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH', [('Command', 'CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW'), ('Command', 'END CATCH')]),
+    ('CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1; END TRY BEGIN CATCH SELECT 2; END CATCH', [('Command', 'CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1'), ('Command', 'END TRY BEGIN CATCH SELECT 2'), ('Command', 'END CATCH')]),
     ('ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END', [('Command', 'ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1'), ('Command', 'END ELSE BEGIN SELECT 2 END')]),
     ('SET @a=1\nIF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END', [('Command', 'SET @a=1\nIF @a=1 BEGIN SELECT 1'), ('Command', 'END ELSE BEGIN SELECT 2 END')]),
     ("PRINT 'a' SELECT 2", [('Command', "PRINT 'a' SELECT 2")]),
@@ -318,7 +319,34 @@ def test_the_fallback_reads_as_before(sql, want):
     assert [(type(tree).__name__, tree.sql("tsql")) for tree in trees(sql)] == want
 
 
-@pytest.mark.parametrize("sql", ["BEGIN UPDATE t SET a = 1 SET @x = 2 END", "CREATE PROCEDURE p AS BEGIN UPDATE t SET a = 1 SET @x = 2 END"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "BEGIN UPDATE t SET a = 1 SET @x = 2 END",
+        "CREATE PROCEDURE p AS BEGIN UPDATE t SET a = 1 SET @x = 2 END",
+        "CREATE PROCEDURE p AS BEGIN UPDATE t SET a = 1\nSET @x = 2 END",
+        "BEGIN UPDATE t SET a = 1 SET @x = 2; DELETE FROM t END",
+    ],
+)
 def test_a_second_set_keeps_the_first(sql):
     out = ";".join(tree.sql("tsql") for tree in trees(sql))
     assert "a = 1" in out and "@x = 2" in out
+    if "DELETE" in sql:
+        assert destructive(sql) == ["Delete"]
+    split_out = ";".join(
+        tree.sql("tsql")
+        for stmt in ferrosql.iter_statements(sql, "tsql")
+        for tree in stmt.expressions
+        if tree is not None
+    )
+    assert "a = 1" in split_out and "@x = 2" in split_out
+
+
+def test_declare_if_end_else_has_no_bogus_alias():
+    sql = "DECLARE @a INT; IF @a = 1 BEGIN SELECT 1; END ELSE BEGIN SELECT 2; END"
+    found = [(type(tree).__name__, tree.sql("tsql")) for tree in trees(sql)]
+    assert found == [
+        ("Declare", "DECLARE @a INTEGER"),
+        ("IfBlock", "IF @a = 1 BEGIN SELECT 1; END; ELSE BEGIN SELECT 2; END"),
+    ]
+    assert "END AS" not in ";".join(s for _, s in found)
