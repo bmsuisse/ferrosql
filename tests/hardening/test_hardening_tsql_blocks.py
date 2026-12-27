@@ -49,7 +49,6 @@ def test_statements_are_nodes(sql, found):
 @pytest.mark.parametrize(
     "sql",
     [
-        "PRINT 'a'\nDELETE FROM t",
         "DECLARE @a INT;\nSELECT f(x) DELETE FROM t",
         "SELECT 1\nDELETE FROM t",
         "SET RECOVERY FULL\nDELETE FROM t",
@@ -131,6 +130,19 @@ def test_else_branches_are_kept_or_an_error(sql, found):
         "CREATE PROCEDURE p AS SET NOCOUNT ON;\nDELETE FROM t",
         "IF @a = 1 PRINT 'x' ELSE BEGIN DELETE FROM t END",
         "ALTER TABLE t DROP INDEX i",
+        "PRINT 'x'\nSELECT 1",
+        "PRINT 'a'\nDELETE FROM t",
+        "BEGIN IF @a=1 RETURN; END",
+        "BEGIN TRY IF @a=1 RETURN; END TRY BEGIN CATCH THROW; END CATCH",
+        "IF @a=1 WITH c AS (SELECT 1 AS a) DELETE FROM c",
+        "CREATE PROCEDURE p AS BEGIN IF @a=1 UPDATE t SET a=1; END",
+        "IF @a=1 TRUNCATE TABLE t ELSE DELETE FROM t",
+        "ALTER ROLE r DROP MEMBER u",
+        "REVOKE GRANT OPTION FOR DELETE ON t TO u",
+        "ALTER LOGIN l DROP CREDENTIAL c",
+        "ALTER TABLE t DROP COLUMN a, COLUMN b",
+        "IF EXISTS (SELECT 1 FROM t WITH (NOLOCK)) DROP TABLE t",
+        "IF UPDATE(a) SELECT 1",
         "ALTER TABLE t ALTER COLUMN a DROP DEFAULT",
         "SELECT TRUNCATE(a, 4) FROM t",
         "CREATE OR ALTER VIEW v AS SELECT 1",
@@ -149,3 +161,9 @@ def test_print_keeps_its_string(sql):
 def test_postgres_continued_escape_string():
     [tree] = trees("SELECT E'a'\n'\\n'", "postgres")
     assert tree.selects[0].this == "a\n"
+
+
+@pytest.mark.parametrize("part", ["COLUMN b", "CONSTRAINT c"])
+def test_alter_keeps_its_drop(part):
+    [tree] = trees(f"IF EXISTS (SELECT 1 FROM t) ALTER TABLE t DROP {part}")
+    assert f"ALTER TABLE t DROP {part}" in tree.sql("tsql")

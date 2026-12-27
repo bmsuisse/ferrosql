@@ -246,9 +246,15 @@ impl Parser {
         {
             let mut tables = self.ast.get(drop, "tables").items().to_vec();
             tables.extend(
-                self.parse_csv(|p| p.parse_column())?
-                    .into_iter()
-                    .map(Value::from),
+                self.parse_csv(|p| {
+                    // T-SQL: `DROP COLUMN a, COLUMN b`
+                    if p.is_tsql() {
+                        p.match_(TokenType::COLUMN);
+                    }
+                    p.parse_column()
+                })?
+                .into_iter()
+                .map(Value::from),
             );
             self.ast.set(drop, "tables", Value::List(tables));
         }

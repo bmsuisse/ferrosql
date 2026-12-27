@@ -161,6 +161,13 @@ impl Parser {
                 let start = self.curr().clone();
                 self.parse_disjunction()?;
                 let text = self.find_sql(&start, self.prev()).to_owned();
+                // What follows on another line is the next statement.
+                if self.has_curr() && self.curr().line > self.prev().line {
+                    let rest = self.tokens.split_off(self.index as usize);
+                    self.chunks.insert(self.chunk_index, rest);
+                    self.retreat(self.index - 1);
+                    self.advance();
+                }
                 Some(self.ast.string(&text))
             }
             false => self.parse_string()?,

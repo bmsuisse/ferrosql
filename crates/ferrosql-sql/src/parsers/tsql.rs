@@ -445,9 +445,11 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
         _ => String::new(),
     };
     let next = word(i + 1);
+    // `ALTER ROLE r DROP MEMBER u` drops no object
+    let kept = |object: &str, part: &str| next == part && i > 1 && word(i - 2) == object;
     let keyword = match word(i).as_str() {
         "DELETE" if !matches!(next.as_str(), "CASCADE" | "NO" | "SET" | "RESTRICT") => "DELETE",
-        "DROP" => "DROP",
+        "DROP" if !kept("ROLE", "MEMBER") && !kept("LOGIN", "CREDENTIAL") => "DROP",
         // Not the function
         "TRUNCATE" if next != "(" => "TRUNCATE",
         "ALTER" if next == "TABLE" => "ALTER",
@@ -456,6 +458,8 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
     };
     let previous = i.checked_sub(1).map(word).unwrap_or_default();
     // Not `FULL` and the like for `DELETE`: `SET RECOVERY FULL` ends before one.
+    // `REVOKE GRANT OPTION FOR DELETE`
+    let option = previous == "FOR" && i > 1 && word(i - 2) == "OPTION";
     let part = match keyword {
         // The last four name a trigger's event only in a trigger or policy: `after` may be an alias
         "DELETE" => match previous.as_str() {
@@ -476,6 +480,7 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
         _ => false,
     };
     (!part
+        && !option
         && !matches!(
             previous.as_str(),
             "," | "." | "@" | "GRANT" | "DENY" | "REVOKE"
@@ -497,18 +502,25 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
     let mut open = Vec::new();
     // A trigger is a `Command`: no breaks before its first `;`
     let mut trigger = false;
-    // An `IF` or `WHILE` whose condition would take a `DELETE` or `DROP` as its alias
+    // Inside an `IF` or `WHILE` condition, which would take the body's first word as its alias
     let mut condition = false;
+    let mut parens = 0_usize;
     for (i, token) in tokens.iter().enumerate() {
-        condition = match () {
-            _ if is(i, &["IF", "WHILE"]) => true,
-            _ => condition && token.token_type != TokenType::SEMICOLON && !is(i, &["BEGIN"]),
-        };
+        match token.token_type {
+            TokenType::L_PAREN => parens += 1,
+            TokenType::R_PAREN => parens = parens.saturating_sub(1),
+            // The `DROP` of an `ALTER` is part of it
+            TokenType::SEMICOLON | TokenType::BEGIN | TokenType::ALTER => condition = false,
+            _ if is(i, &["IF", "WHILE"]) => condition = true,
+            _ => {}
+        }
         if condition
-            && !is(i - usize::from(i > 0), &["ELSE"])
-            && (is(i, &["PRINT"])
-                || matches!(destructive(tokens, i), Some("DELETE" | "DROP" | "TRUNCATE")))
-            && !is(i - usize::from(i > 0), &["TABLE", "VIEW"])
+            && parens == 0
+            && i > 0
+            && is(i, &["DELETE", "DROP", "TRUNCATE", "UPDATE", "RETURN", "WITH", "PRINT"])
+            // Not a table hint
+            && !is(i + 1, &["("])
+            && !is(i - 1, &["IF", "WHILE", "NOT", "AND", "OR", "ELSE", "TABLE", "VIEW"])
         {
             condition = false;
             breaks.push(i);
@@ -524,6 +536,7 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
         }
         match token.token_type {
             TokenType::CASE => open.push(false),
+            TokenType::ELSE if open.last() != Some(&false) => breaks.push(i),
             TokenType::BEGIN
                 if !is(
                     i + 1,
