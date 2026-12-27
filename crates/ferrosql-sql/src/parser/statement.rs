@@ -175,24 +175,33 @@ impl Parser {
     /// A T-SQL `IF` or `WHILE` condition. It takes no alias: that would be the body's first word.
     pub(crate) fn parse_tsql_condition(&mut self) -> Res {
         let index = self.index;
+        // `UPDATE(a)` in a trigger is a function, the body's `UPDATE` follows no `NOT`, `AND`, `OR` or `(`
+        for at in index as usize..self.tokens.len().saturating_sub(1) {
+            let starts = at == index as usize
+                || matches!(
+                    self.tokens[at - 1].token_type,
+                    TokenType::NOT | TokenType::AND | TokenType::OR | TokenType::L_PAREN
+                );
+            if starts
+                && self.tokens[at].token_type == TokenType::UPDATE
+                && self.tokens[at + 1].token_type == TokenType::L_PAREN
+            {
+                self.tokens[at].token_type = TokenType::VAR;
+            }
+        }
+        self.advance_by(0);
         // `DROP COLUMN IF EXISTS a, IF EXISTS b` reads the alias
         let listed = index >= 2 && self.tokens[index as usize - 2].token_type == TokenType::COMMA;
         // Parentheses are the statement's own, or a function's, unless `(a) AND ..` or `(a) OR ..`
         if listed || (self.peek(TokenType::L_PAREN) && !self.joined_parens()) {
             return self.parse_wrapped(true, |p| p.parse_expression());
         }
-        let mut condition = self.parse_disjunction()?;
+        let condition = self.parse_disjunction()?;
         // As sqlglot, which keeps `EXEC('..')` through an alias and writes it `AS EXEC`
         let exec = matches!(&*self.curr_upper(), "EXEC" | "EXECUTE");
         if self.peek(TokenType::ALIAS) || (exec && self.next_type() == TokenType::L_PAREN) {
             self.retreat(index);
             return self.parse_wrapped(true, |p| p.parse_expression());
-        }
-        // `UPDATE(a)` in a trigger, which reads as a column before a `(`
-        if self.peek(TokenType::L_PAREN) && self.prev_upper() == "UPDATE" {
-            let expressions = self.parse_wrapped_csv(false, |p| p.parse_column())?;
-            let node = make!(self.ast, Kind::Anonymous, this = "UPDATE", expressions);
-            condition = Some(node);
         }
         Ok(condition)
     }

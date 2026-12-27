@@ -442,7 +442,9 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
         Some(token) if !matches!(token.token_type, TokenType::STRING | TokenType::IDENTIFIER) => {
             token.text.to_ascii_uppercase()
         }
-        _ => String::new(),
+        // A quoted name is no keyword, nor the end of the statement
+        Some(_) => "\"".to_owned(),
+        None => String::new(),
     };
     let next = word(i + 1);
     // `ALTER ROLE r DROP MEMBER u` drops no object
@@ -465,7 +467,8 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
         "DELETE" => match previous.as_str() {
             "THEN" => true,
             "AFTER" | "BEFORE" | "FOR" | "OF" => {
-                matches!(next.as_str(), "" | ";" | "," | "AS" | "NOT" | "WITH")
+                matches!(next.as_str(), "" | ";" | "," | "AS" | "NOT")
+                    || (next == "WITH" && word(i + 2) == "APPEND")
             }
             _ => false,
         },

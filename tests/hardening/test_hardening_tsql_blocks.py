@@ -200,3 +200,25 @@ def test_trigger_keeps_a_delete_after_an_alias(word):
 )
 def test_conditions_and_the_if_function(sql):
     round_trips(sql)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        *["UPDATE(a)", "NOT UPDATE(a)", "@b = 1 AND UPDATE(a)", "UPDATE(a) OR UPDATE(b)"],
+        *["(UPDATE(a) OR UPDATE(b)) AND @b = 1", "NOT EXISTS(SELECT * FROM s) AND NOT UPDATE(a)"],
+    ],
+)
+def test_update_function_keeps_its_condition(condition):
+    [tree] = trees(f"IF {condition} DELETE FROM t")
+    assert tree.this.sql("tsql") == condition
+
+
+@pytest.mark.parametrize("target", ["[t]", '"t"', "WITH (TABLOCK) FROM t"])
+def test_trigger_keeps_a_delete_of_any_target(target):
+    with pytest.raises(ParseError):
+        trees(f"CREATE TRIGGER g ON t FOR INSERT AS SELECT a after\nDELETE {target}")
+
+
+def test_trigger_events_parse():
+    round_trips("CREATE TRIGGER g ON t AFTER DELETE WITH APPEND AS SELECT 1")
