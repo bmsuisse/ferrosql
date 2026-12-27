@@ -163,6 +163,8 @@ pub struct Parser {
     pub(crate) chunks: Vec<Vec<Token>>,
     /// How many T-SQL `BEGIN` blocks are open.
     pub(crate) block_depth: usize,
+    /// Reads T-SQL without its statements and blocks (docs/fixes.md).
+    pub(crate) legacy: bool,
     pub(crate) chunk_index: usize,
     node_count: i64,
     /// Read at every position outside the tokens.
@@ -259,6 +261,7 @@ impl Parser {
             prev_comments: Vec::new(),
             chunks: Vec::new(),
             block_depth: 0,
+            legacy: false,
             chunk_index: 0,
             node_count: 0,
             sentinel: sentinel(),
@@ -773,7 +776,7 @@ impl Parser {
     }
 
     pub(crate) fn is_tsql(&self) -> bool {
-        matches!(self.dialect.data.name, "tsql" | "fabric")
+        !self.legacy && matches!(self.dialect.data.name, "tsql" | "fabric")
     }
 
     /// The `BEGIN` of a plain block: T-SQL's `BEGIN TRY` and `BEGIN CATCH` are statements.
@@ -822,10 +825,13 @@ impl Parser {
         while self.chunk_index < self.chunks.len() {
             self.advance_chunk();
             if self.peek(TokenType::ELSE) {
-                // At the top level the rest of the script would be dropped.
-                if !sep_first_statement {
-                    if self.keeps_else() {
-                        expressions.push(Some(self.parse_else_command()?));
+                // At the top level the rest of the script would be dropped; a BigQuery script
+                // keeps it as written.
+                if !sep_first_statement && !self.legacy {
+                    if self.dialect.data.name == "bigquery" {
+                        let start = self.curr().clone();
+                        self.advance();
+                        expressions.push(Some(self.parse_as_command(&start)?));
                         continue;
                     }
                     self.raise_error("Invalid expression / Unexpected token")?;
@@ -838,10 +844,6 @@ impl Parser {
                 continue;
             }
             expressions.push(parse_method(self)?);
-            // A procedure's body may leave the `ELSE` of its `IF` behind
-            if !sep_first_statement && self.peek(TokenType::ELSE) && self.keeps_else() {
-                expressions.push(Some(self.parse_else_command()?));
-            }
             // A T-SQL `IF` body may hold its own `ELSE`
             if sep_first_statement && self.is_tsql() && self.peek(TokenType::ELSE) {
                 return Ok(expressions);
@@ -852,23 +854,6 @@ impl Parser {
             self.check_errors()?;
         }
         Ok(expressions)
-    }
-
-    /// Whether an `ELSE` which no `IF` took stays a `Command`: any in a BigQuery script, after an
-    /// `END` in T-SQL.
-    fn keeps_else(&self) -> bool {
-        let mut before = self.chunks[..self.chunk_index - 1].iter().flatten().rev();
-        self.dialect.data.name == "bigquery"
-            || (self.is_tsql()
-                && before
-                    .find(|token| token.token_type != TokenType::SEMICOLON)
-                    .is_some_and(|token| token.token_type == TokenType::END))
-    }
-
-    fn parse_else_command(&mut self) -> Res<NodeId> {
-        let start = self.curr().clone();
-        self.advance();
-        self.parse_as_command(&start)
     }
 
     fn destructive_keywords(&self, tokens: &[Token]) -> Vec<&'static str> {

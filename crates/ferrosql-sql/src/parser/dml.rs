@@ -383,7 +383,6 @@ impl Parser {
     // py: parser.py::Parser._parse_update
     pub fn parse_update_base(&mut self) -> Res {
         self.reach("_parse_update");
-        let start = self.prev().clone();
         let flags = self.flags;
         let hint = self.parse_hint()?;
         let mut args: Vec<(&'static str, Value)> = vec![("hint", hint.into())];
@@ -406,13 +405,8 @@ impl Parser {
                 None => args.push((name, value)),
             }
         };
-        let (tsql, mut assigned) = (self.is_tsql(), false);
         while self.has_curr() {
-            // T-SQL: a second `SET` is the next statement, which must not replace the first
-            if tsql && assigned && self.peek(TokenType::SET) {
-                return self.parse_as_command(&start).map(Some);
-            } else if self.match_(TokenType::SET) {
-                assigned = true;
+            if self.match_(TokenType::SET) {
                 let items = self.parse_csv(|p| p.parse_update_assignment())?;
                 set("expressions", items.into());
             } else if self.peek(TokenType::RETURNING) {

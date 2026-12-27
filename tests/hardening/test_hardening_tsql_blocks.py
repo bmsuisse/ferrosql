@@ -227,9 +227,8 @@ def test_trigger_events_parse():
 @pytest.mark.parametrize(
     "sql, dialect",
     [
-        ("SELECT 1; ELSE SELECT 2", "tsql"),
         ("SELECT 1; ELSE SELECT 2", ""),
-        ("SELECT 1\nIF @a = 1 BEGIN UPDATE t SET b = 1 END", "tsql"),
+        ("SELECT 1\nIF @a = 1 BEGIN DELETE FROM t END", "tsql"),
     ],
 )
 def test_nothing_is_left_unread(sql, dialect):
@@ -284,3 +283,20 @@ def test_a_kept_else_hides_no_delete(head):
     except ParseError:
         return
     assert "Delete" in found
+
+
+TRY = "BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        *["ALTER PROCEDURE p AS " + TRY, "CREATE TRIGGER g ON t FOR INSERT AS " + TRY],
+        *["ALTER PROCEDURE p AS SELECT 1 SELECT 2", "CREATE PROCEDURE p AS SET @a = 1 SELECT 2"],
+        *["PRINT 'a' SELECT 2", "SELECT 1\nIF @a = 1 BEGIN UPDATE t SET b = 1 END", "SELECT 1; ELSE SELECT 2"],
+    ],
+)
+def test_without_a_destructive_statement_nothing_new_is_an_error(sql):
+    assert trees(sql)
+    with pytest.raises(ParseError):
+        trees(sql + "\nIF @a = 1 DELETE FROM t ELSE ELSE")

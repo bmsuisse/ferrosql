@@ -424,6 +424,10 @@ fn parse_commit_or_rollback(p: &mut Parser) -> Res {
 // py: parsers/tsql.py::TSQLParser._parse_transaction
 fn parse_transaction(p: &mut Parser) -> Res {
     if !p.match_texts(&["TRAN", "TRANSACTION"]) {
+        if !p.is_tsql() {
+            let start = p.prev().clone();
+            return p.parse_as_command(&start).map(Some);
+        }
         return parse_begin(p).map(Some);
     }
     let this = p.parse_id_var_default()?;
@@ -854,7 +858,10 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
 
 // py: parsers/tsql.py::TSQLParser._parse_if
 fn parse_if(p: &mut Parser) -> Res {
-    let this = p.parse_tsql_condition()?;
+    let this = match p.is_tsql() {
+        true => p.parse_tsql_condition()?,
+        false => p.parse_wrapped(true, |p| p.parse_expression())?,
+    };
     let on_true = p.parse_block()?;
     // In a nested block the `ELSE` of a `BEGIN .. END` body starts its own chunk.
     if p.block_depth > 0 && !p.has_curr() && p.next_chunk_starts(TokenType::ELSE) {
