@@ -230,7 +230,6 @@ def test_trigger_events_parse():
         ("SELECT 1; ELSE SELECT 2", "tsql"),
         ("SELECT 1; ELSE SELECT 2", ""),
         ("SELECT 1\nIF @a = 1 BEGIN UPDATE t SET b = 1 END", "tsql"),
-        ("UPDATE t SET a = 1\nSET @a = 1", "tsql"),
     ],
 )
 def test_nothing_is_left_unread(sql, dialect):
@@ -256,3 +255,32 @@ def test_nothing_is_left_unread(sql, dialect):
 def test_the_rest_of_a_script_is_kept(sql, kept):
     out = ";".join(tree.sql("tsql") for tree in trees(sql))
     assert [part for part in kept if part not in out] == []
+
+
+IF_ELSE = "IF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        *[IF_ELSE, "SET @a=1\n" + IF_ELSE, "ALTER PROCEDURE p AS " + IF_ELSE],
+        "ALTER PROCEDURE p AS BEGIN " + IF_ELSE + " END",
+        "CREATE TRIGGER g ON t FOR INSERT AS " + IF_ELSE,
+        "CREATE TRIGGER g ON t FOR INSERT AS BEGIN " + IF_ELSE + " END\nGO\nSELECT 9",
+        "UPDATE t SET a=1\nSET @x = 1",
+        "CREATE PROCEDURE p AS BEGIN UPDATE t SET a=1\nSET @x = 1 END",
+    ],
+)
+def test_end_else_is_not_an_error(sql):
+    out = ";".join(tree.sql("tsql") for tree in trees(sql))
+    assert [part for part in ("SELECT 2", "SELECT 9", "@x") if part in sql and part not in out] == []
+
+
+@pytest.mark.parametrize("head", ["", "SET @a=1\n", "ALTER PROCEDURE p AS "])
+def test_a_kept_else_hides_no_delete(head):
+    sql = head + IF_ELSE.replace("SELECT 2", "DELETE FROM t")
+    try:
+        found = destructive(sql)
+    except ParseError:
+        return
+    assert "Delete" in found
