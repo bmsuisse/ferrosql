@@ -1,10 +1,11 @@
 use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
-use super::{prefixed, spaced};
+use super::{prefixed, push_prefixed, push_spaced, spaced};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{boolean, is_outer_generator};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
+use std::borrow::Cow;
 
 hooks! { query;
     join_sql => join_sql_base(id: NodeId, join_op: Option<&str>) -> Sql;
@@ -53,11 +54,21 @@ const QUERY_MODIFIERS: [&str; 22] = [
 impl Generator {
     // py: generator.py::Generator.prepend_ctes
     pub fn prepend_ctes(&mut self, id: NodeId, sql: String) -> Sql {
+        if self.ast.get(id, "with_").is_none() {
+            return Ok(sql);
+        }
         let with = self.sql_key(id, "with_")?;
-        Ok(match with.is_empty() {
-            true => sql,
-            false => format!("{with}{}{sql}", self.sep(" ")),
-        })
+        if with.is_empty() {
+            return Ok(sql);
+        }
+        let mut out = with;
+        if self.options.pretty {
+            out.push_str(&self.sep(" "));
+        } else {
+            out.push(' ');
+        }
+        out.push_str(&sql);
+        Ok(out)
     }
 
     // py: generator.py::Generator.cte_sql
@@ -74,41 +85,52 @@ impl Generator {
             _ => "",
         };
         let keys = self.expressions(id, Expressions::flat("key_expressions"))?;
-        let keys = match keys.is_empty() {
-            true => keys,
-            false => format!(" USING KEY ({keys})"),
-        };
         let query = self.wrap(id)?;
-        Ok(format!("{alias}{keys} AS {materialized}{query}"))
+        let mut out = alias;
+        if !keys.is_empty() {
+            out.push_str(" USING KEY (");
+            out.push_str(&keys);
+            out.push(')');
+        }
+        out.push_str(" AS ");
+        out.push_str(materialized);
+        out.push_str(&query);
+        Ok(out)
     }
 
     // py: generator.py::Generator.with_sql
     pub fn with_sql(&mut self, id: NodeId) -> Sql {
         let udfs = self.expressions(id, Expressions::flat("udfs"))?;
-        let udfs = prefixed("WITH ", udfs);
         let sql = self.expressions(id, Expressions::flat("expressions"))?;
         let recursive = if self.flags.cte_recursive_keyword_required && self.flag(id, "recursive") {
             "RECURSIVE "
         } else {
             ""
         };
-        let search = spaced(self.sql_key(id, "search")?);
-        let cycle = spaced(self.sql_key(id, "cycle")?);
-        let sql = match sql.is_empty() {
-            true => sql,
-            false => format!("WITH {recursive}{sql}{search}{cycle}"),
-        };
-        Ok(csv(&[udfs, sql], " "))
+        let search = self.sql_key(id, "search")?;
+        let cycle = self.sql_key(id, "cycle")?;
+        let mut out = String::new();
+        if !udfs.is_empty() {
+            out.push_str("WITH ");
+            out.push_str(&udfs);
+        }
+        if !sql.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str("WITH ");
+            out.push_str(recursive);
+            out.push_str(&sql);
+            push_spaced(&mut out, &search);
+            push_spaced(&mut out, &cycle);
+        }
+        Ok(out)
     }
 
     // py: generator.py::Generator.tablealias_sql
     pub fn tablealias_sql(&mut self, id: NodeId) -> Sql {
         let mut alias = self.sql_key(id, "this")?;
-        let columns = self.expressions(id, Expressions::flat("columns"))?;
-        let mut columns = match columns.is_empty() {
-            true => columns,
-            false => format!("({columns})"),
-        };
+        let mut columns = self.expressions(id, Expressions::flat("columns"))?;
         let in_cte = self.ast[id]
             .parent
             .is_some_and(|parent| self.ast.is(parent, Kind::CTE));
@@ -122,19 +144,34 @@ impl Generator {
         if alias.is_empty() && !self.dialect.unnest_column_only {
             alias = self.next_name();
         }
-        Ok(format!("{alias}{columns}"))
+        if !columns.is_empty() {
+            alias.reserve(columns.len() + 2);
+            alias.push('(');
+            alias.push_str(&columns);
+            alias.push(')');
+        }
+        Ok(alias)
     }
 
     // py: generator.py::Generator.table_parts
     pub(crate) fn table_parts_base(&mut self, id: NodeId) -> Sql {
         self.reach("table_parts");
-        let mut parts = Vec::new();
+        let mut out = String::new();
         for key in ["catalog", "db", "this"] {
-            if !self.ast.get(id, key).is_none() {
-                parts.push(self.sql_key(id, key)?);
+            if let Some(child) = self.ast.child(id, key) {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                self.push_sql(child, &mut out)?;
+            } else if !self.ast.get(id, key).is_none() {
+                let part = self.sql_key(id, key)?;
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(&part);
             }
         }
-        Ok(parts.join("."))
+        Ok(out)
     }
 
     pub fn table_sql(&mut self, id: NodeId) -> Sql {
@@ -146,33 +183,29 @@ impl Generator {
         self.reach("table_sql");
         let mut table = self.table_parts(id)?;
         let only = if self.flag(id, "only") { "ONLY " } else { "" };
-        let partition = spaced(self.sql_key(id, "partition")?);
-        let version = spaced(self.sql_key(id, "version")?);
+        let partition = self.sql_key(id, "partition")?;
+        let version = self.sql_key(id, "version")?;
         let alias = self.sql_key(id, "alias")?;
-        let mut alias = match alias.is_empty() {
-            true => alias,
-            false => format!("{sep}{alias}"),
-        };
         let sample = self.sql_key(id, "sample")?;
         let (mut pre_alias, mut post_alias) = match self.dialect.alias_post_tablesample {
             true => (sample, String::new()),
             false => (String::new(), sample),
         };
         if self.dialect.alias_post_version {
-            pre_alias.push_str(&version);
+            push_spaced(&mut pre_alias, &version);
         } else {
-            post_alias.push_str(&version);
+            push_spaced(&mut post_alias, &version);
         }
-        let hints = self.expressions(
-            id,
-            Expressions {
-                sep: " ",
-                ..Expressions::key("hints")
-            },
-        )?;
-        let hints = match self.flags.table_hints {
-            true => spaced(hints),
-            false => String::new(),
+        let hints = if self.flags.table_hints {
+            self.expressions(
+                id,
+                Expressions {
+                    sep: " ",
+                    ..Expressions::key("hints")
+                },
+            )?
+        } else {
+            String::new()
         };
         let pivots = self.expressions(
             id,
@@ -196,44 +229,81 @@ impl Generator {
                 ..Expressions::key("laterals")
             },
         )?;
-        let mut file_format = self.sql_key(id, "format")?;
-        let mut pattern = self.sql_key(id, "pattern")?;
-        if !file_format.is_empty() {
-            if !pattern.is_empty() {
-                pattern = format!(", PATTERN => {pattern}");
-            }
-            file_format = format!(" (FILE_FORMAT => {file_format}{pattern})");
-        } else if !pattern.is_empty() {
-            file_format = format!(" (PATTERN => {pattern})");
-        }
-        let mut ordinality = String::new();
-        if self.flag(id, "ordinality") {
-            ordinality = format!(" WITH ORDINALITY{alias}");
-            alias.clear();
-        }
+        let file_format = self.sql_key(id, "format")?;
+        let pattern = self.sql_key(id, "pattern")?;
+        let ordinality = self.flag(id, "ordinality");
         let when = self.sql_key(id, "when")?;
-        if !when.is_empty() {
-            if self.flags.historical_data_post_alias {
-                alias = format!("{alias} {when}");
-            } else {
-                table = format!("{table} {when}");
-            }
+        if !when.is_empty() && !self.flags.historical_data_post_alias {
+            table.push(' ');
+            table.push_str(&when);
         }
-        let changes = spaced(self.sql_key(id, "changes")?);
+        let changes = self.sql_key(id, "changes")?;
         let rows_from = self.expressions(id, Expressions::key("rows_from"))?;
         if !rows_from.is_empty() {
-            table = format!("ROWS FROM {}", self.wrap_sql(&rows_from));
+            let wrapped = self.wrap_sql(&rows_from);
+            table.clear();
+            table.push_str("ROWS FROM ");
+            table.push_str(&wrapped);
         }
         let indexed = match self.ast.get(id, "indexed") {
-            Value::None => String::new(),
-            value if value.truthy() => {
-                format!(" INDEXED BY {}", self.sql_key(id, "indexed")?)
-            }
-            _ => " NOT INDEXED".to_owned(),
+            Value::None => None,
+            value if value.truthy() => Some(self.sql_key(id, "indexed")?),
+            _ => Some(String::new()),
         };
-        Ok(format!(
-            "{only}{table}{changes}{partition}{file_format}{pre_alias}{alias}{indexed}{hints}{pivots}{post_alias}{joins}{laterals}{ordinality}"
-        ))
+
+        let mut out = if only.is_empty() && changes.is_empty() && partition.is_empty() {
+            table
+        } else {
+            let mut s = String::with_capacity(
+                only.len() + table.len() + changes.len() + partition.len() + alias.len() + 8,
+            );
+            s.push_str(only);
+            s.push_str(&table);
+            push_spaced(&mut s, &changes);
+            push_spaced(&mut s, &partition);
+            s
+        };
+        if !file_format.is_empty() {
+            out.push_str(" (FILE_FORMAT => ");
+            out.push_str(&file_format);
+            push_prefixed(&mut out, ", PATTERN => ", &pattern);
+            out.push(')');
+        } else if !pattern.is_empty() {
+            out.push_str(" (PATTERN => ");
+            out.push_str(&pattern);
+            out.push(')');
+        }
+        out.push_str(&pre_alias);
+        if ordinality {
+            if !when.is_empty() && self.flags.historical_data_post_alias {
+                out.push(' ');
+                out.push_str(&when);
+            }
+        } else {
+            push_prefixed(&mut out, sep, &alias);
+            if !when.is_empty() && self.flags.historical_data_post_alias {
+                out.push(' ');
+                out.push_str(&when);
+            }
+        }
+        if let Some(idx) = indexed {
+            if idx.is_empty() {
+                out.push_str(" NOT INDEXED");
+            } else {
+                out.push_str(" INDEXED BY ");
+                out.push_str(&idx);
+            }
+        }
+        push_spaced(&mut out, &hints);
+        out.push_str(&pivots);
+        out.push_str(&post_alias);
+        out.push_str(&joins);
+        out.push_str(&laterals);
+        if ordinality {
+            out.push_str(" WITH ORDINALITY");
+            push_prefixed(&mut out, sep, &alias);
+        }
+        Ok(out)
     }
 
     pub fn subquery_sql(&mut self, id: NodeId) -> Sql {
@@ -244,13 +314,9 @@ impl Generator {
     pub(crate) fn subquery_sql_sep(&mut self, id: NodeId, sep: &str) -> Sql {
         self.reach("subquery_sql");
         let alias = self.sql_key(id, "alias")?;
-        let mut alias = match alias.is_empty() {
-            true => alias,
-            false => format!("{sep}{alias}"),
-        };
         let sample = self.sql_key(id, "sample")?;
-        if self.dialect.alias_post_tablesample && !sample.is_empty() {
-            alias = format!("{sample}{alias}");
+        let post_sample = self.dialect.alias_post_tablesample && !sample.is_empty();
+        if post_sample {
             self.ast.set(id, "sample", Value::None);
         }
         let pivots = self.expressions(
@@ -260,8 +326,13 @@ impl Generator {
                 ..Expressions::flat("pivots")
             },
         )?;
-        let query = self.wrap(id)?;
-        let sql = self.query_modifiers(id, vec![query, alias, pivots])?;
+        let mut sql = self.wrap(id)?;
+        if post_sample {
+            sql.push_str(&sample);
+        }
+        push_prefixed(&mut sql, sep, &alias);
+        sql.push_str(&pivots);
+        self.push_query_modifiers(id, &mut sql)?;
         self.prepend_ctes(id, sql)
     }
 
@@ -305,7 +376,7 @@ impl Generator {
         }
 
         let hint = self.sql_key(id, "hint")?;
-        let distinct = spaced(self.sql_key(id, "distinct")?);
+        let distinct = self.sql_key(id, "distinct")?;
         let mut kind = self.sql_key(id, "kind")?;
         let mut top = String::new();
         if self.flags.limit_is_top
@@ -317,15 +388,11 @@ impl Generator {
         }
         let mut expressions = self.expressions(id, Expressions::default())?;
 
-        if !kind.is_empty() {
-            if self.flags.select_kinds.contains(&kind.as_str()) {
-                kind = format!(" AS {kind}");
-            } else {
-                if kind == "STRUCT" {
-                    expressions = self.select_as_struct(id)?;
-                }
-                kind.clear();
+        if !kind.is_empty() && !self.flags.select_kinds.contains(&kind.as_str()) {
+            if kind == "STRUCT" {
+                expressions = self.select_as_struct(id)?;
             }
+            kind.clear();
         }
 
         let modifiers = self.expressions(
@@ -335,12 +402,13 @@ impl Generator {
                 ..Expressions::key("operation_modifiers")
             },
         )?;
-        let modifiers = match modifiers.is_empty() {
-            true => modifiers,
-            false => format!("{}{modifiers}", self.sep(" ")),
-        };
 
-        let exclude = self.ast.get(id, "exclude").items().to_vec();
+        let has_exclude = !self.ast.get(id, "exclude").items().is_empty();
+        let exclude = if has_exclude {
+            self.ast.get(id, "exclude").items().to_vec()
+        } else {
+            Vec::new()
+        };
         if !self.flags.star_exclude_requires_derived_table && !exclude.is_empty() {
             let exclude = self.join_expressions(
                 &exclude,
@@ -349,22 +417,56 @@ impl Generator {
                     ..Expressions::default()
                 },
             )?;
-            expressions = format!("{expressions}{} ({exclude})", self.seg("EXCLUDE", " "));
-        }
-
-        let top_distinct = match self.flags.limit_is_top {
-            true => format!("{distinct}{hint}{top}"),
-            false => format!("{top}{hint}{distinct}"),
-        };
-        if !expressions.is_empty() {
-            expressions = format!("{}{expressions}", self.sep(" "));
+            expressions.push_str(&self.seg("EXCLUDE", " "));
+            expressions.push_str(" (");
+            expressions.push_str(&exclude);
+            expressions.push(')');
         }
 
         // `comment=False` has no effect when a key is given
         let into_sql = self.sql_key(id, "into")?;
         let from = self.sql_key(id, "from_")?;
-        let select = format!("SELECT{top_distinct}{modifiers}{kind}{expressions}");
-        let mut sql = self.query_modifiers(id, vec![select, into_sql, from])?;
+        let mut sql = String::with_capacity(
+            6 + distinct.len()
+                + hint.len()
+                + top.len()
+                + modifiers.len()
+                + kind.len()
+                + expressions.len()
+                + into_sql.len()
+                + from.len()
+                + 8,
+        );
+        sql.push_str("SELECT");
+        if self.flags.limit_is_top {
+            push_spaced(&mut sql, &distinct);
+            sql.push_str(&hint);
+            sql.push_str(&top);
+        } else {
+            sql.push_str(&top);
+            sql.push_str(&hint);
+            push_spaced(&mut sql, &distinct);
+        }
+        if !modifiers.is_empty() {
+            if self.options.pretty {
+                sql.push_str(&self.sep(" "));
+            } else {
+                sql.push(' ');
+            }
+            sql.push_str(&modifiers);
+        }
+        push_prefixed(&mut sql, " AS ", &kind);
+        if !expressions.is_empty() {
+            if self.options.pretty {
+                sql.push_str(&self.sep(" "));
+            } else {
+                sql.push(' ');
+            }
+            sql.push_str(&expressions);
+        }
+        sql.push_str(&into_sql);
+        sql.push_str(&from);
+        self.push_query_modifiers(id, &mut sql)?;
 
         // the comments go before the CTEs
         if self.flag(id, "with_") {
@@ -399,7 +501,17 @@ impl Generator {
     }
 
     // py: generator.py::Generator.query_modifiers
-    pub fn query_modifiers(&mut self, id: NodeId, mut sqls: Vec<String>) -> Sql {
+    pub fn query_modifiers(&mut self, id: NodeId, sqls: Vec<String>) -> Sql {
+        let mut out = csv(&sqls, "");
+        self.push_query_modifiers(id, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn push_query_modifiers(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
         let mut limit = self.ast.child(id, "limit");
         if let Some(node) = limit {
             if self.flags.limit_fetch == "LIMIT" && self.ast.is(node, Kind::Fetch) {
@@ -422,33 +534,56 @@ impl Generator {
             }
         }
 
-        for join in self.nodes(id, "joins") {
-            sqls.push(self.sql(join)?);
+        if !self.ast.get(id, "joins").items().is_empty() {
+            for join in self.nodes(id, "joins") {
+                out.push_str(&self.sql(join)?);
+            }
         }
-        for lateral in self.nodes(id, "laterals") {
-            sqls.push(self.sql(lateral)?);
+        if !self.ast.get(id, "laterals").items().is_empty() {
+            for lateral in self.nodes(id, "laterals") {
+                out.push_str(&self.sql(lateral)?);
+            }
         }
         for key in ["prewhere", "where", "connect", "group", "having"] {
-            sqls.push(self.sql_key(id, key)?);
+            if !self.ast.get(id, key).is_none() {
+                out.push_str(&self.sql_key(id, key)?);
+            }
         }
         // py: generator.py::Generator.AFTER_HAVING_MODIFIER_TRANSFORMS
         for &(key, _) in self.flags.after_having_modifier_transforms {
-            sqls.push(match key {
+            match key {
                 "windows" if self.flag(id, "windows") => {
                     let windows = self.expressions(id, Expressions::flat("windows"))?;
-                    format!("{}{windows}", self.seg("WINDOW ", " "))
+                    if self.options.pretty {
+                        out.push_str(&self.seg("WINDOW ", " "));
+                    } else {
+                        out.push_str(" WINDOW ");
+                    }
+                    out.push_str(&windows);
                 }
-                "windows" => String::new(),
-                key => self.sql_key(id, key)?,
-            });
+                "windows" => {}
+                key if !self.ast.get(id, key).is_none() => {
+                    out.push_str(&self.sql_key(id, key)?);
+                }
+                _ => {}
+            }
         }
-        sqls.push(self.sql_key(id, "order")?);
+        if !self.ast.get(id, "order").is_none() {
+            out.push_str(&self.sql_key(id, "order")?);
+        }
         let fetch = limit.is_some_and(|limit| self.ast.is(limit, Kind::Fetch));
-        sqls.extend(self.offset_limit_modifiers(id, fetch, limit)?);
-        sqls.extend(self.after_limit_modifiers(id)?);
-        sqls.push(self.sql_key(id, "for_")?);
-        sqls.push(self.options_modifier(id)?);
-        Ok(csv(&sqls, ""))
+        for part in self.offset_limit_modifiers(id, fetch, limit)? {
+            out.push_str(&part);
+        }
+        for part in self.after_limit_modifiers(id)? {
+            out.push_str(&part);
+        }
+        if !self.ast.get(id, "for_").is_none() {
+            out.push_str(&self.sql_key(id, "for_")?);
+        }
+        let options = self.options_modifier(id)?;
+        out.push_str(&options);
+        Ok(())
     }
 
     // py: expressions/query.py::Limit.is_limit_all
@@ -486,6 +621,9 @@ impl Generator {
     // py: generator.py::Generator.after_limit_modifiers
     fn after_limit_modifiers_base(&mut self, id: NodeId) -> Result<Vec<String>, SqlglotError> {
         self.reach("after_limit_modifiers");
+        if self.ast.get(id, "locks").items().is_empty() && self.ast.get(id, "sample").is_none() {
+            return Ok(Vec::new());
+        }
         let locks = self.expressions(
             id,
             Expressions {
@@ -498,6 +636,16 @@ impl Generator {
 
     // py: generator.py::Generator.from_sql
     pub fn from_sql(&mut self, id: NodeId) -> Sql {
+        if !self.options.pretty {
+            let mut out = String::with_capacity(10);
+            out.push_str(" FROM ");
+            if let Some(child) = self.ast.child(id, "this") {
+                self.push_sql(child, &mut out)?;
+            } else {
+                out.push_str(&self.sql_key(id, "this")?);
+            }
+            return Ok(out);
+        }
         let this = self.sql_key(id, "this")?;
         Ok(format!("{} {this}", self.seg("FROM", " ")))
     }
@@ -518,11 +666,22 @@ impl Generator {
         }
 
         self.keep_outer_rows(id)?;
-        let kind = self.ast.text(id, "kind").to_uppercase();
+        fn upper_cow(text: &str) -> Cow<'_, str> {
+            if text.is_empty()
+                || text
+                    .bytes()
+                    .all(|b| !b.is_ascii_lowercase() && b.is_ascii())
+            {
+                Cow::Borrowed(text)
+            } else {
+                Cow::Owned(text.to_uppercase())
+            }
+        }
+        let kind = upper_cow(self.ast.text(id, "kind"));
         let side = match !self.flags.semi_anti_join_with_side && (kind == "SEMI" || kind == "ANTI")
         {
-            true => String::new(),
-            false => self.ast.text(id, "side").to_uppercase(),
+            true => Cow::Borrowed(""),
+            false => upper_cow(self.ast.text(id, "side")),
         };
         let global = if self.flag(id, "global_") {
             "GLOBAL"
@@ -530,41 +689,47 @@ impl Generator {
             ""
         };
         let hint = match self.flags.join_hints {
-            true => self.ast.text(id, "hint").to_uppercase(),
-            false => String::new(),
+            true => upper_cow(self.ast.text(id, "hint")),
+            false => Cow::Borrowed(""),
         };
         let directed = match self.flag(id, "directed") && self.flags.directed_joins {
             true => "DIRECTED",
             false => "",
         };
-        let method = self.ast.text(id, "method").to_uppercase();
-        let mut op = csv(
-            &[
-                method,
-                global.to_owned(),
-                side,
-                kind,
-                hint,
-                directed.to_owned(),
-            ],
-            " ",
-        );
+        let method = upper_cow(self.ast.text(id, "method"));
+        let mut op = String::new();
+        for part in [
+            method.as_ref(),
+            global,
+            side.as_ref(),
+            kind.as_ref(),
+            hint.as_ref(),
+            directed,
+        ] {
+            if !part.is_empty() {
+                if !op.is_empty() {
+                    op.push(' ');
+                }
+                op.push_str(part);
+            }
+        }
 
         let match_cond = self.sql_key(id, "match_condition")?;
-        let match_cond = match match_cond.is_empty() {
-            true => match_cond,
-            false => format!(" MATCH_CONDITION ({match_cond})"),
-        };
-        let nearest = spaced(self.sql_key(id, "nearest")?);
+        let nearest = self.sql_key(id, "nearest")?;
 
         let mut on = self.sql_key(id, "on")?;
-        let using = self.ast.get(id, "using").items().to_vec();
-        if on.is_empty() && !using.is_empty() {
-            let mut columns = Vec::with_capacity(using.len());
+        let has_using = !self.ast.get(id, "using").items().is_empty();
+        if on.is_empty() && has_using {
+            let using = self.ast.get(id, "using").items().to_vec();
             for column in &using {
-                columns.push(self.sql_value(column)?);
+                let col = self.sql_value(column)?;
+                if !col.is_empty() {
+                    if !on.is_empty() {
+                        on.push_str(", ");
+                    }
+                    on.push_str(&col);
+                }
             }
-            on = csv(&columns, ", ");
         }
 
         let this = self.ast.child(id, "this");
@@ -574,33 +739,33 @@ impl Generator {
         }
         let expressions = self.expressions(id, Expressions::default())?;
         if !expressions.is_empty() {
-            this_sql = format!("{this_sql},{}", self.seg(&expressions, " "));
+            this_sql.push(',');
+            if self.options.pretty {
+                this_sql.push_str(&self.seg(&expressions, " "));
+            } else {
+                this_sql.push(' ');
+                this_sql.push_str(&expressions);
+            }
         }
 
-        if !on.is_empty() {
-            on = self.indent(&on, 0, None, true, false);
-            let space = match self.options.pretty {
-                true => self.seg(&" ".repeat(self.options.pad), " "),
-                false => " ".to_owned(),
-            };
-            on = match using.is_empty() {
-                true => format!("{space}ON {on}"),
-                false => format!("{space}USING ({on})"),
-            };
-        } else if op.is_empty() && nearest.is_empty() {
+        if on.is_empty() && op.is_empty() && nearest.is_empty() {
             let applied = this.is_some_and(|this| {
                 self.ast.is(this, Kind::Lateral) && !self.ast.get(this, "cross_apply").is_none()
             });
-            return Ok(match applied {
-                true => format!(" {this_sql}"),
-                false => format!(", {this_sql}"),
-            });
+            let mut out = String::with_capacity(this_sql.len() + 2);
+            out.push_str(if applied { " " } else { ", " });
+            out.push_str(&this_sql);
+            return Ok(out);
         }
 
         if let Some(join_op) = join_op.filter(|join_op| !join_op.is_empty()) {
-            op = join_op.to_owned();
+            op.clear();
+            op.push_str(join_op);
         } else if op != "STRAIGHT_JOIN" {
-            op = csv(&[op, "JOIN".to_owned()], " ");
+            if !op.is_empty() {
+                op.push(' ');
+            }
+            op.push_str("JOIN");
         }
 
         let pivots = self.expressions(
@@ -610,10 +775,47 @@ impl Generator {
                 ..Expressions::flat("pivots")
             },
         )?;
-        Ok(format!(
-            "{} {this_sql}{match_cond}{nearest}{on}{pivots}",
-            self.seg(&op, " ")
-        ))
+        let mut out = String::with_capacity(
+            op.len()
+                + this_sql.len()
+                + match_cond.len()
+                + nearest.len()
+                + on.len()
+                + pivots.len()
+                + 12,
+        );
+        if self.options.pretty {
+            out.push_str(&self.seg(&op, " "));
+        } else {
+            out.push(' ');
+            out.push_str(&op);
+        }
+        out.push(' ');
+        out.push_str(&this_sql);
+        if !match_cond.is_empty() {
+            out.push_str(" MATCH_CONDITION (");
+            out.push_str(&match_cond);
+            out.push(')');
+        }
+        push_spaced(&mut out, &nearest);
+        if !on.is_empty() {
+            if self.options.pretty {
+                on = self.indent(&on, 0, None, true, false);
+                out.push_str(&self.seg(&" ".repeat(self.options.pad), " "));
+            } else {
+                out.push(' ');
+            }
+            if has_using {
+                out.push_str("USING (");
+                out.push_str(&on);
+                out.push(')');
+            } else {
+                out.push_str("ON ");
+                out.push_str(&on);
+            }
+        }
+        out.push_str(&pivots);
+        Ok(out)
     }
 
     /// `JOIN LATERAL EXPLODE_OUTER(..)` becomes a left join where the generator turns into
@@ -734,6 +936,18 @@ impl Generator {
     }
 
     fn clause(&mut self, keyword: &str, id: NodeId) -> Sql {
+        if !self.options.pretty {
+            let mut out = String::with_capacity(keyword.len() + 10);
+            out.push(' ');
+            out.push_str(keyword);
+            out.push(' ');
+            if let Some(child) = self.ast.child(id, "this") {
+                self.push_sql(child, &mut out)?;
+            } else {
+                out.push_str(&self.sql_key(id, "this")?);
+            }
+            return Ok(out);
+        }
         let this = self.sql_key(id, "this")?;
         let this = self.indent(&this, 0, None, false, false);
         Ok(format!("{}{}{this}", self.seg(keyword, " "), self.sep(" ")))
@@ -773,7 +987,20 @@ impl Generator {
             },
         )?;
         if flat {
-            return Ok(format!("{op} {expressions}"));
+            let mut out = String::with_capacity(op.len() + 1 + expressions.len());
+            out.push_str(op);
+            out.push(' ');
+            out.push_str(&expressions);
+            return Ok(out);
+        }
+        if !self.options.pretty {
+            let mut out = String::with_capacity(
+                1 + op.len() + usize::from(!expressions.is_empty()) + expressions.len(),
+            );
+            out.push(' ');
+            out.push_str(op);
+            push_spaced(&mut out, &expressions);
+            return Ok(out);
         }
         let sep = match expressions.is_empty() {
             true => String::new(),
@@ -785,16 +1012,20 @@ impl Generator {
     // py: generator.py::Generator.group_sql
     pub fn group_sql(&mut self, id: NodeId) -> Sql {
         self.reach("group_sql");
-        let modifier = match self.ast.get(id, "all") {
-            Value::Bool(true) => " ALL",
-            Value::Bool(false) => " DISTINCT",
-            _ => "",
+        let op = match self.ast.get(id, "all") {
+            Value::Bool(true) => "GROUP BY ALL",
+            Value::Bool(false) => "GROUP BY DISTINCT",
+            _ => "GROUP BY",
         };
-        let mut group_by = self.op_expressions(&format!("GROUP BY{modifier}"), id, false)?;
+        let mut group_by = self.op_expressions(op, id, false)?;
         let grouping_sets = self.expressions(id, Expressions::key("grouping_sets"))?;
         let cube = self.expressions(id, Expressions::key("cube"))?;
         let rollup = self.expressions(id, Expressions::key("rollup"))?;
-        let totals = if self.flag(id, "totals") {
+        let totals = self.flag(id, "totals");
+        if grouping_sets.is_empty() && cube.is_empty() && rollup.is_empty() && !totals {
+            return Ok(group_by);
+        }
+        let totals = if totals {
             self.seg("WITH TOTALS", " ")
         } else {
             String::new()
@@ -834,7 +1065,8 @@ impl Generator {
                 group_by.push_str(self.flags.groupings_sep);
             }
         }
-        Ok(format!("{group_by}{groupings}"))
+        group_by.push_str(&groupings);
+        Ok(group_by)
     }
 
     fn grouping(&mut self, keyword: &str, id: NodeId) -> Sql {
@@ -869,16 +1101,21 @@ impl Generator {
     // py: generator.py::Generator.order_sql
     fn order_sql_base(&mut self, id: NodeId, flat: bool) -> Sql {
         let mut this = self.sql_key(id, "this")?;
-        if !this.is_empty() {
-            this.push(' ');
+        let siblings = self.flag(id, "siblings");
+        if this.is_empty() {
+            let op = if siblings {
+                "ORDER SIBLINGS BY"
+            } else {
+                "ORDER BY"
+            };
+            return self.op_expressions(op, id, flat);
         }
-        let siblings = if self.flag(id, "siblings") {
-            "SIBLINGS "
+        this.push_str(if siblings {
+            " ORDER SIBLINGS BY"
         } else {
-            ""
-        };
-        let flat = flat || !this.is_empty();
-        self.op_expressions(&format!("{this}ORDER {siblings}BY"), id, flat)
+            " ORDER BY"
+        });
+        self.op_expressions(&this, id, true)
     }
 
     pub(crate) fn order_entry(&mut self, id: NodeId) -> Sql {
@@ -912,7 +1149,13 @@ impl Generator {
         let small = self.dialect.null_ordering == "nulls_are_small";
         let last = self.dialect.null_ordering == "nulls_are_last";
 
-        let mut this = self.sql_key(id, "this")?;
+        let mut out = if let Some(child) = self.ast.child(id, "this") {
+            let mut s = String::with_capacity(8);
+            self.push_sql(child, &mut s)?;
+            s
+        } else {
+            self.sql_key(id, "this")?
+        };
         let sort_order = match desc_value {
             _ if desc => " DESC",
             Value::Bool(false) => " ASC",
@@ -926,11 +1169,14 @@ impl Generator {
         }
 
         if !change.is_empty() && self.flags.null_ordering_supported != Some(true) {
-            change = self.unsupported_null_ordering(id, &mut this, change, sort_order)?;
+            change = self.unsupported_null_ordering(id, &mut out, change, sort_order)?;
         }
 
-        let with_fill = spaced(self.sql_key(id, "with_fill")?);
-        Ok(format!("{this}{sort_order}{change}{with_fill}"))
+        let with_fill = self.sql_key(id, "with_fill")?;
+        out.push_str(sort_order);
+        out.push_str(change);
+        push_spaced(&mut out, &with_fill);
+        Ok(out)
     }
 
     // py: generator.py::Generator.ordered_sql
@@ -1094,32 +1340,70 @@ impl Generator {
 
     // py: generator.py::Generator.limit_sql
     fn limit_sql_base(&mut self, id: NodeId, top: bool) -> Sql {
-        let this = self.sql_key(id, "this")?;
-        if self.is_limit_all(id) && !self.dialect.supports_limit_all {
-            return Ok(this);
+        let kw = if top { "TOP" } else { "LIMIT" };
+        let mut out = String::with_capacity(10);
+        if let Some(child) = self.ast.child(id, "this") {
+            self.push_sql(child, &mut out)?;
+        } else {
+            out.push_str(&self.sql_key(id, "this")?);
         }
-        let mut args = Vec::new();
-        for key in ["offset", "expression"] {
-            if let Some(node) = self.ast.child(id, key) {
-                args.push(match self.flags.limit_only_literals {
-                    true => self.simplify_unless_literal(node)?,
-                    false => node,
-                });
+        if self.is_limit_all(id) && !self.dialect.supports_limit_all {
+            return Ok(out);
+        }
+        if self.options.pretty {
+            out.push_str(&self.seg(kw, " "));
+        } else {
+            out.push(' ');
+            out.push_str(kw);
+        }
+        out.push(' ');
+        let offset = self.ast.child(id, "offset");
+        let expr = self.ast.child(id, "expression");
+        let mut non_number = false;
+        let offset = match offset {
+            Some(node) if self.flags.limit_only_literals => {
+                let n = self.simplify_unless_literal(node)?;
+                non_number |= top && !self.ast.is_number(n);
+                Some(n)
+            }
+            Some(node) => {
+                non_number |= top && !self.ast.is_number(node);
+                Some(node)
+            }
+            None => None,
+        };
+        let expr = match expr {
+            Some(node) if self.flags.limit_only_literals => {
+                let n = self.simplify_unless_literal(node)?;
+                non_number |= top && !self.ast.is_number(n);
+                Some(n)
+            }
+            Some(node) => {
+                non_number |= top && !self.ast.is_number(node);
+                Some(node)
+            }
+            None => None,
+        };
+        if non_number {
+            out.push('(');
+        }
+        if let Some(n) = offset {
+            self.push_sql(n, &mut out)?;
+            if expr.is_some() {
+                out.push_str(", ");
             }
         }
-        let mut sqls = Vec::with_capacity(args.len());
-        for &node in &args {
-            sqls.push(self.sql(node)?);
+        if let Some(n) = expr {
+            self.push_sql(n, &mut out)?;
         }
-        let mut args_sql = sqls.join(", ");
-        if top && args.iter().any(|&node| !self.ast.is_number(node)) {
-            args_sql = format!("({args_sql})");
+        if non_number {
+            out.push(')');
         }
         let by = self.expressions(id, Expressions::flat("expressions"))?;
         let options = self.sql_key(id, "limit_options")?;
-        let by = prefixed(" BY ", by);
-        let keyword = self.seg(if top { "TOP" } else { "LIMIT" }, " ");
-        Ok(format!("{this}{keyword} {args_sql}{options}{by}"))
+        out.push_str(&options);
+        push_prefixed(&mut out, " BY ", &by);
+        Ok(out)
     }
 
     pub(crate) fn limit_entry(&mut self, id: NodeId) -> Sql {

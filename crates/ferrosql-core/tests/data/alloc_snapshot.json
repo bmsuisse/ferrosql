@@ -1,14 +1,14 @@
 {
-  "generate_base": { "allocs": 130, "bytes": 17010 },
-  "generate_spark": { "allocs": 199, "bytes": 26466 },
-  "lineage_duckdb": { "allocs": 812, "bytes": 124797 },
-  "lineage_spark": { "allocs": 466, "bytes": 82594 },
-  "optimize_base": { "allocs": 2477, "bytes": 228834 },
-  "optimize_postgres": { "allocs": 2255, "bytes": 205461 },
+  "generate_base": { "allocs": 62, "bytes": 14605 },
+  "generate_spark": { "allocs": 108, "bytes": 23673 },
+  "lineage_duckdb": { "allocs": 807, "bytes": 124750 },
+  "lineage_spark": { "allocs": 461, "bytes": 82569 },
+  "optimize_base": { "allocs": 2448, "bytes": 228530 },
+  "optimize_postgres": { "allocs": 2228, "bytes": 205177 },
   "parse_bigquery": { "allocs": 168, "bytes": 42864 },
   "parse_duckdb": { "allocs": 113, "bytes": 34319 },
   "tokenize_postgres": { "allocs": 3, "bytes": 11888 },
   "tokenize_tsql": { "allocs": 2, "bytes": 3000 },
-  "transpile_pg_to_duckdb": { "allocs": 146, "bytes": 26233 },
-  "transpile_tsql_to_bq": { "allocs": 442, "bytes": 118392 }
+  "transpile_pg_to_duckdb": { "allocs": 89, "bytes": 23914 },
+  "transpile_tsql_to_bq": { "allocs": 363, "bytes": 115742 }
 }

@@ -246,7 +246,7 @@ pub fn projection_reachability(
             || !ast.is_any(query, &[Kind::Select, Kind::SetOperation]);
 
         // The containing expression requires the subquery's scope node and all its outputs.
-        for child in scopes[scope].subquery_scopes.clone() {
+        for &child in &scopes[scope].subquery_scopes {
             let anchor = ast[scopes[child].expression]
                 .parent
                 .ok_or_else(|| SqlglotError::Value("AssertionError".to_owned()))?;
@@ -313,13 +313,12 @@ pub fn projection_reachability(
     };
     let mut pending = VecDeque::new();
     for root in roots {
-        let outputs = graph.output_nodes[&root].clone();
+        let outputs = &graph.output_nodes[&root];
         let all = match whole_query {
             true => Bits::with(0),
             false => Bits::first(outputs.len()),
         };
         let scope_node = graph.scope_nodes[&root];
-        graph.nodes[scope_node].required_by = all.clone();
         pending.push_back(scope_node);
         for (i, &output) in outputs.iter().enumerate() {
             graph.nodes[output].required_by = match whole_query {
@@ -328,6 +327,7 @@ pub fn projection_reachability(
             };
             pending.push_back(output);
         }
+        graph.nodes[scope_node].required_by = all;
     }
     let mut queued = vec![false; graph.nodes.len()];
     for &node in &pending {
@@ -335,9 +335,20 @@ pub fn projection_reachability(
     }
     while let Some(node) = pending.pop_front() {
         queued[node] = false;
-        let required = graph.nodes[node].required_by.clone();
-        for dependency in graph.nodes[node].dependencies.clone() {
-            if graph.nodes[dependency].required_by.add(&required) && !queued[dependency] {
+        let len = graph.nodes[node].dependencies.len();
+        for i in 0..len {
+            let dependency = graph.nodes[node].dependencies[i];
+            if dependency == node {
+                continue;
+            }
+            let (req, dep) = if node < dependency {
+                let (lo, hi) = graph.nodes.split_at_mut(dependency);
+                (&lo[node].required_by, &mut hi[0].required_by)
+            } else {
+                let (lo, hi) = graph.nodes.split_at_mut(node);
+                (&hi[0].required_by, &mut lo[dependency].required_by)
+            };
+            if dep.add(req) && !queued[dependency] {
                 queued[dependency] = true;
                 pending.push_back(dependency);
             }
@@ -348,10 +359,16 @@ pub fn projection_reachability(
     let mut selections = HashMap::new();
     let mut set_names = HashMap::new();
     for &scope in &order {
-        let required = |node: usize| graph.nodes[node].required_by.clone();
-        live.insert(scope, required(graph.scope_nodes[&scope]));
-        let outputs = graph.output_nodes[&scope].iter();
-        selections.insert(scope, outputs.map(|&node| required(node)).collect());
+        let scope_node = graph.scope_nodes[&scope];
+        live.insert(
+            scope,
+            std::mem::take(&mut graph.nodes[scope_node].required_by),
+        );
+        let outputs = graph.output_nodes[&scope]
+            .iter()
+            .map(|&node| std::mem::take(&mut graph.nodes[node].required_by))
+            .collect();
+        selections.insert(scope, outputs);
         let query = scopes[scope].expression;
         if ast.is(query, Kind::SetOperation) {
             set_names.insert(scope, ast.named_selects(query).map_err(expr_error)?);
@@ -387,7 +404,7 @@ fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -
         };
         let mut names = graph.output_names[&left].clone();
         if ast.get(query, "by_name").truthy() {
-            names.extend(graph.output_names[&right].clone());
+            names.extend(graph.output_names[&right].iter().cloned());
             let mut seen = std::collections::HashSet::new();
             names.retain(|name| seen.insert(name.clone()));
         }
@@ -646,15 +663,19 @@ pub fn prune_projections(
         if let Some(journal) = journal.as_deref_mut() {
             record(journal, ast, expression, "expressions");
         }
-        ast.set(expression, "expressions", subset.clone());
-        for &(literal, old) in ordinals {
-            if let Some(at) = subset.iter().position(|&s| s == old) {
-                let position = (at + 1).to_string();
-                if ast.text(literal, "this") != position {
-                    if let Some(journal) = journal.as_deref_mut() {
-                        record(journal, ast, literal, "this");
+        if ordinals.is_empty() {
+            ast.set(expression, "expressions", subset);
+        } else {
+            ast.set(expression, "expressions", subset.clone());
+            for &(literal, old) in ordinals {
+                if let Some(at) = subset.iter().position(|&s| s == old) {
+                    let position = (at + 1).to_string();
+                    if ast.text(literal, "this") != position {
+                        if let Some(journal) = journal.as_deref_mut() {
+                            record(journal, ast, literal, "this");
+                        }
+                        ast.set(literal, "this", position);
                     }
-                    ast.set(literal, "this", position);
                 }
             }
         }

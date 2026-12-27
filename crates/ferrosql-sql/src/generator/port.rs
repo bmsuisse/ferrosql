@@ -97,7 +97,11 @@ fn prefixed_entry(generator: &mut Generator, id: NodeId) -> Sql {
     } else {
         ""
     };
-    Ok(format!("{prefix}{sep}{this}"))
+    let mut out = String::with_capacity(prefix.len() + sep.len() + this.len());
+    out.push_str(prefix);
+    out.push_str(sep);
+    out.push_str(&this);
+    Ok(out)
 }
 
 fn constant_entry(generator: &mut Generator, id: NodeId) -> Sql {

@@ -851,10 +851,21 @@ impl<'a, 'l> Analysis<'a, 'l> {
     pub(crate) fn describe(&self, relation: &Relation) -> String {
         match relation.source {
             Source::Table(table) => {
-                let parts = ["catalog", "db"].map(|key| self.ast.text(table, key));
-                let mut name: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
-                name.push(self.ast.name(table));
-                name.join(".")
+                let catalog = self.ast.text(table, "catalog");
+                let db = self.ast.text(table, "db");
+                let name = self.ast.name(table);
+                if catalog.is_empty() && db.is_empty() {
+                    return name.to_owned();
+                }
+                let mut out = String::with_capacity(catalog.len() + db.len() + name.len() + 2);
+                for part in [catalog, db] {
+                    if !part.is_empty() {
+                        out.push_str(part);
+                        out.push('.');
+                    }
+                }
+                out.push_str(name);
+                out
             }
             Source::Scope(_) => relation.name.clone(),
         }
@@ -869,15 +880,14 @@ impl<'a, 'l> Analysis<'a, 'l> {
             return Rc::new(Columns::new(Vec::new(), true, 0));
         }
         let mut aliases: Vec<String> = match relation.source {
-            Source::Table(_) => self.ast.alias_column_names(relation.node),
-            Source::Scope(child) => {
-                let outer = &self.scopes[child].outer_columns;
-                outer.iter().map(String::as_str).collect()
-            }
-        }
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+            Source::Table(_) => self
+                .ast
+                .alias_column_names(relation.node)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            Source::Scope(child) => self.scopes[child].outer_columns.clone(),
+        };
         // `FROM cte AS r(b, a)` renames on top of the CTE's own list, by position too
         if matches!(relation.source, Source::Scope(_)) && self.ast.is(relation.whole, Kind::Table) {
             let renamed = self.ast.alias_column_names(relation.node);
@@ -892,10 +902,11 @@ impl<'a, 'l> Analysis<'a, 'l> {
         // `qualify_tables` names the columns of bare `VALUES` `_col_0`; Spark says `col1`
         if let Source::Scope(child) = relation.source
             && self.ast.is(self.scopes[child].expression, Kind::Values)
-            && aliases
-                .iter()
-                .enumerate()
-                .all(|(i, a)| *a == format!("_col_{i}"))
+            && aliases.iter().enumerate().all(|(i, a)| {
+                a.strip_prefix("_col_").is_some_and(|rest| {
+                    (rest == "0" || !rest.starts_with('0')) && rest.parse::<usize>() == Ok(i)
+                })
+            })
         {
             // Other engines have other names, so `check` must not rely on these
             unnamed_values = self.opaque;

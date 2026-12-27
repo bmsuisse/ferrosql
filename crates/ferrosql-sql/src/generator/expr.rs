@@ -1,6 +1,5 @@
-use super::{Expressions, Generator, Sql, csv, is_space, prefixed};
+use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
@@ -101,33 +100,54 @@ fn add_small(text: &str, offset: i64) -> String {
 impl Generator {
     // py: generator.py::Generator.column_parts
     pub(crate) fn column_parts_base(&mut self, id: NodeId) -> Sql {
+        let mut out = String::new();
+        self.push_column_parts_base(id, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn push_column_parts_base(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
         self.reach("column_parts");
         if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
-            return self.sql_key(id, "this");
+            if let Some(child) = self.ast.child(id, "this") {
+                return self.push_sql(child, out);
+            }
+            return self.push_sql_value(&self.ast.get(id, "this").clone(), out);
         }
-        let mut out: Option<String> = None;
+        let mut first = true;
         for key in ["catalog", "db", "table", "this"] {
             let val = self.ast.get(id, key);
             if !val.truthy() {
                 continue;
             }
-            let part = match val {
-                Value::Node(child) => self.sql(*child)?,
-                Value::Str(text) => text.to_string(),
+            if !first {
+                out.push('.');
+            }
+            first = false;
+            match val {
+                Value::Node(child) => {
+                    let child = *child;
+                    self.push_sql(child, out)?;
+                }
+                Value::Str(text) => out.push_str(text),
                 other => {
                     let cloned = other.clone();
-                    self.sql_value(&cloned)?
-                }
-            };
-            match &mut out {
-                None => out = Some(part),
-                Some(buf) => {
-                    buf.push('.');
-                    buf.push_str(&part);
+                    self.push_sql_value(&cloned, out)?;
                 }
             }
         }
-        Ok(out.unwrap_or_default())
+        Ok(())
+    }
+
+    pub(crate) fn push_column_sql(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
+        self.push_column_parts_base(id, out)
     }
 
     // py: generator.py::Generator.column_sql
@@ -148,6 +168,12 @@ impl Generator {
 
     // py: generator.py::Generator.identifier_sql
     pub fn identifier_sql(&mut self, id: NodeId) -> Sql {
+        let mut out = String::new();
+        self.push_identifier_sql(id, &mut out);
+        Ok(out)
+    }
+
+    pub(crate) fn push_identifier_sql(&self, id: NodeId, out: &mut String) {
         self.reach("identifier_sql");
         let name = self.ast.name(id);
         let lower: Cow<'_, str> =
@@ -157,18 +183,18 @@ impl Generator {
                 Cow::Owned(name.to_lowercase())
             };
         let quoted = self.flag(id, "quoted");
-        let mut text = match self.options.normalize && !quoted {
-            true => lower.as_ref().to_owned(),
-            false => name.to_owned(),
+        let mut text: Cow<'_, str> = match self.options.normalize && !quoted {
+            true => Cow::Borrowed(lower.as_ref()),
+            false => Cow::Borrowed(name),
         };
         let (start, end) = (self.dialect.identifier_start, self.dialect.identifier_end);
         for (char, escaped) in self.identifier_escapes() {
             if text.contains(char) {
-                text = text.replace(char, escaped);
+                text = Cow::Owned(text.replace(char, escaped));
             }
         }
         if text.contains(end) {
-            text = text.replace(end, &self.escaped_identifier_end);
+            text = Cow::Owned(text.replace(end, &self.escaped_identifier_end));
         }
         if quoted
             || self.dialect.can_quote(&self.ast, id, self.options.identify)
@@ -177,22 +203,29 @@ impl Generator {
                 && text.chars().next().is_some_and(char::is_numeric))
         {
             if self.options.pretty && text.contains('\n') {
-                text = self.replace_line_breaks(&text);
+                text = Cow::Owned(self.replace_line_breaks(&text));
             }
-            let mut wrapped = String::with_capacity(start.len() + text.len() + end.len());
-            wrapped.push_str(start);
-            wrapped.push_str(&text);
-            wrapped.push_str(end);
-            return Ok(wrapped);
+            out.reserve(start.len() + text.len() + end.len());
+            out.push_str(start);
+            out.push_str(&text);
+            out.push_str(end);
+            return;
         }
-        Ok(text)
+        out.push_str(&text);
     }
 
     // py: generator.py::Generator.literal_sql
     pub fn literal_sql(&mut self, id: NodeId) -> Sql {
+        let mut out = String::new();
+        self.push_literal_sql(id, &mut out);
+        Ok(out)
+    }
+
+    pub(crate) fn push_literal_sql(&self, id: NodeId, out: &mut String) {
         let text = self.ast.this(id).as_str().unwrap_or("");
         if !self.ast.is_string(id) {
-            return Ok(text.to_owned());
+            out.push_str(text);
+            return;
         }
         let (start, end) = (self.dialect.quote_start, self.dialect.quote_end);
         // Fast path for plain printable strings without quotes or escapes.
@@ -205,18 +238,17 @@ impl Generator {
                     .iter()
                     .all(|(from, _)| !text.contains(from)));
         if plain_str {
-            let mut out = String::with_capacity(start.len() + text.len() + end.len());
+            out.reserve(start.len() + text.len() + end.len());
             out.push_str(start);
             out.push_str(text);
             out.push_str(end);
-            return Ok(out);
+            return;
         }
         let escaped = self.escape_str(text, true);
-        let mut out = String::with_capacity(start.len() + escaped.len() + end.len());
+        out.reserve(start.len() + escaped.len() + end.len());
         out.push_str(start);
         out.push_str(&escaped);
         out.push_str(end);
-        Ok(out)
     }
 
     // py: generator.py::Generator.escape_str
@@ -310,8 +342,19 @@ impl Generator {
     // py: generator.py::Generator.dot_sql
     pub fn dot_sql(&mut self, id: NodeId) -> Sql {
         self.reach("dot_sql");
-        let this = self.sql_key(id, "this")?;
-        Ok(format!("{this}.{}", self.sql_key(id, "expression")?))
+        let mut out = String::with_capacity(16);
+        if let Some(this) = self.ast.child(id, "this") {
+            self.push_sql(this, &mut out)?;
+        } else {
+            out.push_str(&self.sql_key(id, "this")?);
+        }
+        out.push('.');
+        if let Some(expr) = self.ast.child(id, "expression") {
+            self.push_sql(expr, &mut out)?;
+        } else {
+            out.push_str(&self.sql_key(id, "expression")?);
+        }
+        Ok(out)
     }
 
     // py: generator.py::Generator.bracket_sql
@@ -577,9 +620,18 @@ impl Generator {
                     ..Expressions::default()
                 },
             )?;
-            format!("({list})")
+            let mut s = String::with_capacity(list.len() + 2);
+            s.push('(');
+            s.push_str(&list);
+            s.push(')');
+            s
         };
-        Ok(format!("{}{is_global} IN {set}", self.sql_key(id, "this")?))
+        let mut this = self.sql_key(id, "this")?;
+        this.reserve(is_global.len() + 4 + set.len());
+        this.push_str(is_global);
+        this.push_str(" IN ");
+        this.push_str(&set);
+        Ok(this)
     }
 
     // py: generator.py::Generator.between_sql
@@ -600,7 +652,15 @@ impl Generator {
             Value::Bool(false) if supported => " ASYMMETRIC",
             _ => "",
         };
-        Ok(format!("{this} BETWEEN{flag} {low} AND {high}"))
+        let mut out = this;
+        out.reserve(14 + flag.len() + low.len() + high.len());
+        out.push_str(" BETWEEN");
+        out.push_str(flag);
+        out.push(' ');
+        out.push_str(&low);
+        out.push_str(" AND ");
+        out.push_str(&high);
+        Ok(out)
     }
 
     // py: generator.py::Generator._like_sql
@@ -608,15 +668,13 @@ impl Generator {
         if !self.flags.supports_like_quantifiers && self.is_quantified(id) {
             return self.expanded_like_sql(id, None);
         }
-        let like = if self.ast.is(id, Kind::Like) {
-            "LIKE"
-        } else {
-            "ILIKE"
+        let op = match (self.ast.is(id, Kind::Like), self.flag(id, "negate")) {
+            (true, false) => "LIKE",
+            (true, true) => "NOT LIKE",
+            (false, false) => "ILIKE",
+            (false, true) => "NOT ILIKE",
         };
-        match self.flag(id, "negate") {
-            true => self.binary(id, &format!("NOT {like}")),
-            false => self.binary(id, like),
-        }
+        self.binary(id, op)
     }
 
     // py: generator.py::Generator._like_sql
@@ -718,21 +776,64 @@ impl Generator {
 
     // py: generator.py::Generator.binary
     pub fn binary(&mut self, expression: NodeId, op: &str) -> Sql {
-        enum Step {
-            Node(Option<NodeId>),
-            Sql(String),
-        }
-        let mut op = op.to_owned();
-        let mut sqls = String::new();
-        let mut stack = vec![Step::Node(Some(expression))];
         let kind = self.ast[expression].kind;
         let is_is = kind == Kind::Is && (op == "IS" || op == "IS NOT");
+        let has_op_flag = self.flag(expression, "operator");
+        let has_comments = self.options.comments && !self.ast[expression].comments.is_empty();
+        // Fast path for non-chained binary expressions without comments or custom operator flags.
+        if !has_op_flag && !has_comments {
+            let left = self.ast.child(expression, "this");
+            let right = self.ast.child(expression, "expression");
+            let left_chained =
+                left.is_some_and(|n| self.ast[n].kind == kind && !self.loses_grouping(n));
+            let right_chained =
+                right.is_some_and(|n| self.ast[n].kind == kind && !self.loses_grouping(n));
+            if !left_chained && !right_chained {
+                let eff_op = if is_is {
+                    if self.flag(expression, "negate") {
+                        "IS NOT"
+                    } else {
+                        "IS"
+                    }
+                } else {
+                    op
+                };
+                let wrap = self.loses_grouping(expression);
+                let mut out = String::with_capacity(eff_op.len() + if wrap { 10 } else { 8 });
+                if wrap {
+                    out.push('(');
+                }
+                if let Some(n) = left {
+                    self.push_sql(n, &mut out)?;
+                }
+                out.push(' ');
+                out.push_str(eff_op);
+                out.push(' ');
+                if let Some(n) = right {
+                    self.push_sql(n, &mut out)?;
+                }
+                if wrap {
+                    out.push(')');
+                }
+                return Ok(out);
+            }
+        }
+
+        enum Step {
+            Node(Option<NodeId>),
+            Op(Cow<'static, str>),
+        }
+        let mut op_owned: Option<String> = None;
+        let mut sqls = String::new();
+        let mut stack = vec![Step::Node(Some(expression))];
         let negate = self.ast.get(expression, "negate").clone();
 
         while let Some(step) = stack.pop() {
             let node = match step {
-                Step::Sql(sql) => {
-                    sqls.push_str(&sql);
+                Step::Op(op_text) => {
+                    sqls.push(' ');
+                    sqls.push_str(&op_text);
+                    sqls.push(' ');
                     continue;
                 }
                 Step::Node(None) => continue,
@@ -759,52 +860,133 @@ impl Generator {
                 continue;
             }
             if self.flag(node, "operator") {
-                op = self.sql_key(node, "operator")?;
-                if !self.flags.bare_operators.contains(&op.as_str()) {
-                    op = format!("OPERATOR({op})");
+                let mut text = self.sql_key(node, "operator")?;
+                if !self.flags.bare_operators.contains(&text.as_str()) {
+                    text = format!("OPERATOR({text})");
                 }
+                op_owned = Some(text);
             } else if is_is {
-                op = if self.flag(node, "negate") {
-                    "IS NOT"
-                } else {
-                    "IS"
-                }
-                .to_owned();
+                op_owned = Some(
+                    if self.flag(node, "negate") {
+                        "IS NOT"
+                    } else {
+                        "IS"
+                    }
+                    .to_owned(),
+                );
             }
-            let comments = self.ast[node].comments.clone();
-            let commented = self.comment_with(op.clone(), None, &comments, false);
+            let current_op = op_owned.as_deref().unwrap_or(op);
+            let op_step = if self.options.comments && !self.ast[node].comments.is_empty() {
+                let comments = self.ast[node].comments.clone();
+                Cow::Owned(self.comment_with(current_op.to_owned(), None, &comments, false))
+            } else {
+                Cow::Owned(current_op.to_owned())
+            };
             stack.push(Step::Node(self.ast.child(node, "expression")));
-            stack.push(Step::Sql([" ", &commented, " "].concat()));
+            stack.push(Step::Op(op_step));
             stack.push(Step::Node(self.ast.child(node, "this")));
         }
         if self.loses_grouping(expression) {
-            return Ok(format!("({sqls})"));
+            let mut out = String::with_capacity(sqls.len() + 2);
+            out.push('(');
+            out.push_str(&sqls);
+            out.push(')');
+            return Ok(out);
         }
         Ok(sqls)
     }
 
     // py: generator.py::Generator.connector_sql
     pub fn connector_sql(&mut self, id: NodeId) -> Sql {
+        let connector_op = |kind: Kind| -> Cow<'static, str> {
+            match kind {
+                Kind::And => Cow::Borrowed("AND"),
+                Kind::Or => Cow::Borrowed("OR"),
+                Kind::Xor => Cow::Borrowed("XOR"),
+                _ => Cow::Owned(kind.info().key.to_uppercase()),
+            }
+        };
+        if !self.options.pretty && self.ast.is(id, Kind::Connector) {
+            let left = self.ast.child(id, "this");
+            let right = self.ast.child(id, "expression");
+            let simple = !(self.options.comments && !self.ast[id].comments.is_empty())
+                && !left.is_some_and(|n| self.ast.is(n, Kind::Connector))
+                && !right.is_some_and(|n| self.ast.is(n, Kind::Connector));
+            if simple {
+                let op = connector_op(self.ast[id].kind);
+                let mut out = String::with_capacity(op.len() + 12);
+                if let Some(n) = left {
+                    self.push_sql(n, &mut out)?;
+                }
+                out.push(' ');
+                out.push_str(&op);
+                out.push(' ');
+                if let Some(n) = right {
+                    self.push_sql(n, &mut out)?;
+                }
+                return Ok(out);
+            }
+        }
+
         enum Step {
             Node(NodeId),
-            Op(String),
+            Op(Cow<'static, str>),
         }
         let mut stack = vec![Step::Node(id)];
+        if !self.options.pretty {
+            let mut out = String::new();
+            while let Some(step) = stack.pop() {
+                let sql = match step {
+                    Step::Op(op) => {
+                        if !out.is_empty() {
+                            out.push(' ');
+                        }
+                        out.push_str(&op);
+                        continue;
+                    }
+                    Step::Node(node) if self.ast.is(node, Kind::Connector) => {
+                        let mut op = connector_op(self.ast[node].kind);
+                        if let Some(right) = self.ast.child(node, "expression") {
+                            stack.push(Step::Node(right));
+                        }
+                        if !self.ast[node].comments.is_empty() && self.options.comments {
+                            let comments = self.ast[node].comments.clone();
+                            op = Cow::Owned(self.comment_with(
+                                op.into_owned(),
+                                None,
+                                &comments,
+                                false,
+                            ));
+                        }
+                        stack.push(Step::Op(op));
+                        if let Some(left) = self.ast.child(node, "this") {
+                            stack.push(Step::Node(left));
+                        }
+                        continue;
+                    }
+                    Step::Node(node) => self.sql(node)?,
+                };
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&sql);
+            }
+            return Ok(out);
+        }
+
         let mut sqls: Vec<String> = Vec::new();
-        let mut ops: HashSet<String> = HashSet::new();
+        let mut prev_is_op = false;
         while let Some(step) = stack.pop() {
-            let sql = match step {
-                Step::Op(op) => op,
+            let (is_op, sql) = match step {
+                Step::Op(op) => (true, op.into_owned()),
                 Step::Node(node) if self.ast.is(node, Kind::Connector) => {
-                    let mut op = self.ast[node].kind.info().key.to_uppercase();
+                    let mut op = connector_op(self.ast[node].kind);
                     if let Some(right) = self.ast.child(node, "expression") {
                         stack.push(Step::Node(right));
                     }
-                    ops.insert(op.clone());
                     if !self.ast[node].comments.is_empty() && self.options.comments {
                         let comments = self.ast[node].comments.clone();
-                        op = self.comment_with(op, None, &comments, false);
-                        ops.insert(op.clone());
+                        op = Cow::Owned(self.comment_with(op.into_owned(), None, &comments, false));
                     }
                     stack.push(Step::Op(op));
                     if let Some(left) = self.ast.child(node, "this") {
@@ -812,15 +994,16 @@ impl Generator {
                     }
                     continue;
                 }
-                Step::Node(node) => self.sql(node)?,
+                Step::Node(node) => (false, self.sql(node)?),
             };
             match sqls.last_mut() {
-                Some(last) if ops.contains(last) => {
+                Some(last) if prev_is_op => {
                     last.push(' ');
                     last.push_str(&sql);
                 }
                 _ => sqls.push(sql),
             }
+            prev_is_op = is_op;
         }
         let sep = match self.options.pretty && self.too_wide(&sqls) {
             true => "\n",
@@ -832,12 +1015,23 @@ impl Generator {
     // py: generator.py::Generator.not_sql
     pub fn not_sql(&mut self, id: NodeId) -> Sql {
         self.reach("not_sql");
-        Ok(format!("NOT {}", self.sql_key(id, "this")?))
+        let this = self.sql_key(id, "this")?;
+        let mut out = String::with_capacity(4 + this.len());
+        out.push_str("NOT ");
+        out.push_str(&this);
+        Ok(out)
     }
 
     // py: generator.py::Generator.paren_sql
     pub fn paren_sql(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
+        if !self.options.pretty {
+            let mut out = String::with_capacity(this.len() + 2);
+            out.push('(');
+            out.push_str(&this);
+            out.push(')');
+            return Ok(out);
+        }
         let indented = self.indent(&this, 0, None, false, false);
         let sql = self.seg(&indented, "");
         Ok(format!("({sql}{}", self.seg(")", "")))
@@ -852,14 +1046,44 @@ impl Generator {
         } else {
             ""
         };
-        Ok(format!("-{sep}{this}"))
+        let mut out = String::with_capacity(1 + sep.len() + this.len());
+        out.push('-');
+        out.push_str(sep);
+        out.push_str(&this);
+        Ok(out)
     }
 
     // py: generator.py::Generator.alias_sql
     pub fn alias_sql(&mut self, id: NodeId) -> Sql {
-        let alias = prefixed(" AS ", self.sql_key(id, "alias")?);
+        if !self.options.pretty
+            && let Some(alias_node) = self.ast.child(id, "alias")
+            && self.ast.is(alias_node, Kind::Identifier)
+            && self.user.is_none()
+            && !(self.options.comments && !self.ast[alias_node].comments.is_empty())
+            && matches!(
+                self.table.kinds[Kind::Identifier as usize].0,
+                super::DispatchTransform::None
+            )
+            && let super::DispatchMethod::Fn(fun) = self.table.kinds[Kind::Identifier as usize].1
+            && std::ptr::fn_addr_eq(fun, Generator::identifier_sql as super::SqlFn)
+        {
+            let mut sql = self.sql_key(id, "this")?;
+            let start_len = sql.len();
+            sql.reserve(4 + self.ast.name(alias_node).len());
+            sql.push_str(" AS ");
+            self.push_identifier_sql(alias_node, &mut sql);
+            if sql.len() == start_len + 4 {
+                sql.truncate(start_len);
+            }
+            return Ok(sql);
+        }
+        let alias = self.sql_key(id, "alias")?;
         let mut sql = self.sql_key(id, "this")?;
-        sql.push_str(&alias);
+        if !alias.is_empty() {
+            sql.reserve(4 + alias.len());
+            sql.push_str(" AS ");
+            sql.push_str(&alias);
+        }
         Ok(sql)
     }
 
@@ -895,6 +1119,21 @@ impl Generator {
     // py: generator.py::Generator.case_sql
     fn case_sql_base(&mut self, id: NodeId) -> Sql {
         let this = self.sql_key(id, "this")?;
+        if !self.options.pretty {
+            let mut out = String::with_capacity(16 + this.len());
+            out.push_str("CASE");
+            push_prefixed(&mut out, " ", &this);
+            for branch in self.nodes(id, "ifs") {
+                out.push_str(" WHEN ");
+                out.push_str(&self.sql_key(branch, "this")?);
+                out.push_str(" THEN ");
+                out.push_str(&self.sql_key(branch, "true")?);
+            }
+            let default = self.sql_key(id, "default")?;
+            push_prefixed(&mut out, " ELSE ", &default);
+            out.push_str(" END");
+            return Ok(out);
+        }
         let mut statements = vec![match this.is_empty() {
             true => "CASE".to_owned(),
             false => format!("CASE {this}"),
@@ -908,7 +1147,7 @@ impl Generator {
             statements.push(format!("ELSE {default}"));
         }
         statements.push("END".to_owned());
-        if self.options.pretty && self.too_wide(&statements) {
+        if self.too_wide(&statements) {
             return Ok(self.indent(&statements.join("\n"), 0, None, true, true));
         }
         Ok(statements.join(" "))
@@ -985,18 +1224,29 @@ impl Generator {
     // py: generator.py::Generator.cast_sql
     pub(crate) fn cast_sql_base(&mut self, id: NodeId, safe_prefix: Option<&str>) -> Sql {
         self.reach("cast_sql");
-        let format = prefixed(" FORMAT ", self.sql_key(id, "format")?);
-        let to = prefixed(" ", self.sql_key(id, "to")?);
-        let action = prefixed(" ", self.sql_key(id, "action")?);
-        let mut default = self.sql_key(id, "default")?;
-        if !default.is_empty() {
-            default = format!(" DEFAULT {default} ON CONVERSION ERROR");
-        }
+        let format = self.sql_key(id, "format")?;
+        let to = self.sql_key(id, "to")?;
+        let action = self.sql_key(id, "action")?;
+        let default = self.sql_key(id, "default")?;
         let this = self.sql_key(id, "this")?;
         let prefix = safe_prefix.unwrap_or("");
-        Ok(format!(
-            "{prefix}CAST({this} AS{to}{default}{format}{action})"
-        ))
+        let mut out = String::with_capacity(
+            prefix.len() + 9 + this.len() + to.len() + default.len() + format.len() + action.len(),
+        );
+        out.push_str(prefix);
+        out.push_str("CAST(");
+        out.push_str(&this);
+        out.push_str(" AS");
+        push_prefixed(&mut out, " ", &to);
+        if !default.is_empty() {
+            out.push_str(" DEFAULT ");
+            out.push_str(&default);
+            out.push_str(" ON CONVERSION ERROR");
+        }
+        push_prefixed(&mut out, " FORMAT ", &format);
+        push_prefixed(&mut out, " ", &action);
+        out.push(')');
+        Ok(out)
     }
 
     pub(crate) fn cast_entry(&mut self, id: NodeId) -> Sql {
@@ -1036,6 +1286,101 @@ impl Generator {
 
     // py: generator.py::Generator.function_fallback_sql
     pub fn function_fallback_sql(&mut self, id: NodeId) -> Sql {
+        if !self.options.pretty {
+            let static_name = if std::ptr::fn_addr_eq(
+                self.hooks.expr.function_name,
+                super::expr::HOOKS.function_name,
+            ) {
+                let original = self
+                    .dialect
+                    .original_name_meta_key
+                    .map(|key| self.ast[id].meta.get(key))
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty());
+                match original {
+                    Some(name) => Some(Cow::Borrowed(name)),
+                    None if self.ast[id]
+                        .subclass
+                        .and_then(|c| c.sql_name.as_deref())
+                        .is_none() =>
+                    {
+                        Some(Cow::Borrowed(
+                            self.ast[id]
+                                .kind
+                                .info()
+                                .sql_names
+                                .first()
+                                .copied()
+                                .unwrap_or(""),
+                        ))
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let owned_name;
+            let name = match static_name {
+                Some(n) => n,
+                None => {
+                    owned_name = self.function_name(id);
+                    Cow::Borrowed(owned_name.as_str())
+                }
+            };
+            let norm = self.normalize_func_cow(&name);
+            let mut out = String::with_capacity(norm.len() + 12);
+            out.push_str(&norm);
+            drop(norm);
+            out.push('(');
+            let mut first = true;
+            for &(key, _) in self.ast.signature(id).arg_types {
+                match self.ast.get(id, key) {
+                    Value::List(values) if values.len() <= 8 => {
+                        let mut nodes = [id; 8];
+                        let len = values.len();
+                        let mut all_nodes = true;
+                        for (slot, val) in nodes.iter_mut().zip(values.iter()) {
+                            match val.as_node() {
+                                Some(node) => *slot = node,
+                                None => {
+                                    all_nodes = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all_nodes {
+                            for &node in &nodes[..len] {
+                                if !super::is_missing(&self.ast, node) {
+                                    if !first {
+                                        out.push_str(", ");
+                                    }
+                                    first = false;
+                                    self.push_sql(node, &mut out)?;
+                                }
+                            }
+                        } else {
+                            let cloned = values.clone();
+                            for val in &cloned {
+                                self.push_format_arg(val, ", ", &mut first, &mut out)?;
+                            }
+                        }
+                    }
+                    Value::List(values) => {
+                        let cloned = values.clone();
+                        for val in &cloned {
+                            self.push_format_arg(val, ", ", &mut first, &mut out)?;
+                        }
+                    }
+                    Value::None => {}
+                    value => {
+                        let cloned = value.clone();
+                        self.push_format_arg(&cloned, ", ", &mut first, &mut out)?;
+                    }
+                }
+            }
+            out.push(')');
+            return Ok(out);
+        }
         let mut args = Vec::new();
         for &(key, _) in self.ast.signature(id).arg_types {
             match self.ast.get(id, key) {
@@ -1054,7 +1399,32 @@ impl Generator {
             self.ast.is(parent, Kind::Dot) && self.ast.child(parent, "expression") == Some(id)
         });
         let name = self.sql_key(id, "this")?;
-        let args = self.ast.expressions(id).to_vec();
+        let args = self.ast.expressions(id);
+        if args.is_empty() {
+            return if qualified {
+                self.call(&name, &[])
+            } else {
+                let norm = self.normalize_func_cow(&name);
+                let mut out = String::with_capacity(norm.len() + 2);
+                out.push_str(&norm);
+                out.push_str("()");
+                Ok(out)
+            };
+        }
+        if !self.options.pretty && args.len() == 1 {
+            let arg = args[0].clone();
+            if qualified {
+                return self.call(&name, &[arg]);
+            }
+            let norm = self.normalize_func_cow(&name);
+            let mut out = String::with_capacity(norm.len() + 12);
+            out.push_str(&norm);
+            out.push('(');
+            self.push_format_args(&[arg], ", ", &mut out)?;
+            out.push(')');
+            return Ok(out);
+        }
+        let args = args.to_vec();
         match qualified {
             true => self.call(&name, &args),
             false => self.func(&name, &args),

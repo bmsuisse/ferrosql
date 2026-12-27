@@ -146,7 +146,8 @@ pub fn merge_subqueries(ast: &mut Ast, expression: NodeId, options: Options) -> 
 fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bool> {
     // All places where a CTE is selected from, keyed by its scope in the order first seen
     let mut selections: Vec<(ScopeId, Vec<(ScopeId, NodeId)>)> = Vec::new();
-    for outer in tree.order.clone() {
+    let order = std::mem::take(&mut tree.order);
+    for &outer in &order {
         let mut sources: Vec<(NodeId, Source)> = tree
             .scopes
             .selected_sources(ast, outer)?
@@ -168,6 +169,7 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
             }
         }
     }
+    tree.order = order;
     let mut merged = false;
     for (inner, found) in selections {
         let [(outer, table)] = found[..] else {
@@ -191,7 +193,12 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
 
 // py: optimizer/merge_subqueries.py::merge_derived_tables
 fn merge_derived_tables(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<()> {
-    for outer in tree.order.clone() {
+    let order = std::mem::take(&mut tree.order);
+    let mut res = Ok(());
+    for &outer in &order {
+        if tree.scopes.collected(ast, outer).derived_tables.is_empty() {
+            continue;
+        }
         for subquery in tree.scopes.collected(ast, outer).derived_tables.clone() {
             let Some(from_or_join) = ast.find_ancestor(subquery, &[Kind::From, Kind::Join]) else {
                 continue;
@@ -201,14 +208,24 @@ fn merge_derived_tables(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget)
                 if tree.scopes[outer].sources.contains(&alias) {
                     continue;
                 }
-                return Err(key_error(&alias));
+                res = Err(key_error(&alias));
+                break;
             };
-            if merge(ast, tree, budget, [outer, inner], from_or_join, subquery)? {
-                tree.scopes[outer].clear_cache();
+            match merge(ast, tree, budget, [outer, inner], from_or_join, subquery) {
+                Ok(true) => tree.scopes[outer].clear_cache(),
+                Ok(false) => {}
+                Err(err) => {
+                    res = Err(err);
+                    break;
+                }
             }
         }
+        if res.is_err() {
+            break;
+        }
     }
-    Ok(())
+    tree.order = order;
+    res
 }
 
 /// Merges `inner` into `outer` where `source` selects from it, if it can be.
