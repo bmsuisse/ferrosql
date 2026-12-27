@@ -144,7 +144,10 @@ must not lose one.
   text are `Command`s. A `Command` can still swallow other statements (`SELECT`, `UPDATE`, `EXEC`).
 - T-SQL: `DENY` and `THROW` before more text are `Command`s; `PRINT` takes an expression; `AS SET ..` starts a
   procedure's body.
-- Still as sqlglot: `IF .. END; ELSE` is written with the `;`, and `DELETE FROM t` newline `COMMIT` reads `COMMIT`
+- A script whose parse stops early, as at a stray `ELSE`, is a `ParseError` (sqlglot drops the rest). A BigQuery
+  script keeps such an `ELSE` as a `Command`. T-SQL: a second `SET` in an `UPDATE` without `;` is a `ParseError`
+  (sqlglot keeps only the last).
+- Still as sqlglot: `ALTER VIEW v AS SELECT 5 SET @a = 1` reads `SET` as an alias, `IF .. END; ELSE` is written with the `;`, and `DELETE FROM t` newline `COMMIT` reads `COMMIT`
   as an alias.
 - T-SQL: `END` closes a block and is no alias (`BEGIN SELECT 1 END` is `BEGIN SELECT 1; END`); a `BEGIN` without
   `END` is an error. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.

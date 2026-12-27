@@ -222,3 +222,37 @@ def test_trigger_keeps_a_delete_of_any_target(target):
 
 def test_trigger_events_parse():
     round_trips("CREATE TRIGGER g ON t AFTER DELETE WITH APPEND AS SELECT 1")
+
+
+@pytest.mark.parametrize(
+    "sql, dialect",
+    [
+        ("SELECT 1; ELSE SELECT 2", "tsql"),
+        ("SELECT 1; ELSE SELECT 2", ""),
+        ("SELECT 1\nIF @a = 1 BEGIN UPDATE t SET b = 1 END", "tsql"),
+        ("UPDATE t SET a = 1\nSET @a = 1", "tsql"),
+    ],
+)
+def test_nothing_is_left_unread(sql, dialect):
+    with pytest.raises(ParseError):
+        trees(sql, dialect)
+
+
+@pytest.mark.parametrize(
+    "sql, kept",
+    [
+        ("ALTER TABLE t ADD b INT\nIF @a=1 BEGIN UPDATE t SET b=1 END", ["ADD", "UPDATE"]),
+        (
+            "CREATE TRIGGER g ON t FOR INSERT AS\nIF @a=1\nBEGIN SELECT 1 END\nELSE\nBEGIN SELECT 2 END;\nGO\nSELECT 4",
+            ["SELECT 1", "SELECT 2", "SELECT 4"],
+        ),
+        ("CREATE TABLE n (z INT) IF @a=1 BEGIN UPDATE u SET b=1 END", ["CREATE TABLE", "UPDATE u"]),
+        (
+            "CREATE SECURITY POLICY p ADD BLOCK PREDICATE dbo.f(a) ON dbo.t BEFORE DELETE WITH (STATE = ON)",
+            ["STATE = ON"],
+        ),
+    ],
+)
+def test_the_rest_of_a_script_is_kept(sql, kept):
+    out = ";".join(tree.sql("tsql") for tree in trees(sql))
+    assert [part for part in kept if part not in out] == []

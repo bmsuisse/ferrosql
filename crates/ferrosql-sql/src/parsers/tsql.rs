@@ -468,7 +468,7 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
             "THEN" => true,
             "AFTER" | "BEFORE" | "FOR" | "OF" => {
                 matches!(next.as_str(), "" | ";" | "," | "AS" | "NOT")
-                    || (next == "WITH" && word(i + 2) == "APPEND")
+                    || (next == "WITH" && (word(i + 2) == "APPEND" || word(i + 3) == "STATE"))
             }
             _ => false,
         },

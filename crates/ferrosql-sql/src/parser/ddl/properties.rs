@@ -323,6 +323,10 @@ impl Parser {
         parse_value: impl FnOnce(&mut Self) -> Res,
     ) -> Res {
         self.reach("_parse_key_value_property");
+        // As a column, T-SQL's `IF` would parse the statement it starts
+        if self.is_tsql() && self.curr_upper() == "IF" {
+            return Ok(None);
+        }
         let index = self.index;
         let mut key = self.parse_column()?;
         if !self.match_(TokenType::EQ) {

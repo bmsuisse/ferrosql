@@ -637,7 +637,7 @@ impl Parser {
         ok: impl Fn(&T) -> bool,
         parse: impl FnOnce(&mut Self) -> Res<T>,
     ) -> Res<T> {
-        let index = self.index;
+        let (index, chunk) = (self.index, self.chunk_index);
         let error_level = self.options.error_level;
         self.options.error_level = ErrorLevel::Immediate;
         let result = match parse(self) {
@@ -645,6 +645,13 @@ impl Parser {
             result => result,
         };
         if retreat || !result.as_ref().is_ok_and(&ok) {
+            // A block in the attempt may have moved to later chunks: put them back.
+            while self.chunk_index > chunk {
+                self.chunks[self.chunk_index - 1] = std::mem::take(&mut self.tokens);
+                self.chunk_index -= 1;
+                self.tokens = std::mem::take(&mut self.chunks[self.chunk_index - 1]);
+                self.advance_by(index - self.index);
+            }
             self.retreat(index);
         }
         self.options.error_level = error_level;
@@ -815,6 +822,13 @@ impl Parser {
         while self.chunk_index < self.chunks.len() {
             self.advance_chunk();
             if self.peek(TokenType::ELSE) {
+                // A BigQuery script keeps it as written
+                if !sep_first_statement && self.dialect.data.name == "bigquery" {
+                    let start = self.curr().clone();
+                    self.advance();
+                    expressions.push(Some(self.parse_as_command(&start)?));
+                    continue;
+                }
                 return Ok(expressions);
             }
             if !expressions.is_empty() && !self.has_next() && self.match_(TokenType::END) {
@@ -940,6 +954,11 @@ impl Parser {
         let statements = self.parse_batch_statements(parse_method, false);
         let statements = self.unported.finish("Parser", statements)?;
         self.require_nodes(expected, &statements)?;
+        // A batch may stop early, as at a stray `ELSE`: what it left is not dropped.
+        if self.chunk_index < self.chunks.len() || self.index < self.tokens.len() as isize {
+            self.raise_error("Invalid expression / Unexpected token")?;
+            self.check_errors()?;
+        }
         self.ast.set_limit(0);
         Ok((self.ast, statements))
     }
