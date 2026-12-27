@@ -56,8 +56,9 @@ impl Default for Options<'_> {
     }
 }
 
-/// The nodes alias expansion may add to a small query.
-const MAX_ALIAS_NODES: usize = 500_000;
+/// The nodes alias expansion may add to a scope of a small query: 350 chained `CASE` aliases take 1.5M.
+// ponytail: many scopes each near the limit add up; cap the total if that is ever a problem
+const MAX_ALIAS_NODES: usize = 3_000_000;
 
 /// Columns of the USING joins: the sources of each name, and the names to list first.
 struct Using {
@@ -111,12 +112,13 @@ pub fn qualify_columns(
     let convert_dots_early = expand && dotted;
     let expand_forward = expand && forward;
     // `x AS a, a + a AS b, b + b AS c, ...` doubles with each alias: stop before memory is gone
-    let mut copies = c.ast.node_count() * 4 + MAX_ALIAS_NODES;
+    let budget = c.ast.node_count() * 4 + MAX_ALIAS_NODES;
     // Qualified scopes that still lack types, sources before dependents
     let mut unannotated: Vec<ScopeId> = Vec::new();
 
     for scope in order {
         check_limit(c.ast)?;
+        let mut copies = budget;
         if c.dialect.prefer_cte_alias_column {
             let ctes = c.scopes.collected(c.ast, scope).ctes.clone();
             pushdown_cte_alias_columns(c.ast, &ctes)?;
@@ -555,8 +557,9 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
             using.first = keys;
         }
 
-        // The last USING column of an ASOF join is its inequality
-        let asof = c.ast.join_method(join) == "ASOF";
+        // Without `MATCH_CONDITION`, the last USING column of an ASOF join is its inequality
+        let asof =
+            c.ast.join_method(join) == "ASOF" && !c.ast.get(join, "match_condition").truthy();
         let keys = identifiers.len();
         for (key, identifier) in identifiers.into_iter().enumerate() {
             check_limit(c.ast)?;

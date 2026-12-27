@@ -8,7 +8,9 @@ from querygen import bag
 from test_hardening_engine import optimized, transpiled
 from test_hardening_robustness import survive
 
+import ferrosql
 from ferrosql.executor import execute
+from ferrosql.optimizer.qualify import qualify
 
 SCHEMA = {"t": {"a": "INT", "b": "INT", "s": "VARCHAR"}, "u": {"a": "INT", "c": "INT", "s": "VARCHAR"}}
 ROWS = {
@@ -68,6 +70,19 @@ def test_executor_refuses_what_it_would_ignore(sql):
         execute(sql, tables=TABLES, dialect="duckdb")
 
 
+def test_executor_having_reads_a_bare_column():
+    with pytest.raises(Exception, match="must be aggregated"):
+        execute("SELECT a FROM t HAVING a > 1", tables=TABLES, dialect="duckdb")
+
+
+@pytest.mark.parametrize("condition, operator", [("", ">="), ("MATCH_CONDITION (t.ts >= q.ts) ", "=")])
+def test_asof_using(condition, operator):
+    sql = f"SELECT t.v, q.p FROM t ASOF JOIN q {condition}USING (k)"
+    schema = {"t": {"v": "int", "ts": "int", "k": "int"}, "q": {"p": "int", "ts": "int", "k": "int"}}
+    out = qualify(ferrosql.parse_one(sql, "snowflake"), schema=schema, dialect="snowflake").sql("snowflake")
+    assert f'ON "T"."K" {operator} "Q"."K"' in out
+
+
 def names(n, item, separator=", "):
     return separator.join(item(i) for i in range(n))
 
@@ -84,6 +99,11 @@ BLOWUPS = {
 @pytest.mark.parametrize("name", BLOWUPS)
 def test_no_blowup(name):
     survive([[name, "duckdb", BLOWUPS[name]]])
+
+
+def test_long_alias_chain_qualifies():
+    chain = names(350, lambda i: f"CASE WHEN a > {i} AND b IN (1, 2) THEN c{i} + a * 2 ELSE COALESCE(b, {i}) END AS c{i + 1}")
+    qualify(ferrosql.parse_one(f"SELECT a AS c0, {chain} FROM t", "duckdb"), schema=SCHEMA, dialect="duckdb")
 
 
 def expression(r, kind, depth=0):

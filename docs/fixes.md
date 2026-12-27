@@ -120,8 +120,11 @@ Found by fuzzing and checked against DuckDB (`tests/hardening/test_hardening_fuz
 - A minus or `~` in front of another keeps them apart: `-~x` and `~~x` are one operator (`~~` is `LIKE`).
 - The `AND` or `OR` that `simplify` writes for `BETWEEN` and `DATE_TRUNC` is parenthesized under a comparison:
   `(x IS NULL) = y BETWEEN a AND b` returned other rows.
-- `simplify` moves no constant across a comparison of a `FLOAT` or `DOUBLE` expression: `f + 0.2 = 0.3` is not `f = 0.1`.
+- `simplify` moves no constant across a comparison where the type of an operand is known to be `FLOAT` or `DOUBLE`:
+  `f + 0.2 = 0.3` is not `f = 0.1`. In `optimize` this covers a `CAST`, and a column outside `WHERE` and `ON`.
+  Still moved, as in sqlglot: a plain float column in `WHERE` or `ON`, which `pushdown_predicates` simplifies before
+  types are known.
 - `ASOF JOIN .. USING (a, b)` qualifies to `a = a AND b >= b`: the last column is the inequality.
 - The executor raises on `QUALIFY` and `TABLESAMPLE` instead of ignoring them, and applies a `HAVING` of a query
-  without `GROUP BY` or a projected aggregate.
+  without `GROUP BY` or a projected aggregate (an error if it reads a column outside an aggregate).
 - Alias expansion that multiplies the query (`a + a AS b, b + b AS c, ..`) stops with "the tree is too large".

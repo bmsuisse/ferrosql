@@ -340,6 +340,24 @@ impl Planner<'_> {
             )));
         }
 
+        if self.ast.child(expression, "group").is_none()
+            && let Some(having) = self.ast.child(expression, "having")
+        {
+            let mut read = nodes(self.ast, expression, "expressions");
+            read.push(having);
+            for column in read
+                .into_iter()
+                .flat_map(|e| find_all_in_scope(self.ast, e, Kind::Column))
+            {
+                if self.ast.find_ancestor(column, &[Kind::AggFunc]).is_none() {
+                    return Err(SqlglotError::Execute(format!(
+                        "Column {} must be aggregated: the query has HAVING and no GROUP BY",
+                        self.ast.name(column)
+                    )));
+                }
+            }
+        }
+
         let from = self.ast.child(expression, "from_");
         let is_select = self.ast.is(expression, Kind::Select);
         let mut step = match from.and_then(|from| self.ast.child(from, "this")) {
