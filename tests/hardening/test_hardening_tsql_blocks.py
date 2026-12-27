@@ -175,6 +175,7 @@ def test_alter_keeps_its_drop(part):
         *["SELECT 1", "GRANT SELECT ON t TO u", "REVOKE SELECT ON t TO u", "EXEC p", "SET @x = 1"],
         *["INSERT INTO t VALUES (1)", "BREAK", "CONTINUE", "RETURN", "RETURN 1", "RETURN @x"],
         *["RETURN\nSELECT 1", "BREAK\nSELECT 1", "IF @b = 1 SELECT 1", "WHILE @b = 1 SELECT 1"],
+        *["DBCC CHECKIDENT('t')"],
         *["SELECT 1\nGO\nSELECT 2", "\nGO\nSELECT 1"],
     ],
 )
@@ -188,3 +189,14 @@ def test_bodies_of_if_and_while(head, body):
 def test_trigger_keeps_a_delete_after_an_alias(word):
     with pytest.raises(ParseError):
         trees(f"CREATE TRIGGER g ON t FOR INSERT AS SELECT a {word}\nDELETE FROM t")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "IF (@a = 1) AND (@b = 2) SELECT 1",
+        "IF NOT EXISTS (SELECT * FROM s) EXEC('CREATE SCHEMA foo')",
+    ],
+)
+def test_conditions_and_the_if_function(sql):
+    round_trips(sql)

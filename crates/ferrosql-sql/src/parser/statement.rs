@@ -117,7 +117,8 @@ impl Parser {
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
             );
-            if (throws || self.curr_upper() == "DENY") && !other {
+            // Commands of their own after an `IF` condition too
+            if (throws || matches!(&*self.curr_upper(), "DENY" | "DBCC")) && !other {
                 let start = self.curr().clone();
                 self.advance();
                 return self.parse_as_command(&start).map(Some);
@@ -126,7 +127,10 @@ impl Parser {
         // T-SQL control flow, which would else read the next word as its alias
         if self.is_tsql()
             && self.has_next()
-            && !matches!(self.next_type(), TokenType::DOT | TokenType::EQ | TokenType::L_PAREN)
+            && !matches!(
+                self.next_type(),
+                TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
+            )
             && matches!(&*self.curr_upper(), "RETURN" | "BREAK" | "CONTINUE")
         {
             let this = self.curr_upper().to_string();
@@ -170,16 +174,46 @@ impl Parser {
 
     /// A T-SQL `IF` or `WHILE` condition. It takes no alias: that would be the body's first word.
     pub(crate) fn parse_tsql_condition(&mut self) -> Res {
+        let index = self.index;
+        // `DROP COLUMN IF EXISTS a, IF EXISTS b` reads the alias
+        let listed = index >= 2 && self.tokens[index as usize - 2].token_type == TokenType::COMMA;
+        // Parentheses are the statement's own, or a function's, unless `(a) AND ..` or `(a) OR ..`
+        if listed || (self.peek(TokenType::L_PAREN) && !self.joined_parens()) {
+            return self.parse_wrapped(true, |p| p.parse_expression());
+        }
         let mut condition = self.parse_disjunction()?;
+        // As sqlglot, which keeps `EXEC('..')` through an alias and writes it `AS EXEC`
+        let exec = matches!(&*self.curr_upper(), "EXEC" | "EXECUTE");
+        if self.peek(TokenType::ALIAS) || (exec && self.next_type() == TokenType::L_PAREN) {
+            self.retreat(index);
+            return self.parse_wrapped(true, |p| p.parse_expression());
+        }
         // `UPDATE(a)` in a trigger, which reads as a column before a `(`
         if self.peek(TokenType::L_PAREN) && self.prev_upper() == "UPDATE" {
             let expressions = self.parse_wrapped_csv(false, |p| p.parse_column())?;
-            condition = Some(make!(self.ast, Kind::Anonymous, this = "UPDATE", expressions));
+            let node = make!(self.ast, Kind::Anonymous, this = "UPDATE", expressions);
+            condition = Some(node);
         }
-        Ok(match condition {
-            Some(paren) if self.ast.is(paren, Kind::Paren) => self.ast.child(paren, "this"),
-            condition => condition,
-        })
+        Ok(condition)
+    }
+
+    /// Whether `AND` or `OR` follows the parentheses which open here and hold no list.
+    fn joined_parens(&self) -> bool {
+        let mut depth = 0;
+        let mut rest = self.tokens[self.index as usize..].iter();
+        for token in rest.by_ref() {
+            match token.token_type {
+                TokenType::L_PAREN => depth += 1,
+                TokenType::R_PAREN => depth -= 1,
+                TokenType::COMMA if depth == 1 => return false,
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        rest.next()
+            .is_some_and(|t| matches!(t.token_type, TokenType::AND | TokenType::OR))
     }
 
     /// The next expression as it is written.
