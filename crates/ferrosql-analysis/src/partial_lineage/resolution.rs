@@ -410,11 +410,14 @@ impl<'a, 'l> Analysis<'a, 'l> {
             let mut all = key.certain.iter().chain(&key.unsure);
             all.any(|r| r.node == source)
         };
-        let Some(key) = keys.iter().find(holds) else {
+        let mut keys = keys.iter().filter(holds);
+        let Some(key) = keys.next() else {
             return Default::default();
         };
         let others = key.certain.iter().filter(|r| r.node != source);
-        let unsure = key.unsure.iter().chain(&key.before);
+        // A join around it which finds the column twice may merge this one
+        let around = keys.flat_map(|key| &key.certain);
+        let unsure = key.unsure.iter().chain(&key.before).chain(around);
         let unsure = unsure.map(|r| self.describe(r)).collect();
         (others.cloned().collect(), unsure)
     }
@@ -865,7 +868,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 )
             }
         };
-        if self.rewraps(relation) {
+        // What a `PIVOT` uses up is not known by name
+        let pivoted = !nodes(self.ast, relation.node, "pivots").is_empty();
+        if pivoted || self.rewraps(relation) {
             (names, open, aliases) = (Vec::new(), true, Vec::new());
         }
         names.retain(|name| name != "*");
@@ -878,7 +883,6 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
         // Engines differ in whether `names` hold after a column list on a reference to a CTE
         if unnamed_values
-            || !nodes(self.ast, relation.node, "pivots").is_empty()
             || self.opaque && self.refers_to_itself(relation.node)
             || self.opaque
                 && matches!(relation.source, Source::Scope(_))
@@ -1138,10 +1142,12 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     let columns = self.columns(relation);
                     let listed = columns.open || columns.has(&parts[split]);
                     // Of two, a join hides the first, and the name means the other
-                    let two = columns.open
-                        && columns.has(&parts[split])
-                        && matches!(relation.source, Source::Scope(_))
-                        && self.hides(of, relation.node, &parts[split]);
+                    let same = columns.find(&parts[split]);
+                    let two = !same.is_empty()
+                        && (columns.open || same.len() > 1)
+                        && self.hides(of, relation.node, &parts[split])
+                        && matches!(relation.source, Source::Scope(child)
+                            if columns.open || !self.alike(child, same));
                     let resolution = Resolution::Relations {
                         scope: of,
                         relations: vec![relation.clone()],
@@ -1457,6 +1463,54 @@ impl<'a, 'l> Analysis<'a, 'l> {
         };
         let first = self.passed_on(scope, first);
         first.is_some() && rest.iter().all(|&i| self.passed_on(scope, i) == first)
+    }
+
+    /// Whether output `index`, from a `*`, is another of the relation's columns than its name says:
+    /// a name means the first of two, but a `*` has both.
+    pub(super) fn is_another(&mut self, scope: ScopeId, index: usize, relation: &Relation) -> bool {
+        let outputs = self.outputs(scope);
+        let name = &outputs[index].name;
+        let columns = self.columns(relation);
+        let same = columns.find(name);
+        self.work += index / SCAN;
+        let origin = &outputs[index].origin;
+        let source = |o: &Output| match o.origin {
+            Origin::Star { source, .. } => Some(source),
+            _ => None,
+        };
+        let first = |o: &&Output| o.name == *name && source(o) == Some(relation.node);
+        let again = matches!(origin, Origin::Star { .. })
+            && same.len() > 1
+            && outputs.iter().take(index).any(|o| first(&o));
+        again
+            && match relation.source {
+                Source::Scope(child) if self.scopes[child].scope_type == ScopeType::Udtf => false,
+                Source::Scope(child) => columns.open || !self.alike(child, same),
+                Source::Table(_) => true,
+            }
+    }
+
+    /// Whether the outputs have the same sources, in each query of a set operation.
+    #[recursive::recursive]
+    fn alike(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
+        let outputs = self.outputs(scope);
+        if !self.spend(1) || outputs.is_open() || indexes.iter().any(|&i| i >= outputs.len()) {
+            return false;
+        }
+        let operands = self.scopes[scope].set_operation_scopes.clone();
+        if !operands.is_empty() {
+            return operands.iter().all(|&operand| self.alike(operand, indexes));
+        }
+        if !self.one_column(scope, indexes) {
+            return false;
+        }
+        let relations = self.relations(scope).unwrap_or_default();
+        let last = indexes.iter().rev().find_map(|&i| match outputs[i].origin {
+            Origin::Star { source, .. } => Some((i, source)),
+            _ => None,
+        });
+        let last = last.and_then(|(i, of)| Some((i, relations.iter().find(|r| r.node == of)?)));
+        last.is_none_or(|(i, relation)| !self.is_another(scope, i, relation))
     }
 
     #[recursive::recursive]
@@ -1848,7 +1902,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 outputs.push(output);
             }
         }
-        if !bare && super::is_spark(self.dialect) && outputs.len() > start + 1 {
+        if !bare && super::is_spark(self.dialect) && outputs.len() > start {
             self.hidden_first(scope, &mut outputs[start..]);
         }
         let postgres = self.dialect.data.name.eq_ignore_ascii_case("postgres");
@@ -1911,6 +1965,26 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 }
                 false => using.collect(),
             };
+            // A key which both sides may have twice is twice in `r.*`
+            let mut sides = [Vec::new(), Vec::new()];
+            for other in self.relations_at(scope, join).unwrap_or_default() {
+                let at = position(self.ast, holder, &positions, other.node);
+                if natural && at <= Some(own + 1) {
+                    let query = matches!(other.source, Source::Scope(_));
+                    sides[usize::from(at <= Some(own))].push((self.columns(&other), query));
+                }
+            }
+            self.work += names.len() * (sides[0].len() + sides[1].len()) / 8;
+            let twice = |name: &str| {
+                let of = |(columns, query): &(Rc<Columns>, bool)| match columns.open {
+                    true => 1 + usize::from(*query),
+                    false => columns.find(name).len(),
+                };
+                (sides.iter()).all(|side| side.iter().map(of).sum::<usize>() > 1)
+            };
+            if names.iter().any(|name| twice(name)) {
+                return unordered(outputs);
+            }
             let mut keys = Vec::new();
             for name in names {
                 let found: Vec<usize> = shown

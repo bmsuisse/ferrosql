@@ -921,6 +921,13 @@ impl<'a, 'l> Graph<'a, 'l> {
                 let relations = self.analysis.relations(scope).unwrap_or_default();
                 if let Some(relation) = relations.into_iter().find(|r| r.node == source) {
                     let column = column.unwrap_or_else(|| "*".to_owned());
+                    if self.analysis.is_another(scope, index, &relation) {
+                        let candidates = vec![format!("{}.{column}", relation.name)];
+                        let gap = Unresolved::Ambiguous { column, candidates };
+                        self.gap(node, output.name, gap);
+                        self.finished.push(node);
+                        return node;
+                    }
                     self.relation(node, scope, &relation, &column, fields);
                     let (others, unsure) = match merged {
                         true => self.analysis.merged(scope, source, &column),

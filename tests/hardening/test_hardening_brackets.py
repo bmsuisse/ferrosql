@@ -268,6 +268,9 @@ K = "PIVOT (max(pay) FOR k IN ('K' AS p)) x"
         ("SELECT t.pay FROM s.c c JOIN hr.sal h ON true LATERAL VIEW explode(split(pay, ',')) t AS pay", None, {"c": {"c"}, "h": {"sal"}, "t": None}),
         ("SELECT t.pay FROM hr.sal h, LATERAL explode(split(pay, ',')) t(pay)", {"sal.pay"}, {"h": {"sal"}, "t": {"sal"}}),
         ("SELECT t.y FROM hr.sal h, LATERAL explode(split(pay, ',')) t(y), LATERAL explode(split(y, ',')) u(pay)", {"sal.pay"}, {"h": {"sal"}, "t": {"sal"}, "u": {"sal"}}),
+        # A `PIVOT` uses up `pay`, also where a column list names it
+        (f"SELECT l.v FROM hr.sal x JOIN LATERAL (SELECT x.pay AS v FROM s.c c(id, k, pay) {K}) l ON true", None, {"x": {"sal"}, "l": None}),
+        (f"SELECT l.v FROM hr.sal x JOIN LATERAL (SELECT x.pay AS v FROM (SELECT * FROM s.c) c(id, k, pay) {K}) l ON true", None, {"x": {"sal"}, "l": None}),
         # A table without a schema may lack what an outer one of its name has
         ("SELECT l.v FROM hr.sal t JOIN LATERAL (SELECT t.pay AS v FROM s.t t) l ON true", None, {"t": {"sal"}, "l": None}),
         ("SELECT (SELECT max(t.pay) FROM s.t t) FROM hr.sal t", None, {"t": {"sal"}}),
@@ -281,6 +284,23 @@ def test_names_which_mean_two_things(sql, source, reads):
     assert (names(column.sources) if column.complete else None) == source
     relations = ferrosql.query_blocks(sql, None, "databricks").blocks[0].relations
     assert {r.alias: {t[-1] for t in r.tables} if r.complete else None for r in relations} == reads
+
+
+@pytest.mark.parametrize("schema", [KEYED, None])
+@pytest.mark.parametrize("star", ["*", "c.*", "* FROM (SELECT *"])
+@pytest.mark.parametrize("second, complete", [("h.pay", False), ("b.id", True)])
+def test_two_columns_of_one_name_are_compared_in_each_query(second, complete, star, schema):
+    union = f"SELECT b.id, b.id FROM s.b b UNION ALL SELECT b.id, {second} FROM s.b b JOIN s.h h ON true"
+    sql = f"WITH c AS ({union}) SELECT t.c1 FROM (SELECT {star} FROM c{')' * star.count('(')}) t(c0, c1)"
+    column = ferrosql.partial_lineage(sql, schema, "databricks").columns[0]
+    assert column.complete == complete
+    assert not complete or names(column.sources) == {"b.id"}
+    # Spark takes the first by name, and the second where a join hides the first
+    column = ferrosql.partial_lineage(f"SELECT id FROM (SELECT * FROM ({union}))", schema, "databricks").columns[0]
+    assert column.complete and names(column.sources) == {"b.id"}
+    for join in ("NATURAL JOIN ({}) u", "JOIN ({}) u USING (id)"):
+        sql = f"SELECT u.id FROM (SELECT id FROM s.b) a {join.format(union)}"
+        assert ferrosql.partial_lineage(sql, schema, "databricks").columns[0].complete == complete
 
 
 @pytest.mark.parametrize(
@@ -314,6 +334,14 @@ def test_a_star_whose_columns_are_not_known_is_not_complete(joins):
     assert not any(c.complete for c in ferrosql.partial_lineage(sql, KEYED, "databricks").columns)
 
 
+def test_a_key_which_both_sides_have_twice_is_twice_in_a_star():
+    # `b.*` is `id, id` in Spark
+    # and may be with a relation whose columns are not known
+    for last in ("(SELECT 1 AS id) y", "(s.a JOIN s.d ON true) y", "s.z"):
+        sql = f"SELECT b.* FROM s.b b JOIN s.a a ON true NATURAL FULL JOIN (s1.x x JOIN {last} ON true)"
+        assert not any(c.complete for c in ferrosql.partial_lineage(sql, KEYED, "databricks").columns)
+
+
 @pytest.mark.parametrize(
     "left",
     ["s.z CROSS JOIN s.a", "(s.z CROSS JOIN s.a) t", "s.z CROSS JOIN (s.y JOIN s.w USING (id))", "s.b CROSS JOIN s.a"],
@@ -323,6 +351,13 @@ def test_a_key_which_two_of_a_side_may_have_is_not_sure(left):
     sql = f"SELECT 1 FROM {left} JOIN s1.x USING (id)"
     keys = [key for join in ferrosql.query_blocks(sql, KEYED, "databricks").blocks[0].joins for key in join.using]
     assert keys[-1].unresolved
+
+
+def test_a_merged_key_which_a_join_around_it_may_merge_again_is_not_sure():
+    # Spark: the `id` of `s.z` and `s.a`
+    tables = "s.z JOIN (s.a JOIN s.c USING (id) JOIN s.y y(k, id) ON true) USING (id)"
+    column = ferrosql.partial_lineage(f"SELECT r.id AS o FROM ({tables}) r", KEYED, "databricks").columns[0]
+    assert not column.complete
 
 
 def test_a_key_behind_a_star_which_a_side_has_twice_is_not_sure():
@@ -335,6 +370,16 @@ def test_a_lateral_view_reads_all_an_unsure_key_may_be_of():
     sql = "SELECT u.e FROM s.b NATURAL FULL JOIN s.z LATERAL VIEW explode(array(id)) u AS e"
     view = ferrosql.query_blocks(sql, KEYED, "databricks").blocks[0].relations[2]
     assert ({table[-1] for table in view.tables}, view.complete) == ({"b", "z"}, False)
+
+
+def test_the_text_of_a_spent_budget_stays():
+    # Callers match it
+    joins = " JOIN ".join(f"s.t{i} a{i}" for i in range(1000))
+    sql = f"SELECT {', '.join(f'c{i}' for i in range(1000))} FROM {joins}"
+    block = ferrosql.query_blocks(sql, None, "databricks").blocks[0]
+    assert "not supported: the query is too large" in map(str, block.unresolved)
+    with pytest.raises(Exception, match="the query is too large"):
+        ferrosql.partial_lineage(sql, None, "databricks")
 
 
 def test_many_joins_with_keys_are_within_the_budget():

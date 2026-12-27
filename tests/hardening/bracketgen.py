@@ -72,6 +72,8 @@ class Query:
     together: list = field(default_factory=list)
     generated: list = field(default_factory=list)
     ctes: list = field(default_factory=list)
+    # `(alias, outer alias)`, where the inner one lacks the column it is asked for if both are one
+    shadows: list = field(default_factory=list)
 
 
 def unique(columns):
@@ -181,9 +183,24 @@ class Brackets:
             clause = f"UNPIVOT ({new[1].name} FOR {new[0].name} IN ({one.name}, {two.name}))"
         return self.named(alias, left + new, f"{sql} {clause} {alias}", of.tables)
 
+    def shadowed(self, text, outer):
+        """A `LATERAL` which reads `outer` beside a `PIVOT` that uses up a column of that name."""
+        table, of, alias, inner = self.fresh("t"), self.fresh("l"), self.fresh(self.prefix), self.fresh(self.prefix)
+        new, out, pivoted = self.fresh("x"), self.fresh("w"), self.fresh(self.prefix)
+        self.found.schema[f"s.{table}"] = [f"p{self.n}", f"q{self.n}"]
+        before = self.found.reads[text.split(".")[0]]
+        sources = outer.sources | {f"{table}.p{self.n}", f"{table}.q{self.n}"}
+        self.found.reads[pivoted] = frozenset({table})
+        self.found.shadows.append((pivoted, text.split(".")[0]))
+        sql = f"s.{table} {inner}({of}, {outer.name}) PIVOT (max({outer.name}) FOR {of} IN ('u' AS {new})) {pivoted}"
+        sql = f"LATERAL (SELECT concat({text}, {new}) AS {out} FROM {sql}) {alias}"
+        return self.named(alias, [Column(out, sources)], sql, before | {table})
+
     def lateral(self, before):
         """A subquery which reads a column of what stands before it."""
         text, outer = self.r.choice([ref for ref in before.refs() if "." in ref[0]])
+        if self.generators and self.r.random() < 0.3:
+            return self.shadowed(text, outer)
         own = self.table()
         name, column = self.r.choice(own.refs())
         of = text.split(".")[0]
@@ -342,7 +359,18 @@ class Brackets:
             (one, first, left), (two, second, right) = self.select(depth, names), self.select(depth, names)
             columns = [Column(names[0], first[0].sources | second[0].sources)]
             return f"{one} UNION ALL {two}", columns, left | right
+        if self.generators and self.r.random() < 0.08:
+            return self.twice(depth)
         return self.select(depth)
+
+    def twice(self, depth):
+        """A `UNION` of two columns of one name, which are the same in the first query only."""
+        one, two = self.sources(depth), self.sources(depth)
+        refs = [[ref for ref in of.refs() if ref[1].name not in KEYS] or [("1", Column("1", NONE))] for of in (one, two)]
+        (text, column), (left, first), (right, second) = (self.r.choice(refs[at]) for at in (0, 1, 1))
+        columns = [Column(column.name, column.sources | c.sources) for c in (first, second)]
+        sql = f"SELECT {text}, {text} FROM {one.sql} UNION ALL SELECT {left}, {right} FROM {two.sql}"
+        return sql, columns, one.tables | two.tables
 
     def build(self):
         for _ in range(self.r.choice([0, 1, 1, 2])):
@@ -359,7 +387,7 @@ class Brackets:
 def collided(query, seed):
     """`query` with some aliases, columns and CTEs named like others. What each means stays the same."""
     r, sql = random.Random(seed), query.sql
-    called = {}
+    called = {alias: outer for alias, outer in query.shadows if r.random() < 0.5}
 
     def of(name):
         return called.get(name, name)

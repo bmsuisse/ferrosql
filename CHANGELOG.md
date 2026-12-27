@@ -9,7 +9,19 @@ Fixed in `query_blocks` and `partial_lineage`, where names meet others of the sa
   with the inner table: Spark takes the outer one if the inner has no such column. It is now incomplete with both;
 - two relations of one alias left a block without relations;
 - in Spark and Databricks, a column of a subquery called like an outer relation comes first, and `t.id` of a key which a
-  join hides is incomplete beside a column `t`.
+  join hides is incomplete beside a column `t`;
+- the second of two columns of one name behind a `*` was taken for the first if they are the same in the first query of a
+  `UNION`. They now have to be in every query of it, and the column is incomplete otherwise;
+- `r.id`, where a join hides the first `id` of `r` and `r` has another one, was complete with the first;
+- `r.*` over a `NATURAL` join whose key both sides have, or may have, twice has the key twice in Spark, not once. It is
+  now incomplete;
+- the key of a `USING` join in brackets was complete without the table which a join around them merges it with, if that
+  join finds the key twice on one side;
+- a column which a `PIVOT` uses up was still a column of the relation if a column list or the schema named it.
+
+Still open: without schemas `SELECT t.k FROM hr.t, s.c` is complete with `hr.t.k`. If `hr.t` has no column `k` and `s.c`
+has a struct column `t`, Spark reads the field `k` of that. In a subquery over `s.c`, such a `t` even comes before an
+outer relation `t` which has the column.
 
 Deeply nested brackets with `SEMI` joins are faster than in 0.3.0.
 
