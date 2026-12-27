@@ -17,7 +17,8 @@ use crate::log::quietly;
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
 use crate::partial_lineage::{
     Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
-    check_size, excludes, inner_query, is_call_star, one_statement, position, qualify, size,
+    check_size, excludes, inner_query, is_call_star, named_windows, one_statement, position,
+    qualify, size,
 };
 
 /// The bytes of all names put into one expression.
@@ -482,7 +483,7 @@ fn blocks_of(
     if executable {
         prepared.tables.flag(Incomplete::ExecutableComment);
     }
-    let (query, _) = inner_query(&mut ast, prepared.statement)?;
+    let (query, _) = inner_query(&mut ast, prepared.statement, dialect)?;
     let query = qualify(&mut ast, query, dialect)?;
     let Some((scopes, root)) = build_scope(&mut ast, query)? else {
         return Err(SqlglotError::Other("a query without a scope".to_owned()));
@@ -854,7 +855,11 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                 if complete {
                     let ast = self.ast();
                     let mut nodes = 0;
-                    let below = ast.walk(node, true).inspect(|_| nodes += 1);
+                    let (windows, defined) = named_windows(ast, ast.walk(node, true));
+                    complete &= defined;
+                    let parts = std::iter::once(node).chain(windows);
+                    let below = parts.flat_map(|part| ast.walk(part, true));
+                    let below = below.inspect(|_| nodes += 1);
                     let columns = below.filter(|&n| ast.is(n, Kind::Column) && !excludes(ast, n));
                     found.extend(columns);
                     // Those of nested subqueries are walked at each level

@@ -96,7 +96,7 @@ def check(seed):
 
 
 def test_no_table_is_missing_from_a_complete_answer():
-    found = [check(seed) for seed in range(200)]
+    found = [check(seed) for seed in range(250)]
     wrong = [message for _, messages in found for message in messages]
     assert not wrong, f"{len(wrong)} wrong\n" + "\n".join(sorted(wrong, key=len)[:3])
     assert sum(complete for complete, _ in found) > 1000
@@ -157,6 +157,146 @@ def test_two_pivots_in_brackets_keep_their_names():
     sql = f"SELECT 1 FROM ({pivot.format('(s.a)', 'v')} JOIN {pivot.format('(s.b)', 'w')} ON v.x = w.x)"
     block = ferrosql.query_blocks(sql, None, "databricks").blocks[0]
     assert [relation.alias for relation in block.relations] == ["v", "w"]
+
+
+PIVOTED = "PIVOT (sum(p) FOR q IN ('u' AS x)) v"
+SCHEMA = {"s.a": ["i", "p", "q"], "s.b": ["j"], "s.c": ["p", "k"]}
+
+
+@pytest.mark.parametrize(
+    "sql, reads, complete",
+    [
+        # `p` is that of `s.a`, not that of the relation beside it
+        ("(s.a a JOIN s.b b ON a.i = b.j) {} JOIN (s.c c JOIN s.b d ON c.k = d.j) z ON true", {"a", "b"}, True),
+        ("s.a {} JOIN s.c ON true", {"a"}, True),
+        ("s.b JOIN (s.a a) {} ON true", {"a"}, True),
+        # Spark pivots both sides here
+        ("s.b CROSS JOIN (s.a a) {}", {"a", "b"}, True),
+        ("s.b, (s.a a) {}", {"a", "b"}, True),
+        ("s.b JOIN s.a ON true {}", {"a", "b"}, True),
+        # `s.a` is not the CTE of that name
+        ("VALUES (1) AS b(j) JOIN s.a ON b.j = a.i {}", {"a"}, True),
+        ("LATERAL (SELECT j FROM s.b) b JOIN s.a ON b.j = a.i {}", {"a", "b"}, False),
+    ],
+)
+def test_a_pivot_reads_what_it_is_of(sql, reads, complete):
+    for schema in (SCHEMA, None):
+        block = ferrosql.query_blocks(f"WITH a AS (SELECT 1 AS i FROM s.c) SELECT v.x FROM {sql.format(PIVOTED)}", schema, "databricks").blocks[0]
+        pivot = next(relation for relation in block.relations if relation.alias not in ("b", "c", "z"))
+        assert ({table[-1] for table in pivot.tables}, pivot.complete) == (reads, complete)
+
+
+def test_a_name_inside_a_relation_may_be_used_again():
+    sql = "SELECT h.i FROM s.b z JOIN (((s.a x) z) h JOIN s.c c ON true) ON true"
+    block = ferrosql.query_blocks(sql, None, "databricks").blocks[0]
+    assert [(r.alias, r.tables[0][-1]) for r in block.relations] == [("z", "b"), ("h", "a"), ("c", "c")]
+    column = ferrosql.partial_lineage(sql, None, "databricks").columns[0]
+    assert column.complete and names(column.sources) == {"a.i"}
+
+
+KEYED = {"s.a": ["id", "k"], "s.d": ["x"], "s.b": ["id"], "s.c": ["x"], "s1.x": ["id"], "s1.v": ["v"], "s.h": ["pay", "y"]}
+X = "WITH x AS (SELECT k AS id FROM s.a) "
+
+
+@pytest.mark.parametrize(
+    "sql, sources",
+    [
+        # What a `SEMI` join filters by has no place among the columns
+        (
+            """SELECT t.c2 FROM (SELECT * FROM s.a JOIN s.d ON a.k = d.x
+               NATURAL JOIN (s.b LEFT SEMI JOIN s.c ON b.id = c.x)) t(c1, c2, c3)""",
+            [{"a.k"}],
+        ),
+        # The column list inside is that of the relation, unless it has its own
+        ("SELECT v FROM ((SELECT id FROM s.a) i(v)) o FULL JOIN s1.v b USING (v)", [{"a.id", "v.v"}]),
+        ("SELECT o.id FROM ((SELECT id, k FROM s.a) i(k, id)) o", [{"a.k"}]),
+        ("SELECT o.id FROM (((SELECT id, k FROM s.a) i(k, id))) o", [{"a.k"}]),
+        ("SELECT o.id FROM ((SELECT id, k FROM s.a) i(k, id)) o(id, k)", [{"a.id"}]),
+        # Two relations of one name
+        (X + "SELECT * FROM s1.x JOIN x ON true LEFT SEMI JOIN s.b ON true", [{"x.id"}, {"a.k"}]),
+        (X + "SELECT * FROM s1.x JOIN x ON true", [{"x.id"}, {"a.k"}]),
+        (X + "SELECT x.id FROM s1.x JOIN x ON true", [None]),
+        (X + "SELECT x.id FROM x JOIN x ON true", [None]),
+        # A `PIVOT` behind a join is of the whole join
+        ("SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k))", [None]),
+        ("SELECT k FROM (SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k)))", [None]),
+        ("SELECT a.k FROM s.a a CROSS JOIN s.h h UNPIVOT (v FOR n IN (pay, y))", [None]),
+    ],
+)
+def test_the_table_behind_a_position_or_a_name(sql, sources):
+    columns = ferrosql.partial_lineage(sql, KEYED, "databricks").columns
+    assert [names(c.sources) if c.complete else None for c in columns] == sources
+
+
+@pytest.mark.parametrize(
+    "joins",
+    [
+        "s.a JOIN s.h ON true UNPIVOT (v FOR n IN (pay, y))",
+        # Spark merges the first `id` of a side and keeps the other
+        "s.a JOIN s.b ON true NATURAL JOIN s1.x",
+        "s.a JOIN s.b ON true JOIN s1.x USING (id)",
+        "s.a NATURAL JOIN s.b JOIN s1.x ON true NATURAL JOIN (SELECT 1 AS id) y",
+        "(SELECT 1 AS id) y NATURAL JOIN (s1.x JOIN (s.a NATURAL JOIN s.b) ON true)",
+    ],
+)
+def test_a_star_whose_columns_are_not_known_is_not_complete(joins):
+    sql = f"SELECT * FROM {joins}"
+    assert not any(c.complete for c in ferrosql.partial_lineage(sql, KEYED, "databricks").columns)
+
+
+@pytest.mark.parametrize(
+    "left",
+    ["s.z CROSS JOIN s.a", "(s.z CROSS JOIN s.a) t", "s.z CROSS JOIN (s.y JOIN s.w USING (id))", "s.b CROSS JOIN s.a"],
+)
+def test_a_key_which_two_of_a_side_may_have_is_not_sure(left):
+    # Spark takes the first one
+    sql = f"SELECT 1 FROM {left} JOIN s1.x USING (id)"
+    keys = [key for join in ferrosql.query_blocks(sql, KEYED, "databricks").blocks[0].joins for key in join.using]
+    assert keys[-1].unresolved
+
+
+def test_a_lateral_view_reads_all_an_unsure_key_may_be_of():
+    sql = "SELECT u.e FROM s.b NATURAL FULL JOIN s.z LATERAL VIEW explode(array(id)) u AS e"
+    view = ferrosql.query_blocks(sql, KEYED, "databricks").blocks[0].relations[2]
+    assert ({table[-1] for table in view.tables}, view.complete) == ({"b", "z"}, False)
+
+
+def test_many_joins_with_keys_are_within_the_budget():
+    sql = "s.t0 t0"
+    for i in range(1, 300):
+        sql = f"({sql} JOIN s.t{i} t{i} USING (id))"
+    block = ferrosql.query_blocks(f"SELECT id FROM {sql}", None, "databricks").blocks[0]
+    assert len(block.joins[-1].using[0].sources) == 300 and not block.unresolved
+    schema = {f"s.t{i}": ["id", *(f"c{i}_{j}" for j in range(49))] for i in range(0, 200, 2)}
+    joins = " NATURAL JOIN ".join(f"s.t{i}" for i in range(200))
+    assert ferrosql.partial_lineage(f"SELECT * FROM {joins}", schema, "databricks").columns
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "databricks"])
+@pytest.mark.parametrize(
+    "over, windows, sources",
+    [
+        ("w", "w AS (PARTITION BY b.x)", {"a.x", "b.x"}),
+        ("(w)", "w AS (ORDER BY b.x)", {"a.x", "b.x"}),
+        ("(w ORDER BY c.z)", "w AS (PARTITION BY b.x)", {"a.x", "b.x", "c.z"}),
+        ("v", "w AS (PARTITION BY b.x), v AS (w ORDER BY c.z)", {"a.x", "b.x", "c.z"}),
+        ("v", "v AS (w ORDER BY c.z), w AS (v PARTITION BY b.x)", {"a.x", "b.x", "c.z"}),
+        ("v", "w AS (PARTITION BY b.x)", None),
+    ],
+)
+def test_a_named_window_is_read(over, windows, sources, dialect):
+    tables = "FROM a CROSS JOIN b CROSS JOIN c"
+    sql = f"SELECT lag(a.x) OVER {over} AS l {tables} WINDOW {windows}"
+    column = ferrosql.partial_lineage(sql, None, dialect).columns[0]
+    fact = ferrosql.query_facts(sql, dialect)[0]["columns"][0]
+    assert column.complete == fact["complete"] == (sources is not None)
+    sql = f"SELECT 1 {tables} WINDOW {windows} QUALIFY lag(a.x) OVER {over} = 1"
+    (condition,) = ferrosql.query_blocks(sql, None, "databricks").blocks[0].qualify
+    assert condition.complete == (sources is not None)
+    if sources:
+        assert names(column.sources) == sources
+        assert {table[-1] for table in fact["reads"]} == {source[0] for source in sources}
+        assert {name for c in condition.columns for name in names(c.sources)} == sources
 
 
 def test_a_natural_key_behind_a_star():

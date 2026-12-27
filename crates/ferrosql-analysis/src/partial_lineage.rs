@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use ferrosql_sql::ast::nodes;
 
-use crate::ast::{Ast, Kind, NodeId};
+use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, single_statement};
 use crate::errors::SqlglotError;
 use crate::lineage::{Lineage, Node};
@@ -331,7 +331,7 @@ pub(crate) fn lineage_within(
     total: &mut usize,
 ) -> Result<PartialLineage, SqlglotError> {
     *total += check_size(&ast, statement)?;
-    let (query, view_columns) = inner_query(&mut ast, statement)?;
+    let (query, view_columns) = inner_query(&mut ast, statement, dialect)?;
     let (mut columns, graph) = match scopes_of(&mut ast, query, dialect) {
         Ok(Some((scopes, root))) => {
             let analysis = Analysis::new(&mut ast, scopes, schema, dialect);
@@ -411,9 +411,7 @@ pub(crate) fn qualify(
         .collect();
     for (nodes, key) in [(tables, "unaliased"), (columns, "by_db")] {
         for node in nodes {
-            ast[node]
-                .meta
-                .insert(key.into(), crate::ast::Value::Bool(true));
+            ast[node].meta.insert(key.into(), Value::Bool(true));
         }
     }
     qualify_tables(ast, query, dialect, qualify_tables::Options::default())
@@ -423,6 +421,7 @@ pub(crate) fn qualify(
 pub(crate) fn inner_query(
     ast: &mut Ast,
     statement: NodeId,
+    dialect: &Dialect,
 ) -> Result<(NodeId, Vec<String>), SqlglotError> {
     let mut query = statement;
     let mut names = Vec::new();
@@ -460,8 +459,96 @@ pub(crate) fn inner_query(
         ast.set(query, "with_", with);
     }
     unstream(ast, query);
+    pivot_joins(ast, query, is_spark(dialect));
+    lift_column_lists(ast, query);
     keep_pivots(ast, query);
     Ok((query, names))
+}
+
+pub(crate) fn is_spark(dialect: &Dialect) -> bool {
+    let name = dialect.data.name.to_ascii_lowercase();
+    matches!(name.as_str(), "databricks" | "spark" | "spark2")
+}
+
+/// `a JOIN b ON .. PIVOT (..)` is `(a JOIN b ON ..) PIVOT (..)`, and so is `a, b PIVOT (..)` in
+/// Spark. This writes the parentheses.
+fn pivot_joins(ast: &mut Ast, query: NodeId, spark: bool) {
+    let joins = ast.walk(query, true).filter(|&n| ast.is(n, Kind::Join));
+    for join in joins.collect::<Vec<_>>() {
+        let source = ast.child(join, "this");
+        let bare = ["on", "using"]
+            .iter()
+            .all(|key| !ast.get(join, key).truthy());
+        let of = [Some(join), source.filter(|_| spark && bare)]
+            .into_iter()
+            .flatten();
+        let Some(pivoted) = of.into_iter().find(|&at| ast.get(at, "pivots").truthy()) else {
+            continue;
+        };
+        let Some(holder) = ast[join].parent else {
+            continue;
+        };
+        let from = ast
+            .child(holder, "from_")
+            .and_then(|from| ast.child(from, "this"));
+        if from.is_none() && !ast.is_any(holder, &[Kind::Table, Kind::Subquery]) {
+            continue;
+        }
+        let mut first = from.unwrap_or(holder);
+        let mut inner = nodes(ast, holder, "joins");
+        let outer = inner.split_off(inner.iter().position(|&at| at == join).map_or(0, |i| i + 1));
+        let pivots = ast.get(pivoted, "pivots").clone();
+        ast.set(pivoted, "pivots", Value::None);
+        let whole = ast.create(Kind::Subquery, []);
+        ast.replace(first, whole);
+        // `VALUES` and `LATERAL` hold no joins; the parser puts them in a table for that too
+        if !ast.is_any(first, &[Kind::Table, Kind::Subquery]) {
+            let alias = ast.get(first, "alias").clone();
+            ast.set(first, "alias", Value::None);
+            first = ast.create(
+                Kind::Table,
+                [("this", Value::Node(first)), ("alias", alias)],
+            );
+        }
+        ast.set(whole, "this", first);
+        ast.set(whole, "pivots", pivots);
+        let list = |joins: Vec<NodeId>| Value::List(joins.into_iter().map(Value::Node).collect());
+        if from.is_some() {
+            inner.splice(0..0, nodes(ast, first, "joins"));
+        }
+        ast.set(first, "joins", list(inner));
+        ast.set(
+            if from.is_some() { holder } else { whole },
+            "joins",
+            list(outer),
+        );
+    }
+}
+
+/// `((..) i(a, b)) o` has the columns of `i`, which the scopes do not look at.
+fn lift_column_lists(ast: &mut Ast, query: NodeId) {
+    let sources = ast.walk(query, true).filter(|&n| ast.is(n, Kind::Subquery));
+    // The innermost first
+    for source in sources.collect::<Vec<_>>().into_iter().rev() {
+        let plain = |&at: &NodeId| {
+            ast.is(at, Kind::Subquery)
+                && ["joins", "pivots"]
+                    .iter()
+                    .all(|key| !ast.get(at, key).truthy())
+        };
+        let below = std::iter::successors(ast.child(source, "this"), |&at| ast.child(at, "this"));
+        let mut below = below.take_while(plain);
+        if let Some(inner) = below.find(|&at| !ast.alias(at).is_empty())
+            && let Some(alias) = ast.child(source, "alias")
+            && !ast.get(alias, "columns").truthy()
+            && let Some(columns) = ast
+                .child(inner, "alias")
+                .map(|a| ast.get(a, "columns").clone())
+            && columns.truthy()
+        {
+            ast.set(alias, "columns", columns);
+        }
+    }
 }
 
 /// `qualify_tables` drops the `PIVOT` of parentheses inside others, as sqlglot does. An alias keeps
@@ -485,9 +572,9 @@ fn keep_pivots(ast: &mut Ast, query: NodeId) {
             Some(name) if !name.is_empty() => name.to_owned(),
             _ => format!("_pivot{i}"),
         };
-        let name = ("this", crate::ast::Value::Str(name));
+        let name = ("this", Value::Str(name));
         let name = ast.create(Kind::Identifier, [name]);
-        let alias = ast.create(Kind::TableAlias, [("this", crate::ast::Value::Node(name))]);
+        let alias = ast.create(Kind::TableAlias, [("this", Value::Node(name))]);
         ast.set(wrapper, "alias", alias);
     }
 }
@@ -815,11 +902,11 @@ impl<'a, 'l> Graph<'a, 'l> {
                 merged,
             } => {
                 let relations = self.analysis.relations(scope).unwrap_or_default();
-                if let Some(relation) = relations.into_iter().find(|r| r.name == source) {
+                if let Some(relation) = relations.into_iter().find(|r| r.node == source) {
                     let column = column.unwrap_or_else(|| "*".to_owned());
                     self.relation(node, scope, &relation, &column, fields);
                     let (others, unsure) = match merged {
-                        true => self.analysis.merged(scope, &source, &column),
+                        true => self.analysis.merged(scope, source, &column),
                         false => Default::default(),
                     };
                     for other in others {
@@ -831,7 +918,7 @@ impl<'a, 'l> Graph<'a, 'l> {
                             column: column.clone(),
                             candidates,
                         };
-                        self.gap(node, format!("{source}.{column}"), gap);
+                        self.gap(node, format!("{}.{column}", relation.name), gap);
                     }
                 }
             }
@@ -902,7 +989,14 @@ impl<'a, 'l> Graph<'a, 'l> {
         fields: &[String],
     ) {
         let ast = &*self.analysis.ast;
-        let found = walk_in_scope(ast, expression);
+        let mut found = walk_in_scope(ast, expression);
+        let (windows, defined) = named_windows(ast, found.iter().copied());
+        found.extend(windows.into_iter().flat_map(|w| walk_in_scope(ast, w)));
+        if !defined {
+            let what = NO_WINDOW.to_owned();
+            self.gap(node, String::new(), Unresolved::Unsupported { what });
+        }
+        let ast = &*self.analysis.ast;
         let stars = found.iter().filter(|&&star| is_call_star(ast, star));
         let stars: Vec<NodeId> = stars.copied().collect();
         // What `* EXCEPT` names is not read
@@ -1497,7 +1591,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         let stars: Vec<&Relation> = open
             .iter()
             .filter_map(|output| match &output.origin {
-                Origin::Star { source, .. } => relations.iter().find(|r| r.name == *source),
+                Origin::Star { source, .. } => relations.iter().find(|r| r.node == *source),
                 _ => None,
             })
             .collect();
@@ -1557,6 +1651,38 @@ const NO_ALIAS_IN_WHERE: &[&str] = &[
     "spark2",
     "tsql",
 ];
+
+pub(crate) const NO_WINDOW: &str = "a window which is not defined, or by too many others";
+
+/// The definitions in `WINDOW` clauses which the windows among `nodes` name, with those which
+/// these name, and whether that is all. Each is looked up among all others, so not without end.
+pub(crate) fn named_windows(
+    ast: &Ast,
+    found: impl IntoIterator<Item = NodeId>,
+) -> (Vec<NodeId>, bool) {
+    let (mut definitions, mut complete) = (Vec::new(), true);
+    for node in found {
+        let mut at = node;
+        while ast.is(at, Kind::Window) && !ast.text(at, "alias").is_empty() {
+            let name = ast.text(at, "alias");
+            let mut above = std::iter::successors(ast[at].parent, |&at| ast[at].parent);
+            let query = above.find(|&at| ast.is(at, Kind::Select));
+            let windows = query.map_or(&[][..], |query| ast.get(query, "windows").items());
+            let mut windows = windows.iter().filter_map(|window| window.as_node());
+            let definition = windows.find(|&window| ast.name(window) == name);
+            if definition.is_some_and(|definition| definitions.contains(&definition)) {
+                break;
+            }
+            let Some(definition) = definition.filter(|_| definitions.len() < 16) else {
+                complete = false;
+                break;
+            };
+            definitions.push(definition);
+            at = definition;
+        }
+    }
+    (definitions, complete)
+}
 
 /// Whether an aggregate call is one over a window.
 fn over_window(ast: &Ast, aggregate: NodeId) -> bool {

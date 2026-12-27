@@ -17,9 +17,9 @@ use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::scope::{ScopeId, Scopes, Source, build_scope, find_all_in_scope};
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, Origin, Relation,
-    Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens, excludes,
-    inner_query, is_call_star, qualify, size,
+    Analysis, Graph, Lookup, MAX_BYTES, MAX_NODES, MAX_TOTAL_WORK, MAX_WORK, NO_WINDOW, Origin,
+    Relation, Resolution, SCAN, SourceColumn, TableSchema, Unresolved, check_size, check_tokens,
+    excludes, inner_query, is_call_star, named_windows, qualify, size,
 };
 use crate::redact::redact_node;
 
@@ -944,7 +944,9 @@ fn columns(
         kind,
         StatementKind::Query | StatementKind::Insert | StatementKind::Create
     );
-    let query = is_query.then(|| inner_query(ast, statement).ok()).flatten();
+    let query = is_query
+        .then(|| inner_query(ast, statement, dialect).ok())
+        .flatten();
     // The tree the columns are resolved in, and where its predicates are looked for
     let (built, top) = match &query {
         Some((query, _)) => {
@@ -1213,6 +1215,12 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             if self.graph.analysis.ast.is(at, Kind::Column) {
                 self.column(at, &mut read);
             }
+            let (windows, defined) = named_windows(self.graph.analysis.ast, [at]);
+            read.complete &= defined;
+            for window in windows {
+                let found = self.reads(window);
+                self.add(&mut read, &found);
+            }
         }
         read.complete &= !self.exhausted();
         let read = Rc::new(read);
@@ -1231,6 +1239,14 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
 
     /// Adds what the column reference `column` takes its value from.
     fn column(&mut self, column: NodeId, read: &mut Read) {
+        let ast = &*self.graph.analysis.ast;
+        let pivot = std::iter::successors(Some(column), |&at| ast[at].parent)
+            .take_while(|&at| !ast.is(at, Kind::Query))
+            .find(|&at| ast[at].arg_key.as_deref() == Some("pivots"));
+        if let Some(source) = pivot.and_then(|pivot| ast[pivot].parent) {
+            let found = self.reads(source);
+            return self.add(read, &found);
+        }
         let Some(&scope) = self.owners.get(&column) else {
             read.complete = false;
             return;
@@ -1272,7 +1288,10 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         }
         match analysis.resolve(scope, column, site, &[], &parts) {
             Resolution::Relations {
-                relations, unsure, ..
+                scope,
+                relations,
+                unsure,
+                ..
             } => {
                 for relation in &relations {
                     self.relation(relation, read);
@@ -1374,12 +1393,12 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                 merged,
             } => {
                 let relations = self.graph.analysis.relations(scope).unwrap_or_default();
-                match relations.iter().find(|r| r.name == source) {
+                match relations.iter().find(|r| r.node == source) {
                     Some(relation) => self.relation(relation, &mut read),
                     None => read.complete = false,
                 }
                 if let Some(column) = column.filter(|_| merged) {
-                    let (others, unsure) = self.graph.analysis.merged(scope, &source, &column);
+                    let (others, unsure) = self.graph.analysis.merged(scope, source, &column);
                     for other in &others {
                         self.relation(other, &mut read);
                     }
@@ -1476,8 +1495,10 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     fn predicate_columns(&mut self, condition: NodeId, holder: NodeId) -> Vec<PredicateColumn> {
         let ast = &*self.graph.analysis.ast;
         let left = MAX_NODES.saturating_sub(self.named);
-        let mut columns: Vec<NodeId> = ast
-            .walk(condition, true)
+        let (windows, defined) = named_windows(ast, ast.walk(condition, true));
+        let mut columns: Vec<NodeId> = std::iter::once(condition)
+            .chain(windows)
+            .flat_map(|part| ast.walk(part, true))
             .filter(|&node| ast.is(node, Kind::Column) && !excludes(ast, node))
             .take(left + 1)
             .collect();
@@ -1489,8 +1510,12 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .map(|column| self.predicate_column(column, holder))
             .collect();
         found.extend(self.stars(condition).into_iter().map(|star| star.2));
-        if cut {
-            let what = "more columns than are listed".to_owned();
+        if cut || !defined {
+            let what = match cut {
+                true => "more columns than are listed",
+                false => NO_WINDOW,
+            };
+            let what = what.to_owned();
             found.push(PredicateColumn {
                 name: "*".to_owned(),
                 sources: Vec::new(),
@@ -1503,7 +1528,10 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     /// Each `*` in a call of a condition, as `hash(*)`: where it stands and what it takes.
     pub(crate) fn stars(&mut self, condition: NodeId) -> Vec<(NodeId, ScopeId, PredicateColumn)> {
         let ast = &*self.graph.analysis.ast;
-        let found = ast.walk(condition, true).filter(|&n| is_call_star(ast, n));
+        let (windows, _) = named_windows(ast, ast.walk(condition, true));
+        let parts = std::iter::once(condition).chain(windows);
+        let found = parts.flat_map(|part| ast.walk(part, true));
+        let found = found.filter(|&n| is_call_star(ast, n));
         let found: Vec<(NodeId, ScopeId)> = found
             .filter_map(|star| {
                 let mut above = std::iter::successors(ast[star].parent, |&at| ast[at].parent);

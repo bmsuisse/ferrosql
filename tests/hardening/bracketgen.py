@@ -6,6 +6,7 @@ as CTEs.
 """
 
 import random
+import re
 from dataclasses import dataclass, field
 
 NONE = frozenset()
@@ -32,6 +33,9 @@ class From:
     def once(self, name):
         found = [c for c in self.columns if c.name == name]
         return found[0] if len(found) == 1 else None
+
+    def first(self, name):
+        return next((c for c in self.columns if c.name == name), None)
 
     def refs(self):
         """`(text, column)` of all that can be named."""
@@ -74,14 +78,26 @@ class Brackets:
         self.found.reads[alias] = tables
         return From(sql, {alias: unique(columns)}, columns, tables)
 
+    def listed(self, alias, columns):
+        """`alias`, maybe with a column list, and the columns it has then."""
+        if self.r.random() > 0.2:
+            return alias, columns
+        names = self.r.sample([*KEYS, *(self.fresh("l") for _ in columns)], len(columns))
+        return f"{alias}({', '.join(names)})", [Column(n, c.sources) for n, c in zip(names, columns)]
+
     def table(self):
-        name = self.fresh("t")
+        free = [name for name in self.ctes if f"s.{name}" not in self.found.schema]
+        # A table may have the name of a CTE
+        name = self.r.choice([self.fresh("t")] * 4 + free)
         names = ["id", *["k"] * self.r.randint(0, 1), f"p{self.n}", f"q{self.n}"]
         self.found.schema[f"s.{name}"] = names
         columns = [Column(c, frozenset({f"{name}.{c}"})) for c in names]
         alias = self.fresh(self.prefix)
         sql = self.r.choice([f"s.{name}"] * 8 + [f"STREAM s.{name}", f"STREAM(s.{name})"])
-        return self.named(alias, columns, self.wrap(f"{sql} {alias}"), frozenset({name}))
+        if name in self.ctes and self.r.random() < 0.5:
+            return From(self.wrap(sql), {}, columns, frozenset({name}))
+        text, columns = self.listed(alias, columns)
+        return self.named(alias, columns, self.wrap(f"{sql} {text}"), frozenset({name}))
 
     def wrap(self, sql):
         return f"({sql})" if self.brackets else sql
@@ -103,22 +119,38 @@ class Brackets:
         if kind == "cte":
             name = r.choice(list(self.ctes))
             columns, tables = self.ctes[name]
+            if r.random() < 0.2:
+                return From(name, {}, columns, tables)
             return self.named(alias, columns, f"{name} {alias}", tables)
         if kind == "derived":
             sql, columns, tables = self.query(depth + 1)
+            within, columns = self.listed(self.fresh("i"), columns)
+            text, columns = self.listed(alias, columns)
             if self.as_ctes:
                 self.with_.append(f"d{alias} AS ({sql})")
-                return self.named(alias, columns, f"d{alias} {alias}", tables)
-            return self.named(alias, columns, f"({self.wrap(sql)}) {alias}", tables)
+                return self.named(alias, columns, f"(d{alias} {within}) {text}", tables)
+            sql = f"({self.wrap(sql)})"
+            if "(" in within:
+                sql = f"({sql} {within})"
+            return self.named(alias, columns, f"{sql} {text}", tables)
         inner = self.sources(depth + 1)
         inner.sql = self.wrap(inner.sql)
         if kind == "bracket":
             return From(f"({inner.sql})", inner.relations, inner.columns, inner.tables)
-        usable = [c for c in unique(inner.columns) if c.name not in KEYS]
-        if kind == "named" or len(usable) < 2:
-            return self.named(alias, inner.columns, f"({inner.sql}) {alias}", inner.tables)
-        one, two = r.sample(usable, 2)
-        left = [c for c in inner.columns if c not in (one, two)]
+        pivoted = kind != "named" and self.pivot(f"({inner.sql})", kind, inner)
+        if pivoted:
+            return pivoted
+        text, columns = self.listed(alias, inner.columns)
+        return self.named(alias, columns, f"({inner.sql}) {text}", inner.tables)
+
+    def pivot(self, sql, kind, of):
+        """A `PIVOT` or `UNPIVOT` after `sql`, which shows `of`, if that has columns for it."""
+        usable = [c for c in unique(of.columns) if c.name not in KEYS]
+        if len(usable) < 2:
+            return None
+        alias = self.fresh(self.prefix)
+        one, two = self.r.sample(usable, 2)
+        left = [c for c in of.columns if c not in (one, two)]
         both = one.sources | two.sources
         if kind == "pivot":
             new = [Column(self.fresh("x"), both)]
@@ -126,7 +158,7 @@ class Brackets:
         else:
             new = [Column(self.fresh("n"), NONE), Column(self.fresh("v"), both)]
             clause = f"UNPIVOT ({new[1].name} FOR {new[0].name} IN ({one.name}, {two.name}))"
-        return self.named(alias, left + new, f"({inner.sql}) {clause} {alias}", inner.tables)
+        return self.named(alias, left + new, f"{sql} {clause} {alias}", of.tables)
 
     def lateral(self, before):
         """A subquery which reads a column of what stands before it."""
@@ -146,6 +178,8 @@ class Brackets:
             lateral = r.random() < 0.15 and any("." in text for text, _ in left.refs())
             right = self.lateral(left) if lateral else self.item(depth)
             left = self.join(left, right, lateral)
+            if r.random() < 0.1 and re.search(r"(ON true|ON \S+ = \S+|USING \([^()]*\))$", left.sql):
+                left = self.pivot(left.sql, r.choice(["pivot", "unpivot"]), left) or left
         return left
 
     def join(self, left, right, lateral):
@@ -153,25 +187,31 @@ class Brackets:
         tables = left.tables | right.tables
         relations = left.relations | right.relations
         columns = left.columns + right.columns
+        # Without a condition the `PIVOT` is of both sides
+        pivot = re.search(r"PIVOT \((?:[^()]|\([^()]*\))*\) (\w+)$", right.sql)
         if lateral or r.random() < 0.15:
             sql = f"{left.sql}{r.choice([', ', ' CROSS JOIN '])}{right.sql}"
+            if pivot:
+                self.found.reads[pivot[1]] |= left.tables
             return From(sql, relations, columns, tables)
         side = r.choice(["", "LEFT ", "RIGHT ", "FULL "])
         common = {c.name for c in left.columns} & {c.name for c in right.columns}
-        merges = common and all(left.once(name) and right.once(name) for name in common)
         kind = r.choice(["ON", "SEMI", "USING", "USING", "NATURAL"])
-        names = [name for name in KEYS if left.once(name) and right.once(name)]
+        names = [name for name in KEYS if name in common]
         if kind == "USING" and names:
             names = r.sample(names, r.randint(1, len(names)))
-            self.found.keys += [left.once(name).sources | right.once(name).sources for name in names]
+            self.found.keys += [left.first(name).sources | right.first(name).sources for name in names]
             if r.random() < 0.15:
-                columns = [left.once(name) for name in names] + [c for c in left.columns if c.name not in names]
+                keys = [left.first(name) for name in names]
+                columns = keys + [c for c in left.columns if c not in keys]
                 sql = f"{left.sql} LEFT {r.choice(['SEMI', 'ANTI'])} JOIN {right.sql} USING ({', '.join(names)})"
                 return From(sql, left.relations, columns, tables)
             sql = f"{left.sql} {side}JOIN {right.sql} USING ({', '.join(names)})"
-        elif kind == "NATURAL" and merges:
-            names = [c.name for c in left.columns if c.name in common]
+        elif kind == "NATURAL" and common:
+            names = list(dict.fromkeys(c.name for c in left.columns if c.name in common))
             sql = f"{left.sql} NATURAL {side}JOIN {right.sql}"
+            if pivot:
+                self.found.reads[pivot[1]] |= left.tables
         else:
             sides = [[text for text, _ in side.refs() if "." in text] for side in (left, right)]
             on = f"ON {' = '.join(map(r.choice, sides))}" if all(sides) else "ON true"
@@ -179,8 +219,12 @@ class Brackets:
                 sql = f"{left.sql} LEFT {r.choice(['SEMI', 'ANTI'])} JOIN {right.sql} {on}"
                 return From(sql, left.relations, left.columns, tables)
             return From(f"{left.sql} {side}JOIN {right.sql} {on}", relations, columns, tables)
-        merged = [Column(n, left.once(n).sources | right.once(n).sources) for n in names]
-        return From(sql, relations, merged + [c for c in columns if c.name not in names], tables)
+        # Of a name which a side has twice, the first is merged
+        keys = [(left.first(name), right.first(name)) for name in names]
+        merged = [Column(one.name, one.sources | two.sources) for one, two in keys]
+        rest = [c for c in left.columns if c not in [one for one, _ in keys]]
+        rest += [c for c in right.columns if c not in [two for _, two in keys]]
+        return From(sql, relations, merged + rest, tables)
 
     def select(self, depth, names=None):
         r = self.r
@@ -194,7 +238,7 @@ class Brackets:
                 name = r.choice([text, column.name])
                 return f"SELECT * EXCEPT ({name}) FROM {found.sql}", columns, found.tables
             return f"SELECT * FROM {found.sql}", found.columns, found.tables
-        items, out, tables = [], [], found.tables
+        items, out, tables, windows = [], [], found.tables, []
         keys = [ref for ref in refs if ref[0] in KEYS]
         names = names or [r.choice(["id", self.fresh("c")]), self.fresh("c")][: r.randint(1, 2)]
         for name in names:
@@ -203,13 +247,20 @@ class Brackets:
             if r.random() < 0.2:
                 other, column = r.choice(refs)
                 text, sources = f"concat({text}, {other})", sources | column.sources
-            kind = r.choice(["plain"] * 6 + ["path"] * 2 + ["call"] * 2 + ["scalar"])
+            kind = r.choice(["plain"] * 6 + ["path"] * 2 + ["call"] * 2 + ["scalar", "window"])
             if kind == "path" and "(" not in text and text != "1":
                 text += r.choice([".f", "[0]", "[0].f", "['f']"])
             elif kind == "call":
                 call = r.choice(["max({})", "count({}) OVER ()", "sum({}) FILTER (WHERE {} > 1)"])
                 other, column = r.choice(refs)
                 text, sources = call.format(text, other), sources | (column.sources if "FILTER" in call else NONE)
+            elif kind == "window":
+                (part, of), (order, by) = r.choice(refs), r.choice(refs)
+                base, window = self.fresh("w"), self.fresh("w")
+                windows += [f"{base} AS (PARTITION BY {part})", f"{window} AS ({base} ORDER BY {order})"]
+                name_of, by = r.choice([(base, NONE), (window, by.sources)])
+                over = r.choice([name_of, f"({name_of})"])
+                text, sources = f"lag({text}) OVER {over}", sources | of.sources | by
             elif kind == "scalar":
                 inner = self.table()
                 key = inner.columns[-1]
@@ -217,7 +268,8 @@ class Brackets:
                 sources, tables = sources | key.sources, tables | inner.tables
             items.append(f"{text} AS {name}")
             out.append(Column(name, sources))
-        return f"SELECT {', '.join(items)} FROM {found.sql}", out, tables
+        clause = f" WINDOW {', '.join(windows)}" if windows else ""
+        return f"SELECT {', '.join(items)} FROM {found.sql}{clause}", out, tables
 
     def query(self, depth):
         if self.r.random() < 0.15:

@@ -6,11 +6,18 @@ Fixed in `query_blocks` and `partial_lineage`, which could leave out a table and
 - the key of a `USING` or `NATURAL` join in parentheses, behind a `*` or beside a third table named one side only;
 - a `LATERAL` which reads the one before it, and other relations which read each other;
 - a block with two `PIVOT`s in parentheses listed no relations;
-- two tables of one name, `s1.x` and `s2.x`, were taken for the first.
+- a `PIVOT` or `UNPIVOT` took its columns from a relation beside it, and one behind a join, `a JOIN b ON .. PIVOT (..)`
+  or in Spark and Databricks `a, b PIVOT (..)`, was not taken to be of the whole join;
+- `OVER w` did not read the columns of `WINDOW w AS (..)`, nor of the window which that one names;
+- an alias used again inside the parentheses of a relation made its block list no relations;
+- the inner column list of `((SELECT ..) i(a, b)) o` was not read;
+- two relations of one name, `s1.x` and `s2.x` or a CTE `x`, were taken for the first;
+- a `USING` or `NATURAL` key which one side has twice, or may have in a table without a schema: Spark merges the first
+  and keeps the other. Such a key, and the order of a `*` over it, is now incomplete.
 
 `USING` joins in parentheses list their keys. A block says so when joins inside a relation are not listed. The keys of a
-Spark or Databricks `SELECT *` over `USING` or `NATURAL` come first, as Spark puts them. Such an answer may now be
-incomplete where it was complete by chance.
+`SELECT *` over `USING` or `NATURAL` come first in Spark, Databricks and Postgres, as these put them. Such an answer may
+now be incomplete where it was complete by chance.
 
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit

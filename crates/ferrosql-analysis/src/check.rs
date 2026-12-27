@@ -369,7 +369,7 @@ fn check_statement(
     report: &mut Report,
 ) {
     let built = check_size(ast, statement)
-        .and_then(|_| inner_query(ast, statement))
+        .and_then(|_| inner_query(ast, statement, dialect))
         .and_then(|(query, _)| scopes_of(ast, query, dialect));
     let (scopes, root) = match built {
         Ok(Some(built)) => built,
