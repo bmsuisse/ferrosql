@@ -10,8 +10,13 @@
 
 pub use ferrosql_core::{
     blocks, check, diff, errors, expressions, facts, format, join_lineage, jsonpath, lineage,
-    output_schema, partial_lineage, planner, redact, split, sql, template, transforms, transpile,
+    output_schema, partial_lineage, planner, redact, split, template, transforms, transpile,
 };
+
+#[cfg(not(feature = "macros"))]
+pub use ferrosql_core::{bind, fragment, render, sql};
+#[cfg(feature = "macros")]
+pub use ferrosql_macros::{bind, fragment, render, sql};
 
 #[cfg(feature = "tokio")]
 pub use ferrosql_core::tokio;

@@ -23,6 +23,11 @@ export interface BlockColumn {
   direct: boolean
 }
 
+export interface BoundTemplate {
+  sql: string
+  paramOrder: Array<number>
+}
+
 export declare function check(sql: string, tables: Array<Table>, options?: DialectOptions | undefined | null): Array<Diagnostic>
 
 export interface ColumnFacts {
@@ -166,6 +171,10 @@ export interface TableName {
   db?: string
   name: string
 }
+
+export declare function templateBind(request: string): BoundTemplate
+
+export declare function templateRender(request: string): string
 
 export interface Token {
   type: string

@@ -113,3 +113,42 @@ export function queryBlocks(
   sql: string,
   options?: Omit<FactsOptions, 'knownFunctions'> & { schema?: Schema },
 ): QueryBlocks
+
+export interface TemplateOptions extends DialectOptions {
+  pretty?: boolean
+  identify?: boolean
+}
+
+export interface BindOptions extends TemplateOptions {
+  paramStyle?: 'dollar' | '$1' | '$' | 'qmark' | '?' | 'atp' | '@p1' | '@p' | 'colon' | ':1' | 'pyformat' | '%s'
+}
+
+export interface BoundQuery {
+  sql: string
+  params: unknown[]
+}
+
+export type SqlLiteral = string | number | bigint | boolean | null | undefined | Date | Uint8Array
+
+export interface SqlSlot {
+  readonly [key: symbol]: true
+}
+
+export function ident(name: string): SqlSlot
+export { ident as i }
+export function table(name: string): SqlSlot
+export function column(name: string): SqlSlot
+export function literal(value: SqlLiteral | SqlLiteral[]): SqlSlot
+export { literal as l }
+
+export function fragment(strings: TemplateStringsArray, ...values: unknown[]): SqlSlot
+
+export function sql(strings: TemplateStringsArray, ...values: unknown[]): string
+export function sql(
+  options?: string | TemplateOptions,
+): (strings: TemplateStringsArray, ...values: unknown[]) => string
+
+export function bind(strings: TemplateStringsArray, ...values: unknown[]): BoundQuery
+export function bind(
+  options?: string | BindOptions,
+): (strings: TemplateStringsArray, ...values: unknown[]) => BoundQuery

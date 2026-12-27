@@ -37,6 +37,13 @@ char *ferrosql_partial_lineage(const char *request);
  * -> [{kind, reads, writes, columns, predicates, complete, incomplete}] */
 char *ferrosql_query_facts(const char *request);
 
+/* {texts, slots, args, dialect?, pretty?, identify?} -> SQL string */
+char *ferrosql_template_render(const char *request);
+
+/* {texts, slots, args, dialect?, pretty?, identify?, paramStyle?}
+ * -> {sql, paramOrder: [usize, ...]} */
+char *ferrosql_template_bind(const char *request);
+
 /* Frees a response; null is ignored. */
 void ferrosql_free(char *response);
 

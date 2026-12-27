@@ -258,6 +258,7 @@ version = "0.4.0"
 dependencies = [
  "ferrosql",
  "ferrosql-core",
+ "ferrosql-macros",
  "tokio",
 ]
 
@@ -334,6 +335,10 @@ dependencies = [
  "tokio",
  "toml",
 ]
+
+[[package]]
+name = "ferrosql-macros"
+version = "0.4.0"
 
 [[package]]
 name = "ferrosql-node"

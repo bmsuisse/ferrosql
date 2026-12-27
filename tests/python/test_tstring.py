@@ -259,3 +259,55 @@ def test_custom_functions_and_composition():
 def test_a_str_is_not_a_template():
     with pytest.raises(TypeError, match="takes a t-string"):
         ferrosql.sql("SELECT 1")
+    with pytest.raises(TypeError, match="takes a t-string"):
+        ferrosql.bind("SELECT 1")
+
+
+def test_psycopg_specs_and_nested_templates():
+    inner = t("name = {n} AND role = {r:l}", n="O'Reilly", r="admin")
+    query = ferrosql.sql(t("SELECT * FROM {tbl:i} WHERE {inner:q}", tbl="users", inner=inner), "postgres")
+    assert query.sql("postgres") == """SELECT * FROM "users" WHERE name = 'O''Reilly' AND role = 'admin'"""
+    query_val = ferrosql.sql(t("SELECT * FROM {tbl:i} WHERE {inner}", tbl="users", inner=inner), "postgres")
+    assert query_val.sql("postgres") == """SELECT * FROM "users" WHERE name = 'O''Reilly' AND role = 'admin'"""
+
+
+def test_bind_dialects_and_nested_templates():
+    import uuid
+
+    uid = uuid.uuid4()
+    marker = object()
+    inner = t("name = {n} AND status = {s:l}", n="'; DROP TABLE users; --", s="active")
+
+    sql, params = ferrosql.bind(
+        t("SELECT * FROM {tbl:i} WHERE {inner} AND id = {uid} AND tag IN {tags}", tbl="users", inner=inner, uid=uid, tags=[1, marker]),
+        "postgres",
+    )
+    assert sql == '''SELECT * FROM "users" WHERE (name = $1 AND status = 'active') AND id = $2 AND tag IN ($3, $4)'''
+    assert params == ["'; DROP TABLE users; --", uid, 1, marker]
+    assert params[3] is marker
+
+    tsql, tparams = ferrosql.bind(t("SELECT {a}, {b}", a=1, b="x"), "tsql")
+    assert (tsql, tparams) == ("SELECT @p1, @p2", [1, "x"])
+
+    ora, oparams = ferrosql.bind(t("SELECT {a}, {b}", a=1, b="x"), "oracle")
+    assert (ora, oparams) == ("SELECT :1, :2", [1, "x"])
+
+    dbx, dparams = ferrosql.bind(t("SELECT * FROM {t:table} WHERE a = {a}", t="s.t", a=7), "databricks")
+    assert (dbx, dparams) == ("SELECT * FROM `s`.`t` WHERE a = ?", [7])
+
+    py_sql, py_params = ferrosql.bind(t("SELECT {a}, {b}", a=1, b="x"), "postgres", param_style="%s")
+    assert (py_sql, py_params) == ("SELECT %s, %s", [1, "x"])
+
+    with pytest.raises(ValueError, match="Unknown param style"):
+        ferrosql.bind(t("SELECT {a}", a=1), "postgres", param_style="bogus")
+    with pytest.raises(ValueError, match="empty list"):
+        ferrosql.bind(t("SELECT 1 WHERE 1 IN {v}", v=[]), "postgres")
+    with pytest.raises(TypeError, match="cannot be nested"):
+        ferrosql.bind(t("SELECT 1 WHERE 1 IN {v}", v=[[1]]), "postgres")
+
+
+def test_bind_executes_in_duckdb():
+    duckdb = pytest.importorskip("duckdb")
+    for value in (v for v in HOSTILE if "\x00" not in v):
+        sql, params = ferrosql.bind(t("SELECT {v} AS v", v=value), "duckdb")
+        assert duckdb.execute(sql, params).fetchall() == [(value,)]

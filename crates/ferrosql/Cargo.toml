@@ -12,8 +12,11 @@ include = ["src/**/*", "LICENSE", "NOTICE"]
 
 [dependencies]
 ferrosql-core = { workspace = true }
+ferrosql-macros = { workspace = true, optional = true }
 
 [features]
+default = ["macros"]
+macros = ["dep:ferrosql-macros"]
 tokio = ["ferrosql-core/tokio"]
 
 # For the examples: the batch one awaits on the tokio pool.

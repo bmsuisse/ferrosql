@@ -271,3 +271,9 @@ def format_sql(
     keyword_case: Literal["preserve", "upper", "lower"] = "preserve",
     comma: Literal["trailing", "leading"] = "trailing",
 ) -> Formatted: ...
+
+def sql(template: Any, dialect: Any = None) -> Any:
+    """Build an AST expression from a Python 3.14+ t-string with safe literal/identifier slots."""
+
+def bind(template: Any, dialect: Any = None, param_style: str | None = None) -> tuple[str, list[Any]]:
+    """Build `(sql, params)` from a Python 3.14+ t-string (`:i`, `:l`, `:q`, `:table`, `:column`)."""

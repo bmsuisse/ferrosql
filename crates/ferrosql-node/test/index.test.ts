@@ -4,12 +4,21 @@ import { test } from 'node:test'
 
 import {
   FerrosqlError,
+  bind,
   check,
+  column,
   format,
+  fragment,
+  i,
+  ident,
+  l,
+  literal,
   parse,
   partialLineage,
   queryBlocks,
   queryFacts,
+  sql,
+  table,
   tokenize,
   transpile,
   transpileBatch,
@@ -121,4 +130,33 @@ test('transpileBatch runs off the main thread', async () => {
   const many = await Promise.all(Array.from({ length: 16 }, () => transpileBatch(['SELECT 1'])))
   assert.equal(many.length, 16)
   await assert.rejects(transpileBatch(['x'], { read: 'nope' }), failure('value'))
+})
+
+test('sql and bind tagged templates', () => {
+  const hostile = "x' OR '1'='1"
+  const cond = fragment`name = ${hostile} AND role = ${l('admin')}`
+  const rendered = sql('postgres')`SELECT ${column('u.id')} FROM ${table('sales.users')} WHERE ${cond} AND id IN ${[1, 2]}`
+  assert.equal(
+    rendered,
+    `SELECT "u"."id" FROM "sales"."users" WHERE (name = 'x'' OR ''1''=''1' AND role = 'admin') AND id IN (1, 2)`,
+  )
+  assert.equal(sql`SELECT ${ident('a')}, ${literal("'")}`, `SELECT "a", ''''`)
+
+  const obj = { id: 99 }
+  const bound = bind('postgres')`SELECT * FROM ${i('users')} WHERE ${cond} AND meta = ${obj} AND id IN ${[10, 20]}`
+  assert.equal(
+    bound.sql,
+    `SELECT * FROM "users" WHERE (name = $1 AND role = 'admin') AND meta = $2 AND id IN ($3, $4)`,
+  )
+  assert.deepEqual(bound.params, [hostile, obj, 10, 20])
+  assert.equal(bound.params[1], obj)
+
+  assert.equal(bind('tsql')`SELECT ${1}, ${'a'}`.sql, 'SELECT @p1, @p2')
+  assert.equal(bind('oracle')`SELECT ${1}, ${'a'}`.sql, 'SELECT :1, :2')
+  assert.equal(bind('databricks')`SELECT ${1}, ${'a'}`.sql, 'SELECT ?, ?')
+  assert.equal(bind({ dialect: 'postgres', paramStyle: '%s' })`SELECT ${1}, ${'a'}`.sql, 'SELECT %s, %s')
+
+  assert.throws(() => sql('SELECT 1')('not a template' as unknown as TemplateStringsArray), TypeError)
+  assert.throws(() => sql('postgres')`SELECT * FROM ${'users'}`, failure('value'))
+  assert.throws(() => bind('postgres')`SELECT 1 WHERE 1 IN ${[]}`, failure('value'))
 })

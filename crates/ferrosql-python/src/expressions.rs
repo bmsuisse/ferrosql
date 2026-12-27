@@ -2002,6 +2002,7 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let _ = DTYPE_MEMBERS.set(py, members);
     modules.set_item("ferrosql.expressions", &module)?;
     parent.add_function(wrap_pyfunction!(template::sql, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::bind, parent)?)?;
     parent.add("expressions", module)?;
 
     modules::install(parent)

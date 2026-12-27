@@ -1,7 +1,9 @@
 //! Reads a t-string `Template` for `ferrosql.sql` and hands its parts to `ferrosql_core::template`.
 
+use std::borrow::Cow;
+
 use ferrosql_core::ast::{Ast, NodeId};
-use ferrosql_core::template::{Arg, Template, TemplateError};
+use ferrosql_core::template::{Arg, Fragment, Param, ParamStyle, Template, TemplateError};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{
@@ -19,6 +21,7 @@ enum Owned {
     Plain(Arg<'static>),
     List(Vec<Owned>),
     Expr(Ast, NodeId),
+    Fragment(Vec<String>, Vec<(String, String)>, Vec<Owned>),
 }
 
 impl Owned {
@@ -27,7 +30,127 @@ impl Owned {
             Self::Plain(arg) => arg.clone(),
             Self::List(items) => Arg::List(items.iter().map(Self::arg).collect()),
             Self::Expr(ast, id) => Arg::Expr(ast, *id),
+            Self::Fragment(texts, slots, args) => Arg::Fragment(Fragment {
+                texts: texts.iter().map(|s| Cow::Borrowed(s.as_str())).collect(),
+                slots: slots
+                    .iter()
+                    .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
+                    .collect(),
+                args: args.iter().map(Self::arg).collect(),
+            }),
         }
+    }
+}
+
+fn template_parts<'py>(template: &Object<'py>) -> Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    match (
+        template.getattr("strings"),
+        template.getattr("interpolations"),
+    ) {
+        (Ok(strings), Ok(interpolations)) => Some((strings, interpolations)),
+        _ => None,
+    }
+}
+
+type TemplateParts = (Vec<String>, Vec<(String, String)>, Vec<Owned>);
+
+fn read_template(
+    template: &Object<'_>,
+    mut bound: Option<&mut Vec<Py<PyAny>>>,
+) -> PyResult<TemplateParts> {
+    let Some((strings, interpolations)) = template_parts(template) else {
+        return Err(PyTypeError::new_err(format!(
+            "sql() takes a t-string (Python 3.14+), not a {}",
+            template.get_type().name()?
+        )));
+    };
+    let strings: Vec<String> = strings.extract()?;
+    let mut slots = Vec::new();
+    let mut values = Vec::new();
+    for item in interpolations.try_iter()? {
+        let item = item?;
+        let name: String = item.getattr("expression")?.extract()?;
+        let spec: String = item.getattr("format_spec")?.extract()?;
+        if !item.getattr("conversion")?.is_none() {
+            return Err(PyValueError::new_err(format!(
+                "{{{name}}}: conversions (!r, !s, !a and =) are not supported"
+            )));
+        }
+        let val = item.getattr("value")?;
+        let owned = match bound.as_deref_mut() {
+            Some(objs) => read_for_bind(&val, &name, &spec, objs)?,
+            None => read(&val, &name, false)?,
+        };
+        values.push(owned);
+        slots.push((name, spec));
+    }
+    Ok((strings, slots, values))
+}
+
+fn is_list_like(value: &Object<'_>) -> PyResult<bool> {
+    Ok(value.cast::<PyList>().is_ok()
+        || (value.cast::<PyTuple>().is_ok() && !value.hasattr("_fields")?))
+}
+
+fn copy_node(node: &Bound<'_, Node>) -> PyResult<Owned> {
+    let (ast, id) = handle(node)?.with(&[], |tree, id, _| {
+        let mut ast = Ast::new();
+        let id = ast.copy_from(tree.ast, id);
+        (ast, id)
+    });
+    Ok(Owned::Expr(ast, id))
+}
+
+fn read_for_bind(
+    value: &Object<'_>,
+    name: &str,
+    spec: &str,
+    bound: &mut Vec<Py<PyAny>>,
+) -> PyResult<Owned> {
+    match spec {
+        "i" | "ident" | "table" | "column" | "l" | "literal" => read(value, name, false),
+        "q" => {
+            if let Ok(node) = value.cast::<Node>() {
+                return copy_node(node);
+            }
+            if template_parts(value).is_some() {
+                let (s, sl, v) = read_template(value, Some(bound))?;
+                return Ok(Owned::Fragment(s, sl, v));
+            }
+            Err(PyValueError::new_err(format!(
+                "{{{name}:q}} needs a SQL expression or a t-string"
+            )))
+        }
+        "" => {
+            if let Ok(node) = value.cast::<Node>() {
+                return copy_node(node);
+            }
+            if template_parts(value).is_some() {
+                let (s, sl, v) = read_template(value, Some(bound))?;
+                return Ok(Owned::Fragment(s, sl, v));
+            }
+            if is_list_like(value)? {
+                let mut items = Vec::new();
+                for item in value.try_iter()? {
+                    let item = item?;
+                    if is_list_like(&item)? {
+                        return Err(PyTypeError::new_err(format!(
+                            "{{{name}}}: a list cannot be nested"
+                        )));
+                    }
+                    let idx = bound.len();
+                    bound.push(item.unbind());
+                    items.push(Owned::Plain(Arg::Bind(idx)));
+                }
+                return Ok(Owned::List(items));
+            }
+            let idx = bound.len();
+            bound.push(value.clone().unbind());
+            Ok(Owned::Plain(Arg::Bind(idx)))
+        }
+        _ => Err(PyValueError::new_err(format!(
+            "Unknown format spec {spec:?} on {{{name}}}: use i, l, q, ident, table or column"
+        ))),
     }
 }
 
@@ -77,16 +200,13 @@ fn read(value: &Object<'_>, name: &str, in_list: bool) -> PyResult<Owned> {
         return plain(Arg::Date(base_text(class, "isoformat", value)?.into()));
     }
     if let Ok(node) = value.cast::<Node>() {
-        let (ast, id) = handle(node)?.with(&[], |tree, id, _| {
-            let mut ast = Ast::new();
-            let id = ast.copy_from(tree.ast, id);
-            (ast, id)
-        });
-        return Ok(Owned::Expr(ast, id));
+        return copy_node(node);
     }
-    let is_list = value.cast::<PyList>().is_ok()
-        || (value.cast::<PyTuple>().is_ok() && !value.hasattr("_fields")?);
-    if is_list && !in_list {
+    if template_parts(value).is_some() {
+        let (s, sl, v) = read_template(value, None)?;
+        return Ok(Owned::Fragment(s, sl, v));
+    }
+    if is_list_like(value)? && !in_list {
         let items: PyResult<_> = value
             .try_iter()?
             .map(|item| read(&item?, name, true))
@@ -108,7 +228,8 @@ fn template_error(py: Python<'_>, error: TemplateError) -> PyErr {
 }
 
 /// The expression of a t-string, each interpolation in place as a node: `{x}` is a literal (or a
-/// copy of an expression), `{x:ident}`, `{x:table}` and `{x:column}` are quoted names.
+/// copy of an expression or nested t-string), `{x:i}` (`:ident`), `{x:table}` and `{x:column}` are
+/// quoted names, `{x:l}` is a literal, and `{x:q}` is a SQL expression or fragment.
 #[pyfunction]
 #[pyo3(signature = (template, dialect=None))]
 pub fn sql<'py>(
@@ -116,31 +237,8 @@ pub fn sql<'py>(
     template: &Object<'py>,
     dialect: Option<&Object<'py>>,
 ) -> PyResult<Bound<'py, Node>> {
-    let (Ok(strings), Ok(interpolations)) = (
-        template.getattr("strings"),
-        template.getattr("interpolations"),
-    ) else {
-        return Err(PyTypeError::new_err(format!(
-            "sql() takes a t-string (Python 3.14+), not a {}",
-            template.get_type().name()?
-        )));
-    };
-    let strings: Vec<String> = strings.extract()?;
+    let (strings, slots, values) = read_template(template, None)?;
     let strings: Vec<_> = strings.iter().map(String::as_str).collect();
-    let mut slots = Vec::new();
-    let mut values = Vec::new();
-    for item in interpolations.try_iter()? {
-        let item = item?;
-        let name: String = item.getattr("expression")?.extract()?;
-        let spec: String = item.getattr("format_spec")?.extract()?;
-        if !item.getattr("conversion")?.is_none() {
-            return Err(PyValueError::new_err(format!(
-                "{{{name}}}: conversions (!r, !s, !a and =) are not supported"
-            )));
-        }
-        values.push(read(&item.getattr("value")?, &name, false)?);
-        slots.push((name, spec));
-    }
     let slots: Vec<_> = slots
         .iter()
         .map(|(name, spec)| (name.as_str(), spec.as_str()))
@@ -155,4 +253,55 @@ pub fn sql<'py>(
         Ok(tree.handle(root))
     });
     wrap(py, &filled.map_err(|error| template_error(py, error))?)
+}
+
+/// Psycopg-style parameterized query from a t-string: `{x}` becomes a dialect placeholder (`$1`,
+/// `?`, `@p1`, `:1`, `%s`), `:i`/`:ident`/`:table`/`:column` quote names, `:l` inlines literals,
+/// and `:q` splices expressions or nested t-strings. Returns `(sql, params)`.
+#[pyfunction]
+#[pyo3(signature = (template, dialect=None, param_style=None))]
+pub fn bind<'py>(
+    py: Python<'py>,
+    template: &Object<'py>,
+    dialect: Option<&Object<'py>>,
+    param_style: Option<&str>,
+) -> PyResult<(String, Vec<Py<PyAny>>)> {
+    let Some(_) = template_parts(template) else {
+        return Err(PyTypeError::new_err(format!(
+            "bind() takes a t-string (Python 3.14+), not a {}",
+            template.get_type().name()?
+        )));
+    };
+    let mut bound_objs = Vec::new();
+    let (strings, slots, values) = read_template(template, Some(&mut bound_objs))?;
+    let strings: Vec<_> = strings.iter().map(String::as_str).collect();
+    let slots: Vec<_> = slots
+        .iter()
+        .map(|(name, spec)| (name.as_str(), spec.as_str()))
+        .collect();
+    let style = match param_style {
+        Some(name) => Some(ParamStyle::parse(name).map_err(|error| template_error(py, error))?),
+        None => None,
+    };
+    let checked = Template::new(&strings, &slots, &resolve(dialect)?)
+        .map_err(|error| template_error(py, error))?;
+    let args: Vec<_> = values.iter().map(Owned::arg).collect();
+    let bound = checked
+        .bind(&args, style, Default::default())
+        .map_err(|error| template_error(py, error))?;
+    let mut params = Vec::with_capacity(bound.params.len());
+    for param in bound.params {
+        match param {
+            Param::Bind(idx) => {
+                let obj = bound_objs
+                    .get(idx)
+                    .ok_or_else(|| PyValueError::new_err("Missing bound parameter"))?;
+                params.push(obj.clone_ref(py));
+            }
+            _ => {
+                return Err(PyValueError::new_err("Unexpected literal bound parameter"));
+            }
+        }
+    }
+    Ok((bound.sql, params))
 }

@@ -74,6 +74,55 @@ public static class Sql
         });
     }
 
+    /// <summary>Creates a composable SQL sub-template for use in <see cref="Render(SqlTemplate, string)"/> or <see cref="Bind(SqlTemplate, string)"/>.</summary>
+    public static SqlFragment Fragment(SqlTemplate template) =>
+        new(template.Texts, template.Slots);
+
+    /// <summary>Renders an interpolated SQL template with values escaped as SQL literals.</summary>
+    public static string Render(SqlTemplate template, string dialect) =>
+        Render(template, new TemplateOptions { Dialect = dialect });
+
+    /// <summary>Renders an interpolated SQL template with values escaped as SQL literals.</summary>
+    public static string Render(SqlTemplate template, TemplateOptions? options = null)
+    {
+        options ??= new();
+        var parts = SqlTemplate.EncodeTemplate(template.Texts, template.Slots, bound: null);
+        return Call<string>(Native.ferrosql_template_render, new
+        {
+            texts = parts.Texts,
+            slots = parts.Slots,
+            args = parts.Args,
+            options.Dialect,
+            options.Pretty,
+            options.Identify,
+        });
+    }
+
+    /// <summary>Builds a parameterized SQL query (<c>$1</c>, <c>?</c>, <c>@p1</c>, <c>:1</c>, <c>%s</c>) from an interpolated template.</summary>
+    public static BoundSql Bind(SqlTemplate template, string dialect) =>
+        Bind(template, new BindOptions { Dialect = dialect });
+
+    /// <summary>Builds a parameterized SQL query (<c>$1</c>, <c>?</c>, <c>@p1</c>, <c>:1</c>, <c>%s</c>) from an interpolated template.</summary>
+    public static BoundSql Bind(SqlTemplate template, BindOptions? options = null)
+    {
+        options ??= new();
+        var bound = new List<object?>();
+        var parts = SqlTemplate.EncodeTemplate(template.Texts, template.Slots, bound);
+        var reply = Call<BoundReply>(Native.ferrosql_template_bind, new
+        {
+            texts = parts.Texts,
+            slots = parts.Slots,
+            args = parts.Args,
+            options.Dialect,
+            options.Pretty,
+            options.Identify,
+            options.ParamStyle,
+        });
+        return new BoundSql(reply.Sql, reply.ParamOrder.Select(idx => bound[idx]).ToArray());
+    }
+
+    private sealed record BoundReply(string Sql, int[] ParamOrder);
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         // The data type of a parsed node nests
@@ -126,5 +175,7 @@ internal static class Native
     [DllImport(Library)] internal static extern IntPtr ferrosql_check(byte[] request);
     [DllImport(Library)] internal static extern IntPtr ferrosql_partial_lineage(byte[] request);
     [DllImport(Library)] internal static extern IntPtr ferrosql_query_facts(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_template_render(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_template_bind(byte[] request);
     [DllImport(Library)] internal static extern void ferrosql_free(IntPtr response);
 }

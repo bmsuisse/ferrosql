@@ -4,6 +4,8 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use std::borrow::Cow;
+
 use ferrosql::ast::{Meta, Value};
 use ferrosql::batch::Transpiler;
 use ferrosql::blocks::{Block, Condition, query_blocks};
@@ -14,6 +16,7 @@ use ferrosql::facts::{PredicateColumn, TableRef, function_matches, query_facts_w
 use ferrosql::generator::GeneratorOptions;
 use ferrosql::partial_lineage::{NamedTables, TableSchema, partial_lineage};
 use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
+use ferrosql::template::{Arg, Fragment, Param, ParamStyle, Template, TemplateError};
 use napi::bindgen_prelude::{AsyncTask, Env, Task};
 use napi::{Error, Result};
 use napi_derive::napi;
@@ -694,5 +697,226 @@ pub fn blocks(
             .map(|block| query_block(block, &mut writer))
             .collect(),
         incomplete: texts(&found.incomplete),
+    })
+}
+
+fn template_err(error: TemplateError) -> Error {
+    match error {
+        TemplateError::Sql(sql) => thrown(&sql),
+        TemplateError::Invalid(message) => {
+            Error::from_reason(json!({"kind": "value", "message": message}).to_string())
+        }
+        other => {
+            Error::from_reason(json!({"kind": "value", "message": other.to_string()}).to_string())
+        }
+    }
+}
+
+fn bad_arg(message: impl Into<String>) -> Error {
+    Error::from_reason(json!({"kind": "value", "message": message.into()}).to_string())
+}
+
+enum OwnedTemplateArg {
+    Plain(Arg<'static>),
+    List(Vec<OwnedTemplateArg>),
+    Fragment(Vec<String>, Vec<(String, String)>, Vec<OwnedTemplateArg>),
+}
+
+impl OwnedTemplateArg {
+    fn as_arg(&self) -> Arg<'_> {
+        match self {
+            Self::Plain(arg) => arg.clone(),
+            Self::List(items) => Arg::List(items.iter().map(Self::as_arg).collect()),
+            Self::Fragment(texts, slots, args) => Arg::Fragment(Fragment {
+                texts: texts.iter().map(|s| Cow::Borrowed(s.as_str())).collect(),
+                slots: slots
+                    .iter()
+                    .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
+                    .collect(),
+                args: args.iter().map(Self::as_arg).collect(),
+            }),
+        }
+    }
+}
+
+type TemplateParts = (Vec<String>, Vec<(String, String)>, Vec<OwnedTemplateArg>);
+
+fn parse_template_parts(value: &Json) -> Result<TemplateParts> {
+    let texts = value
+        .get("texts")
+        .and_then(Json::as_array)
+        .ok_or_else(|| bad_arg("template texts must be an array"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| bad_arg("template text must be a string"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let slots = value
+        .get("slots")
+        .and_then(Json::as_array)
+        .ok_or_else(|| bad_arg("template slots must be an array"))?
+        .iter()
+        .map(|pair| {
+            let arr = pair
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .ok_or_else(|| bad_arg("template slot must be [name, spec]"))?;
+            let name = arr[0]
+                .as_str()
+                .ok_or_else(|| bad_arg("slot name must be a string"))?;
+            let spec = arr[1]
+                .as_str()
+                .ok_or_else(|| bad_arg("slot spec must be a string"))?;
+            Ok((name.to_owned(), spec.to_owned()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let args = value
+        .get("args")
+        .and_then(Json::as_array)
+        .ok_or_else(|| bad_arg("template args must be an array"))?
+        .iter()
+        .map(parse_template_arg)
+        .collect::<Result<Vec<_>>>()?;
+    Ok((texts, slots, args))
+}
+
+fn parse_template_arg(value: &Json) -> Result<OwnedTemplateArg> {
+    let kind = value
+        .get("kind")
+        .and_then(Json::as_str)
+        .ok_or_else(|| bad_arg("template arg missing kind"))?;
+    let val = value.get("value");
+    let plain = |arg| Ok(OwnedTemplateArg::Plain(arg));
+    match kind {
+        "null" => plain(Arg::Null),
+        "bool" => plain(Arg::Bool(
+            val.and_then(Json::as_bool)
+                .ok_or_else(|| bad_arg("bool arg needs boolean value"))?,
+        )),
+        "number" => plain(Arg::Number(
+            val.and_then(Json::as_str)
+                .ok_or_else(|| bad_arg("number arg needs decimal string"))?
+                .to_owned(),
+        )),
+        "str" => plain(Arg::Str(
+            val.and_then(Json::as_str)
+                .ok_or_else(|| bad_arg("str arg needs string value"))?
+                .to_owned()
+                .into(),
+        )),
+        "bytes" => {
+            let bytes = val
+                .and_then(Json::as_array)
+                .ok_or_else(|| bad_arg("bytes arg needs byte array"))?
+                .iter()
+                .map(|b| {
+                    b.as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .ok_or_else(|| bad_arg("bytes element must be 0..=255"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            plain(Arg::Bytes(bytes.into()))
+        }
+        "date" => plain(Arg::Date(
+            val.and_then(Json::as_str)
+                .ok_or_else(|| bad_arg("date arg needs ISO string"))?
+                .to_owned()
+                .into(),
+        )),
+        "datetime" => plain(Arg::DateTime(
+            val.and_then(Json::as_str)
+                .ok_or_else(|| bad_arg("datetime arg needs ISO string"))?
+                .to_owned()
+                .into(),
+        )),
+        "bind" => {
+            let idx = val
+                .and_then(Json::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| bad_arg("bind arg needs non-negative integer index"))?;
+            plain(Arg::Bind(idx))
+        }
+        "list" => {
+            let items = val
+                .and_then(Json::as_array)
+                .ok_or_else(|| bad_arg("list arg needs array value"))?
+                .iter()
+                .map(parse_template_arg)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(OwnedTemplateArg::List(items))
+        }
+        "fragment" => {
+            let inner = val.ok_or_else(|| bad_arg("fragment arg needs value"))?;
+            let (t, s, a) = parse_template_parts(inner)?;
+            Ok(OwnedTemplateArg::Fragment(t, s, a))
+        }
+        other => Err(bad_arg(format!("unknown template arg kind {other:?}"))),
+    }
+}
+
+fn template_gen_options(req: &Json) -> GeneratorOptions {
+    let mut options = GeneratorOptions::default();
+    options.pretty = req.get("pretty").and_then(Json::as_bool).unwrap_or(false);
+    if req.get("identify").and_then(Json::as_bool) == Some(true) {
+        options.identify = Identify::Always;
+    }
+    options
+}
+
+#[napi(object)]
+pub struct BoundTemplate {
+    pub sql: String,
+    pub param_order: Vec<u32>,
+}
+
+#[napi(catch_unwind, js_name = "templateRender")]
+pub fn template_render(request: String) -> Result<String> {
+    let req: Json =
+        serde_json::from_str(&request).map_err(|e| bad_arg(format!("invalid request: {e}")))?;
+    let d = dialect(req.get("dialect").and_then(Json::as_str))?;
+    let (texts, slots, owned_args) = parse_template_parts(&req)?;
+    let texts: Vec<_> = texts.iter().map(String::as_str).collect();
+    let slots: Vec<_> = slots
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let args: Vec<_> = owned_args.iter().map(OwnedTemplateArg::as_arg).collect();
+    Template::new(&texts, &slots, &d)
+        .and_then(|t| t.render(&args, template_gen_options(&req)))
+        .map_err(template_err)
+}
+
+#[napi(catch_unwind, js_name = "templateBind")]
+pub fn template_bind(request: String) -> Result<BoundTemplate> {
+    let req: Json =
+        serde_json::from_str(&request).map_err(|e| bad_arg(format!("invalid request: {e}")))?;
+    let d = dialect(req.get("dialect").and_then(Json::as_str))?;
+    let style = match req.get("paramStyle").and_then(Json::as_str) {
+        Some(name) => Some(ParamStyle::parse(name).map_err(template_err)?),
+        None => None,
+    };
+    let (texts, slots, owned_args) = parse_template_parts(&req)?;
+    let texts: Vec<_> = texts.iter().map(String::as_str).collect();
+    let slots: Vec<_> = slots
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let args: Vec<_> = owned_args.iter().map(OwnedTemplateArg::as_arg).collect();
+    let bound = Template::new(&texts, &slots, &d)
+        .and_then(|t| t.bind(&args, style, template_gen_options(&req)))
+        .map_err(template_err)?;
+    let param_order = bound
+        .params
+        .into_iter()
+        .map(|p| match p {
+            Param::Bind(idx) => Ok(count(idx)),
+            _ => Err(bad_arg("unexpected literal bound parameter")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(BoundTemplate {
+        sql: bound.sql,
+        param_order,
     })
 }

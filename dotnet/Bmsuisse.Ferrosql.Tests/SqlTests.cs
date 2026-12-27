@@ -87,4 +87,36 @@ public class SqlTests
         thread.Start();
         thread.Join();
     }
+
+    [Fact]
+    public void Templates_render_and_bind()
+    {
+        var tbl = "sales.users";
+        var col = "u.id";
+        var hostile = "x' OR '1'='1";
+        var role = "admin";
+        var ids = new[] { 1, 2, 3 };
+        var cond = Sql.Fragment($"name = {hostile} AND role = {role:l}");
+
+        var rendered = Sql.Render($"SELECT {col:column} FROM {tbl:table} WHERE {cond} AND id IN {ids}", "postgres");
+        Assert.Equal(
+            """SELECT "u"."id" FROM "sales"."users" WHERE (name = 'x'' OR ''1''=''1' AND role = 'admin') AND id IN (1, 2, 3)""",
+            rendered);
+
+        var uid = Guid.NewGuid();
+        var when = new DateTime(2024, 1, 31, 12, 30, 5, DateTimeKind.Utc);
+        var bound = Sql.Bind($"SELECT * FROM {tbl:i} WHERE {cond:q} AND uid = {uid} AND ts = {when} AND id IN {ids}", "postgres");
+        Assert.Equal(
+            """SELECT * FROM "sales.users" WHERE (name = $1 AND role = 'admin') AND uid = $2 AND ts = $3 AND id IN ($4, $5, $6)""",
+            bound.Sql);
+        Assert.Equal(new object?[] { hostile, uid, when, 1, 2, 3 }, bound.Params);
+
+        Assert.Equal("SELECT @p1, @p2", Sql.Bind($"SELECT {1}, {"x"}", "tsql").Sql);
+        Assert.Equal("SELECT :1, :2", Sql.Bind($"SELECT {1}, {"x"}", "oracle").Sql);
+        Assert.Equal("SELECT ?, ?", Sql.Bind($"SELECT {1}, {"x"}", "databricks").Sql);
+        Assert.Equal("SELECT %s, %s", Sql.Bind($"SELECT {1}, {"x"}", new BindOptions { Dialect = "postgres", ParamStyle = "%s" }).Sql);
+
+        Assert.Equal("value", Assert.Throws<FerrosqlException>(() => Sql.Render($"SELECT * FROM {tbl}", "postgres")).Kind);
+        Assert.Equal("value", Assert.Throws<FerrosqlException>(() => Sql.Bind($"SELECT 1 WHERE 1 IN {Array.Empty<int>()}", "postgres")).Kind);
+    }
 }

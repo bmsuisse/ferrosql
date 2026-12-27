@@ -285,7 +285,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           missing=()
-          for name in base tokenizer sql optimizer executor analysis core ""; do
+          for name in macros base tokenizer sql optimizer executor analysis core ""; do
             crate="ferrosql${name:+-$name}"
             status=$(curl -s -o /dev/null -w '%{http_code}' -A ferrosql-release "https://crates.io/api/v1/crates/$crate/$VERSION")
             case "$status" in

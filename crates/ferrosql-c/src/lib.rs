@@ -2,6 +2,7 @@
 //! converted here. `unsafe` is what a C ABI needs: reading the request and taking back the response.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -13,6 +14,7 @@ use ferrosql::facts::{PredicateColumn, TableRef, function_matches, query_facts_w
 use ferrosql::generator::GeneratorOptions;
 use ferrosql::partial_lineage::{NamedTables, TableSchema};
 use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
+use ferrosql::template::{Arg, Fragment, Param, ParamStyle, Template, TemplateError};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
@@ -104,7 +106,9 @@ export!(
     ferrosql_parse => parse,
     ferrosql_check => check,
     ferrosql_partial_lineage => partial_lineage,
-    ferrosql_query_facts => query_facts
+    ferrosql_query_facts => query_facts,
+    ferrosql_template_render => template_render,
+    ferrosql_template_bind => template_bind
 );
 
 /// Frees a response. Null is ignored.
@@ -420,6 +424,140 @@ fn query_facts(request: Facts) -> Reply {
             })
         })
         .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum JsonArg {
+    Null,
+    Bool { value: bool },
+    Number { value: String },
+    Str { value: String },
+    Bytes { value: Vec<u8> },
+    Date { value: String },
+    DateTime { value: String },
+    Bind { value: usize },
+    List { value: Vec<JsonArg> },
+    Fragment { value: TemplateParts },
+}
+
+impl JsonArg {
+    fn as_arg(&self) -> Arg<'_> {
+        match self {
+            Self::Null => Arg::Null,
+            Self::Bool { value } => Arg::Bool(*value),
+            Self::Number { value } => Arg::Number(value.clone()),
+            Self::Str { value } => Arg::Str(Cow::Borrowed(value.as_str())),
+            Self::Bytes { value } => Arg::Bytes(Cow::Borrowed(value.as_slice())),
+            Self::Date { value } => Arg::Date(Cow::Borrowed(value.as_str())),
+            Self::DateTime { value } => Arg::DateTime(Cow::Borrowed(value.as_str())),
+            Self::Bind { value } => Arg::Bind(*value),
+            Self::List { value } => Arg::List(value.iter().map(Self::as_arg).collect()),
+            Self::Fragment { value } => Arg::Fragment(Fragment {
+                texts: value
+                    .texts
+                    .iter()
+                    .map(|s| Cow::Borrowed(s.as_str()))
+                    .collect(),
+                slots: value
+                    .slots
+                    .iter()
+                    .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
+                    .collect(),
+                args: value.args.iter().map(Self::as_arg).collect(),
+            }),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateParts {
+    texts: Vec<String>,
+    slots: Vec<(String, String)>,
+    args: Vec<JsonArg>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TemplateRequest {
+    texts: Vec<String>,
+    slots: Vec<(String, String)>,
+    args: Vec<JsonArg>,
+    dialect: Option<String>,
+    pretty: Option<bool>,
+    identify: Option<bool>,
+    param_style: Option<String>,
+}
+
+fn template_err(error: TemplateError) -> Json {
+    match error {
+        TemplateError::Sql(sql) => thrown(&sql),
+        TemplateError::Invalid(message) => failure("value", message),
+        other => failure("value", other.to_string()),
+    }
+}
+
+fn template_gen_options(pretty: Option<bool>, identify: Option<bool>) -> GeneratorOptions {
+    let mut options = GeneratorOptions::default();
+    options.pretty = pretty.unwrap_or(false);
+    if identify == Some(true) {
+        options.identify = Identify::Always;
+    }
+    options
+}
+
+fn template_render(request: TemplateRequest) -> Reply {
+    let dialect = dialect(request.dialect.as_deref())?;
+    let texts: Vec<_> = request.texts.iter().map(String::as_str).collect();
+    let slots: Vec<_> = request
+        .slots
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let args: Vec<_> = request.args.iter().map(JsonArg::as_arg).collect();
+    let sql = Template::new(&texts, &slots, &dialect)
+        .and_then(|t| {
+            t.render(
+                &args,
+                template_gen_options(request.pretty, request.identify),
+            )
+        })
+        .map_err(template_err)?;
+    Ok(json!(sql))
+}
+
+fn template_bind(request: TemplateRequest) -> Reply {
+    let dialect = dialect(request.dialect.as_deref())?;
+    let style = match request.param_style.as_deref() {
+        Some(name) => Some(ParamStyle::parse(name).map_err(template_err)?),
+        None => None,
+    };
+    let texts: Vec<_> = request.texts.iter().map(String::as_str).collect();
+    let slots: Vec<_> = request
+        .slots
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let args: Vec<_> = request.args.iter().map(JsonArg::as_arg).collect();
+    let bound = Template::new(&texts, &slots, &dialect)
+        .and_then(|t| {
+            t.bind(
+                &args,
+                style,
+                template_gen_options(request.pretty, request.identify),
+            )
+        })
+        .map_err(template_err)?;
+    let param_order = bound
+        .params
+        .into_iter()
+        .map(|p| match p {
+            Param::Bind(idx) => Ok(idx),
+            _ => Err(failure("value", "unexpected literal bound parameter")),
+        })
+        .collect::<Result<Vec<_>, Json>>()?;
+    Ok(json!({ "sql": bound.sql, "paramOrder": param_order }))
 }
 
 #[cfg(test)]
