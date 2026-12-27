@@ -167,3 +167,24 @@ def test_postgres_continued_escape_string():
 def test_alter_keeps_its_drop(part):
     [tree] = trees(f"IF EXISTS (SELECT 1 FROM t) ALTER TABLE t DROP {part}")
     assert f"ALTER TABLE t DROP {part}" in tree.sql("tsql")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        *["SELECT 1", "GRANT SELECT ON t TO u", "REVOKE SELECT ON t TO u", "EXEC p", "SET @x = 1"],
+        *["INSERT INTO t VALUES (1)", "BREAK", "CONTINUE", "RETURN", "RETURN 1", "RETURN @x"],
+        *["RETURN\nSELECT 1", "BREAK\nSELECT 1", "IF @b = 1 SELECT 1", "WHILE @b = 1 SELECT 1"],
+        *["SELECT 1\nGO\nSELECT 2", "\nGO\nSELECT 1"],
+    ],
+)
+@pytest.mark.parametrize("head", ["IF @a = 1 ", "WHILE @return = 1 ", "IF (@delete = 1) AND (@b = 2) "])
+def test_bodies_of_if_and_while(head, body):
+    round_trips(head + body)
+    round_trips(f"BEGIN {head}{body} END")
+
+
+@pytest.mark.parametrize("word", ["after", "of", "for_"])
+def test_trigger_keeps_a_delete_after_an_alias(word):
+    with pytest.raises(ParseError):
+        trees(f"CREATE TRIGGER g ON t FOR INSERT AS SELECT a {word}\nDELETE FROM t")

@@ -461,18 +461,12 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
     // `REVOKE GRANT OPTION FOR DELETE`
     let option = previous == "FOR" && i > 1 && word(i - 2) == "OPTION";
     let part = match keyword {
-        // The last four name a trigger's event only in a trigger or policy: `after` may be an alias
+        // The last four name a trigger's event only before these: `after` may be an alias
         "DELETE" => match previous.as_str() {
             "THEN" => true,
-            "AFTER" | "BEFORE" | "FOR" | "OF" if i < 2 || word(i - 2) != "AS" => tokens[..i]
-                .iter()
-                .rev()
-                .take_while(|token| token.token_type != TokenType::SEMICOLON)
-                .any(|token| {
-                    ["TRIGGER", "POLICY"]
-                        .iter()
-                        .any(|w| token.text.eq_ignore_ascii_case(w))
-                }),
+            "AFTER" | "BEFORE" | "FOR" | "OF" => {
+                matches!(next.as_str(), "" | ";" | "," | "AS" | "NOT" | "WITH")
+            }
             _ => false,
         },
         "MERGE" => ["INNER", "LEFT", "RIGHT", "FULL", "OUTER"].contains(&previous.as_str()),
@@ -489,7 +483,7 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
 }
 
 /// The tokens which start a new statement although no `;` is before them: a block's `END`, what
-/// follows it, `GO` on its own line, what follows `SET x ON` and the body of `IF` or `WHILE`.
+/// follows it, `ELSE`, `GO` on its own line and what follows `SET x ON`.
 // ponytail: other statements need a `;`, and are a parse error without one.
 pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
     let is = |at: usize, words: &[&str]| {
@@ -502,29 +496,7 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
     let mut open = Vec::new();
     // A trigger is a `Command`: no breaks before its first `;`
     let mut trigger = false;
-    // Inside an `IF` or `WHILE` condition, which would take the body's first word as its alias
-    let mut condition = false;
-    let mut parens = 0_usize;
     for (i, token) in tokens.iter().enumerate() {
-        match token.token_type {
-            TokenType::L_PAREN => parens += 1,
-            TokenType::R_PAREN => parens = parens.saturating_sub(1),
-            // The `DROP` of an `ALTER` is part of it
-            TokenType::SEMICOLON | TokenType::BEGIN | TokenType::ALTER => condition = false,
-            _ if is(i, &["IF", "WHILE"]) => condition = true,
-            _ => {}
-        }
-        if condition
-            && parens == 0
-            && i > 0
-            && is(i, &["DELETE", "DROP", "TRUNCATE", "UPDATE", "RETURN", "WITH", "PRINT"])
-            // Not a table hint
-            && !is(i + 1, &["("])
-            && !is(i - 1, &["IF", "WHILE", "NOT", "AND", "OR", "ELSE", "TABLE", "VIEW"])
-        {
-            condition = false;
-            breaks.push(i);
-        }
         if i > 0 && tokens[i - 1].token_type == TokenType::SEMICOLON {
             trigger = false;
         }
@@ -879,7 +851,7 @@ pub(super) fn parse_create(p: &mut Parser) -> Res {
 
 // py: parsers/tsql.py::TSQLParser._parse_if
 fn parse_if(p: &mut Parser) -> Res {
-    let this = p.parse_wrapped(true, |p| p.parse_expression())?;
+    let this = p.parse_tsql_condition()?;
     let on_true = p.parse_block()?;
     // In a nested block the `ELSE` of a `BEGIN .. END` body starts its own chunk.
     if p.block_depth > 0 && !p.has_curr() && p.next_chunk_starts(TokenType::ELSE) {

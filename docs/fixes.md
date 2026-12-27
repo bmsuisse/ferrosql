@@ -139,8 +139,9 @@ must not lose one.
 - T-SQL: a `DELETE`, `DROP`, `TRUNCATE`, `ALTER TABLE` or `MERGE` keyword which ends up neither in its node nor as
   the start of its own `Command` is a `ParseError`, as is such a keyword inside a `Command`'s text. A destructive
   statement is parsed or refused, never dropped. Dynamic SQL in strings stays a string.
-- T-SQL: statements still need a `;`, except around `BEGIN`, `END` and `GO`, after `SET x ON|OFF`, and for the body
-  of `IF` and `WHILE`. A `Command` can still swallow other statements (`SELECT`, `UPDATE`, `EXEC`).
+- T-SQL: statements still need a `;`, except around `BEGIN`, `END` and `GO`, after `ELSE` and `SET x ON|OFF`. An `IF` or
+  `WHILE` condition takes no alias, so its body follows it directly; `RETURN x`, `BREAK` and `CONTINUE` before more
+  text are `Command`s. A `Command` can still swallow other statements (`SELECT`, `UPDATE`, `EXEC`).
 - T-SQL: `DENY` and `THROW` before more text are `Command`s; `PRINT` takes an expression; `AS SET ..` starts a
   procedure's body.
 - Still as sqlglot: `IF .. END; ELSE` is written with the `;`, and `DELETE FROM t` newline `COMMIT` reads `COMMIT`

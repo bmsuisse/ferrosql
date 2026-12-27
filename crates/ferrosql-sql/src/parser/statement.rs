@@ -123,6 +123,21 @@ impl Parser {
                 return self.parse_as_command(&start).map(Some);
             }
         }
+        // T-SQL control flow, which would else read the next word as its alias
+        if self.is_tsql()
+            && self.has_next()
+            && !matches!(self.next_type(), TokenType::DOT | TokenType::EQ | TokenType::L_PAREN)
+            && matches!(&*self.curr_upper(), "RETURN" | "BREAK" | "CONTINUE")
+        {
+            let this = self.curr_upper().to_string();
+            self.advance();
+            let mut value = None;
+            if this == "RETURN" && self.curr().line == self.prev().line {
+                value = Some(self.source_text()?);
+            }
+            self.end_at_newline();
+            return node!(self, Kind::Command, this, expression = value).map(Some);
+        }
         if self.match_text_seq(&["WHILE"]) {
             return self.nested(|p| p.parse_whileblock().map(Some));
         }
@@ -145,9 +160,44 @@ impl Parser {
 
     // py: parser.py::Parser._parse_whileblock
     fn parse_whileblock(&mut self) -> Res<NodeId> {
-        let condition = self.parse_wrapped(true, |p| p.parse_expression())?;
+        let condition = match self.is_tsql() {
+            true => self.parse_tsql_condition()?,
+            false => self.parse_wrapped(true, |p| p.parse_expression())?,
+        };
         let body = self.parse_block()?;
         node!(self, Kind::WhileBlock, this = condition, body)
+    }
+
+    /// A T-SQL `IF` or `WHILE` condition. It takes no alias: that would be the body's first word.
+    pub(crate) fn parse_tsql_condition(&mut self) -> Res {
+        let mut condition = self.parse_disjunction()?;
+        // `UPDATE(a)` in a trigger, which reads as a column before a `(`
+        if self.peek(TokenType::L_PAREN) && self.prev_upper() == "UPDATE" {
+            let expressions = self.parse_wrapped_csv(false, |p| p.parse_column())?;
+            condition = Some(make!(self.ast, Kind::Anonymous, this = "UPDATE", expressions));
+        }
+        Ok(match condition {
+            Some(paren) if self.ast.is(paren, Kind::Paren) => self.ast.child(paren, "this"),
+            condition => condition,
+        })
+    }
+
+    /// The next expression as it is written.
+    fn source_text(&mut self) -> Res<NodeId> {
+        let start = self.curr().clone();
+        self.parse_disjunction()?;
+        let text = self.find_sql(&start, self.prev()).to_owned();
+        Ok(self.ast.string(&text))
+    }
+
+    /// What follows on another line is the next statement.
+    fn end_at_newline(&mut self) {
+        if self.has_curr() && self.curr().line > self.prev().line {
+            let rest = self.tokens.split_off(self.index as usize);
+            self.chunks.insert(self.chunk_index, rest);
+            self.retreat(self.index - 1);
+            self.advance();
+        }
     }
 
     // py: parser.py::Parser._parse_command
@@ -158,17 +208,9 @@ impl Parser {
         let mut expression = match this == "PRINT" && self.is_tsql() && self.has_curr() {
             // Its argument as written: a block's `END` may follow.
             true => {
-                let start = self.curr().clone();
-                self.parse_disjunction()?;
-                let text = self.find_sql(&start, self.prev()).to_owned();
-                // What follows on another line is the next statement.
-                if self.has_curr() && self.curr().line > self.prev().line {
-                    let rest = self.tokens.split_off(self.index as usize);
-                    self.chunks.insert(self.chunk_index, rest);
-                    self.retreat(self.index - 1);
-                    self.advance();
-                }
-                Some(self.ast.string(&text))
+                let text = self.source_text()?;
+                self.end_at_newline();
+                Some(text)
             }
             false => self.parse_string()?,
         };
