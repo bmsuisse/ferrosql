@@ -13,6 +13,9 @@
 - Fixed: `a*` functions no longer hang in a forked process or when an `a*` job calls another; `parse_many(into=)` and
   `optimize_many` of expressions work; a panic leaves no log records behind; Rust: dropping `Pool::run` also drops a
   queued job.
+- Fixed, found by fuzzing and DuckDB comparison (`docs/fixes.md`): wrong rows from `optimize` (`BETWEEN` and
+  `DATE_TRUNC` under a comparison, float casts, `ASOF .. USING`) and the executor (`QUALIFY`, sampling, `HAVING`),
+  `-~x` / `~~x` in generated SQL, alias expansion without bound, and cubic `optimize` over many CTEs or named windows.
 
 ## 0.3.0
 Known limit: `optimize` on aliases that reference each other (`a0 + a0 AS a1, ..`) grows exponentially, as in sqlglot; limit

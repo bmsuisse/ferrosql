@@ -415,7 +415,13 @@ fn bitwise_not(g: &mut Generator, id: NodeId) -> Sql {
         bits = g.ast.paren(bits, false);
     }
     g.ast.set(id, "this", bits);
-    let sql = format!("~{}", g.sql_key(id, "this")?);
+    let bits = g.sql_key(id, "this")?;
+    let sep = if bits.starts_with(['~', '-']) {
+        " "
+    } else {
+        ""
+    };
+    let sql = format!("~{sep}{bits}");
     gen_with_cast_to_blob(g, id, sql)
 }
 

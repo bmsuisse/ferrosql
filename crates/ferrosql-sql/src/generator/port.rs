@@ -90,7 +90,14 @@ fn binary_entry(generator: &mut Generator, id: NodeId) -> Sql {
 
 fn prefixed_entry(generator: &mut Generator, id: NodeId) -> Sql {
     let prefix = text(PREFIXED, generator.ast[id].kind);
-    Ok(format!("{prefix}{}", generator.sql_key(id, "this")?))
+    let this = generator.sql_key(id, "this")?;
+    // `~~` is LIKE and `~-` one operator to DuckDB and Postgres
+    let sep = if prefix == "~" && this.starts_with(['~', '-']) {
+        " "
+    } else {
+        ""
+    };
+    Ok(format!("{prefix}{sep}{this}"))
 }
 
 fn constant_entry(generator: &mut Generator, id: NodeId) -> Sql {

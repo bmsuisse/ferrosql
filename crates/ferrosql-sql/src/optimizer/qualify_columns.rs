@@ -56,6 +56,10 @@ impl Default for Options<'_> {
     }
 }
 
+/// The nodes alias expansion may add to a scope of a small query: 350 chained `CASE` aliases take 1.5M.
+// ponytail: many scopes each near the limit add up; cap the total if that is ever a problem
+const MAX_ALIAS_NODES: usize = 3_000_000;
+
 /// Columns of the USING joins: the sources of each name, and the names to list first.
 struct Using {
     tables: Dict<Vec<String>>,
@@ -107,11 +111,14 @@ pub fn qualify_columns(
     let expand = options.expand_alias_refs;
     let convert_dots_early = expand && dotted;
     let expand_forward = expand && forward;
+    // `x AS a, a + a AS b, b + b AS c, ...` doubles with each alias: stop before memory is gone
+    let budget = c.ast.node_count() * 4 + MAX_ALIAS_NODES;
     // Qualified scopes that still lack types, sources before dependents
     let mut unannotated: Vec<ScopeId> = Vec::new();
 
     for scope in order {
         check_limit(c.ast)?;
+        let mut copies = budget;
         if c.dialect.prefer_cte_alias_column {
             let ctes = c.scopes.collected(c.ast, scope).ctes.clone();
             pushdown_cte_alias_columns(c.ast, &ctes)?;
@@ -136,11 +143,15 @@ pub fn qualify_columns(
             convert_columns_to_dots(&mut c, &mut resolver, true)?;
         }
         if expand_forward {
-            expand_forward_alias_refs(&mut c, &mut resolver, options.max_nodes)?;
+            bounded(&mut c, &mut copies, |c| {
+                expand_forward_alias_refs(c, &mut resolver, options.max_nodes)
+            })?;
         }
         if c.dialect.force_early_alias_ref_expansion && expand {
             let only_group = c.dialect.expand_only_group_alias_ref;
-            expand_alias_refs(&mut c, &mut resolver, only_group, options.max_nodes)?;
+            bounded(&mut c, &mut copies, |c| {
+                expand_alias_refs(c, &mut resolver, only_group, options.max_nodes)
+            })?;
         }
         if !convert_dots_early {
             convert_columns_to_dots(&mut c, &mut resolver, false)?;
@@ -162,7 +173,9 @@ pub fn qualify_columns(
         }
         // HAVING precedence can depend on positional GROUP BY targets within a star
         if expand {
-            expand_alias_refs(&mut c, &mut resolver, false, options.max_nodes)?;
+            bounded(&mut c, &mut copies, |c| {
+                expand_alias_refs(c, &mut resolver, false, options.max_nodes)
+            })?;
         }
         if is_select {
             qualify_scope_outputs(&mut c, scope)?;
@@ -178,6 +191,23 @@ pub fn qualify_columns(
         }
     }
     Ok(expression)
+}
+
+/// Runs `expand`, which may add `left` more nodes to the arena and takes what it added from it.
+fn bounded<'a>(
+    c: &mut Context<'a>,
+    left: &mut usize,
+    expand: impl FnOnce(&mut Context<'a>) -> Res<()>,
+) -> Res<()> {
+    let before = c.ast.node_count();
+    let outer = c.ast.set_limit(before + *left);
+    if outer > 0 {
+        c.ast.set_limit(outer.min(before + *left));
+    }
+    let expanded = expand(c);
+    c.ast.set_limit(outer);
+    *left = left.saturating_sub(c.ast.node_count() - before);
+    expanded
 }
 
 /// Runs the annotator, which keeps what it knows between calls.
@@ -527,7 +557,11 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
             using.first = keys;
         }
 
-        for identifier in identifiers {
+        // Without `MATCH_CONDITION`, the last USING column of an ASOF join is its inequality
+        let asof =
+            c.ast.join_method(join) == "ASOF" && !c.ast.get(join, "match_condition").truthy();
+        let keys = identifiers.len();
+        for (key, identifier) in identifiers.into_iter().enumerate() {
             check_limit(c.ast)?;
             let name = c.ast.name(identifier).to_owned();
             let table = columns.get(&name).filter(|t| !t.is_empty()).cloned();
@@ -560,7 +594,11 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
                 }
             };
             let rhs = c.column(&name, Some(Name::Str(&join_table)))?;
-            conditions.push(c.ast.binop(lhs, Kind::EQ, &Convert::Node(rhs), false));
+            let operator = match asof && key + 1 == keys {
+                true => Kind::GTE,
+                false => Kind::EQ,
+            };
+            conditions.push(c.ast.binop(lhs, operator, &Convert::Node(rhs), false));
 
             // SEMI/ANTI joins add no COALESCE
             if !semi_or_anti {
@@ -743,10 +781,12 @@ fn expand_forward_alias_refs(
                 let name = c.ast.child(column, "this");
                 let name = name.map_or(Name::Str(""), Name::Node);
                 let new = alias(c.ast, definition, name, true)?;
+                check_limit(c.ast)?;
                 c.ast.replace(projection, new);
                 new
             } else {
                 let paren = c.ast.paren(definition, true);
+                check_limit(c.ast)?;
                 c.ast.replace(column, paren);
                 let simplified = unwrap_parens(c.ast, paren, &c.dialect)?;
                 if simplified != paren {
@@ -1103,6 +1143,7 @@ fn replace_columns(
                 state.size = state.size.saturating_sub(count(c.ast, column));
             }
             let mut spliced = c.ast.paren(alias_expr, true);
+            check_limit(c.ast)?;
             c.ast.replace(column, spliced);
             let simplified = unwrap_parens(c.ast, spliced, &c.dialect)?;
             if simplified != spliced {

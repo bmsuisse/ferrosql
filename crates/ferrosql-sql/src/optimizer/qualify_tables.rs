@@ -293,9 +293,13 @@ pub fn qualify_tables(
         }
 
         let mut table_aliases: Dict<NodeId> = Dict::default();
+        // Hashed: a scan per source is cubic over a long list of CTEs
+        let inherited: HashMap<String, Source> = parent
+            .map(|parent| scopes[parent].sources.0.iter().cloned().collect())
+            .unwrap_or_default();
         for (mut name, source) in scopes[scope].sources.0.clone() {
             // A source can be in many scopes: the outermost one handles it
-            if parent.is_some_and(|parent| scopes[parent].sources.get(&name) == Some(&source)) {
+            if inherited.get(&name) == Some(&source) {
                 continue;
             }
             match source {

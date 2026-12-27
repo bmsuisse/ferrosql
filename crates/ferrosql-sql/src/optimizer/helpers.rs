@@ -41,14 +41,8 @@ pub fn projection_has_aggregate(
     aggregate_filter: Option<fn(&Ast, NodeId) -> bool>,
 ) -> bool {
     let mut windowed = Vec::new();
-    let mut remaining: Vec<(String, NodeId)> = Vec::new();
-    for &window in windows {
-        let name = ast.name(window).to_owned();
-        match remaining.iter_mut().find(|(known, _)| *known == name) {
-            Some(entry) => entry.1 = window,
-            None => remaining.push((name, window)),
-        }
-    }
+    // Each window is read once. Indexing them all per projection is cubic.
+    let mut read: Vec<NodeId> = Vec::new();
     for node in walk_in_scope(ast, projection) {
         if ast.is(node, Kind::Window) {
             let mut target = ast.child(node, "this");
@@ -60,10 +54,12 @@ pub fn projection_has_aggregate(
             let mut name = ast.alias(node).to_owned();
             // Named window inheritance: WINDOW w1 AS (...), w2 AS (w1 ORDER BY 1)
             while !name.is_empty() {
-                let Some(at) = remaining.iter().position(|(known, _)| *known == name) else {
+                // The last window of a name wins
+                let found = windows.iter().rev().find(|&&w| ast.name(w) == name);
+                let Some(&window) = found.filter(|window| !read.contains(window)) else {
                     break;
                 };
-                let (_, window) = remaining.remove(at);
+                read.push(window);
                 let has = match aggregate_filter {
                     Some(filter) => find_all_in_scope(ast, window, Kind::AggFunc)
                         .into_iter()

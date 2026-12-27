@@ -48,7 +48,12 @@ impl<V: Clone> Dict<V> {
     }
 
     pub fn update(&mut self, other: &Dict<V>) {
-        if self.0.len() + other.0.len() <= SCANNED {
+        // Its keys are unique already
+        if self.0.is_empty() {
+            self.0.clone_from(&other.0);
+            return;
+        }
+        if other.0.len() <= SCANNED {
             for (key, value) in &other.0 {
                 self.set(key, value.clone());
             }
