@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2
+Fixed in `query_blocks` and `partial_lineage`, for Spark and Databricks:
+- `r.*` over a `USING` or `NATURAL` join has the keys first, so a column list or `UNION` after it named the wrong column;
+- `y.id`, where a join hides the first `id` of `y` and a `*` in `y` may bring another, was complete with the first;
+- the key of a `USING` or `NATURAL` join behind a `*`, which one side has twice, was complete with one table only;
+- many nested `USING` joins with a `SEMI` or `ANTI` join took minutes (since 0.3.1).
+
 ## 0.3.1
 Fixed in `query_blocks` and `partial_lineage`, which could leave out a table and still call the answer complete:
 - joins in named or pivoted parentheses, `((a JOIN h ON ..) c) b`, listed only the first table (since 0.3.0);

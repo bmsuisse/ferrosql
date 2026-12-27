@@ -5,6 +5,7 @@ For a long run, over other seeds: `python tests/hardening/test_hardening_bracket
 
 import os
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor
 
 import pytest
@@ -194,7 +195,7 @@ def test_a_name_inside_a_relation_may_be_used_again():
     assert column.complete and names(column.sources) == {"a.i"}
 
 
-KEYED = {"s.a": ["id", "k"], "s.d": ["x"], "s.b": ["id"], "s.c": ["x"], "s1.x": ["id"], "s1.v": ["v"], "s.h": ["pay", "y"]}
+KEYED = {"s.a": ["id", "k"], "s.d": ["x"], "s.b": ["id"], "s.c": ["x"], "s1.x": ["id"], "s1.v": ["v"], "s2.k": ["k"], "s.h": ["pay", "y"]}
 X = "WITH x AS (SELECT k AS id FROM s.a) "
 
 
@@ -217,6 +218,15 @@ X = "WITH x AS (SELECT k AS id FROM s.a) "
         (X + "SELECT * FROM s1.x JOIN x ON true", [{"x.id"}, {"a.k"}]),
         (X + "SELECT x.id FROM s1.x JOIN x ON true", [None]),
         (X + "SELECT x.id FROM x JOIN x ON true", [None]),
+        # `r.*` starts with the keys which a join hides
+        ("SELECT t.c1 FROM (SELECT b.* FROM s.c JOIN s.a b ON true JOIN s2.k USING (k)) t(c1, c2)", [{"a.k"}]),
+        ("SELECT t.c1 FROM (SELECT r.* FROM s2.k JOIN s.a r USING (k)) t(c1, c2)", [{"a.k"}]),
+        ("SELECT t.c1 FROM (SELECT r.* FROM s2.k JOIN s.a r USING (k) JOIN s.b USING (id)) t(c1, c2)", [{"a.k"}]),
+        ("SELECT t.c1 FROM (SELECT r.* FROM s2.k JOIN s.a r USING (k) FULL JOIN s.b USING (id)) t(c1, c2)", [{"a.id"}]),
+        ("SELECT id AS c FROM s.b UNION ALL SELECT r.* FROM s.b b JOIN s.b r USING (id)", [{"b.id"}]),
+        # The join hides the `id` of `s.b`; `s.z` may have another
+        ("SELECT y.id FROM s.a a JOIN (SELECT b.id, z.* FROM s.b b JOIN s.z z ON true) y USING (id)", [None]),
+        ("SELECT y.id FROM (SELECT b.id, z.* FROM s.b b JOIN s.z z ON true) y JOIN s.a a USING (id)", [{"b.id"}]),
         # A `PIVOT` behind a join is of the whole join
         ("SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k))", [None]),
         ("SELECT k FROM (SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k)))", [None]),
@@ -255,6 +265,12 @@ def test_a_key_which_two_of_a_side_may_have_is_not_sure(left):
     assert keys[-1].unresolved
 
 
+def test_a_key_behind_a_star_which_a_side_has_twice_is_not_sure():
+    tables = "(SELECT id FROM s.a) a CROSS JOIN s.b b(k, id) JOIN s.c c(z, id) USING (id)"
+    sql = f"SELECT 1 FROM (SELECT * FROM {tables}) w JOIN s.d d USING (id)"
+    assert ferrosql.query_blocks(sql, None, "databricks").blocks[0].joins[0].using[0].unresolved
+
+
 def test_a_lateral_view_reads_all_an_unsure_key_may_be_of():
     sql = "SELECT u.e FROM s.b NATURAL FULL JOIN s.z LATERAL VIEW explode(array(id)) u AS e"
     view = ferrosql.query_blocks(sql, KEYED, "databricks").blocks[0].relations[2]
@@ -267,6 +283,10 @@ def test_many_joins_with_keys_are_within_the_budget():
         sql = f"({sql} JOIN s.t{i} t{i} USING (id))"
     block = ferrosql.query_blocks(f"SELECT id FROM {sql}", None, "databricks").blocks[0]
     assert len(block.joins[-1].using[0].sources) == 300 and not block.unresolved
+    # As many views of the relations as joins would take minutes
+    start = time.perf_counter()
+    found = ferrosql.query_blocks(f"SELECT t0.id FROM {sql} LEFT SEMI JOIN s.z USING (id)", None, "databricks")
+    assert len(found.blocks[0].joins) == 300 and time.perf_counter() - start < 10
     schema = {f"s.t{i}": ["id", *(f"c{i}_{j}" for j in range(49))] for i in range(0, 200, 2)}
     joins = " NATURAL JOIN ".join(f"s.t{i}" for i in range(200))
     assert ferrosql.partial_lineage(f"SELECT * FROM {joins}", schema, "databricks").columns

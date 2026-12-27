@@ -7,7 +7,7 @@ as CTEs.
 
 import random
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 NONE = frozenset()
 # The columns tables share
@@ -19,6 +19,9 @@ class Column:
     name: str
     # What it comes from, as `table.column`
     sources: frozenset
+    # The alias it can be named by, and what it comes from then: a merged key has more sources
+    of: str = None
+    own: frozenset = None
 
 
 @dataclass
@@ -26,9 +29,11 @@ class From:
     """What a `FROM` clause, or a part of one, shows. A merged key is one column without an alias."""
 
     sql: str
-    relations: dict  # alias: columns
+    aliases: frozenset
     columns: list  # those of a `*`
     tables: frozenset
+    # The keys which only an alias reaches
+    hidden: list = field(default_factory=list)
 
     def once(self, name):
         found = [c for c in self.columns if c.name == name]
@@ -37,9 +42,19 @@ class From:
     def first(self, name):
         return next((c for c in self.columns if c.name == name), None)
 
+    def star(self, alias, parts=None):
+        """The columns of `alias.*`."""
+        columns = self.hidden + self.columns if parts is None else parts
+        return [replace(c, sources=c.own) for c in columns if c.of == alias]
+
     def refs(self):
         """`(text, column)` of all that can be named."""
-        found = [(f"{alias}.{c.name}", c) for alias, columns in self.relations.items() for c in columns]
+        found = []
+        for alias in sorted(self.aliases):
+            shown = self.star(alias, self.columns)
+            names = {c.name for c in shown}
+            hidden = [c for c in self.star(alias, self.hidden) if c.name not in names]
+            found += [(f"{alias}.{c.name}", c) for c in unique(hidden + shown)]
         return found + [(c.name, c) for c in self.columns if self.once(c.name)]
 
 
@@ -76,7 +91,8 @@ class Brackets:
 
     def named(self, alias, columns, sql, tables):
         self.found.reads[alias] = tables
-        return From(sql, {alias: unique(columns)}, columns, tables)
+        columns = [Column(c.name, c.sources, alias, c.sources) for c in columns]
+        return From(sql, frozenset({alias}), columns, tables)
 
     def listed(self, alias, columns):
         """`alias`, maybe with a column list, and the columns it has then."""
@@ -95,7 +111,7 @@ class Brackets:
         alias = self.fresh(self.prefix)
         sql = self.r.choice([f"s.{name}"] * 8 + [f"STREAM s.{name}", f"STREAM(s.{name})"])
         if name in self.ctes and self.r.random() < 0.5:
-            return From(self.wrap(sql), {}, columns, frozenset({name}))
+            return From(self.wrap(sql), NONE, columns, frozenset({name}))
         text, columns = self.listed(alias, columns)
         return self.named(alias, columns, self.wrap(f"{sql} {text}"), frozenset({name}))
 
@@ -120,7 +136,7 @@ class Brackets:
             name = r.choice(list(self.ctes))
             columns, tables = self.ctes[name]
             if r.random() < 0.2:
-                return From(name, {}, columns, tables)
+                return From(name, NONE, [Column(c.name, c.sources) for c in columns], tables)
             return self.named(alias, columns, f"{name} {alias}", tables)
         if kind == "derived":
             sql, columns, tables = self.query(depth + 1)
@@ -136,7 +152,7 @@ class Brackets:
         inner = self.sources(depth + 1)
         inner.sql = self.wrap(inner.sql)
         if kind == "bracket":
-            return From(f"({inner.sql})", inner.relations, inner.columns, inner.tables)
+            return replace(inner, sql=f"({inner.sql})")
         pivoted = kind != "named" and self.pivot(f"({inner.sql})", kind, inner)
         if pivoted:
             return pivoted
@@ -185,7 +201,8 @@ class Brackets:
     def join(self, left, right, lateral):
         r = self.r
         tables = left.tables | right.tables
-        relations = left.relations | right.relations
+        aliases = left.aliases | right.aliases
+        hidden = left.hidden + right.hidden
         columns = left.columns + right.columns
         # Without a condition the `PIVOT` is of both sides
         pivot = re.search(r"PIVOT \((?:[^()]|\([^()]*\))*\) (\w+)$", right.sql)
@@ -193,7 +210,7 @@ class Brackets:
             sql = f"{left.sql}{r.choice([', ', ' CROSS JOIN '])}{right.sql}"
             if pivot:
                 self.found.reads[pivot[1]] |= left.tables
-            return From(sql, relations, columns, tables)
+            return From(sql, aliases, columns, tables, hidden)
         side = r.choice(["", "LEFT ", "RIGHT ", "FULL "])
         common = {c.name for c in left.columns} & {c.name for c in right.columns}
         kind = r.choice(["ON", "SEMI", "USING", "USING", "NATURAL"])
@@ -205,7 +222,7 @@ class Brackets:
                 keys = [left.first(name) for name in names]
                 columns = keys + [c for c in left.columns if c not in keys]
                 sql = f"{left.sql} LEFT {r.choice(['SEMI', 'ANTI'])} JOIN {right.sql} USING ({', '.join(names)})"
-                return From(sql, left.relations, columns, tables)
+                return From(sql, left.aliases, columns, tables, left.hidden)
             sql = f"{left.sql} {side}JOIN {right.sql} USING ({', '.join(names)})"
         elif kind == "NATURAL" and common:
             names = list(dict.fromkeys(c.name for c in left.columns if c.name in common))
@@ -217,14 +234,19 @@ class Brackets:
             on = f"ON {' = '.join(map(r.choice, sides))}" if all(sides) else "ON true"
             if kind == "SEMI":
                 sql = f"{left.sql} LEFT {r.choice(['SEMI', 'ANTI'])} JOIN {right.sql} {on}"
-                return From(sql, left.relations, left.columns, tables)
-            return From(f"{left.sql} {side}JOIN {right.sql} {on}", relations, columns, tables)
+                return From(sql, left.aliases, left.columns, tables, left.hidden)
+            return From(f"{left.sql} {side}JOIN {right.sql} {on}", aliases, columns, tables, hidden)
         # Of a name which a side has twice, the first is merged
         keys = [(left.first(name), right.first(name)) for name in names]
-        merged = [Column(one.name, one.sources | two.sources) for one, two in keys]
+        shown = {"RIGHT ": 1, "FULL ": None}.get(side, 0)
+        merged = []
+        for pair in keys:
+            by = (None, None) if shown is None else (pair[shown].of, pair[shown].own)
+            merged.append(Column(pair[0].name, pair[0].sources | pair[1].sources, *by))
+        hidden = [pair[at] for at in (0, 1) if at != shown for pair in keys] + hidden
         rest = [c for c in left.columns if c not in [one for one, _ in keys]]
         rest += [c for c in right.columns if c not in [two for _, two in keys]]
-        return From(sql, relations, merged + rest, tables)
+        return From(sql, aliases, merged + rest, tables, hidden)
 
     def select(self, depth, names=None):
         r = self.r
@@ -238,6 +260,12 @@ class Brackets:
                 name = r.choice([text, column.name])
                 return f"SELECT * EXCEPT ({name}) FROM {found.sql}", columns, found.tables
             return f"SELECT * FROM {found.sql}", found.columns, found.tables
+        if names is None and found.aliases and r.random() < 0.15:
+            alias = r.choice(sorted(found.aliases))
+            text, column = r.choice(refs)
+            first = [(f"{text}, ", column)] * (text != "1" and r.random() < 0.4)
+            sql = f"SELECT {''.join(text for text, _ in first)}{alias}.* FROM {found.sql}"
+            return sql, [c for _, c in first] + found.star(alias), found.tables
         items, out, tables, windows = [], [], found.tables, []
         keys = [ref for ref in refs if ref[0] in KEYS]
         names = names or [r.choice(["id", self.fresh("c")]), self.fresh("c")][: r.randint(1, 2)]
