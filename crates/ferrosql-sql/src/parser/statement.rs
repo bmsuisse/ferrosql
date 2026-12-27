@@ -468,28 +468,18 @@ impl Parser {
 
             let (projections, exclude) = self.parse_projections()?;
 
-            let has_extras = kind.is_some()
-                || hint.is_some()
-                || distinct.is_some()
-                || exclude.is_some()
-                || !operation_modifiers.is_empty();
-            let this = if has_extras {
-                node!(
-                    self,
-                    Kind::Select,
-                    kind,
-                    hint,
-                    distinct,
-                    expressions = projections,
-                    limit,
-                    exclude,
-                    operation_modifiers =
-                        (!operation_modifiers.is_empty()).then_some(operation_modifiers)
-                )?
-            } else {
-                // Keep `limit` before `from_`/modifiers so dict insertion order matches sqlglot.
-                node!(self, Kind::Select, expressions = projections, limit)?
-            };
+            let this = node!(
+                self,
+                Kind::Select,
+                kind,
+                hint,
+                distinct,
+                expressions = projections,
+                limit,
+                exclude,
+                operation_modifiers =
+                    (!operation_modifiers.is_empty()).then_some(operation_modifiers)
+            )?;
             self.ast[this].comments = comments;
 
             if let Some(into) = self.parse_into_clause()? {
@@ -781,8 +771,7 @@ impl Parser {
         if alias.is_none() && columns.as_ref().is_none_or(Vec::is_empty) {
             return Ok(None);
         }
-        let table_alias =
-            self.expression_compact(Kind::TableAlias, &mut args!(this = alias, columns))?;
+        let table_alias = node!(self, Kind::TableAlias, this = alias, columns)?;
         if let Some(alias) = alias
             && self.ast.is(alias, Kind::Identifier)
         {

@@ -1005,16 +1005,6 @@ impl Parser {
         self.finish(id, Vec::new())
     }
 
-    /// Like [`Parser::expression`], omitting `None` arguments so the node's arg vec is sized once.
-    pub(crate) fn expression_compact(
-        &mut self,
-        kind: Kind,
-        args: &mut [(&'static str, Value)],
-    ) -> Res<NodeId> {
-        let id = create_compact(&mut self.ast, kind, args);
-        self.finish(id, Vec::new())
-    }
-
     /// Completes a node: attaches comments and validates it.
     pub fn finish(&mut self, id: NodeId, comments: Vec<String>) -> Res<NodeId> {
         if comments.is_empty() {
