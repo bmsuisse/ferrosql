@@ -82,11 +82,6 @@ _REEXPORTS = {
 }
 
 
-def tokenize(sql, read=None, dialect=None):
-    """Tokenizes the given SQL string."""
-    return ferrosql.Dialect.get_or_raise(read or dialect).tokenize(sql)
-
-
 # Import paths of sqlglot. Called once the whole package exists.
 def _aliases():
     errors = "ErrorLevel SqlglotError ParseError TokenError UnsupportedError OptimizeError SchemaError ExecuteError highlight_sql"
@@ -124,7 +119,6 @@ def _aliases():
         Generator=dialects.Dialect.Generator,
         Schema=schema.Schema,
         MappingSchema=schema.MappingSchema,
-        tokenize=tokenize,
         logger=logging.getLogger("sqlglot"),
         **builders,
     )

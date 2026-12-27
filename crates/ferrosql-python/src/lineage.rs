@@ -1,17 +1,244 @@
-//! Column lineage graphs over `ferrosql_core::lineage`.
+//! Column lineage graphs over `ferrosql_core::lineage`, with lazy Python AST wrapping.
+
+use std::sync::OnceLock;
 
 use ferrosql_core::ast::{Ast, Handle, NodeId};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::lineage::{Graph, Options, Query, graph_html, html_node, lineage_in};
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::PyTypeError;
+use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 
 use super::optimizer::PySchema;
 use super::{Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
+
+enum LazyAst {
+    Ready(Py<PyAny>),
+    Lazy(Handle, OnceLock<Py<Node>>),
+}
+
+impl LazyAst {
+    fn get(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self {
+            Self::Ready(obj) => Ok(obj.clone_ref(py)),
+            Self::Lazy(handle, cell) => {
+                if let Some(obj) = cell.get() {
+                    return Ok(obj.clone_ref(py).into_any());
+                }
+                let built = wrap(py, handle)?.unbind();
+                let _ = cell.set(built.clone_ref(py));
+                Ok(cell.get().unwrap_or(&built).clone_ref(py).into_any())
+            }
+        }
+    }
+}
+
+/// A column lineage node whose `expression`, `source`, and `payload` Python objects are built
+/// lazily on first access.
+#[pyclass(name = "Node", frozen, module = "ferrosql.lineage")]
+pub struct LineageNode {
+    #[pyo3(get)]
+    name: String,
+    expression: LazyAst,
+    source: LazyAst,
+    #[pyo3(get)]
+    downstream: Py<PyList>,
+    #[pyo3(get)]
+    source_name: String,
+    #[pyo3(get)]
+    reference_node_name: String,
+    payload: OnceLock<Py<PyDict>>,
+}
+
+impl LineageNode {
+    fn new_lazy(
+        py: Python<'_>,
+        name: String,
+        expression: Handle,
+        source: Handle,
+        source_name: String,
+        reference_node_name: String,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            name,
+            expression: LazyAst::Lazy(expression, OnceLock::new()),
+            source: LazyAst::Lazy(source, OnceLock::new()),
+            downstream: PyList::empty(py).unbind(),
+            source_name,
+            reference_node_name,
+            payload: OnceLock::new(),
+        })
+    }
+
+    fn payload_dict(&self, py: Python<'_>) -> Py<PyDict> {
+        if let Some(dict) = self.payload.get() {
+            return dict.clone_ref(py);
+        }
+        let dict = PyDict::new(py).unbind();
+        let _ = self.payload.set(dict.clone_ref(py));
+        self.payload.get().unwrap_or(&dict).clone_ref(py)
+    }
+}
+
+#[pymethods]
+impl LineageNode {
+    #[new]
+    #[pyo3(signature = (name, expression, source, downstream=None, source_name="", reference_node_name="", payload=None))]
+    #[expect(clippy::too_many_arguments)]
+    fn py_new(
+        py: Python<'_>,
+        name: String,
+        expression: Py<PyAny>,
+        source: Py<PyAny>,
+        downstream: Option<&Bound<'_, PyAny>>,
+        source_name: &str,
+        reference_node_name: &str,
+        payload: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let downstream = match downstream {
+            Some(list) => list.cast::<PyList>()?.clone().unbind(),
+            None => PyList::empty(py).unbind(),
+        };
+        let cell = OnceLock::new();
+        if let Some(dict) = payload {
+            let _ = cell.set(dict.clone().unbind());
+        }
+        Ok(Self {
+            name,
+            expression: LazyAst::Ready(expression),
+            source: LazyAst::Ready(source),
+            downstream,
+            source_name: source_name.to_owned(),
+            reference_node_name: reference_node_name.to_owned(),
+            payload: cell,
+        })
+    }
+
+    #[getter]
+    fn expression(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.expression.get(py)
+    }
+
+    #[getter]
+    fn source(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.source.get(py)
+    }
+
+    #[getter]
+    fn payload(&self, py: Python<'_>) -> Py<PyDict> {
+        self.payload_dict(py)
+    }
+
+    // py: lineage.py::Node.walk
+    fn walk<'py>(slf: PyRef<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let mut visited = std::collections::HashSet::<usize>::new();
+        let mut stack: Vec<Py<LineageNode>> = vec![slf.into_pyobject(py)?.unbind()];
+        let out = PyList::empty(py);
+        while let Some(node) = stack.pop() {
+            let ptr = node.as_ptr() as usize;
+            if !visited.insert(ptr) {
+                continue;
+            }
+            let children = node.borrow(py).downstream.clone_ref(py);
+            let children = children.bind(py);
+            let len = children.len();
+            for i in (0..len).rev() {
+                if let Ok(child) = children.get_item(i)?.cast_into::<LineageNode>() {
+                    stack.push(child.unbind());
+                }
+            }
+            out.append(node)?;
+        }
+        out.call_method0(intern!(py, "__iter__"))
+    }
+
+    // py: lineage.py::Node.to_html
+    #[pyo3(signature = (dialect=None, **opts))]
+    fn to_html<'py>(
+        slf: PyRef<'py, Self>,
+        dialect: Option<&Bound<'py, PyAny>>,
+        opts: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let nodes_dict = PyDict::new(py);
+        let edges = PyList::empty(py);
+        for item in Self::walk(slf)?.try_iter()? {
+            let node = item?.cast_into::<LineageNode>()?;
+            let node_id = node.as_ptr() as usize;
+            let (name, expr, src, downstream) = {
+                let borrowed = node.borrow();
+                (
+                    borrowed.name.clone(),
+                    borrowed.expression.get(py)?,
+                    borrowed.source.get(py)?,
+                    borrowed.downstream.clone_ref(py),
+                )
+            };
+            let expr_bound = expr.bind(py).cast::<Node>()?;
+            let src_bound = src.bind(py).cast::<Node>()?;
+            let (label, title, group) = _lineage_html_node(&name, expr_bound, src_bound, dialect)?;
+            let entry = PyDict::new(py);
+            entry.set_item("id", node_id)?;
+            entry.set_item("label", label)?;
+            entry.set_item("title", title)?;
+            entry.set_item("group", group)?;
+            nodes_dict.set_item(node_id, entry)?;
+            for child in downstream.bind(py).iter() {
+                let edge = PyDict::new(py);
+                edge.set_item("from", node_id)?;
+                edge.set_item("to", child.as_ptr() as usize)?;
+                edges.append(edge)?;
+            }
+        }
+        let graph_html_cls = py.import("ferrosql.lineage")?.getattr("GraphHTML")?;
+        graph_html_cls.call((nodes_dict, edges), opts)
+    }
+
+    fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(other) = other.cast::<LineageNode>() else {
+            return Ok(false);
+        };
+        let other = other.borrow();
+        if self.name != other.name
+            || self.source_name != other.source_name
+            || self.reference_node_name != other.reference_node_name
+        {
+            return Ok(false);
+        }
+        let eq = |a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>| a.eq(b);
+        Ok(eq(
+            self.expression.get(py)?.bind(py),
+            other.expression.get(py)?.bind(py),
+        )? && eq(
+            self.source.get(py)?.bind(py),
+            other.source.get(py)?.bind(py),
+        )? && eq(self.downstream.bind(py), other.downstream.bind(py))?
+            && eq(
+                self.payload_dict(py).bind(py),
+                other.payload_dict(py).bind(py),
+            )?)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let expr = self.expression.get(py)?;
+        let src = self.source.get(py)?;
+        Ok(format!(
+            "Node(name={:?}, expression={}, source={}, downstream={}, source_name={:?}, reference_node_name={:?}, payload={})",
+            self.name,
+            expr.bind(py).repr()?,
+            src.bind(py).repr()?,
+            self.downstream.bind(py).repr()?,
+            self.source_name,
+            self.reference_node_name,
+            self.payload_dict(py).bind(py).repr()?,
+        ))
+    }
+}
 
 /// A tree of its own for a query given as SQL or as a node.
 pub(crate) fn tree(
@@ -31,26 +258,17 @@ pub(crate) fn tree(
         .map_err(|error| to_py(query.py(), &error))
 }
 
-/// `(name, expression, source, downstream, source_name, reference_node_name)`.
-type Row<'py> = (
-    String,
-    Bound<'py, Node>,
-    Bound<'py, Node>,
-    Vec<usize>,
-    String,
-    String,
-);
-type Rows<'py> = (Vec<Row<'py>>, Vec<(String, usize)>, Vec<usize>);
-
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("_LineageNode", module.py().get_type::<LineageNode>())?;
     module.add_function(wrap_pyfunction!(_lineage, module)?)?;
     module.add_function(wrap_pyfunction!(_lineage_html_node, module)?)?;
     module.add_function(wrap_pyfunction!(_graph_html, module)?)
 }
 
-/// The graph of `lineage`. `copy=False` rewrites the tree of `query` itself.
+/// The graph of `lineage`, returning a lazy `Node` (or `{name: Node}` when `column` is `None`).
+/// `copy=False` rewrites the tree of `query` itself.
 #[pyfunction]
-#[pyo3(signature = (column, query, schema, sources, dialect, trim_selects, copy, qualified, qualify))]
+#[pyo3(signature = (column, query, schema, sources, dialect, trim_selects, copy, qualified, on_node, qualify))]
 #[expect(clippy::too_many_arguments)]
 fn _lineage<'py>(
     py: Python<'py>,
@@ -62,23 +280,26 @@ fn _lineage<'py>(
     trim_selects: bool,
     copy: bool,
     qualified: bool,
+    on_node: Option<&Bound<'py, PyAny>>,
     qualify: &Bound<'py, PyDict>,
-) -> PyResult<Rows<'py>> {
+) -> PyResult<Py<PyAny>> {
     let mut options = Options::default();
     options.trim_selects = trim_selects;
     options.qualified = qualified;
-    for (key, value) in qualify {
-        let flags = &mut options.qualify;
-        let flag = match key.extract::<&str>()? {
-            "validate_qualify_columns" => &mut flags.validate_qualify_columns,
-            "identify" => &mut flags.identify,
-            "isolate_tables" => &mut flags.isolate_tables,
-            "qualify_columns" => &mut flags.qualify_columns,
-            "quote_identifiers" => &mut flags.quote_identifiers,
-            "expand_stars" => &mut flags.columns.expand_stars,
-            key => return Err(PyTypeError::new_err(format!("lineage(): unknown {key}="))),
-        };
-        *flag = value.is_truthy()?;
+    if !qualify.is_empty() {
+        for (key, value) in qualify {
+            let flags = &mut options.qualify;
+            let flag = match key.extract::<&str>()? {
+                "validate_qualify_columns" => &mut flags.validate_qualify_columns,
+                "identify" => &mut flags.identify,
+                "isolate_tables" => &mut flags.isolate_tables,
+                "qualify_columns" => &mut flags.qualify_columns,
+                "quote_identifiers" => &mut flags.quote_identifiers,
+                "expand_stars" => &mut flags.columns.expand_stars,
+                key => return Err(PyTypeError::new_err(format!("lineage(): unknown {key}="))),
+            };
+            *flag = value.is_truthy()?;
+        }
     }
     let trees = sources
         .iter()
@@ -114,22 +335,46 @@ fn _lineage<'py>(
     drop(schema);
     emit_logs(py)?;
     let (graph, handles) = found.map_err(|error| to_py(py, &error))?;
-    let rows = graph
-        .nodes
-        .into_iter()
-        .zip(handles)
-        .map(|(node, (expression, source))| {
-            Ok((
+
+    let mut nodes: Vec<Py<LineageNode>> = Vec::with_capacity(graph.nodes.len());
+    let mut downstream_idx: Vec<Vec<usize>> = Vec::with_capacity(graph.nodes.len());
+    for (node, (expression, source)) in graph.nodes.into_iter().zip(handles) {
+        downstream_idx.push(node.downstream);
+        nodes.push(Py::new(
+            py,
+            LineageNode::new_lazy(
+                py,
                 node.name,
-                wrap(py, &expression)?,
-                wrap(py, &source)?,
-                node.downstream,
+                expression,
+                source,
                 node.source_name,
                 node.reference_node_name,
-            ))
-        })
-        .collect::<PyResult<_>>()?;
-    Ok((rows, graph.roots, graph.finished))
+            )?,
+        )?);
+    }
+    for (node, children) in nodes.iter().zip(downstream_idx) {
+        if !children.is_empty() {
+            let list = node.borrow(py).downstream.clone_ref(py);
+            let list = list.bind(py);
+            for idx in children {
+                list.append(nodes[idx].clone_ref(py))?;
+            }
+        }
+    }
+    if let Some(callback) = on_node.filter(|cb| cb.is_truthy().unwrap_or(false)) {
+        for idx in graph.finished {
+            callback.call1((nodes[idx].clone_ref(py),))?;
+        }
+    }
+    if column.is_some() {
+        Ok(nodes[graph.roots[0].1].clone_ref(py).into_any())
+    } else {
+        let out = PyDict::new(py);
+        for (name, idx) in graph.roots {
+            out.set_item(name, nodes[idx].clone_ref(py))?;
+        }
+        Ok(out.into_any().unbind())
+    }
 }
 
 #[pyfunction]

@@ -432,6 +432,17 @@ class Dialect(metaclass=_Dialect):
         return [s.sql(self, False, **opts) if s else "" for s in self.parse(sql)]
 
     def tokenize(self, sql):
+        cls = type(self)
+        if (
+            self.tokenizer_class._builtin
+            and self.tokenizer_class.tokenize is _TOKENIZE
+            and not self.settings
+            and self._spec == cls._spec
+            and self._spec != "athena"
+            and cls.tokenizer_class is _BUILTIN.get(cls._spec, cls).tokenizer_class
+            and (found := _fast_tokenize(sql, self._spec)) is not None
+        ):
+            return found
         return self.tokenizer_class(dialect=self).tokenize(sql)
 
 

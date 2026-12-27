@@ -366,7 +366,7 @@ fn wrap_child<'py>(
 }
 
 /// The object of a node: the live one, else a new instance of its class.
-fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
+pub(crate) fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py, Node>> {
     if let Some(found) = live_object(py, handle)? {
         return Ok(found);
     }

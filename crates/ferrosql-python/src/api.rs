@@ -50,6 +50,10 @@ pub fn named<'py>(dialect: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 /// Set once Python registers a non-builtin dialect or assigns an uppercase class attribute.
 static CUSTOM_DIALECTS: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn has_custom_dialects() -> bool {
+    CUSTOM_DIALECTS.load(Ordering::Acquire)
+}
+
 #[pyfunction]
 fn _mark_custom_dialect() {
     CUSTOM_DIALECTS.store(true, Ordering::Release);
@@ -101,19 +105,25 @@ fn unexpected(key: &str) -> PyErr {
 
 pub fn parser_options(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<ParserOptions> {
     let mut options = ParserOptions::default();
-    for (key, value) in kwargs.into_iter().flatten() {
-        let key: String = key.extract()?;
+    let Some(kwargs) = kwargs.filter(|d| !d.is_empty()) else {
+        return Ok(options);
+    };
+    for (key, value) in kwargs {
+        let key_cow = match key.cast::<PyString>() {
+            Ok(s) => s.to_cow()?,
+            Err(_) => std::borrow::Cow::Owned(key.extract::<String>()?),
+        };
         if value.is_none() {
             continue;
         }
-        match key.as_str() {
+        match key_cow.as_ref() {
             "error_level" => options.error_level = level(&value)?,
             "error_message_context" => options.error_message_context = value.extract()?,
             "max_errors" => options.max_errors = value.extract()?,
             "max_nodes" => options.max_nodes = value.extract()?,
             // Read by `typed`
             "schema" => {}
-            _ => return Err(unexpected(&key)),
+            other => return Err(unexpected(other)),
         }
     }
     Ok(options)
@@ -131,41 +141,55 @@ pub fn generator_options(
         .bind(py)
         .getattr(intern!(py, "pretty"))?
         .is_truthy()?;
-    for (key, value) in kwargs.into_iter().flatten() {
-        let key: String = key.extract()?;
+    let Some(kwargs) = kwargs.filter(|d| !d.is_empty()) else {
+        return Ok(options);
+    };
+    for (key, value) in kwargs {
+        let key_cow = match key.cast::<PyString>() {
+            Ok(s) => s.to_cow()?,
+            Err(_) => std::borrow::Cow::Owned(key.extract::<String>()?),
+        };
         if value.is_none() {
             continue;
         }
-        match key.as_str() {
+        match key_cow.as_ref() {
             "pretty" => options.pretty = value.is_truthy()?,
             "identify" => {
-                options.identify = match value.extract::<String>() {
-                    Ok(mode) if mode == "safe" => Identify::Safe,
-                    Ok(mode) if mode == "unsafe" => Identify::Unsafe,
-                    Ok(mode) if !mode.is_empty() => {
-                        let message = format!("Unexpected argument for identify: '{mode}'");
-                        return Err(PyValueError::new_err(message));
+                options.identify = if let Ok(mode) = value.cast::<PyString>() {
+                    let mode = mode.to_cow()?;
+                    match mode.as_ref() {
+                        "safe" => Identify::Safe,
+                        "unsafe" => Identify::Unsafe,
+                        "" => Identify::Never,
+                        other => {
+                            let message = format!("Unexpected argument for identify: '{other}'");
+                            return Err(PyValueError::new_err(message));
+                        }
                     }
-                    _ if value.is_truthy()? => Identify::Always,
-                    _ => Identify::Never,
-                }
+                } else if value.is_truthy()? {
+                    Identify::Always
+                } else {
+                    Identify::Never
+                };
             }
             "normalize" => options.normalize = value.is_truthy()?,
             "pad" => options.pad = value.extract()?,
             "indent" => options.indent = value.extract()?,
             "normalize_functions" => {
-                options.normalize_functions = Some(match value.extract::<String>() {
-                    Ok(case) => case,
-                    Err(_) if value.is_truthy()? => "upper".to_owned(),
-                    Err(_) => String::new(),
-                })
+                options.normalize_functions = Some(if let Ok(case) = value.cast::<PyString>() {
+                    case.to_cow()?.into_owned()
+                } else if value.is_truthy()? {
+                    "upper".to_owned()
+                } else {
+                    String::new()
+                });
             }
             "unsupported_level" => options.unsupported_level = level(&value)?,
             "max_unsupported" => options.max_unsupported = value.extract()?,
             "leading_comma" => options.leading_comma = value.is_truthy()?,
             "max_text_width" => options.max_text_width = value.extract()?,
             "comments" => options.comments = value.is_truthy()?,
-            _ => return Err(unexpected(&key)),
+            other => return Err(unexpected(other)),
         }
     }
     Ok(options)
@@ -215,11 +239,27 @@ fn install_loggers(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+const DETACH_THRESHOLD: usize = 4096;
+
 /// Runs `fun` with the GIL released, unless the dialect may call back into Python.
 pub fn unlocked<T: Send>(py: Python<'_>, dialect: &Dialect, fun: impl FnOnce() -> T + Send) -> T {
     match dialect.user {
         None => py.detach(fun),
         Some(_) => fun(),
+    }
+}
+
+/// Like [`unlocked`], skipping GIL detach/reattach on short SQL where the bounce dominates.
+pub fn unlocked_for<T: Send>(
+    py: Python<'_>,
+    dialect: &Dialect,
+    len: usize,
+    fun: impl FnOnce() -> T + Send,
+) -> T {
+    if dialect.user.is_none() && len >= DETACH_THRESHOLD {
+        py.detach(fun)
+    } else {
+        fun()
     }
 }
 
@@ -266,7 +306,7 @@ fn typed(
     schema: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Parsed> {
     let parse = |schema: Option<&mut MappingSchema>| {
-        unlocked(py, dialect, || {
+        unlocked_for(py, dialect, sql.len(), || {
             parse_typed(dialect, sql, options, target, schema)
         })
     };
@@ -329,7 +369,7 @@ fn parse<'py>(
     _parse(py, sql, either(read, dialect)?, None, opts)
 }
 
-fn either<'a, 'py>(
+pub(crate) fn either<'a, 'py>(
     first: Option<&'a Bound<'py, PyAny>>,
     second: Option<&'a Bound<'py, PyAny>>,
 ) -> PyResult<Option<&'a Bound<'py, PyAny>>> {
@@ -353,7 +393,8 @@ pub fn parse_one<'py>(
     let dialect = resolve(either(read, dialect)?)?;
     let found = single_statement(sql, parsed(py, sql, &dialect, into, opts)?);
     let (ast, root) = found.map_err(|error| to_py(py, &error))?;
-    Ok(wrap_roots(py, ast, &[Some(root)])?.pop().flatten())
+    let node = crate::expressions::wrap(py, &ferrosql_core::ast::Handle::new(ast, root))?;
+    Ok(Some(node.into_any()))
 }
 
 /// The dialects and parser options of a `transpile` call; `write` is resolved first.
@@ -392,6 +433,7 @@ fn transpile(
     // `schema` is for the parser, the other options for the generator
     let (mut schema, mut copied) = (None, None);
     if let Some(opts) = opts
+        && !opts.is_empty()
         && opts.contains(intern!(py, "schema"))?
     {
         let copy = opts.copy()?;
@@ -410,7 +452,7 @@ fn transpile(
     let target = Target::Statements;
     let (mut ast, statements) = typed(py, sql, &read, parser, target, schema.as_ref())?;
     let options = options?;
-    let sqls = unlocked(py, &write, || {
+    let sqls = unlocked_for(py, &write, sql.len(), || {
         write.generate_all(&mut ast, &statements, &options)
     });
     emit_logs(py)?;
@@ -502,6 +544,7 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     for name in [
         "_parse",
         "_dialects",
+        "_fast_tokenize",
         "_mark_custom_dialect",
         "_settings",
         "_split_spec",
@@ -534,6 +577,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_settings, module)?)?;
     module.add_function(wrap_pyfunction!(_split_spec, module)?)?;
     module.add_function(wrap_pyfunction!(_unknown_dialect, module)?)?;
+    module.add_function(wrap_pyfunction!(crate::tokens::tokenize, module)?)?;
+    module.add_function(wrap_pyfunction!(crate::tokens::_fast_tokenize, module)?)?;
     module.add_function(wrap_pyfunction!(
         crate::tokens::_tokenizer_attribute,
         module
