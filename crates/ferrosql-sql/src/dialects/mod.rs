@@ -505,29 +505,43 @@ impl Dialect {
             parser.schema = schema.cloned();
         }
         let tokens = self.tokenize(sql)?;
-        let tsql = matches!(self.data.name, "tsql" | "fabric") && self.custom_tokenizer.is_none();
-        // Without a destructive statement to lose, T-SQL which does not parse is read as it was
-        // before `BEGIN .. END` and statements without `;` were.
-        let checked = tsql.then(|| tokens.clone());
-        let result = match kind {
+        let checked = self.is_tsql().then(|| tokens.clone());
+        let run = |parser: Parser, tokens| match kind {
             Some(kind) => parser.parse_into(kind, tokens, sql),
             None => parser.parse(tokens, sql),
         };
-        match (result, checked) {
-            (Err(Error::Parse(error)), Some(tokens)) if !self.destroys(&tokens) => {
-                let mut config = self.class_tokenizer_config()?.clone();
-                config.commands.push(TokenType::END);
-                let tokens = TokenizerCore::_init_core(&config).tokenize_once(sql)?;
-                let mut parser = Parser::new(self.clone(), options)?;
-                parser.legacy = true;
-                let result = match kind {
-                    Some(kind) => parser.parse_into(kind, tokens, sql),
-                    None => parser.parse(tokens, sql),
-                };
-                result.map_err(|_| Error::Parse(error))
+        match (run(parser, tokens), checked) {
+            (Err(Error::Parse(error)), Some(checked)) => {
+                match self.tsql_fallback(&checked, sql, options)? {
+                    Some((parser, tokens)) => run(parser, tokens).map_err(|_| Error::Parse(error)),
+                    None => Err(Error::Parse(error)),
+                }
             }
             (result, _) => result,
         }
+    }
+
+    pub fn is_tsql(&self) -> bool {
+        matches!(self.data.name, "tsql" | "fabric")
+    }
+
+    /// For T-SQL whose `tokens` did not parse and hold no destructive statement to lose: how it
+    /// was read before `BEGIN .. END` and statements without `;` were (docs/fixes.md).
+    pub fn tsql_fallback(
+        &self,
+        tokens: &[Token],
+        sql: &str,
+        options: ParserOptions,
+    ) -> Result<Option<(Parser, Vec<Token>)>, Error> {
+        if !self.is_tsql() || self.custom_tokenizer.is_some() || self.destroys(tokens) {
+            return Ok(None);
+        }
+        let mut config = self.class_tokenizer_config()?.clone();
+        config.commands.push(TokenType::END);
+        let tokens = TokenizerCore::_init_core(&config).tokenize_once(sql)?;
+        let mut parser = Parser::new(self.clone(), options)?;
+        parser.legacy = true;
+        Ok(Some((parser, tokens)))
     }
 
     /// Whether the T-SQL holds, or may hold, a statement which drops or deletes.

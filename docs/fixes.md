@@ -147,7 +147,8 @@ must not lose one.
 - A script whose parse stops early, as at a stray `ELSE`, is a `ParseError` (sqlglot drops the rest). A BigQuery
   script keeps such an `ELSE` as a `Command`.
 - T-SQL which does not parse this way and holds no destructive keyword is read as before, as in sqlglot: no blocks,
-  no breaks without `;`, mostly `Command`s.
+  no breaks without `;`, mostly `Command`s. `statements()` does this for each piece on its own, so its trees can
+  differ from those of the whole script.
 - Still as sqlglot: `ALTER VIEW v AS SELECT 5 SET @a = 1` reads `SET` as an alias, `IF .. END; ELSE` is written with the `;`, and `DELETE FROM t` newline `COMMIT` reads `COMMIT`
   as an alias.
 - T-SQL: `END` closes a block and is no alias (`BEGIN SELECT 1 END` is `BEGIN SELECT 1; END`); a `BEGIN` without

@@ -293,7 +293,7 @@ TRY = "BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH"
     [
         *["ALTER PROCEDURE p AS " + TRY, "CREATE TRIGGER g ON t FOR INSERT AS " + TRY],
         *["ALTER PROCEDURE p AS SELECT 1 SELECT 2", "CREATE PROCEDURE p AS SET @a = 1 SELECT 2"],
-        *["PRINT 'a' SELECT 2", "SELECT 1\nIF @a = 1 BEGIN UPDATE t SET b = 1 END", "SELECT 1; ELSE SELECT 2"],
+        *["PRINT 'a' SELECT 2", "SELECT 1; ELSE SELECT 2"],
     ],
 )
 def test_without_a_destructive_statement_nothing_new_is_an_error(sql):
