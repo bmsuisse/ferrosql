@@ -193,6 +193,8 @@ const DECIMALS: usize = 5;
 const NAME: u8 = 0x80;
 const LONGEST: usize = u16::MAX as usize;
 const DEEPEST: usize = 100;
+/// Enough for the deepest query without optimisation: one check instead of one at every level.
+const STACK: usize = 1 << 20;
 /// Operators of a query: the normal way has a limit on their depth, somewhere above.
 const MOST_OPERATORS: usize = 2000;
 /// Bytes past the end of the source, so that any 16 from a token on can be read.
@@ -401,7 +403,7 @@ fn pack(start: [u8; 16], len: usize) -> u128 {
 
 /// `sql` as [`Dialect::transpile`] writes it, or `None` to take the normal way: with other options
 /// or dialects than those below, and for whatever this module does not know. The environment
-/// variable `FERROSQL_COMPACT=0` turns it off.
+/// variable `FERROSQL_COMPACT=0` turns it off; a process reads it at its first such call.
 pub fn transpile(
     sql: &str,
     read: &Dialect,
@@ -423,15 +425,18 @@ pub fn transpile(
         return None;
     }
     let off = || std::env::var_os("FERROSQL_COMPACT").is_some_and(|value| value == "0");
-    way.get_or_init(|| {
-        if off() {
-            None
-        } else {
-            crate::log::quietly(|| Compact::new(read, write))
-        }
+    // The first call asks the normal way, which needs more than a small thread has
+    stacker::maybe_grow(STACK, 2 * STACK, || {
+        way.get_or_init(|| {
+            if off() {
+                None
+            } else {
+                crate::log::quietly(|| Compact::new(read, write))
+            }
+        })
+        .as_ref()?
+        .transpile(sql)
     })
-    .as_ref()?
-    .transpile(sql)
 }
 
 /// The compact way from one dialect to another.
@@ -534,6 +539,16 @@ impl Compact {
             let sql = format!("SELECT CAST(a AS {name}) FROM t");
             between(&sql, "SELECT CAST(a AS ", ") FROM t")
         };
+        let casts = TYPES.iter().map(|ty| format!("CAST(a AS {ty})"));
+        let others = [
+            "1", "2.5", "'x'", "NULL", "TRUE", "a = b", "a / b", "COUNT(a)", "a LIKE b",
+        ];
+        let args: Vec<_> = casts.chain(others.map(str::to_owned)).collect();
+        let alone = ask(&format!("SELECT {} FROM t", args.join(" AS x, ")));
+        let alone = alone.as_deref().and_then(|found| {
+            let found = found.strip_prefix("SELECT ")?.strip_suffix(" FROM t")?;
+            Some(found.split(" AS x, ").collect::<Vec<_>>())
+        })?;
         let function = |name: &&str| {
             let same = |args: &str| {
                 let sql = format!("SELECT {name}({args}) FROM t");
@@ -548,18 +563,13 @@ impl Compact {
                 0 => arity(1) | arity(2) | if *name == "COALESCE" { arity(3) } else { 0 },
                 _ => 1 << 1,
             };
-            let casts = TYPES.iter().map(|ty| format!("CAST(a AS {ty})"));
-            let others = [
-                "1", "2.5", "'x'", "NULL", "TRUE", "a = b", "a / b", "COUNT(a)", "a LIKE b",
-            ];
-            let mut args = casts.chain(others.map(str::to_owned));
-            let plain = |arg: String| {
-                let alone = ask(&format!("SELECT {arg} FROM t"))?;
-                let alone = alone.strip_prefix("SELECT ")?.strip_suffix(" FROM t")?;
-                let found = ask(&format!("SELECT {name}({arg}) FROM t"))?;
-                (found == format!("SELECT {name}({alone}) FROM t")).then_some(())
+            // One question for all: each takes as long as a query
+            let calls = |args: &[&str]| {
+                let calls: Vec<_> = args.iter().map(|arg| format!("{name}({arg})")).collect();
+                format!("SELECT {} FROM t", calls.join(", "))
             };
-            let typed = !args.all(|arg| plain(arg).is_some());
+            let given: Vec<_> = args.iter().map(String::as_str).collect();
+            let typed = ask(&calls(&given)).is_none_or(|found| found != calls(&alone));
             Function {
                 arity,
                 typed,
@@ -643,7 +653,11 @@ impl Compact {
                     while bytes[at] != quote {
                         // An escape, a line break or the other dialect's quote is written another way
                         let other = kind == T::Quoted && matches!(bytes[at], b'"' | b'`');
-                        if other || bytes[at] == b'\\' || bytes[at] < b' ' || at == sql.len() {
+                        if other
+                            || bytes[at] == b'\\'
+                            || bytes[at].is_ascii_control()
+                            || at == sql.len()
+                        {
                             return None;
                         }
                         at += 1;
@@ -933,11 +947,8 @@ impl Parser<'_> {
 
     fn projection(&mut self) -> Option<Id> {
         let value = self.expression(0)?;
-        // `INTERVAL '1' DAY + 1 YEAR` adds two intervals
-        if self.kind() == T::Unit {
-            return None;
-        }
-        if self.eat(T::As) || self.is_name() {
+        // Without `AS`, a word such as `div` or `week` may go on with the value
+        if self.eat(T::As) {
             let name = self.name()?;
             let star = self.nodes[value as usize].kind == N::Star;
             return (!star).then(|| self.push(N::Alias, 0, name, value, NONE));

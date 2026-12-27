@@ -12,6 +12,7 @@ include = ["src/**/*", "LICENSE", "NOTICE"]
 
 [dependencies]
 recursive = "0.1.1"
+stacker = "0.1"
 ferrosql-base = { workspace = true }
 ferrosql-tokenizer = { workspace = true }
 

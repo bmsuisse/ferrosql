@@ -1,6 +1,7 @@
 //! Where `compact` answers, it answers what the normal way does.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use ferrosql_core::batch::parallel;
 use ferrosql_core::compact;
@@ -238,20 +239,25 @@ fn literals(folder: &std::path::Path, words: &mut BTreeSet<String>) {
         for text in std::fs::read_to_string(path).unwrap().split('"') {
             let capitals = |c| matches!(c, 'A'..='Z' | '0'..='9' | '_' | ' ');
             if text.starts_with(|c: char| c.is_ascii_uppercase()) && text.chars().all(capitals) {
-                words.extend(text.split_whitespace().map(str::to_owned));
+                let found = text.split_whitespace().map(str::to_owned);
+                words.extend(found.filter(|word| !word.starts_with(|c: char| c.is_ascii_digit())));
             }
         }
     }
 }
 
+const SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ferrosql-sql/src");
+static WORDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let mut words = BTreeSet::new();
+    literals(SOURCES.as_ref(), &mut words);
+    words
+});
+
 /// A word new to a dialect or the parser is no plain name until `compact_words.txt` has it.
 #[test]
 fn words_that_are_more_than_names_are_listed() {
-    let source = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ferrosql-sql/src"));
-    let listed = std::fs::read_to_string(source.join("compact_words.txt")).unwrap();
-    let (mut words, mut missing) = (BTreeSet::new(), BTreeSet::new());
-    literals(&source.join("parser"), &mut words);
-    literals(&source.join("parsers"), &mut words);
+    let listed = std::fs::read_to_string(format!("{SOURCES}/compact_words.txt")).unwrap();
+    let (mut words, mut missing) = (WORDS.clone(), BTreeSet::new());
     let dialects = ["duckdb", "databricks"].map(|name| Dialect::get_or_raise(name).unwrap());
     for dialect in &dialects {
         for phrase in dialect.tokenizer_config().unwrap().keywords.keys() {
@@ -284,6 +290,11 @@ fn words_that_are_more_than_names_are_listed() {
                     "SELECT 1 ~@",
                     "SELECT @ FROM @",
                     "SELECT 1, a.@",
+                    "SELECT a FROM t ~@ LIMIT 1",
+                    "SELECT a FROM @ ~explain LIMIT 1",
+                    "SELECT a FROM t ~@ OFFSET 1",
+                    "SELECT a FROM t WHERE @ LIMIT 1",
+                    "SELECT a FROM t GROUP BY @ OFFSET 1",
                 ];
                 let written = PROBE.replace('~', "AS ");
                 !same(PROBE, PROBE)
@@ -332,7 +343,22 @@ impl Grammar {
             .join(", ")
     }
 
+    /// Any that the parser may take for more than a name
+    fn word(&mut self) -> &'static str {
+        static ALL: LazyLock<Vec<&str>> =
+            LazyLock::new(|| WORDS.iter().map(String::as_str).collect());
+        self.of(&ALL)
+    }
+
+    fn unit(&mut self) -> &'static str {
+        let dialect = Dialect::get_or_raise(["duckdb", "databricks"][self.pick(2)]).unwrap();
+        self.of(dialect.valid_interval_units)
+    }
+
     fn name(&mut self) -> &'static str {
+        if self.pick(4) == 0 {
+            return self.word();
+        }
         self.of(&[
             "a", "b", "t", "Total", "year", "date", "first", "nulls", "count", "\"q r\"", "`q`",
             "sum", "name",
@@ -392,6 +418,12 @@ impl Grammar {
             "INTERVAL '3' MONTH",
             "interval '1' day",
         ];
+        if self.pick(12) == 0 {
+            // More of the same interval may follow
+            let more = self.of(&["", "", " +", " -", " *"]);
+            let count = self.of(&["", " 2", " '2'", " 2.5", " a"]);
+            return format!("INTERVAL '1' {}{more}{count}", self.unit());
+        }
         if depth == 0 || self.pick(4) == 0 {
             return match self.pick(3) {
                 0 => self.of(&LEAVES).to_owned(),
@@ -479,7 +511,9 @@ impl Grammar {
                     let way = self.of(&["", " ASC", " DESC", " NULLS LAST", " DESC NULLS FIRST"]);
                     format!(" ORDER BY {value}{way}, {name}")
                 }
-                9 => " LIMIT 3".to_owned(),
+                9 => self
+                    .of(&[" LIMIT 3", " OFFSET 2", " LIMIT 3 OFFSET 2"])
+                    .to_owned(),
                 _ => String::new(),
             };
         }
@@ -489,7 +523,7 @@ impl Grammar {
 
 #[test]
 fn queries_of_the_grammar_are_written_as_the_normal_way_does() {
-    let rounds = std::env::var("FERROSQL_FUZZ").map_or(1, |rounds| rounds.parse().unwrap());
+    let rounds = std::env::var("FERROSQL_FUZZ").map_or(2, |rounds| rounds.parse().unwrap());
     let mut answers = 0;
     for round in 0..rounds {
         let mut grammar = Grammar(round * 977 + 5);
@@ -509,7 +543,7 @@ fn queries_of_the_grammar_are_written_as_the_normal_way_does() {
     assert!(answers > 40_000);
 }
 
-/// On half the stack that threads get by default, without optimisation.
+/// The least stack that musl and some thread pools give.
 #[test]
 fn deep_queries_need_little_stack() {
     let nested = |start: &str, end: &str| {
@@ -531,8 +565,26 @@ fn deep_queries_need_little_stack() {
             compact::transpile(&sql, &dialect, &dialect, &Default::default(), &options).is_some()
         })
     };
-    let thread = std::thread::Builder::new().stack_size(1 << 20);
+    let thread = std::thread::Builder::new().stack_size(48 << 10);
     assert_eq!(thread.spawn(work).unwrap().join().unwrap(), [true; 6]);
+}
+
+/// Each character there is, in a string and in a quoted name.
+#[test]
+fn every_character_is_written_as_the_normal_way_does() {
+    let sqls: Vec<_> = ('\0'..='\u{ffff}')
+        .flat_map(|c| ['\'', '"', '`'].map(|quote| format!("SELECT {quote}a{c}b{quote} FROM t")))
+        .collect();
+    for (read, write) in PAIRS {
+        let (answered, wrong) = check(read, write, &sqls);
+        assert!(
+            wrong.is_empty(),
+            "{} {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(9)]
+        );
+        assert!(answered > 100_000);
+    }
 }
 
 #[test]
