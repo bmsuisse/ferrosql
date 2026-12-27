@@ -1,7 +1,7 @@
 //! Operands: literals, identifiers, columns, brackets, and the list and wrapping helpers.
 
 use super::statement::SelectArgs;
-use super::{Parser, Res};
+use super::{Parser, Res, upper_is, upper_text, with_upper};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::expressions::Name;
@@ -62,7 +62,20 @@ impl Parser {
         mut parse: impl FnMut(&mut Self) -> Res,
     ) -> Res<Vec<NodeId>> {
         let mut result = parse(self)?;
-        let mut items: Vec<NodeId> = result.into_iter().collect();
+        let mut items = match result {
+            Some(first) => {
+                if !self.match_(sep) {
+                    return Ok(vec![first]);
+                }
+                self.add_comments(result);
+                let mut items = Vec::with_capacity(4);
+                items.push(first);
+                result = parse(self)?;
+                items.extend(result);
+                items
+            }
+            None => Vec::new(),
+        };
         while self.match_(sep) {
             self.add_comments(result);
             result = parse(self)?;
@@ -871,9 +884,9 @@ impl Parser {
             || tokens.is_some_and(|tokens| self.match_set(&tokens))
         {
             let name = if upper {
-                self.prev_upper()
+                upper_text(&self.prev().text)
             } else {
-                self.prev_text()
+                self.prev().text.clone()
             };
             return node!(self, Kind::Var, this = name).map(Some);
         }
@@ -1046,7 +1059,7 @@ impl Parser {
             } else {
                 at
             };
-            self.token(at).text.to_uppercase() == "MAP"
+            upper_is(&self.token(at).text, "MAP")
         };
 
         let bracket_kind = self.prev_type();
@@ -1059,9 +1072,14 @@ impl Parser {
         }
 
         let constructor = this.and_then(|this| {
-            let name = self.ast.name(this).to_uppercase();
-            let found = flags.array_constructors.iter().find(|(k, _)| *k == name);
-            found.map(|(_, kind)| *kind)
+            let name = self.ast.name(this);
+            with_upper(name, |upper| {
+                flags
+                    .array_constructors
+                    .iter()
+                    .find(|(k, _)| *k == upper)
+                    .map(|(_, kind)| *kind)
+            })
         });
         let is_map = bracket_kind == TokenType::L_BRACE;
         let is_subscript =

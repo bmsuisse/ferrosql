@@ -1,7 +1,7 @@
 //! FROM, joins, tables and the query modifiers.
 
 use super::statement::SelectArgs;
-use super::{Parser, ParserOptions, Res};
+use super::{Parser, ParserOptions, Res, create_compact, upper_is, upper_text, with_upper};
 use crate::ast::nodes;
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
@@ -121,7 +121,7 @@ impl Parser {
                     }
                 }
 
-                if self.curr_upper() == "START" {
+                if upper_is(&self.curr().text, "START") {
                     let token = self.curr().clone();
                     if let Some(connect) = self.parse_connect(false)? {
                         if self.ast.get(node, "connect").truthy() {
@@ -467,7 +467,9 @@ impl Parser {
         let index = self.index;
         let (mut method, mut side, mut kind) = self.parse_join_parts();
         let directed = flags.supports_directed_join && self.match_text_seq(&["DIRECTED"]);
-        let hint = self.match_texts(flags.join_hints).then(|| self.prev_text());
+        let hint = self
+            .match_texts(flags.join_hints)
+            .then(|| self.prev().text.clone());
         let join = self.match_(TokenType::JOIN)
             || kind
                 .as_ref()
@@ -489,81 +491,61 @@ impl Parser {
         }
 
         let kind_type = kind.as_ref().map(|kind| kind.token_type);
-        let mut args: Vec<(&'static str, Value)> = Vec::new();
+        let mut this: Option<NodeId>;
+        let mut expressions: Option<Vec<NodeId>> = None;
         if kind_type == Some(TokenType::ARRAY) {
-            let mut expressions =
+            let mut items =
                 self.parse_csv(|parser| parser.parse_array_join_expression(alias_tokens))?;
-            let first = (!expressions.is_empty()).then(|| expressions.remove(0));
-            args.push(("this", first.into()));
-            args.push(("expressions", expressions.into()));
+            this = (!items.is_empty()).then(|| items.remove(0));
+            expressions = Some(items);
         } else {
-            let this = self.parse_table(TableArgs {
+            this = self.parse_table(TableArgs {
                 parse_bracket,
                 alias_tokens,
                 ..Default::default()
             })?;
-            args.push(("this", this.into()));
         }
 
-        let upper = |token: &Option<crate::tokens::Token>| {
-            token.as_ref().map(|token| token.text.to_uppercase())
+        let method_text = method.as_ref().map(|token| upper_text(&token.text));
+        let side_text = side.as_ref().map(|token| upper_text(&token.text));
+        let mut kind_text = kind.as_ref().map(|token| upper_text(&token.text));
+        let match_condition = if self.match_(TokenType::MATCH_CONDITION) {
+            self.parse_wrapped(false, |parser| parser.parse_comparison(None))?
+        } else {
+            None
         };
-        for (key, value) in [
-            ("method", upper(&method)),
-            ("side", upper(&side)),
-            ("kind", upper(&kind)),
-            ("hint", hint),
-        ] {
-            if let Some(value) = value {
-                args.push((key, value.into()));
-            }
-        }
-        if self.match_(TokenType::MATCH_CONDITION) {
-            let condition = self.parse_wrapped(false, |parser| parser.parse_comparison(None))?;
-            args.push(("match_condition", condition.into()));
-        }
 
-        let is = |args: &[(&str, Value)], key: &str, value: &str| {
-            args.iter()
-                .any(|(k, v)| *k == key && v.as_str() == Some(value))
-        };
         let accepts_condition = flags.supports_cross_natural_join_conditions
-            || (!is(&args, "kind", "CROSS") && !is(&args, "method", "NATURAL"));
+            || (kind_text.as_deref() != Some("CROSS") && method_text.as_deref() != Some("NATURAL"));
+        let mut on: Option<NodeId> = None;
+        let mut using: Option<Vec<NodeId>> = None;
         if accepts_condition && self.match_(TokenType::ON) {
-            let on = self.parse_disjunction()?;
-            args.push(("on", on.into()));
+            on = self.parse_disjunction()?;
         } else if accepts_condition && self.match_(TokenType::USING) {
-            let using = self.parse_using_identifiers()?;
-            args.push(("using", using.into()));
+            using = Some(self.parse_using_identifiers()?);
         } else if method.is_none()
             && !(outer_apply || cross_apply)
-            && !args[0]
-                .1
-                .as_node()
-                .is_some_and(|this| self.ast.is(this, Kind::Unnest))
+            && !this.is_some_and(|this| self.ast.is(this, Kind::Unnest))
             && !matches!(kind_type, Some(TokenType::CROSS | TokenType::ARRAY))
         {
             let joins = self.nested(|parser| parser.parse_nested_joins(alias_tokens))?;
             let mut nested = false;
             if !joins.is_empty() && self.match_(TokenType::ON) {
-                let on = self.parse_disjunction()?;
-                args.push(("on", on.into()));
+                on = self.parse_disjunction()?;
                 nested = true;
             } else if !joins.is_empty() && self.match_(TokenType::USING) {
-                let using = self.parse_using_identifiers()?;
-                args.push(("using", using.into()));
+                using = Some(self.parse_using_identifiers()?);
                 nested = true;
             }
-            if nested && let Some(mut this) = args[0].1.as_node() {
+            if nested && let Some(mut table) = this {
                 for join in joins {
-                    this = self.append_table_join(this, join);
+                    table = self.append_table_join(table, join);
                 }
-                args[0].1 = this.into();
+                this = Some(table);
             }
         }
 
         let pivots = self.parse_pivots()?;
-        args.push(("pivots", pivots.into()));
         let mut comments = join_comments;
         for token in [method.take(), side.take(), kind.take()]
             .into_iter()
@@ -572,29 +554,36 @@ impl Parser {
             comments.extend(token.comments);
         }
 
-        let given =
-            |args: &[(&str, Value)], key: &str| args.iter().any(|(k, v)| *k == key && v.truthy());
-        let inner = args
-            .iter()
-            .find(|(key, _)| *key == "kind")
-            .is_none_or(|(_, kind)| matches!(kind.as_str(), Some("INNER" | "OUTER")));
-        if flags.add_join_on_true
-            && !given(&args, "on")
-            && !given(&args, "using")
-            && !given(&args, "method")
-            && inner
-        {
-            let true_ = make!(self.ast, Kind::Boolean, this = true);
-            args.push(("on", true_.into()));
+        let inner = matches!(kind_text.as_deref(), None | Some("INNER" | "OUTER"));
+        let has_using = using.as_ref().is_some_and(|items| !items.is_empty());
+        if flags.add_join_on_true && on.is_none() && !has_using && method_text.is_none() && inner {
+            on = Some(make!(self.ast, Kind::Boolean, this = true));
         }
-        if directed {
-            args.push(("directed", directed.into()));
+        let has_qualifier = on.is_some()
+            || has_using
+            || side_text.is_some()
+            || kind_text.is_some()
+            || method_text.is_some();
+        if join && !has_qualifier {
+            kind_text = Some("CROSS".into());
         }
-        if join && !JOIN_QUALIFIERS.iter().any(|key| given(&args, key)) {
-            args.retain(|(key, _)| *key != "kind");
-            args.push(("kind", "CROSS".into()));
-        }
-        let id = self.ast.create(Kind::Join, args);
+        let id = create_compact(
+            &mut self.ast,
+            Kind::Join,
+            &mut args!(
+                this,
+                expressions,
+                method = method_text,
+                side = side_text,
+                kind = kind_text,
+                hint,
+                match_condition,
+                on,
+                using,
+                pivots,
+                directed = directed.then_some(true),
+            ),
+        );
         self.finish(id, comments).map(Some)
     }
 
@@ -907,7 +896,7 @@ impl Parser {
     // py: parser.py::Parser._parse_match_recognize_measure
     fn parse_match_recognize_measure(&mut self) -> Res {
         let frame = match self.match_texts(&["FINAL", "RUNNING"]) {
-            true => Value::from(self.prev_upper()),
+            true => Value::from(upper_text(&self.prev().text)),
             false => false.into(),
         };
         let this = self.parse_expression()?;
@@ -957,11 +946,13 @@ impl Parser {
         } else {
             let flags = self.flags;
             while self.match_set(&flags.table_index_hint_tokens) {
-                let name = self.prev_upper();
+                let name = upper_text(&self.prev().text);
                 let hint = make!(self.ast, Kind::IndexTableHint, this = name);
                 self.match_any(&[TokenType::INDEX, TokenType::KEY]);
                 if self.match_(TokenType::FOR) {
-                    let target = self.advance_any(false).then(|| self.prev_upper());
+                    let target = self
+                        .advance_any(false)
+                        .then(|| upper_text(&self.prev().text));
                     self.ast.set(hint, "target", target);
                 }
                 let expressions = self.parse_wrapped_id_vars(false)?;
@@ -1000,12 +991,22 @@ impl Parser {
         } else {
             &flags.identifier_tokens
         };
-        let mut parts = Vec::new();
-        let mut all_comments = Vec::new();
+        let mut head = [None; 4];
+        let mut head_len = 0usize;
+        let mut tail: Vec<NodeId> = Vec::new();
+        let mut all_comments: Vec<String> = Vec::new();
 
         while self.match_set(identifier_tokens) {
-            let token = self.prev().clone();
-            let mut comments = self.prev_comments.clone();
+            let prev = self.prev();
+            let (line, col, start, end) = (prev.line, prev.col, prev.start, prev.end);
+            let quoted = prev.token_type == TokenType::IDENTIFIER;
+            let text = prev.text.clone();
+            let had_comments = !self.prev_comments.is_empty();
+            let mut comments = if had_comments {
+                std::mem::take(&mut self.prev_comments)
+            } else {
+                Vec::new()
+            };
             let has_dot = self.match_(TokenType::DOT);
             let next = self.curr_type();
             if !has_dot {
@@ -1018,7 +1019,7 @@ impl Parser {
                 return Ok(None);
             }
 
-            if has_dot {
+            if has_dot && !self.prev_comments.is_empty() {
                 comments.extend(self.prev_comments.iter().cloned());
             }
             if !comments.is_empty() {
@@ -1026,46 +1027,44 @@ impl Parser {
                 self.prev_comments.clear();
             }
 
-            let quoted = token.token_type == TokenType::IDENTIFIER;
-            let part = make!(
-                self.ast,
-                Kind::Identifier,
-                this = token.text.as_str(),
-                quoted
-            );
-            parts.push(self.finish_at(part, &token, Vec::new())?);
+            let part = make!(self.ast, Kind::Identifier, this = text, quoted);
+            self.update_positions_raw(part, line, col, start, end);
+            let part = self.finish(part, Vec::new())?;
+            if head_len < 4 {
+                head[head_len] = Some(part);
+                head_len += 1;
+            } else {
+                tail.push(part);
+            }
             if !has_dot {
                 break;
             }
         }
 
-        if parts.is_empty() {
+        if head_len == 0 {
             return Ok(None);
         }
         if allow_keywords
-            && parts.iter().any(|&part| {
+            && head[..head_len].iter().flatten().chain(&tail).any(|&part| {
                 !self.ast.get(part, "quoted").truthy()
                     && self.ast.name(part).split_whitespace().count() != 1
             })
         {
             return Ok(None);
         }
-        let table = match parts[..] {
-            [this] => make!(self.ast, Kind::Table, this),
-            [db, this] => make!(self.ast, Kind::Table, this, db),
-            _ => {
-                let mut this = parts[2];
-                for &part in &parts[3..] {
+        let table = match head {
+            [Some(this), None, ..] => make!(self.ast, Kind::Table, this),
+            [Some(db), Some(this), None, ..] => make!(self.ast, Kind::Table, this, db),
+            [Some(catalog), Some(db), Some(mut this), fourth] => {
+                if let Some(part) = fourth {
                     this = make!(self.ast, Kind::Dot, this, expression = part);
                 }
-                make!(
-                    self.ast,
-                    Kind::Table,
-                    this,
-                    db = parts[1],
-                    catalog = parts[0]
-                )
+                for part in tail {
+                    this = make!(self.ast, Kind::Dot, this, expression = part);
+                }
+                make!(self.ast, Kind::Table, this, db, catalog)
             }
+            _ => return Ok(None),
         };
         if !all_comments.is_empty() {
             self.ast.add_comments(table, &all_comments, false);
@@ -1433,10 +1432,10 @@ impl Parser {
         if !self.match_texts(flags.historical_data_prefix) {
             return Ok(None);
         }
-        let this = self.prev_upper();
+        let this = upper_text(&self.prev().text);
         let kind =
             if self.match_(TokenType::L_PAREN) && self.match_texts(flags.historical_data_kind) {
-                Value::from(self.prev_upper())
+                Value::from(upper_text(&self.prev().text))
             } else {
                 Value::from(false)
             };
@@ -1460,7 +1459,7 @@ impl Parser {
         if !self.match_texts(flags.partition_keywords) {
             return Ok(None);
         }
-        let subpartition = self.prev_upper() == "SUBPARTITION";
+        let subpartition = upper_is(&self.prev().text, "SUBPARTITION");
         let expressions = self.parse_wrapped_csv(false, |parser| parser.parse_disjunction())?;
         node!(self, Kind::Partition, subpartition, expressions).map(Some)
     }
@@ -1991,13 +1990,14 @@ impl Parser {
 
         // Keys keep the order in which they are first written.
         let mut elements: Vec<(&'static str, Value)> = Vec::new();
+        let mut first_expressions: Option<Vec<NodeId>> = None;
         let append =
             |elements: &mut Vec<(&'static str, Value)>, key: &'static str, items: Vec<NodeId>| {
                 let at = match elements.iter().position(|(k, _)| *k == key) {
                     Some(at) => at,
                     None => {
-                        elements.push((key, Value::List(Vec::new())));
-                        elements.len() - 1
+                        elements.push((key, Value::from(items)));
+                        return;
                     }
                 };
                 if let Value::List(list) = &mut elements[at].1 {
@@ -2018,7 +2018,14 @@ impl Parser {
             }
             if parse_elements {
                 let items = self.parse_csv(|parser| parser.parse_grouping_element())?;
-                append(&mut elements, "expressions", items);
+                if elements.is_empty() && first_expressions.is_none() {
+                    first_expressions = Some(items);
+                } else {
+                    if let Some(first) = first_expressions.take() {
+                        append(&mut elements, "expressions", first);
+                    }
+                    append(&mut elements, "expressions", items);
+                }
             }
 
             let before_with_index = self.index;
@@ -2028,6 +2035,9 @@ impl Parser {
                 None
             };
             if let Some(node) = cube_or_rollup {
+                if let Some(first) = first_expressions.take() {
+                    append(&mut elements, "expressions", first);
+                }
                 let key = if self.ast.is(node, Kind::Rollup) {
                     "rollup"
                 } else {
@@ -2035,9 +2045,15 @@ impl Parser {
                 };
                 append(&mut elements, key, vec![node]);
             } else if let Some(sets) = self.parse_grouping_sets()? {
+                if let Some(first) = first_expressions.take() {
+                    append(&mut elements, "expressions", first);
+                }
                 append(&mut elements, "grouping_sets", vec![sets]);
                 break;
             } else if self.match_text_seq(&["TOTALS"]) {
+                if let Some(first) = first_expressions.take() {
+                    append(&mut elements, "expressions", first);
+                }
                 match elements.iter_mut().find(|(key, _)| *key == "totals") {
                     Some(slot) => slot.1 = true.into(),
                     None => elements.push(("totals", true.into())),
@@ -2051,7 +2067,12 @@ impl Parser {
             parse_elements = self.match_(TokenType::COMMA);
         }
 
-        let id = self.ast.create(Kind::Group, elements);
+        let id = match first_expressions {
+            Some(expressions) if elements.is_empty() => {
+                make!(self.ast, Kind::Group, expressions)
+            }
+            _ => self.ast.create(Kind::Group, elements),
+        };
         self.finish(id, comments).map(Some)
     }
 
@@ -2157,7 +2178,11 @@ impl Parser {
             true => parser.parse_ordered_with_all(),
             false => parser.parse_ordered(),
         })?;
-        let id = make!(self.ast, Kind::Order, this, expressions, siblings);
+        let id = create_compact(
+            &mut self.ast,
+            Kind::Order,
+            &mut args!(this, expressions, siblings),
+        );
         self.finish(id, comments).map(Some)
     }
 
@@ -2352,14 +2377,16 @@ impl Parser {
             }
 
             let limit_by = self.parse_limit_by()?;
-            let id = make!(
-                self.ast,
+            let id = create_compact(
+                &mut self.ast,
                 Kind::Limit,
-                this,
-                expression,
-                offset,
-                limit_options,
-                expressions = limit_by
+                &mut args!(
+                    this,
+                    expression,
+                    offset,
+                    limit_options,
+                    expressions = limit_by
+                ),
             );
             let limit = self.finish(id, comments)?;
             if top {
@@ -2370,9 +2397,9 @@ impl Parser {
 
         if self.match_(TokenType::FETCH) {
             let direction = if self.match_any(&[TokenType::FIRST, TokenType::NEXT]) {
-                self.prev_upper()
+                upper_text(&self.prev().text)
             } else {
-                "FIRST".to_owned()
+                "FIRST".into()
             };
             let count = if self.peek_texts(&["ROW", "ROWS"]) {
                 None
@@ -2855,8 +2882,9 @@ impl Parser {
         }
         while self.match_(TokenType::PIPE_GT) {
             let start = self.index;
-            let name = self.curr_upper();
-            if let Some(next) = self.parse_pipe_syntax_transform(&name, query)? {
+            let text = self.curr().text.clone();
+            let handled = with_upper(&text, |name| self.parse_pipe_syntax_transform(name, query))?;
+            if let Some(next) = handled {
                 query = next;
                 continue;
             }
@@ -2867,7 +2895,9 @@ impl Parser {
             }
             let Some(next) = next else {
                 self.retreat(start);
-                self.raise_error(&format!("Unsupported pipe syntax operator: '{name}'."))?;
+                with_upper(&text, |name| {
+                    self.raise_error(&format!("Unsupported pipe syntax operator: '{name}'."))
+                })?;
                 break;
             };
             query = next;

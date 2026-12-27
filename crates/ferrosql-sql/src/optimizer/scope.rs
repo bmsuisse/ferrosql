@@ -2,7 +2,7 @@
 //! the methods that read it, so that a caller can rewrite it while it holds scopes.
 
 use crate::ast::nodes;
-use crate::trie::FastMap;
+use crate::trie::{FastMap, FastSet};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -67,6 +67,33 @@ impl<V: Clone> Dict<V> {
             match known.get(key) {
                 Some(&at) => self.0[at].1 = value.clone(),
                 None => self.0.push((key.clone(), value.clone())),
+            }
+        }
+    }
+
+    pub(crate) fn merge_from(&mut self, other: Dict<V>) {
+        if other.0.is_empty() {
+            return;
+        }
+        if self.0.is_empty() {
+            self.0 = other.0;
+            return;
+        }
+        if other.0.len() <= SCANNED {
+            for (key, value) in other.0 {
+                match self.0.iter_mut().find(|(k, _)| k == &key) {
+                    Some((_, old)) => *old = value,
+                    None => self.0.push((key, value)),
+                }
+            }
+            return;
+        }
+        let known: FastMap<String, usize> =
+            self.0.iter().map(|(key, _)| key.clone()).zip(0..).collect();
+        for (key, value) in other.0 {
+            match known.get(&key) {
+                Some(&at) => self.0[at].1 = value,
+                None => self.0.push((key, value)),
             }
         }
     }
@@ -162,8 +189,7 @@ pub struct Scope {
 
 impl Scope {
     fn new(expression: NodeId, cte_sources: Dict<Source>) -> Self {
-        let mut sources = Dict::default();
-        sources.update(&cte_sources);
+        let sources = cte_sources.clone();
         Self {
             expression,
             sources,
@@ -264,19 +290,42 @@ impl Scopes {
         if let Some(extra) = branch.cte_sources {
             cte_sources.update(extra);
         }
-        let mut sources = branch.sources.cloned().unwrap_or_default();
         let lateral_sources = branch.lateral_sources.cloned().unwrap_or_default();
-        sources.update(&lateral_sources);
-        sources.update(&cte_sources);
+        let sources = match (branch.sources, branch.lateral_sources) {
+            (None, None) => cte_sources.clone(),
+            (src, _) => {
+                let mut sources = src.cloned().unwrap_or_default();
+                sources.update(&lateral_sources);
+                sources.update(&cte_sources);
+                sources
+            }
+        };
         let can_be_correlated = parent.can_be_correlated
             || matches!(branch.scope_type, ScopeType::Subquery | ScopeType::Udtf);
-        let mut scope = Scope::new(ast.unnest(branch.expression), cte_sources);
-        scope.sources = sources;
-        scope.lateral_sources = lateral_sources;
-        scope.outer_columns = branch.outer_columns;
-        scope.parent = Some(from);
-        scope.scope_type = branch.scope_type;
-        scope.can_be_correlated = can_be_correlated;
+        let scope = Scope {
+            expression: ast.unnest(branch.expression),
+            sources,
+            lateral_sources,
+            cte_sources,
+            outer_columns: branch.outer_columns,
+            parent: Some(from),
+            scope_type: branch.scope_type,
+            subquery_scopes: Vec::new(),
+            derived_table_scopes: Vec::new(),
+            table_scopes: Vec::new(),
+            cte_scopes: Vec::new(),
+            set_operation_scopes: Vec::new(),
+            udtf_scopes: Vec::new(),
+            can_be_correlated,
+            collected: None,
+            selected_sources: None,
+            join_nullability: None,
+            columns: None,
+            external_columns: None,
+            local_columns: None,
+            pivots: None,
+            references: None,
+        };
         self.push(scope)
     }
 
@@ -295,74 +344,108 @@ impl Scopes {
             .get_or_insert_with(|| collect(ast, expression))
     }
 
-    // py: optimizer/scope.py::Scope.columns
-    pub fn columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
-        if let Some(columns) = &self[id].columns {
-            return Ok(columns.clone());
+    pub(crate) fn ensure_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<&[NodeId]> {
+        if self.list[id.0].columns.is_some() {
+            return Ok(self.list[id.0].columns.as_deref().unwrap_or(&[]));
         }
         let mut columns = self.collected(ast, id).raw_columns.clone();
         let scope = &self[id];
-        let correlated = scope.derived_table_scopes.iter().copied();
-        let children: Vec<ScopeId> = scope
-            .subquery_scopes
-            .iter()
-            .chain(&scope.udtf_scopes)
-            .copied()
-            .chain(correlated.filter(|child| self[*child].can_be_correlated))
-            .collect();
-        for child in children {
-            columns.extend(self.external_columns(ast, child)?);
+        if !scope.subquery_scopes.is_empty()
+            || !scope.udtf_scopes.is_empty()
+            || scope
+                .derived_table_scopes
+                .iter()
+                .any(|child| self[*child].can_be_correlated)
+        {
+            let correlated = scope.derived_table_scopes.iter().copied();
+            let children: Vec<ScopeId> = scope
+                .subquery_scopes
+                .iter()
+                .chain(&scope.udtf_scopes)
+                .copied()
+                .chain(correlated.filter(|child| self[*child].can_be_correlated))
+                .collect();
+            for child in children {
+                columns.extend(self.ensure_external_columns(ast, child)?);
+            }
         }
         let expression = self[id].expression;
-        let named_selects: HashSet<String> = match ast.is(expression, Kind::Query) {
-            true => ast
-                .named_selects(expression)
-                .map_err(expr_error)?
-                .into_iter()
-                .collect(),
-            false => HashSet::new(),
-        };
-        columns.retain(|&column| is_scope_column(ast, column, &named_selects));
-        self[id].columns = Some(columns.clone());
-        Ok(columns)
+        let is_query = ast.is(expression, Kind::Query);
+        let mut named_selects: Option<FastSet<String>> = None;
+        let mut keep = 0;
+        for i in 0..columns.len() {
+            let column = columns[i];
+            if is_scope_column(ast, column, expression, is_query, &mut named_selects)? {
+                columns[keep] = column;
+                keep += 1;
+            }
+        }
+        columns.truncate(keep);
+        Ok(self.list[id.0].columns.insert(columns).as_slice())
+    }
+
+    // py: optimizer/scope.py::Scope.columns
+    pub fn columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
+        Ok(self.ensure_columns(ast, id)?.to_vec())
+    }
+
+    pub(crate) fn ensure_selected_sources(
+        &mut self,
+        ast: &mut Ast,
+        id: ScopeId,
+    ) -> Res<&Dict<(NodeId, Source)>> {
+        if self.list[id.0].selected_sources.is_none() {
+            self.ensure_references(ast, id);
+            let scope = &mut self.list[id.0];
+            let expression = scope.expression;
+            let collected = scope
+                .collected
+                .get_or_insert_with(|| collect(ast, expression));
+            let mut result = Dict::default();
+            if let Some(references) = scope.references.as_deref() {
+                for (name, node) in references {
+                    if collected.semi_anti_join_tables.contains(name) {
+                        continue;
+                    }
+                    if result.contains(name) {
+                        return Err(SqlglotError::Optimize(format!(
+                            "Alias already used: {name}"
+                        )));
+                    }
+                    if let Some(&source) = scope.sources.get(name) {
+                        result.set(name, (*node, source));
+                    }
+                }
+            }
+            self.list[id.0].selected_sources = Some(result);
+        }
+        self.list[id.0]
+            .selected_sources
+            .as_ref()
+            .ok_or_else(|| SqlglotError::Optimize("missing selected_sources".to_owned()))
     }
 
     // py: optimizer/scope.py::Scope.selected_sources
     pub fn selected_sources(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Dict<(NodeId, Source)>> {
-        if let Some(found) = &self[id].selected_sources {
-            return Ok(found.clone());
-        }
-        let mut result = Dict::default();
-        for (name, node) in self.references(ast, id) {
-            if self
-                .collected(ast, id)
-                .semi_anti_join_tables
-                .contains(&name)
-            {
-                continue;
-            }
-            if result.contains(&name) {
-                return Err(SqlglotError::Optimize(format!(
-                    "Alias already used: {name}"
-                )));
-            }
-            if let Some(&source) = self[id].sources.get(&name) {
-                result.set(&name, (node, source));
-            }
-        }
-        self[id].selected_sources = Some(result.clone());
-        Ok(result)
+        Ok(self.ensure_selected_sources(ast, id)?.clone())
     }
 
     // py: optimizer/scope.py::Scope.table_argument_sources
     pub fn table_argument_sources(&mut self, ast: &Ast, id: ScopeId) -> Vec<(NodeId, Source)> {
-        let arguments = self.collected(ast, id).table_arguments.clone();
-        let cte_sources = &self[id].cte_sources;
-        arguments
-            .into_iter()
+        let scope = &mut self.list[id.0];
+        let expression = scope.expression;
+        let collected = scope
+            .collected
+            .get_or_insert_with(|| collect(ast, expression));
+        let cte_sources = &scope.cte_sources;
+        collected
+            .table_arguments
+            .iter()
             .map(|(table, cte_name)| {
-                let source = cte_name.and_then(|name| cte_sources.get(&name).copied());
-                (table, source.unwrap_or(Source::Table(table)))
+                let source = cte_name
+                    .as_deref()
+                    .and_then(|name| cte_sources.get(name).copied());
+                (*table, source.unwrap_or(Source::Table(*table)))
             })
             .collect()
     }
@@ -384,26 +467,34 @@ impl Scopes {
         false
     }
 
+    pub(crate) fn ensure_references(&mut self, ast: &Ast, id: ScopeId) -> &[(String, NodeId)] {
+        let scope = &mut self.list[id.0];
+        let expression = scope.expression;
+        let collected = scope
+            .collected
+            .get_or_insert_with(|| collect(ast, expression));
+        scope
+            .references
+            .get_or_insert_with(|| {
+                collected
+                    .ordered_sources
+                    .iter()
+                    .map(|&expression| reference(ast, expression))
+                    .collect()
+            })
+            .as_slice()
+    }
+
     // py: optimizer/scope.py::Scope.references
     pub fn references(&mut self, ast: &Ast, id: ScopeId) -> Vec<(String, NodeId)> {
-        if let Some(found) = &self[id].references {
-            return found.clone();
-        }
-        let references: Vec<(String, NodeId)> = self
-            .collected(ast, id)
-            .ordered_sources
-            .iter()
-            .map(|&expression| reference(ast, expression))
-            .collect();
-        self[id].references = Some(references.clone());
-        references
+        self.ensure_references(ast, id).to_vec()
     }
 
     // py: optimizer/scope.py::Scope.external_columns
     #[recursive::recursive]
-    pub fn external_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
-        if let Some(found) = &self[id].external_columns {
-            return Ok(found.clone());
+    pub(crate) fn ensure_external_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<&[NodeId]> {
+        if self.list[id.0].external_columns.is_some() {
+            return Ok(self.list[id.0].external_columns.as_deref().unwrap_or(&[]));
         }
         let external = if ast.is(self[id].expression, Kind::SetOperation) {
             let [left, right] = self[id].set_operation_scopes[..] else {
@@ -411,25 +502,47 @@ impl Scopes {
                     "not enough values to unpack (expected 2)".to_owned(),
                 ));
             };
-            let mut columns = self.external_columns(ast, left)?;
-            columns.extend(self.external_columns(ast, right)?);
+            let mut columns = self.ensure_external_columns(ast, left)?.to_vec();
+            columns.extend(self.ensure_external_columns(ast, right)?);
             columns
         } else {
-            let local: HashSet<String> = self
-                .references(ast, id)
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect();
-            let mut columns = self.columns(ast, id)?;
-            let semi = &self.collected(ast, id).semi_anti_join_tables;
-            columns.retain(|&column| {
-                let table = ast.text(column, "table");
-                !local.contains(table) && !semi.contains(table)
-            });
-            columns
+            self.ensure_references(ast, id);
+            self.ensure_columns(ast, id)?;
+            let scope = &mut self.list[id.0];
+            let expression = scope.expression;
+            let collected = scope
+                .collected
+                .get_or_insert_with(|| collect(ast, expression));
+            let semi = &collected.semi_anti_join_tables;
+            let refs = scope.references.as_deref().unwrap_or(&[]);
+            let columns = scope.columns.as_deref().unwrap_or(&[]);
+            if refs.len() <= SCANNED {
+                columns
+                    .iter()
+                    .copied()
+                    .filter(|&column| {
+                        let table = ast.text(column, "table");
+                        !refs.iter().any(|(name, _)| name == table) && !semi.contains(table)
+                    })
+                    .collect()
+            } else {
+                let local: FastSet<&str> = refs.iter().map(|(name, _)| name.as_str()).collect();
+                columns
+                    .iter()
+                    .copied()
+                    .filter(|&column| {
+                        let table = ast.text(column, "table");
+                        !local.contains(table) && !semi.contains(table)
+                    })
+                    .collect()
+            }
         };
-        self[id].external_columns = Some(external.clone());
-        Ok(external)
+        Ok(self.list[id.0].external_columns.insert(external).as_slice())
+    }
+
+    // py: optimizer/scope.py::Scope.external_columns
+    pub fn external_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
+        Ok(self.ensure_external_columns(ast, id)?.to_vec())
     }
 
     // py: optimizer/scope.py::Scope.local_columns
@@ -437,18 +550,31 @@ impl Scopes {
         if let Some(found) = &self[id].local_columns {
             return Ok(found.clone());
         }
-        let external: NodeSet = self.external_columns(ast, id)?.into_iter().collect();
-        let mut columns = self.columns(ast, id)?;
-        columns.retain(|column| !external.contains(column));
-        self[id].local_columns = Some(columns.clone());
-        Ok(columns)
+        self.ensure_external_columns(ast, id)?;
+        self.ensure_columns(ast, id)?;
+        let scope = &self.list[id.0];
+        let ext = scope.external_columns.as_deref().unwrap_or(&[]);
+        let cols = scope.columns.as_deref().unwrap_or(&[]);
+        let columns: Vec<NodeId> = if ext.is_empty() {
+            cols.to_vec()
+        } else {
+            let external: NodeSet = ext.iter().copied().collect();
+            cols.iter()
+                .copied()
+                .filter(|column| !external.contains(column))
+                .collect()
+        };
+        Ok(self.list[id.0].local_columns.insert(columns).clone())
     }
 
     // py: optimizer/scope.py::Scope.unqualified_columns
     pub fn unqualified_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<Vec<NodeId>> {
-        let mut columns = self.columns(ast, id)?;
-        columns.retain(|&column| ast.text(column, "table").is_empty());
-        Ok(columns)
+        let columns = self.ensure_columns(ast, id)?;
+        Ok(columns
+            .iter()
+            .copied()
+            .filter(|&column| ast.text(column, "table").is_empty())
+            .collect())
     }
 
     // py: optimizer/scope.py::Scope.source_columns
@@ -458,28 +584,45 @@ impl Scopes {
         id: ScopeId,
         source_name: &str,
     ) -> Res<Vec<NodeId>> {
-        let mut columns = self.columns(ast, id)?;
-        columns.retain(|&column| ast.text(column, "table") == source_name);
-        Ok(columns)
+        let columns = self.ensure_columns(ast, id)?;
+        Ok(columns
+            .iter()
+            .copied()
+            .filter(|&column| ast.text(column, "table") == source_name)
+            .collect())
+    }
+
+    pub(crate) fn ensure_pivots(&mut self, ast: &Ast, id: ScopeId) -> &[NodeId] {
+        self.ensure_references(ast, id);
+        let scope = &mut self.list[id.0];
+        let references = scope.references.as_deref().unwrap_or(&[]);
+        scope
+            .pivots
+            .get_or_insert_with(|| {
+                references
+                    .iter()
+                    .flat_map(|(_, node)| {
+                        ast.get(*node, "pivots")
+                            .items()
+                            .iter()
+                            .filter_map(Value::as_node)
+                    })
+                    .collect()
+            })
+            .as_slice()
     }
 
     // py: optimizer/scope.py::Scope.pivots
     pub fn pivots(&mut self, ast: &Ast, id: ScopeId) -> Vec<NodeId> {
-        if let Some(found) = &self[id].pivots {
-            return found.clone();
-        }
-        let pivots: Vec<NodeId> = self
-            .references(ast, id)
-            .into_iter()
-            .flat_map(|(_, node)| nodes(ast, node, "pivots"))
-            .collect();
-        self[id].pivots = Some(pivots.clone());
-        pivots
+        self.ensure_pivots(ast, id).to_vec()
     }
 
     // py: optimizer/scope.py::Scope.is_correlated_subquery
     pub fn is_correlated_subquery(&mut self, ast: &mut Ast, id: ScopeId) -> Res<bool> {
-        Ok(self[id].can_be_correlated && !self.external_columns(ast, id)?.is_empty())
+        if !self[id].can_be_correlated {
+            return Ok(false);
+        }
+        Ok(!self.ensure_external_columns(ast, id)?.is_empty())
     }
 
     /// The scopes below `id` and `id` itself, children first.
@@ -503,22 +646,27 @@ impl Scopes {
     pub fn ref_count(&mut self, ast: &mut Ast, id: ScopeId) -> Res<HashMap<Source, usize>> {
         let mut counts = HashMap::new();
         for scope in self.traverse(id) {
-            let mut sources: Vec<Source> = self
-                .selected_sources(ast, scope)?
-                .0
-                .into_iter()
-                .map(|(_, (_, source))| source)
-                .collect();
-            sources.extend(
-                self.table_argument_sources(ast, scope)
-                    .into_iter()
-                    .map(|(_, source)| source),
-            );
-            for name in &self.collected(ast, scope).semi_anti_join_tables.clone() {
-                sources.extend(self[scope].sources.get(name).copied());
+            self.ensure_selected_sources(ast, scope)?;
+            let s = &mut self.list[scope.0];
+            if let Some(selected) = s.selected_sources.as_ref() {
+                for &(_, (_, source)) in &selected.0 {
+                    *counts.entry(source).or_default() += 1;
+                }
             }
-            for source in sources {
+            let expression = s.expression;
+            let collected = s.collected.get_or_insert_with(|| collect(ast, expression));
+            let cte_sources = &s.cte_sources;
+            for (table, cte_name) in &collected.table_arguments {
+                let source = cte_name
+                    .as_deref()
+                    .and_then(|name| cte_sources.get(name).copied())
+                    .unwrap_or(Source::Table(*table));
                 *counts.entry(source).or_default() += 1;
+            }
+            for name in &collected.semi_anti_join_tables {
+                if let Some(&source) = s.sources.get(name) {
+                    *counts.entry(source).or_default() += 1;
+                }
             }
         }
         Ok(counts)
@@ -665,7 +813,7 @@ impl Scopes {
                         true => HashMap::new(),
                         false => names
                             .into_iter()
-                            .zip(self[root].outer_columns.clone())
+                            .zip(self[root].outer_columns.iter().cloned())
                             .collect(),
                     });
                 }
@@ -711,8 +859,15 @@ impl Scopes {
 
     // py: optimizer/scope.py::_traverse_ctes
     fn traverse_ctes(&mut self, ast: &mut Ast, id: ScopeId, out: &mut Vec<ScopeId>) -> Res<()> {
+        let cte_count = self.collected(ast, id).ctes.len();
+        if cte_count == 0 {
+            return Ok(());
+        }
         let mut sources = Dict::default();
-        for cte in self.collected(ast, id).ctes.clone() {
+        for i in 0..cte_count {
+            let Some(cte) = self.list[id.0].collected.as_ref().map(|c| c.ctes[i]) else {
+                break;
+            };
             let cte_name = ast.alias(cte).to_owned();
             let expression = self[id].expression;
             let recursive = ast
@@ -738,7 +893,7 @@ impl Scopes {
             }
         }
         self[id].sources.update(&sources);
-        self[id].cte_sources.update(&sources);
+        self[id].cte_sources.merge_from(sources);
         Ok(())
     }
 
@@ -750,18 +905,26 @@ impl Scopes {
         if let Some(from) = ast.child(root, "from_") {
             expressions.extend(ast.child(from, "this"));
         }
-        for join in nodes(ast, root, "joins") {
-            expressions.extend(ast.child(join, "this"));
+        for item in ast.get(root, "joins").items() {
+            if let Some(join) = item.as_node() {
+                expressions.extend(ast.child(join, "this"));
+            }
         }
         if ast.is_any(root, &[Kind::Table, Kind::Subquery]) {
             expressions.push(root);
         }
-        expressions.extend(nodes(ast, root, "laterals"));
-        let joined = |ast: &Ast, node: NodeId| {
-            let joins = nodes(ast, node, "joins").into_iter();
-            joins
-                .filter_map(|join| ast.child(join, "this"))
-                .collect::<Vec<_>>()
+        expressions.extend(
+            ast.get(root, "laterals")
+                .items()
+                .iter()
+                .filter_map(Value::as_node),
+        );
+        let push_joined = |ast: &Ast, node: NodeId, out: &mut Vec<NodeId>| {
+            for item in ast.get(node, "joins").items() {
+                if let Some(join) = item.as_node() {
+                    out.extend(ast.child(join, "this"));
+                }
+            }
         };
         let mut at = 0;
         while at < expressions.len() {
@@ -774,7 +937,7 @@ impl Scopes {
                 expression = this;
             }
             if ast.is(expression, Kind::Table) && expression != root {
-                expressions.extend(joined(ast, expression));
+                push_joined(ast, expression, &mut expressions);
             }
             let node = expression;
             if ast.is(expression, Kind::Table) {
@@ -783,18 +946,23 @@ impl Scopes {
                     expression = search;
                 } else {
                     let table_name = ast.name(expression);
-                    let source_name = ast.alias_or_name(expression).to_owned();
+                    let source_name = ast.alias_or_name(expression);
                     let known = self[id].sources.get(table_name).copied();
                     if let Some(known) = known.filter(|_| ast.text(expression, "db").is_empty()) {
-                        sources.set(&source_name, known);
-                        if let Some(&pivot) = nodes(ast, expression, "pivots").last() {
+                        sources.set(source_name, known);
+                        if let Some(pivot) = ast
+                            .get(expression, "pivots")
+                            .items()
+                            .last()
+                            .and_then(Value::as_node)
+                        {
                             sources.set(ast.alias(pivot), Source::Table(expression));
                         }
-                    } else if sources.contains(&source_name) {
+                    } else if sources.contains(source_name) {
                         let name = find_new_name(&sources, table_name);
                         sources.set(&name, Source::Table(expression));
                     } else {
-                        sources.set(&source_name, Source::Table(expression));
+                        sources.set(source_name, Source::Table(expression));
                     }
                     continue;
                 }
@@ -807,13 +975,13 @@ impl Scopes {
                 ScopeType::Udtf
             } else if is_derived_table(ast, expression) {
                 if node != root {
-                    expressions.extend(joined(ast, node));
+                    push_joined(ast, node, &mut expressions);
                 }
                 ScopeType::DerivedTable
             } else {
                 expressions.extend(ast.child(node, "this"));
                 if node != root {
-                    expressions.extend(joined(ast, node));
+                    push_joined(ast, node, &mut expressions);
                 }
                 continue;
             };
@@ -823,9 +991,9 @@ impl Scopes {
             let child = self.branch(ast, id, branch);
             let before = out.len();
             self.traverse_from(ast, child, out)?;
-            let alias = get_source_alias(ast, node).to_owned();
+            let alias = get_source_alias(ast, node);
             for &child in &out[before..] {
-                sources.set(&alias, Source::Scope(child));
+                sources.set(alias, Source::Scope(child));
             }
             if let Some(&last) = out[before..].last() {
                 match is_udtf {
@@ -835,7 +1003,7 @@ impl Scopes {
                 self[id].table_scopes.push(last);
             }
         }
-        self[id].sources.update(&sources);
+        self[id].sources.merge_from(sources);
         Ok(())
     }
 
@@ -846,7 +1014,11 @@ impl Scopes {
         id: ScopeId,
         out: &mut Vec<ScopeId>,
     ) -> Res<()> {
-        for subquery in self.collected(ast, id).subqueries.clone() {
+        let count = self.collected(ast, id).subqueries.len();
+        for i in 0..count {
+            let Some(subquery) = self.list[id.0].collected.as_ref().map(|c| c.subqueries[i]) else {
+                break;
+            };
             let child = self.branch(ast, id, Branch::new(subquery, ScopeType::Subquery));
             if let Some(top) = self.traverse_child(ast, child, out)? {
                 self[id].subquery_scopes.push(top);
@@ -884,7 +1056,7 @@ impl Scopes {
             }
         }
         self.traverse_subqueries(ast, id, out)?;
-        self[id].sources.update(&sources);
+        self[id].sources.merge_from(sources);
         Ok(())
     }
 }
@@ -950,9 +1122,9 @@ fn collect(ast: &Ast, root: NodeId) -> Collected {
         Kind::JoinHint,
         Kind::Comprehension,
     ];
-    for node in walk_in_scope(ast, root) {
+    walk_scope_visit(ast, root, false, &|_| false, &mut |node| {
         if node == root || !ast.is_any(node, &collectible) {
-            continue;
+            return true;
         }
         let kind = ast[node].kind;
         let parent = ast[node].parent;
@@ -1017,17 +1189,23 @@ fn collect(ast: &Ast, root: NodeId) -> Collected {
                 .semi_anti_join_tables
                 .insert(ast.alias_or_name(node).to_owned());
         }
-    }
+        true
+    });
     found
 }
 
-fn is_scope_column(ast: &Ast, column: NodeId, named_selects: &HashSet<String>) -> bool {
-    let arg_key = ast[column].arg_key.as_deref();
+fn is_scope_column(
+    ast: &mut Ast,
+    column: NodeId,
+    expression: NodeId,
+    is_query: bool,
+    named_selects: &mut Option<FastSet<String>>,
+) -> Res<bool> {
     // Star RENAME sources are column labels, not references
     if ast[column].parent.is_some_and(|parent| {
         ast.is(parent, Kind::Alias) && ast[parent].arg_key.as_deref() == Some("rename")
     }) {
-        return false;
+        return Ok(false);
     }
     let ancestor = ast.find_ancestor(
         column,
@@ -1044,22 +1222,44 @@ fn is_scope_column(ast: &Ast, column: NodeId, named_selects: &HashSet<String>) -
         ],
     );
     let Some(ancestor) = ancestor else {
-        return true;
+        return Ok(true);
     };
-    let ordering = ast.is_any(ancestor, &[Kind::Order, Kind::Cluster, Kind::Distinct]);
-    !ast.text(column, "table").is_empty()
-        || ast.is(ancestor, Kind::Select)
-        || (ast.is(ancestor, Kind::Table)
-            && !ast
-                .child(ancestor, "this")
-                .is_some_and(|this| ast.is(this, Kind::Func)))
-        || (ordering && {
-            let parent = ast[ancestor].parent;
-            parent.is_some_and(|p| ast.is_any(p, &[Kind::Window, Kind::WithinGroup]))
-                || !parent.is_some_and(|p| ast.is(p, Kind::Select))
-                || !named_selects.contains(ast.name(column))
-        })
-        || (ast.is(ancestor, Kind::Star) && arg_key != Some("except_"))
+    if !ast.text(column, "table").is_empty() || ast.is(ancestor, Kind::Select) {
+        return Ok(true);
+    }
+    if ast.is(ancestor, Kind::Table)
+        && !ast
+            .child(ancestor, "this")
+            .is_some_and(|this| ast.is(this, Kind::Func))
+    {
+        return Ok(true);
+    }
+    if ast.is_any(ancestor, &[Kind::Order, Kind::Cluster, Kind::Distinct]) {
+        let parent = ast[ancestor].parent;
+        if parent.is_some_and(|p| ast.is_any(p, &[Kind::Window, Kind::WithinGroup]))
+            || !parent.is_some_and(|p| ast.is(p, Kind::Select))
+        {
+            return Ok(true);
+        }
+        let selects = match named_selects {
+            Some(set) => set,
+            None => {
+                let set: FastSet<String> = match is_query {
+                    true => ast
+                        .named_selects(expression)
+                        .map_err(expr_error)?
+                        .into_iter()
+                        .collect(),
+                    false => FastSet::default(),
+                };
+                named_selects.insert(set)
+            }
+        };
+        if !selects.contains(ast.name(column)) {
+            return Ok(true);
+        }
+    }
+    Ok(ast.is(ancestor, Kind::Star) && ast[column].arg_key.as_deref() != Some("except_"))
 }
 
 fn reference(ast: &Ast, expression: NodeId) -> (String, NodeId) {
@@ -1097,23 +1297,30 @@ fn get_join_nullability(ast: &Ast, expression: NodeId) -> HashMap<String, bool> 
     let mut sources = HashMap::new();
     let mut stack = vec![(expression, false)];
     while let Some((node, mut nullable)) = stack.pop() {
-        stack.extend(
-            nodes(ast, node, "laterals")
-                .into_iter()
-                .map(|lateral| (lateral, nullable)),
-        );
-        for join in nodes(ast, node, "joins").into_iter().rev() {
-            let mut side = match ast.is_semi_or_anti_join(join) {
-                true => String::new(),
-                false => ast.side(join),
+        for item in ast.get(node, "laterals").items() {
+            if let Some(lateral) = item.as_node() {
+                stack.push((lateral, nullable));
+            }
+        }
+        for item in ast.get(node, "joins").items().iter().rev() {
+            let Some(join) = item.as_node() else {
+                continue;
             };
-            if ast.join_method(join) == "POSITIONAL" {
-                side = "FULL".to_owned();
-            }
+            let is_positional = ast.text(join, "method").eq_ignore_ascii_case("POSITIONAL");
+            let side = if is_positional {
+                "FULL"
+            } else if ast.is_semi_or_anti_join(join) {
+                ""
+            } else {
+                ast.text(join, "side")
+            };
+            let is_left = side.eq_ignore_ascii_case("LEFT");
+            let is_right = side.eq_ignore_ascii_case("RIGHT");
+            let is_full = side.eq_ignore_ascii_case("FULL");
             if let Some(this) = ast.child(join, "this") {
-                stack.push((this, nullable || side == "LEFT" || side == "FULL"));
+                stack.push((this, nullable || is_left || is_full));
             }
-            nullable = nullable || side == "RIGHT" || side == "FULL";
+            nullable = nullable || is_right || is_full;
         }
         if ast.is(node, Kind::Select) {
             if let Some(from) = ast.child(node, "from_") {
@@ -1134,8 +1341,10 @@ fn get_join_nullability(ast: &Ast, expression: NodeId) -> HashMap<String, bool> 
                 false => get_source_alias(ast, node),
             };
             sources.insert(name.to_owned(), nullable);
-            for pivot in nodes(ast, node, "pivots") {
-                sources.insert(ast.alias_or_name(pivot).to_owned(), nullable);
+            for item in ast.get(node, "pivots").items() {
+                if let Some(pivot) = item.as_node() {
+                    sources.insert(ast.alias_or_name(pivot).to_owned(), nullable);
+                }
             }
         }
     }
@@ -1189,23 +1398,34 @@ pub fn walk_in_scope_pruned(
 
 // py: optimizer/scope.py::walk_in_scope
 #[recursive::recursive]
-pub(crate) fn walk_scope(
+fn walk_scope_visit(
     ast: &Ast,
     expression: NodeId,
     include_udtfs: bool,
     prune: &dyn Fn(NodeId) -> bool,
-) -> Vec<NodeId> {
-    // Trees are walked often enough that growing these from empty shows in profiles
-    let mut found = Vec::with_capacity(64);
-    let mut stack = Vec::with_capacity(32);
-    stack.push(expression);
+    visit: &mut impl FnMut(NodeId) -> bool,
+) -> bool {
+    if !visit(expression) {
+        return false;
+    }
+    if prune(expression) {
+        return true;
+    }
+    let mut children = ast.iter_expressions(expression);
+    let Some(first) = children.next() else {
+        return true;
+    };
+    let mut stack = Vec::with_capacity(16);
+    stack.push(first);
+    children.for_each(|child| stack.push(child));
+    stack.reverse();
     while let Some(node) = stack.pop() {
-        found.push(node);
+        if !visit(node) {
+            return false;
+        }
         let parent = ast[node].parent;
         let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
-        let is_root = node == expression;
-        if !is_root
-            && ast.is_any(node, &[Kind::CTE, Kind::Query])
+        if ast.is_any(node, &[Kind::CTE, Kind::Query])
             && (ast.is(node, Kind::CTE)
                 || ((parent_is(Kind::From) || parent_is(Kind::Join))
                     && is_derived_table(ast, node))
@@ -1217,15 +1437,18 @@ pub(crate) fn walk_scope(
         {
             if ast.is_any(node, &[Kind::Subquery, Kind::UDTF]) {
                 for key in ["joins", "laterals", "pivots"] {
-                    for arg in nodes(ast, node, key) {
-                        found.extend(walk_scope(ast, arg, include_udtfs, &|_| false));
+                    for item in ast.get(node, key).items() {
+                        if let Some(arg) = item.as_node()
+                            && !walk_scope_visit(ast, arg, include_udtfs, &|_| false, visit)
+                        {
+                            return false;
+                        }
                     }
                 }
             }
             continue;
         }
         if !include_udtfs
-            && !is_root
             && ast.is(node, Kind::UDTF)
             && (ast[node].kind == Kind::Lateral
                 || parent_is(Kind::From)
@@ -1243,19 +1466,47 @@ pub(crate) fn walk_scope(
             .for_each(|child| stack.push(child));
         stack[from..].reverse();
     }
+    true
+}
+
+// py: optimizer/scope.py::walk_in_scope
+pub(crate) fn walk_scope(
+    ast: &Ast,
+    expression: NodeId,
+    include_udtfs: bool,
+    prune: &dyn Fn(NodeId) -> bool,
+) -> Vec<NodeId> {
+    let mut found = Vec::with_capacity(32);
+    walk_scope_visit(ast, expression, include_udtfs, prune, &mut |node| {
+        found.push(node);
+        true
+    });
     found
 }
 
 // py: optimizer/scope.py::find_all_in_scope
 pub fn find_all_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Vec<NodeId> {
-    let mut found = walk_in_scope(ast, expression);
-    found.retain(|node| ast.is(*node, kind));
+    let mut found = Vec::new();
+    walk_scope_visit(ast, expression, false, &|_| false, &mut |node| {
+        if ast.is(node, kind) {
+            found.push(node);
+        }
+        true
+    });
     found
 }
 
 // py: optimizer/scope.py::find_in_scope
 pub fn find_in_scope(ast: &Ast, expression: NodeId, kind: Kind) -> Option<NodeId> {
-    find_all_in_scope(ast, expression, kind).first().copied()
+    let mut found = None;
+    walk_scope_visit(ast, expression, false, &|_| false, &mut |node| {
+        if ast.is(node, kind) {
+            found = Some(node);
+            return false;
+        }
+        true
+    });
+    found
 }
 
 /// Every scope of `expression`, children first and the root last.

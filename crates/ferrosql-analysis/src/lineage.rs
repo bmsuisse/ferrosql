@@ -512,6 +512,9 @@ impl Builder<'_> {
     }
 
     fn follow_subqueries(&mut self, node: usize, scope: ScopeId, select: NodeId) -> Res<()> {
+        if self.scopes[scope].subquery_scopes.is_empty() {
+            return Ok(());
+        }
         let subquery_scopes: HashMap<NodeId, ScopeId> = self.scopes[scope]
             .subquery_scopes
             .iter()
@@ -554,31 +557,35 @@ impl Builder<'_> {
     }
 
     fn context(&mut self, node: usize, step: Step, source: NodeId) -> Res<Context> {
-        let derived: Vec<NodeId> = if self.ast.is(source, Kind::UDTF) {
-            let sources = self.scopes[step.scope].sources.0.iter();
-            sources
-                .filter_map(|(_, source)| match source {
-                    Source::Scope(scope)
-                        if self.scopes[*scope].scope_type == ScopeType::DerivedTable =>
-                    {
-                        self.ast[self.scopes[*scope].expression].parent
+        let mut source_names: Vec<(String, String)> = Vec::new();
+        if self.ast.is(source, Kind::UDTF) {
+            let sources = &self.scopes[step.scope].sources.0;
+            for (_, src) in sources {
+                if let Source::Scope(scope) = src
+                    && self.scopes[*scope].scope_type == ScopeType::DerivedTable
+                    && let Some(table) = self.ast[self.scopes[*scope].expression].parent
+                {
+                    let Some(comment) = self.ast[table].comments.first() else {
+                        continue;
+                    };
+                    if comment.starts_with("source: ") {
+                        let name = comment.split_whitespace().nth(1).unwrap_or_default();
+                        let name = name.to_owned();
+                        *entry(&mut source_names, self.ast.alias(table)) = name;
                     }
-                    _ => None,
-                })
-                .collect()
+                }
+            }
         } else {
             let collected = self.scopes.collected(self.ast, step.scope);
-            collected.derived_tables.clone()
-        };
-        let mut source_names: Vec<(String, String)> = Vec::new();
-        for table in derived {
-            let Some(comment) = self.ast[table].comments.first() else {
-                continue;
-            };
-            if comment.starts_with("source: ") {
-                let name = comment.split_whitespace().nth(1).unwrap_or_default();
-                let name = name.to_owned();
-                *entry(&mut source_names, self.ast.alias(table)) = name;
+            for &table in &collected.derived_tables {
+                let Some(comment) = self.ast[table].comments.first() else {
+                    continue;
+                };
+                if comment.starts_with("source: ") {
+                    let name = comment.split_whitespace().nth(1).unwrap_or_default();
+                    let name = name.to_owned();
+                    *entry(&mut source_names, self.ast.alias(table)) = name;
+                }
             }
         }
         let mut pivots = self.scopes.pivots(self.ast, step.scope);

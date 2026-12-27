@@ -270,12 +270,8 @@ impl StrTable {
             if self.first_byte & (1u128 << b0) == 0 {
                 return None;
             }
-            if len <= 64 {
-                let mut buf = [0u8; 64];
-                for (dst, &src) in buf[..len].iter_mut().zip(text.as_bytes()) {
-                    *dst = src.to_ascii_uppercase();
-                }
-                let upper = std::str::from_utf8(&buf[..len]).ok()?;
+            let mut buf = [0u8; 64];
+            if let Some(upper) = upper_buf(text, &mut buf) {
                 return self.entries.get(upper).copied();
             }
         }
@@ -382,6 +378,51 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
     })
 }
 
+/// Iterator over only the non-`None` entries of a slice, with an exact `size_hint`.
+struct CompactArgs<'a> {
+    args: &'a mut [(&'static str, Value)],
+    index: usize,
+    remaining: usize,
+}
+
+impl Iterator for CompactArgs<'_> {
+    type Item = (&'static str, Value);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(slot) = self.args.get_mut(self.index) {
+            self.index += 1;
+            if !slot.1.is_none() {
+                self.remaining -= 1;
+                return Some((slot.0, std::mem::take(&mut slot.1)));
+            }
+        }
+        None
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+/// Creates a node storing only non-`None` arguments, sizing its arg vector once.
+pub(crate) fn create_compact(
+    ast: &mut Ast,
+    kind: Kind,
+    args: &mut [(&'static str, Value)],
+) -> NodeId {
+    let remaining = args.iter().filter(|(_, value)| !value.is_none()).count();
+    let id = ast.push(kind);
+    ast.init(
+        id,
+        CompactArgs {
+            args,
+            index: 0,
+            remaining,
+        },
+    );
+    id
+}
+
 // py: parser.py::Parser
 pub struct Parser {
     pub dialect: Dialect,
@@ -468,12 +509,52 @@ fn sentinel() -> Token {
 }
 
 /// Case-insensitive equality, allocating only for non-ASCII text.
-fn upper_is(text: &str, upper: &str) -> bool {
+#[inline]
+pub(crate) fn upper_is(text: &str, upper: &str) -> bool {
     if !text.is_ascii() {
         return text.to_uppercase() == upper;
     }
     let mut pairs = text.bytes().zip(upper.bytes());
     text.len() == upper.len() && pairs.all(|(c, u)| c.to_ascii_uppercase() == u)
+}
+
+/// Writes the ASCII-uppercased `text` into `buf` when it is ASCII and fits.
+#[inline]
+pub(crate) fn upper_buf<'a>(text: &str, buf: &'a mut [u8; 64]) -> Option<&'a str> {
+    let len = text.len();
+    if !text.is_ascii() || len > buf.len() {
+        return None;
+    }
+    for (dst, &src) in buf[..len].iter_mut().zip(text.as_bytes()) {
+        *dst = src.to_ascii_uppercase();
+    }
+    std::str::from_utf8(&buf[..len]).ok()
+}
+
+/// Runs `f` with `text` uppercased, using a stack buffer for short ASCII text.
+#[inline]
+pub(crate) fn with_upper<R>(text: &str, f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = [0u8; 64];
+    match upper_buf(text, &mut buf) {
+        Some(upper) => f(upper),
+        None => f(&text.to_uppercase()),
+    }
+}
+
+/// Uppercased token text stored inline in `Text` when it is short ASCII.
+#[inline]
+pub(crate) fn upper_text(text: &str) -> crate::tokens::Text {
+    let mut buf = [0u8; 22];
+    let len = text.len();
+    if text.is_ascii() && len <= buf.len() {
+        for (dst, &src) in buf[..len].iter_mut().zip(text.as_bytes()) {
+            *dst = src.to_ascii_uppercase();
+        }
+        if let Ok(upper) = std::str::from_utf8(&buf[..len]) {
+            return upper.into();
+        }
+    }
+    text.to_uppercase().into()
 }
 
 pub(crate) fn token_get<V: Copy>(table: &[(TokenType, V)], token_type: TokenType) -> Option<V> {
@@ -924,6 +1005,16 @@ impl Parser {
         self.finish(id, Vec::new())
     }
 
+    /// Like [`Parser::expression`], omitting `None` arguments so the node's arg vec is sized once.
+    pub(crate) fn expression_compact(
+        &mut self,
+        kind: Kind,
+        args: &mut [(&'static str, Value)],
+    ) -> Res<NodeId> {
+        let id = create_compact(&mut self.ast, kind, args);
+        self.finish(id, Vec::new())
+    }
+
     /// Completes a node: attaches comments and validates it.
     pub fn finish(&mut self, id: NodeId, comments: Vec<String>) -> Res<NodeId> {
         if comments.is_empty() {
@@ -1068,7 +1159,12 @@ impl Parser {
         sep_first_statement: bool,
     ) -> Res<Vec<Option<NodeId>>> {
         self.reach("_parse_batch_statements");
-        let mut expressions = Vec::new();
+        let mut expressions = Vec::with_capacity(
+            self.chunks
+                .len()
+                .saturating_sub(self.chunk_index)
+                .saturating_add(usize::from(sep_first_statement)),
+        );
         if sep_first_statement {
             self.match_block_begin();
             // In T-SQL the first statement may start the next chunk.
@@ -1121,12 +1217,25 @@ impl Parser {
     }
 
     fn destructive_keywords(&self, tokens: &[Token]) -> Vec<&'static str> {
-        match self.is_tsql() {
-            true => (0..tokens.len())
-                .filter_map(|i| crate::parsers::tsql::destructive(tokens, i))
-                .collect(),
-            false => Vec::new(),
+        if !self.is_tsql() {
+            return Vec::new();
         }
+        let mut expected = Vec::new();
+        for (i, token) in tokens.iter().enumerate() {
+            if matches!(token.token_type, TokenType::STRING | TokenType::IDENTIFIER) {
+                continue;
+            }
+            let text = token.text.as_str();
+            let candidate = text.eq_ignore_ascii_case("DELETE")
+                || text.eq_ignore_ascii_case("DROP")
+                || text.eq_ignore_ascii_case("TRUNCATE")
+                || text.eq_ignore_ascii_case("ALTER")
+                || text.eq_ignore_ascii_case("MERGE");
+            if candidate && let Some(word) = crate::parsers::tsql::destructive(tokens, i) {
+                expected.push(word);
+            }
+        }
+        expected
     }
 
     /// Each of these keywords must be in the trees, as its node or as the `Command` it names.

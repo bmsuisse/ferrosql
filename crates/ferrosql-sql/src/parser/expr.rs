@@ -1,7 +1,7 @@
 //! Operator precedence chain, from assignment down to unary.
 
 use super::statement::SelectArgs;
-use super::{Parser, Res, token_get};
+use super::{Parser, Res, token_get, upper_text, with_upper};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, IsPredicatePrecedence};
 use crate::expressions::{Name, PyScalar};
@@ -192,7 +192,7 @@ impl Parser {
         let flags = self.flags;
         if this.is_none() && token_get(flags.assignment, self.next_type()).is_some() {
             // Allows `<non-identifier token> := <expr>`.
-            let name = self.advance_any(true).then(|| self.prev_text());
+            let name = self.advance_any(true).then(|| self.prev().text.clone());
             this = Some(self.ast.column(
                 Name::Str(name.as_deref().unwrap_or("")),
                 [None; 3],
@@ -498,7 +498,7 @@ impl Parser {
         let expression = if self.match_(TokenType::JSON) {
             let flags = self.flags;
             let kind = match self.match_texts(flags.is_json_predicate_kind) {
-                true => Value::from(self.prev_upper()),
+                true => Value::from(upper_text(&self.prev().text)),
                 false => false.into(),
             };
             let with = if self.match_text_seq(&["WITH"]) {
@@ -664,10 +664,9 @@ impl Parser {
         let mut unit = None;
         if !omitted {
             let is_unit = self.curr_type() == TokenType::VAR
-                || self
-                    .dialect
-                    .valid_interval_units
-                    .contains(&self.curr_upper().as_str());
+                || with_upper(&self.curr().text, |upper| {
+                    self.dialect.valid_interval_units.contains(&upper)
+                });
             if parse_function_unit && is_unit {
                 unit = self.parse_function_default()?;
             }
@@ -697,7 +696,7 @@ impl Parser {
                         _ => found.value.to_owned(),
                     };
                     this = self.ast.string(&value);
-                    let unit_name = found.unit.to_uppercase();
+                    let unit_name = upper_text(found.unit);
                     unit = Some(node!(self, Kind::Var, this = unit_name)?);
                     fraction_in_string = found.value.contains('.');
                 }
@@ -755,10 +754,9 @@ impl Parser {
                     .is_some_and(|name| !self.ast.get(name, "quoted").truthy());
             !(bare_column
                 && self.has_curr()
-                && !self
-                    .dialect
-                    .valid_interval_units
-                    .contains(&self.curr_upper().as_str()))
+                && !with_upper(&self.curr().text, |upper| {
+                    self.dialect.valid_interval_units.contains(&upper)
+                }))
         });
         let Some(this) = this else {
             self.retreat(index);
@@ -771,13 +769,14 @@ impl Parser {
             self.match_(TokenType::PLUS);
         }
 
-        let next = self.next_token().text.to_uppercase();
         if matches!(self.curr_type(), TokenType::STRING | TokenType::NUMBER)
             && !self
                 .flags
                 .text_match_excluded_tokens
                 .contains(self.next_type())
-            && self.dialect.valid_interval_units.contains(&next.as_str())
+            && with_upper(&self.next_token().text, |next| {
+                self.dialect.valid_interval_units.contains(&next)
+            })
         {
             let rest = self.nested(|parser| parser.parse_interval(false, parse_function_unit))?;
             return self.binary(Kind::Add, interval, rest, Vec::new());

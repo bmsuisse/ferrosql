@@ -1,4 +1,4 @@
-use super::{ErrorLevel, Parser, ParserOptions, Res, token_get};
+use super::{ErrorLevel, Parser, ParserOptions, Res, token_get, upper_text, with_upper};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::errors::ParseError;
@@ -33,7 +33,7 @@ impl Parser {
             return Ok(None);
         };
         if self.ast.is(this, Kind::Column) && self.ast.text(this, "table").is_empty() {
-            let name = self.ast.name(this).to_uppercase();
+            let name = upper_text(self.ast.name(this));
             this = self.ast.var(Name::Str(&name))?;
         }
         let expression = self.parse_var(true, None, false)?;
@@ -126,7 +126,7 @@ impl Parser {
                 TokenType::PSEUDO_TYPE => Kind::PseudoType,
                 _ => Kind::ObjectIdentifier,
             };
-            let name = self.prev_upper();
+            let name = upper_text(&self.prev().text);
             return node!(self, kind, this = name).map(Some);
         }
 
@@ -272,11 +272,9 @@ impl Parser {
                 ]));
             }
         } else if type_token == TokenType::INTERVAL {
-            if self
-                .dialect
-                .valid_interval_units
-                .contains(&self.curr_upper().as_str())
-            {
+            if with_upper(&self.curr().text, |upper| {
+                self.dialect.valid_interval_units.contains(&upper)
+            }) {
                 let mut unit = self.parse_var(false, None, true)?;
                 if self.match_text_seq(&["TO"]) {
                     let end = self.parse_var(false, None, true)?;
@@ -324,10 +322,35 @@ impl Parser {
                     return Ok(None);
                 }
 
-                let name = format!("{type_token:?}");
-                let Some(dtype) = DType::from_name(&name) else {
+                struct BufWriter<'a> {
+                    buf: &'a mut [u8; 64],
+                    len: usize,
+                }
+                impl std::fmt::Write for BufWriter<'_> {
+                    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                        let end = self.len + s.len();
+                        let dst = self.buf.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+                        dst.copy_from_slice(s.as_bytes());
+                        self.len = end;
+                        Ok(())
+                    }
+                }
+                let mut buf = [0u8; 64];
+                let mut writer = BufWriter {
+                    buf: &mut buf,
+                    len: 0,
+                };
+                let ok =
+                    std::fmt::Write::write_fmt(&mut writer, format_args!("{type_token:?}")).is_ok();
+                let written = writer.len;
+                let dtype = if ok && let Ok(name) = std::str::from_utf8(&buf[..written]) {
+                    DType::from_name(name)
+                } else {
+                    None
+                };
+                let Some(dtype) = dtype else {
                     return Err(crate::errors::SqlglotError::Value(format!(
-                        "KeyError: '{name}'"
+                        "KeyError: '{type_token:?}'"
                     )));
                 };
                 let mut this = self.new_data_type([

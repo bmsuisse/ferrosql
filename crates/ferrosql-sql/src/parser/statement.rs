@@ -1,7 +1,7 @@
 //! Statements, SELECT, CTEs and set operations.
 
 use super::query::TableArgs;
-use super::{Parser, Res};
+use super::{Parser, Res, create_compact, upper_is, upper_text};
 use crate::ast::{Kind, NodeId, Value};
 use crate::dialects::{Entry, ParserClass, ParserFlags};
 use crate::expressions::Name;
@@ -122,13 +122,15 @@ impl Parser {
             return self.parse_as_command(&start).map(Some);
         }
         if self.is_tsql() && self.has_next() {
-            let throws = self.curr_upper() == "THROW";
+            let text = &self.curr().text;
             let other = matches!(
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
             );
             // Commands of their own after an `IF` condition too
-            if (throws || matches!(&*self.curr_upper(), "DENY" | "DBCC")) && !other {
+            if !other
+                && (upper_is(text, "THROW") || upper_is(text, "DENY") || upper_is(text, "DBCC"))
+            {
                 let start = self.curr().clone();
                 self.advance();
                 return self.parse_as_command(&start).map(Some);
@@ -141,12 +143,14 @@ impl Parser {
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
             )
-            && matches!(&*self.curr_upper(), "RETURN" | "BREAK" | "CONTINUE")
+            && (upper_is(&self.curr().text, "RETURN")
+                || upper_is(&self.curr().text, "BREAK")
+                || upper_is(&self.curr().text, "CONTINUE"))
         {
-            let this = self.curr_upper().to_string();
+            let this = upper_text(&self.curr().text);
             self.advance();
             let mut value = None;
-            if this == "RETURN" && self.curr().line == self.prev().line {
+            if this.as_str() == "RETURN" && self.curr().line == self.prev().line {
                 value = Some(self.source_text()?);
             }
             self.end_at_newline();
@@ -208,7 +212,7 @@ impl Parser {
         }
         let condition = self.parse_disjunction()?;
         // As sqlglot, which keeps `EXEC('..')` through an alias and writes it `AS EXEC`
-        let exec = matches!(&*self.curr_upper(), "EXEC" | "EXECUTE");
+        let exec = upper_is(&self.curr().text, "EXEC") || upper_is(&self.curr().text, "EXECUTE");
         if self.peek(TokenType::ALIAS) || (exec && self.next_type() == TokenType::L_PAREN) {
             self.retreat(index);
             return self.parse_wrapped(true, |p| p.parse_expression());
@@ -257,8 +261,8 @@ impl Parser {
     pub fn parse_command(&mut self) -> Res<NodeId> {
         self.warn_unsupported();
         let comments = self.prev_comments.clone();
-        let this = self.prev_upper();
-        let mut expression = match this == "PRINT" && self.is_tsql() && self.has_curr() {
+        let this = upper_text(&self.prev().text);
+        let mut expression = match this.as_str() == "PRINT" && self.is_tsql() && self.has_curr() {
             // Its argument as written: a block's `END` may follow.
             true => {
                 let text = self.source_text()?;
@@ -268,11 +272,11 @@ impl Parser {
             false => self.parse_string()?,
         };
         // `GO 5` repeats the batch
-        if this == "GO" && expression.is_none() {
+        if this.as_str() == "GO" && expression.is_none() {
             expression = self.parse_number()?;
         }
         if let Some(text) =
-            expression.filter(|_| self.is_tsql() && !matches!(&*this, "GO" | "PRINT"))
+            expression.filter(|_| self.is_tsql() && !matches!(this.as_str(), "GO" | "PRINT"))
         {
             // The `_` keeps the tokenizer from taking the text as a command's argument again.
             let text = format!("_ {}", self.ast.name(text));
@@ -435,13 +439,13 @@ impl Parser {
                     (false, false)
                 };
             let kind = (self.match_(TokenType::ALIAS) && self.match_texts(&["STRUCT", "VALUE"]))
-                .then(|| self.prev_upper());
+                .then(|| upper_text(&self.prev().text));
             let mut distinct = self.parse_select_distinct(matched_distinct)?;
 
             let mut operation_modifiers = Vec::new();
             let flags = self.flags;
             while self.has_curr() && self.match_texts(flags.operation_modifiers) {
-                let name = self.prev_upper();
+                let name = upper_text(&self.prev().text);
                 operation_modifiers.push(self.ast.var(Name::Str(&name))?);
             }
 
@@ -464,18 +468,28 @@ impl Parser {
 
             let (projections, exclude) = self.parse_projections()?;
 
-            let this = node!(
-                self,
-                Kind::Select,
-                kind,
-                hint,
-                distinct,
-                expressions = projections,
-                limit,
-                exclude,
-                operation_modifiers =
-                    (!operation_modifiers.is_empty()).then_some(operation_modifiers)
-            )?;
+            let has_extras = kind.is_some()
+                || hint.is_some()
+                || distinct.is_some()
+                || exclude.is_some()
+                || !operation_modifiers.is_empty();
+            let this = if has_extras {
+                node!(
+                    self,
+                    Kind::Select,
+                    kind,
+                    hint,
+                    distinct,
+                    expressions = projections,
+                    limit,
+                    exclude,
+                    operation_modifiers =
+                        (!operation_modifiers.is_empty()).then_some(operation_modifiers)
+                )?
+            } else {
+                // Keep `limit` before `from_`/modifiers so dict insertion order matches sqlglot.
+                node!(self, Kind::Select, expressions = projections, limit)?
+            };
             self.ast[this].comments = comments;
 
             if let Some(into) = self.parse_into_clause()? {
@@ -614,14 +628,16 @@ impl Parser {
             }
             _ => None,
         };
-        let id = make!(
-            self.ast,
+        let id = create_compact(
+            &mut self.ast,
             Kind::With,
-            expressions,
-            recursive = recursive.then_some(true),
-            search,
-            cycle,
-            udfs = (!udfs.is_empty()).then_some(udfs)
+            &mut args!(
+                expressions,
+                recursive = recursive.then_some(true),
+                search,
+                cycle,
+                udfs = (!udfs.is_empty()).then_some(udfs)
+            ),
         );
         self.finish(id, comments).map(Some)
     }
@@ -633,7 +649,7 @@ impl Parser {
         if !self.match_texts(flags.recursive_cte_search_kind) {
             return Ok(None);
         }
-        let kind = self.prev_upper();
+        let kind = upper_text(&self.prev().text);
         self.match_text_seq(&["FIRST", "BY"]);
         let this = self.parse_id_var_default()?;
         let expression = match self.match_text_seq(&["SET"]) {
@@ -690,13 +706,10 @@ impl Parser {
             self.match_text_seq(&["MATERIALIZED"]).then_some(true)
         };
         let this = self.parse_wrapped(false, |parser| parser.parse_statement())?;
-        let id = make!(
-            self.ast,
+        let id = create_compact(
+            &mut self.ast,
             Kind::CTE,
-            this,
-            alias,
-            materialized,
-            key_expressions
+            &mut args!(this, alias, materialized, key_expressions),
         );
         let cte = self.finish(id, comments)?;
         if let Some(values) = self.ast.child(cte, "this")
@@ -742,7 +755,7 @@ impl Parser {
             return Ok(None);
         }
         // START WITH is a clause, never an alias.
-        if self.curr_upper() == "START" && self.next_token().text.to_uppercase() == "WITH" {
+        if upper_is(&self.curr().text, "START") && upper_is(&self.next_token().text, "WITH") {
             return Ok(None);
         }
         if self.can_parse_insert() {
@@ -768,7 +781,8 @@ impl Parser {
         if alias.is_none() && columns.as_ref().is_none_or(Vec::is_empty) {
             return Ok(None);
         }
-        let table_alias = node!(self, Kind::TableAlias, this = alias, columns)?;
+        let table_alias =
+            self.expression_compact(Kind::TableAlias, &mut args!(this = alias, columns))?;
         if let Some(alias) = alias
             && self.ast.is(alias, Kind::Identifier)
         {
@@ -802,7 +816,7 @@ impl Parser {
         let start = self.index;
         let (_, side, kind) = self.parse_join_parts();
         let side = side.map(|token| token.text);
-        let mut kind = kind.map(|token| String::from(token.text));
+        let mut kind = kind.map(|token| token.text);
         let flags = self.flags;
         if !self.match_set(&flags.set_operations)
             || (intersect_only && self.prev_type() != TokenType::INTERSECT)
@@ -839,7 +853,7 @@ impl Parser {
         if self.match_text_seq(&["CORRESPONDING"]) {
             by_name = Some(true);
             if side.is_none() && kind.is_none() {
-                kind = Some("INNER".to_owned());
+                kind = Some("INNER".into());
             }
         }
         let mut on = None;

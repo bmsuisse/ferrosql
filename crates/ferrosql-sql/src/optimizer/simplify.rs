@@ -1,6 +1,8 @@
 use crate::ast::nodes;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
 
 use super::annotate_types::TypeAnnotator;
 use super::normalize::normalized;
@@ -910,6 +912,7 @@ fn null(ast: &mut Ast) -> NodeId {
 pub struct Simplifier<'a> {
     dialect: &'a Dialect,
     annotate_new_expressions: bool,
+    schema: RefCell<Option<MappingSchema>>,
 }
 
 impl<'a> Simplifier<'a> {
@@ -918,6 +921,7 @@ impl<'a> Simplifier<'a> {
         Self {
             dialect,
             annotate_new_expressions,
+            schema: RefCell::new(None),
         }
     }
 
@@ -928,17 +932,24 @@ impl<'a> Simplifier<'a> {
         ast: &mut Ast,
         run: impl FnOnce(&mut TypeAnnotator) -> Result<(), SqlglotError>,
     ) -> Result<(), Raise> {
-        let empty = || Mapping::Dict(Vec::new());
-        let dialect = self.dialect.clone();
-        let mut schema = MappingSchema::new(empty(), empty(), Ast::new(), dialect, true)?;
-        Ok(run(&mut TypeAnnotator::new(ast, &mut schema, false))?)
+        let mut slot = self.schema.borrow_mut();
+        let schema = match slot.as_mut() {
+            Some(schema) => schema,
+            None => {
+                let empty = || Mapping::Dict(Vec::new());
+                let dialect = self.dialect.clone();
+                let created = MappingSchema::new(empty(), empty(), Ast::new(), dialect, true)?;
+                slot.insert(created)
+            }
+        };
+        Ok(run(&mut TypeAnnotator::new(ast, schema, false))?)
     }
 
     /// Annotates what a rule replaced `expression` with.
     // py: optimizer/simplify.py::annotate_types_on_change
     fn on_change(&self, ast: &mut Ast, expression: NodeId, new: Rule) -> Rule {
         let new = new?;
-        if self.annotate_new_expressions && !ast.eq(expression, new) {
+        if self.annotate_new_expressions && new != expression && !ast.eq(expression, new) {
             self.with_annotator(ast, |annotator| annotator.annotate(new, false))?;
             // The new expression keeps the original type
             ast[new].dtype = ast.type_of(expression);
@@ -959,6 +970,8 @@ impl<'a> Simplifier<'a> {
         let mut joins = Vec::new();
         let mut walk = Walk::new(expression, true);
 
+        let mut pre = Vec::new();
+        let mut post = Vec::new();
         while let Some(node) = walk.next(ast) {
             let is_condition = ast.is(node, Kind::Condition);
             if is_condition || ast[node].meta.get(FINAL).truthy() {
@@ -984,6 +997,8 @@ impl<'a> Simplifier<'a> {
                         simplified,
                         constant_propagation,
                         coalesce_simplification,
+                        &mut pre,
+                        &mut post,
                     )?;
                     if start == ast.hash(simplified) {
                         break;
@@ -1065,9 +1080,12 @@ impl<'a> Simplifier<'a> {
         expression: NodeId,
         constant_propagation: bool,
         coalesce_simplification: bool,
+        pre: &mut Vec<NodeId>,
+        post: &mut Vec<(NodeId, Option<NodeId>)>,
     ) -> Result<NodeId, SqlglotError> {
-        let mut pre = vec![expression];
-        let mut post = Vec::new();
+        pre.clear();
+        post.clear();
+        pre.push(expression);
 
         while let Some(original) = pre.pop() {
             let mut node = original;
@@ -1102,13 +1120,19 @@ impl<'a> Simplifier<'a> {
             let root = original == expression;
 
             // Resets the parent pointers, which the rules above can leave inconsistent
-            for (key, value) in ast[original].args.entries().to_vec() {
+            let mut args = std::mem::take(&mut ast[original].args);
+            let mut none_keys = Vec::new();
+            for (key, value) in args.entries() {
                 if value.is_none() {
-                    ast[original].args.remove(&key);
+                    none_keys.push(key.clone());
                 } else {
-                    ast.set_parent(original, &key, &value, None);
+                    ast.set_parent(original, key, value, None);
                 }
             }
+            for key in none_keys {
+                args.remove(&key);
+            }
+            ast[original].args = args;
 
             node = self.simplify_not(ast, original)?;
             node = flatten(ast, node);
@@ -1473,6 +1497,9 @@ impl<'a> Simplifier<'a> {
             return Ok(expression);
         }
         let ops: Vec<_> = ast.flatten(expression, true).collect();
+        if !ops.iter().any(|&op| ast.is(op, Kind::Not)) {
+            return Ok(expression);
+        }
         let keys: BTreeSet<_> = ops.iter().map(|op| key(ast, *op)).collect();
         let complemented = ops.iter().any(|op| {
             ast.is(*op, Kind::Not)
@@ -1518,17 +1545,27 @@ impl<'a> Simplifier<'a> {
         };
         // Do not deduplicate XOR as A XOR A != A if A == True
         let mut arr: Vec<(String, NodeId)> = Vec::new();
-        let mut positions = BTreeMap::new();
-        for &e in &flattened {
-            let sql = generate(ast, e, false)?;
-            match positions.get(&sql) {
-                Some(&at) if kind != Kind::Xor => {
-                    let entry: &mut (String, NodeId) = &mut arr[at];
-                    entry.1 = e;
+        if flattened.len() <= 8 {
+            for &e in &flattened {
+                let sql = generate(ast, e, false)?;
+                match arr.iter_mut().find(|(known, _)| known == &sql) {
+                    Some((_, slot)) if kind != Kind::Xor => *slot = e,
+                    _ => arr.push((sql, e)),
                 }
-                _ => {
-                    positions.insert(sql.clone(), arr.len());
-                    arr.push((sql, e));
+            }
+        } else {
+            let mut positions = BTreeMap::new();
+            for &e in &flattened {
+                let sql = generate(ast, e, false)?;
+                match positions.get(&sql) {
+                    Some(&at) if kind != Kind::Xor => {
+                        let entry: &mut (String, NodeId) = &mut arr[at];
+                        entry.1 = e;
+                    }
+                    _ => {
+                        positions.insert(sql.clone(), arr.len());
+                        arr.push((sql, e));
+                    }
                 }
             }
         }
@@ -1566,6 +1603,9 @@ impl<'a> Simplifier<'a> {
             false => Kind::And,
         };
         let ops: Vec<_> = ast.flatten(expression, true).collect();
+        if !ops.iter().any(|&op| ast.is(op, kind)) {
+            return Ok(expression);
+        }
         let set = |ast: &Ast, op| -> BTreeSet<Key> {
             ast.flatten(op, true).map(|i| key(ast, i)).collect()
         };
@@ -2275,7 +2315,10 @@ impl<'a> Simplifier<'a> {
         }
         if (r_column && !l_column)
             || (l_const && !r_const)
-            || generate(ast, l, false)? > generate(ast, r, false)?
+            || match (plain_column_parts(ast, l), plain_column_parts(ast, r)) {
+                (Some(lp), Some(rp)) => cmp_dotted_bytes(&lp, &rp).is_gt(),
+                _ => generate(ast, l, false)? > generate(ast, r, false)?,
+            }
         {
             let new = make!(
                 ast,
@@ -2310,6 +2353,27 @@ impl<'a> Simplifier<'a> {
         }
 
         if root || !ast.same_parent(expression) {
+            let kind = ast[expression].kind;
+            if let (Some(a), Some(b)) = (
+                ast.child(expression, "this"),
+                ast.child(expression, "expression"),
+            ) && !ast.is(a, kind)
+                && !ast.is(b, kind)
+                && !ast.is(a, Kind::Paren)
+                && !ast.is(b, Kind::Paren)
+            {
+                if ast.is(expression, Kind::Connector)
+                    && !ast.is_any(a, &CONNECTOR_COMBINABLE)
+                    && !ast.is_any(b, &CONNECTOR_COMBINABLE)
+                {
+                    return Ok(expression);
+                }
+                let result = simplifier(self, ast, expression, a, b)?;
+                return Ok(match result {
+                    Some(result) if result != expression => result,
+                    _ => expression,
+                });
+            }
             let mut operands = Vec::new();
             let mut queue: VecDeque<_> = ast.flatten(expression, false).collect();
             let size = queue.len();
@@ -2510,7 +2574,9 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 }
                 Value::Str(text) => sql.push_str(text),
                 Value::BigInt(text) => sql.push_str(text),
-                Value::Int(value) => sql.push_str(&value.to_string()),
+                Value::Int(value) => {
+                    let _ = write!(sql, "{value}");
+                }
                 Value::Bool(value) => sql.push_str(if *value { "True" } else { "False" }),
                 Value::DType(value) => {
                     sql.push_str("DType.");
@@ -2520,6 +2586,39 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
         }
     }
     Ok(sql)
+}
+
+fn plain_column_parts(ast: &Ast, node: NodeId) -> Option<[Option<&[u8]>; 4]> {
+    if ast[node].kind != Kind::Column {
+        return None;
+    }
+    let mut parts = [None; 4];
+    for (slot, key) in parts.iter_mut().zip(["catalog", "db", "table", "this"]) {
+        let Some(part) = ast.child(node, key) else {
+            continue;
+        };
+        if ast[part].kind != Kind::Identifier || ast.get(part, "quoted").truthy() {
+            return None;
+        }
+        *slot = Some(ast.this(part).as_str()?.as_bytes());
+    }
+    Some(parts)
+}
+
+fn cmp_dotted_bytes(left: &[Option<&[u8]>; 4], right: &[Option<&[u8]>; 4]) -> std::cmp::Ordering {
+    fn bytes<'a>(parts: &'a [Option<&'a [u8]>; 4]) -> impl Iterator<Item = u8> + 'a {
+        parts
+            .iter()
+            .filter_map(|p| *p)
+            .enumerate()
+            .flat_map(|(i, part)| {
+                (i > 0)
+                    .then_some(b'.')
+                    .into_iter()
+                    .chain(part.iter().copied())
+            })
+    }
+    bytes(left).cmp(bytes(right))
 }
 
 /// Pushes the items so that they are written in order, each followed by a separator below it.
@@ -2722,24 +2821,22 @@ fn gen_node<'a>(ast: &'a Ast, node: NodeId, stack: &mut Vec<Item<'a>>) -> Result
         _ if ast.is(node, Kind::Func) => {
             let name = kind.info().sql_names.first().copied().unwrap_or("");
             stack.push(text(")"));
-            let values: Vec<_> = ast[node].args.iter().map(|(_, value)| value).collect();
+            let entries = ast[node].args.entries();
             push_list(
                 stack,
-                values
+                entries
                     .iter()
-                    .filter(|v| !v.is_none())
-                    .map(|v| Item::Value(v)),
+                    .filter(|(_, v)| !v.is_none())
+                    .map(|(_, v)| Item::Value(v)),
             );
-            if !values.is_empty() {
+            if !entries.is_empty() {
                 stack.pop();
             }
             stack.extend([text("("), text(name)]);
         }
         _ => {
             let key = kind.info().key.to_uppercase();
-            let mut args = Vec::new();
-            let any = gen_args(ast, node, 0, &mut args);
-            stack.append(&mut args);
+            let any = gen_args(ast, node, 0, stack);
             stack.push(text(if any { format!("{key} ") } else { key }));
         }
     }

@@ -1,8 +1,9 @@
 //! The parser's class-table entries that are implemented here, and what `Entry::Ported(Root)` refers to.
 //! Entries without an arm report `NotPorted`.
 
+use super::functions::create_from_arg_list;
 use super::statement::SelectArgs;
-use super::{Parser, Res};
+use super::{Parser, Res, upper_text};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::Name;
@@ -890,7 +891,7 @@ impl Parser {
 
         let flags = self.flags;
         if self.match_texts(flags.trim_types) {
-            position = Some(self.prev_upper());
+            position = Some(upper_text(&self.prev().text));
         }
 
         let mut this = self.parse_bitwise()?;
@@ -931,8 +932,7 @@ impl Parser {
         args.extend(length);
 
         let count = args.len();
-        let args = args.into_iter().map(Value::Node).collect();
-        let node = self.ast.from_arg_list(Kind::Substring, args);
+        let node = create_from_arg_list(&mut self.ast, Kind::Substring, args);
         self.validate_expression(node, Some(count)).map(Some)
     }
 }

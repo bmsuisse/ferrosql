@@ -5,8 +5,8 @@ use crate::time::format_time;
 use std::sync::Arc;
 
 use super::query::TableArgs;
-use super::{Parser, Res, token_get};
-use crate::ast::{DType, Kind, NodeId, Value};
+use super::{Parser, Res, token_get, upper_buf, upper_is, upper_text, with_upper};
+use crate::ast::{Ast, DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::overrides::Overrides;
 use crate::parsers::{FunctionFn, Key, Table, ported};
@@ -46,6 +46,58 @@ enum Builder {
     User(Arc<dyn Overrides>, String),
 }
 
+/// Builds a function node from positional `NodeId` arguments without allocating a `Vec<Value>`.
+// py: expressions/core.py::Func.from_arg_list
+pub(crate) fn create_from_arg_list(ast: &mut Ast, kind: Kind, args: Vec<NodeId>) -> NodeId {
+    let sig = kind.signature();
+    let Some(var_len) = sig.var_len_arg_key else {
+        let id = ast.push(kind);
+        ast.init(
+            id,
+            sig.arg_types
+                .iter()
+                .zip(args)
+                .map(|((key, _), node)| (*key, Value::Node(node))),
+        );
+        return id;
+    };
+    let fixed_count = sig
+        .arg_types
+        .iter()
+        .take_while(|(key, _)| *key != var_len)
+        .count();
+    let mut iter = args.into_iter();
+    let id = ast.push(kind);
+    match fixed_count {
+        0 => {
+            let rest: Vec<Value> = iter.map(Value::Node).collect();
+            ast.init(id, [(var_len, Value::List(rest))]);
+        }
+        1 => {
+            let first = iter.next().map(Value::Node);
+            let rest: Vec<Value> = iter.map(Value::Node).collect();
+            match first {
+                Some(first) => {
+                    let key0 = sig.arg_types[0].0;
+                    ast.init(id, [(key0, first), (var_len, Value::List(rest))]);
+                }
+                None => ast.init(id, [(var_len, Value::List(rest))]),
+            }
+        }
+        _ => {
+            let mut own = Vec::with_capacity(fixed_count + 1);
+            for (key, _) in &sig.arg_types[..fixed_count] {
+                let Some(node) = iter.next() else { break };
+                own.push((*key, Value::Node(node)));
+            }
+            let rest: Vec<Value> = iter.map(Value::Node).collect();
+            own.push((var_len, Value::List(rest)));
+            ast.init(id, own);
+        }
+    }
+    id
+}
+
 impl Parser {
     pub fn parse_function_default(&mut self) -> Res {
         self.parse_function(false, true, false)
@@ -63,7 +115,7 @@ impl Parser {
         let mut fn_syntax = false;
         if self.peek(TokenType::L_BRACE)
             && self.has_next()
-            && self.next_token().text.to_uppercase() == "FN"
+            && upper_is(&self.next_token().text, "FN")
         {
             self.advance_by(2);
             fn_syntax = true;
@@ -108,8 +160,16 @@ impl Parser {
             }
             let no_paren = tables.no_paren_function_parsers.get_ci(&self.curr().text);
             if no_paren.is_some_and(|entry| entry != Entry::Null) {
-                let upper = self.curr().text.to_uppercase();
-                let key = Key::Str(&upper);
+                let mut buf = [0u8; 64];
+                let owned;
+                let upper = match upper_buf(&self.curr().text, &mut buf) {
+                    Some(upper) => upper,
+                    None => {
+                        owned = self.curr().text.to_uppercase();
+                        &owned
+                    }
+                };
+                let key = Key::Str(upper);
                 if let Some(parse) = self.parser_entry(no_paren, Table::NoParenFunction, key)? {
                     self.advance();
                     let this = parse(self)?;
@@ -137,18 +197,28 @@ impl Parser {
             return Ok(None);
         }
 
-        let token = self.curr().clone();
-        let comments = token.comments.clone();
-        let upper = token.text.to_uppercase();
+        let curr = self.curr();
+        let (line, col, start, end) = (curr.line, curr.col, curr.start, curr.end);
+        let text = curr.text.clone();
+        let comments = curr.comments.clone();
+        let mut upper_buf_arr = [0u8; 64];
+        let upper_owned;
+        let upper = match upper_buf(&text, &mut upper_buf_arr) {
+            Some(upper) => upper,
+            None => {
+                upper_owned = text.to_uppercase();
+                &upper_owned
+            }
+        };
 
         self.advance_by(2);
 
         let parser_entry = tables
             .function_parsers
-            .get_upper(&upper)
+            .get_upper(upper)
             .filter(|entry| *entry != Entry::Null);
         let result = if parser_entry.is_some() && !anonymous {
-            let key = Key::Str(&upper);
+            let key = Key::Str(upper);
             let parse = self.parser_entry(parser_entry, Table::FunctionParser, key)?;
             match parse {
                 Some(parse) => parse(self)?,
@@ -173,10 +243,9 @@ impl Parser {
                 }
             }
 
-            let builder = self.function_builder(&upper)?;
+            let builder = self.function_builder(upper)?;
             let mut known = builder.filter(|_| !anonymous);
-            let alias =
-                known.is_none() || flags.functions_with_aliased_args.contains(&upper.as_str());
+            let alias = known.is_none() || flags.functions_with_aliased_args.contains(&upper);
             let mut args = self.parse_function_args(alias)?;
 
             let annotated = self
@@ -193,18 +262,15 @@ impl Parser {
             }
 
             let node = if let Some(builder) = known {
-                let count = crate::parsers::tsql::builder_arg_count(self, &upper, &args);
+                let count = crate::parsers::tsql::builder_arg_count(self, upper, &args);
                 let func = match builder {
-                    Builder::FromArgList(kind) => {
-                        let args = args.into_iter().map(Value::Node).collect();
-                        self.ast.from_arg_list(kind, args)
-                    }
+                    Builder::FromArgList(kind) => create_from_arg_list(&mut self.ast, kind, args),
                     Builder::Ported(build) => build(self, args)?,
                     Builder::User(user, name) => user.function(self, &name, &args)?,
                 };
                 let func = self.validate_expression(func, Some(count))?;
                 if let Some(key) = self.dialect.original_name_meta_key {
-                    self.ast[func].meta.insert(key.into(), token.text.as_str());
+                    self.ast[func].meta.insert(key.into(), text.as_str());
                 }
                 func
             } else {
@@ -212,17 +278,17 @@ impl Parser {
                     let identifier = make!(
                         self.ast,
                         Kind::Identifier,
-                        this = token.text.as_str(),
+                        this = text.as_str(),
                         quoted = true
                     );
-                    self.update_positions(identifier, &token);
+                    self.update_positions_raw(identifier, line, col, start, end);
                     Value::from(identifier)
                 } else {
-                    Value::from(token.text.as_str())
+                    Value::from(text.as_str())
                 };
                 node!(self, Kind::Anonymous, this, expressions = args)?
             };
-            self.update_positions(node, &token);
+            self.update_positions_raw(node, line, col, start, end);
             Some(node)
         };
 
@@ -266,10 +332,14 @@ impl Parser {
     }
 
     // py: parser.py::Parser._kv_to_prop_eq
-    pub fn kv_to_prop_eq(&mut self, expressions: Vec<NodeId>, parse_map: bool) -> Res<Vec<NodeId>> {
+    pub fn kv_to_prop_eq(
+        &mut self,
+        mut expressions: Vec<NodeId>,
+        parse_map: bool,
+    ) -> Res<Vec<NodeId>> {
         let flags = self.flags;
-        let mut transformed = Vec::with_capacity(expressions.len());
-        for (index, mut e) in expressions.into_iter().enumerate() {
+        for (index, slot) in expressions.iter_mut().enumerate() {
+            let mut e = *slot;
             if self.ast.is_any(e, flags.key_value_definitions) {
                 if self.ast.is(e, Kind::Alias) {
                     let this = self.ast.get(e, "alias").clone();
@@ -301,9 +371,9 @@ impl Parser {
                 e = self.to_prop_eq(e, index)?;
             }
 
-            transformed.push(e);
+            *slot = e;
         }
-        Ok(transformed)
+        Ok(expressions)
     }
 
     // py: parser.py::Parser._to_prop_eq
@@ -492,7 +562,7 @@ impl Parser {
             return Ok(this);
         }
         self.match_texts(&["MAX", "MIN"]);
-        let max = self.prev_upper() != "MIN";
+        let max = !upper_is(&self.prev().text, "MIN");
         let column = self.parse_column()?;
         node!(self, Kind::HavingMax, this, expression = column, max).map(Some)
     }
@@ -555,8 +625,7 @@ impl Parser {
                 parser.parse_alias(this, true)
             })?;
             let count = args.len();
-            let args = args.into_iter().map(Value::Node).collect();
-            let this = self.ast.from_arg_list(Kind::If, args);
+            let this = create_from_arg_list(&mut self.ast, Kind::If, args);
             let this = self.validate_expression(this, Some(count))?;
             self.match_r_paren(None)?;
             return Ok(Some(this));
@@ -765,23 +834,29 @@ impl Parser {
             && let Some(part) = this
             && self.ast.is_any(part, &[Kind::Var, Kind::Literal])
         {
-            let name = self.ast.name(part).to_uppercase();
+            let mut buf = [0u8; 64];
+            let owned;
+            let raw = self.ast.name(part);
+            let name = match upper_buf(raw, &mut buf) {
+                Some(upper) => upper,
+                None => {
+                    owned = raw.to_uppercase();
+                    &owned
+                }
+            };
             // Presto numbers Sunday as 7, unlike the other dialects.
             if matches!(
                 self.dialect.data.name,
                 "presto" | "trino" | "athena" | "dune"
             ) && self.ast.is(part, Kind::Var)
-                && matches!(name.as_str(), "DOW" | "DAY_OF_WEEK")
+                && matches!(name, "DOW" | "DAY_OF_WEEK")
             {
                 return node!(self, Kind::DayOfWeekIso, this = expression).map(Some);
             }
-            if let Some(entry) = self
-                .class
-                .entry(|flags| flags.extract_functions, name.as_str())
-            {
-                let key = Key::Str(&name);
+            if let Some(entry) = self.class.entry(|flags| flags.extract_functions, name) {
+                let key = Key::Str(name);
                 let build = ported(Some(entry), Table::Function, key, |port| {
-                    (port.function)(&name)
+                    (port.function)(name)
                 })?;
                 let value = build(self, expression.into_iter().collect())?;
                 let comments = self.ast.pop_comments(part);
@@ -882,7 +957,7 @@ impl Parser {
         } else if !self.match_window_start() {
             return Ok(this);
         } else {
-            over = Some(self.prev_upper());
+            over = Some(upper_text(&self.prev().text));
         }
 
         if comments.as_ref().is_some_and(|c| !c.is_empty())
@@ -910,7 +985,7 @@ impl Parser {
 
         let kind = (self.match_any(&[TokenType::ROWS, TokenType::RANGE])
             || self.match_text_seq(&["GROUPS"]))
-        .then(|| self.prev_text());
+        .then(|| self.prev().text.clone());
 
         let spec = if let Some(kind) = kind {
             self.match_(TokenType::BETWEEN);
@@ -1003,7 +1078,7 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_window_spec
-    fn parse_window_spec(&mut self) -> Res<(Value, Option<String>)> {
+    fn parse_window_spec(&mut self) -> Res<(Value, Option<crate::tokens::Text>)> {
         self.match_(TokenType::BETWEEN);
         let value = if self.match_text_seq(&["UNBOUNDED"]) {
             Value::from("UNBOUNDED")
@@ -1015,7 +1090,7 @@ impl Parser {
         let flags = self.flags;
         let side = self
             .match_texts(flags.window_sides)
-            .then(|| self.prev_text());
+            .then(|| self.prev().text.clone());
         Ok((value, side))
     }
 }
@@ -1023,9 +1098,9 @@ impl Parser {
 impl Parser {
     // py: parser.py::parse_distinct_arg_functions
     pub(crate) fn parse_distinct_arg_function(&mut self) -> Res {
-        let name = self.token(self.index - 2).text.to_uppercase();
+        let name = self.token(self.index - 2).text.clone();
         let args = self.parse_distinct_args(0)?;
-        self.build_function(&name, args)
+        with_upper(&name, |upper| self.build_function(upper, args))
     }
 
     pub(crate) fn has_function(&self, name: &str) -> Res<bool> {
@@ -1035,8 +1110,7 @@ impl Parser {
     pub(crate) fn build_function(&mut self, name: &str, args: Vec<NodeId>) -> Res<Option<NodeId>> {
         Ok(match self.function_builder(name)? {
             Some(Builder::FromArgList(kind)) => {
-                let args = args.into_iter().map(Value::Node).collect();
-                Some(self.ast.from_arg_list(kind, args))
+                Some(create_from_arg_list(&mut self.ast, kind, args))
             }
             Some(Builder::Ported(build)) => Some(build(self, args)?),
             Some(Builder::User(user, name)) => Some(user.function(self, &name, &args)?),
@@ -1170,8 +1244,7 @@ impl Parser {
     pub(super) fn parse_initcap(&mut self) -> Res {
         self.reach("_parse_initcap");
         let args = self.parse_function_args(false)?;
-        let args = args.into_iter().map(Value::Node).collect();
-        let node = self.ast.from_arg_list(Kind::Initcap, args);
+        let node = create_from_arg_list(&mut self.ast, Kind::Initcap, args);
         if self.ast.get(node, "expression").is_none() {
             let chars = self.dialect.initcap_default_delimiter_chars;
             let chars = self.ast.string(chars);
@@ -1285,8 +1358,7 @@ impl Parser {
         if !self.match_text_seq(&["WITHIN", "GROUP"]) {
             self.retreat(index);
             let count = args.len();
-            let args = args.into_iter().map(Value::Node).collect();
-            let node = self.ast.from_arg_list(Kind::GroupConcat, args);
+            let node = create_from_arg_list(&mut self.ast, Kind::GroupConcat, args);
             return self.validate_expression(node, Some(count)).map(Some);
         }
 
