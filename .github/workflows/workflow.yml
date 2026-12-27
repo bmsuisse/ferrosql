@@ -37,6 +37,7 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       release: ${{ steps.plan.outputs.release }}
+      npm: ${{ steps.plan.outputs.npm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,7 +64,11 @@ jobs:
             ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
             release=true
           fi
-          echo "version=$version release=$release" | tr ' ' '\n' | tee -a "$GITHUB_OUTPUT"
+          npm=false
+          if [ "$release" = true ] && [ "$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/%40bmsuisse%2Fferrosql)" = 200 ]; then
+            npm=true
+          fi
+          echo "version=$version release=$release npm=$npm" | tr ' ' '\n' | tee -a "$GITHUB_OUTPUT"
 
   # Every wheel is trained (PGO) and tested on its own architecture. The Intel Mac one is
   # cross-compiled on the faster arm64 runner; its x86_64 Python, and so PGO and the test, run
@@ -303,7 +308,7 @@ jobs:
   # Platform packages first: the main one names them as its optional dependencies.
   publish-npm:
     needs: [plan, check]
-    if: needs.plan.outputs.release == 'true'
+    if: needs.plan.outputs.release == 'true' && needs.plan.outputs.npm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -358,7 +363,7 @@ jobs:
 
   github-release:
     needs: [plan, publish, publish-crate, publish-npm]
-    if: needs.plan.outputs.release == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.release == 'true' && needs.plan.result == 'success' && needs.publish.result == 'success' && needs.publish-crate.result == 'success' && (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
