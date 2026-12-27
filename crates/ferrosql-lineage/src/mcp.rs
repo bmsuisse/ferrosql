@@ -80,7 +80,7 @@ struct DuplicatesParams {
 struct CheckParams {
     /// SQL query to validate against the folder's known tables and columns.
     sql: String,
-    /// Input SQL dialect name (default "databricks").
+    /// Input SQL dialect name (defaults to the server's configured dialect).
     #[serde(default)]
     read: Option<String>,
 }
@@ -89,7 +89,7 @@ struct CheckParams {
 struct TranspileParams {
     /// SQL text to transpile.
     sql: String,
-    /// Source SQL dialect name (default "databricks").
+    /// Source SQL dialect name (defaults to the server's configured dialect).
     #[serde(default)]
     read: Option<String>,
     /// Target SQL dialect name (e.g. "duckdb", "postgres", "snowflake", "bigquery", "tsql").
@@ -124,7 +124,7 @@ struct SearchParams {
 struct OptimizeParams {
     /// SQL query to optimize against the folder's known table schemas.
     sql: String,
-    /// SQL dialect name for parsing and generating (default "databricks").
+    /// SQL dialect name for parsing and generating (defaults to the server's configured dialect).
     #[serde(default)]
     dialect: Option<String>,
     /// Pretty-print the optimized SQL (default false).
@@ -275,7 +275,11 @@ impl LineageMcp {
     }
 
     pub fn from_folder(folder: &Path) -> Result<Self, String> {
-        let (graph, _) = analyze::analyze(folder)?;
+        Self::from_folder_with_dialect(folder, analyze::DEFAULT_DIALECT)
+    }
+
+    pub fn from_folder_with_dialect(folder: &Path, dialect: &str) -> Result<Self, String> {
+        let (graph, _) = analyze::analyze_with_dialect(folder, dialect)?;
         Ok(Self::new(graph))
     }
 
@@ -411,7 +415,7 @@ impl LineageMcp {
     }
 
     fn compute_duplicates(&self) -> Vec<DuplicateGroup> {
-        let Ok(dialect) = Dialect::get_or_raise("databricks") else {
+        let Ok(dialect) = Dialect::get_or_raise(self.graph.dialect()) else {
             return Vec::new();
         };
         let mut files: Vec<(String, String, PathBuf)> = self
@@ -524,7 +528,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Only the folder's SQL files are covered. Experimental: do not drop or rename a column on this alone, check the SQL.",
+        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -638,7 +642,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Explain how a column is computed: each step has transformation SQL, kind (source, copy, rename, calculation, aggregation, unresolved), the JOIN/WHERE/GROUP BY which apply, UNION branches with their source tables, and the tables a COUNT(*) counts. Also direct consumers and `used_by` (reads in filters, joins and other non-output positions) of the start column. `steps` follow values only, not columns used to filter or join. Experimental: do not drop or rename a column on this alone, check the SQL.",
+        description = "Explain how a column is computed: each step has transformation SQL, kind (source, copy, rename, calculation, aggregation, unresolved), the JOIN/WHERE/GROUP BY which apply, UNION branches with their source tables, and the tables a COUNT(*) counts. Also direct consumers and `used_by` (reads in filters, joins and other non-output positions) of the start column. `steps` follow values only, not columns used to filter or join. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `summary.coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -736,7 +740,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, and tables with parse errors.",
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `complete`).",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -749,7 +753,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, and non-output `used_by` / `used_by_unknown` references. Experimental: check the SQL before dropping or renaming anything.",
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `complete`). Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -825,7 +829,7 @@ impl LineageMcp {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("databricks")
+            .unwrap_or_else(|| self.graph.dialect())
             .to_owned();
         let pretty = params.pretty.unwrap_or(false);
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -892,7 +896,7 @@ impl LineageMcp {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("databricks");
+            .unwrap_or_else(|| self.graph.dialect());
         let dialect = match Dialect::get_or_raise(read) {
             Ok(d) => d,
             Err(err) => return tool_error(err.to_string()),
@@ -937,7 +941,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Transpile SQL text from one dialect (default databricks) into another SQL dialect. Does not read the folder.",
+        description = "Transpile SQL text from one dialect (defaults to the server's configured dialect) into another SQL dialect. Does not read the folder.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -951,7 +955,7 @@ impl LineageMcp {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("databricks")
+            .unwrap_or_else(|| self.graph.dialect())
             .to_owned();
         let pretty = params.pretty.unwrap_or(false);
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -1009,19 +1013,24 @@ impl LineageMcp {
 #[tool_handler(
     router = self.tool_router,
     name = "ferrosql-lineage",
-    instructions = "Experimental: do not drop or rename a column on the word of these tools alone, check the SQL."
+    instructions = "Scope & Coverage: static SQL analysis over the scanned folder only. Inspect `unresolved`, `used_by_unknown`, `coverage` (on `summary` and `impact`), and external non-SQL consumers before dropping or renaming columns."
 )]
 impl ServerHandler for LineageMcp {}
 
 pub async fn serve_stdio(folder: &Path) -> Result<(), String> {
+    serve_stdio_with_dialect(folder, analyze::DEFAULT_DIALECT).await
+}
+
+pub async fn serve_stdio_with_dialect(folder: &Path, dialect: &str) -> Result<(), String> {
     let folder = std::fs::canonicalize(folder)
         .map_err(|e| format!("invalid folder {}: {e}", folder.display()))?;
     if !folder.is_dir() {
         return Err(format!("folder is not a directory: {}", folder.display()));
     }
-    let (graph, summary) = analyze::analyze(&folder)?;
+    let (graph, summary) = analyze::analyze_with_dialect(&folder, dialect)?;
     eprintln!(
-        "ferrosql-lineage mcp: files={} tables={} columns={} unresolved={} errors={} seconds={:.2}",
+        "ferrosql-lineage mcp: dialect={} files={} tables={} columns={} unresolved={} errors={} seconds={:.2}",
+        graph.dialect(),
         summary.files,
         summary.tables,
         summary.columns,

@@ -71,7 +71,18 @@ struct CheckIndex {
     by_name: NamedTables,
 }
 
+pub const DEFAULT_DIALECT: &str = "databricks";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Coverage {
+    pub parse_errors: usize,
+    pub write_gaps: usize,
+    pub hook_files: usize,
+    pub complete: bool,
+}
+
 pub struct LineageGraph {
+    dialect: String,
     tables: BTreeMap<String, TableInfo>,
     files: HashMap<String, (String, PathBuf)>,
     upstream: HashMap<String, Vec<String>>,
@@ -81,6 +92,7 @@ pub struct LineageGraph {
     write_gaps: HashMap<String, String>,
     /// The words of each pre and post run file.
     hook_words: Vec<(String, Vec<String>)>,
+    hook_file_count: usize,
     hooks_by_last: HashMap<String, Vec<usize>>,
     error_tables: Vec<(String, Option<String>)>,
     pub(crate) usage: Mutex<HashMap<String, Arc<FileUsage>>>,
@@ -133,6 +145,26 @@ struct ParsedFile {
 }
 
 impl LineageGraph {
+    pub fn dialect(&self) -> &str {
+        &self.dialect
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn coverage(&self) -> Coverage {
+        let parse_errors = self.error_tables.len();
+        let write_gaps = self.write_gaps.len();
+        let hook_files = self.hook_file_count;
+        Coverage {
+            parse_errors,
+            write_gaps,
+            hook_files,
+            complete: parse_errors == 0 && write_gaps == 0 && hook_files == 0,
+        }
+    }
+
     pub fn summaries(&self) -> Vec<TableSummary> {
         self.tables
             .values()
@@ -383,8 +415,16 @@ fn walk_direction(
 }
 
 pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
+    analyze_with_dialect(root, DEFAULT_DIALECT)
+}
+
+pub fn analyze_with_dialect(
+    root: &Path,
+    dialect_name: &str,
+) -> Result<(LineageGraph, Summary), String> {
     let started = Instant::now();
-    let dialect = Dialect::get_or_raise("databricks").map_err(|e| e.to_string())?;
+    let dialect_name = dialect_name.trim();
+    let dialect = Dialect::get_or_raise(dialect_name).map_err(|e| e.to_string())?;
 
     let mut files = Vec::new();
     discover_files(root, &mut Vec::new(), &mut files)?;
@@ -439,6 +479,7 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
         .collect();
 
     let n = files.len();
+    let hook_file_count = hooks.len();
     let mut hook_words = Vec::new();
     let mut hook_writes = Vec::new();
     for (i, (hook, parsed)) in hooks.iter().zip(parse_all(&hooks, &dialect)).enumerate() {
@@ -850,6 +891,7 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
 
     Ok((
         LineageGraph {
+            dialect: dialect_name.to_owned(),
             tables,
             files: file_map,
             upstream,
@@ -858,6 +900,7 @@ pub fn analyze(root: &Path) -> Result<(LineageGraph, Summary), String> {
             mentions_by_last,
             write_gaps,
             hook_words,
+            hook_file_count,
             hooks_by_last,
             error_tables,
             usage: Mutex::default(),

@@ -14,22 +14,28 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const USAGE: &str = "\
-usage: ferrosql-lineage <folder> [--port N] [--web DIR] [--terminal] [--agent PROGRAM]
-       ferrosql-lineage mcp <folder>
+usage: ferrosql-lineage <folder> [--port N] [--dialect NAME] [--web DIR] [--terminal] [--agent PROGRAM]
+       ferrosql-lineage mcp <folder> [--dialect NAME]
        ferrosql-lineage meta <folder> --database <databricks | path.duckdb> [--warehouse ID]";
 
 enum Command {
     Serve(Config),
-    Mcp(PathBuf),
+    Mcp(McpConfig),
     Meta(MetaConfig),
 }
 
 struct Config {
     folder: PathBuf,
     port: u16,
+    dialect: String,
     web: Option<PathBuf>,
     terminal: bool,
     agent: String,
+}
+
+struct McpConfig {
+    folder: PathBuf,
+    dialect: String,
 }
 
 struct MetaConfig {
@@ -111,10 +117,19 @@ fn parse_meta_args(mut args: impl Iterator<Item = String>) -> Result<MetaConfig,
     })
 }
 
-fn parse_mcp_args(args: impl Iterator<Item = String>) -> Result<PathBuf, String> {
+fn parse_mcp_args(mut args: impl Iterator<Item = String>) -> Result<McpConfig, String> {
     let mut folder = None;
-    for arg in args {
-        if arg == "-h" || arg == "--help" {
+    let mut dialect = analyze::DEFAULT_DIALECT.to_owned();
+    while let Some(arg) = args.next() {
+        if let Some(val) = flag_value(
+            &arg,
+            "--dialect",
+            &mut args,
+            Some("invalid --dialect: empty"),
+        )? {
+            validate_dialect(&val)?;
+            dialect = val;
+        } else if arg == "-h" || arg == "--help" {
             return Err(USAGE.to_owned());
         } else if arg.starts_with('-') {
             return Err(format!("unknown flag: {arg}\n{USAGE}"));
@@ -124,12 +139,20 @@ fn parse_mcp_args(args: impl Iterator<Item = String>) -> Result<PathBuf, String>
             return Err(format!("unexpected argument: {arg}\n{USAGE}"));
         }
     }
-    folder.ok_or_else(|| USAGE.to_owned())
+    let folder = folder.ok_or_else(|| USAGE.to_owned())?;
+    Ok(McpConfig { folder, dialect })
+}
+
+fn validate_dialect(name: &str) -> Result<(), String> {
+    ferrosql::dialects::Dialect::get_or_raise(name)
+        .map(|_| ())
+        .map_err(|e| format!("invalid --dialect '{name}': {e}"))
 }
 
 fn parse_serve_args(mut args: impl Iterator<Item = String>) -> Result<Config, String> {
     let mut folder = None;
     let mut port = 7878_u16;
+    let mut dialect = analyze::DEFAULT_DIALECT.to_owned();
     let mut web = None;
     let mut terminal = false;
     let mut agent = "claude".to_owned();
@@ -137,6 +160,14 @@ fn parse_serve_args(mut args: impl Iterator<Item = String>) -> Result<Config, St
     while let Some(arg) = args.next() {
         if let Some(val) = flag_value(&arg, "--port", &mut args, None)? {
             port = val.parse().map_err(|_| format!("invalid port: {val}"))?;
+        } else if let Some(val) = flag_value(
+            &arg,
+            "--dialect",
+            &mut args,
+            Some("invalid --dialect: empty"),
+        )? {
+            validate_dialect(&val)?;
+            dialect = val;
         } else if let Some(val) = flag_value(&arg, "--web", &mut args, None)? {
             web = Some(PathBuf::from(val));
         } else if let Some(val) =
@@ -160,6 +191,7 @@ fn parse_serve_args(mut args: impl Iterator<Item = String>) -> Result<Config, St
     Ok(Config {
         folder,
         port,
+        dialect,
         web,
         terminal,
         agent,
@@ -176,7 +208,9 @@ fn run_command(args: impl Iterator<Item = String>, mcp_command: Vec<String>) -> 
     match parse_args(args)? {
         Command::Meta(cfg) => meta_sync::run(&cfg.folder, &cfg.database, cfg.warehouse.as_deref()),
         Command::Serve(config) => build_runtime()?.block_on(serve(config, mcp_command)),
-        Command::Mcp(folder) => build_runtime()?.block_on(mcp::serve_stdio(&folder)),
+        Command::Mcp(cfg) => {
+            build_runtime()?.block_on(mcp::serve_stdio_with_dialect(&cfg.folder, &cfg.dialect))
+        }
     }
 }
 
@@ -208,9 +242,10 @@ async fn serve(config: Config, mcp_command: Vec<String>) -> Result<(), String> {
         None => None,
     };
 
-    let (graph, summary) = analyze::analyze(&folder)?;
+    let (graph, summary) = analyze::analyze_with_dialect(&folder, &config.dialect)?;
     println!(
-        "files={} tables={} columns={} unresolved={} errors={} seconds={:.2}",
+        "dialect={} files={} tables={} columns={} unresolved={} errors={} seconds={:.2}",
+        graph.dialect(),
         summary.files,
         summary.tables,
         summary.columns,
@@ -240,9 +275,27 @@ async fn serve(config: Config, mcp_command: Vec<String>) -> Result<(), String> {
     let app = api::router(state);
     println!("listening on http://{local_addr}/?token={token}");
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(|e| format!("server error: {e}"))
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }

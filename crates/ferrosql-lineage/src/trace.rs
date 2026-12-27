@@ -21,7 +21,7 @@ pub const MAX_TRACE_DEPTH: usize = 24;
 pub const MAX_TRACE_STEPS: usize = 128;
 pub const MAX_INNER_STEPS: usize = 32;
 pub const MAX_CONSUMERS: usize = 64;
-const MAX_FILE_BYTES: u64 = 1 << 20;
+pub(crate) const MAX_FILE_BYTES: u64 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -216,7 +216,7 @@ pub fn trace(graph: &LineageGraph, table: &str, column: &str) -> Result<TraceRes
             column: column.to_owned(),
         })?;
     let dialect =
-        Dialect::get_or_raise("databricks").map_err(|e| TraceError::Internal(e.to_string()))?;
+        Dialect::get_or_raise(graph.dialect()).map_err(|e| TraceError::Internal(e.to_string()))?;
 
     let mut steps = Vec::new();
     let mut truncated = false;

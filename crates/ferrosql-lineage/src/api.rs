@@ -4,8 +4,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use axum::body::Bytes;
-use axum::extract::{Query, Request, State};
-use axum::http::{StatusCode, Uri, header};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,8 +23,12 @@ use crate::analyze::LineageGraph;
 use crate::terminal;
 
 const MAX_SQL_BODY_BYTES: usize = 256 * 1024;
+const MAX_REQUEST_BODY_BYTES: usize = MAX_SQL_BODY_BYTES + 16 * 1024;
+const MAX_NEIGHBORHOOD_DEPTH: usize = 16;
+const MAX_IMPACT_DEPTH: usize = 32;
 const MAX_SEARCH_LIMIT: usize = 100;
 const MAX_DIAG_SNIPPET_BYTES: usize = 200;
+const CSP_HEADER: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'self'; frame-ancestors 'none'";
 
 struct GraphCache {
     graph: Arc<LineageGraph>,
@@ -51,6 +55,7 @@ impl GraphCache {
 struct RouterState {
     app: Arc<AppState>,
     cache: RwLock<Arc<GraphCache>>,
+    reload_lock: tokio::sync::Mutex<()>,
 }
 
 impl RouterState {
@@ -182,8 +187,10 @@ pub fn router(state: Arc<AppState>) -> Router {
     let rstate = Arc::new(RouterState {
         app: state,
         cache: RwLock::new(initial),
+        reload_lock: tokio::sync::Mutex::new(()),
     });
     Router::new()
+        .route("/api/health", get(health))
         .route("/api/tables", get(tables))
         .route("/api/graph", get(graph))
         .route("/api/neighborhood", get(neighborhood))
@@ -198,6 +205,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/reload", post(reload))
         .route("/api/ws", get(ws_route))
         .fallback(static_fallback)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(rstate.clone(), host_guard))
         .with_state(rstate)
 }
@@ -211,10 +219,28 @@ async fn ws_route(
     terminal::ws_handler(State(state.app.clone()), headers, uri, ws).await
 }
 
+fn with_security_headers(mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP_HEADER),
+    );
+    resp
+}
+
 async fn host_guard(State(state): State<Arc<RouterState>>, req: Request, next: Next) -> Response {
     let app = &state.app;
     if !terminal::is_allowed_host(req.headers(), app.port) {
-        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+        return with_security_headers((StatusCode::FORBIDDEN, "forbidden").into_response());
     }
     let path = req.uri().path();
     if path == "/api" || path.starts_with("/api/") {
@@ -224,10 +250,27 @@ async fn host_guard(State(state): State<Arc<RouterState>>, req: Request, next: N
             .or_else(|| terminal::extract_single_token(req.uri().query()));
         if !terminal::valid_token(provided, &app.token) {
             let error = "missing or wrong session token; open the URL printed at startup";
-            return (StatusCode::FORBIDDEN, Json(json!({ "error": error }))).into_response();
+            return with_security_headers(
+                (StatusCode::FORBIDDEN, Json(json!({ "error": error }))).into_response(),
+            );
         }
     }
-    next.run(req).await
+    with_security_headers(next.run(req).await)
+}
+
+async fn health(State(state): State<Arc<RouterState>>) -> Response {
+    let cache = state.current_cache();
+    let summary = cache.graph.codebase_summary();
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "files": cache.graph.file_count(),
+        "tables": summary.tables,
+        "columns": summary.columns,
+        "unresolved": summary.unresolved,
+        "errors": summary.errors,
+    }))
+    .into_response()
 }
 
 fn json_bytes_response(body: Bytes) -> Response {
@@ -267,7 +310,9 @@ async fn neighborhood(
     Query(q): Query<NeighborhoodQuery>,
 ) -> Response {
     let cache = state.current_cache();
-    match cache.graph.neighborhood(&q.id, q.up, q.down) {
+    let up = q.up.min(MAX_NEIGHBORHOOD_DEPTH);
+    let down = q.down.min(MAX_NEIGHBORHOOD_DEPTH);
+    match cache.graph.neighborhood(&q.id, up, down) {
         Some(n) => Json(n).into_response(),
         None => (
             StatusCode::NOT_FOUND,
@@ -288,6 +333,23 @@ async fn sql(State(state): State<Arc<RouterState>>, Query(q): Query<SqlQuery>) -
     };
     let rel = rel.to_owned();
     let abs = abs.to_path_buf();
+    match tokio::fs::metadata(&abs).await {
+        Ok(meta) if meta.len() > crate::trace::MAX_FILE_BYTES => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": "SQL file exceeds 1 MiB limit" })),
+            )
+                .into_response();
+        }
+        Ok(_) => {}
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
     match tokio::fs::read_to_string(abs).await {
         Ok(text) => Json(SqlResponse {
             file: rel,
@@ -338,8 +400,9 @@ async fn search(State(state): State<Arc<RouterState>>, Query(q): Query<SearchQue
 
 async fn impact(State(state): State<Arc<RouterState>>, Query(q): Query<ImpactQuery>) -> Response {
     let cache = state.current_cache();
+    let depth = q.depth.clamp(1, MAX_IMPACT_DEPTH);
     let res = tokio::task::spawn_blocking(move || {
-        cache.graph.impact(&q.table, q.column.as_deref(), q.depth)
+        cache.graph.impact(&q.table, q.column.as_deref(), depth)
     })
     .await;
     match res {
@@ -365,7 +428,10 @@ async fn summary(State(state): State<Arc<RouterState>>) -> Response {
     json_bytes_response(body.clone())
 }
 
-async fn transpile(Json(body): Json<TranspileBody>) -> Response {
+async fn transpile(
+    State(state): State<Arc<RouterState>>,
+    Json(body): Json<TranspileBody>,
+) -> Response {
     if body.sql.len() > MAX_SQL_BODY_BYTES {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -373,12 +439,13 @@ async fn transpile(Json(body): Json<TranspileBody>) -> Response {
         )
             .into_response();
     }
+    let cache = state.current_cache();
     let read = body
         .read
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("databricks")
+        .unwrap_or_else(|| cache.graph.dialect())
         .to_owned();
     let write = body.write.trim().to_owned();
     let pretty = body.pretty;
@@ -421,14 +488,14 @@ async fn check(State(state): State<Arc<RouterState>>, Json(body): Json<CheckBody
         )
             .into_response();
     }
+    let cache = state.current_cache();
     let read = body
         .read
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("databricks")
+        .unwrap_or_else(|| cache.graph.dialect())
         .to_owned();
-    let cache = state.current_cache();
     let sql = body.sql;
     let res = tokio::task::spawn_blocking(move || {
         let dialect = Dialect::get_or_raise(&read).map_err(|e| e.to_string())?;
@@ -482,17 +549,17 @@ async fn optimize(
         )
             .into_response();
     }
+    let cache = state.current_cache();
     let dialect_name = body
         .dialect
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("databricks")
+        .unwrap_or_else(|| cache.graph.dialect())
         .to_owned();
     let pretty = body.pretty;
     let sql = body.sql;
     let dialect_out = dialect_name.clone();
-    let cache = state.current_cache();
     let res = tokio::task::spawn_blocking(move || {
         let found = catch_unwind(AssertUnwindSafe(|| {
             let dialect = Dialect::get_or_raise(&dialect_name)?;
@@ -553,8 +620,19 @@ async fn optimize(
 }
 
 async fn reload(State(state): State<Arc<RouterState>>) -> Response {
+    let Ok(_guard) = state.reload_lock.try_lock() else {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "reload already in progress" })),
+        )
+            .into_response();
+    };
     let folder = state.app.folder.clone();
-    let res = tokio::task::spawn_blocking(move || crate::analyze::analyze(&folder)).await;
+    let dialect = state.current_cache().graph.dialect().to_owned();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::analyze::analyze_with_dialect(&folder, &dialect)
+    })
+    .await;
     match res {
         Ok(Ok((new_graph, summary))) => {
             let next = Arc::new(GraphCache::new(Arc::new(new_graph)));

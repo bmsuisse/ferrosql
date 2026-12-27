@@ -1,10 +1,13 @@
 # Lineage app
 
-**Experimental.** Do not drop or rename a column on the word of the app or the MCP server alone:
-check the SQL.
+## Scope & Coverage
 
-A local web app and MCP server for a folder of Databricks SQL files: table and column lineage,
-read from the files alone.
+Static SQL analysis over the scanned folder only. Always inspect `unresolved`, `used_by_unknown`,
+`coverage` (on `summary` and `impact`), and any external non-SQL consumers (notebooks, BI reports,
+application code, other repositories) before dropping or renaming columns.
+
+A local web app and MCP server for a folder of SQL files (default dialect: Databricks; configurable
+with `--dialect`): table and column lineage, read from the files alone.
 
 ![column lineage of one column](https://raw.githubusercontent.com/bmsuisse/ferrosql/main/docs/lineage.png)
 
@@ -22,14 +25,15 @@ From a checkout of the repository (needs Rust), on an included example:
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
 ```
 
-It prints `files=... tables=... columns=... unresolved=... errors=... seconds=...` and
+It prints `dialect=... files=... tables=... columns=... unresolved=... errors=... seconds=...` and
 `listening on http://127.0.0.1:<port>/?token=...`. Open that URL. The token in it is new on every
 start and every `/api` route wants it. The page takes it out of the address bar and keeps it for the
-tab, so reload works. The folder is scanned once: restart after you change files. Stop with Ctrl-C.
+tab, so reload works. Call `POST /api/reload` or restart after you change files. Stop with Ctrl-C
+or `SIGTERM`.
 
 ```text
-ferrosql lineage <folder> [--port N] [--web DIR] [--terminal] [--agent PROGRAM]
-ferrosql lineage mcp <folder>
+ferrosql lineage <folder> [--port N] [--dialect NAME] [--web DIR] [--terminal] [--agent PROGRAM]
+ferrosql lineage mcp <folder> [--dialect NAME]
 ferrosql lineage meta <folder> --database <databricks | path.duckdb> [--warehouse ID]
 ```
 
@@ -38,6 +42,7 @@ From a checkout, `ferrosql lineage` is `cargo run --release -p ferrosql-lineage 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--port N` | `7878` | Port on `127.0.0.1` |
+| `--dialect NAME` | `databricks` | SQL dialect used to analyze the folder and as the default for `check`, `optimize`, `transpile`, and `duplicates` |
 | `--web DIR` | built in | Serve the frontend from `DIR` |
 | `--terminal` | off | Add a **Terminal** button: an agent in the scanned folder, connected to the MCP server |
 | `--agent PROGRAM` | `claude` | Program started in the terminal |
@@ -103,8 +108,10 @@ Any other MCP client: run `uvx ferrosql@0.4.0 lineage mcp /path/to/sql` as a std
 | `trace(table, column)` | Each step back to the sources, with its expression and clauses |
 | `sql(table)` | The SQL file of a table |
 | `duplicates(limit)` | CTEs and subqueries repeated across files |
-| `check(sql)` | Check Databricks SQL against the folder's tables and columns |
-| `transpile(sql, write)` | Translate Databricks SQL to another dialect |
+| `check(sql, read?)` | Check SQL against the folder's tables and columns (defaults to the configured `--dialect`) |
+| `transpile(sql, write, read?)` | Translate SQL to another dialect (defaults to the configured `--dialect`) |
+| `summary()` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
+| `impact(table, column?, max_depth?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage` |
 
 Questions to try on `examples/lineage/jaffle_shop`:
 
@@ -186,11 +193,31 @@ tables without the metric small and dim), flags highlight stars in warm amber, a
 lists metadata with units. In the Lineage view cards show compact badges and the same **Size by**
 choice scales the card's top accent bar without changing card dimensions.
 
+## HTTP API highlights
+
+Every `/api` route requires a local `Host` header and the session token (via `x-ferrosql-token`
+header or `?token=` query param). All responses carry security headers (`X-Content-Type-Options:
+nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compatible
+`Content-Security-Policy`).
+
+- `GET /api/health` returns `{ status, version, files, tables, columns, unresolved, errors }`.
+- `GET /api/summary` and `GET /api/impact` include `coverage`: `{ parse_errors, write_gaps,
+  hook_files, complete }`, where `complete` is `true` only when `parse_errors == 0`,
+  `write_gaps == 0`, `hook_files == 0`, and (on `impact`) the queried item has no `unresolved` or
+  `used_by_unknown` entries.
+- Query bounds: `/api/neighborhood` clamps `up` and `down` to `0..=16`; `/api/impact` clamps `depth`
+  to `1..=32`.
+- Size limits: POST JSON bodies are limited to 256 KiB of SQL (+ 16 KiB framing) and `/api/sql`
+  rejects files over 1 MiB with `413 Payload Too Large`.
+- `POST /api/reload` rescans the folder with the configured dialect and returns `409 Conflict` if a
+  reload is already in progress.
+
 ## File discovery and table names
 
 The scanner walks `<folder>` recursively for `.sql` files (case-insensitive), skipping symlinks,
 hidden directories (`.` prefix), `node_modules`, `target`, and files ending in `.pre_run.sql` or
-`.post_run.sql`. Each file is parsed with the Databricks dialect. The columns come from the
+`.post_run.sql`. Each file is parsed with the configured dialect (`databricks` by default; override
+with `--dialect`). The columns come from the
 statement which defines the table: its `CREATE ... AS`, for a `CREATE` without a query the last
 `INSERT` into it, and in a file without `CREATE` the last query. They are marked unresolved, and so
 is everything read from them, if other statements of the file also write to the table, if it reads a

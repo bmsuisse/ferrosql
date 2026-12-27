@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use ferrosql::partial_lineage::TableSchema;
 use serde::Serialize;
 
-use crate::analyze::{self, LineageGraph, TableInfo};
+use crate::analyze::{self, Coverage, LineageGraph, TableInfo};
 use crate::mcp::truncate_utf8;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
@@ -82,6 +82,7 @@ pub struct ImpactResponse {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub used_by_unknown: Vec<UsedByUnknown>,
     pub truncated: bool,
+    pub coverage: Coverage,
 }
 
 #[derive(Clone, Serialize)]
@@ -117,6 +118,7 @@ pub struct CodebaseSummary {
     pub top_upstream: Vec<HubTable>,
     pub top_downstream: Vec<HubTable>,
     pub error_tables: Vec<ErrorTable>,
+    pub coverage: Coverage,
 }
 
 pub(crate) fn load_sql_cache(graph: &LineageGraph) -> Vec<CachedSqlFile> {
@@ -407,6 +409,13 @@ pub(crate) fn impact(
         truncated |= cut;
     }
 
+    let item_unresolved = match col_name_out.as_deref() {
+        Some(col_name) => find_column(info, col_name).is_some_and(|c| !c.unresolved.is_empty()),
+        None => info.error.is_some() || info.columns.iter().any(|c| !c.unresolved.is_empty()),
+    };
+    let mut coverage = graph.coverage();
+    coverage.complete = coverage.complete && !item_unresolved && used_by_unknown.is_empty();
+
     Some(ImpactResponse {
         table: info.id.clone(),
         column: col_name_out,
@@ -415,6 +424,7 @@ pub(crate) fn impact(
         used_by,
         used_by_unknown,
         truncated,
+        coverage,
     })
 }
 
@@ -508,6 +518,7 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
         top_upstream,
         top_downstream,
         error_tables,
+        coverage: graph.coverage(),
     }
 }
 

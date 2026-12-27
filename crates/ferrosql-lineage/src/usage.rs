@@ -284,7 +284,7 @@ fn may_be_outer(graph: &LineageGraph, ast: &Ast, select: NodeId, name: &str) -> 
 fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
     let (_, abs) = graph.sql_file(id).ok_or("sql file not found")?;
     let sql = meta::read_capped(abs, 1 << 20)?.ok_or("missing sql file")?;
-    let dialect = Dialect::get_or_raise("databricks").map_err(|e| e.to_string())?;
+    let dialect = Dialect::get_or_raise(graph.dialect()).map_err(|e| e.to_string())?;
     let (mut ast, statements) = dialect
         .parse(&sql, ParserOptions::default())
         .map_err(|e| e.to_string())?;

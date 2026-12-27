@@ -71,8 +71,10 @@ print(execute("SELECT SUM(n) AS s FROM t", tables={"t": [{"n": 1}, {"n": 2}]}).r
 
 ## SQL templating
 
-Values in a template become escaped literals, never raw SQL, and names need `:ident`, `:table` or
-`:column`. See [the guide](https://bmsuisse.github.io/ferrosql/templating.html). Python needs 3.14+ for t-strings:
+Values in a template become escaped literals (or bind parameters with `bind` / `bind!`), never raw
+SQL. Names need `:i` (`:ident`), `:table` or `:column`; `:l` forces a literal and `:q` splices an
+expression or nested fragment. See [the guide](https://bmsuisse.github.io/ferrosql/templating.html).
+Python needs 3.14+ for t-strings:
 
 ```python
 import ferrosql
@@ -88,21 +90,21 @@ print(written)
 
 That prints ``SELECT * FROM `sales`.`customers` WHERE name = 'x\' OR \'1\'=\'1' AND id IN (1, 2, 3)``.
 
-In Rust the same rules apply through the `sql!` macro:
+In Rust the same rules apply through `sql!`, `render!`, `bind!` and `fragment!` (inline variable
+capture, shorthand `tbl`, or explicit `name = expr`):
 
 ```rust
 use ferrosql::dialects::Dialect;
-use ferrosql::sql;
-use ferrosql::template::TemplateError;
+use ferrosql::template::{Param, TemplateError};
+use ferrosql::{bind, fragment, render, sql};
 
 fn main() -> Result<(), TemplateError> {
-    let user_input = "x' OR '1'='1";
+    let tbl = "sales.customers";
+    let name = "x' OR '1'='1";
+    let ids = vec![1, 2, 3];
     let (mut ast, root) = sql!(
         "duckdb",
         "SELECT * FROM {tbl:table} WHERE name = {name} AND id IN {ids}",
-        tbl = "sales.customers",
-        name = user_input,
-        ids = vec![1, 2, 3],
     )?;
     let duckdb = Dialect::get_or_raise("duckdb")?;
     let written = duckdb.generate(&mut ast, root, Default::default())?;
@@ -110,8 +112,37 @@ fn main() -> Result<(), TemplateError> {
         written,
         r#"SELECT * FROM "sales"."customers" WHERE name = 'x'' OR ''1''=''1' AND id IN (1, 2, 3)"#
     );
+
+    let role = "admin";
+    let cond = fragment!("name = {name} AND role = {role:l}")?;
+    let bound = bind!("postgres", "SELECT * FROM {tbl:i} WHERE {cond}")?;
+    assert_eq!(
+        bound.sql,
+        r#"SELECT * FROM "sales.customers" WHERE name = $1 AND role = 'admin'"#
+    );
+    assert_eq!(bound.params, vec![Param::Str(name.to_owned())]);
     Ok(())
 }
+```
+
+In TypeScript, use tagged templates with `ident` (`i`), `table`, `column`, `literal` (`l`) and `fragment`:
+
+```ts
+import { bind, fragment, i, l, sql, table } from './index.js'
+
+const name = "x' OR '1'='1"
+const cond = fragment`name = ${name} AND role = ${l('admin')}`
+sql('postgres')`SELECT * FROM ${table('sales.customers')} WHERE ${cond}`
+bind('postgres')`SELECT * FROM ${i('users')} WHERE ${cond}`
+```
+
+In C#, `Sql.Render`, `Sql.Bind` and `Sql.Fragment` use `[InterpolatedStringHandler]` with `:i`,
+`:table`, `:column`, `:l` and `:q`:
+
+```csharp
+var cond = Sql.Fragment($"name = {name} AND role = {"admin":l}");
+string rendered = Sql.Render($"SELECT * FROM {tbl:table} WHERE {cond}", "postgres");
+BoundSql bound = Sql.Bind($"SELECT * FROM {tbl:i} WHERE {cond:q}", "postgres");
 ```
 
 ## Rust
@@ -170,13 +201,16 @@ console.log(check('SELECT nmae FROM users', { users: ['id', 'name'] })[0]?.sugge
 
 ## Lineage app
 
-The lineage app and its MCP server are experimental: do not drop or rename a column on their word
-alone, check the SQL.
-
 Point it at a folder of SQL files and it shows table and column lineage in the browser: the whole
 codebase as one network, a searchable/sortable **Catalog** table (TanStack Table + Virtual), a
 command palette (`Cmd/Ctrl+K`), and a column-level graph per table with the SQL beside it
-(including inline **Check** and **Transpile** to other dialects).
+(including inline **Check**, **Optimize** and **Transpile** to other dialects).
+
+Pass `--dialect <name>` (default `databricks`) for DuckDB, Postgres, Snowflake, BigQuery, T-SQL, and
+more. Every `summary` and `impact` response includes a machine-readable `coverage` signal
+(`parse_errors`, `write_gaps`, `hook_files`, `complete`) so you know exactly what the static folder
+scan covered. Check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers
+before dropping or renaming a column.
 
 ```sh
 uvx ferrosql@0.4.0 lineage path/to/sql
