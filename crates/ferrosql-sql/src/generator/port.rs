@@ -1,5 +1,5 @@
 use super::{Expressions, Generator, Sql, SqlFn};
-use crate::ast::{DType, Kind, NodeId};
+use crate::ast::{DType, Kind, NodeId, Value};
 use crate::generators::GeneratorPort;
 
 pub const PORT: GeneratorPort = GeneratorPort {
@@ -478,11 +478,27 @@ fn xml_key_value_option(generator: &mut Generator, id: NodeId) -> Sql {
 
 // py: generator.py::Generator.block_sql
 fn block(generator: &mut Generator, id: NodeId) -> Sql {
+    // `BEGIN TRY` and `BEGIN CATCH`, between which no `;` may stand.
+    let name = |id| match generator.ast.get(id, "begin") {
+        Value::Str(name) => Some(name.to_string()),
+        _ => None,
+    };
+    let part = name(id);
+    let first = match generator.ast.expressions(id).first() {
+        Some(&Value::Node(first)) => name(first),
+        _ => None,
+    };
     let options = Expressions {
-        sep: "; ",
+        sep: match first.is_some() {
+            true => " ",
+            false => "; ",
+        },
         ..Expressions::flat("expressions")
     };
     let expressions = generator.expressions(id, options)?;
+    if let Some(part) = part {
+        return Ok(format!("BEGIN {part} {expressions}; END {part}"));
+    }
     let begin = generator.flag(id, "begin") && !expressions.is_empty();
     Ok(match begin {
         true => format!("BEGIN {expressions}"),

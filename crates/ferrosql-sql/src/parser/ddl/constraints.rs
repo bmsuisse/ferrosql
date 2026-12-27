@@ -369,7 +369,13 @@ impl Parser {
         let flags = self.flags;
         let mut options = Vec::new();
         while self.has_curr() {
-            if self.match_(TokenType::ON) {
+            // T-SQL: `PRIMARY KEY CLUSTERED` without a column list (docs/fixes.md).
+            if self.is_tsql()
+                && self.next_type() != TokenType::L_PAREN
+                && self.match_texts(&["CLUSTERED", "NONCLUSTERED"])
+            {
+                options.push(self.prev_upper().into());
+            } else if self.match_(TokenType::ON) {
                 let on = match self.advance_any(false) {
                     true => self.prev_text(),
                     false => "None".to_owned(),

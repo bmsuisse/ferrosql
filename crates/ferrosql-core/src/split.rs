@@ -387,39 +387,59 @@ fn parse(
     };
     let begins = tokens.iter().any(|t| t.token_type == TokenType::BEGIN);
     // A statement before it, as in the script: a bare `END` reads differently after one
-    if later {
-        let before = [
-            made(TokenType::NUMBER, "0"),
-            made(TokenType::SEMICOLON, ";"),
-        ];
-        tokens.splice(0..0, before);
-    }
-    if probe {
-        if tokens
-            .last()
-            .is_none_or(|t| t.token_type != TokenType::SEMICOLON)
-        {
-            tokens.push(made(TokenType::SEMICOLON, ";"));
+    let add = |tokens: &mut Vec<Token>| {
+        if later {
+            let before = [
+                made(TokenType::NUMBER, "0"),
+                made(TokenType::SEMICOLON, ";"),
+            ];
+            tokens.splice(0..0, before);
         }
-        tokens.push(made(TokenType::STRING, SENTINEL));
-    }
+        if probe {
+            if tokens
+                .last()
+                .is_none_or(|t| t.token_type != TokenType::SEMICOLON)
+            {
+                tokens.push(made(TokenType::SEMICOLON, ";"));
+            }
+            tokens.push(made(TokenType::STRING, SENTINEL));
+        }
+    };
+    // The comments around the piece are not in `sql`
+    let around = [tokens.first(), tokens.last()].map(|t| t.map(|t| t.comments.clone()));
+    add(&mut tokens);
+    // Trino's routine parser and T-SQL's blocks fail, rather than stop, where a block is cut
+    let cuts = dialect.data.parser == ParserClass::Trino || dialect.is_tsql();
+    let checked = dialect.is_tsql().then(|| tokens.clone());
     let parser = Parser::new(dialect.clone(), *options);
     let mut open = false;
-    let trees = parser
-        .and_then(|parser| parser.parse(tokens, sql))
-        .map(|(ast, mut statements)| {
-            if probe {
-                let last = statements.pop().flatten();
-                open = !last
-                    .is_some_and(|id| ast[id].kind == Kind::Literal && ast.name(id) == SENTINEL);
-            }
-            if later && !statements.is_empty() {
-                statements.remove(0);
-            }
-            (ast, statements)
-        });
-    // Trino's routine parser fails, rather than stops, where its block is cut
-    open |= probe && begins && trees.is_err() && dialect.data.parser == ParserClass::Trino;
+    let mut result = parser.and_then(|parser| parser.parse(tokens, sql));
+    if let (Err(_), Some(checked)) = (&result, checked)
+        && !(probe && begins && cuts)
+        && let Ok(Some((parser, mut tokens))) = dialect.tsql_fallback(&checked, sql, *options)
+    {
+        let [first, last] = around;
+        if let (Some(token), Some(comments)) = (tokens.first_mut(), first) {
+            token.comments = comments;
+        }
+        if let (Some(token), Some(comments)) = (tokens.last_mut(), last) {
+            token.comments = comments;
+        }
+        add(&mut tokens);
+        result = parser.parse(tokens, sql).or(result);
+    }
+    let trees = result.map(|(ast, mut statements)| {
+        if probe {
+            let last = statements.pop().flatten();
+            open =
+                !last.is_some_and(|id| ast[id].kind == Kind::Literal && ast.name(id) == SENTINEL);
+        }
+        if later && !statements.is_empty() {
+            statements.remove(0);
+        }
+        (ast, statements)
+    });
+    open |= probe && begins && trees.is_err() && cuts;
     (trees, open)
 }
 

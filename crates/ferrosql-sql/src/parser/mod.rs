@@ -161,6 +161,10 @@ pub struct Parser {
     pub index: isize,
     pub prev_comments: Vec<String>,
     pub(crate) chunks: Vec<Vec<Token>>,
+    /// How many T-SQL `BEGIN` blocks are open.
+    pub(crate) block_depth: usize,
+    /// Reads T-SQL without its statements and blocks (docs/fixes.md).
+    pub(crate) legacy: bool,
     pub(crate) chunk_index: usize,
     node_count: i64,
     /// Read at every position outside the tokens.
@@ -256,6 +260,8 @@ impl Parser {
             index: 0,
             prev_comments: Vec::new(),
             chunks: Vec::new(),
+            block_depth: 0,
+            legacy: false,
             chunk_index: 0,
             node_count: 0,
             sentinel: sentinel(),
@@ -346,6 +352,13 @@ impl Parser {
 
     pub(crate) fn has_next_chunk(&self) -> bool {
         self.chunk_index < self.chunks.len()
+    }
+
+    pub(crate) fn next_chunk_starts(&self, token_type: TokenType) -> bool {
+        self.chunks
+            .get(self.chunk_index)
+            .and_then(|chunk| chunk.first())
+            .is_some_and(|token| token.token_type == token_type)
     }
 
     // py: parser.py::Parser._advance_chunk
@@ -627,7 +640,7 @@ impl Parser {
         ok: impl Fn(&T) -> bool,
         parse: impl FnOnce(&mut Self) -> Res<T>,
     ) -> Res<T> {
-        let index = self.index;
+        let (index, chunk) = (self.index, self.chunk_index);
         let error_level = self.options.error_level;
         self.options.error_level = ErrorLevel::Immediate;
         let result = match parse(self) {
@@ -635,6 +648,13 @@ impl Parser {
             result => result,
         };
         if retreat || !result.as_ref().is_ok_and(&ok) {
+            // A block in the attempt may have moved to later chunks: put them back.
+            while self.chunk_index > chunk {
+                self.chunks[self.chunk_index - 1] = std::mem::take(&mut self.tokens);
+                self.chunk_index -= 1;
+                self.tokens = std::mem::take(&mut self.chunks[self.chunk_index - 1]);
+                self.advance_by(index - self.index);
+            }
             self.retreat(index);
         }
         self.options.error_level = error_level;
@@ -755,6 +775,22 @@ impl Parser {
         Ok(())
     }
 
+    pub(crate) fn is_tsql(&self) -> bool {
+        !self.legacy && matches!(self.dialect.data.name, "tsql" | "fabric")
+    }
+
+    /// The `BEGIN` of a plain block: T-SQL's `BEGIN TRY` and `BEGIN CATCH` are statements.
+    pub(crate) fn match_block_begin(&mut self) -> bool {
+        let tried = self.is_tsql()
+            && self
+                .tokens
+                .get((self.index + 1) as usize)
+                .is_some_and(|next| {
+                    next.text.eq_ignore_ascii_case("TRY") || next.text.eq_ignore_ascii_case("CATCH")
+                });
+        !tried && self.match_(TokenType::BEGIN)
+    }
+
     // py: parser.py::Parser._parse_batch_end
     pub(crate) fn parse_batch_end_base(&mut self) -> Res<NodeId> {
         self.reach("_parse_batch_end");
@@ -770,12 +806,37 @@ impl Parser {
         self.reach("_parse_batch_statements");
         let mut expressions = Vec::new();
         if sep_first_statement {
-            self.match_(TokenType::BEGIN);
-            expressions.push(parse_method(self)?);
+            self.match_block_begin();
+            // In T-SQL the first statement may start the next chunk.
+            if self.has_curr() || !self.is_tsql() || !self.has_next_chunk() {
+                expressions.push(parse_method(self)?);
+                // The next chunk must not swallow what is left of this one.
+                if self.is_tsql() && self.has_curr() {
+                    if self.peek(TokenType::ELSE) {
+                        return Ok(expressions);
+                    }
+                    if self.has_next_chunk() {
+                        self.raise_error("Invalid expression / Unexpected token")?;
+                        self.check_errors()?;
+                    }
+                }
+            }
         }
         while self.chunk_index < self.chunks.len() {
             self.advance_chunk();
             if self.peek(TokenType::ELSE) {
+                // At the top level the rest of the script would be dropped; a BigQuery script
+                // keeps it as written.
+                if !sep_first_statement && !self.legacy {
+                    if self.dialect.data.name == "bigquery" {
+                        let start = self.curr().clone();
+                        self.advance();
+                        expressions.push(Some(self.parse_as_command(&start)?));
+                        continue;
+                    }
+                    self.raise_error("Invalid expression / Unexpected token")?;
+                    self.check_errors()?;
+                }
                 return Ok(expressions);
             }
             if !expressions.is_empty() && !self.has_next() && self.match_(TokenType::END) {
@@ -783,12 +844,52 @@ impl Parser {
                 continue;
             }
             expressions.push(parse_method(self)?);
+            // A T-SQL `IF` body may hold its own `ELSE`
+            if sep_first_statement && self.is_tsql() && self.peek(TokenType::ELSE) {
+                return Ok(expressions);
+            }
             if self.index < self.tokens.len() as isize {
                 self.raise_error("Invalid expression / Unexpected token")?;
             }
             self.check_errors()?;
         }
         Ok(expressions)
+    }
+
+    fn destructive_keywords(&self, tokens: &[Token]) -> Vec<&'static str> {
+        match self.is_tsql() {
+            true => (0..tokens.len())
+                .filter_map(|i| crate::parsers::tsql::destructive(tokens, i))
+                .collect(),
+            false => Vec::new(),
+        }
+    }
+
+    /// Each of these keywords must be in the trees, as its node or as the `Command` it names.
+    fn require_nodes(&mut self, mut expected: Vec<&str>, roots: &[Option<NodeId>]) -> Res<()> {
+        if expected.is_empty() {
+            return Ok(());
+        }
+        for id in roots.iter().flatten().flat_map(|&root| self.ast.dfs(root)) {
+            let found = match self.ast[id].kind {
+                Kind::Delete => "DELETE",
+                Kind::Drop | Kind::DropPartition => "DROP",
+                Kind::AlterColumn if self.ast.get(id, "drop").truthy() => "DROP",
+                Kind::TruncateTable => "TRUNCATE",
+                Kind::Alter => "ALTER",
+                Kind::Merge => "MERGE",
+                Kind::Command => self.ast.text(id, "this"),
+                _ => continue,
+            };
+            if let Some(at) = expected.iter().position(|&word| word == found) {
+                expected.swap_remove(at);
+            }
+        }
+        if let Some(word) = expected.first() {
+            self.raise_error(&format!("{word} was not parsed as a statement"))?;
+            self.check_errors()?;
+        }
+        Ok(())
     }
 
     // py: parser.py::Parser._parse
@@ -810,13 +911,22 @@ impl Parser {
             .set_limit(nodes.saturating_add(BASE_BUDGET + COPIED_NODES));
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
+        // T-SQL statements need no `;`.
+        let breaks = match self.is_tsql() {
+            true => crate::parsers::tsql::statement_breaks(&raw_tokens),
+            false => Vec::new(),
+        };
+        let expected = self.destructive_keywords(&raw_tokens);
         // Most inputs are a single statement, so its tokens are the only chunk.
-        let (mut chunks, raw_tokens) = match raw_tokens.iter().any(splits) {
+        let (mut chunks, raw_tokens) = match !breaks.is_empty() || raw_tokens.iter().any(splits) {
             true => (vec![Vec::new()], raw_tokens),
             false => (vec![raw_tokens], Vec::new()),
         };
         let mut tokens = raw_tokens.into_iter().enumerate().peekable();
         while let Some((i, mut token)) = tokens.next() {
+            if breaks.binary_search(&i).is_ok() && !chunks[chunks.len() - 1].is_empty() {
+                chunks.push(Vec::new());
+            }
             let last = chunks.len() - 1;
             if token.token_type == TokenType::SEMICOLON {
                 if !token.comments.is_empty() {
@@ -851,6 +961,7 @@ impl Parser {
         self.chunks = chunks;
         let statements = self.parse_batch_statements(parse_method, false);
         let statements = self.unported.finish("Parser", statements)?;
+        self.require_nodes(expected, &statements)?;
         self.ast.set_limit(0);
         Ok((self.ast, statements))
     }

@@ -505,10 +505,52 @@ impl Dialect {
             parser.schema = schema.cloned();
         }
         let tokens = self.tokenize(sql)?;
-        match kind {
+        let checked = self.is_tsql().then(|| tokens.clone());
+        let run = |parser: Parser, tokens| match kind {
             Some(kind) => parser.parse_into(kind, tokens, sql),
             None => parser.parse(tokens, sql),
+        };
+        match (run(parser, tokens), checked) {
+            (Err(Error::Parse(error)), Some(checked)) => {
+                match self.tsql_fallback(&checked, sql, options)? {
+                    Some((parser, tokens)) => run(parser, tokens).map_err(|_| Error::Parse(error)),
+                    None => Err(Error::Parse(error)),
+                }
+            }
+            (result, _) => result,
         }
+    }
+
+    pub fn is_tsql(&self) -> bool {
+        matches!(self.data.name, "tsql" | "fabric")
+    }
+
+    /// For T-SQL whose `tokens` did not parse and hold no destructive statement to lose: how it
+    /// was read before `BEGIN .. END` and statements without `;` were (docs/fixes.md).
+    pub fn tsql_fallback(
+        &self,
+        tokens: &[Token],
+        sql: &str,
+        options: ParserOptions,
+    ) -> Result<Option<(Parser, Vec<Token>)>, Error> {
+        if !self.is_tsql() || self.custom_tokenizer.is_some() || self.destroys(tokens) {
+            return Ok(None);
+        }
+        let mut config = self.class_tokenizer_config()?.clone();
+        config.commands.push(TokenType::END);
+        let tokens = TokenizerCore::_init_core(&config).tokenize_once(sql)?;
+        let mut parser = Parser::new(self.clone(), options)?;
+        parser.legacy = true;
+        Ok(Some((parser, tokens)))
+    }
+
+    /// Whether the T-SQL holds, or may hold, a statement which drops or deletes.
+    fn destroys(&self, tokens: &[Token]) -> bool {
+        let first = crate::parsers::tsql::destructive(tokens, 0).is_some();
+        first
+            || Parser::new(self.clone(), ParserOptions::default())
+                .and_then(|mut parser| parser.reject_hidden_statement(tokens))
+                .is_err()
     }
 
     // py: parser.py::Parser.parse_into

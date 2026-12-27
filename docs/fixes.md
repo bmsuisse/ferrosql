@@ -128,3 +128,30 @@ Found by fuzzing and checked against DuckDB (`tests/hardening/test_hardening_fuz
 - The executor raises on `QUALIFY` and `TABLESAMPLE` instead of ignoring them, and applies a `HAVING` of a query
   without `GROUP BY` or a projected aggregate (an error if it reads a column outside an aggregate).
 - Alias expansion that multiplies the query (`a + a AS b, b + b AS c, ..`) stops with "the tree is too large".
+
+## T-SQL statements and PostgreSQL continued strings
+
+sqlglot keeps these as `Command` text or rejects them. A consumer looking for `Delete`, `Drop` or `TruncateTable`
+must not lose one.
+
+- T-SQL: `BEGIN .. END` is a `Block`; `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH` is a `Block` of two
+  `Block`s. An empty one holds a `Semicolon`. A missing `END` is an error.
+- T-SQL: a `DELETE`, `DROP`, `TRUNCATE`, `ALTER TABLE` or `MERGE` keyword which ends up neither in its node nor as
+  the start of its own `Command` is a `ParseError`, as is such a keyword inside a `Command`'s text. A destructive
+  statement is parsed or refused, never dropped. Dynamic SQL in strings stays a string.
+- T-SQL: statements still need a `;`, except around `BEGIN`, `END` and `GO`, after `ELSE` and `SET x ON|OFF`. An `IF` or
+  `WHILE` condition takes no alias, so its body follows it directly; `RETURN x`, `BREAK` and `CONTINUE` before more
+  text are `Command`s. A `Command` can still swallow other statements (`SELECT`, `UPDATE`, `EXEC`).
+- T-SQL: `DENY` and `THROW` before more text are `Command`s; `PRINT` takes an expression; `AS SET ..` starts a
+  procedure's body.
+- A script whose parse stops early, as at a stray `ELSE`, is a `ParseError` (sqlglot drops the rest). A BigQuery
+  script keeps such an `ELSE` as a `Command`.
+- T-SQL which does not parse this way and holds no destructive keyword is read as before, as in sqlglot: no blocks,
+  no breaks without `;`, mostly `Command`s. `statements()` does this for each piece on its own, so its trees can
+  differ from those of the whole script.
+- Still as sqlglot: `ALTER VIEW v AS SELECT 5 SET @a = 1` reads `SET` as an alias, `IF .. END; ELSE` is written with the `;`, and `DELETE FROM t` newline `COMMIT` reads `COMMIT`
+  as an alias.
+- T-SQL: `END` closes a block and is no alias (`BEGIN SELECT 1 END` is `BEGIN SELECT 1; END`); a `BEGIN` without
+  `END` is an error. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.
+- T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.
+- PostgreSQL: `'a'`, a newline and `'b'` are one string `'ab'` (sqlglot writes `CONCAT`), also for `E'..'`.

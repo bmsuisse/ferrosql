@@ -108,6 +108,8 @@ impl Parser {
     pub(super) fn peek_property_name(&self) -> bool {
         let name = self.curr_upper();
         self.peek_texts(&[name.as_str()])
+            // In T-SQL `AS SET ..` starts a body, it is no Teradata `SET` property.
+            && !(name == "SET" && self.is_tsql())
             && !matches!(
                 self.class
                     .entry(|flags| flags.property_parsers, name.as_str()),
@@ -321,6 +323,10 @@ impl Parser {
         parse_value: impl FnOnce(&mut Self) -> Res,
     ) -> Res {
         self.reach("_parse_key_value_property");
+        // As a column, T-SQL's `IF` would parse the statement it starts
+        if self.is_tsql() && self.curr_upper() == "IF" {
+            return Ok(None);
+        }
         let index = self.index;
         let mut key = self.parse_column()?;
         if !self.match_(TokenType::EQ) {

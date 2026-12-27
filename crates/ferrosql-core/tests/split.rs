@@ -1,5 +1,6 @@
 //! `split::statements` gives what parsing the whole script gives.
 
+use ferrosql_sql::parser::Parser;
 use std::io::BufReader;
 
 use ferrosql_core::ast::{Ast, NodeId};
@@ -84,6 +85,12 @@ fn agrees(dialect: &Dialect, sql: &str, threads: usize, buffer: usize) {
             Ok((mut ast, statements)) => split.extend(shown(dialect, &mut ast, &statements)),
             Err(error) => panic!("{sql:?}: {error}"),
         }
+    }
+    // A T-SQL script which is read as before as a whole has pieces read each on their own
+    // (docs/fixes.md)
+    let strict = Parser::new(dialect.clone(), Default::default()).unwrap();
+    if dialect.is_tsql() && strict.parse(dialect.tokenize(sql).unwrap(), sql).is_err() {
+        return;
     }
     let all = shown(dialect, &mut ast, &whole);
     for (a, b) in split.iter().zip(&all) {
