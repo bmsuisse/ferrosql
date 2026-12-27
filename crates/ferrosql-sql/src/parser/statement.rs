@@ -90,6 +90,8 @@ impl Parser {
             .tokenizer_config()?
             .commands
             .contains(&token_type)
+            // As its tokenizer had it
+            || self.legacy && token_type == TokenType::END
         {
             self.advance();
             return self.parse_command().map(Some);
@@ -99,13 +101,11 @@ impl Parser {
             self.advance();
             return self.parse_command().map(Some);
         }
-        // `END CONVERSATION` and a natively compiled `ATOMIC WITH` stay commands
-        let kept = match self.curr_type() {
-            TokenType::END => ["END", "CONVERSATION"],
-            _ => ["ATOMIC", "WITH"],
-        };
+        // Any other `END` left over, and a natively compiled `ATOMIC WITH`, stay commands
         let index = self.index;
-        if self.is_tsql() && self.match_text_seq(&kept) {
+        if self.is_tsql()
+            && (self.curr_type() == TokenType::END || self.match_text_seq(&["ATOMIC", "WITH"]))
+        {
             self.retreat(index);
             let start = self.curr().clone();
             self.advance();

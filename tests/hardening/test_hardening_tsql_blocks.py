@@ -300,3 +300,25 @@ def test_without_a_destructive_statement_nothing_new_is_an_error(sql):
     assert trees(sql)
     with pytest.raises(ParseError):
         trees(sql + "\nIF @a = 1 DELETE FROM t ELSE ELSE")
+
+
+# What the older parser gives: main's outputs, saved.
+AS_BEFORE = [
+    ('ALTER PROCEDURE p AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH', [('Command', 'ALTER PROCEDURE p AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW'), ('Command', 'END CATCH')]),
+    ('CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH', [('Command', 'CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW'), ('Command', 'END CATCH')]),
+    ('ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END', [('Command', 'ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1'), ('Command', 'END ELSE BEGIN SELECT 2 END')]),
+    ('SET @a=1\nIF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END', [('Command', 'SET @a=1\nIF @a=1 BEGIN SELECT 1'), ('Command', 'END ELSE BEGIN SELECT 2 END')]),
+    ("PRINT 'a' SELECT 2", [('Command', "PRINT 'a' SELECT 2")]),
+    ('UPDATE t SET a=1\nSET @x = 1', [('Update', 'UPDATE t SET @x = 1')]),
+]
+
+
+@pytest.mark.parametrize("sql, want", AS_BEFORE)
+def test_the_fallback_reads_as_before(sql, want):
+    assert [(type(tree).__name__, tree.sql("tsql")) for tree in trees(sql)] == want
+
+
+@pytest.mark.parametrize("sql", ["BEGIN UPDATE t SET a = 1 SET @x = 2 END", "CREATE PROCEDURE p AS BEGIN UPDATE t SET a = 1 SET @x = 2 END"])
+def test_a_second_set_keeps_the_first(sql):
+    out = ";".join(tree.sql("tsql") for tree in trees(sql))
+    assert "a = 1" in out and "@x = 2" in out

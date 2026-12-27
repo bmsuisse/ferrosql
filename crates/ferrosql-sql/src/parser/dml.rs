@@ -405,8 +405,11 @@ impl Parser {
                 None => args.push((name, value)),
             }
         };
+        // T-SQL: a second `SET` is the next statement, which must not replace the first
+        let (tsql, mut assigned) = (self.is_tsql(), false);
         while self.has_curr() {
-            if self.match_(TokenType::SET) {
+            if !(tsql && assigned) && self.match_(TokenType::SET) {
+                assigned = true;
                 let items = self.parse_csv(|p| p.parse_update_assignment())?;
                 set("expressions", items.into());
             } else if self.peek(TokenType::RETURNING) {
