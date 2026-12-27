@@ -5,8 +5,6 @@
 - Breaking, Rust: `ast::Value::Str` holds a `Text`, which keeps short strings in place, instead of a `String`.
 - Faster: `transpile` between and within DuckDB and Databricks has a short way for plain queries, with the same output.
   Set `FERROSQL_COMPACT=0` before the first call to turn it off; later changes have no effect.
-- Fixed (`docs/fixes.md`): T-SQL `BEGIN .. END` and `BEGIN TRY .. BEGIN CATCH` are `Block` nodes, `GO` batches and
-  destructive statements without `;` are statements of their own, inline `PRIMARY KEY [NON]CLUSTERED`, `DENY`;
 - Fixed (`docs/fixes.md`): T-SQL `BEGIN .. END` and `BEGIN TRY .. BEGIN CATCH` are `Block` nodes, `GO` batches are split,
   a destructive statement is parsed or a `ParseError`, inline `PRIMARY KEY [NON]CLUSTERED`, `DENY`;
   PostgreSQL strings continued across a newline.
