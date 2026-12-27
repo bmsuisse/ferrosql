@@ -71,6 +71,11 @@ impl Output {
                 | Origin::Unsupported(_)
         )
     }
+
+    /// Whether it has a name, though where it stands may not be known.
+    pub(crate) fn is_named(&self) -> bool {
+        !self.is_open() || self.name != "*"
+    }
 }
 
 /// The outputs of a query, in order.
@@ -296,6 +301,8 @@ pub(crate) struct Analysis<'a, 'l> {
     /// [`Analysis::shape`] of each scope, and a number for each shape.
     pub(crate) shapes: HashMap<ScopeId, (usize, Rc<Shape>)>,
     pub(crate) shape_ids: HashMap<Rc<Shape>, usize>,
+    /// [`Analysis::alike`] of each scope and set of outputs.
+    pub(crate) alike: HashMap<(ScopeId, Vec<usize>), bool>,
     /// Take a query with an expression in its select list as having columns of unknown names, which
     /// each engine gives its own.
     pub(crate) opaque: bool,
@@ -327,6 +334,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             join_keys: HashMap::new(),
             shapes: HashMap::new(),
             shape_ids: HashMap::new(),
+            alike: HashMap::new(),
             opaque: false,
             closed_only: false,
             work: 0,
@@ -861,20 +869,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
             Source::Scope(child) => {
                 let outputs = self.outputs(child);
                 let open = outputs.is_open() || self.opaque && self.names_expressions(child);
-                let names = outputs.iter().filter(|output| !output.is_open());
+                let names = outputs.iter().filter(|output| output.is_named());
                 (
                     names.map(|output| output.name.clone()).collect::<Vec<_>>(),
                     open,
                 )
             }
         };
-        // What a `PIVOT` uses up is not known by name
-        let pivoted = !nodes(self.ast, relation.node, "pivots").is_empty();
-        if pivoted || self.rewraps(relation) {
+        if self.rewraps(relation) {
             (names, open, aliases) = (Vec::new(), true, Vec::new());
         }
         names.retain(|name| name != "*");
         // A column list renames by position
+        let listed = aliases.len();
         for (i, alias) in aliases.into_iter().enumerate() {
             match names.get_mut(i) {
                 Some(name) => *name = alias,
@@ -891,17 +898,111 @@ impl<'a, 'l> Analysis<'a, 'l> {
         {
             open = true;
         }
-        self.work += names.iter().map(|name| size(name)).sum::<usize>();
+        let pivots = nodes(self.ast, relation.node, "pivots");
         let placed = match relation.source {
             Source::Scope(child) if open => {
                 let outputs = self.outputs(child);
                 outputs.iter().take_while(|o| !o.is_open()).count()
             }
+            // The positions of an incomplete table are not known
+            Source::Table(_) if open && !pivots.is_empty() => listed,
             _ => names.len(),
         };
-        let columns = Rc::new(Columns::new(names, open, placed));
+        let placed = placed.min(names.len());
+        let mut columns = Columns::new(names, open, placed);
+        for &pivot in &pivots {
+            columns = self.pivoted(relation, pivot, columns);
+        }
+        // `check` must not rely on them
+        columns.open |= self.opaque && !pivots.is_empty();
+        self.work += columns.names.iter().map(|name| size(name)).sum::<usize>();
+        let columns = Rc::new(columns);
         self.columns.insert(relation.whole, Rc::clone(&columns));
         columns
+    }
+
+    /// The columns of `relation` after its `pivot`, by those before it.
+    fn pivoted(&self, relation: &Relation, pivot: NodeId, before: Columns) -> Columns {
+        let ast = &*self.ast;
+        let (mut names, mut open, mut placed) = (before.names, before.open, before.placed);
+        if ast.get(pivot, "group").truthy() {
+            return Columns::new(Vec::new(), true, 0);
+        }
+        let mut used = HashSet::new();
+        for column in ast.find_all(pivot, &[Kind::Column], true) {
+            let parts = self.column_parts(column);
+            let mut parts: Vec<&str> = parts.into_iter().map(|part| ast.name(part)).collect();
+            if parts.len() == 2 && parts[0] == ast.alias_or_name(relation.node) {
+                parts.remove(0);
+            }
+            // Which part is the column is not known
+            if parts.len() > 1 {
+                (open, placed) = (true, 0);
+            }
+            used.extend(parts);
+        }
+        // Which of two of a name it uses up is not known
+        let mut seen = HashSet::new();
+        if (names.iter()).any(|name| used.contains(name.as_str()) && !seen.insert(name)) {
+            (open, placed) = (true, 0);
+        }
+        placed -= names[..placed]
+            .iter()
+            .filter(|n| used.contains(n.as_str()))
+            .count();
+        names.retain(|name| !used.contains(name.as_str()));
+        if !open {
+            placed = names.len();
+        }
+        let aggregates = nodes(ast, pivot, "expressions");
+        let fields = nodes(ast, pivot, "fields").into_iter();
+        let values: Vec<NodeId> = fields
+            .flat_map(|field| nodes(ast, field, "expressions"))
+            .collect();
+        // Engines have their own names for other values and for aggregates without an alias
+        let named = |of: &NodeId| !ast.alias(*of).is_empty();
+        let minus = |of: NodeId| {
+            ast.is(of, Kind::Neg)
+                && (ast.child(of, "this")).is_some_and(|of| ast.is(of, Kind::Literal))
+        };
+        let (_, added) = ast.pivot_columns(pivot);
+        let one = added.len() == values.len();
+        let sure = |v: &NodeId| ast.is(*v, Kind::Literal) || named(v) || one && minus(*v);
+        if ast.unpivot(pivot) {
+            names.extend(added.into_iter().map(str::to_owned));
+        } else {
+            open |= nodes(ast, pivot, "columns").is_empty()
+                || !values.iter().all(sure)
+                || aggregates.len() > 1 && !aggregates.iter().all(named);
+            if !nodes(ast, pivot, "columns").is_empty() {
+                names.extend(added.iter().enumerate().map(|(i, name)| {
+                    let stripped = one
+                        && minus(values[i])
+                        && ast
+                            .child(values[i], "this")
+                            .is_some_and(|n| ast.name(n) == *name);
+                    match stripped {
+                        true => format!("-{name}"),
+                        false => (*name).to_owned(),
+                    }
+                }));
+            }
+        }
+        let renamed = ast.alias_column_names(pivot);
+        // Past a `*`, which ones it renames is not known
+        if open && renamed.len() > placed {
+            names.truncate(placed);
+        }
+        for (i, new) in renamed.into_iter().enumerate() {
+            match names.get_mut(i) {
+                Some(name) => new.clone_into(name),
+                None => names.push(new.to_owned()),
+            }
+        }
+        if !open {
+            placed = names.len();
+        }
+        Columns::new(names, open, placed)
     }
 
     /// Whether the reference stands inside the recursive CTE it names, which the scopes do not
@@ -1493,6 +1594,17 @@ impl<'a, 'l> Analysis<'a, 'l> {
     /// Whether the outputs have the same sources, in each query of a set operation.
     #[recursive::recursive]
     fn alike(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
+        let key = (scope, indexes.to_vec());
+        self.work += indexes.len() / SCAN;
+        if let Some(&found) = self.alike.get(&key) {
+            return found;
+        }
+        let found = self.are_alike(scope, indexes);
+        self.alike.insert(key, found);
+        found
+    }
+
+    fn are_alike(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
         let outputs = self.outputs(scope);
         if !self.spend(1) || outputs.is_open() || indexes.iter().any(|&i| i >= outputs.len()) {
             return false;
@@ -1869,7 +1981,8 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 },
             };
             // The positions of an incomplete table are not known
-            let listed = !(columns.open && matches!(relation.source, Source::Table(_)));
+            let listed = !(columns.open && matches!(relation.source, Source::Table(_)))
+                || !nodes(self.ast, relation.node, "pivots").is_empty();
             let names = columns.names.iter().filter(|_| listed).map(Some);
             let mut names: Vec<Option<&String>> = names.collect();
             if columns.open {
@@ -1937,12 +2050,15 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let mut hidden: Vec<usize> = Vec::new();
         let mut shown: Vec<usize> = (0..outputs.len()).collect();
         let mut holders = HashMap::new();
+        let mut seen_key_join = false;
         for &join in self.joins(scope).iter() {
             let natural = self.ast.join_method(join) == "NATURAL";
             let using = nodes(self.ast, join, "using");
             if !natural && using.is_empty() {
                 continue;
             }
+            let prior_key_join = seen_key_join;
+            seen_key_join = true;
             if !self.spend(1 + outputs.len() / SCAN) || !one {
                 return unordered(outputs);
             }
@@ -2005,7 +2121,25 @@ impl<'a, 'l> Analysis<'a, 'l> {
             }
             // They are in the order of the left side
             if natural && !left && keys.len() > 1 {
-                return unordered(outputs);
+                let left_closed = sides[1].iter().all(|(c, _)| !c.open);
+                if !left_closed || (sides[1].len() > 1 && prior_key_join) {
+                    return unordered(outputs);
+                }
+                let left_names: Vec<&str> = sides[1]
+                    .iter()
+                    .flat_map(|(c, _)| c.names.iter().map(String::as_str))
+                    .collect();
+                let mut ordered_keys: Vec<(usize, usize)> = Vec::with_capacity(keys.len());
+                for at in keys {
+                    let name = outputs[at].name.as_str();
+                    let mut matches = left_names.iter().enumerate().filter(|&(_, &n)| n == name);
+                    let (Some((pos, _)), None) = (matches.next(), matches.next()) else {
+                        return unordered(outputs);
+                    };
+                    ordered_keys.push((pos, at));
+                }
+                ordered_keys.sort_by_key(|&(pos, _)| pos);
+                keys = ordered_keys.into_iter().map(|(_, at)| at).collect();
             }
             shown.retain(|at| !keys.contains(at));
             let kept = match self.ast.side(join).as_str() {

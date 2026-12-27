@@ -17,7 +17,12 @@ Fixed in `query_blocks` and `partial_lineage`, where names meet others of the sa
   now incomplete;
 - the key of a `USING` join in brackets was complete without the table which a join around them merges it with, if that
   join finds the key twice on one side;
-- a column which a `PIVOT` uses up was still a column of the relation if a column list or the schema named it.
+- a column which a `PIVOT` or `UNPIVOT` uses up was still a column of the relation, and those it adds were missing:
+  `SELECT * FROM b PIVOT (min(txt) FOR id IN ('A' AS t_a))` now has the names Spark gives it. Their sources are
+  incomplete, as before. If a name is not sure, as that of an aggregate without an alias, there is a `*` too;
+- the column list of a query in brackets before a `PIVOT` was not used: `((SELECT ..) a(x, y)) PIVOT (..)`;
+- a `*` over a subquery whose own `*` has columns in an unknown order had lost their names;
+- `r.*` over a `NATURAL JOIN` with several shared columns is complete again when the left side's column order is known.
 
 Still open: without schemas `SELECT t.k FROM hr.t, s.c` is complete with `hr.t.k`. If `hr.t` has no column `k` and `s.c`
 has a struct column `t`, Spark reads the field `k` of that. In a subquery over `s.c`, such a `t` even comes before an

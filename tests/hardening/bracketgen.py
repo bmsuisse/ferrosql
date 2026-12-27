@@ -405,7 +405,9 @@ def collided(query, seed):
         inner = re.findall(r"LATERAL \(SELECT concat\((\w+)\.\w+, [\w.]+\) AS \w+ FROM [^()]*(?:\(s\.\w+\))?[^()]*\(([^()]*)", now)
         targets = {of(name) for name in columns if name in called}
         key = r"\w+" if "NATURAL" in now else "|".join(KEYS)
-        return any(alias in listed.split(", ") for alias, listed in inner) or any(
+        # What a `PIVOT` adds comes before it too
+        added = re.findall(r"LATERAL \(SELECT concat\((\w+)\.\w+, \w+\) AS \w+ FROM [^()]*\([^()]*\) PIVOT .*? AS (\w+)\)\)", now)
+        return any(alias in listed.split(", ") for alias, listed in inner + added) or any(
             re.search(rf"\b{name}\.({key})\b", now) for name in targets
         )
 

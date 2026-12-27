@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 
 import pytest
-from bracketgen import Brackets, collided
+from bracketgen import Brackets, Column, From, collided
 
 import ferrosql
 
@@ -370,6 +370,191 @@ def test_a_lateral_view_reads_all_an_unsure_key_may_be_of():
     sql = "SELECT u.e FROM s.b NATURAL FULL JOIN s.z LATERAL VIEW explode(array(id)) u AS e"
     view = ferrosql.query_blocks(sql, KEYED, "databricks").blocks[0].relations[2]
     assert ({table[-1] for table in view.tables}, view.complete) == ({"b", "z"}, False)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_pivot_has_the_names_of_spark(known):
+    # Without a schema where a query names the columns
+    for seed in range(300):
+        make = Brackets(seed)
+        found = [Column(name, frozenset()) for name in ["id", "k", "p", "q", "r", "s"]]
+        sql = f"(SELECT {'*' if known else 'id, k, p, q, r, s'} FROM s.w)"
+        for kind in make.r.choices(["pivot", "unpivot"], k=2):
+            pivoted = make.pivot(sql, kind, From(sql, frozenset(), found, frozenset()))
+            sql, found = f"(SELECT * FROM {pivoted.sql})", pivoted.columns
+        alias = pivoted.sql.split()[-1]
+        for query in (f"SELECT * FROM {pivoted.sql}", f"SELECT {alias}.* FROM {pivoted.sql}", f"WITH c AS {sql} SELECT * FROM c"):
+            columns = ferrosql.partial_lineage(query, {"s.w": ["id", "k", "p", "q", "r", "s"]} if known else None, "databricks").columns
+            assert [c.name for c in columns] == [c.name for c in found], query
+            assert not any(c.complete for c in columns)
+
+
+@pytest.mark.parametrize(
+    "pivot, columns",
+    [
+        ("PIVOT (min(txt) FOR id IN ('A' AS t_a, 'B' AS t_b))", ["lang", "n", "t_a", "t_b"]),
+        ("PIVOT (min(txt) FOR id IN ('A', 'b')) p", ["lang", "n", "a", "b"]),
+        ("PIVOT (min(txt) AS lo, max(txt) AS hi FOR id IN ('A' AS a)) p", ["lang", "n", "a_lo", "a_hi"]),
+        ("PIVOT (min(b.txt) FOR id IN ('A' AS a)) p(c1, c2, c3)", ["c1", "c2", "c3"]),
+        ("PIVOT (count(1) FOR (id, lang) IN (('A', 'x') AS a))", ["txt", "n", "a"]),
+        ("PIVOT (min(txt) FOR n IN (-1, 2))", ["id", "lang", "-1", "2"]),
+        # The names of these are not sure
+        ("PIVOT (min(txt), max(txt) FOR id IN ('A' AS a))", ["lang", "n", "*", "a_min(txt)", "a_max(txt)"]),
+        ("PIVOT (min(s.f) FOR id IN ('A' AS a))", ["*", "lang", "txt", "n", "a"]),
+        ("UNPIVOT ((v, w) FOR u IN ((txt, lang) AS q, (n, lang) AS r))", ["id", "u", "v", "w"]),
+    ],
+)
+def test_the_names_of_a_pivot(pivot, columns):
+    sql = f"WITH b AS (SELECT id, lang, txt, n FROM s.d) SELECT * FROM b {pivot}"
+    assert [c.name for c in ferrosql.partial_lineage(sql, None, "databricks").columns] == columns
+
+
+@pytest.mark.parametrize("schema", [{"s.b": ["a", "b"], "s.c": ["x", "y"]}, {"s.c": ["x", "y"]}, None])
+@pytest.mark.parametrize(
+    "of, column",
+    [
+        ("((SELECT * FROM s.b b CROSS JOIN s.c c) i(l, k, m, n))", "k"),
+        # Spark rejects a `PIVOT` by one of two
+        ("(SELECT b.m, b.n, c.n FROM s.b b CROSS JOIN s.c c)", "n"),
+    ],
+)
+@pytest.mark.parametrize("pivot", ["PIVOT (max(m) FOR n IN ('u' AS x)) p", "UNPIVOT (v FOR u IN (m, n)) p"])
+def test_a_pivot_may_have_a_column_of_what_is_in_its_brackets(pivot, of, column, schema):
+    sql = f"SELECT count({column}) AS o FROM s.t t JOIN {of} {pivot} ON true"
+    assert not ferrosql.partial_lineage(sql, schema, "databricks").columns[0].complete
+
+
+def test_a_star_whose_order_is_not_known_keeps_its_names():
+    tables = "s.b b JOIN s.a a ON true NATURAL FULL JOIN (s1.x x JOIN s.z ON true)"
+    columns = ferrosql.partial_lineage(f"SELECT * FROM (SELECT * FROM {tables})", KEYED, "databricks").columns
+    assert {"id", "k"} < {c.name for c in columns}
+    assert not any(c.complete for c in columns)
+
+
+def test_stacked_unions_of_double_columns_are_not_too_large():
+    layers = [f"q{i} AS (SELECT * FROM q{i - 1} UNION ALL SELECT * FROM q{i - 1})" for i in range(1, 41)]
+    sql = f"WITH q0 AS (SELECT a.*, a.* FROM s.a a), {', '.join(layers)} SELECT * FROM q40"
+    columns = ferrosql.partial_lineage(sql, KEYED, "databricks").columns
+    assert [c.name for c in columns] == ["id", "k", "id", "k"]
+    assert all(c.complete for c in columns)
+
+
+@pytest.mark.parametrize(
+    "sql, schema, dialect, want",
+    [
+        (
+            "SELECT * FROM (SELECT id, k, pay FROM hr.sal) PIVOT (max(pay) AS m FOR k IN (-1, 2))",
+            None,
+            "bigquery",
+            ["id", "m_minus_1", "m_2"],
+        ),
+        (
+            "SELECT * FROM (SELECT id, k, pay FROM hr.sal) PIVOT (max(pay) FOR k IN ('K', 'L'))",
+            None,
+            "snowflake",
+            ["ID", "'K'", "'L'"],
+        ),
+        (
+            "SELECT * FROM (SELECT id, k, pay FROM hr.sal) PIVOT (max(pay) FOR k IN (ANY))",
+            None,
+            "snowflake",
+            ["ID", "*"],
+        ),
+        (
+            "SELECT * FROM (SELECT id, a, b FROM hr.sal) UNPIVOT (val FOR col IN (a, b))",
+            None,
+            "snowflake",
+            ["ID", "COL", "VAL"],
+        ),
+        (
+            "SELECT * FROM hr.sal PIVOT (max(pay) FOR k IN ('K' AS p, 'L' AS q))",
+            None,
+            "databricks",
+            ["*", "p", "q"],
+        ),
+        (
+            "SELECT * FROM hr.sal PIVOT (max(pay) FOR k IN ('K' AS p, 'L' AS q))",
+            {"hr.sal": ["id", "k", "pay"]},
+            "databricks",
+            ["id", "p", "q"],
+        ),
+        (
+            "SELECT * FROM hr.sal UNPIVOT (val FOR col IN (a, b))",
+            None,
+            "databricks",
+            ["*", "col", "val"],
+        ),
+        (
+            "SELECT * FROM hr.sal UNPIVOT (val FOR col IN (a, b))",
+            {"hr.sal": ["id", "a", "b"]},
+            "databricks",
+            ["id", "col", "val"],
+        ),
+    ],
+)
+def test_pivot_and_unpivot_dialects_and_bare_tables(sql, schema, dialect, want):
+    columns = ferrosql.partial_lineage(sql, schema, dialect).columns
+    assert [c.name for c in columns] == want
+    assert not any(c.complete for c in columns)
+
+
+@pytest.mark.parametrize("depth, fanout", [(6, 5), (3, 20)])
+def test_stacked_multi_branch_unions_of_30_double_columns(depth, fanout):
+    cols = [f"c{i}" for i in range(30)]
+    schema = {"s.a": cols}
+    layers = [
+        f"q{i} AS ({' UNION ALL '.join(f'SELECT * FROM q{i - 1}' for _ in range(fanout))})"
+        for i in range(1, depth + 1)
+    ]
+    sql = f"WITH q0 AS (SELECT a.*, a.* FROM s.a a), {', '.join(layers)} SELECT * FROM q{depth}"
+    columns = ferrosql.partial_lineage(sql, schema, "databricks").columns
+    assert [c.name for c in columns] == cols + cols
+    assert all(c.complete for c in columns)
+
+
+def test_r_star_over_natural_join_with_several_shared_columns():
+    schema = {"s.a": ["k", "id", "x"], "s.r": ["id", "k", "y"], "s.b": ["x", "z"]}
+
+    cols = ferrosql.partial_lineage(
+        "SELECT r.* FROM s.a a NATURAL JOIN s.r r", schema, "databricks"
+    ).columns
+    assert [c.name for c in cols] == ["k", "id", "y"]
+    assert all(c.complete for c in cols)
+
+    listed = ferrosql.partial_lineage(
+        "SELECT c1, c2, c3 FROM (SELECT r.* FROM s.a a NATURAL JOIN s.r r) t(c1, c2, c3)",
+        schema,
+        "databricks",
+    ).columns
+    assert [(c.name, [str(s) for s in c.sources], c.complete) for c in listed] == [
+        ("c1", ["s.r.k"], True),
+        ("c2", ["s.r.id"], True),
+        ("c3", ["s.r.y"], True),
+    ]
+
+    multi = ferrosql.partial_lineage(
+        "SELECT r.* FROM s.a a JOIN s.b b ON a.x = b.x NATURAL JOIN s.r r",
+        schema,
+        "databricks",
+    ).columns
+    assert [c.name for c in multi] == ["k", "id", "y"]
+    assert all(c.complete for c in multi)
+
+    # Without the left side's schema, key order is unknown -> stays incomplete
+    unknown = ferrosql.partial_lineage(
+        "SELECT r.* FROM s.a a NATURAL JOIN s.r r",
+        {"s.r": ["id", "k", "y"]},
+        "databricks",
+    ).columns
+    assert not any(c.complete for c in unknown)
+
+    # Prior NATURAL JOIN on left side -> stays incomplete rather than guessing order
+    chained = ferrosql.partial_lineage(
+        "SELECT r.* FROM s.a a NATURAL JOIN s.b b NATURAL JOIN s.r r",
+        {"s.a": ["x", "k", "id"], "s.b": ["id", "x", "z"], "s.r": ["id", "k", "y"]},
+        "databricks",
+    ).columns
+    assert not any(c.complete for c in chained)
 
 
 def test_the_text_of_a_spent_budget_stays():

@@ -555,15 +555,24 @@ fn lift_column_lists(ast: &mut Ast, query: NodeId) {
         };
         let below = std::iter::successors(ast.child(source, "this"), |&at| ast.child(at, "this"));
         let mut below = below.take_while(plain);
-        if let Some(inner) = below.find(|&at| !ast.alias(at).is_empty())
-            && let Some(alias) = ast.child(source, "alias")
-            && !ast.get(alias, "columns").truthy()
-            && let Some(columns) = ast
-                .child(inner, "alias")
-                .map(|a| ast.get(a, "columns").clone())
-            && columns.truthy()
-        {
-            ast.set(alias, "columns", columns);
+        let inner = below.find(|&at| !ast.alias(at).is_empty());
+        let Some(listed) = inner.and_then(|inner| ast.child(inner, "alias")) else {
+            continue;
+        };
+        let columns = ast.get(listed, "columns").clone();
+        if !columns.truthy() {
+            continue;
+        }
+        match ast.child(source, "alias") {
+            Some(alias) if !ast.get(alias, "columns").truthy() => {
+                ast.set(alias, "columns", columns);
+            }
+            // The name after a `PIVOT` is not one of what it pivots
+            None if ast.get(source, "pivots").truthy() => {
+                let alias = ast.copy(listed);
+                ast.set(source, "alias", alias);
+            }
+            _ => {}
         }
     }
 }
@@ -1519,7 +1528,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             true if found.is_empty() => Vec::new(),
             true => {
                 self.analysis.work += outputs.len() / SCAN;
-                let closed = (0..outputs.len()).filter(|&i| !outputs[i].is_open());
+                let closed = (0..outputs.len()).filter(|&i| outputs[i].is_named());
                 let closed: Vec<usize> = closed.collect();
                 let listed = found.iter().filter_map(|&i| closed.get(i).copied());
                 listed.take(MAX_SAME + 1).collect()
@@ -1570,7 +1579,7 @@ impl<'a, 'l> Graph<'a, 'l> {
                 if self.analysis.shape(operand).0 == shape {
                     let outputs = self.analysis.outputs(operand);
                     self.analysis.work += outputs.len() / SCAN;
-                    let closed = outputs.iter().filter(|output| !output.is_open());
+                    let closed = outputs.iter().filter(|output| output.is_named());
                     let named = closed
                         .enumerate()
                         .filter(|(_, output)| output.name == column);
