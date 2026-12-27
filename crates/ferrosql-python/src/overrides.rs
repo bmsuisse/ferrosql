@@ -68,7 +68,7 @@ pub fn attach(dialect: &mut Dialect, object: Option<&Bound<'_, PyAny>>) -> PyRes
 /// Class and instance overrides of the flags the core reads from the dialect.
 fn set_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
     let py = target.py();
-    let dialects = py.import(intern!(py, "ferrosql.dialects"))?;
+    let dialects = crate::api::dialects(py)?;
     let found = dialects.getattr(intern!(py, "_flags"))?.call1((target,))?;
     for (name, value) in found.cast::<PyDict>()? {
         match name.extract::<&str>()? {
@@ -114,7 +114,7 @@ fn setting(value: &Bound<'_, PyAny>) -> PyResult<Option<Setting>> {
 
 /// The class that `ferrosql.dialects` holds for a dialect name.
 fn registered<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    let dialects = py.import(intern!(py, "ferrosql.dialects"))?;
+    let dialects = crate::api::dialects(py)?;
     dialects.getattr(intern!(py, "Dialect"))?.get_item(name)
 }
 
@@ -794,7 +794,7 @@ impl PyGenerator {
             } else if let Ok(flag) = item.cast::<PyBool>() {
                 Value::Bool(flag.is_true())
             } else if let Ok(text) = item.extract::<String>() {
-                Value::Str(text)
+                Value::from(text)
             } else {
                 Value::Node(self.adopted(&item)?.1)
             });

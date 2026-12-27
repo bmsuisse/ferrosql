@@ -46,7 +46,7 @@ impl Dialect {
         let entry = parser.class.entry(|flags| flags.functions, upper.as_str());
         let known = parser.has_function(&upper)?;
         let function = if !known {
-            let this = (Key::Borrowed("this"), Value::Str(name.to_owned()));
+            let this = (Key::Borrowed("this"), Value::from(name));
             let mut all: Vec<_> = kwargs.collect();
             if all.is_empty() {
                 all.push((Key::Borrowed("expressions"), args.to_vec().into()));

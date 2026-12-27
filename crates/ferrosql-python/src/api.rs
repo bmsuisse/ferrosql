@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
+use ferrosql_core::compact;
 use ferrosql_core::dialects::{Dialect, Identify, Setting, single_statement, split_spec};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::generator::GeneratorOptions;
@@ -16,11 +17,19 @@ use ferrosql_core::serde::class_name;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
 use crate::expressions::{with_schema, wrap_roots};
+
+/// `ferrosql.dialects`; `import` takes longer than writing a short query.
+pub(crate) fn dialects(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
+    static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    let import = || Ok::<_, PyErr>(py.import("ferrosql.dialects")?.unbind());
+    Ok(MODULE.get_or_try_init(py, import)?.bind(py))
+}
 
 /// A name that Python's registry holds another class for, as that class's instance.
 // py: dialects/dialect.py::Dialect.get_or_raise
@@ -29,9 +38,7 @@ pub fn named<'py>(dialect: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         return Ok(dialect.clone());
     }
     let py = dialect.py();
-    let found = py
-        .import(intern!(py, "ferrosql.dialects"))?
-        .call_method1(intern!(py, "_registered"), (dialect,))?;
+    let found = dialects(py)?.call_method1(intern!(py, "_registered"), (dialect,))?;
     Ok(if found.is_none() {
         dialect.clone()
     } else {
@@ -98,8 +105,10 @@ pub fn generator_options(
 ) -> PyResult<GeneratorOptions> {
     // The package-level `pretty` default, which the call may override.
     let mut options = GeneratorOptions::default();
-    options.pretty = py
-        .import(intern!(py, "ferrosql"))?
+    static PACKAGE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    options.pretty = PACKAGE
+        .get_or_try_init(py, || Ok::<_, PyErr>(py.import("ferrosql")?.unbind()))?
+        .bind(py)
         .getattr(intern!(py, "pretty"))?
         .is_truthy()?;
     for (key, value) in kwargs.into_iter().flatten() {
@@ -369,9 +378,15 @@ fn transpile(
         opts.del_item("schema")?;
         schema = Some(found).filter(|schema| !schema.is_none());
     }
+    let options = generator_options(py, opts.as_ref());
+    if let (Ok(options), None) = (&options, &schema)
+        && let Some(found) = compact::transpile(sql, &read, &write, &parser, options)
+    {
+        return Ok(vec![found]);
+    }
     let target = Target::Statements;
     let (mut ast, statements) = typed(py, sql, &read, parser, target, schema.as_ref())?;
-    let options = generator_options(py, opts.as_ref())?;
+    let options = options?;
     let sqls = unlocked(py, &write, || {
         write.generate_all(&mut ast, &statements, &options)
     });

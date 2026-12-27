@@ -21,7 +21,7 @@ fn extremum_coalesce(g: &mut Generator, args: &[Value]) -> Sql {
     let mut args = args.iter().rev();
     let mut result = args.next().cloned().unwrap_or(Value::None);
     for arg in args {
-        result = Value::Str(g.func("NVL", &[arg.clone(), result])?);
+        result = Value::from(g.func("NVL", &[arg.clone(), result])?);
     }
     g.sql_value(&result)
 }
@@ -179,7 +179,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 fn with_format(g: &mut Generator, id: NodeId, name: &str, nls: bool) -> Sql {
     let this = g.ast.get(id, "this").clone();
     let format = helpers::generator_format_time(g, id)?;
-    let format = format.map_or(Value::None, Value::Str);
+    let format = format.map_or(Value::None, Value::from);
     let nlsparam = match nls {
         true => g.ast.get(id, "nlsparam").clone(),
         false => Value::None,
@@ -253,7 +253,7 @@ fn hint(g: &mut Generator, id: NodeId) -> Sql {
         } else {
             g.sql(hint)?
         };
-        hints.push(Value::Str(sql));
+        hints.push(Value::from(sql));
     }
     let options = Expressions {
         sep: " ",

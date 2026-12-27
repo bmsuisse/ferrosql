@@ -454,7 +454,7 @@ fn keep_pivots(ast: &mut Ast, query: NodeId) {
         })
         .collect();
     for wrapper in wrappers {
-        let name = ("this", crate::ast::Value::Str("_pivot".to_owned()));
+        let name = ("this", crate::ast::Value::from("_pivot"));
         let name = ast.create(Kind::Identifier, [name]);
         let alias = ast.create(Kind::TableAlias, [("this", crate::ast::Value::Node(name))]);
         ast.set(wrapper, "alias", alias);

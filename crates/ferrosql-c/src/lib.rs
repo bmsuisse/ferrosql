@@ -144,11 +144,8 @@ fn transpile(request: Transpile) -> Reply {
     }
     let read = dialect(request.read.as_deref())?;
     let write = dialect(request.write.as_deref())?;
-    let (mut ast, statements) = read
-        .parse(&request.sql, Default::default())
-        .map_err(|error| thrown(&error))?;
-    let sql = write
-        .generate_all(&mut ast, &statements, &generator)
+    let sql = read
+        .transpile(&request.sql, &write, Default::default(), &generator)
         .map_err(|error| thrown(&error))?;
     Ok(json!(sql))
 }
@@ -180,7 +177,8 @@ fn plain(value: &Value) -> Json {
         Value::None | Value::Node(_) => Json::Null,
         Value::Bool(b) => json!(b),
         Value::Int(n) => json!(n),
-        Value::BigInt(text) | Value::Str(text) => json!(text),
+        Value::BigInt(text) => json!(text),
+        Value::Str(text) => json!(text.as_str()),
         Value::DType(dtype) => json!(dtype.value()),
         Value::List(values) => values.iter().map(plain).collect(),
         Value::Host(host) => json!(host.text),

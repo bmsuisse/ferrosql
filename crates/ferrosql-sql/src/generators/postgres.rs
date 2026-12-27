@@ -486,7 +486,7 @@ fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
     let Some(timestamp) = g.ast.child(id, "this") else {
         return Err(SqlglotError::Value("'this'".to_owned()));
     };
-    let format = helpers::generator_format_time(g, id)?.map_or(Value::None, Value::Str);
+    let format = helpers::generator_format_time(g, id)?.map_or(Value::None, Value::from);
     let seconds = |g: &Generator, scale: NodeId| {
         g.ast.is(scale, Kind::Literal) && !g.ast.is_string(scale) && g.ast.name(scale) == "0"
     };

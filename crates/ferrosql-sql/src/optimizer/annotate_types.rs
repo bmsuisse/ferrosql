@@ -1037,7 +1037,7 @@ impl<'a> TypeAnnotator<'a> {
             if self.is_type(expr, &[DType::STRUCT])
                 && let Some(parent) = parent.filter(|&p| self.ast.is(p, Kind::Dot))
             {
-                let rest = dot_parts[1..].iter().map(|part| Value::Str(part.clone()));
+                let rest = dot_parts[1..].iter().map(|part| Value::from(part.clone()));
                 let rest = Value::List(rest.collect());
                 self.set_meta(parent, "dot_parts", rest);
             }
@@ -1052,7 +1052,7 @@ impl<'a> TypeAnnotator<'a> {
             };
             match self.ast.child(dot, "expression") {
                 Some(identifier) if self.ast.is(identifier, Kind::Identifier) => {
-                    self.ast.set(identifier, "this", Value::Str(part));
+                    self.ast.set(identifier, "this", Value::from(part));
                     self.ast.set(identifier, "quoted", true);
                 }
                 Some(other) => {

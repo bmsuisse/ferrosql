@@ -2288,13 +2288,13 @@ impl Generator {
             // Each non-NULL argument survives as the first value of one COALESCE.
             let mut sqls = Vec::new();
             for &arg in &args {
-                sqls.push(Value::Str(self.sql(arg)?));
+                sqls.push(Value::from(self.sql(arg)?));
             }
             let mut rotations = Vec::new();
             for start in 0..sqls.len() {
                 let mut rotated = sqls.clone();
                 rotated.rotate_left(start);
-                rotations.push(Value::Str(self.extremum_coalesce_sql(&rotated)?));
+                rotations.push(Value::from(self.extremum_coalesce_sql(&rotated)?));
             }
             return self.func(name, &rotations);
         }

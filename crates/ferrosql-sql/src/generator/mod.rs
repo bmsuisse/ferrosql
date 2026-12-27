@@ -65,7 +65,7 @@ impl GeneratorHooks {
     };
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct GeneratorOptions {
     pub pretty: bool,
@@ -440,7 +440,7 @@ impl Generator {
         }
         match value {
             Value::Node(id) => self.sql(*id),
-            Value::Str(text) => Ok(text.clone()),
+            Value::Str(text) => Ok(text.to_string()),
             other => Err(SqlglotError::Value(format!(
                 "Unsupported expression type {other:?}"
             ))),

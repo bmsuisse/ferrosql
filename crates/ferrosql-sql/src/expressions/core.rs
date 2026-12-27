@@ -217,12 +217,12 @@ impl Ast {
                 Value::Bool(value) => PyScalar::Bool(*value),
                 Value::Int(value) => PyScalar::Int(value.to_string()),
                 Value::BigInt(value) => PyScalar::Int(value.clone()),
-                Value::Str(value) => PyScalar::Str(value.clone()),
+                Value::Str(value) => PyScalar::Str(value.to_string()),
                 _ => PyScalar::None,
             }),
             Kind::Literal => {
                 let text = match self.this(id) {
-                    Value::Str(text) => text.clone(),
+                    Value::Str(text) => text.to_string(),
                     Value::Int(value) => return Ok(PyScalar::Int(value.to_string())),
                     Value::BigInt(value) => return Ok(PyScalar::Int(value.clone())),
                     // `int(True)` is 1

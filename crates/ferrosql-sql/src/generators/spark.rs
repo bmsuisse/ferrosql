@@ -18,7 +18,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
 // py: generators/spark.py::_normalize_partition
 fn normalize_partition(ast: &mut Ast, item: &Value) -> Result<Value, SqlglotError> {
     let name = match item {
-        Value::Str(name) => name.clone(),
+        Value::Str(name) => name.to_string(),
         Value::Node(id) if ast.is(*id, Kind::Literal) => ast.name(*id).to_owned(),
         other => return Ok(other.clone()),
     };
@@ -89,7 +89,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
                 let item = normalize_partition(&mut g.ast, &item)?;
                 sqls.push(g.sql_value(&item)?);
             }
-            let list: Vec<Value> = sqls.into_iter().map(Value::Str).collect();
+            let list: Vec<Value> = sqls.into_iter().map(Value::from).collect();
             let holder = make!(g.ast, Kind::Tuple);
             g.ast.set(holder, "expressions", Value::List(list));
             let args = Expressions {

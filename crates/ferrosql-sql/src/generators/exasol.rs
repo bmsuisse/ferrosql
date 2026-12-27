@@ -136,7 +136,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
 fn with_format(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     let this = value(g, id, "this");
     let format = helpers::generator_format_time(g, id)?;
-    g.func(name, &[this, format.map_or(Value::None, Value::Str)])
+    g.func(name, &[this, format.map_or(Value::None, Value::from)])
 }
 
 pub(crate) const DATE_UNITS: [&str; 7] =

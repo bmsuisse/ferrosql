@@ -737,8 +737,8 @@ pub fn var_map_sql(g: &mut Generator, id: NodeId, map_func_name: &str) -> Sql {
             .into_iter()
             .zip(nodes(&g.ast, v, "expressions"))
     {
-        args.push(Value::Str(g.sql(key)?));
-        args.push(Value::Str(g.sql(value)?));
+        args.push(Value::from(g.sql(key)?));
+        args.push(Value::from(g.sql(value)?));
     }
     g.func(map_func_name, &args)
 }
@@ -1468,7 +1468,7 @@ pub fn json_extract_segments(
             let escaped = g.escape_str(&text, true);
             text = format!("{}{escaped}{}", g.dialect.quote_start, g.dialect.quote_end);
         }
-        segments.push(Value::Str(text));
+        segments.push(Value::from(text));
     }
     if let Some(op) = op {
         let mut sqls = vec![g.sql_key(id, "this")?];
@@ -1817,7 +1817,7 @@ pub fn no_make_interval_sql(g: &mut Generator, id: NodeId, sep: &str) -> Sql {
             true => g.ast.name(value).to_owned(),
             false => g.sql(value)?,
         };
-        parts.push(Value::Str(format!("{sql} {unit}")));
+        parts.push(Value::from(format!("{sql} {unit}")));
     }
     let joined = g.format_args(&parts, sep)?;
     let literal = g.ast.string(&joined);
@@ -1885,7 +1885,7 @@ pub fn groupconcat_sql(g: &mut Generator, id: NodeId, options: GroupConcat) -> S
     let tail = format!("{separator}{overflow}");
     let tail = match tail.is_empty() {
         true => Value::None,
-        false => Value::Str(tail),
+        false => Value::from(tail),
     };
     let args = g.format_args(&[this.into(), tail], ", ")?;
     let mut listagg = anonymous(&mut g.ast, options.func_name, vec![args.clone()].into());

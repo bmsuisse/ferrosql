@@ -40,7 +40,8 @@ impl Ast {
                 return format!("[{indent}{items}]");
             }
             Value::Str(value) if repr_str => str_repr(value),
-            Value::Str(value) | Value::BigInt(value) => value.clone(),
+            Value::Str(value) => value.to_string(),
+            Value::BigInt(value) => value.clone(),
             Value::None => "None".to_owned(),
             Value::Bool(true) => "True".to_owned(),
             Value::Bool(false) => "False".to_owned(),

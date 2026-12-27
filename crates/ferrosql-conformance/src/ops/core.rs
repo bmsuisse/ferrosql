@@ -216,6 +216,9 @@ fn transpile(
     write: Dialect,
     options: &Options,
 ) -> Result<Vec<String>, SqlglotError> {
+    if options.schema.is_none() {
+        return read.transpile(input, &write, options.parser, &options.generator);
+    }
     let (mut ast, statements) = typed(&read, input, options, Target::Statements)?;
     write.generate_all(&mut ast, &statements, &options.generator)
 }

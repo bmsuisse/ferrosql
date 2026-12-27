@@ -75,7 +75,7 @@ pub fn class_repr(kind: Kind) -> String {
     )
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ParserOptions {
     pub error_level: ErrorLevel,

@@ -329,7 +329,7 @@ fn generate_series(g: &mut Generator, id: NodeId) -> Sql {
 fn json_array(g: &mut Generator, id: NodeId) -> Sql {
     let args = g.ast.expressions(id).to_vec();
     let array = g.func("ARRAY_CONSTRUCT", &args)?;
-    g.func("TO_VARIANT", &[Value::Str(array)])
+    g.func("TO_VARIANT", &[Value::from(array)])
 }
 
 // py: generators/snowflake.py::_json_extract_value_array_sql
@@ -778,7 +778,7 @@ fn timetostr(g: &mut Generator, id: NodeId) -> Sql {
         this = g.ast.cast(node, &timestamp, &[], true)?.into();
     }
     let format = helpers::generator_format_time(g, id)?;
-    g.func("TO_CHAR", &[this, format.map_or(Value::None, Value::Str)])
+    g.func("TO_CHAR", &[this, format.map_or(Value::None, Value::from)])
 }
 
 // py: generators/snowflake.py::SnowflakeGenerator.datesub_sql

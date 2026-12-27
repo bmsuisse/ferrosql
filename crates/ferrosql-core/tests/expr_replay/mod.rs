@@ -75,7 +75,7 @@ fn decode(ast: &mut Ast, tokens: &mut Tokens) -> In {
         'i' => rest
             .parse()
             .map_or_else(|_| Value::BigInt(rest.to_owned()), Value::Int),
-        's' => Value::Str(unescape(rest)),
+        's' => Value::from(unescape(rest)),
         'd' => Value::DType(DType::from_value(&unescape(rest)).expect("dtype")),
         'n' => return In::Number(unescape(rest)),
         'b' => {
@@ -86,7 +86,7 @@ fn decode(ast: &mut Ast, tokens: &mut Tokens) -> In {
         'D' => {
             let iso = unescape(rest);
             let zone = match decode(ast, tokens) {
-                In::Value(Value::Str(zone)) => Some(zone),
+                In::Value(Value::Str(zone)) => Some(zone.to_string()),
                 _ => None,
             };
             return In::DateTime(iso, zone);
@@ -249,7 +249,7 @@ fn ids(input: &In) -> Vec<NodeId> {
 
 fn text(input: &In) -> String {
     match input {
-        In::Value(Value::Str(text)) => text.clone(),
+        In::Value(Value::Str(text)) => text.to_string(),
         other => panic!("not a string: {other:?}"),
     }
 }

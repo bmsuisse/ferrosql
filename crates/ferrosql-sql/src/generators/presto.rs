@@ -83,7 +83,7 @@ fn schema_sql(g: &mut Generator, id: NodeId) -> Sql {
         // Any columns in the ARRAY[] string literals should not be quoted
         g.ast
             .transform(id, |ast, n| match ast.is(n, Kind::Identifier) {
-                true => Value::Str(ast.name(n).to_owned()),
+                true => Value::from(ast.name(n)),
                 false => Value::Node(n),
             });
         let mut literals = Vec::new();
@@ -794,7 +794,7 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
         if unknown_type {
             g.unsupported("Cannot convert untyped key-value definitions (try annotate_types).")?;
         }
-        let values: Vec<Value> = values.into_iter().map(Value::Str).collect();
+        let values: Vec<Value> = values.into_iter().map(Value::from).collect();
         return g.func("ROW", &values);
     }
     Ok(format!(

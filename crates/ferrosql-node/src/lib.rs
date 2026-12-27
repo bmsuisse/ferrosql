@@ -127,11 +127,7 @@ fn settings(options: TranspileOptions) -> Result<(Dialect, Dialect, GeneratorOpt
 #[napi(catch_unwind)]
 pub fn transpile(sql: String, options: Option<TranspileOptions>) -> Result<Vec<String>> {
     let (read, write, generator) = settings(options.unwrap_or_default())?;
-    let (mut ast, statements) = read
-        .parse(&sql, Default::default())
-        .map_err(|error| thrown(&error))?;
-    write
-        .generate_all(&mut ast, &statements, &generator)
+    read.transpile(&sql, &write, Default::default(), &generator)
         .map_err(|error| thrown(&error))
 }
 
@@ -234,7 +230,8 @@ fn plain(value: &Value) -> Json {
         // Beyond 2^53 a JavaScript number is wrong
         Value::Int(n) if n.unsigned_abs() < 1 << 53 => json!(n),
         Value::Int(n) => json!(n.to_string()),
-        Value::BigInt(text) | Value::Str(text) => json!(text),
+        Value::BigInt(text) => json!(text),
+        Value::Str(text) => json!(text.as_str()),
         Value::DType(dtype) => json!(dtype.value()),
         Value::List(values) => values.iter().map(plain).collect(),
         Value::Host(host) => json!(host.text),

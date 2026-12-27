@@ -12,8 +12,8 @@ pub use ferrosql_base::{errors, helper, time, trie};
 pub use ferrosql_executor::{executor, planner};
 pub use ferrosql_optimizer::optimizer;
 pub use ferrosql_sql::{
-    ast, athena, dialects, expressions, generator, generators, jsonpath, log, overrides, parser,
-    parsers, transforms,
+    ast, athena, compact, dialects, expressions, generator, generators, jsonpath, log, overrides,
+    parser, parsers, transforms,
 };
 pub use ferrosql_tokenizer::{dialect_tokenizers, tokenizer_core, tokens};
 
@@ -35,6 +35,5 @@ pub fn transpile(
     generator: generator::GeneratorOptions,
 ) -> Result<Vec<String>, errors::SqlglotError> {
     let write = dialects::Dialect::get_or_raise(write)?;
-    let (mut ast, statements) = dialects::Dialect::get_or_raise(read)?.parse(sql, parser)?;
-    write.generate_all(&mut ast, &statements, &generator)
+    dialects::Dialect::get_or_raise(read)?.transpile(sql, &write, parser, &generator)
 }

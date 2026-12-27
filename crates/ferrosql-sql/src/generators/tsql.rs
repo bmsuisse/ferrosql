@@ -30,7 +30,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
 fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.scope_resolution = |_, this, rhs| {
         let scope = match this {
-            Value::Str(text) => text,
+            Value::Str(text) => text.into(),
             _ => String::new(),
         };
         Ok(format!("{scope}::{rhs}"))
@@ -468,7 +468,7 @@ fn prepare_limit_offset(g: &mut Generator, id: NodeId) -> Result<(), SqlglotErro
             && !g.is_limit_all(limit)
         {
             // TOP and OFFSET can't be combined, so FETCH replaces TOP
-            let direction = ("direction", Value::Str("FIRST".to_owned()));
+            let direction = ("direction", Value::from("FIRST"));
             let count = ("count", g.ast.get(limit, "expression").clone());
             let fetch = g.ast.create(Kind::Fetch, [direction, count]);
             g.ast.replace(limit, fetch);
