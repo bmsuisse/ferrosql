@@ -1261,17 +1261,32 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .child(column, "this")
             .is_some_and(|this| ast.is(this, Kind::Star));
         if star {
-            let qualifier = ast.text(column, "table").to_owned();
+            let qualifier: Vec<String> = analysis
+                .star_qualifier(column)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let parts: Vec<&str> = qualifier.iter().map(String::as_str).collect();
             let relations = analysis.relations_at(scope, column).unwrap_or_default();
             let mut found = false;
             for relation in relations.iter() {
-                if self.graph.analysis.named(relation, &qualifier, column) {
+                if parts.is_empty()
+                    || self
+                        .graph
+                        .analysis
+                        .matches_qualifier(relation, &parts, column)
+                {
                     found = true;
                     self.relation(relation, read);
                 }
             }
             if !found {
-                self.all_relations(scope, read);
+                read.complete = false;
+                let mut at = Some(scope);
+                while let Some(s) = at {
+                    self.relations_at(s, column, read);
+                    at = self.graph.analysis.outer(s);
+                }
             }
             return;
         }

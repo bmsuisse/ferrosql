@@ -97,10 +97,32 @@ def test_a_column_named_table_is_no_query(sql: str) -> None:
 
 @pytest.mark.parametrize(
     "sql",
-    ["WITH c AS (TABLE t) SELECT * FROM c", "SELECT * FROM (TABLE t ORDER BY a LIMIT 1)", "TABLE t UNION SELECT 1"],
+    [
+        "WITH c AS (TABLE t) SELECT * FROM c",
+        "SELECT * FROM (TABLE t ORDER BY a LIMIT 1)",
+        "TABLE t UNION SELECT 1",
+        "SELECT id FROM pub.a UNION ALL TABLE hr.sal",
+        "TABLE pub.a UNION ALL TABLE hr.sal",
+        "SELECT id FROM pub.a UNION BY NAME TABLE hr.sal",
+        "SELECT id FROM pub.a EXCEPT DISTINCT TABLE hr.sal",
+        "SELECT id FROM pub.a UNION ALL TABLE hr.sal UNION ALL TABLE hr.sal2",
+    ],
 )
 def test_table_query_positions(sql: str) -> None:
-    assert "SELECT * FROM t" in one(sql, "databricks", "databricks")
+    out = one(sql, "databricks", "databricks")
+    assert "SELECT * FROM " in out, out
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ALL table t",
+        "SELECT DISTINCT table t",
+    ],
+)
+def test_select_all_or_distinct_table_alias_is_not_table_query(sql: str) -> None:
+    out = one(sql, "databricks", "databricks")
+    assert "SELECT * FROM" not in out, out
 
 
 @pytest.mark.parametrize("dialect", ["spark", "databricks"])

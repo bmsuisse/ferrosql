@@ -558,3 +558,39 @@ fn spark_correlated_ref_across_open_inner_is_not_physical() {
     let proj = join.blocks[0].projections[0].node;
     assert_eq!(render_physical(&join, 0, proj, short).as_deref(), Ok("t.k"));
 }
+
+#[test]
+fn group_by_does_not_treat_qualified_alias_as_bare_column() {
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+
+    // Issue #3 repro 1: a.k.x AS x must not shadow h.x (hr.sal.pay) in GROUP BY x
+    let sql = "SELECT a.k.x AS x, count(*) AS n \
+               FROM pub.a a \
+               JOIN (SELECT pay AS x FROM hr.sal) h ON true \
+               GROUP BY x";
+    let found = query_blocks(sql, &databricks, |_, _, _| None).unwrap();
+    let block = &found.blocks[0];
+    assert!(block.unresolved.is_empty(), "{:?}", block.unresolved);
+    assert_eq!(
+        render_physical(&found, 0, block.group_by[0], short).as_deref(),
+        Ok("sal.pay")
+    );
+
+    // Issue #3 repro 2: a.x AS x must not resolve ambiguous GROUP BY x
+    let sql = "SELECT a.x AS x, count(*) AS n \
+               FROM (SELECT id AS x FROM pub.a) a \
+               JOIN (SELECT pay AS x FROM hr.sal) h ON true \
+               GROUP BY x";
+    let found = query_blocks(sql, &databricks, |_, _, _| None).unwrap();
+    let block = &found.blocks[0];
+    assert!(
+        render_physical(&found, 0, block.group_by[0], short).is_err(),
+        "ambiguous GROUP BY x must not render as pub.a.id"
+    );
+
+    // Qualified struct field a.k.x AS x on a single open table is unresolved in GROUP BY x
+    let sql = "SELECT a.k.x AS x, count(*) AS n FROM pub.a a GROUP BY x";
+    let found = query_blocks(sql, &databricks, |_, _, _| None).unwrap();
+    let block = &found.blocks[0];
+    assert!(!block.unresolved.is_empty(), "{block:?}");
+}

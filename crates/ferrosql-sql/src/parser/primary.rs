@@ -141,35 +141,59 @@ impl Parser {
     }
 
     /// Spark and Databricks read `TABLE t` too (docs/fixes.md). There `table` can name a column,
-    /// so only a whole statement or a parenthesized query counts.
+    /// so only a whole statement, a set-operation operand, or a parenthesized query counts.
     fn is_spark_table_query(&self) -> bool {
         if !matches!(self.dialect.data.name, "spark" | "databricks")
             || self.curr_type() != TokenType::TABLE
         {
             return false;
         }
-        // A query's `(` follows these; a column list's follows a name or `BY`.
-        let opens = |index: isize| {
-            index == 0
-                || matches!(
-                    self.token(index - 1).token_type,
-                    TokenType::FROM
-                        | TokenType::JOIN
-                        | TokenType::L_PAREN
-                        | TokenType::ALIAS
-                        | TokenType::UNION
-                        | TokenType::INTERSECT
-                        | TokenType::EXCEPT
-                        | TokenType::ALL
-                )
-        };
-        if self.index != 0 && !(self.prev_type() == TokenType::L_PAREN && opens(self.index - 1)) {
-            return false;
-        }
         let kind = |index: isize| {
             let token = usize::try_from(index).ok().and_then(|i| self.tokens.get(i));
             token.map(|token| token.token_type)
         };
+        let text = |index: isize| {
+            let token = usize::try_from(index).ok().and_then(|i| self.tokens.get(i));
+            token.map(|token| token.text.as_str())
+        };
+        let is_set_op_kw = |index: isize| {
+            matches!(
+                kind(index),
+                Some(TokenType::UNION | TokenType::INTERSECT | TokenType::EXCEPT)
+            )
+        };
+        let is_set_op_before = |index: isize| {
+            is_set_op_kw(index)
+                || (matches!(kind(index), Some(TokenType::ALL | TokenType::DISTINCT))
+                    && is_set_op_kw(index - 1))
+                || (text(index).is_some_and(|s| s.eq_ignore_ascii_case("NAME"))
+                    && text(index - 1).is_some_and(|s| s.eq_ignore_ascii_case("BY"))
+                    && (is_set_op_kw(index - 2)
+                        || (matches!(kind(index - 2), Some(TokenType::ALL | TokenType::DISTINCT))
+                            && is_set_op_kw(index - 3))))
+        };
+        // A query's `(` follows these; a column list's follows a name or `BY`.
+        let opens = |index: isize| {
+            index == 0
+                || matches!(
+                    kind(index - 1),
+                    Some(
+                        TokenType::FROM
+                            | TokenType::JOIN
+                            | TokenType::L_PAREN
+                            | TokenType::ALIAS
+                            | TokenType::SEMICOLON
+                    )
+                )
+                || is_set_op_before(index - 1)
+        };
+        if !(self.index == 0
+            || self.prev_type() == TokenType::SEMICOLON
+            || is_set_op_before(self.index - 1)
+            || (self.prev_type() == TokenType::L_PAREN && opens(self.index - 1)))
+        {
+            return false;
+        }
         // `USING 'cmd' AS (table STRING)` is a column list.
         if kind(self.index - 2) == Some(TokenType::ALIAS)
             && kind(self.index - 4) == Some(TokenType::USING)

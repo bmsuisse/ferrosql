@@ -480,3 +480,51 @@ fn hostile_queries_end() {
     let using = format!("SELECT * FROM t JOIN u USING ({keys})");
     assert_eq!(names(&one(&using, "duckdb").reads), "t u");
 }
+
+#[test]
+fn unrelated_join_and_qualified_star_and_table_union_facts() {
+    // Issue #2: unrelated NATURAL / USING join does not mark ambiguous column complete
+    let sql = "SELECT pay \
+               FROM (SELECT id, pay FROM pub.a) a \
+               NATURAL JOIN (SELECT id FROM pub.c) c \
+               JOIN (SELECT pay FROM hr.sal) b ON true";
+    let found = columns(sql);
+    assert_eq!(found, [("pay".into(), "hr.sal pub.a pub.c".into(), false)]);
+
+    let sql = "SELECT id \
+               FROM (SELECT id FROM pub.a) a \
+               JOIN (SELECT id FROM pub.c) c USING (id) \
+               JOIN (SELECT id FROM hr.sal) b ON true";
+    let found = columns(sql);
+    assert_eq!(found, [("id".into(), "hr.sal pub.a pub.c".into(), false)]);
+
+    // Issue #4: qualified star respects db/catalog in query_facts
+    let found = columns("SELECT a.b.* FROM (SELECT pay AS b FROM hr.sal) a JOIN pub.b ON true");
+    assert_eq!(found, [("*".into(), "hr.sal pub.b".into(), false)]);
+
+    let found = columns("SELECT a.b.* FROM (SELECT 1 AS x) b JOIN hr.sal ON true");
+    assert_eq!(found.len(), 1);
+    assert!(!found[0].2, "{found:?}");
+    assert!(found[0].1.contains("hr.sal"), "{found:?}");
+
+    let found = columns("SELECT struct(a.b.*) AS s FROM pub.b JOIN hr.sal ON true");
+    assert_eq!(found, [("s".into(), "hr.sal pub.b".into(), false)]);
+
+    let found = columns("SELECT other.t.* FROM pub.t JOIN hr.sal ON true");
+    assert_eq!(found, [("*".into(), "hr.sal pub.t".into(), false)]);
+
+    let found = columns("SELECT pub.b.* FROM pub.b JOIN hr.b ON true");
+    assert_eq!(found, [("*".into(), "pub.b".into(), true)]);
+
+    let found = columns("SELECT cat.pub.b.* FROM cat.pub.b JOIN hr.b ON true");
+    assert_eq!(found, [("*".into(), "cat.pub.b".into(), true)]);
+
+    // Issue #5: TABLE t as RHS of UNION ALL in Databricks
+    for sql in [
+        "SELECT id FROM pub.a UNION ALL TABLE hr.sal",
+        "TABLE pub.a UNION ALL TABLE hr.sal",
+    ] {
+        let stmt = one(sql, "databricks");
+        assert_eq!(names(&stmt.reads), "hr.sal pub.a", "{sql}");
+    }
+}

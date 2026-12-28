@@ -435,6 +435,75 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 && self.ast.name(relation.node) == name
     }
 
+    /// Whether the full qualifier `parts` (`[catalog, db, table]`) at `at` matches `relation`.
+    pub(crate) fn matches_qualifier(
+        &self,
+        relation: &Relation,
+        parts: &[&str],
+        at: NodeId,
+    ) -> bool {
+        let Some((&name, prefix)) = parts.split_last() else {
+            return false;
+        };
+        if !self.named(relation, name, at) {
+            return false;
+        }
+        match relation.source {
+            Source::Table(table) => {
+                if prefix.len() > 2
+                    || !prefix.is_empty() && !self.ast[relation.node].meta.get("unaliased").truthy()
+                {
+                    return false;
+                }
+                prefix
+                    .iter()
+                    .rev()
+                    .zip(["db", "catalog"])
+                    .all(|(&part, key)| self.ast.text(table, key) == part)
+            }
+            Source::Scope(_) => prefix.is_empty(),
+        }
+    }
+
+    /// The non-empty qualifier parts (`[catalog, db, table]`) of a `Column` node.
+    pub(crate) fn star_qualifier(&self, node: NodeId) -> Vec<&str> {
+        if !self.ast.is(node, Kind::Column) {
+            return Vec::new();
+        }
+        ["catalog", "db", "table"]
+            .into_iter()
+            .map(|key| self.ast.text(node, key))
+            .filter(|part| !part.is_empty())
+            .collect()
+    }
+
+    /// Whether `expr` refers to the same bare column `name` in `scope`: either unqualified, or
+    /// qualified to the sole relation of a non-correlated scope.
+    pub(crate) fn is_same_bare_column(&mut self, scope: ScopeId, expr: NodeId, name: &str) -> bool {
+        if !self.ast.is(expr, Kind::Column) || self.ast.name(expr) != name {
+            return false;
+        }
+        let parts: Vec<String> = self
+            .star_qualifier(expr)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if parts.is_empty() {
+            return true;
+        }
+        if self.outer(scope).is_some() {
+            return false;
+        }
+        let Ok(relations) = self.relations(scope) else {
+            return false;
+        };
+        let [only] = &relations[..] else {
+            return false;
+        };
+        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+        self.matches_qualifier(only, &refs, expr)
+    }
+
     /// The other sides of the `USING` and `NATURAL` joins whose key `column` a `*` takes from
     /// `source`: those which are certain, and the names of those which may be.
     pub(crate) fn merged(
@@ -1208,7 +1277,11 @@ impl<'a, 'l> Analysis<'a, 'l> {
         column: NodeId,
     ) -> Option<(usize, bool)> {
         let query = self.scopes[scope].expression;
-        if !self.ast.is(query, Kind::Select) || !self.ast.text(column, "table").is_empty() {
+        if !self.ast.is(query, Kind::Select)
+            || !self.ast.text(column, "table").is_empty()
+            || !self.ast.text(column, "db").is_empty()
+            || !self.ast.text(column, "catalog").is_empty()
+        {
             return None;
         }
         let ast = &*self.ast;
@@ -1228,12 +1301,16 @@ impl<'a, 'l> Analysis<'a, 'l> {
             return None;
         }
         let name = ast.name(column).to_owned();
-        let named: Vec<(usize, NodeId)> = nodes(ast, query, "expressions")
+        let matching: Vec<(usize, NodeId)> = nodes(ast, query, "expressions")
             .into_iter()
             .enumerate()
+            .filter(|&(_, p)| ast.alias(p) == name)
+            .collect();
+        let named: Vec<(usize, NodeId)> = matching
+            .into_iter()
             .filter(|&(_, p)| {
-                let of = ast.unalias(p);
-                ast.alias(p) == name && !(ast.is(of, Kind::Column) && ast.name(of) == name)
+                let of = self.ast.unalias(p);
+                !self.is_same_bare_column(scope, of, &name)
             })
             .collect();
         self.spend(named.len());
@@ -1311,18 +1388,10 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 });
             }
             for split in (1..parts.len()).rev() {
-                let mut matching = relations.iter().filter(|relation| {
-                    if !self.named(relation, &parts[split - 1], at) {
-                        return false;
-                    }
-                    let prefix = parts[..split - 1].iter().rev();
-                    match relation.source {
-                        Source::Table(table) => prefix
-                            .zip(["db", "catalog"])
-                            .all(|(part, key)| self.ast.text(table, key) == part),
-                        Source::Scope(_) => split == 1,
-                    }
-                });
+                let refs: Vec<&str> = parts[..split].iter().map(String::as_str).collect();
+                let mut matching = relations
+                    .iter()
+                    .filter(|relation| self.matches_qualifier(relation, &refs, at));
                 let found = matching.next();
                 // Two tables of one name; which of two uses of one table is meant is all the same
                 if let Some(first) = found
@@ -1549,15 +1618,20 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let (mut certain, mut unsure) = (Vec::new(), Vec::new());
         // The key of a join, which is only looked up for it
         let own = self.ast.is(at, Kind::Join);
-        if (using || natural) && (own || !open.is_empty()) {
-            let seen: FastSet<NodeId> = hits.iter().chain(&open).map(|r| r.node).collect();
-            let seen = |r: &&Relation| seen.contains(&r.node);
-            for key in self.join_keys(scope, at, column).iter() {
-                certain.extend(key.certain.iter().filter(seen).cloned());
-                unsure.extend(key.unsure.iter().filter(seen).cloned());
+        let keys = if using || natural {
+            self.join_keys(scope, at, column)
+        } else {
+            Rc::default()
+        };
+        let seen: FastSet<NodeId> = hits.iter().chain(&open).map(|r| r.node).collect();
+        let in_seen = |r: &&Relation| seen.contains(&r.node);
+        if own {
+            for key in keys.iter() {
+                certain.extend(key.certain.iter().filter(in_seen).cloned());
+                unsure.extend(key.unsure.iter().filter(in_seen).cloned());
                 // A name would be ambiguous then
                 let before = key.before.iter().filter(|_| own);
-                unsure.extend(before.filter(seen).cloned());
+                unsure.extend(before.filter(in_seen).cloned());
             }
         }
         let candidates = |this: &mut Self, found: &[Relation]| -> Vec<String> {
@@ -1585,8 +1659,8 @@ impl<'a, 'l> Analysis<'a, 'l> {
             })
         };
 
-        if (using || natural) && !hits.is_empty() {
-            if own && !certain.is_empty() {
+        if own && (using || natural) && !hits.is_empty() {
+            if !certain.is_empty() {
                 hits.clear();
             }
             let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
@@ -1595,10 +1669,64 @@ impl<'a, 'l> Analysis<'a, 'l> {
             let unsure = candidates(self, &unsure);
             return found(hits, unsure);
         }
-        match hits.len() {
-            1 => return found(hits, Vec::new()),
-            0 => {}
-            _ => return ambiguous(candidates(self, &hits)),
+        if !own && (using || natural) {
+            if !hits.is_empty() {
+                let mut active_keys: Vec<usize> = Vec::new();
+                let mut unmerged_hits = 0usize;
+                let mut merged_nodes: FastSet<NodeId> = FastSet::default();
+                let key_views: Vec<(Vec<Relation>, Vec<Relation>)> = keys
+                    .iter()
+                    .map(|key| {
+                        let c: Vec<Relation> =
+                            key.certain.iter().filter(in_seen).cloned().collect();
+                        let u: Vec<Relation> = key.unsure.iter().filter(in_seen).cloned().collect();
+                        (c, u)
+                    })
+                    .collect();
+                for (idx, (c, u)) in key_views.iter().enumerate() {
+                    let has_hit = hits
+                        .iter()
+                        .any(|h| c.iter().chain(u).any(|r| r.node == h.node));
+                    if has_hit || !c.is_empty() {
+                        active_keys.push(idx);
+                    }
+                    for r in c.iter().chain(u) {
+                        merged_nodes.insert(r.node);
+                    }
+                }
+                for h in &hits {
+                    if !merged_nodes.contains(&h.node) {
+                        unmerged_hits += 1;
+                    }
+                }
+                if active_keys.len() == 1 && unmerged_hits == 0 {
+                    let (c, u) = &key_views[active_keys[0]];
+                    let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
+                    hits.extend(c.iter().filter(|r| !known.contains(&r.node)).cloned());
+                    let unsure = candidates(self, u);
+                    return found(hits, unsure);
+                } else if active_keys.is_empty() && unmerged_hits == 1 {
+                    return found(hits, Vec::new());
+                } else {
+                    let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
+                    let mut all = hits;
+                    let mut added: FastSet<NodeId> = known;
+                    for &idx in &active_keys {
+                        for r in &key_views[idx].0 {
+                            if added.insert(r.node) {
+                                all.push(r.clone());
+                            }
+                        }
+                    }
+                    return ambiguous(candidates(self, &all));
+                }
+            }
+        } else {
+            match hits.len() {
+                1 => return found(hits, Vec::new()),
+                0 => {}
+                _ => return ambiguous(candidates(self, &hits)),
+            }
         }
         let alias = self
             .lateral_alias(scope, site, column, &open)
@@ -1625,7 +1753,35 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 }),
             };
         }
-        if !certain.is_empty() {
+        if !own && (using || natural) {
+            let certain_keys: Vec<(Vec<Relation>, Vec<Relation>)> = keys
+                .iter()
+                .filter_map(|key| {
+                    let c: Vec<Relation> = key.certain.iter().filter(in_seen).cloned().collect();
+                    if c.is_empty() {
+                        return None;
+                    }
+                    let u: Vec<Relation> = key.unsure.iter().filter(in_seen).cloned().collect();
+                    Some((c, u))
+                })
+                .collect();
+            if certain_keys.len() == 1 {
+                let (c, u) = certain_keys.into_iter().next().unwrap_or_default();
+                let unsure = candidates(self, &u);
+                return found(c, unsure);
+            } else if certain_keys.len() > 1 {
+                let mut all = Vec::new();
+                let mut seen_nodes: FastSet<NodeId> = FastSet::default();
+                for (c, _) in certain_keys {
+                    for r in c {
+                        if seen_nodes.insert(r.node) {
+                            all.push(r);
+                        }
+                    }
+                }
+                return ambiguous(candidates(self, &all));
+            }
+        } else if !certain.is_empty() {
             let unsure = candidates(self, &unsure);
             return found(certain, unsure);
         }
@@ -2056,11 +2212,16 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 return;
             }
         };
-        let qualifier = &self.ast.text(projection, "table").to_owned();
+        let qualifier: Vec<String> = self
+            .star_qualifier(projection)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         if !qualifier.is_empty() {
+            let parts: Vec<&str> = qualifier.iter().map(String::as_str).collect();
             let filtered: Vec<Relation> = relations
                 .iter()
-                .filter(|relation| self.named(relation, qualifier, projection))
+                .filter(|relation| self.matches_qualifier(relation, &parts, projection))
                 .cloned()
                 .collect();
             if filtered.is_empty() {

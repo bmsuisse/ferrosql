@@ -717,7 +717,12 @@ impl Checker<'_, '_, '_, '_> {
         }
         if star
             && let Ok(relations) = self.analysis.relations_at(scope, column)
-            && relations.iter().any(|r| parts.last() == Some(&r.name))
+            && {
+                let q: Vec<&str> = parts.iter().map(String::as_str).collect();
+                relations
+                    .iter()
+                    .any(|r| self.analysis.matches_qualifier(r, &q, column))
+            }
         {
             return;
         }

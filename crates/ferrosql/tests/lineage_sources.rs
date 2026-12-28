@@ -384,3 +384,158 @@ fn spark_open_inner_relation_shadows_outer_qualifier() {
         ["pub.t.k"]
     );
 }
+
+#[test]
+fn unqualified_ambiguous_column_with_unrelated_natural_or_using_join() {
+    use ferrosql::partial_lineage::Unresolved;
+
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let assert_ambiguous = |sql: &str, col_name: &str, want: &[&str]| {
+        let found = partial_lineage(sql, &databricks, |_, _, _| None).unwrap();
+        let col = &found.columns[0];
+        assert_eq!(col.name, col_name, "{sql}: {col:?}");
+        assert!(!col.is_complete(), "{sql}: {col:?}");
+        match col.unresolved.as_slice() {
+            [Unresolved::Ambiguous { candidates, .. }] => {
+                for expected in want {
+                    assert!(
+                        candidates.iter().any(|c| c == expected),
+                        "{sql}: missing {expected} in {candidates:?}"
+                    );
+                }
+            }
+            other => panic!("{sql}: expected Ambiguous, got {other:?}"),
+        }
+    };
+
+    // Issue #2 repro 1: non-key column with unrelated NATURAL JOIN
+    assert_ambiguous(
+        "SELECT pay \
+         FROM (SELECT id, pay FROM pub.a) a \
+         NATURAL JOIN (SELECT id FROM pub.c) c \
+         JOIN (SELECT pay FROM hr.sal) b ON true",
+        "pay",
+        &["a", "b"],
+    );
+    // Issue #2 repro 2: USING (id) plus unrelated table joined ON true
+    assert_ambiguous(
+        "SELECT id \
+         FROM (SELECT id FROM pub.a) a \
+         JOIN (SELECT id FROM pub.c) c USING (id) \
+         JOIN (SELECT id FROM hr.sal) b ON true",
+        "id",
+        &["a", "c", "b"],
+    );
+    // Two separate USING (id) groups
+    assert_ambiguous(
+        "SELECT id \
+         FROM ((SELECT id FROM pub.a) a JOIN (SELECT id FROM pub.c) c USING (id)) \
+         JOIN ((SELECT id FROM pub.d) d JOIN (SELECT id FROM pub.e) e USING (id)) ON true",
+        "id",
+        &["a", "c", "d", "e"],
+    );
+    // Positive control: merged USING (id) remains complete
+    let merged = partial_lineage(
+        "SELECT id FROM (SELECT id FROM pub.a) a JOIN (SELECT id FROM pub.c) c USING (id)",
+        &databricks,
+        |_, _, _| None,
+    )
+    .unwrap();
+    let col = &merged.columns[0];
+    assert!(col.is_complete(), "{col:?}");
+    let sources: Vec<String> = col.sources.iter().map(ToString::to_string).collect();
+    assert_eq!(sources, ["pub.a.id", "pub.c.id"]);
+}
+
+#[test]
+fn qualified_star_checks_db_and_catalog() {
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let lineage = |sql: &str| partial_lineage(sql, &databricks, |_, _, _| None).unwrap();
+
+    // Issue #4 repro 1a: struct star a.b.* must not bind to unrelated pub.b
+    let found = lineage("SELECT a.b.* FROM (SELECT pay AS b FROM hr.sal) a JOIN pub.b ON true");
+    assert_eq!(found.columns.len(), 1, "{found:?}");
+    let sources: Vec<String> = found.columns[0]
+        .sources
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(sources.iter().any(|s| s == "hr.sal.pay.*"), "{sources:?}");
+    assert!(
+        !sources.iter().any(|s| s.starts_with("pub.b")),
+        "{sources:?}"
+    );
+
+    // Issue #4 repro 1b: a.b.* must not bind to derived table b
+    let found = lineage("SELECT a.b.* FROM (SELECT 1 AS x) b JOIN hr.sal ON true");
+    assert!(!found.columns[0].is_complete(), "{found:?}");
+
+    // Issue #4 repro 1c: struct(a.b.*) must not bind to pub.b
+    let found = lineage("SELECT struct(a.b.*) AS s FROM pub.b JOIN hr.sal ON true");
+    assert!(!found.columns[0].is_complete(), "{found:?}");
+    let sources: Vec<String> = found.columns[0]
+        .sources
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        !sources.iter().any(|s| s.starts_with("pub.b")),
+        "{sources:?}"
+    );
+
+    // Issue #4 repro 1d: other.t.* must not bind to pub.t
+    let found = lineage("SELECT other.t.* FROM pub.t JOIN hr.sal ON true");
+    assert!(!found.columns[0].is_complete(), "{found:?}");
+    let sources: Vec<String> = found.columns[0]
+        .sources
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        !sources.iter().any(|s| s.starts_with("pub.t")),
+        "{sources:?}"
+    );
+
+    // Issue #4 repro 2a: pub.b.* matches only pub.b, not hr.b
+    let found = lineage("SELECT pub.b.* FROM pub.b JOIN hr.b ON true");
+    assert_eq!(found.columns.len(), 1, "{found:?}");
+    let sources: Vec<String> = found.columns[0]
+        .sources
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(sources, ["pub.b.*"]);
+
+    // Issue #4 repro 2b: cat.pub.b.* matches only cat.pub.b, not hr.b
+    let found = lineage("SELECT cat.pub.b.* FROM cat.pub.b JOIN hr.b ON true");
+    assert_eq!(found.columns.len(), 1, "{found:?}");
+    let sources: Vec<String> = found.columns[0]
+        .sources
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(sources, ["cat.pub.b.*"]);
+
+    // Positive control: hr.b.* matches only hr.b
+    let found = lineage("SELECT hr.b.* FROM pub.b JOIN hr.b ON true");
+    assert_eq!(found.columns.len(), 1, "{found:?}");
+    let sources: Vec<String> = found.columns[0]
+        .sources
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(sources, ["hr.b.*"]);
+
+    // Aliased table: pub.x.* does not match pub.b AS x
+    let found = lineage("SELECT pub.x.* FROM pub.b AS x JOIN hr.sal ON true");
+    assert!(!found.columns[0].is_complete(), "{found:?}");
+    let sources: Vec<String> = found.columns[0]
+        .sources
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        !sources.iter().any(|s| s.starts_with("pub.b")),
+        "{sources:?}"
+    );
+}

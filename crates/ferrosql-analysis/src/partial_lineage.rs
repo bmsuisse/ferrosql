@@ -1204,14 +1204,20 @@ impl<'a, 'l> Graph<'a, 'l> {
             .child(column, "this")
             .filter(|&this| ast.is(this, Kind::Star));
         if let Some(star) = star {
-            let qualifier = ast.text(column, "table").to_owned();
+            let qualifier: Vec<String> = self
+                .analysis
+                .star_qualifier(column)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let parts: Vec<&str> = qualifier.iter().map(String::as_str).collect();
             let relations = self
                 .analysis
                 .relations_at(scope, column)
                 .unwrap_or_default();
             let mut found = false;
             for relation in relations.iter() {
-                if self.analysis.named(relation, &qualifier, column) {
+                if self.analysis.matches_qualifier(relation, &parts, column) {
                     found = true;
                     self.relation_star(node, scope, relation, star);
                 }

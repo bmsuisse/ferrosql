@@ -1031,7 +1031,11 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
             block.unresolved.push(unsupported(what));
             return key;
         }
-        if !ast.is(key, Kind::Column) || !ast.text(key, "table").is_empty() {
+        if !ast.is(key, Kind::Column)
+            || !ast.text(key, "table").is_empty()
+            || !ast.text(key, "db").is_empty()
+            || !ast.text(key, "catalog").is_empty()
+        {
             return key;
         }
         let name = ast.name(key);
@@ -1040,7 +1044,12 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
         };
         let name = name.to_owned();
         // The alias is that column
-        if ast.is(aliased, Kind::Column) && ast.name(aliased) == name {
+        if self
+            .reader
+            .graph
+            .analysis
+            .is_same_bare_column(scope, aliased, &name)
+        {
             return aliased;
         }
         match self.reader.graph.analysis.listed(scope, &name) {
