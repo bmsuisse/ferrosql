@@ -3,33 +3,21 @@
 from html import escape
 from pathlib import Path
 
+GROUPED_CHART = (
+    "Single-core speed: ferrosql vs sqlglot[c] vs sqlglot",
+    "TPC-H + TPC-DS geomean (DuckDB & Databricks, PGO wheel) · higher is faster (sqlglot = 1×)",
+    [
+        ("Transpile", [("ferrosql", 110.1, "110.1× (37.3× vs [c])"), ("sqlglot[c]", 2.9, "2.9×"), ("sqlglot", 1.0, "1.0×")]),
+        ("Tokenize", [("ferrosql", 65.7, "65.7× (11.0× vs [c])"), ("sqlglot[c]", 6.0, "6.0×"), ("sqlglot", 1.0, "1.0×")]),
+        ("Generate", [("ferrosql", 38.9, "38.9× (18.7× vs [c])"), ("sqlglot[c]", 2.1, "2.1×"), ("sqlglot", 1.0, "1.0×")]),
+        ("Parse", [("ferrosql", 37.0, "37.0× (10.3× vs [c])"), ("sqlglot[c]", 3.6, "3.6×"), ("sqlglot", 1.0, "1.0×")]),
+        ("Optimize", [("ferrosql", 22.6, "22.6× (13.6× vs [c])"), ("sqlglot[c]", 1.7, "1.7×"), ("sqlglot", 1.0, "1.0×")]),
+        ("Lineage", [("ferrosql", 22.1, "22.1× (11.7× vs [c])"), ("sqlglot[c]", 1.9, "1.9×"), ("sqlglot", 1.0, "1.0×")]),
+    ],
+    [25, 50, 75, 100],
+)
+
 CHARTS = {
-    "speed": (
-        "Single-core speedup vs sqlglot[c] (compiled)",
-        "TPC-H + TPC-DS geomean (DuckDB & Databricks, PGO wheel)",
-        [
-            ("Transpile", 37.3, "37.3×"),
-            ("Generate", 18.7, "18.7×"),
-            ("Optimize", 13.6, "13.6×"),
-            ("Lineage", 11.7, "11.7×"),
-            ("Tokenize", 11.0, "11.0×"),
-            ("Parse", 10.3, "10.3×"),
-        ],
-        (10.0, "10×"),
-    ),
-    "speed-pure": (
-        "Single-core speedup vs pure sqlglot",
-        "TPC-H + TPC-DS geomean (DuckDB & Databricks, PGO wheel)",
-        [
-            ("Transpile", 110.1, "110.1×"),
-            ("Tokenize", 65.7, "65.7×"),
-            ("Generate", 38.9, "38.9×"),
-            ("Parse", 37.0, "37.0×"),
-            ("Optimize", 22.6, "22.6×"),
-            ("Lineage", 22.1, "22.1×"),
-        ],
-        None,
-    ),
     "speed-batch": (
         "Batches on 24 threads vs sqlglot[c] on one core",
         "Throughput compared with single-core sqlglot[c]",
@@ -41,13 +29,65 @@ CHARTS = {
         None,
     ),
 }
+
 MODES = {
-    "": ("#2a78d6", "#0b0b0b", "#5c5b57", "#c3c2b7"),
-    "-dark": ("#3987e5", "#ffffff", "#a3a29d", "#52514e"),
+    "": ("#2a78d6", "#0b0b0b", "#5c5b57", "#c3c2b7", "#d97706", "#94a3b8"),
+    "-dark": ("#3987e5", "#ffffff", "#a3a29d", "#52514e", "#f59e0b", "#64748b"),
 }
 
 
-def chart(title, subtitle, rows, ref_line, bar, ink, muted, axis):
+def bar_path(left, y, w, h):
+    r = min(3.0, w / 2.0)
+    return f'<path d="M{left} {y}h{w - r:.1f}q{r:.1f} 0 {r:.1f} {r:.1f}v{h - 2 * r:.1f}q0 {r:.1f} -{r:.1f} {r:.1f}h{r - w:.1f}z"'
+
+
+def grouped_chart(title, subtitle, groups, ticks, bar, ink, muted, axis, compiled_bar, pure_bar):
+    width, left, span = 760, 116, 470
+    bar_h, inner_gap, group_gap = 13, 3, 14
+    legend_y, top = 56, 82
+    group_h = 3 * bar_h + 2 * inner_gap
+    axis_bottom = top + len(groups) * (group_h + group_gap) - group_gap + 6
+    height = axis_bottom + 26
+    biggest = max(val for _, series in groups for _, val, _ in series)
+    colors = {"ferrosql": bar, "sqlglot[c]": compiled_bar, "sqlglot": pure_bar}
+    legend = [("ferrosql (PGO)", bar, 0), ("sqlglot[c] (compiled)", compiled_bar, 140), ("sqlglot (pure, 1×)", pure_bar, 326)]
+
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        f'role="img" aria-label="{escape(title)}" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="13">',
+        f'<text x="0" y="20" font-size="16" font-weight="600" fill="{ink}">{escape(title)}</text>',
+        f'<text x="0" y="39" font-size="12" fill="{muted}">{escape(subtitle)}</text>',
+    ]
+    for label, color, dx in legend:
+        out.append(f'<rect x="{dx}" y="{legend_y - 10}" width="12" height="12" rx="3" fill="{color}"/>')
+        out.append(f'<text x="{dx + 18}" y="{legend_y}" font-size="12" fill="{ink}">{escape(label)}</text>')
+    for tick in ticks:
+        tx = left + span * tick / biggest
+        out.append(
+            f'<line x1="{tx:.1f}" y1="{top - 6}" x2="{tx:.1f}" y2="{axis_bottom}" '
+            f'stroke="{axis}" stroke-dasharray="3 4" stroke-width="1" opacity="0.65"/>'
+        )
+        out.append(
+            f'<text x="{tx:.1f}" y="{axis_bottom + 16}" text-anchor="middle" font-size="11" fill="{muted}">{tick}×</text>'
+        )
+    out.append(f'<text x="{left}" y="{axis_bottom + 16}" text-anchor="middle" font-size="11" fill="{muted}">0×</text>')
+
+    for gi, (name, series) in enumerate(groups):
+        gy = top + gi * (group_h + group_gap)
+        out.append(f'<text x="{left - 12}" y="{gy + group_h / 2 + 5:.1f}" text-anchor="end" font-size="14" font-weight="600" fill="{ink}">{escape(name)}</text>')
+        for si, (engine, value, label) in enumerate(series):
+            y = gy + si * (bar_h + inner_gap)
+            w = max(4.0, span * value / biggest)
+            weight = ' font-weight="600"' if engine == "ferrosql" else ""
+            fill = ink if engine == "ferrosql" else muted
+            out.append(f'{bar_path(left, y, w, bar_h)} fill="{colors[engine]}"/>')
+            out.append(f'<text x="{left + w + 7:.1f}" y="{y + bar_h - 2}" font-size="11.5"{weight} fill="{fill}">{escape(label)}</text>')
+
+    out.append(f'<path d="M{left} {top - 6}V{axis_bottom}" stroke="{axis}"/></svg>')
+    return "\n".join(out) + "\n"
+
+
+def chart(title, subtitle, rows, ref_line, bar, ink, muted, axis, *_rest):
     left, span, step, top = 170, 460, 34, 62
     bottom_pad = 28 if ref_line else 12
     height = top + step * len(rows) + bottom_pad
@@ -73,15 +113,17 @@ def chart(title, subtitle, rows, ref_line, bar, ink, muted, axis):
     for i, (name, value, label) in enumerate(rows):
         y, w = top + i * step, span * value / biggest
         out.append(f'<text x="{left - 12}" y="{y + 15}" text-anchor="end" fill="{ink}">{escape(name)}</text>')
-        # square at the baseline, rounded at the data end
-        out.append(f'<path d="M{left} {y}h{w - 4:.1f}q4 0 4 4v14q0 4 -4 4h{4 - w:.1f}z" fill="{bar}"/>')
+        out.append(f'{bar_path(left, y, w, 22)} fill="{bar}"/>')
         out.append(f'<text x="{left + w + 8:.1f}" y="{y + 16}" font-weight="600" fill="{ink}">{escape(label)}</text>')
     out.append(f'<path d="M{left} {top - 8}V{axis_bottom}" stroke="{axis}"/></svg>')
     return "\n".join(out) + "\n"
 
 
+assets = Path(__file__).parents[1].joinpath("assets")
+for suffix, colours in MODES.items():
+    assets.joinpath(f"speed{suffix}.svg").write_text(grouped_chart(*GROUPED_CHART, *colours))
 for stem, (title, subtitle, rows, ref_line) in CHARTS.items():
     for suffix, colours in MODES.items():
-        Path(__file__).parents[1].joinpath("assets", f"{stem}{suffix}.svg").write_text(
+        assets.joinpath(f"{stem}{suffix}.svg").write_text(
             chart(title, subtitle, rows, ref_line, *colours)
         )

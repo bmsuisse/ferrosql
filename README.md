@@ -78,14 +78,7 @@ median over 3 rounds, load 1.3–2.3.
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-dark.svg">
-    <img alt="Single-core speedup vs sqlglot[c] (compiled)" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed.svg" width="720">
-  </picture>
-</p>
-
-<p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-pure-dark.svg">
-    <img alt="Single-core speedup vs pure sqlglot" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-pure.svg" width="720">
+    <img alt="Single-core speed: ferrosql vs sqlglot[c] vs sqlglot" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed.svg" width="760">
   </picture>
 </p>
 
