@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.1
+
+- **Performance (Waves 9–11) — all 6/6 operations above 10× vs `sqlglot[c]`** (TPC-H + TPC-DS
+  geomean, DuckDB and Databricks, PGO wheel):
+  - `tokenize` **11.0× / 65.7×** (`tokenize_once`, zero-copy plain scanner with 16B+ bitmask,
+    comment-free fast path, lazy `TokenList`).
+  - `parse` **10.3× / 37.0×** (cached parser cursor, direct non-indirect expression precedence
+    chain, zero-clone `NUMBER`/`STRING` atoms, inlined nesting guard, cached `Node.__new__`,
+    lock-free `KIND_CLASSES` after registry freeze).
+  - `generate` **18.7× / 38.9×** (undo-log `Generator`).
+  - `transpile` **37.3× / 110.1×** (TPC-H `duckdb → databricks` **93.3× / 246.0×**).
+  - `optimize` **13.6× / 22.6×**, `lineage` **11.7× / 22.1×**.
+  - Updated `README.md` and performance guide with light/dark SVG benchmark charts.
+- **Bug fixes:**
+  - `#1`: Spark/Databricks schema-less struct column shadowing across open inner relations (and
+    same-scope known-column struct fallback) is reported as ambiguous instead of silently binding
+    to an outer relation.
+  - `#2`: Unqualified ambiguous columns are no longer marked complete when an unrelated `NATURAL`
+    or `USING` join is present in scope.
+  - `#3`: `GROUP BY` alias resolution no longer treats qualified references (`a.k.x AS x`,
+    `a.x AS x`) as the bare column `x`.
+  - `#4`: Qualified stars (`a.b.*`, `cat.db.t.*`, `struct(a.b.*)`) now match `db` and `catalog`
+    qualifiers across `partial_lineage`, `query_facts`, and `check`.
+  - `#5`: Spark/Databricks `TABLE t` now parses as an operand of `UNION` / `INTERSECT` / `EXCEPT`
+    set operations (including `ALL`, `DISTINCT`, and `BY NAME`), without affecting `SELECT ALL` /
+    `SELECT DISTINCT table t` aliases.
+
 ## 0.5.0
 
 - **SQL templating & safe parameter binding** across all four languages:

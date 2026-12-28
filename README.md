@@ -71,36 +71,60 @@ print(execute("SELECT SUM(n) AS s FROM t", tables={"t": [{"n": 1}, {"n": 2}]}).r
 
 ## Performance
 
-Measured on `0.5.0` (`bf78a87`, PGO wheel, single core, nothing cached) against `sqlglot[c]==30.41.0`
+Measured on `0.5.1` (`8eb6b2a`, PGO wheel, single core, nothing cached) against `sqlglot[c]==30.41.0`
 (compiled C extension) and pure `sqlglot==30.41.0`, AMD Ryzen 9 7900X3D (24 threads), Python 3.13.17,
-median over 3 rounds, load 1.4–3.0.
+median over 3 rounds, load 1.3–2.3.
 
-Geometric-mean speedup across TPC-H, TPC-DS and identity corpora (DuckDB and Databricks):
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-dark.svg">
+    <img alt="Single-core speedup vs sqlglot[c] (compiled)" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed.svg" width="720">
+  </picture>
+</p>
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-pure-dark.svg">
+    <img alt="Single-core speedup vs pure sqlglot" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-pure.svg" width="720">
+  </picture>
+</p>
+
+Geometric-mean speedup across TPC-H and TPC-DS (DuckDB and Databricks) — all 6/6 operations above 10×
+vs `sqlglot[c]`:
 
 | Operation | vs `sqlglot[c]` | vs pure `sqlglot` |
 |---|--:|--:|
-| `tokenize` | **4.1×** | **21.1×** |
-| `parse` | **8.6×** | **29.3×** |
-| `generate` | **8.8×** | **18.6×** |
-| `transpile` | **26.5×** | **75.0×** |
-| `optimize` | **13.2×** | **21.9×** |
+| `tokenize` | **11.0×** | **65.7×** |
+| `parse` | **10.3×** | **37.0×** |
+| `generate` | **18.7×** | **38.9×** |
+| `transpile` | **37.3×** | **110.1×** |
+| `optimize` | **13.6×** | **22.6×** |
 | `lineage` | **11.7×** | **22.1×** |
 
 Representative median latency (`µs` per statement, DuckDB except where noted):
 
 | Task | `ferrosql` | `sqlglot[c]` | pure `sqlglot` | vs `sqlglot[c]` |
 |---|--:|--:|--:|--:|
-| TPC-H tokenize | 8.74 µs | 34.48 µs | 197.91 µs | 3.9× |
-| TPC-H parse | 16.52 µs | 156.99 µs | 545.69 µs | 9.5× |
-| TPC-H generate | 13.40 µs | 115.63 µs | 259.98 µs | 8.6× |
-| TPC-H transpile (`duckdb → databricks`) | 3.69 µs | 342.93 µs | 894.66 µs | **92.9×** |
-| TPC-H transpile (`databricks → duckdb`) | 4.79 µs | 257.56 µs | 746.83 µs | **53.8×** |
-| TPC-H optimize | 420.62 µs | 5,653.75 µs | 9,173.30 µs | 13.4× |
-| TPC-H lineage | 79.62 µs | 937.61 µs | 1,785.16 µs | 11.8× |
-| TPC-DS parse | 37.11 µs | 324.99 µs | 1,207.13 µs | 8.8× |
-| TPC-DS transpile (`duckdb → databricks`) | 29.38 µs | 620.87 µs | 1,825.21 µs | 21.1× |
-| TPC-DS optimize | 898.06 µs | 11,795.00 µs | 20,014.62 µs | 13.1× |
-| TPC-DS lineage | 203.02 µs | 2,490.44 µs | 4,565.97 µs | 12.3× |
+| TPC-H tokenize | 3.18 µs | 34.97 µs | 203.45 µs | **11.0×** |
+| TPC-H parse | 15.03 µs | 156.47 µs | 552.66 µs | **10.4×** |
+| TPC-H parse (`databricks`) | 14.84 µs | 167.35 µs | 568.56 µs | **11.3×** |
+| TPC-H generate | 6.57 µs | 114.61 µs | 255.93 µs | **17.4×** |
+| TPC-H generate (`databricks`) | 10.06 µs | 212.60 µs | 420.13 µs | **21.1×** |
+| TPC-H transpile (`duckdb → databricks`) | 3.67 µs | 342.88 µs | 903.99 µs | **93.3×** |
+| TPC-H transpile (`databricks → duckdb`) | 4.76 µs | 256.44 µs | 750.74 µs | **53.9×** |
+| TPC-H optimize | 401.76 µs | 5,576.57 µs | 9,027.51 µs | **13.9×** |
+| TPC-H lineage | 80.09 µs | 938.40 µs | 1,801.47 µs | **11.7×** |
+| TPC-DS tokenize | 7.30 µs | 78.62 µs | 497.05 µs | **10.8×** |
+| TPC-DS parse | 33.79 µs | 321.99 µs | 1,204.15 µs | **9.5×** |
+| TPC-DS parse (`databricks`) | 33.01 µs | 328.80 µs | 1,232.08 µs | **10.0×** |
+| TPC-DS generate | 15.46 µs | 271.51 µs | 592.06 µs | **17.6×** |
+| TPC-DS transpile (`duckdb → databricks`) | 28.57 µs | 616.73 µs | 1,799.28 µs | **21.6×** |
+| TPC-DS optimize | 859.75 µs | 11,651.25 µs | 19,841.84 µs | **13.6×** |
+| TPC-DS lineage | 204.75 µs | 2,514.44 µs | 4,527.93 µs | **12.3×** |
+
+<sub>Including the tiny `identity` benchmark (`SELECT 1`-style overhead floor), 5-corpus geomeans vs
+`sqlglot[c]` are `tokenize` 10.7×, `parse` 9.3×, `generate` 16.3×, `transpile` 26.9×, `optimize`
+13.6×, `lineage` 11.7×.</sub>
 
 See [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for multi-core batch
 throughput, caching, and how to reproduce.
@@ -249,7 +273,7 @@ scan covered. Check `unresolved`, `used_by_unknown`, `coverage`, and external no
 before dropping or renaming a column.
 
 ```sh
-uvx ferrosql@0.5.0 lineage path/to/sql
+uvx ferrosql@0.5.1 lineage path/to/sql
 # from a checkout of this repository (needs Rust):
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
 ```
@@ -280,7 +304,7 @@ codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git && codex p
 agy plugin install https://github.com/bmsuisse/ferrosql.git
 
 # Any other MCP client: a stdio server
-uvx ferrosql@0.5.0 lineage mcp /path/to/sql
+uvx ferrosql@0.5.1 lineage mcp /path/to/sql
 ```
 
 Then ask, for example: "Where does `marts.customers.customer_lifetime_value` come from?" or
