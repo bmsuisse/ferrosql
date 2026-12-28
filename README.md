@@ -161,6 +161,76 @@ string rendered = Sql.Render($"SELECT * FROM {tbl:table} WHERE {cond}", "postgre
 BoundSql bound = Sql.Bind($"SELECT * FROM {tbl:i} WHERE {cond:q}", "postgres");
 ```
 
+### Composable clauses
+
+Empty-eliding `Fragment` combinators (`where_all`/`whereAll`/`WhereAll`, `where_any`, `and_all`,
+`or_all`, `set_all`, `order_by`, `comma_all`, `opt`, `asc`, `desc`) drop empty, `None`, and `null`
+parts, keep single clauses free of extra parentheses, guard trailing `--` line comments with `\n`,
+and expose `is_empty` / `isEmpty()` / `IsEmpty`.
+
+Python 3.14+:
+
+```python
+w = ferrosql.where_all([
+    ferrosql.opt(name, lambda n: t"name = {n}"),
+    ferrosql.opt(min_age, lambda a: t"age >= {a}"),
+    ferrosql.or_all([t"role = {role}", t"staff = {True}"]),
+])
+o = ferrosql.order_by([ferrosql.asc("name"), ferrosql.desc("id")])
+sql, params = ferrosql.bind(t"SELECT id, name FROM users {w} {o}", dialect="postgres")
+```
+
+Rust:
+
+```rust
+let w = where_all([
+    opt(name, |n| fragment!("name = {n}")),
+    opt(min_age, |a| fragment!("age >= {a}")),
+    Ok(Some(or_all([
+        fragment!("role = {role}"),
+        fragment!("staff = {flag}", flag = true),
+    ])?)),
+])?;
+let cols = comma_all([fragment!("id")?, fragment!("name")?])?;
+let o = order_by([asc("name"), desc("id")])?;
+let bound = bind!("postgres", "SELECT {cols} FROM users {w} {o}")?;
+```
+
+TypeScript:
+
+```ts
+const w = whereAll([
+  opt(name, (n) => fragment`name = ${n}`),
+  opt(minAge, (a) => fragment`age >= ${a}`),
+  orAll([fragment`role = ${role}`, fragment`staff = ${true}`]),
+])
+const o = orderBy([asc('name'), desc('id')])
+const { sql, params } = bind('postgres')`SELECT id, name FROM users ${w} ${o}`
+
+const updates = setAll([opt(name, (n) => fragment`name = ${n}`)])
+if (!updates.isEmpty()) {
+  const upd = bind('postgres')`UPDATE users ${updates} WHERE id = ${42}`
+}
+```
+
+C#:
+
+```csharp
+var w = Sql.WhereAll([
+    Sql.Opt(name, n => Sql.Fragment($"name = {n}")),
+    Sql.Opt(minAge, a => Sql.Fragment($"age >= {a}")),
+    Sql.OrAll([Sql.Fragment($"role = {role}"), Sql.Fragment($"staff = {true}")]),
+]);
+var o = Sql.OrderBy([Sql.Asc("name"), Sql.Desc("id")]);
+var bound = Sql.Bind($"SELECT id, name FROM users {w} {o}", "postgres");
+
+var updates = Sql.SetAll([Sql.Opt(name, n => Sql.Fragment($"name = {n}"))]);
+if (!updates.IsEmpty)
+{
+    var upd = Sql.Bind($"UPDATE users {updates} WHERE id = {42}", "postgres");
+}
+```
+
 ## Rust
 
 ```rust
@@ -214,6 +284,9 @@ console.log(partialLineage('SELECT SUM(total) AS s FROM orders')[0]?.sources)
 console.log(check('SELECT nmae FROM users', { users: ['id', 'name'] })[0]?.suggestions)
 // [ "name" ]
 ```
+
+It offers less than the Python package: see the [TypeScript examples](https://github.com/bmsuisse/ferrosql/blob/main/examples/README.md#typescript)
+and the [TypeScript page](https://github.com/bmsuisse/ferrosql/blob/main/crates/ferrosql-node/README.md).
 
 ## Lineage app
 
@@ -276,9 +349,6 @@ a column.
 The [guide](https://github.com/bmsuisse/ferrosql/blob/main/book/src/lineage-app.md) covers table
 metadata, how table names are derived and every option.
 
-It offers less than the Python package: see the [TypeScript examples](https://github.com/bmsuisse/ferrosql/blob/main/examples/README.md#typescript)
-and the [TypeScript page](https://github.com/bmsuisse/ferrosql/blob/main/crates/ferrosql-node/README.md).
-
 ## C#
 
 All the logic is in Rust; the package calls it over P/Invoke. It is not published on NuGet yet, so
@@ -320,6 +390,7 @@ It offers less than the Python package: see the [C# examples](https://github.com
 ## Beyond sqlglot
 
 Each has a page in the [user guide](https://bmsuisse.github.io/ferrosql/):
+[SQL templating and composable clauses](https://bmsuisse.github.io/ferrosql/templating.html),
 [check a query against a schema](https://bmsuisse.github.io/ferrosql/check.html),
 [lineage that reports what it cannot resolve](https://bmsuisse.github.io/ferrosql/lineage.html),
 [tables read and written](https://bmsuisse.github.io/ferrosql/facts.html),
