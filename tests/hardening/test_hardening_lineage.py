@@ -51,7 +51,6 @@ def test_complete_answers_are_true(connection, known):
     assert total > 4000 and complete > (0.95 if known is SCHEMA else 0.2) * total
 
 
-@pytest.mark.xfail(reason="lineage: unqualified USING column after a later join adds that table's column", strict=True)
 def test_using_column_then_join():
     column = ferrosql.partial_lineage("SELECT c FROM v AS a JOIN v AS b USING (c) CROSS JOIN u", SCHEMA, "duckdb")
     assert not column.columns[0].complete or sources(column.columns[0]) == {"v.c"}

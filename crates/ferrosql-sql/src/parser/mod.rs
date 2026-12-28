@@ -1313,6 +1313,16 @@ impl Parser {
                 }
             }
         }
+        self.parse_remaining_chunks(parse_method, sep_first_statement, &mut expressions)?;
+        Ok(expressions)
+    }
+
+    fn parse_remaining_chunks(
+        &mut self,
+        parse_method: ParseFn,
+        sep_first_statement: bool,
+        expressions: &mut Vec<Option<NodeId>>,
+    ) -> Res<()> {
         while self.chunk_index < self.chunks.len() {
             self.advance_chunk();
             if self.peek(TokenType::ELSE) {
@@ -1328,7 +1338,7 @@ impl Parser {
                     self.raise_error("Invalid expression / Unexpected token")?;
                     self.check_errors()?;
                 }
-                return Ok(expressions);
+                return Ok(());
             }
             if !expressions.is_empty() && !self.has_next() && self.match_(TokenType::END) {
                 expressions.push(Some(self.parse_batch_end()?));
@@ -1337,14 +1347,14 @@ impl Parser {
             expressions.push(parse_method(self)?);
             // A T-SQL `IF` body may hold its own `ELSE`
             if sep_first_statement && self.is_tsql() && self.peek(TokenType::ELSE) {
-                return Ok(expressions);
+                return Ok(());
             }
             if self.index < self.tokens.len() as isize {
                 self.raise_error("Invalid expression / Unexpected token")?;
             }
             self.check_errors()?;
         }
-        Ok(expressions)
+        Ok(())
     }
 
     fn destructive_keywords(&self, tokens: &[Token]) -> Vec<&'static str> {
@@ -1450,7 +1460,12 @@ impl Parser {
                     self.raise_error("Invalid expression / Unexpected token")?;
                 }
                 self.check_errors()?;
-                Ok(vec![statement])
+                if self.chunks.is_empty() {
+                    return Ok(vec![statement]);
+                }
+                let mut statements = vec![statement];
+                self.parse_remaining_chunks(parse_method, false, &mut statements)?;
+                Ok(statements)
             })();
             let statements = self.unported.finish("Parser", statements)?;
             self.require_nodes(expected, &statements)?;
