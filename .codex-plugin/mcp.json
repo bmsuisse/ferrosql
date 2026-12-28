@@ -3,7 +3,7 @@
     "ferrosql": {
       "command": "uvx",
       "args": [
-        "ferrosql@0.5.1",
+        "ferrosql@0.6.0",
         "lineage",
         "mcp",
         "."

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0
+
+- **Composable SQL template clauses** across Rust, Python 3.14+, TypeScript/Node/Bun, and C/C#:
+  - Added empty-eliding `Fragment` clause combinators (`where_all`/`whereAll`/`WhereAll`,
+    `where_any`/`whereAny`/`WhereAny`, `and_all`/`andAll`/`AndAll`, `or_all`/`orAll`/`OrAll`,
+    `set_all`/`setAll`/`SetAll`, `order_by`/`orderBy`/`OrderBy`,
+    `comma_all`/`commaAll`/`CommaAll`, `opt`/`Opt`, `asc`/`Asc`, `desc`/`Desc`) and
+    `is_empty` / `isEmpty()` / `IsEmpty` helpers.
+  - Added automatic trailing `--` line-comment splice guards so appended clauses or closing `)`
+    are never swallowed by a fragment ending in a line comment.
+  - Added runnable Rust (`template_clauses.rs`) and Python 3.14 (`tstring_clauses.py`) examples
+    included directly from `book/src/templating.md`.
+- **Analysis fixes & strict shadowing mode:**
+  - `#6`: `query_blocks` `Condition.relations` now includes shadowing relations (`by`) alongside
+    the shadowed relation for `Resolution::Shadowed` across `WHERE`, `ON`, `HAVING`, `QUALIFY`,
+    and correlated subqueries.
+  - `#7`: Added opt-in `LineageOptions { strict_shadowing }` (`strict_shadowing=True` in Python,
+    `strictShadowing: true` in TypeScript/Node and C ABI) for `partial_lineage` and `query_blocks`
+    to report schema-less same-scope Spark/Databricks struct shadowing conservatively.
+
 ## 0.5.1
 
 - **Performance (Waves 9–11) — all 6/6 operations above 10× vs `sqlglot[c]`** (TPC-H + TPC-DS

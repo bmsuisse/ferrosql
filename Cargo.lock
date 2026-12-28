@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql",
  "ferrosql-core",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-analysis"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-core",
  "ferrosql-sql",
@@ -273,14 +273,14 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-base"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-core",
 ]
 
 [[package]]
 name = "ferrosql-c"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql",
  "serde",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-conformance"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-core",
  "serde_json",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-analysis",
  "ferrosql-base",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-executor"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-core",
  "ferrosql-optimizer",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-lineage"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "axum",
  "ferrosql",
@@ -338,11 +338,11 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-macros"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "ferrosql-node"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql",
  "napi",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-optimizer"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-core",
  "ferrosql-sql",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-python"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-core",
  "ferrosql-lineage",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-sql"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-base",
  "ferrosql-core",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosql-tokenizer"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "ferrosql-base",
  "ferrosql-core",
