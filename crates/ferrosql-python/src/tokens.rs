@@ -808,7 +808,7 @@ fn tokenize_cached(py: Python<'_>, sql: &str, spec: &str) -> PyResult<Option<Tok
             let mut slot = cell.borrow_mut();
             let cached = slot.as_mut()?;
             if cached.spec == spec {
-                Some(cached.core.tokenize(sql).map_err(SqlglotError::from))
+                Some(cached.core.tokenize_once(sql).map_err(SqlglotError::from))
             } else {
                 None
             }
@@ -823,7 +823,7 @@ fn tokenize_cached(py: Python<'_>, sql: &str, spec: &str) -> PyResult<Option<Tok
             return Ok(None);
         }
         let mut core = dialect.tokenizer_of(&dialect).map_err(|e| to_py(py, &e))?;
-        let found = core.tokenize(sql).map_err(SqlglotError::from);
+        let found = core.tokenize_once(sql).map_err(SqlglotError::from);
         FAST_TOKENIZER.with(|cell| {
             *cell.borrow_mut() = Some(CachedTokenizer {
                 spec: dialect.data.name,
@@ -849,7 +849,7 @@ fn tokenize_cached(py: Python<'_>, sql: &str, spec: &str) -> PyResult<Option<Tok
             }
         }
     };
-    let found = py.detach(|| cached.core.tokenize(sql).map_err(SqlglotError::from));
+    let found = py.detach(|| cached.core.tokenize_once(sql).map_err(SqlglotError::from));
     FAST_TOKENIZER.with(|cell| {
         *cell.borrow_mut() = Some(cached);
     });
@@ -879,8 +879,11 @@ pub fn tokenize<'py>(
     if !has_custom_dialects() {
         let spec = match target {
             None => Some(std::borrow::Cow::Borrowed("")),
-            Some(obj) if !obj.is_truthy()? => Some(std::borrow::Cow::Borrowed("")),
-            Some(obj) => obj.cast::<PyString>().ok().and_then(|s| s.to_cow().ok()),
+            Some(obj) => match obj.cast::<PyString>() {
+                Ok(s) => s.to_cow().ok(),
+                Err(_) if !obj.is_truthy()? => Some(std::borrow::Cow::Borrowed("")),
+                Err(_) => None,
+            },
         };
         if let Some(spec) = spec
             && let Some(tokens) = tokenize_cached(py, sql, &spec)?

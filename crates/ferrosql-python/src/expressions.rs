@@ -293,8 +293,17 @@ fn handle(node: &Bound<'_, Node>) -> PyResult<Handle> {
     Ok(handle)
 }
 
+/// Lock-free `Kind -> PyType` table frozen once all built-in classes are registered.
+static KIND_CLASSES: PyOnceLock<Vec<Option<Py<PyType>>>> = PyOnceLock::new();
+
 /// The class that new objects of such nodes get.
 fn registered(py: Python<'_>, kind: Kind, subclass: Option<&Subclass>) -> PyResult<Py<PyType>> {
+    if subclass.is_none()
+        && let Some(cache) = KIND_CLASSES.get(py)
+        && let Some(Some(cls)) = cache.get(kind as usize)
+    {
+        return Ok(cls.clone_ref(py));
+    }
     let registry = registry();
     let cls = match subclass {
         Some(subclass) => registry.subclasses.get(&subclass.id()),
@@ -735,6 +744,26 @@ impl Node {
             .keys
             .extend(kind.info().arg_types.iter().map(|(key, _)| *key));
         Ok(())
+    }
+
+    #[staticmethod]
+    fn _freeze_registry(py: Python<'_>) {
+        let _ = KIND_CLASSES.get_or_init(py, || {
+            let registry = registry();
+            let len = registry
+                .kinds
+                .keys()
+                .map(|k| *k as usize)
+                .max()
+                .map_or(0, |m| m + 1);
+            let mut vec: Vec<Option<Py<PyType>>> = (0..len).map(|_| None).collect();
+            for (&kind, cls) in &registry.kinds {
+                if let Some(slot) = vec.get_mut(kind as usize) {
+                    *slot = Some(cls.clone_ref(py));
+                }
+            }
+            vec
+        });
     }
 
     // py: expressions/core.py::Expression.__init__

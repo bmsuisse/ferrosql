@@ -438,6 +438,8 @@ pub struct Parser {
     errors: Vec<ParseError>,
     pub tokens: Vec<Token>,
     pub index: isize,
+    curr_type: TokenType,
+    next_type: TokenType,
     pub prev_comments: Vec<String>,
     pub(crate) chunks: Vec<Vec<Token>>,
     /// How many T-SQL `BEGIN` blocks are open.
@@ -592,6 +594,8 @@ impl Parser {
             errors: Vec::new(),
             tokens: Vec::new(),
             index: 0,
+            curr_type: TokenType::SENTINEL,
+            next_type: TokenType::SENTINEL,
             prev_comments: Vec::new(),
             chunks: Vec::new(),
             block_depth: 0,
@@ -634,12 +638,14 @@ impl Parser {
         self.token(self.index - 1)
     }
 
+    #[inline]
     pub fn curr_type(&self) -> TokenType {
-        self.curr().token_type
+        self.curr_type
     }
 
+    #[inline]
     pub fn next_type(&self) -> TokenType {
-        self.next_token().token_type
+        self.next_type
     }
 
     pub fn prev_type(&self) -> TokenType {
@@ -670,13 +676,21 @@ impl Parser {
     pub fn advance_by(&mut self, times: isize) {
         self.index += times;
         self.steps += 1;
+        let cur = usize::try_from(self.index).ok();
+        self.curr_type = cur
+            .and_then(|i| self.tokens.get(i))
+            .map_or(TokenType::SENTINEL, |t| t.token_type);
+        self.next_type = cur
+            .and_then(|i| self.tokens.get(i + 1))
+            .map_or(TokenType::SENTINEL, |t| t.token_type);
         let index = usize::try_from(self.index - 1).ok();
         let prev = index.and_then(|index| self.tokens.get(index));
         match prev {
             Some(prev) if !prev.comments.is_empty() => {
                 self.prev_comments = prev.comments.clone();
             }
-            _ => self.prev_comments.clear(),
+            _ if !self.prev_comments.is_empty() => self.prev_comments.clear(),
+            _ => {}
         }
     }
 
@@ -958,7 +972,9 @@ impl Parser {
                 self.raise_error(&message)?;
             }
         }
-        if self.options.error_level != ErrorLevel::Ignore {
+        if self.options.error_level != ErrorLevel::Ignore
+            && self.ast.has_error_messages(id, args_len)
+        {
             for message in self.ast.error_messages(id, args_len) {
                 self.raise_error(&message)?;
             }

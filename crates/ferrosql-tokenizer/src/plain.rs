@@ -37,6 +37,8 @@ struct Pair {
 #[derive(Clone)]
 pub(crate) struct Plain {
     class: [Class; 256],
+    /// Fast lookup for identifier continuation bytes (`Class::Word | Class::Digit`).
+    is_word_byte: [bool; 256],
     /// By [`pack`] (words up to 16 ASCII bytes).
     words: FastMap<u128, Word>,
     /// Uppercase keywords of length `17..=63`.
@@ -82,6 +84,7 @@ impl Default for Plain {
     fn default() -> Self {
         Self {
             class: [Class::Special; 256],
+            is_word_byte: [false; 256],
             words: FastMap::default(),
             long_words: FastMap::default(),
             long_lengths: 0,
@@ -201,8 +204,14 @@ impl Plain {
                 .and_then(|t| t.children.get(&'-'))
                 .is_some_and(|t| t.terminal && t.children.is_empty());
 
+        let mut is_word_byte = [false; 256];
+        for (slot, &c) in is_word_byte.iter_mut().zip(&class) {
+            *slot = matches!(c, Class::Word | Class::Digit);
+        }
+
         let mut found = Self {
             class,
+            is_word_byte,
             words: FastMap::default(),
             long_words: FastMap::default(),
             long_lengths: 0,
@@ -270,10 +279,17 @@ impl Plain {
 impl TokenizerCore {
     /// Adds the tokens up to the first one that is special, and stops at the end of a token.
     pub(crate) fn _scan_plain(&mut self) {
+        let sql = std::mem::take(&mut self.ascii);
+        self._scan_plain_str(&sql);
+        self.ascii = sql;
+    }
+
+    /// Scans the plain ASCII prefix of `sql` directly without copying it into `self.ascii`.
+    /// Every byte before the committed `self._current` is guaranteed ASCII (`< 128`).
+    pub(crate) fn _scan_plain_str(&mut self, sql: &str) {
         if self._has_unicode_identifiers {
             return;
         }
-        let sql = std::mem::take(&mut self.ascii);
         let bytes = sql.as_bytes();
         let plain = &self.tables.plain;
         let after_newline = |at: usize| match bytes.get(at.wrapping_sub(1)) {
@@ -293,6 +309,8 @@ impl TokenizerCore {
         let mut at = self._current;
         let mut done = None;
         let mut prev_token_line = self._prev_token_line;
+        let mut has_comment = !self._comments.is_empty();
+        let mut prev_has_comment = self.tokens.last().is_some_and(|t| !t.comments.is_empty());
         let mut parameter = self
             .tokens
             .last()
@@ -300,7 +318,7 @@ impl TokenizerCore {
         if after_newline(at) {
             (line, line_start) = (line + 1, at);
         }
-        loop {
+        'scan: loop {
             let Some(found) = class(at) else {
                 // Trailing spaces/newlines at EOF finish cleanly without widening to `Vec<char>`.
                 if at > self._current {
@@ -322,7 +340,7 @@ impl TokenizerCore {
                     continue;
                 }
                 Class::Word => {
-                    while matches!(class(at), Some(Class::Word | Class::Digit)) {
+                    while at < bytes.len() && plain.is_word_byte[usize::from(bytes[at])] {
                         at += 1;
                     }
                     if !ends(at) || parameter {
@@ -391,15 +409,20 @@ impl TokenizerCore {
                                 if b == b'\n' || (!nl_only && b == b'\r') {
                                     break;
                                 }
+                                if b >= 128 {
+                                    break 'scan;
+                                }
                                 end += 1;
                             }
                             let comment = sql[start + 2..end].to_owned();
                             if prev_token_line == Some(line) {
                                 if let Some(last) = self.tokens.last_mut() {
                                     last.comments.push(comment);
+                                    prev_has_comment = true;
                                 }
                             } else {
                                 self._comments.push(comment);
+                                has_comment = true;
                             }
                             at = end;
                             done = Some((at, line, at.wrapping_sub(line_start)));
@@ -420,7 +443,8 @@ impl TokenizerCore {
                 }
                 Class::Quoted(token_type, end) => {
                     let rest = &bytes[start + 1..];
-                    let stop = |&byte: &u8| byte == end || byte == b'\\' || byte == b'\n';
+                    let stop =
+                        |&byte: &u8| byte == end || byte == b'\\' || byte == b'\n' || byte >= 128;
                     let Some(len) = rest.iter().position(stop) else {
                         break;
                     };
@@ -448,33 +472,45 @@ impl TokenizerCore {
             let mut token_type = token_type;
             let mut token_text: crate::tokens::Text = text.into();
             let mut token_start = start;
-            if !self._comments.is_empty()
-                && token_type == TokenType::SEMICOLON
-                && let Some(last) = self.tokens.last_mut()
-            {
-                last.comments.extend(std::mem::take(&mut self._comments));
-            }
-            if let Some(prev) = self.tokens.last()
-                && (!self._comments.is_empty() || !prev.comments.is_empty())
-                && !self.tables.commands.contains(&prev.token_type)
-                && let Some(prev_text) = sql.get(prev.start..=prev.end)
-            {
-                let raw_curr = &sql[start..at];
-                let mut merged = String::with_capacity(prev_text.len() + 1 + raw_curr.len());
-                merged.push_str(prev_text);
-                merged.push(' ');
-                merged.push_str(raw_curr);
-                merged.make_ascii_uppercase();
-                if let Some(&kt) = self.tables.keywords.get(&merged)
-                    && let Some(mut prev) = self.tokens.pop()
+            let comments = if has_comment || prev_has_comment {
+                if has_comment
+                    && token_type == TokenType::SEMICOLON
+                    && let Some(last) = self.tokens.last_mut()
                 {
-                    prev.comments.extend(std::mem::take(&mut self._comments));
-                    self._comments = prev.comments;
-                    token_start = prev.start;
-                    token_type = kt;
-                    token_text = merged.into();
+                    last.comments.extend(std::mem::take(&mut self._comments));
+                    has_comment = false;
                 }
-            }
+                if let Some(prev) = self.tokens.last()
+                    && !self.tables.commands.contains(&prev.token_type)
+                    && let Some(prev_text) = sql.get(prev.start..=prev.end)
+                {
+                    let raw_curr = &sql[start..at];
+                    let mut merged = String::with_capacity(prev_text.len() + 1 + raw_curr.len());
+                    merged.push_str(prev_text);
+                    merged.push(' ');
+                    merged.push_str(raw_curr);
+                    merged.make_ascii_uppercase();
+                    if let Some(&kt) = self.tables.keywords.get(&merged)
+                        && let Some(mut prev) = self.tokens.pop()
+                    {
+                        prev.comments.extend(std::mem::take(&mut self._comments));
+                        self._comments = prev.comments;
+                        has_comment = !self._comments.is_empty();
+                        token_start = prev.start;
+                        token_type = kt;
+                        token_text = merged.into();
+                    }
+                }
+                if has_comment {
+                    has_comment = false;
+                    std::mem::take(&mut self._comments)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            prev_has_comment = !comments.is_empty();
             parameter = token_type == TokenType::PARAMETER;
             let col = at.wrapping_sub(line_start);
             self.tokens.push(Token {
@@ -484,7 +520,7 @@ impl TokenizerCore {
                 col,
                 start: token_start,
                 end: at - 1,
-                comments: std::mem::take(&mut self._comments),
+                comments,
             });
             prev_token_line = Some(line);
             done = Some((at, line, col));
@@ -498,7 +534,6 @@ impl TokenizerCore {
             self._col = col;
             self._prev_token_line = prev_token_line;
         }
-        self.ascii = sql;
     }
 }
 

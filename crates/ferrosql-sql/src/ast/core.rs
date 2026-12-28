@@ -85,7 +85,12 @@ impl Ast {
         let mut has_child = false;
         for (key, value) in args {
             has_child |= matches!(value, Value::Node(_) | Value::List(_));
-            own.insert(key.into(), value);
+            let key = key.into();
+            if own.0.is_empty() {
+                own.0.push((key, value));
+            } else {
+                own.insert(key, value);
+            }
         }
         if kind.is_subclass(Kind::DateTrunc) {
             self.init_date_trunc(id);
@@ -797,6 +802,25 @@ impl Ast {
     /// let expected = "Required keyword: 'this' missing for <class 'sqlglot.expressions.core.Paren'>";
     /// assert_eq!(ast.error_messages(paren, None), [expected]);
     /// ```
+    /// Fast zero-allocation check matching [`Self::error_messages`] being non-empty.
+    pub(crate) fn has_error_messages(&self, id: NodeId, args_len: Option<usize>) -> bool {
+        let info = self[id].kind.info();
+        let is_missing = |key: &str| match self.get(id, key) {
+            Value::List(values) => values.is_empty(),
+            value => value.is_none(),
+        };
+        if info
+            .arg_types
+            .iter()
+            .any(|&(key, required)| required && is_missing(key))
+        {
+            return true;
+        }
+        args_len.is_some_and(|len| {
+            len > info.arg_types.len() && !info.is_var_len_args && self.is(id, Kind::Func)
+        })
+    }
+
     // py: expressions/core.py::Expression.error_messages
     pub fn error_messages(&self, id: NodeId, args_len: Option<usize>) -> Vec<String> {
         let signature = self.signature(id);

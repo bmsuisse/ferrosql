@@ -476,6 +476,7 @@ def _finish():
     """Attaches what needs the generated classes to exist."""
     for cls in _CLASSES:
         Node._register(cls, cls.__name__)
+    Node._freeze_registry()
     for cls, members in (
         (Literal, {"number": classmethod(_literal_number), "to_py": Expr.to_py,
                    # sqlglot returns the arg itself, not a bool

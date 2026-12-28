@@ -445,6 +445,18 @@ impl TokenizerCore {
 
     fn _run(&mut self, sql: &str) -> Result<(), TokenError> {
         self.reset();
+        self.size = sql.len();
+        // About one token per four characters of typical SQL
+        self.tokens.reserve(sql.len() / 4 + 1);
+        self._scan_plain_str(sql);
+        if self._current >= sql.len() && self._index_error.is_none() {
+            if !self._comments.is_empty()
+                && let Some(last) = self.tokens.last_mut()
+            {
+                last.comments.extend(std::mem::take(&mut self._comments));
+            }
+            return Ok(());
+        }
         if sql.is_ascii() {
             self.ascii.push_str(sql);
             self.size = self.ascii.len();
@@ -452,8 +464,6 @@ impl TokenizerCore {
             self.sql.extend(sql.chars());
             self.size = self.sql.len();
         }
-        // About one token per four characters of typical SQL
-        self.tokens.reserve(self.size / 4 + 1);
 
         let failed_at = match (self._scan(false), self._index_error) {
             (_, Some(position)) => Some(position),
