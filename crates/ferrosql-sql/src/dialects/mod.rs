@@ -117,6 +117,12 @@ impl TokenSet {
     pub fn contains(&self, token: TokenType) -> bool {
         self.0[token as usize / 64] & (1 << (token as usize % 64)) != 0
     }
+
+    pub fn union_with(&mut self, other: &Self) {
+        for (dst, &src) in self.0.iter_mut().zip(&other.0) {
+            *dst |= src;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

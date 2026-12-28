@@ -95,13 +95,16 @@ impl Parser {
                 return Ok(statement);
             }
         }
-        if self
+        if !matches!(
+            token_type,
+            TokenType::SELECT | TokenType::WITH | TokenType::L_PAREN
+        ) && (self
             .dialect
             .tokenizer_config()?
             .commands
             .contains(&token_type)
             // As its tokenizer had it
-            || self.legacy && token_type == TokenType::END
+            || self.legacy && token_type == TokenType::END)
         {
             self.advance();
             return self.parse_command().map(Some);

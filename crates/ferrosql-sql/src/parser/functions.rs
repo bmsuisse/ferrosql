@@ -450,6 +450,27 @@ impl Parser {
             return Ok(None);
         }
 
+        if token_type == TokenType::NUMBER && self.tables.base_number_primary {
+            self.advance();
+            let prev = self.prev();
+            let (line, col, start, end) = (prev.line, prev.col, prev.start, prev.end);
+            let text = prev.text.clone();
+            let node = make!(self.ast, Kind::Literal, this = text, is_string = false);
+            self.update_positions_raw(node, line, col, start, end);
+            return self.finish(node, Vec::new()).map(Some);
+        }
+        if token_type == TokenType::STRING && self.tables.base_string_primary {
+            self.advance();
+            let prev = self.prev();
+            let (line, col, start, end) = (prev.line, prev.col, prev.start, prev.end);
+            let text = prev.text.clone();
+            let node = make!(self.ast, Kind::Literal, this = text, is_string = true);
+            self.update_positions_raw(node, line, col, start, end);
+            let node = self.finish(node, Vec::new()).map(Some)?;
+            self.join_continued_strings(node);
+            return Ok(node);
+        }
+
         let token = self.curr().clone();
         self.advance();
         self.parse_primary_token(&token)

@@ -347,10 +347,16 @@ fn wrap_new<'py>(
     subclass: Option<&'static Subclass>,
     above: Option<Bound<'py, Node>>,
 ) -> PyResult<Bound<'py, Node>> {
+    static NODE_NEW: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let cls = registered(py, kind, subclass)?;
-    let node = py
-        .get_type::<Node>()
-        .call_method1(intern!(py, "__new__"), (cls,))?;
+    let node_new = NODE_NEW.get_or_try_init(py, || {
+        Ok::<_, PyErr>(
+            py.get_type::<Node>()
+                .getattr(intern!(py, "__new__"))?
+                .unbind(),
+        )
+    })?;
+    let node = node_new.bind(py).call1((cls,))?;
     let node: Bound<'py, Node> = node.cast_into()?;
     node.get().handle.get_or_init(|| handle.clone());
     let node = remember(&node, handle.clone())?;

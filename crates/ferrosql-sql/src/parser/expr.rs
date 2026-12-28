@@ -1,7 +1,7 @@
 //! Operator precedence chain, from assignment down to unary.
 
 use super::statement::SelectArgs;
-use super::{Parser, Res, token_get, upper_text, with_upper};
+use super::{ExprChain, Parser, Res, token_get, upper_text, with_upper};
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::{Entry, IsPredicatePrecedence};
 use crate::expressions::{Name, PyScalar};
@@ -125,6 +125,13 @@ impl Parser {
 
     // py: parser.py::Parser._parse_alias
     pub fn parse_alias_base(&mut self, this: Option<NodeId>, explicit: bool) -> Res {
+        if explicit && self.curr_type() != TokenType::ALIAS {
+            return Ok(this);
+        }
+        if self.tables.default_id_var && !self.tables.alias_start_tokens.contains(self.curr_type())
+        {
+            return Ok(this);
+        }
         self.reach("_parse_alias");
         // LIMIT and OFFSET can be identifiers in some dialects and clauses in others.
         if self.can_parse_limit_or_offset()? {
@@ -136,7 +143,11 @@ impl Parser {
         }
 
         let any_token = self.match_(TokenType::ALIAS);
-        let mut comments = self.prev_comments.clone();
+        let mut comments = if self.prev_comments.is_empty() {
+            Vec::new()
+        } else {
+            self.prev_comments.clone()
+        };
 
         if explicit && !any_token {
             return Ok(this);
@@ -185,8 +196,199 @@ impl Parser {
         self.finish(id, comments).map(Some)
     }
 
+    #[inline]
+    fn is_expr_continuation(&self) -> bool {
+        self.tables.expr_infix_tokens.contains(self.curr_type())
+            || (self.curr().text.len() == 2 && self.curr().text.eq_ignore_ascii_case("AT"))
+    }
+
+    /// Direct expression precedence chain for dialects with base or Spark2 expression hooks.
+    /// Avoids ~11 indirect hook calls and table probes per plain operand.
+    /// Levels: 1=assignment, 2=disjunction, 3=conjunction, 4=equality, 5=comparison,
+    ///         6=range, 7=bitwise, 8=term, 9=factor.
+    fn parse_expr_prec(&mut self, min_prec: u8, parse_is: bool) -> Res {
+        let this = self.parse_unary_base()?;
+        if this.is_some() && !self.is_expr_continuation() {
+            return Ok(this);
+        }
+        self.finish_expr_prec(this, min_prec, parse_is)
+    }
+
+    fn parse_factor_operand_fast(&mut self) -> Res {
+        let mut this = self.parse_unary_base()?;
+        let flags = self.flags;
+        if !flags.exponent.is_empty() {
+            while let Some(kind) = token_get(flags.exponent, self.curr_type()) {
+                self.advance();
+                let comments = self.prev_comments.clone();
+                let expression = self.parse_unary_base()?;
+                this = self.binary(kind, this, expression, comments)?;
+            }
+        }
+        Ok(this)
+    }
+
+    #[inline(never)]
+    fn finish_expr_prec(&mut self, mut this: Option<NodeId>, min_prec: u8, parse_is: bool) -> Res {
+        let flags = self.flags;
+        // Level 10: exponent
+        if !flags.exponent.is_empty() {
+            while let Some(kind) = token_get(flags.exponent, self.curr_type()) {
+                self.advance();
+                let comments = self.prev_comments.clone();
+                let expression = self.parse_unary_base()?;
+                this = self.binary(kind, this, expression, comments)?;
+            }
+        }
+        // Level 9: factor
+        this = self.parse_at_time_zone(this)?;
+        while let Some(kind) = self.tables.factor.get(self.curr_type()) {
+            self.advance();
+            let comments = self.prev_comments.clone();
+            let expression = self.parse_factor_operand_fast()?;
+            if expression.is_none()
+                && kind == Kind::IntDiv
+                && !self.prev().text.is_empty()
+                && self.prev().text.chars().all(char::is_alphabetic)
+            {
+                self.retreat(self.index - 1);
+                return Ok(this);
+            }
+            this = self.binary(kind, this, expression, comments)?;
+            if let Some(node) = this {
+                if self.ast.is(node, Kind::Div) {
+                    let (typed, safe) = (self.dialect.typed_division, self.dialect.safe_division);
+                    self.ast.set(node, "typed", typed);
+                    self.ast.set(node, "safe", safe);
+                } else if self.ast.is(node, Kind::Mod) {
+                    let safe = self.dialect.safe_division;
+                    self.ast.set(node, "safe", safe);
+                }
+            }
+        }
+        // Level 8: term
+        if min_prec <= 8 {
+            while let Some(kind) = self.tables.term.get(self.curr_type()) {
+                self.advance();
+                let comments = self.prev_comments.clone();
+                let expression = self.parse_expr_prec(9, false)?;
+                this = self.binary(kind, this, expression, comments)?;
+                if let Some(collate) = this
+                    && self.ast.is(collate, Kind::Collate)
+                {
+                    self.normalize_collate(collate)?;
+                }
+            }
+        }
+        // Level 7: bitwise
+        if min_prec <= 7 {
+            this = self.finish_bitwise(this)?;
+        }
+        // Levels 6, 5, 4: Spark2 groups comparisons left-to-right before range predicates
+        if self.tables.expr_chain == ExprChain::Spark && min_prec <= 4 {
+            let operators = flags.comparison_operators.unwrap_or_default();
+            while let Some(&(_, kind)) = operators.iter().find(|(t, _)| *t == self.curr_type()) {
+                self.advance();
+                let comments = self.prev_comments.clone();
+                let left = crate::parsers::spark2::wrap_predicate_operand(self, this);
+                let right = self.parse_expr_prec(7, false)?;
+                let right = crate::parsers::spark2::wrap_predicate_operand(self, right);
+                this = Some(self.build_predicate(kind, left, right, comments, false)?);
+            }
+            if parse_is
+                && (self.is_range_token(self.curr_type())
+                    || flags.is_predicate_tokens.contains(self.curr_type()))
+            {
+                let wrapped = crate::parsers::spark2::wrap_predicate_operand(self, this);
+                this = self.finish_range(wrapped, true)?;
+            }
+        } else {
+            // Level 6: range
+            if min_prec <= 6 {
+                let range_is = if min_prec == 6 { parse_is } else { false };
+                this = self.finish_range(this, range_is)?;
+            }
+            // Level 5: comparison
+            if min_prec <= 5 {
+                while let Some(kind) = self.tables.comparison.get(self.curr_type()) {
+                    self.advance();
+                    let comments = self.prev_comments.clone();
+                    let expression = self.parse_expr_prec(6, false)?;
+                    this = Some(self.build_predicate(kind, this, expression, comments, false)?);
+                }
+            }
+            // Level 4: equality
+            if min_prec <= 4 {
+                loop {
+                    if let Some(kind) = self.tables.equality.get(self.curr_type()) {
+                        self.advance();
+                        let comments = self.prev_comments.clone();
+                        let expression = self.parse_expr_prec(5, false)?;
+                        this = Some(self.build_predicate(kind, this, expression, comments, false)?);
+                    } else if parse_is && self.is_predicate_ahead() {
+                        let index = self.index;
+                        let range = self.finish_range(this, true)?;
+                        this = self.parse_comparison_base(range)?;
+                        if self.index == index {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        // Level 3: conjunction
+        if min_prec <= 3 {
+            while let Some(kind) = token_get(flags.conjunction, self.curr_type()) {
+                self.advance();
+                let comments = self.prev_comments.clone();
+                let expression = self.parse_expr_prec(4, true)?;
+                this = self.binary(kind, this, expression, comments)?;
+            }
+        }
+        // Level 2: disjunction
+        if min_prec <= 2 {
+            while let Some(kind) = token_get(flags.disjunction, self.curr_type()) {
+                self.advance();
+                let comments = self.prev_comments.clone();
+                let expression = self.parse_expr_prec(3, true)?;
+                this = self.binary(kind, this, expression, comments)?;
+            }
+        }
+        // Level 1: assignment
+        if min_prec <= 1 {
+            if this.is_none() && token_get(flags.assignment, self.next_type()).is_some() {
+                let name = self.advance_any(true).then(|| self.prev().text.clone());
+                this = Some(self.ast.column(
+                    Name::Str(name.as_deref().unwrap_or("")),
+                    [None; 3],
+                    &[],
+                    None,
+                    true,
+                )?);
+            }
+            while let Some(kind) = token_get(flags.assignment, self.curr_type()) {
+                self.advance();
+                if let Some(column) = this
+                    && self.ast.is(column, Kind::Column)
+                    && self.ast.parts(column)?.len() == 1
+                {
+                    this = self.ast.child(column, "this");
+                }
+                let comments = self.prev_comments.clone();
+                let value = self.nested(|parser| parser.parse_expr_prec(1, true))?;
+                this = self.binary(kind, this, value, comments)?;
+            }
+        }
+        Ok(this)
+    }
+
     // py: parser.py::Parser._parse_assignment
     pub fn parse_assignment_base(&mut self) -> Res {
+        if self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(1, true);
+        }
         self.reach("_parse_assignment");
         let mut this = self.parse_disjunction()?;
         let flags = self.flags;
@@ -219,6 +421,9 @@ impl Parser {
 
     // py: parser.py::Parser._parse_disjunction
     pub fn parse_disjunction_base(&mut self) -> Res {
+        if self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(2, true);
+        }
         let mut this = self.parse_conjunction()?;
         let flags = self.flags;
         while let Some(kind) = token_get(flags.disjunction, self.curr_type()) {
@@ -232,6 +437,9 @@ impl Parser {
 
     // py: parser.py::Parser._parse_conjunction
     pub fn parse_conjunction_base(&mut self) -> Res {
+        if self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(3, true);
+        }
         self.reach("_parse_conjunction");
         let mut this = self.parse_equality(true)?;
         let flags = self.flags;
@@ -246,6 +454,9 @@ impl Parser {
 
     // py: parser.py::Parser._parse_equality
     pub fn parse_equality_base(&mut self, parse_is: bool) -> Res {
+        if self.tables.expr_chain == ExprChain::Base {
+            return self.parse_expr_prec(4, parse_is);
+        }
         self.reach("_parse_equality");
         let mut this = self.parse_comparison(None)?;
         loop {
@@ -344,6 +555,9 @@ impl Parser {
 
     // py: parser.py::Parser._parse_comparison
     pub fn parse_comparison_base(&mut self, this: Option<NodeId>) -> Res {
+        if this.is_none() && self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(5, false);
+        }
         let mut this = match this {
             Some(this) => Some(this),
             None => self.parse_range(None, false)?,
@@ -363,13 +577,28 @@ impl Parser {
 
     // py: parser.py::Parser._parse_range
     pub fn parse_range_base(&mut self, this: Option<NodeId>, parse_is: bool) -> Res {
+        if this.is_none() && self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(6, parse_is);
+        }
         self.reach("_parse_range");
-        let mut this = match this {
+        let this = match this {
             Some(this) => Some(this),
             None => self.parse_bitwise()?,
         };
+        self.finish_range(this, parse_is)
+    }
+
+    fn finish_range(&mut self, mut this: Option<NodeId>, parse_is: bool) -> Res {
         loop {
             if !parse_is && self.is_predicate_ahead() {
+                break;
+            }
+            let curr = self.curr_type();
+            if curr != TokenType::NOT
+                && !self.tables.range_parsers.contains(curr)
+                && curr != TokenType::ISNULL
+                && curr != TokenType::NOTNULL
+            {
                 break;
             }
             let negate = self.match_(TokenType::NOT);
@@ -788,8 +1017,15 @@ impl Parser {
 
     // py: parser.py::Parser._parse_bitwise
     pub fn parse_bitwise_base(&mut self) -> Res {
+        if self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(7, false);
+        }
         self.reach("_parse_bitwise");
-        let mut this = self.parse_term(true)?;
+        let this = self.parse_term(true)?;
+        self.finish_bitwise(this)
+    }
+
+    fn finish_bitwise(&mut self, mut this: Option<NodeId>) -> Res {
         loop {
             let token_type = self.curr_type();
             let bitwise = self.tables.bitwise.get(token_type);
@@ -833,6 +1069,9 @@ impl Parser {
 
     // py: parser.py::Parser._parse_term
     pub fn parse_term_base(&mut self, parse_mod: bool) -> Res {
+        if parse_mod && self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(8, false);
+        }
         let mut this = self.parse_factor(parse_mod)?;
         while let Some(kind) = self.tables.term.get(self.curr_type()) {
             self.advance();
@@ -880,6 +1119,9 @@ impl Parser {
 
     // py: parser.py::Parser._parse_factor
     pub fn parse_factor_base(&mut self, parse_mod: bool) -> Res {
+        if parse_mod && self.tables.expr_chain != ExprChain::Custom {
+            return self.parse_expr_prec(9, false);
+        }
         let operand = self.parse_factor_operand()?;
         let mut this = self.parse_at_time_zone(operand)?;
         while let Some(kind) = self.tables.factor.get(self.curr_type()) {
@@ -956,6 +1198,9 @@ impl Parser {
     // py: parser.py::Parser._parse_at_time_zone
     #[recursive::recursive]
     pub fn parse_at_time_zone(&mut self, this: Option<NodeId>) -> Res {
+        if self.curr().text.len() != 2 || !self.curr().text.eq_ignore_ascii_case("AT") {
+            return Ok(this);
+        }
         if !self.match_text_seq(&["AT", "TIME", "ZONE"]) {
             return Ok(this);
         }

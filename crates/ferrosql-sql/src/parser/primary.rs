@@ -656,7 +656,11 @@ impl Parser {
 
             let part = make!(self.ast, Kind::Identifier, this = text, quoted);
             self.update_positions_raw(part, line, col, start, end);
-            let part = self.finish(part, Vec::new())?;
+            let part = if !had_comments && self.prev_comments.is_empty() {
+                part
+            } else {
+                self.finish(part, Vec::new())?
+            };
             if head_len < 4 {
                 head[head_len] = Some(part);
                 head_len += 1;

@@ -227,7 +227,8 @@ fn build_int_div(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
 }
 
 // py: parsers/spark2.py::Spark2Parser._wrap_predicate_operand
-fn wrap_predicate_operand(p: &mut Parser, this: Option<NodeId>) -> Option<NodeId> {
+// py: parsers/spark2.py::Spark2Parser._parse_equality
+pub(crate) fn wrap_predicate_operand(p: &mut Parser, this: Option<NodeId>) -> Option<NodeId> {
     match this {
         Some(node)
             if p.ast.is(node, Kind::Binary)
@@ -253,7 +254,7 @@ fn parse_statement(p: &mut Parser) -> Res {
 }
 
 // py: parsers/spark2.py::Spark2Parser._parse_equality
-fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
+pub(crate) fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
     // Spark groups comparisons left to right before applying a range predicate.
     let mut this = p.parse_bitwise()?;
     let operators = p.flags.comparison_operators.unwrap_or_default();

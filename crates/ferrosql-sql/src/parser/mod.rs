@@ -146,9 +146,17 @@ pub fn into_error(kind: Kind, sql: &str, error: SqlglotError) -> SqlglotError {
 
 const STRIDE: usize = 64;
 
+/// Whether a dialect uses the base or Spark2 expression precedence chain without overrides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExprChain {
+    Base,
+    Spark,
+    Custom,
+}
+
 /// O(1) lookup table for a `TokenType`-keyed parser table, pre-merged per `ParserClass`.
 pub(crate) struct TokenTable<V> {
-    set: TokenSet,
+    pub(crate) set: TokenSet,
     entries: FastMap<TokenType, V>,
 }
 
@@ -301,12 +309,21 @@ pub(crate) struct ParserTables {
     pub(crate) term: TokenTable<Kind>,
     pub(crate) factor: TokenTable<Kind>,
     pub(crate) no_paren_functions: TokenTable<Kind>,
+    pub(crate) expr_chain: ExprChain,
+    pub(crate) expr_infix_tokens: TokenSet,
+    pub(crate) alias_start_tokens: TokenSet,
+    pub(crate) default_id_var: bool,
+    pub(crate) base_number_primary: bool,
+    pub(crate) base_string_primary: bool,
+    pub(crate) default_batch_statements: bool,
 }
 
 fn parser_tables(class: ParserClass) -> &'static ParserTables {
     static CACHE: [OnceLock<ParserTables>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let flags = class.flags();
+        let hooks = parser_hooks(class);
+        let unported_empty = unported(class).missing.is_empty();
         let resolve_token = |table: Table| {
             move |tok: TokenType, entry: Entry<ParserClass>| {
                 let fun = match entry {
@@ -325,17 +342,110 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
                 (entry, fun)
             }
         };
+        let primary_parsers =
+            TokenTable::from_diff(class, |f| f.primary_parsers, resolve_token(Table::Primary));
+        let string_parsers =
+            TokenTable::from_diff(class, |f| f.string_parsers, resolve_token(Table::String));
+        let placeholder_parsers = TokenTable::from_diff(
+            class,
+            |f| f.placeholder_parsers,
+            resolve_parse(Table::Placeholder),
+        );
+        let range_parsers = TokenTable::from_diff(class, |f| f.range_parsers, |_, e| e);
+        let bitwise = TokenTable::from_diff(class, |f| f.bitwise, |_, e| e);
+        let json_operators = TokenTable::from_diff(class, |f| f.json_operators, |_, e| e);
+        let equality = TokenTable::from_pairs(flags.equality);
+        let comparison = TokenTable::from_pairs(flags.comparison);
+        let term = TokenTable::from_pairs(flags.term);
+        let factor = TokenTable::from_pairs(flags.factor);
+
+        let base_expr = ParserHooks::BASE.expr;
+        let same_expr = unported_empty
+            && std::ptr::fn_addr_eq(hooks.expr.parse_assignment, base_expr.parse_assignment)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_disjunction, base_expr.parse_disjunction)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_conjunction, base_expr.parse_conjunction)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_comparison, base_expr.parse_comparison)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_range, base_expr.parse_range)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_bitwise, base_expr.parse_bitwise)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_term, base_expr.parse_term)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_factor, base_expr.parse_factor)
+            && std::ptr::fn_addr_eq(
+                hooks.expr.parse_factor_operand,
+                base_expr.parse_factor_operand,
+            )
+            && std::ptr::fn_addr_eq(hooks.expr.parse_exponent, base_expr.parse_exponent)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_unary, base_expr.parse_unary)
+            && std::ptr::fn_addr_eq(hooks.expr.parse_type, base_expr.parse_type);
+        let expr_chain = if same_expr
+            && std::ptr::fn_addr_eq(hooks.expr.parse_equality, base_expr.parse_equality)
+        {
+            ExprChain::Base
+        } else if same_expr
+            && std::ptr::fn_addr_eq(
+                hooks.expr.parse_equality,
+                crate::parsers::spark2::parse_equality as fn(&mut Parser, bool) -> Res,
+            )
+        {
+            ExprChain::Spark
+        } else {
+            ExprChain::Custom
+        };
+
+        let mut expr_infix_tokens = TokenSet::new(&[
+            TokenType::NOT,
+            TokenType::ISNULL,
+            TokenType::NOTNULL,
+            TokenType::DPIPE,
+            TokenType::DQMARK,
+            TokenType::LT,
+            TokenType::GT,
+        ]);
+        for &(tok, _) in flags
+            .assignment
+            .iter()
+            .chain(flags.disjunction)
+            .chain(flags.conjunction)
+            .chain(flags.equality)
+            .chain(flags.comparison)
+            .chain(flags.comparison_operators.unwrap_or_default())
+            .chain(flags.term)
+            .chain(flags.factor)
+            .chain(flags.exponent)
+        {
+            expr_infix_tokens.insert(tok);
+        }
+        expr_infix_tokens.union_with(&flags.is_predicate_tokens);
+        expr_infix_tokens.union_with(&range_parsers.set);
+        expr_infix_tokens.union_with(&bitwise.set);
+        expr_infix_tokens.union_with(&json_operators.set);
+
+        let mut alias_start_tokens =
+            TokenSet::new(&[TokenType::ALIAS, TokenType::L_PAREN, TokenType::IDENTIFIER]);
+        alias_start_tokens.union_with(&flags.alias_tokens);
+        alias_start_tokens.union_with(&placeholder_parsers.set);
+        if flags.string_aliases {
+            alias_start_tokens.union_with(&string_parsers.set);
+        }
+        let default_id_var = std::ptr::fn_addr_eq(
+            hooks.primary.parse_id_var,
+            ParserHooks::BASE.primary.parse_id_var,
+        );
+        let base_number_primary = matches!(
+            primary_parsers.get(TokenType::NUMBER),
+            Some((Entry::Ported(ParserClass::Base), _))
+        );
+        let base_string_primary = matches!(
+            primary_parsers.get(TokenType::STRING),
+            Some((Entry::Ported(ParserClass::Base), _))
+        );
+        let default_batch_statements = std::ptr::fn_addr_eq(
+            hooks.statement.parse_batch_statements,
+            ParserHooks::BASE.statement.parse_batch_statements,
+        );
+
         ParserTables {
-            primary_parsers: TokenTable::from_diff(
-                class,
-                |f| f.primary_parsers,
-                resolve_token(Table::Primary),
-            ),
-            string_parsers: TokenTable::from_diff(
-                class,
-                |f| f.string_parsers,
-                resolve_token(Table::String),
-            ),
+            primary_parsers,
+            string_parsers,
             numeric_parsers: TokenTable::from_diff(
                 class,
                 |f| f.numeric_parsers,
@@ -351,29 +461,32 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
                 |f| f.unary_parsers,
                 resolve_parse(Table::Unary),
             ),
-            placeholder_parsers: TokenTable::from_diff(
-                class,
-                |f| f.placeholder_parsers,
-                resolve_parse(Table::Placeholder),
-            ),
+            placeholder_parsers,
             query_modifier_parsers: TokenTable::from_diff(
                 class,
                 |f| f.query_modifier_parsers,
                 |_, e| e,
             ),
             column_operators: TokenTable::from_diff(class, |f| f.column_operators, |_, e| e),
-            range_parsers: TokenTable::from_diff(class, |f| f.range_parsers, |_, e| e),
-            bitwise: TokenTable::from_diff(class, |f| f.bitwise, |_, e| e),
-            json_operators: TokenTable::from_diff(class, |f| f.json_operators, |_, e| e),
+            range_parsers,
+            bitwise,
+            json_operators,
             lambdas: TokenTable::from_diff(class, |f| f.lambdas, |_, e| e),
             no_paren_function_parsers: StrTable::from_diff(class, |f| f.no_paren_function_parsers),
             function_parsers: StrTable::from_diff(class, |f| f.function_parsers),
             functions: StrTable::from_diff(class, |f| f.functions),
-            equality: TokenTable::from_pairs(flags.equality),
-            comparison: TokenTable::from_pairs(flags.comparison),
-            term: TokenTable::from_pairs(flags.term),
-            factor: TokenTable::from_pairs(flags.factor),
+            equality,
+            comparison,
+            term,
+            factor,
             no_paren_functions: TokenTable::from_pairs(flags.no_paren_functions),
+            expr_chain,
+            expr_infix_tokens,
+            alias_start_tokens,
+            default_id_var,
+            base_number_primary,
+            base_string_primary,
+            default_batch_statements,
         }
     })
 }
@@ -1057,7 +1170,7 @@ impl Parser {
             .update_positions(id, positions.map(|position| Some(position as i64)));
     }
 
-    #[recursive::recursive]
+    #[inline]
     pub(crate) fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         if self.depth >= MAX_DEPTH {
             return Err(self.recursion_error());
@@ -1066,6 +1179,18 @@ impl Parser {
         if self.steps > self.budget || self.ast.over_limit() {
             return Err(self.make_error(crate::errors::BUDGET, None));
         }
+        if cfg!(debug_assertions) || self.depth & 15 == 0 {
+            return self.nested_grow(parse);
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    #[cold]
+    #[recursive::recursive]
+    fn nested_grow<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         self.depth += 1;
         let result = parse(self);
         self.depth -= 1;
@@ -1301,7 +1426,38 @@ impl Parser {
             .last()
             .is_some_and(|t| t.token_type == TokenType::SEMICOLON && t.comments.is_empty());
         let prefix = &raw_tokens[..raw_tokens.len() - usize::from(trailing_bare_semi)];
-        let (mut chunks, raw_tokens) = match !breaks.is_empty() || prefix.iter().any(splits) {
+        let single_stmt = breaks.is_empty() && !prefix.iter().any(splits);
+        if single_stmt && self.tables.default_batch_statements {
+            if trailing_bare_semi {
+                raw_tokens.pop();
+            }
+            self.tokens = raw_tokens;
+            self.index = -1;
+            self.advance();
+            let statements = (|| -> Res<Vec<Option<NodeId>>> {
+                if self.peek(TokenType::ELSE) {
+                    if !self.legacy && self.dialect.data.name == "bigquery" {
+                        let start = self.curr().clone();
+                        self.advance();
+                        return Ok(vec![Some(self.parse_as_command(&start)?)]);
+                    }
+                    self.raise_error("Invalid expression / Unexpected token")?;
+                    self.check_errors()?;
+                    return Ok(Vec::new());
+                }
+                let statement = parse_method(&mut self)?;
+                if self.index < self.tokens.len() as isize {
+                    self.raise_error("Invalid expression / Unexpected token")?;
+                }
+                self.check_errors()?;
+                Ok(vec![statement])
+            })();
+            let statements = self.unported.finish("Parser", statements)?;
+            self.require_nodes(expected, &statements)?;
+            self.ast.set_limit(0);
+            return Ok((self.ast, statements));
+        }
+        let (mut chunks, raw_tokens) = match !single_stmt {
             true => (vec![Vec::new()], raw_tokens),
             false => {
                 if trailing_bare_semi {
