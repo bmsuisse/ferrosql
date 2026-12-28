@@ -13,7 +13,7 @@ EXAMPLES = sorted((ROOT / "examples/python").glob("*.py"))
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda path: path.stem)
 def test_example(path):
-    if path.stem == "tstring" and sys.version_info < (3, 14):
+    if path.stem.startswith("tstring") and sys.version_info < (3, 14):
         pytest.skip("t-strings need Python 3.14")
     done = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
