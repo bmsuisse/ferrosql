@@ -4,17 +4,17 @@ from html import escape
 from pathlib import Path
 
 GROUPED_CHART = (
-    "Single-core speed: ferrosql vs sqlglot[c] vs sqlglot",
-    "TPC-H + TPC-DS geomean (DuckDB & Databricks, PGO wheel) · higher is faster (sqlglot = 1×)",
+    "Single-core speed vs sqlglot[c] (compiled)",
+    "TPC-H + TPC-DS geomean (DuckDB & Databricks, PGO wheel) · higher is faster (sqlglot[c] = 1×)",
     [
-        ("Transpile", [("ferrosql", 110.1, "110.1× (37.3× vs [c])"), ("sqlglot[c]", 2.9, "2.9×"), ("sqlglot", 1.0, "1.0×")]),
-        ("Tokenize", [("ferrosql", 65.7, "65.7× (11.0× vs [c])"), ("sqlglot[c]", 6.0, "6.0×"), ("sqlglot", 1.0, "1.0×")]),
-        ("Generate", [("ferrosql", 38.9, "38.9× (18.7× vs [c])"), ("sqlglot[c]", 2.1, "2.1×"), ("sqlglot", 1.0, "1.0×")]),
-        ("Parse", [("ferrosql", 37.0, "37.0× (10.3× vs [c])"), ("sqlglot[c]", 3.6, "3.6×"), ("sqlglot", 1.0, "1.0×")]),
-        ("Optimize", [("ferrosql", 22.6, "22.6× (13.6× vs [c])"), ("sqlglot[c]", 1.7, "1.7×"), ("sqlglot", 1.0, "1.0×")]),
-        ("Lineage", [("ferrosql", 22.1, "22.1× (11.7× vs [c])"), ("sqlglot[c]", 1.9, "1.9×"), ("sqlglot", 1.0, "1.0×")]),
+        ("Transpile", [("ferrosql", 37.3, "37.3× (110.1× vs pure)"), ("sqlglot[c]", 1.0, "1.0×"), ("sqlglot", 0.34, "0.34×")]),
+        ("Generate", [("ferrosql", 18.7, "18.7× (38.9× vs pure)"), ("sqlglot[c]", 1.0, "1.0×"), ("sqlglot", 0.48, "0.48×")]),
+        ("Optimize", [("ferrosql", 13.6, "13.6× (22.6× vs pure)"), ("sqlglot[c]", 1.0, "1.0×"), ("sqlglot", 0.60, "0.60×")]),
+        ("Lineage", [("ferrosql", 11.7, "11.7× (22.1× vs pure)"), ("sqlglot[c]", 1.0, "1.0×"), ("sqlglot", 0.53, "0.53×")]),
+        ("Tokenize", [("ferrosql", 11.0, "11.0× (65.7× vs pure)"), ("sqlglot[c]", 1.0, "1.0×"), ("sqlglot", 0.17, "0.17×")]),
+        ("Parse", [("ferrosql", 10.3, "10.3× (37.0× vs pure)"), ("sqlglot[c]", 1.0, "1.0×"), ("sqlglot", 0.28, "0.28×")]),
     ],
-    [25, 50, 75, 100],
+    [10, 20, 30],
 )
 
 CHARTS = {
@@ -50,7 +50,7 @@ def grouped_chart(title, subtitle, groups, ticks, bar, ink, muted, axis, compile
     height = axis_bottom + 26
     biggest = max(val for _, series in groups for _, val, _ in series)
     colors = {"ferrosql": bar, "sqlglot[c]": compiled_bar, "sqlglot": pure_bar}
-    legend = [("ferrosql (PGO)", bar, 0), ("sqlglot[c] (compiled)", compiled_bar, 140), ("sqlglot (pure, 1×)", pure_bar, 326)]
+    legend = [("ferrosql (PGO)", bar, 0), ("sqlglot[c] (compiled, 1×)", compiled_bar, 140), ("sqlglot (pure)", pure_bar, 344)]
 
     out = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
@@ -77,7 +77,7 @@ def grouped_chart(title, subtitle, groups, ticks, bar, ink, muted, axis, compile
         out.append(f'<text x="{left - 12}" y="{gy + group_h / 2 + 5:.1f}" text-anchor="end" font-size="14" font-weight="600" fill="{ink}">{escape(name)}</text>')
         for si, (engine, value, label) in enumerate(series):
             y = gy + si * (bar_h + inner_gap)
-            w = max(4.0, span * value / biggest)
+            w = max(3.0, span * value / biggest)
             weight = ' font-weight="600"' if engine == "ferrosql" else ""
             fill = ink if engine == "ferrosql" else muted
             out.append(f'{bar_path(left, y, w, bar_h)} fill="{colors[engine]}"/>')
