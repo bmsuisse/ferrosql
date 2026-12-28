@@ -82,45 +82,8 @@ median over 3 rounds, load 1.3–2.3.
   </picture>
 </p>
 
-Geometric-mean speedup across TPC-H and TPC-DS (DuckDB and Databricks) — all 6/6 operations above 10×
-vs `sqlglot[c]`:
-
-| Operation | vs `sqlglot[c]` | vs pure `sqlglot` |
-|---|--:|--:|
-| `tokenize` | **11.0×** | **65.7×** |
-| `parse` | **10.3×** | **37.0×** |
-| `generate` | **18.7×** | **38.9×** |
-| `transpile` | **37.3×** | **110.1×** |
-| `optimize` | **13.6×** | **22.6×** |
-| `lineage` | **11.7×** | **22.1×** |
-
-Representative median latency (`µs` per statement, DuckDB except where noted):
-
-| Task | `ferrosql` | `sqlglot[c]` | pure `sqlglot` | vs `sqlglot[c]` |
-|---|--:|--:|--:|--:|
-| TPC-H tokenize | 3.18 µs | 34.97 µs | 203.45 µs | **11.0×** |
-| TPC-H parse | 15.03 µs | 156.47 µs | 552.66 µs | **10.4×** |
-| TPC-H parse (`databricks`) | 14.84 µs | 167.35 µs | 568.56 µs | **11.3×** |
-| TPC-H generate | 6.57 µs | 114.61 µs | 255.93 µs | **17.4×** |
-| TPC-H generate (`databricks`) | 10.06 µs | 212.60 µs | 420.13 µs | **21.1×** |
-| TPC-H transpile (`duckdb → databricks`) | 3.67 µs | 342.88 µs | 903.99 µs | **93.3×** |
-| TPC-H transpile (`databricks → duckdb`) | 4.76 µs | 256.44 µs | 750.74 µs | **53.9×** |
-| TPC-H optimize | 401.76 µs | 5,576.57 µs | 9,027.51 µs | **13.9×** |
-| TPC-H lineage | 80.09 µs | 938.40 µs | 1,801.47 µs | **11.7×** |
-| TPC-DS tokenize | 7.30 µs | 78.62 µs | 497.05 µs | **10.8×** |
-| TPC-DS parse | 33.79 µs | 321.99 µs | 1,204.15 µs | **9.5×** |
-| TPC-DS parse (`databricks`) | 33.01 µs | 328.80 µs | 1,232.08 µs | **10.0×** |
-| TPC-DS generate | 15.46 µs | 271.51 µs | 592.06 µs | **17.6×** |
-| TPC-DS transpile (`duckdb → databricks`) | 28.57 µs | 616.73 µs | 1,799.28 µs | **21.6×** |
-| TPC-DS optimize | 859.75 µs | 11,651.25 µs | 19,841.84 µs | **13.6×** |
-| TPC-DS lineage | 204.75 µs | 2,514.44 µs | 4,527.93 µs | **12.3×** |
-
-<sub>Including the tiny `identity` benchmark (`SELECT 1`-style overhead floor), 5-corpus geomeans vs
-`sqlglot[c]` are `tokenize` 10.7×, `parse` 9.3×, `generate` 16.3×, `transpile` 26.9×, `optimize`
-13.6×, `lineage` 11.7×.</sub>
-
-See [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for multi-core batch
-throughput, caching, and how to reproduce.
+See [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for per-query
+latencies, multi-core batch throughput, caching, and how to reproduce.
 
 ## SQL templating
 
