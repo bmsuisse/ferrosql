@@ -16,6 +16,7 @@ use crate::facts::{
 use crate::generator::GeneratorOptions;
 use crate::log::quietly;
 use crate::optimizer::scope::{ScopeId, ScopeType, Source, build_scope, find_all_in_scope};
+pub use crate::partial_lineage::LineageOptions;
 use crate::partial_lineage::{
     Lookup, MAX_BYTES, Relation, SCAN, SourceColumn, TableSchema, Unresolved, aggregates,
     check_size, excludes, inner_query, is_call_star, named_windows, one_statement, position,
@@ -453,13 +454,23 @@ impl<'a> Lambdas<'a> {
 pub fn query_blocks(
     sql: &str,
     dialect: &Dialect,
+    schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+) -> Result<QueryBlocks, SqlglotError> {
+    query_blocks_with(sql, dialect, schema, LineageOptions::default())
+}
+
+/// [`query_blocks`] with explicit [`LineageOptions`].
+pub fn query_blocks_with(
+    sql: &str,
+    dialect: &Dialect,
     mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    options: LineageOptions,
 ) -> Result<QueryBlocks, SqlglotError> {
     // The parser's warnings quote the SQL
     quietly(|| {
         let (ast, statement) = one_statement(sql, dialect)?;
         let executable = sql.contains("/*!") || sql.contains("/*M!");
-        blocks_of(ast, statement, dialect, &mut schema, executable)
+        blocks_of(ast, statement, dialect, &mut schema, executable, options)
     })
 }
 
@@ -483,7 +494,18 @@ pub fn query_blocks_of(
     ast: Ast,
     statement: NodeId,
     dialect: &Dialect,
+    schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+) -> Result<QueryBlocks, SqlglotError> {
+    query_blocks_of_with(ast, statement, dialect, schema, LineageOptions::default())
+}
+
+/// [`query_blocks_of`] with explicit [`LineageOptions`].
+pub fn query_blocks_of_with(
+    ast: Ast,
+    statement: NodeId,
+    dialect: &Dialect,
     mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    options: LineageOptions,
 ) -> Result<QueryBlocks, SqlglotError> {
     if !ast.holds(statement) {
         return Err(SqlglotError::Other(
@@ -497,7 +519,7 @@ pub fn query_blocks_of(
             .iter()
             .any(|c| c.starts_with('!') || c.starts_with("M!"))
     });
-    quietly(|| blocks_of(ast, statement, dialect, &mut schema, executable))
+    quietly(|| blocks_of(ast, statement, dialect, &mut schema, executable, options))
 }
 
 fn blocks_of(
@@ -506,6 +528,7 @@ fn blocks_of(
     dialect: &Dialect,
     schema: &mut Lookup<'_>,
     executable: bool,
+    options: LineageOptions,
 ) -> Result<QueryBlocks, SqlglotError> {
     check_size(&ast, statement)?;
     let mut prepared = prepare(&mut ast, statement, dialect, &mut |name| {
@@ -532,6 +555,7 @@ fn blocks_of(
         dialect,
         &prepared.tables,
     );
+    reader.graph.analysis.strict_shadowing = options.strict_shadowing;
     let complete = !prepared.tables.everywhere;
     let mut builder = Builder::new(&mut reader, query, complete);
     let blocks = builder.blocks(&by_select);
@@ -903,11 +927,12 @@ impl<'r, 'a, 'l, 't> Builder<'r, 'a, 'l, 't> {
                     }
                     let found = self.reader.predicate_column(column, node);
                     complete &= found.unresolved.is_empty();
-                    if let Some((of, sources)) = self.reader.resolved(column)
-                        && of == scope
-                    {
-                        read.extend(sources.iter().filter_map(|s| relations.get(&s.node)));
-                    }
+                    read.extend(
+                        self.reader
+                            .resolved(column)
+                            .iter()
+                            .filter_map(|s| relations.get(&s.node)),
+                    );
                     columns.push(ConditionColumn {
                         node: column,
                         column: found,

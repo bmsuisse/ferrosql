@@ -1,6 +1,8 @@
 # Types of the analysis API and the formatter. Everything else is `Any`.
-from collections.abc import Callable, Sequence
-from typing import Any, Literal, TypedDict, final, overload
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, Literal, TypedDict, TypeVar, final, overload
+
+_T = TypeVar("_T")
 
 _Tables = dict[str, list[str] | dict[str, str | None] | None]
 _TableName = tuple[str | None, str | None, str]
@@ -179,8 +181,8 @@ class AnalysisSchema:
     def __len__(self) -> int: ...
     def check(self, sql: str) -> list[Diagnostic]: ...
     def output_schema(self, sql: str) -> OutputSchemaResult: ...
-    def partial_lineage(self, sql: str | Any) -> PartialLineage: ...
-    def query_blocks(self, sql: str | Any) -> QueryBlocks: ...
+    def partial_lineage(self, sql: str | Any, *, strict_shadowing: bool = False) -> PartialLineage: ...
+    def query_blocks(self, sql: str | Any, *, strict_shadowing: bool = False) -> QueryBlocks: ...
     def join_lineage(self, scripts: Sequence[str]) -> list[JoinedColumn]: ...
     def query_facts(
         self,
@@ -207,19 +209,39 @@ class AnalysisSchema:
     ) -> list[OutputSchemaResult | Exception]: ...
     @overload
     def partial_lineage_many(
-        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: Literal[False] = False
+        self,
+        sqls: Sequence[str | Any],
+        *,
+        threads: int = 0,
+        return_errors: Literal[False] = False,
+        strict_shadowing: bool = False,
     ) -> list[PartialLineage]: ...
     @overload
     def partial_lineage_many(
-        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: bool
+        self,
+        sqls: Sequence[str | Any],
+        *,
+        threads: int = 0,
+        return_errors: bool,
+        strict_shadowing: bool = False,
     ) -> list[PartialLineage | Exception]: ...
     @overload
     def query_blocks_many(
-        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: Literal[False] = False
+        self,
+        sqls: Sequence[str | Any],
+        *,
+        threads: int = 0,
+        return_errors: Literal[False] = False,
+        strict_shadowing: bool = False,
     ) -> list[QueryBlocks]: ...
     @overload
     def query_blocks_many(
-        self, sqls: Sequence[str | Any], *, threads: int = 0, return_errors: bool
+        self,
+        sqls: Sequence[str | Any],
+        *,
+        threads: int = 0,
+        return_errors: bool,
+        strict_shadowing: bool = False,
     ) -> list[QueryBlocks | Exception]: ...
     @overload
     def join_lineage_many(
@@ -231,12 +253,22 @@ class AnalysisSchema:
     ) -> list[list[JoinedColumn] | Exception]: ...
 
 def partial_lineage(
-    sql: str | Any, schema: _Tables | None = None, dialect: Any = None, *, incomplete: Sequence[str] = ()
+    sql: str | Any,
+    schema: _Tables | None = None,
+    dialect: Any = None,
+    *,
+    incomplete: Sequence[str] = (),
+    strict_shadowing: bool = False,
 ) -> PartialLineage:
     """What each output column of a query comes from; it never guesses a source."""
 
 def query_blocks(
-    sql: str | Any, schema: _Tables | None = None, dialect: Any = None, *, incomplete: Sequence[str] = ()
+    sql: str | Any,
+    schema: _Tables | None = None,
+    dialect: Any = None,
+    *,
+    incomplete: Sequence[str] = (),
+    strict_shadowing: bool = False,
 ) -> QueryBlocks:
     """A query taken apart, one `Block` per `SELECT`."""
 
@@ -272,8 +304,44 @@ def format_sql(
     comma: Literal["trailing", "leading"] = "trailing",
 ) -> Formatted: ...
 
+@final
+class Fragment:
+    """A composable SQL template fragment built by combinators such as `where_all`."""
+
+    def is_empty(self) -> bool: ...
+
 def sql(template: Any, dialect: Any = None) -> Any:
     """Build an AST expression from a Python 3.14+ t-string with safe literal/identifier slots."""
 
 def bind(template: Any, dialect: Any = None, param_style: str | None = None) -> tuple[str, list[Any]]:
     """Build `(sql, params)` from a Python 3.14+ t-string (`:i`, `:l`, `:q`, `:table`, `:column`)."""
+
+def where_all(parts: Iterable[Any]) -> Fragment:
+    """Build a `WHERE ...` fragment joined with `AND`, skipping empty or `None` parts."""
+
+def where_any(parts: Iterable[Any]) -> Fragment:
+    """Build a `WHERE ...` fragment joined with `OR`, skipping empty or `None` parts."""
+
+def and_all(parts: Iterable[Any]) -> Fragment:
+    """Join non-empty fragments with `AND` (parenthesized when two or more remain)."""
+
+def or_all(parts: Iterable[Any]) -> Fragment:
+    """Join non-empty fragments with `OR` (parenthesized when two or more remain)."""
+
+def set_all(parts: Iterable[Any]) -> Fragment:
+    """Build a `SET ...` fragment joined with `, `, skipping empty or `None` parts."""
+
+def order_by(parts: Iterable[Any]) -> Fragment:
+    """Build an `ORDER BY ...` fragment joined with `, `, skipping empty or `None` parts."""
+
+def comma_all(parts: Iterable[Any]) -> Fragment:
+    """Join non-empty fragments with `, `."""
+
+def opt(value: _T | None, build: Callable[[_T], Any]) -> Any | None:
+    """Return `build(value)` when `value` is not `None`, otherwise `None`."""
+
+def asc(column: str) -> Fragment:
+    """Build a quoted column ordering fragment (`{column:column} ASC`)."""
+
+def desc(column: str) -> Fragment:
+    """Build a quoted column ordering fragment (`{column:column} DESC`)."""

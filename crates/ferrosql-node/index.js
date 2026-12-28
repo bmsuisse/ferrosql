@@ -82,6 +82,50 @@ const table = (name) => wrapSlot('table', name)
 const column = (name) => wrapSlot('column', name)
 const literal = (value) => wrapSlot('l', value)
 
+function isSlot(value) {
+  return Boolean(value && typeof value === 'object' && value[SLOT_MARK])
+}
+
+function isFragment(value) {
+  return isSlot(value) && value.spec === 'fragment'
+}
+
+function normalizeFragmentData(data) {
+  if ('texts' in data) return data
+  const texts = Array.from(data.strings)
+  const slots = []
+  const values = []
+  for (let idx = 0; idx < data.values.length; idx++) {
+    const raw = data.values[idx]
+    const name = `arg${idx}`
+    if (isSlot(raw)) {
+      if (raw.spec === 'fragment') {
+        slots.push([name, 'q'])
+        values.push(raw)
+      } else {
+        slots.push([name, raw.spec])
+        values.push(raw.value)
+      }
+    } else {
+      slots.push([name, ''])
+      values.push(raw)
+    }
+  }
+  return { texts, slots, values }
+}
+
+function makeFragment(value) {
+  return {
+    [SLOT_MARK]: true,
+    spec: 'fragment',
+    value,
+    isEmpty() {
+      const { texts, slots } = normalizeFragmentData(value)
+      return slots.length === 0 && texts.every((t) => t.trim() === '')
+    },
+  }
+}
+
 function encodeValue(value, inList = false) {
   if (value === null || value === undefined) return { kind: 'null' }
   if (typeof value === 'boolean') return { kind: 'bool', value }
@@ -94,8 +138,8 @@ function encodeValue(value, inList = false) {
     const iso = value.toISOString().replace('T', ' ').replace(/Z$/, '')
     return { kind: 'datetime', value: iso }
   }
-  if (value && typeof value === 'object' && value[SLOT_MARK] && value.spec === 'fragment') {
-    return { kind: 'fragment', value: encodeTemplate(value.value.strings, value.value.values, null) }
+  if (isFragment(value)) {
+    return { kind: 'fragment', value: encodeFragment(value.value, null) }
   }
   if (Array.isArray(value) && !inList) {
     return { kind: 'list', value: value.map((item) => encodeValue(item, true)) }
@@ -103,49 +147,84 @@ function encodeValue(value, inList = false) {
   throw new TypeError(`cannot write a ${typeof value} into SQL`)
 }
 
-function encodeTemplate(strings, values, bound) {
-  if (!isTemplateStrings(strings)) {
-    throw new TypeError('expected a tagged template literal: sql`...` or sql(dialect)`...`')
-  }
-  const texts = Array.from(strings)
-  const slots = []
-  const args = []
-  for (let idx = 0; idx < values.length; idx++) {
-    const raw = values[idx]
-    const name = `arg${idx}`
-    if (raw && typeof raw === 'object' && raw[SLOT_MARK]) {
-      const { spec, value } = raw
-      if (spec === 'fragment') {
-        slots.push([name, 'q'])
-        args.push({ kind: 'fragment', value: encodeTemplate(value.strings, value.values, bound) })
-      } else {
-        slots.push([name, spec])
-        args.push(encodeValue(value))
-      }
-    } else if (bound) {
-      slots.push([name, ''])
-      if (Array.isArray(raw)) {
-        args.push({
-          kind: 'list',
-          value: raw.map((item) => {
-            if (Array.isArray(item)) throw new TypeError(`{${name}}: a list cannot be nested`)
-            const bindIdx = bound.length
-            bound.push(item)
-            return { kind: 'bind', value: bindIdx }
-          }),
-        })
-      } else {
+function encodeBindArg(raw, name, bound) {
+  if (Array.isArray(raw)) {
+    return {
+      kind: 'list',
+      value: raw.map((item) => {
+        if (Array.isArray(item)) throw new TypeError(`{${name}}: a list cannot be nested`)
         const bindIdx = bound.length
-        bound.push(raw)
-        args.push({ kind: 'bind', value: bindIdx })
-      }
+        bound.push(item)
+        return { kind: 'bind', value: bindIdx }
+      }),
+    }
+  }
+  const bindIdx = bound.length
+  bound.push(raw)
+  return { kind: 'bind', value: bindIdx }
+}
+
+function encodeFragment(data, bound) {
+  const { texts, slots, values } = normalizeFragmentData(data)
+  const args = []
+  for (let idx = 0; idx < slots.length; idx++) {
+    const [name, spec] = slots[idx]
+    const val = values[idx]
+    if (spec === 'q' || (spec === '' && isFragment(val))) {
+      if (!isFragment(val)) throw new TypeError(`{${name}:q} requires a fragment`)
+      args.push({ kind: 'fragment', value: encodeFragment(val.value, bound) })
+    } else if (spec === '' && bound) {
+      args.push(encodeBindArg(val, name, bound))
     } else {
-      slots.push([name, ''])
-      args.push(encodeValue(raw))
+      args.push(encodeValue(val))
     }
   }
   return { texts, slots, args }
 }
+
+function encodeTemplate(strings, values, bound) {
+  if (!isTemplateStrings(strings)) {
+    throw new TypeError('expected a tagged template literal: sql`...` or sql(dialect)`...`')
+  }
+  return encodeFragment({ strings, values }, bound)
+}
+
+function joinParts(parts, sep, prefix, wrap) {
+  const encodedParts = []
+  const allValues = []
+  for (const part of parts) {
+    if (part === null || part === undefined) continue
+    if (!isFragment(part)) {
+      throw new TypeError('expected a fragment created by fragment`...` or a combinator')
+    }
+    const { texts, slots, values } = normalizeFragmentData(part.value)
+    const argIndices = values.map((v) => {
+      const idx = allValues.length
+      allValues.push(v)
+      return idx
+    })
+    encodedParts.push({ texts, slots, argIndices })
+  }
+  const joined = run(() =>
+    native.templateJoin(JSON.stringify({ parts: encodedParts, sep, prefix, wrap })),
+  )
+  return makeFragment({
+    texts: joined.texts,
+    slots: joined.slots,
+    values: joined.argIndices.map((idx) => allValues[idx]),
+  })
+}
+
+const andAll = (parts) => joinParts(parts, ' AND ', '', true)
+const orAll = (parts) => joinParts(parts, ' OR ', '', true)
+const whereAll = (parts) => joinParts(parts, ' AND ', 'WHERE ', true)
+const whereAny = (parts) => joinParts(parts, ' OR ', 'WHERE ', true)
+const setAll = (parts) => joinParts(parts, ', ', 'SET ', false)
+const orderBy = (parts) => joinParts(parts, ', ', 'ORDER BY ', false)
+const commaAll = (parts) => joinParts(parts, ', ', '', false)
+const opt = (value, fn) => (value === null || value === undefined ? null : fn(value))
+const asc = (col) => makeFragment({ texts: ['', ' ASC'], slots: [['col', 'column']], values: [col] })
+const desc = (col) => makeFragment({ texts: ['', ' DESC'], slots: [['col', 'column']], values: [col] })
 
 function normalizeTemplateOptions(options) {
   if (options === undefined || options === null) return {}
@@ -157,7 +236,7 @@ function fragment(strings, ...values) {
   if (!isTemplateStrings(strings)) {
     throw new TypeError('fragment must be used as a tagged template literal: fragment`...`')
   }
-  return wrapSlot('fragment', { strings, values })
+  return makeFragment({ strings, values })
 }
 
 function makeRenderTag(options) {
@@ -208,6 +287,16 @@ module.exports = {
   sql,
   bind,
   fragment,
+  whereAll,
+  whereAny,
+  andAll,
+  orAll,
+  setAll,
+  orderBy,
+  commaAll,
+  opt,
+  asc,
+  desc,
   ident,
   i: ident,
   table,

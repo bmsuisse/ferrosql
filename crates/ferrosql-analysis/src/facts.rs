@@ -1093,9 +1093,11 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
         self.named <= MAX_NODES
     }
 
-    /// The relations `column` names, and the scope they are of.
-    pub(crate) fn resolved(&mut self, column: NodeId) -> Option<(ScopeId, Vec<Relation>)> {
-        let &scope = self.owners.get(&column)?;
+    /// The relations `column` names, including any that may shadow it.
+    pub(crate) fn resolved(&mut self, column: NodeId) -> Vec<Relation> {
+        let Some(&scope) = self.owners.get(&column) else {
+            return Vec::new();
+        };
         let analysis = &mut self.graph.analysis;
         let identifiers = analysis.column_parts(column);
         let parts: Vec<String> = identifiers
@@ -1103,13 +1105,14 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .map(|part| analysis.ast.name(part).to_owned())
             .collect();
         match analysis.resolve(scope, column, None, &parts) {
-            Resolution::Relations {
-                scope, relations, ..
-            } => Some((scope, relations)),
+            Resolution::Relations { relations, .. } => relations,
             Resolution::Shadowed {
-                scope, relation, ..
-            } => Some((scope, vec![relation])),
-            _ => None,
+                relation, mut by, ..
+            } => {
+                by.push(relation);
+                by
+            }
+            _ => Vec::new(),
         }
     }
 

@@ -2056,6 +2056,17 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     modules.set_item("ferrosql.expressions", &module)?;
     parent.add_function(wrap_pyfunction!(template::sql, parent)?)?;
     parent.add_function(wrap_pyfunction!(template::bind, parent)?)?;
+    parent.add_class::<template::PyFragment>()?;
+    parent.add_function(wrap_pyfunction!(template::where_all, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::where_any, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::and_all, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::or_all, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::set_all, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::order_by, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::comma_all, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::opt, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::asc, parent)?)?;
+    parent.add_function(wrap_pyfunction!(template::desc, parent)?)?;
     parent.add("expressions", module)?;
 
     modules::install(parent)

@@ -12,9 +12,11 @@ use ferrosql::dialects::{Dialect, Identify};
 use ferrosql::errors::{ErrorLevel, SqlglotError};
 use ferrosql::facts::{PredicateColumn, TableRef, function_matches, query_facts_with};
 use ferrosql::generator::GeneratorOptions;
-use ferrosql::partial_lineage::{NamedTables, TableSchema};
+use ferrosql::partial_lineage::{LineageOptions, NamedTables, TableSchema};
 use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
-use ferrosql::template::{Arg, Fragment, Param, ParamStyle, Template, TemplateError};
+use ferrosql::template::{
+    Arg, Fragment, Param, ParamStyle, Template, TemplateError, join_fragments,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
@@ -108,7 +110,8 @@ export!(
     ferrosql_partial_lineage => partial_lineage,
     ferrosql_query_facts => query_facts,
     ferrosql_template_render => template_render,
-    ferrosql_template_bind => template_bind
+    ferrosql_template_bind => template_bind,
+    ferrosql_template_join => template_join
 );
 
 /// Frees a response. Null is ignored.
@@ -329,12 +332,27 @@ fn texts<T: ToString>(items: &[T]) -> Vec<String> {
     items.iter().map(ToString::to_string).collect()
 }
 
-fn partial_lineage(request: WithSchema) -> Reply {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PartialLineageRequest {
+    sql: String,
+    dialect: Option<String>,
+    #[serde(default)]
+    schema: Vec<Table>,
+    #[serde(default)]
+    strict_shadowing: bool,
+}
+
+fn partial_lineage(request: PartialLineageRequest) -> Reply {
     let dialect = dialect(request.dialect.as_deref())?;
     let tables = NamedTables::new(schema(request.schema), &dialect);
     let lookup = |c: Option<&str>, d: Option<&str>, n: &str| tables.get(c, d, n);
-    let found = ferrosql::partial_lineage::partial_lineage(&request.sql, &dialect, lookup)
-        .map_err(|error| thrown(&error))?;
+    let options = LineageOptions {
+        strict_shadowing: request.strict_shadowing,
+    };
+    let found =
+        ferrosql::partial_lineage::partial_lineage_with(&request.sql, &dialect, lookup, options)
+            .map_err(|error| thrown(&error))?;
     Ok(found
         .columns
         .into_iter()
@@ -516,13 +534,13 @@ fn template_render(request: TemplateRequest) -> Reply {
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
     let args: Vec<_> = request.args.iter().map(JsonArg::as_arg).collect();
-    let sql = Template::new(&texts, &slots, &dialect)
-        .and_then(|t| {
-            t.render(
-                &args,
-                template_gen_options(request.pretty, request.identify),
-            )
-        })
+    let (template, prepared_args) =
+        Template::prepare(&texts, &slots, &args, &dialect).map_err(template_err)?;
+    let sql = template
+        .render(
+            &prepared_args,
+            template_gen_options(request.pretty, request.identify),
+        )
         .map_err(template_err)?;
     Ok(json!(sql))
 }
@@ -540,14 +558,14 @@ fn template_bind(request: TemplateRequest) -> Reply {
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
     let args: Vec<_> = request.args.iter().map(JsonArg::as_arg).collect();
-    let bound = Template::new(&texts, &slots, &dialect)
-        .and_then(|t| {
-            t.bind(
-                &args,
-                style,
-                template_gen_options(request.pretty, request.identify),
-            )
-        })
+    let (template, prepared_args) =
+        Template::prepare(&texts, &slots, &args, &dialect).map_err(template_err)?;
+    let bound = template
+        .bind(
+            &prepared_args,
+            style,
+            template_gen_options(request.pretty, request.identify),
+        )
         .map_err(template_err)?;
     let param_order = bound
         .params
@@ -558,6 +576,60 @@ fn template_bind(request: TemplateRequest) -> Reply {
         })
         .collect::<Result<Vec<_>, Json>>()?;
     Ok(json!({ "sql": bound.sql, "paramOrder": param_order }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct JoinPart {
+    texts: Vec<String>,
+    slots: Vec<(String, String)>,
+    arg_indices: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateJoinRequest {
+    parts: Vec<JoinPart>,
+    sep: String,
+    prefix: String,
+    wrap: bool,
+}
+
+fn template_join(request: TemplateJoinRequest) -> Reply {
+    let parts = request
+        .parts
+        .iter()
+        .map(|part| {
+            let texts = part
+                .texts
+                .iter()
+                .map(|s| Cow::Borrowed(s.as_str()))
+                .collect();
+            let slots = part
+                .slots
+                .iter()
+                .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
+                .collect();
+            let args = part.arg_indices.iter().map(|&idx| Arg::Bind(idx)).collect();
+            Fragment::new(texts, slots, args)
+        })
+        .collect::<Result<Vec<_>, TemplateError>>()
+        .map_err(template_err)?;
+    let joined =
+        join_fragments(parts, &request.sep, &request.prefix, request.wrap).map_err(template_err)?;
+    let arg_indices = joined
+        .args
+        .into_iter()
+        .map(|arg| match arg {
+            Arg::Bind(idx) => Ok(idx),
+            _ => Err(failure("value", "unexpected argument in joined fragment")),
+        })
+        .collect::<Result<Vec<_>, Json>>()?;
+    Ok(json!({
+        "texts": joined.texts,
+        "slots": joined.slots,
+        "argIndices": arg_indices,
+    }))
 }
 
 #[cfg(test)]
@@ -628,5 +700,59 @@ mod tests {
     fn a_panic_is_an_answer() {
         let reply = guard(|| panic!("boom"));
         assert_eq!(reply, Err(failure("panic", "boom")));
+    }
+
+    #[test]
+    fn template_join_and_prepare() {
+        let joined = send(
+            ferrosql_template_join,
+            r#"{"parts":[{"texts":["a = "," -- end"],"slots":[["x",""]],"argIndices":[0]},{"texts":["   "],"slots":[],"argIndices":[]},{"texts":["b = ",""],"slots":[["y",""]],"argIndices":[1]}],"sep":" AND ","prefix":"WHERE ","wrap":true}"#,
+        );
+        assert_eq!(
+            joined["ok"],
+            json!({
+                "texts": ["WHERE (a = ", " -- end\n) AND (b = ", ")"],
+                "slots": [["x", ""], ["y", ""]],
+                "argIndices": [0, 1],
+            })
+        );
+        let invalid = send(
+            ferrosql_template_join,
+            r#"{"parts":[{"texts":["a"],"slots":[["x",""]],"argIndices":[0]}],"sep":" AND ","prefix":"","wrap":false}"#,
+        );
+        assert_eq!(invalid["error"]["kind"], "value");
+        let rendered = send(
+            ferrosql_template_render,
+            r#"{"texts":["SELECT * FROM t ",""],"slots":[["w",""]],"args":[{"kind":"fragment","value":{"texts":["WHERE a = "," -- end\n"],"slots":[["a",""]],"args":[{"kind":"number","value":"1"}]}}],"dialect":"postgres"}"#,
+        );
+        assert_eq!(
+            rendered["ok"],
+            json!("SELECT * FROM t WHERE a = 1 /* end */")
+        );
+        let bound = send(
+            ferrosql_template_bind,
+            r#"{"texts":["SELECT * FROM t "," LIMIT ",""],"slots":[["w",""],["l",""]],"args":[{"kind":"fragment","value":{"texts":["WHERE a = ",""],"slots":[["a",""]],"args":[{"kind":"bind","value":0}]}},{"kind":"bind","value":1}],"dialect":"postgres"}"#,
+        );
+        assert_eq!(
+            bound["ok"],
+            json!({"sql": "SELECT * FROM t WHERE a = $1 LIMIT $2", "paramOrder": [0, 1]})
+        );
+    }
+
+    #[test]
+    fn partial_lineage_strict_shadowing() {
+        let default = send(
+            ferrosql_partial_lineage,
+            r#"{"sql":"SELECT t.k AS o FROM pub.t, hr.sal","dialect":"databricks"}"#,
+        );
+        assert_eq!(default["ok"][0]["complete"], true);
+        assert_eq!(default["ok"][0]["sources"], json!(["pub.t.k"]));
+
+        let strict = send(
+            ferrosql_partial_lineage,
+            r#"{"sql":"SELECT t.k AS o FROM pub.t, hr.sal","dialect":"databricks","strictShadowing":true}"#,
+        );
+        assert_eq!(strict["ok"][0]["complete"], false);
+        assert_eq!(strict["ok"][0]["sources"], json!([]));
     }
 }

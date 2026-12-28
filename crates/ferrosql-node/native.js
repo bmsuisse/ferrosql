@@ -902,6 +902,7 @@ module.exports.partialLineage = nativeBinding.partialLineage
 module.exports.queryBlocks = nativeBinding.queryBlocks
 module.exports.queryFacts = nativeBinding.queryFacts
 module.exports.templateBind = nativeBinding.templateBind
+module.exports.templateJoin = nativeBinding.templateJoin
 module.exports.templateRender = nativeBinding.templateRender
 module.exports.tokenize = nativeBinding.tokenize
 module.exports.transpile = nativeBinding.transpile

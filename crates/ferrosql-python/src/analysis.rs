@@ -14,8 +14,8 @@ use ferrosql_core::generator::GeneratorOptions;
 use ferrosql_core::join_lineage::{JoinedColumn, join_lineage};
 use ferrosql_core::output_schema::{OutputSchema, output_schema};
 use ferrosql_core::partial_lineage::{
-    NamedTables, PartialLineage, SourceColumn, TableSchema, Unresolved, partial_lineage,
-    partial_lineage_of,
+    LineageOptions, NamedTables, PartialLineage, SourceColumn, TableSchema, Unresolved,
+    partial_lineage_of_with, partial_lineage_with,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -613,21 +613,35 @@ impl AnalysisSchema {
         PyList::new(py, items.collect::<PyResult<Vec<_>>>()?)
     }
 
-    fn lineage_of(&self, input: &Input) -> Result<PartialLineage, SqlglotError> {
+    fn lineage_of(
+        &self,
+        input: &Input,
+        options: LineageOptions,
+    ) -> Result<PartialLineage, SqlglotError> {
         match input {
-            Input::Sql(sql) => partial_lineage(sql, &self.dialect, self.lookup()),
+            Input::Sql(sql) => partial_lineage_with(sql, &self.dialect, self.lookup(), options),
             Input::Tree(ast, root) => {
-                partial_lineage_of(ast.clone(), *root, &self.dialect, self.lookup())
+                partial_lineage_of_with(ast.clone(), *root, &self.dialect, self.lookup(), options)
             }
         }
     }
 
-    fn blocks_of(&self, input: &Input) -> Result<QueryBlocks, SqlglotError> {
+    fn blocks_of(
+        &self,
+        input: &Input,
+        options: LineageOptions,
+    ) -> Result<QueryBlocks, SqlglotError> {
         match input {
-            Input::Sql(sql) => blocks::query_blocks(sql, &self.dialect, self.lookup()),
-            Input::Tree(ast, root) => {
-                blocks::query_blocks_of(ast.clone(), *root, &self.dialect, self.lookup())
+            Input::Sql(sql) => {
+                blocks::query_blocks_with(sql, &self.dialect, self.lookup(), options)
             }
+            Input::Tree(ast, root) => blocks::query_blocks_of_with(
+                ast.clone(),
+                *root,
+                &self.dialect,
+                self.lookup(),
+                options,
+            ),
         }
     }
 
@@ -712,57 +726,67 @@ impl AnalysisSchema {
         })
     }
 
+    #[pyo3(signature = (sql, *, strict_shadowing=false))]
     fn partial_lineage<'py>(
         &self,
         py: Python<'py>,
         sql: &Bound<'py, PyAny>,
+        strict_shadowing: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let input = self.input(sql)?;
+        let options = LineageOptions { strict_shadowing };
         self.one(
             py,
-            || self.lineage_of(&input),
+            || self.lineage_of(&input, options),
             |found| lineage_to_py(py, found, &self.dialect),
         )
     }
 
-    #[pyo3(signature = (sqls, *, threads=0, return_errors=false))]
+    #[pyo3(signature = (sqls, *, threads=0, return_errors=false, strict_shadowing=false))]
     fn partial_lineage_many<'py>(
         &self,
         py: Python<'py>,
         sqls: Vec<Bound<'py, PyAny>>,
         threads: usize,
         return_errors: bool,
+        strict_shadowing: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let inputs = self.inputs(&sqls)?;
-        let run = |input: &Input| self.lineage_of(input);
+        let options = LineageOptions { strict_shadowing };
+        let run = |input: &Input| self.lineage_of(input, options);
         self.many(py, &inputs, threads, return_errors, run, |found| {
             lineage_to_py(py, found, &self.dialect)
         })
     }
 
+    #[pyo3(signature = (sql, *, strict_shadowing=false))]
     fn query_blocks<'py>(
         &self,
         py: Python<'py>,
         sql: &Bound<'py, PyAny>,
+        strict_shadowing: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let input = self.input(sql)?;
+        let options = LineageOptions { strict_shadowing };
         self.one(
             py,
-            || self.blocks_of(&input),
+            || self.blocks_of(&input, options),
             |found| blocks_to_py(py, found, &self.dialect),
         )
     }
 
-    #[pyo3(signature = (sqls, *, threads=0, return_errors=false))]
+    #[pyo3(signature = (sqls, *, threads=0, return_errors=false, strict_shadowing=false))]
     fn query_blocks_many<'py>(
         &self,
         py: Python<'py>,
         sqls: Vec<Bound<'py, PyAny>>,
         threads: usize,
         return_errors: bool,
+        strict_shadowing: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let inputs = self.inputs(&sqls)?;
-        let run = |input: &Input| self.blocks_of(input);
+        let options = LineageOptions { strict_shadowing };
+        let run = |input: &Input| self.blocks_of(input, options);
         self.many(py, &inputs, threads, return_errors, run, |found| {
             blocks_to_py(py, found, &self.dialect)
         })
@@ -816,27 +840,29 @@ impl AnalysisSchema {
 
 /// `partial_lineage(sql, ...)` of a schema loaded for this call.
 #[pyfunction]
-#[pyo3(name = "partial_lineage", signature = (sql, schema=None, dialect=None, *, incomplete=Vec::new()))]
+#[pyo3(name = "partial_lineage", signature = (sql, schema=None, dialect=None, *, incomplete=Vec::new(), strict_shadowing=false))]
 fn lineage_once<'py>(
     py: Python<'py>,
     sql: &Bound<'py, PyAny>,
     schema: Option<&Bound<'py, PyDict>>,
     dialect: Option<&Bound<'py, PyAny>>,
     incomplete: Vec<String>,
+    strict_shadowing: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    AnalysisSchema::new(py, schema, dialect, incomplete)?.partial_lineage(py, sql)
+    AnalysisSchema::new(py, schema, dialect, incomplete)?.partial_lineage(py, sql, strict_shadowing)
 }
 
 #[pyfunction]
-#[pyo3(name = "query_blocks", signature = (sql, schema=None, dialect=None, *, incomplete=Vec::new()))]
+#[pyo3(name = "query_blocks", signature = (sql, schema=None, dialect=None, *, incomplete=Vec::new(), strict_shadowing=false))]
 fn blocks_once<'py>(
     py: Python<'py>,
     sql: &Bound<'py, PyAny>,
     schema: Option<&Bound<'py, PyDict>>,
     dialect: Option<&Bound<'py, PyAny>>,
     incomplete: Vec<String>,
+    strict_shadowing: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    AnalysisSchema::new(py, schema, dialect, incomplete)?.query_blocks(py, sql)
+    AnalysisSchema::new(py, schema, dialect, incomplete)?.query_blocks(py, sql, strict_shadowing)
 }
 
 #[pyfunction]

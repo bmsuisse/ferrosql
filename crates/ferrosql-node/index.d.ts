@@ -102,7 +102,7 @@ export function check(
 /** What each output column of one query comes from. */
 export function partialLineage(
   sql: string,
-  options?: DialectOptions & { schema?: Schema },
+  options?: DialectOptions & { schema?: Schema; strictShadowing?: boolean },
 ): OutputColumn[]
 
 /** What each statement of a script reads and writes. */
@@ -111,7 +111,7 @@ export function queryFacts(sql: string, options?: FactsOptions): StatementFacts[
 /** One query taken apart, a block per `SELECT`. */
 export function queryBlocks(
   sql: string,
-  options?: Omit<FactsOptions, 'knownFunctions'> & { schema?: Schema },
+  options?: Omit<FactsOptions, 'knownFunctions'> & { schema?: Schema; strictShadowing?: boolean },
 ): QueryBlocks
 
 export interface TemplateOptions extends DialectOptions {
@@ -134,6 +134,10 @@ export interface SqlSlot {
   readonly [key: symbol]: true
 }
 
+export interface Fragment extends SqlSlot {
+  isEmpty(): boolean
+}
+
 export function ident(name: string): SqlSlot
 export { ident as i }
 export function table(name: string): SqlSlot
@@ -141,7 +145,18 @@ export function column(name: string): SqlSlot
 export function literal(value: SqlLiteral | SqlLiteral[]): SqlSlot
 export { literal as l }
 
-export function fragment(strings: TemplateStringsArray, ...values: unknown[]): SqlSlot
+export function fragment(strings: TemplateStringsArray, ...values: unknown[]): Fragment
+
+export function whereAll(parts: Iterable<Fragment | null | undefined>): Fragment
+export function whereAny(parts: Iterable<Fragment | null | undefined>): Fragment
+export function andAll(parts: Iterable<Fragment | null | undefined>): Fragment
+export function orAll(parts: Iterable<Fragment | null | undefined>): Fragment
+export function setAll(parts: Iterable<Fragment | null | undefined>): Fragment
+export function orderBy(parts: Iterable<Fragment | null | undefined>): Fragment
+export function commaAll(parts: Iterable<Fragment | null | undefined>): Fragment
+export function opt<T, R>(value: T | null | undefined, fn: (value: T) => R): R | null
+export function asc(column: string): Fragment
+export function desc(column: string): Fragment
 
 export function sql(strings: TemplateStringsArray, ...values: unknown[]): string
 export function sql(

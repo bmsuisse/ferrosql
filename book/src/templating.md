@@ -37,6 +37,137 @@ Anything else raises: other types (`TypeError`), and unknown specs, `!r`, `!s`, 
 infinity, empty lists, or a slot inside a string, quoted name or comment or glued to other text
 (`ValueError`).
 
+## Composable clauses
+
+Empty-eliding `Fragment` combinators build optional `WHERE`, `SET`, `ORDER BY`, and comma lists
+without string concatenation:
+
+| Language | Combinators | Empty helpers |
+|---|---|---|
+| Rust (`ferrosql::template`) | `where_all`, `where_any`, `and_all`, `or_all`, `set_all`, `order_by`, `comma_all`, `opt`, `asc`, `desc` | `Fragment::empty()`, `Fragment::is_empty()` |
+| Python 3.14 (`ferrosql`) | `where_all`, `where_any`, `and_all`, `or_all`, `set_all`, `order_by`, `comma_all`, `opt`, `asc`, `desc` | `Fragment.is_empty()` |
+| TypeScript (`@bmsuisse/ferrosql`) | `whereAll`, `whereAny`, `andAll`, `orAll`, `setAll`, `orderBy`, `commaAll`, `opt`, `asc`, `desc` | `Fragment.isEmpty` |
+| C# (`Bmsuisse.Ferrosql`) | `Sql.WhereAll`, `Sql.WhereAny`, `Sql.AndAll`, `Sql.OrAll`, `Sql.SetAll`, `Sql.OrderBy`, `Sql.CommaAll`, `Sql.Opt`, `Sql.Asc`, `Sql.Desc` | `SqlFragment.IsEmpty` |
+
+- Empty, `None`, and `null` items are dropped. When nothing remains, `where_all`, `where_any`,
+  `set_all`, `order_by`, `and_all`, `or_all`, and `comma_all` return an empty fragment that elides
+  cleanly in `sql`, `render`, and `bind`.
+- One item keeps its prefix (`WHERE `, `SET `, `ORDER BY `) with no extra parentheses. Two or more
+  items joined with `AND` or `OR` are wrapped in parentheses per item.
+- `asc(col)` and `desc(col)` quote column identifiers safely via `:column`.
+- Splicing a fragment that ends in an unterminated `--` line comment inserts `\n` automatically so
+  the following `)` or clause is not swallowed.
+- For `UPDATE` statements, check `updates.is_empty()` before building the query with `set_all`, since
+  sqlglot's parser accepts an `UPDATE` without `SET`.
+
+### Rust
+
+```rust
+use ferrosql::template::{TemplateError, asc, comma_all, desc, opt, or_all, order_by, set_all, where_all};
+use ferrosql::{bind, fragment};
+
+fn build_query(name: Option<&str>, min_age: Option<i64>, role: &str) -> Result<(), TemplateError> {
+    let w = where_all([
+        opt(name, |n| fragment!("name = {n}")),
+        opt(min_age, |a| fragment!("age >= {a}")),
+        Ok(Some(or_all([
+            fragment!("role = {role}"),
+            fragment!("staff = {flag}", flag = true),
+        ])?)),
+    ])?;
+    let cols = comma_all([fragment!("id")?, fragment!("name")?])?;
+    let o = order_by([asc("name"), desc("id")])?;
+    let bound = bind!("postgres", "SELECT {cols} FROM users {w} {o}")?;
+    // SELECT id, name FROM users WHERE (name = $1) AND ((role = $2) OR (staff = $3)) ORDER BY "name" ASC, "id" DESC
+
+    let updates = set_all([opt(name, |n| fragment!("name = {n}"))])?;
+    if !updates.is_empty() {
+        let _upd = bind!("postgres", "UPDATE users {updates} WHERE id = {id}", id = 42_i64)?;
+    }
+    Ok(())
+}
+```
+
+### Python 3.14
+
+```python
+import ferrosql
+
+name: str | None = "alice"
+min_age: int | None = None
+role = "admin"
+
+w = ferrosql.where_all([
+    ferrosql.opt(name, lambda n: t"name = {n}"),
+    ferrosql.opt(min_age, lambda a: t"age >= {a}"),
+    ferrosql.or_all([t"role = {role}", t"staff = {True}"]),
+])
+o = ferrosql.order_by([ferrosql.asc("name"), ferrosql.desc("id")])
+sql, params = ferrosql.bind(t"SELECT id, name FROM users {w} {o}", dialect="postgres")
+# sql:    SELECT id, name FROM users WHERE (name = $1) AND ((role = $2) OR (staff = $3)) ORDER BY "name" ASC, "id" DESC
+# params: ['alice', 'admin', True]
+
+updates = ferrosql.set_all([ferrosql.opt(name, lambda n: t"name = {n}")])
+if not updates.is_empty():
+    upd_sql, upd_params = ferrosql.bind(
+        t"UPDATE users {updates} WHERE id = {42}", dialect="postgres"
+    )
+```
+
+### TypeScript
+
+```ts
+import { asc, bind, desc, fragment, opt, orAll, orderBy, setAll, whereAll } from '@bmsuisse/ferrosql'
+
+const name: string | null = 'alice'
+const minAge: number | null = null
+const role = 'admin'
+
+const w = whereAll([
+  opt(name, (n) => fragment`name = ${n}`),
+  opt(minAge, (a) => fragment`age >= ${a}`),
+  orAll([fragment`role = ${role}`, fragment`staff = ${true}`]),
+])
+const o = orderBy([asc('name'), desc('id')])
+const { sql, params } = bind('postgres')`SELECT id, name FROM users ${w} ${o}`
+// sql:    SELECT id, name FROM users WHERE (name = $1) AND ((role = $2) OR (staff = $3)) ORDER BY "name" ASC, "id" DESC
+// params: ['alice', 'admin', true]
+
+const updates = setAll([opt(name, (n) => fragment`name = ${n}`)])
+if (!updates.isEmpty) {
+  const upd = bind('postgres')`UPDATE users ${updates} WHERE id = ${42}`
+}
+```
+
+### C#
+
+```csharp
+using Bmsuisse.Ferrosql;
+
+string? name = "alice";
+int? minAge = null;
+var role = "admin";
+
+var w = Sql.WhereAll([
+    Sql.Opt(name, n => Sql.Fragment($"name = {n}")),
+    Sql.Opt(minAge, a => Sql.Fragment($"age >= {a}")),
+    Sql.OrAll([
+        Sql.Fragment($"role = {role}"),
+        Sql.Fragment($"staff = {true}"),
+    ]),
+]);
+var o = Sql.OrderBy([Sql.Asc("name"), Sql.Desc("id")]);
+var bound = Sql.Bind($"SELECT id, name FROM users {w} {o}", "postgres");
+// bound.Sql:    SELECT id, name FROM users WHERE (name = $1) AND ((role = $2) OR (staff = $3)) ORDER BY "name" ASC, "id" DESC
+// bound.Params: ["alice", "admin", true]
+
+var updates = Sql.SetAll([Sql.Opt(name, n => Sql.Fragment($"name = {n}"))]);
+if (!updates.IsEmpty)
+{
+    var upd = Sql.Bind($"UPDATE users {updates} WHERE id = {42}", "postgres");
+}
+```
+
 ## Limits
 
 - Generate with the database's dialect: `query.sql("databricks")`. Without a dialect, text is

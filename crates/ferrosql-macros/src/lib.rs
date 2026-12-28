@@ -395,8 +395,8 @@ fn expand(mode: Mode, input: TokenStream) -> TokenStream {
             format!(
                 "(|| -> ::core::result::Result<_, ::ferrosql::template::TemplateError> {{\
                     let __dialect = ::ferrosql::dialects::Dialect::get_or_raise(__ferrosql_tmpl_dialect)?;\
-                    let __tmpl = ::ferrosql::template::Template::new({texts_src},{slots_src},&__dialect)?;\
                     let __args = {args_src};\
+                    let (__tmpl, __args) = ::ferrosql::template::Template::prepare({texts_src},{slots_src},&__args,&__dialect)?;\
                     {finish}\
                 }})()"
             )

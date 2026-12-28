@@ -51,6 +51,16 @@ pub(crate) fn size(text: &str) -> usize {
     1 + text.len() / SCAN
 }
 
+/// Options for [`partial_lineage_with`], [`partial_lineage_of_with`],
+/// [`crate::blocks::query_blocks_with`], and [`crate::blocks::query_blocks_of_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineageOptions {
+    /// On Spark/Databricks, treat a qualified reference `t.k` to an open relation without a known
+    /// column `k` as potentially shadowed by any open sibling relation in the same scope (which
+    /// may carry a struct column `t` with field `k`).
+    pub strict_shadowing: bool,
+}
+
 /// What the caller knows about a table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableSchema {
@@ -247,8 +257,18 @@ pub fn partial_lineage(
     dialect: &Dialect,
     schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<PartialLineage, SqlglotError> {
+    partial_lineage_with(sql, dialect, schema, LineageOptions::default())
+}
+
+/// [`partial_lineage`] with explicit [`LineageOptions`].
+pub fn partial_lineage_with(
+    sql: &str,
+    dialect: &Dialect,
+    schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    options: LineageOptions,
+) -> Result<PartialLineage, SqlglotError> {
     let (ast, statement) = one_statement(sql, dialect)?;
-    partial_lineage_of(ast, statement, dialect, schema)
+    partial_lineage_of_with(ast, statement, dialect, schema, options)
 }
 
 /// The one statement of `sql`, within the limit on its length.
@@ -317,9 +337,20 @@ pub fn partial_lineage_of(
     ast: Ast,
     statement: NodeId,
     dialect: &Dialect,
-    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
 ) -> Result<PartialLineage, SqlglotError> {
-    lineage_within(ast, statement, dialect, &mut schema, &mut 0)
+    partial_lineage_of_with(ast, statement, dialect, schema, LineageOptions::default())
+}
+
+/// [`partial_lineage_of`] with explicit [`LineageOptions`].
+pub fn partial_lineage_of_with(
+    ast: Ast,
+    statement: NodeId,
+    dialect: &Dialect,
+    mut schema: impl FnMut(Option<&str>, Option<&str>, &str) -> Option<TableSchema>,
+    options: LineageOptions,
+) -> Result<PartialLineage, SqlglotError> {
+    lineage_within(ast, statement, dialect, &mut schema, &mut 0, options)
 }
 
 /// [`partial_lineage_of`] which adds what it took to `total`.
@@ -329,12 +360,14 @@ pub(crate) fn lineage_within(
     dialect: &Dialect,
     schema: &mut Lookup<'_>,
     total: &mut usize,
+    options: LineageOptions,
 ) -> Result<PartialLineage, SqlglotError> {
     *total += check_size(&ast, statement)?;
     let (query, view_columns) = inner_query(&mut ast, statement, dialect)?;
     let (mut columns, graph) = match scopes_of(&mut ast, query, dialect) {
         Ok(Some((scopes, root))) => {
-            let analysis = Analysis::new(&mut ast, scopes, schema, dialect);
+            let mut analysis = Analysis::new(&mut ast, scopes, schema, dialect);
+            analysis.strict_shadowing = options.strict_shadowing;
             let mut graph = Graph::new(analysis);
             let columns = graph.columns(root);
             *total += graph.analysis.work;

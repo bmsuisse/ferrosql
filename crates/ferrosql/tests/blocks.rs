@@ -2,8 +2,8 @@
 
 use ferrosql::ast::Kind;
 use ferrosql::blocks::{
-    Block, JoinKind, NotPhysical, QueryBlocks, RelationKind, query_blocks, query_blocks_of,
-    render_physical,
+    Block, JoinKind, LineageOptions, NotPhysical, QueryBlocks, RelationKind, query_blocks,
+    query_blocks_of, query_blocks_with, render_physical,
 };
 use ferrosql::dialects::Dialect;
 use ferrosql::facts::query_facts;
@@ -593,4 +593,131 @@ fn group_by_does_not_treat_qualified_alias_as_bare_column() {
     let found = query_blocks(sql, &databricks, |_, _, _| None).unwrap();
     let block = &found.blocks[0];
     assert!(!block.unresolved.is_empty(), "{block:?}");
+}
+
+#[test]
+fn shadowed_condition_includes_shadowing_relations() {
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let cases = [
+        (
+            "SELECT 1 FROM pub.t t JOIN (SELECT pay AS t FROM hr.sal) c ON true WHERE t.k > 5",
+            "where",
+        ),
+        (
+            "SELECT 1 FROM pub.t t JOIN (SELECT pay AS t FROM hr.sal) c ON t.k > 0",
+            "on",
+        ),
+        (
+            "SELECT 1 FROM pub.t t JOIN (SELECT pay AS t FROM hr.sal) c ON true GROUP BY 1 HAVING t.k > 1",
+            "having",
+        ),
+        (
+            "SELECT 1 FROM pub.t t JOIN (SELECT pay AS t FROM hr.sal) c ON true QUALIFY t.k > 2",
+            "qualify",
+        ),
+    ];
+    for (sql, clause) in cases {
+        let found = query_blocks(sql, &databricks, |_, _, _| None).unwrap();
+        let block = &found.blocks[0];
+        let cond = match clause {
+            "where" => &block.where_[0],
+            "on" => &block.joins[0].on[0],
+            "having" => &block.having[0],
+            _ => &block.qualify[0],
+        };
+        assert!(!cond.complete, "{clause}: {cond:?}");
+        assert_eq!(cond.relations, [0, 1], "{clause}: {cond:?}");
+        assert!(render_physical(&found, 0, cond.node, short).is_err());
+    }
+
+    // Correlated subquery: outer condition includes outer relation, inner condition includes open inner relation
+    let corr = "SELECT 1 FROM pub.t t WHERE EXISTS (SELECT 1 FROM hr.sal s WHERE t.k > 5)";
+    let found = query_blocks(corr, &databricks, |_, _, _| None).unwrap();
+    assert!(!found.blocks[0].where_[0].complete);
+    assert_eq!(found.blocks[0].where_[0].relations, [0]);
+    assert!(!found.blocks[1].where_[0].complete);
+    assert_eq!(found.blocks[1].where_[0].relations, [0]);
+}
+
+#[test]
+fn strict_shadowing_in_query_blocks() {
+    use ferrosql::partial_lineage::TableSchema;
+
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let duckdb = Dialect::get_or_raise("duckdb").unwrap();
+    let strict = LineageOptions {
+        strict_shadowing: true,
+    };
+
+    let sql = "SELECT t.k AS o FROM pub.t, hr.sal WHERE t.k > 5";
+    let found = query_blocks_with(sql, &databricks, |_, _, _| None, strict).unwrap();
+    let block = &found.blocks[0];
+    assert!(!block.where_[0].complete);
+    assert_eq!(block.where_[0].relations, [0, 1]);
+    assert!(!block.where_[0].columns[0].direct);
+    assert!(render_physical(&found, 0, block.projections[0].node, short).is_err());
+    assert!(render_physical(&found, 0, block.where_[0].node, short).is_err());
+
+    // Default mode leaves ordinary schema-less joins sharp
+    let default = query_blocks(sql, &databricks, |_, _, _| None).unwrap();
+    assert!(default.blocks[0].where_[0].complete);
+    assert_eq!(default.blocks[0].where_[0].relations, [0]);
+    assert_eq!(
+        render_physical(&default, 0, default.blocks[0].projections[0].node, short).as_deref(),
+        Ok("t.k")
+    );
+
+    // `relations_at` visibility: SEMI-joined `hr.a` is visible in its own ON, not in WHERE
+    let semi = "SELECT t.k FROM pub.t t LEFT SEMI JOIN hr.a a ON t.id = a.id WHERE t.k > 5";
+    let found = query_blocks_with(semi, &databricks, |_, _, _| None, strict).unwrap();
+    assert!(!found.blocks[0].joins[0].on[0].complete);
+    assert_eq!(found.blocks[0].joins[0].on[0].relations, [0, 1]);
+    assert!(found.blocks[0].where_[0].complete);
+    assert_eq!(found.blocks[0].where_[0].relations, [0]);
+
+    // Negative control: single open table
+    let single = "SELECT t.k FROM pub.t WHERE t.k > 5";
+    let found = query_blocks_with(single, &databricks, |_, _, _| None, strict).unwrap();
+    assert!(found.blocks[0].where_[0].complete);
+    assert_eq!(
+        render_physical(&found, 0, found.blocks[0].where_[0].node, short).as_deref(),
+        Ok("t.k > 5")
+    );
+
+    // Negative control: closed sibling without `t`
+    let closed_sal = query_blocks_with(
+        sql,
+        &databricks,
+        |_, _, table| {
+            (table == "sal").then(|| TableSchema {
+                columns: vec![("a".into(), None), ("b".into(), None)],
+                complete: true,
+            })
+        },
+        strict,
+    )
+    .unwrap();
+    assert!(closed_sal.blocks[0].where_[0].complete);
+    assert_eq!(closed_sal.blocks[0].where_[0].relations, [0]);
+
+    // Negative control: pub.t known to have `k`
+    let known_k = query_blocks_with(
+        sql,
+        &databricks,
+        |_, _, table| {
+            (table == "t").then(|| TableSchema {
+                columns: vec![("k".into(), None)],
+                complete: false,
+            })
+        },
+        strict,
+    )
+    .unwrap();
+    assert!(known_k.blocks[0].where_[0].complete);
+    assert_eq!(known_k.blocks[0].where_[0].relations, [0]);
+
+    // Negative control: DuckDB has no struct-column shadowing
+    let duck = query_blocks_with(sql, &duckdb, |_, _, _| None, strict).unwrap();
+    assert!(duck.blocks[0].where_[0].complete);
+    assert_eq!(duck.blocks[0].where_[0].relations, [0]);
 }

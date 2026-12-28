@@ -311,3 +311,162 @@ def test_bind_executes_in_duckdb():
     for value in (v for v in HOSTILE if "\x00" not in v):
         sql, params = ferrosql.bind(t("SELECT {v} AS v", v=value), "duckdb")
         assert duckdb.execute(sql, params).fetchall() == [(value,)]
+
+
+def test_fragment_is_empty_and_repr():
+    empty = ferrosql.where_all([])
+    assert isinstance(empty, ferrosql.Fragment)
+    assert empty.is_empty()
+    assert "Fragment(" in repr(empty)
+    assert ferrosql.where_all([None, t("   ")]).is_empty()
+    non_empty = ferrosql.where_all([t("a = {x}", x=1)])
+    assert not non_empty.is_empty()
+    assert "{x}" in repr(non_empty)
+
+
+def test_where_all_and_where_any_with_opt():
+    # 0 items: clause elided
+    clause0 = ferrosql.where_all([None, ferrosql.opt(None, lambda v: t("a = {v}", v=v))])
+    assert ferrosql.sql(t("SELECT * FROM t {c}", c=clause0), "duckdb").sql("duckdb") == "SELECT * FROM t"
+    assert ferrosql.bind(t("SELECT * FROM t {c}", c=clause0), "postgres") == ("SELECT * FROM t", [])
+
+    # 1 item: no extra parentheses
+    clause1 = ferrosql.where_all([ferrosql.opt("alice", lambda v: t("name = {v}", v=v)), None])
+    assert (
+        ferrosql.sql(t("SELECT * FROM t {c}", c=clause1), "duckdb").sql("duckdb")
+        == "SELECT * FROM t WHERE name = 'alice'"
+    )
+    assert ferrosql.bind(t("SELECT * FROM t {c}", c=clause1), "postgres") == (
+        "SELECT * FROM t WHERE name = $1",
+        ["alice"],
+    )
+
+    # 2+ items: each item parenthesized
+    clause2 = ferrosql.where_all([t("a = {a} OR b = {b}", a=1, b=2), t("c = {c}", c="x'y")])
+    assert (
+        ferrosql.sql(t("SELECT * FROM t {c}", c=clause2), "duckdb").sql("duckdb")
+        == "SELECT * FROM t WHERE (a = 1 OR b = 2) AND (c = 'x''y')"
+    )
+    assert ferrosql.bind(t("SELECT * FROM t {c}", c=clause2), "postgres") == (
+        "SELECT * FROM t WHERE (a = $1 OR b = $2) AND (c = $3)",
+        [1, 2, "x'y"],
+    )
+
+    # where_any with 0/1/2+ items
+    assert ferrosql.where_any([]).is_empty()
+    assert ferrosql.bind(t("SELECT * FROM t {c}", c=ferrosql.where_any([t("a = {a}", a=1)])), "postgres") == (
+        "SELECT * FROM t WHERE a = $1",
+        [1],
+    )
+    any2 = ferrosql.where_any([t("a = {a}", a=1), t("b = {b} AND c = {c}", b=2, c=3)])
+    assert ferrosql.bind(t("SELECT * FROM t {c}", c=any2), "postgres") == (
+        "SELECT * FROM t WHERE (a = $1) OR (b = $2 AND c = $3)",
+        [1, 2, 3],
+    )
+
+
+def test_nested_and_all_or_all():
+    inner = ferrosql.or_all([t("role = {r1}", r1="admin"), t("role = {r2}", r2="owner")])
+    outer = ferrosql.where_all([t("active = {a}", a=True), inner, ferrosql.and_all([])])
+    assert (
+        ferrosql.sql(t("SELECT * FROM users {w}", w=outer), "duckdb").sql("duckdb")
+        == "SELECT * FROM users WHERE (active = TRUE) AND ((role = 'admin') OR (role = 'owner'))"
+    )
+    assert ferrosql.bind(t("SELECT * FROM users {w}", w=outer), "postgres") == (
+        "SELECT * FROM users WHERE (active = $1) AND ((role = $2) OR (role = $3))",
+        [True, "admin", "owner"],
+    )
+    # Direct top-level Fragment in sql() and bind()
+    expr = ferrosql.and_all([t("a = {a}", a=1), t("b = {b}", b=2)])
+    assert ferrosql.sql(expr, "duckdb").sql("duckdb") == "(a = 1) AND (b = 2)"
+    assert ferrosql.bind(expr, "postgres") == ("(a = $1) AND (b = $2)", [1, 2])
+
+
+def test_set_all_and_comma_all():
+    updates = ferrosql.set_all([
+        ferrosql.opt("bob", lambda v: t("name = {v}", v=v)),
+        ferrosql.opt(None, lambda v: t("email = {v}", v=v)),
+        t("age = {a}", a=30),
+    ])
+    where = ferrosql.where_all([t("id = {id}", id=7)])
+    assert (
+        ferrosql.sql(t("UPDATE users {u} {w}", u=updates, w=where), "duckdb").sql("duckdb")
+        == "UPDATE users SET name = 'bob', age = 30 WHERE id = 7"
+    )
+    assert ferrosql.bind(t("UPDATE users {u} {w}", u=updates, w=where), "postgres") == (
+        "UPDATE users SET name = $1, age = $2 WHERE id = $3",
+        ["bob", 30, 7],
+    )
+
+    cols = ferrosql.comma_all([t("{a:column}", a="id"), None, t("{b:column} AS {alias:ident}", b="u.name", alias="n")])
+    assert (
+        ferrosql.sql(t("SELECT {cols} FROM users AS u", cols=cols), "duckdb").sql("duckdb")
+        == 'SELECT "id", "u"."name" AS "n" FROM users AS u'
+    )
+    assert ferrosql.bind(t("SELECT {cols} FROM users AS u", cols=cols), "postgres") == (
+        'SELECT "id", "u"."name" AS "n" FROM users AS u',
+        [],
+    )
+
+
+def test_order_by_asc_desc_including_hostile_column():
+    hostile = 'col"; DROP TABLE users; --'
+    order = ferrosql.order_by([ferrosql.asc("created_at"), ferrosql.desc(hostile), None])
+    written = ferrosql.sql(t("SELECT * FROM users {o}", o=order), "duckdb").sql("duckdb")
+    assert written == 'SELECT * FROM users ORDER BY "created_at" ASC, "col""; DROP TABLE users; --" DESC'
+    (tree,) = ferrosql.parse(written, dialect="duckdb")
+    assert [n.this for n in tree.find_all(exp.Identifier)] == ["users", "created_at", hostile]
+
+    assert ferrosql.order_by([]).is_empty()
+    assert ferrosql.sql(t("SELECT * FROM users {o}", o=ferrosql.order_by([])), "duckdb").sql("duckdb") == (
+        "SELECT * FROM users"
+    )
+    sql, params = ferrosql.bind(
+        t("SELECT * FROM users {w} {o}", w=ferrosql.where_all([t("x = {x}", x=1)]), o=order),
+        "postgres",
+    )
+    assert sql == 'SELECT * FROM users WHERE x = $1 ORDER BY "created_at" ASC, "col""; DROP TABLE users; --" DESC'
+    assert params == [1]
+
+
+def test_trailing_line_comment_guard_and_bind_order():
+    cond1 = t("a = {a} -- comment 1", a=10)
+    cond2 = t("b = {b} -- comment 2", b=20)
+    where = ferrosql.where_all([cond1, cond2])
+    sql, params = ferrosql.bind(
+        t("SELECT * FROM t WHERE x = {x} AND {w} LIMIT {lim}", x=0, w=ferrosql.and_all([cond1, cond2]), lim=5),
+        "postgres",
+    )
+    assert params == [0, 10, 20, 5]
+    assert "LIMIT $4" in sql
+    assert sql.index("$2") < sql.index("$3") < sql.index("$4")
+
+    # Single clause fragment with trailing -- comment must not swallow ORDER BY
+    single = ferrosql.where_all([t("a = {a} -- note", a=1)])
+    written = ferrosql.sql(t("SELECT * FROM t {w} ORDER BY id", w=single), "duckdb").sql("duckdb")
+    assert "ORDER BY id" in written
+    bsql, bparams = ferrosql.bind(t("SELECT * FROM t {w} LIMIT {lim}", w=where, lim=3), "postgres")
+    assert bparams == [10, 20, 3]
+    assert "LIMIT $3" in bsql
+
+
+def test_combinator_preserves_raw_objects_and_lists_and_rejects_bad_inputs():
+    marker = object()
+    where = ferrosql.where_all([
+        t("tag IN {tags}", tags=[1, marker]),
+        t("status = {s:l}", s="open"),
+        t("nested = {inner}", inner=t("COALESCE({v}, {d})", v=None, d=42)),
+    ])
+    sql, params = ferrosql.bind(t("SELECT * FROM t {w}", w=where), "postgres")
+    assert sql == "SELECT * FROM t WHERE (tag IN ($1, $2)) AND (status = 'open') AND (nested = COALESCE($3, $4))"
+    assert params == [1, marker, None, 42]
+    assert params[1] is marker
+
+    with pytest.raises(TypeError, match="Expected a t-string"):
+        ferrosql.where_all(["a = 1"])
+    with pytest.raises(ValueError, match="conversions"):
+        ferrosql.where_all([t("a = {x!r}", x=1)])
+    with pytest.raises(ValueError, match="Unknown format spec"):
+        ferrosql.where_all([t("a = {x:raw}", x=1)])
+    with pytest.raises(ValueError, match="not a name|dotted name|cannot"):
+        ferrosql.sql(t("SELECT * FROM t {o}", o=ferrosql.order_by([ferrosql.asc("")])), "duckdb")

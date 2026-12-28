@@ -26,6 +26,9 @@ public sealed class SqlFragment
 
     internal List<string> Texts { get; }
     internal List<(object? Value, string Format)> Slots { get; }
+
+    /// <summary>Whether this fragment has no slots and only whitespace in its static text.</summary>
+    public bool IsEmpty => Slots.Count == 0 && Texts.All(string.IsNullOrWhiteSpace);
 }
 
 /// <summary>

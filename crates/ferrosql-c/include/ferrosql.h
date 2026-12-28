@@ -44,6 +44,10 @@ char *ferrosql_template_render(const char *request);
  * -> {sql, paramOrder: [usize, ...]} */
 char *ferrosql_template_bind(const char *request);
 
+/* {parts: [{texts, slots, argIndices}], sep, prefix, wrap}
+ * -> {texts, slots, argIndices} */
+char *ferrosql_template_join(const char *request);
+
 /* Frees a response; null is ignored. */
 void ferrosql_free(char *response);
 

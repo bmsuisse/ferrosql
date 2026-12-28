@@ -78,6 +78,71 @@ public static class Sql
     public static SqlFragment Fragment(SqlTemplate template) =>
         new(template.Texts, template.Slots);
 
+    /// <summary>Builds a <c>WHERE ...</c> fragment joined with <c>AND</c>, or an empty fragment if none remain.</summary>
+    public static SqlFragment WhereAll(IEnumerable<SqlFragment?> parts) =>
+        Join(parts, " AND ", "WHERE ", wrap: true);
+
+    /// <summary>Builds a <c>WHERE ...</c> fragment joined with <c>OR</c>, or an empty fragment if none remain.</summary>
+    public static SqlFragment WhereAny(IEnumerable<SqlFragment?> parts) =>
+        Join(parts, " OR ", "WHERE ", wrap: true);
+
+    /// <summary>Joins non-empty conditions with <c>AND</c> (parenthesized when 2+).</summary>
+    public static SqlFragment AndAll(IEnumerable<SqlFragment?> parts) =>
+        Join(parts, " AND ", string.Empty, wrap: true);
+
+    /// <summary>Joins non-empty conditions with <c>OR</c> (parenthesized when 2+).</summary>
+    public static SqlFragment OrAll(IEnumerable<SqlFragment?> parts) =>
+        Join(parts, " OR ", string.Empty, wrap: true);
+
+    /// <summary>Builds a <c>SET ...</c> fragment joined with <c>, </c>, or an empty fragment if none remain.</summary>
+    public static SqlFragment SetAll(IEnumerable<SqlFragment?> parts) =>
+        Join(parts, ", ", "SET ", wrap: false);
+
+    /// <summary>Builds an <c>ORDER BY ...</c> fragment joined with <c>, </c>, or an empty fragment if none remain.</summary>
+    public static SqlFragment OrderBy(IEnumerable<SqlFragment?> parts) =>
+        Join(parts, ", ", "ORDER BY ", wrap: false);
+
+    /// <summary>Joins non-empty fragments with <c>, </c>.</summary>
+    public static SqlFragment CommaAll(IEnumerable<SqlFragment?> parts) =>
+        Join(parts, ", ", string.Empty, wrap: false);
+
+    /// <summary>Builds a fragment only when <paramref name="value"/> is non-null.</summary>
+    public static SqlFragment? Opt<T>(T? value, Func<T, SqlFragment> build) where T : class =>
+        value is null ? null : build(value);
+
+    /// <summary>Builds a fragment only when <paramref name="value"/> has a value.</summary>
+    public static SqlFragment? Opt<T>(T? value, Func<T, SqlFragment> build) where T : struct =>
+        value is { } v ? build(v) : null;
+
+    /// <summary>Builds a quoted column ordering fragment (<c>{column:column} ASC</c>).</summary>
+    public static SqlFragment Asc(string column) => Fragment($"{column:column} ASC");
+
+    /// <summary>Builds a quoted column ordering fragment (<c>{column:column} DESC</c>).</summary>
+    public static SqlFragment Desc(string column) => Fragment($"{column:column} DESC");
+
+    private static SqlFragment Join(IEnumerable<SqlFragment?> fragments, string sep, string prefix, bool wrap)
+    {
+        ArgumentNullException.ThrowIfNull(fragments);
+        var flatSlots = new List<(object? Value, string Format)>();
+        var parts = new List<object>();
+        foreach (var frag in fragments)
+        {
+            if (frag is null)
+                continue;
+            var slotDefs = new string[frag.Slots.Count][];
+            var argIndices = new int[frag.Slots.Count];
+            for (var i = 0; i < frag.Slots.Count; i++)
+            {
+                slotDefs[i] = [$"arg{i}", frag.Slots[i].Format];
+                argIndices[i] = flatSlots.Count;
+                flatSlots.Add(frag.Slots[i]);
+            }
+            parts.Add(new { texts = frag.Texts, slots = slotDefs, argIndices });
+        }
+        var reply = Call<JoinReply>(Native.ferrosql_template_join, new { parts, sep, prefix, wrap });
+        return new SqlFragment(reply.Texts, reply.ArgIndices.Select(idx => flatSlots[idx]).ToList());
+    }
+
     /// <summary>Renders an interpolated SQL template with values escaped as SQL literals.</summary>
     public static string Render(SqlTemplate template, string dialect) =>
         Render(template, new TemplateOptions { Dialect = dialect });
@@ -122,6 +187,8 @@ public static class Sql
     }
 
     private sealed record BoundReply(string Sql, int[] ParamOrder);
+
+    private sealed record JoinReply(List<string> Texts, string[][] Slots, int[] ArgIndices);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -177,5 +244,6 @@ internal static class Native
     [DllImport(Library)] internal static extern IntPtr ferrosql_query_facts(byte[] request);
     [DllImport(Library)] internal static extern IntPtr ferrosql_template_render(byte[] request);
     [DllImport(Library)] internal static extern IntPtr ferrosql_template_bind(byte[] request);
+    [DllImport(Library)] internal static extern IntPtr ferrosql_template_join(byte[] request);
     [DllImport(Library)] internal static extern void ferrosql_free(IntPtr response);
 }

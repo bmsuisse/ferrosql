@@ -8,15 +8,19 @@ use std::borrow::Cow;
 
 use ferrosql::ast::{Meta, Value};
 use ferrosql::batch::Transpiler;
-use ferrosql::blocks::{Block, Condition, query_blocks};
+use ferrosql::blocks::{Block, Condition, query_blocks_with};
 use ferrosql::check::check_tables;
 use ferrosql::dialects::{Dialect, Identify};
 use ferrosql::errors::{ErrorLevel, SqlglotError};
 use ferrosql::facts::{PredicateColumn, TableRef, function_matches, query_facts_with};
 use ferrosql::generator::GeneratorOptions;
-use ferrosql::partial_lineage::{NamedTables, TableSchema, partial_lineage};
+use ferrosql::partial_lineage::{
+    LineageOptions as CoreLineageOptions, NamedTables, TableSchema, partial_lineage_with,
+};
 use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
-use ferrosql::template::{Arg, Fragment, Param, ParamStyle, Template, TemplateError};
+use ferrosql::template::{
+    Arg, Fragment, Param, ParamStyle, Template, TemplateError, join_fragments,
+};
 use napi::bindgen_prelude::{AsyncTask, Env, Task};
 use napi::{Error, Result};
 use napi_derive::napi;
@@ -381,15 +385,28 @@ fn texts<T: ToString>(items: &[T]) -> Vec<String> {
     items.iter().map(ToString::to_string).collect()
 }
 
+#[napi(object)]
+#[derive(Default)]
+pub struct LineageOptions {
+    /// Such as `"postgres"` or `"tsql"`; the base dialect if absent.
+    pub dialect: Option<String>,
+    /// On Spark/Databricks, treat open sibling relations as potential struct shadows.
+    pub strict_shadowing: Option<bool>,
+}
+
 #[napi(catch_unwind, js_name = "partialLineage")]
 pub fn lineage(
     sql: String,
     tables: Vec<Table>,
-    options: Option<DialectOptions>,
+    options: Option<LineageOptions>,
 ) -> Result<Vec<OutputColumn>> {
-    let dialect = dialect(options.unwrap_or_default().dialect.as_deref())?;
+    let options = options.unwrap_or_default();
+    let dialect = dialect(options.dialect.as_deref())?;
     let tables = NamedTables::new(schema(tables), &dialect);
-    let found = partial_lineage(&sql, &dialect, |c, d, n| tables.get(c, d, n))
+    let core_options = CoreLineageOptions {
+        strict_shadowing: options.strict_shadowing.unwrap_or(false),
+    };
+    let found = partial_lineage_with(&sql, &dialect, |c, d, n| tables.get(c, d, n), core_options)
         .map_err(|error| thrown(&error))?;
     Ok(found
         .columns
@@ -677,17 +694,30 @@ fn query_block(block: &Block, sql: &mut Writer<'_>) -> QueryBlock {
     }
 }
 
+#[napi(object)]
+#[derive(Default)]
+pub struct BlocksOptions {
+    pub dialect: Option<String>,
+    /// Literals are `?` in the SQL of predicates, and errors do not quote the SQL. Default `true`.
+    pub redact: Option<bool>,
+    /// On Spark/Databricks, treat open sibling relations as potential struct shadows.
+    pub strict_shadowing: Option<bool>,
+}
+
 #[napi(catch_unwind, js_name = "queryBlocks")]
 pub fn blocks(
     sql: String,
     tables: Vec<Table>,
-    options: Option<FactsOptions>,
+    options: Option<BlocksOptions>,
 ) -> Result<QueryBlocks> {
     let options = options.unwrap_or_default();
     let dialect = dialect(options.dialect.as_deref())?;
     let redact = options.redact.unwrap_or(true);
     let tables = NamedTables::new(schema(tables), &dialect);
-    let found = query_blocks(&sql, &dialect, |c, d, n| tables.get(c, d, n))
+    let core_options = CoreLineageOptions {
+        strict_shadowing: options.strict_shadowing.unwrap_or(false),
+    };
+    let found = query_blocks_with(&sql, &dialect, |c, d, n| tables.get(c, d, n), core_options)
         .map_err(|error| hidden(error, redact, "query blocks"))?;
     let mut writer = found.sql_writer(redact);
     Ok(QueryBlocks {
@@ -739,9 +769,10 @@ impl OwnedTemplateArg {
     }
 }
 
+type TextsAndSlots = (Vec<String>, Vec<(String, String)>);
 type TemplateParts = (Vec<String>, Vec<(String, String)>, Vec<OwnedTemplateArg>);
 
-fn parse_template_parts(value: &Json) -> Result<TemplateParts> {
+fn parse_texts_and_slots(value: &Json) -> Result<TextsAndSlots> {
     let texts = value
         .get("texts")
         .and_then(Json::as_array)
@@ -772,6 +803,11 @@ fn parse_template_parts(value: &Json) -> Result<TemplateParts> {
             Ok((name.to_owned(), spec.to_owned()))
         })
         .collect::<Result<Vec<_>>>()?;
+    Ok((texts, slots))
+}
+
+fn parse_template_parts(value: &Json) -> Result<TemplateParts> {
+    let (texts, slots) = parse_texts_and_slots(value)?;
     let args = value
         .get("args")
         .and_then(Json::as_array)
@@ -871,6 +907,82 @@ pub struct BoundTemplate {
     pub param_order: Vec<u32>,
 }
 
+#[napi(object)]
+pub struct JoinedTemplate {
+    pub texts: Vec<String>,
+    pub slots: Vec<Vec<String>>,
+    pub arg_indices: Vec<u32>,
+}
+
+#[napi(catch_unwind, js_name = "templateJoin")]
+pub fn template_join(request: String) -> Result<JoinedTemplate> {
+    let req: Json =
+        serde_json::from_str(&request).map_err(|e| bad_arg(format!("invalid request: {e}")))?;
+    let sep = req
+        .get("sep")
+        .and_then(Json::as_str)
+        .ok_or_else(|| bad_arg("sep must be a string"))?;
+    let prefix = req
+        .get("prefix")
+        .and_then(Json::as_str)
+        .ok_or_else(|| bad_arg("prefix must be a string"))?;
+    let wrap = req
+        .get("wrap")
+        .and_then(Json::as_bool)
+        .ok_or_else(|| bad_arg("wrap must be a boolean"))?;
+    let raw_parts = req
+        .get("parts")
+        .and_then(Json::as_array)
+        .ok_or_else(|| bad_arg("parts must be an array"))?;
+    let owned_parts = raw_parts
+        .iter()
+        .map(|part| {
+            let (texts, slots) = parse_texts_and_slots(part)?;
+            let indices = part
+                .get("argIndices")
+                .and_then(Json::as_array)
+                .ok_or_else(|| bad_arg("argIndices must be an array"))?
+                .iter()
+                .map(|v| {
+                    v.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| bad_arg("argIndex must be a non-negative integer"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok((texts, slots, indices))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let fragments: Vec<Fragment<'_>> = owned_parts
+        .iter()
+        .map(|(texts, slots, indices)| Fragment {
+            texts: texts.iter().map(|s| Cow::Borrowed(s.as_str())).collect(),
+            slots: slots
+                .iter()
+                .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
+                .collect(),
+            args: indices.iter().map(|&idx| Arg::Bind(idx)).collect(),
+        })
+        .collect();
+    let joined = join_fragments(fragments, sep, prefix, wrap).map_err(template_err)?;
+    let arg_indices = joined
+        .args
+        .into_iter()
+        .map(|arg| match arg {
+            Arg::Bind(idx) => Ok(count(idx)),
+            _ => Err(bad_arg("unexpected non-bind arg in joined fragment")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(JoinedTemplate {
+        texts: joined.texts.into_iter().map(Cow::into_owned).collect(),
+        slots: joined
+            .slots
+            .into_iter()
+            .map(|(n, s)| vec![n.into_owned(), s.into_owned()])
+            .collect(),
+        arg_indices,
+    })
+}
+
 #[napi(catch_unwind, js_name = "templateRender")]
 pub fn template_render(request: String) -> Result<String> {
     let req: Json =
@@ -883,8 +995,8 @@ pub fn template_render(request: String) -> Result<String> {
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
     let args: Vec<_> = owned_args.iter().map(OwnedTemplateArg::as_arg).collect();
-    Template::new(&texts, &slots, &d)
-        .and_then(|t| t.render(&args, template_gen_options(&req)))
+    Template::prepare(&texts, &slots, &args, &d)
+        .and_then(|(t, prepared_args)| t.render(&prepared_args, template_gen_options(&req)))
         .map_err(template_err)
 }
 
@@ -904,8 +1016,8 @@ pub fn template_bind(request: String) -> Result<BoundTemplate> {
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
     let args: Vec<_> = owned_args.iter().map(OwnedTemplateArg::as_arg).collect();
-    let bound = Template::new(&texts, &slots, &d)
-        .and_then(|t| t.bind(&args, style, template_gen_options(&req)))
+    let bound = Template::prepare(&texts, &slots, &args, &d)
+        .and_then(|(t, prepared_args)| t.bind(&prepared_args, style, template_gen_options(&req)))
         .map_err(template_err)?;
     let param_order = bound
         .params

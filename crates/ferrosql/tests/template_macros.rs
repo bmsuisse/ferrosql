@@ -1,5 +1,8 @@
 use ferrosql::dialects::Dialect;
-use ferrosql::template::{Param, TemplateError};
+use ferrosql::template::{
+    Param, TemplateError, and_all, asc, comma_all, desc, opt, or_all, order_by, set_all, where_all,
+    where_any,
+};
 use ferrosql::{bind, fragment, render, sql};
 
 #[test]
@@ -101,5 +104,65 @@ fn macro_rules_fallback_works() -> Result<(), TemplateError> {
     )?;
     assert_eq!(bound.sql, r#"SELECT * FROM "users" WHERE name = $1"#);
     assert_eq!(bound.params, vec![Param::Str(name.to_owned())]);
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "macros")]
+fn clause_combinators_with_macros() -> Result<(), TemplateError> {
+    let name: Option<&str> = Some("alice");
+    let min_age: Option<i64> = None;
+    let role = "admin";
+    let w = where_all([
+        opt(name, |n| fragment!("name = {n}")),
+        opt(min_age, |a| fragment!("age >= {a}")),
+        Ok(Some(or_all([
+            fragment!("role = {role}"),
+            fragment!("staff = {flag}", flag = true),
+        ])?)),
+    ])?;
+    let cols = comma_all([fragment!("id")?, fragment!("name")?])?;
+    let o = order_by([asc("name"), desc("id")])?;
+    let bound = bind!("postgres", "SELECT {cols} FROM users {w} {o}")?;
+    assert_eq!(
+        bound.sql,
+        r#"SELECT id, name FROM users WHERE (name = $1) AND ((role = $2) OR (staff = $3)) ORDER BY "name" ASC, "id" DESC"#
+    );
+    assert_eq!(
+        bound.params,
+        vec![
+            Param::Str("alice".into()),
+            Param::Str("admin".into()),
+            Param::Bool(true),
+        ]
+    );
+
+    let w_empty = where_all(Vec::<Option<_>>::new())?;
+    let o_empty = order_by(Vec::<Option<_>>::new())?;
+    assert_eq!(
+        render!("duckdb", "SELECT * FROM users {w_empty} {o_empty}")?,
+        "SELECT * FROM users"
+    );
+
+    let updates = set_all([
+        opt(Some("bob"), |n| fragment!("name = {n}")),
+        opt(None::<&str>, |e| fragment!("email = {e}")),
+    ])?;
+    let id = 42_i64;
+    let upd = bind!("postgres", "UPDATE users {updates} WHERE id = {id}")?;
+    assert_eq!(upd.sql, "UPDATE users SET name = $1 WHERE id = $2");
+
+    let any = where_any([fragment!("a = {x}", x = 1)?, fragment!("b = {y}", y = 2)?])?;
+    let joined = and_all([
+        fragment!("a = {x} -- note", x = 1)?,
+        fragment!("b = {y}", y = 2)?,
+    ])?;
+    assert_eq!(
+        render!("duckdb", "SELECT * FROM t {any}")?,
+        "SELECT * FROM t WHERE (a = 1) OR (b = 2)"
+    );
+    assert!(
+        render!("duckdb", "SELECT * FROM t WHERE {joined} ORDER BY id")?.ends_with("ORDER BY id")
+    );
     Ok(())
 }

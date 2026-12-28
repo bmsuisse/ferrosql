@@ -12,8 +12,8 @@ use crate::facts::TableRef;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::parser::ParserOptions;
 use crate::partial_lineage::{
-    Lookup, MAX_BYTES, MAX_TOTAL_WORK, MAX_WORK, SourceColumn, TableSchema, Unresolved, check_size,
-    check_tokens, lineage_within, size, table_name,
+    LineageOptions, Lookup, MAX_BYTES, MAX_TOTAL_WORK, MAX_WORK, SourceColumn, TableSchema,
+    Unresolved, check_size, check_tokens, lineage_within, size, table_name,
 };
 
 /// A column of a written table.
@@ -210,7 +210,14 @@ fn written(
     let found = check_size(ast, statement).and_then(|_| {
         let mut tree = Ast::new();
         let root = tree.copy_from(ast, statement);
-        lineage_within(tree, root, dialect, schema, total)
+        lineage_within(
+            tree,
+            root,
+            dialect,
+            schema,
+            total,
+            LineageOptions::default(),
+        )
     });
     let Ok(found) = found else {
         return Some(unread("a write which cannot be read"));

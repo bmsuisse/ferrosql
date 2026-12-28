@@ -58,6 +58,353 @@ impl<'a> Fragment<'a> {
             .collect();
         Self::new(texts, slots, values)
     }
+
+    /// An empty fragment that elides cleanly in combinators and clause positions.
+    pub fn empty() -> Self {
+        Self {
+            texts: vec![Cow::Borrowed("")],
+            slots: Vec::new(),
+            args: Vec::new(),
+        }
+    }
+
+    /// Whether this fragment has no slots and only whitespace in its static text.
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty() && self.texts.iter().all(|t| t.trim().is_empty())
+    }
+
+    /// Whether this fragment starts with a SQL clause keyword in its static text, is empty, or is
+    /// a top-level comma list (not a `SELECT`/`WITH`/`VALUES` query). Only inspects developer text.
+    pub fn is_clause(&self) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let Some(first) = self.texts.first() else {
+            return false;
+        };
+        let mut words = first.split_ascii_whitespace();
+        let w0 = words.next();
+        let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        if let Some(w0) = w0 {
+            if is(w0, "WHERE")
+                || is(w0, "SET")
+                || is(w0, "HAVING")
+                || is(w0, "QUALIFY")
+                || is(w0, "LIMIT")
+                || is(w0, "OFFSET")
+                || is(w0, "RETURNING")
+                || is(w0, "JOIN")
+            {
+                return true;
+            }
+            if let Some(w1) = words.next() {
+                if (is(w0, "ORDER") || is(w0, "GROUP")) && is(w1, "BY") {
+                    return true;
+                }
+                if (is(w0, "INNER")
+                    || is(w0, "LEFT")
+                    || is(w0, "RIGHT")
+                    || is(w0, "FULL")
+                    || is(w0, "CROSS"))
+                    && is(w1, "JOIN")
+                {
+                    return true;
+                }
+                if let Some(w2) = words.next()
+                    && (is(w0, "LEFT") || is(w0, "RIGHT") || is(w0, "FULL"))
+                    && is(w1, "OUTER")
+                    && is(w2, "JOIN")
+                {
+                    return true;
+                }
+            }
+            if is(w0, "SELECT") || is(w0, "WITH") || is(w0, "VALUES") {
+                return false;
+            }
+        }
+        scan_sql_fragments(self.texts.iter().map(Cow::as_ref)).1
+    }
+}
+
+/// Converts a fragment, optional fragment, or fallible fragment into an optional fragment for
+/// clause combinators such as [`where_all`] and [`and_all`].
+pub trait IntoOptFragment<'a> {
+    fn into_opt_fragment(self) -> Res<Option<Fragment<'a>>>;
+}
+
+impl<'a> IntoOptFragment<'a> for Fragment<'a> {
+    fn into_opt_fragment(self) -> Res<Option<Fragment<'a>>> {
+        Ok(Some(self))
+    }
+}
+
+impl<'a> IntoOptFragment<'a> for Option<Fragment<'a>> {
+    fn into_opt_fragment(self) -> Res<Option<Fragment<'a>>> {
+        Ok(self)
+    }
+}
+
+impl<'a> IntoOptFragment<'a> for Res<Fragment<'a>> {
+    fn into_opt_fragment(self) -> Res<Option<Fragment<'a>>> {
+        self.map(Some)
+    }
+}
+
+impl<'a> IntoOptFragment<'a> for Res<Option<Fragment<'a>>> {
+    fn into_opt_fragment(self) -> Res<Option<Fragment<'a>>> {
+        self
+    }
+}
+
+/// Builds a fragment only when `value` is `Some`, eliding it otherwise.
+pub fn opt<'a, T>(
+    value: Option<T>,
+    build: impl FnOnce(T) -> Res<Fragment<'a>>,
+) -> Res<Option<Fragment<'a>>> {
+    value.map(build).transpose()
+}
+
+/// Scans static SQL fragment texts tracking quotes, comments, and paren depth.
+/// Returns `(ends_in_line_comment, has_top_level_comma)`.
+fn scan_sql_fragments<'a>(texts: impl IntoIterator<Item = &'a str>) -> (bool, bool) {
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum State {
+        Normal,
+        Single,
+        Double,
+        Backtick,
+        BlockComment,
+        LineComment,
+    }
+    let mut state = State::Normal;
+    let mut depth: usize = 0;
+    let mut top_comma = false;
+    for text in texts {
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            let next = bytes.get(i + 1).copied();
+            match state {
+                State::Normal => match (b, next) {
+                    (b'\'', _) => state = State::Single,
+                    (b'"', _) => state = State::Double,
+                    (b'`', _) => state = State::Backtick,
+                    (b'/', Some(b'*')) => {
+                        state = State::BlockComment;
+                        i += 1;
+                    }
+                    (b'-', Some(b'-')) => {
+                        state = State::LineComment;
+                        i += 1;
+                    }
+                    (b'(', _) => depth += 1,
+                    (b')', _) => depth = depth.saturating_sub(1),
+                    (b',', _) if depth == 0 => top_comma = true,
+                    _ => {}
+                },
+                State::Single => {
+                    if b == b'\\' {
+                        i += 1;
+                    } else if b == b'\'' {
+                        if next == Some(b'\'') {
+                            i += 1;
+                        } else {
+                            state = State::Normal;
+                        }
+                    }
+                }
+                State::Double => {
+                    if b == b'\\' {
+                        i += 1;
+                    } else if b == b'"' {
+                        if next == Some(b'"') {
+                            i += 1;
+                        } else {
+                            state = State::Normal;
+                        }
+                    }
+                }
+                State::Backtick => {
+                    if b == b'`' {
+                        if next == Some(b'`') {
+                            i += 1;
+                        } else {
+                            state = State::Normal;
+                        }
+                    }
+                }
+                State::BlockComment => {
+                    if b == b'*' && next == Some(b'/') {
+                        state = State::Normal;
+                        i += 1;
+                    }
+                }
+                State::LineComment => {
+                    if b == b'\n' {
+                        state = State::Normal;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    (state == State::LineComment, top_comma)
+}
+
+/// If `text` ends inside an unterminated `--` line comment (outside quotes and block comments),
+/// appends `\n` so the next spliced token is not swallowed.
+fn guard_trailing_line_comment(text: &str) -> Cow<'_, str> {
+    if scan_sql_fragments([text]).0 {
+        Cow::Owned(format!("{text}\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn guard_trailing_line_comment_in_place(text: &mut Cow<'_, str>) {
+    if matches!(guard_trailing_line_comment(text), Cow::Owned(_)) {
+        text.to_mut().push('\n');
+    }
+}
+
+fn validate_fragment(frag: &Fragment<'_>) -> Res<()> {
+    if frag.texts.len() != frag.slots.len() + 1 {
+        return invalid("A fragment needs one text more than it has slots");
+    }
+    if frag.args.len() != frag.slots.len() {
+        return invalid("A fragment needs one value per slot");
+    }
+    Ok(())
+}
+
+/// Joins non-empty fragments with `sep`, prepending `prefix` when at least one remains, and
+/// wrapping each item in parentheses when `wrap` is true and there are two or more items.
+/// Returns [`Fragment::empty`] when all items are empty or `None`.
+pub fn join_fragments<'a>(
+    parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>,
+    sep: &str,
+    prefix: &str,
+    wrap: bool,
+) -> Res<Fragment<'a>> {
+    let mut kept = Vec::new();
+    for part in parts {
+        let Some(frag) = part.into_opt_fragment()? else {
+            continue;
+        };
+        validate_fragment(&frag)?;
+        if !frag.is_empty() {
+            kept.push(frag);
+        }
+    }
+    match kept.len() {
+        0 => Ok(Fragment::empty()),
+        1 => {
+            let mut frag = kept.into_iter().next().unwrap_or_else(Fragment::empty);
+            if !prefix.is_empty() {
+                let first = frag.texts.first_mut();
+                if let Some(first) = first {
+                    let mut combined = String::with_capacity(prefix.len() + first.len());
+                    combined.push_str(prefix);
+                    combined.push_str(first);
+                    *first = Cow::Owned(combined);
+                }
+            }
+            if let Some(last) = frag.texts.last_mut() {
+                guard_trailing_line_comment_in_place(last);
+            }
+            Ok(frag)
+        }
+        _ => {
+            let mut texts: Vec<Cow<'a, str>> = vec![Cow::Owned(prefix.to_owned())];
+            let mut slots: Vec<(Cow<'a, str>, Cow<'a, str>)> = Vec::new();
+            let mut args: Vec<Arg<'a>> = Vec::new();
+            for (i, mut frag) in kept.into_iter().enumerate() {
+                if let Some(cur) = texts.last_mut() {
+                    if i > 0 {
+                        cur.to_mut().push_str(sep);
+                    }
+                    if wrap {
+                        cur.to_mut().push('(');
+                    }
+                    cur.to_mut().push_str(&frag.texts[0]);
+                }
+                if frag.texts.len() > 1 {
+                    texts.extend(frag.texts.drain(1..));
+                }
+                slots.extend(frag.slots);
+                args.extend(frag.args);
+                if let Some(cur) = texts.last_mut() {
+                    guard_trailing_line_comment_in_place(cur);
+                    if wrap {
+                        cur.to_mut().push(')');
+                    }
+                }
+            }
+            Fragment::new(texts, slots, args)
+        }
+    }
+}
+
+/// Joins non-empty conditions with ` AND ` (parenthesized when 2+).
+pub fn and_all<'a>(parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>) -> Res<Fragment<'a>> {
+    join_fragments(parts, " AND ", "", true)
+}
+
+/// Joins non-empty conditions with ` OR ` (parenthesized when 2+).
+pub fn or_all<'a>(parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>) -> Res<Fragment<'a>> {
+    join_fragments(parts, " OR ", "", true)
+}
+
+/// Builds `WHERE ...` joined with ` AND `, or [`Fragment::empty`] when all parts are empty/`None`.
+pub fn where_all<'a>(
+    parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>,
+) -> Res<Fragment<'a>> {
+    join_fragments(parts, " AND ", "WHERE ", true)
+}
+
+/// Builds `WHERE ...` joined with ` OR `, or [`Fragment::empty`] when all parts are empty/`None`.
+pub fn where_any<'a>(
+    parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>,
+) -> Res<Fragment<'a>> {
+    join_fragments(parts, " OR ", "WHERE ", true)
+}
+
+/// Builds `SET ...` joined with `, `, or [`Fragment::empty`] when all parts are empty/`None`.
+pub fn set_all<'a>(parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>) -> Res<Fragment<'a>> {
+    join_fragments(parts, ", ", "SET ", false)
+}
+
+/// Builds `ORDER BY ...` joined with `, `, or [`Fragment::empty`] when all parts are empty/`None`.
+pub fn order_by<'a>(
+    parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>,
+) -> Res<Fragment<'a>> {
+    join_fragments(parts, ", ", "ORDER BY ", false)
+}
+
+/// Joins non-empty fragments with `, ` (for dynamic `SELECT` / `GROUP BY` lists).
+pub fn comma_all<'a>(
+    parts: impl IntoIterator<Item = impl IntoOptFragment<'a>>,
+) -> Res<Fragment<'a>> {
+    join_fragments(parts, ", ", "", false)
+}
+
+/// Builds a quoted column ordering fragment (`{col:column} ASC`).
+pub fn asc<'a>(column: &'a str) -> Fragment<'a> {
+    Fragment {
+        texts: vec![Cow::Borrowed(""), Cow::Borrowed(" ASC")],
+        slots: vec![(Cow::Borrowed("col"), Cow::Borrowed("column"))],
+        args: vec![Arg::from(column)],
+    }
+}
+
+/// Builds a quoted column ordering fragment (`{col:column} DESC`).
+pub fn desc<'a>(column: &'a str) -> Fragment<'a> {
+    Fragment {
+        texts: vec![Cow::Borrowed(""), Cow::Borrowed(" DESC")],
+        slots: vec![(Cow::Borrowed("col"), Cow::Borrowed("column"))],
+        args: vec![Arg::from(column)],
+    }
 }
 
 /// The value of a slot.
@@ -323,6 +670,42 @@ impl Template {
         built.sql.push_str(texts[slots.len()]);
         built.check_tokens(dialect)?;
         Ok(built)
+    }
+
+    /// Prepares a template by flattening any empty or clause-starting fragment slots (`""` or `"q"`)
+    /// into the top-level template text with trailing `--` line-comment guards, leaving expression
+    /// fragments intact for AST-level splicing.
+    pub fn prepare<'a>(
+        texts: &[&'a str],
+        slots: &[(&'a str, &'a str)],
+        args: &[Arg<'a>],
+        dialect: &Dialect,
+    ) -> Res<(Self, Vec<Arg<'a>>)> {
+        if texts.len() != slots.len() + 1 {
+            return invalid("A template needs one text more than it has slots");
+        }
+        if args.len() != slots.len() {
+            return invalid("A template needs one value per slot");
+        }
+        let mut flat_texts = vec![String::new()];
+        let mut flat_slots = Vec::new();
+        let mut flat_args = Vec::new();
+        flatten_clause_slots(
+            texts,
+            slots,
+            args,
+            0,
+            &mut flat_texts,
+            &mut flat_slots,
+            &mut flat_args,
+        )?;
+        let text_refs: Vec<&str> = flat_texts.iter().map(String::as_str).collect();
+        let slot_refs: Vec<(&str, &str)> = flat_slots
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .collect();
+        let template = Self::new(&text_refs, &slot_refs, dialect)?;
+        Ok((template, flat_args))
     }
 
     /// The template with its placeholders.
@@ -901,6 +1284,61 @@ fn fill_slot(
     }
 }
 
+const MAX_PREPARE_DEPTH: usize = 64;
+
+fn flatten_clause_slots<'a>(
+    texts: &[&str],
+    slots: &[(&str, &str)],
+    args: &[Arg<'a>],
+    depth: usize,
+    out_texts: &mut Vec<String>,
+    out_slots: &mut Vec<(String, String)>,
+    out_args: &mut Vec<Arg<'a>>,
+) -> Res<()> {
+    if depth > MAX_PREPARE_DEPTH {
+        return invalid("Fragments are nested too deeply");
+    }
+    for (i, (&(name, spec), arg)) in slots.iter().zip(args).enumerate() {
+        if let Some(cur) = out_texts.last_mut() {
+            cur.push_str(texts[i]);
+        }
+        if matches!(spec, "" | "q")
+            && let Arg::Fragment(frag) = arg
+            && frag.is_clause()
+        {
+            validate_fragment(frag)?;
+            let frag_texts: Vec<&str> = frag.texts.iter().map(Cow::as_ref).collect();
+            let frag_slots: Vec<(&str, &str)> = frag
+                .slots
+                .iter()
+                .map(|(n, s)| (n.as_ref(), s.as_ref()))
+                .collect();
+            flatten_clause_slots(
+                &frag_texts,
+                &frag_slots,
+                &frag.args,
+                depth + 1,
+                out_texts,
+                out_slots,
+                out_args,
+            )?;
+            if let Some(cur) = out_texts.last_mut()
+                && matches!(guard_trailing_line_comment(cur), Cow::Owned(_))
+            {
+                cur.push('\n');
+            }
+        } else {
+            out_slots.push((name.to_owned(), spec.to_owned()));
+            out_args.push(arg.clone());
+            out_texts.push(String::new());
+        }
+    }
+    if let Some(cur) = out_texts.last_mut() {
+        cur.push_str(texts[slots.len()]);
+    }
+    Ok(())
+}
+
 fn fill_fragment(
     frag: &Fragment,
     dialect: &Dialect,
@@ -912,10 +1350,10 @@ fn fill_fragment(
         .iter()
         .map(|(n, s)| (n.as_ref(), s.as_ref()))
         .collect();
-    let template = Template::new(&texts, &slots, dialect)?;
+    let (template, args) = Template::prepare(&texts, &slots, &frag.args, dialect)?;
     let (mut sub_ast, sub_root) = dialect.parse_one(template.sql(), ParserOptions::default())?;
-    let found = template.locate_slots(&sub_ast, sub_root, frag.args.len())?;
-    let sub_root = template.fill_found(&mut sub_ast, sub_root, &found, &frag.args, bind)?;
+    let found = template.locate_slots(&sub_ast, sub_root, args.len())?;
+    let sub_root = template.fill_found(&mut sub_ast, sub_root, &found, &args, bind)?;
     Ok((sub_ast, sub_root))
 }
 
@@ -1236,7 +1674,7 @@ pub fn sql(dialect: &str, template: &str, args: &[(&str, Arg)]) -> Res<(Ast, Nod
     let (texts, slots) = split_named(template)?;
     let texts: Vec<_> = texts.iter().map(String::as_str).collect();
     let values = named_values(&slots, args)?;
-    let template = Template::new(&texts, &slots, &dialect)?;
+    let (template, values) = Template::prepare(&texts, &slots, &values, &dialect)?;
     let (mut ast, root) = dialect.parse_one(template.sql(), ParserOptions::default())?;
     let root = template.fill(&mut ast, root, &values)?;
     Ok((ast, root))
@@ -1248,7 +1686,8 @@ pub fn render(dialect: &str, template: &str, args: &[(&str, Arg)]) -> Res<String
     let (texts, slots) = split_named(template)?;
     let texts: Vec<_> = texts.iter().map(String::as_str).collect();
     let values = named_values(&slots, args)?;
-    Template::new(&texts, &slots, &dialect)?.render(&values, GeneratorOptions::default())
+    let (template, values) = Template::prepare(&texts, &slots, &values, &dialect)?;
+    template.render(&values, GeneratorOptions::default())
 }
 
 /// Like [`render`], replacing value slots with bind placeholders (`$1`, `?`, `@p1`, `:1`, `%s`).
@@ -1262,7 +1701,8 @@ pub fn bind(
     let (texts, slots) = split_named(template)?;
     let texts: Vec<_> = texts.iter().map(String::as_str).collect();
     let values = named_values(&slots, args)?;
-    Template::new(&texts, &slots, &dialect)?.bind(&values, style, GeneratorOptions::default())
+    let (template, values) = Template::prepare(&texts, &slots, &values, &dialect)?;
+    template.bind(&values, style, GeneratorOptions::default())
 }
 
 /// Builds a composable [`Fragment`] from a named-slot template.
@@ -1512,5 +1952,129 @@ mod tests {
             .ok()
             .unwrap();
         assert_eq!(bound.sql, r#"SELECT $1 FROM "orders""#);
+    }
+
+    #[test]
+    fn clause_combinators_empty_elision_and_comment_guard() -> Res<()> {
+        // 0 items -> WHERE and ORDER BY elided
+        let empty_w = where_all(Vec::<Option<Fragment>>::new())?;
+        let empty_o = order_by(Vec::<Fragment>::new())?;
+        assert!(empty_w.is_empty());
+        assert!(empty_w.is_clause());
+        let out = render(
+            "postgres",
+            "SELECT * FROM users {w} {o}",
+            &[("w", empty_w.into()), ("o", empty_o.into())],
+        )?;
+        assert_eq!(out, "SELECT * FROM users");
+
+        // 1 item -> WHERE without extra parens
+        let one = where_all([opt(Some("alice"), |n| fragment!("name = {n}", n))?])?;
+        assert_eq!(
+            render("postgres", "SELECT * FROM users {w}", &[("w", one.into())])?,
+            "SELECT * FROM users WHERE name = 'alice'"
+        );
+
+        // 2+ items + nested empty/non-empty and_all/or_all + bind
+        let nested_empty = and_all(Vec::<Option<Fragment>>::new())?;
+        let nested_or = or_all([
+            fragment!("role = {r}", r = "admin")?,
+            fragment!("role = {r}", r = "owner")?,
+        ])?;
+        let w = where_all([
+            opt(None::<&str>, |s| fragment!("skip = {s}", s)),
+            opt(Some(18_i64), |age| fragment!("age >= {age}", age)),
+            Ok(Some(nested_empty)),
+            Ok(Some(nested_or)),
+        ])?;
+        let o = order_by([asc("created_at"), desc("u.id")])?;
+        let bound = bind(
+            "postgres",
+            "SELECT * FROM users u {w} {o}",
+            &[("w", w.into()), ("o", o.into())],
+            None,
+        )?;
+        assert_eq!(
+            bound.sql,
+            r#"SELECT * FROM users AS u WHERE (age >= $1) AND ((role = $2) OR (role = $3)) ORDER BY "created_at" ASC, "u"."id" DESC"#
+        );
+        assert_eq!(
+            bound.params,
+            vec![
+                Param::Number("18".into()),
+                Param::Str("admin".into()),
+                Param::Str("owner".into()),
+            ]
+        );
+
+        // where_any
+        let any = where_any([fragment!("a = {x}", x = 1)?, fragment!("b = {y}", y = 2)?])?;
+        assert_eq!(
+            render("duckdb", "SELECT * FROM t {w}", &[("w", any.into())])?,
+            "SELECT * FROM t WHERE (a = 1) OR (b = 2)"
+        );
+
+        // set_all & empty set_all error
+        let updates = set_all([
+            opt(Some("bob"), |n| fragment!("name = {n}", n)),
+            opt(None::<&str>, |e| fragment!("email = {e}", e)),
+        ])?;
+        let upd = bind(
+            "postgres",
+            "UPDATE users {u} WHERE id = {id}",
+            &[("u", updates.into()), ("id", 7.into())],
+            None,
+        )?;
+        assert_eq!(upd.sql, "UPDATE users SET name = $1 WHERE id = $2");
+        let empty_set = set_all(Vec::<Option<Fragment>>::new())?;
+        assert!(empty_set.is_empty());
+
+        // comma_all
+        let cols = comma_all([fragment!("id")?, fragment!("name")?])?;
+        assert_eq!(
+            render("duckdb", "SELECT {c} FROM users", &[("c", cols.into())])?,
+            "SELECT id, name FROM users"
+        );
+
+        // Trailing -- comment does not swallow closing paren or following ORDER BY
+        let commented = fragment!("a = {x} -- note", x = 1)?;
+        let joined = and_all([commented.clone(), fragment!("b = {y}", y = 2)?])?;
+        assert_eq!(
+            render(
+                "duckdb",
+                "SELECT * FROM t WHERE {j} ORDER BY id",
+                &[("j", joined.into())],
+            )?,
+            "SELECT * FROM t WHERE (a = 1 /* note */) AND (b = 2) ORDER BY id"
+        );
+        let cw = where_all([commented])?;
+        assert_eq!(
+            render(
+                "duckdb",
+                "SELECT * FROM t {w} ORDER BY id",
+                &[("w", cw.into())],
+            )?,
+            "SELECT * FROM t WHERE a = 1 /* note */ ORDER BY id"
+        );
+
+        // -- inside a string literal is NOT treated as a comment
+        assert_eq!(
+            guard_trailing_line_comment("SELECT 'a -- b'"),
+            Cow::Borrowed("SELECT 'a -- b'")
+        );
+        assert_eq!(
+            guard_trailing_line_comment("a = 1 -- note"),
+            Cow::Owned::<str>("a = 1 -- note\n".into())
+        );
+
+        // Injection via asc/desc/opt stays safely quoted or bound
+        let bad = "x; DROP TABLE users; --";
+        let o = order_by([asc(bad), desc("id")])?;
+        let sql_out = render("postgres", "SELECT * FROM users {o}", &[("o", o.into())])?;
+        assert!(
+            sql_out.contains(r#""x; DROP TABLE users; --" ASC"#),
+            "{sql_out}"
+        );
+        Ok(())
     }
 }

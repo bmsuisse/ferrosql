@@ -198,7 +198,6 @@ pub(crate) enum Resolution {
     /// An outer relation which a closer scope's open relation(s) (or a same-scope known column)
     /// may shadow with a struct column in Spark/Databricks.
     Shadowed {
-        scope: ScopeId,
         relation: Relation,
         column: String,
         by: Vec<Relation>,
@@ -343,6 +342,9 @@ pub(crate) struct Analysis<'a, 'l> {
     pub(crate) opaque: bool,
     /// Look unqualified names up as if no source, at any depth, had unknown columns.
     pub(crate) closed_only: bool,
+    /// On Spark/Databricks, treat open sibling relations in the same scope as potential struct
+    /// shadows for qualified references whose column is not known on the target relation.
+    pub(crate) strict_shadowing: bool,
 }
 
 impl<'a, 'l> Analysis<'a, 'l> {
@@ -373,6 +375,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             alike: FastMap::default(),
             opaque: false,
             closed_only: false,
+            strict_shadowing: false,
             work: 0,
         }
     }
@@ -1439,33 +1442,30 @@ impl<'a, 'l> Analysis<'a, 'l> {
                             candidates: vec![self.describe(inner), self.describe(relation)],
                         });
                     }
-                    if listed && !inner_open.is_empty() {
-                        return Resolution::Shadowed {
-                            scope: of,
-                            relation: relation.clone(),
-                            column: parts[split].clone(),
-                            by: inner_open,
-                        };
-                    }
-                    if split == 1
-                        && super::is_spark(self.dialect)
+                    let mut by = if listed {
+                        std::mem::take(&mut inner_open)
+                    } else {
+                        Vec::new()
+                    };
+                    if super::is_spark(self.dialect)
                         && !self.closed_only
                         && columns.open
                         && !columns.has(&parts[split])
                     {
-                        let by: Vec<Relation> = relations
-                            .iter()
-                            .filter(|r| self.columns(r).has(&parts[0]))
-                            .cloned()
-                            .collect();
-                        if !by.is_empty() {
-                            return Resolution::Shadowed {
-                                scope: of,
-                                relation: relation.clone(),
-                                column: parts[split].clone(),
-                                by,
-                            };
-                        }
+                        let siblings = relations.iter().filter(|r| {
+                            (split == 1 && self.columns(r).has(&parts[0]))
+                                || (self.strict_shadowing
+                                    && r.node != relation.node
+                                    && self.columns(r).open)
+                        });
+                        by.extend(siblings.cloned());
+                    }
+                    if !by.is_empty() {
+                        return Resolution::Shadowed {
+                            relation: relation.clone(),
+                            column: parts[split].clone(),
+                            by,
+                        };
                     }
                     if columns.has(&parts[split]) {
                         return resolution;

@@ -23,6 +23,14 @@ export interface BlockColumn {
   direct: boolean
 }
 
+export interface BlocksOptions {
+  dialect?: string
+  /** Literals are `?` in the SQL of predicates, and errors do not quote the SQL. Default `true`. */
+  redact?: boolean
+  /** On Spark/Databricks, treat open sibling relations as potential struct shadows. */
+  strictShadowing?: boolean
+}
+
 export interface BoundTemplate {
   sql: string
   paramOrder: Array<number>
@@ -73,6 +81,19 @@ export interface Join {
   using: Array<ReadColumn>
 }
 
+export interface JoinedTemplate {
+  texts: Array<string>
+  slots: Array<Array<string>>
+  argIndices: Array<number>
+}
+
+export interface LineageOptions {
+  /** Such as `"postgres"` or `"tsql"`; the base dialect if absent. */
+  dialect?: string
+  /** On Spark/Databricks, treat open sibling relations as potential struct shadows. */
+  strictShadowing?: boolean
+}
+
 export interface OutputColumn {
   name: string
   /** Certain sources, as `db.table.column`. */
@@ -85,7 +106,7 @@ export interface OutputColumn {
 /** The syntax tree of every statement, as JSON; `null` for an empty one. */
 export declare function parse(sql: string, options?: DialectOptions | undefined | null): string
 
-export declare function partialLineage(sql: string, tables: Array<Table>, options?: DialectOptions | undefined | null): Array<OutputColumn>
+export declare function partialLineage(sql: string, tables: Array<Table>, options?: LineageOptions | undefined | null): Array<OutputColumn>
 
 export interface Predicate {
   clause: string
@@ -121,7 +142,7 @@ export interface QueryBlock {
   unresolved: Array<string>
 }
 
-export declare function queryBlocks(sql: string, tables: Array<Table>, options?: FactsOptions | undefined | null): QueryBlocks
+export declare function queryBlocks(sql: string, tables: Array<Table>, options?: BlocksOptions | undefined | null): QueryBlocks
 
 export interface QueryBlocks {
   /** In source order; outer blocks come before those inside them. */
@@ -173,6 +194,8 @@ export interface TableName {
 }
 
 export declare function templateBind(request: string): BoundTemplate
+
+export declare function templateJoin(request: string): JoinedTemplate
 
 export declare function templateRender(request: string): string
 

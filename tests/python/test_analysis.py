@@ -134,3 +134,41 @@ def test_a_bracketed_pivot_stays_valid():
     sql = "SELECT k.a FROM (((t) PIVOT(SUM(a) FOR b IN ('x'))) AS k)"
     found = qualify_tables(ferrosql.parse_one(sql, read="databricks"), dialect="databricks")
     assert "FROM SELECT" not in found.sql("databricks")
+
+
+def test_shadowed_condition_includes_shadowing_relations():
+    sql = "SELECT 1 FROM pub.t t JOIN (SELECT pay AS t FROM hr.sal) c ON true WHERE t.k > 5"
+    cond = ferrosql.query_blocks(sql, None, "databricks").blocks[0].where[0]
+    assert not cond.complete
+    assert cond.relations == (0, 1)
+
+
+def test_strict_shadowing_option():
+    sql = "SELECT t.k AS o FROM pub.t, hr.sal WHERE t.k > 5"
+    # Default leaves schema-less same-scope join sharp
+    default_col = ferrosql.partial_lineage(sql, None, "databricks").columns[0]
+    assert default_col.complete and [str(s) for s in default_col.sources] == ["pub.t.k"]
+    default_cond = ferrosql.query_blocks(sql, None, "databricks").blocks[0].where[0]
+    assert default_cond.complete and default_cond.relations == (0,)
+
+    # strict_shadowing=True reports ambiguity and includes shadowing sibling relation
+    strict_col = ferrosql.partial_lineage(sql, None, "databricks", strict_shadowing=True).columns[0]
+    assert not strict_col.complete and strict_col.sources == ()
+    assert strict_col.unresolved[0].kind == "ambiguous"
+    assert set(strict_col.unresolved[0].candidates) >= {"pub.t", "hr.sal"}
+
+    strict_cond = ferrosql.query_blocks(sql, None, "databricks", strict_shadowing=True).blocks[0].where[0]
+    assert not strict_cond.complete and strict_cond.relations == (0, 1)
+
+    # AnalysisSchema methods and *_many
+    open_schema = ferrosql.AnalysisSchema({}, "databricks")
+    assert not open_schema.partial_lineage(sql, strict_shadowing=True).columns[0].complete
+    assert open_schema.query_blocks(sql, strict_shadowing=True).blocks[0].where[0].relations == (0, 1)
+    assert not open_schema.partial_lineage_many([sql], strict_shadowing=True)[0].columns[0].complete
+    assert open_schema.query_blocks_many([sql], strict_shadowing=True)[0].blocks[0].where[0].relations == (0, 1)
+
+    # Negative controls: closed sibling without `t`, and DuckDB dialect
+    closed = ferrosql.partial_lineage(sql, {"hr.sal": ["a", "b"]}, "databricks", strict_shadowing=True).columns[0]
+    assert closed.complete and [str(s) for s in closed.sources] == ["pub.t.k"]
+    duck = ferrosql.partial_lineage(sql, None, "duckdb", strict_shadowing=True).columns[0]
+    assert duck.complete and [str(s) for s in duck.sources] == ["pub.t.k"]

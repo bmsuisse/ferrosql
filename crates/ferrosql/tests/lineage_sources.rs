@@ -3,7 +3,9 @@
 
 use ferrosql::blocks::query_blocks;
 use ferrosql::dialects::Dialect;
-use ferrosql::partial_lineage::{NamedTables, TableSchema, partial_lineage};
+use ferrosql::partial_lineage::{
+    LineageOptions, NamedTables, TableSchema, partial_lineage, partial_lineage_with,
+};
 
 fn tables(dialect: &Dialect) -> NamedTables {
     let schema = |columns: [&str; 2]| TableSchema {
@@ -537,5 +539,104 @@ fn qualified_star_checks_db_and_catalog() {
     assert!(
         !sources.iter().any(|s| s.starts_with("pub.b")),
         "{sources:?}"
+    );
+}
+
+#[test]
+fn strict_shadowing_in_partial_lineage() {
+    use ferrosql::partial_lineage::Unresolved;
+
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let duckdb = Dialect::get_or_raise("duckdb").unwrap();
+    let strict = LineageOptions {
+        strict_shadowing: true,
+    };
+    let closed = |cols: &[&str]| TableSchema {
+        columns: cols.iter().map(|&c| (c.to_owned(), None)).collect(),
+        complete: true,
+    };
+    let assert_ambiguous = |sql: &str, schema: NamedTables, want: &[&str]| {
+        let found =
+            partial_lineage_with(sql, &databricks, |c, d, n| schema.get(c, d, n), strict).unwrap();
+        let col = &found.columns[0];
+        assert!(!col.is_complete(), "{sql}: {col:?}");
+        assert!(col.sources.is_empty(), "{sql}: {col:?}");
+        match col.unresolved.as_slice() {
+            [Unresolved::Ambiguous { candidates, .. }] => {
+                for expected in want {
+                    assert!(
+                        candidates.iter().any(|c| c == expected),
+                        "{sql}: missing {expected} in {candidates:?}"
+                    );
+                }
+            }
+            other => panic!("{sql}: expected Ambiguous, got {other:?}"),
+        }
+    };
+    let empty = || NamedTables::new(Vec::<(&str, TableSchema)>::new(), &databricks);
+
+    assert_ambiguous(
+        "SELECT t.k AS o FROM pub.t, hr.sal",
+        empty(),
+        &["hr.sal", "pub.t"],
+    );
+    assert_ambiguous(
+        "SELECT pub.t.k AS o FROM pub.t, hr.sal",
+        empty(),
+        &["hr.sal", "pub.t"],
+    );
+    // Correlated subquery with BOTH open inner and open outer sibling
+    assert_ambiguous(
+        "SELECT (SELECT t.k FROM hr.inner_t) AS o FROM pub.t, hr.sib",
+        empty(),
+        &["hr.inner_t", "hr.sib", "pub.t"],
+    );
+
+    // Negative controls: default mode, single open table, closed sibling without `t`,
+    // target knowing `k`, and DuckDB dialect.
+    let assert_sharp = |sql: &str, dialect: &Dialect, schema: NamedTables, opts: LineageOptions| {
+        let col = partial_lineage_with(sql, dialect, |c, d, n| schema.get(c, d, n), opts)
+            .unwrap()
+            .columns
+            .remove(0);
+        assert!(col.is_complete(), "{sql}: {col:?}");
+        assert_eq!(
+            col.sources
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["pub.t.k"],
+            "{sql}"
+        );
+    };
+    let two_tables = "SELECT t.k AS o FROM pub.t, hr.sal";
+    assert_sharp(two_tables, &databricks, empty(), LineageOptions::default());
+    assert_sharp("SELECT t.k AS o FROM pub.t", &databricks, empty(), strict);
+    assert_sharp(
+        two_tables,
+        &databricks,
+        NamedTables::new([("hr.sal", closed(&["a", "b"]))], &databricks),
+        strict,
+    );
+    assert_sharp(
+        two_tables,
+        &databricks,
+        NamedTables::new(
+            [(
+                "pub.t",
+                TableSchema {
+                    columns: vec![("k".to_owned(), None)],
+                    complete: false,
+                },
+            )],
+            &databricks,
+        ),
+        strict,
+    );
+    assert_sharp(
+        two_tables,
+        &duckdb,
+        NamedTables::new(Vec::<(&str, TableSchema)>::new(), &duckdb),
+        strict,
     );
 }
