@@ -2,12 +2,12 @@
 <text x="0" y="20" font-size="16" font-weight="600" fill="#0b0b0b">Batches on 24 threads vs sqlglot[c] on one core</text>
 <text x="0" y="40" font-size="12" fill="#5c5b57">Throughput compared with single-core sqlglot[c]</text>
 <text x="158" y="77" text-anchor="end" fill="#0b0b0b">Optimize many</text>
-<path d="M170 62h456.0q4 0 4 4v14q0 4 -4 4h-456.0z" fill="#2a78d6"/>
+<path d="M170 62h457.0q3.0 0 3.0 3.0v16.0q0 3.0 -3.0 3.0h-457.0z" fill="#2a78d6"/>
 <text x="638.0" y="78" font-weight="600" fill="#0b0b0b">120×</text>
 <text x="158" y="111" text-anchor="end" fill="#0b0b0b">Transpile many</text>
-<path d="M170 96h178.1q4 0 4 4v14q0 4 -4 4h-178.1z" fill="#2a78d6"/>
+<path d="M170 96h179.1q3.0 0 3.0 3.0v16.0q0 3.0 -3.0 3.0h-179.1z" fill="#2a78d6"/>
 <text x="360.1" y="112" font-weight="600" fill="#0b0b0b">40–55×</text>
 <text x="158" y="145" text-anchor="end" fill="#0b0b0b">Parse many</text>
-<path d="M170 130h145.5q4 0 4 4v14q0 4 -4 4h-145.5z" fill="#2a78d6"/>
+<path d="M170 130h146.5q3.0 0 3.0 3.0v16.0q0 3.0 -3.0 3.0h-146.5z" fill="#2a78d6"/>
 <text x="327.5" y="146" font-weight="600" fill="#0b0b0b">39×</text>
 <path d="M170 54V158" stroke="#c3c2b7"/></svg>
